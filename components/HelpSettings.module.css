@@ -1,0 +1,14 @@
+.help { width:100%; min-width:0; padding:20px; box-sizing:border-box; }
+.tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin:16px 0; }
+.tabs button { min-width:0; min-height:40px; padding:8px 4px; border:1px solid var(--border); border-radius:8px; background:var(--bg-panel); color:var(--text-muted); font:inherit; font-size:13px; cursor:pointer; }
+.tabs button[aria-selected="true"] { background:var(--bg-selected); color:var(--text); border-color:var(--accent); }
+.tabs button:focus-visible, .panel:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:10px; }
+.cards article { min-width:0; padding:14px; border:1px solid var(--border); border-radius:10px; background:var(--bg-panel); }
+.indicator { display:flex; align-items:center; gap:12px; }
+.indicator img { flex:0 0 40px; }
+.cards h3 { margin:0 0 5px; color:var(--text); font-size:14px; font-weight:600; }
+.cards p, .intro, .note { margin:0; color:var(--text-muted); font-size:13px; line-height:1.65; overflow-wrap:anywhere; }
+.intro { margin-bottom:14px; }
+.note { margin-top:14px; }
+@media(max-width:480px) { .help { padding:12px; } .cards article { padding:12px; } }

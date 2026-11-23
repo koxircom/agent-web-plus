@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {createJiti} from 'jiti';
+const dir=mkdtempSync(resolve('synthetic/receipt-route-'));process.env.PI_CODING_AGENT_DIR=dir;process.env.PI_WEB_LOCAL_CODEX_AUTOSTART='0';
+const jiti=createJiti(import.meta.url,{alias:{'@':process.cwd(),'server-only':'next/dist/compiled/server-only/empty.js'}});
+const {GET}=await jiti.import('./[id]/route.ts');
+const inbox=await jiti.import('../../../lib/prompt-delivery.ts');
+const engine=await jiti.import('../../../lib/execution-engines/codex-engine.ts');
+const settings=await jiti.import('../../../lib/execution-engine-settings.ts');
+await settings.saveExecutionEngineSettings({codex:{enabled:true,url:'http://127.0.0.1:1'}});
+test.after(()=>rmSync(dir,{recursive:true,force:true}));
+test('receipt GET after disconnect retains originals, never attaches or sends; exact late proof settles',async t=>{
+ const prior=globalThis.fetch;t.after(()=>globalThis.fetch=prior);
+ const sid='codex:'+crypto.randomUUID(),rid=crypto.randomUUID(),native=engine.submissionUuid(rid);let response={id:native,status:'accepted'},offline=false;const calls=[];
+ await inbox.runPromptDelivery(sid,rid,{message:'synthetic disconnect',images:[{data:'eA==',mimeType:'image/png'}]},async()=>({}));
+ globalThis.fetch=async(url,init)=>{let path=new URL(url).pathname;calls.push([path,init.method]);if(path==='/api/login')return Response.json({});if(path==='/api/auth')return Response.json({csrf:'fixture'});assert(path.endsWith('/submissions/'+native));assert.equal(init.method,'GET');if(offline)throw new Error('synthetic disconnected');return Response.json(response);};
+ const read=async()=>{const r=await GET(new Request('http://localhost/api/agent/'+sid+'?requestId='+rid),{params:Promise.resolve({id:sid})});assert.equal(r.status,200);return r.json();};
+ assert.deepEqual(await read(),{status:'accepted',inFlight:true});
+ offline=true;assert.deepEqual(await read(),{status:'accepted',inFlight:false});assert.equal(inbox.createPromptDeliveryStore(dir).pending(sid).length,1);
+ offline=false;response={id:engine.submissionUuid(crypto.randomUUID()),status:'cancelled'};assert.deepEqual(await read(),{status:'unconfirmed',inFlight:false});
+ assert.equal(inbox.getUncommittedPromptSubmissions(sid)[0].images[0].data,'eA==');
+ response={id:native,status:'unknown',deliveryConfirmed:true};assert.deepEqual(await read(),{status:'committed',inFlight:false});
+ assert.equal(inbox.getUncommittedPromptSubmissions(sid).length,0);assert(!globalThis.__piSessions?.has(sid));
+ assert.equal(calls.filter(([p,m])=>m==='POST'&&p!=='/api/login').length,0);
+});

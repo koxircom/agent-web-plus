@@ -1,0 +1,141 @@
+import { CodexBridgeError } from "@/lib/execution-engines/codex-bridge-client";
+import { resolveExecutionEngine } from "@/lib/execution-engine-context";
+import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
+import { NextResponse } from "next/server";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { existsSync } from "fs";
+import { randomUUID } from "crypto";
+import { allowFileRoot } from "@/lib/file-access";
+import { invalidateSessionListCache } from "@/lib/session-reader";
+import { startRpcSession } from "@/lib/rpc-manager";
+import { getPromptReceipt, isPromptCoordinationUncertain, runPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
+
+const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "string" && THINKING_LEVELS.has(value as ThinkingLevel)) {
+    return value as ThinkingLevel;
+  }
+  throw new Error(`Invalid thinking level: ${String(value)}`);
+}
+// POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }
+// Spawns a brand-new pi session. Most calls immediately send the first command;
+// type:"ensure_session" only creates the runtime so clients can query commands.
+// Returns pi's real session id plus the model/thinking state selected at startup.
+export async function POST(req: Request) {
+  let commandType: string | undefined;
+  let promptAccepted = false;
+  let promptRequestId: string | undefined;
+  let createdSessionId: string | undefined;
+  try {
+    const body = await req.json() as { cwd?: string; [key: string]: unknown };
+    const { cwd, engine: requestedEngine, connectionId, ...command } = body;
+    if (command.type === "get_queue_handoff_candidates" || command.type === "recall_queued_for_handoff") {
+      return NextResponse.json({ error: "Internal handoff command requires a coordinator" }, { status: 403 });
+    }
+    if (connectionId !== undefined && (typeof connectionId !== "string" || !connectionId.trim() || requestedEngine === "pi")) {
+      return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
+    }
+    const engine = resolveExecutionEngine(connectionId ? "codex" : requestedEngine, (await readExecutionEngineSettings()).defaultEngine);
+    if (engine === "codex") {
+      return Response.json(await (await import("@/lib/execution-engines/codex-engine")).createCodexSession(String(cwd || ""), command, connectionId as string | undefined));
+    }
+    commandType = typeof command.type === "string" ? command.type : undefined;
+    if (commandType === "prompt") {
+      if (command.requestId !== undefined && !validPromptRequestId(command.requestId)) throw new Error("Invalid prompt request ID");
+      promptRequestId = command.requestId as string | undefined ?? randomUUID();
+      command.requestId = promptRequestId;
+    }
+
+    if (!cwd || typeof cwd !== "string") {
+      return NextResponse.json({
+        error: "cwd is required",
+        ...(commandType === "prompt"
+          ? { code: "prompt_rejected", accepted: false }
+          : {}),
+      }, { status: 400 });
+    }
+    if (!existsSync(cwd)) {
+      return NextResponse.json({
+        error: `Directory does not exist: ${cwd}`,
+        ...(commandType === "prompt"
+          ? { code: "prompt_rejected", accepted: false }
+          : {}),
+      }, { status: 400 });
+    }
+
+    // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
+    const { provider, modelId, toolNames, thinkingLevel, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; [key: string]: unknown };
+    if ((provider && !modelId) || (!provider && modelId)) {
+      throw new Error("provider and modelId must be provided together");
+    }
+    const explicitThinkingLevel = parseThinkingLevel(thinkingLevel);
+
+    // Must be unique per request: startRpcSession coalesces concurrent callers
+    // that share a key onto one session. Date.now() (ms resolution) collides for
+    // requests in the same millisecond, merging two new sessions into one.
+    const tempKey = `__new__${randomUUID()}`;
+    const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
+      ...(toolNames ? { toolNames } : {}),
+      ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
+      ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
+    });
+    createdSessionId = realSessionId;
+
+    // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
+    // in sync so the new cwd is immediately readable via /api/files. Without this,
+    // a file request under a brand-new cwd would 403 for up to the cache TTL.
+    allowFileRoot(cwd);
+    invalidateSessionListCache();
+
+    if (promptCommand.type === "ensure_session") {
+      // The runtime already has its identity and initial model. Extension hooks
+      // remain gated by send(prompt); querying full state here would wait for them.
+      const state = { model: session.inner.model, thinkingLevel: session.inner.agent.state?.thinkingLevel ?? "off" };
+      return NextResponse.json({
+        success: true,
+        sessionId: realSessionId,
+        data: null,
+        model: state.model
+          ? { provider: state.model.provider, modelId: state.model.id }
+          : null,
+        thinkingLevel: state.thinkingLevel,
+      });
+    }
+
+    const state = await session.send({ type: "get_state" }) as {
+      model?: { id: string; provider: string };
+      thinkingLevel?: string;
+    };
+
+
+    const result = promptRequestId
+      ? await runPromptDelivery(realSessionId, promptRequestId, promptCommand, () => session.send(promptCommand))
+      : await session.send(promptCommand);
+    promptAccepted = promptCommand.type === "prompt";
+
+    return NextResponse.json({
+      success: true,
+      sessionId: realSessionId,
+      data: result,
+      ...(promptRequestId ? { requestId: promptRequestId, receipt: getPromptReceipt(realSessionId, promptRequestId) } : {}),
+      model: state.model
+        ? { provider: state.model.provider, modelId: state.model.id }
+        : null,
+      thinkingLevel: state.thinkingLevel,
+    });
+  } catch (error) {
+    if (error instanceof CodexBridgeError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status });
+    if (error instanceof RangeError) return NextResponse.json({ error: error.message, code: "engine_invalid" }, { status: 400 });
+    const receipt = createdSessionId && promptRequestId ? getPromptReceipt(createdSessionId, promptRequestId) : null;
+    const uncertain = isPromptCoordinationUncertain(error) || Boolean(receipt && !["unknown", "rejected"].includes(receipt.status));
+    return NextResponse.json({
+      error: error instanceof Error ? error.message : String(error),
+      ...(createdSessionId && promptRequestId ? { sessionId: createdSessionId, requestId: promptRequestId } : {}),
+      ...(commandType === "prompt" && !promptAccepted
+        ? { code: uncertain ? "prompt_uncertain" : "prompt_rejected", ...(uncertain ? {} : { accepted: false }) }
+        : {}),
+    }, { status: 500 });
+  }
+}

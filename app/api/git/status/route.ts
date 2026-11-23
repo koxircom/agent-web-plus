@@ -1,0 +1,48 @@
+import fs from "fs";
+import { NextRequest, NextResponse } from "next/server";
+import { getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
+import { getGitStatus } from "@/lib/git-changes";
+import { codexGitStatus, resolveCodexWorkspaceConnectionId, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
+
+export async function GET(request: NextRequest) {
+  try {
+    const cwd = request.nextUrl.searchParams.get("cwd")?.trim() ?? "";
+    if (!cwd || (!cwd.startsWith("/") && !isWindowsAbsolutePath(cwd))) {
+      return NextResponse.json({ error: "cwd must be an absolute path" }, { status: 400 });
+    }
+
+    const sessionId = request.nextUrl.searchParams.get("sessionId");
+    const requestedEngine = request.nextUrl.searchParams.get("engine") ?? request.nextUrl.searchParams.get("executionEngine");
+    const rawConnectionId = request.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      return NextResponse.json(await codexGitStatus(cwd, connectionId || undefined));
+    }
+
+    const allowedRoots = await getAllowedFileRoots();
+    if (!isFilePathAllowed(cwd, allowedRoots)) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(cwd);
+    } catch {
+      return NextResponse.json({ error: "Directory not found" }, { status: 404 });
+    }
+    if (!stat.isDirectory()) {
+      return NextResponse.json({ error: "Not a directory" }, { status: 400 });
+    }
+    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    return NextResponse.json(await getGitStatus(cwd));
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+  }
+}
