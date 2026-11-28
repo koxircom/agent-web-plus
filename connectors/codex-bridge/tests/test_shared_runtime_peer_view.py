@@ -16,7 +16,7 @@ from bridge.clients.codex.shared_runtime import SharedRuntime, _Connection
 from bridge.features.sessions.store import StoreUnavailable
 
 
-_TEST_TMP_ROOT = Path('/home/koxir/Work/tmp')
+_TEST_TMP_ROOT = Path(tempfile.gettempdir())
 
 
 @unittest.skipUnless(sys.platform.startswith('linux') and hasattr(socket, 'SO_PEERCRED'),

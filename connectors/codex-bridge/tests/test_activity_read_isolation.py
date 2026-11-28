@@ -171,7 +171,7 @@ class ActivityReadIsolationTests(unittest.TestCase):
             self.assertFalse(row['connected'])
 
     def test_unselected_shared_history_reads_native_status_without_resuming(self):
-        with tempfile.TemporaryDirectory(dir='/home/koxir/Work/tmp') as root:
+        with tempfile.TemporaryDirectory() as root:
             bridge, _chat = self.fixture(root)
             bridge.records['threads'].clear()
             bridge.live.clear()
@@ -197,7 +197,7 @@ class ActivityReadIsolationTests(unittest.TestCase):
             self.assertNotIn(THREAD, bridge.live)
 
     def test_registered_history_not_loaded_is_unknown_instead_of_idle(self):
-        with tempfile.TemporaryDirectory(dir='/home/koxir/Work/tmp') as root:
+        with tempfile.TemporaryDirectory() as root:
             bridge, _chat = self.fixture(root)
             bridge.records['threads'][THREAD]['runtime'] = 'history'
             bridge.live.clear()

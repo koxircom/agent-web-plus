@@ -86,7 +86,7 @@ class ScopeTests(unittest.TestCase):
 class IntegrationTests(unittest.TestCase):
     def test_standalone_limited_subtree_blocks_actual_dispatch(self):
         fixture=standalone_tests.DeleteTests()
-        b,backend=fixture.fixture("/home/koxir/CODEX")
+        b,backend=fixture.fixture("/home/demo/CODEX")
         b.web_history.deletion_descendants=lambda _: {"agents":[],"limited":True}
         with self.assertRaisesRegex(ValueError,"incomplete"):
             b.delete_thread(ID)
@@ -94,7 +94,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn(ID,b.records["threads"])
 
     def test_standalone_descendant_outside_acl_blocks_dispatch(self):
-        b,backend=standalone_tests.DeleteTests().fixture("/home/koxir/CODEX")
+        b,backend=standalone_tests.DeleteTests().fixture("/home/demo/CODEX")
         b.web_history.deletion_descendants=lambda _: {"agents":[{"id":CHILD}],"limited":False}
         b.web_history.deletion_metadata=lambda root,x: {"id":x,"cwd":"/outside"}
         with self.assertRaises((ValueError,PermissionError)):

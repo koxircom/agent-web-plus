@@ -12,7 +12,7 @@ from bridge.clients.codex import peer_sqlite_vfs as peer
 
 class PeerSqliteVfsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='awp-peer-vfs-', dir='/home/koxir/Work/tmp')
+        self.tmp = tempfile.TemporaryDirectory(prefix='awp-peer-vfs-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)

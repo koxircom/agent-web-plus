@@ -16,7 +16,7 @@ from bridge.features.sessions.store import SessionStore, StoreUnavailable
 from bridge.clients.codex import peer_sqlite_vfs
 
 
-SYNTHETIC_ROOT = Path('/home/koxir/Work/tmp')
+SYNTHETIC_ROOT = Path(tempfile.gettempdir())
 
 
 class PeerDatabaseViewTests(unittest.TestCase):

@@ -33,7 +33,7 @@ from bridge.features.sessions.timeline import Timeline
 
 THREAD_A = "00000000-0000-0000-0000-000000000001"
 THREAD_B = "00000000-0000-0000-0000-000000000002"
-TEST_TMP_ROOT = Path(os.environ.get("AWP_TEST_TMP_ROOT", "/home/koxir/Work/tmp"))
+TEST_TMP_ROOT = Path(os.environ.get("AWP_TEST_TMP_ROOT", tempfile.gettempdir()))
 PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7pEAAAAASUVORK5CYII="
 )
