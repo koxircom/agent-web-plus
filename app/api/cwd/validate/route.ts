@@ -18,19 +18,25 @@ function normalizeCwd(cwd: string): string {
 // Validates a candidate workspace before the UI selects it.
 export async function POST(req: Request) {
   try {
-    const body = await req.json() as { cwd?: unknown; engine?: unknown };
+    const body = await req.json() as { cwd?: unknown; engine?: unknown; connectionId?: unknown };
     const cwd = typeof body.cwd === "string" ? body.cwd.trim() : "";
-    const engine = body.engine === "pi" || body.engine === "codex" ? body.engine : (await readExecutionEngineSettings()).defaultEngine;
+    if (body.connectionId !== undefined && (typeof body.connectionId !== "string" || !body.connectionId.trim() || body.engine === "pi")) {
+      return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
+    }
+    const connectionId = body.connectionId as string | undefined;
+    const engine = connectionId ? "codex" : body.engine === "pi" || body.engine === "codex" ? body.engine : (await readExecutionEngineSettings()).defaultEngine;
     if (engine === "codex") {
-      const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects();
-      const project = projects.find(p => p.cwd === cwd || cwd.startsWith(p.cwd.replace(/\/$/, "") + "/"));
+      const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
+      const hasTraversal = cwd.split(/[\\/]+/).some(part => part === "." || part === "..");
+      const project = hasTraversal ? undefined : projects.filter(p => p.cwd === cwd || cwd.startsWith(p.cwd.replace(/\/$/, "") + "/"))
+        .sort((a, b) => b.cwd.length - a.cwd.length)[0];
       if (project) {
-        return Response.json({ success: true, cwd, projectRoot: project.cwd, projectKey: codexProjectKey(project.cwd) });
+        return Response.json({ success: true, cwd, projectRoot: project.cwd, projectKey: codexProjectKey(project.cwd), codexWorkspaceKey: project.key });
       }
       try {
         const { validateCodexCwd } = await import("@/lib/execution-engines/codex-workspaces");
-        const validated = await validateCodexCwd(cwd);
-        return Response.json({ success: true, cwd: validated.cwd, projectRoot: validated.projectRoot, projectKey: codexProjectKey(validated.projectRoot) });
+        const validated = await validateCodexCwd(cwd, connectionId);
+        return Response.json({ success: true, cwd: validated.cwd, projectRoot: validated.projectRoot, projectKey: codexProjectKey(validated.projectRoot), codexWorkspaceKey: validated.projectKey });
       } catch {
         return Response.json({ error: "请选择 Codex 服务配置的工作区" }, { status: 400 });
       }

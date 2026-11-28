@@ -43,13 +43,13 @@ test("collaboration settings tab is native, requires no project and lazy-loads",
   assert.match(navSource, /"collaboration"/);
 
   // 2. 在 SettingsPanel.tsx 中注册
-  assert.match(panelSource, /\{ id: "collaboration", label: "协作接力", requiresProject: false \}/);
+  assert.match(panelSource, /\{ id: "collaboration", label: (?:t\("settings\.collaboration"\)|"协作接力"), requiresProject: false \}/);
   assert.match(panelSource, /const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)/);
   assert.match(panelSource, /const CollaborationSettings = dynamic\(loadCollaborationSettings/);
   assert.match(panelSource, /\{sectionHost\("collaboration", <CollaborationSettings \/>\)\}/);
 
   // 3. 在 SETTINGS_NAV_GROUPS 中被归入 agent 组
-  assert.match(panelSource, /"execution-engine", "collaboration", "learning"/);
+  assert.match(panelSource, /"execution-engine", "collaboration", "enhancements"/);
 
   // 4. 原生图标定义
   assert.match(panelSource, /if \(section === "collaboration"\) return <svg/);

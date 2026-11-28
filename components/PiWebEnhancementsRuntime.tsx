@@ -6,6 +6,7 @@ import {
   type NativeNotificationWindow,
 } from "@/lib/native-notifications";
 import { scheduleImagePreload } from "@/lib/image-capabilities";
+import { initializeNativeComposerModeStore } from "@/lib/native-composer-mode-store";
 import {
   ensureEnhancementsRuntime as bootstrapEnhancementsRuntime,
   type EnhancementsRuntimeWindow,
@@ -35,6 +36,7 @@ export function ensureEnhancementsRuntime(
   initializeNativeNotificationPolicy(
     win as unknown as NativeNotificationWindow,
   );
+  initializeNativeComposerModeStore(win as unknown as Window);
   win.__PI_ENH_NATIVE_STATE_API__ = true;
   win.__PI_OFFICIAL_AGENT_VERSION__ = OFFICIAL_PI_VERSION;
   return bootstrapEnhancementsRuntime(win, {

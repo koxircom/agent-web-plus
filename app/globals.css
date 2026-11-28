@@ -1,10 +1,14 @@
 @import "@xterm/xterm/css/xterm.css";
-@import "tailwindcss";
+/* Resolve class discovery from this maintained source, not the harness cwd. */
+@import "tailwindcss" source("../");
 /* demo/ is a separate project; keep its sources out of this app's class scan. */
 @source not "../demo";
 
 @theme {
   --color-bg: var(--bg);
+  /* Semantic aliases for the MIT T3 SettingsGroup, using native theme state. */
+  --color-foreground: var(--text);
+  --color-card: var(--tool-bg);
   --color-bg-panel: var(--bg-panel);
   --color-bg-hover: var(--bg-hover);
   --color-bg-selected: var(--bg-selected);
@@ -41,6 +45,9 @@
   --bg-subtle: rgba(0,0,0,0.03);
   --chat-content-max-width: 820px;
   --chat-content-font-size: 14px;
+  --pi-session-selected-bg: rgba(0, 0, 0, 0.07);
+  --pi-session-hover-bg: rgba(0, 0, 0, 0.035);
+  --pi-session-selected-text: #09090b;
 }
 
 html.dark,
@@ -48,6 +55,7 @@ html.dark,
   color-scheme: dark;
   --bg: #1a1a1a;
   --bg-panel: #242424;
+  --chat-composer-bg: #363636;
   --bg-hover: #2e2e2e;
   --bg-selected: #383838;
   --border: #454545;
@@ -57,10 +65,40 @@ html.dark,
   --accent: #a4c2f4;
   --accent-hover: #c3d8fa;
   --accent-contrast: #182234;
+  --pi-session-selected-bg: rgba(255, 255, 255, 0.08);
+  --pi-session-hover-bg: rgba(255, 255, 255, 0.04);
+  --pi-session-selected-text: #ffffff;
   --user-bg: #292929;
   --assistant-bg: #1a1a1a;
   --tool-bg: #222222;
   --bg-subtle: rgba(255,255,255,0.04);
+}
+
+/* T3 Code v0.1.7 dark roles, adapted to native tokens. MIT: T3 Tools Inc.
+   The standard CSS canvas/sidebar are #000; raised surfaces retain #111.
+   Provenance and full license: THIRD_PARTY_NOTICES.md and docs/T3_SOURCE_REUSE.md. */
+html[data-theme="black"],
+[data-theme="black"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-panel: #000000;
+  --chat-composer-bg: #141414;
+  --bg-hover: #131313;
+  --bg-selected: #111111;
+  --border: #191919;
+  --text: #f5f5f5;
+  --text-muted: #a3a3a3;
+  --text-dim: #818181;
+  --accent: #346bf1;
+  --accent-hover: #3061d9;
+  --accent-contrast: #ffffff;
+  --pi-session-selected-bg: #111111;
+  --pi-session-hover-bg: #131313;
+  --pi-session-selected-text: #ffffff;
+  --user-bg: #141414;
+  --assistant-bg: #000000;
+  --tool-bg: #111111;
+  --bg-subtle: rgba(255, 255, 255, 0.03);
 }
 
 [data-theme="mist"] {
@@ -76,6 +114,9 @@ html.dark,
   --accent: #1e6559;
   --accent-hover: #174f46;
   --accent-contrast: #ffffff;
+  --pi-session-selected-bg: rgba(24, 65, 50, 0.09);
+  --pi-session-hover-bg: rgba(24, 65, 50, 0.045);
+  --pi-session-selected-text: #172923;
   --user-bg: #e0efeb;
   --assistant-bg: #f4f8f7;
   --tool-bg: #ecf3f0;
@@ -95,6 +136,9 @@ html.dark,
   --accent: #914360;
   --accent-hover: #76324d;
   --accent-contrast: #ffffff;
+  --pi-session-selected-bg: rgba(89, 39, 62, 0.09);
+  --pi-session-hover-bg: rgba(89, 39, 62, 0.045);
+  --pi-session-selected-text: #302029;
   --user-bg: #f3e4eb;
   --assistant-bg: #fcf7f8;
   --tool-bg: #f7eef2;
@@ -115,11 +159,203 @@ html[data-theme="pine"],
   --accent: #acccb7;
   --accent-hover: #d0e2d3;
   --accent-contrast: #182b20;
+  --pi-session-selected-bg: rgba(210, 236, 219, 0.09);
+  --pi-session-hover-bg: rgba(210, 236, 219, 0.045);
+  --pi-session-selected-text: #ffffff;
   --user-bg: #25382f;
   --assistant-bg: #19201f;
   --tool-bg: #222d29;
   --bg-subtle: rgba(210,236,219,0.04);
 }
+
+/* Keep the session search focus border visible in both light and dark themes. */
+#session-search-input:focus {
+  border-color: var(--text);
+  border-color: light-dark(var(--text), #fff);
+}
+
+/* Native session presentation: selection and all row controls belong to React. */
+.pi-native-session-row {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: pan-y;
+}
+/* Native rows own compact layout; the root class remains the existing setting gate. */
+.pi-native-session-row .pi-enh-session-model-badge {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  flex: 0 1 auto;
+}
+.pi-native-session-row[data-pi-native-session-compact="false"] .pi-enh-session-model-badge {
+  display: inline;
+  margin-left: 12px;
+  white-space: nowrap;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"] .pi-enh-session-model-badge {
+  margin-left: 0 !important;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] {
+  overflow: hidden !important;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] > div {
+  min-width: 0 !important;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-title {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  line-height: 20px !important;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta {
+  display: flex !important;
+  align-items: center !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  max-height: 18px !important;
+  line-height: 18px !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  gap: 6px !important;
+  margin-top: 2px !important;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta > * {
+  white-space: nowrap !important;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta > span:first-child {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  font-variant-numeric: tabular-nums;
+}
+.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta {
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+  }
+  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta > * {
+    display: inline-flex !important;
+    align-items: center !important;
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+    white-space: nowrap !important;
+  }
+  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count,
+  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-model-badge {
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count {
+    max-width: 40% !important;
+    display: none !important;
+  }
+  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-model-badge {
+    flex: 1 1 auto !important;
+    max-width: 100% !important;
+  }
+}
+html.pi-enh-mobile .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count {
+  display: none !important;
+}
+.pi-native-session-title,
+.pi-native-session-meta { color: var(--text-muted); }
+.pi-native-session-title { font-weight: 400; }
+.pi-native-session-row.is-selected {
+  background-color: var(--pi-session-selected-bg);
+  /* White selection rail with contrasting edges remains visible in light themes.
+     Inset paint does not shift virtual-row geometry or intercept pointer events. */
+  box-shadow: inset 0.65px 0 0 #64748b, inset 2.6px 0 0 #ccc, inset 3.25px 0 0 #64748b;
+}
+@media (forced-colors: active) {
+  .pi-native-session-row.is-selected { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+.pi-native-session-row.is-selected .pi-native-session-title { font-weight: 500; }
+.pi-native-session-row.is-selected :is(.pi-native-session-title, .pi-native-session-meta) {
+  color: var(--pi-session-selected-text);
+}
+.pi-native-session-row[data-pi-title-highlight="true"] .pi-native-session-title { color: var(--pi-session-selected-text); }
+.pi-native-session-row.is-batch-selected { background-color: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+.pi-native-session-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.pi-native-session-batch-checkbox { width: 14px; height: 14px; margin: 0 6px 0 0; flex-shrink: 0; accent-color: var(--accent); }
+@media (hover: hover) and (pointer: fine) {
+  .pi-native-session-row:not(.is-selected):not(.is-batch-selected):not([data-pi-unseen-error="true"]):hover { background-color: var(--pi-session-hover-bg); }
+}
+/* Unseen failed run: same geometry as the existing selection rail.
+   Selection/title semantics stay independent; acknowledgement removes only this paint. */
+.pi-native-session-row[data-pi-unseen-error="true"],
+.pi-native-session-row[data-pi-unseen-error="true"]:hover {
+  background-color: color-mix(in srgb, #ef4444 10%, var(--bg-panel));
+  box-shadow: inset 0.65px 0 0 #991b1b, inset 2.6px 0 0 #f87171, inset 3.25px 0 0 #991b1b;
+}
+@media (forced-colors: active) {
+  .pi-native-session-row[data-pi-unseen-error="true"] { outline: 2px solid Mark; outline-offset: -2px; }
+}
+.pi-native-session-menu {
+  position: fixed;
+  z-index: 10000;
+  width: min(280px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 12.5px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.08);
+  scrollbar-width: thin;
+}
+.pi-native-session-menu-header { display: flex; align-items: center; gap: 8px; padding: 7px 9px 9px; border-bottom: 1px solid var(--border); color: var(--text-muted); }
+.pi-native-session-menu-header > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pi-native-session-menu-note { padding: 7px 9px; color: var(--text-muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.pi-native-session-menu-group-label { padding: 9px 9px 4px; color: var(--text-dim); font-size: 10px; font-weight: 500; }
+.pi-native-session-menu [role="group"] + [role="group"] { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); margin-top: 4px; }
+.pi-native-session-menu-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 7px 9px; box-sizing: border-box; background: transparent; border: 0; border-radius: 5px; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.pi-native-session-menu-icon { flex-shrink: 0; color: var(--text-muted); }
+.pi-native-session-menu-item:hover, .pi-native-session-menu-item:focus-visible { background: var(--bg-hover); outline: none; }
+.pi-native-session-menu-item.is-danger, .pi-native-session-menu-item.is-danger .pi-native-session-menu-icon { color: #ef4444; }
+.pi-native-session-menu-item.is-confirming, .pi-native-session-menu-item.is-confirming:hover, .pi-native-session-menu-item.is-confirming:focus-visible { background: #dc2626; color: #fff; }
+.pi-native-session-menu-item.is-confirming .pi-native-session-menu-icon { color: #fff; }
+.pi-native-session-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
+.pi-native-session-menu-error { color: #ef4444; padding: 8px; overflow-wrap: anywhere; }
+.pi-native-session-menu [role="status"] { color: var(--text-muted); padding: 8px; }
+.pi-native-session-menu-tags > input, .pi-native-session-menu-tag-form input:not([type="color"]) { min-width: 0; width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; padding: 7px; color: var(--text); font: inherit; }
+.pi-native-session-menu-tags > input { margin: 6px 0; }
+.pi-native-session-menu-tag-row { display: flex; gap: 4px; align-items: center; }
+.pi-native-session-menu-tag-row button { min-height: 32px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.pi-native-session-menu-tag-row button:first-child { display: flex; align-items: center; flex: 1; gap: 7px; text-align: left; min-width: 0; padding: 6px; }
+.pi-native-session-menu-tag-row button:first-child span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pi-native-session-menu-tag-row button:hover { background: var(--bg-hover); }
+.pi-native-session-menu-tag-form { display: flex; align-items: center; gap: 5px; padding: 7px 0; }
+.pi-native-session-menu-tag-form input[type="color"] { width: 26px; height: 28px; padding: 1px; border: 0; background: transparent; flex-shrink: 0; }
+.pi-native-session-menu-tag-form button { flex-shrink: 0; padding: 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-hover); color: var(--text); }
+.pi-native-session-menu-color-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; padding: 12px 9px; }
+.pi-native-session-menu-color-grid button { width: 26px; height: 26px; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
+.pi-native-session-menu-color-grid button[aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .pi-native-session-row { transition: none; } }
 
 /* WebKit reports dvh/innerHeight without the status-bar strip for installed
    home-screen apps even though the layout still starts at the screen's top.
@@ -487,6 +723,35 @@ html.dark .web-login-error {
     height: 6px;
   }
   ::-webkit-scrollbar-thumb {
+    border-width: 1px;
+    border-radius: 3px;
+  }
+}
+
+/* The chat scrollbar sits beside (not underneath) its separate minimap rail.
+   Keep a usable native drag target on both mouse and touch layouts. */
+[data-pi-native-scroll-owner]::-webkit-scrollbar {
+  width: 14px;
+}
+@media (pointer: coarse) {
+  [data-pi-native-scroll-owner]::-webkit-scrollbar {
+    width: 12px;
+  }
+}
+
+/* Session sidebar scrollbar: 50% slimmer rail & thumb so titles retain more room. */
+[data-pi-native-session-scroll]::-webkit-scrollbar {
+  width: 7px;
+}
+[data-pi-native-session-scroll]::-webkit-scrollbar-thumb {
+  border-width: 1px;
+  border-radius: 3.5px;
+}
+@media (pointer: coarse) {
+  [data-pi-native-session-scroll]::-webkit-scrollbar {
+    width: 6px;
+  }
+  [data-pi-native-session-scroll]::-webkit-scrollbar-thumb {
     border-width: 1px;
     border-radius: 3px;
   }
@@ -1529,6 +1794,58 @@ body:has([data-pi-thinking-control] div[style*="position"]) .chat-scroll-to-bott
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
+/* Native DirectoryPicker hover states retain the workspace-picker-hover setting gate. */
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-entry {
+  transition: background-color 0.12s ease, color 0.12s ease, padding-left 0.12s ease !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-entry:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+  padding-left: 10px !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-entry:active {
+  background: var(--bg-selected) !important;
+  color: var(--text) !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-entry:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: -2px !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-entry:hover svg {
+  stroke: var(--accent) !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-back:not(:disabled) {
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-back:not(:disabled):hover {
+  background: var(--bg-selected, rgba(255, 255, 255, 0.08)) !important;
+  color: var(--text) !important;
+  border-color: var(--text-muted) !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] form button.directory-picker-action:not(:disabled) {
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] form button.directory-picker-action:not(:disabled):hover {
+  background: var(--bg-selected, rgba(255, 255, 255, 0.08)) !important;
+  color: var(--text) !important;
+  border-color: var(--text-muted) !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] > div:first-child button[title]:not(:disabled) {
+  transition: background-color 0.12s ease, color 0.12s ease !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] > div:first-child button[title]:not(:disabled):hover {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+  border-radius: 4px !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-footer button:not(:disabled)[style*="var(--accent)"] {
+  transition: filter 0.12s ease, box-shadow 0.12s ease !important;
+}
+[data-pi-native-directory-picker][data-pi-workspace-hover="true"] .directory-picker-footer button:not(:disabled)[style*="var(--accent)"]:hover {
+  filter: brightness(1.12) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25) !important;
+}
+
 @media (max-width: 640px) {
   .file-viewer-meta {
     display: none;
@@ -1742,6 +2059,19 @@ span.token.table {
   background: transparent;
   transition: background 0.12s ease;
 }
+@media (min-width: 641px) {
+  /* Keep the sidebar's drag target on the chat side of the boundary. The
+     session list's scrollbar owns the last pixels inside the sidebar, and a
+     reserved 6px track must not sit on top of chat text either. */
+  .sidebar-resize-handle {
+    width: 6px;
+    flex: 0 0 6px;
+    margin: 0;
+  }
+  .sidebar-resize-handle::after {
+    left: -1px;
+  }
+}
 .panel-resize-handle:hover::after,
 .panel-resize-handle:focus-visible::after,
 .panel-resize-handle.is-resizing::after {
@@ -1803,6 +2133,8 @@ span.token.table {
 /* Wide desktop file panel: participate in the split layout. */
 @media (min-width: 960px) {
   .right-panel-container {
+    position: relative;
+    z-index: 100;
     overflow: hidden;
     transition: width 0.2s ease, min-width 0.2s ease;
     flex-shrink: 0;
@@ -1969,11 +2301,14 @@ span.token.table {
   .sidebar-container > .sidebar-mobile-resize-handle {
     display: block;
     position: absolute;
-    inset: 0 0 0 auto;
-    width: 16px;
+    inset: 0 -13px 0 auto;
+    width: 12px;
     min-width: 0;
     margin: 0;
     z-index: 220;
+  }
+  .sidebar-mobile-resize-handle::after {
+    left: -1px;
   }
   .directory-picker-back,
   .directory-picker-entry,
@@ -1987,7 +2322,7 @@ span.token.table {
     flex-wrap: wrap;
     padding-bottom: max(10px, env(safe-area-inset-bottom)) !important;
   }
-  textarea,
+  textarea:not(.pi-enh-annotation-comment),
   input,
   select {
     font-size: 16px !important;
@@ -2057,6 +2392,26 @@ span.token.table {
   .pi-native-menu-motion[data-menu-motion-state="closed"] {
     display: none;
   }
+}
+
+/* Native workspace menu hover states stay scoped to the React-owned sidebar host. */
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > button[data-pi-native-project-status]:hover {
+  border-color: var(--text-muted) !important;
+}
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button {
+  transition: background-color 0.12s ease, color 0.12s ease !important;
+}
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:active {
+  background: var(--bg-selected) !important;
+  color: var(--text) !important;
+}
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: -2px !important;
 }
 
 /* Mobile navigation is an explicit overlay; never reserve a desktop rail on first paint. */
@@ -2146,7 +2501,7 @@ span.token.table {
   line-height: 1.5;
   color: var(--text-muted);
 }
-.pi-native-engine-status > span { flex-shrink: 0; }
+.pi-native-engine-status > span:not(.pi-enh-header-version) { flex-shrink: 0; }
 .pi-enh-header-version {
   opacity: 0.75;
   margin-left: 2px;
@@ -2154,6 +2509,10 @@ span.token.table {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: nowrap;
   user-select: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
 }
 @container pi-sidebar-header (max-width: 220px) {
   .pi-native-engine-switcher .model-selector .agent-engine-label { font-size: 14px; }
@@ -2229,4 +2588,97 @@ input,
 /* Suppress Native Mobile Context Menu Callout in Chat Area */
 .chat-window, .message-view, main, [data-message-role], .prose, .markdown-body, .markdown-user-message, #chat-message-list {
   -webkit-touch-callout: none !important;
+}
+
+/* Running session indicator: 12px compact spinner with elongated trail and breathing head */
+.pi-running-session-indicator {
+  width: 12px;
+  height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.pi-running-session-spinner {
+  width: 12px;
+  height: 12px;
+  display: block;
+  transform-origin: center;
+  animation: pi-running-session-spin 0.95s linear infinite;
+}
+
+.pi-running-session-head {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pi-running-session-breathe 1.2s ease-in-out infinite;
+}
+
+.pi-running-session-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pi-running-session-halo 1.2s ease-in-out infinite;
+}
+
+@keyframes pi-running-session-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pi-running-session-breathe {
+  0%, 100% {
+    opacity: 0.7;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes pi-running-session-halo {
+  0%, 100% {
+    opacity: 0.12;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.25);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-running-session-spinner {
+    animation-duration: 2.85s;
+  }
+  .pi-running-session-head,
+  .pi-running-session-halo {
+    animation: none;
+  }
+}
+
+/* Independently fitted panels: descendants cannot resize/reposition the main menu. */
+.pi-native-session-cascade { position:fixed; inset:0; z-index:10000; pointer-events:none; }
+.pi-native-session-cascade > .pi-native-session-menu { position:fixed; pointer-events:auto; width:min(280px, calc(100vw - 16px)); max-height:calc(100dvh - 16px); box-sizing:border-box; }
+.pi-native-session-cascade .pi-menu-chevron { margin-left:auto; }
+.pi-native-session-cascade [aria-expanded="true"] { background:var(--bg-hover); }
+.pi-native-session-editor .pi-native-session-menu-tag-form { flex-wrap:wrap; }
+.pi-native-session-editor .pi-native-session-menu-tag-form input:not([type="color"]) { flex:1 0 100%; }
+.pi-menu-back { display:none; }
+@media (max-width:575px) {
+ .pi-native-session-cascade > .pi-native-session-menu { width:min(360px, calc(100vw - 16px)); }
+ .pi-menu-back { display:block; border:0; background:transparent; color:var(--text); padding:8px; font:inherit; cursor:pointer; }
+}
+
+/* Task 12: narrow simultaneous main/submenu, isolated candidate. */
+@media(max-width:575px){
+.pi-native-session-cascade{inset:8px auto auto 50%!important;transform:translateX(-50%);width:min(360px,calc(100vw - 16px));height:calc(100dvh - 16px);display:grid;grid-template-rows:auto minmax(0,1fr);gap:8px;align-content:start}
+.pi-native-session-cascade>[data-menu-panel]{position:relative!important;inset:auto!important;transform:none!important;width:100%!important;min-height:0;margin:0;box-sizing:border-box}
+.pi-native-session-cascade>[data-menu-panel=main]{max-height:45dvh!important;overflow:auto;grid-row:1}
+.pi-native-session-cascade>[data-menu-panel=tags]{max-height:100%!important;overflow:auto;grid-row:2}
 }

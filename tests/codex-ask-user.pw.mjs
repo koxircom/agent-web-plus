@@ -12,7 +12,7 @@ const meta={id:'01901234-5678-7000-8000-000000000001',status:'idle',cwd:'/fixtur
 const runtime=()=>new CodexRuntime('codex:'+meta.id,'fixture',{epoch:'fixture',sequence:1,rows:[],meta});
 let current=runtime(),fail=true;const posted=[],piInputs=[];
 const output=await build({entryPoints:[resolve('tests/codex-ask-user-fixture.tsx')],bundle:true,write:false,format:'iife',platform:'browser',alias:{'@':resolve('.')},define:{'process.env.NODE_ENV':'"production"'}});
-const css=await readFile('app/ask-user.css','utf8');
+const css=await readFile('app/ask-user.css','utf8')+await readFile('app/composer.css','utf8');
 const html=`<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><style>:root{--bg-panel:#202020;--bg-hover:#292929;--border:#454545;--text:#eeeeee;--text-muted:#bbbbbb;--text-dim:#aaaaaa;--accent:#8baaff}*{box-sizing:border-box}body{background:#171717;color:#eee;margin:0;font-family:system-ui}main{max-width:820px;margin:0 auto;padding:16px}h1{font-size:18px}main>textarea{background:#202020;color:#eee;margin-top:12px;padding:12px;width:100%;height:90px;border:1px solid #454545;border-radius:12px}${css}</style></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`;
 const server=createServer(async(req,res)=>{try{
  if(req.url==='/bundle.js'){res.setHeader('Content-Type','text/javascript');res.end(output.outputFiles[0].text);return;}
@@ -62,7 +62,7 @@ test('long question stays readable with reachable 44px actions in narrow, wide-t
  if(!browser)browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH});
  const question='手机可原位二次确认后真正删除 Codex 会话，队列保护、失败恢复、Pi 删除及安装包脱敏检查均通过。此次是否上线，并在执行端空闲后切换对应服务？';
  const metrics=[];
- for(const viewport of [{width:390,height:844},{width:980,height:720},{width:390,height:480}]){
+ for(const viewport of [{width:390,height:844},{width:768,height:900},{width:1440,height:900},{width:390,height:480}]){
   const context=await browser.newContext({viewport,hasTouch:true,isMobile:viewport.width<768,locale:'zh-CN'});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   for(const kind of ['codex','plain','pi']){

@@ -45,6 +45,8 @@ export interface QueuedMessageDetail {
 export interface QueueRowData {
   kind: "steer" | "follow-up";
   text: string;
+  token?: string | null;
+  requireToken?: boolean;
 }
 
 export const MAX_QUEUE_DETAIL_CACHE_ITEMS = 30;
@@ -229,6 +231,9 @@ export function matchQueueEntries(
     if (entry.kind !== expectedKind) return null;
     if ((entry.text || "").trim() !== (serverItem.text || "").trim()) return null;
     if (!serverItem.token || typeof serverItem.token !== "string") return null;
+    // When the rendered projection has an item identity, text/index alone is
+    // insufficient: two native items may have identical text and client IDs.
+    if ((entry.requireToken && !entry.token) || (entry.token && entry.token !== serverItem.token)) return null;
   }
 
   return [...steering, ...followUp];

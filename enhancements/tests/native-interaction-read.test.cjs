@@ -11,6 +11,7 @@ assert(from >= 0 && to > from);
 function fixture() {
   const requests = [];
   const ctx = {
+    Headers, URL, Request, window: { location: { href: 'http://localhost/' } },
     baseFetch: async (input, init) => { requests.push({ input, init }); return { live: true }; },
     isPluginEnabled: () => true,
     isPrimarySessionDetailUrl: () => false,
@@ -35,12 +36,11 @@ test('live interaction reads bypass an idle session cache and preserve cancellat
   }
   assert.equal(f.requests.length, 2);
 });
-test('ordinary idle-state reads keep their existing cache contract', async () => {
+test('agent reads do not substitute unrelated idle state for the server response', async () => {
   const f = fixture();
-  for (const url of ['/api/agent/session', '/api/agent/session?interactions=0']) {
-    assert.equal((await f.read(url, { cache: 'no-store' })).cached, true);
-  }
-  assert.equal(f.requests.length, 0);
+  assert.equal((await f.read('/api/agent/session')).live, true);
+  assert.equal((await f.read('/api/agent/session?interactions=0')).live, true);
+  assert.equal(f.requests.length, 2);
 });
 
 test('prompt receipts bypass idle-state substitution and preserve the original request', async () => {

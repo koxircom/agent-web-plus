@@ -36,6 +36,7 @@ interface Props {
   cwd: string;
   sessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   onOpenFile: (filePath: string, fileName: string, options?: OpenFileOptions) => void;
   refreshKey?: number;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
@@ -80,11 +81,12 @@ interface PendingConflict {
   nonReplaceable: string[];
 }
 
-async function fetchEntries(dirPath: string, sessionId?: string | null, executionEngine?: "pi" | "codex"): Promise<FileNode[]> {
+async function fetchEntries(dirPath: string, sessionId?: string | null, executionEngine?: "pi" | "codex", connectionId?: string | null): Promise<FileNode[]> {
   const encoded = encodeFilePathForApi(dirPath);
   const params = new URLSearchParams({ type: "list" });
   if (sessionId) params.set("sessionId", sessionId);
   if (executionEngine) params.set("engine", executionEngine);
+  if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
   const res = await fetch(`/api/files/${encoded}?${params.toString()}`);
   if (!res.ok) {
     let message = `Failed to load files (HTTP ${res.status})`;
@@ -107,10 +109,11 @@ async function fetchEntries(dirPath: string, sessionId?: string | null, executio
   }));
 }
 
-async function fetchGitStatus(cwd: string, sessionId?: string | null, executionEngine?: "pi" | "codex"): Promise<GitStatusResponse> {
+async function fetchGitStatus(cwd: string, sessionId?: string | null, executionEngine?: "pi" | "codex", connectionId?: string | null): Promise<GitStatusResponse> {
   const params = new URLSearchParams({ cwd });
   if (sessionId) params.set("sessionId", sessionId);
   if (executionEngine) params.set("engine", executionEngine);
+  if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
   const res = await fetch(`/api/git/status?${params.toString()}`);
   if (!res.ok) throw new Error(`Failed to load Git status (HTTP ${res.status})`);
   return res.json() as Promise<GitStatusResponse>;
@@ -164,6 +167,7 @@ function uploadFiles(
   onProgress: (progress: number) => void,
   sessionId?: string | null,
   executionEngine?: "pi" | "codex",
+  connectionId?: string | null,
 ): Promise<{ status: number; data: UploadResponse }> {
   return new Promise((resolve, reject) => {
     const formData = new FormData();
@@ -173,6 +177,7 @@ function uploadFiles(
     const params = new URLSearchParams({ type: "upload", conflict: strategy });
     if (sessionId) params.set("sessionId", sessionId);
     if (executionEngine) params.set("engine", executionEngine);
+    if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
     xhr.open("POST", `/api/files/${encodeFilePathForApi(targetDirectory)}?${params.toString()}`);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) {
@@ -228,6 +233,7 @@ function TreeNode({
   cwd,
   sessionId,
   executionEngine,
+  connectionId,
   onOpenFile,
   onAtMention,
   expandedPaths,
@@ -243,6 +249,7 @@ function TreeNode({
   cwd: string;
   sessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   onOpenFile: (filePath: string, fileName: string, options?: OpenFileOptions) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   expandedPaths: Set<string>;
@@ -263,6 +270,7 @@ function TreeNode({
   const downloadExtra = new URLSearchParams();
   if (sessionId) downloadExtra.set("sessionId", sessionId);
   if (executionEngine) downloadExtra.set("engine", executionEngine);
+  if (connectionId && connectionId !== "legacy") downloadExtra.set("connectionId", connectionId);
   const downloadExtraStr = downloadExtra.toString();
   const downloadHref = `/api/files/${encodeFilePathForApi(node.fullPath)}?type=download${downloadExtraStr ? `&${downloadExtraStr}` : ""}`;
   const [children, setChildren] = useState<FileNode[]>(node.children ?? []);
@@ -276,7 +284,7 @@ function TreeNode({
     const requestId = ++activeRequestRef.current;
     setLoading(true);
     try {
-      const entries = await fetchEntries(node.fullPath, sessionId, executionEngine);
+      const entries = await fetchEntries(node.fullPath, sessionId, executionEngine, connectionId);
       if (activeRequestRef.current === requestId) {
         setChildren(entries);
         setLoaded(true);
@@ -288,7 +296,7 @@ function TreeNode({
         setLoading(false);
       }
     }
-  }, [executionEngine, loaded, node.fullPath, sessionId]);
+  }, [executionEngine, connectionId, loaded, node.fullPath, sessionId]);
 
   useEffect(() => {
     return () => {
@@ -310,14 +318,15 @@ function TreeNode({
       onToggleExpanded(node.fullPath, next);
       if (next && !loaded) loadChildren();
     } else {
-      onOpenFile(node.fullPath, node.name, { sourceSessionId: sessionId, executionEngine, cwd });
+      onOpenFile(node.fullPath, node.name, { sourceSessionId: sessionId, executionEngine, connectionId, cwd });
     }
-  }, [cwd, executionEngine, node.isDir, node.fullPath, node.name, loaded, open, loadChildren, onOpenFile, onToggleExpanded, sessionId]);
+  }, [cwd, executionEngine, connectionId, node.isDir, node.fullPath, node.name, loaded, open, loadChildren, onOpenFile, onToggleExpanded, sessionId]);
 
   return (
     <div>
       <div
         onClick={handleClick}
+        data-file-open={node.isDir ? undefined : "true"}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         style={{
@@ -471,6 +480,7 @@ function TreeNode({
               cwd={cwd}
               sessionId={sessionId}
               executionEngine={executionEngine}
+              connectionId={connectionId}
               onOpenFile={onOpenFile}
               onAtMention={onAtMention}
               expandedPaths={expandedPaths}
@@ -498,6 +508,7 @@ type OpenFileOptions = {
   modeHint?: "diff";
   page?: number;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   cwd?: string;
 };
 
@@ -508,6 +519,7 @@ function ChangeRow({
   cwd,
   sessionId,
   executionEngine,
+  connectionId,
   onOpenFile,
   onAtMention,
   t,
@@ -516,6 +528,7 @@ function ChangeRow({
   cwd: string;
   sessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   onOpenFile: OpenFileHandler;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   t: Translate;
@@ -529,7 +542,8 @@ function ChangeRow({
   const baseName = lastSlash >= 0 ? rel.slice(lastSlash + 1) : rel;
   return (
     <div
-      onClick={() => onOpenFile(status.filePath, name, { modeHint: "diff", sourceSessionId: sessionId, executionEngine, cwd })}
+      onClick={() => onOpenFile(status.filePath, name, { modeHint: "diff", sourceSessionId: sessionId, executionEngine, connectionId, cwd })}
+      data-file-open="true"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       title={status.filePath}
@@ -628,6 +642,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   cwd,
   sessionId,
   executionEngine,
+  connectionId,
   onOpenFile,
   refreshKey,
   onAtMention,
@@ -660,7 +675,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const searchInputRef = useRef<HTMLInputElement>(null);
   const prevScopeRef = useRef<{ key: string } | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
-  const scopeKey = `${executionEngine ?? "pi"}:${sessionId ?? ""}:${cwd}`;
+  const scopeKey = `${executionEngine ?? "pi"}:${connectionId ?? ""}:${sessionId ?? ""}:${cwd}`;
   const refreshToken = `${refreshKey ?? 0}:${treeRefreshKey}:${scopeKey}`;
   const uploadBusy = uploadPhase !== "idle";
   const hasSearchQuery = searchQuery.trim().length > 0;
@@ -684,6 +699,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       const searchExtra = new URLSearchParams();
       if (sessionId) searchExtra.set("sessionId", sessionId);
       if (executionEngine) searchExtra.set("engine", executionEngine);
+      if (connectionId && connectionId !== "legacy") searchExtra.set("connectionId", connectionId);
       const searchExtraStr = searchExtra.toString();
       fetch(`/api/file-index?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(query)}${searchExtraStr ? `&${searchExtraStr}` : ""}`, { signal: controller.signal })
         .then((response) => response.ok ? response.json() as Promise<{ matches?: FileIndexEntry[] }> : Promise.reject(new Error("Search failed")))
@@ -701,7 +717,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [cwd, executionEngine, fileSearchOpen, searchQuery, sessionId]);
+  }, [cwd, executionEngine, connectionId, fileSearchOpen, searchQuery, sessionId]);
 
   // Focus the search input whenever the search panel opens.
   useEffect(() => {
@@ -797,7 +813,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     try {
       const { status, data } = await uploadFiles(cwd, files, strategy, (progress) => {
         if (prevScopeRef.current === owner) setUploadProgress(progress);
-      }, sessionId, executionEngine);
+      }, sessionId, executionEngine, connectionId);
       if (prevScopeRef.current !== owner) return;
       if (status === 409 && data.conflicts?.length) {
         setPendingConflict({
@@ -819,7 +835,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     } finally {
       if (prevScopeRef.current === owner) setUploadPhase("idle");
     }
-  }, [applyUploadResult, cwd, executionEngine, scopeKey, sessionId]);
+  }, [applyUploadResult, cwd, executionEngine, connectionId, scopeKey, sessionId]);
 
   const prepareUpload = useCallback(async (files: File[]) => {
     const owner = prevScopeRef.current;
@@ -835,6 +851,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       const params = new URLSearchParams({ type: "upload-check" });
       if (sessionId) params.set("sessionId", sessionId);
       if (executionEngine) params.set("engine", executionEngine);
+      if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
       const res = await fetch(
         `/api/files/${encodeFilePathForApi(cwd)}?${params.toString()}`,
         {
@@ -864,7 +881,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     } finally {
       if (prevScopeRef.current === owner) setUploadPhase("idle");
     }
-  }, [cwd, executionEngine, performUpload, scopeKey, sessionId, uploadBusy]);
+  }, [cwd, executionEngine, connectionId, performUpload, scopeKey, sessionId, uploadBusy]);
 
   const handleUploadInput = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -904,16 +921,16 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     setLoading(scopeChanged);
     setError(null);
     let cancelled = false;
-    fetchEntries(cwd, sessionId, executionEngine)
+    fetchEntries(cwd, sessionId, executionEngine, connectionId)
       .then((entries) => { if (!cancelled) setRoots(entries); })
       .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [cwd, executionEngine, refreshKey, scopeKey, sessionId, treeRefreshKey]);
+  }, [cwd, executionEngine, connectionId, refreshKey, scopeKey, sessionId, treeRefreshKey]);
 
   useEffect(() => {
     let cancelled = false;
-    fetchGitStatus(cwd, sessionId, executionEngine)
+    fetchGitStatus(cwd, sessionId, executionEngine, connectionId)
       .then((status) => {
         if (!cancelled) {
           setGitFiles(status.isGitRepository ? status.files : []);
@@ -929,7 +946,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         }
       });
     return () => { cancelled = true; };
-  }, [cwd, executionEngine, refreshKey, sessionId, treeRefreshKey]);
+  }, [cwd, executionEngine, connectionId, refreshKey, sessionId, treeRefreshKey]);
 
   useEffect(() => {
     onChangesCountChange?.(gitFiles.length);
@@ -1111,6 +1128,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                     cwd={cwd}
                     sessionId={sessionId}
                     executionEngine={executionEngine}
+                    connectionId={connectionId}
                     onOpenFile={onOpenFile}
                     onAtMention={onAtMention}
                     expandedPaths={searchExpanded}
@@ -1157,6 +1175,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               cwd={cwd}
               sessionId={sessionId}
               executionEngine={executionEngine}
+              connectionId={connectionId}
               onOpenFile={onOpenFile}
               onAtMention={onAtMention}
               t={t}
@@ -1180,6 +1199,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 cwd={cwd}
                 sessionId={sessionId}
                 executionEngine={executionEngine}
+                connectionId={connectionId}
                 onOpenFile={onOpenFile}
                 onAtMention={onAtMention}
                 expandedPaths={expandedPaths}

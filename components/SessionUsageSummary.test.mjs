@@ -16,3 +16,11 @@ test('shared details adapt columns to actual panel width instead of a desktop mi
  assert.match(s,/repeat\(auto-fit, minmax\(min\(100%, 240px\), 1fr\)\)/);
  assert.doesNotMatch(s,/minmax\(360px, 1\.7fr\)/);
 });
+
+test('explains unavailable historical context without confusing cumulative tokens and keeps a known window',()=>{
+ const reason='历史会话没有保存当时的上下文占用；累计 Token 是全会话总量，不能还原当时占用。';
+ const html=render({usage:{tokens:usage.tokens,contextUsage:null},contextUsageUnavailableReason:reason});
+ assert.match(html,/上下文 不可获取/);assert.match(html,/历史会话没有保存/);assert.match(html,/Token 1M/);
+ const partial=render({usage:{tokens:usage.tokens,contextUsage:{tokens:null,contextWindow:500000,percent:null}},contextUsageUnavailableReason:reason});
+ assert.match(partial,/500k/);assert.match(partial,/历史会话没有保存/);
+});

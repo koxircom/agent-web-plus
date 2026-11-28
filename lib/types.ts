@@ -84,6 +84,8 @@ export interface AssistantMessage {
   stopReason?: string;
   errorMessage?: string;
   timestamp?: number;
+  /** Persisted assistant entry completion time, populated by session history. */
+  completedAt?: number | string;
   usage?: AgentUsage;
 }
 
@@ -395,6 +397,8 @@ export interface SessionInfo {
   name?: string;
   created: string;
   modified: string;
+  /** Native metadata update clock; display only, never sidebar ordering. */
+  nativeUpdatedAt?: string;
   messageCount: number;
   firstMessage: string;
   /** True while the sidebar has only header/stat metadata for this session. */
@@ -419,6 +423,8 @@ export interface SessionInfo {
    *  Unlike projectRoot, Windows keys are case- and separator-insensitive.
    *  Internal only: use projectRoot/cwd for display and filesystem operations. */
   projectKey?: string;
+  /** Connection-scoped Codex workspace key; presentation only, not file authorization. */
+  codexWorkspaceKey?: string;
   /** Current git branch for any git repo (undefined for non-git or detached HEAD) */
   branch?: string;
   /** True when cwd is a linked git worktree (not the main checkout) */
@@ -430,6 +436,7 @@ export interface SessionInfo {
   submissionPending?: boolean;
   pinned?: boolean;
   archived?: boolean;
+  unread?: boolean;
   titleNaming?: { status: "failed"; message: string } | null;
   nativeMetadata?: {
     desktopShared: boolean;

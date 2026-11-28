@@ -1,0 +1,11 @@
+const test=require('node:test'),assert=require('node:assert/strict');const {classifySession,observeSession}=require('./activity-snapshot.cjs');
+const idle={running:false,runtimeAlive:true,state:{isStreaming:false,isPromptRunning:false,isCompacting:false,isBashRunning:false}};
+const snap=data=>({status:200,observedAt:1000,data});
+test('resident runtime is idle, not a task',()=>assert.equal(classifySession(snap(idle),1000).activity,'idle'));
+test('all four active phases are tasks',()=>{for(const key of Object.keys(idle.state)){assert.equal(classifySession(snap({...idle,running:true,state:{...idle.state,[key]:true}}),1000).activity,'running')}});
+test('old running snapshot becomes unknown, never a current task',()=>assert.equal(classifySession(snap({...idle,running:true,state:{...idle.state,isStreaming:true}}),7000).activity,'unknown'));
+test('contradictory flags are unknown',()=>assert.equal(classifySession(snap({...idle,running:true}),1000).activity,'unknown'));
+test('unavailable or malformed state is unknown',()=>{for(const x of [{status:500,observedAt:1000},{status:200,observedAt:1000,data:{}},snap({...idle,state:{}})])assert.equal(classifySession(x,1000).activity,'unknown')});
+test('old taskTiming and unconfirmed receipt cannot create activity',()=>assert.equal(classifySession(snap({...idle,state:{...idle.state,taskTiming:{startedAt:1},receipt:'unconfirmed'}}),1000).activity,'idle'));
+test('read is GET with no-store and redacts private data',async()=>{let opts;const out=await observeSession({baseUrl:'http://localhost',sessionId:'isolated',headers:{},now:()=>1000,fetchImpl:async(u,o)=>{opts=o;return {status:200,json:async()=>({...idle,secret:'never',state:{...idle.state,systemPrompt:'private'}})}}});assert.equal(opts.method,undefined);assert.equal(opts.cache,'no-store');assert.equal(opts.redirect,'error');assert.equal(out.scope,'one-session-only');assert.equal(JSON.stringify(out).includes('private'),false);assert.equal(out.classification.activity,'idle')});
+test('failed read is unknown',async()=>assert.equal((await observeSession({baseUrl:'http://localhost',sessionId:'x',headers:{},fetchImpl:async()=>{throw Error('secret')}})).classification.activity,'unknown'));

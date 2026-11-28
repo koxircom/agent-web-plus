@@ -28,6 +28,34 @@ test("scrolling keeps the focused session and the viewport mounted without expan
   assert.ok(!blurred.includes(0));
 });
 
+test("keeps the open menu row mounted after focus leaves and the list scrolls away", () => {
+  const scrollTop = 10000;
+  const viewportHeight = 335;
+  const before = getSessionListIndices(2000, scrollTop, viewportHeight);
+  const retained = getSessionListIndices(2000, scrollTop, viewportHeight, -1, undefined, [0]);
+  assert.ok(!before.includes(0));
+  assert.ok(retained.includes(0));
+  assert.equal(new Set(retained).size, retained.length);
+  assert.deepEqual(retained, [...retained].sort((a, b) => a - b));
+  assert.match(source, /const \[openMenuSessionId, setOpenMenuSessionId\]/);
+  assert.match(source, /onMenuSessionChange\?\.\(session\.id, true\)/);
+  assert.match(sessionItemSource, /onMenuSessionChange\?\.\(session\.id, false\)/);
+  assert.match(sessionItemSource, /menuPoint && openMenuSessionId === session\.id && <SessionRowMenu/);
+  assert.match(source, /previousSelectedSessionIdForMenuRef/);
+  assert.match(source, /if \(!rowIsVisible\) setOpenMenuSessionId\(null\)/);
+});
+
+test("unread bridge updates synchronous readback before scheduling React state", () => {
+  const bridgeStart = source.indexOf("setUnreadSession: (sessionId: string, isUnread: boolean) => {");
+  const bridgeEnd = source.indexOf("isSessionUnread:", bridgeStart);
+  const bridge = source.slice(bridgeStart, bridgeEnd);
+  const refSync = bridge.indexOf("sidebarBridgeStateRef.current.unreadSessionIds = next;");
+  const reactUpdate = bridge.indexOf("setUnreadSessionIds((prev) => {");
+  assert.ok(bridgeStart >= 0 && bridgeEnd > bridgeStart);
+  assert.ok(refSync >= 0 && reactUpdate > refSync);
+  assert.match(bridge, /const next = new Set\(sidebarBridgeStateRef\.current\.unreadSessionIds\)/);
+});
+
 test("session windows stay valid after a project shrinks and before the viewport is measured", () => {
   assert.deepEqual(getSessionListIndices(5, 80000, 335, 1999), [0, 1, 2, 3, 4]);
   assert.deepEqual(getSessionListIndices(0, 80000, 335, 1999), []);
@@ -61,9 +89,11 @@ test("does not register row-level session deletion shortcuts", () => {
   assert.doesNotMatch(sessionItemSource, /tabIndex=\{0\}/);
 });
 
-test("polls running sessions only while the tab is visible", () => {
+test("polls running sessions with a slower background interval", () => {
   assert.doesNotMatch(source, /new EventSource\("\/api\/agent\/running\/events"\)/);
-  assert.ok(source.includes("fetch(`/api/agent/running?engine=${executionEngine}`"));
+  assert.match(source, /fetch\(runningUrl,\s*\{/);
+  assert.match(source, /const BACKGROUND_STATUS_POLL_MS = 8000/);
+  assert.match(source, /document\.visibilityState === "visible" \? RUNNING_SESSIONS_POLL_MS : BACKGROUND_STATUS_POLL_MS/);
   assert.match(source, /document\.visibilityState !== "visible"/);
   assert.match(source, /document\.addEventListener\("visibilitychange", onVisibilityChange\)/);
 });
@@ -115,7 +145,7 @@ test("shows the interrupted state on the exact session row", () => {
 test("formats session timestamps with the active locale", () => {
   assert.match(source, /import \{ formatRelativeTime \} from "@\/lib\/i18n\/format"/);
   assert.match(sessionItemSource, /const \{ locale, t \} = useI18n\(\)/);
-  assert.match(sessionItemSource, /formatRelativeTime\(session\.modified, locale, initialRenderTime\)/);
+  assert.match(sessionItemSource, /formatRelativeTime\(session\.nativeUpdatedAt \?\? session\.modified, locale, initialRenderTime\)/);
 });
 
 test("does not persist an unchanged fallback title ending in whitespace", () => {
@@ -125,8 +155,10 @@ test("does not persist an unchanged fallback title ending in whitespace", () => 
   );
 });
 
-test("offers the downstream context-menu hook only on a normal session row", () => {
-  assert.match(sessionItemSource, /const openContextMenu[\s\S]*?dispatchSessionRowContextMenu\(\{/);
+test("native React owns touch and desktop row menus without an injected menu event", () => {
+  assert.match(sessionItemSource, /const openContextMenu[\s\S]*?setMenuPoint\(/);
+  assert.match(sessionItemSource, /<SessionRowMenu/);
+  assert.doesNotMatch(sessionItemSource, /dispatchSessionRowContextMenu|data-pi-native-session-pin/);
   assert.match(
     sessionItemSource,
     /onContextMenu=\{renaming \? undefined : handleContextMenu\}/,
@@ -154,18 +186,34 @@ test("does not expose disk-backed actions for transient sessions", () => {
 test("Odoo addon session rows keep batch checkboxes beside the content flow", () => {
   const rowLayout = enhancementStyles.match(/\.pi-enh-session-row-host\[data-pi-enh-has-odoo-addons="true"\]\s*\{([^}]*)\}/)?.[1] ?? "";
   const addonLayout = enhancementStyles.match(/^[ \t]*\.pi-enh-session-odoo-addons[ \t]*\{([^}]*)\}/m)?.[1] ?? "";
-  const mainContent = sessionItemSource.match(/<div style=\{\{ flex: 1, minWidth: 0 \}\}>([\s\S]*?)<\/div>\s*\{\s*\/\* Collapse toggle/)?.[1] ?? "";
+  const mainContent = sessionItemSource.match(/<div style=\{\{ flex: 1, minWidth: 0 \}\}>([\s\S]*?)\{menuPoint && openMenuSessionId === session\.id && <SessionRowMenu/)?.[1] ?? "";
 
-  assert.match(rowLayout, /display:\s*flex\s*!important/);
-  assert.doesNotMatch(rowLayout, /grid-template-columns|grid-row|grid-column/);
+  assert.equal(rowLayout, "", "no legacy Odoo row override may compete with native flex layout");
+  assert.match(sessionItemSource, /data-pi-native-session-odoo-addons="true"/);
+  assert.match(sessionItemSource, /display: "flex"/);
   assert.match(addonLayout, /width:\s*100%/);
   assert.match(source, /<div style=\{\{ flex: 1, minWidth: 0 \}\}>/);
   assert.match(mainContent, /<div className="pi-enh-session-odoo-addons">/);
 });
 
 test("hides subagent rows and aggregates their state into the main session row", () => {
-  assert.match(source, /const sessionFamilies = useMemo\(\s*\(\) => processEnhancementSessionGroups\(listSessionFamilies\(filteredSessions\)\)/);
-  assert.match(source, /familySessions\.some\(\(session\) => session\.id === selectedSessionId\)/);
-  assert.match(source, /familySessions\.some\(\(session\) => runningSessionIds\.has\(session\.id\)\)/);
+  assert.match(source, /processEnhancementSessionGroups\(listSessionFamilies\(filteredSessions\)\)/);
+  assert.match(source, /groupWorkgroupSidebarFamilies\(sorted, workgroups, collapsedWorkgroups\)/);
+  assert.match(source, /familySessions, \.\.\.hiddenMembers\]\.some\(\(session\) => session\.id === selectedSessionId\)/);
+  assert.match(source, /familySessions, \.\.\.hiddenMembers\]\.some\(\(session\) => runningSessionIds\.has\(session\.id\)\)/);
+  assert.match(source, /const childSessions = \[child\.root, \.\.\.child\.subagents\]/);
   assert.doesNotMatch(source, /function SessionTreeItem/);
 });
+
+test("removes disabled worktree placeholder guide while preserving interactive switcher and state", () => {
+  assert.doesNotMatch(source, /inactiveWorktreeSelector/);
+  assert.doesNotMatch(source, /worktreeGuide/);
+  assert.doesNotMatch(source, /worktreeLoadingCwd/);
+  assert.doesNotMatch(source, /sidebar\.openRepoRoot/);
+  assert.doesNotMatch(source, /sidebar\.gitRepoRootOnly/);
+  assert.match(source, /const showWorktreeSwitcher = Boolean\(/);
+  assert.match(source, /const \[worktreeState, setWorktreeState\] = useState<WorktreeState \| null>\(null\);/);
+  assert.match(source, /fetch\(`\/api\/worktrees\?cwd=\$\{encodeURIComponent\(selectedCwd\)\}&engine=\$\{executionEngine\}`\)/);
+  assert.match(source, /!sessionSearchOpen && showWorktreeSwitcher && \(\(\) => \{/);
+});
+

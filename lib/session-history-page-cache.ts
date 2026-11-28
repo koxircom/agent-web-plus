@@ -4,6 +4,9 @@ export const HISTORY_CACHE_PROTOCOL_HEADER = "X-Pi-History-Cache-Protocol";
 export const HISTORY_FINGERPRINT_HEADER = "X-Pi-History-Fingerprint";
 export const HISTORY_CACHE_PROTOCOL_VERSION = "1";
 export const HISTORY_CACHE_SCOPE = "pi-history-page-cache:v1:";
+// Page bodies produced by the legacy fetch wrapper can be partially filtered.
+// Isolate them from pages committed by the native history owner.
+const HISTORY_PAGE_KEY_VERSION = "native-v2";
 
 export const MAX_PAGE_BYTES = 16 * 1024 * 1024; // 16 MiB per page; real long-history pages exceed 2 MiB
 export const MAX_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MiB total budget
@@ -56,6 +59,7 @@ export function buildHistoryPageCacheKey(params: HistoryPageCacheParams): string
   return JSON.stringify([
     "pi-history-page-cache",
     `v${HISTORY_CACHE_PROTOCOL_VERSION}`,
+    HISTORY_PAGE_KEY_VERSION,
     sid,
     leaf,
     before,

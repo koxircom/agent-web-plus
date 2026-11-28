@@ -28,8 +28,8 @@ export interface ConnectionDiagnostic {
   errorCode?: string;
 }
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const SESSION = /^(?:codex:)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const ROUTE_WORDS = new Set(["api", "agent", "running", "sessions", "context", "state", "events", "changes", "activity", "projects", "auth", "login", "messages", "history", "metadata", "settings", "health", "diagnostics", "connections", "entries", "turns", "hosts", "local", "queue", "models", "workspace", "workspaces", "files", "usage", "list", "read"]);
+const SESSION = /^(?:(?:codex:)?|codex:cc_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const ROUTE_WORDS = new Set(["api", "agent", "running", "sessions", "context", "state", "events", "changes", "activity", "projects", "auth", "login", "messages", "history", "timeline", "detail", "metadata", "settings", "health", "diagnostics", "connections", "entries", "turns", "hosts", "local", "queue", "models", "workspace", "workspaces", "files", "usage", "list", "read"]);
 const ERROR_NAMES = new Set(["Error", "TypeError", "SyntaxError", "AbortError", "TimeoutError", "CodexBridgeError", "HistoryPageHttpError"]);
 const ERROR_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET", "codex_timeout", "codex_connection_required", "codex_session_refresh"]);
 export function safeTraceId(value: unknown): string | undefined { return typeof value === "string" && UUID.test(value) ? value : undefined; }

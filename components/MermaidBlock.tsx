@@ -1,12 +1,13 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import PrismAsyncLight from "react-syntax-highlighter/dist/esm/prism-async-light";
 import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
 import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
+import { NativeCodeScanGuardContext, useNativeCodeScanGuard } from "@/hooks/useNativeCodeScanGuard";
 
 interface MermaidBlockProps {
   code: string;
@@ -276,7 +277,6 @@ interface CodeBlockProps {
  * every chunk, which is the single most expensive part of streamed rendering.
  */
 export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isStreaming }: CodeBlockProps) {
-  const { isDark } = useTheme();
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
@@ -301,8 +301,22 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
           </button>
         </div>
       </div>
-      {isStreaming ? (
-        <pre
+      <CodeBody code={code} lang={lang} isStreaming={isStreaming} />
+    </div>
+  );
+});
+
+export function NativeCodePre(props: React.ComponentProps<"pre">) {
+  const scanGuard = useContext(NativeCodeScanGuardContext);
+  return <pre {...props} {...scanGuard} />;
+}
+
+/** The native code body is also reused by SVG's React-owned source tab. */
+export const CodeBody = memo(function CodeBody({ code, lang, isStreaming }: Pick<CodeBlockProps, "code" | "lang" | "isStreaming">) {
+  const { isDark } = useTheme();
+  const scanGuard = useNativeCodeScanGuard();
+  return <NativeCodeScanGuardContext.Provider value={scanGuard}>{isStreaming ? (
+        <NativeCodePre
           style={{
             margin: 0,
             padding: "11px 13px",
@@ -312,10 +326,11 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
             background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
           }}
         >
-          <code style={{ fontFamily: "var(--font-mono)" }}>{code}</code>
-        </pre>
+          <code {...scanGuard} style={{ fontFamily: "var(--font-mono)" }}>{code}</code>
+        </NativeCodePre>
       ) : (
         <PrismAsyncLight
+          PreTag={NativeCodePre}
           language={lang || "text"}
           style={isDark ? vscDarkPlus : vs}
           showLineNumbers
@@ -328,11 +343,9 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
             borderRadius: 0,
             background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
           }}
-          codeTagProps={{ style: { fontFamily: "var(--font-mono)" } }}
+          codeTagProps={{ ...scanGuard, style: { fontFamily: "var(--font-mono)" } }}
         >
           {code}
         </PrismAsyncLight>
-      )}
-    </div>
-  );
+      )}</NativeCodeScanGuardContext.Provider>;
 });

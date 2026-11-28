@@ -17,56 +17,63 @@ export type EnhancementPluginMetadataMap = Record<string, EnhancementPluginMetad
 export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   "stop-fast-response": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
   },
+  "user-message-reconcile": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
   "general-settings-dashboard": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
   },
   "model-generation-speed": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "task-insights",
     "moduleDefaultEnabled": true
   },
   "turn-duration": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "task-insights",
     "moduleDefaultEnabled": true
   },
   "turn-number-indicator": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "task-insights",
     "moduleDefaultEnabled": true
   },
   "task-tool-auto-collapse": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
   },
   "tool-card-layout-stability": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
   },
   "subagent-dispatch-cards": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
@@ -80,7 +87,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "history-scroll-stability": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
@@ -94,7 +101,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "session-virtual-scroll": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
@@ -115,7 +122,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "live-stopwatch": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "task-insights",
     "moduleDefaultEnabled": true
@@ -136,14 +143,14 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "settings-tab-shortcuts": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   },
   "context-menu": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
@@ -164,28 +171,28 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "chat-scrollbar": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
   },
   "native-message-font": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
   },
   "turn-usage-total": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "task-insights",
     "moduleDefaultEnabled": true
   },
   "minimap-full-nav": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
@@ -206,21 +213,21 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "composer-clean-placeholder": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
   },
   "ask-user-web-native": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "ask-user-experience",
     "moduleDefaultEnabled": true
   },
   "project-status-indicator": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "background-attention",
     "moduleDefaultEnabled": true
@@ -242,7 +249,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   "ask-user-batch-prototype": {
     "defaultEnabled": false,
     "alwaysOn": false,
-    "alwaysOff": true,
+    "alwaysOff": false,
     "moduleId": "ask-user-experience",
     "moduleDefaultEnabled": true
   },
@@ -262,14 +269,14 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "scroll-to-bottom": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
   },
   "local-path-launcher": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
@@ -283,7 +290,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "session-history-order-guard": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
@@ -297,7 +304,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "usage-cost-dashboard": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "task-insights",
     "moduleDefaultEnabled": true
@@ -311,21 +318,21 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "code-block-scan-guard": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "safety-performance",
     "moduleDefaultEnabled": true
   },
   "session-pin-archive": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   },
   "session-section-headers": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
@@ -338,13 +345,6 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "moduleDefaultEnabled": true
   },
   "session-item-compact": {
-    "defaultEnabled": true,
-    "alwaysOn": true,
-    "alwaysOff": false,
-    "moduleId": "session-sidebar",
-    "moduleDefaultEnabled": true
-  },
-  "session-color": {
     "defaultEnabled": true,
     "alwaysOn": false,
     "alwaysOff": false,
@@ -367,7 +367,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "session-dblclick-rename": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
@@ -381,7 +381,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "composer-file-paste": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
@@ -395,7 +395,7 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "session-search-project-folding": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
@@ -407,44 +407,37 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   },
-  "collapsed-sidebar-session-title": {
-    "defaultEnabled": true,
-    "alwaysOn": true,
-    "alwaysOff": false,
-    "moduleId": "session-sidebar",
-    "moduleDefaultEnabled": true
-  },
   "composer-image-zoom": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
   },
   "codex-composer-layout": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
   },
   "composer-model-reasoning-pill": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
   },
   "running-model-switch": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
   },
   "composer-queue-panel": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "composer-workflow",
     "moduleDefaultEnabled": true
@@ -493,21 +486,21 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "image-dblclick-preview": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "conversation-navigation",
     "moduleDefaultEnabled": true
   },
   "session-panel-binding": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
   },
   "file-panel-overlay-guard": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
@@ -521,49 +514,49 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
   },
   "streaming-thinking-guard": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "safety-performance",
     "moduleDefaultEnabled": true
   },
   "notification-center": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "notification-management",
     "moduleDefaultEnabled": true
   },
   "obsidian-markdown-viewer": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
   },
   "excel-sheet-preview": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
   },
   "workspace-picker-hover": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
   },
   "session-batch-actions": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   },
   "pi-agent-update-notice": {
     "defaultEnabled": true,
-    "alwaysOn": true,
+    "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "task-insights",
     "moduleDefaultEnabled": true
@@ -573,6 +566,13 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "alwaysOn": false,
     "alwaysOff": false,
     "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "collapsed-sidebar-session-title": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   }
 };

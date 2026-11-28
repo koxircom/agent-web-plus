@@ -6,11 +6,73 @@ export interface EnhancementTagDefinition {
   updatedAt?: string | number;
 }
 
+/** 正规标签精确名称为「被控 ${groupCode}${workerIndex}」，不使用裸编号。 */
+export interface WorkgroupWorkerRecord {
+  sessionId: string;
+  tagId: string;
+  workerIndex: number;
+  name?: string;
+  assignedAt?: string | number;
+}
+
+/** 关系权威；主控正规标签精确名称为「主控 ${groupCode}」。 */
+export interface WorkgroupRecord {
+  id?: string;
+  groupId: string;
+  groupCode: string;
+  masterSessionId: string;
+  masterTagId: string;
+  rootTagId: string;
+  nextWorkerIndex: number;
+  createdAt?: string | number;
+  updatedAt?: string | number;
+  workers: WorkgroupWorkerRecord[];
+}
+
+export interface WorkgroupMasterAssignOperation {
+  opId: string;
+  type: 'workgroup_master_assign';
+  timestamp?: string | number;
+  sessionId: string;
+  tagId?: string;
+  color?: string;
+}
+
+export interface WorkgroupWorkerAssignOperation {
+  opId: string;
+  type: 'workgroup_worker_assign';
+  timestamp?: string | number;
+  groupId?: string;
+  masterSessionId?: string;
+  sessionId?: string;
+  workerSessionId?: string;
+  tagId?: string;
+  color?: string;
+}
+
+export interface WorkgroupAdoptWorkerItem {
+  sessionId: string;
+  tagId: string;
+}
+
+export interface WorkgroupAdoptOperation {
+  opId: string;
+  type: 'workgroup_adopt';
+  timestamp?: string | number;
+  rootTagId: string;
+  workers: WorkgroupAdoptWorkerItem[];
+  groupId?: string;
+  masterSessionId?: string;
+}
+
 export interface EnhancementDurableState {
   sessionTagsDefinitions: EnhancementTagDefinition[];
   sessionTagMappings: Record<string, unknown>;
   sessionColors: Record<string, string>;
   enhancementSettingsByClient: Record<string, Record<string, string>>;
+  workgroups?: Record<string, WorkgroupRecord>;
+  /** journal 内的 opId → SHA-256 规范化 workgroup 请求指纹；不承诺跨文件 exactly-once。 */
+  workgroupOperationFingerprints?: Record<string, string>;
 }
 
 export interface EnhancementStateReadResult {

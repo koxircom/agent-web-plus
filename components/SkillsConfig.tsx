@@ -12,6 +12,7 @@ import type {
   ProjectTrustStatus,
 } from "@/lib/api-types";
 import { displayPathWithin, shortenPath } from "@/lib/display-path";
+import { formatWorkspaceConfigError } from "@/lib/workspace-error-message";
 import {
   getLastSettingsSelection,
   setLastSettingsSelection,
@@ -137,7 +138,7 @@ function SkillDetail({
         <ConfigDetailHeader>
           <ConfigDetailHeaderInfo>
             <ConfigScopeTag scope={label}>{scopeLabel(label, t)}</ConfigScopeTag>
-            <span className="config-detail-path">
+            <span className="config-detail-path" title={skill.filePath}>
               {label === "project" ? displayPathWithin(skill.filePath, cwd) : shortenPath(skill.filePath)}
             </span>
           </ConfigDetailHeaderInfo>
@@ -569,7 +570,7 @@ export function SkillsConfig({
       });
       return list;
     } catch (e) {
-      setError(String(e));
+      setError(formatWorkspaceConfigError(e));
       return [];
     } finally {
       setLoading(false);

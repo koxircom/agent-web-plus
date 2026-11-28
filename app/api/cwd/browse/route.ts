@@ -17,16 +17,20 @@ import {
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const requested = url.searchParams.get("engine");
-  const engine = requested === "pi" || requested === "codex" ? requested : (await readExecutionEngineSettings()).defaultEngine;
+  const rawConnectionId = url.searchParams.get("connectionId");
+  if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+  const connectionId = rawConnectionId || undefined;
+  if (connectionId && requested === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
+  const engine = connectionId ? "codex" : requested === "pi" || requested === "codex" ? requested : (await readExecutionEngineSettings()).defaultEngine;
   if (engine === "codex") {
     const rawPath = url.searchParams.get("path");
     if (!rawPath || rawPath === "/") {
-      const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects();
+      const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
       return Response.json(projectCodexDirectories(projects, "/"));
     }
     try {
       const { browseCodexDirectories } = await import("@/lib/execution-engines/codex-workspaces");
-      const result = await browseCodexDirectories(rawPath);
+      const result = await browseCodexDirectories(rawPath, connectionId);
       return Response.json(result);
     } catch (error) {
       const status = typeof (error as { status?: number })?.status === "number" ? (error as { status: number }).status : 500;
@@ -75,8 +79,12 @@ export async function GET(request: NextRequest) {
 // POST /api/cwd/browse  body: { path: string, name: string }
 // Creates one direct child of the currently browsed directory.
 export async function POST(request: Request) {
-  const requested = new URL(request.url).searchParams.get("engine");
-  const engine = requested === "pi" || requested === "codex" ? requested : (await readExecutionEngineSettings()).defaultEngine;
+  const params = new URL(request.url).searchParams;
+  const requested = params.get("engine");
+  const connectionId = params.get("connectionId");
+  if (connectionId !== null && !connectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+  if (connectionId && requested === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
+  const engine = connectionId ? "codex" : requested === "pi" || requested === "codex" ? requested : (await readExecutionEngineSettings()).defaultEngine;
   if (engine === "codex") {
     return Response.json({ error: "远程工作区由 Codex 服务管理，请先在执行端配置目录" }, { status: 409 });
   }

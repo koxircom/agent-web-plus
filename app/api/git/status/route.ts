@@ -2,7 +2,7 @@ import fs from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import { getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
 import { getGitStatus } from "@/lib/git-changes";
-import { codexGitStatus, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
+import { codexGitStatus, codexWorkspaceErrorStatus, resolveCodexWorkspaceConnectionId, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
 
 export async function GET(request: NextRequest) {
   try {
@@ -13,8 +13,11 @@ export async function GET(request: NextRequest) {
 
     const sessionId = request.nextUrl.searchParams.get("sessionId");
     const requestedEngine = request.nextUrl.searchParams.get("engine") ?? request.nextUrl.searchParams.get("executionEngine");
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine)) {
-      return NextResponse.json(await codexGitStatus(cwd));
+    const rawConnectionId = request.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      return NextResponse.json(await codexGitStatus(cwd, connectionId || undefined, sessionId));
     }
 
     const allowedRoots = await getAllowedFileRoots();
@@ -39,6 +42,10 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (error instanceof RangeError) {
       return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    const codexStatus = codexWorkspaceErrorStatus(error);
+    if (codexStatus !== undefined) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: codexStatus });
     }
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }

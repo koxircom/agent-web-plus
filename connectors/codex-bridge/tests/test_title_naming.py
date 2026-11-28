@@ -1,11 +1,14 @@
 import json
 import tempfile
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from bridge.clients.codex.title_naming import read_status, project_status
+from bridge.clients.codex.title_naming import read_status, project_status, set_initial_title
 from bridge.clients.codex.wsl_history import WslHistory
+from bridge.clients.codex.standalone import StandaloneBridge
+from types import SimpleNamespace
 
 class TitleNamingTests(unittest.TestCase):
     def setUp(self):
@@ -63,5 +66,38 @@ class TitleNamingTests(unittest.TestCase):
                 result = history.list()[0]
             self.assertEqual(result['titleNaming']['status'], 'failed')
             self.assertEqual(result['title'], self.row['name'])
+
+    def test_initial_title_uses_first_sentence_and_preserves_manual_name(self):
+        class Backend:
+            def __init__(self, name): self.name, self.calls = name, []
+            def request(self, method, params, timeout=10):
+                self.calls.append((method, params))
+                if method == 'thread/read': return {'thread': {'name': self.name}}
+                if method == 'thread/name/set': self.name = params['name']; return {}
+        initial = Backend('新聊天')
+        self.assertTrue(set_initial_title(initial, 'thread', '群晖连接验收。请只回复正常。'))
+        self.assertEqual(initial.name, '群晖连接验收')
+        manual = Backend('用户手工标题')
+        self.assertFalse(set_initial_title(manual, 'thread', '不应覆盖此标题'))
+        self.assertEqual(manual.name, '用户手工标题')
+        self.assertEqual([call[0] for call in manual.calls], ['thread/read'])
+
+    def test_initial_title_excludes_transport_metadata(self):
+        class Backend:
+            def request(self, method, params, timeout=10):
+                if method == 'thread/read': return {'thread': {'name': '新聊天'}}
+                self.saved = params['name']; return {}
+        backend = Backend()
+        self.assertTrue(set_initial_title(backend, 'thread', '# Files mentioned by the user:\nsecret-path\n## My request:\n修复侧栏。'))
+        self.assertEqual(backend.saved, '修复侧栏')
+
+    def test_registry_write_failure_does_not_fail_an_accepted_message(self):
+        bridge = StandaloneBridge.__new__(StandaloneBridge)
+        bridge.registry_lock = threading.RLock()
+        bridge.records = {'threads': {'thread': {'initialTitlePending': True}}}
+        def fail_save(): raise OSError('synthetic disk error')
+        bridge.save = fail_save
+        # The post-acceptance naming path must not raise or re-send a message.
+        bridge._maybe_name_initial_thread(SimpleNamespace(backend=None), 'thread', '测试')
 
 if __name__ == '__main__': unittest.main()

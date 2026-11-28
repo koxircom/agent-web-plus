@@ -136,7 +136,7 @@ const bundle = await build({
           <I18nProvider>
             <div id="fixture-controls">
               <button id="fixture-open-navigation" onClick={() => setMobileNavigationOpen(true)}>打开导航</button>
-              <button id="fixture-switch-session" onClick={() => setSessionId(sessions.switchTo)}>切换会话</button>
+              <button id="fixture-switch-session" onClick={() => setSessionId(current => current === sessions.initialId ? sessions.switchTo : sessions.initialId)}>切换会话</button>
               <span id="fixture-active-session">{sessionId}</span>
             </div>
             <ChatWindow
@@ -602,6 +602,29 @@ async function runSessionSwitchWhilePending(browser, origin) {
   await context.close();
 }
 
+async function runReturnToSessionWhilePending(browser, origin) {
+  const oldSession = makeSession("return-old", 9, 1, { holdFirstPage: true });
+  const newSession = makeSession("return-new", 1, 1);
+  const { context, page } = await openBrowserPage(browser, origin, 980, [oldSession, newSession], newSession.id);
+  await page.locator("button[data-history-load-state]").first().evaluate(el => el.click());
+  await waitFor(() => Boolean(oldSession.pending), "first page remains pending");
+  await page.locator("#fixture-switch-session").click();
+  await page.locator("#fixture-active-session").getByText(newSession.id, { exact: true }).waitFor();
+  await page.locator("#fixture-switch-session").click();
+  await page.locator("#fixture-active-session").getByText(oldSession.id, { exact: true }).waitFor();
+  await page.locator("[data-pi-native-scroll-owner]").getByText("导航测试用户轮次 9", { exact: true }).waitFor();
+  oldSession.holdFirstPage = false;
+  releasePendingPage(oldSession);
+  await page.waitForTimeout(200);
+  await page.locator("button[data-history-load-state]").first().evaluate(el => el.click());
+  await waitFor(async () => oldSession.pageRequests.length >= 2 && await page.locator('[data-entry-id="u7"]').count() === 1,
+    "returned session loads the same page after the old response");
+  assert.deepEqual(oldSession.pageRequests.slice(0, 2).map(request => request.before), ["u9", "u9"]);
+  assert.equal(await page.locator('[data-entry-id="u7"]').count(), 1, "the accepted entry appears exactly once");
+  await captureScenario(page, { scenario: "return-session-after-pending-page", requests: records(oldSession), pageEntryCount: 1 });
+  await context.close();
+}
+
 async function collectFailureDiagnostics(error) {
   const openPages = [];
   for (const [page, metadata] of trackedPages) {
@@ -677,6 +700,7 @@ try {
         "short-history-terminal": () => runShortHistory(browser, origin),
         "failed-then-explicit-retry": () => runFailureAndExplicitRetry(browser, origin),
         "switch-session-with-pending-page": () => runSessionSwitchWhilePending(browser, origin),
+        "return-session-after-pending-page": () => runReturnToSessionWhilePending(browser, origin),
       };
   const requestedScenarios = process.env.HISTORY_SCENARIOS
     ? process.env.HISTORY_SCENARIOS.split(",").map((name) => name.trim()).filter(Boolean)

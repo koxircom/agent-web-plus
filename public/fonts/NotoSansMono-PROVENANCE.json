@@ -1,0 +1,14 @@
+{
+  "source": "Ubuntu installed Noto Sans Mono; no network font fetch",
+  "fonts": {
+    "NotoSansMono-Regular.ttf": {
+      "source": "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+      "sha256": "6b692c4b6d15ccf59f1c1fe8d11cb8a92f51960f3e9f1f523781755a3af7e29f"
+    },
+    "NotoSansMono-Bold.ttf": {
+      "source": "/usr/share/fonts/truetype/noto/NotoSansMono-Bold.ttf",
+      "sha256": "b22563d5f03b345a62115e78d8789c9ed99c2cfa8059fad6e7a5c4ced288e21e"
+    }
+  },
+  "licenseSha256": "075f91382875da1c4b491f1facf2586f55448705133264d98ce15cab6211b125"
+}

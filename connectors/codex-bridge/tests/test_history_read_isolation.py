@@ -48,7 +48,7 @@ class HistoryReadIsolationTests(unittest.TestCase):
                 entered.set()
                 if not release.wait(3):
                     raise AssertionError('test did not release the slow observer')
-            return {'thread': {'cwd': '/tmp'}}
+            return {'thread': {'id': identifier, 'cwd': '/tmp'}}
 
         def run(operation, done=None):
             try:
@@ -102,7 +102,7 @@ class HistoryReadIsolationTests(unittest.TestCase):
             entered.set()
             if not release.wait(3):
                 raise AssertionError('test did not release observer')
-            return {'thread': {'cwd': '/tmp'}}
+            return {'thread': {'id': identifier, 'cwd': '/tmp'}}
 
         def read():
             try:
@@ -175,7 +175,7 @@ class HistoryReadIsolationTests(unittest.TestCase):
 
         def resume(*_):
             bridge.history.get = missing
-            return {'thread': {'cwd': '/tmp'}}
+            return {'thread': {'id': SLOW, 'cwd': '/tmp'}}
 
         bridge._resume_history = resume
         with patch('bridge.clients.codex.standalone.Chat', Observer):
@@ -188,7 +188,7 @@ class HistoryReadIsolationTests(unittest.TestCase):
 
         def resume(*_):
             bridge.history.get = lambda _: {'cwd': '/', 'title': 'moved'}
-            return {'thread': {'cwd': '/tmp'}}
+            return {'thread': {'id': SLOW, 'cwd': '/tmp'}}
 
         bridge._resume_history = resume
         with patch('bridge.clients.codex.standalone.Chat', Observer):

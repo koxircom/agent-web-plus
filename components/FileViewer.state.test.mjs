@@ -200,8 +200,8 @@ test("markdown table tokens stay inline despite Tailwind's table utility", async
 });
 
 
-test("native file viewer synchronizes only its committed ready content", () => {
-  assert.match(source, /if \(loading \|\| error \|\| !data\) return;/);
-  assert.match(source, /__PI_ENH_SYNC_FILE_VIEWER__/);
-  assert.match(source, /\[filePath, loading, error, data\]/);
+test("native file viewer owns the source-scoped spreadsheet preview", () => {
+  assert.match(source, /<ExcelSheetPreview/);
+  assert.match(source, /getFileApiUrl\(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId\)/);
+  assert.doesNotMatch(source, /__PI_ENH_SYNC_FILE_VIEWER__/);
 });

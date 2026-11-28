@@ -1,3 +1,4 @@
+import { assertMaintenanceAllowsOdoo } from "./maintenance-hold.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -437,6 +438,7 @@ class OdooLanClientImpl implements OdooLanClient {
   async request(
     command: OdooLanCommand
   ): Promise<OdooLanResult | OdooLanSnapshot> {
+    assertMaintenanceAllowsOdoo();
     const child = this.ensureChild();
     const childGen = this.currentChildGen;
     const reqId = `req-${++this.reqCounter}-${Date.now()}`;

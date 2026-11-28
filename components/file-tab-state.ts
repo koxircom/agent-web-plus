@@ -8,6 +8,7 @@ interface OpenFileTabInput {
   page?: number;
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   cwd?: string;
   tabId: string;
 }
@@ -21,6 +22,7 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
       filePath: input.filePath,
       sourceSessionId: input.sourceSessionId,
       executionEngine: input.executionEngine,
+      connectionId: input.connectionId,
       cwd: input.cwd,
       initialDisplayMode: input.modeHint,
       page: input.page,
@@ -38,10 +40,11 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
   const engineChanged = Boolean(
     input.executionEngine && existing.executionEngine !== input.executionEngine,
   );
+  const connectionChanged = input.connectionId !== undefined && existing.connectionId !== input.connectionId;
   const cwdChanged = Boolean(
     input.cwd && existing.cwd !== input.cwd,
   );
-  const sourceUnchanged = !sourceChanged && !engineChanged;
+  const sourceUnchanged = !sourceChanged && !engineChanged && !connectionChanged;
   const pageChanged = existing.page !== input.page;
   if (sourceUnchanged && !input.modeHint && !pageChanged && !cwdChanged) return tabs;
 
@@ -55,6 +58,10 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
     }
     if (engineChanged) {
       next.executionEngine = input.executionEngine;
+      bumpRevision = true;
+    }
+    if (connectionChanged) {
+      next.connectionId = input.connectionId;
       bumpRevision = true;
     }
     if (cwdChanged) {

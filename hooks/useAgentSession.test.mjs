@@ -46,13 +46,15 @@ const { isNestedToolExecutionEvent, isSystemMessageEvent } = await jiti.import("
 const { markLatestAssistantRetryAttempt } = await jiti.import("../lib/message-display.ts");
 const queueHelpers = await jiti.import("../lib/extension-ui-queue.ts");
 const promptRecovery = await jiti.import("../lib/prompt-recovery.ts");
+const { matchesClientPromptAttempt } = await jiti.import("../lib/codex-persisted-delivery.ts");
+const awaitClockHelpers = await jiti.import("../lib/native-task-clock.ts");
 const ref = (current) => ({ current });
 const noop = () => {};
 function hookHarness() {
   const state = { messages: [], activeToolResults: new Map(), phase: null, retryInfo: null, dialogs: [], custom: [], restores: [], commands: [], reconciles: [], settlements: [], closes: 0, noticeActions: [] };
   const setter = (key) => (value) => { state[key] = typeof value === "function" ? value(state[key]) : value; };
   const scope = {
-    ...queueHelpers, ...promptRecovery, sessionIdRef: ref("session"), session: { id: "session" },
+    ...queueHelpers, ...promptRecovery, matchesClientPromptAttempt, getPendingPromptSubmissions: () => [], executionEngine: "pi", sessionIdRef: ref("session"), session: { id: "session" },
     dataRef: ref(null), messagesRef: ref([]), activeLeafIdRef: ref(null), assistantRunIdentityRef: ref(null),
     consumedPromptQueueRequestsRef: ref({ sessionId: "session", ids: new Set() }),
     assistantRunIdentityFor: evaluate(findNode(hookFile, node => ts.isFunctionDeclaration(node) && node.name?.text === "assistantRunIdentityFor"), hookFile, {}),
@@ -60,17 +62,18 @@ function hookHarness() {
     extensionUiViewRef: ref({sessionId: "session", generation: 0}),
     deliverExtensionUiInput: async (...args) => { state.commands.push(args); return {status: "closed"}; },
     agentRunningRef: ref(false), sdkAgentActiveRef: ref(false), bashRunningRef: ref(false), promptRunIdRef: ref(0), agentStateRevisionRef: ref(0), extensionUiRevisionRef: ref(0),
-    rpcPromptPendingRef: ref(false), optimisticUserMessageRef: ref(null), preparationRef: ref(null),
+    settingsEventRevisionRef: ref(0), asConcreteThinkingLevel: value => ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(value) ? value : null,
+    rpcPromptPendingRef: ref(false), optimisticUserMessageRef: ref(null), preparationRef: ref(null), stopRequestedRef: ref(false),
     entryIdsRef: ref([]), pendingScrollToUserRef: ref(false), ensuringNewSessionRef: ref(null),
     isNew: false, newSessionCwd: null, composerDraftKey: "draft", newSessionDraftKey: null,
     setMessages: setter("messages"), setAgentPhase: setter("phase"), setRetryInfo: setter("retryInfo"), setActiveToolResults: setter("activeToolResults"),
     setExtensionDialogs: setter("dialogs"), setExtensionCustomUis: setter("custom"),
-    setAgentRunning: noop, setPromptAnchorActive: noop, setPromptScrollRevision: noop, setStopRequested: noop, dispatch: noop, dispatchNotice: (action) => state.noticeActions.push(action),
+    setAgentRunning: noop, setPromptAnchorActive: noop, setPromptScrollRevision: noop, setStopRequested: noop, setPendingModel: noop, dispatch: noop, dispatchNotice: (action) => state.noticeActions.push(action),
     markOptimisticUserMessage: noop, bumpSessionEpoch: noop, cancelEventStreamGrace: noop, addNotice: noop,
     invalidatesSessionHistory: () => false, normalizeToolCalls: (value) => value,
     isSystemMessageEvent, isNestedToolExecutionEvent, CODEMODE_TOOL_NAME: "codemode",
     getToolExecutionProgress, completeActiveToolResult, markLatestAssistantRetryAttempt,
-    isPromptRejectedError: (error) => error.code === "rejected",
+    isPromptRejectedError: (error) => error.code === "rejected", AgentCommandError: class extends Error {}, bindUserMessageIdentity: noop,
     waitForPromptPreparation: (operation) => operation,
     maintainEventsConnected: noop, refreshPromptInbox: async () => {}, loadSession: async () => {},
     closeEvents: () => { state.closes++; },
@@ -83,9 +86,135 @@ function hookHarness() {
   scope.rememberConsumedQueueRequest = callback("rememberConsumedQueueRequest", scope);
   scope.applyExtensionUiResult = callback("applyExtensionUiResult", scope);
   scope.handleExtensionUiRequest = callback("handleExtensionUiRequest", scope);
+  const clock = awaitClockHelpers;
+  Object.assign(scope, clock, { nativeTaskClockRef: ref(null), sessionPropIdRef: ref(null), setNativeTaskClock: setter("taskClock"), NATIVE_STATE_HEADERS: { "X-Pi-Native-State": "1" } });
+  scope.recordNativeTaskTiming = callback("recordNativeTaskTiming", scope);
+  scope.observeNativeTaskStart = callback("observeNativeTaskStart", scope);
   scope.handleAgentEvent = callback("handleAgentEvent", scope);
   return { state, scope };
 }
+
+test("session settings events update only the open session without sending commands", () => {
+  const { scope, state } = hookHarness();
+  const updates = [], models = [];
+  scope.executionEngine = "codex";
+  scope.setLiveThinkingLevel = value => updates.push(value);
+  scope.setLiveModel = value => models.push(value);
+  scope.currentModelOverrideRef = ref(null);
+  scope.modelSwitchPendingRef = ref(false);
+  scope.sessionPropIdRef = ref("session");
+  scope.lastThinkingRestoreRef = ref(null);
+  scope.displayModelSnapshotRef = ref({ model: { provider: "codex", modelId: "m" } });
+  scope.window = { localStorage: { getItem: () => "low" } };
+  scope.THINKING_PERSISTENCE_KEY = "pi-thinking-level";
+  scope.parsePersistedThinkingLevel = value => value;
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "other", model: { provider: "codex", id: "m" }, thinkingLevel: "low" });
+  assert.equal(updates.length, 0);
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "session", model: { provider: "codex", id: "m" }, thinkingLevel: "medium" });
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "session", model: { provider: "codex", id: "m" }, thinkingLevel: "high" });
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "session", model: null, thinkingLevel: "" });
+  assert.deepEqual(updates, ["medium", "high"]);
+  assert.deepEqual(models, [{ provider: "codex", modelId: "m" }, { provider: "codex", modelId: "m" }]);
+  assert.equal(scope.lastThinkingRestoreRef.current, JSON.stringify(["session:session", "codex:m", "low"]));
+  assert.equal(scope.agentStateRevisionRef.current, 2);
+  assert.deepEqual(state.commands, []);
+});
+
+test("a settings event received during a manual choice survives its late acknowledgement and session switch", async () => {
+  const { scope } = hookHarness();
+  const levels = [], overrides = [];
+  let resolveWrite;
+  Object.assign(scope, {
+    executionEngine: "codex", thinkingScope: "session:session", thinkingRequestRef: ref({ scope: "session:session", generation: 0 }),
+    sessionHookMountedRef: ref(true), thinkingNativeReadyRef: ref(true), displayModel: { provider: "codex", modelId: "m" },
+    modelThinkingLevels: {}, clampModelThinkingLevel: level => level, setLiveThinkingLevel: level => levels.push(level),
+    setCurrentThinkingOverride: level => overrides.push(level), settingsEventRevisionRef: ref(0),
+    sendAgentCommand: () => new Promise(resolve => { resolveWrite = resolve; }),
+  });
+  const change = callback("handleThinkingLevelChange", scope);
+  const pending = change("low");
+  scope.settingsEventRevisionRef.current++;
+  scope.setLiveThinkingLevel("high");
+  resolveWrite({ thinkingLevel: "low" });
+  await pending;
+  assert.deepEqual(levels, ["high"]);
+  assert.deepEqual(overrides, ["low", null]);
+  const switched = change("medium");
+  scope.sessionIdRef.current = "other";
+  resolveWrite({ thinkingLevel: "medium" });
+  await switched;
+  assert.deepEqual(levels, ["high"]);
+});
+
+test("a late rejected submission preserves files in the unmounted session draft", async () => {
+  const drafts = await jiti.import("../lib/draft-store.ts");
+  const key = "late-rejection-session-fixture";
+  const file = { id: "fixture", name: "note.txt", type: "text/plain", size: 5, kind: "inline-text", textContent: "hello", status: "ready" };
+  drafts.clearDraft(key);
+  try {
+    drafts.setDraft(key, { value: "new draft", images: [], files: [file] });
+    const scope = {
+      sessionHookMountedRef: ref(false), newSessionPromotedRef: ref(false), newSessionDraftKey: undefined,
+      opts: { chatInputRef: ref(null) }, resolveComposerDraftKey: value => value,
+      restoreDraftSubmission: drafts.restoreDraftSubmission,
+    };
+    callback("restoreSubmission", scope)("rejected original", undefined, key);
+    assert.equal(drafts.getDraft(key)?.value, "rejected original\n\nnew draft");
+    assert.deepEqual(drafts.getDraft(key)?.files, [file]);
+  } finally { drafts.clearDraft(key); }
+});
+
+test("a late rejected attachment restores the supplied card snapshot without parsing its text", async () => {
+  const drafts = await jiti.import("../lib/draft-store.ts");
+  const key = "late-rejected-card-fixture";
+  const file = { id: "fixture", name: "note.txt", type: "text/plain", size: 5, kind: "inline-text", textContent: "hello", status: "ready" };
+  drafts.clearDraft(key);
+  try {
+    drafts.setDraft(key, { value: "later draft", images: [] });
+    const scope = { sessionHookMountedRef: ref(false), newSessionPromotedRef: ref(false), newSessionDraftKey: undefined,
+      opts: { chatInputRef: ref(null) }, resolveComposerDraftKey: value => value, restoreDraftSubmission: drafts.restoreDraftSubmission };
+    callback("restoreSubmission", scope)("original text", undefined, key, [file]);
+    assert.equal(drafts.getDraft(key)?.value, "original text\n\nlater draft");
+    assert.deepEqual(drafts.getDraft(key)?.files, [file]);
+  } finally { drafts.clearDraft(key); }
+});
+
+test("only a definite rejection restores the original attachment snapshot", async (t) => {
+  t.mock.method(console, "error", noop);
+  const files = [{ id: "fixture", name: "note.txt", type: "text/plain", size: 5, kind: "inline-text", textContent: "hello", status: "ready" }];
+  const recovery = { text: "original text", files };
+  const wireText = "original text\n\n### note.txt\n```\nhello\n```";
+  for (const outcome of ["rejected", "ambiguous"]) {
+    const { scope, state } = hookHarness();
+    scope.stopRequestedRef = ref(false);
+    scope.setStopRequested = noop;
+    scope.AgentCommandError = class extends Error {};
+    scope.sendAgentCommand = async (_sid, command) => {
+      assert.equal(command.message, wireText);
+      throw Object.assign(new Error(outcome), { code: outcome });
+    };
+    await callback("handleSend", scope)(wireText, undefined, recovery);
+    if (outcome === "rejected") assert.deepEqual(state.restores, [["original text", undefined, "draft", files]]);
+    else assert.equal(state.restores.length, 0, "an uncertain delivery must never be offered as unsent");
+  }
+});
+
+test("a registered queued rejection restores its file snapshot without retrying an uncertain send", async (t) => {
+  t.mock.method(console, "error", noop);
+  const files = [{ id: "fixture", name: "note.txt", type: "text/plain", size: 5, kind: "inline-text", textContent: "hello", status: "ready" }];
+  const recovery = { text: "original", files };
+  for (const outcome of ["rejected", "ambiguous"]) {
+    const { scope, state } = hookHarness();
+    scope.sendAgentCommand = async (_sid, command, options) => {
+      assert.equal(command.message, "serialized original");
+      options.onPromptRegistered({ sessionId: "session", requestId: "request" });
+      throw Object.assign(new Error(outcome), { code: outcome });
+    };
+    await callback("sendStreamingPrompt", scope)("serialized original", "followUp", undefined, noop, recovery);
+    if (outcome === "rejected") assert.deepEqual(state.restores, [["original", undefined, "draft", files]]);
+    else assert.equal(state.restores.length, 0);
+  }
+});
 
 test("auto retry turns the completed provider failure into a non-terminal attempt", () => {
   const { scope, state } = hookHarness();
@@ -236,34 +365,17 @@ test("a rejected submission preserves a different run reported by the server", (
   assert.match(reconcileSource, /if \(!agentRunningRef\.current\) return;[\s\S]*?finishPromptWithoutStream/);
 });
 
-test("opening System or Tools lazily starts a dormant session without sending a prompt", () => {
-  const loadSystemInfoSource = source.slice(
-    source.indexOf("  const loadSystemInfo = useCallback"),
-    source.indexOf("  const loadSlashCommands = useCallback"),
-  );
-  const loaderEffectSource = source.slice(
-    source.indexOf("  useEffect(() => {\n    onSystemInfoLoaderChange"),
-    source.indexOf("  useEffect(() => {\n    if (!onBranchDataChange) return;"),
-  );
-
-  assert.match(loadSystemInfoSource, /sessionIdRef\.current \?\? await ensureNewSession\(\)/);
-  assert.doesNotMatch(loadSystemInfoSource, /promoteNewSession\(\)/);
-  assert.match(loadSystemInfoSource, /sendAgentCommand<AgentStateResponse>\(sid, \{ type: "get_state" \}\)/);
-  assert.match(loadSystemInfoSource, /loadTools\(sid\)/);
-  assert.doesNotMatch(loadSystemInfoSource, /type: "prompt"/);
-  assert.match(loadSystemInfoSource, /setSystemPrompt\(state\.systemPrompt \?\? ""\)/);
-  assert.match(loaderEffectSource, /onSystemInfoLoaderChange\?\.\(loadSystemInfo\)/);
-  assert.match(loaderEffectSource, /onSystemInfoLoaderChange\?\.\(null\)/);
-  assert.match(appShellSource, /onClick=\{\(\) => handleSystemInfoToggle\("system", mobile\)\}/);
-  assert.match(appShellSource, /onClick=\{\(\) => handleSystemInfoToggle\("tools", mobile\)\}/);
-  assert.match(appShellSource, /systemInfoLoaderRef\.current/);
-  assert.doesNotMatch(appShellSource, /systemPrompt !== null \|\| systemInfoLoading/);
-  assert.match(appShellSource, /const loadId = \+\+systemInfoLoadIdRef\.current/);
-  assert.match(appShellSource, /systemInfoLoadIdRef\.current === loadId/);
-  assert.match(
-    appShellSource,
-    /handleSystemInfoLoaderChange[\s\S]*?systemInfoLoadIdRef\.current \+= 1;[\s\S]*?setSystemInfoLoading\(false\)/,
-  );
+test("removed inspector panels do not leave frontend state or controls", () => {
+  assert.doesNotMatch(source, /loadSystemInfo/);
+  assert.doesNotMatch(source, /onSystemInfoLoaderChange/);
+  assert.doesNotMatch(source, /onSystemPromptChange/);
+  assert.doesNotMatch(source, /onSystemToolsChange/);
+  assert.doesNotMatch(appShellSource, /handleSystemInfoToggle/);
+  assert.doesNotMatch(appShellSource, /systemInfoLoaderRef/);
+  assert.doesNotMatch(appShellSource, /systemInfoLoading/);
+  assert.doesNotMatch(appShellSource, /SystemPromptPanel/);
+  assert.doesNotMatch(appShellSource, /ToolDefinitionsPanel/);
+  assert.doesNotMatch(appShellSource, /handleViewFullHistory/);
 });
 
 test("new-session promotion rekeys drafts before publishing the real session", () => {
@@ -313,7 +425,7 @@ test("fresh sessions use the preference while persisted and live sessions restor
 test("sessions the user never overrode follow pi's configured defaultTools (#700)", () => {
   const ensureSource = source.slice(
     source.indexOf("  const ensureNewSession = useCallback"),
-    source.indexOf("  const loadSystemInfo = useCallback"),
+    source.indexOf("  const replaceSlashCommands = useCallback"),
   );
   const loadToolsSource = source.slice(
     source.indexOf("  const loadTools = useCallback"),
@@ -487,7 +599,7 @@ test("abandoned fresh-session drafts are cleared and cannot be recreated by late
   );
   const mountSource = source.slice(
     source.indexOf("  // Load session on mount"),
-    source.indexOf("  useEffect(() => {\n    onSystemPromptChange"),
+    source.indexOf("  const branchSwitchLocked = agentRunning || bashRunning || isCompacting;"),
   );
 
   assert.match(restoreSource, /!sessionHookMountedRef\.current[\s\S]*?!newSessionPromotedRef\.current/);
@@ -628,7 +740,7 @@ test("opens the selected session's event stream even when Strict Mode re-runs ef
   );
   const mountSource = source.slice(
     source.indexOf("  useEffect(() => {\n    sessionHookMountedRef.current = true;"),
-    source.indexOf("  useEffect(() => {\n    onSystemPromptChange?.(systemPrompt);"),
+    source.indexOf("  const branchSwitchLocked = agentRunning || bashRunning || isCompacting;"),
   );
   assert.match(mountSource, /return \(\) => \{\s*sessionHookMountedRef\.current = false;/);
   assert.match(mountSource, /closeEvents\(\);\s*\};\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[\]\);/);
@@ -670,7 +782,7 @@ test("keeps one reducer-owned assistant partial and consumes Pi JSON deltas", ()
 test("restoring a running session does not clear an SSE snapshot", () => {
   const mountSource = source.slice(
     source.indexOf("// Load session on mount"),
-    source.indexOf("useEffect(() => {\n    onSystemPromptChange"),
+    source.indexOf("const branchSwitchLocked = agentRunning || bashRunning || isCompacting;"),
   );
 
   assert.match(mountSource, /dispatch\(\{ type: "resume" \}\)/);
@@ -1085,15 +1197,18 @@ test("loadSession suppresses AbortError from polluting UI error and conducts bou
     source.indexOf("  const loadContext = useCallback"),
   );
 
-  // 1. Evaluate the actual request options: fresh reads preserve caller aborts.
+  // 1. History and state use independent deadlines that both compose the caller's signal.
   const loadDeclaration = findNode(hookFile, node => ts.isVariableDeclaration(node) && node.name.getText(hookFile) === "loadSession");
   const historyFetch = findNode(loadDeclaration, node => ts.isCallExpression(node)
     && node.expression.getText(hookFile) === "fetch" && node.arguments[0]?.getText(hookFile) === "url");
   const signal = new AbortController().signal;
   const readDiagnostic = { headers: { "X-Agent-Web-Trace-ID": "77777777-7777-4777-8777-777777777777" } };
-  assert.deepEqual(evaluate(historyFetch.arguments[1], hookFile, { options: { signal }, readDiagnostic }), { cache: "no-store", headers: readDiagnostic.headers, signal });
-  assert.deepEqual(evaluate(historyFetch.arguments[1], hookFile, { options: undefined, readDiagnostic }), { cache: "no-store", headers: readDiagnostic.headers });
-  assert.match(loadSessionSource, /const stateRes = await fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\/state`, options\?\.signal \? \{ signal: options\.signal \} : undefined\);/);
+  assert.deepEqual(evaluate(historyFetch.arguments[1], hookFile, { deadline: { signal }, readDiagnostic }), { cache: "no-store", headers: readDiagnostic.headers, signal });
+  assert.match(loadSessionSource, /const deadline = createSessionLoadDeadline\(options\?\.signal\)/);
+  assert.match(loadSessionSource, /const stateDeadline = createSessionLoadDeadline\(options\?\.signal\)/);
+  assert.match(loadSessionSource, /const stateRes = await stateDeadline\.waitFor\(fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\/state`, \{ signal: stateDeadline\.signal \}\)\);/);
+  assert.match(loadSessionSource, /deadline\.dispose\(\)/);
+  assert.match(loadSessionSource, /stateDeadline\.dispose\(\)/);
 
   // 2. AbortError detection & UI error suppression (positive & negative cases)
   assert.match(source, /export function isAbortError\(e: unknown\): boolean/);
@@ -1423,6 +1538,33 @@ test('queue snapshots invalidate state reads started before their SSE revision',
  assert.equal(scope.agentStateRevisionRef.current,before+2);
 });
 
+test("new Codex draft follows the selected connection across re-render", async () => {
+  const declaration = findNode(hookFile, node => ts.isVariableDeclaration(node) && node.name.getText(hookFile) === "ensureNewSession");
+  const js = ts.transpileModule(`(${declaration.initializer.getText(hookFile)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText.trim().replace(/;$/, "");
+  const render = new Function("scope", "connectionId", "useCallback", `with (scope) { return ${js}; }`);
+  let previousDeps, previousCallback, body;
+  const useCallback = (fn, deps) => {
+    if (previousDeps && deps.length === previousDeps.length && deps.every((value, i) => Object.is(value, previousDeps[i]))) return previousCallback;
+    previousDeps = [...deps]; previousCallback = fn; return fn;
+  };
+  const scope = {
+    sessionIdRef: ref(null), assistantRunIdentityRef: ref(null), isNew: true,
+    newSessionCwd: "/fixture", ensuringNewSessionRef: ref(null), creationRequestIdRef: ref(null),
+    createNoticeId: () => "creation-fixture-20261112", executionEngine: "codex",
+    modelCatalogReadyRef: ref(true), newSessionModelOverrideRef: ref(null), thinkingLevelOverrideRef: ref(null),
+    displayModelSnapshotRef: ref({ model: null, thinkingLevel: null }), toolPreset: "full",
+    sessionToolsPinnedRef: ref(false), getToolNamesForPreset: () => undefined,
+    resolveExecutionEngine: () => "codex",
+    fetch: async (_, options) => { body = JSON.parse(options.body); return { ok: true, json: async () => ({ sessionId: "codex:11111111-2222-4333-8444-555555555555" }) }; },
+  };
+  render(scope, "connection-a", useCallback);
+  const ensure = render(scope, "connection-b", useCallback);
+  await ensure();
+  assert.equal(body.connectionId, "connection-b");
+});
+
 test("Codex ensureNewSession captures displayed default model/thinking while Pi keeps explicit-only override", async () => {
   const ensureDecl = findNode(hookFile, node => ts.isVariableDeclaration(node) && node.name.getText(hookFile) === "ensureNewSession");
 
@@ -1438,6 +1580,7 @@ test("Codex ensureNewSession captures displayed default model/thinking while Pi 
       creationRequestIdRef: ref(null),
       createNoticeId: () => "creation-fixture-20261025",
       executionEngine: "codex",
+      connectionId: "connection-codex-fixture",
       modelCatalogReadyRef: ref(true),
       newSessionModelOverrideRef: ref(null),
       thinkingLevelOverrideRef: ref(null),
@@ -1473,6 +1616,7 @@ test("Codex ensureNewSession captures displayed default model/thinking while Pi 
     const sid = await ensure();
     assert.equal(sid, "codex:01a15b90-6267-7423-8c2d-9e077c62aa6c");
     assert.equal(postedBody.engine, "codex");
+    assert.equal(postedBody.connectionId, "connection-codex-fixture");
     assert.equal(postedBody.provider, "codex");
     assert.equal(postedBody.modelId, "gpt-6.1-sol", "Codex 路径必须捕获并发送显示的默认模型 6.1");
     assert.equal(postedBody.thinkingLevel, "high", "Codex 路径必须捕获并发送显示的默认 thinkingLevel");
@@ -1488,6 +1632,7 @@ test("Codex ensureNewSession captures displayed default model/thinking while Pi 
       newSessionCwd: "/workspace/pi",
       ensuringNewSessionRef: ref(null),
       executionEngine: "pi",
+      connectionId: null,
       modelCatalogReadyRef: ref(true),
       newSessionModelOverrideRef: ref(null),
       thinkingLevelOverrideRef: ref(null),
@@ -1521,6 +1666,7 @@ test("Codex ensureNewSession captures displayed default model/thinking while Pi 
     const sid = await ensure();
     assert.equal(sid, "pi-session-12345");
     assert.equal(postedBody.engine, "pi");
+    assert.equal(postedBody.connectionId, undefined);
     assert.equal(postedBody.provider, undefined, "Pi 路径新建会话不得发送 implicit 默认模型");
     assert.equal(postedBody.modelId, undefined, "Pi 路径新建会话不得发送 implicit 默认模型");
     assert.equal(postedBody.thinkingLevel, undefined, "Pi 路径新建会话不得发送 implicit thinking");
@@ -1533,7 +1679,7 @@ test('new-session rejection exposes the server reason and leaves the draft sessi
   {ok:false,status:400,json:async()=>({error:'Windows 桌面基础接入尚不支持此操作，请在 Codex 桌面处理。'})},
   {ok:false,status:500,json:async()=>{throw new SyntaxError('non-JSON')}},
  ]) {
- const scope={sessionIdRef:ref(null),assistantRunIdentityRef:ref(null),isNew:true,newSessionCwd:'D:\\CODEX',ensuringNewSessionRef:ref(null),creationRequestIdRef:ref(null),createNoticeId:()=> 'creation-fixture-20261025',executionEngine:'codex',
+ const scope={sessionIdRef:ref(null),assistantRunIdentityRef:ref(null),isNew:true,newSessionCwd:'D:\\CODEX',ensuringNewSessionRef:ref(null),creationRequestIdRef:ref(null),createNoticeId:()=> 'creation-fixture-20261025',executionEngine:'codex',connectionId:'connection-codex-fixture',
    modelCatalogReadyRef:ref(true),newSessionModelOverrideRef:ref(null),thinkingLevelOverrideRef:ref(null),displayModelSnapshotRef:ref({model:null,thinkingLevel:null}),
    toolPreset:'full',sessionToolsPinnedRef:ref(false),getToolNamesForPreset:()=>undefined,fetch:async()=>response};
   const ensure=callback('ensureNewSession',scope);
@@ -1544,7 +1690,7 @@ test('new-session rejection exposes the server reason and leaves the draft sessi
 
 test('manual retry of an unconfirmed new Codex session keeps the same creation identity',async()=>{
  let attempts=0,generated=0;const bodies=[];
- const scope={sessionIdRef:ref(null),assistantRunIdentityRef:ref(null),isNew:true,newSessionCwd:'D:\\CODEX',ensuringNewSessionRef:ref(null),creationRequestIdRef:ref(null),executionEngine:'codex',
+ const scope={sessionIdRef:ref(null),assistantRunIdentityRef:ref(null),isNew:true,newSessionCwd:'D:\\CODEX',ensuringNewSessionRef:ref(null),creationRequestIdRef:ref(null),executionEngine:'codex',connectionId:'connection-codex-fixture',
   createNoticeId:()=> 'creation-fixture-'+(++generated)+'-20261025',
   modelCatalogReadyRef:ref(true),newSessionModelOverrideRef:ref(null),thinkingLevelOverrideRef:ref(null),displayModelSnapshotRef:ref({model:null,thinkingLevel:null}),
   toolPreset:'full',sessionToolsPinnedRef:ref(false),getToolNamesForPreset:()=>undefined,resolveExecutionEngine:()=> 'codex',
@@ -1552,6 +1698,7 @@ test('manual retry of an unconfirmed new Codex session keeps the same creation i
  const ensure=callback('ensureNewSession',scope);
  await assert.rejects(ensure(),/等待桌面接管/);
  await ensure();assert.equal(generated,1);assert.equal(bodies[0].creationRequestId,bodies[1].creationRequestId);
+ assert.deepEqual(bodies.map(body=>body.connectionId),['connection-codex-fixture','connection-codex-fixture']);
 });
 
 test('saved new-session selection cannot be skipped while its model catalog is loading', async () => {
@@ -1674,4 +1821,77 @@ test("useAgentSession lifecycle: hidden/pagehide releases SSE, shouldMaintain re
   assert.equal(sourcesCreated, 1, "reconnects when visible restored");
 
   connection.close();
+});
+
+test("Codex delayed echo matches its released optimistic attempt without duplicate display", () => {
+  const {state,scope}=hookHarness(), sid="codex:00000000-0000-4000-8000-000000000001", requestId="attempt-request", token="a".repeat(32);
+  scope.executionEngine="codex";scope.sessionIdRef.current=sid;scope.agentRunningRef.current=true;scope.rememberConsumedQueueRequest=noop;scope.bindUserMessageIdentity=promptRecovery.bindUserMessageIdentity;
+  scope.consumedPromptQueueRequestsRef=ref({sessionId:sid,ids:new Set()});
+  const message={role:"user",content:"synthetic original",timestamp:1};state.messages=[message];
+  scope.optimisticUserMessageRef.current={sessionId:sid,requestId,clientAttemptId:token,message,precedingEntryIds:[]};
+  scope.handleAgentEvent({type:"message_end",requestId,clientAttemptId:token,entryId:"native:0",message});
+  assert.equal(state.messages.length,1);assert.equal(scope.optimisticUserMessageRef.current,null);
+});
+
+test("Pi follow-up timing invalidates in-flight state reads even within the same SDK run", () => {
+  const { scope } = hookHarness();
+  scope.agentRunningRef.current = true;
+  scope.handleAgentEvent({ type: "message_start", message: { role: "user" }, taskTiming: { taskId: "first", startedAt: 1000 } });
+  const revision = scope.agentStateRevisionRef.current;
+  scope.handleAgentEvent({ type: "message_start", message: { role: "user" }, taskTiming: { taskId: "followup", startedAt: 1000 } });
+  assert.equal(scope.agentStateRevisionRef.current, revision + 1);
+  assert.equal(scope.nativeTaskClockRef.current.active.taskId, "followup");
+  scope.recordNativeTaskTiming("session", { taskId: "first", startedAt: 1000 }, true);
+  assert.equal(scope.nativeTaskClockRef.current.active.taskId, "followup");
+});
+
+test("Codex ignores a terminal event for a superseded active turn", () => {
+  const { scope } = hookHarness();
+  const sid = "codex:synthetic-clock";
+  scope.sessionIdRef.current = sid;
+  scope.executionEngine = "codex";
+  scope.handleAgentEvent({ type: "agent_start", turnId: "one", taskTiming: { taskId: "one", startedAt: 1000 } });
+  scope.handleAgentEvent({ type: "agent_start", turnId: "two", taskTiming: { taskId: "two", startedAt: 1000 } });
+  const revision = scope.agentStateRevisionRef.current;
+  scope.handleAgentEvent({ type: "agent_settled", turnId: "one" });
+  assert.equal(scope.agentStateRevisionRef.current, revision);
+  assert.equal(scope.agentRunningRef.current, true);
+  assert.equal(scope.nativeTaskClockRef.current.active.taskId, "two");
+});
+
+test("Codex refuses a start whose task clock and turn identities disagree", () => {
+  const { scope } = hookHarness();
+  scope.sessionIdRef.current = "codex:synthetic-clock";
+  scope.executionEngine = "codex";
+  scope.handleAgentEvent({ type: "agent_start", turnId: "turn-two", taskTiming: { taskId: "turn-one", startedAt: 1000 } });
+  assert.equal(scope.nativeTaskClockRef.current, null);
+  assert.equal(scope.agentRunningRef.current, false);
+});
+
+test("an uncorrelated Pi settled event verifies runtime before closing the current task", () => {
+  const { scope, state } = hookHarness();
+  scope.executionEngine = "pi";
+  scope.agentRunningRef.current = true;
+  scope.sdkAgentActiveRef.current = true;
+  scope.isStreamingPromptDispatchingForSession = () => false;
+  scope.settleUiStage = () => { throw new Error("must verify before settling an uncorrelated Pi event"); };
+  scope.setIsCompacting = noop;
+  scope.handleAgentEvent({ type: "agent_settled" });
+  assert.equal(scope.agentRunningRef.current, true);
+  assert.deepEqual(state.reconciles, [["session"]]);
+});
+
+test("Pi prompt completion does not end a newer task without an idle runtime check", () => {
+  const { scope, state } = hookHarness();
+  scope.executionEngine = "pi";
+  scope.agentRunningRef.current = true;
+  scope.sdkAgentActiveRef.current = false;
+  scope.rpcPromptPendingRef.current = true;
+  scope.notifiedPromptRunIdRef = ref(-1);
+  scope.isStreamingPromptDispatchingForSession = () => false;
+  scope.settleUiStage = () => { throw new Error("must verify before settling prompt completion"); };
+  scope.notifyPromptStage = noop;
+  scope.handleAgentEvent({ type: "prompt_done" });
+  assert.equal(scope.agentRunningRef.current, true);
+  assert.deepEqual(state.reconciles, [["session"]]);
 });

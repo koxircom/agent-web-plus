@@ -1,0 +1,175 @@
+.native-turn-usage-host {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.native-turn-usage-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent, #38bdf8);
+  font: 500 11px/1.2 var(--font-mono, ui-monospace), "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.native-turn-usage-trigger:hover {
+  background: color-mix(in srgb, var(--accent, #38bdf8) 10%, transparent);
+}
+
+.native-turn-usage-trigger:focus-visible {
+  outline: 2px solid var(--accent, #38bdf8);
+  outline-offset: 2px;
+}
+
+.native-turn-usage-popover {
+  position: fixed;
+  z-index: 100002;
+  box-sizing: border-box;
+  width: min(380px, calc(100vw - 16px));
+  max-width: min(420px, calc(100vw - 16px));
+  max-height: min(420px, calc(100vh - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 15px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.18));
+  border-radius: 10px;
+  background: var(--bg-panel, rgba(24, 24, 27, 0.97));
+  color: var(--text, #f4f4f5);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(18px);
+  font: 12px/1.45 var(--font-sans, system-ui, sans-serif);
+  user-select: text;
+  pointer-events: auto;
+}
+
+.native-turn-usage-title {
+  margin: 0 0 8px;
+  color: var(--text, #fafafa);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.native-turn-usage-section {
+  margin: 9px 0 0;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--border, #71717a) 35%, transparent);
+}
+
+.native-turn-usage-sectionTitle {
+  margin: 0 0 4px;
+  color: var(--text-muted, #d4d4d8);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.native-turn-usage-model {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+  color: var(--text-dim, #a1a1aa);
+  font-size: 11px;
+}
+
+.native-turn-usage-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 12px;
+  margin: 0;
+}
+
+.native-turn-usage-label {
+  min-width: 0;
+  color: var(--text-dim, #a1a1aa);
+}
+
+.native-turn-usage-value {
+  min-width: 0;
+  margin: 0;
+  color: var(--text, #e4e4e7);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.native-turn-usage-meta {
+  margin: 5px 0 0;
+  color: var(--text-dim, #a1a1aa);
+  font-size: 10.5px;
+}
+
+.native-turn-usage-subagentItems {
+  display: grid;
+  gap: 7px;
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.native-turn-usage-subagentItem {
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid color-mix(in srgb, var(--border, #71717a) 30%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg, #18181b) 45%, transparent);
+}
+
+.native-turn-usage-itemHeading {
+  margin: 0 0 2px;
+  overflow-wrap: anywhere;
+  color: var(--text, #e4e4e7);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.native-turn-usage-comparison {
+  margin-top: 9px;
+  padding-top: 7px;
+  border-top: 1px dashed color-mix(in srgb, var(--border, #71717a) 40%, transparent);
+}
+
+.native-turn-usage-comparisonTitle {
+  margin: 0 0 4px;
+  color: #fbbf24;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.native-turn-usage-comparisonText,
+.native-turn-usage-rates {
+  margin: 3px 0 0;
+  color: var(--text-dim, #a1a1aa);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.native-turn-usage-empty {
+  margin: 0;
+  color: var(--text-dim, #a1a1aa);
+}
+
+.native-turn-usage-incomplete {
+  margin: 8px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border, #71717a) 35%, transparent);
+  color: #fbbf24;
+  font-size: 10.5px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .native-turn-usage-trigger {
+    transition: background-color 120ms ease;
+  }
+}

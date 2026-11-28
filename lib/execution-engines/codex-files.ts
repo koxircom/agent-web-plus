@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import path from "node:path";
 import { readExecutionEngineSettings } from "../execution-engine-settings";
 import { resolveExecutionEngine } from "../execution-engine-context";
+import { decodeCodexSessionId } from "../codex-connection-session-id";
 import { codexBridgeJson, codexBridgeRequest, CodexBridgeError } from "./codex-bridge-client";
 import { codexProjects } from "./codex-engine";
 import {
@@ -39,10 +40,18 @@ export interface CodexWorkspaceTarget {
   relativePath: string;
   /** Lexical remote path used by the native Pi UI and @ references. */
   fullPath: string;
+  connectionId?: string;
+  sessionThreadId?: string;
 }
 
 class CodexWorkspacePathError extends Error {
   constructor(message: string, public readonly status: number) { super(message); }
+}
+
+export function codexWorkspaceErrorStatus(error: unknown): number | undefined {
+  if (!(error instanceof CodexWorkspacePathError) && !(error instanceof CodexBridgeError)) return undefined;
+  const status = error.status;
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined;
 }
 
 function canonicalAbsolutePath(value: string): string | null {
@@ -85,24 +94,51 @@ function validateWorkspaceRelativePath(value: string, allowEmpty = true): string
   return null;
 }
 
+export function resolveCodexWorkspaceConnectionId(sessionId?: string | null, requestedConnectionId?: string | null): string | undefined {
+  const explicit = requestedConnectionId || undefined;
+  if (!sessionId || (!sessionId.startsWith("codex:") && sessionId !== "codex")) {
+    if (explicit && sessionId) throw new RangeError("connectionId 与会话引擎不匹配");
+    return explicit;
+  }
+  const source = decodeCodexSessionId(sessionId).connectionId;
+  if (explicit && explicit !== source) throw new RangeError("connectionId 与会话来源不匹配");
+  return source === "legacy" ? undefined : source;
+}
+
 export async function shouldUseCodexWorkspace(
   sessionId?: string | null,
   requestedEngine?: unknown,
+  requestedConnectionId?: string | null,
 ): Promise<boolean> {
+  const connectionId = resolveCodexWorkspaceConnectionId(sessionId, requestedConnectionId);
+  if (connectionId && requestedEngine === "pi") throw new RangeError("connectionId 仅支持 Codex");
   const fallback = (await readExecutionEngineSettings()).defaultEngine;
-  const engine = resolveExecutionEngine(requestedEngine, fallback, sessionId);
+  const engine = resolveExecutionEngine(connectionId ? "codex" : requestedEngine, fallback, sessionId);
   return engine === "codex";
 }
 
-export async function resolveCodexWorkspaceTarget(absolutePath: string): Promise<CodexWorkspaceTarget> {
+export async function resolveCodexWorkspaceTarget(absolutePath: string, connectionId?: string, sessionId?: string | null): Promise<CodexWorkspaceTarget> {
   const candidate = canonicalAbsolutePath(absolutePath);
   if (!candidate) throw new CodexWorkspacePathError("工作区路径无效", 400);
-  const projects = await codexProjects();
+  const projects = await codexProjects(connectionId);
   const matches = projects.flatMap((project) => {
     const root = canonicalAbsolutePath(project.cwd);
     return root && absolutePathContains(root, candidate) ? [{ project, root }] : [];
   }).sort((a, b) => b.root.length - a.root.length);
   const match = matches[0];
+  if (!match && sessionId) {
+    const source = decodeCodexSessionId(sessionId);
+    resolveCodexWorkspaceConnectionId(sessionId, connectionId);
+    const meta = await codexBridgeJson(`/api/sessions/${source.threadId}?metadata=1`, undefined,
+      connectionId ? { connectionId } : undefined);
+    const root = typeof meta?.cwd === "string" ? canonicalAbsolutePath(meta.cwd) : null;
+    if (!root || !absolutePathContains(root, candidate)) throw new CodexWorkspacePathError("该路径不属于当前会话工作区", 404);
+    const relativePath = relativePathFromAbsolute(root, candidate);
+    const invalid = validateWorkspaceRelativePath(relativePath);
+    if (invalid) throw new CodexWorkspacePathError(invalid, 403);
+    return { project: { key: `session:${source.threadId}`, name: "Codex", cwd: root }, relativePath,
+      fullPath: candidate, sessionThreadId: source.threadId, ...(connectionId ? { connectionId } : {}) };
+  }
   if (!match) throw new CodexWorkspacePathError("该路径不属于已配置的 Codex 工作区", 404);
   const relativePath = relativePathFromAbsolute(match.root, candidate);
   const invalid = validateWorkspaceRelativePath(relativePath);
@@ -110,7 +146,7 @@ export async function resolveCodexWorkspaceTarget(absolutePath: string): Promise
   const fullPath = relativePath
     ? `${match.root.endsWith("/") ? match.root : match.root + "/"}${relativePath}`
     : match.root;
-  return { project: match.project, relativePath, fullPath };
+  return { project: match.project, relativePath, fullPath, ...(connectionId ? { connectionId } : {}) };
 }
 
 function workspaceRoute(
@@ -122,9 +158,12 @@ function workspaceRoute(
   const normalizedPath = operation === "git-status" ? "" : workspacePath;
   const invalid = validateWorkspaceRelativePath(normalizedPath, operation === "list" || operation === "git-status");
   if (invalid) throw new CodexWorkspacePathError(invalid, 403);
-  const query = new URLSearchParams({ project: target.project.key, operation, path: normalizedPath });
-  for (const [key, value] of Object.entries(extraQuery ?? {})) query.set(key, value);
-  return `/api/projects/workspace?${query.toString()}`;
+  const query = target.sessionThreadId ? new URLSearchParams({ path: normalizedPath })
+    : new URLSearchParams({ project: target.project.key, operation, path: normalizedPath });
+  for (const [key, value] of Object.entries(extraQuery ?? {})) if (!target.sessionThreadId || key !== "cwd") query.set(key, value);
+  return target.sessionThreadId
+    ? `/api/sessions/${target.sessionThreadId}/workspace${operation === "list" ? "" : `/${operation}`}?${query.toString()}`
+    : `/api/projects/workspace?${query.toString()}`;
 }
 
 export async function codexWorkspaceJson(
@@ -133,10 +172,18 @@ export async function codexWorkspaceJson(
   workspacePath = target.relativePath,
   extraQuery?: Record<string, string>,
 ): Promise<any> {
-  return codexBridgeJson(workspaceRoute(target, operation, workspacePath, extraQuery));
+  return codexBridgeJson(workspaceRoute(target, operation, workspacePath, extraQuery), undefined,
+    target.connectionId ? { connectionId: target.connectionId } : undefined);
 }
 
 async function codexWorkspaceBytes(target: CodexWorkspaceTarget, operation: "download", workspacePath: string): Promise<Buffer> {
+  if (target.sessionThreadId) {
+    const response = await codexBridgeRequest(workspaceRoute(target, operation, workspacePath), undefined,
+      target.connectionId ? { connectionId: target.connectionId } : undefined);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > MAX_CODEX_FILE_BYTES) throw new CodexWorkspacePathError("Codex 工作区文件超过 20 MB 传输限制", 413);
+    return bytes;
+  }
   const result = await codexWorkspaceJson(target, operation, workspacePath) as { data?: unknown; size?: unknown };
   if (typeof result.data !== "string") throw new CodexBridgeError("Codex 服务未返回文件内容", 502);
   if (typeof result.size === "number" && result.size > MAX_CODEX_FILE_BYTES) {
@@ -284,12 +331,13 @@ export async function handleCodexFileGET(
   request: NextRequest,
   type: "list" | "read" | "download" | "meta" | "preview" | "watch" | "watch-meta",
   absolutePath: string,
+  connectionId?: string,
 ): Promise<Response> {
   try {
     if (type === "watch") {
       return NextResponse.json({ error: "Codex Bridge 工作区接口不支持文件变更订阅" }, { status: 501 });
     }
-    const target = await resolveCodexWorkspaceTarget(absolutePath);
+    const target = await resolveCodexWorkspaceTarget(absolutePath, connectionId, request.nextUrl.searchParams.get("sessionId"));
     const workspacePath = target.relativePath;
     const fileName = basename(target.fullPath);
     if (type === "list") {
@@ -476,9 +524,10 @@ async function inspectRemoteUploadTargets(target: CodexWorkspaceTarget, fileName
 export async function handleCodexFilePOST(
   request: NextRequest,
   absoluteDirectory: string,
+  connectionId?: string,
 ): Promise<Response> {
   try {
-    const target = await resolveCodexWorkspaceTarget(absoluteDirectory);
+    const target = await resolveCodexWorkspaceTarget(absoluteDirectory, connectionId, request.nextUrl.searchParams.get("sessionId"));
     const type = request.nextUrl.searchParams.get("type") ?? "upload";
     if (type !== "upload" && type !== "upload-check") {
       return NextResponse.json({ error: "上传请求类型无效" }, { status: 400 });
@@ -547,6 +596,7 @@ export async function handleCodexFilePOST(
         const response = await codexBridgeRequest(route, undefined, {
           bytes,
           contentType: file.type || "application/octet-stream",
+          ...(target.connectionId ? { connectionId: target.connectionId } : {}),
         });
         const result = await response.json().catch(() => ({})) as { existing?: unknown };
         if (result.existing === true) {
@@ -577,8 +627,8 @@ export async function handleCodexFilePOST(
 }
 
 
-export async function codexGitStatus(cwd: string) {
-  const target = await resolveCodexWorkspaceTarget(cwd);
+export async function codexGitStatus(cwd: string, connectionId?: string, sessionId?: string | null) {
+  const target = await resolveCodexWorkspaceTarget(cwd, connectionId, sessionId);
   const state = await codexWorkspaceJson(target, "git-status", "", { cwd: target.fullPath });
   const files = (state.entries || []).map((entry: { path: string; index: string; worktree: string; conflict: boolean; untracked: boolean }) => {
     const code = entry.conflict ? "U" : entry.untracked ? "U" : [entry.index, entry.worktree].find(c => ["A", "D", "R", "C", "M"].includes(c)) || "M";
@@ -588,9 +638,9 @@ export async function codexGitStatus(cwd: string) {
   return { isGitRepository: Boolean(state.available), repositoryRoot: state.available ? (state.repositoryRoot || target.fullPath) : null, files,
     additions: state.additions ?? 0, deletions: state.deletions ?? 0 };
 }
-export async function codexGitDiff(cwd: string, filePath: string) {
-  const target = await resolveCodexWorkspaceTarget(filePath);
-  const scope = await resolveCodexWorkspaceTarget(cwd);
+export async function codexGitDiff(cwd: string, filePath: string, connectionId?: string, sessionId?: string | null) {
+  const target = await resolveCodexWorkspaceTarget(filePath, connectionId, sessionId);
+  const scope = await resolveCodexWorkspaceTarget(cwd, connectionId, sessionId);
   if (scope.project.key !== target.project.key || !absolutePathContains(scope.fullPath, target.fullPath)) throw new CodexWorkspacePathError("文件不属于当前工作区", 403);
   const relativeFile = relativePathFromAbsolute(scope.fullPath, target.fullPath);
   const state = await codexWorkspaceJson(scope, "git-status", "", { cwd: scope.fullPath });

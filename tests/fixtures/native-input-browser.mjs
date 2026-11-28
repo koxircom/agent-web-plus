@@ -95,6 +95,11 @@ export async function startNativeInputServer(customHandler) {
         return;
       }
 
+      if (url.pathname === "/favicon.ico") {
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
       res.statusCode = 404;
       res.end("Not Found");
     } catch (err) {

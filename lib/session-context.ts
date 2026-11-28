@@ -265,6 +265,29 @@ export function buildSessionContext(
   const sliced = effectiveCursor === null ? [] : sliceActiveBranch(
     entries, effectiveCursor ?? null, tail && tail > 0 ? tail : entries.length, excludeLeaf, byId,
   );
+  // Detail snapshots omit both paging controls. A raw window filled with model
+  // changes or orphaned results has no standalone row for the initial column.
+  if (before === undefined && excludeLeaf === undefined && tail === 50
+    && sliced.length === rawWindowCap(tail) && sliced[0].parentId
+    && sliced.every(entry => entry.type === "model_change"
+      || (entry.type === "message" && entry.message.role === "toolResult"))) {
+    const prefix: SessionEntry[] = [];
+    const seen = new Set(sliced.map(entry => entry.id));
+    let parentId: string | null = sliced[0].parentId;
+    // Probe at most one visible budget (up to 50 raw ancestors). Publish the
+    // contiguous prefix only when it reaches the prompt, preserving the cursor.
+    while (parentId && prefix.length < tail && !seen.has(parentId)) {
+      const parent = byId.get(parentId);
+      if (!parent) break;
+      prefix.push(parent);
+      if (parent.type === "message" && parent.message.role === "user") {
+        sliced.unshift(...prefix.reverse());
+        break;
+      }
+      seen.add(parentId);
+      parentId = parent.parentId;
+    }
+  }
   const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
 
   // Pi records an auto-retried provider failure by omitting that failed

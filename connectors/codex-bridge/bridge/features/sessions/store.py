@@ -5,8 +5,11 @@ import logging
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
+import uuid
 from collections import OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
@@ -14,6 +17,7 @@ from weakref import WeakValueDictionary
 
 from bridge.features.sessions.model import normalize_state, text_content, normalize_timestamp
 from bridge.features.sessions.compressed_rollout import open_rollout, resolve_rollout_path
+from bridge.clients.codex.peer_sqlite_vfs import PeerVfsUnavailable, readonly_uri as peer_readonly_uri
 
 
 def runtime_context_input(payload):
@@ -35,9 +39,33 @@ class StoreUnavailable(RuntimeError):
     pass
 
 
+def _read_database_header(database, inherited_fd=None):
+    # Closing a non-SQLite descriptor in a POSIX process can release locks
+    # held by other SQLite connections. Keep macOS and Windows behavior until
+    # their application sandbox and packaged runtime can be verified.
+    if sys.platform.startswith('linux'):
+        result = subprocess.run(['/bin/dd', 'if=' + str(database), 'bs=20', 'count=1'],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=30, check=True,
+                                **({'pass_fds': (inherited_fd,)} if inherited_fd is not None else {}))
+        return result.stdout
+    with database.open('rb') as source:
+        return source.read(20)
+
+
+def _copy_database(database, target, inherited_fd=None):
+    if sys.platform.startswith('linux'):
+        subprocess.run(['/bin/cp', str(database), str(target)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30, check=True,
+                       **({'pass_fds': (inherited_fd,)} if inherited_fd is not None else {}))
+    else:
+        shutil.copyfile(database, target)
+
+
 class SessionStore:
-    def __init__(self, codex_home):
+    def __init__(self, codex_home, database_view=None):
         self.home = Path(codex_home).resolve()
+        self.database_view = database_view
         self.history_cache = OrderedDict()
         self.history_lock = threading.Lock()
         self.user_count_cache = OrderedDict()
@@ -174,6 +202,133 @@ class SessionStore:
                 self.receipt_cache.popitem(last=False)
             return confirmed
 
+    def matches_persisted_user_content(self, thread_id, client_id, expected_text, expected_image_paths):
+        """Match a persisted native user item to its exact expected content.
+
+        The caller constructs the expected native text and ordered local-image
+        paths from its already validated submission. This method never opens
+        those image paths or retains/logs transcript content.
+        """
+        if (not isinstance(thread_id, str) or not thread_id
+                or not isinstance(client_id, str) or not client_id.strip()
+                or not isinstance(expected_text, str)
+                or not isinstance(expected_image_paths, (list, tuple))):
+            return False
+        image_paths = list(expected_image_paths)
+        if any(not isinstance(path, str) or not path.strip() for path in image_paths):
+            return False
+        if not expected_text and not image_paths:
+            return False
+
+        def authorized_path(meta):
+            if not isinstance(meta, dict) or meta.get('id') != thread_id:
+                return None
+            value = meta.get('rollout_path')
+            if not isinstance(value, (str, os.PathLike)):
+                return None
+            try:
+                path = resolve_rollout_path(value).resolve(strict=True)
+                roots = ((self.home / 'sessions').resolve(), (self.home / 'archived_sessions').resolve())
+                if not any(root in path.parents for root in roots):
+                    return None
+                return path
+            except (OSError, RuntimeError, ValueError):
+                return None
+
+        def signature(stat):
+            return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+        def content_matches(item):
+            content = item.get('content')
+            if not isinstance(content, list) or not content:
+                return False
+            text = None
+            paths = []
+            images_started = False
+            for part in content:
+                if not isinstance(part, dict):
+                    return False
+                kind = part.get('type')
+                if kind == 'text':
+                    if images_started or text is not None or set(part) - {'type', 'text', 'text_elements'}:
+                        return False
+                    value = part.get('text')
+                    elements = part.get('text_elements', [])
+                    if (not isinstance(value, str) or not isinstance(elements, list) or elements):
+                        return False
+                    text = value
+                elif kind == 'local_image':
+                    images_started = True
+                    if set(part) != {'type', 'path'}:
+                        return False
+                    path = part.get('path')
+                    if not isinstance(path, str) or not path.strip():
+                        return False
+                    paths.append(path)
+                else:
+                    return False
+            return text is not None and text == expected_text and paths == image_paths
+
+        try:
+            meta = self.get(thread_id)
+            resolved = authorized_path(meta)
+            if resolved is None:
+                return False
+            resolved_before_open = signature(resolved.stat())
+            with self.receipt_lock, resolved.open('rb') as source:
+                before_fd = signature(os.fstat(source.fileno()))
+                before_path = signature(resolved.stat())
+                if before_fd != before_path or before_fd != resolved_before_open:
+                    return False
+
+                needle = client_id.encode('utf-8')
+                matched = False
+                incomplete_line = False
+                with open_rollout(resolved, source=source) as stream:
+                    for line in stream:
+                        if not line.endswith(b'\n'):
+                            incomplete_line = True
+                            break
+                        if needle not in line:
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except (ValueError, UnicodeDecodeError):
+                            # A damaged line mentioning this identity makes the
+                            # whole observation ambiguous; do not skip it.
+                            return False
+                        if not isinstance(record, dict) or record.get('type') != 'event_msg':
+                            continue
+                        payload = record.get('payload')
+                        if not isinstance(payload, dict) or payload.get('type') != 'item_completed':
+                            continue
+                        item = payload.get('item')
+                        if not isinstance(item, dict) or item.get('type') not in ('UserMessage', 'userMessage'):
+                            continue
+                        identities = [item[key] for key in ('client_id', 'clientId') if key in item]
+                        if client_id not in identities:
+                            continue
+                        # Conflicting aliases, a missing native ID, or any
+                        # different/unsupported content poisons this identity.
+                        if (any(value != client_id for value in identities)
+                                or not isinstance(item.get('id'), str) or not item['id'].strip()
+                                or not content_matches(item)):
+                            return False
+                        matched = True
+
+                current_meta = self.get(thread_id)
+                current_path = authorized_path(current_meta)
+                # Resolve once more after scanning so a replaced symlink or
+                # rollout selection cannot borrow the earlier file identity.
+                latest_path = authorized_path(meta)
+                after_fd = signature(os.fstat(source.fileno()))
+                after_path = signature(resolved.stat())
+                return bool(not incomplete_line and matched and before_fd == after_fd
+                            and after_fd == after_path and current_path == resolved
+                            and latest_path == resolved)
+        except Exception:
+            return False
+
     def _count_user_messages(self, path):
         return self._user_navigation(path)['count']
 
@@ -184,13 +339,33 @@ class SessionStore:
             databases = sorted(self.home.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
             if not databases:
                 raise StoreUnavailable("暂时找不到 Codex 会话数据库，请打开电脑 Codex 后重试。")
-            database = databases[0]
             with ExitStack() as stack:
+                mounted = databases[0]
+                inherited_fd = None
+                if self.database_view is not None:
+                    view_home, inherited_fd = stack.enter_context(self.database_view())
+                    if not isinstance(inherited_fd, int) or inherited_fd < 0:
+                        raise StoreUnavailable('共享 Codex 数据库目录未固定。')
+                    current = sorted(Path(view_home).glob('state_*.sqlite'), key=lambda p: p.stat().st_mtime, reverse=True)
+                    if not current or current[0].name != mounted.name:
+                        raise StoreUnavailable('Codex 会话数据库已变化，请重新连接后重试。')
+                    database = current[0]
+                    mounted_stat, current_stat = mounted.stat(), database.stat()
+                    identity = (current_stat.st_dev, current_stat.st_ino)
+                    if identity != (mounted_stat.st_dev, mounted_stat.st_ino):
+                        raise StoreUnavailable('Codex 会话数据库已变化，请重新连接后重试。')
+                else:
+                    database = mounted
+                    identity = None
                 target = database
                 wal = Path(str(database) + '-wal')
-                with database.open('rb') as source:
-                    wal_mode = source.read(20)[18:20] == b'\x02\x02'
-                if wal_mode and not wal.exists():
+                # A live WAL always goes straight through SQLite. Only inspect
+                # the header when the sidecar is absent.
+                wal_mode = not wal.exists() and (
+                    _read_database_header(database) if inherited_fd is None
+                    else _read_database_header(database, inherited_fd)
+                )[18:20] == b'\x02\x02'
+                if wal_mode:
                     # macOS SQLite can fail on a read-only WAL database with no
                     # sidecars. Read a stable, private copy; never initialize or
                     # mark the live database immutable, which would miss WAL data.
@@ -202,14 +377,29 @@ class SessionStore:
                     target = Path(folder) / 'history.sqlite'
                     if wal.exists():
                         raise StoreUnavailable("Codex 会话数据库正在更新，请稍后重试。")
-                    shutil.copyfile(database, target)
+                    if inherited_fd is None:
+                        _copy_database(database, target)
+                    else:
+                        _copy_database(database, target, inherited_fd)
                     if wal.exists() or fingerprint() != before:
                         raise StoreUnavailable("Codex 会话数据库正在更新，请稍后重试。")
                 mode = 'ro' if target == database else 'rw'
-                conn = stack.enter_context(closing(sqlite3.connect(target.as_uri() + '?mode=' + mode, uri=True, timeout=3)))
+                uri = peer_readonly_uri(target, inherited_fd) if inherited_fd is not None and target == database else target.as_uri() + '?mode=' + mode
+                conn = stack.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=3)))
                 conn.row_factory = sqlite3.Row
+                if inherited_fd is not None and target == database:
+                    opened = conn.execute('PRAGMA database_list').fetchone()[2]
+                    if opened != str(database):
+                        raise StoreUnavailable('共享数据库打开路径未通过验证。')
+                    conn.execute('PRAGMA query_only=ON')
                 yield conn
-        except (OSError, sqlite3.Error) as exc:
+                if identity is not None:
+                    mounted_stat, current_stat = mounted.stat(), database.stat()
+                    if (mounted_stat.st_dev, mounted_stat.st_ino) != identity or (current_stat.st_dev, current_stat.st_ino) != identity:
+                        raise StoreUnavailable('Codex 会话数据库读取期间发生变化，请重试。')
+        except PeerVfsUnavailable as exc:
+            raise StoreUnavailable('共享 Codex 数据库组件不可用。') from exc
+        except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
             logging.getLogger(__name__).warning('Session database read failed: database=%s sqlite=%s wal=%s shm=%s error=%s',
                 database, getattr(exc, 'sqlite_errorname', type(exc).__name__),
                 bool(database and Path(str(database) + '-wal').exists()),
@@ -219,7 +409,7 @@ class SessionStore:
     def list(self, query="", limit=100, offset=0, archived=False):
         with self._connect() as conn:
             columns = {r[1] for r in conn.execute("PRAGMA table_info(threads)")}
-            fields = [name for name in ("id", "name", "title", "cwd", "updated_at", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model", "originator", "source", "archived", "is_pinned") if name in columns]
+            fields = [name for name in ("id", "name", "title", "cwd", "updated_at", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model", "originator", "source", "archived", "is_pinned", "thread_section_id") if name in columns]
             where = ["archived = ?"]
             params = [int(archived)]
             if "originator" in columns:
@@ -283,6 +473,47 @@ class SessionStore:
             fields = [name for name in ('recency_at_ms', 'recency_at', 'updated_at_ms', 'updated_at') if name in columns]
             rows = conn.execute('SELECT id,' + ','.join(fields) + ' FROM threads WHERE id IN (' + ','.join('?' for _ in identifiers) + ')', identifiers)
             return {r['id']: next((r[k] * (1 if k.endswith('_ms') else 1000) for k in fields if r[k]), 0) for r in rows}
+
+    def deletion_descendants(self, root_id):
+        """Read-only bounded BFS over thread_spawn_edges for delete preflight."""
+        uuid.UUID(root_id)
+        with self._connect() as conn:
+            has_edges = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_spawn_edges'"
+            ).fetchone()
+            if not has_edges:
+                raise ValueError("Native thread_spawn_edges schema is missing; cannot verify deletion descendants")
+            found = []
+            seen = {root_id}
+            frontier = [root_id]
+            limit = 128
+            while frontier:
+                placeholders = ",".join("?" for _ in frontier)
+                rows = conn.execute(
+                    f"SELECT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id IN ({placeholders})",
+                    frontier,
+                ).fetchall()
+                next_frontier = []
+                for row in rows:
+                    child_id = row[0]
+                    if not isinstance(child_id, str) or not child_id:
+                        raise ValueError("Invalid child identity in thread_spawn_edges schema")
+                    if child_id in seen:
+                        raise ValueError("cycle detected in thread_spawn_edges schema")
+                    seen.add(child_id)
+                    found.append(child_id)
+                    if len(found) > limit:
+                        return {"agents": [{"id": cid} for cid in sorted(found[:limit])], "limited": True}
+                    next_frontier.append(child_id)
+                frontier = next_frontier
+            return {"agents": [{"id": cid} for cid in sorted(found)], "limited": False}
+
+    def deletion_metadata(self, root_id, child_id):
+        uuid.UUID(root_id)
+        uuid.UUID(child_id)
+        with self._connect() as conn:
+            row = conn.execute("SELECT id, cwd, archived FROM threads WHERE id = ?", (child_id,)).fetchone()
+            return dict(row) if row else None
 
     def get(self, thread_id):
         with self._connect() as conn:
@@ -379,7 +610,7 @@ class SessionStore:
         if not path_str or not isinstance(path_str, str):
             return False
         try:
-            p = Path(path_str).resolve()
+            p = resolve_rollout_path(path_str).resolve()
             home = self.home.resolve()
             for folder in ("sessions", "archived_sessions"):
                 root = (home / folder).resolve()
@@ -393,10 +624,10 @@ class SessionStore:
     def _detect_subagent_status(path):
         """Detect turn/task status from rollout suffix without loading whole transcript."""
         try:
-            resolved = Path(path).resolve()
+            resolved = resolve_rollout_path(path).resolve()
             if not resolved.is_file():
                 return "unknown"
-            with resolved.open("rb") as f:
+            with open_rollout(resolved) as f:
                 f.seek(0, 2)
                 size = f.tell()
                 f.seek(max(0, size - 32768))
@@ -507,7 +738,9 @@ class SessionStore:
             if not anc_path or not self._is_path_in_home(anc_path):
                 raise ValueError("会话记录路径不在 Codex 数据目录中")
 
-        target_path = Path(target["rollout_path"]).resolve()
+        target_path = resolve_rollout_path(target["rollout_path"]).resolve()
+        if not self._is_path_in_home(str(target_path)):
+            raise ValueError("会话记录路径不在 Codex 数据目录中")
         if not target_path.is_file():
             raise KeyError("子智能体会话记录文件不存在")
 

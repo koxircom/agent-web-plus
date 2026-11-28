@@ -20,6 +20,7 @@ const {
 } = await jiti.import("./MessageView.tsx");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { splitFinalAssistantBlocks } = await jiti.import("@/lib/message-display");
+const { projectCodexPage, projectCodexRow } = await jiti.import("@/lib/execution-engines/codex-projection");
 const { clearExpandedToolCalls, setToolCallExpanded } = await jiti.import("@/lib/tool-call-expansion");
 const { completeActiveToolResult } = await jiti.import("@/lib/tool-public-status");
 
@@ -60,6 +61,35 @@ test("updates a reused message when its written files change", () => {
   const props = { message: { role: "assistant", content: [] } };
   assert.equal(MessageView.compare(props, props), true);
   assert.equal(MessageView.compare(props, { ...props, writtenFiles: [{ path: "/tmp/result.txt" }] }), false);
+});
+
+test("memo comparison tracks live task identity, start time, and precision", () => {
+  const props = {
+    message: { role: "user", content: "working" },
+    liveTaskTiming: { taskId: "task-a", startedAt: 1000, approximate: true },
+  };
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming } }), true);
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming, taskId: "task-b" } }), false);
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming, startedAt: 2000 } }), false);
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming, approximate: false } }), false);
+});
+
+test("renders the live timer beside each empty message metrics host", () => {
+  const liveTaskTiming = { taskId: "task-live", startedAt: Date.now() - 1250 };
+  const userHtml = renderMessage({ role: "user", content: "running" }, { liveTaskTiming });
+  assert.match(userHtml, /<span class="pi-native-live-timer"[^>]*>⏱️ 运行中 [0-9]+\.[0-9]s<\/span><div data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="user" data-pi-native-live-timer-owner="true"[^>]*><\/div>/);
+  assert.match(userHtml, /⏱️ 运行中 [0-9]+\.[0-9]s/);
+  assert.doesNotMatch(userHtml, /data-pi-enh-message-metrics-host="true"[^>]*>[^<]/);
+
+  const assistantHtml = renderMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "answer" }],
+  }, { liveTaskTiming });
+  assert.match(assistantHtml, /data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="assistant" data-pi-enh-message-compact="false" data-pi-native-live-timer-owner="true"[^>]*><\/div><span class="pi-native-live-timer"/);
+  assert.match(assistantHtml, /⏱️ 运行中 [0-9]+\.[0-9]s/);
+
+  const inactiveHtml = renderMessage({ role: "user", content: "idle" });
+  assert.doesNotMatch(inactiveHtml, /pi-enh-live-timer/);
 });
 
 test("matches response model aliases and otherwise includes the provider", () => {
@@ -405,6 +435,42 @@ test("renders user-message images as buttons that open a larger preview", () => 
   assert.match(html, /<img[^>]+src="data:image\/png;base64,YWJj"/);
 });
 
+test("renders historical and live Codex user images above text with right alignment", () => {
+  const meta = {
+    id: "12345678-1234-1234-1234-123456789abc",
+    title: "Synthetic image history",
+    cwd: "/synthetic/project",
+    status: "idle",
+  };
+  const row = {
+    key: "synthetic-user-row",
+    turnId: "synthetic-turn",
+    order: 0,
+    version: "1",
+    role: "user",
+    text: "Inspect these two images",
+    attachments: [
+      { type: "image", inlineId: "a".repeat(64) },
+      { type: "image", inlineId: "b".repeat(64) },
+    ],
+  };
+  const historical = projectCodexPage({ epoch: "synthetic", sequence: 1, rows: [row], meta }, `codex:${meta.id}`).context.messages[0];
+  const live = projectCodexRow(row, meta)[0];
+
+  for (const message of [historical, live]) {
+    const html = renderMessage(message);
+    const imageArea = html.indexOf('data-user-message-images="true"');
+    const textBubble = html.indexOf('data-user-message-bubble="true"');
+    assert.notEqual(imageArea, -1);
+    assert.notEqual(textBubble, -1);
+    assert.ok(imageArea < textBubble, "images should appear above the user text bubble");
+    assert.match(html, /data-user-message-images="true"[^>]*style="[^"]*justify-content:flex-end/);
+    assert.equal((html.match(/<img\b/g) ?? []).length, 2);
+    assert.match(html, /inline=a{64}/);
+    assert.match(html, /inline=b{64}/);
+  }
+});
+
 test("marks apply_patch returned failures as errors even when isError is unset", () => {
   const block = {
     type: "toolCall",
@@ -616,4 +682,31 @@ test("SDK display:false custom messages render no card and keep their source pay
   for (const display of [true, undefined]) {
     assert.match(renderMessage({ role: "custom", customType: "extension", display, content: "Visible extension message" }), /Visible extension message/);
   }
+});
+
+test("quick-action analysis is hidden by custom type while ordinary matching text remains visible", () => {
+  const analysis = {
+    role: "custom",
+    customType: "pi-quick-action-analysis",
+    display: true,
+    content: "pi-quick-action-analysis",
+    details: { action: { enabled: true, message: "Continue" } },
+    timestamp: Date.now(),
+  };
+  const before = structuredClone(analysis);
+  assert.equal(renderMessage(analysis), "");
+  assert.deepEqual(analysis, before);
+
+  const ordinary = {
+    role: "custom",
+    customType: "extension",
+    display: true,
+    content: "pi-quick-action-analysis",
+    timestamp: Date.now(),
+  };
+  assert.match(renderMessage(ordinary), /pi-quick-action-analysis/);
+
+  const compaction = renderMessage({ role: "custom", customType: "compaction", display: true, content: "Visible summary", timestamp: Date.now() });
+  assert.notEqual(compaction, "");
+  assert.match(compaction, /Visible summary/);
 });

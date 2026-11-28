@@ -87,7 +87,7 @@
   const MODE_CACHE_KEY = "pi-enh-usage-ledger-mode";
   const VALID_TIME_RANGES = new Set(["today", "yesterday", "24h", "7d", "30d", "all", "custom"]);
   const VALID_ROLES = new Set(["all", "main", "subagent", "system"]);
-  const VALID_ENGINES = new Set(["all", "pi", "codex"]);
+  const VALID_ENGINES = new Set(["pi"]);
   const USAGE_LOADING_POLL_MS = 2000;
 
   function readSavedFilters() {
@@ -121,7 +121,7 @@
   const initial = readSavedFilters();
   let timeRange = VALID_TIME_RANGES.has(initial.timeRange) ? initial.timeRange : "all";
   let role = VALID_ROLES.has(initial.role) ? initial.role : "all";
-  let engine = VALID_ENGINES.has(initial.engine) ? initial.engine : "all";
+  let engine = "pi";
   let model = typeof initial.model === "string" ? initial.model : "all";
   let startDate = typeof initial.startDate === "string" ? initial.startDate : "";
   let endDate = typeof initial.endDate === "string" ? initial.endDate : "";
@@ -144,7 +144,7 @@
   function resetFilters() {
     timeRange = "all";
     role = "all";
-    engine = "all";
+    engine = "pi";
     model = "all";
     startDate = "";
     endDate = "";
@@ -156,6 +156,18 @@
     const d = new Date(ts + 8 * 3600000);
     const pad = n => String(n).padStart(2, "0");
     return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  }
+  function formatLocalDateTime(value) {
+    if (!value) return "未知时间";
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
   }
 
   function storageCandidates() {
@@ -484,13 +496,13 @@
     panel.innerHTML = `<div class="pi-enh-usage-panel-content" style="padding:40px 0;max-width:900px;margin:0 auto;text-align:center;">
       <section class="pi-enh-usage-header-pro" style="text-align:left;">
         <div class="pi-enh-usage-title-row">
-          <h2 style="margin:0;font-size:20px;font-weight:700;color:var(--text, #f4f4f5);">用量统计</h2>
+          <h2 class="settings-general-title pi-enh-usage-title">用量统计</h2>
         </div>
       </section>
       <div style="padding:60px 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;">
         <div class="pi-enh-history-spinner" style="width:32px;height:32px;border:3px solid rgba(56,189,248,0.2);border-top-color:#38bdf8;border-radius:50%;animation:pi-spin 0.8s linear infinite;margin:0 auto;"></div>
-        <div style="font-size:14px;color:var(--text, #f4f4f5);font-weight:600;">正在同步服务端用量快照数据...</div>
-        <div style="font-size:12px;color:var(--text-muted, #71717a);">正在准备本实例用量数据，请稍候</div>
+        <div style="font-size:14px;color:var(--text);font-weight:600;">正在同步服务端用量快照数据...</div>
+        <div style="font-size:12px;color:var(--text-muted);">正在准备本实例用量数据，请稍候</div>
       </div>
       <style>
         @keyframes pi-spin { to { transform: rotate(360deg); } }
@@ -500,25 +512,25 @@
   }
 
   function _renderErrorFallback(panel, nav, hooks, error) {
-    panel.innerHTML = `<div class="pi-enh-usage-panel-content" style="padding:24px 0;max-width:900px;margin:0 auto;color:#f4f4f5;">
+    panel.innerHTML = `<div class="pi-enh-usage-panel-content" style="padding:24px 0;max-width:900px;margin:0 auto;color:var(--text);">
       <section class="pi-enh-usage-header-pro">
         <div class="pi-enh-usage-title-row">
-          <h2 style="margin:0;font-size:20px;font-weight:700;color:#f4f4f5;">用量统计</h2>
+          <h2 class="settings-general-title pi-enh-usage-title">用量统计</h2>
         </div>
       </section>
-      <div style="background:#27272a;border:1px solid rgba(239,68,68,0.4);border-radius:8px;padding:22px;margin-top:16px;box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+      <div class="pi-enh-usage-error-card">
         <div style="display:flex;align-items:center;gap:8px;color:#f87171;font-weight:600;font-size:15px;">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
           用量统计面板渲染遇到异常
         </div>
-        <p style="color:#e4e4e7;font-size:13px;margin:14px 0;line-height:1.6;font-family:monospace;background:rgba(0,0,0,0.3);padding:10px 12px;border-radius:6px;word-break:break-all;">
+        <p class="pi-enh-usage-error-msg">
           ${esc(error?.message || String(error || "未知异常"))}
         </p>
         <div style="display:flex;gap:10px;margin-top:16px;">
           <button type="button" data-pi-usage-retry-btn style="padding:8px 16px;border-radius:6px;cursor:pointer;background:#38bdf8;color:#09090b;font-weight:600;border:none;font-size:13px;">
             重试加载
           </button>
-          <button type="button" data-pi-usage-reset-filters-btn style="padding:8px 16px;border-radius:6px;cursor:pointer;background:#3f3f46;color:#f4f4f5;border:1px solid rgba(255,255,255,0.15);font-size:13px;">
+          <button type="button" data-pi-usage-reset-filters-btn style="padding:8px 16px;border-radius:6px;cursor:pointer;background:var(--bg-hover);color:var(--text);border:1px solid var(--border);font-size:13px;">
             重置筛选条件
           </button>
         </div>
@@ -718,7 +730,7 @@
   }
 
   function engineStatusBanner(panel, ledger) {
-    const selectedEngines = engine === "all" ? ["pi", "codex"] : [engine];
+    const selectedEngines = ["pi"];
     const statuses = engineStatuses(ledger);
     const snapshotKey = engineSnapshotKey(ledger);
     const statusKey = engineStatusKey(ledger);
@@ -966,14 +978,14 @@
           <div class="pi-enh-usage-title-row pi-enh-usage-grid-col-left" style="margin-bottom:0;">
             <div>
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <h2 style="margin:0;font-size:20px;font-weight:700;color:#f4f4f5;line-height:1.4;">用量统计</h2>
-                <button type="button" data-pi-usage-sync-btn data-pi-usage-top-sync-btn title="立即触发全量扫描并刷新最新统计" style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;background:rgba(59,130,246,0.15);color:#93c5fd;border:1px solid rgba(59,130,246,0.35);border-radius:14px;font-size:11.5px;font-weight:600;cursor:pointer;transition:all 0.15s;white-space:nowrap;flex-shrink:0;">
+                <h2 class="settings-general-title pi-enh-usage-title">用量统计</h2>
+                <button type="button" data-pi-usage-sync-btn data-pi-usage-top-sync-btn title="立即触发全量扫描并刷新最新统计" style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;background:color-mix(in srgb, var(--accent) 14%, transparent);color:var(--accent);border:1px solid color-mix(in srgb, var(--accent) 35%, transparent);border-radius:14px;font-size:11.5px;font-weight:600;cursor:pointer;transition:all 0.15s;white-space:nowrap;flex-shrink:0;">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                   <span style="white-space:nowrap;">刷新</span>
                 </button>
-                <span data-usage-refresh-status role="status" style="font-size:12px;color:#38bdf8;font-weight:500;min-width:0;word-break:break-word;"></span>
+                <span data-usage-refresh-status role="status" style="font-size:12px;color:var(--accent);font-weight:500;min-width:0;word-break:break-word;"></span>
               </div>
-              <div style="font-size:12px;color:#38bdf8;font-weight:500;margin-top:4px;">当前范围：${esc(rangeDesc)}</div>
+              <div style="font-size:12px;color:var(--accent);font-weight:500;margin-top:4px;">当前范围：${esc(rangeDesc)}</div>
             </div>
           </div>
 
@@ -986,10 +998,10 @@
                   <span>${esc(dropdownLabel)}</span>
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-dropdown-triangle"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
-                <div class="pi-enh-time-dropdown-menu" style="display:none;position:absolute;top:calc(100% + 4px);right:0;z-index:90;min-width:130px;background:#27272a;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,0.5);flex-direction:column;gap:2px;box-sizing:border-box;">
+                <div class="pi-enh-time-dropdown-menu" style="display:none;position:absolute;top:calc(100% + 4px);right:0;z-index:90;min-width:130px;flex-direction:column;gap:2px;box-sizing:border-box;">
                   ${dropdownRangeKeys.map(([key, label], idx) => `
                     ${idx === dropdownRangeKeys.length - 1 ? '<div class="pi-enh-dropdown-divider" style="height:1px;background:rgba(255,255,255,0.08);margin:3px 0;"></div>' : ''}
-                    <button type="button" class="pi-enh-dropdown-item ${timeRange === key ? "active" : ""}" data-usage-time="${key}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;font-size:12px;background:${timeRange === key ? 'rgba(56,189,248,0.15)' : 'transparent'};color:${timeRange === key ? '#38bdf8' : '#e4e4e7'};border:none;border-radius:6px;cursor:pointer;text-align:left;white-space:nowrap;transition:all 0.12s ease;width:100%;box-sizing:border-box;">
+                    <button type="button" class="pi-enh-dropdown-item ${timeRange === key ? "active" : ""}" data-usage-time="${key}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;font-size:12px;border:none;border-radius:6px;cursor:pointer;text-align:left;white-space:nowrap;width:100%;box-sizing:border-box;">
                       <span>${label}</span>
                       ${timeRange === key ? '<span style="font-size:11px;font-weight:700;">✓</span>' : ''}
                     </button>
@@ -998,9 +1010,9 @@
               </div>
             </div>
             <div class="pi-enh-usage-custom-dates" style="display:${timeRange === "custom" ? "inline-flex" : "none"};align-items:center;gap:6px;">
-              <input type="date" class="pi-enh-pro-date-input" data-usage-start-date value="${esc(startDate)}" style="background:#18181b;color:#f4f4f5;border:1px solid rgba(255,255,255,0.18);border-radius:6px;padding:3px 8px;font-size:12px;color-scheme:dark;outline:none;">
-              <span style="color:#71717a;font-size:12px;">至</span>
-              <input type="date" class="pi-enh-pro-date-input" data-usage-end-date value="${esc(endDate)}" style="background:#18181b;color:#f4f4f5;border:1px solid rgba(255,255,255,0.18);border-radius:6px;padding:3px 8px;font-size:12px;color-scheme:dark;outline:none;">
+              <input type="date" class="pi-enh-pro-date-input" data-usage-start-date value="${esc(startDate)}" style="border-radius:6px;padding:3px 8px;font-size:12px;outline:none;">
+              <span style="color:var(--text-muted);font-size:12px;">至</span>
+              <input type="date" class="pi-enh-pro-date-input" data-usage-end-date value="${esc(endDate)}" style="border-radius:6px;padding:3px 8px;font-size:12px;outline:none;">
             </div>
           </div>
 
@@ -1016,21 +1028,21 @@
 
           <!-- 行 2 左：执行角色 -->
           <div class="pi-enh-usage-grid-col-left" style="justify-self:start;max-width:100%;display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;">
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#a1a1aa;white-space:nowrap;min-width:0;max-width:100%;">
+            <label class="pi-enh-usage-filter-label">
               <span style="white-space:nowrap;flex-shrink:0;">执行引擎</span>
-              <select class="pi-enh-pro-select" data-usage-engine-select style="color-scheme:dark;background:#18181b;color:#f4f4f5;min-width:0;"><option value="all" ${engine === "all" ? "selected" : ""} style="background:#18181b;color:#f4f4f5;">全部</option><option value="pi" ${engine === "pi" ? "selected" : ""} style="background:#18181b;color:#f4f4f5;">Pi Agent</option><option value="codex" ${engine === "codex" ? "selected" : ""} style="background:#18181b;color:#f4f4f5;">Codex</option></select>
+              <select class="pi-enh-pro-select" data-usage-engine-select style="min-width:0;"><option value="pi" ${engine === "pi" ? "selected" : ""}>Pi Agent</option></select>
             </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#a1a1aa;white-space:nowrap;min-width:0;max-width:100%;">
+            <label class="pi-enh-usage-filter-label">
               <span style="white-space:nowrap;flex-shrink:0;">执行角色</span>
-              <select class="pi-enh-pro-select" data-usage-role-select style="color-scheme:dark;background:#18181b;color:#f4f4f5;min-width:0;"><option value="all" style="background:#18181b;color:#f4f4f5;">全部角色</option>${Object.entries(roleNames).map(([key, label]) => `<option value="${key}" ${role === key ? "selected" : ""} style="background:#18181b;color:#f4f4f5;">${label}</option>`).join("")}</select>
+              <select class="pi-enh-pro-select" data-usage-role-select style="min-width:0;">${Object.entries(roleNames).map(([key, label]) => `<option value="${key}" ${role === key ? "selected" : ""}>${label}</option>`).join("")}</select>
             </label>
           </div>
 
           <!-- 行 2 右：筛选模型（严格对齐右上时间控制器列边界！） -->
           <div class="pi-enh-usage-sub-row pi-enh-usage-grid-col-right" style="justify-self:start;max-width:100%;">
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#a1a1aa;white-space:nowrap;min-width:0;max-width:100%;">
+            <label class="pi-enh-usage-filter-label">
               <span style="white-space:nowrap;flex-shrink:0;">筛选模型</span>
-              <select class="pi-enh-pro-select" data-usage-model-select style="max-width:320px;min-width:0;color-scheme:dark;background:#18181b;color:#f4f4f5;"><option value="all" style="background:#18181b;color:#f4f4f5;">全部合并模型 (${stats.allModels.length})</option>${stats.allModels.map(([key, label]) => `<option value="${esc(key)}" ${model === key ? "selected" : ""} style="background:#18181b;color:#f4f4f5;">${esc(label)}</option>`).join("")}</select>
+              <select class="pi-enh-pro-select" data-usage-model-select style="max-width:320px;min-width:0;">${stats.allModels.map(([key, label]) => `<option value="${esc(key)}" ${model === key ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
             </label>
           </div>
           ${engineBanner}
@@ -1038,10 +1050,10 @@
         <details class="pi-enh-usage-provenance">
           <summary>统计口径与数据来源</summary>
           <p data-usage-provenance>
-          服务端快照 ${esc(ledger.snapshotId || "local")} · 生成于 ${esc(ledger.generatedAt || "未知时间")}<br>
+          服务端快照 ${esc(ledger.snapshotId || "local")} · 生成于 ${esc(ledger.generatedAt ? formatLocalDateTime(ledger.generatedAt) : "未知时间")}<br>
           来源：${sourcesDesc}<br>
           按调用发生日期（北京时间）统计。${engine !== "pi" ? "Codex 自动子任务归入父会话，会话数不重复计入子任务；Token 保留每个执行任务的实际消耗。" : "运行中子任务完成回传才入账。"}
-          ${ledger.pricing ? `<br><span data-usage-pricing-provenance>价格参考：${esc(ledger.pricing.models && Object.values(ledger.pricing.models)[0]?.source || "Pi SDK / 参考价")} · 更新于 ${esc(ledger.pricing.updatedAt ? ledger.pricing.updatedAt : "尚未联网更新/内置目录")}${ledger.pricing.refresh ? ` · 刷新状态：${esc((() => {
+          ${ledger.pricing ? `<br><span data-usage-pricing-provenance>价格参考：${esc(ledger.pricing.models && Object.values(ledger.pricing.models)[0]?.source || "Pi SDK / 参考价")} · 更新于 ${esc(ledger.pricing.updatedAt ? formatLocalDateTime(ledger.pricing.updatedAt) : "尚未联网更新/内置目录")}${ledger.pricing.refresh ? ` · 刷新状态：${esc((() => {
             const s = ledger.pricing.refresh.state;
             if (s === "current" || s === "ok") return "最新";
             if (s === "cached") return "已保留缓存";
@@ -1073,11 +1085,11 @@
         ${card("涉及会话", stats.sessionCount || 0, `${stats.messageCount || 0} 条模型回复 · ${stats.calls || 0} 个子任务`)}
         ${card("非缓存输入 Token", tokens(stats.inputTokens || 0), `输出 ${tokens(stats.outputTokens || 0)}`)}
         ${card("总 Token（含缓存）", tokens(stats.totalTokens || 0), `缓存读 ${tokens(stats.cacheReadTokens || 0)} · 命中率 ${globalHitRate}${globalWriteHint}`)}
-        ${card("预估费用 (Cost)", cost(stats, engine, ledger.pricing), costHint, costBadge)}
+        ${card("预估费用", cost(stats, engine, ledger.pricing), costHint, costBadge)}
       </div>
 
-      <p style="font-size:12px;color:#a1a1aa;line-height:1.7;">
-        💡 费用核算说明：${(ledger.pricing || stats.estimatedCostNano > 0) ? "优先采用原生记录费用；Codex 与未上报价格模型按当前标准档参考价估算，非账单，未知历史档位不宣称精确。" : (engine === "pi" ? "优先采用原生记录的 SDK 上报费用（如 OpenAI 旗舰模型）；对代理网关未上报价格的模型，按 Pi SDK 模型目录参考单价（如 Gemini Flash: 输入$0.10/M、输出$0.40/M、缓存$0.025/M）基准测算，非账单承诺。" : "优先采用 Pi Agent 原生费用与 Pi SDK 参考单价核算，非账单承诺；Codex 未提供费用，不纳入估算。")} 下方角色与模型卡片均严格对应同一筛选范围。
+      <p class="pi-enh-usage-cost-note">
+        💡 费用核算说明：${(ledger.pricing || stats.estimatedCostNano > 0) ? "优先采用 Pi Agent 原生记录费用；未上报价格模型按当前标准档参考价估算，非账单，未知历史档位不宣称精确。" : (engine === "pi" ? "优先采用原生记录的 SDK 上报费用（如 OpenAI 旗舰模型）；对代理网关未上报价格的模型，按 Pi SDK 模型目录参考单价（如 Gemini Flash: 输入$0.10/M、输出$0.40/M、缓存$0.025/M）基准测算，非账单承诺。" : "优先采用 Pi Agent 原生费用与 Pi SDK 参考单价核算，非账单承诺；Codex 未提供费用，不纳入估算。")} 下方角色与模型卡片均严格对应同一筛选范围。
       </p>
 
       <div class="pi-enh-model-cards-grid pi-enh-role-cards-grid" data-usage-roles>
@@ -1092,7 +1104,7 @@
         }).join("")}
       </div>
 
-      <h3 style="font-size:14px;margin-top:28px;">分模型消耗明细 (Per-Model Breakdown)</h3>
+      <h3 style="font-size:14px;margin-top:28px;">分模型消耗明细</h3>
       <p style="font-size:12px;color:#a1a1aa;line-height:1.6;margin:8px 0 22px;">
         💡 <strong>统计口径说明</strong>：各模型“总计消耗” = 主会话直接 + 执行 Sub agent + 系统工具/摘要。调度 Sub agent 消耗计入实际被调用的执行模型自身卡片，两者非可相加。
       </p>
@@ -1169,13 +1181,13 @@
           </div>
           ${savingsHtml}
           <div style="margin-top:10px;padding:8px 10px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.06);border-radius:6px;box-sizing:border-box;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:1.4;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;font-size:11px;line-height:1.4;min-width:0;max-width:100%;">
               <span style="color:#a1a1aa;white-space:nowrap;">主会话直接:</span>
               <span style="font-weight:600;color:#f4f4f5;font-variant-numeric:tabular-nums;white-space:nowrap;">${tokens(mainTokens)}</span>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:1.4;margin-top:4px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;font-size:11px;line-height:1.4;margin-top:4px;min-width:0;max-width:100%;">
               <span style="color:${workerTokens > 0 ? '#38bdf8' : '#71717a'};font-weight:500;white-space:nowrap;">执行 Sub agent:</span>
-              <span style="font-weight:700;color:${workerTokens > 0 ? '#38bdf8' : '#71717a'};background:${workerTokens > 0 ? 'rgba(56,189,248,0.14)' : 'transparent'};padding:1px 6px;border-radius:3px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+              <span style="font-weight:700;color:${workerTokens > 0 ? '#38bdf8' : '#71717a'};background:${workerTokens > 0 ? 'rgba(56,189,248,0.14)' : 'transparent'};padding:1px 6px;border-radius:3px;font-variant-numeric:tabular-nums;max-width:100%;overflow-wrap:anywhere;">
                 ${tokens(workerTokens)}${workerCalls > 0 || workerMessages > 0 ? ` (${workerCalls}个任务 · ${workerMessages}条回复)` : ""}
               </span>
             </div>
@@ -1193,7 +1205,7 @@
               </span>
             </div>` : ""}
             ${systemTokens > 0 ? `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:1.4;margin-top:4px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;font-size:11px;line-height:1.4;margin-top:4px;min-width:0;max-width:100%;">
               <span style="color:#fbbf24;font-weight:500;white-space:nowrap;">系统工具/摘要:</span>
               <span style="font-weight:600;color:#fbbf24;font-variant-numeric:tabular-nums;white-space:nowrap;">${tokens(systemTokens)}</span>
             </div>` : ""}

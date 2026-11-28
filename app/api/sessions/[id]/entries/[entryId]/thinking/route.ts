@@ -1,3 +1,4 @@
+import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { NextResponse } from "next/server";
 import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
 
@@ -6,6 +7,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string; entryId: string }> },
 ) {
   const { id, entryId } = await params;
+  if (id === "codex" || id.startsWith("codex:")) {
+    try { decodeCodexSessionId(id); }
+    catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }
+    return NextResponse.json({ error: "此 Codex 会话入口尚不支持该操作" }, { status: 501 });
+  }
   const blockIndexParam = new URL(req.url).searchParams.get("blockIndex");
   const blockIndex = blockIndexParam === null ? Number.NaN : Number(blockIndexParam);
   if (!Number.isSafeInteger(blockIndex) || blockIndex < 0) {

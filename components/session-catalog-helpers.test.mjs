@@ -51,3 +51,9 @@ test("values the catalogue does carry always win", () => {
   assert.equal(merged.messageCount, 99);
   assert.deepEqual(merged.relation, { kind: "subagent", parentSessionId: "p1" });
 });
+
+test('native updated clock is replaced and cleared by fresh catalog', () => {
+ const current=row({nativeUpdatedAt:'2026-01-01T00:00:00Z'});
+ assert.equal(mergeCatalogRow(current,row({nativeUpdatedAt:'2026-02-01T00:00:00Z'})).nativeUpdatedAt,'2026-02-01T00:00:00Z');
+ assert.equal(mergeCatalogRow(current,row({})).nativeUpdatedAt,undefined);
+});

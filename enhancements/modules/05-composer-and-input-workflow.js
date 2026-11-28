@@ -1,9 +1,3 @@
-  // Queue bootstrap can call the hoisted composer resolver before modes init.
-  let pendingComposerNavOverride = null; // { mode: "new" | "session", sessionId: string | null, fromUrlSessionId: string | null, until: number }
-  let lastTrackedModeUrlSessionId = undefined;
-  let lastTrackedModeNativeDraftKey = undefined;
-  let syntheticUrlSessionForNewDraft = null; // { sessionId: string, whileDraftKey: string | null }
-
   // ==========================================
   // 2.6 AI Quick Actions (同轮 AI 结构化选择 + 安全兜底)
   // ==========================================
@@ -527,8 +521,7 @@
   }
 
   async function refreshQuickActionSelection(force = false) {
-    if (window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ || !isPluginEnabled("quick-action-buttons")
-      || findComposerTextarea()?.closest?.('[data-pi-native-inline-suggestions="true"]')) return null;
+    if (window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ || !isPluginEnabled("quick-action-buttons")) return null;
     const sessionId = getCurrentSessionId();
     if (!sessionId || isChatSessionRunning()) return null;
     if (quickActionSelectionSessionId !== sessionId) {
@@ -562,6 +555,7 @@
     const spans = document.querySelectorAll("span");
     for (let i = 0; i < spans.length; i++) {
       const span = spans[i];
+      if (span.closest?.("[data-pi-native-message-column]")) continue;
       if (String(span.textContent || "").trim() === "pi-quick-action-analysis") {
         const card = span.closest('div[style*="margin-bottom"]') || span.parentElement?.parentElement?.parentElement;
         if (card && card.style.display !== "none") {
@@ -1078,12 +1072,7 @@
     recordActiveTurnStart(getCurrentSessionId(), Date.now(), null, false);
     const nativeSendButton = findNativeComposerSendButton(textarea);
     if (nativeSendButton && !nativeSendButton.disabled) {
-      emptySendContinuePassthrough = true;
-      try {
-        nativeSendButton.click();
-      } finally {
-        emptySendContinuePassthrough = false;
-      }
+      nativeSendButton.click();
       return true;
     }
 
@@ -1093,193 +1082,23 @@
       return true;
     }
 
-    // Compatibility fallback for Agent Web Plus variants without a discoverable send button.
+    // Compatibility fallback for Pi Web variants without a discoverable send button.
     dispatchComposerSubmitShortcut(textarea);
     return true;
-  }
-
-  // ==========================================
-  // 2.7 Empty Send Continues Existing Session (空输入点击发送“继续”)
-  // ==========================================
-  const EMPTY_SEND_CONTINUE_ATTR = "data-pi-enh-empty-send-continue";
-  let emptySendContinueArmed = false;
-  emptySendContinuePassthrough = false;
-  let emptySendContinueComposing = false;
-
-  function isEmptySendContinueButton(button) {
-    if (!button || button.closest?.('[data-pi-native-inline-suggestions="true"]')) return false;
-    if (!isNativeComposerLayoutButton(button)) return false;
-    const className = String(button.className || "");
-    if (/\bpi-enh-quick-(?:start-button|fallback-trigger|menu-item)\b/.test(className)) return false;
-    const labels = [
-      button.textContent,
-      button.getAttribute?.("aria-label"),
-      button.getAttribute?.("title"),
-      button.getAttribute?.("data-pi-enh-original-text"),
-      button.getAttribute?.("data-pi-enh-original-aria"),
-    ].map((value) => String(value || "").trim()).filter(Boolean);
-    return labels.some((label) => /^(?:发送(?:消息)?|send(?: message)?)(?:\s|$|[（(])/i.test(label));
-  }
-
-  function getEmptySendContinueButtons(textarea) {
-    if (!textarea) return [];
-    const layout = textarea.closest?.("[data-pi-native-composer-layout]");
-    if (!layout) return [];
-    const roots = [layout];
-    const buttons = [];
-    const visited = new Set();
-    for (const root of roots) {
-      if (visited.has(root) || typeof root.querySelectorAll !== "function") continue;
-      visited.add(root);
-      for (const button of root.querySelectorAll("button")) {
-        if (isEmptySendContinueButton(button) && !buttons.includes(button)) buttons.push(button);
-      }
-    }
-    return buttons;
   }
 
   function composerHasAnySendPayload(textarea) {
     if (!textarea) return false;
     if (String(textarea.value || "").trim()) return true;
+    if (readNativeComposerDraft()?.filesRef?.current?.length) return true;
     if (typeof listAnnotations === "function" && listAnnotations().length > 0) return true;
     const root = textarea.closest?.("[data-pi-native-composer-host]") || textarea.closest?.("form") || textarea.parentElement?.parentElement || textarea.parentElement;
-    if (root?.querySelector?.(".pi-enh-attachment-card")) return true;
+    if (root?.querySelector?.(".pi-enh-attachment-card, [data-testid=\"composer-file-card\"]")) return true;
     const nativeImageContainer = findComposerImageContainer(textarea);
     if (nativeImageContainer?.querySelectorAll?.("img")?.length) return true;
     if (root?.querySelectorAll?.("img")?.length) return true;
     return false;
   }
-
-  function hasExistingConversation() {
-    const currentId = getCurrentSessionId();
-    if (currentId) return true;
-    if (document.querySelector('div[data-message-role], div[data-entry-id], .markdown-user-message, [class*="markdown-"], [class*="chat-message"], div[style*="var(--user-bg)"], div[style*="var(--bg-user)"], .chat-message, article')) {
-      return true;
-    }
-    if (currentId && typeof sessionMemoryCache !== "undefined" && sessionMemoryCache?.has?.(currentId)) {
-      const entry = sessionMemoryCache.get(currentId);
-      if (entry?.messages?.length > 0) return true;
-    }
-    return false;
-  }
-
-  function canUseEmptySendContinue(textarea) {
-    return !textarea?.hasAttribute?.("data-pi-inline-suggestion")
-      && isPluginEnabled("empty-send-continue")
-      && !emptySendContinueComposing
-      && hasExistingConversation()
-      && !isChatSessionRunning()
-      && !composerHasAnySendPayload(textarea);
-  }
-
-  function restoreEmptySendContinueButton(button, textarea = findComposerTextarea()) {
-    if (!button) return;
-    button.removeAttribute(EMPTY_SEND_CONTINUE_ATTR);
-    if (isEmptySendContinueButton(button) && !composerHasAnySendPayload(textarea)) {
-      button.disabled = true;
-      button.setAttribute("disabled", "");
-    }
-  }
-
-  function clearEmptySendContinueButtons() {
-    for (const button of document.querySelectorAll(`[${EMPTY_SEND_CONTINUE_ATTR}]`)) {
-      restoreEmptySendContinueButton(button);
-    }
-  }
-
-  function removeEmptySendContinue() {
-    clearEmptySendContinueButtons();
-    emptySendContinueArmed = false;
-    emptySendContinuePassthrough = false;
-    emptySendContinueComposing = false;
-  }
-
-  function syncEmptySendContinue() {
-    notifyComposerSubmissionStateChange();
-    const textarea = findComposerTextarea();
-    const candidates = getEmptySendContinueButtons(textarea);
-    const eligible = Boolean(textarea && canUseEmptySendContinue(textarea));
-
-    for (const button of document.querySelectorAll(`[${EMPTY_SEND_CONTINUE_ATTR}]`)) {
-      if (!eligible || !candidates.includes(button)) restoreEmptySendContinueButton(button, textarea);
-    }
-    if (!eligible) return;
-
-    for (const button of candidates) {
-      button.setAttribute(EMPTY_SEND_CONTINUE_ATTR, "true");
-      button.disabled = false;
-      button.removeAttribute("disabled");
-      button.removeAttribute("aria-disabled");
-    }
-  }
-
-  function consumeEmptySendContinueClick(event) {
-    if (emptySendContinuePassthrough) return false;
-    const button = event?.target?.closest?.("button");
-    const textarea = findComposerTextarea();
-    if (!button || !textarea || !isEmptySendContinueButton(button)) return false;
-    if (button.hasAttribute?.("data-pi-enh-quick-reply")) return false;
-
-    if (emptySendContinueArmed) {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      return true;
-    }
-    if (!canUseEmptySendContinue(textarea)) return false;
-
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    event.stopImmediatePropagation?.();
-    emptySendContinueArmed = true;
-    setComposerTextareaValue(textarea, "继续");
-
-    addManagedTimeout(() => {
-      try {
-        sendComposerText(textarea);
-      } finally {
-        emptySendContinueArmed = false;
-        addManagedTimeout(syncEmptySendContinue, 50);
-      }
-    }, 0);
-    return true;
-  }
-
-  addManagedListener(document, "mousedown", (event) => {
-    const button = event?.target?.closest?.("button");
-    const textarea = findComposerTextarea();
-    if (!button || !textarea || !isEmptySendContinueButton(button) || !canUseEmptySendContinue(textarea)) return;
-    button.setAttribute(EMPTY_SEND_CONTINUE_ATTR, "true");
-    button.disabled = false;
-    button.removeAttribute("disabled");
-  }, true);
-  addManagedListener(document, "click", consumeEmptySendContinueClick, true);
-  addManagedListener(document, "compositionstart", (event) => {
-    if (event?.target === findComposerTextarea()) {
-      emptySendContinueComposing = true;
-      clearEmptySendContinueButtons();
-    }
-  }, true);
-  addManagedListener(document, "compositionend", (event) => {
-    if (event?.target !== findComposerTextarea()) return;
-    emptySendContinueComposing = false;
-    addManagedTimeout(syncEmptySendContinue, 20);
-  }, true);
-  activeCleanups.push(removeEmptySendContinue);
-  window.__PI_ENH_HANDLE_EMPTY_SEND_CONTINUE_CLICK__ = consumeEmptySendContinueClick;
-  window.__PI_ENH_SYNC_EMPTY_SEND_CONTINUE__ = syncEmptySendContinue;
-  window.__PI_ENH_GET_EMPTY_SEND_CONTINUE_STATE__ = () => {
-    const textarea = findComposerTextarea();
-    return {
-      enabled: isPluginEnabled("empty-send-continue"),
-      hasConversation: hasExistingConversation(),
-      running: isChatSessionRunning(),
-      composing: emptySendContinueComposing,
-      hasPayload: composerHasAnySendPayload(textarea),
-      candidateCount: getEmptySendContinueButtons(textarea).length,
-      eligible: Boolean(textarea && canUseEmptySendContinue(textarea)),
-    };
-  };
 
   // ==========================================
   // 3.4 Composer Draft & Image Cache (原生草稿持久层兼容桥)
@@ -1321,79 +1140,34 @@
     return store.set(key, draft);
   }
 
-  function committedComposerFiber(fieldset) {
-    const prop = Object.keys(fieldset).find((key) => key.startsWith("__reactFiber$"));
-    const fiber = prop && fieldset[prop];
-    for (const candidate of [fiber, fiber?.alternate]) {
-      if (!candidate) continue;
-      let root = candidate;
-      let depth = 0;
-      while (root.return && depth++ < 100) root = root.return;
-      if (root.tag === 3 && root.stateNode?.current === root) return candidate;
-    }
-    return null;
+  function persistDraftNow(key) {
+    const store = getNativeDraftStore();
+    return Boolean(store?.persistNow?.(key));
   }
 
   function readNativeComposerDraft() {
-    // Compatibility adapter for Agent Web Plus 0.9.1 ChatInput. Locate state by semantic
-    // identity rather than hook indices; if upstream changes, fail closed.
-    const textarea = document.querySelector("textarea.chat-input-textarea");
-    const fieldset = textarea?.closest("[data-pi-native-composer-host]");
-    if (!fieldset?.isConnected) return null;
-    let owner = committedComposerFiber(fieldset);
-    for (let depth = 0; owner && depth < 12; depth++, owner = owner.return) {
-      const props = owner.memoizedProps;
-      if (typeof props?.draftKey !== "string" || !props.draftKey || typeof props.onSend !== "function") continue;
-      const handle = (props.ref || owner.ref)?.current;
-      if (typeof handle?.restoreSubmission !== "function") return null;
-      const hookNodes = [];
-      const hooks = [];
-      for (let hook = owner.memoizedState; hook && hooks.length < 128; hook = hook.next) {
-        hookNodes.push(hook);
-        hooks.push(hook.memoizedState);
-      }
-      if (!hooks.some((ref) => ref?.current === textarea)) return null;
-      // Official contiguous refs: draftKeyRef, valueRef, attachedImagesRef,
-      // pendingImageCountRef. Match the complete schema, not a numeric index.
-      const matches = [];
-      for (let i = 0; i < hooks.length - 3; i++) {
-        if (hooks[i]?.current === props.draftKey && typeof hooks[i + 1]?.current === "string"
-          && validDraftImages(hooks[i + 2]?.current)
-          && typeof hooks[i + 3]?.current === "number") matches.push(i);
-      }
-      if (matches.length !== 1) return null;
-      const i = matches[0];
-      const imagesRef = hooks[i + 2];
-      const imageStateHooks = hookNodes.filter((hook) =>
-        hook.memoizedState === imagesRef.current && typeof hook.queue?.dispatch === "function");
-      const native = { key: props.draftKey, keyRef: hooks[i], valueRef: hooks[i + 1],
-        imagesRef, pendingRef: hooks[i + 3], textarea, fieldset, handle,
-        imageStateHook: imageStateHooks.length === 1 ? imageStateHooks[0] : null };
+    try {
+      const api = typeof window !== "undefined" ? window.__PI_NATIVE_COMPOSER_CONTEXT__ : null;
+      if (api?.version !== 1 || typeof api.getSnapshot !== "function") return null;
+      const native = api.getSnapshot();
+      if (!native || !native.key || native.keyRef?.current !== native.key
+        || typeof native.valueRef?.current !== "string" || !validDraftImages(native.imagesRef?.current)
+        || !Array.isArray(native.filesRef?.current) || !native.textarea?.isConnected
+        || native.textarea.closest?.("[data-pi-native-composer-host]") !== native.fieldset
+        || typeof native.handle?.restoreSubmission !== "function") return null;
       return native;
+    } catch {
+      return null;
     }
-    return null;
   }
 
   function getCurrentDraftKey() {
     return readNativeComposerDraft()?.key || null;
   }
 
-  function nativeDraftSnapshot(ctx) {
-    if (!ctx || ctx.keyRef.current !== ctx.key || typeof ctx.valueRef.current !== "string"
-      || !validDraftImages(ctx.imagesRef.current)) return null;
-    return {
-      value: ctx.valueRef.current,
-      images: ctx.imagesRef.current.map(({ data, mimeType }) => ({ data, mimeType }))
-    };
-  }
-
   function persistNativeDraft(ctx = readNativeComposerDraft()) {
     if (!isPluginEnabled("composer-draft-cache") || !ctx) return false;
-    const snapshot = nativeDraftSnapshot(ctx);
-    if (!snapshot) return false;
-    return !snapshot.value && !snapshot.images.length
-      ? removePersistedDraft(ctx.key)
-      : savePersistedDraft(ctx.key, snapshot);
+    return Boolean(ctx.handle?.persistDraftNow?.());
   }
 
   function saveCurrentComposerDraft() {
@@ -1479,6 +1253,18 @@
 
   let lastComposerSubmissionState = null;
 
+  function getQuickReplySnapshot() {
+    if (!isPluginEnabled("quick-action-buttons") || isChatSessionRunning()) return null;
+    const reply = getActiveQuickReply();
+    const selection = reply ? currentQuickActionSelection() : null;
+    const sessionId = reply ? getCurrentSessionId() : null;
+    return reply && selection && sessionId && selection.assistantEntryId
+      && Number.isSafeInteger(selection.revision) && selection.action?.id === reply.id
+      ? { id: reply.id, label: reply.text, message: reply.message, mode: reply.mode,
+          sessionId, assistantEntryId: selection.assistantEntryId, revision: selection.revision }
+      : null;
+  }
+
   function getComposerSubmissionState() {
     let hasAnnotations = false;
     try {
@@ -1486,34 +1272,24 @@
         && typeof listAnnotations === "function" && listAnnotations().length > 0;
     } catch {}
     const textarea = findComposerTextarea();
-    const hasQuickReply = Boolean(isPluginEnabled("quick-action-buttons")
-      && textarea
-      && !textarea.closest?.('[data-pi-native-inline-suggestions="true"]')
-      && !isChatSessionRunning()
-      && isComposerInputEmpty(textarea)
-      && !composerHasAnySendPayload(textarea)
-      && getActiveQuickReply());
+    const quickReply = textarea && isComposerInputEmpty(textarea) && !composerHasAnySendPayload(textarea)
+      ? getQuickReplySnapshot() : null;
     return {
       hasAnnotations,
+      // ChatInput owns file state and includes it directly in can-send checks.
       hasAttachments: false,
-      hasQuickReply,
+      hasQuickReply: Boolean(quickReply),
+      quickReply,
       emptyContinueEnabled: isPluginEnabled("empty-send-continue"),
     };
   }
 
   function notifyComposerSubmissionStateChange() {
     const state = getComposerSubmissionState();
-    const signature = `${state.hasAnnotations ? 1 : 0}:${state.hasAttachments ? 1 : 0}:${state.hasQuickReply ? 1 : 0}:${state.emptyContinueEnabled ? 1 : 0}`;
+    const signature = JSON.stringify([state.hasAnnotations, state.hasAttachments, state.hasQuickReply, state.emptyContinueEnabled, state.quickReply]);
     if (lastComposerSubmissionState === signature) return;
     lastComposerSubmissionState = signature;
     window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
-  }
-
-  function formatFileSize(bytes) {
-    if (typeof bytes !== "number" || isNaN(bytes) || bytes <= 0) return "";
-    if (bytes < 1024) return bytes + " B";
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace(/\.0$/, "") + " KB";
-    return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "") + " MB";
   }
 
   function isVideoFile(fileOrName, mimeType) {
@@ -1582,119 +1358,10 @@
     return langMap[ext] || ext || "text";
   }
 
-  function getFileCategoryMeta(filename, mimeType) {
-    const clean = (filename || "").trim().toLowerCase();
-    const ext = clean.includes(".") ? clean.split(".").pop() : "";
-
-    // 基础折角文档模板辅助函数 (对齐用户提供的经典红白折角 PDF 模板规范)
-    const buildDocSvg = (themeColor, foldColor, badgeText, textColor = "#FFFFFF") => {
-      const fontSize = badgeText.length >= 4 ? "12.5" : "14.5";
-      return `<svg width="34" height="34" viewBox="0 0 100 100" fill="none"><path d="M26 12h38l18 18v54c0 4.4-3.6 8-8 8H26c-4.4 0-8-3.6-8-8V20c0-4.4 3.6-8 8-8z" fill="#FFFFFF" stroke="${themeColor}" stroke-width="7" stroke-linejoin="round"/><path d="M64 12v18h18" fill="${foldColor}" stroke="${themeColor}" stroke-width="6" stroke-linejoin="round"/><line x1="32" y1="28" x2="54" y2="28" stroke="#9CA3AF" stroke-width="4.5" stroke-linecap="round"/><line x1="32" y1="38" x2="68" y2="38" stroke="#9CA3AF" stroke-width="4.5" stroke-linecap="round"/><line x1="32" y1="48" x2="68" y2="48" stroke="#9CA3AF" stroke-width="4.5" stroke-linecap="round"/><rect x="12" y="56" width="52" height="24" rx="4.5" fill="${themeColor}"/><text x="38" y="73.5" fill="${textColor}" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="${fontSize}" font-weight="900" text-anchor="middle" letter-spacing="0.5">${badgeText}</text></svg>`;
-    };
-
-    // 1. PDF Document (严格对齐用户提供的红白折角 PDF 标志模板)
-    if (ext === "pdf" || mimeType?.includes("pdf")) {
-      return {
-        typeLabel: "PDF Document",
-        bgColor: "transparent",
-        iconSvg: buildDocSvg("#EF4444", "#FEE2E2", "PDF", "#FFFFFF")
-      };
-    }
-    // 2. Spreadsheet (以模板为标准的绿色 Excel 风格)
-    if (["xlsx", "xls", "csv", "tsv", "numbers", "ods"].includes(ext) || mimeType?.includes("sheet") || mimeType?.includes("csv")) {
-      return {
-        typeLabel: ext === "csv" ? "CSV Data" : "Excel Spreadsheet",
-        bgColor: "transparent",
-        iconSvg: buildDocSvg("#107C41", "#DCFCE7", ext === "csv" ? "CSV" : "XLS", "#FFFFFF")
-      };
-    }
-    // 3. Word Document (以模板为标准的蓝色 Word 风格)
-    if (["docx", "doc", "odt", "rtf", "pages"].includes(ext) || mimeType?.includes("word") || mimeType?.includes("officedocument")) {
-      return {
-        typeLabel: "Word Document",
-        bgColor: "transparent",
-        iconSvg: buildDocSvg("#185ABD", "#DBEAFE", "DOC", "#FFFFFF")
-      };
-    }
-    // 4. Code & Scripts (代码与配置)
-    if (TEXT_FILE_EXTENSIONS.has(ext) || ["json", "yaml", "yml", "py", "ts", "js", "rs", "go"].includes(ext)) {
-      const lang = getLanguageForFilename(filename);
-      const labelMap = {
-        python: "Python Script", javascript: "JavaScript File", typescript: "TypeScript File",
-        json: "JSON Config", yaml: "YAML Config", rust: "Rust Code", go: "Go Code",
-        markdown: "Markdown Note", bash: "Shell Script", text: "Text Document"
-      };
-
-      if (ext === "py" || ext === "pyw" || lang === "python") {
-        return {
-          typeLabel: "Python Script",
-          bgColor: "transparent",
-          iconSvg: buildDocSvg("#387EB8", "#E0F2FE", "PY", "#FFE052")
-        };
-      }
-      if (ext === "ts" || ext === "tsx" || lang === "typescript") {
-        return {
-          typeLabel: "TypeScript File",
-          bgColor: "transparent",
-          iconSvg: buildDocSvg("#3178C6", "#DBEAFE", "TS", "#FFFFFF")
-        };
-      }
-      if (ext === "js" || ext === "jsx" || lang === "javascript") {
-        return {
-          typeLabel: "JavaScript File",
-          bgColor: "transparent",
-          iconSvg: buildDocSvg("#EAB308", "#FEF9C3", "JS", "#000000")
-        };
-      }
-      if (["json", "yaml", "yml", "toml"].includes(ext)) {
-        return {
-          typeLabel: labelMap[lang] || "Config File",
-          bgColor: "transparent",
-          iconSvg: buildDocSvg("#0D9488", "#CCFBF1", ext.toUpperCase().slice(0, 4), "#FFFFFF")
-        };
-      }
-      return {
-        typeLabel: labelMap[lang] || `${lang.toUpperCase()} Code`,
-        bgColor: "transparent",
-        iconSvg: buildDocSvg("#7C3AED", "#EDE9FE", "CODE", "#FFFFFF")
-      };
-    }
-    // 5. Video (视频文件 - 在 Archive 之前)
-    if (isVideoFile(filename, mimeType)) {
-      const badge = (ext || "VIDEO").toUpperCase().slice(0, 5);
-      const fontSize = badge.length >= 4 ? "11.5" : "13.5";
-      return {
-        isVideo: true,
-        typeLabel: `${(ext || "VIDEO").toUpperCase()} Video`,
-        bgColor: "transparent",
-        iconSvg: `<svg width="34" height="34" viewBox="0 0 100 100" fill="none"><rect x="14" y="14" width="72" height="72" rx="16" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="6.5"/><circle cx="50" cy="42" r="15" fill="#8B5CF6" fill-opacity="0.16"/><path d="M45 33.5L60 42L45 50.5V33.5Z" fill="#8B5CF6" stroke="#8B5CF6" stroke-width="3" stroke-linejoin="round"/><rect x="18" y="64" width="64" height="22" rx="5" fill="#8B5CF6"/><text x="50" y="79.5" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="${fontSize}" font-weight="900" text-anchor="middle" letter-spacing="0.5">${badge}</text></svg>`
-      };
-    }
-    // 6. Archive (压缩包)
-    if (["zip", "tar", "gz", "tgz", "7z", "rar"].includes(ext)) {
-      return {
-        typeLabel: "Archive",
-        bgColor: "transparent",
-        iconSvg: buildDocSvg("#D97706", "#FEF3C7", "ZIP", "#FFFFFF")
-      };
-    }
-    // 6. Generic File (通用文件)
-    return {
-      typeLabel: (ext ? ext.toUpperCase() + " " : "") + "File",
-      bgColor: "transparent",
-      iconSvg: buildDocSvg("#64748B", "#F1F5F9", (ext || "FILE").toUpperCase().slice(0, 4), "#FFFFFF")
-    };
-  }
-
   function formatTextFileSnippet(filename, content) {
     const lang = getLanguageForFilename(filename);
     const safeContent = content.endsWith("\n") ? content : content + "\n";
     return `### \`${filename}\`\n\`\`\`${lang}\n${safeContent}\`\`\`\n`;
-  }
-
-  function encodePathForApi(p) {
-    const norm = (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\\")) ? p.replace(/\\/g, "/") : p;
-    return norm.split("/").filter(Boolean).map(encodeURIComponent).join("/");
   }
 
   function getEffectiveComposerCwdSyncOrEmpty() {
@@ -1764,66 +1431,8 @@
     }
   }
 
-  function recordSessionUploadedFile(sessionId, filePath) {
-    if (!sessionId || !filePath) return;
-    try {
-      const raw = localStorage.getItem(SESSION_UPLOADS_KEY);
-      const map = raw ? JSON.parse(raw) : {};
-      map[sessionId] = map[sessionId] || [];
-      if (!map[sessionId].includes(filePath)) {
-        map[sessionId].push(filePath);
-        localStorage.setItem(SESSION_UPLOADS_KEY, JSON.stringify(map));
-      }
-    } catch (e) {}
-  }
-
-  function unrecordSessionUploadedFile(sessionId, filePath) {
-    if (!sessionId || !filePath) return;
-    try {
-      const raw = localStorage.getItem(SESSION_UPLOADS_KEY);
-      const map = raw ? JSON.parse(raw) : {};
-      const remaining = Array.isArray(map[sessionId]) ? map[sessionId].filter((item) => item !== filePath) : [];
-      if (remaining.length > 0) {
-        map[sessionId] = remaining;
-      } else {
-        delete map[sessionId];
-      }
-      localStorage.setItem(SESSION_UPLOADS_KEY, JSON.stringify(map));
-    } catch (e) {}
-  }
-
-  async function prepareComposerUploadDirectory(cwd, sessionId, executionEngine) {
-    if (!cwd) throw new Error("未检测到当前有效的工作区目录");
-    if (!sessionId) throw new Error("请先创建会话，再添加文档或压缩包附件");
-    // Codex 的文件通道写入已存在的项目目录；唯一文件名由上传流程生成。
-    if (executionEngine === "codex" || sessionId.startsWith("codex:")) return { uploadDir: cwd, relativeDir: "" };
-
-    // 仅当在电脑本机 (127.0.0.1 / localhost) 访问时才尝试本地 30149 桥接，避免移动端跨私有网络报错
-    const isLoopback = typeof window !== "undefined" && (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost");
-    if (isLoopback) {
-      try {
-        const res = await fetch("http://127.0.0.1:30149/prepare-upload", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cwd, sessionId }),
-        });
-        if (res?.ok) {
-          const data = await res.json();
-          const relativeDir = String(data?.relativeDir || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-          if (data?.uploadDir && relativeDir.startsWith(".pi-uploads/")) {
-            return { uploadDir: data.uploadDir, relativeDir };
-          }
-        }
-      } catch (e) {
-        // 30149 本地桥接服务未运行或连接超时，平滑降级
-      }
-    }
-
-    const sep = String(cwd).includes("\\") ? "\\" : "/";
-    // 关键修复：移动端/降级时直接写入已存在的 .pi-uploads 根目录，避免不存在的子路径返回 404 引发 Android 流失效
-    const relativeDir = ".pi-uploads";
-    const uploadDir = String(cwd).replace(/[\\/]+$/, "") + sep + ".pi-uploads";
-    return { uploadDir, relativeDir, fallback: true };
+  function notifySessionUploadRecordsChanged(sessionId) {
+    window.dispatchEvent(new CustomEvent("pi:session-upload-records-change", { detail: { sessionId } }));
   }
 
   async function cleanupSessionUploadedFiles(sessionId) {
@@ -1843,714 +1452,45 @@
       }
       delete map[sessionId];
       localStorage.setItem(SESSION_UPLOADS_KEY, JSON.stringify(map));
+        notifySessionUploadRecordsChanged(sessionId);
       return true;
     } catch (e) {}
   }
 
-  function bindComposerDraftFiles(newSessionId) {
-    if (!newSessionId) return;
-    try {
-      const raw = localStorage.getItem(SESSION_UPLOADS_KEY);
-      if (!raw) return;
-      const map = JSON.parse(raw);
-      for (const [key, files] of Object.entries(map)) {
-        if (key.startsWith("draft-") && Array.isArray(files) && files.length > 0) {
-          map[newSessionId] = [...(map[newSessionId] || []), ...files];
-          delete map[key];
-        }
-      }
-      localStorage.setItem(SESSION_UPLOADS_KEY, JSON.stringify(map));
-    } catch (e) {}
-  }
-  window.__PI_ENH_BIND_COMPOSER_DRAFT_FILES__ = bindComposerDraftFiles;
-
-  async function uploadComposerFile(file, cwd, safeUploadName, sessionId) {
-    if (!cwd) throw new Error("未检测到当前有效的工作区目录");
-    const encodedPath = encodePathForApi(cwd);
-    const formData = new FormData();
-    let uploadItem = file;
-    if (typeof Blob !== "undefined" && !(file instanceof Blob)) {
-      try {
-        uploadItem = new Blob([file.content || ""], { type: file.type || "application/octet-stream" });
-      } catch (e) {}
-    }
-    formData.append("files", uploadItem, safeUploadName || file.name || "upload.bin");
-
-    const params = new URLSearchParams({ type: "upload", conflict: "overwrite" });
-    if (sessionId) params.set("sessionId", sessionId);
-    const res = await fetch(`/api/files/${encodedPath}?${params}`, {
-      method: "POST",
-      body: formData,
-    });
-    if (!res.ok) {
-      let errMsg = `上传失败 (HTTP ${res.status})`;
-      let errData = {};
-      try {
-        errData = await res.json();
-        if (errData.error) errMsg = errData.error;
-      } catch (e) {}
-      if (res.status === 413) {
-        errMsg = `文件超过单次上传上限 (25MB): ${errData.error || ""}`.replace(/:\s*$/, "");
-      }
-      throw new Error(errMsg);
-    }
-    const result = await res.json();
-    const name = safeUploadName || file.name || "upload.bin";
-    if (result.errors?.length || !Array.isArray(result.uploaded) || !result.uploaded.includes(name)) {
-      throw new Error(result.errors?.[0]?.error || "文件未确认上传成功，请重新添加；原文件内容未发送");
-    }
-    return result;
-  }
-
-  const INLINE_VIDEO_EXTENSIONS = new Set(["mp4", "m4v", "webm", "mov", "ogv"]);
-  const INLINE_VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm", "video/ogg"]);
-
-  function getAttachmentExtension(filename) {
-    const clean = String(filename || "").split(/[?#]/)[0];
-    const base = clean.split(/[\\/]/).pop() || clean;
-    const dotIndex = base.lastIndexOf(".");
-    return dotIndex > 0 ? base.slice(dotIndex + 1).toLowerCase() : "";
-  }
-
-  function isInlineVideoAttachment(att) {
-    const ext = getAttachmentExtension(att?.name) || getAttachmentExtension(att?.serverRelativePath);
-    if (INLINE_VIDEO_EXTENSIONS.has(ext)) return true;
-    if (ext) return false;
-    return INLINE_VIDEO_MIME_TYPES.has(String(att?.type || "").trim().toLowerCase());
-  }
-
-  function getMimeTypeFromExt(filename) {
-    const ext = getAttachmentExtension(filename);
-    const map = {
-      pdf: "application/pdf",
-      xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      xls: "application/vnd.ms-excel",
-      docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      doc: "application/msword",
-      png: "image/png",
-      jpg: "image/jpeg",
-      jpeg: "image/jpeg",
-      webp: "image/webp",
-      gif: "image/gif",
-      svg: "image/svg+xml",
-      mp4: "video/mp4",
-      m4v: "video/mp4",
-      mov: "video/quicktime",
-      webm: "video/webm",
-      mkv: "video/x-matroska",
-      avi: "video/x-msvideo",
-      flv: "video/x-flv",
-      wmv: "video/x-ms-wmv",
-      "3gp": "video/3gpp",
-      ogv: "video/ogg",
-      mpeg: "video/mpeg",
-      mpg: "video/mpeg",
-      m2ts: "video/mp2t",
-      mts: "video/mp2t",
-      txt: "text/plain",
-      json: "application/json",
-      csv: "text/csv",
-      zip: "application/zip",
-      tar: "application/x-tar",
-      gz: "application/gzip",
-    };
-    return map[ext] || "application/octet-stream";
-  }
-
-  function resolveAttachmentApiUrl(att, cwd, type = "read") {
-    const relPath = att.serverRelativePath || att.name;
-    let fullPath = relPath;
-    if (cwd && !relPath.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(relPath) && !relPath.startsWith("\\\\")) {
-      const sep = String(cwd).includes("\\") ? "\\" : "/";
-      fullPath = String(cwd).replace(/[\\/]+$/, "") + sep + relPath.replace(/^\/+/, "");
-    }
-    const encoded = encodePathForApi(fullPath);
-    const params = new URLSearchParams({ type });
-    const sessionId = att.sessionId && !att.sessionId.startsWith("draft-") ? att.sessionId : getCurrentSessionId();
-    if (sessionId) params.set("sessionId", sessionId);
-    return `/api/files/${encoded}?${params}`;
-  }
-
-  let activeVideoPreviewBackdrop = null;
-  let activeVideoPreviewEscHandler = null;
-  let activeVideoPreviewObjectUrl = "";
-  let activeVideoPreviewRequestToken = 0;
-
-  function revokeVideoPreviewObjectUrl(url) {
-    if (!url || typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
-    try { URL.revokeObjectURL(url); } catch (e) {}
-  }
-
-  function revokeActiveVideoPreviewObjectUrl() {
-    revokeVideoPreviewObjectUrl(activeVideoPreviewObjectUrl);
-    activeVideoPreviewObjectUrl = "";
-  }
-
-  async function fetchVideoDownloadObjectUrl(att, cwd) {
-    const downloadUrl = (att?.serverRelativePath || att?.name)
-      ? resolveAttachmentApiUrl(att, cwd, "download")
-      : "";
-    if (!downloadUrl || typeof fetch !== "function" || typeof URL === "undefined"
-      || typeof URL.createObjectURL !== "function" || typeof Blob === "undefined") return "";
-    try {
-      const response = await fetch(downloadUrl);
-      if (!response?.ok) return "";
-      const responseBlob = await response.blob();
-      const attachmentMime = String(att?.type || "").trim();
-      const fallbackMime = getMimeTypeFromExt(att?.name || att?.serverRelativePath);
-      const mimeType = attachmentMime || fallbackMime || responseBlob.type || "";
-      const playableBlob = mimeType && responseBlob.type !== mimeType
-        ? new Blob([responseBlob], { type: mimeType })
-        : responseBlob;
-      return URL.createObjectURL(playableBlob);
-    } catch (e) {
-      return "";
-    }
-  }
-
-  function closeVideoPreviewModal() {
-    activeVideoPreviewRequestToken++;
-    revokeActiveVideoPreviewObjectUrl();
-    if (activeVideoPreviewEscHandler && typeof document !== "undefined") {
-      document.removeEventListener("keydown", activeVideoPreviewEscHandler, true);
-      activeVideoPreviewEscHandler = null;
-    }
-    if (activeVideoPreviewBackdrop) {
-      try {
-        const video = activeVideoPreviewBackdrop.querySelector?.("video");
-        if (video) {
-          try { video.pause?.(); } catch (e) {}
-          video.removeAttribute?.("src");
-          try { video.load?.(); } catch (e) {}
-        }
-        activeVideoPreviewBackdrop.remove?.();
-      } catch (e) {}
-      activeVideoPreviewBackdrop = null;
-    }
-  }
-
-  function openVideoPreviewModal(att, cwd) {
-    if (!att) return null;
-    const effectiveCwd = cwd || getEffectiveComposerCwdSyncOrEmpty();
-    const hasAttachmentPath = Boolean(att.serverRelativePath || att.name);
-    const inlineVideo = isInlineVideoAttachment(att);
-    const apiReadUrl = hasAttachmentPath
-      ? resolveAttachmentApiUrl(att, effectiveCwd, "read")
-      : "";
-    const apiDownloadUrl = hasAttachmentPath
-      ? resolveAttachmentApiUrl(att, effectiveCwd, "download")
-      : "";
-    // The read endpoint is a Range-capable inline stream only for the five
-    // MIME extensions supported by the server. Other videos must never receive
-    // its JSON metadata response as a <video> source.
-    const videoSrc = att.previewUrl || (inlineVideo ? apiReadUrl : "");
-    const fallbackVideoSrc = videoSrc || apiDownloadUrl;
-    if (!fallbackVideoSrc) return null;
-
-    if (typeof document === "undefined" || !document.body || typeof document.createElement !== "function") {
-      if (typeof window !== "undefined" && typeof window.open === "function") {
-        window.open(fallbackVideoSrc, "_blank");
-      }
-      return null;
-    }
-
-    closeVideoPreviewModal();
-    const requestToken = activeVideoPreviewRequestToken;
-    let currentVideoSource = videoSrc || apiDownloadUrl;
-
-    const meta = getFileCategoryMeta(att.name, att.type);
-    const sizeStr = att.sizeStr || formatFileSize(att.size);
-    const subtitleText = sizeStr ? `${meta.typeLabel} · ${sizeStr}` : meta.typeLabel;
-    const rawName = String(att.name || "视频预览");
-
-    const backdrop = document.createElement("div");
-    backdrop.className = "pi-enh-video-preview-backdrop";
-    backdrop.setAttribute("role", "dialog");
-    backdrop.setAttribute("aria-modal", "true");
-    backdrop.setAttribute("aria-label", `视频预览: ${rawName}`);
-
-    const modal = document.createElement("div");
-    modal.className = "pi-enh-video-preview-modal";
-    modal.addEventListener("click", (e) => e.stopPropagation());
-
-    const header = document.createElement("div");
-    header.className = "pi-enh-video-preview-header";
-
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "pi-enh-video-preview-title-wrap";
-
-    const titleEl = document.createElement("div");
-    titleEl.className = "pi-enh-video-preview-title";
-    titleEl.textContent = rawName;
-    titleEl.title = rawName;
-
-    const subtitleEl = document.createElement("div");
-    subtitleEl.className = "pi-enh-video-preview-subtitle";
-    subtitleEl.textContent = subtitleText;
-
-    titleWrap.appendChild(titleEl);
-    titleWrap.appendChild(subtitleEl);
-
-    const actions = document.createElement("div");
-    actions.className = "pi-enh-video-preview-actions";
-
-    const openTabBtn = document.createElement("button");
-    openTabBtn.type = "button";
-    openTabBtn.className = "pi-enh-video-preview-btn";
-    openTabBtn.title = "新窗口打开";
-    openTabBtn.textContent = "新窗口打开";
-    openTabBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const targetUrl = currentVideoSource || apiDownloadUrl;
-      if (typeof window !== "undefined" && typeof window.open === "function") {
-        window.open(targetUrl, "_blank");
-      }
-    });
-
-    const downloadBtn = document.createElement("button");
-    downloadBtn.type = "button";
-    downloadBtn.className = "pi-enh-video-preview-btn";
-    downloadBtn.title = "下载视频";
-    downloadBtn.textContent = "下载";
-    downloadBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (att.previewUrl && !att.serverRelativePath) {
-        const a = document.createElement("a");
-        a.href = att.previewUrl;
-        a.download = rawName;
-        a.style.display = "none";
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => a.remove(), 100);
-      } else {
-        downloadAttachmentFile(att, effectiveCwd);
-      }
-    });
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "pi-enh-video-preview-btn pi-enh-video-preview-close";
-    closeBtn.title = "关闭预览 (Esc)";
-    closeBtn.setAttribute("aria-label", "关闭视频预览");
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeVideoPreviewModal();
-    });
-
-    actions.appendChild(openTabBtn);
-    actions.appendChild(downloadBtn);
-    actions.appendChild(closeBtn);
-
-    header.appendChild(titleWrap);
-    header.appendChild(actions);
-
-    const body = document.createElement("div");
-    body.className = "pi-enh-video-preview-body";
-
-    const player = document.createElement("video");
-    player.className = "pi-enh-video-preview-player";
-    player.controls = true;
-    player.autoplay = true;
-    player.playsInline = true;
-    player.preload = "metadata";
-    player.setAttribute("controls", "");
-    player.setAttribute("playsinline", "");
-    player.setAttribute("preload", "metadata");
-    if (videoSrc) player.src = videoSrc;
-
-    body.appendChild(player);
-    modal.appendChild(header);
-    modal.appendChild(body);
-    backdrop.appendChild(modal);
-
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) {
-        closeVideoPreviewModal();
-      }
-    });
-
-    activeVideoPreviewEscHandler = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === "function") {
-          e.stopImmediatePropagation();
-        }
-        closeVideoPreviewModal();
-      }
-    };
-    document.addEventListener("keydown", activeVideoPreviewEscHandler, true);
-
-    const playPlayer = () => {
-      try {
-        const playPromise = player.play?.();
-        if (playPromise && typeof playPromise.catch === "function") {
-          playPromise.catch(() => {});
-        }
-      } catch (e) {}
-    };
-
-    document.body.appendChild(backdrop);
-    activeVideoPreviewBackdrop = backdrop;
-    if (videoSrc) {
-      playPlayer();
-    } else {
-      void (async () => {
-        const objectUrl = await fetchVideoDownloadObjectUrl(att, effectiveCwd);
-        if (requestToken !== activeVideoPreviewRequestToken || activeVideoPreviewBackdrop !== backdrop) {
-          revokeVideoPreviewObjectUrl(objectUrl);
-          return;
-        }
-        if (objectUrl) {
-          activeVideoPreviewObjectUrl = objectUrl;
-          currentVideoSource = objectUrl;
-          player.src = objectUrl;
-        } else {
-          // A binary download URL is still a safe fallback; unlike type=read,
-          // it cannot be mistaken for the endpoint's JSON metadata response.
-          currentVideoSource = apiDownloadUrl;
-          player.src = apiDownloadUrl;
-        }
-        try { player.load?.(); } catch (e) {}
-        playPlayer();
-      })();
-    }
-    return backdrop;
-  }
-
-  function attachVideoThumbnailToIconWrap(iconWrap, videoSrc, fallbackSvg) {
-    if (!iconWrap || !videoSrc || typeof document === "undefined" || typeof document.createElement !== "function") return;
-    try {
-      iconWrap.classList.add("pi-enh-attachment-icon-video");
-      iconWrap.innerHTML = "";
-      const videoEl = document.createElement("video");
-      videoEl.className = "pi-enh-attachment-video-thumb";
-      videoEl.src = videoSrc;
-      videoEl.muted = true;
-      videoEl.playsInline = true;
-      videoEl.preload = "metadata";
-      videoEl.setAttribute("muted", "");
-      videoEl.setAttribute("playsinline", "");
-      videoEl.setAttribute("preload", "metadata");
-      videoEl.addEventListener("loadeddata", () => {
-        try {
-          if (videoEl.currentTime === 0 && videoEl.duration > 0.1) {
-            videoEl.currentTime = 0.1;
-          }
-        } catch (e) {}
-      }, { once: true });
-      videoEl.addEventListener("error", () => {
-        iconWrap.classList.remove("pi-enh-attachment-icon-video");
-        iconWrap.innerHTML = fallbackSvg;
-      }, { once: true });
-
-      const badge = document.createElement("span");
-      badge.className = "pi-enh-attachment-video-play-badge";
-      badge.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>`;
-
-      iconWrap.appendChild(videoEl);
-      iconWrap.appendChild(badge);
-    } catch (e) {
-      iconWrap.innerHTML = fallbackSvg;
-    }
-  }
-
-  function openAttachmentPreview(att, cwd) {
-    if (!att) return;
-    const effectiveCwd = cwd || getEffectiveComposerCwdSyncOrEmpty();
-    if (isVideoFile(att.name, att.type)) {
-      openVideoPreviewModal(att, effectiveCwd);
-      return;
-    }
-    const ext = (att.name || "").split(".").pop().toLowerCase();
-    const type = ext === "docx" ? "preview" : "read";
-    const url = resolveAttachmentApiUrl(att, effectiveCwd, type);
-    if (typeof window !== "undefined" && typeof window.open === "function") {
-      window.open(url, "_blank");
-    }
-  }
-
-  function downloadAttachmentFile(att, cwd) {
-    const url = resolveAttachmentApiUrl(att, cwd, "download");
-    if (typeof document !== "undefined") {
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = att.name || "download";
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => a.remove(), 100);
-    }
-  }
-
-  // --- 用户消息气泡内全生命周期附件卡片渲染 ---
-  function createUserMessageAttachmentPillCard(att, cwd) {
-    const card = document.createElement("div");
-    card.className = "pi-enh-msg-attachment-pill";
-    card.setAttribute("data-attachment-name", att.name || "");
-    if (att.serverRelativePath) card.setAttribute("data-attachment-path", att.serverRelativePath);
-
-    const meta = getFileCategoryMeta(att.name, att.type);
-    const sizeStr = att.sizeStr || formatFileSize(att.size);
-    const descText = sizeStr ? `${meta.typeLabel} · ${sizeStr}` : meta.typeLabel;
-    const rawName = String(att.name || "未命名文件");
-
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "pi-enh-msg-attachment-icon";
-    iconWrap.style.background = meta.bgColor;
-    iconWrap.innerHTML = meta.iconSvg;
-    if (meta.isVideo) {
-      card.classList.add("pi-enh-attachment-card-video");
-      card.title = "点击预览播放视频";
-      const videoSrc = att.previewUrl || (
-        isInlineVideoAttachment(att) && (att.serverRelativePath || att.name)
-          ? resolveAttachmentApiUrl(att, cwd, "read")
-          : ""
-      );
-      if (videoSrc) {
-        attachVideoThumbnailToIconWrap(iconWrap, videoSrc, meta.iconSvg);
-      }
-    }
-
-    const metaWrap = document.createElement("div");
-    metaWrap.className = "pi-enh-msg-attachment-meta";
-
-    const nameEl = document.createElement("div");
-    nameEl.className = "pi-enh-msg-attachment-name";
-    nameEl.textContent = rawName;
-    nameEl.title = `${rawName} (${descText})`;
-
-    const descEl = document.createElement("div");
-    descEl.className = "pi-enh-msg-attachment-desc";
-    descEl.textContent = descText;
-
-    metaWrap.appendChild(nameEl);
-    metaWrap.appendChild(descEl);
-
-    const actionsWrap = document.createElement("div");
-    actionsWrap.className = "pi-enh-msg-attachment-actions";
-
-    const previewBtn = document.createElement("button");
-    previewBtn.type = "button";
-    previewBtn.className = "pi-enh-msg-attachment-btn";
-    previewBtn.title = "预览/查看文件";
-    previewBtn.setAttribute("aria-label", "预览文件");
-    previewBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
-    previewBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      openAttachmentPreview(att, cwd);
-    });
-
-    const downloadBtn = document.createElement("button");
-    downloadBtn.type = "button";
-    downloadBtn.className = "pi-enh-msg-attachment-btn";
-    downloadBtn.title = "下载文件";
-    downloadBtn.setAttribute("aria-label", "下载文件");
-    downloadBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
-    downloadBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      downloadAttachmentFile(att, cwd);
-    });
-
-    actionsWrap.appendChild(previewBtn);
-    actionsWrap.appendChild(downloadBtn);
-
-    card.appendChild(iconWrap);
-    card.appendChild(metaWrap);
-    card.appendChild(actionsWrap);
-
-    card.addEventListener("click", (e) => {
-      if (e.target.closest(".pi-enh-msg-attachment-btn")) return;
-      openAttachmentPreview(att, cwd);
-    });
-
-    return card;
-  }
-
-  function extractOriginalFilename(rawPathOrName) {
-    const base = String(rawPathOrName || "").split(/[\\/]/).pop() || "";
-    if (!base.startsWith(".pi-upload-")) return base;
-    let rest = base.slice(".pi-upload-".length);
-    const m = rest.match(/^[a-z0-9]+-(.+?\.[a-zA-Z0-9]+)$/);
-    if (m) {
-      const firstPart = rest.slice(0, rest.indexOf("-"));
-      if (/\d/.test(firstPart) || firstPart.length >= 8) {
-        const sub = m[1];
-        const dashIdx = sub.indexOf("-");
-        if (dashIdx > 0) {
-          const secondPart = sub.slice(0, dashIdx);
-          if (/\d/.test(secondPart) || secondPart.length >= 8) {
-            return sub.slice(dashIdx + 1);
-          }
-        }
-        return m[1];
-      }
-    }
-    return rest;
-  }
-
-  function extractAttachmentsFromUserMessage(msgEl) {
-    const attachments = [];
-    const seen = new Set();
-    const text = msgEl ? (msgEl.textContent || "") : "";
-
-    // 1. 匹配标准附件标注: [附件: 采购协议.pdf (@.pi-uploads/xxx/.pi-upload-yyy-采购协议.pdf) - 150 KB]
-    const regexNew = /\[附件:\s*([^\]\(@]+?)\s*(?:\(@?([^)]+)\))?\s*(?:-\s*([^\]]+))?\]/g;
-    let match;
-    while ((match = regexNew.exec(text)) !== null) {
-      const rawFirst = (match[1] || "").trim();
-      const rawSecond = (match[2] || "").trim();
-      const rawSize = (match[3] || "").trim();
-
-      let name = rawFirst;
-      let relPath = rawSecond || "";
-
-      if (rawFirst.startsWith("@") || rawFirst.includes(".pi-upload")) {
-        relPath = rawFirst.replace(/^@/, "");
-        name = extractOriginalFilename(relPath);
-      } else if (relPath && (!name || name.startsWith("att-") || name.includes(".pi-upload"))) {
-        name = extractOriginalFilename(relPath);
-      }
-
-      const key = relPath || name;
-      if (name && !seen.has(key)) {
-        seen.add(key);
-        attachments.push({
-          id: "msg-att-" + Math.random().toString(36).slice(2, 9),
-          name: name,
-          serverRelativePath: relPath,
-          sizeStr: rawSize,
-          type: getMimeTypeFromExt(name),
-        });
-      }
-    }
-
-    // 2. 匹配旧版简单格式 [附件: @...]
-    const regexOld = /\[附件:\s*@?([^\s\]]+)\]/g;
-    while ((match = regexOld.exec(text)) !== null) {
-      const rawPath = match[1].trim();
-      const name = extractOriginalFilename(rawPath);
-      if (name && !seen.has(rawPath)) {
-        seen.add(rawPath);
-        attachments.push({
-          id: "msg-att-" + Math.random().toString(36).slice(2, 9),
-          name: name,
-          serverRelativePath: rawPath,
-          type: getMimeTypeFromExt(name),
-        });
-      }
-    }
-
-    // Upload records track file cleanup for the whole session, not ownership of this message.
-    // Only explicit references in this message may create attachment cards.
-
-    return attachments;
-  }
-
-  function hideAttachmentSyntaxInMessage(msgEl) {
-    if (!msgEl) return;
-    try {
-      if (typeof document === "undefined" || typeof document.createTreeWalker !== "function") return;
-      const walker = document.createTreeWalker(msgEl, 4 /* NodeFilter.SHOW_TEXT */, null, false);
-      const nodesToReplace = [];
-      let node;
-      while ((node = walker.nextNode())) {
-        if (node.nodeValue && /\[附件:\s*[^\]]+\]/.test(node.nodeValue)) {
-          nodesToReplace.push(node);
-        }
-      }
-      for (const textNode of nodesToReplace) {
-        const val = textNode.nodeValue;
-        const parts = val.split(/(\[附件:\s*[^\]]+\])/);
-        const frag = document.createDocumentFragment();
-        for (const p of parts) {
-          if (/^\[附件:\s*[^\]]+\]$/.test(p)) {
-            const span = document.createElement("span");
-            span.className = "pi-enh-msg-attachment-hidden-mark";
-            span.textContent = p;
-            span.style.display = "none";
-            frag.appendChild(span);
-          } else if (p) {
-            frag.appendChild(document.createTextNode(p));
-          }
-        }
-        textNode.parentNode?.replaceChild(frag, textNode);
-      }
-    } catch (e) {}
-  }
-
-  function hideDimensionNotesInMessage(msgEl) {
-    if (!msgEl) return;
-    try {
-      if (typeof document === "undefined" || typeof document.createTreeWalker !== "function") return;
-      const dimRegex = /\[Image:\s*original\s+[^\]]+\]/i;
-      const walker = document.createTreeWalker(msgEl, 4 /* NodeFilter.SHOW_TEXT */, null, false);
-      const nodesToReplace = [];
-      let node;
-      while ((node = walker.nextNode())) {
-        if (node.nodeValue && dimRegex.test(node.nodeValue)) {
-          nodesToReplace.push(node);
-        }
-      }
-      for (const textNode of nodesToReplace) {
-        const val = textNode.nodeValue;
-        const parts = val.split(/(\[Image:\s*original\s+[^\]]+\])/i);
-        const frag = document.createDocumentFragment();
-        for (const p of parts) {
-          if (/^\[Image:\s*original\s+[^\]]+\]$/i.test(p)) {
-            const span = document.createElement("span");
-            span.className = "pi-enh-msg-dimension-hidden-mark";
-            span.textContent = p;
-            span.style.display = "none";
-            frag.appendChild(span);
-          } else if (p) {
-            frag.appendChild(document.createTextNode(p));
-          }
-        }
-        const parent = textNode.parentNode;
-        parent?.replaceChild(frag, textNode);
-        if (parent && parent !== msgEl && parent.nodeType === 1) {
-          const visibleText = parent.textContent?.replace(dimRegex, "").trim();
-          if (!visibleText && parent.children.length > 0) {
-            const allHidden = Array.from(parent.children).every(
-              (c) => c.classList?.contains("pi-enh-msg-dimension-hidden-mark") || c.classList?.contains("pi-enh-msg-attachment-hidden-mark") || c.style?.display === "none"
-            );
-            if (allHidden) {
-              parent.setAttribute("data-pi-enh-empty-container-hidden", "true");
-              parent.style.display = "none";
-            }
-          }
-        }
-      }
-    } catch (e) {}
+  // ChatInput is the sole owner of attachment files, previews, and recovery.
+  // These bridge names remain for integrations; they delegate to the native
+  // handle and never maintain a second queue or capture paste/drop events.
+  function removeComposerFilePaste() {}
+  function syncComposerFilePaste() {}
+  function processComposerFiles(files) {
+    const native = readNativeComposerDraft();
+    if (!native?.handle || !Array.isArray(files) || files.length === 0) return false;
+    native.handle.addImages(files);
+    return true;
   }
 
   window.__PI_ENH_IS_TEXT_FILE__ = isTextFile;
   window.__PI_ENH_IS_VIDEO_FILE__ = isVideoFile;
-  window.__PI_ENH_OPEN_VIDEO_PREVIEW__ = openVideoPreviewModal;
-  window.__PI_ENH_CLOSE_VIDEO_PREVIEW__ = closeVideoPreviewModal;
   window.__PI_ENH_GET_LANG_FOR_FILENAME__ = getLanguageForFilename;
   window.__PI_ENH_FORMAT_TEXT_SNIPPET__ = formatTextFileSnippet;
+  window.__PI_ENH_PROCESS_COMPOSER_FILES__ = processComposerFiles;
   window.__PI_ENH_GET_EFFECTIVE_CWD__ = getEffectiveComposerCwd;
-  window.__PI_ENH_HIDE_DIMENSION_NOTES__ = hideDimensionNotesInMessage;
+  window.__PI_ENH_SYNC_COMPOSER_FILE_PASTE__ = syncComposerFilePaste;
+  window.__PI_ENH_REMOVE_COMPOSER_FILE_PASTE__ = removeComposerFilePaste;
 
   function prepareComposerSubmission(kind, body) {
     const prepareAnnotations = window.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__;
     const annotationSubmission = typeof prepareAnnotations === "function"
-      ? prepareAnnotations(kind, body)
+      ? prepareAnnotations(kind, String(body || ""))
       : null;
     if (!annotationSubmission) return null;
-
     let committed = false;
     return {
-      text: annotationSubmission?.text ?? body,
+      text: annotationSubmission.text ?? String(body || ""),
       commit() {
         if (committed) return;
         committed = true;
-        annotationSubmission?.commit?.();
+        annotationSubmission.commit?.();
       },
       kind,
     };
@@ -2558,6 +1498,9 @@
 
   window.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__ = prepareComposerSubmission;
   window.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__ = getComposerSubmissionState;
+  window.__PI_ENH_GET_QUICK_REPLY_IDENTITY__ = getQuickReplySnapshot;
+  window.__PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__ = notifyComposerSubmissionStateChange;
+  window.__PI_ENH_GET_PENDING_ATTACHMENTS__ = () => readNativeComposerDraft()?.filesRef?.current ?? [];
   window.__PI_ENH_CLEANUP_SESSION_FILES__ = cleanupSessionUploadedFiles;
   notifyComposerSubmissionStateChange();
 
@@ -2626,34 +1569,9 @@
 
   function replaceComposerImageState(ctx, index, expectedImage, replacement) {
     const images = ctx?.imagesRef?.current;
-    const stateHook = ctx?.imageStateHook;
     if (!Array.isArray(images) || !Number.isInteger(index) || index < 0 || index >= images.length) return false;
     if (images[index] !== expectedImage || !validDraftImages([replacement])) return false;
-    if (!stateHook || stateHook.memoizedState !== images || typeof stateHook.queue?.dispatch !== "function") return false;
-
-    const editedImage = {
-      data: replacement.data,
-      mimeType: replacement.mimeType,
-      previewUrl: replacement.previewUrl || `data:${replacement.mimeType};base64,${replacement.data}`,
-    };
-    const nextImages = images.slice();
-    nextImages[index] = editedImage;
-    ctx.imagesRef.current = nextImages;
-    try {
-      stateHook.queue.dispatch(nextImages);
-    } catch (error) {
-      ctx.imagesRef.current = images;
-      return false;
-    }
-
-    const oldPreviewUrl = expectedImage?.previewUrl;
-    if (typeof oldPreviewUrl === "string" && oldPreviewUrl.startsWith("blob:")
-      && oldPreviewUrl !== editedImage.previewUrl && typeof URL?.revokeObjectURL === "function") {
-      addManagedTimeout(() => {
-        try { URL.revokeObjectURL(oldPreviewUrl); } catch (error) {}
-      }, 0);
-    }
-    return true;
+    return Boolean(ctx?.handle?.replaceAttachedImage?.(index, expectedImage, replacement));
   }
 
   const HISTORY_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -2690,30 +1608,12 @@
 
   function appendComposerImageState(ctx, image) {
     const images = ctx?.imagesRef?.current;
-    const stateHook = ctx?.imageStateHook;
     const mimeType = typeof image?.mimeType === "string" ? image.mimeType.toLowerCase() : "";
     const byteLength = historyImageBase64ByteLength(image?.data);
     if (!Array.isArray(images) || images.length >= 10 || ctx.keyRef?.current !== ctx.key
       || ctx.pendingRef?.current > 0 || byteLength === null || byteLength > HISTORY_IMAGE_MAX_BYTES
-      || !mimeType.startsWith("image/") || !stateHook || stateHook.memoizedState !== images
-      || typeof stateHook.queue?.dispatch !== "function") return false;
-
-    const nextImages = images.concat({
-      data: image.data,
-      mimeType,
-      previewUrl: typeof image.previewUrl === "string" && image.previewUrl
-        ? image.previewUrl : `data:${mimeType};base64,${image.data}`,
-    });
-    if (!validDraftImages(nextImages)) return false;
-    ctx.imagesRef.current = nextImages;
-    try {
-      stateHook.queue.dispatch(nextImages);
-    } catch (error) {
-      ctx.imagesRef.current = images;
-      return false;
-    }
-    try { queueNativeDraftSync(); } catch (error) {}
-    return true;
+      || !mimeType.startsWith("image/")) return false;
+    return Boolean(ctx?.handle?.appendAttachedImage?.(image));
   }
 
   function readBlobAsDataUrl(blob) {
@@ -2729,7 +1629,7 @@
 
   function getComposerImageEditContext(target) {
     const native = readNativeComposerDraft();
-    if (!native?.imageStateHook) return null;
+    if (!native?.handle) return null;
     const textarea = findComposerTextarea();
     const container = findComposerImageContainer(textarea);
     if (!container?.querySelectorAll) return null;
@@ -2815,6 +1715,7 @@
     if (!container) return;
     const imgs = container.querySelectorAll ? container.querySelectorAll("img") : [];
     for (const img of imgs) {
+      if (img.closest?.('button[data-pi-native-image-owner="true"]')) continue;
       if (isComposerAttachmentImage(img)) {
         img.classList?.add("pi-enh-composer-zoomable-img");
         if (!img.hasAttribute || !img.hasAttribute("title") || img.getAttribute("title") === "") {
@@ -2857,14 +1758,15 @@
     const rawTarget = event.target;
     if (!rawTarget) return;
     const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
-    if (enclosingButton?.getAttribute("data-pi-native-image-owner") === "true" || rawTarget.closest?.("[data-pi-native-image-owner='true']")) {
-      return;
-    }
     if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
-    const target = unwrapNativeImagePreviewTarget(rawTarget);
-    if (target?.getAttribute?.("data-pi-native-image-owner") === "true" || target?.closest?.("[data-pi-native-image-owner='true']")) {
+
+    // 若点击的元素具备原生 React ImagePreview 所有权 (data-pi-native-image-owner)，
+    // 原生 handleClick 已绑定权威的 editContext.replace 回调，直接放行绝不拦截！
+    if (enclosingButton && enclosingButton.getAttribute("data-pi-native-image-owner") === "true") {
       return;
     }
+
+    const target = unwrapNativeImagePreviewTarget(rawTarget);
     if (isComposerAttachmentImage(target)) {
       if (typeof event.preventDefault === "function") event.preventDefault();
       if (typeof event.stopPropagation === "function") event.stopPropagation();
@@ -2898,7 +1800,7 @@
         const src = (typeof imgEl.getAttribute === "function" ? imgEl.getAttribute("src") : imgEl.attributes?.src) || imgEl.src || "";
         const alt = (typeof imgEl.getAttribute === "function" ? imgEl.getAttribute("alt") : imgEl.attributes?.alt) || imgEl.alt || `第 ${idx + 1} 张截图`;
         let editCtx = null;
-        if (native?.imageStateHook && Array.isArray(native.imagesRef?.current)) {
+        if (!editCtx && native?.handle && Array.isArray(native.imagesRef?.current)) {
           const expectedImage = native.imagesRef.current[idx];
           if (expectedImage && validDraftImages([expectedImage])) {
             editCtx = {
@@ -2922,6 +1824,7 @@
     if (!rawTarget) return;
     const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
     if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
+    if (enclosingButton?.getAttribute("data-pi-native-image-owner") === "true") return;
     const target = unwrapNativeImagePreviewTarget(rawTarget);
     if (isComposerAttachmentImage(target)) {
       target.classList?.add("pi-enh-composer-zoomable-img");
@@ -2966,14 +1869,14 @@
 
   function restoreRunningModelSwitch() {
     const button = findComposerModelSelectorButton();
-    if (!button) return;
+    if (!button || button.closest?.('[data-pi-native-model-selector="true"]')) return;
     button.removeAttribute(RUNNING_MODEL_SWITCH_MARKER);
     // 原生单一所有权：绝对不篡改原生 button.disabled，由 React 原生组件自主管理
   }
 
   function syncRunningModelSwitch() {
     const button = findComposerModelSelectorButton();
-    if (!button) return;
+    if (!button || button.closest?.('[data-pi-native-model-selector="true"]')) return;
     if (!isPluginEnabled("running-model-switch") || !isComposerTaskRunning()) {
       button.removeAttribute(RUNNING_MODEL_SWITCH_MARKER);
       return;
@@ -2981,16 +1884,9 @@
     button.setAttribute(RUNNING_MODEL_SWITCH_MARKER, "true");
   }
 
-  function guardDisabledRunningModelSwitch(event) {
-    // 原生 React ChatInput 已完全原生支持运行态选择下一条消息模型，
-    // 外部脚本彻底退出拦截，杜绝强制禁用按钮或阻止点击导致的菜单意外关闭
-    return;
-  }
-
-  addManagedListener(document, "click", guardDisabledRunningModelSwitch, true);
-
-  // 保护原生模型选择器在会话流式输出期间不被高频重绘或脱落节点触发的伪 Outside Click 误关
+  // 旧页面保留脱落节点保护；原生模型菜单自行处理对应事件。
   function guardModelSelectorDuringStreaming(event) {
+    if (document.querySelector('[data-pi-native-model-menu="true"]')) return;
     const listbox = document.querySelector('div[role="listbox"]');
     if (!listbox) return;
     const target = event.target;
@@ -3011,7 +1907,292 @@
   window.__PI_ENH_SYNC_RUNNING_MODEL_SWITCH__ = syncRunningModelSwitch;
   window.__PI_ENH_RESTORE_RUNNING_MODEL_SWITCH__ = restoreRunningModelSwitch;
 
-  // Retired: queue cache/actions/events/idb migrated to native hook & client (hooks/useComposerQueueBridge.ts)
+  // Dedicated IndexedDB & In-Memory Attachment Store for Queue Submissions
+  const QUEUE_IDB_NAME = "pi-enh-queue-attachments-db";
+  const QUEUE_IDB_STORE = "submissions";
+
+  function openQueueIDB() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === "undefined") return reject(new Error("IndexedDB unavailable"));
+      let settled = false;
+      const timeoutId = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("IndexedDB open timeout"));
+        }
+      }, 3000);
+
+      const request = indexedDB.open(QUEUE_IDB_NAME, 1);
+      request.onblocked = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          reject(new Error("IndexedDB open blocked"));
+        }
+      };
+      request.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(QUEUE_IDB_STORE)) {
+          const store = db.createObjectStore(QUEUE_IDB_STORE, { keyPath: "id" });
+          store.createIndex("sessionId", "sessionId", { unique: false });
+        }
+      };
+      request.onsuccess = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          resolve(request.result);
+        } else {
+          request.result.close();
+        }
+      };
+      request.onerror = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          reject(request.error || new Error("IndexedDB open error"));
+        }
+      };
+    });
+  }
+
+  async function idbSaveSubmission(item) {
+    let db = null;
+    try {
+      db = await openQueueIDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(QUEUE_IDB_STORE, "readwrite");
+        tx.objectStore(QUEUE_IDB_STORE).put(item);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {
+      return false;
+    } finally {
+      try { db?.close(); } catch (_) {}
+    }
+  }
+
+  async function idbLoadSubmissions(sessionId) {
+    let db = null;
+    try {
+      db = await openQueueIDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(QUEUE_IDB_STORE, "readonly");
+        const index = tx.objectStore(QUEUE_IDB_STORE).index("sessionId");
+        const req = index.getAll(sessionId);
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+    } catch (_) {
+      return [];
+    } finally {
+      try { db?.close(); } catch (_) {}
+    }
+  }
+
+  const MAX_QUEUE_DETAIL_CACHE_ITEMS = 30;
+  const MAX_QUEUE_DETAIL_CACHE_BYTES = 24 * 1024 * 1024; // 24MiB
+  let currentQueueDetailCacheBytes = 0;
+  let queueDetailCacheGeneration = 0;
+
+  function estimateQueueDetailSize(detail) {
+    if (!detail || typeof detail !== "object") return 0;
+    let bytes = 128;
+    if (typeof detail.text === "string") {
+      bytes += detail.text.length * 2;
+    }
+    if (Array.isArray(detail.images)) {
+      for (const img of detail.images) {
+        if (img && typeof img.data === "string") {
+          bytes += img.data.length * 2 + 64;
+        }
+      }
+    }
+    return bytes;
+  }
+
+  const queueSubmissionMemoryStore = new Map(); // sessionId -> Array<Submission>
+  const queuedMessageDetailCache = new Map(); // `${sessionId}:${token}` -> { detail, size }
+  const queuedMessageDetailInFlight = new Map(); // `${sessionId}:${token}` -> Promise
+  const queuedMessageDetailAbortControllers = new Map(); // `${sessionId}:${token}` -> AbortController
+  const hydratedSessions = new Set();
+  let queueAttachmentRevision = 0;
+
+  function evictQueueDetailCacheLRU() {
+    while (queuedMessageDetailCache.size > MAX_QUEUE_DETAIL_CACHE_ITEMS || currentQueueDetailCacheBytes > MAX_QUEUE_DETAIL_CACHE_BYTES) {
+      const oldestKey = queuedMessageDetailCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const entry = queuedMessageDetailCache.get(oldestKey);
+      queuedMessageDetailCache.delete(oldestKey);
+      if (entry && typeof entry.size === "number") {
+        currentQueueDetailCacheBytes = Math.max(0, currentQueueDetailCacheBytes - entry.size);
+      }
+    }
+  }
+
+  function getFromQueueDetailCache(cacheKey) {
+    if (isDisposed) return null;
+    if (!queuedMessageDetailCache.has(cacheKey)) return null;
+    const entry = queuedMessageDetailCache.get(cacheKey);
+    queuedMessageDetailCache.delete(cacheKey);
+    queuedMessageDetailCache.set(cacheKey, entry);
+    return entry?.detail || null;
+  }
+
+  function putIntoQueueDetailCache(cacheKey, detail) {
+    if (isDisposed || !detail) return;
+    const size = estimateQueueDetailSize(detail);
+    if (size > MAX_QUEUE_DETAIL_CACHE_BYTES) {
+      return;
+    }
+    if (queuedMessageDetailCache.has(cacheKey)) {
+      const old = queuedMessageDetailCache.get(cacheKey);
+      currentQueueDetailCacheBytes = Math.max(0, currentQueueDetailCacheBytes - (old?.size || 0));
+      queuedMessageDetailCache.delete(cacheKey);
+    }
+    queuedMessageDetailCache.set(cacheKey, { detail, size });
+    currentQueueDetailCacheBytes += size;
+    evictQueueDetailCacheLRU();
+  }
+
+  function clearQueueDetailCache() {
+    queueDetailCacheGeneration++;
+    queuedMessageDetailCache.clear();
+    currentQueueDetailCacheBytes = 0;
+    for (const controller of queuedMessageDetailAbortControllers.values()) {
+      try { controller.abort(); } catch (e) {}
+    }
+    queuedMessageDetailAbortControllers.clear();
+    queuedMessageDetailInFlight.clear();
+  }
+
+  function notifyQueueAttachmentUpdated() {
+    queueAttachmentRevision++;
+    if (isPluginEnabled("composer-queue-panel") && composerQueuePanel?.isConnected) {
+      syncComposerQueuePanel(true);
+    }
+  }
+
+  async function hydrateSessionQueueAttachments(sessionId) {
+    const activeSid = getEffectiveQueueSessionId(sessionId);
+    if (!activeSid) return;
+    try {
+      const persisted = await idbLoadSubmissions(activeSid);
+      if (Array.isArray(persisted) && persisted.length > 0) {
+        const existing = queueSubmissionMemoryStore.get(activeSid) || [];
+        const existingIds = new Set(existing.map((x) => x.id));
+        for (const item of persisted) {
+          if (!existingIds.has(item.id)) {
+            existing.push(item);
+          }
+        }
+        existing.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+        queueSubmissionMemoryStore.set(activeSid, existing);
+        notifyQueueAttachmentUpdated();
+      }
+    } catch (_) {}
+  }
+
+  function triggerSessionHydration(sessionId) {
+    const activeSid = getEffectiveQueueSessionId(sessionId);
+    if (!activeSid || hydratedSessions.has(activeSid)) return;
+    hydratedSessions.add(activeSid);
+    void hydrateSessionQueueAttachments(activeSid);
+  }
+
+  function recordCapturedSubmissionAttachment(sessionId, kind, text, rawImages) {
+    const activeSid = getEffectiveQueueSessionId(sessionId);
+    if (!activeSid) return;
+    const cleanText = typeof text === "string" ? text.trim() : "";
+    const images = (Array.isArray(rawImages) ? rawImages : []).map((img, idx) => {
+      const raw = img.data || img.src || "";
+      const cleanB64 = raw.replace(/^data:[^;]+;base64,/, "");
+      const mime = img.mimeType || (raw.startsWith("data:") ? raw.slice(5, raw.indexOf(";")) : "image/png");
+      return {
+        data: cleanB64,
+        mimeType: mime,
+        alt: img.alt || `图片附件 ${idx + 1}`,
+      };
+    });
+
+    const submission = {
+      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : String(Date.now()) + Math.random(),
+      sessionId: activeSid,
+      kind,
+      text: cleanText,
+      images,
+      timestamp: Date.now(),
+    };
+
+    let list = queueSubmissionMemoryStore.get(activeSid);
+    if (!list) {
+      list = [];
+      queueSubmissionMemoryStore.set(activeSid, list);
+    }
+    list.push(submission); // Never evict a possibly still-pending attachment by count.
+
+    void idbSaveSubmission(submission);
+    notifyQueueAttachmentUpdated();
+  }
+
+  // Native React owns both queue rendering and receipt-backed mutations.
+  // Keep lifecycle compatibility hooks for older settings/scheduler callers;
+  // they must not poll, mutate, or publish a second queue state.
+  function removeComposerQueuePanel() {
+    clearQueueDetailCache();
+    composerQueuePanel = null;
+  }
+  function syncComposerQueuePanel() {}
+
+  async function fetchQueuedMessageDetail(sessionId, token) {
+    const activeSid = getEffectiveQueueSessionId(sessionId);
+    if (isDisposed || !activeSid || !token) return null;
+    const cacheKey = `${activeSid}:${token}`;
+    const cached = getFromQueueDetailCache(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    if (queuedMessageDetailInFlight.has(cacheKey)) {
+      return await queuedMessageDetailInFlight.get(cacheKey);
+    }
+    const capturedGeneration = queueDetailCacheGeneration;
+    const controller = new AbortController();
+    queuedMessageDetailAbortControllers.set(cacheKey, controller);
+
+    const p = (async () => {
+      try {
+        const res = await window.fetch(`/api/agent/${encodeURIComponent(activeSid)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "get_queued_message", token }),
+          signal: controller.signal,
+        });
+        const json = await res.json();
+        if (res.ok && json.success && json.data) {
+          if (capturedGeneration === queueDetailCacheGeneration && !isDisposed) {
+            putIntoQueueDetailCache(cacheKey, json.data);
+            notifyQueueAttachmentUpdated();
+          }
+          return json.data;
+        }
+      } catch (_) {}
+      return null;
+    })();
+    queuedMessageDetailInFlight.set(cacheKey, p);
+    try {
+      return await p;
+    } finally {
+      if (queuedMessageDetailAbortControllers.get(cacheKey) === controller) {
+        queuedMessageDetailAbortControllers.delete(cacheKey);
+      }
+      if (queuedMessageDetailInFlight.get(cacheKey) === p) {
+        queuedMessageDetailInFlight.delete(cacheKey);
+      }
+    }
+  }
+
+  activeCleanups.push(() => removeComposerQueuePanel());
 
   // Foundation composer layout, pill and resize belong to native React/static CSS.
 
@@ -3394,18 +2575,9 @@
       .map((item) => item.getAsFile())
       .filter(Boolean);
     const allClipboardFiles = files.length > 0 ? files : itemFiles;
-    const nonImageFiles = allClipboardFiles.filter((file) =>
-      !(file.type && file.type.startsWith("image/")) || isVideoFile(file.name, file.type));
-
-    // 普通文件粘贴由原生 ChatInput 的 onPaste 接管，markdown paste 直接返回，由原生处理 (绝不能吞文件)
-    if (nonImageFiles.length > 0) return;
-
-    const imageFiles = allClipboardFiles.filter((file) =>
-      file.type?.startsWith("image/") && !isVideoFile(file.name, file.type));
-    // Native ChatInput owns image paste. File-picker accept is mutable (the
-    // attachment plugin allows arbitrary files), so never consume or relay an
-    // image through a selector that can disappear after the first selection.
-    if (imageFiles.length > 0) return;
+    // ChatInput owns mixed image and document clipboard files. Do not capture
+    // or consume any paste that includes files before its React handler runs.
+    if (allClipboardFiles.length > 0) return;
 
     if (html && hasSubstantialRichFormatting(html)) {
       const markdown = htmlToMarkdown(html);
@@ -3500,7 +2672,7 @@
     }
 
     const textarea = findComposerTextarea();
-    if (!textarea || textarea.tagName !== "TEXTAREA") {
+    if (!textarea || textarea.tagName !== "TEXTAREA" || textarea.closest?.('[data-pi-native-composer-host="true"]')) {
       removeComposerMarkdownFormat();
       return;
     }
@@ -3578,10 +2750,11 @@
     activeComposerFormatTextarea = null;
   }
 
-  activeCleanups.push(removeComposerMarkdownFormat);
   window.__PI_ENH_SYNC_COMPOSER_MARKDOWN_FORMAT__ = syncComposerMarkdownFormat;
   window.__PI_ENH_REMOVE_COMPOSER_MARKDOWN_FORMAT__ = removeComposerMarkdownFormat;
   window.__PI_ENH_HTML_TO_MARKDOWN__ = htmlToMarkdown;
+
+  activeCleanups.push(removeComposerMarkdownFormat);
 
   // ==========================================
   // 3.55.25 Composer Clean Placeholder (清空主输入框提示词与字体优化)
@@ -3595,10 +2768,11 @@
   // 3.55.3 Composer Modes (Codex Style Goal & Plan Modes)
   // ==========================================
   const COMPOSER_MODES_STYLE_ID = "pi-enh-composer-modes-style";
-  composerModesStateMap = new Map(); // sessionId -> { mode: "normal"|"plan"|"goal", goal?: string, pausePending?: boolean, paused?: boolean }
+  const nativeComposerModeStore = window.__PI_NATIVE_COMPOSER_MODE_STORE__ || null;
+  composerModesStateMap = nativeComposerModeStore?.states || new Map();
   let composerModeSwitching = false;
   let isGoalActionRunning = false;
-  pendingNewComposerMode = null; // {mode, engine, project, sessionId?}; never a server success claim
+  pendingNewComposerMode = null; // {mode, project, sessionId?}; never a server success claim
   let composerAddMenuEl = null;
   let composerAddMenuContext = null;
   let composerModesEventsBound = false;
@@ -3607,8 +2781,8 @@
   let lastComposerGoalMismatchKey = null;
 
   // Shared same-origin SVG geometry keeps the native menu and React controls aligned.
-  const SVG_GOAL_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">${COMPOSER_MODE_ICON_MARKUP.goal}</svg>`;
-  const SVG_PLAN_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">${COMPOSER_MODE_ICON_MARKUP.plan}</svg>`;
+  const SVG_GOAL_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#goal"></use></svg>`;
+  const SVG_PLAN_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#plan"></use></svg>`;
   const SVG_ATTACH_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>`;
   const SVG_IMAGE_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`;
   const SVG_CHECK_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
@@ -3632,62 +2806,13 @@
     }
   }
 
-  function normalizeComposerModeState(state) {
-    if (!state || state.version !== 1 || !["normal", "plan", "goal"].includes(state.mode)) return null;
-    const normalized = { version: 1, mode: state.mode };
-    if (state.capabilities && typeof state.capabilities === "object" && !Array.isArray(state.capabilities)) {
-      const capabilities = {};
-      for (const key of ["goal", "plan"]) {
-        if (typeof state.capabilities[key] === "boolean") capabilities[key] = state.capabilities[key];
-      }
-      normalized.capabilities = capabilities;
-    }
-    if (typeof state.goalKnown === "boolean") normalized.goalKnown = state.goalKnown;
-    if (Array.isArray(state.toolsBeforePlan)) normalized.toolsBeforePlan = state.toolsBeforePlan;
-    if (state.mode !== "normal" || state.goalKnown === true) {
-      if (typeof state.goal === "string") normalized.goal = state.goal;
-      if (state.mode === "goal" || state.goalKnown === true) {
-        if (typeof state.goalStatus === "string") normalized.goalStatus = state.goalStatus;
-        if (state.goalIdentity && typeof state.goalIdentity === "object" && !Array.isArray(state.goalIdentity)) {
-          const identity = {};
-          if (typeof state.goalIdentity.objective === "string") identity.objective = state.goalIdentity.objective;
-          if (typeof state.goalIdentity.createdAt === "string" || typeof state.goalIdentity.createdAt === "number") {
-            identity.createdAt = state.goalIdentity.createdAt;
-          }
-          if (Object.keys(identity).length) normalized.goalIdentity = identity;
-        }
-        if (["paused", "pending", "active", "idle"].includes(state.goalStatus)) {
-          normalized.paused = state.goalStatus === "paused";
-          normalized.pausePending = state.goalStatus === "pending";
-        } else {
-          normalized.paused = Boolean(state.paused);
-          normalized.pausePending = Boolean(state.pausePending);
-        }
-        if (typeof state.goalElapsedMs === "number" && Number.isFinite(state.goalElapsedMs)) {
-          normalized.goalElapsedMs = state.goalElapsedMs;
-        }
-        if (typeof state.goalActiveSinceMs === "number" && Number.isFinite(state.goalActiveSinceMs)) {
-          normalized.goalActiveSinceMs = state.goalActiveSinceMs;
-        }
-      }
-    }
-    return normalized;
-  }
+  pendingComposerNavOverride = null; // { mode: "new" | "session", sessionId: string | null, fromUrlSessionId: string | null, until: number }
+  lastTrackedModeUrlSessionId = undefined;
+  lastTrackedModeNativeDraftKey = undefined;
+  syntheticUrlSessionForNewDraft = null; // { sessionId: string, whileDraftKey: string | null }
 
   function readComposerNativeDraftKey() {
-    try {
-      const textarea = findComposerTextarea();
-      const fieldset = textarea?.closest?.("[data-pi-native-composer-host]");
-      if (!fieldset || !fieldset.isConnected) return null;
-      let owner = typeof committedComposerFiber === "function" ? committedComposerFiber(fieldset) : null;
-      for (let depth = 0; owner && depth < 12; depth++, owner = owner.return) {
-        const dk = owner.memoizedProps?.draftKey;
-        if (typeof dk === "string" && dk.length > 0) {
-          return dk;
-        }
-      }
-    } catch (e) {}
-    return null;
+    return readNativeComposerDraft()?.key || null;
   }
 
   function isNewSessionWelcomeDomVisible() {
@@ -3809,7 +2934,6 @@
       }
       .pi-enh-composer-menu-item:hover { background: color-mix(in srgb, var(--text, #fff) 8%, transparent) !important; }
       .pi-enh-composer-menu-item.active { background: color-mix(in srgb, var(--text, #fff) 12%, transparent) !important; }
-      .pi-enh-composer-menu-item:disabled { opacity: .55; cursor: not-allowed; }
       .pi-enh-composer-menu-item:focus-visible { outline: 2px solid var(--text-muted, #a1a1aa); outline-offset: 1px; }
       .pi-enh-composer-menu-icon { display: inline-flex !important; align-items: center !important; justify-content: center !important; width: 18px !important; height: 18px !important; flex-shrink: 0 !important; color: var(--text-muted, #a1a1aa) !important; }
       .pi-enh-composer-menu-label { display: flex !important; align-items: center !important; flex: 1 1 auto !important; min-width: 0 !important; }
@@ -3826,58 +2950,24 @@
   }
 
   function getSessionComposerMode(sessionId) {
-    if (!sessionId) {
-      const engine = getComposerExecutionEngineHint();
-      return pendingNewComposerMode?.project === getCurrentProjectStatusKey() && pendingNewComposerMode?.engine === engine
-        ? pendingNewComposerMode.mode
-        : "normal";
-    }
+    if (!sessionId) return pendingNewComposerMode?.project === getCurrentProjectStatusKey() ? pendingNewComposerMode.mode : "normal";
     return composerModesStateMap.get(sessionId)?.mode || "normal";
   }
 
-  function getComposerExecutionEngineHint(sessionId = getEffectiveComposerSessionId()) {
-    if (sessionId) return sessionId.startsWith("codex:") ? "codex" : "pi";
-    const composerHost = findComposerTextarea()?.closest?.("[data-pi-native-composer-host]");
-    const engine = composerHost?.dataset?.piExecutionEngine;
-    return engine === "pi" || engine === "codex" ? engine : null;
-  }
-
-  function setComposerModeEntriesAvailability(menu, engine, sessionId, currentMode = getSessionComposerMode(sessionId), capabilityCheckComplete = false) {
-    if (!menu?.isConnected) return;
-    const state = sessionId ? composerModesStateMap.get(sessionId) : null;
-    for (const item of menu.querySelectorAll('[data-composer-mode-entry="goal"], [data-composer-mode-entry="plan"]')) {
-      const mode = item.dataset.composerModeEntry;
-      const mayExit = currentMode === mode;
-      const supported = engine === "pi" || (!sessionId && engine === "codex") || state?.capabilities?.[mode] === true;
-      const unknown = engine === "codex" && sessionId && typeof state?.capabilities?.[mode] !== "boolean";
-      item.disabled = engine !== "pi" && !mayExit && !supported;
-      item.setAttribute("aria-disabled", String(item.disabled));
-      if (item.disabled && engine === "codex") {
-        item.title = unknown
-          ? capabilityCheckComplete ? "服务端未声明此模式能力" : "正在确认当前 Codex 接口的模式能力"
-          : `当前 Codex 接口不支持${mode === "goal" ? "目标" : "计划"}模式`;
-        const description = item.querySelector(".pi-enh-composer-menu-desc");
-        if (description) description.textContent = unknown
-          ? capabilityCheckComplete ? "服务端未声明能力" : "正在确认能力"
-          : "当前接口不支持";
-      } else if (!item.disabled && engine === "codex" && !supported && mayExit) {
-        item.title = "退出当前模式";
-      } else {
-        item.title = mode === "goal" ? "设置要持续追求的目标" : "开启计划模式；快捷键 Shift+Tab";
-        const description = item.querySelector(".pi-enh-composer-menu-desc");
-        if (description) description.textContent = mode === "goal" ? "设置要持续追求的目标" : "开启计划模式";
-      }
-    }
-  }
-
   function getComposerGoalState(sessionId = getEffectiveComposerSessionId()) {
+    if (typeof nativeComposerModeStore !== "undefined" && nativeComposerModeStore) return nativeComposerModeStore.getGoal(sessionId);
     const state = sessionId ? composerModesStateMap.get(sessionId) : null;
-    const goal = state?.mode === "goal" || state?.goalKnown === true ? String(state.goal || "").trim() : "";
+    const nativeGoal = state?.goalKnown === true && state?.goalIdentity;
+    const goal = state?.mode === "goal" || nativeGoal ? String(state.goal || "").trim() : "";
     if (!sessionId || !goal) return null;
-    const pausePending = state.goalStatus === "pending" || Boolean(state.pausePending);
-    const paused = !pausePending && (state.goalStatus === "paused" || Boolean(state.paused));
-    const statusKey = state.goalStatus || (pausePending ? "pending" : paused ? "paused" : "active");
-    const canControl = ["active", "pending", "paused", "idle"].includes(statusKey);
+    const paused = Boolean(state.paused);
+    const pausePending = Boolean(state.pausePending);
+    const nativeStatus = nativeGoal && ["active", "paused", "idle", "blocked", "usageLimited", "budgetLimited", "complete"].includes(state.goalStatus)
+      ? state.goalStatus : null;
+    const statusKey = nativeStatus || (pausePending ? "pending" : paused ? "paused" : "active");
+    const action = nativeStatus
+      ? (nativeStatus === "paused" ? "resume" : ["active", "blocked", "usageLimited", "budgetLimited"].includes(nativeStatus) ? "pause" : null)
+      : (paused || pausePending ? "resume" : "pause");
     return {
       sessionId,
       mode: "goal",
@@ -3887,7 +2977,7 @@
       goalElapsedMs: typeof state.goalElapsedMs === "number" ? state.goalElapsedMs : null,
       goalActiveSinceMs: typeof state.goalActiveSinceMs === "number" ? state.goalActiveSinceMs : null,
       statusKey,
-      action: canControl ? (paused || pausePending ? "resume" : "pause") : null,
+      action,
     };
   }
 
@@ -3900,20 +2990,6 @@
         detail: { sessionId: sessionId || null, mode, state, goalState: getComposerGoalState(sessionId) },
       }));
     } catch (_) {}
-  }
-
-  function commitComposerModeState(sessionId, state) {
-    const normalized = normalizeComposerModeState(state);
-    if (!sessionId || !normalized) return null;
-    composerModesStateMap.set(sessionId, normalized);
-    if (getEffectiveComposerSessionId() === sessionId) {
-      if (lastObservedModesSessionId !== sessionId) {
-        lastObservedModesSessionId = sessionId;
-        closeComposerAddMenu();
-      }
-      syncComposerModes();
-    }
-    return normalized;
   }
 
   window.__PI_ENH_GET_COMPOSER_GOAL_STATE__ = getComposerGoalState;
@@ -3936,6 +3012,7 @@
 
   window.__PI_ENH_OPEN_COMPOSER_ADD_MENU__ = (anchor) => {
     if (!isPluginEnabled("composer-modes") || !anchor || typeof anchor.closest !== "function") return false;
+    if (anchor.closest('[data-pi-native-composer-host="true"]')) return false;
     if (composerAddMenuEl && composerAddMenuContext?.addBtn === anchor) {
       closeComposerAddMenu();
       return false;
@@ -3955,6 +3032,10 @@
       return;
     }
     const cardRect = card.getBoundingClientRect();
+    if (cardRect.bottom <= 0 || cardRect.top >= (window.visualViewport?.height ?? window.innerHeight)) {
+      closeComposerAddMenu();
+      return;
+    }
     // 关键铁律约束：加号菜单宽度严禁超过下方输入框卡片的宽度！
     const maxAllowedWidth = Math.max(160, Math.floor(cardRect.width));
     composerAddMenuEl.style.maxWidth = `${maxAllowedWidth}px`;
@@ -3997,12 +3078,11 @@
     fileItem.addEventListener("click", (e) => {
       e.stopPropagation();
       closeComposerAddMenu();
-      const textarea = findComposerTextarea();
-      const host = textarea?.closest?.("[data-pi-native-composer-host]") || textarea?.closest?.("form") || document;
-      const fileInput = host?.querySelector?.('input[data-pi-document-picker]');
-      if (fileInput) {
-        fileInput.click();
-      }
+      // Keep the picker in this user activation, scoped to this composer only.
+      // The React input owns accept, cancellation, generation and upload safety.
+      const host = card.closest?.('[data-pi-native-composer-host]');
+      const input = host?.querySelector?.('input[data-pi-document-picker]');
+      if (input && !input.disabled) input.click();
     });
     menu.appendChild(fileItem);
 
@@ -4010,7 +3090,6 @@
     const goalItem = document.createElement("button");
     goalItem.type = "button";
     goalItem.className = `pi-enh-composer-menu-item${currentMode === "goal" ? " active" : ""}`;
-    goalItem.dataset.composerModeEntry = "goal";
     goalItem.setAttribute("aria-label", "目标模式：设置要持续追求的目标");
     goalItem.title = "设置要持续追求的目标";
     goalItem.innerHTML = `
@@ -4033,7 +3112,6 @@
     const planItem = document.createElement("button");
     planItem.type = "button";
     planItem.className = `pi-enh-composer-menu-item${currentMode === "plan" ? " active" : ""}`;
-    planItem.dataset.composerModeEntry = "plan";
     planItem.setAttribute("aria-label", "计划模式：开启计划模式");
     planItem.title = "开启计划模式；快捷键 Shift+Tab";
     planItem.innerHTML = `
@@ -4058,19 +3136,6 @@
     menu.style.bottom = "auto";
     composerAddMenuEl = menu;
     composerAddMenuContext = { card, addBtn, openWidth: window.innerWidth };
-    const engineHint = getComposerExecutionEngineHint(sessionId);
-    const applyAvailability = (capabilityCheckComplete = false) => setComposerModeEntriesAvailability(
-      menu, engineHint, sessionId, getSessionComposerMode(sessionId), capabilityCheckComplete
-    );
-    applyAvailability();
-    if (engineHint === "codex" && sessionId) {
-      const capabilities = composerModesStateMap.get(sessionId)?.capabilities;
-      if (typeof capabilities?.goal !== "boolean" || typeof capabilities?.plan !== "boolean") {
-        void querySessionModeState(sessionId).then(() => {
-          if (composerAddMenuEl === menu && menu.isConnected) applyAvailability(true);
-        });
-      }
-    }
     positionComposerAddMenu();
     emitComposerAddMenuChange(true);
   }
@@ -4079,21 +3144,8 @@
     if (!["normal", "plan", "goal"].includes(targetMode)) return false;
     findComposerTextarea()?.focus();
     const sessionId = targetSessionId || getEffectiveComposerSessionId();
-    const executionEngine = getComposerExecutionEngineHint(sessionId);
-    if (!executionEngine) {
-      if (targetMode === "normal") {
-        pendingNewComposerMode = null;
-        return true;
-      }
-      showToast("无法确认当前执行引擎，目标或计划模式未启用；消息草稿和附件已保留", null, 3000);
-      return false;
-    }
     if (!sessionId) {
-      pendingNewComposerMode = targetMode === "normal" ? null : {
-        mode: targetMode,
-        engine: executionEngine,
-        project: getCurrentProjectStatusKey(),
-      };
+      pendingNewComposerMode = targetMode === "normal" ? null : {mode: targetMode, project: getCurrentProjectStatusKey()};
       syncComposerModes();
       findComposerTextarea()?.focus();
       return true;
@@ -4104,20 +3156,10 @@
     }
     composerModeSwitching = true;
 
+    const modeStore = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
+    const modeWrite = modeStore?.beginWrite(sessionId);
+    let refreshMode = Boolean(modeWrite);
     try {
-      const isStagedNewSession = pendingNewComposerMode?.sessionId === sessionId &&
-        pendingNewComposerMode?.engine === executionEngine &&
-        pendingNewComposerMode?.project === getCurrentProjectStatusKey();
-      if (executionEngine === "codex" && targetMode !== "normal" && !isStagedNewSession) {
-        const capability = composerModesStateMap.get(sessionId)?.capabilities?.[targetMode];
-        if (typeof capability !== "boolean") {
-          await querySessionModeState(sessionId);
-        }
-        if (composerModesStateMap.get(sessionId)?.capabilities?.[targetMode] !== true) {
-          showToast(`当前 Codex 接口未确认支持${targetMode === "goal" ? "目标" : "计划"}模式；消息草稿和附件已保留`, null, 3000);
-          return false;
-        }
-      }
       // One atomic request saves the next-input mode and reads the extension's
       // authoritative result; no prompt execution or speculative UI state.
       composerModeFetchToken++;
@@ -4139,46 +3181,89 @@
         showToast(`模式切换未生效（当前仍为 ${realMode}），可能状态忙碌或参数受限`, null, 3000);
         return false;
       }
-      if (executionEngine === "codex" && targetMode !== "normal" && parsed?.capabilities?.[targetMode] !== true) {
-        showToast("服务端未确认该模式能力，消息草稿和附件已保留", null, 3000);
-        return false;
-      }
 
       // 真实生效后，才更新本地会话模式状态
       composerModeFetchToken++;
-      if (!commitComposerModeState(sessionId, parsed)) return false;
+      const updatedSwitchState = {
+        ...parsed,
+        mode: realMode,
+        goal: parsed?.goal,
+        goalKnown: parsed?.goalKnown,
+        goalIdentity: parsed?.goalIdentity,
+        goalStatus: parsed?.goalStatus,
+        pausePending: Boolean(parsed?.pausePending),
+        paused: Boolean(parsed?.paused),
+      };
+      if (typeof parsed?.goalElapsedMs === "number") {
+        updatedSwitchState.goalElapsedMs = parsed.goalElapsedMs;
+      }
+      if (typeof parsed?.goalActiveSinceMs === "number") {
+        updatedSwitchState.goalActiveSinceMs = parsed.goalActiveSinceMs;
+      }
+      if (modeStore && modeWrite) refreshMode = !modeStore.finishWrite(modeWrite, updatedSwitchState);
+      else composerModesStateMap.set(sessionId, updatedSwitchState);
+      syncComposerModes();
+      syncComposerGoalBar();
       return true;
     } catch (err) {
       showToast("切换模式发生异常，请检查网络", null, 3000);
       return false;
     } finally {
+      if (modeStore && modeWrite) modeStore.cancelWrite(modeWrite);
       composerModeSwitching = false;
+      if (refreshMode) modeStore.whenWritesSettled(sessionId, () => {
+        if (getEffectiveComposerSessionId() === sessionId) void querySessionModeState(sessionId);
+      });
     }
   }
 
   async function querySessionModeState(sessionId) {
     if (!sessionId) return;
     const token = ++composerModeFetchToken;
+    const store = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
+    const modeRead = store?.beginRead(sessionId);
     try {
       // 使用只读 GET /api/agent/:id，绝不对休眠历史会话发 POST 触发服务端 startRpcSession 冷启动阻塞
       const res = await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
         method: "GET",
         cache: "no-store",
+        ...(store ? { headers: { "X-Pi-Native-State": "1" } } : {}),
       });
-      if (token !== composerModeFetchToken || getEffectiveComposerSessionId() !== sessionId) return;
+      if ((!store && token !== composerModeFetchToken) || getEffectiveComposerSessionId() !== sessionId) return;
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
+      if ((!store && token !== composerModeFetchToken) || getEffectiveComposerSessionId() !== sessionId) return;
       if (data && data.running === false && !data.state) return;
       const stateObj = data?.state || (data && typeof data === "object" && "extensionStatuses" in data ? data : null);
       const parsed = parseExtensionStatus(stateObj || data, "composer-modes");
       if (parsed?.mode) {
-        return commitComposerModeState(sessionId, parsed);
-      } else if (stateObj && Array.isArray(stateObj.extensionStatuses)) {
-        return commitComposerModeState(sessionId, { version: 1, mode: "normal" });
+        const updatedQueryState = {
+          ...parsed,
+          mode: parsed.mode,
+          goal: parsed.goal,
+          goalKnown: parsed.goalKnown,
+          goalIdentity: parsed.goalIdentity,
+          goalStatus: parsed.goalStatus,
+          pausePending: Boolean(parsed.pausePending),
+          paused: Boolean(parsed.paused),
+        };
+        if (typeof parsed.goalElapsedMs === "number") {
+          updatedQueryState.goalElapsedMs = parsed.goalElapsedMs;
+        }
+        if (typeof parsed.goalActiveSinceMs === "number") {
+          updatedQueryState.goalActiveSinceMs = parsed.goalActiveSinceMs;
+        }
+        if (store && modeRead) {
+          if (!store.commitRead(modeRead, updatedQueryState)) return;
+        } else composerModesStateMap.set(sessionId, updatedQueryState);
+        syncComposerModes();
+        syncComposerGoalBar();
+      } else if (!store && stateObj && Array.isArray(stateObj.extensionStatuses)) {
+        composerModesStateMap.set(sessionId, { mode: "normal" });
+        syncComposerModes();
+        syncComposerGoalBar();
       }
-      return null;
     } catch (e) {}
-    return null;
   }
 
   // ==========================================
@@ -4193,9 +3278,6 @@
     "paused",
     "goalElapsedMs",
     "goalActiveSinceMs",
-    "capabilities",
-    "goalStatus",
-    "goalIdentity",
   ]);
   const composerModesTextNodeMap = new Map(); // TextNode -> { raw: string, formatted: string }
   const composerModesAttrMap = new Map(); // Element -> Map<attrName, { raw: string, formatted: string }>
@@ -4355,62 +3437,225 @@
   }
 
   async function handleComposerGoalAction(action, targetSessionId, btnEl) {
-    if (!["pause", "resume"].includes(action)) return false;
-    if (isGoalActionRunning) return;
+    if (isGoalActionRunning) return false;
     const sid = targetSessionId || (typeof getEffectiveComposerSessionId === "function" ? getEffectiveComposerSessionId() : getCurrentSessionId());
-    if (!sid) return;
+    if (!sid) return false;
+
+    // Native Codex goals are independent of the next-input mode. Control the
+    // exact observed goal through the bridge; a mode switch does not delete it.
+    const nativeState = composerModesStateMap.get(sid);
+    if (typeof nativeState?.goalKnown === "boolean") {
+      const identity = nativeState.goalIdentity;
+      const normalizedAction = action === "remove" || action === "clear" ? "delete" : action;
+      if (nativeState.goalKnown !== true || !identity || !["pause", "resume", "delete"].includes(normalizedAction) ||
+          !identity.objective || identity.objective !== String(nativeState.goal || "").trim() ||
+          identity.createdAt == null || !nativeState.goalStatus) {
+        showToast("目标状态尚未确认，请刷新后重试", null, 3000);
+        return false;
+      }
+      isGoalActionRunning = true;
+      composerModeFetchToken++;
+      const goalStore = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
+      const goalWrite = goalStore?.beginWrite(sid);
+      let refreshGoal = Boolean(goalWrite);
+      try {
+        const res = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "composer_goal_action", action: normalizedAction,
+            expected: { ...identity, goalStatus: nativeState.goalStatus } }),
+        });
+        const data = await res.json().catch(() => null);
+        const parsed = parseExtensionStatus(data, "composer-modes");
+        const expectedStatus = normalizedAction === "pause" ? "paused" : "active";
+        const confirmed = parsed?.version === 1 && parsed.goalKnown === true && (
+          normalizedAction === "delete"
+            ? !parsed.goal && !parsed.goalIdentity
+            : parsed.goalIdentity?.objective === identity.objective &&
+              parsed.goalIdentity?.createdAt === identity.createdAt && parsed.goalStatus === expectedStatus
+        );
+        if (!res.ok || data?.success !== true || !confirmed) {
+          showToast(data?.error || "目标操作尚未确认，请刷新状态", null, 3000);
+          return false;
+        }
+        composerModeFetchToken++;
+        if (goalStore && goalWrite) refreshGoal = !goalStore.finishWrite(goalWrite, parsed);
+        else composerModesStateMap.set(sid, { ...parsed });
+        syncComposerModes();
+        syncComposerGoalBar();
+        syncComposerModesBottomStatus();
+        if (normalizedAction === "delete") showToast("已删除当前目标", null, 2000);
+        return true;
+      } catch (_) {
+        showToast("目标操作结果未知，请刷新状态后确认", null, 3000);
+        return false;
+      } finally {
+        if (goalStore && goalWrite) goalStore.cancelWrite(goalWrite);
+        isGoalActionRunning = false;
+        if (refreshGoal) goalStore.whenWritesSettled(sid, () => {
+          if (getEffectiveComposerSessionId() === sid) void querySessionModeState(sid);
+        });
+      }
+    }
+
+    // 删除或清除目标：直接安全切换回普通模式，彻底清除目标与计时器
+    if (action === "delete" || action === "clear" || action === "remove") {
+      isGoalActionRunning = true;
+      try {
+        const ok = await requestSwitchComposerMode("normal", sid);
+        if (ok) {
+          showToast("已删除当前目标", null, 2000);
+          return true;
+        }
+        return false;
+      } catch (_) {
+        return false;
+      } finally {
+        isGoalActionRunning = false;
+      }
+    }
 
     isGoalActionRunning = true;
+    const actionStore = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
+    let actionWrite = null;
+    let refreshAction = false;
 
     try {
-      const current = composerModesStateMap.get(sid);
-      const goalState = getComposerGoalState(sid);
-      const identity = current?.goalIdentity;
-      const objective = typeof identity?.objective === "string" ? identity.objective : String(current?.goal || "").trim();
-      const engine = getComposerExecutionEngineHint(sid);
-
-      if (engine === "codex" && current?.capabilities?.goal !== true) {
-        showToast("当前目标状态不可操作", null, 2500);
-        return false;
-      }
-      if (!goalState || !objective || !goalState.action) {
-        showToast("当前目标状态不可操作", null, 2500);
-        return false;
-      }
-
-      // Codex 保持 expected 身份，Pi 也发送同 controltype 与 expected 身份；old missing extension 直接 fail-closed 不走 slash fallback
-      const expected = { objective };
-      if (typeof identity?.createdAt === "string" || typeof identity?.createdAt === "number") {
-        expected.createdAt = identity.createdAt;
-      }
-
-      const actionRes = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
+      // 0. 检查后端扩展命令是否已注册，防止旧会话尚未加载扩展时将 /composer-goal 当作普通用户消息发给模型
+      const cmdRes = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "composer_goal_action", action, expected }),
+        body: JSON.stringify({ type: "get_commands" }),
       });
-      const actionData = await actionRes.json().catch(() => null);
-      const authoritative = parseExtensionStatus(actionData, "composer-modes");
-      if (!actionRes.ok || actionData?.success === false || authoritative?.version !== 1 || authoritative.mode !== "goal") {
-        showToast(actionData?.error || "目标控制未获服务端确认", null, 3000);
+      if (!cmdRes.ok) {
+        showToast("无法获取会话命令列表，已拒绝发送目标控制指令", null, 2500);
         return false;
       }
-      const returnedObjective = authoritative.goalIdentity?.objective || authoritative.goal;
-      if (returnedObjective !== objective || !commitComposerModeState(sid, authoritative)) {
-        showToast("目标状态已变化，未应用控制结果", null, 3000);
+      const cmdData = await cmdRes.json().catch(() => null);
+      if (cmdData && cmdData.success === false) {
+        showToast("获取会话命令列表失败，已拒绝发送目标控制指令", null, 2500);
         return false;
       }
+      const commands = cmdData?.data?.commands || cmdData?.commands || [];
+      const hasComposerGoal = Array.isArray(commands) && commands.some(
+        (c) => c?.name === "composer-goal" || c?.name === "/composer-goal"
+      );
+      if (!hasComposerGoal) {
+        showToast("该会话未加载 composer-goal 命令，需等待空闲后输入 /reload 重新加载", null, 4000);
+        return false;
+      }
+
+      // 1. 发送真实 POST 扩展命令（/composer-goal pause|resume 在忙碌中亦被允许）
+      actionWrite = actionStore?.beginWrite(sid);
+      refreshAction = Boolean(actionWrite);
+      const promptRes = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "prompt", message: `/composer-goal ${action}` }),
+      });
+
+      if (!promptRes.ok) {
+        showToast("目标控制请求失败，请稍后重试", null, 2500);
+        return false;
+      }
+      const promptData = await promptRes.json().catch(() => null);
+      if (promptData && promptData.success === false) {
+        showToast(`目标控制被拒绝: ${promptData.error || "未知原因"}`, null, 3000);
+        return false;
+      }
+
+      // 2. 回读对应会话状态确认（必须读取真实扩展状态，绝不伪造成功）
+      const postStateRes = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "get_state" }),
+      });
+
+      if (!postStateRes.ok) {
+        showToast("回读会话状态失败，未更新目标状态", null, 2500);
+        return false;
+      }
+
+      const postStateData = await postStateRes.json().catch(() => null);
+      const parsed = parseExtensionStatus(postStateData, "composer-modes");
+
+      if (!parsed || parsed.version !== 1 || parsed.mode !== "goal" || postStateData?.success === false) {
+        showToast("回读状态异常或目标模式已改变，操作未确认", null, 3000);
+        return false;
+      }
+
+      const newPending = Boolean(parsed.pausePending);
+      const newPaused = Boolean(parsed.paused);
+
+      if (action === "pause" && !newPending && !newPaused) {
+        showToast("暂停未生效，请检查会话状态", null, 3000);
+        return false;
+      }
+      if (action === "resume" && (newPending || newPaused)) {
+        showToast("恢复未生效，请重试", null, 3000);
+        return false;
+      }
+
+      // 3. 真实确认后更新本地会话模式映射
+      const prev = composerModesStateMap.get(sid) || {};
+      const updatedActionState = {
+        ...prev,
+        ...parsed,
+        mode: parsed.mode || "goal",
+        goal: parsed.goal || prev.goal,
+        pausePending: newPending,
+        paused: newPaused,
+      };
+      if (typeof parsed?.goalElapsedMs === "number") {
+        updatedActionState.goalElapsedMs = parsed.goalElapsedMs;
+      }
+      if (typeof parsed?.goalActiveSinceMs === "number") {
+        updatedActionState.goalActiveSinceMs = parsed.goalActiveSinceMs;
+      } else {
+        delete updatedActionState.goalActiveSinceMs;
+      }
+      if (actionStore && actionWrite) refreshAction = !actionStore.finishWrite(actionWrite, updatedActionState);
+      else composerModesStateMap.set(sid, updatedActionState);
+
+      // 4. 刷新目标独立行
+      syncComposerGoalBar();
+      syncComposerModesBottomStatus();
       return true;
     } catch (e) {
       showToast("操作发生异常，请检查网络", null, 3000);
       return false;
     } finally {
+      if (actionStore && actionWrite) actionStore.cancelWrite(actionWrite);
       isGoalActionRunning = false;
+      if (refreshAction) actionStore.whenWritesSettled(sid, () => {
+        if (getEffectiveComposerSessionId() === sid) void querySessionModeState(sid);
+      });
     }
+  }
+
+  function ensureGoalDeleteButton() {
+    const summary = document.querySelector(".chat-composer-goal-summary");
+    if (!summary || !summary.isConnected) return;
+    if (summary.querySelector(".chat-composer-goal-delete-btn")) return;
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "chat-composer-goal-action chat-composer-goal-delete-btn";
+    delBtn.setAttribute("aria-label", "删除目标");
+    delBtn.title = "删除当前目标并退出目标模式";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const sid = typeof getEffectiveComposerSessionId === "function" ? getEffectiveComposerSessionId() : getCurrentSessionId();
+      void handleComposerGoalAction("delete", sid, delBtn);
+    });
+
+    summary.appendChild(delBtn);
   }
 
   function syncComposerGoalBar() {
     dispatchComposerModeChange();
+    try { ensureGoalDeleteButton(); } catch (e) {}
   }
 
   let isCleaningComposerModesStatus = false;
@@ -4418,14 +3663,6 @@
   function syncComposerModesBottomStatus() {
     if (!isPluginEnabled("composer-modes")) {
       restoreComposerModesBottomStatus();
-      return;
-    }
-    // The native composer hook commits authoritative extensionStatuses to the shared map.
-    // Keep DOM status scraping only for legacy composers without the native host.
-    if (document.querySelector?.("[data-pi-native-composer-host]")) {
-      if (composerModesStatusObserver || composerModesTextNodeMap.size || composerModesAttrMap.size) {
-        restoreComposerModesBottomStatus();
-      }
       return;
     }
     if (isCleaningComposerModesStatus) return;
@@ -4457,6 +3694,7 @@
 
       for (const root of roots) {
         if (!root.isConnected) continue;
+        if (root.closest?.('[data-pi-native-composer-status-owner="true"]')) continue;
 
         // 提取并维护左侧目标胶囊（Badge）
         let activeGoalInfo = null;
@@ -4487,7 +3725,7 @@
                 const currentSid = typeof getEffectiveComposerSessionId === "function"
                   ? getEffectiveComposerSessionId()
                   : (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null);
-                if (currentSid) {
+                if (currentSid && !nativeComposerModeStore) {
                   const prev = composerModesStateMap.get(currentSid);
                   // 仅当会话状态映射已为 goal 且 goal 文本与 p.goal 一致时，才从底栏 status 更新暂停状态；
                   // 防止会话切换瞬间残留的旧状态栏 raw JSON 将旧 goal 污染写入新会话缓存，缓存不一致时以真实回读为准
@@ -4496,25 +3734,19 @@
                     const nextPaused = Boolean(p.paused);
                     const nextElapsed = typeof p.goalElapsedMs === "number" ? p.goalElapsedMs : undefined;
                     const nextActiveSince = typeof p.goalActiveSinceMs === "number" ? p.goalActiveSinceMs : undefined;
-                    const nextGoalStatus = typeof p.goalStatus === "string"
-                      ? p.goalStatus
-                      : nextPending ? "pending" : nextPaused ? "paused" : "active";
                     if (
                       Boolean(prev.pausePending) !== nextPending ||
                       Boolean(prev.paused) !== nextPaused ||
                       prev.goalElapsedMs !== nextElapsed ||
-                      prev.goalActiveSinceMs !== nextActiveSince ||
-                      prev.goalStatus !== nextGoalStatus
+                      prev.goalActiveSinceMs !== nextActiveSince
                     ) {
                       const updatedBottomState = {
                         ...prev,
                         mode: "goal",
                         goal: p.goal,
-                        goalStatus: nextGoalStatus,
                         pausePending: nextPending,
                         paused: nextPaused,
                       };
-                      if (p.goalIdentity) updatedBottomState.goalIdentity = p.goalIdentity;
                       if (nextElapsed !== undefined) {
                         updatedBottomState.goalElapsedMs = nextElapsed;
                       } else {
@@ -4525,7 +3757,8 @@
                       } else {
                         delete updatedBottomState.goalActiveSinceMs;
                       }
-                      commitComposerModeState(currentSid, updatedBottomState);
+                      composerModesStateMap.set(currentSid, updatedBottomState);
+                      syncComposerGoalBar();
                     }
                   } else {
                     const mismatchKey = `${currentSid}|${p.goal}`;
@@ -4656,7 +3889,7 @@
 
     // 1. 条件式还原 Text 节点：仅当节点仍连接且内容等于 formatted 才恢复 raw，绝不覆盖 React 新写入
     for (const [node, record] of composerModesTextNodeMap) {
-      if (node.isConnected && node.nodeValue === record.formatted) {
+      if (node.isConnected && !node.parentElement?.closest?.('[data-pi-native-composer-status-owner="true"]') && node.nodeValue === record.formatted) {
         node.nodeValue = record.raw;
       }
     }
@@ -4664,7 +3897,7 @@
 
     // 2. 条件式还原属性：仅当元素仍连接且属性值等于 formatted 才恢复 raw
     for (const [el, attrMap] of composerModesAttrMap) {
-      if (el.isConnected) {
+      if (el.isConnected && !el.closest?.('[data-pi-native-composer-status-owner="true"]')) {
         for (const [attrName, record] of attrMap) {
           if (el.getAttribute(attrName) === record.formatted) {
             el.setAttribute(attrName, record.raw);
@@ -4691,6 +3924,8 @@
       let shouldSync = false;
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
+        const mutationElement = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
+        if (mutationElement?.closest?.('[data-pi-native-composer-status-owner="true"]')) continue;
         if (m.type === "childList") {
           const target = m.target;
 
@@ -4896,6 +4131,7 @@
     const observedId = getEffectiveComposerSessionId();
     const sessionChanged = observedId !== lastObservedModesSessionId;
     if (sessionChanged) {
+      if (nativeComposerModeStore && lastObservedModesSessionId) nativeComposerModeStore.invalidateReads(lastObservedModesSessionId);
       lastObservedModesSessionId = observedId;
       closeComposerAddMenu();
       if (pendingNewComposerMode?.sessionId && pendingNewComposerMode.sessionId !== observedId) pendingNewComposerMode = null;
@@ -4909,6 +4145,7 @@
     }
 
     ensureComposerModesStyle();
+    ensureComposerModesStatusObserver();
     bindComposerModesEvents();
     document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => el.remove());
     if (pendingNewComposerMode && pendingNewComposerMode.project !== getCurrentProjectStatusKey()) pendingNewComposerMode = null;
@@ -4919,38 +4156,15 @@
   addManagedListener(window, "pi-native-composer-preferences-change", syncComposerModes);
 
   async function requestExitModeWithVerification(sessionId) {
-    if (!sessionId) return false;
-    const engine = getComposerExecutionEngineHint(sessionId);
-    const res = await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(engine === "codex"
-        ? { type: "set_composer_mode", mode: "normal" }
-        : { type: "prompt", message: "/composer-mode normal" }),
-    }).catch(() => null);
-    if (!res || !res.ok) {
-      showToast("请求退出模式失败，写权限未恢复", null, 3000);
-      return false;
-    }
-    const stateRes = engine === "codex" ? res : await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "get_state" }),
-    }).catch(() => null);
-    const postData = await stateRes?.json?.().catch(() => null);
-    const parsed = parseExtensionStatus(postData, "composer-modes");
-    const realMode = parsed?.mode;
-    if (stateRes?.ok && postData?.success !== false && parsed?.version === 1 && realMode === "normal") {
-      commitComposerModeState(sessionId, parsed);
+    if (!sessionId || sessionId !== getEffectiveComposerSessionId()) return false;
+    const confirmed = await requestSwitchComposerMode("normal", sessionId);
+    if (confirmed) {
       document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => {
         try { el.remove(); } catch (e) {}
       });
       showToast("已成功退出模式并恢复常规权限", null, 2500);
-      return true;
-    } else {
-      showToast(`退出模式失败（当前仍为 ${realMode}），写权限未恢复`, null, 3000);
-      return false;
     }
+    return confirmed;
   }
 
   function removeComposerModes(options = {}) {
@@ -4967,7 +4181,8 @@
     // 若后台仍处于 plan 或 goal 激活模式，必须保留简明状态提醒条与回读退出按钮，不可在关闭时默默失去状态
     const currentSessionId = getEffectiveComposerSessionId();
     const currentMode = getSessionComposerMode(currentSessionId);
-    if ((currentMode === "plan" || currentMode === "goal") && currentSessionId && !options.forceCleanNotice) {
+    const nativeComposer = textarea?.closest?.('[data-pi-native-composer-host="true"]');
+    if ((currentMode === "plan" || currentMode === "goal") && currentSessionId && !options.forceCleanNotice && !nativeComposer) {
       const card = textarea?.closest?.(".pi-enh-cursor-composer") || textarea?.closest?.("[data-pi-native-composer-host]");
       if (card && !card.querySelector(".pi-enh-composer-modes-disabled-notice")) {
         const notice = document.createElement("div");
@@ -5011,6 +4226,7 @@
   window.__PI_ENH_SYNC_COMPOSER_MODES__ = syncComposerModes;
   window.__PI_ENH_REMOVE_COMPOSER_MODES__ = removeComposerModes;
   window.__PI_ENH_GET_COMPOSER_MODE__ = getSessionComposerMode;
+  window.__PI_ENH_EXIT_DISABLED_COMPOSER_MODE__ = requestExitModeWithVerification;
   window.__PI_ENH_SWITCH_COMPOSER_MODE__ = requestSwitchComposerMode;
   window.__PI_ENH_GET_CURRENT_SESSION_ID__ = getCurrentSessionId;
   window.__PI_ENH_GET_EFFECTIVE_COMPOSER_SESSION_ID__ = getEffectiveComposerSessionId;
@@ -5019,13 +4235,6 @@
   window.__PI_ENH_RESTORE_COMPOSER_MODES_BOTTOM_STATUS__ = restoreComposerModesBottomStatus;
   window.__PI_ENH_COMPOSER_MODES_TEXT_NODE_MAP__ = composerModesTextNodeMap;
   window.__PI_ENH_COMPOSER_MODES_ATTR_MAP__ = composerModesAttrMap;
-  const commitComposerModeStateBridge = (sessionId, state) => commitComposerModeState(sessionId, state);
-  window.__PI_ENH_COMMIT_COMPOSER_MODE_STATE__ = commitComposerModeStateBridge;
-  activeCleanups.push(() => {
-    if (window.__PI_ENH_COMMIT_COMPOSER_MODE_STATE__ === commitComposerModeStateBridge) {
-      delete window.__PI_ENH_COMMIT_COMPOSER_MODE_STATE__;
-    }
-  });
   window.__PI_ENH_SET_COMPOSER_MODE_STATE__ = (sessionId, state) => {
     pendingComposerNavOverride = null;
     if (sessionId) {
@@ -5033,10 +4242,11 @@
         sessionId,
         whileDraftKey: readComposerNativeDraftKey(),
       };
-      return commitComposerModeState(sessionId, state?.version === 1 ? state : { ...state, version: 1 });
     }
+    if (nativeComposerModeStore) nativeComposerModeStore.commitEvent(sessionId, { version: 1, ...state });
+    else composerModesStateMap.set(sessionId, state);
     syncComposerModes();
-    return null;
+    syncComposerGoalBar();
   };
   window.__PI_ENH_SYNC_COMPOSER_GOAL_BAR__ = syncComposerGoalBar;
   window.__PI_ENH_REMOVE_COMPOSER_GOAL_BAR__ = removeComposerGoalBar;
@@ -5123,7 +4333,7 @@
       categoryLabel: "🧩 插件与技能",
       title: "synology-docker-ops",
       badge: "NAS",
-      subtitle: "NAS 容器与存储安全运维",
+      subtitle: "群晖 10.0.0.2 NAS 容器与存储安全运维",
       insertText: "@synology-docker-ops ",
       icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 13h-4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h4"></path><path d="M2 13h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H2"></path><path d="M20 21a8 8 0 0 0-16 0"></path><rect x="9" y="3" width="6" height="6" rx="1"></rect></svg>',
       keywords: ["synology-docker-ops", "synology", "nas", "群晖", "docker", "容器"],
@@ -5638,6 +4848,13 @@
   }
 
   function checkAndHandleTextareaInput(textarea) {
+    // The native ChatInput has its own React-owned menu, selection, and key
+    // lifecycle. Keep this enhancer available to older pages without binding
+    // a second set of listeners or rendering a second menu in that host.
+    if (textarea?.closest?.("[data-pi-native-composer-host]")) {
+      if (activeAtTextarea === textarea) closeAtMentionMenu();
+      return;
+    }
     if (!isPluginEnabled("at-mention-plugins")) {
       closeAtMentionMenu();
       return;
@@ -5660,6 +4877,7 @@
   }
 
   function bindAtMentionToTextarea(textarea) {
+    if (textarea?.closest?.("[data-pi-native-composer-host]")) return;
     if (!textarea || textarea.__piAtMentionBound) return;
     textarea.__piAtMentionBound = true;
 
@@ -5690,6 +4908,12 @@
   function syncAtMentionPluginsFeature() {
     const enabled = isPluginEnabled("at-mention-plugins");
     window.__PI_ENH_DISABLE_NATIVE_AT_FILES__ = Boolean(enabled);
+
+    if (document.querySelector("[data-pi-native-composer-host]")) {
+      closeAtMentionMenu();
+      removeAtMentionStyles();
+      return;
+    }
 
     if (document.documentElement) {
       document.documentElement.classList.toggle("pi-enh-at-mention-active", Boolean(enabled));
@@ -5727,7 +4951,10 @@
     } else {
       syncAtMentionPluginsFeature();
     }
+    window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
   }
+
+  addManagedListener(window, "pi-native-composer-preferences-change", syncAtMentionPluginsFeature);
 
   window.__PI_ENH_SYNC_AT_MENTIONS__ = syncAtMentionPluginsFeature;
   window.__PI_ENH_GET_ACTIVE_AT_MENTION_MENU__ = getActiveAtMentionMenu;
@@ -5741,6 +4968,27 @@
   // ==========================================
   // 3.56 Image Preview (历史消息单击预览，其余图片双击预览)
   // ==========================================
+  const IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT = "pi:image-dblclick-preview-preferences-change";
+  let lastImageDblClickPreviewPreference = null;
+
+  function announceImageDblClickPreviewPreference(enabled) {
+    const next = Boolean(enabled);
+    if (lastImageDblClickPreviewPreference === next) return;
+    lastImageDblClickPreviewPreference = next;
+    try {
+      window.dispatchEvent(new CustomEvent(IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT, { detail: { enabled: next } }));
+    } catch (_) {}
+  }
+
+  function isNativeFilePanelImagePreviewTarget(target) {
+    return Boolean(target?.closest?.('button[data-pi-native-file-image-preview="true"]'));
+  }
+
+  function isNativeHistoryImagePreviewTarget(target) {
+    return Boolean(target?.closest?.('button[data-pi-native-history-image="true"]')
+      && isHistoryMessageImageTarget(target));
+  }
+
   function isEligibleDblClickImage(el) {
     if (!el || !el.tagName || el.tagName.toLowerCase() !== "img") return false;
     if (isComposerAttachmentImage(el)) return false;
@@ -5846,7 +5094,7 @@
   function handleImageDblClick(event) {
     if (!isPluginEnabled("image-dblclick-preview")) return;
     const rawTarget = event.target;
-    if (!rawTarget) return;
+    if (!rawTarget || isNativeFilePanelImagePreviewTarget(rawTarget)) return;
     const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
     if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
     const target = unwrapNativeImagePreviewTarget(rawTarget);
@@ -5867,7 +5115,7 @@
   function handleImageMouseOver(event) {
     if (!isPluginEnabled("image-dblclick-preview")) return;
     const rawTarget = event.target;
-    if (!rawTarget) return;
+    if (!rawTarget || isNativeFilePanelImagePreviewTarget(rawTarget) || isNativeHistoryImagePreviewTarget(rawTarget)) return;
     const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
     if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
     const target = unwrapNativeImagePreviewTarget(rawTarget);
@@ -5881,14 +5129,30 @@
     }
   }
 
+  // React owns native message-image activation; the existing optional viewer
+  // still owns gallery navigation and the add-to-conversation operation.
+  function openNativeHistoryImage(target) {
+    if (!isPluginEnabled("image-dblclick-preview") || !isEligibleDblClickImage(target)
+        || !isHistoryMessageImageTarget(target)) return false;
+    const gallery = collectGalleryImages(target);
+    const currentItem = gallery.items[gallery.initialIndex];
+    if (!currentItem?.src) return false;
+    openComposerImageZoomModal(currentItem.src, currentItem.alt, null, gallery,
+      { autoEdit: false, allowAddToConversation: true, dblClickPreview: true });
+    return true;
+  }
+  window.__PI_ENH_OPEN_HISTORY_IMAGE__ = openNativeHistoryImage;
+
   function handleImageClick(event) {
     if (!isPluginEnabled("image-dblclick-preview")) return;
     const rawTarget = event.target;
-    if (!rawTarget) return;
+    if (!rawTarget || isNativeFilePanelImagePreviewTarget(rawTarget)) return;
     const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
     if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
     const target = unwrapNativeImagePreviewTarget(rawTarget);
     if (!isEligibleDblClickImage(target)) return;
+    if (enclosingButton?.getAttribute("data-pi-native-history-image") === "true"
+        && isHistoryMessageImageTarget(target)) return;
 
     // 重点：如果在右侧文件浏览窗口内部，单击立即打开大图全屏预览！
     const filePanel = target.closest?.("#file-panel, .right-panel-container, [data-panel='file']");
@@ -5939,9 +5203,12 @@
   }
 
   function syncImageDblClickPreview() {
-    if (!isPluginEnabled("image-dblclick-preview")) return;
+    const enabled = isPluginEnabled("image-dblclick-preview");
+    announceImageDblClickPreviewPreference(enabled);
+    if (!enabled) return;
     const imgs = document.querySelectorAll ? document.querySelectorAll("img") : [];
     for (const img of imgs) {
+      if (isNativeFilePanelImagePreviewTarget(img) || isNativeHistoryImagePreviewTarget(img)) continue;
       if (isEligibleDblClickImage(img)) {
         img.classList?.add("pi-enh-dblclick-zoomable");
         const inPanel = Boolean(img.closest?.("#file-panel, .right-panel-container, [data-panel='file']"));
@@ -5954,11 +5221,13 @@
   }
 
   function removeImageDblClickPreview() {
+    announceImageDblClickPreviewPreference(isPluginEnabled("image-dblclick-preview"));
     if (activeZoomDialog && activeZoomDialog.__isDblClickPreview) {
       closeComposerImageZoomModal();
     }
     const imgs = document.querySelectorAll ? document.querySelectorAll(".pi-enh-dblclick-zoomable") : [];
     for (const img of imgs) {
+      if (isNativeFilePanelImagePreviewTarget(img) || isNativeHistoryImagePreviewTarget(img)) continue;
       img.classList?.remove("pi-enh-dblclick-zoomable");
       if (img.getAttribute && img.getAttribute("title")?.includes("全屏预览")) {
         img.removeAttribute("title");
@@ -5975,339 +5244,10 @@
   window.__PI_ENH_SYNC_IMAGE_DBLCLICK_PREVIEW__ = syncImageDblClickPreview;
   window.__PI_ENH_REMOVE_IMAGE_DBLCLICK_PREVIEW__ = removeImageDblClickPreview;
 
-  // ==========================================
-  // 3.57 Session Panel Binding (右侧面板会话绑定与状态记忆)
-  // ==========================================
-  const SESSION_PANEL_STORAGE_KEY = "pi-enh-session-panel-states-v1";
-  let sessionPanelStates = new Map();
-  let isApplyingPanelState = false;
-  let sessionPanelEventsAttached = false;
-  let lastObservedPanelSessionId = null;
-
-  function loadPersistedSessionPanelStates() {
-    try {
-      const raw = localStorage.getItem(SESSION_PANEL_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          sessionPanelStates = new Map(Object.entries(parsed));
-        }
-      }
-    } catch (e) {}
-  }
-
-  function persistSessionPanelStates() {
-    try {
-      const obj = Object.fromEntries(sessionPanelStates);
-      localStorage.setItem(SESSION_PANEL_STORAGE_KEY, JSON.stringify(obj));
-    } catch (e) {}
-  }
-
-  function getSessionPanelState(sessionId) {
-    if (!sessionId) return false;
-    loadPersistedSessionPanelStates();
-    return sessionPanelStates.get(sessionId) === true;
-  }
-
-  function setSessionPanelState(sessionId, isOpen) {
-    if (!sessionId) return;
-    loadPersistedSessionPanelStates();
-    sessionPanelStates.set(sessionId, Boolean(isOpen));
-    persistSessionPanelStates();
-  }
-
-  function isFilePanelOpen() {
-    const panel = getFilePanelElement();
-    if (!panel) return false;
-    if (panel.classList.contains("right-panel-open")) return true;
-    if (panel.classList.contains("right-panel-closed")) return false;
-    const rect = typeof panel.getBoundingClientRect === "function" ? panel.getBoundingClientRect() : null;
-    return Boolean(rect && rect.width > 0 && rect.right > 0);
-  }
-
-  function openFilePanel() {
-    if (isFilePanelOpen()) return true;
-    const toggleBtn = document.querySelector('button[aria-controls="file-panel"][aria-expanded="false"]')
-      || document.querySelector('button[aria-controls="file-panel"]');
-    if (toggleBtn) {
-      try {
-        toggleBtn.click();
-        return true;
-      } catch (e) {}
-    }
-    return false;
-  }
-
-  function closeFilePanel() {
-    if (!isFilePanelOpen()) return true;
-    const hideBtn = document.querySelector('button[title="隐藏文件面板"], button[aria-label="隐藏文件面板"], button[aria-controls="file-panel"][title*="隐藏"], button[aria-controls="file-panel"][aria-label*="隐藏"]') ||
-                    document.querySelector('#file-panel button[aria-controls="file-panel"]') ||
-                    document.querySelector('button[aria-controls="file-panel"]');
-    if (hideBtn && typeof hideBtn.click === "function") {
-      hideBtn.click();
-      return true;
-    }
-    return false;
-  }
-
-  function captureSessionPanelState(sessionId) {
-    if (!isPluginEnabled("session-panel-binding")) return;
-    const sid = sessionId || getCurrentSessionId();
-    if (!sid || isApplyingPanelState) return;
-    const currentOpen = isFilePanelOpen();
-    setSessionPanelState(sid, currentOpen);
-  }
-
-  function applySessionPanelState(sessionId) {
-    if (!isPluginEnabled("session-panel-binding")) return;
-    const sid = sessionId || getCurrentSessionId();
-    lastObservedPanelSessionId = sid;
-    if (!sid) {
-      if (isFilePanelOpen()) {
-        isApplyingPanelState = true;
-        closeFilePanel();
-        addManagedTimeout(() => { isApplyingPanelState = false; }, 80);
-      }
-      return;
-    }
-
-    const shouldOpen = getSessionPanelState(sid);
-    const currentOpen = isFilePanelOpen();
-
-    if (shouldOpen === currentOpen) return;
-
-    isApplyingPanelState = true;
-    if (shouldOpen) {
-      openFilePanel();
-    } else {
-      closeFilePanel();
-    }
-
-    addManagedTimeout(() => {
-      const nowOpen = isFilePanelOpen();
-      if (nowOpen !== shouldOpen) {
-        if (shouldOpen) openFilePanel();
-        else closeFilePanel();
-      }
-      isApplyingPanelState = false;
-    }, 60);
-  }
-
-  function handlePanelUserToggle(event) {
-    if (!isPluginEnabled("session-panel-binding") || isApplyingPanelState) return;
-    const target = event.target;
-    if (!target) return;
-    const btn = target.closest?.('button[aria-controls="file-panel"], .right-panel-overlay-backdrop');
-    if (btn) {
-      addManagedTimeout(() => {
-        const sid = getCurrentSessionId();
-        if (sid && !isApplyingPanelState) {
-          captureSessionPanelState(sid);
-        }
-      }, 60);
-    }
-  }
-
-  function syncSessionPanelBinding() {
-    if (!isPluginEnabled("session-panel-binding")) return;
-    loadPersistedSessionPanelStates();
-
-    if (!sessionPanelEventsAttached) {
-      sessionPanelEventsAttached = true;
-      addManagedListener(document, "click", handlePanelUserToggle, true);
-    }
-
-    const sid = getCurrentSessionId();
-    if (sid) {
-      if (lastObservedPanelSessionId !== sid) {
-        lastObservedPanelSessionId = sid;
-        applySessionPanelState(sid);
-      } else if (!isApplyingPanelState) {
-        const currentOpen = isFilePanelOpen();
-        const savedOpen = getSessionPanelState(sid);
-        if (currentOpen !== savedOpen) {
-          setSessionPanelState(sid, currentOpen);
-        }
-      }
-    }
-  }
-
-  window.__PI_ENH_GET_SESSION_PANEL_STATE__ = getSessionPanelState;
-  window.__PI_ENH_SET_SESSION_PANEL_STATE__ = setSessionPanelState;
-  window.__PI_ENH_APPLY_SESSION_PANEL_STATE__ = applySessionPanelState;
-  window.__PI_ENH_CAPTURE_SESSION_PANEL_STATE__ = captureSessionPanelState;
-  window.__PI_ENH_IS_FILE_PANEL_OPEN__ = isFilePanelOpen;
-  window.__PI_ENH_OPEN_FILE_PANEL__ = openFilePanel;
-  window.__PI_ENH_CLOSE_FILE_PANEL__ = closeFilePanel;
-  window.__PI_ENH_SYNC_SESSION_PANEL_BINDING__ = syncSessionPanelBinding;
-
-  // 1. Esc 快捷键单键关闭右侧文件浏览窗口（若有全屏图片预览/模态框，优先让其关闭）
-  addManagedListener(document, "keydown", (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-
-    // 检查是否有开启的模态弹窗（图片放大预览 dialog、批量删除 modal 等）
-    const openModal = document.querySelector("dialog[open], .image-preview-dialog, .pi-enh-image-zoom-dialog, .pi-enh-batch-modal-backdrop");
-    if (openModal) {
-      return; // 模态弹窗有自身的 Esc 关闭生命周期，避免重复关闭
-    }
-
-    if (isFilePanelOpen()) {
-      event.preventDefault();
-      event.stopPropagation();
-      closeFilePanel();
-      showToast("已收起文件浏览窗口", null, 1200);
-    }
-  }, true);
-
-  // 2. 双击右侧面板顶部标题/工具栏空白区域自动折叠回原位
-  addManagedListener(document, "dblclick", (event) => {
-    const target = event.target;
-    if (!target) return;
-    // 排除按钮、链接、输入框、Tab 选项卡等交互元素
-    if (target.closest?.("button, a, input, textarea, select, [role='tab'], .file-viewer-mode-button, .pi-enh-md-btn")) {
-      return;
-    }
-
-    const panelHeader = target.closest?.("#file-panel .file-viewer-toolbar, #file-panel > div:first-child, .right-panel-container > div:first-child");
-    if (panelHeader && isFilePanelOpen()) {
-      event.preventDefault();
-      event.stopPropagation();
-      closeFilePanel();
-      showToast("已折叠文件浏览窗口", null, 1200);
-    }
-  }, true);
-
-  // ==========================================
-  // 3.55 File Panel Overlay & Stacking Guard (右侧预览窗口防遮挡与层级守护)
-  // ==========================================
-  const FILE_PANEL_OVERLAY_GUARD_STYLE_ID = "pi-enh-file-panel-overlay-guard-style";
-  let filePanelStateObserver = null;
-
-  function ensureFilePanelOverlayGuardStyle() {
-    if (document.getElementById(FILE_PANEL_OVERLAY_GUARD_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = FILE_PANEL_OVERLAY_GUARD_STYLE_ID;
-    style.textContent = `
-      /* ==========================================================================
-         右侧预览窗口防遮挡与层级守护 (File Panel Overlay & Stacking Guard)
-         ========================================================================== */
-
-      /* 1. 宽屏分屏模式 (>= 960px)：右侧面板脱离默认 position:static，赋予独立的相对定位与高层级 */
-      @media (min-width: 960px) {
-        #file-panel.right-panel-container:not(.right-panel-full-width),
-        .right-panel-container:not(.right-panel-full-width) {
-          position: relative !important;
-          z-index: 100 !important;
-          background: var(--bg) !important;
-        }
-        /* 补偿 #file-panel 左边框 1px；保持外层固定宽度与开关动画不变 */
-        #file-panel.right-panel-container:not(.right-panel-full-width) > * {
-          width: calc(var(--right-panel-width, clamp(360px, 42vw, 640px)) - 1px);
-          min-width: 299px;
-        }
-      }
-
-      /* 2. 中小屏、平板、折叠屏与移动端抽屉模式 (< 960px)：确保抽屉浮层与背景遮罩绝对在顶层 */
-      @media (max-width: 959px) {
-        #file-panel.right-panel-container.right-panel-open,
-        .right-panel-container.right-panel-open {
-          position: fixed !important;
-          z-index: 400 !important;
-          background: var(--bg) !important;
-        }
-        .right-panel-overlay-backdrop.is-open {
-          z-index: 390 !important;
-        }
-      }
-
-      /* 3. 全宽全屏预览模式下同样保持顶层 */
-      .right-panel-container.right-panel-open.right-panel-full-width {
-        position: fixed !important;
-        z-index: 400 !important;
-        background: var(--bg) !important;
-      }
-
-      /* 4. 当右侧面板处于打开状态时，强制压低左侧聊天区域及底部输入框/状态条层级，使其绝对在“下面一层” */
-      html.pi-file-panel-open .chat-content,
-      html.pi-file-panel-open .chat-content > div:last-child,
-      html.pi-file-panel-open .chat-content .relative.shrink-0,
-      html.pi-file-panel-open fieldset,
-      html.pi-file-panel-open .pi-enh-cursor-composer,
-      html:has(#file-panel.right-panel-open) .chat-content,
-      html:has(#file-panel.right-panel-open) .chat-content > div:last-child,
-      html:has(#file-panel.right-panel-open) .chat-content .relative.shrink-0,
-      html:has(#file-panel.right-panel-open) fieldset,
-      html:has(#file-panel.right-panel-open) .pi-enh-cursor-composer {
-        z-index: 10 !important;
-      }
-
-      /* 5. 底部输入框内所有常驻按钮、胶囊、状态栏在面板打开时，层级严格限定在 11，绝不外溢到预览窗口上 */
-      html.pi-file-panel-open .pi-enh-cursor-composer .model-selector,
-      html.pi-file-panel-open .pi-enh-cursor-composer [data-pi-thinking-control],
-      html.pi-file-panel-open .pi-enh-cursor-composer .pi-enh-cursor-send,
-      html.pi-file-panel-open .pi-enh-cursor-composer .pi-enh-cursor-actions,
-      html.pi-file-panel-open .chat-content > div:last-child > div:last-child,
-      html:has(#file-panel.right-panel-open) .pi-enh-cursor-composer .model-selector,
-      html:has(#file-panel.right-panel-open) .pi-enh-cursor-composer [data-pi-thinking-control],
-      html:has(#file-panel.right-panel-open) .pi-enh-cursor-composer .pi-enh-cursor-send,
-      html:has(#file-panel.right-panel-open) .pi-enh-cursor-composer .pi-enh-cursor-actions,
-      html:has(#file-panel.right-panel-open) .chat-content > div:last-child > div:last-child {
-        z-index: 11 !important;
-      }
-
-      /* 6. 滚动到底部悬浮按钮在面板打开时也必须在“下面一层” */
-      html.pi-file-panel-open .chat-scroll-to-bottom,
-      html:has(#file-panel.right-panel-open) .chat-scroll-to-bottom {
-        z-index: 15 !important;
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
-  function updateFilePanelOpenState() {
-    if (!isPluginEnabled("file-panel-overlay-guard")) {
-      document.documentElement.classList.remove("pi-file-panel-open");
-      return;
-    }
-    const panel = getFilePanelElement();
-    const isOpen = Boolean(panel && (panel.classList.contains("right-panel-open") || (panel.offsetWidth > 0 && !panel.classList.contains("right-panel-closed"))));
-    document.documentElement.classList.toggle("pi-file-panel-open", isOpen);
-  }
-
-  function syncFilePanelOverlayGuard() {
-    if (!isPluginEnabled("file-panel-overlay-guard")) {
-      removeFilePanelOverlayGuard();
-      return;
-    }
-
-    ensureFilePanelOverlayGuardStyle();
-    updateFilePanelOpenState();
-
-    const panel = getFilePanelElement();
-    if (panel && !filePanelStateObserver) {
-      filePanelStateObserver = new MutationObserver(() => {
-        updateFilePanelOpenState();
-      });
-      filePanelStateObserver.observe(panel, {
-        attributes: true,
-        attributeFilter: ["class", "style"]
-      });
-    }
-  }
-
-  function removeFilePanelOverlayGuard() {
-    const style = document.getElementById(FILE_PANEL_OVERLAY_GUARD_STYLE_ID);
-    if (style) style.remove();
-    document.documentElement.classList.remove("pi-file-panel-open");
-    if (filePanelStateObserver) {
-      filePanelStateObserver.disconnect();
-      filePanelStateObserver = null;
-    }
-  }
-
-  window.__PI_ENH_SYNC_FILE_PANEL_OVERLAY_GUARD__ = syncFilePanelOverlayGuard;
-  window.__PI_ENH_REMOVE_FILE_PANEL_OVERLAY_GUARD__ = removeFilePanelOverlayGuard;
-  window.__PI_ENH_UPDATE_FILE_PANEL_OPEN_STATE__ = updateFilePanelOpenState;
+  // Native AppShell owns file-panel state and authorizes all openings.
+  // Existing Android-back integration only needs these close/read adapters.
+  function isFilePanelOpen() { return window.__PI_WEB_NATIVE_PANELS__?.isOpen() === true; }
+  function closeFilePanel() { return window.__PI_WEB_NATIVE_PANELS__?.close() ?? false; }
 
   // ==========================================
   // 3.6 Mobile Enter Newline Guard (手机软键盘换行保护与防误发)
@@ -6438,58 +5378,15 @@
 
   window.__PI_ENH_IS_MOBILE_ENV__ = isMobileEnvironment;
 
-  // ==========================================
-  // Mobile Swipe (手机端文件面板滑动关闭；侧边栏手势由 AppShell useMobileHorizontalSwipe 原生拥有)
-  // ==========================================
-  let mobileSwipeTracking = false;
-  let mobileSwipeStartX = 0;
-  let mobileSwipeStartY = 0;
-  let mobileSwipeStartTime = 0;
-  let mobileSwipeEligible = false;
-  let mobileSwipeIntent = null; // null | "horizontal" | "vertical"
-  let mobileSwipeResetTimer = null;
-
+  // Read-only sidebar helpers remain for title/status adapters; gestures and
+  // close actions belong to AppShell rather than synthetic toggle-button clicks.
   function getSessionSidebarElement() {
-    return (typeof document !== "undefined" && (document.getElementById("session-sidebar") || document.querySelector(".sidebar-container, .sessions-sidebar"))) || null;
+    return document.getElementById("session-sidebar") || document.querySelector(".sidebar-container");
   }
-
-  function getSidebarBackdropElement() {
-    return (typeof document !== "undefined" && document.querySelector(".sidebar-overlay-backdrop")) || null;
-  }
-
-  function getFilePanelElement() {
-    return (typeof document !== "undefined" && (document.getElementById("file-panel") || document.querySelector(".right-panel-container"))) || null;
-  }
-
-  function isMobileDrawerMode() {
-    if (typeof window === "undefined") return true;
-    return window.innerWidth <= 640;
-  }
-
-  function getMobileSwipeTriggerDistance() {
-    const configured = getPluginSetting("mobile-swipe-drawer", "swipeDistance");
-    return typeof configured === "number" && configured > 0 ? configured : 30;
-  }
-
-  function isSessionSidebarOpen() {
-    const sidebar = getSessionSidebarElement();
-    if (sidebar) {
-      if (sidebar.classList.contains("sidebar-open")) return true;
-      if (sidebar.classList.contains("sidebar-closed")) return false;
-      const rect = typeof sidebar.getBoundingClientRect === "function" ? sidebar.getBoundingClientRect() : null;
-      if (rect) {
-        return rect.width > 30 && rect.right >= 100;
-      }
-    }
-    const btn = getSidebarToggleButton();
-    if (btn) {
-      const label = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").toLowerCase();
-      if (label.includes("隐藏") || label.includes("hide")) return true;
-      if (label.includes("显示") || label.includes("show")) return false;
-    }
-    return false;
-  }
-
+  function getSidebarBackdropElement() { return document.querySelector(".sidebar-overlay-backdrop"); }
+  function isMobileDrawerMode() { return window.innerWidth <= 640; }
+  function isSessionSidebarOpen() { return window.__PI_WEB_NATIVE_PANELS__?.isSidebarOpen() === true; }
+  function closeSessionSidebar() { return window.__PI_WEB_NATIVE_PANELS__?.closeSidebar() ?? false; }
   function getSidebarToggleButton() {
     if (typeof document === "undefined") return null;
     const exactBtn = document.querySelector(
@@ -6515,417 +5412,84 @@
     return null;
   }
 
-  function openSessionSidebar() {
-    if (isSessionSidebarOpen()) return true;
-    const btn = getSidebarToggleButton();
-    if (btn && typeof btn.click === "function") {
-      btn.click();
-      return true;
-    }
-    return false;
+
+  // ==========================================
+  // 输入框自适应最大行数控制 (Composer Auto-Grow Max Rows Controller)
+  // 用户可在增强设置中调整（默认 4 行，之前为 8 行），自适应高度不超过此限制并展示内部滚动条
+  // ==========================================
+  const COMPOSER_MAX_ROWS_STYLE_ID = "pi-enh-composer-max-rows-style";
+
+  function ensureComposerMaxRowsStyles() {
+    if (typeof document === "undefined") return;
+    if (document.getElementById(COMPOSER_MAX_ROWS_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = COMPOSER_MAX_ROWS_STYLE_ID;
+    style.textContent = `
+      .chat-composer-card:not(.chat-composer-custom-height) textarea.chat-input-textarea,
+      .chat-composer-card:not(.chat-composer-custom-height) .pi-enh-formatted-composer {
+        max-height: calc(var(--pi-composer-line-height, 1.55em) * var(--pi-composer-max-rows, 4) + var(--pi-composer-extra-padding, 8px)) !important;
+        overflow-y: auto !important;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
   }
 
-  function closeSessionSidebar() {
-    if (!isSessionSidebarOpen()) return true;
-    const btn = getSidebarToggleButton();
-    if (btn && typeof btn.click === "function") {
-      const label = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").toLowerCase();
-      if (label.includes("隐藏") || label.includes("hide")) {
-        btn.click();
-        return true;
-      }
-    }
-    const backdrop = getSidebarBackdropElement();
-    if (backdrop && typeof backdrop.click === "function") {
-      backdrop.click();
-      return true;
-    }
-    if (btn && typeof btn.click === "function") {
-      btn.click();
-      return true;
-    }
-    return false;
-  }
+  function syncComposerMaxHeight(targetTextarea) {
+    ensureComposerMaxRowsStyles();
+    const textarea = targetTextarea || document.querySelector("textarea.chat-input-textarea");
+    if (!textarea) return;
+    if (textarea.closest(".chat-composer-custom-height")) return;
+    const maxRows = (typeof window !== "undefined" && typeof window.__PI_ENH_GET_COMPOSER_MAX_ROWS__ === "function")
+      ? window.__PI_ENH_GET_COMPOSER_MAX_ROWS__()
+      : 4;
+    const style = window.getComputedStyle(textarea);
+    const padding = parseFloat(style.paddingTop || "0") + parseFloat(style.paddingBottom || "0");
+    const border = parseFloat(style.borderTopWidth || "0") + parseFloat(style.borderBottomWidth || "0");
+    const fontSize = parseFloat(style.fontSize || "14");
+    const lineHeight = parseFloat(style.lineHeight) || (fontSize * 1.55);
+    const maxHeight = Math.round(lineHeight * maxRows + padding + border);
 
-  function resetMobileSwipeStyles() {
-    if (mobileSwipeResetTimer) {
-      clearTimeout(mobileSwipeResetTimer);
-      mobileSwipeResetTimer = null;
-    }
-    const filePanel = getFilePanelElement();
-    if (filePanel && filePanel.style) {
-      filePanel.style.transition = "";
-      filePanel.style.transform = "";
-    }
-  }
-
-  // 关键防护：精准识别拖动调整宽度（Resize Handle / isResizing），坚决避让
-  function isResizeHandleElement(target) {
-    if (!target) return false;
-    let cur = target;
-    let depth = 0;
-    while (cur && cur !== document.body && cur !== document.documentElement && depth < 6) {
-      if (typeof cur.getAttribute === "function") {
-        const resizeHandle = cur.getAttribute("data-resize-handle");
-        if (resizeHandle === "sidebar" || resizeHandle === "right-panel" || resizeHandle) return true;
-        const ariaControls = cur.getAttribute("aria-controls");
-        if ((ariaControls === "session-sidebar" || ariaControls === "file-panel") && (cur.className || "").includes("resize")) return true;
-      }
-      const cls = (
-        (typeof cur.className === "string" ? cur.className : "") ||
-        (typeof cur.getAttribute === "function" ? cur.getAttribute("class") || "" : "")
-      ).toLowerCase();
-      if (
-        cls.includes("resize-handle") ||
-        cls.includes("sidebar-resize") ||
-        cls.includes("is-resizing") ||
-        cls.includes("sidebar-resizing") ||
-        cls.includes("panel-resize")
-      ) {
-        return true;
-      }
-      cur = cur.parentElement;
-      depth++;
-    }
-    if (typeof document !== "undefined") {
-      if (document.querySelector(".is-resizing, .sidebar-resizing, .right-panel-resizing, [data-resizing='true']")) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // 最高优先级检查：仅对真实代码块、输入控件与具备横向滚动的局部容器排他，严禁跨层级误杀聊天消息
-  function isCodeBlockOrScrollableElement(target) {
-    if (!target) return false;
-    let cur = target;
-
-    // 1. 输入控件、按钮、富文本及整个输入卡片容器内部：绝对豁免手势拦截，保障任何点击与输入100%直达
-    if (typeof cur.closest === "function") {
-      try {
-        if (cur.closest("input, textarea, select, button, [data-pi-native-composer-host], .pi-enh-cursor-composer, .pi-enh-queue-panel, .pi-enh-cursor-actions, .chat-input-container, [data-chat-input-wrap]")) {
-          return true;
-        }
-        // 2. 核心代码块标签：用户触摸在 pre、code、table 或代码卡片内部
-        if (cur.closest("pre, code, table, .code-block, .markdown-code-block, [data-code-block]")) {
-          return true;
-        }
-      } catch (e) {}
+    if (document.documentElement) {
+      document.documentElement.style.setProperty("--pi-composer-line-height", `${lineHeight}px`);
+      document.documentElement.style.setProperty("--pi-composer-max-rows", String(maxRows));
+      document.documentElement.style.setProperty("--pi-composer-extra-padding", `${padding + border}px`);
     }
 
-    // 3. 向上就近检查（最多 5 层，绝不跨越到全局消息容器），确认当前局部元素是否具备横向滚动特征
-    let depth = 0;
-    while (cur && cur !== document.body && cur !== document.documentElement && depth < 5) {
-      const tag = (cur.tagName || "").toUpperCase();
-      if (tag === "PRE" || tag === "CODE" || tag === "TABLE") {
-        return true;
-      }
-
-      const cls = (
-        (typeof cur.className === "string" ? cur.className : "") ||
-        (typeof cur.getAttribute === "function" ? cur.getAttribute("class") || "" : "")
-      ).toLowerCase();
-
-      // 精确匹配代码容器类名特征
-      if (
-        cls.includes("code-block") ||
-        cls.includes("markdown-code") ||
-        cls.includes("syntax") ||
-        cls.includes("highlight") ||
-        cls.includes("prism") ||
-        cls.includes("hljs") ||
-        cls.includes("line-numbers") ||
-        cls.includes("snippet") ||
-        cls.includes("overflow-x-auto") ||
-        cls.includes("scrollable-x")
-      ) {
-        return true;
-      }
-
-      // 检查当前容器自身样式：必须当前容器自身 overflowX 为 auto 或 scroll 且实际超宽
-      if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
-        try {
-          const style = window.getComputedStyle(cur);
-          const overflowX = style.overflowX;
-          const isScrollable = overflowX === "auto" || overflowX === "scroll";
-          if (isScrollable && cur.scrollWidth > cur.clientWidth + 2) {
-            return true;
-          }
-        } catch (e) {}
-      }
-
-      cur = cur.parentElement;
-      depth++;
+    textarea.style.maxHeight = `${maxHeight}px`;
+    const card = textarea.closest(".chat-composer-card");
+    if (card) {
+      card.style.setProperty("--pi-composer-max-rows", String(maxRows));
+      card.style.setProperty("--pi-composer-max-height", `${maxHeight}px`);
+      card.style.setProperty("--pi-composer-line-height", `${lineHeight}px`);
     }
 
-    return false;
-  }
-
-  function isTouchOnHorizontalScrollable(target) {
-    return isCodeBlockOrScrollableElement(target);
-  }
-
-  function isTopLayerModalActive(target) {
-    if (activeZoomDialog && activeZoomDialog.open) return true;
-    if (typeof document !== "undefined") {
-      const openModal = document.querySelector("dialog[open], .image-preview-dialog, .pi-enh-image-zoom-dialog");
-      if (openModal) return true;
-    }
-    if (target && typeof target.closest === "function") {
-      if (target.closest("dialog, .image-preview-dialog, .pi-enh-image-zoom-dialog, .pi-enh-plugins-panel")) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function handleMobileSwipeTouchStart(e) {
-    if (!isPluginEnabled("mobile-swipe-drawer")) {
-      return;
-    }
-    if (mobileSwipeResetTimer) {
-      resetMobileSwipeStyles();
-    }
-    if (!e || !e.touches || e.touches.length !== 1) {
-      mobileSwipeTracking = false;
-      return;
-    }
-
-    // 05 移动手势仅负责关闭已打开的文件面板；侧边栏手势由 AppShell useMobileHorizontalSwipe 原生拥有
-    if (!isFilePanelOpen()) {
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-
-    const touch = e.touches[0];
-    const targetEl = (touch && touch.target) || e?.target;
-    let pointEl = null;
-    if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {
-      try { pointEl = document.elementFromPoint(touch.clientX, touch.clientY); } catch (err) {}
-    }
-
-    // 核心契约：file 手势仅从实际 file-panel 内部开始
-    const filePanel = getFilePanelElement();
-    if (!filePanel) {
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-    const isInFilePanel = Boolean(
-      (targetEl && (targetEl === filePanel || (typeof filePanel.contains === "function" && filePanel.contains(targetEl)))) ||
-      (pointEl && (pointEl === filePanel || (typeof filePanel.contains === "function" && filePanel.contains(pointEl))))
-    );
-    if (!isInFilePanel) {
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-
-    // 避让 1：输入框、按钮、排队面板或输入卡片内部
-    if (
-      (targetEl && targetEl.closest && targetEl.closest("button, [data-pi-native-composer-host], .pi-enh-cursor-composer, .pi-enh-queue-panel, input, textarea")) ||
-      (pointEl && pointEl.closest && pointEl.closest("button, [data-pi-native-composer-host], .pi-enh-cursor-composer, .pi-enh-queue-panel, input, textarea"))
-    ) {
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-
-    // 避让 2：弹窗模式
-    if (isTopLayerModalActive(targetEl) || isTopLayerModalActive(pointEl)) {
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-
-    // 避让 3：调整面板大小的分隔手柄
-    if (isResizeHandleElement(targetEl) || isResizeHandleElement(pointEl)) {
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-
-    // 避让 4：代码块与水平可滚动区域（readonly 代码横滑避让）
-    if (isCodeBlockOrScrollableElement(targetEl) || isCodeBlockOrScrollableElement(pointEl)) {
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-
-    mobileSwipeStartX = touch.clientX;
-    mobileSwipeStartY = touch.clientY;
-    mobileSwipeStartTime = Date.now();
-    mobileSwipeTracking = true;
-    mobileSwipeEligible = true;
-    mobileSwipeIntent = null;
-  }
-
-  function handleMobileSwipeTouchMove(e) {
-    if (!mobileSwipeTracking || !mobileSwipeEligible || !isPluginEnabled("mobile-swipe-drawer")) return;
-    if (!e || !e.touches || e.touches.length !== 1) return;
-
-    const touch = e.touches[0];
-    const targetEl = (touch && touch.target) || e?.target;
-
-    if (isTopLayerModalActive(targetEl) || isResizeHandleElement(targetEl)) {
-      if (mobileSwipeTracking) resetMobileSwipeStyles();
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-
-    const deltaX = touch.clientX - mobileSwipeStartX;
-    const deltaY = touch.clientY - mobileSwipeStartY;
-    const absX = Math.abs(deltaX);
-    const absY = Math.abs(deltaY);
-
-    // 1. 意图探测死区与极速锁定（4px）
-    if (mobileSwipeIntent === null) {
-      if (absX < 4 && absY < 4) return;
-
-      // 纵向让位：用户明确在纵向滚动时，安全让位原生纵向滚动
-      if (absY >= 12 && absY > absX * 1.35) {
-        mobileSwipeIntent = "vertical";
-        mobileSwipeTracking = false;
-        mobileSwipeEligible = false;
-        resetMobileSwipeStyles();
-        return;
-      }
-
-      // 水平位移具备主导性时，立即锁定手势意图为水平滑动
-      if (absX >= 4 && absX >= absY * 0.65) {
-        mobileSwipeIntent = "horizontal";
-      }
-    }
-
-    // 文件面板位于右侧，向右滑（deltaX > 0）拖拽关闭，向左滑（deltaX <= 0）不处理
-    if (deltaX <= 0) {
-      return;
-    }
-
-    if (mobileSwipeIntent === "horizontal") {
-      if (e.cancelable && typeof e.preventDefault === "function") {
-        e.preventDefault();
-      }
-
-      const filePanel = getFilePanelElement();
-      if (filePanel && filePanel.style) {
-        filePanel.style.transition = "none";
-        filePanel.style.transform = `translateX(${deltaX}px)`;
+    if (textarea.value) {
+      const scrollH = textarea.scrollHeight;
+      if (scrollH > maxHeight) {
+        textarea.style.height = `${maxHeight}px`;
+        textarea.style.overflowY = "auto";
+      } else {
+        textarea.style.height = "auto";
+        textarea.style.height = `${Math.min(textarea.scrollHeight + border, maxHeight)}px`;
       }
     }
   }
 
-  function snapBackMobileSwipe() {
-    const filePanel = getFilePanelElement();
-    if (filePanel && filePanel.style) {
-      filePanel.style.transition = "transform 0.18s ease";
-      filePanel.style.transform = "translateX(0)";
-    }
-    mobileSwipeResetTimer = setTimeout(() => {
-      resetMobileSwipeStyles();
-      mobileSwipeResetTimer = null;
-    }, 200);
-  }
-
-  function handleMobileSwipeTouchEnd(e) {
-    if (isTopLayerModalActive(e?.target) || isResizeHandleElement(e?.target)) {
-      if (mobileSwipeTracking) resetMobileSwipeStyles();
-      mobileSwipeTracking = false;
-      mobileSwipeEligible = false;
-      return;
-    }
-    if (!mobileSwipeTracking || !isPluginEnabled("mobile-swipe-drawer")) {
-      mobileSwipeTracking = false;
-      return;
-    }
-    mobileSwipeTracking = false;
-
-    const touch = (e && e.changedTouches && e.changedTouches[0]) || null;
-    if (!touch) {
-      resetMobileSwipeStyles();
-      return;
-    }
-
-    const deltaX = touch.clientX - mobileSwipeStartX;
-    const deltaY = touch.clientY - mobileSwipeStartY;
-    const absX = Math.abs(deltaX);
-    const absY = Math.abs(deltaY);
-    const elapsed = Date.now() - mobileSwipeStartTime;
-
-    const triggerDist = getMobileSwipeTriggerDistance();
-    const flickDist = Math.max(14, Math.round(triggerDist * 0.55));
-    const isHorizontal = mobileSwipeIntent === "horizontal" || absX >= absY * 0.65;
-    const isFlick = elapsed < 380 && absX >= flickDist;
-    const isDrag = absX >= triggerDist;
-
-    // 单指右滑（deltaX > 0）且达到阈值 -> 关闭文件面板
-    if (isHorizontal && deltaX > 0 && (isFlick || isDrag)) {
-      const filePanel = getFilePanelElement();
-      if (filePanel && filePanel.style) {
-        filePanel.style.transition = "transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)";
-        filePanel.style.transform = "translateX(100%)";
-      }
-      closeFilePanel();
-      mobileSwipeResetTimer = setTimeout(() => {
-        resetMobileSwipeStyles();
-        mobileSwipeResetTimer = null;
-      }, 240);
-      return;
-    }
-
-    // 未达阈值 -> 回弹复位
-    snapBackMobileSwipe();
-  }
-
-  function handleMobileSwipeTouchCancel(e) {
-    // A system gesture can cancel touches anywhere on the page. Only a
-    // gesture owned by the open file panel may animate that panel back.
-    if (!mobileSwipeTracking || !mobileSwipeEligible) return;
-    mobileSwipeTracking = false;
-    mobileSwipeEligible = false;
-    if (isFilePanelOpen()) snapBackMobileSwipe();
-    else resetMobileSwipeStyles();
-  }
-
-  function syncMobileSwipeDrawer(enabled) {
-    if (!enabled) {
-      resetMobileSwipeStyles();
-    }
-  }
+  window.__PI_ENH_SYNC_COMPOSER_MAX_HEIGHT__ = syncComposerMaxHeight;
 
   if (typeof document !== "undefined") {
-    addManagedListener(document, "touchstart", handleMobileSwipeTouchStart, { passive: true, capture: true });
-    addManagedListener(document, "touchmove", handleMobileSwipeTouchMove, { passive: false, capture: true });
-    addManagedListener(document, "touchend", handleMobileSwipeTouchEnd, { passive: true, capture: true });
-    addManagedListener(document, "touchcancel", handleMobileSwipeTouchCancel, { passive: true, capture: true });
-  } else if (typeof window !== "undefined") {
-    addManagedListener(window, "touchstart", handleMobileSwipeTouchStart, { passive: true });
-    addManagedListener(window, "touchmove", handleMobileSwipeTouchMove, { passive: false });
-    addManagedListener(window, "touchend", handleMobileSwipeTouchEnd, { passive: true });
-    addManagedListener(window, "touchcancel", handleMobileSwipeTouchCancel, { passive: true });
+    ensureComposerMaxRowsStyles();
+    addManagedListener(document, "input", (e) => {
+      if (e.target && e.target.matches && e.target.matches("textarea.chat-input-textarea")) {
+        syncComposerMaxHeight(e.target);
+      }
+    });
   }
-
-  window.__PI_ENH_MOBILE_SWIPE__ = {
-    isSessionSidebarOpen,
-    openSessionSidebar,
-    closeSessionSidebar,
-    isFilePanelOpen,
-    closeFilePanel,
-
-    getSidebarToggleButton,
-    isCodeBlockOrScrollableElement,
-    isTouchOnHorizontalScrollable,
-    isResizeHandleElement,
-    getSwipeTriggerDistance: getMobileSwipeTriggerDistance,
-    isMobileDrawerMode,
-    handleTouchStart: handleMobileSwipeTouchStart,
-    handleTouchMove: handleMobileSwipeTouchMove,
-    handleTouchEnd: handleMobileSwipeTouchEnd,
-    handleTouchCancel: handleMobileSwipeTouchCancel,
-    resetStyles: resetMobileSwipeStyles,
-  };
+  if (typeof window !== "undefined") {
+    addManagedListener(window, "pi:composer-preferences-change", () => {
+      syncComposerMaxHeight();
+    });
+  }
 
   // ==========================================
   // PWA Standalone Mode & Android Back Gesture Navigation Guard
@@ -7021,41 +5585,6 @@
     return false;
   }
 
-  function syncSearchButtonHint() {
-    const btn = getSessionSearchButton();
-    if (!btn) return;
-    const enabled = isPluginEnabled("session-search-shortcut");
-    const rawTitle = btn.getAttribute("data-pi-orig-title") || btn.getAttribute("title") || "搜索对话";
-    if (!btn.hasAttribute("data-pi-orig-title")) {
-      btn.setAttribute("data-pi-orig-title", rawTitle.replace(/\s*\(Ctrl\+F\)/gi, "").trim());
-    }
-    const origTitle = btn.getAttribute("data-pi-orig-title");
-
-    if (enabled) {
-      const hintTitle = `${origTitle} (Ctrl+F)`;
-      if (btn.getAttribute("title") !== hintTitle) {
-        btn.setAttribute("title", hintTitle);
-      }
-      if (btn.hasAttribute("aria-label")) {
-        const origAria = btn.getAttribute("data-pi-orig-aria") || btn.getAttribute("aria-label") || origTitle;
-        if (!btn.hasAttribute("data-pi-orig-aria")) {
-          btn.setAttribute("data-pi-orig-aria", origAria.replace(/\s*\(Ctrl\+F\)/gi, "").trim());
-        }
-        const hintAria = `${btn.getAttribute("data-pi-orig-aria")} (Ctrl+F)`;
-        if (btn.getAttribute("aria-label") !== hintAria) {
-          btn.setAttribute("aria-label", hintAria);
-        }
-      }
-    } else {
-      if (btn.getAttribute("title") !== origTitle) {
-        btn.setAttribute("title", origTitle);
-      }
-      if (btn.hasAttribute("data-pi-orig-aria")) {
-        btn.setAttribute("aria-label", btn.getAttribute("data-pi-orig-aria"));
-      }
-    }
-  }
-
   function toggleSessionSearch() {
     const btn = getSessionSearchButton();
     if (!btn) return false;
@@ -7102,6 +5631,7 @@
   }
 
   function handleSearchShortcutKeydown(e) {
+    if (document.querySelector('[data-pi-native-session-search-shortcut="true"]')) return;
     if (!isPluginEnabled("session-search-shortcut")) return;
 
     // 匹配 Ctrl+F / Cmd+F，且不带 Alt 和 Shift
@@ -7130,7 +5660,6 @@
   window.__PI_ENH_TOGGLE_SESSION_SEARCH__ = toggleSessionSearch;
   window.__PI_ENH_IS_SESSION_SEARCH_OPEN__ = isSessionSearchOpen;
   window.__PI_ENH_HANDLE_SEARCH_SHORTCUT_KEYDOWN__ = handleSearchShortcutKeydown;
-  window.__PI_ENH_SYNC_SEARCH_BUTTON_HINT__ = syncSearchButtonHint;
   window.__PI_ENH_GET_SESSION_SEARCH_BUTTON__ = getSessionSearchButton;
   window.__PI_ENH_GET_SESSION_SEARCH_INPUT__ = getSessionSearchInput;
 
@@ -7139,16 +5668,8 @@
   // ==========================================
   isSessionBatchMode = false;
   selectedSessionBatchIds = selectedSessionBatchIds || new Set();
-  let lastBatchClickedSessionId = null;
-  batchDeleteModal = null;
-  let isBatchDragging = false;
-  let batchDragTargetState = true;
+  const batchRangeState = { anchorId: null, snapshot: new Set(), targetChecked: null };
   let batchDeleteInFlight = false;
-  let batchDeleteJob = null;
-  let batchDeleteObserverController = null;
-  let batchDeleteObserverGeneration = 0;
-  let batchDeleteJobEntry = null;
-  const batchDeleteJobStorageKey = "pi-enh:session-batch-delete-job";
 
   let cachedActiveSessionIds = null;
   let cachedLatestGroupsRef = null;
@@ -7218,2026 +5739,635 @@
     return sessionId.slice(0, 14) + "...";
   }
 
-  function syncSessionBatchTriggerButton() {
-    const enabled = isPluginEnabled("session-batch-actions");
-    let btn = document.getElementById("pi-enh-session-batch-btn");
+  // Batch data stays in the established owner. React owns every visible control.
+  let lastNativeBatchSnapshot = "";
+  function notifyNativeSessionBatchState() {
+    const signature = JSON.stringify([isSessionBatchMode, batchDeleteInFlight, Array.from(selectedSessionBatchIds)]);
+    if (signature === lastNativeBatchSnapshot) return;
+    lastNativeBatchSnapshot = signature;
+    window.dispatchEvent(new CustomEvent("pi-web:session-batch-change"));
+  }
 
-    if (!enabled) {
-      if (btn) btn.remove();
+  function computeBatchRangeSelection(snapshot, orderedIds, anchorId, currentId, targetChecked) {
+    const result = new Set();
+    if (snapshot && typeof snapshot[Symbol.iterator] === "function") {
+      for (const id of snapshot) result.add(id);
+    }
+    if (!Array.isArray(orderedIds)) return result;
+    const anchorIndex = orderedIds.indexOf(anchorId);
+    const currentIndex = orderedIds.indexOf(currentId);
+    if (anchorIndex < 0 || currentIndex < 0) return result;
+
+    const first = Math.min(anchorIndex, currentIndex);
+    const last = Math.max(anchorIndex, currentIndex);
+    for (let index = first; index <= last; index++) {
+      if (targetChecked) result.add(orderedIds[index]);
+      else result.delete(orderedIds[index]);
+    }
+    return result;
+  }
+
+  function updateBatchSelectionState(selectedIds, rangeState, orderedIds, sessionId, targetChecked, isShift) {
+    if (!selectedIds || !rangeState || !sessionId) return;
+    const anchorIndex = Array.isArray(orderedIds) ? orderedIds.indexOf(rangeState.anchorId) : -1;
+    const currentIndex = Array.isArray(orderedIds) ? orderedIds.indexOf(sessionId) : -1;
+
+    if (isShift && rangeState.anchorId && anchorIndex >= 0 && currentIndex >= 0) {
+      // A Shift gesture keeps its first anchor and pre-range snapshot. This lets
+      // the range grow or shrink without toggling the previous endpoint.
+      if (rangeState.targetChecked === null) {
+        rangeState.snapshot = new Set(selectedIds);
+        rangeState.targetChecked = Boolean(targetChecked);
+      }
+      const next = computeBatchRangeSelection(
+        rangeState.snapshot,
+        orderedIds,
+        rangeState.anchorId,
+        sessionId,
+        rangeState.targetChecked,
+      );
+      selectedIds.clear();
+      for (const id of next) selectedIds.add(id);
       return;
     }
 
-    const searchBtn = getSessionSearchButton();
-    const targetContainer = searchBtn?.parentElement;
-    if (!targetContainer) return;
+    if (targetChecked) selectedIds.add(sessionId);
+    else selectedIds.delete(sessionId);
+    // A non-Shift action starts a new range anchor. If a filter/order change
+    // removed the old anchor, the next Shift action safely rebases here too.
+    rangeState.anchorId = sessionId;
+    rangeState.snapshot = new Set(selectedIds);
+    rangeState.targetChecked = null;
+  }
 
-    if (!btn) {
-      btn = document.createElement("button");
-      btn.id = "pi-enh-session-batch-btn";
-      btn.type = "button";
-      btn.className = "pi-enh-session-batch-trigger";
-      btn.setAttribute("aria-label", "批量管理会话");
-      btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><line x1="14" y1="4" x2="21" y2="4"></line><line x1="14" y1="9" x2="19" y2="9"></line><line x1="14" y1="15" x2="21" y2="15"></line><line x1="14" y1="20" x2="19" y2="20"></line></svg>`;
+  function resetBatchRangeState() {
+    batchRangeState.anchorId = null;
+    batchRangeState.snapshot = new Set();
+    batchRangeState.targetChecked = null;
+  }
 
-      if (searchBtn.nextSibling) {
-        targetContainer.insertBefore(btn, searchBtn.nextSibling);
-      } else {
-        targetContainer.appendChild(btn);
+  function resolveOrderedBatchSessionIds(orderedIdsOverride, forceRefresh = false) {
+    if (Array.isArray(orderedIdsOverride) && orderedIdsOverride.length > 0) {
+      return orderedIdsOverride;
+    }
+    try {
+      const nativeGetter = typeof window !== "undefined" ? window.__PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__ : null;
+      if (typeof nativeGetter === "function") {
+        const nativeIds = nativeGetter();
+        if (Array.isArray(nativeIds) && nativeIds.length > 0) return nativeIds;
       }
-    }
-
-    if (!btn._piEnhBatchBound) {
-      btn._piEnhBatchBound = true;
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setSessionBatchMode(!isSessionBatchMode);
-      });
-    }
-
-    btn.classList.toggle("is-active", isSessionBatchMode);
-    btn.title = isSessionBatchMode ? "退出批量管理 (Esc)" : "批量管理会话 (多选/复制 ID/删除)";
+    } catch (e) {}
+    return getAllActiveSessionIds(forceRefresh);
   }
 
-  function removeSessionBatchTrigger() {
-    const btn = document.getElementById("pi-enh-session-batch-btn");
-    if (btn) btn.remove();
-  }
-
-  function syncSessionBatchBar() {
-    const enabled = isPluginEnabled("session-batch-actions");
-    let bar = document.getElementById("pi-enh-session-batch-bar");
-
-    if (!enabled || !isSessionBatchMode) {
-      if (bar) bar.remove();
-      return;
-    }
-
-    const sidebar = document.querySelector(".sidebar-container, #session-sidebar, .sessions-sidebar");
-    const mainCol = sidebar?.firstElementChild;
-    if (!mainCol || mainCol.children.length < 2) return;
-
-    const listContainer = mainCol.children[1];
-
-    if (!bar) {
-      bar = document.createElement("div");
-      bar.id = "pi-enh-session-batch-bar";
-      bar.className = "pi-enh-session-batch-bar";
-      // The toolbar owns these nodes. Replacing them during sidebar layout
-      // notifications triggers another virtual-list resize/render notification.
-      bar.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
-          <label class="pi-enh-session-batch-select-all" title="全选所有会话">
-            <input type="checkbox" data-action="batch-select-all" >
-            <span>全选</span>
-          </label>
-          <span data-batch-selection-count style="font-size: 11.5px; color: var(--text-muted); line-height: 1; white-space: nowrap;">
-            未选择
-          </span>
-        </div>
-        <div class="pi-enh-session-batch-actions">
-          <button type="button" class="pi-enh-session-batch-btn" data-action="batch-copy-ids" style="padding: 6px;" disabled aria-label="复制所选会话 ID" title="复制所选会话 ID">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-          </button>
-          <button type="button" class="pi-enh-session-batch-btn pi-enh-session-batch-btn-danger" data-action="batch-delete" style="padding: 6px;" disabled aria-label="删除所选会话" title="删除所选会话">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>
-          </button>
-        </div>
-      `;
-      bar.querySelector('input[data-action="batch-select-all"]').addEventListener("change", (e) => {
-        e.stopPropagation();
-        toggleSelectAllBatch(e.currentTarget.checked);
-      });
-      bar.querySelector('[data-action="batch-delete"]').addEventListener("click", (e) => {
-        e.stopPropagation();
-        openBatchDeleteModal();
-      });
-      bar.querySelector('[data-action="batch-copy-ids"]').addEventListener("click", (e) => {
-        e.stopPropagation();
-        const ids = Array.from(selectedSessionBatchIds);
-        if (ids.length) copyText(ids.join("\n"), `已复制 ${ids.length} 个会话 ID（每行一个）`);
-      });
-      mainCol.insertBefore(bar, listContainer);
-    }
-
-    const total = getAllActiveSessionIds(false).length;
-    const selectedCount = selectedSessionBatchIds.size;
-    const selectAll = bar.querySelector('input[data-action="batch-select-all"]');
-    if (selectAll) {
-      const isChecked = total > 0 && selectedCount >= total;
-      const isIndeterminate = selectedCount > 0 && selectedCount < total;
-      if (selectAll.checked !== isChecked) selectAll.checked = isChecked;
-      if (selectAll.indeterminate !== isIndeterminate) selectAll.indeterminate = isIndeterminate;
-      if (selectAll.disabled !== batchDeleteInFlight) selectAll.disabled = batchDeleteInFlight;
-    }
-
-    const count = bar.querySelector('[data-batch-selection-count]');
-    if (count) {
-      const countText = selectedCount ? `已选 ${selectedCount} 项` : "未选择";
-      if (count.textContent !== countText) count.textContent = countText;
-    }
-
-    const copy = bar.querySelector('[data-action="batch-copy-ids"]');
-    const remove = bar.querySelector('[data-action="batch-delete"]');
-    const isActionDisabled = selectedCount === 0 || batchDeleteInFlight;
-    if (copy && copy.disabled !== isActionDisabled) copy.disabled = isActionDisabled;
-    if (remove && remove.disabled !== isActionDisabled) remove.disabled = isActionDisabled;
-
-    const copyTitle = selectedCount ? `复制已选 ${selectedCount} 个会话 ID（每行一个）` : "请先勾选要复制 ID 的会话";
-    const deleteTitle = selectedCount ? `彻底删除已选 ${selectedCount} 个会话` : "请先勾选要删除的会话";
-    if (copy && copy.title !== copyTitle) copy.title = copyTitle;
-    if (remove && remove.title !== deleteTitle) remove.title = deleteTitle;
-  }
-
-  function removeSessionBatchBar() {
-    const bar = document.getElementById("pi-enh-session-batch-bar");
-    if (bar) bar.remove();
-  }
-
-  function ensureBatchCheckboxOnRow(row, sessionId) {
-    let wrap = row.querySelector(".pi-enh-session-batch-checkbox-wrap");
-    if (!wrap) {
-      wrap = document.createElement("label");
-      wrap.className = "pi-enh-session-batch-checkbox-wrap";
-      wrap.setAttribute("title", "选择会话（按住 Shift 连续多选）");
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.className = "pi-enh-session-batch-checkbox";
-      checkbox.setAttribute("data-session-id", sessionId);
-      wrap.appendChild(checkbox);
-      row.insertBefore(wrap, row.firstElementChild);
-    }
-    const checkbox = wrap.querySelector(".pi-enh-session-batch-checkbox");
-    if (checkbox) {
-      checkbox.setAttribute("data-session-id", sessionId);
-      checkbox.setAttribute("aria-label", `选择会话：${row.getAttribute("data-pi-enh-session-title") || sessionId}`);
-      const titleId = row.getAttribute("data-pi-enh-session-title-id");
-      if (titleId) checkbox.setAttribute("aria-labelledby", titleId);
-      else checkbox.removeAttribute("aria-labelledby");
-    }
-    return wrap;
-  }
-
-  function updateSingleBatchRow(sessionId, isSelected, explicitRow = null) {
-    const row = explicitRow || (typeof CSS !== "undefined" && CSS.escape
-      ? document.querySelector(`.pi-enh-session-row-host[data-pi-enh-session-id="${CSS.escape(sessionId)}"]`)
-      : getSessionRowById(sessionId));
-    if (!row) return;
-
-    if (!isSessionBatchMode) {
-      const wrap = row.querySelector(".pi-enh-session-batch-checkbox-wrap");
-      if (wrap) wrap.remove();
-      row.classList.remove("is-batch-selected");
-      return;
-    }
-
-    const wrap = ensureBatchCheckboxOnRow(row, sessionId);
-    const checkbox = wrap.querySelector(".pi-enh-session-batch-checkbox");
-    if (checkbox && checkbox.checked !== isSelected) {
-      checkbox.checked = isSelected;
-    }
-    row.classList.toggle("is-batch-selected", isSelected);
-  }
-
-  function syncSessionBatchRowStates() {
-    const enabled = isPluginEnabled("session-batch-actions");
-    const rows = document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]");
-
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const sessionId = row.getAttribute("data-pi-enh-session-id");
-      if (!sessionId) continue;
-
-      let wrap = row.querySelector(".pi-enh-session-batch-checkbox-wrap");
-
-      if (!enabled || !isSessionBatchMode) {
-        if (wrap) wrap.remove();
-        row.classList.remove("is-batch-selected");
-        continue;
-      }
-
-      wrap = ensureBatchCheckboxOnRow(row, sessionId);
-
-      const isSelected = selectedSessionBatchIds.has(sessionId);
-      const checkbox = wrap.querySelector(".pi-enh-session-batch-checkbox");
-      if (checkbox && checkbox.checked !== isSelected) {
-        checkbox.checked = isSelected;
-      }
-
-      row.classList.toggle("is-batch-selected", isSelected);
-    }
-  }
-
-  function toggleSessionBatchSelect(sessionId, targetChecked, isShift, explicitRow = null) {
-    if (batchDeleteInFlight) return;
-    if (!sessionId) return;
-
-    if (isShift && lastBatchClickedSessionId && lastBatchClickedSessionId !== sessionId) {
-      const allIds = getAllActiveSessionIds(false);
-      const prevIndex = allIds.indexOf(lastBatchClickedSessionId);
-      const currIndex = allIds.indexOf(sessionId);
-
-      if (prevIndex !== -1 && currIndex !== -1) {
-        const start = Math.min(prevIndex, currIndex);
-        const end = Math.max(prevIndex, currIndex);
-        const affectedIds = new Set();
-        for (let i = start; i <= end; i++) {
-          const id = allIds[i];
-          affectedIds.add(id);
-          if (targetChecked) {
-            selectedSessionBatchIds.add(id);
-          } else {
-            selectedSessionBatchIds.delete(id);
-          }
-        }
-        lastBatchClickedSessionId = sessionId;
-
-        withMutationGuard(() => {
-          syncSessionBatchBar();
-          const rows = document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]");
-          for (let i = 0; i < rows.length; i++) {
-            const sid = rows[i].getAttribute("data-pi-enh-session-id");
-            if (sid && affectedIds.has(sid)) {
-              updateSingleBatchRow(sid, targetChecked, rows[i]);
-            }
-          }
-        });
-        return;
-      }
-    }
-
-    if (targetChecked) {
-      selectedSessionBatchIds.add(sessionId);
-    } else {
-      selectedSessionBatchIds.delete(sessionId);
-    }
-    lastBatchClickedSessionId = sessionId;
-
-    withMutationGuard(() => {
-      updateSingleBatchRow(sessionId, targetChecked, explicitRow);
-      syncSessionBatchBar();
-    });
+  function toggleSessionBatchSelect(sessionId, targetChecked, isShift, orderedIdsOverride) {
+    if (batchDeleteInFlight || !sessionId) return;
+    const allIds = resolveOrderedBatchSessionIds(orderedIdsOverride, false);
+    updateBatchSelectionState(selectedSessionBatchIds, batchRangeState, allIds, sessionId, targetChecked, isShift);
+    notifyNativeSessionBatchState();
   }
 
   function toggleSelectAllBatch(checked) {
     if (batchDeleteInFlight) return;
-    if (checked) {
-      const allIds = getAllActiveSessionIds(true);
-      for (let i = 0; i < allIds.length; i++) {
-        selectedSessionBatchIds.add(allIds[i]);
-      }
-    } else {
-      selectedSessionBatchIds.clear();
-    }
-    lastBatchClickedSessionId = null;
-    withMutationGuard(() => {
-      syncSessionBatchBar();
-      syncSessionBatchRowStates();
-    });
+    if (checked) for (const id of resolveOrderedBatchSessionIds(null, true)) selectedSessionBatchIds.add(id);
+    else selectedSessionBatchIds.clear();
+    resetBatchRangeState();
+    notifyNativeSessionBatchState();
   }
 
   function setSessionBatchMode(active) {
-    isSessionBatchMode = Boolean(active);
-    document.documentElement.classList.toggle("pi-enh-session-batch-active", isSessionBatchMode);
-
+    if (batchDeleteInFlight) return;
+    const nextActive = Boolean(active);
+    if (isSessionBatchMode !== nextActive) resetBatchRangeState();
+    isSessionBatchMode = nextActive;
     if (!isSessionBatchMode) {
       selectedSessionBatchIds.clear();
-      lastBatchClickedSessionId = null;
-      isBatchDragging = false;
-      cleanBatchTouchState(true);
-      closeBatchDeleteModal();
+      resetBatchRangeState();
     }
+    notifyNativeSessionBatchState();
+  }
 
-    withMutationGuard(() => {
-      syncSessionBatchTriggerButton();
-      syncSessionBatchBar();
-      syncSessionBatchRowStates();
+  const BATCH_DELETE_JOBS_KEY = "pi-web:batch-delete-recovery:v1";
+  const BATCH_DELETE_DB_NAME = "pi-web-session-batch-delete-v2";
+  const BATCH_DELETE_DB_VERSION = 1;
+  const BATCH_DELETE_STORES = ["jobs", "targets", "legacyImports"];
+
+  function openBatchDeleteRecoveryDb() {
+    return new Promise((resolve, reject) => {
+      const idb = window.indexedDB;
+      if (!idb || typeof idb.open !== "function") {
+        reject(new Error("IndexedDB 不可用"));
+        return;
+      }
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("删除任务存储打开超时"));
+      }, 10000);
+      let request;
+      try { request = idb.open(BATCH_DELETE_DB_NAME, BATCH_DELETE_DB_VERSION); }
+      catch (error) {
+        clearTimeout(timer);
+        reject(error);
+        return;
+      }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains("jobs")) db.createObjectStore("jobs", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("targets")) db.createObjectStore("targets", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("legacyImports")) db.createObjectStore("legacyImports", { keyPath: "id" });
+      };
+      request.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(request.error || new Error("删除任务存储不可用"));
+      };
+      request.onblocked = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error("删除任务存储被其他页面锁定"));
+      };
+      request.onsuccess = () => {
+        if (settled) {
+          request.result.close();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        request.result.onversionchange = () => request.result.close();
+        resolve(request.result);
+      };
     });
   }
 
-  function closeBatchDeleteModal() {
-    if (batchDeleteModal) {
-      batchDeleteModal.remove();
-      batchDeleteModal = null;
-    }
-    syncBatchDeleteJobEntry();
+  function sameBatchIdList(left, right) {
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length && left.every((id, index) => id === right[index]);
   }
 
-  function isBatchDeleteJobTerminal(job = batchDeleteJob) {
-    return Boolean(job?.done);
-  }
-
-  function getBatchDeleteJobStorage() {
-    try { return window.localStorage; } catch (e) { return null; }
-  }
-
-  function saveBatchDeleteJobPointer(job) {
-    const storage = getBatchDeleteJobStorage();
-    if (!storage) throw new Error("浏览器不支持保存删除任务恢复指针");
-    storage.setItem(batchDeleteJobStorageKey, JSON.stringify({ id: job.id, ids: job.ids, titles: job.titles }));
-  }
-
-  function clearBatchDeleteJobPointer() {
-    try { getBatchDeleteJobStorage()?.removeItem(batchDeleteJobStorageKey); } catch (e) {}
-  }
-
-  function readBatchDeleteJobPointer() {
-    try {
-      const raw = getBatchDeleteJobStorage()?.getItem(batchDeleteJobStorageKey);
-      if (!raw) return null;
-      const value = JSON.parse(raw);
-      if (!value || typeof value.id !== "string" || !Array.isArray(value.ids) ||
-          value.ids.length === 0 || value.ids.length > 10000 ||
-          value.ids.some((id) => typeof id !== "string" || !id || id.length > 200) ||
-          new Set(value.ids).size !== value.ids.length) return null;
-      const titles = Object.create(null);
-      if (value.titles && typeof value.titles === "object" && !Array.isArray(value.titles)) {
-        for (const id of value.ids.slice(0, 6)) {
-          if (Object.prototype.hasOwnProperty.call(value.titles, id) && typeof value.titles[id] === "string") {
-            titles[id] = Array.from(value.titles[id]).slice(0, 160).join("");
-          }
-        }
+  function validateLegacyBatchDeleteJobs(raw) {
+    let jobs;
+    try { jobs = JSON.parse(raw); }
+    catch { throw new Error("旧删除任务记录无法核验"); }
+    if (!Array.isArray(jobs)) throw new Error("旧删除任务记录无法核验");
+    for (const job of jobs) {
+      if (!job || !/^[a-f0-9]{32}$/.test(job.id) || !Array.isArray(job.ids) || !job.ids.length
+        || job.ids.some(id => typeof id !== "string" || !id) || new Set(job.ids).size !== job.ids.length
+        || !Array.isArray(job.unresolved) || new Set(job.unresolved).size !== job.unresolved.length
+        || job.unresolved.some(id => !job.ids.includes(id))) {
+        throw new Error("旧删除任务记录无法核验");
       }
-      return { id: value.id, ids: value.ids, titles };
-    } catch (e) {
-      return null;
     }
+    return jobs;
+  }
+
+  async function migrateLegacyBatchDeleteRecovery(db) {
+    let raw;
+    try { raw = localStorage.getItem(BATCH_DELETE_JOBS_KEY); }
+    catch { throw new Error("旧删除任务记录无法读取"); }
+    if (raw === null) return;
+    const legacyJobs = validateLegacyBatchDeleteJobs(raw);
+    await new Promise((resolve, reject) => {
+      let failure = null;
+      let tx;
+      try { tx = db.transaction(BATCH_DELETE_STORES, "readwrite"); }
+      catch (error) { reject(error); return; }
+      const jobsStore = tx.objectStore("jobs");
+      const targetsStore = tx.objectStore("targets");
+      const importsStore = tx.objectStore("legacyImports");
+      let index = 0;
+      const abort = (error) => {
+        if (failure) return;
+        failure = error || new Error("旧删除任务迁移冲突");
+        try { tx.abort(); } catch (e) {}
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => { failure = failure || tx.error || new Error("旧删除任务迁移失败"); };
+      tx.onabort = () => reject(failure || tx.error || new Error("旧删除任务迁移失败"));
+
+      const next = () => {
+        if (index >= legacyJobs.length) return;
+        const legacy = legacyJobs[index++];
+        const markerRequest = importsStore.get(legacy.id);
+        markerRequest.onerror = () => abort(markerRequest.error);
+        markerRequest.onsuccess = () => {
+          // Per-job tombstones survive job cleanup. A stale tab snapshot must
+          // never resurrect a job already imported and then resolved.
+          if (markerRequest.result) { next(); return; }
+          const existingRequest = jobsStore.get(legacy.id);
+          existingRequest.onerror = () => abort(existingRequest.error);
+          existingRequest.onsuccess = () => {
+            const existing = existingRequest.result;
+            if (existing) {
+              if (!sameBatchIdList(existing.ids, legacy.ids)) {
+                abort(new Error("旧删除任务标识与本地任务冲突"));
+                return;
+              }
+              importsStore.put({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids });
+              next();
+              return;
+            }
+            const unresolved = [...legacy.unresolved];
+            if (!unresolved.length) {
+              importsStore.put({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids });
+              next();
+              return;
+            }
+            let remaining = unresolved.length;
+            let conflict = null;
+            const finishChecks = () => {
+              if (--remaining !== 0) return;
+              if (conflict) { abort(conflict); return; }
+              const imported = {
+                id: legacy.id, ids: [...legacy.ids], unresolved,
+                status: "pending", createdAt: Date.now(), legacyImported: true,
+              };
+              jobsStore.add(imported);
+              for (const id of unresolved) targetsStore.add({ id, jobId: legacy.id });
+              importsStore.add({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids });
+              next();
+            };
+            for (const id of unresolved) {
+              const targetRequest = targetsStore.get(id);
+              targetRequest.onerror = () => abort(targetRequest.error);
+              targetRequest.onsuccess = () => {
+                if (targetRequest.result) conflict = new Error("旧删除任务与现有目标锁冲突");
+                finishChecks();
+              };
+            }
+          };
+        };
+      };
+      next();
+    });
+    // localStorage has no atomic compare-and-delete. Keep the legacy snapshot:
+    // per-job IndexedDB tombstones make repeated/stale imports idempotent without
+    // risking deletion of a newer value written by an older open tab.
   }
 
   function createBatchDeleteJobId() {
-    try {
-      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-    } catch (e) {}
-    const hex = () => Math.floor(Math.random() * 0x10000).toString(16).padStart(4, "0");
-    return `${hex()}${hex()}-${hex()}-4${hex().slice(1)}-${((8 + Math.floor(Math.random() * 4)).toString(16))}${hex().slice(1)}-${hex()}${hex()}${hex()}`;
+    const bytes = new Uint8Array(16);
+    if (!globalThis.crypto?.getRandomValues) throw new Error("无法安全生成删除任务标识");
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  function removeBatchDeleteJobEntry() {
-    const entry = batchDeleteJobEntry || document.getElementById("pi-enh-batch-delete-job-entry");
-    if (entry) entry.remove();
-    batchDeleteJobEntry = null;
-  }
-
-  function syncBatchDeleteJobEntry() {
-    if (!isPluginEnabled("session-batch-actions") || !batchDeleteJob) {
-      removeBatchDeleteJobEntry();
-      return;
-    }
-    let entry = document.getElementById("pi-enh-batch-delete-job-entry");
-    if (!entry) {
-      entry = document.createElement("button");
-      entry.id = "pi-enh-batch-delete-job-entry";
-      entry.type = "button";
-      entry.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:10020;padding:8px 12px;border:1px solid var(--border);border-radius:999px;background:var(--bg-panel);color:var(--text);box-shadow:0 4px 16px rgba(0,0,0,.22);font-size:12px;cursor:pointer";
-      entry.style.touchAction = "pan-y";
-      let swipe = null;
-      entry.addEventListener("pointerdown", (event) => {
-        swipe = null;
-        if (!isBatchDeleteJobTerminal() || event.isPrimary === false || event.button !== 0) return;
-        swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, job: batchDeleteJob };
-        try { entry.setPointerCapture(event.pointerId); } catch (e) {}
-      });
-      entry.addEventListener("pointerup", (event) => {
-        const start = swipe;
-        swipe = null;
-        if (!start || start.id !== event.pointerId || start.job !== batchDeleteJob || !isBatchDeleteJobTerminal()) return;
-        const dx = Math.abs(event.clientX - start.x);
-        const dy = Math.abs(event.clientY - start.y);
-        if (dx < 64 || dx <= dy * 1.5) return;
-        event.preventDefault();
-        dismissBatchDeleteJob();
-      });
-      entry.addEventListener("pointercancel", () => { swipe = null; });
-      entry.addEventListener("lostpointercapture", () => { swipe = null; });
-      entry.addEventListener("click", () => openBatchDeleteJobModal());
-      document.body.appendChild(entry);
-    }
-    batchDeleteJobEntry = entry;
-    const job = batchDeleteJob;
-    const unresolvedCount = (job.failedIds?.length || 0) + (job.unknownIds?.length || 0) + (job.notStartedIds?.length || 0);
-    const label = job.connectionState === "not_found"
-      ? "任务待核对"
-      : job.connectionState === "reconnecting"
-        ? "连接待恢复"
-        : job.done
-          ? (job.status === "completed" ? (unresolvedCount > 0 ? "部分未删除" : "已完成") : "结果待核对")
-          : job.status === "interrupted"
-            ? "中断待核对"
-            : "删除进行中";
-    const processed = Number.isSafeInteger(job.processed) ? job.processed : 0;
-    entry.textContent = `批量删除 ${processed}/${job.ids.length} · ${label} · 查看`;
-    entry.title = job.done
-      ? "点击查看结果；向左或向右滑动清除此提示"
-      : "查看或重新同步此删除任务；隐藏不会取消服务器任务";
-    entry.setAttribute("aria-label", entry.textContent);
-  }
-
-  function dismissBatchDeleteJob(keepModal = false) {
-    if (!isBatchDeleteJobTerminal() && batchDeleteJob?.connectionState !== "not_found") return;
-    clearBatchDeleteJobPointer();
-    batchDeleteJob = null;
-    removeBatchDeleteJobEntry();
-    if (!keepModal) closeBatchDeleteModal();
-  }
-
-  function stopBatchDeleteObserver() {
-    batchDeleteObserverGeneration++;
-    if (batchDeleteJob && !batchDeleteJob.done) batchDeleteJob.attachNeeded = true;
-    if (batchDeleteObserverController) {
-      try { batchDeleteObserverController.abort(new Error("批量删除观察器已暂停")); } catch (e) {}
-    }
-    batchDeleteObserverController = null;
-    batchDeleteInFlight = false;
-  }
-
-  activeCleanups.push(() => {
-    stopBatchDeleteObserver();
-    batchDeleteJob = null; // The durable browser pointer is restored by the next runtime.
-    removeBatchDeleteJobEntry();
-  });
-
-  function formatBatchDeleteResultItem(id, job) {
-    const unknown = Array.isArray(job?.unknownIds) ? job.unknownIds : [];
-    const notStarted = Array.isArray(job?.notStartedIds) ? job.notStartedIds : [];
-
-    let state = "failed";
-    let stateLabel = "失败";
-    if (unknown.includes(id)) {
-      state = "unknown";
-      stateLabel = "未知";
-    } else if (notStarted.includes(id)) {
-      state = "not_started";
-      stateLabel = "未执行";
-    }
-
-    const rawTitle = job?.titles?.[id] || (typeof getSessionTitleForBatch === "function" ? getSessionTitleForBatch(id) : "");
-    const hasDistinctTitle = Boolean(rawTitle && rawTitle !== id);
-    const idDisplay = hasDistinctTitle ? `${rawTitle} (${id})` : id;
-
-    const rawError = (job?.itemErrors && typeof job.itemErrors === "object") ? job.itemErrors[id] : null;
-    let reason = "";
-    if (typeof rawError === "string" && rawError.trim()) {
-      reason = rawError.trim();
-    } else {
-      // 保守 fallback，保留区别，绝不臆造 busy 原因
-      if (state === "unknown") {
-        reason = "状态未知，未确认是否已删除";
-      } else if (state === "not_started") {
-        reason = "任务提前停止，未开始删除";
-      } else {
-        reason = "删除未成功";
-      }
-    }
-    return `[${stateLabel}] ${idDisplay}: ${reason}`;
-  }
-
-  function renderBatchDeleteResultDetails(containerEl, job) {
-    if (!containerEl) return;
-    if (typeof document === "undefined") {
-      containerEl.textContent = "";
-      return;
-    }
-
-    const failed = Array.isArray(job?.failedIds) ? job.failedIds : [];
-    const unknown = Array.isArray(job?.unknownIds) ? job.unknownIds : [];
-    const notStarted = Array.isArray(job?.notStartedIds) ? job.notStartedIds : [];
-
-    // 成功项不列为错误：过滤掉已确认成功的项
-    const confirmedSet = job?.appliedDeletedIds instanceof Set
-      ? job.appliedDeletedIds
-      : new Set(Array.isArray(job?.appliedDeletedIds) ? job.appliedDeletedIds : []);
-
-    const unresolved = [];
-    const seen = new Set();
-    for (const id of [...failed, ...unknown, ...notStarted]) {
-      if (typeof id === "string" && id && !seen.has(id) && !confirmedSet.has(id)) {
-        seen.add(id);
-        unresolved.push(id);
-      }
-    }
-
-    if (unresolved.length === 0) {
-      if (typeof containerEl.replaceChildren === "function") {
-        containerEl.replaceChildren();
-      } else {
-        containerEl.textContent = "";
-      }
-      containerEl.style.display = "none";
-      return;
-    }
-
-    containerEl.style.display = "block";
-    containerEl.style.marginTop = "8px";
-    containerEl.style.fontSize = "11px";
-    containerEl.style.color = "var(--text-muted, #71717a)";
-    containerEl.style.maxHeight = "180px";
-    containerEl.style.overflowY = "auto";
-    containerEl.style.overflowX = "hidden";
-    containerEl.style.wordBreak = "break-word";
-    containerEl.style.overflowWrap = "anywhere";
-
-    const MAX_DISPLAY = 20;
-    const displayItems = unresolved.slice(0, MAX_DISPLAY);
-
-    // 清空现有子节点，只用 textContent，严禁 innerHTML
-    if (typeof containerEl.replaceChildren === "function") {
-      containerEl.replaceChildren();
-    } else {
-      containerEl.textContent = "";
-    }
-
-    for (const id of displayItems) {
-      const itemEl = document.createElement("div");
-      itemEl.className = "pi-enh-batch-result-detail-item";
-      itemEl.style.cssText = "margin-top: 4px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;";
-      itemEl.textContent = formatBatchDeleteResultItem(id, job);
-      containerEl.appendChild(itemEl);
-    }
-
-    if (unresolved.length > MAX_DISPLAY) {
-      const moreEl = document.createElement("div");
-      moreEl.className = "pi-enh-batch-result-detail-more";
-      moreEl.style.cssText = "margin-top: 4px; font-style: italic; color: var(--text-muted, #71717a);";
-      moreEl.textContent = `... 等共 ${unresolved.length} 项未删除/待核对`;
-      containerEl.appendChild(moreEl);
-    }
-  }
-
-  async function requestBatchDeleteCancellation(job, button) {
-    if (!job || job.done || job.cancelPending || job.cancelRequested) return;
-    job.cancelPending = true;
-    if (button) { button.disabled = true; button.textContent = "正在请求取消..."; }
-    try {
-      const response = await fetch(`/api/sessions/batch-delete/jobs/${encodeURIComponent(job.id)}`, {
-        method: "POST", cache: "no-store", signal: AbortSignal.timeout(15000),
-      });
-      const data = await response.json();
-      if (!response.ok || data?.id !== job.id) throw new Error(data?.error || `HTTP ${response.status}`);
-      if (data.cancelRequested) {
-        job.cancelRequested = true;
-        showToast("已请求取消，正在处理的会话或批次仍需等待结果", sessionDeleteIcon);
-      } else {
-        showToast("任务已结束，请查看实际删除结果", sessionDeleteIcon);
-      }
-    } catch (error) {
-      showToast(`取消结果未确认，请查看任务状态后重试：${error?.message || String(error)}`, sessionDeleteIcon);
-    } finally {
-      job.cancelPending = false;
-      if (button && button.isConnected) {
-        button.disabled = Boolean(job.cancelRequested || job.done);
-        button.textContent = job.cancelRequested ? "取消处理中" : "取消剩余删除";
-      }
-    }
-  }
-
-  function createBatchDeleteModal(targetIds, view = "confirm") {
-    const count = targetIds.length;
-    const replacingResult = view === "confirm" && isBatchDeleteJobTerminal(batchDeleteJob);
-    const previewHtml = targetIds.slice(0, 6).map((sid) => {
-      const title = (view === "job" && batchDeleteJob?.titles?.[sid]) || getSessionTitleForBatch(sid);
-      return `<div class="pi-enh-batch-modal-item">· ${escapeHtml(title)}</div>`;
-    }).join("");
-    const overflowCount = count - 6;
-    const overflowHtml = overflowCount > 0 ? `<div class="pi-enh-batch-modal-item" style="color: var(--text-muted); font-style: italic;">... 等共 ${count} 个会话</div>` : "";
-    const isJobView = view === "job";
-    const retryCount = isJobView ? (batchDeleteJob?.failedIds?.length || 0) + (batchDeleteJob?.notStartedIds?.length || 0) : 0;
-    const backdrop = document.createElement("div");
-    backdrop.id = "pi-enh-batch-delete-modal";
-    backdrop.className = "pi-enh-batch-modal-backdrop";
-    backdrop.innerHTML = `
-      <div class="pi-enh-batch-modal" role="dialog" aria-modal="true" aria-labelledby="pi-enh-batch-modal-title">
-        <div class="pi-enh-batch-modal-header" id="pi-enh-batch-modal-title">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
-          <span>${isJobView ? "批量删除任务" : "批量删除会话"}</span>
-        </div>
-        <div class="pi-enh-batch-modal-body">
-          <div data-batch-delete-intro style="font-weight: 500;">${isJobView ? (batchDeleteJob?.connectionState === "not_found" ? "服务器未找到此任务；没有自动重发删除请求。" : "服务器任务会继续处理；隐藏窗口不会取消任务。") : `确定要彻底删除已选中的 <strong>${count}</strong> 个会话吗？${replacingResult ? "确认后将清除上一批删除结果。" : ""}`}</div>
-          ${isJobView ? "" : `<div style="margin-top: 4px; font-size: 12px; color: var(--text-muted);">此操作将从磁盘中永久移除对应会话文件，<strong>无法恢复</strong>。</div>`}
-          <div class="pi-enh-batch-modal-list">${previewHtml}${overflowHtml}</div>
-          <div id="pi-enh-batch-delete-progress-section" style="${isJobView ? "" : "display: none;"} margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);">
-            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; margin-bottom: 6px;">
-              <span id="pi-enh-batch-progress-status" style="font-weight: 500; color: var(--text);">${isJobView ? "正在同步服务器任务..." : "准备开始删除..."}</span>
-              <span id="pi-enh-batch-progress-counts" style="color: var(--text-muted); font-variant-numeric: tabular-nums;">0 / ${count}</span>
-            </div>
-            <div id="pi-enh-batch-delete-progressbar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="${count}" aria-label="批量删除进度" style="width: 100%; height: 8px; background: var(--bg-hover, #27272a); border-radius: 4px; overflow: hidden; position: relative;">
-              <div id="pi-enh-batch-progressbar-fill" style="width: 0%; height: 100%; background: #ef4444; border-radius: 4px; transition: width 0.15s ease-out;"></div>
-            </div>
-            <div id="pi-enh-batch-progress-details" style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 11.5px; color: var(--text-muted);">
-              <span id="pi-enh-batch-stat-confirmed" style="color: #22c55e;">已确认: 0</span>
-              <span id="pi-enh-batch-stat-failed" style="display: none; color: #ef4444;">失败: 0</span>
-              <span id="pi-enh-batch-stat-unknown" style="display: none; color: #f59e0b;">未知/待确认: 0</span>
-            </div>
-            <div id="pi-enh-batch-progress-result-ids" style="margin-top: 8px; font-size: 11px; color: var(--text-muted); max-height: 180px; overflow-y: auto; overflow-x: hidden; word-break: break-word; overflow-wrap: anywhere;"></div>
-          </div>
-        </div>
-        <div class="pi-enh-batch-modal-footer">
-          <button type="button" class="pi-enh-btn-sm" data-action="cancel" style="padding: 6px 14px; font-size: 12.5px; border-radius: 6px; cursor: pointer; background: var(--bg-hover); border: 1px solid var(--border); color: var(--text);">${isJobView ? (isBatchDeleteJobTerminal() ? "关闭结果" : "隐藏到后台") : "取消"}</button>
-          <button type="button" class="pi-enh-btn-sm" data-action="stop" style="${isJobView && !isBatchDeleteJobTerminal() && batchDeleteJob?.connectionState !== "not_found" ? "" : "display:none;"}padding: 6px 14px; font-size: 12.5px; border-radius: 6px; cursor: pointer; background: var(--bg-hover); border: 1px solid var(--border); color: var(--text);" ${batchDeleteJob?.cancelRequested ? "disabled" : ""}>${batchDeleteJob?.cancelRequested ? "取消处理中" : "取消剩余删除"}</button>
-          <button type="button" class="pi-enh-btn-sm" data-action="hide" style="display:none;padding: 6px 14px; font-size: 12.5px; border-radius: 6px; cursor: pointer; background: var(--bg-hover); border: 1px solid var(--border); color: var(--text);">隐藏到后台</button>
-          <button type="button" class="pi-enh-btn-sm" data-action="confirm" style="${isJobView ? (retryCount ? "" : "display:none;") : ""} padding: 6px 16px; font-size: 12.5px; border-radius: 6px; font-weight: 500; cursor: pointer; background: #ef4444; border: 1px solid transparent; color: #fff;">${isJobView ? `选择可重试项 (${retryCount})` : "确认彻底删除"}</button>
-        </div>
-      </div>
-    `;
-    const cancelBtn = backdrop.querySelector('[data-action="cancel"]');
-    const stopBtn = backdrop.querySelector('[data-action="stop"]');
-    const hideBtn = backdrop.querySelector('[data-action="hide"]');
-    const confirmBtn = backdrop.querySelector('[data-action="confirm"]');
-    const hideOrDismiss = () => {
-      if (!batchDeleteJob) {
-        closeBatchDeleteModal();
-      } else if (isBatchDeleteJobTerminal() || batchDeleteJob.connectionState === "not_found") {
-        dismissBatchDeleteJob();
-        setSessionBatchMode(false);
-      } else {
-        setSessionBatchMode(false);
-      }
-    };
-    cancelBtn?.addEventListener("click", hideOrDismiss);
-    stopBtn?.addEventListener("click", () => void requestBatchDeleteCancellation(batchDeleteJob, stopBtn));
-    hideBtn?.addEventListener("click", () => setSessionBatchMode(false));
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) {
-        if (batchDeleteJob && !isBatchDeleteJobTerminal()) setSessionBatchMode(false);
-        else closeBatchDeleteModal();
-      }
+  function reserveBatchDeleteJob(job) {
+    return openBatchDeleteRecoveryDb().then(async db => {
+      try {
+        await migrateLegacyBatchDeleteRecovery(db);
+        return await new Promise((resolve, reject) => {
+          let failure = null;
+          let tx;
+          try { tx = db.transaction(["jobs", "targets"], "readwrite"); }
+          catch (error) { reject(error); return; }
+          const jobsStore = tx.objectStore("jobs");
+          const targetsStore = tx.objectStore("targets");
+          let outcome = null;
+          let remaining = job.unresolved.length;
+          const locks = [];
+          const abort = (error) => {
+            if (failure) return;
+            failure = error || new Error("删除任务意图无法持久化");
+            try { tx.abort(); } catch (e) {}
+          };
+          tx.oncomplete = () => resolve(outcome);
+          tx.onerror = () => { failure = failure || tx.error || new Error("删除任务意图无法持久化"); };
+          tx.onabort = () => reject(failure || tx.error || new Error("删除任务意图无法持久化"));
+          const afterTargets = () => {
+            const lockedJobIds = Array.from(new Set(locks.filter(Boolean).map(row => row.jobId)));
+            if (lockedJobIds.length) {
+              const existingJobs = [];
+              let left = lockedJobIds.length;
+              for (const id of lockedJobIds) {
+                const request = jobsStore.get(id);
+                request.onerror = () => abort(request.error);
+                request.onsuccess = () => {
+                  const existing = request.result;
+                  if (!existing || !Array.isArray(existing.unresolved)) {
+                    abort(new Error("目标已有删除锁，但原任务记录缺失"));
+                    return;
+                  }
+                  existingJobs.push(existing);
+                  if (--left === 0) {
+                    const inconsistent = locks.some(lock => lock && !existingJobs.some(existing =>
+                      existing.id === lock.jobId && existing.unresolved.includes(lock.id)));
+                    if (inconsistent) {
+                      abort(new Error("删除任务目标锁无法核验"));
+                      return;
+                    }
+                    outcome = { kind: "locked", jobs: existingJobs };
+                  }
+                };
+              }
+              return;
+            }
+            const collisionRequest = jobsStore.get(job.id);
+            collisionRequest.onerror = () => abort(collisionRequest.error);
+            collisionRequest.onsuccess = () => {
+              if (collisionRequest.result) {
+                abort(new Error("删除任务标识已存在"));
+                return;
+              }
+              jobsStore.add(job);
+              for (const id of job.unresolved) targetsStore.add({ id, jobId: job.id });
+              outcome = { kind: "created", job };
+            };
+          };
+          if (!remaining) {
+            afterTargets();
+            return;
+          }
+          job.unresolved.forEach((id, index) => {
+            const request = targetsStore.get(id);
+            request.onerror = () => abort(request.error);
+            request.onsuccess = () => {
+              locks[index] = request.result || null;
+              if (--remaining === 0) afterTargets();
+            };
+          });
+        });
+      } finally { db.close(); }
     });
-    if (isJobView) {
-      confirmBtn?.addEventListener("click", () => {
-        const retryIds = [...(batchDeleteJob?.failedIds || []), ...(batchDeleteJob?.notStartedIds || [])];
-        if (!retryIds.length) return;
-        dismissBatchDeleteJob();
-        selectedSessionBatchIds.clear();
-        for (const id of retryIds) selectedSessionBatchIds.add(id);
-        setSessionBatchMode(true);
-      });
-    } else {
-      confirmBtn?.addEventListener("click", async () => {
-        if (batchDeleteJob) {
-          if (!isBatchDeleteJobTerminal(batchDeleteJob)) return;
-          dismissBatchDeleteJob(true);
-        }
-        if (confirmBtn) confirmBtn.disabled = true;
-        const progressSection = backdrop.querySelector("#pi-enh-batch-delete-progress-section");
-        if (progressSection) progressSection.style.display = "block";
-        if (cancelBtn) cancelBtn.textContent = "隐藏到后台";
-        await executeBatchDeleteSessions(targetIds, confirmBtn);
-      });
-    }
-    document.body.appendChild(backdrop);
-    batchDeleteModal = backdrop;
-    if (isJobView) {
-      const progress = batchDeleteJob?.lastProgress;
-      if (progress) {
-        const status = backdrop.querySelector("#pi-enh-batch-progress-status");
-        const counts = backdrop.querySelector("#pi-enh-batch-progress-counts");
-        const progressbar = backdrop.querySelector("#pi-enh-batch-delete-progressbar");
-        const fill = backdrop.querySelector("#pi-enh-batch-progressbar-fill");
-        const confirmed = backdrop.querySelector("#pi-enh-batch-stat-confirmed");
-        const failed = backdrop.querySelector("#pi-enh-batch-stat-failed");
-        const unknown = backdrop.querySelector("#pi-enh-batch-stat-unknown");
-        const resultIds = backdrop.querySelector("#pi-enh-batch-progress-result-ids");
-        const retry = backdrop.querySelector('[data-action="confirm"]');
-        if (status) status.textContent = progress.status;
-        if (counts) counts.textContent = `${progress.processed} / ${progress.total}`;
-        if (progressbar) progressbar.setAttribute("aria-valuenow", String(progress.processed));
-        if (fill) fill.style.width = `${progress.total ? Math.min(100, Math.round(progress.processed / progress.total * 100)) : 0}%`;
-        if (confirmed) confirmed.textContent = `已确认: ${progress.confirmed}`;
-        if (failed) {
-          failed.textContent = `失败: ${progress.failed}`;
-          failed.style.display = progress.failed > 0 ? "inline" : "none";
-        }
-        if (unknown) {
-          unknown.textContent = `未知/待确认: ${progress.unknown}`;
-          unknown.style.display = progress.unknown > 0 ? "inline" : "none";
-        }
-        if (resultIds && typeof renderBatchDeleteResultDetails === "function") {
-          renderBatchDeleteResultDetails(resultIds, batchDeleteJob);
-        }
-        if (retry) {
-          const retryCount = (batchDeleteJob.failedIds?.length || 0) + (batchDeleteJob.notStartedIds?.length || 0);
-          retry.disabled = !batchDeleteJob.done || retryCount === 0;
-          retry.textContent = `选择可重试项 (${retryCount})`;
-          retry.style.display = batchDeleteJob.done && retryCount ? "" : "none";
-        }
+  }
+
+  function updateBatchDeleteJob(jobId, unresolvedIds) {
+    return openBatchDeleteRecoveryDb().then(async db => {
+      try {
+        await migrateLegacyBatchDeleteRecovery(db);
+        return await new Promise((resolve, reject) => {
+          let failure = null;
+          let tx;
+          try { tx = db.transaction(["jobs", "targets"], "readwrite"); }
+          catch (error) { reject(error); return; }
+          const jobsStore = tx.objectStore("jobs");
+          const targetsStore = tx.objectStore("targets");
+          let outcome = false;
+          const abort = (error) => {
+            if (failure) return;
+            failure = error || new Error("删除任务状态无法保存");
+            try { tx.abort(); } catch (e) {}
+          };
+          tx.oncomplete = () => resolve(outcome);
+          tx.onerror = () => { failure = failure || tx.error || new Error("删除任务状态无法保存"); };
+          tx.onabort = () => reject(failure || tx.error || new Error("删除任务状态无法保存"));
+          const jobRequest = jobsStore.get(jobId);
+          jobRequest.onerror = () => abort(jobRequest.error);
+          jobRequest.onsuccess = () => {
+            const job = jobRequest.result;
+            if (!job || !Array.isArray(job.ids) || unresolvedIds.some(id => !job.ids.includes(id))) {
+              abort(new Error("删除任务原始记录无法核验"));
+              return;
+            }
+            const unresolved = Array.from(new Set(unresolvedIds));
+            let remaining = job.ids.length;
+            const targetRows = [];
+            const finish = () => {
+              if (--remaining !== 0) return;
+              for (let index = 0; index < job.ids.length; index++) {
+                const id = job.ids[index], row = targetRows[index];
+                if (row && row.jobId !== jobId) {
+                  abort(new Error("删除任务目标锁被其他任务占用"));
+                  return;
+                }
+              }
+              for (let index = 0; index < job.ids.length; index++) {
+                const id = job.ids[index], row = targetRows[index];
+                if (unresolved.includes(id)) targetsStore.put({ id, jobId });
+                else if (row?.jobId === jobId) targetsStore.delete(id);
+              }
+              if (unresolved.length) jobsStore.put({ ...job, unresolved, status: "unknown" });
+              else jobsStore.delete(jobId);
+              outcome = true;
+            };
+            for (const id of job.ids) {
+              const request = targetsStore.get(id);
+              request.onerror = () => abort(request.error);
+              request.onsuccess = () => {
+                targetRows[job.ids.indexOf(id)] = request.result || null;
+                finish();
+              };
+            }
+          };
+        });
+      } finally { db.close(); }
+    });
+  }
+
+  function listPendingBatchDeleteJobs() {
+    return openBatchDeleteRecoveryDb().then(async db => {
+      try {
+        await migrateLegacyBatchDeleteRecovery(db);
+        return await new Promise((resolve, reject) => {
+          let tx;
+          try { tx = db.transaction("jobs", "readonly"); }
+          catch (error) { reject(error); return; }
+          const request = tx.objectStore("jobs").getAll();
+          let value = [];
+          request.onerror = () => reject(request.error || new Error("删除任务无法读取"));
+          request.onsuccess = () => { value = (request.result || []).filter(job => Array.isArray(job.unresolved) && job.unresolved.length); };
+          tx.oncomplete = () => resolve(value);
+          tx.onerror = () => reject(tx.error || new Error("删除任务无法读取"));
+          tx.onabort = () => reject(tx.error || new Error("删除任务无法读取"));
+        });
+      } finally { db.close(); }
+    });
+  }
+
+  async function readBatchDeleteJob(job, confirmBtn) {
+    let cursor = 0;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      let payload;
+      try {
+        const url = "/api/sessions/batch-delete/jobs/" + encodeURIComponent(job.id) + "/events?after=" + cursor;
+        const response = await fetch(url, {
+          headers: { "Accept": "application/json" }, cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("删除任务暂时无法核对");
+        payload = await response.json();
+      } finally { clearTimeout(timer); }
+      if (!payload || payload.id !== job.id || !Array.isArray(payload.ids)
+        || JSON.stringify(payload.ids) !== JSON.stringify(job.ids) || !Array.isArray(payload.frames)) {
+        throw new Error("删除任务回执无法核验");
       }
-    } else {
-      confirmBtn?.focus();
+      for (const event of payload.frames) {
+        if (!event || event.seq !== cursor + 1 || !event.frame || typeof event.frame.type !== "string") {
+          throw new Error("删除任务进度无法核验");
+        }
+        cursor = event.seq;
+        if (event.frame.type === "done") return event.frame;
+      }
+      if (confirmBtn) confirmBtn.textContent = "正在删除 (" + (Number(payload.processed) || 0) + "/" + job.ids.length + ")...";
+      if (payload.frames.length === 256) continue;
+      await new Promise(resolve => setTimeout(resolve, 700));
     }
-    return backdrop;
+    throw new Error("删除任务仍在执行或暂时无法核对");
   }
 
-  function openBatchDeleteModal() {
-    if (batchDeleteJob && (!isBatchDeleteJobTerminal(batchDeleteJob) || selectedSessionBatchIds.size === 0)) {
-      openBatchDeleteJobModal();
-      return;
+  async function resolveBatchDeleteJob(job, confirmBtn) {
+    const tracked = new Set(job.unresolved);
+    const activeSessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
+    for (const sid of tracked) markSessionAsDeleted(sid, 60000, false);
+    try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
+    let done = null;
+    try { done = await readBatchDeleteJob(job, confirmBtn); }
+    catch (error) { console.warn("[pi-enh] Batch deletion receipt unavailable:", error?.message || String(error)); }
+    const rows = new Map();
+    if (done && Array.isArray(done.results)) {
+      for (const row of done.results) {
+        if (!row || !tracked.has(row.id) || rows.has(row.id)
+          || !["deleted", "missing", "failed", "unknown", "not_started"].includes(row.state)) continue;
+        rows.set(row.id, row);
+      }
     }
-    if (batchDeleteInFlight) return;
-    closeBatchDeleteModal();
-    const targetIds = Array.from(selectedSessionBatchIds);
-    if (targetIds.length === 0) return;
-    createBatchDeleteModal(targetIds, "confirm");
+    const confirmed = new Set(), unknown = new Set(), notDeleted = new Set();
+    for (const sid of tracked) {
+      const row = rows.get(sid);
+      if (row?.ok === true && (row.state === "deleted" || row.state === "missing")) confirmed.add(sid);
+      else if (done && (row?.state === "failed" || row?.state === "not_started")) notDeleted.add(sid);
+      else unknown.add(sid);
+    }
+    let recoverySaved = false;
+    try { recoverySaved = await updateBatchDeleteJob(job.id, Array.from(unknown)); }
+    catch (e) { console.warn("[pi-enh] Batch deletion recovery lock could not be updated"); }
+    for (const sid of confirmed) {
+      markSessionDeleteConfirmed(sid);
+      selectedSessionBatchIds.delete(sid);
+      cleanupDeletedSessionEverywhere(sid);
+      try { window.__PI_ENH_SESSION_DELETED__?.(sid); } catch (e) {}
+      try { void cleanupSessionUploadedFiles(sid).catch(() => {}); } catch (e) {}
+    }
+    for (const sid of [...notDeleted, ...unknown]) {
+      restoreSessionDeleteState(sid, false);
+      selectedSessionBatchIds.add(sid);
+    }
+    resetBatchRangeState();
+    if (confirmed.has(activeSessionId)) { try { window.history.replaceState(null, "", "/"); } catch (e) {} }
+    if (unknown.size) {
+      return { done: Boolean(done), unknown, notDeleted, confirmed, recoverySaved };
+    }
+    return { done: Boolean(done), unknown, notDeleted, confirmed, recoverySaved };
   }
 
-  function openBatchDeleteJobModal() {
-    if (!batchDeleteJob) return;
-    closeBatchDeleteModal();
-    createBatchDeleteModal(batchDeleteJob.ids, "job");
-    if (!batchDeleteInFlight && !batchDeleteJob.done && batchDeleteJob.connectionState !== "not_found") {
-      void executeBatchDeleteSessions(batchDeleteJob.ids, null, { resume: true, jobId: batchDeleteJob.id });
-    }
-  }
-
-  async function executeBatchDeleteSessions(targetIds, confirmBtn, options = {}) {
-    if (batchDeleteInFlight || !Array.isArray(targetIds) || targetIds.length === 0) return;
+  async function executeBatchDeleteSessions(targetIds, confirmBtn) {
+    if (batchDeleteInFlight || !Array.isArray(targetIds) || targetIds.length === 0) return false;
     targetIds = Array.from(new Set(targetIds));
     if (targetIds.length > 10000) {
-      showToast("一次最多可删除 10000 个会话", sessionDeleteIcon);
-      return;
+      showToast("每批最多处理 10000 个会话。", sessionDeleteIcon);
+      return false;
     }
-    const isResume = options.resume === true;
-    let job = isResume ? batchDeleteJob : null;
-    if (isResume) {
-      if (!job || job.id !== options.jobId || job.ids.length !== targetIds.length || job.ids.some((id, i) => id !== targetIds[i])) return;
-      job.itemErrors = job.itemErrors || {};
-    } else {
-      if (batchDeleteJob) return;
-      const titles = Object.create(null);
-      for (const id of targetIds.slice(0, 6)) titles[id] = Array.from(getSessionTitleForBatch(id)).slice(0, 160).join("");
-      job = {
-        id: createBatchDeleteJobId(), ids: targetIds.slice(), status: "running", serverStatus: "running",
-        processed: 0, lastSequence: 0, connectionState: "connecting", appliedDeletedIds: new Set(),
-        failedIds: [], unknownIds: [], notStartedIds: [], done: false,
-        itemErrors: {}, titles,
-      };
-      try {
-        saveBatchDeleteJobPointer(job);
-      } catch (err) {
-        showToast(`无法保存删除任务恢复指针：${err?.message || String(err)}`, sessionDeleteIcon);
-        return;
-      }
-      batchDeleteJob = job;
+    let job;
+    let reservation;
+    try {
+      job = { id: createBatchDeleteJobId(), ids: [...targetIds], unresolved: [...targetIds], status: "pending", createdAt: Date.now() };
+      reservation = await reserveBatchDeleteJob(job);
+    } catch (error) {
+      showToast("无法安全保存或读取删除任务，未发送删除请求。", sessionDeleteIcon);
+      return false;
     }
-    if (!(job.appliedDeletedIds instanceof Set)) job.appliedDeletedIds = new Set();
-    job.attachNeeded = false;
-    selectedSessionBatchIds.clear();
-    syncSessionBatchBar();
-    syncSessionBatchRowStates();
-    const generation = ++batchDeleteObserverGeneration;
-    const controller = new AbortController();
-    batchDeleteObserverController = controller;
     batchDeleteInFlight = true;
-    const totalRequested = targetIds.length;
-
-    function renderProgress({ status, processed, confirmed, failed, unknown }) {
-      job.processed = processed;
-      job.lastProgress = { status, processed, total: totalRequested, confirmed, failed, unknown };
-      const modal = batchDeleteModal || (typeof document !== "undefined" ? document.getElementById("pi-enh-batch-delete-modal") : null);
-      const progressSection = modal?.querySelector?.("#pi-enh-batch-delete-progress-section");
-      const statusEl = modal?.querySelector?.("#pi-enh-batch-progress-status");
-      const countsEl = modal?.querySelector?.("#pi-enh-batch-progress-counts");
-      const progressbarEl = modal?.querySelector?.("#pi-enh-batch-delete-progressbar");
-      const fillEl = modal?.querySelector?.("#pi-enh-batch-progressbar-fill");
-      const statConfirmedEl = modal?.querySelector?.("#pi-enh-batch-stat-confirmed");
-      const statFailedEl = modal?.querySelector?.("#pi-enh-batch-stat-failed");
-      const statUnknownEl = modal?.querySelector?.("#pi-enh-batch-stat-unknown");
-      const resultIdsEl = modal?.querySelector?.("#pi-enh-batch-progress-result-ids");
-      const introEl = modal?.querySelector?.("[data-batch-delete-intro]");
-      if (progressSection) progressSection.style.display = "block";
-      if (introEl && batchDeleteJob === job) introEl.textContent = "服务器任务继续处理；隐藏窗口不会取消任务。";
-      if (statusEl && status) statusEl.textContent = status;
-      if (countsEl) countsEl.textContent = `${processed} / ${totalRequested}`;
-      if (progressbarEl) {
-        progressbarEl.setAttribute("aria-valuenow", String(processed));
-        progressbarEl.setAttribute("aria-valuemax", String(totalRequested));
-      }
-      if (fillEl) {
-        const pct = totalRequested > 0 ? Math.min(100, Math.round((processed / totalRequested) * 100)) : 0;
-        fillEl.style.width = `${pct}%`;
-      }
-      if (statConfirmedEl) statConfirmedEl.textContent = `已确认: ${confirmed}`;
-      if (statFailedEl) {
-        statFailedEl.textContent = `失败: ${failed}`;
-        statFailedEl.style.display = failed > 0 ? "inline" : "none";
-      }
-      if (statUnknownEl) {
-        statUnknownEl.textContent = `未知/待确认: ${unknown}`;
-        statUnknownEl.style.display = unknown > 0 ? "inline" : "none";
-      }
-      if (resultIdsEl && typeof renderBatchDeleteResultDetails === "function") {
-        renderBatchDeleteResultDetails(resultIdsEl, job);
-      }
-      const cancelBtn = modal?.querySelector?.('[data-action="cancel"]');
-      const stopBtn = modal?.querySelector?.('[data-action="stop"]');
-      const modalConfirmBtn = modal?.querySelector?.('[data-action="confirm"]');
-      if (cancelBtn && batchDeleteJob === job) {
-        cancelBtn.textContent = isBatchDeleteJobTerminal(job)
-          ? "关闭结果"
-          : job.connectionState === "not_found" ? "清除记录" : "隐藏到后台";
-      }
-      if (stopBtn && batchDeleteJob === job) {
-        stopBtn.style.display = !job.done && job.connectionState !== "not_found" ? "" : "none";
-        stopBtn.disabled = Boolean(job.cancelPending || job.cancelRequested);
-        stopBtn.textContent = job.cancelPending ? "正在请求取消..." : job.cancelRequested ? "取消处理中" : "取消剩余删除";
-      }
-      if (modalConfirmBtn && batchDeleteJob === job) {
-        const retryCount = (job.failedIds?.length || 0) + (job.notStartedIds?.length || 0);
-        modalConfirmBtn.disabled = !job.done || retryCount === 0;
-        modalConfirmBtn.textContent = job.done ? `选择可重试项 (${retryCount})` : `正在删除 (${processed}/${totalRequested})...`;
-        modalConfirmBtn.style.display = job.done && retryCount ? "" : "none";
-      }
-      syncBatchDeleteJobEntry();
-    }
-
-    renderProgress({
-      status: `准备开始删除 (0/${totalRequested})...`,
-      processed: 0,
-      confirmed: 0,
-      failed: 0,
-      unknown: 0,
-    });
-
-    // Paint the busy state; pending sessions remain visible until the server confirms deletion.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    if (generation !== batchDeleteObserverGeneration) return;
-    const activeSessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    let shouldResetActiveView = false;
-    let successCount = 0;
-    const failedIds = new Set();
-    const unknownIds = new Set();
-    const notStartedIds = new Set();
-    let transportFailed = false;
-    let jobReceivedDone = false;
-    let definitiveRejectedError = null;
-    let processedSoFar = 0;
-
-    async function waitForSignal(ms) {
-      if (controller.signal.aborted) return false;
-      return await new Promise((resolve) => {
-        let timer = null;
-        const finish = (value) => {
-          if (timer) clearTimeout(timer);
-          controller.signal.removeEventListener("abort", onAbort);
-          resolve(value);
-        };
-        const onAbort = () => finish(false);
-        controller.signal.addEventListener("abort", onAbort, { once: true });
-        timer = setTimeout(() => finish(true), ms);
-      });
-    }
-
-    async function requestJobJson(url, init = {}) {
-      const requestController = new AbortController();
-      const onAbort = () => { try { requestController.abort(); } catch (e) {} };
-      if (controller.signal.aborted) onAbort();
-      else controller.signal.addEventListener("abort", onAbort, { once: true });
-      const timeout = setTimeout(() => { try { requestController.abort(new Error("job observation request timeout")); } catch (e) {} }, 15000);
-      try {
-        return await fetch(url, { ...init, cache: "no-store", signal: requestController.signal });
-      } finally {
-        clearTimeout(timeout);
-        controller.signal.removeEventListener("abort", onAbort);
-      }
-    }
-
-    function assertJobMetadata(data) {
-      if (!data || data.id !== job.id || !Array.isArray(data.ids) || data.ids.length !== targetIds.length ||
-          data.ids.some((id, index) => id !== targetIds[index]) || data.total !== targetIds.length ||
-          !["running", "completed", "stopped", "interrupted"].includes(data.status) ||
-          !Number.isSafeInteger(data.processed) || data.processed < 0 || data.processed > targetIds.length ||
-          !Number.isSafeInteger(data.lastSequence) || data.lastSequence < 0) {
-        const err = new Error("服务器删除任务元数据不匹配");
-        err.permanentJobError = true;
-        throw err;
-      }
-      job.serverStatus = data.status;
-      job.cancelRequested = Boolean(data.cancelRequested);
-      job.metadataStatus = data.status;
-      job.lastSequence = data.lastSequence;
-      job.metadataProcessed = data.processed;
-      job.connectionState = "connected";
-      syncBatchDeleteJobEntry();
-    }
-
-    async function fetchJobMetadata() {
-      const url = `/api/sessions/batch-delete/jobs/${encodeURIComponent(job.id)}`;
-      let delay = 500;
-      while (!controller.signal.aborted) {
-        try {
-          const response = await requestJobJson(url, { method: "GET" });
-          if (response.status === 404) {
-            const err = new Error("服务器未找到此删除任务");
-            err.jobNotFound = true;
-            err.permanentJobError = true;
-            throw err;
-          }
-          if (!response.ok) {
-            const err = new Error(`读取删除任务元数据失败：HTTP ${response.status}`);
-            if (response.status >= 400 && response.status < 500) err.permanentJobError = true;
-            throw err;
-          }
-          const data = await response.json();
-          assertJobMetadata(data);
-          return data;
-        } catch (err) {
-          if (controller.signal.aborted || err?.permanentJobError) throw err;
-          job.connectionState = "reconnecting";
-          renderProgress({ status: "连接中断，正在重新读取任务状态；不会重发删除请求", processed: job.processed || 0, confirmed: successCount, failed: failedIds.size, unknown: unknownIds.size });
-          if (!await waitForSignal(delay)) throw new Error("任务观察已暂停");
-          delay = Math.min(5000, delay * 2);
-        }
-      }
-      throw new Error("任务观察已暂停");
-    }
-
-    async function createBatchDeleteJobResponse() {
-      if (!isResume) {
-        let postError = null;
-        try {
-          const response = await requestJobJson("/api/sessions/batch-delete/jobs", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: job.id, ids: targetIds }),
-          });
-          if (!response.ok) {
-            let errorBody = null;
-            try { errorBody = await response.json(); } catch (e) {}
-            if ((response.status === 400 || response.status === 409) && errorBody?.accepted === false) {
-              const rejected = new Error(errorBody.error || `服务器拒绝创建删除任务：HTTP ${response.status}`);
-              rejected.definitiveRejected = true;
-              throw rejected;
-            }
-            postError = new Error(`创建任务回执未确认：HTTP ${response.status}`);
-          } else {
-            try {
-              const ack = await response.json();
-              if (ack?.id === job.id && Array.isArray(ack.ids) && ack.ids.length === targetIds.length && ack.ids.every((id, i) => id === targetIds[i])) {
-                job.acknowledged = true;
-              } else {
-                postError = new Error("创建任务回执格式不匹配");
-              }
-            } catch (e) {
-              postError = e;
-            }
-          }
-        } catch (err) {
-          if (err?.definitiveRejected) throw err;
-          postError = err;
-        }
-        if (postError) {
-          job.ackUncertain = true;
-          job.connectionState = "reconnecting";
-          renderProgress({ status: "创建回执未确认，正在按任务 ID 只读核对；不会重复提交", processed: 0, confirmed: 0, failed: 0, unknown: 0 });
-        }
-      }
-      await fetchJobMetadata();
-      let cursor = 0;
-      let doneQueued = false;
-      let delay = 500;
-      const encoder = new TextEncoder();
-      const apiUrl = `/api/sessions/batch-delete/jobs/${encodeURIComponent(job.id)}/events`;
-      const body = new ReadableStream({
-        async pull(streamController) {
-          while (!controller.signal.aborted) {
-            try {
-              const response = await requestJobJson(`${apiUrl}?after=${cursor}`, { method: "GET" });
-              if (response.status === 404) {
-                const err = new Error("服务器未找到此删除任务事件");
-                err.jobNotFound = true;
-                err.permanentJobError = true;
-                throw err;
-              }
-              if (!response.ok) {
-                const err = new Error(`读取删除任务事件失败：HTTP ${response.status}`);
-                if (response.status >= 400 && response.status < 500) err.permanentJobError = true;
-                throw err;
-              }
-              const page = await response.json();
-              if (!page || page.id !== job.id || !Array.isArray(page.frames) ||
-                  !["running", "completed", "stopped", "interrupted"].includes(page.status) ||
-                  !Number.isSafeInteger(page.lastSequence) || page.lastSequence < cursor) {
-                const err = new Error("服务器删除任务事件页格式无效");
-                err.permanentJobError = true;
-                throw err;
-              }
-              let expectedSeq = cursor + 1;
-              const lines = [];
-              for (const entry of page.frames) {
-                if (!entry || entry.seq !== expectedSeq || entry.seq > page.lastSequence || !entry.frame || typeof entry.frame !== "object" || typeof entry.frame.type !== "string") {
-                  const err = new Error("服务器删除任务事件序号不连续");
-                  err.permanentJobError = true;
-                  throw err;
-                }
-                cursor = entry.seq;
-                expectedSeq++;
-                job.lastSequence = cursor;
-                if (entry.frame.type === "done") doneQueued = true;
-                lines.push(JSON.stringify(entry.frame));
-              }
-              job.serverStatus = page.status;
-              const wasReconnecting = job.connectionState === "reconnecting";
-              job.connectionState = "connected";
-              syncBatchDeleteJobEntry();
-              delay = 500;
-              if (lines.length) {
-                streamController.enqueue(encoder.encode(lines.join("\n") + "\n"));
-                return;
-              }
-              if (wasReconnecting) {
-                renderProgress({ status: "已重新连接，等待服务器进度", processed: job.processed || 0, confirmed: successCount, failed: failedIds.size, unknown: unknownIds.size });
-              }
-              if (page.status !== "running" && cursor === page.lastSequence && !doneQueued) {
-                const err = new Error("终态任务事件缺少 done 回执");
-                err.permanentJobError = true;
-                throw err;
-              }
-              if (!await waitForSignal(page.status === "running" ? 500 : 100)) {
-                streamController.error(new Error("任务观察已暂停"));
-                return;
-              }
-              streamController.enqueue(encoder.encode("\n"));
-              return;
-            } catch (err) {
-              if (controller.signal.aborted) {
-                streamController.error(err || new Error("任务观察已暂停"));
-                return;
-              }
-              if (err?.jobNotFound || err?.permanentJobError) {
-                if (err?.jobNotFound) job.connectionState = "not_found";
-                else job.connectionState = "reconnecting";
-                streamController.error(err);
-                return;
-              }
-              job.connectionState = "reconnecting";
-              renderProgress({ status: "连接中断，正在重新读取服务器进度；删除任务仍在服务器运行", processed: job.processed || 0, confirmed: successCount, failed: failedIds.size, unknown: unknownIds.size });
-              if (!await waitForSignal(delay)) {
-                streamController.error(new Error("任务观察已暂停"));
-                return;
-              }
-              delay = Math.min(5000, delay * 2);
-            }
-          }
-          streamController.error(new Error("任务观察已暂停"));
-        },
-      });
-      return {
-        ok: true,
-        headers: { get: () => "application/x-ndjson; charset=utf-8" },
-        body,
-      };
-    }
-
-    for (let offset = 0; offset < targetIds.length; offset += targetIds.length) {
-      const ids = targetIds;
-      const idsSet = new Set(ids);
-
-      let idleTimer = null;
-      function resetIdleDeadline() {
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => {
-          if (generation !== batchDeleteObserverGeneration || batchReceivedDone) return;
-          job.connectionState = "reconnecting";
-          renderProgress({ status: "暂时未收到更新；服务器任务仍继续，正在重新连接", processed: processedSoFar + settledInBatch.size, confirmed: successCount, failed: failedIds.size, unknown: unknownIds.size });
-        }, 75000);
-      }
-      resetIdleDeadline();
-
-      const settledInBatch = new Set();
-      const settledResultsMap = new Map();
-      const dispatchedInBatch = new Set();
-      const confirmedInBatch = new Set();
-      const cleanedCascadeIds = new Set();
-      let inFlightId = null;
-      let receivedStart = false;
-      let batchReceivedDone = false;
-      let batchStopped = false;
-      let readerRef = null;
-
-      try {
-        const response = await createBatchDeleteJobResponse();
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-        const contentType = response.headers?.get?.("content-type") || "";
-        const isNdjson = contentType.includes("application/x-ndjson") && response.body && typeof response.body.getReader === "function";
-
-        if (isNdjson) {
-          const reader = response.body.getReader();
-          readerRef = reader;
-          const Decoder = typeof TextDecoder !== "undefined" ? TextDecoder : (typeof globalThis !== "undefined" ? globalThis.TextDecoder : null);
-          const decoder = Decoder ? new Decoder() : { decode: (chunk) => String(chunk) };
-          let buffer = "";
-          const MAX_FRAME_BUFFER_BYTES = Math.min(16 * 1024 * 1024, 64 * 1024 + ids.length * 1024);
-
-          while (true) {
-            const { done, value } = await reader.read();
-            if (generation !== batchDeleteObserverGeneration) return;
-            if (done) {
-              if (!batchReceivedDone) {
-                throw new Error("流提前终止，未接收到终端 done 帧");
-              }
-              break;
-            }
-            resetIdleDeadline();
-            buffer += decoder.decode(value, { stream: true });
-            if (buffer.length > MAX_FRAME_BUFFER_BYTES && buffer.indexOf("\n") === -1) {
-              throw new Error("单帧数据超长或缓冲区溢出");
-            }
-            let newlineIdx;
-            while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
-              const line = buffer.slice(0, newlineIdx).trim();
-              buffer = buffer.slice(newlineIdx + 1);
-              if (!line) continue;
-              if (line.length > MAX_FRAME_BUFFER_BYTES) {
-                throw new Error("单帧数据超长");
-              }
-
-              if (batchReceivedDone) {
-                throw new Error("已收到 done 帧后仍收到多余数据帧");
-              }
-
-              let frame;
-              try {
-                frame = JSON.parse(line);
-              } catch (parseErr) {
-                throw new Error(`畸形数据帧: ${parseErr.message}`);
-              }
-              if (!frame || typeof frame !== "object" || typeof frame.type !== "string") {
-                throw new Error("无效的数据帧格式");
-              }
-
-              if (frame.type === "start") {
-                if (receivedStart) {
-                  throw new Error("重复的 start 帧");
-                }
-                if (!Number.isSafeInteger(frame.total) || frame.total !== ids.length) {
-                  throw new Error("start 帧 total 计数矛盾或非法: " + frame.total);
-                }
-                receivedStart = true;
-                resetIdleDeadline();
-                renderProgress({
-                  status: "正在准备删除...",
-                  processed: processedSoFar + settledInBatch.size,
-                  confirmed: successCount,
-                  failed: failedIds.size,
-                  unknown: unknownIds.size,
-                });
-              } else if (frame.type === "item-start") {
-                if (!receivedStart) {
-                  throw new Error("未收到 start 帧前收到 item-start");
-                }
-                if (typeof frame.id !== "string" || !idsSet.has(frame.id)) {
-                  throw new Error("非法 item-start 帧 id: " + frame.id);
-                }
-                if (settledInBatch.has(frame.id) || dispatchedInBatch.has(frame.id)) {
-                  throw new Error("重复 item-start: " + frame.id);
-                }
-                if (!Number.isSafeInteger(frame.index) || ids[frame.index - 1] !== frame.id) {
-                  throw new Error("item-start 帧 index 非法: " + frame.index);
-                }
-                if (!Number.isSafeInteger(frame.total) || frame.total !== ids.length) {
-                  throw new Error("item-start 帧 total 矛盾: " + frame.total);
-                }
-                inFlightId = frame.id;
-                dispatchedInBatch.add(frame.id);
-                resetIdleDeadline();
-                renderProgress({
-                  status: `正在处理第 ${offset + frame.index}/${totalRequested} 个会话...`,
-                  processed: processedSoFar + settledInBatch.size,
-                  confirmed: successCount,
-                  failed: failedIds.size,
-                  unknown: unknownIds.size,
-                });
-              } else if (frame.type === "result") {
-                if (!receivedStart) {
-                  throw new Error("未收到 start 帧前收到 result");
-                }
-                if (!Number.isSafeInteger(frame.processed) || frame.processed !== settledInBatch.size + 1) {
-                  throw new Error("result 帧 processed 计数矛盾或不连续: " + frame.processed);
-                }
-                if (!Number.isSafeInteger(frame.total) || frame.total !== ids.length) {
-                  throw new Error("result 帧 total 计数矛盾: " + frame.total);
-                }
-                const r = frame.result;
-                if (!r || typeof r !== "object" || typeof r.id !== "string" || !idsSet.has(r.id)) {
-                  throw new Error("非法 result 帧内容");
-                }
-                if (settledInBatch.has(r.id)) {
-                  throw new Error("重复的 result 帧: " + r.id);
-                }
-                if (typeof r.ok !== "boolean" || typeof r.state !== "string") {
-                  throw new Error("result 帧缺少必要字段 ok/state");
-                }
-
-                const validStates = ["deleted", "missing", "failed", "unknown", "not_started"];
-                if (!validStates.includes(r.state)) {
-                  throw new Error("非法 state 字段: " + r.state);
-                }
-                if ((r.state === "deleted" || r.state === "missing") && r.ok !== true) {
-                  throw new Error(`state='${r.state}' 但 ok=false，帧数据矛盾`);
-                }
-                if ((r.state === "failed" || r.state === "unknown" || r.state === "not_started") && r.ok !== false) {
-                  throw new Error(`state='${r.state}' 但 ok=true，帧数据矛盾`);
-                }
-
-                if (!dispatchedInBatch.has(r.id) || r.state === "not_started") {
-                  throw new Error("result 未对应已派发项；not_started 仅由终端回执确认");
-                }
-                if (!Array.isArray(frame.deletedSessionIds) ||
-                    frame.deletedSessionIds.some((id) => typeof id !== "string" || !id || id.length > 200) ||
-                    new Set(frame.deletedSessionIds).size !== frame.deletedSessionIds.length ||
-                    (r.ok && !frame.deletedSessionIds.includes(r.id)) ||
-                    (!r.ok && frame.deletedSessionIds.length > 0) ||
-                    frame.deletedSessionIds.some((id) => id !== r.id &&
-                      (r.id.startsWith("codex:") || id.startsWith("codex:") || idsSet.has(id)))) {
-                  throw new Error("result 删除范围与逐项确认矛盾");
-                }
-                settledInBatch.add(r.id);
-                settledResultsMap.set(r.id, r);
-                if (inFlightId === r.id) inFlightId = null;
-                resetIdleDeadline();
-
-                if (!r.ok) {
-                  const errorMsg = typeof r.error === "string" && r.error.trim() ? r.error.trim() : (typeof r.reason === "string" && r.reason.trim() ? r.reason.trim() : "");
-                  if (errorMsg) {
-                    if (!job.itemErrors) job.itemErrors = {};
-                    job.itemErrors[r.id] = errorMsg;
-                  }
-                }
-
-                if (r.state === "deleted" || r.state === "missing") {
-                  confirmedInBatch.add(r.id);
-                  successCount++;
-                  selectedSessionBatchIds.delete(r.id);
-                  if (!job.appliedDeletedIds.has(r.id)) {
-                    job.appliedDeletedIds.add(r.id);
-                    markSessionDeleteConfirmed(r.id);
-                    cleanupDeletedSessionEverywhere(r.id);
-                    try { window.__PI_ENH_SESSION_DELETED__?.(r.id); } catch (e) {}
-                    try { void cleanupSessionUploadedFiles(r.id).catch(() => {}); } catch (e) {}
-                  }
-                  if (r.id === activeSessionId) shouldResetActiveView = true;
-
-                  if (Array.isArray(frame.deletedSessionIds)) {
-                    for (const delId of frame.deletedSessionIds) {
-                      if (typeof delId === "string" && delId && !idsSet.has(delId) && !cleanedCascadeIds.has(delId)) {
-                        cleanedCascadeIds.add(delId);
-                        if (!job.appliedDeletedIds.has(delId)) {
-                          job.appliedDeletedIds.add(delId);
-                          markSessionDeleteConfirmed(delId);
-                          cleanupDeletedSessionEverywhere(delId);
-                          try { window.__PI_ENH_SESSION_DELETED__?.(delId); } catch (e) {}
-                        }
-                      }
-                    }
-                  }
-                } else if (r.state === "failed") {
-                  failedIds.add(r.id);
-                  restoreSessionDeleteState(r.id, false);
-                } else if (r.state === "unknown") {
-                  unknownIds.add(r.id);
-                  restoreSessionDeleteState(r.id, false);
-                  batchStopped = true;
-                } else if (r.state === "not_started") {
-                  notStartedIds.add(r.id);
-                  restoreSessionDeleteState(r.id, false);
-                }
-
-                renderProgress({
-                  status: `正在删除... (${processedSoFar + settledInBatch.size}/${totalRequested})`,
-                  processed: processedSoFar + settledInBatch.size,
-                  confirmed: successCount,
-                  failed: failedIds.size,
-                  unknown: unknownIds.size,
-                });
-              } else if (frame.type === "done") {
-                if (!receivedStart) {
-                  throw new Error("未收到 start 帧前收到 done");
-                }
-                if (batchReceivedDone) {
-                  throw new Error("重复的 done 帧");
-                }
-                if (!Number.isSafeInteger(frame.total) || frame.total !== ids.length) {
-                  throw new Error("done 帧 total 计数矛盾: " + frame.total);
-                }
-                if (typeof frame.stopped !== "boolean") {
-                  throw new Error("done 帧缺少合法 stopped 字段");
-                }
-                if (!Number.isSafeInteger(frame.processed) || frame.processed !== settledInBatch.size) {
-                  throw new Error("done 帧 processed 必须匹配已结算项数量");
-                }
-                if (!frame.stopped && frame.processed !== ids.length) {
-                  throw new Error("未停止批次的 done 帧 processed 必须等于 total");
-                }
-                if (frame.stopped && frame.processed !== settledInBatch.size) {
-                  throw new Error("已停止批次的 done 帧 processed 必须匹配已结算项数量");
-                }
-                if (!Array.isArray(frame.results) || frame.results.length !== ids.length) {
-                  throw new Error("done 帧 results 数组长度与本批次 ID 数量不一致");
-                }
-
-                const doneSeenIds = new Set();
-                for (const item of frame.results) {
-                  if (!item || typeof item !== "object" || typeof item.id !== "string" || !idsSet.has(item.id)) {
-                    throw new Error("done 帧包含未知或非法 ID 项: " + item?.id);
-                  }
-                  if (doneSeenIds.has(item.id)) {
-                    throw new Error("done 帧包含重复 ID 项: " + item.id);
-                  }
-                  doneSeenIds.add(item.id);
-
-                  const validStates = ["deleted", "missing", "failed", "unknown", "not_started"];
-                  if (!validStates.includes(item.state)) {
-                    throw new Error("done 帧包含非法 state: " + item.state);
-                  }
-                  if ((item.state === "deleted" || item.state === "missing") && item.ok !== true) {
-                    throw new Error(`done 帧项 state='${item.state}' 但 ok=false`);
-                  }
-                  if ((item.state === "failed" || item.state === "unknown" || item.state === "not_started") && item.ok !== false) {
-                    throw new Error(`done 帧项 state='${item.state}' 但 ok=true`);
-                  }
-
-                  if (settledResultsMap.has(item.id)) {
-                    const prev = settledResultsMap.get(item.id);
-                    if (prev.state !== item.state || prev.ok !== item.ok) {
-                      throw new Error(`done 帧与此前 result 帧矛盾: id=${item.id}`);
-                    }
-                  } else {
-                    if (!frame.stopped || item.state !== "not_started" || item.ok !== false) {
-                      throw new Error(`done 帧试图将未曾执行的项冒充为已处理: ${item.id} (${item.state})`);
-                    }
-                  }
-                }
-                if (doneSeenIds.size !== ids.length) {
-                  throw new Error("done 帧未能完整覆盖本批次全部 ID");
-                }
-
-                const allConfirmedIds = new Set([...confirmedInBatch, ...cleanedCascadeIds]);
-                if (!Array.isArray(frame.deletedSessionIds) ||
-                    frame.deletedSessionIds.length !== allConfirmedIds.size ||
-                    new Set(frame.deletedSessionIds).size !== frame.deletedSessionIds.length ||
-                    frame.deletedSessionIds.some((id) => !allConfirmedIds.has(id)) ||
-                    (unknownIds.size > 0 && !frame.stopped)) {
-                  throw new Error("done 帧删除范围或停止标志与逐项回执矛盾");
-                }
-
-                for (const item of frame.results) {
-                  if (!item.ok) {
-                    const errorMsg = typeof item.error === "string" && item.error.trim() ? item.error.trim() : (typeof item.reason === "string" && item.reason.trim() ? item.reason.trim() : "");
-                    if (errorMsg) {
-                      if (!job.itemErrors) job.itemErrors = {};
-                      if (!job.itemErrors[item.id]) {
-                        job.itemErrors[item.id] = errorMsg;
-                      }
-                    }
-                  }
-                  if (item.state === "not_started") {
-                    notStartedIds.add(item.id);
-                    restoreSessionDeleteState(item.id, false);
-                  }
-                }
-                resetIdleDeadline();
-                batchReceivedDone = true;
-                jobReceivedDone = true;
-                job.doneFrameStopped = frame.stopped;
-                if (frame.stopped) batchStopped = true;
-                break;
-              } else {
-                throw new Error("未知数据帧类型: " + frame.type);
-              }
-            }
-            if (batchReceivedDone) {
-              if (buffer.trim()) throw new Error("已收到 done 帧后仍有未解析数据");
-              break;
-            }
-          }
-        } else {
-          throw new Error("批量删除任务传输适配器未提供 NDJSON 帧流");
-        }
-      } catch (err) {
-        transportFailed = true;
-        if (err?.definitiveRejected) definitiveRejectedError = err;
-        if (generation === batchDeleteObserverGeneration) {
-          job.connectionState = err?.jobNotFound ? "not_found" : "reconnecting";
-          job.attachNeeded = false;
-          try { controller.abort(err); } catch (e) {}
-        }
-        if (readerRef) {
-          try { await readerRef.cancel(); } catch (e) {}
-        }
-        console.warn("[pi-enh] Batch deletion receipt unavailable:", err?.message || String(err));
-      } finally {
-        if (idleTimer) clearTimeout(idleTimer);
-        if (readerRef) {
-          try { await readerRef.cancel(); } catch (e) {}
-          try { readerRef.releaseLock(); } catch (e) {}
-        }
-      }
-
-      if (!batchReceivedDone) {
-        transportFailed = true;
-      }
-
-      processedSoFar += settledInBatch.size;
-
-      if (transportFailed || batchStopped) {
-        break;
-      }
-    }
-
-    if (generation !== batchDeleteObserverGeneration) return;
-
-    if (definitiveRejectedError) {
-      clearBatchDeleteJobPointer();
-      if (batchDeleteJob === job) batchDeleteJob = null;
-      removeBatchDeleteJobEntry();
-      if (isSessionBatchMode) {
+    notifyNativeSessionBatchState();
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "正在核对删除任务 (0/" + targetIds.length + ")..."; }
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (reservation.kind === "locked") {
+      const conflicts = reservation.jobs || [];
+      if (conflicts.length) {
+        for (const existing of conflicts) await resolveBatchDeleteJob(existing, confirmBtn);
+      } else {
         for (const id of targetIds) selectedSessionBatchIds.add(id);
-        syncSessionBatchBar();
-        syncSessionBatchRowStates();
       }
+      resetBatchRangeState();
       batchDeleteInFlight = false;
-      batchDeleteObserverController = null;
-      if (confirmBtn) {
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = "再次确认删除";
-      }
-      const rejectionStatus = batchDeleteModal?.querySelector?.("#pi-enh-batch-progress-status");
-      const rejectionCancel = batchDeleteModal?.querySelector?.('[data-action="cancel"]');
-      if (rejectionStatus) rejectionStatus.textContent = `服务器未接受任务：${definitiveRejectedError.message}`;
-      if (rejectionCancel) rejectionCancel.textContent = "取消";
-      showToast(`服务器未接受删除任务：${definitiveRejectedError.message}。如需重试，请再次确认。`, sessionDeleteIcon);
-      return;
+      notifyNativeSessionBatchState();
+      try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
+      requestSessionListRefresh(false, true);
+      showToast("这些会话已有未确认删除任务，已查询原任务；本次没有再次提交删除。", sessionDeleteIcon);
+      return false;
     }
+    if (reservation.kind !== "created" || !reservation.job) {
+      batchDeleteInFlight = false;
+      notifyNativeSessionBatchState();
+      showToast("删除任务状态无法核验，未发送删除请求。", sessionDeleteIcon);
+      return false;
+    }
+    job = reservation.job;
+    let rejected = false;
+    let rejectMessage = "";
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch("/api/sessions/batch-delete/jobs", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: job.id, ids: job.ids }), signal: controller.signal,
+        });
+        if (!response.ok) {
+          let body = null; try { body = await response.json(); } catch (e) {}
+          if ([400, 409].includes(response.status) && body?.accepted === false) {
+            rejected = true;
+            rejectMessage = body.error || "删除任务被明确拒绝";
+          }
+        }
+      } catch (e) { /* Admission may have succeeded: only read this job ID. */ }
+      finally { clearTimeout(timer); }
+    } catch (e) { /* Never remove the durable intent on an uncertain POST. */ }
 
-    if (shouldResetActiveView) {
-      try { window.history.replaceState(null, "", "/"); } catch (e) {}
+    let result;
+    if (rejected) {
+      try { await updateBatchDeleteJob(job.id, []); result = { confirmed: new Set(), unknown: new Set(), notDeleted: new Set(job.ids), done: true, recoverySaved: true }; }
+      catch (e) { result = { confirmed: new Set(), unknown: new Set(job.ids), notDeleted: new Set(), done: false, recoverySaved: false }; }
+    } else {
+      result = await resolveBatchDeleteJob(job, confirmBtn);
     }
     batchDeleteInFlight = false;
-    batchDeleteObserverController = null;
-
-    if (!transportFailed && jobReceivedDone) {
-      job.done = true;
-      job.status = job.serverStatus === "completed" ? "completed" : job.serverStatus;
-      if (!["completed", "stopped", "interrupted"].includes(job.status)) job.status = job.doneFrameStopped ? "stopped" : "completed";
-      job.processed = processedSoFar;
-      job.failedIds = [...failedIds];
-      job.unknownIds = [...unknownIds];
-      job.notStartedIds = [...notStartedIds];
-      job.connectionState = "connected";
-      const unresolvedCount = failedIds.size + unknownIds.size + notStartedIds.size;
-      const completedStatus = job.status === "completed"
-        ? (unresolvedCount > 0 ? `处理完成，部分未删除 (${totalRequested}/${totalRequested})` : `删除任务完成 (${totalRequested}/${totalRequested})`)
-        : job.cancelRequested
-          ? `任务已停止，${notStartedIds.size} 个会话未处理 (${processedSoFar}/${totalRequested})`
-          : `任务已停止，部分结果需要核对 (${processedSoFar}/${totalRequested})`;
-      renderProgress({
-        status: completedStatus,
-        processed: processedSoFar,
-        confirmed: successCount,
-        failed: failedIds.size,
-        unknown: unknownIds.size,
-      });
-    } else if (transportFailed) {
-      job.connectionState = job.connectionState === "not_found" ? "not_found" : "reconnecting";
-      renderProgress({
-        status: job.connectionState === "not_found"
-          ? "服务器未找到任务；没有重发删除请求，可清除此观察记录"
-          : "暂时无法读取任务进度；服务器任务可能仍在运行，点击进度入口只会重新读取",
-        processed: job.processed || processedSoFar,
-        confirmed: successCount,
-        failed: failedIds.size,
-        unknown: unknownIds.size,
-      });
-    }
-
-    const unresolvedCount = failedIds.size + unknownIds.size + notStartedIds.size;
-    if (!transportFailed && jobReceivedDone && unresolvedCount === 0) {
-      setSessionBatchMode(false);
-      showToast(`已确认移除/不存在 ${successCount} 个会话`, sessionDeleteIcon);
-    } else if (!transportFailed && jobReceivedDone) {
-      syncSessionBatchBar();
-      syncSessionBatchRowStates();
-      try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
-      showToast(`已确认移除/不存在 ${successCount} 个，${failedIds.size + notStartedIds.size} 个可显式选择重试，${unknownIds.size} 个结果待核对。`, sessionDeleteIcon);
-    } else if (transportFailed) {
-      showToast("进度观察暂时中断；未把未收到回执的项目标为失败或未知，服务器任务仍可通过进度入口重新同步。", sessionDeleteIcon);
-    }
-    if (processedSoFar > 0 || jobReceivedDone) requestSessionListRefresh(false, true);
+    if (selectedSessionBatchIds.size === 0) setSessionBatchMode(false);
+    else notifyNativeSessionBatchState();
+    try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
+    notifyNativeSessionBatchState();
+    requestSessionListRefresh(false, true);
+    if (result.unknown.size) showToast("已确认删除 " + result.confirmed.size + " 个，" + result.unknown.size + " 个结果待核对；未重复发送删除请求。", sessionDeleteIcon);
+    else if (result.notDeleted.size) showToast("已删除 " + result.confirmed.size + " 个，" + result.notDeleted.size + " 个确定未删除或未执行，已保留选择。" + (rejectMessage ? " " + rejectMessage : ""), sessionDeleteIcon);
+    else showToast("已成功彻底删除 " + result.confirmed.size + " 个会话", sessionDeleteIcon);
+    return true;
   }
-
-  // 鼠标点击捕获监听：快捷激活批量模式与单选/连选
-  addManagedListener(document, "click", (event) => {
-    if (!isPluginEnabled("session-batch-actions")) return;
-    const target = event.target;
-    const row = target?.closest?.(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    if (!row) return;
-    if (Date.now() < batchTouchClickSuppressionUntil) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-      return;
-    }
-
-    const sessionId = row.getAttribute("data-pi-enh-session-id");
-    if (!sessionId) return;
-
-    // 1. 普通模式下，按住 Ctrl/Cmd 或 Shift 点击会话行：直接激活批量管理模式！
-    if (!isSessionBatchMode && (event.shiftKey || event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-      setSessionBatchMode(true);
-      toggleSessionBatchSelect(sessionId, true, false, row);
-      return;
-    }
-
-    // 2. 批量模式下：
-    if (isSessionBatchMode) {
-      // 排除更多菜单按钮等操作
-      if (target.closest(".pi-enh-session-overflow, .pi-enh-session-menu, [data-session-action]")) {
-        return;
-      }
-
-      const isDirectCheckbox = Boolean(
-        target.matches?.(".pi-enh-session-batch-checkbox") ||
-        target.classList?.contains("pi-enh-session-batch-checkbox")
-      );
-
-      if (isDirectCheckbox) {
-        // 直接 input 点击：不要 preventDefault，避免 browser canceled activation 回滚
-        // 保留 stopPropagation 阻止 native navigation
-        event.stopPropagation();
-        if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-
-        const targetChecked = Boolean(target.checked);
-        toggleSessionBatchSelect(sessionId, targetChecked, event.shiftKey, row);
-      } else {
-        // label / row 点击：照常 preventDefault 阻止二次 click 与原生导航
-        event.preventDefault();
-        event.stopPropagation();
-        if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-
-        const nextChecked = !selectedSessionBatchIds.has(sessionId);
-        toggleSessionBatchSelect(sessionId, nextChecked, event.shiftKey, row);
-      }
-    }
-  }, true);
-
-  // 鼠标拖拽划选支持 (Drag Select)
-  addManagedListener(document, "mousedown", (event) => {
-    if (!isSessionBatchMode || event.button !== 0) return;
-    const row = event.target?.closest?.(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    if (!row || event.target.closest(".pi-enh-session-overflow, .pi-enh-session-menu, [data-session-action]")) return;
-    const sessionId = row.getAttribute("data-pi-enh-session-id");
-    if (!sessionId) return;
-
-    isBatchDragging = true;
-    const checkbox = row.querySelector(".pi-enh-session-batch-checkbox");
-    if (event.target === checkbox) {
-      batchDragTargetState = !checkbox.checked;
-    } else {
-      batchDragTargetState = !selectedSessionBatchIds.has(sessionId);
-    }
-  }, true);
-
-  addManagedListener(document, "mouseover", (event) => {
-    if (!isSessionBatchMode || !isBatchDragging) return;
-    const row = event.target?.closest?.(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    if (!row) return;
-    const sessionId = row.getAttribute("data-pi-enh-session-id");
-    if (!sessionId) return;
-
-    // 状态无变化直接跳过，避免高频无谓重复渲染与全量扫描
-    const currentlySelected = selectedSessionBatchIds.has(sessionId);
-    if (currentlySelected === batchDragTargetState) {
-      return;
-    }
-
-    if (batchDragTargetState) {
-      selectedSessionBatchIds.add(sessionId);
-    } else {
-      selectedSessionBatchIds.delete(sessionId);
-    }
-    lastBatchClickedSessionId = sessionId;
-
-    withMutationGuard(() => {
-      updateSingleBatchRow(sessionId, batchDragTargetState, row);
-      syncSessionBatchBar();
-    });
-  }, true);
-
-  addManagedListener(window, "mouseup", () => {
-    isBatchDragging = false;
-  }, true);
-  // 移动端触摸滑选连续范围计算纯函数 (Pure Range Selection)
-  function computeBatchRangeSelection(snapshot, orderedIds, anchorId, currentId, targetChecked) {
-    const result = new Set(snapshot);
-    if (!anchorId || !currentId || !Array.isArray(orderedIds) || orderedIds.length === 0) {
-      return result;
-    }
-    const anchorIndex = orderedIds.indexOf(anchorId);
-    const currentIndex = orderedIds.indexOf(currentId);
-    if (anchorIndex === -1 || currentIndex === -1) {
-      return result;
-    }
-
-    const minIndex = Math.min(anchorIndex, currentIndex);
-    const maxIndex = Math.max(anchorIndex, currentIndex);
-
-    // 纯算法简化：仅 apply [minIndex, maxIndex] 区间，区间外 new Set(snapshot) 已恢复无需 loop 全列表
-    for (let i = minIndex; i <= maxIndex; i++) {
-      const id = orderedIds[i];
-      if (targetChecked) {
-        result.add(id);
-      } else {
-        result.delete(id);
-      }
-    }
-
-    return result;
-  }
-
-  // 获取当前工作区真实有序会话可选行集合 (按原生 sessionFamilies 真实加工渲染顺序，核对 family 与 children)
-  function getOrderedSessionBatchIds() {
-    let groups = null;
-    if (typeof window !== "undefined" && typeof window.__PI_ENH_GET_SESSION_GROUPS__ === "function") {
-      try {
-        const rawGroups = window.__PI_ENH_GET_SESSION_GROUPS__();
-        if (Array.isArray(rawGroups)) {
-          groups = rawGroups;
-        }
-      } catch (_) {}
-    }
-    if (!groups && Array.isArray(latestKnownSessionGroups) && latestKnownSessionGroups.length > 0) {
-      groups = latestKnownSessionGroups;
-    }
-
-    const domRows = (typeof document !== "undefined" && typeof document.querySelectorAll === "function")
-      ? document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]")
-      : [];
-    const domIds = new Set();
-    for (let i = 0; i < domRows.length; i++) {
-      const sid = domRows[i].getAttribute("data-pi-enh-session-id");
-      if (sid) domIds.add(sid);
-    }
-
-    const ids = [];
-    const seen = new Set();
-
-    if (Array.isArray(groups) && groups.length > 0) {
-      for (let i = 0; i < groups.length; i++) {
-        const family = groups[i];
-        const rootId = family?.root?.id;
-        if (rootId && !seen.has(rootId)) {
-          seen.add(rootId);
-          ids.push(rootId);
-        }
-
-        // 核对原生 session-list family 及 children (subagents)
-        const children = Array.isArray(family?.subagents)
-          ? family.subagents
-          : (Array.isArray(family?.children) ? family.children : []);
-        for (let j = 0; j < children.length; j++) {
-          const childId = children[j]?.id;
-          // 仅当子会话在 DOM 中实际存在（展开未折叠）时，才作为可选行紧跟 root 插入
-          if (childId && !seen.has(childId) && domIds.has(childId)) {
-            seen.add(childId);
-            ids.push(childId);
-          }
-        }
-      }
-    } else {
-      for (let i = 0; i < domRows.length; i++) {
-        const sid = domRows[i].getAttribute("data-pi-enh-session-id");
-        if (sid && !seen.has(sid)) {
-          seen.add(sid);
-          ids.push(sid);
-        }
-      }
-    }
-
-    return ids;
-  }
-
-  // 移动端触摸滑选支持 (Mobile Touch Drag / Swipe Select)
-  let isBatchTouchDragging = false;
-  let batchTouchTargetState = true;
-  let batchTouchAnchorId = null;
-  let batchTouchCurrentId = null;
-  let batchTouchSnapshot = null;
-  let batchTouchOrderedIds = null;
-  let batchTouchAutoScrollRaf = null;
-  let batchTouchClickSuppressionUntil = 0;
-  let batchTouchLastX = 0;
-  let batchTouchLastY = 0;
-  let lastBatchActiveWorkspace = null;
-
-  function stopBatchTouchAutoScroll() {
-    if (batchTouchAutoScrollRaf) {
-      cancelAnimationFrame(batchTouchAutoScrollRaf);
-      batchTouchAutoScrollRaf = null;
-    }
-  }
-
-  function cleanBatchTouchState(suppressClick = false) {
-    isBatchTouchDragging = false;
-    batchTouchAnchorId = null;
-    batchTouchCurrentId = null;
-    batchTouchSnapshot = null;
-    batchTouchOrderedIds = null;
-    stopBatchTouchAutoScroll();
-    if (suppressClick) {
-      batchTouchClickSuppressionUntil = Date.now() + 450;
-    }
-  }
-
-  function getBatchCurrentWorkspaceKey() {
-    if (typeof getCurrentProjectStatusKey === "function") {
-      try { return getCurrentProjectStatusKey(); } catch (_) {}
-    }
-    if (typeof window !== "undefined" && typeof window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__ === "function") {
-      try { return window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__(); } catch (_) {}
-    }
-    if (typeof document !== "undefined") {
-      const el = document.querySelector("[data-pi-enh-current-project]");
-      if (el) return el.getAttribute("data-pi-enh-current-project") || "";
-      const cwdEl = document.querySelector("[data-current-cwd]");
-      if (cwdEl) return cwdEl.getAttribute("data-current-cwd") || "";
-    }
-    return "";
-  }
-
-  function checkBatchWorkspaceChange() {
-    const currentKey = getBatchCurrentWorkspaceKey();
-    if (lastBatchActiveWorkspace !== null && lastBatchActiveWorkspace !== currentKey) {
-      cleanBatchTouchState(true);
-      selectedSessionBatchIds.clear();
-      lastBatchClickedSessionId = null;
-      isBatchDragging = false;
-    }
-    lastBatchActiveWorkspace = currentKey;
-  }
-
-  // 获取实际 overflow 滚动祖先（非盲猜 row.parent）
-  function getBatchScrollContainer(row) {
-    let el = row?.parentElement;
-    while (el && el !== document.body && el !== document.documentElement) {
-      try {
-        const style = window.getComputedStyle(el);
-        const overflowY = style.overflowY || style.overflow;
-        if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) {
-          return el;
-        }
-      } catch (_) {}
-      el = el.parentElement;
-    }
-    return document.querySelector(".scrollbar-subtle")
-      || document.querySelector(".sidebar-container div.overflow-y-auto")
-      || document.querySelector(".sessions-sidebar div.overflow-y-auto")
-      || null;
-  }
-
-  function updateBatchSelectionFromPoint(clientX, clientY) {
-    if (!isSessionBatchMode || !isBatchTouchDragging || !batchTouchOrderedIds || !batchTouchAnchorId) {
-      return;
-    }
-    const el = document.elementFromPoint(clientX, clientY);
-    const row = el?.closest?.(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    if (!row) return;
-
-    const sessionId = row.getAttribute("data-pi-enh-session-id");
-    if (!sessionId || sessionId === batchTouchCurrentId) return;
-
-    // anchor/current 必须属于当前项目过滤可见可选集合，不选入隐藏 archive/别项目/child 折叠
-    if (batchTouchOrderedIds.indexOf(sessionId) === -1) return;
-
-    batchTouchCurrentId = sessionId;
-    const nextSelected = computeBatchRangeSelection(
-      batchTouchSnapshot,
-      batchTouchOrderedIds,
-      batchTouchAnchorId,
-      sessionId,
-      batchTouchTargetState
-    );
-
-    const affectedIds = [];
-    for (let i = 0; i < batchTouchOrderedIds.length; i++) {
-      const id = batchTouchOrderedIds[i];
-      if (selectedSessionBatchIds.has(id) !== nextSelected.has(id)) {
-        affectedIds.push(id);
-      }
-    }
-
-    if (affectedIds.length > 0) {
-      selectedSessionBatchIds = nextSelected;
-      lastBatchClickedSessionId = sessionId;
-
-      withMutationGuard(() => {
-        for (let i = 0; i < affectedIds.length; i++) {
-          const id = affectedIds[i];
-          updateSingleBatchRow(id, selectedSessionBatchIds.has(id));
-        }
-        syncSessionBatchBar();
-      });
-
-      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-        try { navigator.vibrate(8); } catch (_) {}
-      }
-    }
-  }
-
-  function handleBatchTouchAutoScroll(scrollContainer) {
-    if (!scrollContainer || !isBatchTouchDragging) return;
-    const rect = scrollContainer.getBoundingClientRect();
-    const clientY = batchTouchLastY;
-    const threshold = 48;
-    const maxSpeed = 12;
-    let delta = 0;
-
-    if (clientY < rect.top + threshold) {
-      const ratio = Math.max(0, (rect.top + threshold - clientY) / threshold);
-      delta = -Math.round(ratio * maxSpeed);
-    } else if (clientY > rect.bottom - threshold) {
-      const ratio = Math.max(0, (clientY - (rect.bottom - threshold)) / threshold);
-      delta = Math.round(ratio * maxSpeed);
-    }
-
-    if (delta !== 0) {
-      scrollContainer.scrollTop += delta;
-      // 重新命中当前坐标并更新 range，手指不动也能持续补齐选区！
-      updateBatchSelectionFromPoint(batchTouchLastX, batchTouchLastY);
-
-      if (!batchTouchAutoScrollRaf) {
-        batchTouchAutoScrollRaf = requestAnimationFrame(() => {
-          batchTouchAutoScrollRaf = null;
-          if (isBatchTouchDragging) {
-            handleBatchTouchAutoScroll(scrollContainer);
-          }
-        });
-      }
-    } else {
-      stopBatchTouchAutoScroll();
-    }
-  }
-
-  addManagedListener(document, "touchstart", (event) => {
-    if (!isSessionBatchMode) return;
-    checkBatchWorkspaceChange();
-    // 多指安全检测：非单指手势不触发划选，若正在拖拽则安全清理并抑制 click
-    if (event.touches.length !== 1) {
-      if (isBatchTouchDragging) {
-        cleanBatchTouchState(true);
-      }
-      return;
-    }
-    const touch = event.touches[0];
-    const target = event.target;
-    if (!target) return;
-
-    const checkboxWrap = target.closest(".pi-enh-session-batch-checkbox-wrap");
-    const row = target.closest(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    if (!row || target.closest(".pi-enh-session-overflow, .pi-enh-session-menu, [data-session-action]")) return;
-
-    const sessionId = row.getAttribute("data-pi-enh-session-id");
-    if (!sessionId) return;
-
-    if (checkboxWrap) {
-      const orderedIds = getOrderedSessionBatchIds();
-      // anchor 必须属于当前项目过滤可见可选集合
-      if (orderedIds.indexOf(sessionId) === -1) return;
-
-      // 此手势由滑选处理器拥有；在改 checked 前取消浏览器的兼容鼠标/checkbox 激活。
-      // 仅拦截复选框起点，行内容仍可原生纵向滚动与点击。
-      if (event.cancelable) event.preventDefault();
-
-      isBatchTouchDragging = true;
-      batchTouchAnchorId = sessionId;
-      batchTouchCurrentId = sessionId;
-      batchTouchSnapshot = new Set(selectedSessionBatchIds);
-      batchTouchOrderedIds = orderedIds;
-      // 起始项反选逻辑：若原本已选中，则手势目标为反选 (false)；若原本未选中，则手势目标为选中 (true)
-      batchTouchTargetState = !batchTouchSnapshot.has(sessionId);
-      batchTouchLastX = touch.clientX;
-      batchTouchLastY = touch.clientY;
-
-      const nextSelected = computeBatchRangeSelection(
-        batchTouchSnapshot,
-        batchTouchOrderedIds,
-        sessionId,
-        sessionId,
-        batchTouchTargetState
-      );
-      selectedSessionBatchIds = nextSelected;
-      lastBatchClickedSessionId = sessionId;
-
-      withMutationGuard(() => {
-        updateSingleBatchRow(sessionId, batchTouchTargetState, row);
-        syncSessionBatchBar();
-      });
-
-      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-        try { navigator.vibrate(10); } catch (_) {}
-      }
-    }
-  }, { passive: false, capture: true });
-
-  addManagedListener(document, "touchmove", (event) => {
-    if (!isSessionBatchMode || !isBatchTouchDragging) return;
-    // 多指安全中止：多指操作时取消划选并完整清理，抑制后续 click 杜绝误操作
-    if (event.touches.length !== 1) {
-      cleanBatchTouchState(true);
-      return;
-    }
-    const touch = event.touches[0];
-    batchTouchLastX = touch.clientX;
-    batchTouchLastY = touch.clientY;
-
-    if (event.cancelable) {
-      event.preventDefault();
-    }
-
-    updateBatchSelectionFromPoint(touch.clientX, touch.clientY);
-
-    const el = document.elementFromPoint(touch.clientX, touch.clientY);
-    const row = el?.closest?.(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    const scrollContainer = getBatchScrollContainer(row);
-    handleBatchTouchAutoScroll(scrollContainer);
-  }, { passive: false, capture: true });
-
-  const endBatchTouch = () => {
-    if (isBatchTouchDragging) {
-      cleanBatchTouchState(true);
-      withMutationGuard(() => {
-        syncSessionBatchBar();
-      });
-    }
-  };
-
-  addManagedListener(window, "touchend", endBatchTouch, true);
-  addManagedListener(window, "touchcancel", endBatchTouch, true);
-
-
-  function restoreBatchDeleteJobPointer() {
-    if (batchDeleteJob || !isPluginEnabled("session-batch-actions")) return;
-    const pointer = readBatchDeleteJobPointer();
-    if (!pointer) return;
-    batchDeleteJob = {
-      ...pointer,
-      status: "running",
-      serverStatus: "running",
-      processed: 0,
-      lastSequence: 0,
-      connectionState: "connecting",
-      attachNeeded: true,
-      appliedDeletedIds: new Set(),
-      failedIds: [],
-      unknownIds: [],
-      notStartedIds: [],
-      done: false,
-      itemErrors: {},
-    };
-    syncBatchDeleteJobEntry();
-  }
-
-  addManagedListener(window, "online", () => {
-    if (!isPluginEnabled("session-batch-actions") || !batchDeleteJob || batchDeleteJob.done || batchDeleteInFlight || batchDeleteJob.connectionState === "not_found") return;
-    void executeBatchDeleteSessions(batchDeleteJob.ids, null, { resume: true, jobId: batchDeleteJob.id });
-  });
-
   function syncSessionBatchActions() {
-    checkBatchWorkspaceChange();
-    if (!isPluginEnabled("session-batch-actions")) {
-      stopBatchDeleteObserver();
-      if (batchDeleteModal) {
-        batchDeleteModal.remove();
-        batchDeleteModal = null;
-      }
-      removeBatchDeleteJobEntry();
-      if (isSessionBatchMode) setSessionBatchMode(false);
-      removeSessionBatchTrigger();
-      removeSessionBatchBar();
-      return;
-    }
-    syncSessionBatchTriggerButton();
-    restoreBatchDeleteJobPointer();
-    syncBatchDeleteJobEntry();
-    if (batchDeleteJob && batchDeleteJob.attachNeeded && !batchDeleteInFlight && !batchDeleteJob.done && batchDeleteJob.connectionState !== "not_found") {
-      void executeBatchDeleteSessions(batchDeleteJob.ids, null, { resume: true, jobId: batchDeleteJob.id });
-    }
-    if (isSessionBatchMode) {
-      syncSessionBatchBar();
-      syncSessionBatchRowStates();
-    }
+    if (!isPluginEnabled("session-batch-actions") && isSessionBatchMode) setSessionBatchMode(false);
+    notifyNativeSessionBatchState();
   }
 
   window.__PI_ENH_SET_SESSION_BATCH_MODE__ = setSessionBatchMode;
   window.__PI_ENH_IS_SESSION_BATCH_MODE__ = () => isSessionBatchMode;
+  window.__PI_ENH_IS_SESSION_BATCH_BUSY__ = () => batchDeleteInFlight;
   window.__PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__ = () => Array.from(selectedSessionBatchIds);
   window.__PI_ENH_TOGGLE_SESSION_BATCH_SELECT__ = toggleSessionBatchSelect;
   window.__PI_ENH_TOGGLE_SELECT_ALL_BATCH__ = toggleSelectAllBatch;
   window.__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__ = executeBatchDeleteSessions;
   window.__PI_ENH_SYNC_SESSION_BATCH_ACTIONS__ = syncSessionBatchActions;
-  window.__PI_ENH_COMPUTE_BATCH_RANGE_SELECTION__ = computeBatchRangeSelection;
-  window.__PI_ENH_GET_ORDERED_SESSION_BATCH_IDS__ = getOrderedSessionBatchIds;
+
+  // After a reload, consult durable jobs only; never resubmit their POST.
+  async function resumeBatchDeleteJobs() {
+    if (!isPluginEnabled("session-batch-actions")) return;
+    let pending;
+    try { pending = await listPendingBatchDeleteJobs(); }
+    catch (e) {
+      showToast("删除任务恢复记录无法核验；不会重新发送删除请求。", sessionDeleteIcon);
+      return;
+    }
+    for (const job of pending) {
+      if (batchDeleteInFlight) return;
+      setSessionBatchMode(true);
+      for (const id of job.unresolved) selectedSessionBatchIds.add(id);
+      notifyNativeSessionBatchState();
+      await executeBatchDeleteSessions(job.unresolved);
+    }
+  }
+  void resumeBatchDeleteJobs();
 
   function latestAssistantAwaitsUserReply() {
     const assistants = Array.from(document.querySelectorAll('div[data-message-role="assistant"]'));
@@ -9423,7 +6553,8 @@
   function consumeQuickReplyClick(event) {
     if (quickReplyPassthrough) return false;
     const button = event?.target?.closest?.("button");
-    if (!isNativeComposerLayoutButton(button) || button.closest?.('[data-pi-native-inline-suggestions="true"]')) return false;
+    if (button?.closest?.('[data-pi-native-quick-reply-owner="true"]')) return false;
+    if (!isNativeComposerLayoutButton(button)) return false;
     const stop = () => { event.preventDefault?.(); event.stopPropagation?.(); event.stopImmediatePropagation?.(); };
     if (quickReplySending && button === quickReplySendingButton) { stop(); return true; }
     if (!button?.hasAttribute(QUICK_REPLY_BUTTON_ATTR)) return false;
@@ -9505,13 +6636,8 @@
       removeQuickActionDoms();
       return;
     }
-
-    // Native inline suggestions own preview/acceptance; never rewrite their Send button.
-    if (textarea.closest?.('[data-pi-native-inline-suggestions="true"]')) {
-      restoreAllQuickReplyButtons(host);
-      removeQuickActionDoms();
-      return;
-    }
+    const nativeOwner = textarea.closest?.('[data-pi-native-quick-reply-owner="true"]');
+    if (nativeOwner) return;
 
     // 已选中的快捷动作复用原生发送按钮；没有已选动作时保留 ⚡ 菜单入口。
     host.querySelector(".pi-enh-quick-start-button")?.remove();
@@ -9669,347 +6795,4 @@
   // 聚焦只由明确的输入/新建动作触发；正文拖选造成的失焦应交给浏览器。
   window.__PI_ENH_FOCUS_COMPOSER__ = focusComposerEditable;
 
-
-  // ==========================================
-  // 手机端/输入框排队任务微型数字气泡与状态胶囊 (Mini Queue Badge & Status Capsule)
-  // 彻底满足：即使输入框上方队列面板被用户收起或在手机小屏幕下，打字前后都能直观感知当前队列任务数
-  // ==========================================
-  function syncComposerQueueBadge(count) {
-    const qCount = Math.max(0, Number(count) || 0);
-
-    // 1. 输入框底部工具栏微型排队胶囊（在模型标签或停止按钮旁）
-    const toolbar = document.querySelector(".chat-input-controls, [data-pi-native-composer-host] .flex.items-center.justify-between, .chat-input .flex.items-center");
-    if (toolbar) {
-      let capsule = toolbar.querySelector(".pi-enh-queue-status-capsule");
-      if (qCount > 0) {
-        if (!capsule) {
-          capsule = document.createElement("span");
-          capsule.className = "pi-enh-queue-status-capsule";
-          capsule.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:999px;background:rgba(99,102,241,0.15);border:1px solid rgba(99,102,241,0.38);color:#c7d2fe;font-size:11px;font-weight:600;line-height:1;margin-right:6px;cursor:pointer;";
-          capsule.addEventListener("click", () => {
-            const queuePanel = document.querySelector(".pi-enh-queue-panel");
-            if (queuePanel) {
-              queuePanel.hidden = false;
-              queuePanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
-            }
-          });
-          const rightGroup = toolbar.lastElementChild;
-          if (rightGroup) {
-            rightGroup.insertBefore(capsule, rightGroup.firstElementChild);
-          } else {
-            toolbar.appendChild(capsule);
-          }
-        }
-        capsule.innerHTML = `<span style="width:5px;height:5px;border-radius:50%;background:#818cf8;display:inline-block;"></span><span>排队 (${qCount})</span>`;
-        capsule.title = `当前队列中有 ${qCount} 个任务在排队等待执行；点击查看`;
-        capsule.style.display = "inline-flex";
-      } else if (capsule) {
-        capsule.remove();
-      }
-    }
-
-    // 4. 输入框 textarea placeholder 动态提示
-    const textarea = document.querySelector("textarea.chat-input-textarea, .chat-input textarea, textarea");
-    if (textarea && textarea.placeholder && (textarea.placeholder.includes("引导") || textarea.placeholder.includes("排队"))) {
-      const basePlaceholder = textarea.placeholder.replace(/\s*\([^\)]*排队[^\)]*\)/g, "").trim();
-      if (qCount > 0) {
-        textarea.placeholder = `${basePlaceholder} (排队 ${qCount})`;
-      } else {
-        textarea.placeholder = basePlaceholder;
-      }
-    }
-  }
-
-  // ==========================================
-  // 跨设备排队任务实时同步守护器 (Cross-Device Realtime Queue Watchdog)
-  // ==========================================
-  let queueSyncWatchdogTimer = null;
-  let lastKnownQueuedSignature = "";
-
-  async function checkServerQueueStatus(forceTrigger = false) {
-    const sid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    if (!sid || (typeof document !== "undefined" && document.visibilityState !== "visible")) return;
-
-    try {
-      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`, {
-        headers: { "Cache-Control": "no-cache" },
-        cache: "no-store"
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      const state = data?.state;
-      const q = state?.queuedMessages;
-
-      const steering = Array.isArray(q?.steering) ? q.steering : [];
-      const followUp = Array.isArray(q?.followUp) ? q.followUp : [];
-      const totalQueueCount = steering.length + followUp.length;
-
-      // 实时更新微型数字气泡与状态胶囊
-      syncComposerQueueBadge(totalQueueCount);
-
-      const sig = JSON.stringify([steering, followUp]);
-      if (sig !== lastKnownQueuedSignature || forceTrigger) {
-        lastKnownQueuedSignature = sig;
-      }
-
-      if (data?.running && !queueSyncWatchdogTimer) {
-        startQueueSyncWatchdog();
-      } else if (!data?.running && !steering.length && !followUp.length && queueSyncWatchdogTimer) {
-        stopQueueSyncWatchdog();
-      }
-    } catch (_) {}
-  }
-
-  function startQueueSyncWatchdog() {
-    stopQueueSyncWatchdog();
-    queueSyncWatchdogTimer = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void checkServerQueueStatus(false);
-      }
-    }, 2000);
-  }
-
-  function stopQueueSyncWatchdog() {
-    if (queueSyncWatchdogTimer) {
-      clearInterval(queueSyncWatchdogTimer);
-      queueSyncWatchdogTimer = null;
-    }
-  }
-
-  addManagedListener(document, "visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      void checkServerQueueStatus(true);
-    }
-  });
-  addManagedListener(window, "focus", () => {
-    void checkServerQueueStatus(true);
-  });
-  addManagedListener(window, "pageshow", () => {
-    void checkServerQueueStatus(true);
-  });
-  addManagedListener(window, "online", () => {
-    void checkServerQueueStatus(true);
-  });
-
-  // 页面首屏就绪后，立即主动探活一次排队状态并启动守护
-  if (typeof window !== "undefined") {
-    setTimeout(() => {
-      void checkServerQueueStatus(true);
-    }, 800);
-  }
-
-
-  // ==========================================
-  // 动态对齐“正在同步最新内容”胶囊位置到队列或输入框左上方
-  // 醒目半透明微光呈现，彻底告别顶部暗淡小字
-  // ==========================================
-  function injectSyncCapsuleStyles() {
-    if (typeof document === "undefined" || !document.head || document.getElementById("pi-enh-sync-capsule-style")) return;
-    const style = document.createElement("style");
-    style.id = "pi-enh-sync-capsule-style";
-    style.textContent = `
-      [data-session-sync-status="syncing"] {
-        position: fixed !important;
-        left: max(16px, env(safe-area-inset-left, 16px)) !important;
-        bottom: calc(var(--pi-enh-composer-height, 120px) + 24px) !important;
-        z-index: 55 !important;
-        display: inline-flex !important;
-        align-items: center !important;
-        gap: 8px !important;
-        width: auto !important;
-        min-width: 0 !important;
-        padding: 5px 13px 5px 10px !important;
-        border-radius: 999px !important;
-        background: rgba(17, 24, 39, 0.94) !important;
-        backdrop-filter: blur(12px) !important;
-        -webkit-backdrop-filter: blur(12px) !important;
-        border: 1px solid rgba(129, 140, 248, 0.55) !important;
-        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45), 0 0 12px rgba(99, 102, 241, 0.3) !important;
-        color: #e0e7ff !important;
-        font-size: 11.5px !important;
-        font-weight: 600 !important;
-        line-height: 1 !important;
-        pointer-events: none !important;
-        animation: pi-sync-pop 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
-      }
-      body:has(.pi-enh-queue-panel:not([hidden])) [data-session-sync-status="syncing"],
-      html:has(.pi-enh-queue-panel:not([hidden])) [data-session-sync-status="syncing"] {
-        bottom: calc(var(--pi-enh-composer-height, 120px) + 68px) !important;
-      }
-      @keyframes pi-sync-pop {
-        from { opacity: 0; transform: translateY(6px) scale(0.96); }
-        to { opacity: 1; transform: translateY(0) scale(1); }
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
-  function alignSyncingCapsule() {
-    if (typeof document === "undefined") return;
-    const capsule = document.querySelector('[data-session-sync-status="syncing"]');
-    if (!capsule) return;
-
-    injectSyncCapsuleStyles();
-
-    const queuePanel = document.querySelector('.pi-enh-queue-panel:not([hidden])');
-    const composer = document.querySelector('[data-pi-native-composer-host], .chat-input, form.chat-input');
-    const targetAnchor = queuePanel || composer;
-
-    if (targetAnchor) {
-      const rect = targetAnchor.getBoundingClientRect();
-      const bottomOffset = window.innerHeight - rect.top + 8;
-      capsule.style.setProperty("position", "fixed", "important");
-      capsule.style.setProperty("bottom", `${bottomOffset}px`, "important");
-      capsule.style.setProperty("left", `${Math.max(16, rect.left)}px`, "important");
-      capsule.style.setProperty("display", "inline-flex", "important");
-      capsule.style.setProperty("width", "auto", "important");
-      capsule.style.setProperty("border-radius", "999px", "important");
-      capsule.style.setProperty("background", "rgba(17, 24, 39, 0.94)", "important");
-      capsule.style.setProperty("border", "1px solid rgba(129, 140, 248, 0.55)", "important");
-      capsule.style.setProperty("box-shadow", "0 4px 18px rgba(0, 0, 0, 0.45), 0 0 12px rgba(99, 102, 241, 0.3)", "important");
-      capsule.style.setProperty("color", "#e0e7ff", "important");
-      capsule.style.setProperty("font-size", "11.5px", "important");
-      capsule.style.setProperty("font-weight", "600", "important");
-      capsule.style.setProperty("padding", "5px 13px 5px 10px", "important");
-      capsule.style.setProperty("z-index", "55", "important");
-    }
-  }
-
-  window.__PI_ENH_ALIGN_SYNC_CAPSULE__ = alignSyncingCapsule;
-
-  if (typeof window !== "undefined") {
-    injectSyncCapsuleStyles();
-    setInterval(alignSyncingCapsule, 200);
-    window.addEventListener("resize", alignSyncingCapsule, { passive: true });
-    window.addEventListener("scroll", alignSyncingCapsule, { passive: true, capture: true });
-  }
-
-
-  // ==========================================
-  // 模型错误自动恢复与网络消除看门狗 (Model Error Auto-Recovery Watchdog)
-  // 彻底解决：网络波动导致出现“暂时无法获取模型”红色警告后，网络恢复时必须手动刷新才能消除的缺陷
-  // ==========================================
-  let modelErrorHealingTimer = null;
-  let isHealingModelError = false;
-
-  async function checkAndHealModelError() {
-    if (typeof document === "undefined" || isHealingModelError) return;
-    
-    // 检查页面上是否存在模型错误横幅
-    const errorBanner = Array.from(document.querySelectorAll('.chat-composer-banner-stack > *, [data-pi-native-composer-host] *, .pi-test-model-error-banner')).find(el => {
-      const txt = el.textContent || "";
-      return txt.includes("暂时无法获取模型") || (txt.includes("模型错误") && txt.includes("稍后重试"));
-    });
-
-    if (!errorBanner) {
-      if (modelErrorHealingTimer) {
-        clearInterval(modelErrorHealingTimer);
-        modelErrorHealingTimer = null;
-      }
-      return;
-    }
-
-    // 给红色错误横幅增加轻量关闭按钮（如果尚未添加）
-    if (!errorBanner.querySelector(".pi-enh-model-error-dismiss")) {
-      const closeBtn = document.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.className = "pi-enh-model-error-dismiss";
-      closeBtn.innerHTML = "×";
-      closeBtn.style.cssText = "float:right;background:none;border:none;color:inherit;font-size:16px;cursor:pointer;opacity:0.7;padding:0 4px;line-height:1;";
-      closeBtn.title = "关闭警告";
-      closeBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        errorBanner.remove();
-        if (modelErrorHealingTimer) {
-          clearInterval(modelErrorHealingTimer);
-          modelErrorHealingTimer = null;
-        }
-      });
-      errorBanner.insertBefore(closeBtn, errorBanner.firstElementChild);
-    }
-
-    // 发现存在模型错误横幅，发起自愈探活
-    isHealingModelError = true;
-    try {
-      const sessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : "";
-      const engine = typeof getComposerExecutionEngineHint === "function" ? getComposerExecutionEngineHint(sessionId) : "pi";
-      const query = new URLSearchParams({ engine });
-      if (sessionId) query.set("sessionId", sessionId);
-
-      // 关键修复：显式附带有效的工作区 cwd，彻底解决因缺失 cwd 返回 403 无法自愈的问题
-      let cwd = "";
-      if (typeof getEffectiveComposerCwd === "function") {
-        try { cwd = await getEffectiveComposerCwd(); } catch (_) {}
-      }
-      if (!cwd && typeof window !== "undefined") {
-        const domCwd = document.querySelector("[data-current-cwd]")?.getAttribute("data-current-cwd");
-        if (domCwd) cwd = domCwd;
-      }
-      if (!cwd) cwd = "D:/Pi/work";
-      query.set("cwd", cwd);
-
-      const res = await fetch(`/api/models?${query}`, {
-        cache: "no-store",
-        signal: AbortSignal.timeout(5000)
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data && !data.modelError && (data.modelList?.length || Object.keys(data.models || {}).length)) {
-          // 网络已完全恢复且成功获取模型列表：平滑自动消除红色警告横幅！
-          errorBanner.style.transition = "opacity 0.25s ease, max-height 0.25s ease, margin 0.25s ease";
-          errorBanner.style.opacity = "0";
-          errorBanner.style.maxHeight = "0px";
-          errorBanner.style.margin = "0px";
-          errorBanner.style.overflow = "hidden";
-          setTimeout(() => {
-            errorBanner.remove();
-          }, 260);
-
-          // 停止探活定时器
-          if (modelErrorHealingTimer) {
-            clearInterval(modelErrorHealingTimer);
-            modelErrorHealingTimer = null;
-          }
-
-          showToast("网络已恢复，模型连接正常", null, 2500);
-        }
-      }
-    } catch (_) {
-      // 依然处于离线或弱网态，保留下次重试
-    } finally {
-      isHealingModelError = false;
-    }
-  }
-
-  function startModelErrorHealWatchdog() {
-    if (!modelErrorHealingTimer) {
-      modelErrorHealingTimer = setInterval(checkAndHealModelError, 3500);
-    }
-  }
-
-  addManagedListener(window, "online", () => {
-    void checkAndHealModelError();
-  });
-  addManagedListener(document, "visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      void checkAndHealModelError();
-    }
-  });
-  addManagedListener(window, "focus", () => {
-    void checkAndHealModelError();
-  });
-
-    if (typeof window !== "undefined") {
-    setInterval(() => {
-      const hasBanner = document.querySelector('.chat-composer-banner-stack, [data-pi-native-composer-host]');
-      if (hasBanner && !modelErrorHealingTimer) {
-        const txt = hasBanner.textContent || "";
-        if (txt.includes("暂时无法获取模型")) {
-          startModelErrorHealWatchdog();
-          void checkAndHealModelError();
-        }
-      }
-    }, 2500);
-  }
 

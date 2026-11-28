@@ -5,14 +5,18 @@ import json
 import logging
 import os
 import queue
+import re
 import secrets
 import socket
 import stat
 import struct
+import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from bridge.features.sessions.side_chat import SideChatError
+from bridge.features.sessions.store import StoreUnavailable
 
 
 _ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
@@ -21,6 +25,20 @@ _MAX_MESSAGE = 32 * 1024 * 1024
 _READ_POLL_SECONDS = 0.25
 _HANDSHAKE_TIMEOUT = 5
 _EVENT_STOP = object()
+
+
+def _reported_server_version(result, home):
+    # This is a bounded server self-report, not binary attestation. The v0.171
+    # initialize response formats its workspace build version into userAgent.
+    if not isinstance(result, dict) or home is None or result.get('codexHome') != str(home):
+        return None
+    if (result.get('platformFamily'), result.get('platformOs')) != ('unix', 'linux'):
+        return None
+    user_agent = result.get('userAgent')
+    if not isinstance(user_agent, str) or len(user_agent) > 1024:
+        return None
+    match = re.fullmatch(r'[A-Za-z0-9_. -]{1,80}/([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?: \([\x20-\x27\x2a-\x7e]{1,200}\)(?: [\x20-\x7e]{1,512})?)?', user_agent)
+    return match.group(1) if match else None
 
 
 def _accept_value(key):
@@ -56,6 +74,7 @@ class _Connection:
         self.counter = 0
         self.alive = True
         self.local_closing = False
+        self.reported_version = None
         self.reader = threading.Thread(target=owner._read_loop, args=(self,),
                                        name=f'codex-shared-ws-{generation}', daemon=True)
 
@@ -167,6 +186,61 @@ class SharedRuntime:
         with self._lock:
             return self._active is not None and self._active.alive
 
+    def reported_server_version(self):
+        """Current connection's self-report only; never reconnect to read it."""
+        with self._lock:
+            connection = self._active
+            return connection.reported_version if connection is not None and connection.alive else None
+
+    @contextmanager
+    def database_view(self, home):
+        """Pin the authenticated peer's root for its configured history database."""
+        try:
+            configured = Path(home)
+        except (TypeError, ValueError) as exc:
+            raise StoreUnavailable('无法验证共享 Codex 数据库目录') from exc
+        if (not sys.platform.startswith('linux') or not hasattr(os, 'O_PATH') or
+                not configured.is_absolute() or '..' in configured.parts or
+                self.home is None or configured != self.home):
+            raise StoreUnavailable('无法验证共享 Codex 数据库目录')
+        try:
+            self.start()
+        except SideChatError as exc:
+            raise StoreUnavailable('共享 Codex 运行时不可用') from exc
+        with self._lock:
+            connection = self._active
+        if connection is None:
+            raise StoreUnavailable('共享 Codex 运行时尚未连接')
+        procfd = rootfd = None
+        try:
+            with connection.lock:
+                if not connection.alive:
+                    raise StoreUnavailable('共享 Codex 运行时已断开')
+                credentials = connection.stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+                pid, uid, _gid = struct.unpack('3i', credentials)
+                if pid <= 0 or uid != os.getuid():
+                    raise StoreUnavailable('无法验证共享 Codex 数据库所有者')
+                procfd = os.open('/proc/' + str(pid), os.O_PATH | os.O_DIRECTORY)
+                rootfd = os.open('root', os.O_PATH | os.O_DIRECTORY, dir_fd=procfd)
+            with self._lock:
+                if self._active is not connection or self._generation != connection.generation:
+                    raise StoreUnavailable('共享 Codex 运行时已变化')
+            view = Path('/proc/self/fd') / str(rootfd) / configured.relative_to('/')
+            yield view, rootfd
+            with connection.lock:
+                if not connection.alive:
+                    raise StoreUnavailable('共享 Codex 运行时已断开')
+            with self._lock:
+                if self._active is not connection or self._generation != connection.generation:
+                    raise StoreUnavailable('共享 Codex 运行时已变化')
+        except OSError as exc:
+            raise StoreUnavailable('无法访问共享 Codex 数据库视图') from exc
+        finally:
+            if rootfd is not None:
+                os.close(rootfd)
+            if procfd is not None:
+                os.close(procfd)
+
     def _ensure_event_thread(self):
         if self._event_thread is None or not self._event_thread.is_alive():
             self._events = queue.Queue()
@@ -197,7 +271,13 @@ class SharedRuntime:
         if not hasattr(os, 'getuid'):
             raise SideChatError('无法验证 Codex 控制 socket 的本机用户')
         try:
-            canonical = Path(self.socket_path).resolve(strict=True)
+            # A shared PID namespace can expose the target socket through
+            # /proc/1/root; resolving that magic link in the sidecar's mount
+            # namespace produces a different, nonexistent path.
+            if self.socket_path.startswith('/proc/1/root/'):
+                canonical = Path(self.socket_path)
+            else:
+                canonical = Path(self.socket_path).resolve(strict=True)
             details = canonical.stat()
         except OSError as exc:
             raise SideChatError('找不到本机 Codex 控制 socket') from exc
@@ -305,11 +385,14 @@ class SharedRuntime:
                 self._last = connection
             connection.reader.start()
             try:
-                self._request_on(connection, 'initialize', {
+                response = self._request_on(connection, 'initialize', {
                     'clientInfo': {'name': 'pi_web_shared', 'version': '0.1'},
                     'capabilities': {'experimentalApi': True},
                 }, 30)
                 self._write_on(connection, {'method': 'initialized'})
+                with self._lock:
+                    if self._active is connection and connection.alive:
+                        connection.reported_version = _reported_server_version(response, self.home)
             except Exception:
                 self._disconnect(connection, notify=True)
                 raise

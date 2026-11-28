@@ -1,9 +1,33 @@
 """Project the title worker's status without changing native thread metadata."""
 import json
+import re
 import time
 from pathlib import Path
 
 PLACEHOLDERS = {'新聊天', '新对话', '未命名聊天', '未命名会话', 'new chat', 'new conversation'}
+
+
+def set_initial_title(backend, thread_id, message):
+    """Name a new placeholder thread from its first accepted user message."""
+    if not isinstance(message, str):
+        return False
+    text = message.strip()
+    if text.startswith('# Files mentioned by the user:'):
+        _, marker, text = text.partition('## My request:')
+        if not marker:
+            return False
+    if text.startswith(('# AGENTS.md instructions', '<environment_context>')):
+        return False
+    title = re.split(r'[。！？!?\r\n]|\.(?:\s|$)', text.strip(), maxsplit=1)[0]
+    title = re.sub(r'\s+', ' ', title).strip().lstrip('# ')
+    if not title:
+        return False
+    title = title if len(title) <= 40 else title[:39].rstrip() + '…'
+    thread = backend.request('thread/read', {'threadId': thread_id, 'includeTurns': False}, timeout=10).get('thread') or {}
+    if str(thread.get('name') or '').strip().casefold() not in PLACEHOLDERS:
+        return False
+    backend.request('thread/name/set', {'threadId': thread_id, 'name': title}, timeout=10)
+    return True
 
 
 def read_status(home):

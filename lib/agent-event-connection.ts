@@ -37,7 +37,7 @@ type Connection = {
 
 export interface AgentEventConnectionOptions {
   createSource(sessionId: string): AgentEventSourceLike;
-  onEvent(event: AgentEventLike): void;
+  onEvent(event: AgentEventLike, sessionId: string): void;
   shouldMaintain(sessionId: string): boolean;
   readinessTimeoutMs: number;
   reconnectDelayMs: number;
@@ -170,7 +170,7 @@ export class AgentEventConnection {
         this.fail(connection, new AgentEventConnectionError(event.retryable === true ? "closed" : "startup_error", message));
         return;
       }
-      this.options.onEvent(event);
+      this.options.onEvent(event, connection.sessionId);
     };
     source.onerror = () => {
       this.fail(connection, new AgentEventConnectionError("closed"));

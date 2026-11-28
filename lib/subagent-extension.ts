@@ -18,6 +18,8 @@ const HOST_SUBAGENT_EXTENSION_PATH = `<inline:${HOST_SUBAGENT_EXTENSION_NAME}>`;
 const SUBAGENT_TOOL_NAMES = new Set<string>(SUBAGENT_CONTROL_TOOL_NAMES);
 const LEGACY_SUBAGENT_PACKAGE_NAME = "pi-subagents";
 const TERMINAL_SUBAGENT_STATUSES = new Set<SubagentRunInfo["status"]>(["completed", "failed", "aborted", "interrupted"]);
+// Bound a single result query, not the lifetime of the child task.
+export const SUBAGENT_RESULT_WAIT_BUDGET_MS = 10_000;
 /**
  * The control tools are declared to the model and activated on registration like `direct` tools,
  * but pi never lets another tool call a `model-only` tool through `ctx.executeTool()`, so a
@@ -112,6 +114,35 @@ export function subagentToolDetails(run: SubagentRunInfo): SubagentToolDetails {
     ...(run.worktreeBranch ? { worktreeBranch: run.worktreeBranch } : {}),
     ...(run.worktreeCleanupError ? { worktreeCleanupError: run.worktreeCleanupError } : {}),
   };
+}
+
+/** Bound even an individual status lookup; a timed-out read never changes the child. */
+export async function getSubagentWithinBudget(
+  runtime: Pick<SubagentExtensionRuntime, "get">,
+  sessionId: string,
+  deadline: number,
+  signal?: AbortSignal,
+): Promise<{ kind: "result"; run: SubagentRunInfo | null } | { kind: "timeout" }> {
+  const remaining = deadline - performance.now();
+  if (signal?.aborted) throw new Error("Result wait aborted");
+  if (remaining <= 0) return { kind: "timeout" };
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      callback();
+    };
+    const onAbort = () => finish(() => reject(new Error("Result wait aborted")));
+    const timer = setTimeout(() => finish(() => resolve({ kind: "timeout" })), remaining);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve().then(() => runtime.get(sessionId)).then(
+      (run) => finish(() => resolve({ kind: "result", run })),
+      (error) => finish(() => reject(error)),
+    );
+  });
 }
 
 export function subagentFinalText(run: SubagentRunInfo): string {
@@ -258,12 +289,26 @@ export function createSubagentExtension(
         exposure: SUBAGENT_TOOL_EXPOSURE,
         parameters: Type.Object({
           agent_id: Type.String({ description: "Subagent session ID." }),
-          wait: Type.Optional(Type.Boolean({ description: "Wait until the subagent finishes." })),
+          wait: Type.Optional(Type.Boolean({ description: "Wait up to 10 seconds for completion; a running subagent continues after the query returns." })),
         }),
         async execute(_toolCallId, params, signal) {
-          let run = await runtime.get(params.agent_id);
+          const deadline = performance.now() + SUBAGENT_RESULT_WAIT_BUDGET_MS;
+          const lookupTimedOut = () => ({
+            content: [{ type: "text" as const, text: "Subagent status lookup timed out; its current state is unknown. The subagent was not stopped." }],
+            details: undefined,
+            isError: true,
+          });
+          const initial = await getSubagentWithinBudget(runtime, params.agent_id, deadline, signal);
+          if (initial.kind === "timeout") return lookupTimedOut();
+          let run = initial.run;
           if (!run) return { content: [{ type: "text", text: `Subagent not found: ${params.agent_id}` }], details: undefined, isError: true };
+          let waitBudgetElapsed = false;
           while (params.wait && (run.status === "queued" || run.status === "starting" || run.status === "running")) {
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) {
+              waitBudgetElapsed = true;
+              break;
+            }
             await new Promise<void>((resolve, reject) => {
               const onAbort = () => {
                 clearTimeout(timer);
@@ -272,18 +317,26 @@ export function createSubagentExtension(
               const timer = setTimeout(() => {
                 signal?.removeEventListener("abort", onAbort);
                 resolve();
-              }, 500);
+              }, Math.min(500, remaining));
               if (signal?.aborted) onAbort();
               else signal?.addEventListener("abort", onAbort, { once: true });
             });
-            run = await runtime.get(params.agent_id);
+            if (performance.now() >= deadline) {
+              waitBudgetElapsed = true;
+              break;
+            }
+            const lookup = await getSubagentWithinBudget(runtime, params.agent_id, deadline, signal);
+            if (lookup.kind === "timeout") return lookupTimedOut();
+            run = lookup.run;
             if (!run) return { content: [{ type: "text", text: `Subagent not found: ${params.agent_id}` }], details: undefined, isError: true };
           }
           // The parent now holds this result, so the background completion notification must not
           // deliver the same text again and wake a duplicate turn.
           if (run.runInBackground && TERMINAL_SUBAGENT_STATUSES.has(run.status)) runtime.markResultConsumed(run.sessionId);
           return {
-            content: [{ type: "text", text: subagentFinalText(run) }],
+            content: [{ type: "text", text: waitBudgetElapsed
+              ? `${subagentFinalText(run)} This query reached its wait limit; that is the last observed state and the subagent has not been stopped.`
+              : subagentFinalText(run) }],
             details: subagentToolDetails(run),
             ...(run.status === "failed" ? { isError: true } : {}),
           };

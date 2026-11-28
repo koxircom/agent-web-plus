@@ -46,6 +46,16 @@ export function userMessageKey(message: Partial<AgentMessage>): string {
   });
 }
 
+/** Pi prompt text is one exact text block (or a string); images retain their order. */
+export function piOriginalMatchesMessage(original: { message: string; images?: Array<{data: string; mimeType: string}>; composerRecoveryMemoryOnly?: boolean; composerRecovery?: {files: unknown[]} }, message: AgentMessage): boolean {
+  if (message.role !== "user" || original.composerRecoveryMemoryOnly || original.composerRecovery?.files.length) return false;
+  if (typeof message.content === "string") return original.message === message.content && !(original.images?.length);
+  if (!Array.isArray(message.content) || message.content.some(block => !block || (block.type !== "text" && block.type !== "image"))) return false;
+  const texts = message.content.filter(block => block.type === "text");
+  if (texts.length > 1 || (texts[0]?.text ?? "") !== original.message) return false;
+  return userMessageKey(message) === userMessageKey({role:"user", content:[{type:"text",text:original.message}, ...(original.images ?? []).map(image => ({type:"image",...image}))]} as AgentMessage);
+}
+
 interface UserMessageIdentity { requestId?: string; entryId?: string; sessionId?: string; awaitingHistory?: boolean; renderKey?: string }
 export interface LiveAssistantRunIdentity { sessionId: string; leafId: string | null; runId: number }
 interface LiveAssistantEntryIdentity extends LiveAssistantRunIdentity { entryId: string }
@@ -116,8 +126,18 @@ function uniqueUserEntries(messages: AgentMessage[]): AgentMessage[] {
   });
 }
 export function reconcileUserReceipt(messages: AgentMessage[], requestId: string, entryId: string): AgentMessage[] {
-  for (const message of messages) if (identities.get(message)?.requestId === requestId) {
-    bindUserMessageIdentity(message, { entryId });
+  // A contradictory mapping cannot establish which displayed entry is owned
+  // by this receipt. Preserve both rather than replacing existing identities.
+  for (const message of messages) {
+    const identity = identities.get(message);
+    if ((identity?.requestId === requestId && identity.entryId && identity.entryId !== entryId)
+      || (identity?.entryId === entryId && identity.requestId && identity.requestId !== requestId)) return messages;
+  }
+  for (const message of messages) {
+    const identity = identities.get(message);
+    if (identity?.requestId === requestId || identity?.entryId === entryId) {
+      bindUserMessageIdentity(message, { requestId, entryId });
+    }
   }
   const result = uniqueUserEntries(messages);
   return result.length === messages.length ? messages : result;
@@ -148,6 +168,7 @@ export interface OptimisticUserMessage {
   message: AgentMessage;
   precedingEntryIds: readonly string[];
   requestId?: string;
+  clientAttemptId?: string;
 }
 
 export function preservePendingUserMessage(
@@ -157,10 +178,21 @@ export function preservePendingUserMessage(
   if (!pending || pending.sessionId !== sessionId) return history;
   const previousIds = new Set(pending.precedingEntryIds);
   const key = userMessageKey(pending.message);
-  const confirmed = history.some((message, i) => message.role === "user" && (pending.requestId
-    ? identities.get(message)?.requestId === pending.requestId
+  const confirmedIndex = history.findIndex((message, i) => message.role === "user" && (pending.requestId
+    ? (identities.get(message)?.requestId === pending.requestId || sameIdentity(message, pending.message))
     : entryIds[i] && !previousIds.has(entryIds[i]) && userMessageKey(message) === key));
-  return confirmed ? history : [...history, pending.message];
+  if (confirmedIndex !== -1) {
+    // History may arrive before the delivery receipt. Transfer its native
+    // identity to the submission owner before dropping the preview, so a
+    // subsequent cached window without request mappings cannot resurrect it.
+    const confirmed = identities.get(history[confirmedIndex]);
+    bindUserMessageIdentity(pending.message, {
+      entryId: confirmed?.entryId ?? entryIds[confirmedIndex],
+      requestId: confirmed?.requestId,
+    });
+    return history;
+  }
+  return [...history, pending.message];
 }
 
 let nextRenderKey = 0;
@@ -175,6 +207,9 @@ export function userMessageRenderKey(message: AgentMessage): string | undefined 
 }
 export function userMessageRequestId(message: AgentMessage): string | undefined {
   return identities.get(message)?.requestId;
+}
+export function userMessageObservedIdentity(message: AgentMessage): Readonly<UserMessageIdentity> | undefined {
+  return message.role === "user" ? identities.get(message) : undefined;
 }
 /** Retain only live user handovers absent from the authoritative window.
  * Identity metadata stays on existing messages, outside certified history/cache.

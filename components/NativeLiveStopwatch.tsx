@@ -1,0 +1,87 @@
+"use client";
+
+import { useLayoutEffect, useState } from "react";
+import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
+
+export interface LiveTaskTiming {
+  taskId: string;
+  startedAt: number;
+  approximate?: boolean;
+}
+
+export function formatLiveTaskElapsed(startedAt: number, now: number): string {
+  const seconds = Math.max(0, (now - startedAt) / 1000);
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  if (seconds < 3600) {
+    const minutes = Math.floor(seconds / 60);
+    const remainder = Math.round(seconds % 60);
+    return `${minutes}分${remainder}秒`;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = Math.round(seconds % 60);
+  return remainder > 0
+    ? `${hours}小时${minutes}分${remainder}秒`
+    : `${hours}小时${minutes}分`;
+}
+
+export function getLiveStopwatchText(
+  enabled: boolean,
+  timing: LiveTaskTiming | null | undefined,
+  now: number,
+): string | null {
+  if (!enabled || !timing || !timing.taskId || !Number.isFinite(timing.startedAt)) return null;
+  const elapsed = formatLiveTaskElapsed(timing.startedAt, now);
+  return `⏱️ 运行中 ${timing.approximate ? "约" : ""}${elapsed}`;
+}
+
+export function startLiveStopwatchInterval(
+  enabled: boolean,
+  active: boolean,
+  onTick: () => void,
+): () => void {
+  if (!enabled || !active) return () => {};
+  const intervalId = setInterval(onTick, 400);
+  return () => clearInterval(intervalId);
+}
+
+export function NativeLiveStopwatch({
+  timing,
+  compactProgress = false,
+}: {
+  timing?: LiveTaskTiming | null;
+  compactProgress?: boolean;
+}) {
+  const enabled = useEnhancementPreference("live-stopwatch");
+  const [now, setNow] = useState(0);
+
+  useLayoutEffect(() => {
+    const active = Boolean(timing?.taskId && Number.isFinite(timing.startedAt));
+    if (!enabled || !active) return;
+    setNow(Date.now());
+    return startLiveStopwatchInterval(enabled, active, () => setNow(Date.now()));
+  }, [enabled, timing?.taskId, timing?.startedAt]);
+
+  const text = getLiveStopwatchText(enabled, timing, now);
+  if (!text) return null;
+
+  return (
+    <span
+      className="pi-native-live-timer"
+      data-pi-native-live-timer="true"
+      style={{
+        fontSize: 11,
+        color: "#38bdf8",
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 3,
+        whiteSpace: "nowrap",
+        flexShrink: 0,
+        fontWeight: 500,
+        marginTop: compactProgress ? 4 : 0,
+      }}
+    >
+      {text}
+    </span>
+  );
+}

@@ -16,8 +16,9 @@ export type ToolPublicCategoryKey =
 export function getToolPublicStatus(
   block: ToolCallContent,
   result?: ToolResultMessage,
+  options?: { settled?: boolean },
 ): ToolPublicStatus {
-  if (!result || result.inProgress) return "running";
+  if (!result || result.inProgress) return options?.settled ? "failure" : "running";
   if (result.isError || (isApplyPatchToolName(block.toolName) && applyPatchResultHasFailures(result.details))) {
     return "failure";
   }
@@ -92,8 +93,9 @@ export function includeToolInProcessSummary(
   block: ToolCallContent,
   result?: ToolResultMessage,
   messageTimestamp?: number,
+  options?: { settled?: boolean },
 ): void {
-  const status = getToolPublicStatus(block, result);
+  const status = getToolPublicStatus(block, result, options);
   const category = getToolPublicCategoryKey(block.toolName);
   summary[status]++;
   if (!summary.categories.includes(category)) summary.categories.push(category);

@@ -1,7 +1,8 @@
 /* Optional resources share one request and publish no UI ownership. */
 (function (root) {
   "use strict";
-  const assets = __PI_OPTIONAL_ASSET_MANIFEST__;
+  const assets = __PI_OPTIONAL_ASSET_MANIFEST_PLACEHOLDER__;
+  root.__PI_OPTIONAL_ASSET_MANIFEST__ = assets;
   const pending = new Map();
   // Hot reloads may change an optional asset while keeping the same window.
   // Reuse only an export stamped with this exact content-addressed path.
@@ -32,7 +33,10 @@
       script.async = true;
       script.dataset.piOptionalAsset = name;
       let timer;
+      let settled = false;
       const finish = error => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         script.onload = script.onerror = null;
         const value = error ? null : read(name, true);

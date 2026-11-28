@@ -14,6 +14,26 @@ test("first render uses the final queue structure for steering and follow-up",()
  assert.doesNotMatch(html,/pi-enh-queue-header|待处理|全部编辑/);
  assert.doesNotMatch(html,/>steer<|>follow-up<|pi-enh-native-queue-hidden/);
 });
+test("queue rows and the goal slot share one outer frame while the queue stays scrollable",()=>{
+ const html=renderToStaticMarkup(React.createElement(ComposerQueue,{sessionId:"fixture",queuedMessages:{steering:[],followUp:["排队任务"]},goalVisible:true}));
+ assert.match(html,/chat-composer-stack-frame/);
+ assert.match(html,/pi-enh-queue-list chat-composer-stack-list/);
+ assert.match(html,/data-pi-native-goal-row="true"/);
+ assert.match(html,/aria-label="排队消息和进行中的目标"/);
+ assert.ok(html.indexOf('class="chat-composer-stack-frame"') < html.indexOf("pi-enh-queue-list"));
+ assert.ok(html.indexOf("pi-enh-queue-list") < html.indexOf("data-pi-native-goal-row"),"goal slot follows the queue list");
+ const css=readFileSync(new URL("./ComposerQueue.css",import.meta.url),"utf8");
+ assert.match(css,/\.chat-composer-stack-frame[^}]*border: 1px solid/);
+ assert.match(css,/\.chat-composer-stack-frame[^}]*border-bottom: 0/);
+ assert.match(css,/\.chat-composer-stack-frame[^}]*border-radius: 14px 14px 0 0/);
+ assert.match(css,/\.chat-composer-stack-frame[^}]*margin-bottom: 0/);
+ assert.match(css,/\.chat-composer-stack-list[^}]*overflow-y: auto/);
+ assert.match(css,/data-has-queue="true"[^}]*\.chat-composer-goal-host:not\(:empty\)[^}]*border-top: 1px solid/);
+ assert.doesNotMatch(readFileSync(new URL("../app/composer.css",import.meta.url),"utf8"),/chat-composer-goal-host[^}]*border-top/);
+ const empty=renderToStaticMarkup(React.createElement(ComposerQueue,{sessionId:"fixture",queuedMessages:{steering:[],followUp:[]}}));
+ assert.doesNotMatch(empty,/chat-composer-stack-frame/);
+ assert.match(empty,/hidden=""/);
+});
 test("pending steering uses the same final row with its image preserved",()=>{
  const html=renderToStaticMarkup(React.createElement(ComposerQueue,{sessionId:"fixture",queuedMessages:{steering:[],followUp:[]},pending:{kind:"steering",text:"",images:[{data:"aW1n",mimeType:"image/png"}]}}));
  assert.match(html,/pi-enh-queue-row/);assert.match(html,/data:image\/png;base64,aW1n/);
@@ -57,7 +77,7 @@ test("shared queue density compresses whitespace while preserving text and contr
  const css=readFileSync(new URL("./ComposerQueue.css",import.meta.url),"utf8");
  const row=css.match(/\.pi-enh-queue-row \{[^}]*min-height:[^}]*\}/)?.[0];
  assert.match(row,/min-height: 35px/);assert.match(row,/padding: 2px 8px/);
- assert.match(css,/padding: 1px 6px 7px; margin-bottom: -7px/);
+ assert.match(css,/padding: 3px 6px; margin: 0; border: 0; border-radius: 0/);
  assert.match(css,/width: 28px; height: 28px/);assert.match(css,/font-size: 13px/);
  assert.match(css,/\.pi-enh-queue-row \{ gap: 4px; padding: 2px 6px; \}/);
  assert.doesNotMatch(css,/\[data-[^\]]*(?:codex|engine)|\.codex[^}]*queue/);

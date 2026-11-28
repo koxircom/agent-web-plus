@@ -1,3 +1,4 @@
+import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { NextResponse } from "next/server";
 import { deleteSessions } from "@/lib/session-delete";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
@@ -29,6 +30,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "每批需提供 1 至 100 个有效会话 ID" }, { status: 400 });
   }
 
+  for (const id of ids as string[]) {
+    if (id !== "codex" && !id.startsWith("codex:")) continue;
+    try { decodeCodexSessionId(id); }
+    catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }
+  }
+
   if (stream) {
     const readableStream = createBatchDeleteStream(ids, {
       signal: req.signal,
@@ -43,29 +50,42 @@ export async function POST(req: Request) {
     });
   }
 
-  try {
-    const hasCodex = ids.some((id) => isCodexSessionId(id));
-    if (!hasCodex) {
-      return NextResponse.json(await deleteSessions(ids, { origin: "api-batch" }));
+  const hasCodex = ids.some((id) => isCodexSessionId(id));
+  if (!hasCodex) {
+    try { return NextResponse.json(await deleteSessions(ids, { origin: "api-batch" })); }
+    catch (error) {
+      return NextResponse.json({ results: ids.map((id) => ({ id, ok: false, state: "failed", error: String(error) })), deletedSessionIds: [] });
     }
+  }
 
+  const dispatched = new Set<string>();
+  const observedResults = new Map<string, { id: string; ok: boolean; state: string; missing?: boolean; error?: string }>();
+  const observedDeleted = new Set<string>();
+  try {
     const { results, deletedSessionIds, auditWarning } = await executeBatchDelete(ids, {
       signal: req.signal,
       origin: "api-batch",
+      onFrame(frame) {
+        if (frame.type === "item-start") dispatched.add(frame.id);
+        if (frame.type === "result") {
+          observedResults.set(frame.result.id, frame.result);
+          frame.deletedSessionIds.forEach((id) => observedDeleted.add(id));
+        }
+      },
     });
 
     const resultsMap = new Map(results.map((r) => [r.id, r]));
-    const rows = ids.map((id) => resultsMap.get(id) || { id, ok: false, state: "failed", error: "未处理项" });
-
+    const rows = ids.map((id) => resultsMap.get(id) || { id, ok: false, state: "not_started", error: "未派发删除" });
     return NextResponse.json({
       results: rows,
       deletedSessionIds,
       ...(auditWarning ? { auditWarning } : {}),
     });
-  } catch (error) {
-    return NextResponse.json({
-      results: ids.map((id) => ({ id, ok: false, state: "failed", error: String(error) })),
-      deletedSessionIds: [],
-    });
+  } catch {
+    // Preserve confirmed facts and mark only dispatched unresolved IDs unknown.
+    const rows = ids.map((id) => observedResults.get(id) ?? (dispatched.has(id)
+      ? { id, ok: false, state: "unknown", error: "删除结果待核对；不会自动重试" }
+      : { id, ok: false, state: "not_started", error: "尚未派发删除" }));
+    return NextResponse.json({ results: rows, deletedSessionIds: [...observedDeleted] });
   }
 }

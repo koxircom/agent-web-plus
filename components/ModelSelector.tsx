@@ -99,9 +99,11 @@ export function ModelSelector({
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (target && !target.isConnected) return;
       if (
-        rootRef.current && !rootRef.current.contains(event.target as Node)
-        && panelRef.current && !panelRef.current.contains(event.target as Node)
+        rootRef.current && !rootRef.current.contains(target)
+        && panelRef.current && !panelRef.current.contains(target)
       ) {
         setOpen(false);
         setFilter("");
@@ -146,7 +148,8 @@ export function ModelSelector({
       triggerRef.current?.focus({ preventScroll: true });
     };
     const handleOutsideClick = (event: PointerEvent) => {
-      const target = event.target as Node | null;
+      const target = event.target instanceof Node ? event.target : null;
+      if (target && !target.isConnected) return;
       if (
         panelRef.current?.contains(target) ||
         triggerRef.current?.contains(target)
@@ -224,6 +227,7 @@ export function ModelSelector({
   return (
     <div
       ref={rootRef}
+      data-pi-native-model-selector="true"
       className={`model-selector is-${variant}${locked ? " is-disabled" : ""}`}
       style={{ position: "relative", width: variant === "field" || isMobile ? "100%" : undefined, minWidth: 0, flex: variant === "toolbar" && isMobile ? "1 1 auto" : undefined }}
     >
@@ -302,6 +306,7 @@ export function ModelSelector({
             ref={panelRef}
             className="pi-native-menu-motion"
             role="listbox"
+            data-pi-native-model-menu="true"
             aria-label={ariaLabel}
             style={{
               position: "fixed",

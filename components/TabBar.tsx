@@ -13,6 +13,7 @@ export interface Tab {
   closing?: boolean;
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   cwd?: string;
   initialDisplayMode?: FileViewerDisplayMode;
   /** PDF page requested by the link that opened this tab (`#page=N`). */

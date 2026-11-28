@@ -60,3 +60,19 @@
   .pi-native-ask-footer { padding: 4px 12px 6px; }
   .pi-native-ask-notes textarea, .pi-native-extension-host input, .pi-native-extension-host textarea { font-size: 16px; }
 }
+
+/* The same white grab bar as the composer; a larger invisible touch target. */
+.pi-interaction-resizable { position: relative; padding-top: 22px; min-width: 0; border: 1px solid var(--border); border-radius: 20px; background: var(--bg-panel); overflow: hidden; }
+.pi-interaction-resizer.chat-composer-resizer { top: 0; height: 28px; width: 80px; }
+.pi-interaction-resizer .chat-composer-resizer-line { opacity: .7; }
+.pi-interaction-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+.pi-interaction-content { max-height: 65dvh; overflow: auto; overscroll-behavior: contain; min-width: 0; }
+.pi-interaction-content[hidden] { display: none; }
+.pi-interaction-content .pi-native-ask-card { border: 0; border-radius: 0 0 20px 20px; }
+.pi-interaction-content[style*="height:"] > .pi-native-ask-host,
+.pi-interaction-content[style*="height:"] > .pi-native-extension-host { height: 100%; }
+.pi-interaction-content[style*="height:"] .pi-native-ask-card { height: 100%; max-height: 100%; }
+.pi-interaction-minimized { min-height: 32px; padding-top: 0; }
+.pi-interaction-minimized .pi-interaction-resizer { height: 32px; cursor: pointer; }
+
+.pi-interaction-content[style*="height:"] { --interaction-panel-height: 100%; }

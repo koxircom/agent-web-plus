@@ -1,3 +1,4 @@
+import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { NextResponse } from "next/server";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { generateSessionTitle } from "@/lib/session-title";
@@ -9,6 +10,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  if (id === "codex" || id.startsWith("codex:")) {
+    try { decodeCodexSessionId(id); }
+    catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }
+    return NextResponse.json({ error: "此 Codex 会话入口尚不支持该操作" }, { status: 501 });
+  }
 
   try {
     const filePath = await resolveSessionPath(id);

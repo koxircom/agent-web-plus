@@ -1,3 +1,4 @@
+import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { CodexBridgeError } from "@/lib/execution-engines/codex-bridge-client";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
@@ -112,12 +113,26 @@ const EMPTY_MODELS: ModelsData = {
 export async function GET(req: Request) {
   const query = new URL(req.url).searchParams;
   const sessionId = query.get("sessionId");
+  const rawConnectionId = query.get("connectionId");
+  if (rawConnectionId !== null && !rawConnectionId.trim()) return Response.json({ error: "connectionId 无效" }, { status: 400 });
+  const requestedConnectionId = rawConnectionId || undefined;
   let engine;
-  try { engine = resolveExecutionEngine(query.get("engine"), (await readExecutionEngineSettings()).defaultEngine, sessionId); }
+  let connectionId = requestedConnectionId;
+  try {
+    if (requestedConnectionId && query.get("engine") === "pi") throw new Error("connectionId 仅支持 Codex");
+    engine = resolveExecutionEngine(requestedConnectionId ? "codex" : query.get("engine"), (await readExecutionEngineSettings()).defaultEngine, sessionId);
+    if (sessionId && (sessionId.startsWith("codex:") || sessionId === "codex")) {
+      const source = decodeCodexSessionId(sessionId).connectionId;
+      if (requestedConnectionId && requestedConnectionId !== source) throw new Error("connectionId 与会话来源不匹配");
+      connectionId = source;
+    } else if (requestedConnectionId && sessionId) {
+      throw new Error("connectionId 与会话引擎不匹配");
+    }
+  }
   catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 }); }
   if (engine === "codex") {
     try {
-      return Response.json(await (await import("@/lib/execution-engines/codex-engine")).codexModels(query.get("cwd") || undefined));
+      return Response.json(await (await import("@/lib/execution-engines/codex-engine")).codexModels(query.get("cwd") || undefined, connectionId));
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : "暂时无法获取 Codex 模型，请稍后重试。" },
         { status: error instanceof CodexBridgeError ? error.status : 503 });

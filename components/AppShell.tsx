@@ -1,10 +1,13 @@
 "use client";
+import { waitForPromptSubmissionRestore, getPendingPromptSubmissions, subscribePendingPromptSubmissions } from "@/lib/prompt-submissions";
 
 import { useTabFavicon } from "@/hooks/useTabFavicon";
+import { useExclusiveMediaPlayback } from "@/hooks/useExclusiveMediaPlayback";
 import { formatBrowserTabTitle } from "@/lib/browser-tab-appearance";
 import { useBrowserTabTitle } from "@/hooks/useBrowserTabTitle";
 import {SessionUsageSummary} from "./SessionUsageSummary";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import dynamic from "next/dynamic";
 import { getNativeSidebarSwipeStartLimit, useMobileHorizontalSwipe } from "@/hooks/useMobileHorizontalSwipe";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { useSearchParams } from "next/navigation";
@@ -20,11 +23,8 @@ import { SettingsPanel } from "./SettingsPanel";
 import { SettingsShortcuts, resolveSettingsShortcutFocus } from "./SettingsShortcuts";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
-import { SystemPromptPanel } from "./SystemPromptPanel";
-import { ToolDefinitionsPanel } from "./ToolDefinitionsPanel";
 import { AgentSessionPanel } from "./AgentSessionPanel";
 import { CodexSubagentsPanel } from "./CodexSubagentsPanel";
-import { TerminalPanel } from "./TerminalPanel";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { useTheme } from "@/hooks/useTheme";
 import { BRAND_NAME } from "@/lib/branding";
@@ -32,7 +32,8 @@ import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile, useIsNarrowMobile } from "@/hooks/useIsMobile";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
-import { useTouchContactGuard } from "@/hooks/useTouchContactGuard";
+import { hasNativeTextSelection, isTouchCapableFilePanelEnvironment, useFilePanelActivation } from "@/hooks/useFilePanelActivation";
+import { readSessionFilePanelState, saveSessionFilePanelState } from "@/lib/file-panel-state";
 import { useAudio } from "@/hooks/useAudio";
 import { copyText } from "@/lib/clipboard";
 import { sendAgentCommand } from "@/lib/agent-client";
@@ -45,6 +46,7 @@ import {
 } from "@/lib/browser-notifications";
 import { setupPushSubscription } from "@/lib/push-client";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
+import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { replaceSessionUrl, newSessionUrl } from "@/lib/session-navigation";
 import { getInitialNavigation, withTabOpen, navigationEngine } from "@/lib/initial-navigation";
 import { clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
@@ -72,15 +74,59 @@ import type { McpErrorResponse, ProjectTrustStatus } from "@/lib/api-types";
 import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { FileViewerState } from "@/lib/file-viewer-state";
-import type { ToolEntry } from "@/lib/tool-presets";
 import { getSessionFamily } from "@/lib/session-family";
 import {
-  composeEnhancementWindowTitle,
-  registerEnhancementOpenSettings,
-} from "@/lib/enhancement-sidebar-bridge";
+  codexProjectCatalogMatchesConnection,
+  getCodexRegisteredProjects,
+  isCurrentCodexProjectCatalogGeneration,
+  type CodexProject,
+  type CodexProjectCatalogSnapshot,
+} from "@/lib/project-groups";
+import { registerEnhancementOpenSettings } from "@/lib/enhancement-sidebar-bridge";
 import { type SettingsSection } from "@/lib/settings-navigation";
 
+function TerminalPanelLoading() {
+  const { t } = useI18n();
+  return <div role="status" className="terminal-panel" style={{ alignItems: "center", justifyContent: "center" }}>{t("terminal.connecting")}</div>;
+}
+
+// Terminal and xterm are only needed after opening or restoring a terminal tab.
+const TerminalPanel = dynamic(() => import("./TerminalPanel").then((module) => module.TerminalPanel), {
+  ssr: false,
+  loading: TerminalPanelLoading,
+});
+
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
+
+function codexSessionConnectionId(sessionId?: string | null): string | null {
+  if (!sessionId?.startsWith("codex:")) return null;
+  try { return decodeCodexSessionId(sessionId).connectionId; } catch { return null; }
+}
+
+type CodexProjectCatalogState = CodexProjectCatalogSnapshot & {
+  projects: CodexProject[];
+};
+
+function resolveStartupCodexConnection(
+  sessionId: string | null,
+  queryConnection: string | null,
+  selectedConnection: string | null,
+  connections: Array<{ id?: unknown; enabled?: unknown }>,
+): { connectionId: string | null; error: string | null } {
+  const encoded = codexSessionConnectionId(sessionId);
+  const query = queryConnection?.trim() || null;
+  if (sessionId?.startsWith("codex:") && !encoded) return {connectionId:null,error:"Invalid session connection; link preserved."};
+  if (encoded && query && encoded !== query) return {connectionId:null,error:"Session and URL connection disagree; link preserved."};
+  const explicit = encoded ?? query;
+  if (explicit && explicit !== "legacy" && !connections.some(c => c.id === explicit && c.enabled === true)) {
+    return {connectionId:null,error:"Requested connection is unavailable; no default connection selected."};
+  }
+  return {connectionId:explicit ?? selectedConnection,error:null};
+}
+
+function connectionQuery(connectionId?: string | null): string {
+  return connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : "";
+}
 type AutoNameStatus =
   | { kind: "idle" }
   | { kind: "naming" }
@@ -97,8 +143,12 @@ function parkedNewSessionDraftKey(cwd: string): string {
 import type { SidebarBootstrap } from "@/lib/sidebar-bootstrap";
 
 export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
+  useExclusiveMediaPlayback();
   const searchParams = useSearchParams();
+  const initialConnectionHintRef = useRef(searchParams.get("connectionId"));
   const [initialNavigation, setInitialNavigation] = useState(() => getInitialNavigation(searchParams));
+  const initialNavigationRef = useRef(initialNavigation);
+  initialNavigationRef.current = initialNavigation;
   // Keep the system-theme subscription mounted for the lifetime of the app.
   useTheme();
   const { locale, t: translate } = useI18n();
@@ -120,7 +170,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   // also fire for tasks finishing in a non-active workspace whose ChatWindow
   // is not mounted. ChatWindow receives the audio callbacks as props.
   const { soundEnabled, onSoundToggle, playDoneSound, unlockAudio, soundEnabledRef } = useAudio();
-  useTouchContactGuard();
+  const filePanelActivation = useFilePanelActivation();
   const [explorerVisible, setExplorerVisible] = useState(false);
   useEffect(() => {
     setExplorerVisible(loadExplorerVisible());
@@ -157,7 +207,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
   const [localSessionSubmissions, setLocalSessionSubmissions] = useState<Record<string, SessionInfo>>({});
-  const localSessions = useMemo(() => Object.values(localSessionSubmissions), [localSessionSubmissions]);
+  const localSessions = useMemo(() => [...new Map(Object.values(localSessionSubmissions).map(row => [row.id, row])).values()], [localSessionSubmissions]);
   const handleSessionSubmissionChange = useCallback((key: string, session: SessionInfo | null) => {
     setLocalSessionSubmissions((current) => {
       if (!session && !current[key]) return current;
@@ -242,6 +292,24 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const shellRef = useRef<HTMLDivElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => !initialNavigation.sidebarCollapsed);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const panelSessionRef = useRef<string | null>(null);
+  const sessionPanelBinding = isEnhancementPluginEnabled("session-panel-binding");
+  useLayoutEffect(() => {
+    const id = selectedSession?.id;
+    if (!id || !sessionPanelBinding) { panelSessionRef.current = null; return; }
+    let storage: Storage;
+    try { storage = window.localStorage; } catch { return; }
+    if (panelSessionRef.current !== id) {
+      panelSessionRef.current = id;
+      // Restore only on an actual session transition, before paint. A touch
+      // surface never opens an old panel merely because a session was visited.
+      const open = !isTouchCapableFilePanelEnvironment() && !hasNativeTextSelection()
+        && readSessionFilePanelState(storage, id);
+      if (open !== rightPanelOpen) setRightPanelOpen(open);
+      return;
+    }
+    saveSessionFilePanelState(storage, id, rightPanelOpen);
+  }, [rightPanelOpen, selectedSession?.id, sessionPanelBinding]);
   const [rightPanelExpanded, setRightPanelExpanded] = useState(false);
   const rightPanelFullWidth = rightPanelOpen && rightPanelExpanded && !isMobile;
   useEffect(() => {
@@ -301,6 +369,19 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     storageKey: "pi-right-panel-width",
     widthRef: rightPanelWidthRef,
   });
+  const getDrawerSwipeThreshold = useCallback(() => {
+    const value = (window as unknown as { __PI_ENH_GET_PLUGIN_SETTING__?: (id: string, key: string) => unknown }).__PI_ENH_GET_PLUGIN_SETTING__?.("mobile-swipe-drawer", "swipeDistance");
+    return typeof value === "number" && value > 0 ? value : 30;
+  }, []);
+  useMobileHorizontalSwipe({
+    containerRef: rightPanelResizer.panelRef,
+    direction: "either",
+    allowWideTouch: true,
+    threshold: 30,
+    getThreshold: getDrawerSwipeThreshold,
+    shouldStart: () => rightPanelOpen && isEnhancementPluginEnabled("mobile-swipe-drawer"),
+    onSwipe: () => setRightPanelOpen(false),
+  });
   const reclampSidebarWidth = sidebarResizer.reclampWidth;
   const reclampRightPanelWidth = rightPanelResizer.reclampWidth;
   // On mobile the sidebar is an overlay drawer; hide it by default so the chat
@@ -322,15 +403,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     allowOnButtons: true,
     allowWideTouch: true,
     threshold: 30,
-    getThreshold: () => {
-      const value = (window as unknown as { __PI_ENH_GET_PLUGIN_SETTING__?: (id: string, key: string) => unknown }).__PI_ENH_GET_PLUGIN_SETTING__?.("mobile-swipe-drawer", "swipeDistance");
-      return typeof value === "number" && value > 0 ? value : 30;
-    },
-    shouldStart: (event) => !settingsSection && !rightPanelOpen && isEnhancementPluginEnabled("mobile-swipe-drawer")
+    getThreshold: getDrawerSwipeThreshold,
+    shouldStart: (event) => !settingsSection && !rightPanelOpen && !mobileNavigationOpen && isEnhancementPluginEnabled("mobile-swipe-drawer")
       && (sidebarOpen || event.touches[0].clientX <= getNativeSidebarSwipeStartLimit(window.innerWidth)),
     onSwipe: () => setSidebarOpen((open) => !open),
   });
   const chatInputRef = useRef<ChatInputHandle | null>(null);
+  const handleFocusComposer = useCallback(() => { chatInputRef.current?.focusEditable(); }, []);
   const [pendingQuotePrompt, setPendingQuotePrompt] = useState<{ sessionId: string; text: string } | null>(null);
   const topBarRef = useRef<HTMLDivElement>(null);
   const mobileToolbarRef = useRef<HTMLDivElement>(null);
@@ -350,28 +429,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
 
   const handleBranchLeafChange = useCallback((leafId: string | null) => {
     branchLeafChangeFnRef.current?.(leafId);
-  }, []);
-
-  const [systemPrompt, setSystemPrompt] = useState<string | null>(null);
-  const [systemTools, setSystemTools] = useState<ToolEntry[] | null>(null);
-  const [systemInfoLoading, setSystemInfoLoading] = useState(false);
-  const systemInfoLoaderRef = useRef<(() => Promise<void>) | null>(null);
-  const systemInfoLoadIdRef = useRef(0);
-  const systemBtnRef = useRef<HTMLButtonElement>(null);
-
-  const handleSystemPromptChange = useCallback((prompt: string | null) => {
-    setSystemPrompt(prompt);
-    setSystemInfoLoading(false);
-  }, []);
-
-  const handleSystemToolsChange = useCallback((tools: ToolEntry[] | null) => {
-    setSystemTools(tools);
-  }, []);
-
-  const handleSystemInfoLoaderChange = useCallback((loader: (() => Promise<void>) | null) => {
-    systemInfoLoadIdRef.current += 1;
-    systemInfoLoaderRef.current = loader;
-    setSystemInfoLoading(false);
   }, []);
 
   // Session stats (tokens + cost) — populated by ChatWindow, displayed in top bar
@@ -407,7 +464,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, []);
 
   // Single active panel — only one dropdown open at a time
-  const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "system" | "tools" | "session" | "codex-subagents" | null>(null);
+  const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "session" | "codex-subagents" | null>(null);
   const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
   useEffect(() => {
@@ -427,34 +484,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, [rightPanelFullWidth]);
 
   const toggleTopPanel = useCallback((
-    panel: "agents" | "branches" | "system" | "tools" | "session" | "codex-subagents",
+    panel: "agents" | "branches" | "session" | "codex-subagents",
     keepMobileToolbarOpen = false,
   ) => {
     if (isMobile) setSidebarOpen(false);
     setActiveTopPanel((cur) => cur === panel ? null : panel);
     if (isMobile && isNarrowMobile && keepMobileToolbarOpen) setMobileToolbarMoreOpen(true);
   }, [isMobile, isNarrowMobile]);
-
-  const handleSystemInfoToggle = useCallback((
-    panel: "system" | "tools",
-    keepMobileToolbarOpen = false,
-  ) => {
-    const opening = activeTopPanel !== panel;
-    toggleTopPanel(panel, keepMobileToolbarOpen);
-    if (!opening || systemInfoLoading) return;
-
-    const load = systemInfoLoaderRef.current;
-    if (!load) return;
-    const loadId = ++systemInfoLoadIdRef.current;
-    setSystemInfoLoading(true);
-    void load().catch((error) => {
-      console.error("Failed to load system information:", error);
-    }).finally(() => {
-      if (systemInfoLoadIdRef.current === loadId) {
-        setSystemInfoLoading(false);
-      }
-    });
-  }, [activeTopPanel, systemInfoLoading, toggleTopPanel]);
 
   const openSessionStatsPanel = useCallback(() => {
     if (isMobile) setSidebarOpen(false);
@@ -486,6 +522,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, []);
 
   const handleRightPanelToggle = useCallback(() => {
+    if (!rightPanelOpen && !filePanelActivation.consume()) return;
     if (isMobile) {
       setSidebarOpen(false);
       setActiveTopPanel(null);
@@ -493,7 +530,18 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       if (!rightPanelOpen) setMobileNavigationOpen(false);
     }
     setRightPanelOpen((open) => !open);
-  }, [isMobile, rightPanelOpen]);
+  }, [filePanelActivation, isMobile, rightPanelOpen]);
+
+  useEffect(() => {
+    if (!rightPanelOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("[aria-modal='true'], [data-pi-native-session-menu='true']")) return;
+      event.preventDefault();
+      setRightPanelOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [rightPanelOpen]);
 
   const handleMobileNavigationOpenChange = useCallback((open: boolean) => {
     const shouldOpen = isMobile && open && Boolean(selectedSession);
@@ -583,7 +631,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       setTerminalTabs(saved.tabs);
       if (saved.activeId) {
         setActiveFileTabId(saved.activeId);
-        setRightPanelOpen(saved.open);
+        setRightPanelOpen(saved.open && !isTouchCapableFilePanelEnvironment() && !hasNativeTextSelection());
       }
     } catch { /* storage is optional */ }
     setTerminalsRestored(true);
@@ -641,8 +689,11 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const [executionEngine, setExecutionEngine] = useState<"pi" | "codex">("pi");
   const [executionEngineReady, setExecutionEngineReady] = useState(false);
   const [codexEnabled, setCodexEnabled] = useState(false);
+  const [selectedCodexConnectionId, setSelectedCodexConnectionId] = useState<string | null>(null);
+  const [connectionRestoreError, setConnectionRestoreError] = useState<string | null>(null);
+  const selectedCodexConnectionIdRef = useRef<string | null>(null);
   const activeExecutionEngine = selectedSession ? (selectedSession.id.startsWith("codex:") ? "codex" : "pi") : executionEngine;
-  useTabFavicon(executionEngineReady ? activeExecutionEngine : navigationEngine(initialNavigation) ?? activeExecutionEngine);
+  useTabFavicon(executionEngineReady ? activeExecutionEngine : navigationEngine(initialNavigation) ?? activeExecutionEngine, activeCwd, selectedSession?.id ?? null);
   const piExecutionReady = executionEngineReady && activeExecutionEngine === "pi";
   const panelTabs: Tab[] = [...fileTabs, ...(piExecutionReady ? terminalTabs.map((tab) => ({
     id: tab.id,
@@ -654,6 +705,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const executionEngineRef = useRef<"pi" | "codex">("pi");
   const codexCwdRef = useRef<string | null>(null);
   const codexProjectsRef = useRef<string[]>([]);
+  const [codexProjectCatalog, setCodexProjectCatalog] = useState<CodexProjectCatalogState>({
+    connectionId: null,
+    generation: 0,
+    status: "idle",
+    projects: [],
+  });
+  const codexProjectCatalogGenerationRef = useRef(0);
   const initialCwdEngineRef = useRef<"pi" | "codex" | null>(null);
   const lastPiCwdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -661,6 +719,24 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, [activeExecutionEngine, activeCwd]);
   const executionEngineSwitchRef = useRef(0);
   const executionEngineInitControllerRef = useRef<AbortController | null>(null);
+  const beginCodexProjectCatalog = useCallback((connectionId: string | null) => {
+    const generation = ++codexProjectCatalogGenerationRef.current;
+    codexProjectsRef.current = [];
+    setCodexProjectCatalog({ connectionId, generation, status: "loading", projects: [] });
+    return generation;
+  }, []);
+  const finishCodexProjectCatalog = useCallback((
+    connectionId: string | null,
+    generation: number,
+    succeeded: boolean,
+    entries: readonly unknown[] = [],
+  ) => {
+    if (!isCurrentCodexProjectCatalogGeneration(generation, codexProjectCatalogGenerationRef.current)) return false;
+    const projects = succeeded ? getCodexRegisteredProjects(entries) : [];
+    codexProjectsRef.current = projects.map((project) => project.cwd);
+    setCodexProjectCatalog({ connectionId, generation, status: succeeded ? "ready" : "failed", projects });
+    return true;
+  }, []);
   useEffect(() => {
     if (executionEngineRef.current === "pi" && activeCwd && !selectedSessionIdRef.current?.startsWith("codex:")) {
       lastPiCwdRef.current = activeCwd;
@@ -679,11 +755,35 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const activeProjectKeyRef = useRef<string | null>(null);
   // True once the initial ?session= URL param has been resolved (or confirmed absent)
   const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
+  useEffect(() => {
+    let disposed=false;
+    const restore=()=>{
+      if(disposed)return;
+      const rows=getPendingPromptSubmissions().filter(row=>Number.isFinite(new Date(row.createdAt).getTime()) && row.sessionRecovery && row.sessionRecovery.executionEngine===(row.sessionId.startsWith("codex:")?"codex":"pi"));
+      const local:Record<string,SessionInfo>={};
+      for(const row of rows){const meta=row.sessionRecovery!;local["retained:"+row.sessionId]={id:row.sessionId,path:"",cwd:meta.cwd,name:"待核实的提交",created:new Date(row.createdAt).toISOString(),modified:new Date(row.createdAt).toISOString(),messageCount:0,firstMessage:row.message.slice(0,160),transient:true,submissionPending:true};}
+      setLocalSessionSubmissions(current=>({...Object.fromEntries(Object.entries(current).filter(([key])=>!key.startsWith("retained:"))),...local}));
+      const requested=new URLSearchParams(window.location.search).get("session");
+      const recovered=requested?local["retained:"+requested]:null;
+      if(recovered){setSelectedSession(current=>current??recovered);setInitialSessionRestored(true);}
+    };
+    const unsubscribe=subscribePendingPromptSubmissions(restore);
+    void waitForPromptSubmissionRestore().then(restore);
+    return()=>{disposed=true;unsubscribe();};
+  }, []);
+
   // sessionStorage is empty during SSR. Applying the tab's remembered session
   // in the useState initializer made the first client tree differ from the
   // server HTML (sidebar "select project" vs ""). Restore after mount instead.
   useLayoutEffect(() => {
-    const next = withTabOpen(initialNavigation, getTabOpen());
+    const navigationEntry = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    const isReload = navigationEntry?.type === "reload";
+    const next = withTabOpen(initialNavigation, getTabOpen(), { isReload });
+    // Record an explicitly opened composer before its asynchronous cwd check,
+    // so a subsequent reload does not resurrect the previous tab session.
+    if (!isReload && initialNavigation.requestedCwd && !initialNavigation.sessionId) {
+      setTabOpenNewSession(initialNavigation.requestedCwd, undefined, next.engine);
+    }
     if (next === initialNavigation) return;
     setInitialNavigation(next);
     if (next.sessionId) setInitialSessionRestored(false);
@@ -774,7 +874,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     void fetch("/api/cwd/validate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd: requestedCwd, engine }),
+      body: JSON.stringify({ cwd: requestedCwd, engine, ...(engine === "codex" && selectedCodexConnectionId && selectedCodexConnectionId !== "legacy" ? { connectionId: selectedCodexConnectionId } : {}) }),
       signal: controller.signal,
     })
       .then(async (response) => {
@@ -802,7 +902,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         activeNewSessionDraftKeyRef.current = `new:${draftId}:${data.cwd}`;
         setNewSessionCwd(data.cwd);
         setInitialCwdStatus("ready");
-        replaceSessionUrl(newSessionUrl(data.cwd, engine));
+        replaceSessionUrl(newSessionUrl(data.cwd, engine) + (engine === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""));
       })
       .catch((error: unknown) => {
         if (
@@ -820,7 +920,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       });
 
     return () => controller.abort();
-  }, [executionEngineReady, initialCwdRetryGeneration, initialNavigation, selectedSession]);
+  }, [executionEngineReady, initialCwdRetryGeneration, initialNavigation, selectedSession, selectedCodexConnectionId]);
 
   // Restore the workspace's last open session after switching to it. Called
   // from handleCwdChange once the outgoing context has been reset. The session
@@ -865,18 +965,21 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     // Fast path: the sidebar already delivered the catalogue — restore
     // without waiting on a fresh /api/sessions round trip.
     const engine = executionEngineRef.current;
-    const engineSessions = sessionCatalog.filter(session => (session.id.startsWith("codex:") ? "codex" : "pi") === engine);
+    const requestedSessionSource = initialSessionId ? codexSessionConnectionId(initialSessionId) : null;
+    const catalogConnectionId = requestedSessionSource ?? selectedCodexConnectionId ?? "legacy";
+    const engineSessions = sessionCatalog.filter(session => (session.id.startsWith("codex:") ? "codex" : "pi") === engine
+      && (engine !== "codex" || codexSessionConnectionId(session.id) === catalogConnectionId));
     if (engineSessions.length > 0) {
       adopt({ sessions: engineSessions });
       return;
     }
-    void fetch(`/api/sessions?engine=${engine}`)
+    void fetch(`/api/sessions?engine=${engine}${engine === "codex" ? connectionQuery(catalogConnectionId) : ""}`)
       .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionInfo[] }>) : null))
       .then(adopt)
       .catch(() => {
         // Network hiccup: keep the remembered session for a later retry.
       });
-  }, [sessionCatalog]);
+  }, [sessionCatalog, selectedCodexConnectionId, initialSessionId]);
 
   const handleCwdChange = useCallback((
     cwd: string | null,
@@ -899,14 +1002,23 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       suppressCwdBumpRef.current = false;
       return;
     }
+    // When the sidebar syncs selectedCwd to the session the user just selected
+    // (e.g. clicking a Codex worktree row or cross-project search result where
+    // projectKey formats differ), never tear down that selected session.
+    if (selectedSession !== null && selectedSession.cwd === cwd) {
+      return;
+    }
     // The server may hydrate a normalized key after a custom cwd is already
     // active. Updating identity for the exact same cwd is not a user switch.
     if (currentFreshCwd === cwd && currentProject !== newProject) return;
     // Existing sessions stay open when the worktree selector moves within the
     // same project. A fresh composer must remount when its effective cwd moves,
     // otherwise its already-created runtime would keep sending to the old cwd.
+    const sameCodexWorkspace = Boolean(
+      selectedSession?.codexWorkspaceKey && selectedSession.codexWorkspaceKey === newProject,
+    );
     if (
-      currentProject === newProject
+      (currentProject === newProject || sameCodexWorkspace)
       && (selectedSession !== null || currentFreshCwd === cwd)
     ) {
       return;
@@ -931,11 +1043,8 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
-    setSystemPrompt(null);
-    setSystemTools(null);
-    setSystemInfoLoading(false);
     setActiveTopPanel(null);
-    replaceSessionUrl(newSessionUrl(cwd, executionEngineRef.current));
+    replaceSessionUrl(newSessionUrl(cwd, executionEngineRef.current) + (executionEngineRef.current === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""));
     if (currentProject !== newProject) {
       // File tabs are keyed by absolute path, so tabs opened in the previous
       // project must not linger. Same-project worktree switches keep them.
@@ -983,6 +1092,9 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       const sameProject =
         workspaceKeyOf(selectedSession) === workspaceKeyOf(session);
       if (selectedSession.id === session.id && sameProject) {
+        // A resident session can outlive an address-bar change to a cwd link.
+        // Keep the current tab's deep link aligned even when the chat does not remount.
+        replaceSessionUrl(`?session=${encodeURIComponent(session.id)}`);
         setSessionRefreshKey((key) => key + 1);
         if (isMobile) setSidebarOpen(false);
         return;
@@ -995,9 +1107,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
     branchLeafChangeFnRef.current = null;
-    setSystemPrompt(null);
-    setSystemTools(null);
-    setSystemInfoLoading(false);
     setInitialSessionRestored(true);
     // On mobile, collapse the overlay drawer so the chat is revealed after pick.
     if (isMobile && !isRestore) setSidebarOpen(false);
@@ -1034,12 +1143,9 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
-    setSystemPrompt(null);
-    setSystemTools(null);
-    setSystemInfoLoading(false);
     setActiveTopPanel(null);
     if (isMobileRef.current) setSidebarOpen(false);
-    replaceSessionUrl(newSessionUrl(cwd, engine));
+    replaceSessionUrl(newSessionUrl(cwd, engine) + (engine === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""));
   }, [advanceNavigationIntent, invalidateWorkspaceRestore]);
 
   const applyExecutionEngine = useCallback((
@@ -1087,23 +1193,29 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       setBranchTree([]);
       setBranchActiveLeafId(null);
       setBranchSwitchLocked(false);
-      setSystemPrompt(null);
-      setSystemTools(null);
-      setSystemInfoLoading(false);
       setInitialSessionRestored(true);
       setActiveTopPanel(null);
-      replaceSessionUrl(`?engine=${engine}`);
+      replaceSessionUrl(`?engine=${engine}` + (engine === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""));
     }
     setRefreshKey((key) => key + 1);
   }, [advanceNavigationIntent, handleNewSession, invalidateWorkspaceRestore]);
 
   useEffect(() => {
     const handleExecutionEngineChange = (event: Event) => {
-      const detail = (event as CustomEvent<{ engine?: unknown; cwd?: unknown; projects?: Array<{ cwd: string }>; codexEnabled?: boolean }>).detail;
+      const detail = (event as CustomEvent<{ engine?: unknown; cwd?: unknown; projects?: unknown[]; codexEnabled?: boolean; connectionId?: unknown }>).detail;
       const engine = detail?.engine;
       if (engine !== "pi" && engine !== "codex") return;
+      if (typeof detail.connectionId === "string" || detail.connectionId === null) {
+        selectedCodexConnectionIdRef.current = detail.connectionId;
+        setSelectedCodexConnectionId(detail.connectionId);
+      }
       if (typeof detail.codexEnabled === "boolean") setCodexEnabled(detail.codexEnabled);
-      if (Array.isArray(detail.projects)) codexProjectsRef.current = detail.projects.map(p => p.cwd);
+      if (engine === "codex") {
+        const connectionId = typeof detail.connectionId === "string" || detail.connectionId === null
+          ? detail.connectionId : selectedCodexConnectionIdRef.current;
+        const catalogGeneration = beginCodexProjectCatalog(connectionId);
+        finishCodexProjectCatalog(connectionId, catalogGeneration, Array.isArray(detail.projects), detail.projects ?? []);
+      }
       executionEngineInitControllerRef.current?.abort();
       executionEngineInitControllerRef.current = null;
       executionEngineSwitchRef.current += 1;
@@ -1115,7 +1227,57 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
 
     window.addEventListener("pi-web:execution-engine-changed", handleExecutionEngineChange);
     return () => window.removeEventListener("pi-web:execution-engine-changed", handleExecutionEngineChange);
-  }, [applyExecutionEngine]);
+  }, [applyExecutionEngine, beginCodexProjectCatalog, finishCodexProjectCatalog]);
+
+  useEffect(() => {
+    const handleConnectionChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ connectionId?: unknown; legacyEnabled?: unknown }>).detail;
+      const nextId = typeof detail?.connectionId === "string" ? detail.connectionId : null;
+      selectedCodexConnectionIdRef.current = nextId;
+      setSelectedCodexConnectionId(nextId);
+      setCodexEnabled(nextId && nextId !== "legacy" ? true : detail?.legacyEnabled === true);
+      const shouldSwitchActiveCodex = executionEngineRef.current === "codex";
+
+      executionEngineInitControllerRef.current?.abort();
+      const controller = new AbortController();
+      executionEngineInitControllerRef.current = controller;
+      const generation = ++executionEngineSwitchRef.current;
+      const catalogGeneration = beginCodexProjectCatalog(nextId);
+      window.dispatchEvent(new CustomEvent("pi-web:codex-connection-status", {
+        detail: { connectionId: nextId, state: "checking" },
+      }));
+      void fetch("/api/execution-engines/check?catalog=0" + connectionQuery(nextId), {
+        method: "POST", cache: "no-store", signal: controller.signal,
+      }).then(async (response) => {
+        const result = await response.json().catch(() => null) as { connected?: unknown; projects?: unknown[]; error?: unknown } | null;
+        if (controller.signal.aborted || generation !== executionEngineSwitchRef.current) return;
+        const sourceProjects = response.ok && result?.connected === true && Array.isArray(result.projects) ? result.projects : [];
+        const projects = getCodexRegisteredProjects(sourceProjects);
+        const catalogReady = response.ok && result?.connected === true && Array.isArray(result.projects);
+        finishCodexProjectCatalog(nextId, catalogGeneration, catalogReady, sourceProjects);
+        const cwd = projects.some((project) => project.cwd === (activeCwdRef.current || ""))
+          ? activeCwdRef.current : projects[0]?.cwd ?? null;
+        const connected = catalogReady && Boolean(cwd);
+        window.dispatchEvent(new CustomEvent("pi-web:codex-connection-status", {
+          detail: {
+            connectionId: nextId,
+            state: connected ? "connected" : "failed",
+            error: connected ? undefined : typeof result?.error === "string" ? result.error : "执行端未提供可用工作区",
+          },
+        }));
+        if (shouldSwitchActiveCodex) applyExecutionEngine("codex", connected ? cwd : null, true, false);
+      }).catch((error: unknown) => {
+        if (controller.signal.aborted || generation !== executionEngineSwitchRef.current) return;
+        finishCodexProjectCatalog(nextId, catalogGeneration, false);
+        window.dispatchEvent(new CustomEvent("pi-web:codex-connection-status", {
+          detail: { connectionId: nextId, state: "failed", error: error instanceof Error ? error.message : "连接检测失败" },
+        }));
+        if (shouldSwitchActiveCodex) applyExecutionEngine("codex", null, true, false);
+      });
+    };
+    window.addEventListener("pi-web:codex-connection-changed", handleConnectionChange);
+    return () => window.removeEventListener("pi-web:codex-connection-changed", handleConnectionChange);
+  }, [applyExecutionEngine, beginCodexProjectCatalog, finishCodexProjectCatalog]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1123,8 +1285,10 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     const navigationIntent = navigationIntentRef.current;
     executionEngineInitControllerRef.current = controller;
     let savedEngine: "pi" | "codex" | null = null;
+    let codexCatalogGeneration: number | null = null;
+    let codexCatalogConnectionId: string | null = null;
     const shouldResetForStartup = () => (
-      !initialSessionIdRef.current && !initialNavigation.requestedCwd && navigationIntentRef.current === navigationIntent
+      !initialSessionIdRef.current && !initialNavigationRef.current.requestedCwd && navigationIntentRef.current === navigationIntent
     );
 
     void (async () => {
@@ -1132,19 +1296,49 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         const response = await fetch("/api/execution-engines", { cache: "no-store", signal: controller.signal });
         const settings = await response.json() as { defaultEngine?: unknown; codex?: { enabled?: unknown } };
         if (!response.ok || (settings.defaultEngine !== "pi" && settings.defaultEngine !== "codex")) return;
-        const navigation = withTabOpen(initialNavigation, getTabOpen());
-        savedEngine = navigationEngine(navigation) ?? settings.defaultEngine;
-        setCodexEnabled(settings.codex?.enabled === true);
+        const navigation = withTabOpen(initialNavigationRef.current, getTabOpen());
+        savedEngine = navigationEngine(navigation) ?? (initialConnectionHintRef.current ? "codex" : settings.defaultEngine);
+        const connectionsResponse = await fetch("/api/execution-engines/connections", { cache: "no-store", signal: controller.signal });
+        const connectionsData = await connectionsResponse.json().catch(() => null) as { registry?: { selectedConnectionId?: unknown; connections?: Array<{ id?: unknown; enabled?: unknown }> } } | null;
+        const selectedId = connectionsData?.registry?.selectedConnectionId;
+        if (!connectionsResponse.ok || (selectedId !== null && typeof selectedId !== "string") || !Array.isArray(connectionsData?.registry?.connections)) {
+          if (savedEngine === "pi") {
+            setCodexEnabled(settings.codex?.enabled === true);
+            applyExecutionEngine("pi", null, false);
+            return;
+          }
+          throw new Error("无法确认 Codex 连接选择");
+        }
+        const resolvedConnection = savedEngine === "codex"
+          ? resolveStartupCodexConnection(navigation.sessionId, initialConnectionHintRef.current, typeof selectedId === "string" ? selectedId : null, connectionsData.registry.connections)
+          : {connectionId:typeof selectedId === "string" ? selectedId : null,error:null};
+        if (controller.signal.aborted || generation !== executionEngineSwitchRef.current) return;
+        if (resolvedConnection.error) {
+          setConnectionRestoreError(resolvedConnection.error);
+          setExecutionEngineReady(false);
+          return;
+        }
+        setConnectionRestoreError(null);
+        const selectedConnectionId = resolvedConnection.connectionId;
+        selectedCodexConnectionIdRef.current = selectedConnectionId;
+        setSelectedCodexConnectionId(selectedConnectionId);
+        if (savedEngine === "codex") {
+          codexCatalogConnectionId = selectedConnectionId;
+          codexCatalogGeneration = beginCodexProjectCatalog(selectedConnectionId);
+        }
+        const selectedConnectionEnabled = connectionsData.registry.connections.some((connection) => connection.id === selectedConnectionId && connection.enabled === true);
+        const codexAvailable = settings.codex?.enabled === true || selectedConnectionEnabled;
+        setCodexEnabled(codexAvailable);
         if (controller.signal.aborted || generation !== executionEngineSwitchRef.current) return;
 
         // Migrate a legacy cwd-only link only when its default host rejects
         // the directory and the other configured host positively validates it.
         // Identical paths on both hosts keep the default; paths alone are not
         // engine identities. New links and matching tab memory skip this probe.
-        if (navigation.requestedCwd && !navigationEngine(navigation) && settings.codex?.enabled === true) {
+        if (navigation.requestedCwd && !navigationEngine(navigation) && codexAvailable) {
           const validateHost = (engine: "pi" | "codex") => fetch("/api/cwd/validate", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cwd: navigation.requestedCwd, engine }), signal: controller.signal,
+            body: JSON.stringify({ cwd: navigation.requestedCwd, engine, ...(engine === "codex" && selectedConnectionId && selectedConnectionId !== "legacy" ? { connectionId: selectedConnectionId } : {}) }), signal: controller.signal,
           });
           const preferred = await validateHost(savedEngine).catch(() => null);
           if (preferred?.status === 400) {
@@ -1164,24 +1358,29 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         // Confirm the engine before probing so the sidebar drops any bootstrap
         // or local catalogue rows belonging to the other engine immediately.
         applyExecutionEngine("codex", null, false, false);
-        if (settings.codex?.enabled !== true) {
+        if (!codexAvailable) {
+          if (codexCatalogGeneration !== null) finishCodexProjectCatalog(codexCatalogConnectionId, codexCatalogGeneration, false);
           applyExecutionEngine("codex", null, shouldResetForStartup(), false);
           return;
         }
 
-        const checkResponse = await fetch("/api/execution-engines/check?catalog=0", {
+        const checkResponse = await fetch("/api/execution-engines/check?catalog=0" + connectionQuery(selectedConnectionId), {
           method: "POST",
           cache: "no-store",
           signal: controller.signal,
         });
         const result = await checkResponse.json() as {
           connected?: unknown;
-          projects?: Array<{ cwd?: unknown }>;
+          projects?: unknown[];
         };
         if (controller.signal.aborted || generation !== executionEngineSwitchRef.current) return;
-        codexProjectsRef.current = (result.projects || []).map(p => p.cwd).filter((p): p is string => typeof p === "string" && Boolean(p));
-        const firstProjectCwd = codexProjectsRef.current.includes(initialNavigation.requestedCwd || "")
-          ? initialNavigation.requestedCwd : codexProjectsRef.current[0];
+        const projects = getCodexRegisteredProjects(result.projects ?? []);
+        const catalogReady = checkResponse.ok && result.connected === true && Array.isArray(result.projects);
+        if (codexCatalogGeneration !== null) {
+          finishCodexProjectCatalog(codexCatalogConnectionId, codexCatalogGeneration, catalogReady, result.projects ?? []);
+        }
+        const firstProjectCwd = projects.some((project) => project.cwd === (initialNavigation.requestedCwd || ""))
+          ? initialNavigation.requestedCwd : projects[0]?.cwd;
         const cwd = checkResponse.ok && result.connected === true
           && typeof firstProjectCwd === "string" && firstProjectCwd
           ? firstProjectCwd
@@ -1193,6 +1392,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         // Keep Codex as the default after a failed Bridge check, and never fall
         // back to a Pi/local cwd for a Codex draft.
         if (!controller.signal.aborted && generation === executionEngineSwitchRef.current && savedEngine === "codex") {
+          if (codexCatalogGeneration !== null) finishCodexProjectCatalog(codexCatalogConnectionId, codexCatalogGeneration, false);
           applyExecutionEngine("codex", null, shouldResetForStartup(), false);
         }
       }
@@ -1203,7 +1403,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       if (executionEngineInitControllerRef.current === controller) executionEngineInitControllerRef.current = null;
       if (generation === executionEngineSwitchRef.current) executionEngineSwitchRef.current += 1;
     };
-  }, [applyExecutionEngine]);
+  }, [applyExecutionEngine, beginCodexProjectCatalog, finishCodexProjectCatalog]);
 
   const switchExecutionEngine = useCallback(async (engine: "pi" | "codex") => {
     // Keep the existing draft/navigation until configuration has been saved.
@@ -1216,19 +1416,28 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     const saved = await response.json();
     if (!response.ok) throw new Error(saved.error || "切换 Agent 失败");
     if (generation !== executionEngineSwitchRef.current) return;
-    setCodexEnabled(saved.codex?.enabled === true);
+    setCodexEnabled(saved.codex?.enabled === true || Boolean(selectedCodexConnectionIdRef.current && selectedCodexConnectionIdRef.current !== "legacy"));
     let cwd: string | null = null;
     if (engine === "codex") {
-      const check = await fetch("/api/execution-engines/check?catalog=0", { method: "POST", cache: "no-store" });
-      const result = await check.json();
-      if (generation !== executionEngineSwitchRef.current) return;
-      codexProjectsRef.current = (result.projects || []).map((p: { cwd: string }) => p.cwd);
-      cwd = codexProjectsRef.current.includes(codexCwdRef.current || "")
-        ? codexCwdRef.current : codexProjectsRef.current[0] || null;
+      const connectionId = selectedCodexConnectionIdRef.current;
+      const catalogGeneration = beginCodexProjectCatalog(connectionId);
+      try {
+        const check = await fetch("/api/execution-engines/check?catalog=0" + connectionQuery(connectionId), { method: "POST", cache: "no-store" });
+        const result = await check.json() as { connected?: unknown; projects?: unknown[] };
+        if (generation !== executionEngineSwitchRef.current) return;
+        const projects = getCodexRegisteredProjects(result.projects ?? []);
+        const catalogReady = check.ok && result.connected === true && Array.isArray(result.projects);
+        finishCodexProjectCatalog(connectionId, catalogGeneration, catalogReady, result.projects ?? []);
+        cwd = projects.some((project) => project.cwd === (codexCwdRef.current || ""))
+          ? codexCwdRef.current : projects[0]?.cwd ?? null;
+      } catch (error) {
+        if (generation === executionEngineSwitchRef.current) finishCodexProjectCatalog(connectionId, catalogGeneration, false);
+        throw error;
+      }
     }
     if (generation !== executionEngineSwitchRef.current) return;
     applyExecutionEngine(engine, cwd, true);
-  }, [applyExecutionEngine]);
+  }, [applyExecutionEngine, beginCodexProjectCatalog, finishCodexProjectCatalog]);
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
@@ -1488,11 +1697,14 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       setBranchTree([]);
       setBranchActiveLeafId(null);
       setBranchSwitchLocked(false);
-      setSystemPrompt(null);
-      setSystemTools(null);
-      setSystemInfoLoading(false);
       setActiveTopPanel(null);
-      replaceSessionUrl(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"));
+      if (sessionId.startsWith("codex:")) {
+        const deletedConnectionId = codexSessionConnectionId(sessionId);
+        const destination = cwd ? newSessionUrl(cwd, "codex") : "?engine=codex";
+        replaceSessionUrl(destination + connectionQuery(deletedConnectionId));
+      } else {
+        replaceSessionUrl(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"));
+      }
     }
   }, [invalidateWorkspaceRestore, selectedSession]);
 
@@ -1504,10 +1716,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       modeHint?: "diff";
       page?: number;
       executionEngine?: "pi" | "codex";
+      connectionId?: string | null;
       cwd?: string;
     },
   ) => {
+    if (!filePanelActivation.consume()) return false;
     const sourceSessionId = options?.sourceSessionId;
+    const connectionId = options?.connectionId;
     const modeHint = options?.modeHint;
     const page = options?.page;
     const engine = resolveExecutionEngine(
@@ -1516,7 +1731,8 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       sourceSessionId,
     );
     const cwd = options?.cwd ?? activeCwd ?? undefined;
-    const tabId = `file:${engine}:${filePath}`;
+    const sourceKey = connectionId && connectionId !== "legacy" ? connectionId : sourceSessionId ?? "legacy";
+    const tabId = `file:${engine}:${sourceKey}:${filePath}`;
     setFileTabs((prev) => openFileTab(prev, {
       fileName,
       filePath,
@@ -1524,33 +1740,55 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       page,
       sourceSessionId,
       executionEngine: engine,
+      connectionId,
       cwd,
       tabId,
     }));
     setActiveFileTabId(tabId);
     setRightPanelOpen(true);
-    // On mobile the file panel is full-screen; close the drawer so it shows.
-    if (isMobile) setSidebarOpen(false);
-  }, [activeCwd, activeExecutionEngine, isMobile]);
+    if (isMobile) {
+      setSidebarOpen(false); setMobileNavigationOpen(false);
+      setActiveTopPanel(null); setMobileToolbarMoreOpen(false);
+    }
+    return true;
+  }, [activeCwd, activeExecutionEngine, filePanelActivation, isMobile]);
+
+  useEffect(() => {
+    const target = window as unknown as { __PI_WEB_NATIVE_PANELS__?: unknown };
+    const bridge = {
+      isOpen: () => rightPanelOpen,
+      close: () => { setRightPanelOpen(false); return true; },
+      openFile: (...[filePath, fileName, options]: Parameters<typeof handleOpenFile>) => handleOpenFile(filePath, fileName, { sourceSessionId: selectedSession?.id ?? null, ...options }),
+      authorizeFileAction: filePanelActivation.consume,
+      isSidebarOpen: () => sidebarOpen,
+      closeSidebar: () => { setSidebarOpen(false); return true; },
+    };
+    target.__PI_WEB_NATIVE_PANELS__ = bridge;
+    return () => { if (target.__PI_WEB_NATIVE_PANELS__ === bridge) delete target.__PI_WEB_NATIVE_PANELS__; };
+  }, [filePanelActivation, handleOpenFile, rightPanelOpen, selectedSession?.id, sidebarOpen]);
 
   const handleOpenLinkedFile = useCallback((filePath: string, page?: number) => {
     handleOpenFile(filePath, getFileName(filePath), {
       sourceSessionId: selectedSession?.id ?? null,
       executionEngine: activeExecutionEngine,
+      connectionId: selectedSession?.id ? codexSessionConnectionId(selectedSession.id) : selectedCodexConnectionId,
       cwd: activeCwd ?? undefined,
       page,
     });
-  }, [activeCwd, activeExecutionEngine, handleOpenFile, selectedSession?.id]);
+  }, [activeCwd, activeExecutionEngine, handleOpenFile, selectedCodexConnectionId, selectedSession?.id]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
-    if (!piExecutionReady) return;
+    if (!piExecutionReady || !filePanelActivation.consume()) return;
     const existing = terminalTabs.find((tab) => tab.cwd === cwd);
     const tab = existing ?? newTerminalTab(cwd);
     if (!existing) setTerminalTabs((tabs) => [...tabs, tab]);
     setActiveFileTabId(tab.id);
     setRightPanelOpen(true);
-    if (isMobile) setSidebarOpen(false);
-  }, [piExecutionReady, terminalTabs, isMobile]);
+    if (isMobile) {
+      setSidebarOpen(false); setMobileNavigationOpen(false);
+      setActiveTopPanel(null); setMobileToolbarMoreOpen(false);
+    }
+  }, [filePanelActivation, piExecutionReady, terminalTabs, isMobile]);
 
   const handleTerminalClosed = (tab: TerminalTab) => {
     const replacement = tab.closing === "restart" ? newTerminalTab(tab.cwd) : null;
@@ -1577,15 +1815,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     });
   }, [fileTabs, terminalTabs]);
 
-  const handleViewFullHistory = useCallback(() => {
-    if (!piExecutionReady || !selectedSession) return;
-    window.open(
-      `/api/sessions/${encodeURIComponent(selectedSession.id)}/export?inline=1`,
-      "_blank",
-      "noopener,noreferrer",
-    );
-  }, [piExecutionReady, selectedSession]);
-
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
   const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
   const newSessionDraftKey = selectedSession === null && effectiveNewSessionCwd
@@ -1594,7 +1823,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   useLayoutEffect(() => {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
   }, [newSessionDraftKey]);
-  const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+  const showChat = !connectionRestoreError && (selectedSession !== null || effectiveNewSessionCwd !== null);
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
@@ -1671,8 +1900,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const extensionWindowTitleRef = useRef<{ projectCwd: string | null; title: string } | null>(null);
 
   useEffect(() => {
-    const win = window as unknown as Record<string, any>;
-    win.__PI_WEB_NATIVE_TITLE_BASE__ = windowTitle;
     if (extensionWindowTitleRef.current?.projectCwd !== activeCwd) {
       extensionWindowTitleRef.current = null;
     }
@@ -1693,17 +1920,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       const requestedBase = extensionWindowTitleRef.current?.projectCwd === activeCwd
         ? extensionWindowTitleRef.current.title
         : windowTitle;
-      const targetTitle = composeEnhancementWindowTitle(requestedBase, win);
-      if (document.title !== targetTitle) document.title = targetTitle;
+      if (document.title !== requestedBase) document.title = requestedBase;
     };
 
     syncWindowTitle();
     window.addEventListener("pi-enh-title-change", syncWindowTitle);
     return () => {
       window.removeEventListener("pi-enh-title-change", syncWindowTitle);
-      if (win.__PI_WEB_NATIVE_TITLE_BASE__ === windowTitle) {
-        delete win.__PI_WEB_NATIVE_TITLE_BASE__;
-      }
     };
   }, [activeCwd, windowTitle, customBrowserTabTitle, browserTabAppearance, activeCwdName, activeExecutionEngine]);
 
@@ -1719,18 +1942,43 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const catalogEngine = selectedSession ? activeExecutionEngine
     : initialSessionId && !initialSessionRestored ? (initialSessionId.startsWith("codex:") ? "codex" : "pi")
     : executionEngine;
+  const catalogConnectionId = catalogEngine === "codex"
+    ? (codexSessionConnectionId(selectedSession?.id)
+      ?? codexSessionConnectionId(!initialSessionRestored ? initialSessionId : null)
+      ?? selectedCodexConnectionId
+      ?? "legacy")
+    : null;
+  const chatConnectionId = activeExecutionEngine === "codex"
+    ? (codexSessionConnectionId(selectedSession?.id)
+      ?? codexSessionConnectionId(!initialSessionRestored ? initialSessionId : null)
+      ?? selectedCodexConnectionId)
+    : null;
   const engineLocalSessions = executionEngineReady
     ? localSessions.filter((session) => (
       catalogEngine === "codex" ? session.id.startsWith("codex:") : !session.id.startsWith("codex:")
     ))
     : [];
+  const scopedLocalSessions = catalogEngine === "codex"
+    ? engineLocalSessions.filter((session) => codexSessionConnectionId(session.id) === catalogConnectionId)
+    : engineLocalSessions;
+  const scopedCodexProjectCatalog = catalogEngine === "codex"
+    && codexProjectCatalogMatchesConnection(codexProjectCatalog, catalogConnectionId)
+    ? codexProjectCatalog : null;
+  const sidebarCodexProjects = scopedCodexProjectCatalog?.status === "ready"
+    ? scopedCodexProjectCatalog.projects : [];
 
   const sidebarContent = (
     <>
+      {connectionRestoreError && <div role="alert" className="p-3 text-sm text-red-600">{connectionRestoreError}</div>}
       {executionEngineReady && <SessionSidebar
-        key={catalogEngine}
+        key={`${catalogEngine}:${catalogConnectionId ?? ""}`}
         explorerVisible={explorerVisible}
         executionEngine={catalogEngine}
+        connectionId={catalogConnectionId}
+        codexProjects={sidebarCodexProjects}
+        codexProjectCatalogGeneration={scopedCodexProjectCatalog?.generation ?? null}
+        codexProjectCatalogStatus={scopedCodexProjectCatalog?.status && scopedCodexProjectCatalog.status !== "idle"
+          ? scopedCodexProjectCatalog.status : "loading"}
         codexEnabled={codexEnabled}
         onExecutionEngineChange={switchExecutionEngine}
         initialCwd={initialCwdEngineRef.current === catalogEngine ? initialNavigation.requestedCwd : null}
@@ -1750,10 +1998,11 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         onExplorerRefresh={handleExplorerRefresh}
         onAtMention={handleAtMention}
         onAtMentions={handleAtMentions}
+        onFocusComposer={handleFocusComposer}
         onBackgroundTaskDone={handleBackgroundTaskDone}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
         onSessionsChange={handleSessionsChange}
-        localSessions={engineLocalSessions}
+        localSessions={scopedLocalSessions}
       />}
       <div ref={shortcutsHostRef} data-pi-enh-shortcuts-host="true" style={{ padding: "8px", flexShrink: 0, display: "flex", justifyContent: "space-between", gap: 4 }}>
         <SettingsShortcuts cwd={piExecutionReady ? projectTrustCwd : null} onOpen={setSettingsSection} />
@@ -1816,76 +2065,14 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     if (!mobile && !showChat) return null;
     return (
       <div style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
-        {piExecutionReady && (
-          <button
-            type="button"
-            onClick={() => {
-              handleViewFullHistory();
-              if (mobile && isNarrowMobile) setMobileToolbarMoreOpen(true);
-            }}
-            disabled={!selectedSession}
-            title={selectedSession ? translate("history.full") : translate("history.unsaved")}
-            aria-label={translate("history.full")}
-            style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 6,
-            width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-            height: "100%",
-            padding: mobile ? 0 : "0 12px",
-            background: "none",
-            border: "none",
-            borderTop: "2px solid transparent",
-            borderRight: "1px solid var(--border)",
-            color: selectedSession ? "var(--text-muted)" : "var(--text-dim)",
-            cursor: selectedSession ? "pointer" : "not-allowed",
-            opacity: selectedSession ? 1 : 0.45,
-            flexShrink: 0,
-            fontSize: 11,
-            whiteSpace: "nowrap",
-            transition: "color 0.1s, background 0.1s, opacity 0.1s",
-            }}
-            onMouseEnter={(event) => {
-              if (!selectedSession) return;
-              event.currentTarget.style.color = "var(--text)";
-              event.currentTarget.style.background = "var(--bg-hover)";
-            }}
-            onMouseLeave={(event) => {
-              event.currentTarget.style.color = selectedSession ? "var(--text-muted)" : "var(--text-dim)";
-              event.currentTarget.style.background = "none";
-            }}
-            data-mobile-toolbar-action={mobile ? "history" : undefined}
-          >
-            <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            style={{
-              color: selectedSession ? "var(--text-muted)" : "var(--text-dim)",
-              flexShrink: 0,
-            }}
-            aria-hidden="true"
-          >
-            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-            <path d="M3 3v5h5" />
-            <path d="M12 7v5l3 2" />
-            </svg>
-            {!mobile && <span>{translate("history.label")}</span>}
-          </button>
-        )}
         {(() => {
           // 上下文压缩后当前消息可能不再包含 user 消息，需同时参考会话文件的消息总数。
           const hasMessages = Boolean(
             selectedSession
             && ((sessionStats?.userMessages ?? 0) > 0 || selectedSession.messageCount > 0),
           );
-          const disabled = !selectedSession || selectedSession.transient || !hasMessages || autoNameStatus.kind === "naming";
+          const unsupportedCodexAutoName = selectedSession?.id.startsWith("codex:") === true;
+          const disabled = !selectedSession || selectedSession.transient || !hasMessages || autoNameStatus.kind === "naming" || unsupportedCodexAutoName;
           const isSuccess = autoNameStatus.kind === "success";
           const isError = autoNameStatus.kind === "error";
           const label = autoNameStatus.kind === "naming"
@@ -1899,9 +2086,11 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
             ? translate("title.unsaved")
             : !hasMessages
               ? translate("title.noMessages")
-              : isError
-                ? autoNameStatus.message
-                : translate("title.generateSession");
+              : unsupportedCodexAutoName
+                ? "Codex 会话暂不支持自动命名"
+                : isError
+                  ? autoNameStatus.message
+                  : translate("title.generateSession");
 
           return (
             <button
@@ -2063,87 +2252,16 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
             hasSession
           />
         ))}
-        {piExecutionReady && <button
-          ref={systemBtnRef}
-          type="button"
-          onClick={() => handleSystemInfoToggle("system", mobile)}
-          disabled={mobile && !showChat}
-          title={translate("system.prompt")}
-          aria-label={translate("system.prompt")}
-          aria-pressed={activeTopPanel === "system"}
-          style={{
-            display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-            width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-            height: "100%", padding: mobile ? 0 : "0 12px",
-            background: activeTopPanel === "system" ? "var(--bg-selected)" : "none",
-            border: "none",
-            borderTop: activeTopPanel === "system" ? "2px solid var(--accent)" : "2px solid transparent",
-            borderRight: "1px solid var(--border)",
-            cursor: mobile && !showChat ? "not-allowed" : "pointer",
-            color: activeTopPanel === "system" ? "var(--text)" : "var(--text-muted)",
-            opacity: mobile && !showChat ? 0.45 : 1,
-            fontSize: 11, whiteSpace: "nowrap", transition: "color 0.1s, background 0.1s",
-          }}
-          onMouseEnter={(event) => {
-            if (mobile && !showChat) return;
-            event.currentTarget.style.color = "var(--text)";
-          }}
-          onMouseLeave={(event) => {
-            event.currentTarget.style.color = activeTopPanel === "system" ? "var(--text)" : "var(--text-muted)";
-          }}
-          data-mobile-toolbar-action={mobile ? "system" : undefined}
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: systemPrompt ? "var(--accent)" : "var(--text-dim)", flexShrink: 0 }} aria-hidden="true">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-            <polyline points="14 2 14 8 20 8" />
-            <line x1="8" y1="13" x2="16" y2="13" />
-            <line x1="8" y1="17" x2="13" y2="17" />
-          </svg>
-          {!mobile && <span>{translate("system.label")}</span>}
-        </button>}
-        {piExecutionReady && <button
-          type="button"
-          onClick={() => handleSystemInfoToggle("tools", mobile)}
-          disabled={mobile && !showChat}
-          title={translate("tools.title")}
-          aria-label={translate("tools.title")}
-          aria-pressed={activeTopPanel === "tools"}
-          style={{
-            display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-            width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-            height: "100%", padding: mobile ? 0 : "0 12px",
-            background: activeTopPanel === "tools" ? "var(--bg-selected)" : "none",
-            border: "none",
-            borderTop: activeTopPanel === "tools" ? "2px solid var(--accent)" : "2px solid transparent",
-            borderRight: "1px solid var(--border)",
-            cursor: mobile && !showChat ? "not-allowed" : "pointer",
-            color: activeTopPanel === "tools" ? "var(--text)" : "var(--text-muted)",
-            opacity: mobile && !showChat ? 0.45 : 1,
-            fontSize: 11, whiteSpace: "nowrap", transition: "color 0.1s, background 0.1s",
-          }}
-          onMouseEnter={(event) => {
-            if (mobile && !showChat) return;
-            event.currentTarget.style.color = "var(--text)";
-          }}
-          onMouseLeave={(event) => {
-            event.currentTarget.style.color = activeTopPanel === "tools" ? "var(--text)" : "var(--text-muted)";
-          }}
-          data-mobile-toolbar-action={mobile ? "tools" : undefined}
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: systemTools?.some((tool) => tool.active) ? "var(--accent)" : "var(--text-dim)", flexShrink: 0 }} aria-hidden="true">
-            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z" />
-          </svg>
-          {!mobile && <span>{translate("tools.label")}</span>}
-        </button>}
       </div>
     );
   };
 
   const renderSessionStatsButton = (mobile: boolean) => {
-    if (!showChat) return null;
+    if (!showChat || activeExecutionEngine === "codex") return null;
     return <SessionUsageSummary mobile={mobile} covered={mobile && mobileToolbarMoreOpen}
       active={activeTopPanel === "session"} locale={locale} onClick={() => toggleTopPanel("session")}
       usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
+      contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
       cost={sessionStats?.cost??0}/>;
   };
 
@@ -2250,7 +2368,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         }
       }
     `}</style>
-    <div ref={shellRef} style={{
+    <div ref={shellRef} {...filePanelActivation.props} style={{
       display: "flex",
       width: "100%",
       height: "var(--app-viewport-height, 100dvh)",
@@ -2311,7 +2429,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       )}
 
       {/* Center: chat */}
-      <div inert={rightPanelFullWidth} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0 }}>
+      <div inert={rightPanelFullWidth || (isMobile && rightPanelOpen)} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, isolation: "isolate", position: "relative", zIndex: 0 }}>
         {/* Top bar with sidebar toggle */}
         <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--bg-panel)" }}>
         <div style={{ display: "flex", alignItems: "center", position: "relative", borderBottom: "1px solid var(--border)", height: "calc(36px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
@@ -2484,21 +2602,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
                   onClose={() => setActiveTopPanel(null)}
                 />
               )}
-              {piExecutionReady && activeTopPanel === "system" && (
-                <SystemPromptPanel
-                  loading={systemInfoLoading}
-                  prompt={systemPrompt}
-                  translate={translate}
-                />
-              )}
-              {piExecutionReady && activeTopPanel === "tools" && (
-                <ToolDefinitionsPanel
-                  loading={systemInfoLoading}
-                  tools={systemTools}
-                  translate={translate}
-                />
-              )}
-              {activeTopPanel === "session" && (
+              {activeTopPanel === "session" && activeExecutionEngine !== "codex" && (
                 <div className="session-info-popover" style={{
                   background: "var(--bg-panel)",
                   borderBottom: "1px solid var(--border)",
@@ -2544,10 +2648,17 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
                        [translate("session.total"), sessionStats.tokens.total.toLocaleString(locale)],
                     ];
                     const ctx = contextUsage ?? sessionStats.contextUsage;
+                    const contextUsageUnavailableReason = sessionStats.sessionId === selectedSession?.id
+                      ? sessionStats.contextUsageUnavailableReason : undefined;
                     const formatCompact = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(0)}k` : String(n);
+                    const contextSummary = ctx?.contextWindow
+                      ? ctx.tokens !== null
+                        ? `${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%` : "?"} / ${formatCompact(ctx.contextWindow)}`
+                        : `占用未知 / ${formatCompact(ctx.contextWindow)}${contextUsageUnavailableReason ? `（${contextUsageUnavailableReason}）` : ""}`
+                      : contextUsageUnavailableReason;
                     const extraTokenRows = [
                        ...(sessionStats.cost > 0 ? [[translate("session.cost"), `$${sessionStats.cost.toFixed(4)}`]] : []),
-                       ...(ctx?.contextWindow ? [[translate("session.context"), `${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%` : "?"} / ${formatCompact(ctx.contextWindow)}`]] : []),
+                       ...(contextSummary ? [[translate("session.context"), contextSummary]] : []),
                        // Cache hit rate = cache reads / (input + cache writes + cache reads) — the denominator covers all input-class tokens.
                        ...(sessionStats.tokens.cacheRead + sessionStats.tokens.cacheWrite > 0 && sessionStats.tokens.cacheRead + sessionStats.tokens.cacheWrite + sessionStats.tokens.input > 0
                          ? [[translate("session.cacheHitRate"), `${(sessionStats.tokens.cacheRead / (sessionStats.tokens.cacheRead + sessionStats.tokens.cacheWrite + sessionStats.tokens.input) * 100).toFixed(1)}%`]]
@@ -2721,6 +2832,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               sidebarCollapsed={!sidebarOpen}
               onExpandSidebar={handleExpandSidebar}
               executionEngine={executionEngineReady ? activeExecutionEngine : "codex"}
+              connectionId={chatConnectionId}
               mobileNavigationOpen={mobileNavigationOpen}
               onMobileNavigationOpenChange={handleMobileNavigationOpenChange}
               searchTarget={searchTarget?.sessionId === selectedSession?.id ? searchTarget : null}
@@ -2738,9 +2850,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
               onBranchDataChange={piExecutionReady ? handleBranchDataChange : undefined}
-              onSystemPromptChange={piExecutionReady ? handleSystemPromptChange : undefined}
-              onSystemToolsChange={piExecutionReady ? handleSystemToolsChange : undefined}
-              onSystemInfoLoaderChange={piExecutionReady ? handleSystemInfoLoaderChange : undefined}
               onSessionStatsChange={handleSessionStatsChange}
               onSessionStatsPanelOpen={openSessionStatsPanel}
               onOpenSettings={openSettingsSection}
@@ -2838,6 +2947,12 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       <div
         ref={rightPanelResizer.panelRef}
         id="file-panel"
+        inert={!rightPanelOpen}
+        aria-hidden={!rightPanelOpen}
+        onDoubleClick={(event) => {
+          const target = event.target as Element;
+          if (target.closest("[data-file-panel-header], .file-viewer-toolbar") && !target.closest("button, a, input, textarea, select, [role='tab']")) setRightPanelOpen(false);
+        }}
         className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
         style={{
           "--right-panel-width": `${rightPanelResizer.width}px`,
@@ -2848,7 +2963,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         } as React.CSSProperties}
       >
         {/* Right panel tab bar */}
-        <div style={{
+        <div data-file-panel-header style={{
           display: "flex",
           alignItems: "center",
           flexShrink: 0,
@@ -2912,6 +3027,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               cwd={activeFileTab.cwd ?? activeCwd ?? undefined}
               sourceSessionId={activeFileTab.sourceSessionId}
               executionEngine={activeFileTab.executionEngine}
+              connectionId={activeFileTab.connectionId}
               gitRefreshKey={explorerRefreshKey}
               initialDisplayMode={activeFileTab.initialDisplayMode}
               initialPage={activeFileTab.page}
@@ -2930,6 +3046,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
                 {
                   sourceSessionId: activeFileTab.sourceSessionId,
                   executionEngine: activeFileTab.executionEngine,
+                  connectionId: activeFileTab.connectionId,
                   cwd: activeFileTab.cwd,
                   page,
                 },
@@ -2960,7 +3077,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         cwd={piExecutionReady ? projectTrustCwd : null}
         sessionId={piExecutionReady ? selectedSession?.id ?? null : null}
         browserTabContext={{ cwd: activeCwd, engine: activeExecutionEngine }}
-        learningPiCwd={piExecutionReady ? projectTrustCwd : lastPiCwdRef.current}
         initialSection={settingsSection}
         explorerVisible={explorerVisible}
         onExplorerVisibilityChange={handleExplorerVisibilityChange}

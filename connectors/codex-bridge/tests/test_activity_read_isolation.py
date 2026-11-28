@@ -137,6 +137,84 @@ class ActivityReadIsolationTests(unittest.TestCase):
                          'content': [{'type': 'text', 'text': reply}]}}})
             self.assertActivity(bridge, 'idle', pending=False)
 
+    def test_unregistered_history_observer_reports_native_activity(self):
+        with tempfile.TemporaryDirectory() as root:
+            bridge, chat = self.fixture(root)
+            bridge.records['threads'].clear()
+            bridge.history = SimpleNamespace(get_many=lambda ids: {
+                THREAD: {'updated_at': 1234.5} if THREAD in ids else None
+            })
+            chat.shared = True
+            chat._event({'method': 'turn/started', 'params': {
+                'threadId': THREAD, 'turn': {'id': TURN, 'status': 'inProgress'}}})
+            row = bridge.activity([THREAD])[0]
+            self.assertEqual(row['status'], 'active')
+            self.assertTrue(row['connected'])
+            chat._event({'method': 'turn/completed', 'params': {
+                'threadId': THREAD, 'turn': {'id': TURN, 'status': 'completed', 'items': [
+                    {'id': 'final', 'type': 'agentMessage', 'text': 'done', 'phase': 'final_answer'}]}}})
+            self.assertEqual(bridge.activity([THREAD])[0]['status'], 'idle')
+            chat._event({'method': 'turn/started', 'params': {
+                'threadId': THREAD, 'turn': {'id': 'next', 'status': 'inProgress'}}})
+            chat.ready = False
+            row = bridge.activity([THREAD])[0]
+            self.assertEqual(row['status'], 'active')
+            self.assertFalse(row['connected'])
+            chat.ready = True
+            bridge.records['threads'][THREAD] = {'updatedAt': 5678, 'runtime': 'history', 'cwd': root}
+            row = bridge.activity([THREAD])[0]
+            self.assertEqual((row['status'], row['connected'], row['recency']), ('active', True, 5678000))
+            bridge.records['threads'].clear()
+            bridge.live.clear()
+            row = bridge.activity([THREAD])[0]
+            self.assertEqual(row['status'], 'idle')
+            self.assertFalse(row['connected'])
+
+    def test_unselected_shared_history_reads_native_status_without_resuming(self):
+        with tempfile.TemporaryDirectory(dir='/home/koxir/Work/tmp') as root:
+            bridge, _chat = self.fixture(root)
+            bridge.records['threads'].clear()
+            bridge.live.clear()
+            bridge.history = SimpleNamespace(get_many=lambda ids: {
+                THREAD: {'updated_at': 1234.5} for item in ids if item == THREAD
+            })
+            bridge.history_socket = '/shared/test.sock'
+            calls = []
+
+            class Backend:
+                def request(self, method, params, timeout=30):
+                    calls.append((method, params))
+                    if method == 'thread/loaded/list':
+                        return {'data': [THREAD], 'nextCursor': None}
+                    if method == 'thread/read':
+                        return {'thread': {'id': THREAD, 'status': {'type': 'active'}}}
+                    raise AssertionError('unexpected native operation')
+
+            bridge._history_backend = lambda: Backend()
+            row = bridge.activity([THREAD])[0]
+            self.assertEqual(row['status'], 'active')
+            self.assertEqual([item[0] for item in calls], ['thread/loaded/list', 'thread/read'])
+            self.assertNotIn(THREAD, bridge.live)
+
+    def test_registered_history_not_loaded_is_unknown_instead_of_idle(self):
+        with tempfile.TemporaryDirectory(dir='/home/koxir/Work/tmp') as root:
+            bridge, _chat = self.fixture(root)
+            bridge.records['threads'][THREAD]['runtime'] = 'history'
+            bridge.live.clear()
+            bridge.history_socket = '/shared/test.sock'
+            calls = []
+
+            class Backend:
+                def request(self, method, params, timeout=30):
+                    calls.append(method)
+                    if method == 'thread/loaded/list':
+                        return {'data': [], 'nextCursor': None}
+                    raise AssertionError('unloaded thread must not be read or resumed')
+
+            bridge._history_backend = lambda: Backend()
+            self.assertEqual(bridge.activity([THREAD])[0]['status'], 'unknown')
+            self.assertEqual(calls, ['thread/loaded/list'])
+
     def assertActivity(self, bridge, status, *, pending):
         rows = bridge.activity([THREAD])
         self.assertEqual(len(rows), 1)

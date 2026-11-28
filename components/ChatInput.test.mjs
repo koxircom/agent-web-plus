@@ -15,9 +15,10 @@ const { ChatInput, ModelErrorBanner, canClearBuiltinCommandInput, canRestoreUser
 const { isBareMcpCommand } = await jiti.import("@/lib/mcp-command.ts");
 const { ModelSelector } = await jiti.import("./ModelSelector.tsx");
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store.ts");
+const { routeDocumentPickerFiles, routeMediaPickerFiles } = await jiti.import("@/lib/composer-file-picker.ts");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 
-test("native textarea grows to eight visual lines and preserves explicit locking", () => {
+test("native textarea grows to four visual lines and preserves explicit locking", () => {
   const source = ts.createSourceFile("ChatInput.tsx", readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "resizeChatInputTextarea");
   const script = new Script(ts.transpileModule(declaration.getText(source), {
@@ -36,13 +37,13 @@ test("native textarea grows to eight visual lines and preserves explicit locking
   assert.equal(textarea.style.height, "34px", "one visual line includes padding and borders");
   textarea.scrollHeight = 200;
   resize(textarea);
-  assert.equal(textarea.style.height, "202px", "eight visual lines fit");
+  assert.equal(textarea.style.height, "106px", "four visual lines fit at the default composer row limit");
   textarea.scrollHeight = 296;
   resize(textarea);
-  assert.equal(textarea.style.height, "202px", "overflow, including wrapped text, is capped at eight lines");
+  assert.equal(textarea.style.height, "106px", "overflow, including wrapped text, is capped at four lines");
   metrics.lineHeight = "32px";
   resize(textarea);
-  assert.equal(textarea.style.height, "266px", "cap follows the rendered font, not a fixed pixel height");
+  assert.equal(textarea.style.height, "138px", "cap follows the rendered font, not a fixed pixel height");
   textarea.scrollHeight = 40;
   resize(textarea);
   assert.equal(textarea.style.height, "42px", "deleting text shrinks the input");
@@ -64,7 +65,7 @@ test("native textarea grows to eight visual lines and preserves explicit locking
   assert.equal(textarea.style.height, "100px", "unlocked drag sets a starting height");
   textarea.scrollHeight = 200;
   resize(textarea);
-  assert.equal(textarea.style.height, "202px", "content grows past an unlocked starting height");
+  assert.equal(textarea.style.height, "138px", "cap follows the rendered 32px line height past an unlocked starting height");
   textarea.value = "";
   resize(textarea);
   assert.equal(textarea.style.height, "100px", "empty draft keeps its unlocked starting height");
@@ -144,7 +145,7 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
       isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
       historyMenuOpen: false, inputHistory: ["previous"], historyActiveIndex: 0,
       slashMenuOpen: false, slashQuery: null, displayedSlashCommands: [{}], slashActiveIndex: 0,
-      atMenuOpen: false, atQuery: null, atMatches: [{}], atActiveIndex: 0,
+      atPluginEnabled: false, atMenuOpen: false, atQuery: null, atMatches: [{}], atActiveIndex: 0,
       onSteer() {}, onFollowUp() {},
       sendQueued(mode) { action = mode; }, handleSend() { action = "send"; },
       applySlashCommand() { action = "slash"; },
@@ -180,7 +181,7 @@ test("slash menu leaves composition keys to the input method", () => {
         isMobile: false, isStreaming: false,
         isComposingRef: { current: !!composition.ref }, lastCompositionEndAtRef: { current: 0 },
         historyMenuOpen: false, slashMenuOpen: true, slashQuery: "", displayedSlashCommands: [{}], slashActiveIndex: 0,
-        atMenuOpen: false, atQuery: null, inputHistory: [], value: "/",
+        atPluginEnabled: false, atMenuOpen: false, atQuery: null, inputHistory: [], value: "/",
         setSlashActiveIndex() { action = "move"; }, getNextSlashIndex() { return 1; },
         setSlashMenuOpen() { action = "close"; }, applySlashCommand() { action = "apply"; },
       });
@@ -196,6 +197,7 @@ test("slash menu leaves composition keys to the input method", () => {
     const handler = script.runInNewContext({
       Date: { now: () => 1000 }, COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: false, isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
+      atPluginEnabled: false,
       historyMenuOpen: false, slashMenuOpen: true, slashQuery: "", displayedSlashCommands: [{}], slashActiveIndex: 0,
       atMenuOpen: false, atQuery: null, inputHistory: [], value: "/co",
       setSlashActiveIndex() { action = "move"; }, getNextSlashIndex() { return 1; },
@@ -228,7 +230,7 @@ test("file mention arrows wrap around the match list", () => {
       isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
       historyMenuOpen: false, inputHistory: [], historyActiveIndex: 0,
       slashMenuOpen: false, slashQuery: null, displayedSlashCommands: [], slashActiveIndex: 0,
-      atMenuOpen: true, atQuery: {}, atMatches: Array.from({ length }, () => ({})), atActiveIndex,
+      atPluginEnabled: false, atMenuOpen: true, atQuery: {}, atMatches: Array.from({ length }, () => ({})), atActiveIndex,
       onSteer() {}, onFollowUp() {},
       sendQueued() {}, handleSend() {},
       applySlashCommand() {},
@@ -479,7 +481,7 @@ test("caps an upward menu to the visible space above its anchor", () => {
 
 test("file mention menu applies the measured upward height cap", () => {
   const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const start = source.indexOf("{atMenuOpen && atQuery !== null && (() => {");
+  const start = source.indexOf("{!atPluginEnabled && atMenuOpen && atQuery !== null && (() => {");
   assert.notEqual(start, -1);
   const block = source.slice(start, start + 4000);
   assert.match(block, /ref=\{atMenuRef\}/);
@@ -673,6 +675,13 @@ function chatInputCallback(name, context) {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
     allowEmptyContinue: false,
+    atPluginEnabled: false,
+    attachedFiles: context.attachedFiles ?? [],
+    attachedFilesRef: {current: context.attachedFiles ?? []},
+    awaitingContinuation: false,
+    displayedQuickReply: null,
+    draftKey: context.draftKey ?? "fixture",
+    pendingImagesForOwner: () => 0,
     directSubmissionPendingRef: {current: false},
     attachedImagesRef: {current: context.attachedImages ?? []},
     valueRef: {current: context.value},
@@ -680,6 +689,8 @@ function chatInputCallback(name, context) {
     draftKeyRef: {current: 'fixture'}, queuedMessages: {steering: [], followUp: []}, setQueuedSubmissionPreview(){},
     setQueuedSubmissionPending(){}, MAX_ATTACHED_IMAGES: 10,
     offersBuiltinSlashCommandWhileStreaming,
+    routeDocumentPickerFiles,
+    routeMediaPickerFiles,
     ...context,
   });
 }
@@ -1009,6 +1020,7 @@ test("ChatInput restoreSubmission preserves all 11 images and text when draft gr
       draftKeyRef: { current: initialDraftKey },
       valueRef: { current: initialText },
       attachedImagesRef: { current: initialImages.map(toAttached) },
+      attachedFilesRef: { current: [] },
       valueState: initialText,
       attachedImagesState: initialImages.map(toAttached),
       textareaRef: { current: null },
@@ -1021,6 +1033,7 @@ test("ChatInput restoreSubmission preserves all 11 images and text when draft gr
       draftKeyRef: state.draftKeyRef,
       valueRef: state.valueRef,
       attachedImagesRef: state.attachedImagesRef,
+      attachedFilesRef: state.attachedFilesRef,
       textareaRef: state.textareaRef,
       getDraft,
       setDraft,
@@ -1034,6 +1047,7 @@ test("ChatInput restoreSubmission preserves all 11 images and text when draft gr
       setAttachedImages(updater) {
         state.attachedImagesState = typeof updater === "function" ? updater(state.attachedImagesState) : updater;
       },
+      setAttachedFiles() {},
       setAtQuery() {},
       setHistoryMenuOpen() {},
       requestAnimationFrame() {},
@@ -1208,11 +1222,15 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     const handleSendFn = new Script(ts.transpileModule(findCallback("handleSend").getText(source), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+      pendingImagesForOwner: () => 0,
       queuedSubmissionPendingRef: { current: false }, queuedPreviewVisible:false,
       setQueuedSubmissionPending() {},
       value: "preserve this text and 11 images",
+      draftKey: "fixture",
       valueRef: {current: "preserve this text and 11 images"},
       draftKeyRef: {current: "fixture"},
+      attachedFiles: [],
+      attachedFilesRef: {current: []},
       directSubmissionPendingRef: {current: false},
       attachedImages: attachedEleven,
       attachedImagesRef: { current: attachedEleven },
@@ -1233,11 +1251,15 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     const sendQueuedFn = new Script(ts.transpileModule(findCallback("sendQueued").getText(source), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+      pendingImagesForOwner: () => 0,
       queuedSubmissionPendingRef: { current: false }, queuedPreviewVisible:false,
       setQueuedSubmissionPending() {},
       value: "preserve this text and 11 images",
+      draftKey: "fixture",
       valueRef: {current: "preserve this text and 11 images"},
       draftKeyRef: {current: "fixture"},
+      attachedFiles: [],
+      attachedFilesRef: {current: []},
       directSubmissionPendingRef: {current: false},
       attachedImages: attachedEleven,
       attachedImagesRef: { current: attachedEleven },
@@ -1274,9 +1296,12 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     const handleSendTenFn = new Script(ts.transpileModule(findCallback("handleSend").getText(source), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+      pendingImagesForOwner: () => 0,
       value: "preserve this text and 11 images",
       valueRef: {current: "preserve this text and 11 images"},
       draftKeyRef: {current: "fixture"},
+      attachedFiles: [],
+      attachedFilesRef: {current: []},
       directSubmissionPendingRef: {current: false},
       attachedImages: attachedTen,
       attachedImagesRef: { current: attachedTen },
@@ -1301,6 +1326,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     let currentAttached = attachedTen.slice(0, 8);
     const attachedImagesRef = { current: currentAttached };
     const pendingImageCountRef = { current: 0 };
+    const pendingImageOwnersRef = { current: new Set() };
     const processImageFilesFn = new Script(ts.transpileModule(findCallback("processImageFiles").getText(source), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
@@ -1309,12 +1335,19 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
       MAX_ATTACHED_IMAGE_BYTES,
       attachedImagesRef,
       pendingImageCountRef,
+      pendingImageOwnersRef,
+      pendingImagesForOwner: (key) => [...pendingImageOwnersRef.current].filter(item => item.key === key).reduce((sum, item) => sum + item.count, 0),
+      draftKeyRef: { current: "fixture" },
+      committedImageOwnerRef: { current: { key: "fixture", mounted: true } },
+      attachedFilesRef: { current: [] }, valueRef: { current: "" },
+      imageToDraftImage: image => ({ data: image.data, mimeType: image.mimeType }),
+      setDraft() {}, setImageProcessingRevision() {},
       preloadImageCapabilities() {},
       compressImageFile: async (file) => ({ data: file.data, mimeType: file.type }),
       URL: { createObjectURL: (file) => `blob:${file.name}`, revokeObjectURL() {} },
       revokeImagePreview() {},
-      setAttachedImages(updater) {
-        currentAttached = updater(currentAttached);
+      setAttachedImages(next) {
+        currentAttached = next;
       },
     });
 
@@ -1336,7 +1369,7 @@ test("queued submission immediately shows pending, clears once and blocks duplic
  const source=ts.createSourceFile("ChatInput.tsx",readFileSync(new URL("./ChatInput.tsx",import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  let callback;function visit(n){if(ts.isVariableDeclaration(n)&&n.name.getText(source)==="sendQueued")callback=n.initializer.arguments[0];ts.forEachChild(n,visit);}visit(source);assert(callback);
  let release;const held=new Promise(r=>release=r),pending=[],ref={current:false};let cleared=0,sends=0,preview=null,registered;
- const run=new Script(ts.transpileModule(callback.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,valueRef:{current:"引导内容"},draftKeyRef:{current:'fixture'},queuedMessages:{steering:[],followUp:[]},setQueuedSubmissionPreview:value=>preview=typeof value==='function'?value(preview):value,value:"引导内容",attachedImages:[],attachedImagesRef:{current:[]},MAX_ATTACHED_IMAGES:10,queuedPreviewVisible:false,queuedSubmissionPendingRef:ref,setQueuedSubmissionPending:v=>pending.push(v),onAudioUnlock:undefined,onBuiltinCommand:undefined,onPromptWithStreamingBehavior:undefined,clearInput:()=>cleared++,onSteer:(_text,_images,onRegistered)=>{sends++;registered=onRegistered;return held;},onFollowUp:undefined});
+ const run=new Script(ts.transpileModule(callback.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,pendingImagesForOwner:()=>0,valueRef:{current:"引导内容"},draftKey:"fixture",draftKeyRef:{current:'fixture'},queuedMessages:{steering:[],followUp:[]},setQueuedSubmissionPreview:value=>preview=typeof value==='function'?value(preview):value,value:"引导内容",attachedImages:[],attachedImagesRef:{current:[]},attachedFiles:[],attachedFilesRef:{current:[]},MAX_ATTACHED_IMAGES:10,queuedPreviewVisible:false,queuedSubmissionPendingRef:ref,setQueuedSubmissionPending:v=>pending.push(v),onAudioUnlock:undefined,onBuiltinCommand:undefined,onPromptWithStreamingBehavior:undefined,clearInput:()=>cleared++,onSteer:(_text,_images,onRegistered)=>{sends++;registered=onRegistered;return held;},onFollowUp:undefined});
  const first=run("steer");assert.equal(preview.text,'引导内容');assert.equal(preview.draftKey,'fixture');assert.equal(preview.kind,'steering');assert.deepEqual(pending,[true]);assert.equal(cleared,0,'draft remains until durable outbox registration');assert.equal(sends,1);registered({requestId:'synthetic-request',durable:false});assert.equal(cleared,0,'identity alone does not clear the draft');registered({requestId:'synthetic-request',durable:true});assert.equal(cleared,1);
  await run("steer");assert.equal(sends,1);release();await first;assert.deepEqual(pending,[true,false]);assert.equal(ref.current,false);assert.equal(preview.text,"引导内容","HTTP acknowledgement alone must not retire the only visible queue copy");
 });
@@ -1375,7 +1408,8 @@ test("goal and plan controls share neutral mode icons and expose an accessible e
   assert.match(input, /title=\{modePending \? "尚未启用：[^"\n]+" : `退出\$\{modeLabel\}模式`\}/);
   assert.match(module, /SVG_GOAL_ICON/);
   assert.match(module, /SVG_PLAN_ICON/);
-  assert.doesNotMatch(module, /composer-mode-icons\.svg#(?:goal|plan)/);
+  assert.match(module, /href="\/icons\/composer-mode-icons\.svg#goal"/);
+  assert.match(module, /href="\/icons\/composer-mode-icons\.svg#plan"/);
   assert.match(module, /goalItem\.title = "设置要持续追求的目标"/);
   assert.match(module, /planItem\.title = "开启计划模式/);
   assert.match(sprite, /<symbol id="goal"[^>]*><g[^>]*stroke-width="1\.7"/);
@@ -1560,4 +1594,129 @@ test("actual ChatInput React fixture queues 0/1/3/99: empty/populated/running ha
   });
   await followupAction("followup");
   assert.deepEqual(followupCalls, ["后续消息内容"], "followup callback receives prompt correctly");
+});
+
+test("ChatInput handlePaste routes SVG to processNativeFiles, PNG to processImageFiles, handles mixed PNG+SVG without drops, and preserves pure text paste", async () => {
+  const pngFile = { name: "diagram.png", type: "image/png" };
+  const svgFile = { name: "icon.svg", type: "image/svg+xml" };
+  const upperSvgFile = { name: "VECTOR.SVG", type: "" };
+
+  let processedImages = [];
+  let processedNative = [];
+  let prevented = false;
+
+  const resetState = () => {
+    processedImages = [];
+    processedNative = [];
+    prevented = false;
+  };
+
+  const createPasteEvent = (fileItems = [], textData = {}) => {
+    return {
+      clipboardData: {
+        items: fileItems.map(f => ({
+          kind: "file",
+          type: f.type,
+          getAsFile: () => f,
+        })),
+        files: fileItems,
+        getData: (format) => textData[format] ?? "",
+      },
+      preventDefault: () => { prevented = true; },
+      currentTarget: { value: "", selectionStart: 0, selectionEnd: 0 },
+    };
+  };
+
+  const pasteHandler = chatInputCallback("handlePaste", {
+    compact: false,
+    isComposingRef: { current: false },
+    isEnhancementPluginEnabled: () => false,
+    processImageFiles: (files) => { processedImages.push(...files); },
+    processNativeFiles: (files) => { processedNative.push(...files); },
+    updateAtQuery: () => {},
+    setValue: () => {},
+    setHistoryMenuOpen: () => {},
+    focusEditable: () => {},
+    replaceLinksWithMarkdown: () => null,
+  });
+
+  // 1. 单独粘贴 PNG：进入 processImageFiles，不进入 processNativeFiles
+  resetState();
+  pasteHandler(createPasteEvent([pngFile]));
+  assert.equal(prevented, true);
+  assert.deepEqual(processedImages, [pngFile]);
+  assert.deepEqual(processedNative, []);
+
+  // 2. 单独粘贴 SVG（含 MIME 与无 MIME 大写）：进入 processNativeFiles，不进入 processImageFiles
+  resetState();
+  pasteHandler(createPasteEvent([svgFile]));
+  assert.equal(prevented, true);
+  assert.deepEqual(processedImages, []);
+  assert.deepEqual(processedNative, [svgFile]);
+
+  resetState();
+  pasteHandler(createPasteEvent([upperSvgFile]));
+  assert.equal(prevented, true);
+  assert.deepEqual(processedImages, []);
+  assert.deepEqual(processedNative, [upperSvgFile]);
+
+  // 3. 混合粘贴 PNG + SVG：两者均被处理，互不丢失
+  resetState();
+  pasteHandler(createPasteEvent([pngFile, svgFile]));
+  assert.equal(prevented, true);
+  assert.deepEqual(processedImages, [pngFile]);
+  assert.deepEqual(processedNative, [svgFile]);
+
+  // 4. 普通纯文本粘贴：不触发文件处理
+  resetState();
+  const textPasteEvent = {
+    clipboardData: {
+      items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+      files: [],
+      getData: (format) => format === "text/plain" ? "普通纯文本粘贴内容" : "",
+    },
+    preventDefault: () => { prevented = true; },
+    currentTarget: { value: "", selectionStart: 0, selectionEnd: 0 },
+  };
+  pasteHandler(textPasteEvent);
+  assert.deepEqual(processedImages, [], "纯文本粘贴绝不调用 processImageFiles");
+  assert.deepEqual(processedNative, [], "纯文本粘贴绝不调用 processNativeFiles");
+  assert.equal(prevented, false, "普通纯文本粘贴（无 html links）不阻止默认粘贴行为");
+});
+
+
+test("ChatInput paste consumes one clipboard file source without losing equal-metadata files", () => {
+  const images = [];
+  const documents = [];
+  let prevented = 0;
+  const handler = chatInputCallback("handlePaste", {
+    compact: false,
+    processImageFiles: (files) => images.push(...files),
+    processNativeFiles: (files) => documents.push(...files),
+    updateAtQuery() {}, setValue() {}, setHistoryMenuOpen() {}, focusEditable() {},
+    replaceLinksWithMarkdown: () => null,
+  });
+  const a = { name: "image.png", type: "image/png", size: 42, lastModified: 1 };
+  const duplicateWrapper = { ...a, lastModified: 2 };
+  const paste = (files, items) => handler({
+    clipboardData: { files, items, getData: () => "" },
+    preventDefault: () => prevented++,
+    currentTarget: { value: "", selectionStart: 0, selectionEnd: 0 },
+  });
+  let itemReads = 0;
+  paste([a], [{ kind: "file", getAsFile: () => { itemReads++; return duplicateWrapper; } }]);
+  assert.deepEqual(images, [a], "one native image is not doubled by the items wrapper");
+  assert.equal(itemReads, 0, "do not read the second representation when files is present");
+  images.length = 0;
+  const b = { ...a };
+  paste([a, b], []);
+  assert.deepEqual(images, [a, b], "distinct files with equal metadata remain distinct");
+  images.length = 0;
+  const svg = { name: "icon.svg", type: "image/svg+xml" };
+  paste([], [{ kind: "file", getAsFile: () => a }, { kind: "file", getAsFile: () => null }, { kind: "file", getAsFile: () => svg }]);
+  assert.deepEqual(images, [a], "items-only browsers still import images once");
+  assert.deepEqual(documents, [svg], "items-only mixed paste retains documents");
+  paste([a], []);
+  assert.deepEqual(images, [a, a], "separate intentional paste events are not suppressed");
+  assert.equal(prevented, 4);
 });

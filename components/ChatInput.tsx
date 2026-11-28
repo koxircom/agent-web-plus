@@ -3,6 +3,8 @@
 import { createPortal } from "react-dom";
 
 import composerModeIcons from "../lib/composer-mode-icons.json";
+import { hasSubstantialRichFormatting, htmlToMarkdown } from "@/lib/composer-rich-markdown";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 
 import React, { useRef, useState, useCallback, useMemo, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
@@ -10,14 +12,18 @@ import type { SkillsResponse } from "@/lib/api-types";
 import type { TextContent, UserMessage } from "@/lib/types";
 import {
   clearDraft,
+  hydrateCommittedRecoveryDraft, recoverIdentifiedDraft,
+  migrateIdentifiedDraft,
   getDraft,
   getDraftInMemory,
   mergeRestoredSubmissionDraft,
   mergeRestoredSubmissionText,
+  persistDraftNow,
   rekeyDraft as rekeyStoredDraft,
   setDraft,
   type ChatDraftImage,
   type ChatDraftFile,
+  type ComposerFileRecovery,
 } from "@/lib/draft-store";
 import {
   uploadSingleComposerFile,
@@ -34,6 +40,7 @@ import {
 } from "@/lib/composer-file-picker";
 import {
   appendFileAttachmentsToText,
+  getLanguageForFilename,
   parseUserMessageAttachments,
   formatAttachmentSize,
 } from "@/lib/message-file-attachments";
@@ -46,21 +53,35 @@ import {
   buildEntriesFromFiles, buildAtInsertText, extractAtQuery, filterFileEntries,
   type AtQueryMatch, type FileIndexEntry,
 } from "@/lib/file-fuzzy";
+import {
+  buildAtMentionSkillItems,
+  extractAtMentionMatch as extractPluginAtMentionMatch,
+  filterAtMentionItems,
+  replaceAtMentionText,
+  type AtMentionItem,
+  type AtMentionMatch,
+} from "@/lib/at-mention-plugins";
 import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { isBareMcpCommand, isBuiltinMcpCommand } from "@/lib/mcp-command";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { ImagePreview } from "./ImagePreview";
 import { stripDimensionNotes } from "./MessageView";
+import { parseNativeQuickReply, validNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
+import { getFileApiUrl } from "@/lib/file-paths";
 import { preloadImageCapabilities } from "@/lib/image-capabilities";
 import { useIsMobile, focusEditable } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
+import { VerticalResizeHandle } from "./VerticalResizeHandle";
+import { NativeComposerAddMenu } from "./NativeComposerAddMenu";
 import { rekeyComposerHeight, useComposerLayoutPreferences } from "@/hooks/useComposerLayoutPreferences";
 import type { ToolPreset } from "@/lib/tool-presets";
 import type { PendingPromptSubmission, PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 import { ThinkingSelector } from "./ThinkingSelector";
 import { ComposerQueue, ComposerQueueIcon } from "./ComposerQueue";
+import { SavedPromptMenu } from "./SavedPromptMenu";
+import { WorkgroupHandoffReviews } from "./WorkgroupHandoffReviews";
 import type { RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import { isSuggestionDoubleTap, type InlineSuggestion, type SuggestionTap } from "@/lib/inline-suggestion";
 
@@ -73,16 +94,20 @@ export interface AttachedImage {
 }
 
 interface Props {
-  onSend: (message: string, images?: AttachedImage[]) => void;
+  onSend: (message: string, images?: AttachedImage[], recovery?: ComposerFileRecovery) => void;
   onAbort: () => void;
-  onSteer?: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void) => void | boolean | Promise<void | boolean>;
-  onFollowUp?: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void) => void | boolean | Promise<void | boolean>;
-  onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void) => void | boolean | Promise<void | boolean>;
+  onSteer?: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => void | boolean | Promise<void | boolean>;
+  onFollowUp?: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => void | boolean | Promise<void | boolean>;
+  onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => void | boolean | Promise<void | boolean>;
   isStreaming: boolean;
+  isStopping?: boolean;
+  awaitingContinuation?: boolean;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   /** Preview only; accepted suggestions become ordinary drafts and are never auto-sent. */
   inlineSuggestion?: InlineSuggestion | null;
   hasConversation?: boolean;
+  isLoading?: boolean;
   /** Text-only composer without the session controls or outer spacing. */
   compact?: boolean;
   /** End rail measured by the owning chat viewport; compact composers ignore it. */
@@ -109,6 +134,7 @@ interface Props {
   /** New session has not committed a thinking level; the button still shows the resolved default. */
   isAutoThinkingSelection?: boolean;
   onThinkingLevelChange?: (level: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") => void;
+  onThinkingLevelSelect?: (level: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") => void;
   availableThinkingLevels?: string[] | null;
   thinkingLevelMap?: Record<string, string | null> | null;
   retryInfo?: { attempt: number; maxAttempts: number; errorMessage?: string } | null;
@@ -116,6 +142,11 @@ interface Props {
   queueSyncStatus?: "loading" | "ready" | "error";
   inputHistory?: string[];
   retainedSubmissions?: PendingPromptSubmission[];
+  recoverableSubmissions?: PendingPromptSubmission[];
+  currentPromptSessionId?: string;
+  /** Persisted assistant entry that currently owns an eligible quick reply. */
+  quickReplyEntryId?: string | null;
+  onConfirmSavedPrompt?: (submission: PendingPromptSubmission) => Promise<void>;
   deliveredRequestIds?: readonly string[];
   onRecallQueue?: () => void;
   onRestoreRecall?: (payload: RecalledPromptRestoration) => Promise<boolean>;
@@ -133,14 +164,196 @@ interface Props {
 }
 
 export interface ChatInputHandle {
+  readonly instanceToken: symbol;
   focusEditable: () => boolean;
   insertText: (text: string) => void;
   insertIfEmpty: (text: string) => void;
   replaceMessage: (message: UserMessage) => void;
+  persistDraftNow: () => boolean;
   prependText: (text: string) => void;
   addImages: (files: File[]) => void;
+  addHistoryImage: (file: File, signal: AbortSignal) => Promise<boolean>;
+  appendAttachedImage: (image: { data: string; mimeType: string; previewUrl?: string }) => boolean;
+  replaceAttachedImage: (index: number, expectedImage: AttachedImage, replacement: { data: string; mimeType: string; previewUrl?: string }) => boolean;
   rekeyDraft: (previousKey: string, nextKey: string) => void;
-  restoreSubmission: (text: string, images?: ChatDraftImage[], targetDraftKey?: string) => void;
+  migrateDraft: (previousKey: string, nextKey: string) => Promise<boolean>;
+  restoreSubmission: (text: string, images?: ChatDraftImage[], targetDraftKey?: string, files?: ChatDraftFile[]) => void;
+  restoreIdentified: (key: string, identity: import("@/lib/draft-recovery-transaction").RecoveryIdentity, draft: import("@/lib/draft-store").ChatDraft) => Promise<boolean>;
+}
+
+interface NativeComposerContext {
+  key: string | undefined;
+  keyRef: { current: string | undefined };
+  valueRef: { current: string };
+  imagesRef: { current: AttachedImage[] };
+  filesRef: { current: ChatDraftFile[] };
+  pendingRef: { current: number };
+  textarea: HTMLTextAreaElement | null;
+  fieldset: HTMLElement | null;
+  handle: ChatInputHandle | null;
+}
+
+interface NativeComposerContextApi {
+  version: 1;
+  getSnapshot: () => NativeComposerContext;
+}
+
+const INLINE_TEXT_FILE_EXTENSIONS = new Set([
+  "js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "pyw", "rs", "go", "java", "c", "cpp", "cxx", "cc", "h", "hpp", "hxx",
+  "cs", "php", "rb", "swift", "kt", "kts", "scala", "clj", "cljs", "ex", "exs", "erl", "hrl", "lua", "pl", "pm",
+  "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1", "psm1", "vbs", "awk", "sed",
+  "html", "htm", "xhtml", "vue", "svelte", "astro", "css", "scss", "sass", "less", "styl",
+  "json", "jsonl", "jsonc", "yaml", "yml", "toml", "ini", "conf", "config", "cfg", "env",
+  "xml", "svg", "sql", "graphql", "gql", "prisma", "md", "markdown", "mdx", "txt", "log", "rtf", "tex", "diff", "patch",
+  "csv", "tsv", "dockerfile", "makefile", "gemfile", "pipfile", "procfile",
+]);
+const VIDEO_FILE_EXTENSIONS = new Set([
+  "mp4", "m4v", "mov", "webm", "mkv", "avi", "flv", "wmv", "3gp", "ogv", "mpeg", "mpg", "m2ts", "mts",
+]);
+const INLINE_VIDEO_EXTENSIONS = new Set(["mp4", "m4v", "webm", "mov", "ogv"]);
+const INLINE_TEXT_FILE_MAX_BYTES = 64 * 1024;
+
+function fileExtension(name: string): string {
+  const clean = String(name || "").split(/[?#]/)[0];
+  const base = clean.split(/[\\/]/).pop() || clean;
+  return base.includes(".") ? base.split(".").pop()!.toLowerCase() : "";
+}
+
+function isVideoAttachmentFile(file: { name?: string; type?: string }): boolean {
+  return String(file.type || "").toLowerCase().startsWith("video/") || VIDEO_FILE_EXTENSIONS.has(fileExtension(file.name || ""));
+}
+
+function isInlineTextAttachmentFile(file: File): boolean {
+  if (isVideoAttachmentFile(file) || file.size > INLINE_TEXT_FILE_MAX_BYTES) return false;
+  const name = (file.name || "").trim().toLowerCase().split(/[\\/]/).pop() || "";
+  if (name === "dockerfile" || name.startsWith("dockerfile.") || name === "makefile" || name === "gnumakefile"
+    || name.startsWith(".env") || name.startsWith(".git") || name === "license" || name === "cname") return true;
+  if (INLINE_TEXT_FILE_EXTENSIONS.has(fileExtension(name))) return true;
+  const type = String(file.type || "").toLowerCase();
+  return type.startsWith("text/") || ["application/json", "application/javascript", "application/xml", "application/x-yaml"].includes(type);
+}
+
+function isComposerFilePasteEnabled(): boolean {
+  try {
+    const hook = (window as Window & { __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean }).__PI_ENH_IS_PLUGIN_ENABLED__;
+    return typeof hook === "function" ? hook("composer-file-paste") : false;
+  } catch {
+    return false;
+  }
+}
+
+function isVideoPreviewPlayableInline(file: Pick<ChatDraftFile, "name" | "type">): boolean {
+  return INLINE_VIDEO_EXTENSIONS.has(fileExtension(file.name))
+    || ["video/mp4", "video/quicktime", "video/webm", "video/ogg"].includes(String(file.type || "").toLowerCase());
+}
+
+function composerAttachmentUrl(
+  file: ChatDraftFile,
+  cwd: string | null | undefined,
+  executionEngine: "pi" | "codex",
+  sessionId: string | undefined,
+  connectionId: string | null | undefined,
+  type: "read" | "download",
+): string {
+  const relativePath = file.serverRelativePath || file.name;
+  const isAbsolute = relativePath.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(relativePath) || relativePath.startsWith("\\\\");
+  const fullPath = cwd && !isAbsolute
+    ? `${cwd.replace(/[\\/]+$/, "")}/${relativePath.replace(/^[\\/]+/, "")}`
+    : relativePath;
+  return getFileApiUrl(fullPath, type, sessionId, undefined, executionEngine, connectionId);
+}
+
+function getVideoMimeType(file: Pick<ChatDraftFile, "name" | "type">): string {
+  if (file.type?.startsWith("video/")) return file.type;
+  const mimeByExtension: Record<string, string> = {
+    mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", ogv: "video/ogg",
+    mkv: "video/x-matroska", avi: "video/x-msvideo", flv: "video/x-flv", wmv: "video/x-ms-wmv",
+    "3gp": "video/3gpp", mpeg: "video/mpeg", mpg: "video/mpeg", m2ts: "video/mp2t", mts: "video/mp2t",
+  };
+  return mimeByExtension[fileExtension(file.name)] || "video/mp4";
+}
+
+function VideoAttachmentPreview({
+  file,
+  cwd,
+  executionEngine,
+  sessionId,
+  connectionId,
+  onClose,
+}: {
+  file: ChatDraftFile;
+  cwd: string | null | undefined;
+  executionEngine: "pi" | "codex";
+  sessionId: string | undefined;
+  connectionId: string | null | undefined;
+  onClose: () => void;
+}) {
+  const [source, setSource] = useState("");
+  const [loadError, setLoadError] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    if (file.previewUrl) {
+      setSource(file.previewUrl);
+      setLoadError(false);
+      return () => document.removeEventListener("keydown", onKeyDown, true);
+    }
+    if (!file.serverRelativePath) {
+      setLoadError(true);
+      return () => document.removeEventListener("keydown", onKeyDown, true);
+    }
+
+    const controller = new AbortController();
+    let objectUrl = "";
+    setLoadError(false);
+    if (isVideoPreviewPlayableInline(file)) {
+      setSource(composerAttachmentUrl(file, cwd, executionEngine, sessionId, connectionId, "read"));
+    } else {
+      setSource("");
+      void fetch(composerAttachmentUrl(file, cwd, executionEngine, sessionId, connectionId, "download"), { signal: controller.signal })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const blob = await response.blob();
+          const mimeType = getVideoMimeType(file);
+          const playableBlob = blob.type === mimeType ? blob : new Blob([blob], { type: mimeType });
+          objectUrl = URL.createObjectURL(playableBlob);
+          setSource(objectUrl);
+        })
+        .catch((error) => {
+          if (error?.name !== "AbortError") setLoadError(true);
+        });
+    }
+
+    return () => {
+      controller.abort();
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [connectionId, cwd, executionEngine, file, onClose, sessionId]);
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`视频预览：${file.name}`}
+      onClick={onClose}
+      style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.72)" }}
+    >
+      <div onClick={(event) => event.stopPropagation()} style={{ width: "min(960px, 100%)", maxHeight: "100%", display: "flex", flexDirection: "column", gap: 10, background: "var(--bg-panel)", color: "var(--text)", border: "1px solid var(--border)", borderRadius: 12, padding: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <strong style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={file.name}>{file.name}</strong>
+          <button type="button" onClick={onClose} aria-label="关闭视频预览" title="关闭视频预览（Esc）">×</button>
+        </div>
+        {source ? <video src={source} controls autoPlay playsInline preload="metadata" style={{ width: "100%", maxHeight: "calc(100vh - 110px)", background: "#000", borderRadius: 8 }} /> : (
+          <div role="status" style={{ padding: 24, textAlign: "center", color: "var(--text-muted)" }}>{loadError ? "视频预览失败" : "正在载入视频…"}</div>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
@@ -149,17 +362,7 @@ const ANCHORED_MENU_GAP = 8;
 
 type ComposerMode = "normal" | "plan" | "goal";
 
-interface ComposerGoalSnapshot {
-  sessionId: string;
-  mode: ComposerMode;
-  goal: string;
-  paused: boolean;
-  pausePending: boolean;
-  goalElapsedMs: number | null;
-  goalActiveSinceMs: number | null;
-  statusKey: "paused" | "pending" | "active" | "idle" | "blocked" | "usageLimited" | "budgetLimited" | "complete";
-  action: "pause" | "resume" | null;
-}
+type ComposerGoalSnapshot = import("@/lib/native-composer-mode-store").ComposerGoalSnapshot;
 
 interface ComposerModeSnapshot {
   sessionId: string | null;
@@ -173,9 +376,10 @@ function readComposerModeSnapshot(): ComposerModeSnapshot {
   try {
     const bridges = window as any;
     const sessionId = bridges.__PI_ENH_GET_EFFECTIVE_COMPOSER_SESSION_ID__?.() || null;
-    const candidateMode = bridges.__PI_ENH_GET_COMPOSER_MODE__?.(sessionId);
+    const store = bridges.__PI_NATIVE_COMPOSER_MODE_STORE__;
+    const candidateMode = store && sessionId ? store.get(sessionId)?.mode : bridges.__PI_ENH_GET_COMPOSER_MODE__?.(sessionId);
     const mode: ComposerMode = candidateMode === "plan" || candidateMode === "goal" ? candidateMode : "normal";
-    const goalCandidate = bridges.__PI_ENH_GET_COMPOSER_GOAL_STATE__?.(sessionId);
+    const goalCandidate = store && sessionId ? store.getGoal(sessionId) : bridges.__PI_ENH_GET_COMPOSER_GOAL_STATE__?.(sessionId);
     const goal = goalCandidate && typeof goalCandidate.goal === "string"
       ? goalCandidate as ComposerGoalSnapshot
       : null;
@@ -186,13 +390,41 @@ function readComposerModeSnapshot(): ComposerModeSnapshot {
   }
 }
 
+/** A disabled enhancement must not hide an active backend mode. */
+function NativeDisabledComposerModeNotice({ sessionId }: { sessionId: string | undefined }) {
+  const [snapshot, setSnapshot] = useState<ComposerModeSnapshot>(() => readComposerModeSnapshot());
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    const refresh = () => setSnapshot(readComposerModeSnapshot());
+    refresh();
+    window.addEventListener("pi-enh-composer-mode-change", refresh);
+    return () => window.removeEventListener("pi-enh-composer-mode-change", refresh);
+  }, [sessionId]);
+  const mode = snapshot.sessionId === sessionId ? snapshot.mode : "normal";
+  if (!sessionId || (mode !== "plan" && mode !== "goal")) return null;
+  const exit = () => {
+    const current = readComposerModeSnapshot();
+    if (busyRef.current || current.sessionId !== sessionId || current.mode !== mode) return;
+    const request = (window as Window & { __PI_ENH_EXIT_DISABLED_COMPOSER_MODE__?: (id: string) => Promise<boolean> }).__PI_ENH_EXIT_DISABLED_COMPOSER_MODE__;
+    if (typeof request !== "function") return;
+    busyRef.current = true;
+    setBusy(true);
+    void request(sessionId).catch(() => false).finally(() => { busyRef.current = false; setBusy(false); });
+  };
+  const label = mode === "plan" ? "只读计划" : "目标";
+  return <div className="chat-composer-disabled-mode-notice" data-pi-native-disabled-mode-notice="true" role="status">
+    <span>后台仍处于{label}模式{mode === "plan" ? "（只读）" : ""}，界面增强已关闭</span>
+    <button type="button" disabled={busy} onClick={exit}>退出{label}模式</button>
+  </div>;
+}
+
 function formatComposerGoalDuration(totalMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(totalMs / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
-  const pad = (value: number) => value < 10 ? `0${value}` : String(value);
-  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
+  return hours > 0 ? `${hours}h ${minutes}m ${seconds}s` : minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
 }
 
 /**
@@ -200,10 +432,12 @@ function formatComposerGoalDuration(totalMs: number): string {
  * the subscription in this leaf prevents mode/goal updates from rerendering the
  * controlled textarea while the user is typing or composing IME text.
  */
-function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null }) {
+function NativeComposerModeControls({ onModeChange, goalHost = null, onGoalVisibilityChange, onOpenFile }: { onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null; onGoalVisibilityChange?: (visible: boolean) => void; onOpenFile: () => void }) {
   const [snapshot, setSnapshot] = useState<ComposerModeSnapshot>(() => ({ sessionId: null, mode: "normal", goal: null }));
   const [goalClockNow, setGoalClockNow] = useState(0);
+  const [goalExpanded, setGoalExpanded] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
 
   const refresh = useCallback(() => {
     const nextSnapshot = readComposerModeSnapshot();
@@ -232,16 +466,11 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
 
   useEffect(() => {
     refresh();
-    const handleAddMenuChange = (event: Event) => {
-      setAddMenuOpen((event as CustomEvent<{ open?: boolean }>).detail?.open === true);
-    };
     window.addEventListener("pi-enh-composer-mode-change", refresh);
     window.addEventListener("pi-native-composer-preferences-change", refresh);
-    window.addEventListener("pi-enh-composer-add-menu-change", handleAddMenuChange);
     return () => {
       window.removeEventListener("pi-enh-composer-mode-change", refresh);
       window.removeEventListener("pi-native-composer-preferences-change", refresh);
-      window.removeEventListener("pi-enh-composer-add-menu-change", handleAddMenuChange);
     };
   }, [refresh]);
 
@@ -273,12 +502,22 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
     };
   }, []);
 
-  const openAddMenu = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
-    const openMenu = (window as any).__PI_ENH_OPEN_COMPOSER_ADD_MENU__;
-    if (typeof openMenu === "function") {
-      try { openMenu(event.currentTarget); } catch (_) {}
-    }
+  useEffect(() => setAddMenuOpen(false), [snapshot.sessionId]);
+  const closeAddMenu = useCallback((restoreFocus = false) => {
+    setAddMenuOpen(false);
+    if (restoreFocus) addButtonRef.current?.focus();
   }, []);
+  const selectAddMenuMode = useCallback((mode: "plan" | "goal") => {
+    // Read the store at activation time: another page can change the mode
+    // while this menu remains open, before React has painted the new state.
+    const current = readComposerModeSnapshot();
+    closeAddMenu();
+    if (current.sessionId !== snapshot.sessionId) return;
+    const switchMode = (window as any).__PI_ENH_SWITCH_COMPOSER_MODE__;
+    if (typeof switchMode === "function") {
+      try { void switchMode(current.mode === mode ? "normal" : mode, current.sessionId ?? undefined); } catch (_) {}
+    }
+  }, [closeAddMenu, snapshot.sessionId]);
 
   const exitMode = useCallback(() => {
     const switchMode = (window as any).__PI_ENH_SWITCH_COMPOSER_MODE__;
@@ -305,9 +544,10 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
       const handleAction = (window as any).__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__;
       if (typeof handleAction === "function") {
         try {
-          const ok = await handleAction("delete", targetSessionId ?? undefined, event.currentTarget);
-          if (ok) return;
+          await handleAction("delete", targetSessionId ?? undefined, event.currentTarget);
         } catch (_) {}
+        // A failed or uncertain request must not trigger a second deletion.
+        return;
       }
       exitMode();
     } else {
@@ -320,6 +560,8 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
   const modePending = !snapshot.sessionId && Boolean(modeLabel);
   const goal = snapshot.goal;
   const goalText = goal?.goal?.trim() || "";
+  useEffect(() => setGoalExpanded(false), [snapshot.sessionId, goalText]);
+  const hasGoalSummary = Boolean(goal && goalText);
   const goalDurationMs = goal && typeof goal.goalElapsedMs === "number"
     ? goal.goalElapsedMs + (
       goal.statusKey === "active" && typeof goal.goalActiveSinceMs === "number"
@@ -336,8 +578,8 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
       ? "继续"
       : "暂停";
   const goalStatusLabels: Record<ComposerGoalSnapshot["statusKey"], string> = {
-    pending: "等待暂停", paused: "已暂停", active: "进行中", idle: "等待继续", blocked: "已阻塞",
-    usageLimited: "额度受限", budgetLimited: "预算受限", complete: "已完成",
+    pending: "等待暂停的目标", paused: "已暂停的目标", active: "进行中的目标", idle: "等待继续的目标", blocked: "已阻塞的目标",
+    usageLimited: "额度受限的目标", budgetLimited: "预算受限的目标", complete: "已完成的目标",
   };
   const goalStatusLabel = goal ? goalStatusLabels[goal.statusKey] || "状态待确认" : "";
 
@@ -345,6 +587,7 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
             <div
               className="chat-composer-goal-summary"
               data-status={goal.statusKey}
+              data-expanded={goalExpanded || undefined}
               role="group"
               aria-label={`当前目标，${goalStatusLabel}：${goalText}`}
               title={`${goalStatusLabel}：${goalText}`}
@@ -357,6 +600,15 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
                   {formatComposerGoalDuration(goalDurationMs)}
                 </span>
               )}
+              <button
+                type="button"
+                className={`chat-composer-goal-action chat-composer-goal-delete-btn${deleteConfirming ? " chat-composer-goal-delete-confirming" : ""}`}
+                aria-label={deleteConfirming ? "再次点击确认删除目标" : "删除目标"}
+                title={deleteConfirming ? "再次点击确认删除目标" : "删除当前目标并退出目标模式"}
+                onClick={handleGoalDelete}
+              >
+                <ComposerQueueIcon kind="delete" />
+              </button>
               {goal.action && (
                 <button
                   type="button"
@@ -377,34 +629,41 @@ function NativeComposerModeControls({ onModeChange, goalHost = null }: { onModeC
                   )}
                 </button>
               )}
-              <button
-                type="button"
-                className={`chat-composer-goal-action chat-composer-goal-delete-btn${deleteConfirming ? " chat-composer-goal-delete-confirming" : ""}`}
-                aria-label={deleteConfirming ? "再次点击确认删除目标" : "删除目标"}
-                title={deleteConfirming ? "再次点击确认删除目标" : "删除当前目标并退出目标模式"}
-                onClick={handleGoalDelete}
-              >
-                <ComposerQueueIcon kind="delete" />
+              <button type="button" className="chat-composer-goal-action chat-composer-goal-expand-btn"
+                aria-label={goalExpanded ? "收起目标详情" : "展开目标详情"} title={goalExpanded ? "收起目标详情" : "展开目标详情"} aria-expanded={goalExpanded}
+                onClick={() => setGoalExpanded((open) => !open)}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6" />
+                </svg>
               </button>
+              {goalExpanded && <div className="chat-composer-goal-expanded" role="region" aria-label="目标详情">{goalText}</div>}
             </div>
   );
+
+  useEffect(() => {
+    onGoalVisibilityChange?.(hasGoalSummary);
+  }, [hasGoalSummary, onGoalVisibilityChange]);
+
+  useEffect(() => () => onGoalVisibilityChange?.(false), [onGoalVisibilityChange]);
 
   return (
     <>
       {goalHost && goalSummary ? createPortal(goalSummary, goalHost) : null}
       <button
+        ref={addButtonRef}
         type="button"
         className={`chat-composer-add-btn pi-enh-composer-add-btn${addMenuOpen ? " active" : ""}`}
         aria-label="打开附件与模式菜单"
         aria-haspopup="menu"
         aria-expanded={addMenuOpen}
         title="添加附件或切换模式"
-        onClick={openAddMenu}
+        onClick={() => setAddMenuOpen(open => !open)}
       >
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
           <path d="M8 3v10M3 8h10" />
         </svg>
       </button>
+      {addMenuOpen && <NativeComposerAddMenu anchor={addButtonRef} mode={snapshot.mode} onClose={closeAddMenu} onFile={onOpenFile} onMode={selectAddMenuMode} />}
       {modeLabel && (
         <div className="chat-composer-mode-status" data-mode={snapshot.mode} data-pending={modePending || undefined}>
           <button
@@ -446,7 +705,21 @@ export function resizeChatInputTextarea(textarea: HTMLTextAreaElement): void {
   const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
   const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
   const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6;
-  const maxHeight = textarea.closest(".chat-composer-card") ? lineHeight * 8 + padding + border : 200;
+  const configuredMaxRows = (() => {
+    try {
+      const fromEnh = typeof window !== "undefined" && typeof (window as any).__PI_ENH_GET_COMPOSER_MAX_ROWS__ === "function"
+        ? (window as any).__PI_ENH_GET_COMPOSER_MAX_ROWS__()
+        : undefined;
+      if (typeof fromEnh === "number" && fromEnh >= 2 && fromEnh <= 30) return fromEnh;
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem("pi-enh-composer-max-rows") : null;
+      if (raw) {
+        const n = parseInt(raw, 10);
+        if (n >= 2 && n <= 30) return n;
+      }
+    } catch {}
+    return 4; // 默认 4 行，之前为 8 行
+  })();
+  const maxHeight = textarea.closest(".chat-composer-card") ? lineHeight * configuredMaxRows + padding + border : 200;
   textarea.style.height = `${Math.max(minimum, Math.min(textarea.scrollHeight + border, maxHeight))}px`;
 }
 
@@ -901,11 +1174,15 @@ export function modelSupportsImageInput(
   return entry.input.includes("image");
 }
 
+function readOptionalComposerBridge<T>(read: (() => T) | undefined): T | null {
+  try { return read?.() ?? null; } catch { return null; }
+}
+
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, onAbort, onSteer, onFollowUp, isStreaming, executionEngine = "pi", model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
-  compactError, compactResult, inlineSuggestion, hasConversation = false,
-  thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
-  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
+  onSend, onAbort, onSteer, onFollowUp, isStreaming, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
+  compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
+  thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, onThinkingLevelSelect, availableThinkingLevels, thinkingLevelMap,
+  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
   onBuiltinCommand,
  onAudioUnlock,
@@ -922,6 +1199,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const isCodexEngine = executionEngine === "codex";
   const [value, setValue] = useState(() => (draftKey ? getDraftInMemory(draftKey)?.value ?? "" : ""));
   const [hasEnhancedSubmissionPayload, setHasEnhancedSubmissionPayload] = useState(false);
+  const [nativeQuickReply, setNativeQuickReply] = useState<NativeQuickReply | null>(null);
+  const [quickReplyClaim, setQuickReplyClaim] = useState<string | null>(null);
   const [emptyContinueEnabled, setEmptyContinueEnabled] = useState(false);
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>(() => (
     draftKey ? draftImagesToAttachedImages(getDraftInMemory(draftKey)?.images) : []
@@ -930,6 +1209,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     draftKey ? (getDraftInMemory(draftKey)?.files ?? []) : []
   ));
   const [documentPickerError, setDocumentPickerError] = useState<string | null>(null);
+  const [composerFilePasteEnabled, setComposerFilePasteEnabled] = useState(() => isComposerFilePasteEnabled());
+  const [isFileDragActive, setIsFileDragActive] = useState(false);
+  const [videoPreviewFile, setVideoPreviewFile] = useState<ChatDraftFile | null>(null);
   const trimmedValue = value.trimStart();
   const bashMode = !isCodexEngine && attachedImages.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
@@ -940,6 +1222,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [atMenuOpen, setAtMenuOpen] = useState(false);
   const [atMenuMaxHeight, setAtMenuMaxHeight] = useState<number | null>(null);
   const [atActiveIndex, setAtActiveIndex] = useState(0);
+  const [atPluginEnabled, setAtPluginEnabled] = useState(() => isEnhancementPluginEnabled("at-mention-plugins"));
+  const [atPluginMatch, setAtPluginMatch] = useState<AtMentionMatch | null>(null);
+  const [atPluginMenuOpen, setAtPluginMenuOpen] = useState(false);
+  const [atPluginActiveIndex, setAtPluginActiveIndex] = useState(0);
+  const [atPluginSkillState, setAtPluginSkillState] = useState<{
+    identity: string;
+    items: AtMentionItem[];
+    loading: boolean;
+  } | null>(null);
   const [imageWarningDismissed, setImageWarningDismissed] = useState(false);
   const [compactResultDismissed, setCompactResultDismissed] = useState(false);
   const [compactErrorDismissed, setCompactErrorDismissed] = useState(false);
@@ -974,16 +1265,56 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const atMenuRef = useRef<HTMLDivElement>(null);
   const atItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const atPluginMenuRef = useRef<HTMLDivElement>(null);
+  const atPluginItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const historyItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fileIndexMetaRef = useRef<{ cwd: string; executionEngine: "pi" | "codex"; fetchedAt: number } | null>(null);
   const draftKeyRef = useRef(draftKey);
+  const committedImageOwnerRef = useRef<{ key: string | undefined; mounted: boolean }>({ key: draftKey, mounted: false });
+  const pendingImageOwnersRef = useRef(new Set<{ key: string | undefined; count: number }>());
+  const [, setImageProcessingRevision] = useState(0);
+  const pendingImagesForOwner = useCallback((key: string | undefined) => {
+    let count = 0;
+    for (const owner of pendingImageOwnersRef.current) if (owner.key === key) count += owner.count;
+    return count;
+  }, []);
+  useLayoutEffect(() => {
+    committedImageOwnerRef.current = { key: draftKey, mounted: true };
+    return () => { committedImageOwnerRef.current = { key: draftKey, mounted: false }; };
+  }, [draftKey]);
   const valueRef = useRef(value);
   const attachedImagesRef = useRef(attachedImages);
   const attachedFilesRef = useRef(attachedFiles);
   attachedFilesRef.current = attachedFiles;
   const rawComposerFilesMapRef = useRef<Map<string, File>>(new Map());
   const pendingImageCountRef = useRef(0);
+  const quickReplyClaimRef = useRef<string | null>(null);
+  const quickReplyContextRef = useRef({ sessionId: currentPromptSessionId, assistantEntryId: quickReplyEntryId, isStreaming, isLoading });
+  quickReplyContextRef.current = { sessionId: currentPromptSessionId, assistantEntryId: quickReplyEntryId, isStreaming, isLoading };
+  const draftHydrationPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const draftHydratedKeyRef = useRef<string | null>(null);
+  const composerHandleRef = useRef<ChatInputHandle | null>(null);
+  const composerInstanceTokenRef = useRef(Symbol("chat-input"));
+  const composerContextApiRef = useRef<NativeComposerContextApi | null>(null);
+  if (!composerContextApiRef.current) {
+    composerContextApiRef.current = {
+      version: 1,
+      getSnapshot: () => {
+        const textarea = textareaRef.current;
+        return {
+          key: draftKeyRef.current,
+          keyRef: draftKeyRef,
+          valueRef,
+          imagesRef: attachedImagesRef,
+          filesRef: attachedFilesRef,
+          pendingRef: pendingImageCountRef,
+          textarea,
+          fieldset: textarea?.closest<HTMLElement>("[data-pi-native-composer-host]") ?? null,
+          handle: composerHandleRef.current,
+        };
+      },
+    };
+  }
   const queuedSubmissionPendingRef = useRef(false);
   const [queuedSubmissionPending, setQueuedSubmissionPending] = useState(false);
   const [queuedSubmissionPreview, setQueuedSubmissionPreview] = useState<{
@@ -1014,11 +1345,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const suggestionKey = inlineSuggestion ? JSON.stringify([draftKey, inlineSuggestion.sessionId, inlineSuggestion.id, inlineSuggestion.text]) : null;
   const visibleSuggestion = !compact && inlineSuggestion?.sessionId === draftKey && value.length === 0
     && !isStreaming && !suggestionComposing && !hasEnhancedSubmissionPayload && attachedImages.length === 0
+    && attachedFiles.length === 0
     && !slashMenuOpen && !atMenuOpen && !historyMenuOpen && !extensionPanel
     && !queuedMessages?.steering.length && !queuedMessages?.followUp.length
     && consumedSuggestionKey !== suggestionKey ? inlineSuggestion : null;
-  const allowEmptyContinue = !compact && hasConversation && emptyContinueEnabled && !isStreaming && !suggestionComposing
-    && !visibleSuggestion && value.trim().length === 0 && attachedImages.length === 0 && !hasEnhancedSubmissionPayload;
+  const quickReplyKey = nativeQuickReply ? JSON.stringify([nativeQuickReply.sessionId, nativeQuickReply.assistantEntryId]) : null;
+  const displayedQuickReply = nativeQuickReply && nativeQuickReply.sessionId === currentPromptSessionId
+    && nativeQuickReply.assistantEntryId === quickReplyEntryId && !isStreaming && !isLoading && !compact
+    && value.trim().length === 0 && attachedImages.length === 0 && attachedFiles.length === 0 && !hasEnhancedSubmissionPayload
+    ? nativeQuickReply : null;
+  const quickReplyClaimed = Boolean(displayedQuickReply && quickReplyKey && quickReplyClaim === quickReplyKey);
+  const allowEmptyContinue = !displayedQuickReply && !compact && hasConversation && !isLoading && emptyContinueEnabled && !isStreaming && !suggestionComposing
+    && !visibleSuggestion && value.trim().length === 0 && attachedImages.length === 0 && attachedFiles.length === 0 && !hasEnhancedSubmissionPayload;
   const lastSuggestionTapRef = useRef<SuggestionTap | null>(null);
   const suggestionTouchRef = useRef<{id: number; x: number; y: number; key: string} | null>(null);
   const acceptInlineSuggestion = useCallback(() => {
@@ -1066,7 +1404,36 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     } else lastSuggestionTapRef.current = next;
   }, [visibleSuggestion, suggestionKey, acceptInlineSuggestion, cancelSuggestionTouch]);
 
-  useImperativeHandle(ref, () => ({
+  const replaceAttachedImage = useCallback<ChatInputHandle["replaceAttachedImage"]>((index, expectedImage, replacement) => {
+    const current = attachedImagesRef.current;
+    if (!Number.isInteger(index) || index < 0 || index >= current.length
+      || current[index] !== expectedImage || !replacement?.data
+      || !replacement.mimeType?.startsWith("image/")
+      || !isBase64ImageWithinLimits({ data: replacement.data, mimeType: replacement.mimeType })) return false;
+    const nextImage: AttachedImage = {
+      data: replacement.data, mimeType: replacement.mimeType,
+      previewUrl: replacement.previewUrl || `data:${replacement.mimeType};base64,${replacement.data}`,
+    };
+    const next = current.slice();
+    next[index] = nextImage;
+    attachedImagesRef.current = next;
+    setAttachedImages((previous) => {
+      if (previous[index] !== expectedImage) return previous;
+      revokeImagePreview(expectedImage);
+      return next;
+    });
+    const owner = draftKeyRef.current;
+    if (owner) setDraft(owner, {
+      value: valueRef.current,
+      images: next.map(imageToDraftImage),
+      ...(attachedFilesRef.current.length ? { files: attachedFilesRef.current } : {}),
+    });
+    return true;
+  }, []);
+
+  useImperativeHandle(ref, () => {
+    const handle: ChatInputHandle = {
+    instanceToken: composerInstanceTokenRef.current,
     focusEditable() { return focusEditable(textareaRef.current, { preventScroll: true }); },
     insertIfEmpty(text: string) {
       const ta = textareaRef.current;
@@ -1090,14 +1457,25 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       if (attachedFilesRef.current.length) return;
       const restored = parseUserMessageAttachments(body);
       const restoredText = restored.cleanText;
-      const restoredFiles: ChatDraftFile[] = restored.attachments.map(file => ({
-        id: file.id, name: file.name, size: file.size ?? 0,
-        type: file.type ?? "application/octet-stream", status: "uploaded",
-        serverRelativePath: file.serverRelativePath,
-      }));
+      const restoredFiles: ChatDraftFile[] = restored.attachments.map(file => file.kind === "inline-text"
+        ? {
+          id: file.id, name: file.name, size: file.size ?? 0,
+          type: file.type ?? "text/plain", kind: "inline-text", status: "ready",
+          textContent: file.textContent ?? "", inlineLanguage: file.inlineLanguage ?? getLanguageForFilename(file.name),
+        }
+        : {
+          id: file.id, name: file.name, size: file.size ?? 0,
+          type: file.type ?? "application/octet-stream", kind: "upload", status: "uploaded",
+          serverRelativePath: file.serverRelativePath,
+        });
       attachedFilesRef.current = restoredFiles;
       setAttachedFiles(restoredFiles);
       const restoredImages = draftImagesToAttachedImages(getUserMessageDraftImages(message));
+      if (draftKeyRef.current) setDraft(draftKeyRef.current, {
+        value: restoredText,
+        images: restoredImages.map(imageToDraftImage),
+        ...(restoredFiles.length ? { files: restoredFiles } : {}),
+      });
       valueRef.current = restoredText;
       attachedImagesRef.current = restoredImages;
       setValue(restoredText);
@@ -1112,6 +1490,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         focusEditable(ta);
         resizeChatInputTextarea(ta);
       });
+    },
+    persistDraftNow() {
+      const owner = draftKeyRef.current;
+      if (!owner) return false;
+      const files = attachedFilesRef.current;
+      setDraft(owner, {
+        value: valueRef.current,
+        images: attachedImagesRef.current.map(imageToDraftImage),
+        ...(files.length ? { files } : {}),
+      });
+      return persistDraftNow(owner);
     },
     prependText(text: string) {
       if (!text.trim()) return;
@@ -1130,9 +1519,27 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         resizeChatInputTextarea(ta);
       });
     },
+    async migrateDraft(previousKey: string, nextKey: string) {
+      if (draftKeyRef.current !== previousKey) return false;
+      const before = JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current]);
+      setDraft(previousKey, { value: valueRef.current, images: attachedImagesRef.current.map(imageToDraftImage), files: attachedFilesRef.current });
+      const moved = await migrateIdentifiedDraft(previousKey, nextKey);
+      if (!moved || draftKeyRef.current !== previousKey || before !== JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current])) return false;
+      rekeyComposerHeight(previousKey, nextKey);
+      for (const owner of pendingImageOwnersRef.current) if (owner.key === previousKey) owner.key = nextKey;
+      draftKeyRef.current = nextKey;
+      pendingImageCountRef.current = pendingImagesForOwner(nextKey);
+      const images = draftImagesToAttachedImages(moved.images);
+      attachedImagesRef.current.forEach(revokeImagePreview);
+      valueRef.current = moved.value; attachedImagesRef.current = images; attachedFilesRef.current = moved.files ?? [];
+      setValue(moved.value); setAttachedImages(images); setAttachedFiles(moved.files ?? []);
+      return true;
+    },
     rekeyDraft(previousKey: string, nextKey: string) {
       if (previousKey === nextKey) return;
       rekeyComposerHeight(previousKey, nextKey);
+      for (const owner of pendingImageOwnersRef.current) if (owner.key === previousKey) owner.key = nextKey;
+      pendingImageCountRef.current = pendingImagesForOwner(draftKeyRef.current === previousKey ? nextKey : draftKeyRef.current);
       if (draftKeyRef.current !== previousKey) {
         rekeyStoredDraft(previousKey, nextKey);
         return;
@@ -1150,7 +1557,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           image.data === currentDraft.images[index]?.data
           && image.mimeType === currentDraft.images[index]?.mimeType
         ))
-        && (moved.files?.length ?? 0) === (currentDraft.files?.length ?? 0);
+        && (moved.files?.length ?? 0) === (currentDraft.files?.length ?? 0)
+        && (moved.files ?? []).every((file, index) => {
+          const currentFile = currentDraft.files?.[index];
+          return file.id === currentFile?.id && file.status === currentFile?.status
+            && file.serverRelativePath === currentFile?.serverRelativePath
+            && file.textContent === currentFile?.textContent;
+        });
       draftKeyRef.current = nextKey;
       if (unchanged) return;
 
@@ -1168,8 +1581,23 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       setAtQuery(null);
       setHistoryMenuOpen(false);
     },
-    restoreSubmission(text: string, images?: ChatDraftImage[], targetDraftKey?: string) {
-      if (!text.trim() && !images?.length) return;
+    async restoreIdentified(key: string, identity: import("@/lib/draft-recovery-transaction").RecoveryIdentity, draft: import("@/lib/draft-store").ChatDraft) {
+      await draftHydrationPromiseRef.current;
+      if (draftKeyRef.current !== key) return false;
+      const before = JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current]);
+      const restored = await recoverIdentifiedDraft(key, identity, draft);
+      if (!restored || draftKeyRef.current !== key || before !== JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current])) return false;
+      const images = draftImagesToAttachedImages(restored.images);
+      valueRef.current = restored.value;
+      attachedImagesRef.current.forEach(revokeImagePreview);
+      attachedImagesRef.current = images;
+      attachedFilesRef.current = restored.files ?? [];
+      setValue(restored.value); setAttachedImages(images); setAttachedFiles(restored.files ?? []);
+      setAtQuery(null); setHistoryMenuOpen(false);
+      return true;
+    },
+    restoreSubmission(text: string, images?: ChatDraftImage[], targetDraftKey?: string, files?: ChatDraftFile[]) {
+      if (!text.trim() && !images?.length && !files?.length) return;
 
       // clearInput is queued before the submission handler runs. Compose with
       // that queued state so a fast rejection cannot observe stale DOM text and
@@ -1190,7 +1618,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         targetsCurrentComposer
           ? attachedImagesRef.current.map(imageToDraftImage)
           : (storedDraft?.images ?? []),
-        undefined,
+        files,
         storedFiles.length > 0 ? storedFiles : undefined,
       );
       // The first optimistic message switches ChatWindow out of its empty-state
@@ -1206,6 +1634,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       // functional updates below, so update the imperative snapshot first.
       valueRef.current = restoredDraft.value;
       attachedImagesRef.current = restoredImages;
+      attachedFilesRef.current = restoredDraft.files ?? [];
       setValue((current) => {
         const restored = mergeRestoredSubmissionText(text, current);
         valueRef.current = restored;
@@ -1217,6 +1646,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         setAttachedImages((current) => {
           const next = [...restoredIncomingImages, ...current];
           attachedImagesRef.current = next;
+          return next;
+        });
+      }
+      if (files?.length) {
+        setAttachedFiles((current) => {
+          const next = mergeRestoredSubmissionDraft("", undefined, "", [], files, current).files ?? [];
+          attachedFilesRef.current = next;
           return next;
         });
       }
@@ -1254,20 +1690,59 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     addImages(files: File[]) {
       consumeDocumentFiles(files);
     },
-  }));
+    addHistoryImage(file, signal) {
+      return processImageFiles([file], signal);
+    },
+    appendAttachedImage(image) {
+      const data = typeof image?.data === "string" ? image.data : "";
+      const mimeType = typeof image?.mimeType === "string" ? image.mimeType : "";
+      if (!data || !mimeType.startsWith("image/") || pendingImageCountRef.current > 0
+        || attachedImagesRef.current.length >= MAX_ATTACHED_IMAGES
+        || !isBase64ImageWithinLimits({ data, mimeType })) return false;
+      const nextImage: AttachedImage = {
+        data, mimeType,
+        previewUrl: image.previewUrl || `data:${mimeType};base64,${data}`,
+      };
+      const next = [...attachedImagesRef.current, nextImage];
+      attachedImagesRef.current = next;
+      setAttachedImages(next);
+      const owner = draftKeyRef.current;
+      if (owner) setDraft(owner, {
+        value: valueRef.current,
+        images: next.map(imageToDraftImage),
+        ...(attachedFilesRef.current.length ? { files: attachedFilesRef.current } : {}),
+      });
+      return true;
+    },
+    replaceAttachedImage,
+  };
+    composerHandleRef.current = handle;
+    return handle;
+  });
 
-  const processImageFiles = useCallback(async (files: File[]) => {
-    if (compact) return;
+  const processImageFiles = useCallback(async (files: File[], signal?: AbortSignal) => {
+    if (compact || signal?.aborted) return false;
+    const imageOwner = { key: draftKeyRef.current, count: 0 };
     const remaining = Math.max(
       0,
-      MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current,
+      MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImagesForOwner(imageOwner.key),
     );
     const imageFiles = files
       .filter((f) => f.type.startsWith("image/") && f.size <= MAX_ATTACHED_IMAGE_BYTES)
       .slice(0, remaining);
-    if (!imageFiles.length) return;
+    if (!imageFiles.length) return false;
     preloadImageCapabilities();
-    pendingImageCountRef.current += imageFiles.length;
+    imageOwner.count = imageFiles.length;
+    pendingImageOwnersRef.current.add(imageOwner);
+    pendingImageCountRef.current = pendingImagesForOwner(draftKeyRef.current);
+    setImageProcessingRevision(value => value + 1);
+    const releasePending = () => {
+      if (!pendingImageOwnersRef.current.delete(imageOwner)) return;
+      pendingImageCountRef.current = pendingImagesForOwner(draftKeyRef.current);
+      if (committedImageOwnerRef.current.mounted) setImageProcessingRevision(value => value + 1);
+    };
+    signal?.addEventListener("abort", releasePending, { once: true });
+    if (signal?.aborted) releasePending();
     try {
       const newImages = await Promise.all(
         imageFiles.map(async (file) => ({
@@ -1275,17 +1750,43 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           previewUrl: URL.createObjectURL(file),
         }))
       );
-      setAttachedImages((prev) => {
-        const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
+      const owner = imageOwner.key;
+      const committed = committedImageOwnerRef.current;
+      if (signal?.aborted || (signal && (!committed.mounted || committed.key !== owner || draftKeyRef.current !== owner))) {
+        newImages.forEach(revokeImagePreview);
+        return false;
+      }
+      if (committed.mounted && committed.key === owner && draftKeyRef.current === owner) {
+        const previous = attachedImagesRef.current;
+        const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - previous.length));
         newImages.slice(accepted.length).forEach(revokeImagePreview);
-        const next = [...prev, ...accepted];
+        const next = [...previous, ...accepted];
         attachedImagesRef.current = next;
-        return next;
-      });
+        setAttachedImages(next);
+        if (owner) setDraft(owner, {
+          value: valueRef.current,
+          images: next.map(imageToDraftImage),
+          ...(attachedFilesRef.current.length ? { files: attachedFilesRef.current } : {}),
+        });
+        return accepted.length > 0;
+      } else if (owner) {
+        // The originating composer may have switched sessions or unmounted.
+        // Persist completed image data only to that draft, retaining its text
+        // and files; object URLs belong to the old view and are not persisted.
+        const draft = getDraft(owner) ?? { value: "", images: [] };
+        const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - draft.images.length));
+        if (accepted.length) setDraft(owner, { ...draft, images: [...draft.images, ...accepted.map(imageToDraftImage)] });
+        newImages.forEach(revokeImagePreview);
+        return accepted.length > 0;
+      } else {
+        newImages.forEach(revokeImagePreview);
+        return false;
+      }
     } finally {
-      pendingImageCountRef.current -= imageFiles.length;
+      signal?.removeEventListener("abort", releasePending);
+      releasePending();
     }
-  }, [compact]);
+  }, [compact, pendingImagesForOwner]);
 
   const removeImage = useCallback((index: number) => {
     setAttachedImages((prev) => {
@@ -1303,45 +1804,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     expectedDraftKey: string | null | undefined,
     replacement: { data: string; mimeType: string; previewUrl?: string }
   ): Promise<boolean> => {
-    if (draftKeyRef.current !== expectedDraftKey) return false;
-    const currentImages = attachedImagesRef.current;
-    if (!Number.isInteger(index) || index < 0 || index >= currentImages.length) {
-      return false;
-    }
-    const currentTarget = currentImages[index];
-    if (!currentTarget || currentTarget.data !== expectedImage.data || currentTarget.mimeType !== expectedImage.mimeType) {
-      return false;
-    }
-    const nextPreviewUrl = replacement.previewUrl || `data:${replacement.mimeType};base64,${replacement.data}`;
-    const editedImage: AttachedImage = {
-      data: replacement.data,
-      mimeType: replacement.mimeType,
-      previewUrl: nextPreviewUrl,
-    };
-    const nextImages = [...currentImages];
-    nextImages[index] = editedImage;
-    attachedImagesRef.current = nextImages;
-
-    if (draftKeyRef.current) {
-      setDraft(draftKeyRef.current, {
-        value: valueRef.current,
-        images: nextImages.map(imageToDraftImage),
-        ...(attachedFilesRef.current && attachedFilesRef.current.length > 0 ? { files: attachedFilesRef.current } : {}),
-      });
-    }
-
-    setAttachedImages((prev) => {
-      if (index >= prev.length || prev[index]?.data !== expectedImage.data) {
-        return prev;
-      }
-      const next = [...prev];
-      revokeImagePreview(prev[index]);
-      next[index] = editedImage;
-      return next;
-    });
-
-    return true;
-  }, []);
+    const currentKey = draftKeyRef.current ?? null;
+    const targetKey = expectedDraftKey ?? null;
+    if (currentKey !== targetKey && expectedDraftKey !== undefined && draftKeyRef.current !== undefined) return false;
+    // Reuse the composer's single attachment mutation boundary: it checks
+    // object identity and the image limits before updating state and draft.
+    return replaceAttachedImage(index, expectedImage, replacement);
+  }, [replaceAttachedImage]);
 
   const clearImages = useCallback(() => {
     attachedImagesRef.current = [];
@@ -1351,20 +1820,32 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     });
   }, []);
 
-  const clearFiles = useCallback(() => {
-    attachedFilesRef.current = [];
-    setAttachedFiles([]);
+  const clearFiles = useCallback((keepFiles: ChatDraftFile[] = []) => {
+    const retainedIds = new Set(keepFiles.map((file) => file.id));
+    for (const file of attachedFilesRef.current) {
+      if (retainedIds.has(file.id)) continue;
+      if (file.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(file.previewUrl);
+      rawComposerFilesMapRef.current.delete(file.id);
+    }
+    setVideoPreviewFile((current) => current && !retainedIds.has(current.id) ? null : current);
+    attachedFilesRef.current = keepFiles;
+    setAttachedFiles(keepFiles);
   }, []);
 
-  const clearInput = useCallback(() => {
+  const clearInput = useCallback((keepFiles: ChatDraftFile[] = []) => {
     valueRef.current = "";
     setValue("");
     setAtQuery(null);
     setHistoryMenuOpen(false);
-    if (draftKey) clearDraft(draftKey);
-    if (draftKeyRef.current && draftKeyRef.current !== draftKey) clearDraft(draftKeyRef.current);
+    const activeDraftKey = draftKeyRef.current;
+    if (activeDraftKey && keepFiles.length) {
+      setDraft(activeDraftKey, { value: "", images: [], files: keepFiles });
+    } else if (activeDraftKey) {
+      clearDraft(activeDraftKey);
+    }
+    if (draftKey && draftKey !== activeDraftKey) clearDraft(draftKey);
     clearImages();
-    clearFiles();
+    clearFiles(keepFiles);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
@@ -1383,113 +1864,166 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
     const targetDraftKey = draftKeyRef.current;
     const currentFiles = attachedFilesRef.current;
-    const batchTotal = uniqueFiles.reduce((sum, f) => sum + f.size, 0);
+    const filePasteEnabled = isComposerFilePasteEnabled();
+    const uploadBatchTotal = uniqueFiles.reduce((sum, file) => (
+      filePasteEnabled && isInlineTextAttachmentFile(file) ? sum : sum + file.size
+    ), 0);
 
     const newItems: ChatDraftFile[] = uniqueFiles.map((file) => {
-      const isOversized = file.size > MAX_UPLOAD_FILE_BYTES || batchTotal > MAX_UPLOAD_BATCH_BYTES;
+      const inlineText = filePasteEnabled && isInlineTextAttachmentFile(file);
+      const isOversized = !inlineText && (file.size > MAX_UPLOAD_FILE_BYTES || uploadBatchTotal > MAX_UPLOAD_BATCH_BYTES);
       const fileId = "draft-file-" + Math.random().toString(36).slice(2, 10);
       rawComposerFilesMapRef.current.set(fileId, file);
+      const previewUrl = filePasteEnabled && isVideoAttachmentFile(file) ? URL.createObjectURL(file) : undefined;
       return {
         id: fileId,
         name: file.name,
         size: file.size,
         type: file.type || "application/octet-stream",
-        status: isOversized ? ("error" as const) : ("uploading" as const),
+        kind: inlineText ? "inline-text" as const : "upload" as const,
+        status: isOversized ? ("error" as const) : inlineText ? ("reading" as const) : ("uploading" as const),
         error: isOversized ? "文件超过单次上传上限 (25MB)" : undefined,
+        ...(previewUrl ? { previewUrl } : {}),
       };
     });
 
     const nextFiles = [...currentFiles, ...newItems];
     attachedFilesRef.current = nextFiles;
     setAttachedFiles(nextFiles);
+    if (targetDraftKey) {
+      setDraft(targetDraftKey, {
+        value: valueRef.current,
+        images: attachedImagesRef.current.map(imageToDraftImage),
+        files: nextFiles,
+      });
+    }
+
+    const updateOwnerFile = (itemId: string, update: (file: ChatDraftFile) => ChatDraftFile) => {
+      if (isMountedRef.current && draftKeyRef.current === targetDraftKey) {
+        const files = attachedFilesRef.current;
+        if (!files.some((file) => file.id === itemId)) return;
+        const updated = files.map((file) => file.id === itemId ? update(file) : file);
+        attachedFilesRef.current = updated;
+        setAttachedFiles(updated);
+        if (targetDraftKey) {
+          setDraft(targetDraftKey, {
+            value: valueRef.current,
+            images: attachedImagesRef.current.map(imageToDraftImage),
+            files: updated,
+          });
+        }
+        return;
+      }
+      if (!targetDraftKey) return;
+      const targetDraft = getDraft(targetDraftKey) ?? { value: "", images: [] };
+      const sourceFiles = targetDraft.files ?? [];
+      if (!sourceFiles.some((file) => file.id === itemId)) return;
+      const updatedFiles = sourceFiles.map((file) => file.id === itemId ? update(file) : file);
+      setDraft(targetDraftKey, { ...targetDraft, files: updatedFiles });
+    };
 
     for (let i = 0; i < uniqueFiles.length; i++) {
       const file = uniqueFiles[i];
       const item = newItems[i];
       if (item.status === "error") continue;
 
+      if (item.kind === "inline-text") {
+        try {
+          const textContent = await file.text();
+          updateOwnerFile(item.id, (current) => ({
+            ...current,
+            status: "ready",
+            textContent,
+            inlineLanguage: getLanguageForFilename(file.name),
+            error: undefined,
+          }));
+        } catch (err: any) {
+          updateOwnerFile(item.id, (current) => ({
+            ...current,
+            status: "error",
+            error: err?.message || "读取文本文件失败",
+          }));
+        }
+        continue;
+      }
+
       try {
         const result = await uploadSingleComposerFile({
           file,
           name: file.name,
           cwd: cwd || "",
-          sessionId: targetDraftKey,
+          sessionId: currentPromptSessionId,
           executionEngine,
+          connectionId,
         });
 
-        if (draftKeyRef.current === targetDraftKey) {
-          setAttachedFiles((prev) => {
-            const updated = prev.map((f) => (
-              f.id === item.id
-                ? {
-                    ...f,
-                    status: "uploaded" as const,
-                    serverRelativePath: result.serverRelativePath,
-                    serverAbsPath: result.serverAbsPath,
-                  }
-                : f
-            ));
-            attachedFilesRef.current = updated;
-            return updated;
-          });
-        } else if (targetDraftKey) {
-          // 会话已切换：A 上传结果必须安全归 A 草稿，严禁污染当前会话 B
-          const targetDraft = getDraft(targetDraftKey);
-          if (targetDraft && targetDraft.files) {
-            const updatedFiles = targetDraft.files.map((f) => (
-              f.id === item.id
-                ? {
-                    ...f,
-                    status: "uploaded" as const,
-                    serverRelativePath: result.serverRelativePath,
-                    serverAbsPath: result.serverAbsPath,
-                  }
-                : f
-            ));
-            setDraft(targetDraftKey, { ...targetDraft, files: updatedFiles });
-          }
-        }
+        updateOwnerFile(item.id, (current) => ({
+          ...current,
+          status: "uploaded",
+          serverRelativePath: result.serverRelativePath,
+          serverAbsPath: result.serverAbsPath,
+          error: undefined,
+        }));
       } catch (err: any) {
-        if (draftKeyRef.current === targetDraftKey) {
-          setAttachedFiles((prev) => {
-            const updated = prev.map((f) => (
-              f.id === item.id
-                ? {
-                    ...f,
-                    status: "error" as const,
-                    error: err?.message || "上传失败",
-                  }
-                : f
-            ));
-            attachedFilesRef.current = updated;
-            return updated;
-          });
-        } else if (targetDraftKey) {
-          const targetDraft = getDraft(targetDraftKey);
-          if (targetDraft && targetDraft.files) {
-            const updatedFiles = targetDraft.files.map((f) => (
-              f.id === item.id
-                ? {
-                    ...f,
-                    status: "error" as const,
-                    error: err?.message || "上传失败",
-                  }
-                : f
-            ));
-            setDraft(targetDraftKey, { ...targetDraft, files: updatedFiles });
-          }
-        }
+        updateOwnerFile(item.id, (current) => ({
+          ...current,
+          status: "error",
+          error: err?.message || "上传失败",
+        }));
       }
     }
-  }, [cwd, executionEngine]);
+  }, [connectionId, currentPromptSessionId, cwd, executionEngine]);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       documentPickerGenerationRef.current++;
+      const files = attachedFilesRef.current;
+      const cleanedFiles = files.map((file) => {
+        if (file.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(file.previewUrl);
+        rawComposerFilesMapRef.current.delete(file.id);
+        if (!file.previewUrl) return file;
+        const withoutPreview = { ...file };
+        delete withoutPreview.previewUrl;
+        return withoutPreview;
+      });
+      attachedFilesRef.current = cleanedFiles;
+      const owner = draftKeyRef.current;
+      if (owner && files.some((file) => Boolean(file.previewUrl))) {
+        const draft = getDraft(owner) ?? { value: valueRef.current, images: attachedImagesRef.current.map(imageToDraftImage) };
+        setDraft(owner, { ...draft, files: cleanedFiles });
+      }
     };
   }, []);
+
+  useEffect(() => {
+    const target = window as Window & { __PI_NATIVE_COMPOSER_CONTEXT__?: NativeComposerContextApi };
+    const api = composerContextApiRef.current;
+    if (!api) return;
+    target.__PI_NATIVE_COMPOSER_CONTEXT__ = api;
+    return () => {
+      if (target.__PI_NATIVE_COMPOSER_CONTEXT__ === api) delete target.__PI_NATIVE_COMPOSER_CONTEXT__;
+    };
+  }, []);
+
+  useEffect(() => {
+    const refresh = () => setComposerFilePasteEnabled(isComposerFilePasteEnabled());
+    window.addEventListener("pi:composer-file-paste-preferences-change", refresh);
+    refresh();
+    return () => window.removeEventListener("pi:composer-file-paste-preferences-change", refresh);
+  }, []);
+
+  useEffect(() => {
+    if (!composerFilePasteEnabled) {
+      setIsFileDragActive(false);
+      setVideoPreviewFile(null);
+    }
+  }, [composerFilePasteEnabled]);
+
+  useEffect(() => {
+    setVideoPreviewFile(null);
+  }, [draftKey]);
 
   useEffect(() => {
     documentPickerGenerationRef.current++;
@@ -1502,6 +2036,28 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (imageFiles.length > 0) processImageFiles(imageFiles);
     if (attachmentFiles.length > 0) processNativeFiles(attachmentFiles);
   }, [processImageFiles, processNativeFiles]);
+
+  const handleComposerDragOver = useCallback((event: React.DragEvent<HTMLDivElement>) => {
+    if (compact || !Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
+    event.preventDefault();
+    if (composerFilePasteEnabled) setIsFileDragActive(true);
+  }, [compact, composerFilePasteEnabled]);
+
+  const handleComposerDragLeave = useCallback((event: React.DragEvent<HTMLDivElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setIsFileDragActive(false);
+  }, []);
+
+  const handleComposerDrop = useCallback((event: React.DragEvent<HTMLDivElement>) => {
+    setIsFileDragActive(false);
+    if (compact) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (!files.length) return;
+    const acceptedFiles = isComposerFilePasteEnabled() ? files : files.filter((file) => file.type.startsWith("image/"));
+    event.preventDefault();
+    if (!acceptedFiles.length) return;
+    consumeDocumentFiles(acceptedFiles);
+  }, [compact, consumeDocumentFiles]);
 
   const handleDocumentInputClick = useCallback((e: React.MouseEvent<HTMLInputElement>) => {
     // 无论是使用 API 还是原生 fallback，新 picker 均先清旧 notice 并自增 generation 使旧 API pending 失效
@@ -1569,67 +2125,86 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return;
     }
     const targetDraftKey = draftKeyRef.current;
-    setAttachedFiles((prev) => {
-      const updated = prev.map((f) => f.id === fileId ? { ...f, status: "uploading" as const, error: undefined } : f);
-      attachedFilesRef.current = updated;
-      return updated;
-    });
+    const currentItem = attachedFilesRef.current.find((file) => file.id === fileId)
+      ?? getDraft(targetDraftKey || "")?.files?.find((file) => file.id === fileId);
+    const inlineText = currentItem?.kind === "inline-text";
+    const updateOwnerFile = (update: (file: ChatDraftFile) => ChatDraftFile) => {
+      if (isMountedRef.current && draftKeyRef.current === targetDraftKey) {
+        const files = attachedFilesRef.current;
+        if (!files.some((file) => file.id === fileId)) return;
+        const updated = files.map((file) => file.id === fileId ? update(file) : file);
+        attachedFilesRef.current = updated;
+        setAttachedFiles(updated);
+        if (targetDraftKey) {
+          setDraft(targetDraftKey, {
+            value: valueRef.current,
+            images: attachedImagesRef.current.map(imageToDraftImage),
+            files: updated,
+          });
+        }
+        return;
+      }
+      if (!targetDraftKey) return;
+      const targetDraft = getDraft(targetDraftKey);
+      const files = targetDraft?.files ?? [];
+      if (!targetDraft || !files.some((file) => file.id === fileId)) return;
+      setDraft(targetDraftKey, {
+        ...targetDraft,
+        files: files.map((file) => file.id === fileId ? update(file) : file),
+      });
+    };
+
+    updateOwnerFile((file) => ({
+      ...file, status: inlineText ? "reading" : "uploading", error: undefined,
+    }));
 
     try {
+      if (inlineText) {
+        const textContent = await rawFile.text();
+        updateOwnerFile((file) => ({
+          ...file, kind: "inline-text", status: "ready", textContent,
+          inlineLanguage: getLanguageForFilename(rawFile.name), error: undefined,
+        }));
+        return;
+      }
       const result = await uploadSingleComposerFile({
         file: rawFile,
         name: rawFile.name,
         cwd: cwd || "",
-        sessionId: targetDraftKey,
+        sessionId: currentPromptSessionId,
         executionEngine,
+        connectionId,
       });
-
-      if (draftKeyRef.current === targetDraftKey) {
-        setAttachedFiles((prev) => {
-          const updated = prev.map((f) => f.id === fileId ? {
-            ...f,
-            status: "uploaded" as const,
-            serverRelativePath: result.serverRelativePath,
-            serverAbsPath: result.serverAbsPath,
-          } : f);
-          attachedFilesRef.current = updated;
-          return updated;
-        });
-      } else if (targetDraftKey) {
-        const targetDraft = getDraft(targetDraftKey);
-        if (targetDraft && targetDraft.files) {
-          const updatedFiles = targetDraft.files.map((f) => f.id === fileId ? {
-            ...f,
-            status: "uploaded" as const,
-            serverRelativePath: result.serverRelativePath,
-            serverAbsPath: result.serverAbsPath,
-          } : f);
-          setDraft(targetDraftKey, { ...targetDraft, files: updatedFiles });
-        }
-      }
+      updateOwnerFile((file) => ({
+        ...file, status: "uploaded", serverRelativePath: result.serverRelativePath,
+        serverAbsPath: result.serverAbsPath, error: undefined,
+      }));
     } catch (err: any) {
-      if (draftKeyRef.current === targetDraftKey) {
-        setAttachedFiles((prev) => {
-          const updated = prev.map((f) => f.id === fileId ? {
-            ...f,
-            status: "error" as const,
-            error: err?.message || "上传失败",
-          } : f);
-          attachedFilesRef.current = updated;
-          return updated;
-        });
-      }
+      updateOwnerFile((file) => ({
+        ...file, status: "error", error: err?.message || (inlineText ? "读取文本文件失败" : "上传失败"),
+      }));
     }
-  }, [cwd, executionEngine]);
+  }, [connectionId, currentPromptSessionId, cwd, executionEngine]);
 
   const handleRemoveFile = useCallback((fileId: string) => {
     rawComposerFilesMapRef.current.delete(fileId);
-    setAttachedFiles((prev) => {
-      const next = prev.filter((f) => f.id !== fileId);
-      attachedFilesRef.current = next;
-      return next;
-    });
+    const removed = attachedFilesRef.current.find((file) => file.id === fileId);
+    if (removed?.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(removed.previewUrl);
+    const next = attachedFilesRef.current.filter((file) => file.id !== fileId);
+    attachedFilesRef.current = next;
+    setAttachedFiles(next);
+    const owner = draftKeyRef.current;
+    if (owner) {
+      setDraft(owner, {
+        value: valueRef.current,
+        images: attachedImagesRef.current.map(imageToDraftImage),
+        ...(next.length ? { files: next } : {}),
+      });
+    }
+    setVideoPreviewFile((current) => current?.id === fileId ? null : current);
   }, []);
+
+  const closeVideoPreview = useCallback(() => setVideoPreviewFile(null), []);
 
   useEffect(() => {
     if (!draftKey || draftKeyRef.current !== draftKey || draftHydratedKeyRef.current !== draftKey) return;
@@ -1654,14 +2229,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
     const draft = draftKey ? getDraft(draftKey) : null;
     draftKeyRef.current = draftKey;
+    pendingImageCountRef.current = pendingImagesForOwner(draftKey);
     draftHydratedKeyRef.current = draftKey ?? null;
     const nextValue = draft?.value ?? "";
     const nextImages = draftImagesToAttachedImages(draft?.images);
     const rawFiles = draft?.files ?? [];
     // 恢复状态：上传中但无 path 的文件绝对不能转成 uploaded，转为明确的 error 状态
     const nextFiles = rawFiles.map((f) => {
-      if (f.status === "uploading" && !f.serverRelativePath) {
-        return { ...f, status: "error" as const, error: f.error || "上传中断，请点击重试" };
+      if ((f.status === "uploading" || f.status === "reading") && !f.serverRelativePath) {
+        return { ...f, status: "error" as const, error: f.error || (f.status === "reading" ? "文本读取中断，请点击重试" : "上传中断，请点击重试") };
       }
       return f;
     });
@@ -1676,7 +2252,28 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return nextImages;
     });
     setAttachedFiles(nextFiles);
-  }, [draftKey]);
+  }, [draftKey, pendingImagesForOwner]);
+
+  useEffect(() => {
+    if(!draftKey || draftKey.startsWith("new:") || draftKey.startsWith("parked-new:"))return;
+    let cancelled=false;
+    const key=draftKey;
+    const before=JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current]);
+    draftHydratedKeyRef.current=null;
+    draftHydrationPromiseRef.current = hydrateCommittedRecoveryDraft(key).then(restored=>{
+      if(cancelled||draftKeyRef.current!==key)return;
+      if(restored && before===JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current])){
+        const images=draftImagesToAttachedImages(restored.images);
+        valueRef.current=restored.value;attachedImagesRef.current.forEach(revokeImagePreview);attachedImagesRef.current=images;attachedFilesRef.current=restored.files??[];
+        setValue(restored.value);setAttachedImages(images);setAttachedFiles(restored.files??[]);
+      }
+    }).finally(()=>{
+      if(cancelled||draftKeyRef.current!==key)return;
+      draftHydratedKeyRef.current=key;
+      if(before!==JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current]))setDraft(key,{value:valueRef.current,images:attachedImagesRef.current.map(imageToDraftImage),...(attachedFilesRef.current.length?{files:attachedFilesRef.current}:{})});
+    });
+    return ()=>{cancelled=true;};
+  },[draftKey]);
 
   const resizeTextarea = useCallback(() => {
     const ta = textareaRef.current;
@@ -1726,52 +2323,132 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const handleStopClick = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
     // A send button can become Stop between the two taps of one gesture.
     // Keyboard activation and the dedicated Escape shortcut remain immediate.
-    if (event.detail !== 0 && performance.now() - lastSubmissionAtRef.current < 500) return;
+    if (awaitingContinuation || (event.detail !== 0 && performance.now() - lastSubmissionAtRef.current < 500)) return;
     onAbort();
-  }, [onAbort]);
+  }, [onAbort, awaitingContinuation]);
 
-  const hasUploadingFiles = attachedFiles.some((f) => f.status === "uploading");
+  const hasUploadingFiles = attachedFiles.some((f) => f.status === "uploading" || f.status === "reading");
   const hasErrorFiles = attachedFiles.some((f) => f.status === "error");
-  const hasFilesBlockingSend = hasUploadingFiles || hasErrorFiles;
+  const isImageProcessing = pendingImagesForOwner(draftKey) > 0;
+  const hasFilesBlockingSend = hasUploadingFiles || hasErrorFiles || isImageProcessing;
 
   const handleSend = useCallback(async (event?: React.MouseEvent<HTMLButtonElement>) => {
     const filesBlocking = (typeof attachedFilesRef !== "undefined" && attachedFilesRef?.current)
-      ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "error")
+      ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "reading" || f.status === "error")
       : false;
-    if (filesBlocking) return;
+    if (filesBlocking || pendingImagesForOwner(draftKeyRef.current) > 0) return;
+    // The action executed by a button click must be exactly the one rendered.
+    // Empty Enter from the textarea deliberately keeps its existing behavior.
+    const quick = event?.type === "click" ? displayedQuickReply : null;
+    const bridge = typeof window === "undefined" ? null : window as Window & {
+      __PI_ENH_GET_COMPOSER_SUBMISSION_STATE__?: () => { quickReply?: unknown; hasAnnotations?: boolean; hasAttachments?: boolean } | null;
+      __PI_ENH_GET_QUICK_REPLY_IDENTITY__?: () => unknown;
+      __PI_ENH_SUPPRESS_AUTO_SEND__?: boolean;
+    };
+    const quickKey = quick ? JSON.stringify([quick.sessionId, quick.assistantEntryId]) : null;
+    if (quick && quickKey) {
+      if (quickReplyClaimRef.current === quickKey) return;
+      const fresh = readOptionalComposerBridge(bridge?.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__);
+      const current = parseNativeQuickReply(fresh?.quickReply);
+      const context = quickReplyContextRef.current;
+      if (!validNativeQuickReply(quick, current, {
+        sessionId: context.sessionId, assistantEntryId: context.assistantEntryId,
+        isStreaming: context.isStreaming || context.isLoading,
+        hasText: Boolean(valueRef.current.trim() || textareaRef.current?.value.trim() || isComposingRef.current),
+        hasAttachments: attachedImagesRef.current.length > 0 || attachedFilesRef.current.length > 0 || pendingImageCountRef.current > 0,
+        hasAnnotations: fresh?.hasAnnotations === true || fresh?.hasAttachments === true,
+        suppressed: quick.mode === "send" && bridge?.__PI_ENH_SUPPRESS_AUTO_SEND__ === true,
+      })) {
+        window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
+        return;
+      }
+    }
     // Claim before the first await: one physical gesture can produce two
     // activations before React commits clearInput or the streaming state.
     if (directSubmissionPendingRef.current) return;
     directSubmissionPendingRef.current = true;
     const submissionDraftKey = draftKeyRef.current;
+    let quickDispatched = false;
+    if (quick && quickKey) {
+      quickReplyClaimRef.current = quickKey;
+      setQuickReplyClaim(quickKey);
+      valueRef.current = quick.message;
+      setValue(quick.message);
+      setAtQuery(null);
+    }
     const msg = valueRef.current.trim();
     const images = attachedImagesRef.current;
+    const files = attachedFilesRef.current;
     try {
+      if (quick?.mode === "fill") {
+        requestAnimationFrame(() => {
+          if (draftKeyRef.current !== submissionDraftKey || !textareaRef.current) return;
+          focusEditable(textareaRef.current, { preventScroll: true });
+          resizeChatInputTextarea(textareaRef.current);
+        });
+        return;
+      }
       const currentImageCount = images.length;
       const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
       if (builtinAllowed && await runBuiltinCommand(msg)) return;
-      if (isStreaming || draftKeyRef.current !== submissionDraftKey || valueRef.current.trim() !== msg || attachedImagesRef.current !== images) return;
+      if (isStreaming || draftKeyRef.current !== submissionDraftKey || valueRef.current.trim() !== msg
+        || attachedImagesRef.current !== images || attachedFilesRef.current !== files || pendingImagesForOwner(submissionDraftKey) > 0) return;
+      if (quick) {
+        const current = parseNativeQuickReply(readOptionalComposerBridge(bridge?.__PI_ENH_GET_QUICK_REPLY_IDENTITY__));
+        const fresh = readOptionalComposerBridge(bridge?.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__);
+        const context = quickReplyContextRef.current;
+        const domText = textareaRef.current?.value.trim() ?? "";
+        if (!fresh || !validNativeQuickReply(quick, current, {
+          sessionId: context.sessionId, assistantEntryId: context.assistantEntryId,
+          isStreaming: context.isStreaming || context.isLoading,
+          hasText: valueRef.current.trim() !== msg || Boolean(domText && domText !== msg) || isComposingRef.current,
+          hasAttachments: attachedImagesRef.current.length > 0 || attachedFilesRef.current.length > 0 || pendingImageCountRef.current > 0,
+          hasAnnotations: fresh?.hasAnnotations === true || fresh?.hasAttachments === true,
+          suppressed: bridge?.__PI_ENH_SUPPRESS_AUTO_SEND__ === true,
+        })) return;
+      }
       const enhancementWindow = typeof window !== "undefined" ? window as Window & {
         __PI_ENH_PREPARE_COMPOSER_SUBMISSION__?: (kind: "send" | "steer" | "followup", body: string) => { text: string; commit: () => void } | null;
       } : null;
       const submission = enhancementWindow?.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__?.("send", msg) ?? null;
-      const uploadedFiles = (typeof attachedFilesRef !== "undefined" && attachedFilesRef?.current)
-        ? attachedFilesRef.current.filter((f): f is ChatDraftFile & { serverRelativePath: string } => f.status === "uploaded" && typeof f.serverRelativePath === "string" && f.serverRelativePath.length > 0)
-        : [];
+      const readyFiles = files.filter((f) => f.status === "uploaded" || f.status === "ready");
       const appendFn = typeof appendFileAttachmentsToText === "function" ? appendFileAttachmentsToText : ((t: string) => t);
-      const baseSubmittedText = (submission?.text ?? msg) || (event?.type === "click" && allowEmptyContinue && currentImageCount === 0 && uploadedFiles.length === 0 ? "继续" : "");
-      const submittedText = appendFn(baseSubmittedText, uploadedFiles);
+      const baseSubmittedText = (submission?.text ?? msg) || (event?.type === "click" && allowEmptyContinue && currentImageCount === 0 && readyFiles.length === 0 ? "继续" : "");
+      const submittedText = appendFn(baseSubmittedText, readyFiles);
       if (!submittedText && !currentImageCount) return;
       if (currentImageCount > MAX_ATTACHED_IMAGES) return;
+      // The wire body embeds file references/content. Keep the original cards
+      // separately for a definite rejection; never infer them from Markdown.
+      const recovery = readyFiles.length ? {
+        text: baseSubmittedText,
+        files: readyFiles.map((file) => ({ ...file, previewUrl: undefined })),
+      } : undefined;
       onAudioUnlock?.();
       clearInput();
       lastSubmissionAtRef.current = performance.now();
-      onSend(submittedText, images.length ? images : undefined);
+      onSend(submittedText, images.length ? images : undefined, recovery);
+      quickDispatched = Boolean(quick);
       submission?.commit();
     } finally {
       directSubmissionPendingRef.current = false;
+      if (quick && quickKey && !quickDispatched && quickReplyClaimRef.current === quickKey) {
+        quickReplyClaimRef.current = null;
+        setQuickReplyClaim(null);
+      }
     }
-  }, [hasFilesBlockingSend, isStreaming, allowEmptyContinue, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  }, [hasFilesBlockingSend, displayedQuickReply, isStreaming, allowEmptyContinue, runBuiltinCommand, onSend, clearInput, onAudioUnlock, pendingImagesForOwner]);
+
+  useEffect(() => {
+    const claim = quickReplyClaimRef.current;
+    if (!claim) return;
+    const currentKey = currentPromptSessionId && quickReplyEntryId
+      ? JSON.stringify([currentPromptSessionId, quickReplyEntryId]) : null;
+    // A restored or newly typed draft is an explicit opportunity to retry.
+    if (claim !== currentKey || (value.trim() && !directSubmissionPendingRef.current)) {
+      quickReplyClaimRef.current = null;
+      setQuickReplyClaim(null);
+    }
+  }, [currentPromptSessionId, quickReplyEntryId, value]);
 
   const slashQuery = !compact && (value.startsWith("/") || value.startsWith("／")) && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
@@ -1807,7 +2484,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
   const hasInputText = Boolean(value.trim());
   const tooManyImagesNotice = getTooManyImagesNotice(attachedImages.length, MAX_ATTACHED_IMAGES, locale);
-  const canSendMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || hasEnhancedSubmissionPayload || allowEmptyContinue) && !tooManyImagesNotice;
+  const canSendMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || hasEnhancedSubmissionPayload || (displayedQuickReply !== null && !quickReplyClaimed) || allowEmptyContinue) && !tooManyImagesNotice;
   const canQueueStreamingMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || hasEnhancedSubmissionPayload) && !tooManyImagesNotice && !queuedSubmissionPending && !queuedPreviewVisible;
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
@@ -1821,20 +2498,142 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [attachedImages.length]);
 
   // ── @ file autocomplete ──────────────────────────────────────────────────
-  // Recomputed from the text before the caret on every change/caret move.
-  // Disabled entirely when there is no cwd (new session without a directory).
-  const updateAtQuery = useCallback((text: string, cursor: number | null) => {
-    if (typeof window !== "undefined" && (window as any).__PI_ENH_DISABLE_NATIVE_AT_FILES__) {
+  // The plugin menu and the file menu are exclusive. React owns the active
+  // token and selection range; only the file menu requires a cwd.
+  const updateAtQuery = useCallback((
+    text: string,
+    cursor: number | null,
+    selectionEnd: number | null = cursor,
+  ) => {
+    if (atPluginEnabled) {
       setAtQuery(null);
+      setAtPluginMatch(extractPluginAtMentionMatch(text, cursor, selectionEnd));
       return;
     }
+    setAtPluginMatch(null);
     if (!cwd) {
       setAtQuery(null);
       return;
     }
     const pos = cursor ?? text.length;
     setAtQuery(extractAtQuery(text.slice(0, pos)));
-  }, [cwd]);
+  }, [atPluginEnabled, cwd]);
+  const refreshAtQueryFromTextarea = useCallback((textarea: HTMLTextAreaElement, reopenPluginMenu = false) => {
+    updateAtQuery(textarea.value, textarea.selectionStart, textarea.selectionEnd);
+    if (reopenPluginMenu && atPluginEnabled
+      && extractPluginAtMentionMatch(textarea.value, textarea.selectionStart, textarea.selectionEnd)) {
+      setAtPluginMenuOpen(true);
+    }
+  }, [atPluginEnabled, updateAtQuery]);
+
+  const atPluginContextIdentity = JSON.stringify([
+    currentPromptSessionId ?? null,
+    draftKey ?? null,
+    executionEngine,
+    connectionId ?? null,
+  ]);
+  const atPluginContextIdentityRef = useRef(atPluginContextIdentity);
+  atPluginContextIdentityRef.current = atPluginContextIdentity;
+  const atPluginExtraItems = atPluginSkillState?.identity === atPluginContextIdentity
+    ? atPluginSkillState.items
+    : [];
+  const atPluginMatches = React.useMemo(
+    () => filterAtMentionItems(atPluginMatch?.query ?? "", atPluginExtraItems),
+    [atPluginExtraItems, atPluginMatch?.query],
+  );
+
+  useEffect(() => {
+    const syncPreference = () => {
+      setAtPluginEnabled(isEnhancementPluginEnabled("at-mention-plugins"));
+    };
+    window.addEventListener("pi-native-composer-preferences-change", syncPreference);
+    // Let the legacy enhancement retire its DOM menu/style after this native
+    // composer has mounted and published its host marker.
+    window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
+    return () => window.removeEventListener("pi-native-composer-preferences-change", syncPreference);
+  }, []);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    const text = valueRef.current;
+    const cursor = textarea?.selectionStart ?? text.length;
+    const selectionEnd = textarea?.selectionEnd ?? cursor;
+    if (atPluginEnabled) {
+      setAtQuery(null);
+      setAtPluginMatch(extractPluginAtMentionMatch(text, cursor, selectionEnd));
+    } else {
+      setAtPluginMatch(null);
+      setAtPluginMenuOpen(false);
+      setAtQuery(cwd ? extractAtQuery(text.slice(0, cursor)) : null);
+    }
+  }, [atPluginEnabled, cwd]);
+
+  const atPluginTokenKey = atPluginMatch === null
+    ? null
+    : `${atPluginMatch.start}:${atPluginMatch.query}:${atPluginMatch.cursor}:${atPluginMatch.selectionEnd}`;
+  useEffect(() => {
+    if (!atPluginEnabled || atPluginTokenKey === null) {
+      setAtPluginMenuOpen(false);
+      setAtPluginActiveIndex(0);
+      return;
+    }
+    setAtPluginMenuOpen(true);
+    setAtPluginActiveIndex(0);
+  }, [atPluginEnabled, atPluginTokenKey]);
+
+  // Dynamic candidates are the existing Pi skill names returned by
+  // get_commands. Codex and sessionless drafts deliberately do not request or
+  // synthesize dynamic commands. Aborting plus identity-scoping keeps late
+  // session/connection/draft responses out of the current menu.
+  useEffect(() => {
+    if (!atPluginEnabled || !atPluginMenuOpen || !atPluginMatch) return;
+    if (executionEngine !== "pi" || !currentPromptSessionId) return;
+    const identity = atPluginContextIdentity;
+    const sessionId = currentPromptSessionId;
+    const controller = new AbortController();
+    setAtPluginSkillState({ identity, items: [], loading: true });
+    fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "get_commands" }),
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error(`command list failed: ${response.status}`);
+        return response.json() as Promise<{ data?: { commands?: unknown } }>;
+      })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const commands = Array.isArray(data?.data?.commands) ? data.data.commands : [];
+        const items = buildAtMentionSkillItems(commands);
+        setAtPluginSkillState({ identity, items, loading: false });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAtPluginSkillState({ identity, items: [], loading: false });
+      });
+    return () => controller.abort();
+  }, [
+    atPluginContextIdentity,
+    atPluginEnabled,
+    atPluginMatch !== null,
+    atPluginMenuOpen,
+    currentPromptSessionId,
+    executionEngine,
+  ]);
+
+  useEffect(() => {
+    if (atPluginActiveIndex >= atPluginMatches.length) {
+      setAtPluginActiveIndex(Math.max(0, atPluginMatches.length - 1));
+    }
+  }, [atPluginActiveIndex, atPluginMatches.length]);
+  useEffect(() => {
+    atPluginItemRefs.current.length = atPluginMatches.length;
+  }, [atPluginMatches.length]);
+  useEffect(() => {
+    if (!atPluginMenuOpen) return;
+    atPluginItemRefs.current[atPluginActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [atPluginActiveIndex, atPluginMenuOpen]);
 
   const atQueryText = atQuery?.query ?? null;
   const atLocalMatches: FileIndexEntry[] = React.useMemo(() => (
@@ -1855,7 +2654,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const query = atQueryText;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&engine=${executionEngine}&q=${encodeURIComponent(query)}`, { signal: controller.signal })
+      fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}&q=${encodeURIComponent(query)}`, { signal: controller.signal })
         .then((res) => {
           if (!res.ok) throw new Error(`file search failed: ${res.status}`);
           return res.json() as Promise<{ matches?: FileIndexEntry[] }>;
@@ -1868,7 +2667,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         });
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [needsServerSearch, atQueryText, cwd, executionEngine]);
+  }, [needsServerSearch, atQueryText, cwd, executionEngine, connectionId]);
 
   const serverResultInUse = needsServerSearch
     && atServerResult !== null
@@ -1903,7 +2702,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const controller = new AbortController();
     const fetchCwd = cwd;
     setFileIndexLoading(true);
-    fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&engine=${executionEngine}`, { signal: controller.signal })
+    fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`, { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error(`file index failed: ${res.status}`);
         return res.json() as Promise<{ files?: string[]; truncated?: boolean }>;
@@ -1921,7 +2720,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         if (!controller.signal.aborted) setFileIndexLoading(false);
       });
     return () => controller.abort();
-  }, [atTokenActive, cwd, executionEngine]);
+  }, [atTokenActive, cwd, executionEngine, connectionId]);
 
   const applyAtCompletion = useCallback((entry: FileIndexEntry) => {
     if (!atQuery) return;
@@ -1951,6 +2750,44 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       resizeChatInputTextarea(el);
     });
   }, [atQuery, value]);
+
+  const applyAtPluginCompletion = useCallback((item: AtMentionItem) => {
+    const ta = textareaRef.current;
+    const match = atPluginMatch;
+    if (!atPluginEnabled || !ta || !match || !atPluginMatches.some((candidate) => candidate.id === item.id)) return;
+
+    // Re-read the controlled textarea's live selection before applying. The
+    // suggestion replaces the @ token and the complete native selection.
+    const liveMatch = extractPluginAtMentionMatch(ta.value, ta.selectionStart, ta.selectionEnd);
+    if (!liveMatch || liveMatch.start !== match.start || liveMatch.query !== match.query) return;
+    const next = replaceAtMentionText(ta.value, liveMatch, item.insertText);
+    const ownerKey = draftKeyRef.current;
+    const ownerIdentity = atPluginContextIdentity;
+
+    try { ta.setSelectionRange(liveMatch.start, liveMatch.selectionEnd); } catch { /* fallback below */ }
+    try { window.document.execCommand("insertText", false, item.insertText); } catch { /* controlled fallback below */ }
+    if (ta.value !== next.value) {
+      const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+      if (nativeSetter) nativeSetter.call(ta, next.value);
+      else ta.value = next.value;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    valueRef.current = next.value;
+    setValue(next.value);
+    setAtQuery(null);
+    setAtPluginMatch(null);
+    setAtPluginMenuOpen(false);
+    setAtPluginActiveIndex(0);
+    setHistoryMenuOpen(false);
+    requestAnimationFrame(() => {
+      if (!ta.isConnected || textareaRef.current !== ta || draftKeyRef.current !== ownerKey
+        || atPluginContextIdentityRef.current !== ownerIdentity || valueRef.current !== next.value) return;
+      focusEditable(ta);
+      ta.setSelectionRange(next.cursor, next.cursor);
+      resizeChatInputTextarea(ta);
+    });
+  }, [atPluginContextIdentity, atPluginEnabled, atPluginMatch, atPluginMatches]);
 
   useEffect(() => {
     if (atActiveIndex >= atMatches.length) {
@@ -2012,29 +2849,36 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const sendQueued = useCallback(async (mode: "steer" | "followup") => {
     const filesBlocking = (typeof attachedFilesRef !== "undefined" && attachedFilesRef?.current)
-      ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "error")
+      ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "reading" || f.status === "error")
       : false;
-    if (filesBlocking) return;
+    if (filesBlocking || pendingImagesForOwner(draftKeyRef.current) > 0) return;
     if (queuedSubmissionPendingRef.current || queuedPreviewVisible) return;
     const msg = value.trim();
     const images = attachedImagesRef.current;
+    const files = attachedFilesRef.current;
     const currentImageCount = Math.max(attachedImages.length, images.length);
     onAudioUnlock?.();
     if (!currentImageCount && onBuiltinCommand && offersBuiltinSlashCommandWhileStreaming(msg)) {
       if (await runBuiltinCommand(msg)) return;
     }
+    if (draftKeyRef.current !== draftKey || valueRef.current.trim() !== msg
+      || attachedImagesRef.current !== images || attachedFilesRef.current !== files || pendingImagesForOwner(draftKey) > 0) return;
     const enhancementWindow = typeof window !== "undefined" ? window as Window & {
       __PI_ENH_PREPARE_COMPOSER_SUBMISSION__?: (kind: "send" | "steer" | "followup", body: string) => { text: string; commit: () => void } | null;
     } : null;
     const submission = enhancementWindow?.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__?.(mode, msg) ?? null;
-    const uploadedFiles = (typeof attachedFilesRef !== "undefined" && attachedFilesRef?.current)
-      ? attachedFilesRef.current.filter((f): f is ChatDraftFile & { serverRelativePath: string } => f.status === "uploaded" && typeof f.serverRelativePath === "string" && f.serverRelativePath.length > 0)
-      : [];
+    const readyFiles = files.filter((f) => f.status === "uploaded" || f.status === "ready");
     const appendFn = typeof appendFileAttachmentsToText === "function" ? appendFileAttachmentsToText : ((t: string) => t);
     const baseSubmittedText = submission?.text ?? msg;
-    const submittedText = appendFn(baseSubmittedText, uploadedFiles);
+    const submittedText = appendFn(baseSubmittedText, readyFiles);
     if (!submittedText && !currentImageCount) return;
     if (currentImageCount > MAX_ATTACHED_IMAGES) return;
+    // Annotations are not committed on a rejected queued send; retain the
+    // original typed text separately so they cannot be appended twice.
+    const recovery = readyFiles.length ? {
+      text: msg,
+      files: readyFiles.map((file) => ({ ...file, previewUrl: undefined })),
+    } : undefined;
     lastSubmissionAtRef.current = performance.now();
     queuedSubmissionPendingRef.current = true;
     setQueuedSubmissionPending(true);
@@ -2049,19 +2893,23 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       setQueuedSubmissionPreview((current) => current?.token === preview.token ? { ...current, identity } : current);
       // The durable outbox now owns text and images. Preserve edits made while
       // storage was opening rather than clearing a newer draft or another tab.
-      if (identity.durable !== false && draftKeyRef.current === preview.draftKey && valueRef.current === value
+      if (identity.durable !== false && draftKeyRef.current === preview.draftKey && valueRef.current === value && pendingImagesForOwner(preview.draftKey) === 0
         && attachedImagesRef.current.length === images.length
-        && attachedImagesRef.current.every((image, index) => image === images[index])) clearInput();
+        && attachedImagesRef.current.every((image, index) => image === images[index])) {
+        const submittedFileIds = new Set(readyFiles.map((file) => file.id));
+        const remainingFiles = attachedFilesRef.current.filter((file) => !submittedFileIds.has(file.id));
+        clearInput(remainingFiles);
+      }
     };
     try {
       const submittedImages = images.length ? images : undefined;
       let accepted: boolean | void = false;
       if (submittedText.startsWith("/") && onPromptWithStreamingBehavior) {
-        accepted = await onPromptWithStreamingBehavior(submittedText, mode === "steer" ? "steer" : "followUp", submittedImages, onRegistered);
+        accepted = await onPromptWithStreamingBehavior(submittedText, mode === "steer" ? "steer" : "followUp", submittedImages, onRegistered, recovery);
       } else if (mode === "steer" && onSteer) {
-        accepted = await onSteer(submittedText, submittedImages, onRegistered);
+        accepted = await onSteer(submittedText, submittedImages, onRegistered, recovery);
       } else if (mode === "followup" && onFollowUp) {
-        accepted = await onFollowUp(submittedText, submittedImages, onRegistered);
+        accepted = await onFollowUp(submittedText, submittedImages, onRegistered, recovery);
       }
       if (accepted !== false) submission?.commit();
       else setQueuedSubmissionPreview((current) => current?.token === preview.token ? null : current);
@@ -2072,7 +2920,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       queuedSubmissionPendingRef.current = false;
       setQueuedSubmissionPending(false);
     }
-  }, [hasFilesBlockingSend, value, attachedImages, queuedMessages, queuedPreviewVisible, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand]);
+  }, [hasFilesBlockingSend, value, draftKey, attachedImages, queuedMessages, queuedPreviewVisible, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand, pendingImagesForOwner]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down") => {
     const lastIndex = displayedSlashCommands.length - 1;
@@ -2121,10 +2969,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         __PI_ENH_IS_MOBILE_ENV__?: () => boolean;
         __PI_ENH_SWITCH_COMPOSER_MODE__?: (mode: ComposerMode, sessionId?: string) => Promise<boolean>;
         __PI_ENH_IS_PLUGIN_ENABLED__?: (pluginId: string) => boolean;
-        __PI_ENH_GET_ACTIVE_AT_MENTION_MENU__?: (textarea: HTMLTextAreaElement) => { count: number } | null;
-        __PI_ENH_MOVE_ACTIVE_AT_MENTION__?: (delta: number) => void;
-        __PI_ENH_APPLY_ACTIVE_AT_MENTION__?: () => boolean;
-        __PI_ENH_CLOSE_AT_MENTION_MENU__?: () => void;
       } : null;
       const mobileEnterEnabled = enhancementWindow?.__PI_ENH_IS_PLUGIN_ENABLED__?.("mobile-enter-newline") ?? true;
       const mobileEnterNewline = mobileEnterEnabled
@@ -2152,32 +2996,27 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         return;
       }
 
-      // The optional plugin candidate list is rendered by its enhancement,
-      // while this native handler remains the sole owner of composer keys.
-      const enhancedAtMenu = enhancementWindow?.__PI_ENH_GET_ACTIVE_AT_MENTION_MENU__?.(e.currentTarget) ?? null;
-      if (enhancedAtMenu && !isComposing) {
-        if (e.key === "ArrowDown" && enhancedAtMenu.count > 0) {
+      // The optional @ plugin menu is rendered and owned by React. Preserve its
+      // established Tab/Enter text-completion behavior without intercepting IME.
+      if (atPluginEnabled && atPluginMenuOpen && atPluginMatch && !isComposing) {
+        if (e.key === "ArrowDown" && atPluginMatches.length > 0) {
           e.preventDefault();
-          e.stopPropagation();
-          enhancementWindow?.__PI_ENH_MOVE_ACTIVE_AT_MENTION__?.(1);
+          setAtPluginActiveIndex((index) => cycleListIndex(index, atPluginMatches.length, 1));
           return;
         }
-        if (e.key === "ArrowUp" && enhancedAtMenu.count > 0) {
+        if (e.key === "ArrowUp" && atPluginMatches.length > 0) {
           e.preventDefault();
-          e.stopPropagation();
-          enhancementWindow?.__PI_ENH_MOVE_ACTIVE_AT_MENTION__?.(-1);
+          setAtPluginActiveIndex((index) => cycleListIndex(index, atPluginMatches.length, -1));
           return;
         }
         if (e.key === "Escape") {
           e.preventDefault();
-          e.stopPropagation();
-          enhancementWindow?.__PI_ENH_CLOSE_AT_MENTION_MENU__?.();
+          setAtPluginMenuOpen(false);
           return;
         }
-        if ((e.key === "Tab" || e.key === "Enter") && enhancedAtMenu.count > 0) {
+        if ((e.key === "Tab" || e.key === "Enter") && atPluginMatches[atPluginActiveIndex]) {
           e.preventDefault();
-          e.stopPropagation();
-          enhancementWindow?.__PI_ENH_APPLY_ACTIVE_AT_MENTION__?.();
+          applyAtPluginCompletion(atPluginMatches[atPluginActiveIndex]);
           return;
         }
       }
@@ -2241,7 +3080,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
       // @ file menu — skip while composing so IME candidate navigation
       // (arrows/Enter/Tab) is never intercepted.
-      if (atMenuOpen && atQuery !== null && !isComposing) {
+      if (!atPluginEnabled && atMenuOpen && atQuery !== null && !isComposing) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setAtActiveIndex((i) => cycleListIndex(i, atMatches.length, 1));
@@ -2286,7 +3125,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       // Esc stops the agent when no slash/@/history menu or IME composition is active.
-      if (e.key === "Escape" && !isComposing && isStreaming && onAbort) {
+      if (e.key === "Escape" && !isComposing && isStreaming && !awaitingContinuation && onAbort) {
         e.preventDefault();
         onAbort();
         return;
@@ -2295,7 +3134,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       if (sendShortcut) {
         e.preventDefault();
         const filesBlocking = (typeof attachedFilesRef !== "undefined" && attachedFilesRef?.current)
-          ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "error")
+          ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "reading" || f.status === "error")
           : false;
         if (filesBlocking) return;
         if (isStreaming && (onSteer || onFollowUp)) {
@@ -2305,7 +3144,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
     },
-    [hasFilesBlockingSend, isMobile, isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, acceptInlineSuggestion, visibleSuggestion, suggestionKey, cancelSuggestionTouch]
+    [hasFilesBlockingSend, isMobile, isStreaming, awaitingContinuation, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atPluginEnabled, atPluginMenuOpen, atPluginMatch, atPluginMatches, atPluginActiveIndex, applyAtPluginCompletion, setAtPluginMenuOpen, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, acceptInlineSuggestion, visibleSuggestion, suggestionKey, cancelSuggestionTouch]
   );
 
   useEffect(() => {
@@ -2315,17 +3154,23 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           hasAnnotations?: boolean;
           hasAttachments?: boolean;
           hasQuickReply?: boolean;
+          quickReply?: unknown;
           emptyContinueEnabled?: boolean;
         } | null;
       };
-      const state = enhancementWindow.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__?.();
-      setHasEnhancedSubmissionPayload(state?.hasAnnotations === true || state?.hasAttachments === true || state?.hasQuickReply === true);
+      const state = readOptionalComposerBridge(enhancementWindow.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__);
+      setHasEnhancedSubmissionPayload(state?.hasAnnotations === true || state?.hasAttachments === true);
+      setNativeQuickReply(parseNativeQuickReply(state?.quickReply));
       setEmptyContinueEnabled(state?.emptyContinueEnabled === true);
     };
     refreshSubmissionState();
     window.addEventListener("pi-enh-composer-submission-state-change", refreshSubmissionState);
     return () => window.removeEventListener("pi-enh-composer-submission-state-change", refreshSubmissionState);
-  }, []);
+  }, [currentPromptSessionId, quickReplyEntryId]);
+
+  useEffect(() => {
+    window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
+  }, [attachedFiles]);
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -2359,33 +3204,69 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, []);
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItems = items.filter((item) => item.type.startsWith("image/"));
-    if (!compact && imageItems.length) {
-      e.preventDefault();
-      const files = imageItems.map((item) => item.getAsFile()).filter((f): f is File => f !== null);
-      processImageFiles(files);
-      return;
+    // files and items expose the same clipboard payload through different File
+    // wrappers (which can have different lastModified values). Read one source,
+    // rather than merging both and guessing identity from file metadata.
+    const clipboardFiles = Array.from(e.clipboardData?.files ?? []);
+    const files = clipboardFiles.length > 0
+      ? clipboardFiles
+      : Array.from(e.clipboardData?.items ?? [])
+        .filter((item) => item.kind === "file")
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null);
+
+    if (!compact && files.length > 0) {
+      const { imageFiles, attachmentFiles } = routeDocumentPickerFiles(files);
+      const acceptedAttachments = attachmentFiles;
+      if (imageFiles.length > 0 || acceptedAttachments.length > 0) {
+        e.preventDefault();
+        if (imageFiles.length > 0) processImageFiles(imageFiles);
+        if (acceptedAttachments.length > 0) processNativeFiles(acceptedAttachments);
+        return;
+      }
     }
 
-    const nonImageFiles = items
-      .filter((item) => item.kind === "file" && !item.type.startsWith("image/"))
-      .map((item) => item.getAsFile())
-      .filter((f): f is File => f !== null);
-    if (!compact && nonImageFiles.length > 0) {
-      e.preventDefault();
-      processNativeFiles(nonImageFiles);
-      return;
-    }
-
+    // Do not rewrite an IME composition or a clipboard payload containing files.
+    if (isComposingRef.current) return;
     const html = e.clipboardData.getData("text/html");
     const text = e.clipboardData.getData("text/plain");
+    const ta = e.currentTarget;
+    const insertText = (insertion: string) => {
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const owner = draftKeyRef.current;
+      const nextValue = ta.value.slice(0, start) + insertion + ta.value.slice(end);
+      e.preventDefault();
+      // The browser owns the undo transaction. Keep the controlled state in
+      // sync even on browsers that cannot execute the native insert command.
+      try { window.document.execCommand("insertText", false, insertion); } catch { /* controlled fallback below */ }
+      valueRef.current = nextValue;
+      setValue(nextValue);
+      setHistoryMenuOpen(false);
+      updateAtQuery(nextValue, start + insertion.length);
+      requestAnimationFrame(() => {
+        if (!ta.isConnected || textareaRef.current !== ta || draftKeyRef.current !== owner || valueRef.current !== nextValue) return;
+        focusEditable(ta);
+        ta.setSelectionRange(start + insertion.length, start + insertion.length);
+      });
+    };
+    if (!compact && files.length === 0 && isEnhancementPluginEnabled("composer-markdown-format")) {
+      const rich = html && hasSubstantialRichFormatting(html) ? htmlToMarkdown(html) : "";
+      const isMarkdown = /(^|\n)\s*(?:#{1,6}\s|[-*+•◦▪▫–—]\s|\d+\.\s|>\s|```)|\*\*[^*]+\*\*|__[^_]+__|`[^`\n]+`|\[[^\]]+\]\([^)]+\)/.test(text);
+      let insertion = rich || (isMarkdown ? text : "");
+      if (insertion) {
+        const before = ta.value.slice(0, ta.selectionStart);
+        if (before && !before.endsWith("\n") && /^(\s*(?:#{1,6}\s|[-*+•◦▪▫–—]\s|\d+\.\s|>\s*|```|~~~))/.test(insertion)) insertion = "\n" + insertion;
+        insertText(insertion);
+        return;
+      }
+    }
     if (!html || !text) return;
-    const document = new DOMParser().parseFromString(html, "text/html");
-    const links = Array.from(document.querySelectorAll("a[href]"), (link) => {
+    const parsedDocument = new DOMParser().parseFromString(html, "text/html");
+    const links = Array.from(parsedDocument.querySelectorAll("a[href]"), (link) => {
       const label = link.textContent ?? "";
-      const range = document.createRange();
-      range.setStart(document.body, 0);
+      const range = parsedDocument.createRange();
+      range.setStart(parsedDocument.body, 0);
       range.setEndBefore(link);
       return {
         label,
@@ -2396,19 +3277,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const markdown = replaceLinksWithMarkdown(text, links);
     if (markdown === null) return;
 
-    const ta = e.currentTarget;
-    const start = ta.selectionStart;
-    const nextValue = ta.value.slice(0, start) + markdown + ta.value.slice(ta.selectionEnd);
-    e.preventDefault();
-    valueRef.current = nextValue;
-    setValue(nextValue);
-    setHistoryMenuOpen(false);
-    updateAtQuery(nextValue, start + markdown.length);
-    requestAnimationFrame(() => {
-      focusEditable(ta);
-      ta.setSelectionRange(start + markdown.length, start + markdown.length);
-    });
-  }, [compact, processImageFiles, updateAtQuery]);
+    insertText(markdown);
+  }, [compact, processImageFiles, processNativeFiles, updateAtQuery]);
 
   useEffect(() => {
     if (slashQuery === null) {
@@ -2531,10 +3401,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const {
     codexLayoutEnabled,
     modesEnabled,
+    stopFeedbackEnabled,
     customHeight,
     heightLocked,
     setCustomHeight,
   } = useComposerLayoutPreferences(draftKey);
+  const stopFeedbackPending = stopFeedbackEnabled && isStopping;
   const [nativeComposerMode, setNativeComposerMode] = useState<ComposerMode>("normal");
   const handleNativeComposerModeChange = useCallback((mode: ComposerMode) => {
     setNativeComposerMode((current) => current === mode ? current : mode);
@@ -2610,7 +3482,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
   }, [draftKey, heightLocked, setCustomHeight]);
 
+  useEffect(() => {
+    const handlePreferencesChange = () => {
+      resizeTextarea();
+    };
+    window.addEventListener("pi:composer-preferences-change", handlePreferencesChange);
+    return () => {
+      window.removeEventListener("pi:composer-preferences-change", handlePreferencesChange);
+    };
+  }, [resizeTextarea]);
+
   const [goalHost, setGoalHost] = useState<HTMLDivElement | null>(null);
+  const [goalVisible, setGoalVisible] = useState(false);
   const isCodexActive = codexLayoutEnabled && !compact;
   useLayoutEffect(resizeTextarea, [value, visibleSuggestion?.text, fontSize, isCodexActive, effectiveCustomHeight, fixedHeight, resizeTextarea]);
   const hasUserContent = Boolean(value && value.trim().length > 0);
@@ -2627,7 +3510,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const rootStyle: React.CSSProperties = {
     maxWidth: "var(--chat-content-max-width, 820px)",
-    margin: "0 auto",
+    marginTop: 0,
+    marginLeft: "auto",
+    marginRight: "auto",
     ...(isCodexActive && effectiveCustomHeight
       ? { "--pi-composer-custom-height": `${effectiveCustomHeight}px` }
       : {}),
@@ -2638,10 +3523,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   return (
     <div
       data-pi-native-composer-host="true"
+      data-pi-native-quick-reply-owner="true"
       data-pi-execution-engine={executionEngine}
       role="group"
       inert={builtinCommandPending || undefined}
       aria-busy={builtinCommandPending}
+      onDragOver={handleComposerDragOver}
+      onDragLeave={handleComposerDragLeave}
+      onDrop={handleComposerDrop}
       style={{
         flexShrink: 0,
         minWidth: 0,
@@ -2652,6 +3541,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         paddingRight: compact ? 0 : 16 + (columnEndInset ?? (isMobile ? 0 : 36)),
         opacity: builtinCommandPending ? 0.5 : 1,
         transition: "opacity 0.15s",
+        outline: isFileDragActive ? "2px dashed var(--accent)" : undefined,
+        outlineOffset: isFileDragActive ? -3 : undefined,
       }}
     >
       {/* Hidden file inputs */}
@@ -2666,9 +3557,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             style={{ display: "none" }}
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
-              const { imageFiles, videoFiles } = routeMediaPickerFiles(files);
+              const { imageFiles, videoFiles, attachmentFiles } = routeMediaPickerFiles(files);
               if (imageFiles.length > 0) processImageFiles(imageFiles);
-              if (videoFiles.length > 0) processNativeFiles(videoFiles);
+              if (videoFiles.length > 0 || attachmentFiles.length > 0) processNativeFiles([...videoFiles, ...attachmentFiles]);
               e.target.value = "";
             }}
           />
@@ -2691,15 +3582,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           />
         </>
       )}
-      {isCodexActive && modesEnabled && <div ref={setGoalHost} className="chat-composer-goal-host" style={{maxWidth: rootStyle.maxWidth, marginLeft: "auto", marginRight: "auto"}} />}
-      <ComposerQueue sessionId={draftKey ?? ""} executionEngine={executionEngine} queuedMessages={queuedMessages} syncStatus={queueSyncStatus} onRecallQueue={onRecallQueue} onRestoreRecall={onRestoreRecall} pending={queuedPreviewVisible ? queuedSubmissionPreview : null} retainedSubmissions={retainedSubmissions} deliveredRequestIds={deliveredRequestIds} />
+      <ComposerQueue sessionId={draftKey ?? ""} executionEngine={executionEngine} queuedMessages={queuedMessages} syncStatus={queueSyncStatus} onRecallQueue={onRecallQueue} onRestoreRecall={onRestoreRecall} pending={queuedPreviewVisible ? queuedSubmissionPreview : null} retainedSubmissions={retainedSubmissions} deliveredRequestIds={deliveredRequestIds} goalVisible={isCodexActive && modesEnabled && goalVisible} onGoalHostChange={setGoalHost} />
+      <WorkgroupHandoffReviews sessionId={currentPromptSessionId} isStreaming={isStreaming} queueCount={queuedCount} />
       {extensionPanel}
       <div className={rootClassName} style={rootStyle} data-pi-native-composer-layout="true" data-pi-native-inline-suggestions={!compact ? "true" : undefined}
         data-composer-min-height={!fixedHeight ? customHeight ?? undefined : undefined}>
         {isCodexActive && (
-          <button
-            type="button"
-            className={`chat-composer-resizer ${heightLocked ? "chat-composer-height-locked" : ""} ${dragHeight !== null ? "chat-composer-resizing" : ""}`}
+          <VerticalResizeHandle
+            className={` ${heightLocked ? "chat-composer-height-locked" : ""} ${dragHeight !== null ? "chat-composer-resizing" : ""}`}
             aria-label={heightLocked ? "取消输入框高度锁定" : "锁定输入框高度"}
             aria-pressed={heightLocked}
             title={heightLocked ? "高度已锁定，单击恢复自动撑高；拖动调整高度" : "自动撑高，单击锁定当前高度；拖动调整并锁定高度"}
@@ -2709,12 +3599,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             onPointerUp={handleResizerPointerUp}
             onPointerCancel={handleResizerPointerCancel}
             onLostPointerCapture={handleResizerPointerCancel}
-          >
-            <span className="chat-composer-resizer-line" />
-          </button>
+          />
         )}
         <div className={isCodexActive ? "chat-composer-banner-stack" : ""}>
+        {!compact && !modesEnabled && <NativeDisabledComposerModeNotice key={currentPromptSessionId ?? ""} sessionId={currentPromptSessionId} />}
         <ModelErrorBanner error={modelError} />
+        {isImageProcessing && <div role="status" style={{ fontSize: 12, color: "var(--text-muted)", padding: "2px 8px" }}>图片处理中…</div>}
         {tooManyImagesNotice && (
           <ModelNoticeBanner tone="error" title={tooManyImagesNotice.title} body={tooManyImagesNotice.body} />
         )}
@@ -2884,6 +3774,20 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               <div
                 key={file.id}
                 data-testid="composer-file-card"
+                role={composerFilePasteEnabled && file.status === "uploaded" && isVideoAttachmentFile(file) ? "button" : undefined}
+                tabIndex={composerFilePasteEnabled && file.status === "uploaded" && isVideoAttachmentFile(file) ? 0 : undefined}
+                onClick={(event) => {
+                  if ((event.target as HTMLElement).closest("button")) return;
+                  if (composerFilePasteEnabled && isVideoAttachmentFile(file) && file.status === "uploaded") setVideoPreviewFile(file);
+                }}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if ((event.key === "Enter" || event.key === " ") && composerFilePasteEnabled
+                    && isVideoAttachmentFile(file) && file.status === "uploaded") {
+                    event.preventDefault();
+                    setVideoPreviewFile(file);
+                  }
+                }}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -2895,9 +3799,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   fontSize: 12,
                   color: "var(--text)",
                   maxWidth: 240,
+                  cursor: composerFilePasteEnabled && isVideoAttachmentFile(file) && file.status === "uploaded" ? "pointer" : undefined,
+                  outline: "none",
                 }}
               >
-                <span>{file.status === "uploading" ? "⏳" : file.status === "error" ? "⚠️" : "📄"}</span>
+                <span>{file.status === "uploading" || file.status === "reading" ? "⏳" : file.status === "error" ? "⚠️" : isVideoAttachmentFile(file) ? "🎬" : file.kind === "inline-text" ? "📝" : "📄"}</span>
                 <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
                   <span
                     style={{
@@ -2911,13 +3817,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     {file.name}
                   </span>
                   <span style={{ fontSize: 10, color: file.status === "error" ? "var(--danger, #ef4444)" : "var(--text-muted)" }}>
-                    {file.status === "uploading" ? "上传中..." : file.status === "error" ? (file.error || "上传失败") : formatAttachmentSize(file.size)}
+                    {file.status === "uploading" ? "上传中..." : file.status === "reading" ? "读取文本..." : file.status === "error" ? (file.error || "上传失败") : file.kind === "inline-text" ? `内联文本 · ${formatAttachmentSize(file.size)}` : formatAttachmentSize(file.size)}
                   </span>
                 </div>
                 {file.status === "error" && (
                   <button
                     type="button"
-                    title="重试上传"
+                    title={file.kind === "inline-text" ? "重试读取文本" : "重试上传"}
                     onClick={() => handleRetryFile(file.id)}
                     style={{
                       background: "none", border: "none", cursor: "pointer",
@@ -2931,7 +3837,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   type="button"
                   aria-label="移除文件"
                   title="移除文件"
-                  onClick={() => handleRemoveFile(file.id)}
+                  onClick={(event) => { event.stopPropagation(); handleRemoveFile(file.id); }}
                   style={{
                     background: "none", border: "none", cursor: "pointer",
                     padding: "2px 4px", color: "var(--text-muted)", fontSize: 12,
@@ -3186,7 +4092,122 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               </div>
             </div>
           )}
-          {atMenuOpen && atQuery !== null && (() => {
+          {atPluginEnabled && atPluginMenuOpen && atPluginMatch !== null && (() => {
+            const skillsLoading = atPluginSkillState?.identity === atPluginContextIdentity && atPluginSkillState.loading;
+            return (
+              <div
+                ref={atPluginMenuRef}
+                data-pi-at-mention-plugin-menu="true"
+                role="listbox"
+                aria-label="@ 插件功能与指令"
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: "calc(100% + 8px)",
+                  zIndex: 130,
+                  background: "var(--bg)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 12,
+                  boxShadow: "0 -8px 24px rgba(0, 0, 0, 0.16)",
+                  overflow: "hidden",
+                  boxSizing: "border-box",
+                  display: "flex",
+                  flexDirection: "column",
+                  maxHeight: "min(48vh, 420px)",
+                }}
+              >
+                <div
+                  style={{
+                    padding: "8px 12px",
+                    borderBottom: "1px solid var(--border)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    fontSize: 11,
+                    color: "var(--text-dim)",
+                    flexShrink: 0,
+                  }}
+                >
+                  <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                    <span>@ 插件功能与指令</span>
+                    <span style={{ opacity: 0.6 }}>·</span>
+                    <span>{skillsLoading ? "加载会话技能…" : `${atPluginMatches.length} 个匹配项`}</span>
+                  </span>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>Tab / Enter · ↑↓ 选择 · Esc</span>
+                </div>
+                <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 4 }}>
+                  {atPluginMatches.length === 0 ? (
+                    <div style={{ padding: "16px 12px", fontSize: 12, color: "var(--text-dim)", textAlign: "center" }}>
+                      未找到匹配的插件功能或指令
+                    </div>
+                  ) : (
+                    <>
+                      {atPluginMatches.map((item, index) => {
+                        const active = index === atPluginActiveIndex;
+                        const startsCategory = !atPluginMatch.query
+                          && (index === 0 || atPluginMatches[index - 1].categoryLabel !== item.categoryLabel);
+                        return (
+                          <React.Fragment key={item.id}>
+                            {startsCategory && (
+                              <div style={{ padding: "6px 8px 3px", fontSize: 10, fontWeight: 600, textTransform: "uppercase", color: "var(--text-dim)", letterSpacing: "0.03em" }}>
+                                {item.categoryLabel}
+                              </div>
+                            )}
+                            <button
+                              ref={(node) => { atPluginItemRefs.current[index] = node; }}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              data-at-mention-id={item.id}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => applyAtPluginCompletion(item)}
+                              onMouseEnter={() => setAtPluginActiveIndex(index)}
+                              style={{
+                                width: "100%",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                                padding: "7px 10px",
+                                border: "none",
+                                borderRadius: 8,
+                                background: active ? "var(--bg-selected)" : "transparent",
+                                color: "var(--text)",
+                                cursor: "pointer",
+                                textAlign: "left",
+                                boxSizing: "border-box",
+                              }}
+                            >
+                              <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: "1 1 auto" }}>
+                                <span aria-hidden="true" style={{ fontSize: 16, flexShrink: 0, lineHeight: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, borderRadius: 6, background: "var(--bg-panel)", border: "1px solid var(--border)" }}>
+                                  {item.icon}
+                                </span>
+                                <span style={{ minWidth: 0, flex: "1 1 auto" }}>
+                                  <span style={{ display: "flex", alignItems: "center", lineHeight: 1.2 }}>
+                                    <span style={{ fontSize: 13, fontWeight: 600, fontFamily: "var(--font-mono)", color: "var(--text)" }}>{item.title}</span>
+                                    <span style={{ display: "inline-block", fontSize: 9.5, padding: "1px 5px", borderRadius: 4, background: "color-mix(in srgb, var(--accent) 15%, transparent)", color: "var(--accent)", fontWeight: 500, marginLeft: 6, verticalAlign: "middle" }}>{item.badge}</span>
+                                  </span>
+                                  <span style={{ display: "block", fontSize: 11, color: "var(--text-dim)", marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {item.subtitle}
+                                  </span>
+                                </span>
+                              </span>
+                              <span style={{ flexShrink: 0, fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)", background: "var(--bg-panel)", padding: "2px 6px", borderRadius: 4, border: "1px solid var(--border)" }}>
+                                {item.insertText.trim()}
+                              </span>
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+          {!atPluginEnabled && atMenuOpen && atQuery !== null && (() => {
             const indexLoading = fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd || fileIndex.executionEngine !== executionEngine);
              const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
             // With a truncated index, local results are provisional — the
@@ -3329,12 +4350,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               valueRef.current = e.target.value;
               setValue(e.target.value);
               setHistoryMenuOpen(false);
-              updateAtQuery(e.target.value, e.target.selectionStart);
+              updateAtQuery(e.target.value, e.target.selectionStart, e.target.selectionEnd);
             }}
             onSelect={(e) => {
               const el = e.currentTarget;
-              updateAtQuery(el.value, el.selectionStart);
+              refreshAtQueryFromTextarea(el);
             }}
+            onFocus={(e) => refreshAtQueryFromTextarea(e.currentTarget, true)}
+            onClick={(e) => refreshAtQueryFromTextarea(e.currentTarget, true)}
+            onBlur={() => setAtPluginMenuOpen(false)}
             onKeyDown={handleKeyDown}
             onCompositionStart={() => {
               isComposingRef.current = true;
@@ -3346,7 +4370,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               setSuggestionComposing(false);
               lastCompositionEndAtRef.current = Date.now();
               const el = e.currentTarget;
-              updateAtQuery(el.value, el.selectionStart);
+              updateAtQuery(el.value, el.selectionStart, el.selectionEnd);
             }}
             onInput={handleInput}
             onPaste={handlePaste}
@@ -3427,29 +4451,41 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             <button
               onClick={handleSend}
               disabled={!canSendMessage}
-              title={tooManyImagesNotice ? `${tooManyImagesNotice.title} — ${tooManyImagesNotice.body}` : undefined}
-              aria-label={t("chat.send")}
+              title={displayedQuickReply ? `${displayedQuickReply.mode === "fill" ? "填入" : "发送"}：${displayedQuickReply.message}` : tooManyImagesNotice ? `${tooManyImagesNotice.title} — ${tooManyImagesNotice.body}` : allowEmptyContinue ? "继续当前会话" : undefined}
+              aria-label={displayedQuickReply?.label ?? (allowEmptyContinue ? "继续当前会话" : t("chat.send"))}
               className={isCodexActive ? "chat-composer-send pi-enh-cursor-send" : ""}
-              style={isCodexActive ? undefined : {
-                flexShrink: 0,
-                alignSelf: "flex-end",
-                display: "flex", alignItems: "center", gap: 6,
-                padding: "7px 14px",
-                background: canSendMessage ? "var(--accent)" : "var(--bg-panel)",
-                border: "none",
-                borderRadius: 8,
-                color: canSendMessage ? "var(--accent-contrast)" : "var(--text-dim)",
-                cursor: canSendMessage ? "pointer" : "not-allowed",
-                fontSize: 13,
-                fontWeight: 600,
-                letterSpacing: "-0.01em",
-                boxShadow: canSendMessage ? "0 1px 3px color-mix(in srgb, var(--accent) 25%, transparent)" : "none",
-                transition: "background 0.15s, box-shadow 0.15s",
-              }}
+              style={isCodexActive
+                ? (displayedQuickReply ? {
+                    width: "auto", minWidth: 48, maxWidth: "min(260px, 55vw)", height: 28,
+                    padding: "0 10px", borderRadius: 8, fontSize: 12,
+                    whiteSpace: "nowrap", gap: 4, overflow: "hidden",
+                  } : allowEmptyContinue ? {
+                    width: "auto", minWidth: 48, maxWidth: 72, height: 24,
+                    padding: "0 7px", borderRadius: 12, fontSize: 12,
+                    lineHeight: "16px", whiteSpace: "nowrap", gap: 4,
+                  } : undefined)
+                : {
+                    flexShrink: 0,
+                    alignSelf: "flex-end",
+                    display: "flex", alignItems: "center", gap: 6,
+                    padding: allowEmptyContinue ? "7px 10px" : "7px 14px",
+                    background: canSendMessage ? "var(--accent)" : "var(--bg-panel)",
+                    border: "none",
+                    borderRadius: 8,
+                    color: canSendMessage ? "var(--accent-contrast)" : "var(--text-dim)",
+                    cursor: canSendMessage ? "pointer" : "not-allowed",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    letterSpacing: "-0.01em",
+                    boxShadow: canSendMessage ? "0 1px 3px color-mix(in srgb, var(--accent) 25%, transparent)" : "none",
+                    transition: "background 0.15s, box-shadow 0.15s",
+                  }}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M8 13V3M3 8l5-5 5 5" />
               </svg>
+              {displayedQuickReply ? <span className="chat-composer-send-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayedQuickReply.label}</span>
+                : allowEmptyContinue && <span className="chat-composer-send-label">继续</span>}
             </button>
           )}
           </div>
@@ -3480,7 +4516,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 className="chat-composer-mode-host"
                 data-pi-composer-mode-host="true"
               >
-                <NativeComposerModeControls onModeChange={handleNativeComposerModeChange} goalHost={goalHost} />
+                <NativeComposerModeControls onModeChange={handleNativeComposerModeChange} goalHost={goalHost} onGoalVisibilityChange={setGoalVisible} onOpenFile={() => documentFileInputRef.current?.click()} />
               </div>
             )}
             <div className="chat-composer-attachment-controls">
@@ -3517,6 +4553,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
+            {onConfirmSavedPrompt && <SavedPromptMenu submissions={recoverableSubmissions} currentSessionId={currentPromptSessionId ?? draftKey} onConfirm={onConfirmSavedPrompt} />}
             </div>
             {/* 经典模式下模型选择器留在左侧 */}
             {!isCodexActive && (modelsLoading || modelOptions.length > 0 || model || modelError) && onModelChange && (
@@ -3570,11 +4607,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 value={isAutoThinkingSelection ? "auto" : resolvedThinkingLevel ?? "auto"}
                 displayLabel={thinkingDisplayLabel}
                 levelMap={thinkingLevelMap}
-                descriptions={Object.fromEntries(THINKING_LEVELS.map((level) => [level, t(THINKING_LEVEL_DESC_KEYS[level])]))}
+                descriptions={Object.fromEntries(THINKING_LEVELS.map((level) => [level, level === "auto" && executionEngine === "codex" ? t("chat.thinkingUseCodexDefault") : t(THINKING_LEVEL_DESC_KEYS[level])]))}
                 label={t("chat.changeReasoningLabel")}
                 title={isStreaming ? `为下一条消息设置思考深度：${thinkingDisplayLabel}` : t("chat.changeReasoning", { level: thinkingDisplayLabel })}
                 native={isCodexActive}
                 onChange={onThinkingLevelChange}
+                onSelect={onThinkingLevelSelect}
               />
             )}
             </div>
@@ -3583,7 +4621,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             {isStreaming && (
               <button
                 onClick={handleStopClick}
-                title={t("chat.stopAgent")}
+                data-pi-native-stop-owner="true"
+                disabled={awaitingContinuation}
+                aria-busy={stopFeedbackPending || undefined}
+                title={stopFeedbackPending ? "正在停止..." : awaitingContinuation ? "消息发送中，等待继续" : t("chat.stopAgent")}
                 aria-label={t("chat.stopAgent")}
                 className={isCodexActive ? "chat-composer-stop" : ""}
                 style={isCodexActive ? undefined : {
@@ -3594,7 +4635,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   border: "1px solid rgba(239,68,68,0.3)",
                   borderRadius: 9,
                   color: "#ef4444",
-                  cursor: "pointer",
+                  cursor: stopFeedbackPending ? "wait" : "pointer",
                   fontSize: 12, fontWeight: 600,
                   whiteSpace: "nowrap", letterSpacing: "-0.01em",
                   transition: "background 0.12s",
@@ -3613,6 +4654,16 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
         </div>}
       </div>
+      {videoPreviewFile && composerFilePasteEnabled && (
+        <VideoAttachmentPreview
+          file={videoPreviewFile}
+          cwd={cwd}
+          executionEngine={executionEngine}
+          sessionId={currentPromptSessionId}
+          connectionId={connectionId}
+          onClose={closeVideoPreview}
+        />
+      )}
     </div>
   );
 });

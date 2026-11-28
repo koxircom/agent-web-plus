@@ -46,3 +46,8 @@ test('browser unread persistence cannot change the first hydration tree',()=>{
  try {assert.equal(render(),server);}
  finally {if(before===undefined)delete globalThis.window;else globalThis.window=before;}
 });
+
+test('server-rendered native session row owns its compact setting',()=>{
+ const html=renderToString(React.createElement(I18nProvider,null,React.createElement(SessionSidebar,{bootstrap,initialSessionId:'s',onSelectSession(){},onNewSession(){}})));
+ assert.match(html,/data-pi-native-session-menu-owner="true"[^>]*data-pi-native-session-compact="true"|data-pi-native-session-compact="true"[^>]*data-pi-native-session-menu-owner="true"/);
+});

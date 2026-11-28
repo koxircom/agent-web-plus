@@ -7,8 +7,8 @@ const file=ts.createSourceFile('hook.ts',source,ts.ScriptTarget.Latest,true);
 function evaluate(node){return new Function('scope',`with(scope){return ${ts.transpileModule('('+node.getText(file)+')',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText.trim().replace(/;$/,'')};}`);}
 function callback(name){let found;function visit(n){if(ts.isVariableDeclaration(n)&&n.name.getText(file)===name)found=n.initializer.arguments[0];ts.forEachChild(n,visit);}visit(file);assert.ok(found,name);return evaluate(found);}
 function harness(){const ref=current=>({current});let resolve;const response=new Promise(r=>resolve=r);const ui={running:true,phase:{kind:'waiting_model'},notifications:0};const noop=()=>{};
- const scope={agentRunningRef:ref(true),sdkAgentActiveRef:ref(true),rpcPromptPendingRef:ref(true),promptRunIdRef:ref(1),agentStateRevisionRef:ref(0),notifiedPromptRunIdRef:ref(0),sessionIdRef:ref('s'),optimisticUserMessageRef:ref(null),preparationRef:ref(null),getPendingPromptSubmissions:()=>[],
- invalidatesSessionHistory:()=>false,bumpSessionEpoch:noop,cancelEventStreamGrace:noop,setAgentRunning:v=>ui.running=v,setAgentPhase:v=>ui.phase=v,setRetryInfo:noop,setActiveToolResults:noop,dispatch:noop,setIsCompacting:noop,setAutoCompactionEnabled:noop,setQueuedMessages:noop,normalizeQueuedMessages:x=>x,syncLiveModel:noop,reconcileSelectedHistory:noop,loadSession:noop,scheduleEventStreamClose:noop,fetch:()=>response,
+ const scope={stopRequestedRef:ref(false),assistantRunIdentityRef:ref(null),dataRef:ref(null),activeLeafIdRef:ref(null),messagesRef:ref([]),assistantRunIdentityFor:()=>null,bindLiveAssistantMessage:noop,agentRunningRef:ref(true),sdkAgentActiveRef:ref(true),rpcPromptPendingRef:ref(true),promptRunIdRef:ref(1),agentStateRevisionRef:ref(0),notifiedPromptRunIdRef:ref(0),sessionIdRef:ref('s'),optimisticUserMessageRef:ref(null),preparationRef:ref(null),getPendingPromptSubmissions:()=>[],isStreamingPromptDispatchingForSession:()=>false,
+ invalidatesSessionHistory:()=>false,bumpSessionEpoch:noop,cancelEventStreamGrace:noop,setAgentRunning:v=>ui.running=v,setAgentPhase:v=>ui.phase=typeof v==='function'?v(ui.phase):v,setRetryInfo:noop,setActiveToolResults:noop,dispatch:noop,setIsCompacting:noop,setAutoCompactionEnabled:noop,setQueuedMessages:noop,normalizeQueuedMessages:x=>x,syncLiveModel:noop,reconcileSelectedHistory:noop,loadSession:noop,scheduleEventStreamClose:noop,fetch:()=>response,
  setMessages:noop,normalizeToolCalls:x=>x,isSystemMessageEvent:()=>false,setContextUsage:noop,setSystemPrompt:noop,setExtensionStatuses:noop,setExtensionWidgets:noop,
  notifyPromptStage:id=>{if(scope.notifiedPromptRunIdRef.current!==id){scope.notifiedPromptRunIdRef.current=id;ui.notifications++;}},
  settleUiStage:()=>{const was=scope.agentRunningRef.current;scope.agentRunningRef.current=false;ui.running=false;ui.phase=null;return was;}};
@@ -78,7 +78,7 @@ test('metadata callback changes cannot postpone the missed-event recovery clock'
  let checks=0,lastCheckedVersion=-1,cleanup,previousDeps;
  const listeners=new Map();const events={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name);}};
  const scope={agentRunning:true,sessionIdRef:{current:'s'},AGENT_STATE_RECONCILE_MS:15000,setInterval,clearInterval,
-  document:{...events,visibilityState:'visible'},window:events};
+  document:{...events,visibilityState:'visible'},window:events,closeEvents:()=>{},maintainEventsConnected:()=>{},pageHiddenRef:{current:false},revalidateSelectedHistory:()=>{},refreshPromptInbox:()=>{}};
  scope.reconcileSelectedHistory=()=>scope.reconcileAgentState('s');
  scope.reconcileRunningAgent=()=>scope.reconcileAgentState('s');
  const render=version=>{
@@ -125,4 +125,26 @@ test('late history invalidation forces a fresh shared read without reviving the 
  h.scope.loadSession=(...args)=>calls.push(args);
  h.scope.handleAgentEvent({type:'session_history_changed'});
  assert.deepEqual(calls,[['s',false,false,{force:true}]]);assert.equal(h.ui.running,false);
+});
+
+
+test("settlement waits for this tab’s next follow-up admission without a false completion",()=>{
+ const h=harness();h.scope.isStreamingPromptDispatchingForSession=sid=>sid==='s';
+ h.scope.handleAgentEvent({type:'agent_settled'});h.scope.handleAgentEvent({type:'prompt_done'});
+ assert.equal(h.ui.running,true);assert.equal(h.ui.phase.kind,'waiting_followup');assert.equal(h.ui.notifications,0);
+ h.scope.handleAgentEvent({type:'agent_start'});assert.equal(h.ui.running,true);assert.equal(h.ui.phase.kind,'waiting_model');
+});
+
+test('a rejected or completed admission is reconciled back to idle',async()=>{
+ const h=harness();let admitting=true;h.scope.isStreamingPromptDispatchingForSession=()=>admitting;
+ h.scope.handleAgentEvent({type:'agent_settled'});h.scope.handleAgentEvent({type:'prompt_done'});assert.equal(h.ui.running,true);
+ admitting=false;const pending=h.scope.reconcileAgentState('s');h.resolve({ok:true,json:async()=>({running:false,runtimeAlive:true,state:{isStreaming:false,isPromptRunning:false}})});
+ await pending;assert.equal(h.ui.running,false);assert.equal(h.ui.phase,null);assert.equal(h.ui.notifications,1);
+});
+
+
+test('explicit Stop is not held open by an in-flight follow-up',()=>{
+ const h=harness();h.scope.stopRequestedRef.current=true;h.scope.isStreamingPromptDispatchingForSession=()=>true;
+ h.scope.handleAgentEvent({type:'agent_settled'});h.scope.handleAgentEvent({type:'prompt_done'});
+ assert.equal(h.ui.running,false);assert.equal(h.ui.notifications,1);
 });

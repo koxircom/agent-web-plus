@@ -89,6 +89,12 @@ declare global {
 }
 const SUBAGENT_CONTEXT_LIMIT = 50_000;
 const PARENT_IDLE_POLL_MS = 200;
+
+/** Match the standard synchronous bash fallback even when child extensions are disabled. */
+export function subagentDefaultBashTimeoutSeconds(env: NodeJS.ProcessEnv = process.env): number {
+  const configured = Number(env.PI_DEFAULT_BASH_TIMEOUT);
+  return Number.isFinite(configured) && configured > 0 ? configured : 60;
+}
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** pi's agent loop records provider failures as an assistant message with `stopReason: "error"` and resolves `prompt()` normally; surface that as a failed run. */
@@ -301,6 +307,7 @@ export function createSubagentController(
             createProjectCommandBashExtension({
               cwd: childCwd,
               settings: settingsManager,
+              defaultTimeoutSeconds: subagentDefaultBashTimeoutSeconds(),
             }),
             ...(process.platform === "win32"
               ? [

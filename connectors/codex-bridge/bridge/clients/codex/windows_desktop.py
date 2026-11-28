@@ -235,6 +235,7 @@ class WindowsDesktopBridge(Bridge):
                             ("updated_at_ms", 1), ("updated_at", 1000))
                             if isinstance(row.get(key), (int, float)) and row[key] > 0), None),
                         "project": project["key"],
+                        "projectRoot": str(project["path"]),
                         "projectName": project["name"],
                         "host": "local",
                         "hostLabel": "Windows 原生桌面",

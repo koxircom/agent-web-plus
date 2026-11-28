@@ -27,7 +27,7 @@ import {
 import { parseFormDataWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { filePathFromApiSegments, samePath } from "@/lib/paths";
 import { readTextPreviewChunk } from "@/lib/text-preview";
-import { handleCodexFileGET, handleCodexFilePOST, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
+import { handleCodexFileGET, handleCodexFilePOST, resolveCodexWorkspaceConnectionId, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
 
 const IGNORED_NAMES = new Set([
   "node_modules", ".git", ".next", "dist", "build", "__pycache__",
@@ -129,8 +129,11 @@ export async function POST(
     const type = request.nextUrl.searchParams.get("type") ?? "upload";
     const sessionId = request.nextUrl.searchParams.get("sessionId");
     const requestedEngine = request.nextUrl.searchParams.get("engine") ?? request.nextUrl.searchParams.get("executionEngine");
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine)) {
-      return await handleCodexFilePOST(request, filePathFromApiSegments(segments));
+    const rawConnectionId = request.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      return await handleCodexFilePOST(request, filePathFromApiSegments(segments), connectionId);
     }
     const uploadDirectory = await getUploadDirectory(segments);
     if ("response" in uploadDirectory) return uploadDirectory.response;
@@ -438,8 +441,11 @@ export async function GET(
     }
     const sessionId = request.nextUrl.searchParams.get("sessionId");
     const requestedEngine = request.nextUrl.searchParams.get("engine") ?? request.nextUrl.searchParams.get("executionEngine");
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine)) {
-      return await handleCodexFileGET(request, type, filePath);
+    const rawConnectionId = request.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      return await handleCodexFileGET(request, type, filePath, connectionId);
     }
 
     const allowedRoots = await getAllowedFileRoots();

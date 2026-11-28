@@ -31,10 +31,32 @@ const OP_ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
   session_color_set: new Set(["opId", "type", "timestamp", "sessionId", "color"]),
   session_color_clear: new Set(["opId", "type", "timestamp", "sessionId"]),
   preferences_snapshot: new Set(["opId", "type", "timestamp", "clientId", "values"]),
+  workgroup_master_assign: new Set(["opId", "type", "timestamp", "sessionId", "tagId", "color"]),
+  workgroup_worker_assign: new Set([
+    "opId",
+    "type",
+    "timestamp",
+    "groupId",
+    "masterSessionId",
+    "sessionId",
+    "workerSessionId",
+    "tagId",
+    "color",
+  ]),
+  workgroup_adopt: new Set([
+    "opId",
+    "type",
+    "timestamp",
+    "rootTagId",
+    "workers",
+    "groupId",
+    "masterSessionId",
+  ]),
 };
 
 const TAG_CREATE_ALLOWED_KEYS = new Set(["id", "name", "color", "createdAt", "updatedAt"]);
 const TAG_UPDATE_ALLOWED_KEYS = new Set(["name", "color"]);
+const WORKGROUP_ADOPT_WORKER_KEYS = new Set(["sessionId", "tagId"]);
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -152,6 +174,21 @@ export function validateEnhancementOperation(op: unknown): string | null {
     && typeof record.timestamp !== "string"
   ) {
     return "Invalid timestamp in operation";
+  }
+
+  if (type === "workgroup_master_assign" || type === "workgroup_worker_assign" || type === "workgroup_adopt") {
+    // 标签名称由 store 唯一生成「主控 A」「被控 A1」，客户端不能提交或覆盖名称。
+    for (const key of ["opId", "sessionId", "workerSessionId", "masterSessionId", "tagId", "rootTagId"]) {
+      const value = record[key];
+      const max = key.endsWith("TagId") || key === "tagId" || key === "opId" ? 128 : 256;
+      if (value !== undefined && (!isSafeIdString(value, max) || value !== value.trim() || value.length > max)) {
+        return `Invalid workgroup identity: ${key}`;
+      }
+    }
+    if (record.groupId !== undefined && (typeof record.groupId !== "string" || !/^[A-Z]{1,80}$/.test(record.groupId))) {
+      return "Invalid workgroup groupId";
+    }
+    if (typeof record.timestamp === "number" && !Number.isFinite(record.timestamp)) return "Invalid workgroup timestamp";
   }
 
   switch (type) {
@@ -301,6 +338,97 @@ export function validateEnhancementOperation(op: unknown): string | null {
         }
         if (val.length > 256 * 1024) {
           return `Preference value for key ${key} exceeds size limit`;
+        }
+      }
+      break;
+    }
+
+    case "workgroup_master_assign": {
+      if (!isSafeIdString(record.sessionId, 256)) {
+        return "Invalid or dangerous sessionId in workgroup_master_assign";
+      }
+      if (record.tagId !== undefined && !isSafeIdString(record.tagId, 128)) {
+        return "Invalid or dangerous tagId in workgroup_master_assign";
+      }
+      if (
+        record.color !== undefined &&
+        (typeof record.color !== "string" || !record.color.trim() || record.color.length > 50)
+      ) {
+        return "color must be a non-empty string <= 50 chars in workgroup_master_assign";
+      }
+      break;
+    }
+
+    case "workgroup_worker_assign": {
+      if (record.groupId === undefined && record.masterSessionId === undefined) {
+        return "workgroup_worker_assign requires groupId or masterSessionId";
+      }
+      if (record.groupId !== undefined && !isSafeIdString(record.groupId, 128)) {
+        return "Invalid or dangerous groupId in workgroup_worker_assign";
+      }
+      if (record.masterSessionId !== undefined && !isSafeIdString(record.masterSessionId, 256)) {
+        return "Invalid or dangerous masterSessionId in workgroup_worker_assign";
+      }
+      const workerId = record.sessionId !== undefined ? record.sessionId : record.workerSessionId;
+      if (workerId === undefined) {
+        return "workgroup_worker_assign requires sessionId or workerSessionId";
+      }
+      if (
+        record.sessionId !== undefined &&
+        record.workerSessionId !== undefined &&
+        record.sessionId !== record.workerSessionId
+      ) {
+        return "sessionId and workerSessionId must match in workgroup_worker_assign";
+      }
+      if (!isSafeIdString(workerId, 256)) {
+        return "Invalid or dangerous worker session ID in workgroup_worker_assign";
+      }
+      if (record.tagId !== undefined && !isSafeIdString(record.tagId, 128)) {
+        return "Invalid or dangerous tagId in workgroup_worker_assign";
+      }
+      if (
+        record.color !== undefined &&
+        (typeof record.color !== "string" || !record.color.trim() || record.color.length > 50)
+      ) {
+        return "color must be a non-empty string <= 50 chars in workgroup_worker_assign";
+      }
+      break;
+    }
+
+    case "workgroup_adopt": {
+      if (!isSafeIdString(record.rootTagId, 128)) {
+        return "Invalid or dangerous rootTagId in workgroup_adopt";
+      }
+      if (record.groupId !== undefined && !isSafeIdString(record.groupId, 128)) {
+        return "Invalid or dangerous groupId in workgroup_adopt";
+      }
+      if (record.masterSessionId !== undefined && !isSafeIdString(record.masterSessionId, 256)) {
+        return "Invalid or dangerous masterSessionId in workgroup_adopt";
+      }
+      if (!Array.isArray(record.workers)) {
+        return "workers must be an array in workgroup_adopt";
+      }
+      if (record.workers.length > 100) {
+        return "workers array exceeds maximum size of 100 in workgroup_adopt";
+      }
+      for (const w of record.workers) {
+        if (!w || typeof w !== "object" || Array.isArray(w)) {
+          return "Each worker in workgroup_adopt must be an object";
+        }
+        if (hasPrototypePollution(w)) {
+          return "Dangerous prototype pollution key detected in worker item";
+        }
+        const wRecord = w as Record<string, unknown>;
+        for (const k of Object.keys(wRecord)) {
+          if (!WORKGROUP_ADOPT_WORKER_KEYS.has(k)) {
+            return `Unknown field in worker item: ${k}`;
+          }
+        }
+        if (!isSafeIdString(wRecord.sessionId, 256) || wRecord.sessionId !== wRecord.sessionId.trim() || wRecord.sessionId.length > 256) {
+          return "Invalid or dangerous sessionId in worker item";
+        }
+        if (!isSafeIdString(wRecord.tagId, 128) || wRecord.tagId !== wRecord.tagId.trim() || wRecord.tagId.length > 128) {
+          return "Invalid or dangerous tagId in worker item";
         }
       }
       break;

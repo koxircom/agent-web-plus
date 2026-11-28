@@ -16,6 +16,7 @@ export interface FileWatchClientOptions {
   filePath: string;
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   watchEnabled?: boolean;
   isPageVisible?: boolean;
   pollIntervalMs?: number;
@@ -30,11 +31,13 @@ export function buildWatchMetaUrl(
   filePath: string,
   sourceSessionId?: string | null,
   executionEngine?: "pi" | "codex",
+  connectionId?: string | null,
 ): string {
   const encoded = encodeFilePathForApi(filePath);
   const searchParams = new URLSearchParams({ type: "watch-meta" });
   if (sourceSessionId) searchParams.set("sessionId", sourceSessionId);
   if (executionEngine) searchParams.set("engine", executionEngine);
+  if (connectionId && connectionId !== "legacy") searchParams.set("connectionId", connectionId);
   return `/api/files/${encoded}?${searchParams.toString()}`;
 }
 
@@ -71,7 +74,8 @@ export class FileWatchClient {
     const identityChanged =
       (options.filePath !== undefined && options.filePath !== this.options.filePath)
       || (options.sourceSessionId !== undefined && options.sourceSessionId !== this.options.sourceSessionId)
-      || (options.executionEngine !== undefined && options.executionEngine !== this.options.executionEngine);
+      || (options.executionEngine !== undefined && options.executionEngine !== this.options.executionEngine)
+      || (options.connectionId !== undefined && options.connectionId !== this.options.connectionId);
 
     this.options = { ...this.options, ...options };
 
@@ -149,6 +153,7 @@ export class FileWatchClient {
       this.options.filePath,
       this.options.sourceSessionId,
       this.options.executionEngine,
+      this.options.connectionId,
     );
 
     try {
@@ -290,6 +295,7 @@ export interface UseFileWatchParams {
   filePath: string;
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   watchEnabled?: boolean;
   isPageVisible: boolean;
   onConnected?: () => void;
@@ -302,6 +308,7 @@ export function useFileWatch({
   filePath,
   sourceSessionId,
   executionEngine,
+  connectionId,
   watchEnabled = true,
   isPageVisible,
   onConnected,
@@ -328,6 +335,7 @@ export function useFileWatch({
       filePath,
       sourceSessionId,
       executionEngine,
+      connectionId,
       watchEnabled,
       isPageVisible,
       onConnected: () => onConnectedRef.current?.(),
@@ -341,5 +349,5 @@ export function useFileWatch({
     return () => {
       client.close();
     };
-  }, [executionEngine, filePath, isPageVisible, sourceSessionId, watchEnabled]);
+  }, [connectionId, executionEngine, filePath, isPageVisible, sourceSessionId, watchEnabled]);
 }

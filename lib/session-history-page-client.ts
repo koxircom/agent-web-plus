@@ -1,3 +1,4 @@
+import { NATIVE_HISTORY_HEADER } from "./history-page-merge.ts";
 import { beginConnectionAttempt } from "./connection-diagnostics-client.ts";
 import { isSessionMemoryCacheEnabled } from "./session-sync-client.ts";
 import type {
@@ -89,7 +90,7 @@ async function executeGuardedGet(
     engine: params.sessionId.startsWith("codex:") ? "codex" : "pi" });
   let responseStatus: number | undefined;
   try {
-  const res = await fetchFn(url, { method: "GET", cache: "no-store", signal, headers: diagnostic.headers });
+  const res = await fetchFn(url, { method: "GET", cache: "no-store", signal, headers: { ...diagnostic.headers, [NATIVE_HISTORY_HEADER]: "1" } });
   responseStatus = res.status;
   if (signal?.aborted || (isCurrent && !isCurrent())) return null;
 
@@ -255,24 +256,35 @@ export async function fetchHistoryPageContext(
 
   // 2. Cache Hit Candidate: Send HEAD to verify authorization and fingerprint
   if (cached && cached.fingerprint) {
+    const diagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId,
+      engine: sessionId.startsWith("codex:") ? "codex" : "pi" });
     let headRes: Response;
     try {
-      headRes = await fetchFn(url, { method: "HEAD", cache: "no-store", signal });
+      headRes = await fetchFn(url, { method: "HEAD", cache: "no-store", signal, headers: diagnostic.headers });
     } catch (err) {
-      if (signal?.aborted || (isCurrent && !isCurrent())) return null;
+      const cancelled = signal?.aborted || (isCurrent ? !isCurrent() : false);
+      diagnostic.fail(err, { cancelled });
+      if (cancelled) return null;
       throw err;
     }
 
-    if (signal?.aborted || (isCurrent && !isCurrent())) return null;
+    if (signal?.aborted || (isCurrent && !isCurrent())) {
+      diagnostic.fail(new Error("History page request cancelled"), { cancelled: true });
+      return null;
+    }
 
     if (headRes.status === 401 || headRes.status === 403 || headRes.status === 404) {
       deleteSessionHistoryPages(sessionId);
-      throw new HistoryPageHttpError(headRes.status);
+      const error = new HistoryPageHttpError(headRes.status);
+      diagnostic.fail(error, { status: headRes.status });
+      throw error;
     }
 
-    // HEAD 5xx must never be treated as hit
-    if (headRes.status >= 500) {
-      throw new HistoryPageHttpError(headRes.status);
+    // Invalid/stale page boundaries require explicit reopen, never fallback GET.
+    if (headRes.status === 400 || headRes.status === 409 || headRes.status >= 500) {
+      const error = new HistoryPageHttpError(headRes.status);
+      diagnostic.fail(error, { status: headRes.status });
+      throw error;
     }
 
     if (headRes.ok) {
@@ -287,6 +299,7 @@ export async function fetchHistoryPageContext(
       // Exact fingerprint match: return local body only if cache still enabled and generation unchanged
       if (remoteFingerprint === cached.fingerprint) {
         if (isSessionMemoryCacheEnabled() && getHistoryPagesGeneration() === entryGen) {
+          diagnostic.success(headRes.status);
           return {
             context: cached.context,
             tail: cached.tail,

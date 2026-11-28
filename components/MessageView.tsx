@@ -1,14 +1,21 @@
 "use client";
 
-import { memo, useState, useRef, useEffect, useMemo } from "react";
+import { NativeCodeScanPre } from "./NativeCodeScanPre";
+
+import { memo, useState, useRef, useEffect, useMemo, useId, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { ImagePreview } from "./ImagePreview";
+import { NativeHistoryImageContext, type AddHistoryImage } from "./NativeHistoryImageContext";
+import { getFileApiUrl } from "@/lib/file-paths";
+import { AttachmentVideoThumbnail } from "./AttachmentVideoThumbnail";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { copyText } from "@/lib/clipboard";
 import { parsePeerMailDisplay, formatPeerMailTime, getReadablePeerMailText, PEER_MAIL_NOTICE } from "@/lib/pi-mail-display";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled, completedModelSpeed, modelSpeedColor } from "@/lib/native-model-speed";
 import { useI18n } from "@/hooks/useI18n";
+import { isVideoPath } from "@/lib/file-types";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { isHiddenCustomMessage, getAssistantErrorMessage, getThinkingPreview, isAssistantTruncated, isEmptyThinkingBlock } from "@/lib/message-display";
 import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
@@ -19,10 +26,15 @@ import { isThinkingExpandedByDefault, THINKING_EXPANDED_EVENT } from "@/lib/thin
 import { loadToolResultContent } from "@/lib/tool-result-content";
 import { getToolPublicCategoryKey, getToolPublicStatus } from "@/lib/tool-public-status";
 import { TurnWrittenFiles } from "./TurnWrittenFiles";
+import { NativeLiveStopwatch, type LiveTaskTiming } from "./NativeLiveStopwatch";
+import { NativeTurnDuration as NativeTurnDurationBadge } from "./NativeTurnDuration";
+import type { NativeTurnDuration } from "@/lib/native-turn-duration";
+import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
+import { NativeTurnUsage } from "./NativeTurnUsage";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import type { SubagentToolDetails } from "@/lib/subagent-extension";
-import { parseUserMessageAttachments } from "@/lib/message-file-attachments";
+import { parseUserMessageAttachments, stripUserMessageDimensionNotes } from "@/lib/message-file-attachments";
 import { encodePathForApi } from "@/lib/file-upload-client";
 import type {
   AgentMessage,
@@ -138,7 +150,7 @@ function SafeMarkdownBody({ children, className, ...props }: React.ComponentProp
   }
   return (
     <div className={className} style={{ maxHeight: 420, overflow: "auto", fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
-      <pre
+      <NativeCodeScanPre
         style={{
           margin: 0,
           padding: "8px 10px",
@@ -149,7 +161,7 @@ function SafeMarkdownBody({ children, className, ...props }: React.ComponentProp
         }}
       >
         {children}
-      </pre>
+      </NativeCodeScanPre>
     </div>
   );
 }
@@ -169,6 +181,7 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
 
   const request = fetch(
     `/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/thinking?blockIndex=${blockIndex}`,
+    { headers: { "X-Pi-Native-Thinking": "1" } },
   ).then(async (response) => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json() as { thinking?: unknown };
@@ -189,12 +202,21 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
 
 interface Props {
   message: AgentMessage;
+  liveTaskTiming?: LiveTaskTiming | null;
+  turnDuration?: NativeTurnDuration | null;
+  turnUsage?: NativeTurnUsageValue | null;
+  /** The unsplit source entry retains usage shared by all display segments. */
+  speedSourceMessage?: AssistantMessage;
   isStreaming?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
+  executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
+  composerFilePasteEnabled?: boolean;
   onOpenFile?: (filePath: string, page?: number) => void;
   onOpenSession?: (sessionId: string) => void;
+  onAddHistoryImage?: AddHistoryImage;
   entryId?: string;
   searchBlock?: AssistantContentBlock;
   onFork?: (entryId: string) => void;
@@ -213,6 +235,7 @@ interface Props {
    */
   writtenFiles?: WrittenFile[];
   turnNumber?: number;
+  toolCallsSettled?: boolean;
 }
 
 export function getModelDisplayName(
@@ -280,12 +303,13 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenSession, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, prevTimestamp, sessionId, writtenFiles, turnNumber }: Props) {
+export const MessageView = memo(function MessageView({ message, liveTaskTiming, turnDuration, turnUsage, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: Props) {
+  const withImageOwner = (node: ReactNode) => <NativeHistoryImageContext.Provider value={{ addImage: onAddHistoryImage }}>{node}</NativeHistoryImageContext.Provider>;
   if (message.role === "user") {
-    return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} onEditContent={onEditContent} turnNumber={turnNumber} />;
+    return withImageOwner(<UserMessageView message={message as UserMessage} liveTaskTiming={liveTaskTiming} cwd={cwd} sessionId={sessionId} executionEngine={executionEngine} connectionId={connectionId} composerFilePasteEnabled={composerFilePasteEnabled ?? isEnhancementPluginEnabled("composer-file-paste")} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} onEditContent={onEditContent} turnNumber={turnNumber} />);
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} showTimestamp={showTimestamp} compactProgress={compactProgress} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} />;
+    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} liveTaskTiming={liveTaskTiming} turnDuration={turnDuration} turnUsage={turnUsage} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} showTimestamp={showTimestamp} compactProgress={compactProgress} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -294,9 +318,9 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
   if (isHiddenCustomMessage(message)) return null;
   if (message.role === "custom") {
     if ((message as CustomMessage).customType === "compaction") {
-      return <CompactionMessageView message={message as CustomMessage} />;
+      return withImageOwner(<CompactionMessageView message={message as CustomMessage} cwd={cwd} sessionId={sessionId ?? null} />);
     }
-    return <CustomMessageView message={message as CustomMessage} cwd={cwd} onOpenFile={onOpenFile} />;
+    return withImageOwner(<CustomMessageView message={message as CustomMessage} cwd={cwd} sessionId={sessionId ?? null} onOpenFile={onOpenFile} />);
   }
   if (message.role === "bashExecution") {
     return <BashExecutionView message={message as BashExecutionMessage} sessionId={sessionId} />;
@@ -304,12 +328,22 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
   return null;
 }, (prev, next) => {
   return prev.message === next.message
+    && prev.turnDuration === next.turnDuration
+    && prev.turnUsage === next.turnUsage
+    && prev.liveTaskTiming?.taskId === next.liveTaskTiming?.taskId
+    && prev.liveTaskTiming?.startedAt === next.liveTaskTiming?.startedAt
+    && prev.liveTaskTiming?.approximate === next.liveTaskTiming?.approximate
+    && prev.speedSourceMessage === next.speedSourceMessage
     && prev.isStreaming === next.isStreaming
     && haveSameRelevantToolResults(prev.message, prev.toolResults, next.toolResults)
     && prev.modelNames === next.modelNames
     && prev.cwd === next.cwd
+    && prev.executionEngine === next.executionEngine
+    && prev.connectionId === next.connectionId
+    && prev.composerFilePasteEnabled === next.composerFilePasteEnabled
     && prev.onOpenFile === next.onOpenFile
     && prev.onOpenSession === next.onOpenSession
+    && prev.onAddHistoryImage === next.onAddHistoryImage
     && prev.entryId === next.entryId
     && prev.searchBlock === next.searchBlock
     && prev.onFork === next.onFork
@@ -321,7 +355,8 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     && prev.prevTimestamp === next.prevTimestamp
     && prev.writtenFiles === next.writtenFiles
     && prev.sessionId === next.sessionId
-    && prev.turnNumber === next.turnNumber;
+    && prev.turnNumber === next.turnNumber
+    && prev.toolCallsSettled === next.toolCallsSettled;
 });
 
 export function stripSerializedAnnotationBlocks(content: string): string {
@@ -329,15 +364,38 @@ export function stripSerializedAnnotationBlocks(content: string): string {
 }
 
 export function stripDimensionNotes(content: string): string {
-  if (typeof content !== "string") return "";
-  const cleaned = content.replace(/(?:\r?\n)*\s*\[Image:\s*original\s+[^\]]+\]\s*$/gi, "");
-  if (/^\s*\[Image:\s*original\s+[^\]]+\]\s*$/i.test(cleaned)) return "";
-  return cleaned.replace(/\[Image:\s*original\s+[^\]]+\]\s*/gi, "");
+  return stripUserMessageDimensionNotes(content);
 }
 
-function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, onNavigate, onEditContent, turnNumber }: {
+function useMessageCopy() {
+  const latestAttempt = useRef(0);
+  const [copiedAttempt, setCopiedAttempt] = useState<number | null>(null);
+
+  function copyMessageText(text: string): void {
+    const attempt = ++latestAttempt.current;
+    void copyText(text).then(() => {
+      if (attempt !== latestAttempt.current) return;
+      setCopiedAttempt(attempt);
+      setTimeout(() => {
+        setCopiedAttempt(current => current === attempt ? null : current);
+      }, 1500);
+    }, () => {
+      if (attempt === latestAttempt.current) setCopiedAttempt(null);
+      console.warn("[pi-web] Failed to copy message");
+    });
+  }
+
+  return [copiedAttempt !== null, copyMessageText] as const;
+}
+
+function UserMessageView({ message, liveTaskTiming, cwd, sessionId, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, entryId, onFork, forking, onNavigate, onEditContent, turnNumber }: {
   message: UserMessage;
+  liveTaskTiming?: LiveTaskTiming | null;
   cwd?: string;
+  sessionId?: string;
+  executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
+  composerFilePasteEnabled: boolean;
   onOpenFile?: (filePath: string, page?: number) => void;
   entryId?: string;
   onFork?: (entryId: string) => void;
@@ -348,7 +406,8 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
 }) {
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyFocused, setCopyFocused] = useState(false);
+  const [copied, copyMessageText] = useMessageCopy();
   const [expanded, setExpanded] = useState(false);
 
   const sourceContent =
@@ -359,9 +418,11 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
           .map((b) => b.text)
           .join("\n");
   const rawContent = stripDimensionNotes(stripSerializedAnnotationBlocks(sourceContent));
-  const { cleanText: content, attachments: fileAttachments } = useMemo(() => {
-    return parseUserMessageAttachments(rawContent);
+  const parsedMessageContent = useMemo(() => {
+    return parseUserMessageAttachments(rawContent, { displayLegacyFilenames: true });
   }, [rawContent]);
+  const content = composerFilePasteEnabled ? parsedMessageContent.cleanText : rawContent;
+  const fileAttachments = composerFilePasteEnabled ? parsedMessageContent.attachments : [];
 
   const imageBlocks: ImageContent[] =
     typeof message.content === "string"
@@ -384,7 +445,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
   const editTarget = commandText ? replaceUserMessageText(message, commandText) : message;
 
   const imageBlocksNode = imageBlocks.length > 0 && (
-    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content || fileAttachments.length > 0 ? 8 : 0 }}>
+    <div data-user-message-images="true" style={{ display: "flex", justifyContent: "flex-end", gap: 6, flexWrap: "wrap", maxWidth: "85%", marginBottom: content || fileAttachments.length > 0 ? 8 : 0 }}>
       {imageBlocks.map((img, i) => {
         // lib/types.ts ImageContent uses {source:{type,data,media_type,url}}
         // pi-ai on-disk format uses flat {data, mimeType} — handle both
@@ -402,7 +463,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
             <img
               src={src}
               alt=""
-              style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid rgba(59,130,246,0.15)" }}
+              style={{ width: 120, height: 120, maxWidth: "100%", boxSizing: "border-box", borderRadius: 10, objectFit: "cover", display: "block", border: "1px solid rgba(59,130,246,0.15)" }}
             />
           </ImagePreview>
         );
@@ -428,10 +489,16 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
     >
       {fileAttachments.map((att) => {
         const controlledPath = resolveControlledPath(att.serverRelativePath);
+        const isVideo = isVideoPath(controlledPath);
+        const downloadUrl = controlledPath
+          ? getFileApiUrl(controlledPath, "download", sessionId, undefined, executionEngine, connectionId)
+          : "";
+        const previewLabel = isVideo ? "播放视频" : "查看附件";
         return (
           <div
             key={att.id}
             data-testid="user-message-attachment-card"
+            title={isVideo ? `播放视频：${att.name}` : undefined}
             onClick={() => {
               if (onOpenFile && controlledPath) {
                 onOpenFile(controlledPath);
@@ -451,7 +518,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
               userSelect: "none",
             }}
           >
-            <span style={{ fontSize: 16 }}>📄</span>
+            {isVideo ? <AttachmentVideoThumbnail src={getFileApiUrl(controlledPath, "read", sessionId, undefined, executionEngine, connectionId)} /> : <span style={{ fontSize: 16 }} aria-hidden="true">📄</span>}
             <div style={{ display: "flex", flexDirection: "column", minWidth: 0, maxWidth: 220 }}>
               <span
                 style={{
@@ -477,8 +544,8 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
                   e.stopPropagation();
                   onOpenFile(controlledPath);
                 }}
-                title="查看附件"
-                aria-label="查看附件"
+                title={previewLabel}
+                aria-label={previewLabel}
                 style={{
                   background: "none",
                   border: "none",
@@ -490,12 +557,40 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
                   alignItems: "center",
                 }}
               >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                  <polyline points="15 3 21 3 21 9" />
-                  <line x1="10" y1="14" x2="21" y2="3" />
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {isVideo ? <path d="M8 5v14l11-7z" /> : <>
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                    <polyline points="15 3 21 3 21 9" />
+                    <line x1="10" y1="14" x2="21" y2="3" />
+                  </>}
                 </svg>
               </button>
+            )}
+            {downloadUrl && (
+              <a
+                href={downloadUrl}
+                download={att.name || undefined}
+                onClick={(event) => event.stopPropagation()}
+                title={t("i18n.downloadFile")}
+                aria-label={t("i18n.downloadFile")}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "var(--accent)",
+                  cursor: "pointer",
+                  padding: "2px 4px",
+                  borderRadius: 4,
+                  display: "flex",
+                  alignItems: "center",
+                  textDecoration: "none",
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </a>
             )}
           </div>
         );
@@ -504,12 +599,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
   );
   const canNavigate = !!entryId && !!onNavigate;
 
-  const copyContent = () => {
-    copyText(copyTarget).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const copyContent = () => copyMessageText(copyTarget);
 
   return (
     <div
@@ -518,8 +608,11 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
+      {imageBlocksNode}
+      {(!imageBlocks.length || Boolean(content) || fileAttachments.length > 0 || Boolean(commandText)) && (
       <div style={{ display: "flex", alignItems: "flex-end", gap: 6, maxWidth: "85%" }}>
         <div
+          data-user-message-bubble="true"
           style={{
             flex: 1,
             minWidth: 0,
@@ -537,7 +630,6 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
         >
           {commandText ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
-              {imageBlocksNode}
               {fileAttachmentsNode}
               <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
                 <button
@@ -592,19 +684,19 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
                 )}
               </div>
               {expanded && (
-                <MarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</MarkdownBody>
+                <MarkdownBody localPathActions sessionId={sessionId ?? null} className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</MarkdownBody>
               )}
             </div>
           ) : (
           <>
-          {imageBlocksNode}
           {fileAttachmentsNode}
-          {content && <SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</SafeMarkdownBody>}
+          {content && <SafeMarkdownBody localPathActions sessionId={sessionId ?? null} className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</SafeMarkdownBody>}
           </>
           )}
         </div>
 
       </div>
+      )}
 
       {/* Bottom row: action buttons + timestamp */}
       {(time || canFork || canNavigate || true) && (
@@ -612,14 +704,24 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
           display: "flex", alignItems: "center", justifyContent: "flex-end",
           gap: 6, marginTop: 3,
         }}>
+          {liveTaskTiming && <NativeLiveStopwatch key={liveTaskTiming.taskId} timing={liveTaskTiming} />}
+          {/* The enhancement owns descendants of this intentionally empty host. */}
+          <div
+            data-pi-enh-message-metrics-host="true"
+            data-pi-enh-message-role="user"
+            data-pi-native-live-timer-owner="true"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, marginRight: "auto" }}
+          />
           <div style={{
             display: "flex", gap: 3,
-            opacity: hovered ? 1 : 0,
+            opacity: hovered || copyFocused ? 1 : 0,
             pointerEvents: hovered ? "auto" : "none",
             transition: "opacity 0.12s",
           }}>
             <button
               onClick={copyContent}
+              onFocus={() => setCopyFocused(window.matchMedia("(hover: hover) and (pointer: fine)").matches)}
+              onBlur={() => setCopyFocused(false)}
                title={t("i18n.copyMessage")}
               style={{
                 display: "flex", alignItems: "center", gap: 4,
@@ -645,7 +747,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                 </svg>
               )}
-               {copied ? t("i18n.copied") : t("i18n.copy")}
+               {t("i18n.copy")}
             </button>
           </div>
           {(canFork || canNavigate) && (
@@ -728,8 +830,26 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
   );
 }
 
+function NativeModelSpeed({ message }: { message?: AssistantMessage }) {
+  const enabled = useSyncExternalStore(subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled);
+  const metric = enabled && message ? completedModelSpeed(message) : null;
+  const tps = metric?.tps ?? 0;
+  const output = metric?.output ?? 0;
+  return (
+    <span data-pi-model-speed-host="" data-pi-native-model-speed-host="true" style={{ display: "inline-flex", alignItems: "center", flexShrink: 0, whiteSpace: "nowrap" }}>
+      {tps > 0 && <span className="pi-enh-model-speed" data-pi-native-model-speed="true" data-live="false" data-output-tokens={Math.round(output)}
+        title={`已完成单步端到端平均速度：${tps.toFixed(1)} t/s（供应商输出 Tokens ÷ 请求总耗时）`}
+        style={{ padding: "1px 6px", borderRadius: 4, color: "#fff", fontSize: 11, fontWeight: 400, display: "inline-flex", alignItems: "center", cursor: "default", background: modelSpeedColor(tps) }}>{tps.toFixed(1)} t/s</span>}
+    </span>
+  );
+}
+
 function AssistantMessageView({
   message,
+  liveTaskTiming,
+  turnDuration,
+  turnUsage,
+  speedSourceMessage,
   isStreaming,
   toolResults,
   modelNames,
@@ -743,8 +863,13 @@ function AssistantMessageView({
   entryId,
   searchBlock,
   writtenFiles,
+  toolCallsSettled = false,
 }: {
   message: AssistantMessage;
+  liveTaskTiming?: LiveTaskTiming | null;
+  turnDuration?: NativeTurnDuration | null;
+  turnUsage?: NativeTurnUsageValue | null;
+  speedSourceMessage?: AssistantMessage;
   isStreaming?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
@@ -758,6 +883,7 @@ function AssistantMessageView({
   entryId?: string;
   searchBlock?: AssistantContentBlock;
   writtenFiles?: WrittenFile[];
+  toolCallsSettled?: boolean;
 }) {
   const { t } = useI18n();
   const time = showTimestamp ? formatTime(message.timestamp) : null;
@@ -768,7 +894,7 @@ function AssistantMessageView({
   const providerError = getAssistantErrorMessage(message, { isStreaming });
   const retryAttempt = Boolean(message.retryAttempt && !isStreaming);
   const truncated = isAssistantTruncated(message, { isStreaming });
-  const [copied, setCopied] = useState(false);
+  const [copied, copyMessageText] = useMessageCopy();
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
   const tokenEstimateCacheRef = useRef<Map<number, TokenEstimateCacheEntry>>(new Map());
@@ -822,12 +948,7 @@ function AssistantMessageView({
     .map((b) => b.text)
     .join("\n");
 
-  const copyContent = () => {
-    copyText(textContent).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const copyContent = () => copyMessageText(textContent);
 
   useEffect(() => {
     if (!isStreaming) {
@@ -905,7 +1026,7 @@ function AssistantMessageView({
           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
         </svg>
       )}
-       {!compactProgress && (copied ? t("i18n.copied") : t("i18n.copy"))}
+       {!compactProgress && (t("i18n.copy"))}
     </button>
   ) : null;
   return (
@@ -950,15 +1071,11 @@ function AssistantMessageView({
               >
                 {modelDisplayName}
               </span>
-              <span
-                data-pi-model-speed-host=""
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  flexShrink: 0,
-                  whiteSpace: "nowrap",
-                }}
-              />
+              {!isStreaming ? (
+                <NativeModelSpeed key="native-model-speed" message={sessionId && entryId ? (speedSourceMessage ?? message) : undefined} />
+              ) : (
+                <span key="legacy-model-speed" data-pi-model-speed-host="" style={{ display: "inline-flex", alignItems: "center", flexShrink: 0, whiteSpace: "nowrap" }} />
+              )}
             </span>
           );
         })()}
@@ -984,7 +1101,7 @@ function AssistantMessageView({
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} searchTarget={block === searchBlock} toolResults={toolResults} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} searchTarget={block === searchBlock} toolResults={toolResults} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} toolCallsSettled={toolCallsSettled} />
         ))}
       </div>
 
@@ -1054,26 +1171,60 @@ function AssistantMessageView({
         <TurnWrittenFiles files={writtenFiles} onOpenFile={onOpenFile} />
       )}
 
-      {!compactProgress && <div data-pi-native-message-footer="true" style={{
-        display: "flex", alignItems: "center", gap: 8, marginTop: 4,
-      }}>
-        {message.usage && !isStreaming && (
-          <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+      <div
+        key="assistant-message-metrics-row"
+        {...(!compactProgress ? { "data-pi-native-message-footer": "true" } : {})}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          rowGap: 4,
+          flexWrap: "wrap",
+          minWidth: 0,
+          marginTop: compactProgress ? 0 : 4,
+        }}
+      >
+        {!compactProgress && message.usage && !isStreaming && (
+          <div style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 0, flex: "0 1 auto", overflowWrap: "anywhere" }}>
             {formatUsage(message.usage)}
           </div>
         )}
-        {copyButton}
-        {time && !isStreaming && (
-          <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: "auto" }}>{time}</span>
+        {!compactProgress && copyButton}
+        {/* React provides this empty host; the enhancement owns only its descendants. */}
+        <div
+          key={`assistant-message-metrics-host-${sessionId ?? ""}-${entryId ?? ""}`}
+          data-pi-enh-message-metrics-host="true"
+          data-pi-enh-message-role="assistant"
+          data-pi-enh-message-compact={compactProgress ? "true" : "false"}
+          data-pi-native-live-timer-owner="true"
+          data-pi-native-duration-owner="true"
+          data-pi-native-usage-owner="true"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            gap: 6,
+            flexWrap: "wrap",
+            flex: "0 1 auto",
+            minWidth: 0,
+            maxWidth: "100%",
+            marginLeft: "auto",
+          }}
+        />
+        {turnUsage && <NativeTurnUsage key={`${sessionId ?? ""}:${entryId ?? ""}`} usage={turnUsage} />}
+        {turnDuration && <NativeTurnDurationBadge metric={turnDuration} />}
+        {liveTaskTiming && <NativeLiveStopwatch key={liveTaskTiming.taskId} timing={liveTaskTiming} compactProgress={compactProgress} />}
+        {!compactProgress && time && !isStreaming && (
+          <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: 0, flexShrink: 0, whiteSpace: "nowrap" }}>{time}</span>
         )}
-      </div>}
+      </div>
     </div>
   );
 }
 
-function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex, toolCallsSettled }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsSettled?: boolean }) {
   if (block.type === "text") {
-    return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
+    return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} /></div>;
   }
   if (block.type === "thinking") {
     return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
@@ -1082,13 +1233,13 @@ function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDur
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} duration={duration} onOpenSession={onOpenSession} sessionId={sessionId} />;
+    return <ToolCallBlock block={tc} result={result} duration={duration} onOpenSession={onOpenSession} sessionId={sessionId} settled={toolCallsSettled} />;
   }
   return null;
 }
 
-function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void }) {
-  return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</SafeMarkdownBody>;
+function TextBlock({ block, isStreaming, cwd, sessionId, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string, page?: number) => void }) {
+  return <SafeMarkdownBody localPathActions sessionId={sessionId ?? null} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</SafeMarkdownBody>;
 }
 
 export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
@@ -1106,6 +1257,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
   const tRef = useRef(t);
   tRef.current = t;
   const preview = getThinkingPreview(block.thinking);
+  const deferredCodexUnsupported = Boolean(block.deferred && sessionId?.startsWith("codex:"));
 
   // Keep already-mounted blocks in sync when the preference changes.
   useEffect(() => {
@@ -1120,6 +1272,10 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
   // be retried by collapsing and expanding the block again.
   useEffect(() => {
     if (!expanded || !block.deferred || content !== null) return;
+    if (deferredCodexUnsupported) {
+      setError("Codex 会话暂不支持加载延迟思考内容。");
+      return;
+    }
     if (!sessionId || !entryId) {
       setError(tRef.current("i18n.thinkingUnavailable"));
       return;
@@ -1143,7 +1299,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
     return () => {
       cancelled = true;
     };
-  }, [expanded, block.deferred, content, sessionId, entryId, blockIndex]);
+  }, [expanded, block.deferred, content, sessionId, entryId, blockIndex, deferredCodexUnsupported]);
 
   return (
     <div style={{
@@ -1160,7 +1316,8 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
         type="button"
         aria-expanded={expanded}
         aria-label={`${t("i18n.thinking")}${preview ? `: ${preview}` : ""}`}
-        title={t("i18n.thinking")}
+        title={deferredCodexUnsupported ? "Codex 会话暂不支持加载延迟思考内容" : t("i18n.thinking")}
+        disabled={deferredCodexUnsupported}
         onClick={() => setExpanded((v) => !v)}
         style={{
           display: "inline-flex",
@@ -1212,7 +1369,7 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
   return details.kind === "pi-web-subagent" && typeof details.sessionId === "string";
 }
 
-function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, sessionId }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; onOpenSession?: (sessionId: string) => void; sessionId?: string }) {
+function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, sessionId, settled = false }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; onOpenSession?: (sessionId: string) => void; sessionId?: string; settled?: boolean }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
   const ref = initialResult?.deferredResult;
@@ -1238,7 +1395,7 @@ function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, 
   };
   const isStreamingInput = block.rawInput !== undefined;
   const isEditTool = isEditToolName(block.toolName);
-  const status = getToolPublicStatus(block, result);
+  const status = getToolPublicStatus(block, result, { settled });
   const category = t(getToolPublicCategoryKey(block.toolName));
   const statusLabel = status === "running"
     ? t("chat.toolStatus.running")
@@ -1321,7 +1478,7 @@ function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, 
 
       {/* ── Expanded: input args (only when no richer view exists) ── */}
       {expanded && (isStreamingInput || !isEditTool) && !patchFiles && (
-        <pre
+        <NativeCodeScanPre
           style={{
             margin: 0,
             padding: "8px 10px",
@@ -1336,7 +1493,7 @@ function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, 
           }}
         >
           {inputStr}
-        </pre>
+        </NativeCodeScanPre>
       )}
 
       {/* ── Result images — always visible, independent of the collapsed details ── */}
@@ -1700,7 +1857,7 @@ function PairedResult({ text, isEmpty, isError }: {
         background: isError ? "rgba(248,113,113,0.04)" : "var(--bg-subtle)",
       }}
     >
-      <pre
+      <NativeCodeScanPre
         style={{
           margin: 0,
           padding: "8px 10px",
@@ -1717,20 +1874,79 @@ function PairedResult({ text, isEmpty, isError }: {
         }}
       >
         {isEmpty ? t("i18n.noOutput") : text}
-      </pre>
+      </NativeCodeScanPre>
     </div>
   );
 }
 
-function CompactionMessageView({ message }: { message: CustomMessage }) {
+const COMPACTION_AUTO_COLLAPSE_PLUGIN_ID = "compaction-auto-collapse";
+const COMPACTION_PREFERENCES_CHANGE_EVENT = "pi:compaction-preferences-change";
+const COMPACTION_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
+const COMPACTION_LEGACY_STORAGE_KEY = `pi-enh-plugin-${COMPACTION_AUTO_COLLAPSE_PLUGIN_ID}`;
+
+function isCompactionAutoCollapseEnabled(): boolean {
+  return isEnhancementPluginEnabled(COMPACTION_AUTO_COLLAPSE_PLUGIN_ID);
+}
+
+function subscribeCompactionPreferences(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  const handleStorage = (event: StorageEvent) => {
+    if (
+      event.key === null
+      || event.key === COMPACTION_SETTINGS_STORAGE_KEY
+      || event.key === COMPACTION_LEGACY_STORAGE_KEY
+    ) {
+      onChange();
+    }
+  };
+
+  window.addEventListener(COMPACTION_PREFERENCES_CHANGE_EVENT, onChange);
+  window.addEventListener("storage", handleStorage);
+  return () => {
+    window.removeEventListener(COMPACTION_PREFERENCES_CHANGE_EVENT, onChange);
+    window.removeEventListener("storage", handleStorage);
+  };
+}
+
+function getCompactionPreferenceServerSnapshot(): boolean {
+  // Preferences are browser-local. The server snapshot follows the canonical
+  // default so the first server render is folded without reading user data.
+  return true;
+}
+
+const useCompactionLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+function CompactionMessageView({ message, cwd, sessionId }: { message: CustomMessage; cwd?: string; sessionId?: string | null }) {
   const { t } = useI18n();
   const summary = getMessageText(message.content);
   const parsedSummary = useMemo(() => parseCompactionSummary(summary), [summary]);
   const time = formatTime(message.timestamp);
+  const collapseEnabled = useSyncExternalStore(
+    subscribeCompactionPreferences,
+    isCompactionAutoCollapseEnabled,
+    getCompactionPreferenceServerSnapshot,
+  );
+  const [expanded, setExpanded] = useState(false);
+  const previousCollapseEnabled = useRef(collapseEnabled);
+  const disclosureId = useId();
+  const bodyId = `pi-native-compaction-body-${disclosureId}`;
+  const expandedNow = !collapseEnabled || expanded;
+  const disclosureLabel = `${t(expandedNow ? "i18n.collapse" : "i18n.expand")} ${t("i18n.conversationCompacted")}`;
+
+  useCompactionLayoutEffect(() => {
+    if (collapseEnabled && !previousCollapseEnabled.current) {
+      setExpanded(false);
+    }
+    previousCollapseEnabled.current = collapseEnabled;
+  }, [collapseEnabled]);
+
+  const toggleExpanded = () => setExpanded((current) => !current);
 
   return (
     <div style={{ marginBottom: 16 }}>
       <div
+        data-pi-native-compaction="true"
         style={{
           border: "1px solid var(--border)",
           borderRadius: 8,
@@ -1749,13 +1965,91 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
             color: "var(--text-muted)",
           }}
         >
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650 }}>
-            compaction
-          </span>
-          {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
+          {collapseEnabled ? (
+            <button
+              type="button"
+              className="pi-native-compaction-title"
+              aria-expanded={expandedNow}
+              aria-controls={bodyId}
+              onClick={toggleExpanded}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flex: 1,
+                minWidth: 0,
+                padding: 0,
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                font: "inherit",
+                textAlign: "left",
+                cursor: "pointer",
+              }}
+            >
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650 }}>
+                compaction
+              </span>
+              {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
+            </button>
+          ) : (
+            <>
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650 }}>
+                compaction
+              </span>
+              {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
+            </>
+          )}
+          {collapseEnabled && (
+            <button
+              type="button"
+              className="pi-native-compaction-toggle-btn"
+              aria-expanded={expandedNow}
+              aria-controls={bodyId}
+              aria-label={disclosureLabel}
+              title={disclosureLabel}
+              onClick={toggleExpanded}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 18,
+                height: 18,
+                marginLeft: 2,
+                marginRight: -2,
+                padding: 0,
+                border: "none",
+                background: "transparent",
+                color: "var(--text-dim)",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 10 10"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="pi-native-compaction-arrow"
+                style={{ transform: expandedNow ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}
+                aria-hidden="true"
+              >
+                <polyline points="2 3.5 5 6.5 8 3.5" />
+              </svg>
+            </button>
+          )}
         </div>
 
-        <div style={{ padding: "11px 13px 12px" }}>
+        <div
+          id={bodyId}
+          className="pi-native-compaction-body"
+          hidden={!expandedNow}
+          style={{ padding: "11px 13px 12px" }}
+        >
           <div style={{ color: "var(--text)", fontSize: "calc(15px + var(--chat-font-size-offset, 0px))", fontWeight: 700, lineHeight: 1.35 }}>
              {t("i18n.conversationCompacted")}
           </div>
@@ -1763,7 +2057,7 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
              {t("i18n.compactionDescription")}
           </div>
           {parsedSummary.body ? (
-            <MarkdownBody className="markdown-compaction-message">{parsedSummary.body}</MarkdownBody>
+            <MarkdownBody localPathActions sessionId={sessionId} cwd={cwd} className="markdown-compaction-message">{parsedSummary.body}</MarkdownBody>
           ) : (
              <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noSummary")}</span>
           )}
@@ -1805,13 +2099,13 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
   );
 }
 
-function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessage; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void }) {
+function CustomMessageView({ message, cwd, sessionId, onOpenFile }: { message: CustomMessage; cwd?: string; sessionId?: string | null; onOpenFile?: (filePath: string, page?: number) => void }) {
   const { t } = useI18n();
   const text = getMessageText(message.content);
   const mail = useMemo(() => message.customType === "pi-mail" ? parsePeerMailDisplay(text) : null, [message.customType, text]);
   const [contentExpanded, setContentExpanded] = useState(() => mail ? !isEnhancementPluginEnabled("pi-mail-auto-collapse") : true);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, copyMessageText] = useMessageCopy();
   const images = getMessageImages(message.content);
   const hasDetails = !mail && message.details !== undefined;
   const detailsText = hasDetails ? safeJson(message.details) : "";
@@ -1829,12 +2123,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
     };
   }, [mail]);
 
-  const copyContent = () => {
-    copyText(mail ? getReadablePeerMailText(mail) : text || detailsText).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const copyContent = () => copyMessageText(mail ? getReadablePeerMailText(mail) : text || detailsText);
 
   return (
     <div style={{ marginBottom: 16 }}>
@@ -1898,7 +2187,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
                </div>
                <div style={{ whiteSpace: "pre-wrap" }}>{mail.body}</div>
                <div style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 12 }}>{PEER_MAIL_NOTICE}</div>
-             </div> : text ? <MarkdownBody className="markdown-custom-message" cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noMessage")}</span>}
+             </div> : text ? <MarkdownBody localPathActions sessionId={sessionId} className="markdown-custom-message" cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noMessage")}</span>}
           </div>
         ) : !mail ? (
           <button
@@ -1942,7 +2231,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
                 fontSize: 11,
               }}
             >
-               {copied ? t("i18n.copied") : t("i18n.copy")}
+               {t("i18n.copy")}
             </button>
           ) : null}
           {hasDetails && (
@@ -1967,7 +2256,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
         )}
 
         {hasDetails && detailsExpanded && (
-          <pre
+          <NativeCodeScanPre
             style={{
               margin: 0,
               padding: "9px 10px",
@@ -1984,7 +2273,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
             }}
           >
             {detailsText}
-          </pre>
+          </NativeCodeScanPre>
         )}
       </div>
     </div>

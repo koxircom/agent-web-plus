@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -20,7 +21,8 @@ from bridge.features.sessions.side_chat import SideChats
 from bridge.features.sessions import linux_permissions
 from bridge.clients.codex.ipc import DesktopIPC, IPCError
 from bridge.clients.codex.transport import ipc_endpoint
-from bridge.features.sessions.model import apply_patches, computer_use_approval, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, request_id, user_display_text
+from bridge.features.sessions.compressed_rollout import open_rollout, resolve_rollout_path
+from bridge.features.sessions.model import apply_patches, computer_use_approval, inline_image_from_rollout, inline_image_from_state, INLINE_IMAGE_ID, normalize_state, normalize_request, ordered_turns, items_array, pending_requests, async_requests, request_id, user_display_text
 from bridge.features.sessions.store import SessionStore, StoreUnavailable
 from bridge.features.workspace.files import artifact_paths, referenced_model_images
 from bridge.features.workspace.workspace import operate as workspace_operation
@@ -35,6 +37,142 @@ from bridge.features.workspace.uploads import Uploads, image_type
 from bridge.clients.codex.remote import upload_file
 
 
+def _same_file_version(left, right):
+    return (left.st_dev, left.st_ino, left.st_size, left.st_mtime_ns, left.st_ctime_ns) == (
+        right.st_dev, right.st_ino, right.st_size, right.st_mtime_ns, right.st_ctime_ns)
+
+
+def _same_file_identity(left, right):
+    return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+
+
+def _same_directory_identity(left, right):
+    return (stat.S_ISDIR(left.st_mode) and stat.S_ISDIR(right.st_mode)
+            and (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino))
+
+
+def _file_range_sha256(descriptor, offset, length):
+    digest = hashlib.sha256()
+    while length:
+        chunk = os.pread(descriptor, min(length, 1024 * 1024), offset)
+        if not chunk:
+            return None
+        digest.update(chunk)
+        offset += len(chunk)
+        length -= len(chunk)
+    return digest.digest()
+
+
+def _inline_image_from_local_store(store, thread_id, image_id):
+    """Stream one authorized local rollout and bind the read to its file identity."""
+    if not isinstance(store, SessionStore) or not hasattr(store, 'home'):
+        return None
+    metadata = store.get(thread_id)
+    raw_path = metadata.get('rollout_path') if isinstance(metadata, dict) else None
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError('会话历史文件不可用')
+    path = resolve_rollout_path(raw_path).resolve(strict=True)
+    home = Path(store.home).resolve(strict=True)
+    root = None
+    for folder in ('sessions', 'archived_sessions'):
+        try:
+            candidate = (home / folder).resolve(strict=True)
+        except OSError:
+            continue
+        if candidate != home and candidate.is_relative_to(home) and path.is_relative_to(candidate):
+            root = candidate
+            break
+    if root is None:
+        raise ValueError('会话历史文件不可用')
+    validator = getattr(store, 'rollout_path', None)
+    if callable(validator):
+        authorized_path = validator(metadata)
+        if (not isinstance(authorized_path, str)
+                or Path(authorized_path).resolve(strict=True) != path):
+            raise ValueError('会话历史文件不可用')
+
+    before = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError('会话历史文件不可用')
+    if (not hasattr(os, 'O_NOFOLLOW') or not hasattr(os, 'O_DIRECTORY')
+            or os.open not in os.supports_dir_fd):
+        raise OSError('安全的相对文件读取不可用')
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW
+    root_fd = os.open(root, directory_flags)
+    nested_fds = []
+    source = None
+    try:
+        root_before = os.fstat(root_fd)
+        root_path_before = os.stat(root, follow_symlinks=False)
+        if not _same_directory_identity(root_before, root_path_before):
+            raise ValueError('会话历史目录已变化')
+        relative = path.relative_to(root)
+        if not relative.parts:
+            raise ValueError('会话历史文件不可用')
+        current_fd = root_fd
+        for component in relative.parts[:-1]:
+            current_fd = os.open(component, directory_flags, dir_fd=current_fd)
+            nested_fds.append(current_fd)
+        file_fd = os.open(relative.parts[-1], file_flags, dir_fd=current_fd)
+        opened = os.fstat(file_fd)
+        path_at_open = os.stat(path, follow_symlinks=False)
+        if (not stat.S_ISREG(opened.st_mode) or not _same_file_identity(before, opened)
+                or not _same_file_identity(opened, path_at_open)
+                or opened.st_size < before.st_size or path_at_open.st_size < opened.st_size):
+            os.close(file_fd)
+            raise ValueError('会话历史文件已变化')
+        source = os.fdopen(file_fd, 'rb')
+        with open_rollout(path, source=source) as stream:
+            result = inline_image_from_rollout(stream, image_id, include_source=True)
+        after_fd = os.fstat(source.fileno())
+        after_path = os.stat(path, follow_symlinks=False)
+        root_after = os.stat(root, follow_symlinks=False)
+        if (not stat.S_ISREG(after_path.st_mode)
+                or not _same_file_identity(opened, after_fd)
+                or not _same_file_identity(opened, after_path)
+                or after_fd.st_size < opened.st_size or after_path.st_size < opened.st_size
+                or not _same_directory_identity(root_before, root_after)):
+            return None
+        if result is None:
+            return None
+        data, mime, record_source = result
+        record_offset, record_length, record_digest, terminated = record_source
+        record_end = record_offset + record_length
+        observed_size = max(opened.st_size, after_fd.st_size, after_path.st_size)
+        unchanged = (_same_file_version(opened, after_fd)
+                     and _same_file_version(opened, after_path))
+        if unchanged:
+            return data, mime
+        # Appends are common while a live Codex thread is active. Permit them
+        # only for plain JSONL and only after proving the exact complete user
+        # record still occupies the same byte range in the same opened inode.
+        # A changed-size zstd stream, truncation, changed target record, or
+        # replaced path cannot be proven by this check and stays unavailable.
+        if (path.suffix == '.zst' or observed_size <= opened.st_size
+                or record_end > opened.st_size or not terminated
+                or not hasattr(os, 'pread')):
+            return None
+        if _file_range_sha256(source.fileno(), record_offset, record_length) != record_digest:
+            return None
+        proof_fd = os.fstat(source.fileno())
+        proof_path = os.stat(path, follow_symlinks=False)
+        if (not stat.S_ISREG(proof_path.st_mode)
+                or not _same_file_identity(opened, proof_fd)
+                or not _same_file_identity(opened, proof_path)
+                or proof_fd.st_size < observed_size
+                or proof_path.st_size < observed_size
+                or not _same_directory_identity(root_before, os.stat(root, follow_symlinks=False))):
+            return None
+        return data, mime
+    finally:
+        if source is not None:
+            source.close()
+        for descriptor in reversed(nested_fds):
+            os.close(descriptor)
+        os.close(root_fd)
+
+
 class LiveSession:
     def __init__(self, thread_id):
         self.id = thread_id
@@ -42,6 +180,8 @@ class LiveSession:
         self.discovering = False
         self.state = None
         self.saved_view = None
+        self.state_source = "unavailable"
+        self.state_observed_at = None
         self.history_limit = 20
         self.revision = None
         self.sequence = 0
@@ -70,6 +210,8 @@ class LiveSession:
         self.saved_view = normalize_state(state, False)
         if self.state is None or not self.connected:
             self.state = state
+            self.state_source = "saved_history"
+            self.state_observed_at = int(time.time() * 1000)
         self.changed()
 
     def view(self):
@@ -97,6 +239,20 @@ class LiveSession:
                     result['turns'] = saved[:first] + turns if turns else saved
                     result['historyComplete'] = self.saved_view['historyComplete']
             result["savedHistoryMore"] = bool(self.saved_view and not result["historyComplete"] and not self.saved_view["historyComplete"])
+            result["nativeSettingsSnapshot"] = {
+                "version": 1, "threadId": self.id,
+                "ready": bool(self.connected and self.owner and self.revision is not None
+                              and self.state_source == "native_snapshot"
+                              and result.get("model") and result.get("effort")),
+            }
+            result["syncObservation"] = {
+                "source": self.state_source, "observedAt": self.state_observed_at,
+                "live": self.connected, "cached": not self.connected,
+                "authoritativeRuntime": self.connected and self.state_source == "native_snapshot",
+            }
+            if not self.connected:
+                result["status"] = "unknown"
+                result["taskTiming"] = None
             result["sequence"] = self.sequence
             result["connectionError"] = self.error
             result["connecting"] = self.connecting
@@ -958,7 +1114,7 @@ class Bridge:
                 return
             if not force and time.monotonic() < session.retry_at and not session.activity_only:
                 return
-            needs_history = session.state is None or session.activity_only
+            needs_history = session.state is None or session.activity_only or not session.connected
             session.connecting = True
             session.changed()
         def refresh():
@@ -1100,6 +1256,8 @@ class Bridge:
                     return
                 session.revision = change["revision"]
                 session.connected = True
+                session.state_source = "native_snapshot"
+                session.state_observed_at = int(time.time() * 1000)
                 session.error = None
                 session.changed()
                 with self.lock:
@@ -1432,6 +1590,41 @@ class Bridge:
                     'previewSha256': hashlib.sha256(data).hexdigest(),
                     'name': resolved.name}, 'desktop'
         raise KeyError('桌面图片不存在或已不可用')
+
+    def inline_image_preview(self, thread_id, image_id):
+        """Return an inline data image only when its bytes occur in this thread."""
+        if not isinstance(image_id, str) or not INLINE_IMAGE_ID.fullmatch(image_id):
+            raise ValueError('内嵌图片标识无效')
+        session = self.session(thread_id, attach=False)
+        with session.condition:
+            match = inline_image_from_state(getattr(session, 'state', None) or {}, image_id)
+
+        if match is None:
+            # A timeline image can outlive the in-memory tail. Search the one
+            # authorized local rollout without materializing the full history.
+            history_store = getattr(session, 'store', None)
+            if not isinstance(history_store, SessionStore):
+                entry = None
+                registry = getattr(self, 'records', None)
+                if isinstance(registry, dict):
+                    entry = registry.get('threads', {}).get(thread_id)
+                runtime = entry.get('runtime') if isinstance(entry, dict) else None
+                if runtime == 'web' and isinstance(getattr(self, 'web_history', None), SessionStore):
+                    history_store = self.web_history
+                elif runtime == 'history' and isinstance(getattr(self, 'history', None), SessionStore):
+                    history_store = self.history
+                else:
+                    history_store = getattr(self, 'store', None)
+            try:
+                match = _inline_image_from_local_store(history_store, thread_id, image_id)
+            except (KeyError, OSError, ValueError, RemoteUnavailable, StoreUnavailable):
+                # An unavailable saved history makes this image unavailable;
+                # it must not affect the conversation or expose parser data.
+                match = None
+        if match is None:
+            raise KeyError('内嵌图片不存在或已不可用')
+        data, mime = match
+        return {'data': data, 'mime': mime, 'sha256': image_id}
 
     def _merge_submission_attachments(self, session, rows):
         """Show every submitted attachment, including files passed only as context."""

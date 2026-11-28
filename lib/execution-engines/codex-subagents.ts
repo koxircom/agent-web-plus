@@ -1,3 +1,4 @@
+import { decodeCodexSessionId } from "../codex-connection-session-id";
 import { isCodexSessionId, codexThreadId } from "../execution-engine-settings";
 import { codexBridgeJson, CodexBridgeError } from "./codex-bridge-client";
 
@@ -56,6 +57,9 @@ export async function fetchCodexSubagents(
     throw new CodexBridgeError("非 Codex 会话不支持原生子智能体", 400);
   }
   const rawId = codexThreadId(threadId);
+  const source = decodeCodexSessionId(threadId).connectionId;
   const query = agentId ? `?id=${encodeURIComponent(agentId)}` : "";
-  return await codexBridgeJson(`/api/sessions/${rawId}/subagents${query}`, undefined, { signal });
+  return await codexBridgeJson(`/api/sessions/${rawId}/subagents${query}`, undefined, {
+    signal, ...(source !== "legacy" ? { connectionId: source } : {}),
+  });
 }

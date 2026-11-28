@@ -18,8 +18,11 @@ export interface RecalledAttachedImage {
 export interface RecalledPromptRestoration {
   sessionId: string;
   targetDraftKey?: string;
-  entries: Array<{ requestId?: string; text: string; images?: QueuedImageAttachment[] }>;
+  entries: Array<{ requestId?: string; clientAttemptId?: string; text: string; images?: QueuedImageAttachment[] }>;
 }
+
+type QueueRecallEntry = QueuedMessageInfo & { clientAttemptId?: string };
+const validClientAttemptId = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
 // One tab-local owner survives component/session remounts; a page reload starts
 // fresh and recovers from durable drafts/receipts. Never persist a memory claim.
@@ -35,15 +38,19 @@ export async function restoreRecalledPrompts(
   const claimed: string[] = [];
   for (const entry of payload.entries) {
     if (typeof entry.text !== "string" || (entry.requestId !== undefined && typeof entry.requestId !== "string")
+      || (entry.clientAttemptId !== undefined && !validClientAttemptId(entry.clientAttemptId))
       || !Array.isArray(entry.images ?? []) || (entry.images ?? []).some(image => !isBase64ImageWithinLimits(image))) {
       throw new Error("Invalid recalled prompt contents");
     }
   }
   const entries = payload.entries.filter(entry => {
     if (!entry.requestId) return true; // Legacy/native external messages have no browser outbox.
-    const identity = JSON.stringify([payload.sessionId, entry.requestId]);
+    const codex = payload.sessionId.startsWith("codex:");
+    const identity = JSON.stringify([payload.sessionId, entry.requestId, codex ? entry.clientAttemptId ?? null : null]);
     const row = getPendingPromptSubmissions().find(row => row.sessionId === payload.sessionId && row.requestId === entry.requestId);
-    if (restoredRecalls.has(identity) || row?.recallRestored) return false;
+    const attemptMatches = !codex || (validClientAttemptId(entry.clientAttemptId) && row?.clientAttemptId === entry.clientAttemptId);
+    if (!attemptMatches) return false;
+    if (restoredRecalls.has(identity) || (attemptMatches && row?.recallRestored)) return false;
     restoredRecalls.add(identity);
     claimed.push(identity);
     return true;
@@ -62,9 +69,14 @@ export async function restoreRecalledPrompts(
   // Do not mark recallRestored here: it is durable only if draft persistence
   // succeeds. In-memory ownership still prevents repeated restore when disabled.
   const requestIds = [...new Set(payload.entries.flatMap(entry => entry.requestId ? [entry.requestId] : []))];
-  await acknowledgeRecalledPrompts(payload.sessionId, requestIds, key);
+  const clientAttempts = payload.entries.flatMap(entry => {
+    if (!entry.requestId || !validClientAttemptId(entry.clientAttemptId)) return [];
+    const row = getPendingPromptSubmissions().find(item => item.sessionId === payload.sessionId && item.requestId === entry.requestId);
+    return row?.clientAttemptId === entry.clientAttemptId ? [{requestId:entry.requestId,clientAttemptId:entry.clientAttemptId}] : [];
+  });
+  await acknowledgeRecalledPrompts(payload.sessionId, requestIds, key, clientAttempts);
   if (restoredRecalls.size > 512) {
-    const pending = new Set(getPendingPromptSubmissions().map(row => JSON.stringify([row.sessionId, row.requestId])));
+    const pending = new Set(getPendingPromptSubmissions().flatMap(row => [JSON.stringify([row.sessionId, row.requestId]), JSON.stringify([row.sessionId,row.requestId,row.clientAttemptId??null])]));
     for (const identity of restoredRecalls) {
       if (restoredRecalls.size <= 512) break;
       if (!pending.has(identity)) restoredRecalls.delete(identity);
@@ -166,7 +178,7 @@ export function extractSnapshotTokens(snapshotResult: unknown): {
 export function validateRecallAllResponse(
   result: unknown,
   expectedTokens: readonly string[],
-): QueuedMessageInfo[] {
+): QueueRecallEntry[] {
   if (!result || typeof result !== "object") {
     throw new Error("Invalid recall_all_queued_messages response");
   }
@@ -183,6 +195,7 @@ export function validateRecallAllResponse(
       throw new Error(`Invalid recalled entry at index ${idx}`);
     }
     const typedEntry = entry as Partial<QueuedMessageInfo>;
+    const clientAttemptId = (entry as {clientAttemptId?:unknown}).clientAttemptId;
     if (typeof typedEntry.token !== "string" || typedEntry.token !== expectedTokens[idx]) {
       throw new Error(`Recalled entry token mismatch at index ${idx}`);
     }
@@ -206,6 +219,7 @@ export function validateRecallAllResponse(
     });
     return {
       ...(typeof typedEntry.requestId === "string" ? { requestId: typedEntry.requestId } : {}),
+      ...(validClientAttemptId(clientAttemptId) ? { clientAttemptId } : {}),
       text: typedEntry.text,
       kind: typedEntry.kind,
       token: typedEntry.token,
@@ -277,15 +291,24 @@ export async function recallSessionQueue(
       type: "recall_all_queued_messages",
       tokens,
     });
-    const entries = validateRecallAllResponse(rawRecall, tokens);
+    const validatedEntries = validateRecallAllResponse(rawRecall, tokens);
+    const entries: QueueRecallEntry[] = originSessionId.startsWith("codex:")
+      ? validatedEntries.filter(entry => !entry.requestId || validClientAttemptId(entry.clientAttemptId)
+        && getPendingPromptSubmissions().some(row => row.sessionId === originSessionId && row.requestId === entry.requestId && row.clientAttemptId === entry.clientAttemptId))
+      : validatedEntries;
     const { text, images } = mergeRecalledQueueEntries(entries);
 
     if (options.restoreRecall) {
       await options.restoreRecall({ sessionId: originSessionId, targetDraftKey: originDraftKey, entries });
     } else {
       if (text.trim().length > 0 || images.length > 0) options.restoreSubmission(text, images.length ? images : undefined, originDraftKey);
-      const recalledIds = (rawRecall as RecallAllQueuedMessagesResult & { recalledPromptRequestIds?: string[] }).recalledPromptRequestIds;
-      if (recalledIds?.length) await acknowledgeRecalledPrompts(originSessionId, recalledIds, originDraftKey);
+      const recallData = rawRecall as RecallAllQueuedMessagesResult & { recalledPromptRequestIds?: string[]; recalledClientAttempts?: unknown };
+      const recalledClientAttempts = Array.isArray(recallData.recalledClientAttempts)
+        ? recallData.recalledClientAttempts.filter((item): item is {requestId:string;clientAttemptId:string} => Boolean(item && typeof item === "object"
+          && typeof (item as {requestId?:unknown}).requestId === "string" && validClientAttemptId((item as {clientAttemptId?:unknown}).clientAttemptId)))
+        : [];
+      const recalledIds = originSessionId.startsWith("codex:") ? recalledClientAttempts.map(item => item.requestId) : recallData.recalledPromptRequestIds;
+      if (recalledIds?.length) await acknowledgeRecalledPrompts(originSessionId, recalledIds, originDraftKey, recalledClientAttempts);
     }
 
     if (isSameSession(originSessionId)) {

@@ -11,6 +11,7 @@ import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
 import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
 import ReactMarkdown from "react-markdown";
 import { useTheme } from "@/hooks/useTheme";
+import { NativeCodeScanGuardContext, useNativeCodeScanGuard } from "@/hooks/useNativeCodeScanGuard";
 import {
   DOCX_PREVIEW_MAX_BYTES,
   getFileExt,
@@ -19,17 +20,19 @@ import {
   isImagePath,
   isVideoPath,
 } from "@/lib/file-types";
-import { encodeFilePathForApi, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
+import { getFileApiUrl, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
+import { ExcelSheetPreview } from "./ExcelSheetPreview";
 import { parseFrontmatter } from "@/lib/frontmatter";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
-import { CodeBlock, MermaidBlock } from "./MermaidBlock";
+import { CodeBlock, MermaidBlock, NativeCodePre } from "./MermaidBlock";
 import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { parseUnifiedPatch } from "@/lib/patch";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { useI18n } from "@/hooks/useI18n";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { loadNativeReadonlyImageGallery } from "@/lib/image-capabilities";
 import {
   resolveInitialFileDisplayMode,
   type FileViewerDisplayMode as DisplayMode,
@@ -45,6 +48,7 @@ interface Props {
   cwd?: string;
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   onOpenFile?: (filePath: string, page?: number) => void;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
   /** Insert this file's relative path into the chat input (@ mention). */
@@ -58,6 +62,33 @@ interface Props {
   watchEnabled?: boolean;
 }
 
+function FileLoadError({ error, onRetry, fill = false }: { error: string; onRetry: () => void; fill?: boolean }) {
+  const { t } = useI18n();
+  return (
+    <div data-pi-native-file-error="true" role="alert" style={{ height: fill ? "100%" : undefined, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, color: "#f87171", fontSize: 13, textAlign: "center" }}>
+      <span>{error}</span>
+      <button type="button" className="px-3 py-1.5 rounded border border-border hover:bg-bg-hover text-text" onClick={onRetry}>
+        {t("chat.retrySync")}
+      </button>
+    </div>
+  );
+}
+
+const IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT = "pi:image-dblclick-preview-preferences-change";
+
+function isEligibleFileImagePreview(img: HTMLImageElement | null): img is HTMLImageElement {
+  if (!img) return false;
+  const naturalWidth = img.naturalWidth || img.width || 0;
+  const naturalHeight = img.naturalHeight || img.height || 0;
+  const clientWidth = img.clientWidth || 0;
+  const clientHeight = img.clientHeight || 0;
+  if ((naturalWidth > 0 && naturalWidth <= 24 && naturalHeight > 0 && naturalHeight <= 24)
+    || (clientWidth > 0 && clientWidth <= 24 && clientHeight > 0 && clientHeight <= 24)) return false;
+  const src = img.currentSrc || img.src || img.getAttribute("src") || "";
+  if (!src || (src.startsWith("data:image/svg+xml") && src.length < 100)) return false;
+  return !img.hasAttribute("data-no-zoom") && !img.hasAttribute("data-pi-enh-no-zoom");
+}
+
 interface FileData {
   content: string;
   language: string;
@@ -65,6 +96,10 @@ interface FileData {
   nextOffset: number;
   truncated: boolean;
 }
+
+type ExcelPreviewWindow = Window & {
+  __PI_ENH_IS_PLUGIN_ENABLED__?: (pluginId: string) => boolean;
+};
 
 const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
 const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
@@ -216,36 +251,23 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
   });
 }
 
-function getFileApiUrl(
-  filePath: string,
-  type: "read" | "download" | "meta" | "preview" | "watch" | "watch-meta",
-  sourceSessionId?: string | null,
-  params: Record<string, string | number | undefined> = {},
-  executionEngine?: "pi" | "codex",
-): string {
-  const encoded = encodeFilePathForApi(filePath);
-  const searchParams = new URLSearchParams({ type });
-  if (sourceSessionId) searchParams.set("sessionId", sourceSessionId);
-  if (executionEngine) searchParams.set("engine", executionEngine);
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined) searchParams.set(key, String(value));
-  }
-  return `/api/files/${encoded}?${searchParams.toString()}`;
-}
+export { getFileApiUrl } from "@/lib/file-paths";
 
 function DownloadLink({
   filePath,
   sourceSessionId,
   executionEngine,
+  connectionId,
 }: {
   filePath: string;
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
 }) {
   const { t } = useI18n();
   return (
     <a
-      href={getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine)}
+      href={getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)}
       download={getFileName(filePath)}
       title={t("i18n.downloadFile")}
       aria-label={t("i18n.downloadFile")}
@@ -482,29 +504,95 @@ function useIsPageVisible(): boolean {
   return isVisible;
 }
 
-function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEnabled = true }: Props) {
+function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, connectionId, watchEnabled = true }: Props) {
   const { t } = useI18n();
   const isPageVisible = useIsPageVisible();
+  const [imagePreviewEnabled, setImagePreviewEnabled] = useState(() => isEnhancementPluginEnabled("image-dblclick-preview"));
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [imagePreviewEligible, setImagePreviewEligible] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ key: string; src: string; alt: string } | null>(null);
+  const [previewLoadFailed, setPreviewLoadFailed] = useState(false);
+  const [Gallery, setGallery] = useState<typeof import("./NativeReadonlyImageGallery").NativeReadonlyImageGallery | null>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const previewTriggerRef = useRef<HTMLButtonElement>(null);
   const syncRequestRef = useRef(0);
+  const previewKey = JSON.stringify([filePath, sourceSessionId ?? null, executionEngine ?? null, connectionId ?? null]);
 
   const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
+
+  useEffect(() => {
+    const syncFromRuntime = (event: Event) => {
+      const enabled = (event as CustomEvent<{ enabled?: unknown }>).detail?.enabled;
+      setImagePreviewEnabled(typeof enabled === "boolean" ? enabled : isEnhancementPluginEnabled("image-dblclick-preview"));
+    };
+    const syncFromStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== "pi-enh-settings-v1" && event.key !== "pi-enh-plugin-image-dblclick-preview") return;
+      setImagePreviewEnabled(isEnhancementPluginEnabled("image-dblclick-preview"));
+    };
+
+    window.addEventListener(IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT, syncFromRuntime);
+    window.addEventListener("storage", syncFromStorage);
+    setImagePreviewEnabled(isEnhancementPluginEnabled("image-dblclick-preview"));
+    return () => {
+      window.removeEventListener(IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT, syncFromRuntime);
+      window.removeEventListener("storage", syncFromStorage);
+    };
+  }, []);
 
   useEffect(() => {
     setBust(0);
     setSize(null);
     setNaturalSize(null);
+    setImagePreviewEligible(false);
     setError(null);
     setWatching(false);
-  }, [executionEngine, filePath, sourceSessionId]);
+    setPreview(null);
+    setPreviewLoadFailed(false);
+    return () => { syncRequestRef.current++; };
+  }, [executionEngine, connectionId, filePath, sourceSessionId]);
+
+  useEffect(() => {
+    if (!imagePreviewEnabled) setPreview(null);
+  }, [imagePreviewEnabled]);
+
+  useEffect(() => {
+    if (!preview || preview.key !== previewKey || Gallery) return;
+    let cancelled = false;
+    const cancelPending = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPreview(null);
+    };
+    document.addEventListener("keydown", cancelPending);
+    loadNativeReadonlyImageGallery().then(module => {
+      if (!cancelled) setGallery(() => module.NativeReadonlyImageGallery);
+    }).catch(() => {
+      if (!cancelled) { setPreview(null); setPreviewLoadFailed(true); }
+    });
+    return () => { cancelled = true; document.removeEventListener("keydown", cancelPending); };
+  }, [preview, previewKey, Gallery]);
+
+  const openImagePreview = (event: MouseEvent<HTMLButtonElement>) => {
+    const enabled = isEnhancementPluginEnabled("image-dblclick-preview");
+    setImagePreviewEnabled(enabled);
+    if (!enabled || event.detail > 1) return;
+
+    const image = imageRef.current;
+    if (!isEligibleFileImagePreview(image)) return;
+    const currentSrc = image.currentSrc || image.src || image.getAttribute("src") || "";
+    const alt = image.alt || "图片预览";
+    setPreviewLoadFailed(false);
+    setPreview({ key: previewKey, src: currentSrc, alt });
+  };
 
   const synchronizeImage = useCallback(() => {
     const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
+    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine, connectionId))
       .then((response) => response.json())
       .then((next: { size?: number; error?: string }) => {
         if (requestId !== syncRequestRef.current) return;
@@ -520,12 +608,13 @@ function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
       .catch((nextError) => {
         if (requestId === syncRequestRef.current) setError(String(nextError));
       });
-  }, [executionEngine, filePath, sourceSessionId]);
+  }, [executionEngine, connectionId, filePath, sourceSessionId]);
 
   useFileWatch({
     filePath,
     sourceSessionId,
     executionEngine,
+    connectionId,
     watchEnabled,
     isPageVisible,
     onConnected: () => setWatching(true),
@@ -540,7 +629,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
     },
   });
 
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
+  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine, connectionId);
 
   const formatSizeStr = size != null ? formatSize(size) : null;
 
@@ -581,9 +670,10 @@ function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
           />
           {watching ? "live" : "static"}
         </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />
       </div>
       <div
+        data-pi-native-file-image-stage="true"
         style={{
           flex: 1,
           overflow: "auto",
@@ -599,26 +689,60 @@ function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
         }}
       >
         {error ? (
-          <div style={{ color: "#f87171", fontSize: 13 }}>{error}</div>
+          <FileLoadError error={error} onRetry={synchronizeImage} />
         ) : (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={src}
-            alt={filePath}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-            }}
-            onError={() => setError("Failed to load image")}
+          <button
+            ref={previewTriggerRef}
+            type="button"
+            data-pi-native-file-image-preview="true"
+            aria-haspopup="dialog"
+            aria-expanded={Boolean(preview && preview.key === previewKey)}
+            aria-busy={Boolean(preview && preview.key === previewKey && !Gallery)}
+            aria-label={`${t("chat.previewImage")}: ${getFileName(filePath)}`}
+            aria-disabled={!imagePreviewEnabled || !imagePreviewEligible}
+            tabIndex={imagePreviewEnabled && imagePreviewEligible ? 0 : -1}
+            title={imagePreviewEnabled && imagePreviewEligible ? "点击全屏预览" : undefined}
+            onClick={openImagePreview}
             style={{
+              display: "inline-flex",
+              minWidth: 0,
+              minHeight: 0,
               maxWidth: "100%",
               maxHeight: "100%",
-              objectFit: "contain",
-              boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
+              padding: 0,
+              border: "none",
+              background: "transparent",
+              cursor: imagePreviewEnabled && imagePreviewEligible ? "zoom-in" : "default",
             }}
-          />
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              ref={imageRef}
+              src={src}
+              alt={filePath}
+              className={imagePreviewEnabled && imagePreviewEligible ? "pi-enh-dblclick-zoomable" : undefined}
+              title={imagePreviewEnabled && imagePreviewEligible ? "点击全屏预览" : undefined}
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                setImagePreviewEligible(isEligibleFileImagePreview(img));
+              }}
+              onError={() => {
+                setImagePreviewEligible(false);
+                setError("Failed to load image");
+              }}
+              style={{
+                maxWidth: "100%",
+                maxHeight: "100%",
+                objectFit: "contain",
+                boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
+              }}
+            />
+          </button>
         )}
       </div>
+      {preview && preview.key === previewKey && Gallery && <Gallery items={[{ src: preview.src, alt: preview.alt }]} initialIndex={0} triggerRef={previewTriggerRef} onClose={() => setPreview(null)} />}
+      {previewLoadFailed && <span role="alert">图片预览加载失败，请重试</span>}
     </div>
   );
 }
@@ -631,7 +755,7 @@ function formatDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEnabled = true }: Props) {
+function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, connectionId, watchEnabled = true }: Props) {
   const { t } = useI18n();
   const isPageVisible = useIsPageVisible();
   const [watching, setWatching] = useState(false);
@@ -649,11 +773,12 @@ function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
     setDuration(null);
     setError(null);
     setWatching(false);
-  }, [executionEngine, filePath, sourceSessionId]);
+    return () => { syncRequestRef.current++; };
+  }, [executionEngine, connectionId, filePath, sourceSessionId]);
 
   const synchronizeAudio = useCallback(() => {
     const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
+    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine, connectionId))
       .then((response) => response.json())
       .then((next: { size?: number; error?: string }) => {
         if (requestId !== syncRequestRef.current) return;
@@ -669,12 +794,13 @@ function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
       .catch((nextError) => {
         if (requestId === syncRequestRef.current) setError(String(nextError));
       });
-  }, [executionEngine, filePath, sourceSessionId]);
+  }, [executionEngine, connectionId, filePath, sourceSessionId]);
 
   useFileWatch({
     filePath,
     sourceSessionId,
     executionEngine,
+    connectionId,
     watchEnabled,
     isPageVisible,
     onConnected: () => setWatching(true),
@@ -689,7 +815,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
     },
   });
 
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
+  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine, connectionId);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -728,7 +854,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
           />
           {watching ? "live" : "static"}
         </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />
       </div>
       <div
         style={{
@@ -742,9 +868,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
       >
         <div style={{ width: "min(680px, 100%)" }}>
           {error && (
-            <div style={{ color: "#f87171", fontSize: 13, marginBottom: 12, textAlign: "center" }}>
-              {error}
-            </div>
+            <FileLoadError error={error} onRetry={synchronizeAudio} />
           )}
           <audio
             key={src}
@@ -761,7 +885,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
   );
 }
 
-function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEnabled = true }: Props) {
+function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, connectionId, watchEnabled = true }: Props) {
   const { t } = useI18n();
   const isPageVisible = useIsPageVisible();
   const [watching, setWatching] = useState(false);
@@ -779,11 +903,12 @@ function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
     setDuration(null);
     setError(null);
     setWatching(false);
-  }, [executionEngine, filePath, sourceSessionId]);
+    return () => { syncRequestRef.current++; };
+  }, [executionEngine, connectionId, filePath, sourceSessionId]);
 
   const synchronizeVideo = useCallback(() => {
     const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
+    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine, connectionId))
       .then((response) => response.json())
       .then((next: { size?: number; error?: string }) => {
         if (requestId !== syncRequestRef.current) return;
@@ -799,12 +924,13 @@ function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
       .catch((nextError) => {
         if (requestId === syncRequestRef.current) setError(String(nextError));
       });
-  }, [executionEngine, filePath, sourceSessionId]);
+  }, [executionEngine, connectionId, filePath, sourceSessionId]);
 
   useFileWatch({
     filePath,
     sourceSessionId,
     executionEngine,
+    connectionId,
     watchEnabled,
     isPageVisible,
     onConnected: () => setWatching(true),
@@ -819,7 +945,7 @@ function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
     },
   });
 
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
+  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine, connectionId);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -858,7 +984,7 @@ function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
           />
           {watching ? "live" : "static"}
         </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />
       </div>
       <div
         style={{
@@ -873,9 +999,7 @@ function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
       >
         <div style={{ width: "min(960px, 100%)", height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 0 }}>
           {error && (
-            <div style={{ color: "#f87171", fontSize: 13, marginBottom: 12, textAlign: "center" }}>
-              {error}
-            </div>
+            <FileLoadError error={error} onRetry={synchronizeVideo} />
           )}
           <video
             key={src}
@@ -893,7 +1017,7 @@ function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEna
   );
 }
 
-function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initialPage, watchEnabled = true }: Props) {
+function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, connectionId, initialPage, watchEnabled = true }: Props) {
   const { t } = useI18n();
   const isPageVisible = useIsPageVisible();
   const [watching, setWatching] = useState(false);
@@ -905,8 +1029,8 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initi
   const ext = getFileExt(filePath);
   const isPdf = ext === "pdf";
   const previewUrl = isPdf
-    ? `${getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine)}`
-    : getFileApiUrl(filePath, "preview", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
+    ? `${getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine, connectionId)}`
+    : getFileApiUrl(filePath, "preview", sourceSessionId, bust ? { v: bust } : undefined, executionEngine, connectionId);
 
   useEffect(() => {
     setBust(0);
@@ -916,7 +1040,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initi
 
     let active = true;
     const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
+    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine, connectionId))
       .then((r) => r.json())
       .then((d: { size?: number; error?: string }) => {
         if (!active || requestId !== syncRequestRef.current) return;
@@ -934,12 +1058,13 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initi
 
     return () => {
       active = false;
+      syncRequestRef.current++;
     };
-  }, [executionEngine, filePath, isPdf, sourceSessionId]);
+  }, [executionEngine, connectionId, filePath, isPdf, sourceSessionId]);
 
   const synchronizeDocument = useCallback(() => {
     const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
+    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine, connectionId))
       .then((r) => r.json())
       .then((d: { size?: number; error?: string }) => {
         if (requestId !== syncRequestRef.current) return;
@@ -960,12 +1085,13 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initi
       .catch((nextError) => {
         if (requestId === syncRequestRef.current) setError(String(nextError));
       });
-  }, [executionEngine, filePath, isPdf, sourceSessionId]);
+  }, [executionEngine, connectionId, filePath, isPdf, sourceSessionId]);
 
   useFileWatch({
     filePath,
     sourceSessionId,
     executionEngine,
+    connectionId,
     watchEnabled,
     isPageVisible,
     onConnected: () => setWatching(true),
@@ -1000,7 +1126,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initi
         </span>
         <span style={{ marginLeft: "auto" }}>{ext === "docx" ? "docx preview" : "pdf"}</span>
         {size != null && <span>{formatSize(size)}</span>}
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />
         <span
           title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
           style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)", flexShrink: 0 }}
@@ -1020,9 +1146,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initi
       </div>
       <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
         {error ? (
-          <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: "#f87171", fontSize: 13, textAlign: "center" }}>
-            {error}
-          </div>
+          <FileLoadError error={error} onRetry={synchronizeDocument} fill />
         ) : isPdf ? (
           <PdfViewer key={`${executionEngine}:${sourceSessionId}:${filePath}`} url={previewUrl} initialPage={initialPage} />
         ) : (
@@ -1044,6 +1168,7 @@ export function FileViewer({
   cwd,
   sourceSessionId,
   executionEngine,
+  connectionId,
   onOpenFile,
   onMentionLines,
   onAtMention,
@@ -1055,16 +1180,16 @@ export function FileViewer({
   watchEnabled = true,
 }: Props) {
   if (isImagePath(filePath)) {
-    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} watchEnabled={watchEnabled} />;
+    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} watchEnabled={watchEnabled} />;
   }
   if (isAudioPath(filePath)) {
-    return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} watchEnabled={watchEnabled} />;
+    return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} watchEnabled={watchEnabled} />;
   }
   if (isVideoPath(filePath)) {
-    return <VideoViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} watchEnabled={watchEnabled} />;
+    return <VideoViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} watchEnabled={watchEnabled} />;
   }
   if (isDocumentPreviewPath(filePath)) {
-    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} initialPage={initialPage} watchEnabled={watchEnabled} />;
+    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} initialPage={initialPage} watchEnabled={watchEnabled} />;
   }
   return (
     <TextFileViewer
@@ -1072,6 +1197,7 @@ export function FileViewer({
       cwd={cwd}
       sourceSessionId={sourceSessionId}
       executionEngine={executionEngine}
+      connectionId={connectionId}
       onOpenFile={onOpenFile}
       onMentionLines={onMentionLines}
       onAtMention={onAtMention}
@@ -1089,6 +1215,7 @@ function TextFileViewer({
   cwd,
   sourceSessionId,
   executionEngine,
+  connectionId,
   onOpenFile,
   onMentionLines,
   onAtMention,
@@ -1100,7 +1227,15 @@ function TextFileViewer({
 }: Props) {
   const isPageVisible = useIsPageVisible();
   const { isDark } = useTheme();
+  const scanGuard = useNativeCodeScanGuard();
   const { t } = useI18n();
+  const isExcelFile = /\.(xlsx|xls|csv|tsv)$/i.test(filePath);
+  const [excelPreviewEnabled, setExcelPreviewEnabled] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const isPluginEnabled = (window as ExcelPreviewWindow).__PI_ENH_IS_PLUGIN_ENABLED__;
+    return typeof isPluginEnabled === "function" && isPluginEnabled("excel-sheet-preview");
+  });
+  const [showExcelSource, setShowExcelSource] = useState(false);
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
@@ -1108,17 +1243,6 @@ function TextFileViewer({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [obsidianMarkdownViewerEnabled, setObsidianMarkdownViewerEnabled] = useState(
-    () => isEnhancementPluginEnabled("obsidian-markdown-viewer"),
-  );
-  const [copySourceStatus, setCopySourceStatus] = useState<"idle" | "copying" | "copied" | "failed">("idle");
-  const copySourceLabel = copySourceStatus === "copied"
-    ? "已复制"
-    : copySourceStatus === "failed"
-      ? "复制失败"
-      : copySourceStatus === "copying"
-        ? "复制中"
-        : "复制源码";
   const requestedInitialDisplayMode = resolveInitialFileDisplayMode(initialState, initialDisplayMode);
   const initialWrapLines = initialState?.wrapLines ?? false;
   const initialScrollTop = initialState?.scrollTop ?? 0;
@@ -1127,16 +1251,8 @@ function TextFileViewer({
   const [wrapLines, setWrapLines] = useState(initialWrapLines);
   const [watching, setWatching] = useState(false);
   const contentRequestRef = useRef(0);
-  const viewerIdentityRef = useRef<{
-    filePath: string;
-    sourceSessionId?: string | null;
-    executionEngine?: "pi" | "codex";
-    cwd?: string;
-  } | null>(null);
-  viewerIdentityRef.current = { filePath, sourceSessionId, executionEngine, cwd };
   const gitDiffRequestRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const copySourceResetTimerRef = useRef<number | null>(null);
   const autoDiffAppliedRef = useRef(false);
   const defaultPreviewEligibleRef = useRef(
     initialState === undefined && initialDisplayMode === undefined,
@@ -1151,112 +1267,26 @@ function TextFileViewer({
   const onStateChangeRef = useRef(onStateChange);
   const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
 
-  onStateChangeRef.current = onStateChange;
-
   useEffect(() => {
-    const updatePluginState = (event?: Event) => {
-      const enabled = (event as CustomEvent<{ enabled?: boolean }> | undefined)?.detail?.enabled;
-      setObsidianMarkdownViewerEnabled(
-        typeof enabled === "boolean"
-          ? enabled
-          : isEnhancementPluginEnabled("obsidian-markdown-viewer"),
-      );
+    const handleExcelPreviewPreferenceChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: unknown }>).detail;
+      if (typeof detail?.enabled === "boolean") {
+        setExcelPreviewEnabled(detail.enabled);
+        return;
+      }
+      const isPluginEnabled = (window as ExcelPreviewWindow).__PI_ENH_IS_PLUGIN_ENABLED__;
+      setExcelPreviewEnabled(typeof isPluginEnabled === "function" && isPluginEnabled("excel-sheet-preview"));
     };
-    updatePluginState();
-    window.addEventListener("pi:obsidian-markdown-viewer-preferences-change", updatePluginState);
-    return () => window.removeEventListener("pi:obsidian-markdown-viewer-preferences-change", updatePluginState);
+    window.addEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
+    return () => window.removeEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
   }, []);
+
+  onStateChangeRef.current = onStateChange;
 
   const updateDisplayMode = useCallback((nextDisplayMode: DisplayMode) => {
     viewerStateRef.current.displayMode = nextDisplayMode;
     setDisplayMode(nextDisplayMode);
   }, []);
-
-  const copyMarkdownSource = useCallback(async () => {
-    if (!data) return;
-    const requestId = contentRequestRef.current;
-    const isSameViewer = () => (
-      viewerIdentityRef.current?.filePath === filePath
-      && viewerIdentityRef.current.sourceSessionId === sourceSessionId
-      && viewerIdentityRef.current.executionEngine === executionEngine
-      && viewerIdentityRef.current.cwd === cwd
-    );
-    const isStale = () => (
-      contentRequestRef.current !== requestId || !isSameViewer()
-    );
-    const stopIfStale = () => {
-      if (!isStale()) return false;
-      if (isSameViewer()) setCopySourceStatus("idle");
-      return true;
-    };
-    if (copySourceResetTimerRef.current !== null) {
-      window.clearTimeout(copySourceResetTimerRef.current);
-      copySourceResetTimerRef.current = null;
-    }
-    setCopySourceStatus("copying");
-    try {
-      let source = data.content;
-      let offset = data.nextOffset;
-      let truncated = data.truncated;
-      while (truncated) {
-        const response = await fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset }, executionEngine));
-        if (stopIfStale()) return;
-        if (!response.ok) throw new Error(`File read failed (${response.status})`);
-        const next = await response.json() as FileData & { error?: string };
-        if (stopIfStale()) return;
-        if (
-          next.error
-          || typeof next.content !== "string"
-          || typeof next.nextOffset !== "number"
-          || next.nextOffset <= offset
-        ) {
-          throw new Error(next.error || "File read did not advance");
-        }
-        source += next.content;
-        offset = next.nextOffset;
-        truncated = next.truncated;
-      }
-
-      let copied = false;
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(source);
-          if (stopIfStale()) return;
-          copied = true;
-        } catch {
-          // Use the browser's synchronous clipboard fallback below.
-        }
-      }
-      if (stopIfStale()) return;
-      if (!copied && typeof document !== "undefined" && typeof document.execCommand === "function") {
-        const textarea = document.createElement("textarea");
-        textarea.value = source;
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        try {
-          textarea.select();
-          copied = document.execCommand("copy");
-        } finally {
-          textarea.remove();
-        }
-      }
-      if (stopIfStale()) return;
-      setCopySourceStatus(copied ? "copied" : "failed");
-    } catch {
-      if (stopIfStale()) return;
-      setCopySourceStatus("failed");
-    }
-
-    if (stopIfStale()) return;
-    if (copySourceResetTimerRef.current !== null) {
-      window.clearTimeout(copySourceResetTimerRef.current);
-    }
-    copySourceResetTimerRef.current = window.setTimeout(() => {
-      if (isSameViewer()) setCopySourceStatus("idle");
-      copySourceResetTimerRef.current = null;
-    }, 1500);
-  }, [cwd, data, executionEngine, filePath, sourceSessionId]);
 
   const toggleWrapLines = useCallback(() => {
     setWrapLines((current) => {
@@ -1277,11 +1307,6 @@ function TextFileViewer({
     viewerStateRef.current = nextState;
     scrollRestorePendingRef.current = true;
     autoDiffAppliedRef.current = false;
-    setCopySourceStatus("idle");
-    if (copySourceResetTimerRef.current !== null) {
-      window.clearTimeout(copySourceResetTimerRef.current);
-      copySourceResetTimerRef.current = null;
-    }
     setDisplayMode(requestedInitialDisplayMode);
     setWrapLines(initialWrapLines);
 
@@ -1299,7 +1324,7 @@ function TextFileViewer({
 
   const fetchContent = useCallback((filePath: string, offset = 0) => {
     const requestId = ++contentRequestRef.current;
-    return fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: offset || undefined }, executionEngine))
+    return fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: offset || undefined }, executionEngine, connectionId))
       .then((r) => r.json())
       .then((d: FileData & { error?: string }) => {
         if (requestId !== contentRequestRef.current) return null;
@@ -1318,7 +1343,7 @@ function TextFileViewer({
         setError(String(e));
         return null;
       });
-  }, [executionEngine, sourceSessionId]);
+  }, [executionEngine, connectionId, sourceSessionId]);
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
     const requestId = ++gitDiffRequestRef.current;
@@ -1334,6 +1359,7 @@ function TextFileViewer({
       const params = new URLSearchParams({ cwd, path: targetPath });
       if (sourceSessionId) params.set("sessionId", sourceSessionId);
       if (executionEngine) params.set("engine", executionEngine);
+      if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
       const response = await fetch(`/api/git/diff?${params.toString()}`);
       const next = await response.json() as GitFileDiffResponse & { error?: string };
       if (requestId !== gitDiffRequestRef.current) return;
@@ -1346,12 +1372,11 @@ function TextFileViewer({
         setGitDiffResolved(true);
       }
     }
-  }, [cwd, executionEngine, sourceSessionId]);
+  }, [cwd, executionEngine, connectionId, sourceSessionId]);
 
   // Reset and load the file itself when its identity changes. Live watching is
   // managed separately so pausing it never clears the displayed content.
   useEffect(() => {
-    viewerIdentityRef.current = { filePath, sourceSessionId, executionEngine, cwd };
     let active = true;
     setLoading(true);
     setError(null);
@@ -1367,20 +1392,8 @@ function TextFileViewer({
     return () => {
       active = false;
       contentRequestRef.current++;
-      if (
-        viewerIdentityRef.current?.filePath === filePath
-        && viewerIdentityRef.current.sourceSessionId === sourceSessionId
-        && viewerIdentityRef.current.executionEngine === executionEngine
-        && viewerIdentityRef.current.cwd === cwd
-      ) {
-        viewerIdentityRef.current = null;
-      }
-      if (copySourceResetTimerRef.current !== null) {
-        window.clearTimeout(copySourceResetTimerRef.current);
-        copySourceResetTimerRef.current = null;
-      }
     };
-  }, [cwd, executionEngine, fetchContent, filePath, sourceSessionId]);
+  }, [cwd, executionEngine, connectionId, fetchContent, filePath, sourceSessionId]);
 
   const synchronizeText = useCallback(() => {
     void fetchContent(filePath);
@@ -1391,6 +1404,7 @@ function TextFileViewer({
     filePath,
     sourceSessionId,
     executionEngine,
+    connectionId,
     watchEnabled,
     isPageVisible,
     onConnected: () => setWatching(true),
@@ -1454,6 +1468,7 @@ function TextFileViewer({
   const isMarkdown = language === "markdown";
   const hasPreview = !data?.truncated && (isHtml || isMarkdown);
   const effectiveDisplayMode = isDeletedDiff ? "diff" : displayMode;
+  const showExcelPreview = isExcelFile && excelPreviewEnabled && !showExcelSource && effectiveDisplayMode === "source";
   const useLightweightSource = sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
     && !(effectiveDisplayMode === "preview" && hasPreview);
@@ -1462,40 +1477,44 @@ function TextFileViewer({
   // unrelated re-renders (panel open/close, selection changes) reuse them as-is.
   const highlightedSource = useMemo(
     () => (
-      <SyntaxHighlighter
-        className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
-        language={language === "text" ? "plaintext" : language}
-        style={isDark ? vscDarkPlus : vs}
-        showLineNumbers
-        lineNumberStyle={{
-          ...FILE_LINE_NUMBER_STYLE,
-        }}
-        customStyle={{
-          margin: 0,
-          padding: 0,
-          border: 0,
-          background: "var(--bg)",
-          ...FILE_CODE_STYLE,
-          width: wrapLines ? "100%" : "max-content",
-          minWidth: "100%",
-          minHeight: "100%",
-          overflow: "visible",
-        }}
-        codeTagProps={{
-          style: {
-            fontFamily: "var(--font-mono)",
-            overflowWrap: wrapLines ? "anywhere" : "normal",
-          },
-        }}
-        renderer={(rendererProps) => (
-          <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} />
-        )}
-        wrapLongLines={wrapLines}
-      >
-        {viewerContent}
-      </SyntaxHighlighter>
+      <NativeCodeScanGuardContext.Provider value={scanGuard}>
+        <SyntaxHighlighter
+          PreTag={NativeCodePre}
+          className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
+          language={language === "text" ? "plaintext" : language}
+          style={isDark ? vscDarkPlus : vs}
+          showLineNumbers
+          lineNumberStyle={{
+            ...FILE_LINE_NUMBER_STYLE,
+          }}
+          customStyle={{
+            margin: 0,
+            padding: 0,
+            border: 0,
+            background: "var(--bg)",
+            ...FILE_CODE_STYLE,
+            width: wrapLines ? "100%" : "max-content",
+            minWidth: "100%",
+            minHeight: "100%",
+            overflow: "visible",
+          }}
+          codeTagProps={{
+            ...scanGuard,
+            style: {
+              fontFamily: "var(--font-mono)",
+              overflowWrap: wrapLines ? "anywhere" : "normal",
+            },
+          }}
+          renderer={(rendererProps) => (
+            <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} />
+          )}
+          wrapLongLines={wrapLines}
+        >
+          {viewerContent}
+        </SyntaxHighlighter>
+      </NativeCodeScanGuardContext.Provider>
     ),
-    [isDark, language, viewerContent, wrapLines],
+    [isDark, language, scanGuard, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
     () => useLightweightSource ? sourceLines.map((line, lineIndex) => (
@@ -1599,12 +1618,6 @@ function TextFileViewer({
     requestedInitialDisplayMode,
   ]);
 
-  useEffect(() => {
-    if (loading || error || !data) return;
-    const sync = (window as Window & { __PI_ENH_SYNC_FILE_VIEWER__?: () => void }).__PI_ENH_SYNC_FILE_VIEWER__;
-    sync?.();
-  }, [filePath, loading, error, data]);
-
   if (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data)) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 13 }}>
@@ -1615,9 +1628,7 @@ function TextFileViewer({
 
   if (error && !isDeletedDiff) {
     return (
-      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "#f87171", fontSize: 13 }}>
-        {error}
-      </div>
+      <FileLoadError error={error} onRetry={() => { void fetchContent(filePath); }} fill />
     );
   }
 
@@ -1695,28 +1706,27 @@ function TextFileViewer({
             </div>
           )}
 
-        <div className="file-viewer-actions">
-          {isMarkdown && obsidianMarkdownViewerEnabled && (
+          {isExcelFile && excelPreviewEnabled && (
             <button
               type="button"
-              onClick={() => void copyMarkdownSource()}
-              title="复制源码全文"
-              aria-label={copySourceLabel}
-              disabled={copySourceStatus === "copying"}
-              className="file-viewer-icon-button"
+              className="file-viewer-mode-button pi-enh-excel-switch-btn pi-enh-excel-btn"
+              data-action="toggle-source"
+              data-testid="excel-source-toggle"
+              aria-pressed={showExcelPreview}
+              onClick={() => {
+                if (showExcelPreview) {
+                  setShowExcelSource(true);
+                  return;
+                }
+                setShowExcelSource(false);
+                if (effectiveDisplayMode !== "source") updateDisplayMode("source");
+              }}
             >
-              {copySourceStatus === "copied" ? (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              ) : (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              )}
+              {showExcelPreview ? "文本源码" : "📊 表格预览"}
             </button>
           )}
+
+        <div className="file-viewer-actions">
           {(onAtMention || onMentionLines) && (
               <button
                 type="button"
@@ -1768,7 +1778,7 @@ function TextFileViewer({
             )}
           </div>
 
-          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />}
+          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />}
         </div>
       </div>
 
@@ -1812,7 +1822,14 @@ function TextFileViewer({
         }}
         style={{ flex: 1, overflow: "auto", background: "var(--bg)", paddingBottom: data?.truncated ? 48 : undefined }}
       >
-        {effectiveDisplayMode === "diff" && hasGitDiff ? (
+        {showExcelPreview ? (
+          <ExcelSheetPreview
+            key={JSON.stringify([filePath, sourceSessionId ?? "", executionEngine ?? "", connectionId ?? ""])}
+            filePath={filePath}
+            downloadUrl={getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)}
+            onShowSource={() => setShowExcelSource(true)}
+          />
+        ) : effectiveDisplayMode === "diff" && hasGitDiff ? (
           <DiffView patch={gitDiff.patch!} />
         ) : isHtml && effectiveDisplayMode === "preview" ? (
           <iframe srcDoc={content} sandbox="allow-scripts" title={t("i18n.htmlPreview")} style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }} />
@@ -1828,9 +1845,9 @@ function TextFileViewer({
               urlTransform={markdownUrlTransform}
               components={{
                 code({ className, children, ...props }) {
+                  delete props.node;
                   if (isMarkdownMathCode(className)) {
-                    delete props.node;
-                    return <code className={className} {...props}>{children}</code>;
+                    return <code className={className} {...props} {...scanGuard}>{children}</code>;
                   }
                   const lang = className?.replace("language-", "").toLowerCase() ?? "";
                   const raw = String(children);
@@ -1842,7 +1859,7 @@ function TextFileViewer({
                     return <CodeBlock code={raw.replace(/\n$/, "")} lang={lang} />;
                   }
                   return (
-                    <code className={className} {...props}>
+                    <code className={className} {...props} {...scanGuard}>
                       {children}
                     </code>
                   );
@@ -1875,7 +1892,7 @@ function TextFileViewer({
                     ? resolveLocalFileHref(src, markdownDirectory, cwd ?? markdownDirectory)
                     : null;
                   const imageSrc = imagePath
-                    ? getFileApiUrl(imagePath, "read", sourceSessionId, undefined, executionEngine)
+                    ? getFileApiUrl(imagePath, "read", sourceSessionId, undefined, executionEngine, connectionId)
                     : src;
                   // Dynamic local paths are served directly by the file API.
                   // eslint-disable-next-line @next/next/no-img-element

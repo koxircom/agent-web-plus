@@ -27,12 +27,18 @@ test('new Codex drafts use the selected project and leave authorization to the s
  }
  const context={requestedCwd:'/outside',executionEngineRef:{current:'codex'},codexProjectsRef:{current:['/CODEX']},codexCwdRef:{current:'/CODEX'}};
  vm.runInNewContext(statement,context);assert.equal(context.actual,'/outside');
- const engine=fs.readFileSync(new URL('../lib/execution-engines/codex-engine.ts',import.meta.url),'utf8');assert.match(engine,/codexProjects\(\)\)\.find\(p => p\.cwd === cwd\)/);assert.match(engine,/if \(!project\) throw new Error/);
+ const engine=fs.readFileSync(new URL('../lib/execution-engines/codex-engine.ts',import.meta.url),'utf8');
+ const rootStart=engine.indexOf('  const requestedCwd = cwd;',engine.indexOf('async function codexWorkspace(')),rootEnd=engine.indexOf('  if (!project && cwd)',rootStart);assert(rootStart>=0&&rootEnd>rootStart);
+ const choose=stripTypeScriptTypes(engine.slice(rootStart,rootEnd)+';globalThis.chosen=project;');
+ for(const [cwd,key] of [['/Work','root'],['/Work/child','root'],['/Work/nested/child','nested'],['/Work-extra',undefined]]){
+  const scope={cwd,projects:[{key:'root',cwd:'/Work'},{key:'nested',cwd:'/Work/nested'}]};vm.runInNewContext(choose,scope);assert.equal(scope.chosen?.key,key);
+ }
+ assert.match(engine,/const projects = await codexProjects\(\)/);assert.match(engine,/validateCodexCwd\(cwd\)/);assert.match(engine,/if \(!project\) throw new CodexBridgeError\([^\n]+400, "codex_workspace_required"\)/);
 });
 test('stale engine-switch completion cannot reset a newer navigation choice',async()=>{
  const start=shell.indexOf('  const switchExecutionEngine = useCallback'),end=shell.indexOf('  // Global keyboard shortcuts',start);
  const deferred=Promise.withResolvers(),applied=[];
- const context={useCallback:f=>f,executionEngineSwitchRef:{current:0},executionEngineInitControllerRef:{current:null},fetch:()=>deferred.promise,setCodexEnabled(){},applyExecutionEngine:(...a)=>applied.push(a),codexProjectsRef:{current:[]},codexCwdRef:{current:null}};
+ const context={useCallback:f=>f,executionEngineSwitchRef:{current:0},executionEngineInitControllerRef:{current:null},fetch:()=>deferred.promise,setCodexEnabled(){},applyExecutionEngine:(...a)=>applied.push(a),codexProjectsRef:{current:[]},codexCwdRef:{current:null},beginCodexProjectCatalog:()=>1,finishCodexProjectCatalog(){}};
  vm.runInNewContext(stripTypeScriptTypes(shell.slice(start,end)+';globalThis.switchEngine=switchExecutionEngine;'),context);
  const pending=context.switchEngine('pi');context.executionEngineSwitchRef.current++;
  deferred.resolve({ok:true,json:async()=>({defaultEngine:'pi',codex:{enabled:true}})});await pending;
@@ -50,8 +56,8 @@ test('a reloaded draft cwd is scoped to its initial engine during switching',()=
  assert.match(shell,/skipInitialProjectSelection=\{initialCwdEngineRef.current === catalogEngine && initialNavigation.requestedCwd !== null\}/);
 });
 test('an open shared menu consumes Escape before the task guard, skips IME, and restores focus',()=>{
- const start=selector.indexOf('    const handleMenuEscape ='),end=selector.indexOf('    window.addEventListener("keydown", handleMenuEscape, true);',start);
- assert(start>=0&&end>start);assert.match(selector,/window.removeEventListener\("keydown", handleMenuEscape, true\)/);
+ const start=selector.indexOf('    const handleMenuEscape ='),end=selector.indexOf('    const handleOutsideClick =',start);
+ assert(start>=0&&end>start);assert.match(selector,/window.addEventListener\("keydown", handleMenuEscape, true\)/);assert.match(selector,/window.removeEventListener\("keydown", handleMenuEscape, true\)/);
  const results=[],scope={setOpen:v=>results.push(['open',v]),setFilter:v=>results.push(['filter',v]),triggerRef:{current:{focus:v=>results.push(['focus',v.preventScroll])}}};
  vm.runInNewContext(stripTypeScriptTypes(selector.slice(start,end))+';globalThis.escape=handleMenuEscape;',scope);
  const event={key:'Escape',isComposing:false,preventDefault:()=>results.push(['prevent']),stopPropagation:()=>results.push(['stop'])};

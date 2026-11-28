@@ -1,22 +1,22 @@
 export const NATIVE_SETTINGS_SECTION_VALUES = [
   "general",
   "browser-tab",
+  "help",
+  "notifications",
   "models",
   "skills",
   "agents",
   "plugins",
   "mcp",
   "execution-engine",
-  "learning",
   "collaboration",
+  "tags",
 ] as const;
 
 export const EXTENSION_SETTINGS_SECTION_VALUES = [
   "enhancements",
-  "notifications",
   "archived",
   "usage",
-  "tags",
 ] as const;
 
 export const SETTINGS_SECTION_VALUES = [

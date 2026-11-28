@@ -7,6 +7,16 @@ from pathlib import Path
 from bridge.features.sessions.store import StoreUnavailable
 
 
+def _is_cwd_in_scope(resolved_cwd, workspaces, stores=()):
+    if any(resolved_cwd.is_relative_to(item["path"]) for item in workspaces):
+        return True
+    for st in stores:
+        managed_scope = getattr(st, "workspace", None)
+        if callable(managed_scope) and managed_scope(resolved_cwd):
+            return True
+    return False
+
+
 def _find_authoritative_store(bridge, thread_id):
     """Find the authoritative store owning parent thread while respecting workspace scopes."""
     candidate_stores = []
@@ -47,9 +57,7 @@ def _find_authoritative_store(bridge, thread_id):
         )
         if cwd and workspaces:
             resolved_cwd = Path(cwd).resolve()
-            if not any(
-                resolved_cwd.is_relative_to(item["path"]) for item in workspaces
-            ):
+            if not _is_cwd_in_scope(resolved_cwd, workspaces, (found_store,)):
                 raise PermissionError("会话目录不在此入口的项目范围内")
         return found_store, found_meta
 
@@ -62,9 +70,7 @@ def _find_authoritative_store(bridge, thread_id):
         cwd = record_entry.get("cwd")
         if cwd and workspaces:
             resolved_cwd = Path(cwd).resolve()
-            if not any(
-                resolved_cwd.is_relative_to(item["path"]) for item in workspaces
-            ):
+            if not _is_cwd_in_scope(resolved_cwd, workspaces, candidate_stores):
                 raise PermissionError("会话目录不在此入口的项目范围内")
         for store in candidate_stores:
             if hasattr(store, "_connect"):

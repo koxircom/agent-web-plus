@@ -384,6 +384,15 @@ function watchedStore(store: McpOAuthStateStore, flow: Flow, guard: McpSignInWri
       note(state);
       await store.save(state);
     },
+    ...(store.withRefreshLock ? {
+      withRefreshLock: <T>(run: () => Promise<T>) => {
+        guard();
+        return store.withRefreshLock!(() => {
+          guard();
+          return run();
+        });
+      },
+    } : {}),
   };
 }
 

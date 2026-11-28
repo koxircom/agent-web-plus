@@ -3,9 +3,9 @@ const assert=require('node:assert/strict'),test=require('node:test'),fs=require(
 const source=fs.readFileSync(path.join(__dirname,'../modules/06-chat-view-and-tool-cards.js'),'utf8');
 const boundary=source.slice(source.indexOf('  function hasCompleteTurnStart('),source.indexOf('  let metricsScheduleToken'));
 const reader=source.slice(source.indexOf('  let lastNativeMetricsInput ='),source.indexOf('  function fetchCurrentSessionMetrics('));
-function fixture(data){
+function fixture(data, {nativeReader=true}={}){
   const requests=[];
-  const context={window:{__PI_WEB_GET_RESIDENT_SESSION_DATA__:()=>data},isDisposed:false,
+  const context={window:nativeReader?{__PI_WEB_GET_RESIDENT_SESSION_DATA__:()=>data}:{},isDisposed:false,
     sessionMemoryCache:new Map(),inFlightSessionDetailRequests:new Map(),
     getCurrentSessionId:()=> 'one',findCompatibleSessionDetail:()=>null,
     fetch:async url=> {requests.push(url);return {ok:true,json:async()=>({context:{messages:[{role:'assistant',stopReason:'stop'},{role:'user'}],entryIds:['end','start'],hasMore:false,oldestEntryId:'end'}})}}};
@@ -19,7 +19,17 @@ test('ready native history serves metrics without a second session read and repe
 test('native owner waits for its authoritative first read instead of racing it',async()=>{
   const f=fixture(null);assert.equal(await f.read('one'),null);assert.deepEqual(f.requests,[]);
 });
+test('Codex metrics wait for the native owner to mount instead of starting a 1000-row cold read',async()=>{
+  const f=fixture(null,{nativeReader:false});assert.equal(await f.read('codex:11111111-1111-4111-8111-111111111111'),null);assert.deepEqual(f.requests,[]);
+});
+test('legacy Pi without a native owner keeps its existing metrics fallback',async()=>{
+  const f=fixture(null,{nativeReader:false});assert.ok(await f.read('one'));assert.equal(f.requests.length,1);assert.match(f.requests[0],/tail=1000/);
+});
 test('a user at a partial-page edge requires older context and never duplicates the primary session read',async()=>{
   const data={sessionId:'one',context:{messages:[{role:'user'},{role:'assistant',stopReason:'stop'}],entryIds:['u','a'],hasMore:true,oldestEntryId:'u'}};
   const f=fixture(data),result=await f.read('one');assert.equal(f.requests.length,1);assert.match(f.requests[0],/\/context\?.*metricsOnly=1.*before=u/);assert.equal(result.context.messages.length,4);assert.equal(result.context.hasMore,false);assert.equal(await f.read('one'),null);assert.equal(f.requests.length,1);
+});
+test('Codex partial turn does not page through a large history for background metrics',async()=>{
+  const data={context:{messages:[{role:'assistant',stopReason:'stop'}],entryIds:['a'],hasMore:true,oldestEntryId:'a'}};
+  const f=fixture(data);assert.equal(await f.read('codex:11111111-1111-4111-8111-111111111111'),null);assert.deepEqual(f.requests,[]);
 });

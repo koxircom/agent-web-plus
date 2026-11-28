@@ -4,6 +4,7 @@ Pure fake bridge implementations only; does not depend on active Windows desktop
 """
 
 import json
+import http.client
 import sys
 import tempfile
 import threading
@@ -186,6 +187,27 @@ class WindowsHttpBoundaryTests(unittest.TestCase):
                 return exc.code, json.loads(exc.read().decode("utf-8"))
 
         return server, request
+
+    def test_unknown_post_does_not_corrupt_next_keepalive_request(self):
+        server, _ = self._start_server(FakeNativeBridge())
+        port = server.server_address[1]
+        token, session = server.auth.login("", "", "127.0.0.1")
+        headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}",
+                   "Cookie": f"{server.auth.cookie_name}={token}", "X-CSRF-Token": session["csrf"]}
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", "/api/completion/snapshot", json.dumps({"source": "synthetic", "threads": []}), headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 404)
+            response.read()
+            conn.request("GET", "/api/auth", headers={"Cookie": headers["Cookie"]})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            response.read()
+        finally:
+            conn.close()
+            server.shutdown()
+            server.server_close()
 
     def test_native_runtime_status_calls_bridge_method(self):
         bridge = FakeNativeBridge()

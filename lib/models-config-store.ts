@@ -8,6 +8,7 @@ import { invalidateModelsCache } from "./models-cache";
 const require = createRequire(import.meta.url);
 const {
   createStateStore,
+  withAgentStateLock,
   withAgentStateLockSync,
 } = require("./enhancement-state-store.cjs") as {
   createStateStore: (opts: { agentDir: string }) => {
@@ -25,6 +26,7 @@ const {
       storageVersion: number;
     };
   };
+  withAgentStateLock: <T>(agentDir: string, fn: () => T, options?: { timeoutMs?: number; pollIntervalMs?: number }) => Promise<T>;
   withAgentStateLockSync: <T>(agentDir: string, fn: () => T) => T;
 };
 
@@ -241,6 +243,7 @@ function hasDecoratorDifferences(
 export function writeModelsConfig(
   data: Record<string, unknown>,
   modelsPath = getModelsConfigPath(),
+  options?: { protectArchive?: boolean },
 ): void {
   if (!isRecord(data) || !isRecord(data.providers)) {
     throw new ModelsConfigWriteError(
@@ -253,6 +256,21 @@ export function writeModelsConfig(
   withAgentStateLockSync(agentDir, () => {
     // 1. Read disk config under lock to protect unknown keys and fail fast on corrupted legacy disk
     const currentDisk = readDiskModelsConfig(modelsPath);
+
+    // An absent archive has no entries. Permit its one-time empty initialization
+    // under the same lock; never accept a stale empty list after entries exist.
+    const initializeEmptyArchive = options?.protectArchive && !("archivedSessions" in currentDisk)
+      && Array.isArray(data.archivedSessions) && data.archivedSessions.length === 0
+      && Number.isSafeInteger(data.archivedRevision) && (data.archivedRevision as number) >= 0;
+    // Legacy whole-config writes cannot assert an intentional archive change.
+    if (options?.protectArchive) {
+      if ("archivedSessions" in data && !initializeEmptyArchive && stableConfigJson(data.archivedSessions) !== stableConfigJson(currentDisk.archivedSessions)) {
+        throw new ModelsConfigConflictError("归档状态已变化，请刷新后使用归档操作重试。");
+      }
+      if (!("archivedSessions" in data) && "archivedRevision" in data && data.archivedRevision !== currentDisk.archivedRevision) {
+        throw new ModelsConfigConflictError("归档版本不能通过整包配置修改。");
+      }
+    }
 
     // 2. Ensure canonical state initialized from original disk decorators
     const store = createStateStore({ agentDir });
@@ -278,6 +296,19 @@ export function writeModelsConfig(
       ...currentDisk,
       ...normalized,
     };
+
+    if (options?.protectArchive) {
+      for (const key of ["archivedSessions", "archivedRevision"]) {
+        if (key in currentDisk) toWrite[key] = currentDisk[key]; else delete toWrite[key];
+      }
+      if (initializeEmptyArchive) {
+        toWrite.archivedSessions = [];
+        toWrite.archivedRevision = data.archivedRevision;
+      }
+      // Explicit reset is compatible only when the submitted archive content
+      // exactly matches the current content checked under the same lock.
+      if ("archivedSessions" in data && data.archivedRevision === 0) toWrite.archivedRevision = 0;
+    }
 
     // Preserve existing disk decorator history; never apply body's 3 decorator fields to disk
     if ("sessionTagsDefinitions" in currentDisk) {
@@ -315,4 +346,93 @@ export function writeModelsConfig(
     writePrivateFileAtomicSync(modelsPath, JSON.stringify(toWrite, null, 2));
     invalidateModelsCache();
   });
+}
+
+type ArchiveIntentFence = { id: string; archivedAt: number };
+
+function archiveFencesPath(modelsPath: string): string {
+  return join(dirname(modelsPath), "archive-intent-fences-v1.json");
+}
+
+function readArchiveIntentFences(modelsPath: string): ArchiveIntentFence[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(archiveFencesPath(modelsPath), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new ModelsConfigReadError("归档栅栏数据无法读取，未作修改");
+  }
+  if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.fences) || !value.fences.every((f: unknown) =>
+    isRecord(f) && typeof f.id === "string" && !!f.id && f.id.length <= 512 && f.id.trim() === f.id
+      && typeof f.archivedAt === "number" && Number.isFinite(f.archivedAt) && f.archivedAt > 0)) {
+    throw new ModelsConfigReadError("归档栅栏数据无效，未作修改");
+  }
+  return value.fences as ArchiveIntentFence[];
+}
+
+/** Permanently fence a legacy archive attempt and observe the target under the same lock. */
+export function fenceUncertainArchiveIntent(id: string, archivedAt: number, modelsPath = getModelsConfigPath()): { current: unknown; revision: number } {
+  if (typeof id !== "string" || !id || id.length > 512 || id.trim() !== id || typeof archivedAt !== "number" || !Number.isFinite(archivedAt) || archivedAt <= 0) {
+    throw new TypeError("invalid archive fence");
+  }
+  return withAgentStateLockSync(dirname(modelsPath), () => {
+    const disk = readDiskModelsConfig(modelsPath);
+    if (disk.archivedSessions !== undefined && !Array.isArray(disk.archivedSessions)) throw new ModelsConfigReadError("归档数据无效");
+    const revision = disk.archivedRevision ?? 0;
+    if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw new ModelsConfigReadError("归档版本无效");
+    const entries = (disk.archivedSessions ?? []) as unknown[];
+    const ids = entries.map((item) => typeof item === "string" ? item : isRecord(item) ? item.id : null);
+    if (ids.some((item) => typeof item !== "string" || !item) || new Set(ids).size !== ids.length) throw new ModelsConfigReadError("归档身份无效");
+    const fences = readArchiveIntentFences(modelsPath);
+    if (!fences.some((f) => f.id === id && f.archivedAt === archivedAt)) {
+      if (fences.length >= 4096) throw new ModelsConfigWriteError("归档栅栏已达到上限，原意图保留");
+      writePrivateFileAtomicSync(archiveFencesPath(modelsPath), JSON.stringify({ version: 1, fences: [...fences, { id, archivedAt }] }, null, 2));
+    }
+    const index = ids.indexOf(id);
+    return { current: index < 0 ? null : entries[index], revision };
+  });
+}
+
+type ArchiveMutationResult = { ok: true; revision: number } | { ok: false; conflicts: string[] };
+
+/** Caller holds the agent state lock and supplies explicit per-session expectations. */
+function mutateArchivedSessionsLocked(operations: unknown, modelsPath: string): ArchiveMutationResult {
+  const apply = require("./archive-operations.cjs").applyArchiveOperations as (
+    entries: unknown[], operations: unknown,
+  ) => { ok: true; entries: unknown[] } | { ok: false; conflicts: string[] };
+  const disk = readDiskModelsConfig(modelsPath);
+  if (disk.archivedSessions !== undefined && !Array.isArray(disk.archivedSessions)) {
+    throw new ModelsConfigReadError("归档会话数据格式无效，未作修改");
+  }
+  const current = (disk.archivedSessions ?? []) as unknown[];
+  const result = apply(current, operations);
+  if (!result.ok) return result;
+  const fences = readArchiveIntentFences(modelsPath);
+  const blocked = (operations as Array<{id: string; expected: unknown; desired: unknown}>).filter((op) => {
+    const desired = op.desired;
+    return op.expected === null && isRecord(desired) && fences.some((f) => f.id === op.id && f.archivedAt === desired.archivedAt);
+  });
+  if (blocked.length) return { ok: false, conflicts: blocked.map((op) => op.id) };
+  const oldRevision = disk.archivedRevision === undefined ? 0 : disk.archivedRevision;
+  if (typeof oldRevision !== "number" || !Number.isSafeInteger(oldRevision) || oldRevision < 0) {
+    throw new ModelsConfigReadError("归档版本无效，未作修改");
+  }
+  if (stableConfigJson(current) === stableConfigJson(result.entries)) return { ok: true, revision: oldRevision };
+  if (oldRevision >= Number.MAX_SAFE_INTEGER) throw new ModelsConfigWriteError("归档版本已达到上限");
+  const revision = Math.max(Date.now(), oldRevision + 1);
+  const dir = dirname(modelsPath);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  writePrivateFileAtomicSync(modelsPath, JSON.stringify({ ...disk, archivedSessions: result.entries, archivedRevision: revision }, null, 2));
+  invalidateModelsCache();
+  return { ok: true, revision };
+}
+
+/** Preserve the synchronous contract for existing non-route callers. */
+export function mutateArchivedSessions(operations: unknown, modelsPath = getModelsConfigPath()): ArchiveMutationResult {
+  return withAgentStateLockSync(dirname(modelsPath), () => mutateArchivedSessionsLocked(operations, modelsPath));
+}
+
+/** Wait without blocking the event loop for a concurrent agent-state writer. */
+export function mutateArchivedSessionsAsync(operations: unknown, modelsPath = getModelsConfigPath()): Promise<ArchiveMutationResult> {
+  return withAgentStateLock(dirname(modelsPath), () => mutateArchivedSessionsLocked(operations, modelsPath), { timeoutMs: 5000 });
 }

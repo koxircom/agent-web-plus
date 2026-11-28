@@ -45,3 +45,23 @@ export function getRelativeFilePath(filePath: string, cwd?: string): string {
 export function joinFilePath(parent: string, child: string): string {
   return `${normalizeFilePathSlashes(parent).replace(/\/$/, "")}/${child}`;
 }
+
+
+export function getFileApiUrl(
+  filePath: string,
+  type: "read" | "download" | "meta" | "preview" | "watch" | "watch-meta",
+  sourceSessionId?: string | null,
+  params: Record<string, string | number | undefined> = {},
+  executionEngine?: "pi" | "codex",
+  connectionId?: string | null,
+): string {
+  const encoded = encodeFilePathForApi(filePath);
+  const searchParams = new URLSearchParams({ type });
+  if (sourceSessionId) searchParams.set("sessionId", sourceSessionId);
+  if (executionEngine) searchParams.set("engine", executionEngine);
+  if (connectionId && connectionId !== "legacy") searchParams.set("connectionId", connectionId);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) searchParams.set(key, String(value));
+  }
+  return `/api/files/${encoded}?${searchParams.toString()}`;
+}

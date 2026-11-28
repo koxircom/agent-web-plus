@@ -9,8 +9,11 @@ export function getThinkingPreview(thinking: string): string {
 }
 
 /** SDK custom-message display controls UI only; keep the original in model context. */
-export function isHiddenCustomMessage(message: { role?: AgentMessage["role"]; display?: boolean }): boolean {
-  return message.role === "custom" && message.display === false;
+export function isHiddenCustomMessage(message: { role?: AgentMessage["role"]; customType?: string; display?: boolean }): boolean {
+  return message.role === "custom" && (
+    message.display === false
+    || message.customType === "pi-quick-action-analysis"
+  );
 }
 
 export function isMessageGroupAnchor(message: { role?: AgentMessage["role"]; customType?: string; display?: boolean }): boolean {

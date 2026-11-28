@@ -20,10 +20,8 @@ test('native sidebar touch is single-owner, wide-touch aware and gated by the ex
  assert.match(shell,/allowOnButtons: true/);
  assert.match(shell,/isEnhancementPluginEnabled\("mobile-swipe-drawer"\)/);
  assert.match(shell,/data-pi-native-sidebar-gestures="true"/);
- const start=legacy.indexOf('  function handleMobileSwipeTouchStart('),end=legacy.indexOf('  function handleMobileSwipeTouchMove(',start);
- const ctx={isPluginEnabled:()=>true,getSessionSidebarElement:()=>({getAttribute:()=> 'true'}),isFilePanelOpen:()=>false,mobileSwipeTracking:true,mobileSwipeEligible:true};
- vm.runInNewContext(legacy.slice(start,end)+';handleMobileSwipeTouchStart({});',ctx);
- assert.equal(ctx.mobileSwipeTracking,false);assert.equal(ctx.mobileSwipeEligible,false);
+ // The obsolete enhanced gesture handlers were retired, not left as no-ops.
+ assert.doesNotMatch(legacy,/function handleMobileSwipeTouchStart\(|function handleMobileSwipeTouchMove\(/);
 });
 
 test('touch hold shares the native context menu and cancels on movement or unmount',()=>{ const hook=read('hooks/useTouchContextMenu.ts');assert.match(sidebar,/useTouchContextMenu\(openContextMenu/);assert.match(hook,/Math\.hypot/);assert.match(hook,/onPointerCancel: cancel/);assert.match(hook,/useEffect\(\(\) => cancel, \[\]\)/);assert.match(hook,/onClickCapture/);});

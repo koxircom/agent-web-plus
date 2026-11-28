@@ -14,6 +14,7 @@ export function mergeCatalogRow(current: SessionInfo, refreshed: SessionInfo): S
   return {
     ...current,
     ...refreshed,
+    nativeUpdatedAt: refreshed.nativeUpdatedAt,
     detailsPending: refreshed.detailsPending,
     relation: refreshed.relation,
     branch: refreshed.branch,

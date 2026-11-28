@@ -25,8 +25,9 @@ test("AppShell imports useBrowserTabTitle and connects custom tab title to windo
   assert.match(effectBlock, /document\.title\s*=\s*customBrowserTabTitle/);
   assert.match(effectBlock, /return;/);
 
-  // 4. Default fallback restores composeEnhancementWindowTitle
-  assert.match(effectBlock, /composeEnhancementWindowTitle\(requestedBase,\s*win\)/);
+  // 4. Without a custom setting, native project/extension title remains exact.
+  assert.match(effectBlock, /document\.title\s*=\s*requestedBase/);
+  assert.doesNotMatch(effectBlock, /composeEnhancementWindowTitle|__PI_ENH_COMPOSE_WINDOW_TITLE__/);
 
   // 5. Effect dependency array includes customBrowserTabTitle
   assert.match(appShellSource, /\},\s*\[activeCwd,\s*windowTitle,\s*customBrowserTabTitle,\s*browserTabAppearance,\s*activeCwdName,\s*activeExecutionEngine\]\);/);

@@ -1,0 +1,123 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+
+const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const built = await build({ entryPoints: [path.join(root, "tests/fixtures/history-image-add-flow.tsx")], outdir: path.join(root, ".history-add-fixture"), bundle: true, write: false, platform: "browser", format: "iife", loader: { ".woff2": "empty", ".woff": "empty", ".ttf": "empty", ".svg": "text", ".png": "empty" }, alias: { "@": root, "server-only": "next/dist/compiled/server-only/empty.js" }, define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
+const js = built.outputFiles.find(file => file.path.endsWith(".js"))?.text;
+const css = built.outputFiles.filter(file => file.path.endsWith(".css")).map(file => file.text).join("\n");
+assert.ok(js);
+const server = createServer((_req, res) => { res.setHeader("content-type", "text/html"); res.end(`<html><head><style>${css}</style></head><body><div id="root"></div><script>${js}</script></body></html>`); });
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeklEQVR4nO3PUQkAIBTAwBfCsMYxqiH8OITBAtxm7fN1wwUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWPHYB8mfBD/Q1a0UAAAAASUVORK5CYII=', 'base64');
+
+test("history image adds through the real composer and rejects a session switch during fetch", async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, args: ["--no-sandbox"] });
+  try {
+    for (const engine of ["pi", "codex"]) {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const page = await context.newPage();
+      let hold = false, release, largeForFetch = false, svgForFetch = "", svgPadding = 0;
+      await page.route("**/fixture-image.png", async route => {
+        if (hold && route.request().resourceType() === "fetch") await new Promise(resolve => { release = resolve; });
+        const fetch = route.request().resourceType() === "fetch";
+        const body = fetch && svgForFetch ? Buffer.from(' '.repeat(svgPadding) + '<svg xmlns="http://www.w3.org/2000/svg"/>') : fetch && largeForFetch ? Buffer.concat([image, Buffer.alloc(1024 * 1024)]) : image;
+        await route.fulfill({ status: 200, contentType: fetch && svgForFetch ? svgForFetch : "image/png", body }).catch(() => {});
+      });
+      await page.goto(`http://127.0.0.1:${server.address().port}/?engine=${engine}`);
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__?.snapshot().owner === "owner-a" && document.querySelector('.source img')?.naturalWidth === 64);
+      await page.locator(".source").click();
+      const dialog = page.getByRole("dialog", { name: "图片预览" }); await dialog.waitFor();
+      hold = true;
+      await dialog.getByRole("button", { name: "添加到对话" }).click();
+      await page.waitForFunction(() => document.querySelector('dialog')?.textContent?.includes('添加中'));
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setOwner("owner-b"));
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().owner === "owner-b");
+      assert.ok(release, "image fetch must be pending before switching"); hold = false; release();
+      await page.getByText(/当前对话已切换/).waitFor();
+      assert.equal(await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images), 0, "stale fetch cannot attach to the new session");
+      await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+      await page.locator(".source").click(); await dialog.waitFor();
+      await dialog.getByRole("button", { name: "添加到对话" }).click();
+      await dialog.waitFor({ state: "detached", timeout: 7000 }).catch(async error => {
+        const evidence = await dialog.evaluate(el => ({ text: el.textContent, open: el.open, childCount: el.children.length, display: getComputedStyle(el).display, opacity: getComputedStyle(el).opacity }));
+        const snapshot = await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot());
+        throw new Error(`${engine} addition did not complete: ${JSON.stringify({evidence,snapshot})}; ${error.message}`);
+      });
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images === 1);
+      assert.equal((await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot())).owner, "owner-b");
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setOwner("owner-a"));
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().owner === "owner-a");
+      assert.equal(await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images), 0, "successful later addition stays with the new owner");
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.holdCompression());
+      largeForFetch = true;
+      await page.locator(".source").click(); await dialog.waitFor();
+      await dialog.getByRole("button", { name: "添加到对话" }).click();
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.compressionPending());
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setOwner("owner-b"));
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().owner === "owner-b");
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.releaseCompression());
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().pending === 0);
+      await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setOwner("owner-a"));
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().owner === "owner-a");
+      assert.equal(await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images), 0, "switching during compression cannot modify the previous draft");
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.holdCompression());
+      await page.locator(".source").click(); await dialog.waitFor();
+      await dialog.getByRole("button", { name: "添加到对话" }).click();
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.compressionPending());
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setVisible(false));
+      await page.waitForFunction(() => !window.__PI_NATIVE_COMPOSER_CONTEXT__);
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setVisible(true));
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().owner === "owner-a");
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.releaseCompression());
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().pending === 0);
+      assert.equal(await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images), 0, "replacing the composer during compression cannot modify its draft");
+      await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.holdCompression());
+      await page.locator(".source").click(); await dialog.waitFor();
+      await dialog.getByRole("button", { name: "添加到对话" }).click();
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.compressionPending());
+      await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().pending === 0);
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.releaseCompression());
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().pending === 0);
+      assert.equal(await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images), 0, "closing during compression must cancel the pending addition");
+      largeForFetch = false;
+      for (const [reportedType, padding] of [["image/svg+xml", 0], ["image/png", 0], ["image/png", 4097]]) {
+        svgForFetch = reportedType; svgPadding = padding;
+        await page.locator(".source").click(); await dialog.waitFor();
+        await dialog.getByRole("button", { name: "添加到对话" }).click();
+        await page.getByText(/不支持将 SVG 作为内联图片发送/).waitFor();
+        assert.equal(await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images), 0, "SVG is rejected before adding even with a misleading MIME type");
+        await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+      }
+      svgForFetch = ""; hold = true; release = undefined;
+      await page.locator(".source").click(); await dialog.waitFor();
+      await dialog.getByRole("button", { name: "添加到对话" }).click();
+      await page.waitForFunction(() => document.querySelector('dialog')?.textContent?.includes('添加中'));
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setVisible(false));
+      await page.waitForFunction(() => !window.__PI_NATIVE_COMPOSER_CONTEXT__);
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.setVisible(true));
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().owner === "owner-a");
+      assert.ok(release); hold = false; release();
+      await page.getByText(/当前对话已切换/).waitFor();
+      assert.equal(await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images), 0, "an unmounted composer cannot transfer its pending image to a replacement");
+      await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+      hold = true; release = undefined;
+      await page.locator(".source").click(); await dialog.waitFor();
+      await dialog.getByRole("button", { name: "添加到对话" }).click();
+      await page.waitForFunction(() => document.querySelector('dialog')?.textContent?.includes('添加中'));
+      await page.evaluate(() => window.__HISTORY_ADD_FIXTURE__.rerender());
+      assert.ok(release); hold = false; release();
+      await dialog.waitFor({ state: "detached" });
+      await page.waitForFunction(() => window.__HISTORY_ADD_FIXTURE__.snapshot().images === 1);
+      await context.close();
+    }
+  } finally { await browser.close(); }
+});
+test.after(async () => { await new Promise(resolve => server.close(resolve)); });

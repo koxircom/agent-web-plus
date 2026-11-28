@@ -1,11 +1,27 @@
 "use client";
 
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { NoticeItem } from "@/hooks/useAgentSession";
 import { noticeRecoveryHelp } from "@/lib/notice-recovery";
 import { copyText } from "@/lib/clipboard";
 
 const actionStyle: CSSProperties = { border: "1px solid var(--border)", borderRadius: 6, padding: "6px 10px", background: "var(--bg)", color: "var(--text)", cursor: "pointer", font: "inherit", lineHeight: 1.4 };
+
+function NoticeCopyButton({ message }: { message: string }) {
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (status === "idle") return;
+    const timer = window.setTimeout(() => setStatus("idle"), 1800);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+  return <button type="button" data-pi-native-notice-copy="true" data-pi-notice-copy="true"
+    aria-label="复制内容" title="复制内容"
+    onClick={() => void copyText(message).then(() => setStatus("copied"), () => setStatus("failed"))}
+    style={{ ...actionStyle, display: "inline-flex", alignItems: "center", flexShrink: 0, alignSelf: "flex-start", marginTop: 14, marginLeft: 4, padding: "4px 8px", gap: 4, fontSize: 12 }}>
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+    <span>{status === "copied" ? "已复制" : status === "failed" ? "复制失败" : "复制"}</span>
+  </button>;
+}
 
 function NoticeRecoveryActions({ notice, sessionId, onRefresh, onOpenConnectionSettings }: {
   notice: NoticeItem;
@@ -80,6 +96,7 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
           <div
             key={notice.id}
             className="notice-shelf-item"
+            data-pi-native-notice="true"
             onMouseEnter={() => onPauseChange?.(notice.id)}
             onMouseLeave={(event) => {
               if (!event.currentTarget.contains(document.activeElement)) onPauseChange?.(null);
@@ -147,6 +164,7 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
               {(notice.type === "warning" || notice.type === "error" || notice.recovery) && <NoticeRecoveryActions notice={notice} sessionId={sessionId} onRefresh={onRefresh} onOpenConnectionSettings={onOpenConnectionSettings} />}
             </div>
             <button type="button" aria-label="关闭提示" onClick={() => onDismiss(notice.id)} style={{ ...actionStyle, flexShrink: 0, marginTop: 10 }}>×</button>
+            <NoticeCopyButton message={notice.message} />
           </div>
         );
       })}

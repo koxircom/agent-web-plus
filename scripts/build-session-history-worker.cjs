@@ -7,6 +7,7 @@ function buildWorker() {
   const outfile = path.join(rootDir, "bin", "session-history-worker.cjs");
 
   esbuild.buildSync({
+    absWorkingDir: rootDir,
     entryPoints: [entryPoint],
     bundle: true,
     platform: "node",

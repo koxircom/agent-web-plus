@@ -59,6 +59,9 @@ function TestHost() {
         executionEngine={engine}
         queuedMessages={queuedMessages}
         syncStatus={syncStatus}
+        pending={new URLSearchParams(window.location.search).get("pendingSteer") === "1"
+          ? { kind: "steering", text: "尚未同步的引导消息", images: [] }
+          : undefined}
       />
       <div id="test-anchor" style={{ marginTop: "20px" }}>测试桩</div>
     </main>

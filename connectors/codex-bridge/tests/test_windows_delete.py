@@ -22,6 +22,7 @@ class WindowsDeleteTests(unittest.TestCase):
         self.bridge = WindowsDesktopBridge(self.root, self.root / 'bridge',
             [{'key': 'test', 'name': 'test', 'path': str(self.root)}], creation_executable=str(self.executable))
         self.bridge.store = Mock()
+        self.bridge.store.deletion_descendants.return_value = {'agents': [], 'limited': False}
         self.bridge.store.get.return_value = {'id': self.thread, 'cwd': str(self.root)}
         self.session = LiveSession(self.thread)
         self.session.state = {'threadRuntimeStatus': {'type': 'idle'}, 'turns': []}

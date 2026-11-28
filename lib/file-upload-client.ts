@@ -92,8 +92,9 @@ export async function uploadSingleComposerFile(options: {
   cwd: string;
   sessionId?: string;
   executionEngine?: string;
+  connectionId?: string | null;
 }): Promise<UploadedFileResult> {
-  const { file, cwd, sessionId, executionEngine } = options;
+  const { file, cwd, sessionId, executionEngine, connectionId } = options;
   const fileName = options.name || (file instanceof File ? file.name : "upload.bin");
   const fileSize = file.size;
 
@@ -114,6 +115,7 @@ export async function uploadSingleComposerFile(options: {
 
   const checkParams = new URLSearchParams({ type: "upload-check" });
   if (sessionId) checkParams.set("sessionId", sessionId);
+  if (executionEngine === "codex" && connectionId && connectionId !== "legacy") checkParams.set("connectionId", connectionId);
   if (executionEngine) {
     checkParams.set("executionEngine", executionEngine);
     checkParams.set("engine", executionEngine);
@@ -149,6 +151,7 @@ export async function uploadSingleComposerFile(options: {
   if (sessionId) {
     params.set("sessionId", sessionId);
   }
+  if (executionEngine === "codex" && connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
   if (executionEngine) {
     params.set("executionEngine", executionEngine);
     params.set("engine", executionEngine);

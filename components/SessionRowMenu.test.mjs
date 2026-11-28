@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const read = rel => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+const menu = read('./SessionRowMenu.tsx');
+const row = read('./SessionSidebar.tsx');
+const m02 = read('../enhancements/modules/02-plugin-registry-and-settings-schema.js');
+const m04 = read('../enhancements/modules/04-sidebar-and-session-management.js');
+const m05 = read('../enhancements/modules/05-composer-and-input-workflow.js');
+test('native menu owns rendering and legacy menu/control creators have exited', () => {
+  assert.match(menu, /createPortal\(/);
+  assert.match(row, /useTouchContextMenu\(openContextMenu/);
+  assert.doesNotMatch(row, /dispatchSessionRowContextMenu|pi-enh-session-overflow|data-pi-native-session-pin/);
+  assert.doesNotMatch(m04, /function showSessionOverflowMenu|function syncSessionPinArchiveControls|pi-web:session-row-contextmenu/);
+  assert.doesNotMatch(m05, /function syncSessionBatchTriggerButton|function ensureBatchCheckboxOnRow|function openBatchDeleteModal/);
+});
+test('T3 runtime override is removed, and no new CSS/DOM guards replace it', () => {
+  assert.doesNotMatch(m02, /T3 Code 极简美学重塑|\.pi-enh-session-row-host\[style\*="var\(--bg-selected\)"\]/);
+  assert.doesNotMatch(menu, /MutationObserver|setInterval|createElement\("style"|innerHTML/);
+});
+test('menu keeps only requested sharing and confirms each destructive target separately', () => {
+  assert.doesNotMatch(menu, /copy-id|copy-path|copy-prompt|copy-cwd|复制会话 ID|复制会话文件完整路径|复制 Agent 接力提示词|复制项目工作目录/);
+  assert.match(menu, /复制会话链接/);
+  assert.match(menu, /confirmation !== kind/);
+  assert.match(menu, /SESSION_MENU_DELETE_CONFIRM_MS/);
+  assert.match(menu, /EXECUTE_BATCH_DELETE_SESSIONS/);
+  assert.match(menu, /setConfirmation\(null\)/);
+  assert.match(menu, /\[batchIdsKey, batch\.active, view, archiveCheckNeeded\]/);
+  assert.doesNotMatch(menu, /batch-enter|batch-toggle|选择此会话并批量管理|选择此会话进行批量操作/);
+  assert.match(row, /aria-label=\{batch\.active \? "退出批量选择" : "批量选择会话"\}/);
+  assert.match(menu, /批量操作 · 所选/);
+});
+test('touch release guard covers all menu actions without delaying keyboard activation', () => {
+  assert.match(menu, /onClickCapture=\{event =>/);
+  assert.match(menu, /onPointerDownCapture=\{\(\) => \{ releaseGuard\.current = null/);
+  assert.match(menu, /event\.detail === 0/);
+  assert.match(menu, /pointerId === guard\.pointerId/);
+  assert.match(menu, /releaseGuard\.current = \{ pointerId: openingPointerId/);
+  assert.match(menu, /if \(!armed \|\| event\.pointerId !== openingPointerId\) return;\s*armed = false/);
+  assert.doesNotMatch(menu, /root\.current\?\.contains\(event\.target as Node\)/);
+  assert.doesNotMatch(menu, /Date\.now\(\) - mountedAt/);
+});
+test('viewport changes refit the menu, and copy feedback closes only after success', () => {
+  assert.match(menu, /window\.visualViewport/);
+  assert.match(menu, /viewport\?\.addEventListener\("resize", fit\)/);
+  assert.match(menu, /main\.scrollHeight \+ rect\.height - main\.clientHeight/);
+  assert.doesNotMatch(menu, /const resize = \(\) => onClose\(\)/);
+  assert.match(menu, /setTimeout\(onClose, 900\)/);
+});
+
+test('menu removes disk reload and places single delete after rename', () => {
+  assert.doesNotMatch(menu, /从磁盘重载/);
+  const single = menu.slice(menu.indexOf('{group("常用"'), menu.indexOf('{group("整理"'));
+  assert(single.indexOf('item("rename"') >= 0);
+  assert(single.indexOf('item("delete"') > single.indexOf('item("rename"'));
+  assert.match(single, /confirmDelete\("single"\)/);
+  assert.match(menu, /role="group" aria-label=\{label\}\>\{children\}/);
+  assert.match(menu, /\{batch\.active && <div className="pi-native-session-menu-header"/);
+});
+
+test('concise menu removes verbose paragraphs and explicitly confirms native child deletion',()=>{
+ assert.doesNotMatch(menu,/下列批量操作只作用于|归档仅移出当前列表，保留会话及用量记录/);
+ assert.doesNotMatch(menu,/confirmation && <div/);
+ assert.match(menu,/确认永久删除（不可撤销）/);
+ assert.match(menu,/aria-label=/);
+ assert.match(menu,/删除含子会话（不可撤销）/);
+ assert.match(menu,/performance.now\(\) - deleteArmedAt.current < 800/);
+ assert.match(menu,/event.detail > 1/);
+ assert.match(menu,/event.repeat/);
+ assert.doesNotMatch(menu,/return executionEngine === "codex" \|\| ids.some/);
+ assert.match(menu,/setCodexNativeUnread/);
+ assert.match(menu,/toggleBatchUnread/);
+ assert.match(menu,/尚不能锁定完整子会话范围，可先归档/);
+ assert.match(menu,/isSyntheticDeleteFixtureId\(id\) && !await readSyntheticDeleteCapability/);
+});

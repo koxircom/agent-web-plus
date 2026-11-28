@@ -21,6 +21,7 @@ const helpers = ["modelSpeedColor", "upsertModelSpeedBadge"].map(name => {
 
 // Use the actual component, not a handwritten imitation of its model header.
 function renderMessage({ id, longName = false, isStreaming = false, compactProgress = false, provider = "gateway" }) {
+  // Reuse the real header geometry while modelling the old page's unowned host.
   return renderToStaticMarkup(React.createElement(I18nProvider, null,
     React.createElement(MessageView, {
       entryId: id,
@@ -30,7 +31,7 @@ function renderMessage({ id, longName = false, isStreaming = false, compactProgr
       },
       modelNames: { "gateway:gpt-6.1-sol": longName ? "GPT-6.1 Sol · 很长的供应商及模型名称".repeat(8) : "GPT-6.1 Sol" },
       isStreaming, compactProgress,
-    })));
+    }))).replace(' data-pi-native-model-speed-host="true"', '');
 }
 
 function assertPlacement(rows, width) {

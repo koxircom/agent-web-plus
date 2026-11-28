@@ -29,7 +29,7 @@ const server=http.createServer((req,res)=>{
 });
 try{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
- browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+ browser=await chromium.launch({headless:true,executablePath:process.env.COMPOSER_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
  for(const width of [1280,390]){
   const page=await browser.newPage({viewport:{width,height:900},isMobile:width===390,hasTouch:width===390});
   page.on('pageerror',e=>errors.push(e.message));

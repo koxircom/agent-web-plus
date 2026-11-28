@@ -16,7 +16,7 @@ test('usage provenance is a collapsed native details disclosure',()=>{
 
 test('phone keeps a left rail and fullscreen surface without a native section picker',()=>{
  const panel=read('./SettingsPanel.tsx');assert.doesNotMatch(panel,/settings-mobile-section-picker/);
- assert.match(css,/--settings-sidebar-track: 92px/);
+ assert.match(css,/--settings-sidebar-track: min\(var\(--settings-sidebar-width, 200px\), max\(160px, calc\(100% - 160px\)\)\)/);
  assert.match(css,/--settings-sidebar-track: 58px/);
  assert.match(css,/height: 100dvh/);
  assert.match(css,/padding-bottom: env\(safe-area-inset-bottom\)/);

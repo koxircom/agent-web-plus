@@ -13,16 +13,17 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Search query exceeds 200 characters" }, { status: 400, headers });
   }
   try {
-    const engine = params.get("engine") || (await readExecutionEngineSettings()).defaultEngine;
-    if (engine === "codex") return NextResponse.json(await (await import("@/lib/execution-engines/codex-engine")).searchCodexSessions(query, request.signal), { headers });
-    // Paths come only from the same catalog used by the sidebar. `allowStale`
-    // keeps the request off the catalogue rebuild path: agent activity
-    // invalidates the scan constantly, and rebuilding it costs hundreds of
-    // milliseconds because loadAllSessions() re-reads every forked and subagent
-    // session. The trade-off is that a session created in the last couple of
-    // seconds is not searched yet; the stale read schedules the rebuild, so the
-    // next search sees it.
-    const sessions = query && !request.signal.aborted ? await listAllSessions({ allowStale: true }) : [];
+    const requestedEngine = params.get("engine");
+    const rawConnectionId = params.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400, headers });
+    const connectionId = rawConnectionId || undefined;
+    if (connectionId && requestedEngine === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400, headers });
+    const engine = connectionId ? "codex" : requestedEngine || (await readExecutionEngineSettings()).defaultEngine;
+    if (engine === "codex") return NextResponse.json(await (await import("@/lib/execution-engines/codex-engine")).searchCodexSessions(query, request.signal, connectionId), { headers });
+    // Search the current catalog generation before applying newest-first file,
+    // byte, result, and time caps. A stale catalog can omit sessions created
+    // while its background rebuild is pending.
+    const sessions = query && !request.signal.aborted ? await listAllSessions() : [];
     return NextResponse.json(await searchSessionContents(sessions, query, request.signal), { headers });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500, headers });

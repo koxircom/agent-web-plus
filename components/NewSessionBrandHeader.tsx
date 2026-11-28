@@ -1,12 +1,14 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { PiWebBrand } from "./PiWebBrand";
+import { CodexUpgradeControl } from "./CodexUpgradeControl";
 import { useI18n } from "@/hooks/useI18n";
 import { BRAND_GITHUB_URL, CODEX_CLI_GITHUB_URL } from "@/lib/branding";
 import type { AppUpdateResponse, CodexCliReleaseStatus } from "@/lib/api-types";
 import { isNewerReleaseVersion } from "@/lib/release-version";
 import type { PiAgentReleaseStatus } from "@/lib/pi-update";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 
 export interface NewSessionBrandHeaderProps {
   isMobile?: boolean;
@@ -15,6 +17,7 @@ export interface NewSessionBrandHeaderProps {
   appVersion?: string;
   piVersion?: string;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   /** Injected status is useful when the caller already owns a Codex status snapshot. */
   codexStatus?: CodexCliReleaseStatus | null;
 }
@@ -115,12 +118,27 @@ export function NewSessionBrandHeader({
   appVersion = process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
   piVersion = process.env.NEXT_PUBLIC_PI_VERSION ?? "0.0.0",
   executionEngine = "pi",
+  connectionId,
   codexStatus,
 }: NewSessionBrandHeaderProps) {
   const { t } = useI18n();
   const [piRelease, setPiRelease] = useState<PiAgentReleaseStatus | null>(null);
+  const [piUpdateEnabled, setPiUpdateEnabled] = useState(true);
   const [fetchedCodexStatus, setFetchedCodexStatus] = useState<CodexCliReleaseStatus | null>(null);
-  const activeCodexStatus = codexStatus !== undefined ? codexStatus : fetchedCodexStatus;
+  const [fetchedConnectionId, setFetchedConnectionId] = useState<string | null | undefined>(undefined);
+  const refreshCodexStatusRef = useRef<(() => void) | null>(null);
+  const activeCodexStatus = codexStatus !== undefined ? codexStatus : fetchedConnectionId === connectionId ? fetchedCodexStatus : null;
+
+  useEffect(() => {
+    const update = () => setPiUpdateEnabled(isEnhancementPluginEnabled("pi-agent-update-notice"));
+    update();
+    window.addEventListener("pi:agent-update-preferences-change", update);
+    window.addEventListener("storage", update);
+    return () => {
+      window.removeEventListener("pi:agent-update-preferences-change", update);
+      window.removeEventListener("storage", update);
+    };
+  }, []);
 
   useEffect(() => {
     if (executionEngine !== "pi") return;
@@ -143,6 +161,11 @@ export function NewSessionBrandHeader({
 
   useEffect(() => {
     if (executionEngine !== "codex") return;
+    if (connectionId === null) {
+      setFetchedCodexStatus(null);
+      setFetchedConnectionId(null);
+      return;
+    }
     if (codexStatus !== undefined) {
       setFetchedCodexStatus(null);
       return;
@@ -152,20 +175,22 @@ export function NewSessionBrandHeader({
     let active = true;
     let inFlight = false;
     setFetchedCodexStatus(null);
+    setFetchedConnectionId(connectionId);
+    const query = connectionId === undefined ? "" : `connectionId=${encodeURIComponent(connectionId)}`;
     const refreshCodexStatus = async () => {
       if (!active || document.visibilityState === "hidden" || inFlight) return;
       inFlight = true;
       try {
         let roundFreshLocal: CodexCliReleaseStatus | null = null;
         try {
-          const localResponse = await fetch("/api/codex-update?localOnly=1", { signal: controller.signal });
+          const localResponse = await fetch(`/api/codex-update?localOnly=1${query ? `&${query}` : ""}`, { signal: controller.signal });
           if (localResponse.ok) {
             const localResult = (await localResponse.json()) as CodexCliReleaseStatus;
             const isLocalValid =
-              (Boolean(localResult.installedVersion) ||
+              (localResult.runtimeKind === "windows-desktop" || Boolean(localResult.installedVersion) ||
                 localResult.runtimeStatus === "running" ||
                 localResult.runtimeStatus === "stopped") &&
-              !localResult.versionError;
+              (!localResult.versionError || (localResult.runtimeStatus === "running" && Boolean(localResult.runningVersion)));
             if (isLocalValid) {
               roundFreshLocal = localResult;
               if (active) {
@@ -173,12 +198,18 @@ export function NewSessionBrandHeader({
                   if (!prev) return localResult;
                   return {
                     ...prev,
+                    runtimeKind: localResult.runtimeKind,
                     installedVersion: localResult.installedVersion,
                     currentVersion: localResult.currentVersion,
                     runningVersion: localResult.runningVersion,
+                    runningVersionSource: localResult.runningVersionSource,
                     runtimeStatus: localResult.runtimeStatus,
                     activationState: localResult.activationState,
                     activationMessage: localResult.activationMessage,
+                    canUpgrade: localResult.canUpgrade,
+                    upgradeState: localResult.upgradeState,
+                    upgradeMessage: localResult.upgradeMessage,
+                    upgradeTargetVersion: localResult.upgradeTargetVersion,
                     versionError: undefined,
                   };
                 });
@@ -192,16 +223,16 @@ export function NewSessionBrandHeader({
         if (!active) return;
 
         try {
-          const response = await fetch("/api/codex-update", { signal: controller.signal });
+          const response = await fetch(`/api/codex-update${query ? `?${query}` : ""}`, { signal: controller.signal });
           if (!response.ok) throw new Error(`Codex update status request failed (${response.status})`);
           const result = (await response.json()) as CodexCliReleaseStatus;
           if (!active) return;
 
           const isResultLocalValid =
-            (Boolean(result.installedVersion) ||
+            (result.runtimeKind === "windows-desktop" || Boolean(result.installedVersion) ||
               result.runtimeStatus === "running" ||
               result.runtimeStatus === "stopped") &&
-            !result.versionError;
+              (!result.versionError || (result.runtimeStatus === "running" && Boolean(result.runningVersion)));
 
           setFetchedCodexStatus((prev) => {
             // 场景 1：full 响应包含有效的本地状态（最新 fresh）
@@ -215,9 +246,10 @@ export function NewSessionBrandHeader({
             // 场景 2：full 响应的本地状态无效（例如 connector read 失败，versionError，installed: null, runtime: unknown）
             // 但是本轮快路由刚读到了 valid 快照 roundFreshLocal：绝不得擦除刚读到的 valid 快照！
             if (roundFreshLocal) {
-              const installed = roundFreshLocal.installedVersion;
+              const comparable = roundFreshLocal.installedVersion
+                ?? (roundFreshLocal.runtimeStatus === "running" ? roundFreshLocal.runningVersion : null);
               const latest = result.latestVersion;
-              const updateAvailable = Boolean(installed && latest && isNewerReleaseVersion(latest, installed));
+              const updateAvailable = Boolean(comparable && latest && isNewerReleaseVersion(latest, comparable));
               return {
                 ...roundFreshLocal,
                 latestVersion: latest,
@@ -319,19 +351,26 @@ export function NewSessionBrandHeader({
     const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") void refreshCodexStatus();
     };
+    refreshCodexStatusRef.current = () => { void refreshCodexStatus(); };
     document.addEventListener("visibilitychange", refreshWhenVisible);
     void refreshCodexStatus();
     return () => {
       active = false;
+      refreshCodexStatusRef.current = null;
       window.clearInterval(refreshTimer);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       controller.abort();
     };
-  }, [executionEngine, codexStatus]);
+  }, [executionEngine, codexStatus, connectionId]);
 
   const getReleaseLabel = releaseNotesLabel ?? ((version: string) => t("appUpdate.releaseNotes", { version }));
-  const isPending = codexStatus === undefined && fetchedCodexStatus === null;
+  const isPending = codexStatus === undefined && connectionId !== null && activeCodexStatus === null;
   const installedCodexVersion = activeCodexStatus?.installedVersion ?? activeCodexStatus?.currentVersion ?? null;
+  const isSelfReportedRunningOnly =
+    !installedCodexVersion &&
+    !isPending &&
+    activeCodexStatus?.runtimeStatus === "running" &&
+    Boolean(activeCodexStatus.runningVersion);
 
   return (
     <div
@@ -425,7 +464,53 @@ export function NewSessionBrandHeader({
           </a>
           <NewSessionUpdateLink label={getReleaseLabel} updateData={updateData} installedVersion={appVersion} />
           </div>
-          {executionEngine === "codex" ? (
+          {executionEngine === "codex" ? activeCodexStatus?.runtimeKind === "windows-desktop" ? (
+            <span data-pi-element="codex-desktop-managed" title="版本与运行由 Codex 桌面应用管理" style={{ fontSize: 11, color: "var(--text-muted)" }}>Codex 桌面托管</span>
+          ) : isSelfReportedRunningOnly && activeCodexStatus?.runningVersion ? (
+            <>
+              <div data-pi-element="codex-cli-running-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+                <a
+                  href={CODEX_CLI_GITHUB_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-pi-element="codex-cli-running-version"
+                  title={`运行端 Codex CLI v${activeCodexStatus.runningVersion}；打开 OpenAI Codex CLI GitHub 仓库 (${CODEX_CLI_GITHUB_URL})`}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 1, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
+                  onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
+                  onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
+                >
+                  {activeCodexStatus.runningVersionSource === "server-initialize" ? "运行端自报" : "连接端报告运行中"} <span style={{ color: "var(--text)" }}>v{activeCodexStatus.runningVersion}</span>
+                </a>
+                {activeCodexStatus.updateError ? (
+                  <span data-pi-element="codex-cli-update-unavailable" style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", minWidth: 0, maxWidth: 96, overflow: "hidden", textOverflow: "ellipsis", flexShrink: 1 }}>更新检查暂不可用</span>
+                ) : activeCodexStatus.updateAvailable && activeCodexStatus.latestVersion && activeCodexStatus.releaseUrl ? (
+                  <NewSessionUpdateLink
+                    label={getReleaseLabel}
+                    updateData={{
+                      currentVersion: activeCodexStatus.runningVersion,
+                      latestVersion: activeCodexStatus.latestVersion,
+                      updateAvailable: true,
+                      releaseUrl: activeCodexStatus.releaseUrl,
+                    }}
+                    installedVersion={activeCodexStatus.runningVersion}
+                  />
+                ) : null}
+                <CodexUpgradeControl
+                  variant="compact"
+                  connectionId={connectionId}
+                  status={activeCodexStatus}
+                  onStatusUpdate={(next) => setFetchedCodexStatus(next)}
+                  onRefreshFull={() => refreshCodexStatusRef.current?.()}
+                />
+              </div>
+              {activeCodexStatus && ["waiting_for_idle", "switching", "error"].includes(activeCodexStatus.activationState ?? "") ? (
+                <span data-pi-element="codex-cli-activation" style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                  {activeCodexStatus.activationState === "waiting_for_idle" ? "待任务空闲后切换"
+                    : activeCodexStatus.activationState === "switching" ? "正在切换运行版本" : "切换待确认，后台将重试"}
+                </span>
+              ) : null}
+            </>
+          ) : (
             <>
               <div data-pi-element="codex-cli-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
                 <a
@@ -434,11 +519,11 @@ export function NewSessionBrandHeader({
                   rel="noopener noreferrer"
                   data-pi-element="codex-cli-version"
                   title={`打开 OpenAI Codex CLI GitHub 仓库 (${CODEX_CLI_GITHUB_URL})`}
-                  style={{ display: "inline-flex", minWidth: 0, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 1, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 1, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
                   onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
                   onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
                 >
-                  CLI 已安装 <span style={{ color: "var(--text)" }}>{
+                  连接端 CLI 已安装 <span style={{ color: "var(--text)" }}>{
                     installedCodexVersion
                       ? (activeCodexStatus?.versionError ? `v${installedCodexVersion}（上次读取）` : `v${installedCodexVersion}`)
                       : isPending
@@ -460,6 +545,13 @@ export function NewSessionBrandHeader({
                     installedVersion={installedCodexVersion}
                   />
                 ) : null}
+                <CodexUpgradeControl
+                  variant="compact"
+                  connectionId={connectionId}
+                  status={activeCodexStatus}
+                  onStatusUpdate={(next) => setFetchedCodexStatus(next)}
+                  onRefreshFull={() => refreshCodexStatusRef.current?.()}
+                />
               </div>
               <div data-pi-element="codex-cli-running-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", minWidth: 0, maxWidth: "100%" }}>
                 <span data-pi-element="codex-cli-running-version" style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -467,8 +559,8 @@ export function NewSessionBrandHeader({
                     ? "正在读取"
                     : activeCodexStatus?.runtimeStatus === "stopped"
                       ? "未运行"
-                      : activeCodexStatus?.runtimeStatus === "running" && activeCodexStatus.runningVersion && !activeCodexStatus?.versionError
-                        ? `运行中 v${activeCodexStatus.runningVersion}`
+                      : activeCodexStatus?.runtimeStatus === "running" && activeCodexStatus.runningVersion
+                        ? `${activeCodexStatus.runningVersionSource === "server-initialize" ? "运行端自报" : "连接端报告运行中"} v${activeCodexStatus.runningVersion}`
                         : installedCodexVersion && activeCodexStatus?.versionError
                           ? "状态读取失败"
                           : "运行状态暂不可用"}
@@ -496,7 +588,7 @@ export function NewSessionBrandHeader({
             >
               pi <span style={{ color: "var(--text)" }}>v{piVersion}</span>
             </a>
-            {piRelease?.latestVersion && piRelease.releaseUrl && isNewerReleaseVersion(piRelease.latestVersion, piVersion) ? (
+            {piUpdateEnabled && piRelease?.latestVersion && piRelease.releaseUrl && isNewerReleaseVersion(piRelease.latestVersion, piVersion) ? (
               <a
                 href={piRelease.releaseUrl}
                 target="_blank"

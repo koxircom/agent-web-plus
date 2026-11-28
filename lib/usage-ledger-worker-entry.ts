@@ -2,7 +2,6 @@ import { parentPort } from "node:worker_threads";
 import { getUsageLedger, refreshUsageLedger, type UsageLedgerMode } from "./usage-ledger-service";
 import { readUsageByEngine } from "./usage-ledger-engines";
 import { getUsagePricing } from "./usage-pricing";
-import { gzipSync } from "node:zlib";
 
 if (!parentPort) throw new Error("Usage ledger worker requires a parent port");
 const port = parentPort;
@@ -21,8 +20,7 @@ port.on("message", (message: { id: number; refresh: boolean }) => {
       try { pricing = await getUsagePricing(); }
       catch { console.warn("[usage-ledger] Pricing snapshot unavailable"); }
       const body = new TextEncoder().encode(JSON.stringify(pricing ? { ...result.ledger, pricing } : result.ledger));
-      const compressed = new Uint8Array(gzipSync(body));
-      port.postMessage({ id: message.id, mode, body, compressed, status: 200 }, [body.buffer, compressed.buffer]);
+      port.postMessage({ id: message.id, mode, body, status: 200 }, [body.buffer]);
     } catch (error) {
       const markedMode = (error as { mode?: unknown } | null)?.mode;
       if (markedMode === "legacy-central" || markedMode === "native-local") mode = markedMode;

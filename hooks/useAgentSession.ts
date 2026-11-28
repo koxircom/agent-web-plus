@@ -1,8 +1,15 @@
 "use client";
+import { deliveryObservationKey, sameRetainedOriginal, matchesClientPromptAttempt } from "@/lib/codex-persisted-delivery";
+import { reconcileObservedPromptSubmission } from "@/lib/prompt-observer-reconciliation";
+import { selectQueueRetainedSubmissions } from "@/lib/prompt-observation";
+import { nativeThinkingSettingsReady } from "@/lib/native-thinking-readiness";
+import { takeMemoryComposerRecovery } from "@/lib/agent-client";
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
 import { createAgentEventBatchSource } from "@/lib/native-event-batch-client";
 import { noticeRecoveryFromError, readNoticeRecovery, type NoticeRecovery } from "@/lib/notice-recovery";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
+import { acceptTaskTiming, observeTaskStart, settleTaskTiming, type NativeTaskClock } from "@/lib/native-task-clock";
+import { initializeNativeComposerModeStore, parseComposerModeStatus } from "@/lib/native-composer-mode-store";
 
 import type {SessionUsageSnapshot} from "@/lib/session-usage";
 import { useState, useCallback, useRef, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useSyncExternalStore } from "react";
@@ -25,13 +32,14 @@ import { normalizeToolCalls } from "@/lib/normalize";
 import {
   checkExtensionUiState,
   deliverExtensionUiInput,
-  handoffUnsubmittedPrompt,
   isPromptRejectedError,
+  AgentCommandError,
   readPromptReceipt,
   isPromptSubmissionDispatching,
+  isStreamingPromptDispatchingForSession,
   sendAgentCommand,
 } from "@/lib/agent-client";
-import { getPendingPromptSubmissions, markPromptSubmissionsRecalled, reconcilePromptSubmission, mergeServerPromptSubmissions, getServerPendingPromptSubmissions, subscribePendingPromptSubmissions, releasePromptSubmission, type PendingPromptSubmission, type PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
+import { certifyDeliveredPromptCapacity, reconcileDurableHandoff, getPendingPromptSubmissions, confirmPromptRecoveryStored, markPromptSubmissionsRecalled, reconcilePromptSubmission, mergeServerPromptSubmissions, getServerPendingPromptSubmissions, subscribePendingPromptSubmissions, releasePromptSubmission, needsPromptRecovery, recordObservedPiUserEntry, type PendingPromptSubmission, type PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import {
   clearSessionViewCache,
   deleteSessionViewSnapshot,
@@ -52,12 +60,16 @@ import {
   preserveLoadedHistoryPrefix,
   viewMatchesBaseline,
 } from "@/lib/session-sync-client";
-import { fetchHistoryPageContext } from "@/lib/session-history-page-client";
-import { isSessionResidentFresh, markSessionResidentFresh, waitForSessionPreload } from "@/lib/session-preload";
+import { fetchHistoryPageContext, HistoryPageHttpError } from "@/lib/session-history-page-client";
+import { NATIVE_HISTORY_HEADER, selectUnloadedHistoryPage } from "@/lib/history-page-merge";
+import { claimCodexDiskReloadNotice, CODEX_DISK_RELOAD_NOTICE_EVENT, isSessionResidentFresh, markSessionResidentFresh, takePendingCodexDiskReloadNotices, cancelBackgroundSessionPreload, type CodexDiskReloadNotice } from "@/lib/session-preload";
 import { clampModelThinkingLevel } from "@/lib/model-thinking-level";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { THINKING_PERSISTENCE_EVENT, THINKING_PERSISTENCE_KEY, parsePersistedThinkingLevel, thinkingRestoreDecision } from "@/lib/thinking-persistence";
 import { getNewSessionModelPreference, hasNewSessionModelPreference, setNewSessionModelPreference } from "@/lib/new-session-model-preference";
 import { readSessionWireDisk } from "@/lib/session-sync-storage";
-import { clearDraft, rekeyDraft, restoreDraftSubmission } from "@/lib/draft-store";
+import { createSessionLoadDeadline, SESSION_LOAD_TIMEOUT_ERROR, SESSION_LOAD_CHANGING_ERROR } from "@/lib/session-load-deadline";
+import { clearDraft, rekeyDraft, restoreDraftSubmission, type ChatDraftFile, type ComposerFileRecovery } from "@/lib/draft-store";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
 import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
 import type { SessionStatsInfo } from "@/lib/pi-types";
@@ -99,9 +111,13 @@ import { recallSessionQueue, restoreRecalledPrompts, type RecalledPromptRestorat
 import { pendingSessionInfo } from "@/lib/session-catalog-client";
 import { admitNativeNotification, isNativeNotificationEnabled, NATIVE_NOTIFICATION_POLICY_CHANGE_EVENT } from "@/lib/native-notifications";
 
+const NATIVE_STATE_HEADERS = { "X-Pi-Native-State": "1" };
+
 export interface SessionData {
   sessionId: string;
   promptEntryIds?: Record<string, string>;
+  promptEntryAttempts?: Record<string, string>;
+  observedPromptEntryIds?: Record<string, string>;
   filePath: string;
   totalActiveMs: number;
   tree: SessionTreeNode[];
@@ -151,6 +167,7 @@ type AgentStateResponse = {
   isPromptRunning?: boolean;
   isBashRunning?: boolean;
   isCompacting?: boolean;
+  taskTiming?: unknown;
   autoCompactionEnabled?: boolean;
   extensionStatuses?: ExtensionStatusItem[];
   extensionWidgets?: ExtensionWidgetItem[];
@@ -162,12 +179,18 @@ export interface QueuedMessages {
   followUp: string[];
   deliveryStates?: { status: string; error?: string }[];
   requestIds?: { steering: (string | null)[]; followUp: (string | null)[] };
+  queueTokens?: { steering: (string | null)[]; followUp: (string | null)[] };
 }
 
 function normalizeQueuedMessages(q?: Partial<QueuedMessages> | null): QueuedMessages {
+  const tokens = q?.queueTokens;
+  const validTokens = tokens && Array.isArray(tokens.steering) && Array.isArray(tokens.followUp)
+    && tokens.steering.every(value => value === null || typeof value === "string")
+    && tokens.followUp.every(value => value === null || typeof value === "string");
   return { steering: q?.steering ?? [], followUp: q?.followUp ?? [],
     ...(q?.deliveryStates ? { deliveryStates: q.deliveryStates } : {}),
-    ...(q?.requestIds ? { requestIds: q.requestIds } : {}) };
+    ...(q?.requestIds ? { requestIds: q.requestIds } : {}),
+    ...(validTokens ? { queueTokens: tokens } : {}) };
 }
 
 function filterConsumedQueueRequests(q: QueuedMessages, consumedRequestIds: ReadonlySet<string>): QueuedMessages {
@@ -187,6 +210,10 @@ function filterConsumedQueueRequests(q: QueuedMessages, consumedRequestIds: Read
     steering: steering.messages,
     followUp: followUp.messages,
     requestIds: { steering: steering.requestIds, followUp: followUp.requestIds },
+    ...(q.queueTokens ? { queueTokens: {
+      steering: steering.indices.map(index => q.queueTokens!.steering[index] ?? null),
+      followUp: followUp.indices.map(index => q.queueTokens!.followUp[index - q.steering.length] ?? null),
+    } } : {}),
     ...(deliveryStatesAligned ? { deliveryStates: q.deliveryStates!.filter((_, index) => keptIndexes.has(index)) } : {}),
   };
 }
@@ -221,6 +248,7 @@ type NoticeAction =
 export type AgentPhase =
   | { kind: "stopping" }
   | { kind: "waiting_model" }
+  | { kind: "waiting_followup" }
   | { kind: "running_command" }
   | { kind: "running_tools"; tools: { id: string; name: string; progress?: string }[] }
   | null;
@@ -250,6 +278,7 @@ export type BuiltinSlashCommandResult =
 
 export interface UseAgentSessionOptions {
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
   session: SessionInfo | null;
   sessionRunning?: boolean;
   newSessionCwd: string | null;
@@ -264,10 +293,6 @@ export interface UseAgentSessionOptions {
   sessionRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => void;
-  onSystemPromptChange?: (prompt: string | null) => void;
-  onSystemToolsChange?: (tools: ToolEntry[] | null) => void;
-  /** Registers an action that lazily starts the session and loads its prompt and tools. */
-  onSystemInfoLoaderChange?: (loader: (() => Promise<void>) | null) => void;
   onSessionStatsPanelOpen?: () => void;
   /** Opens Settings on a section; a bare `/mcp` the built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
@@ -384,7 +409,9 @@ export interface ChatInputHandle {
   prependText: (text: string) => void;
   addImages: (files: File[]) => void;
   rekeyDraft: (previousKey: string, nextKey: string) => void;
-  restoreSubmission: (text: string, images?: Array<{ data: string; mimeType: string }>, targetDraftKey?: string) => void;
+  migrateDraft: (previousKey: string, nextKey: string) => Promise<boolean>;
+  restoreSubmission: (text: string, images?: Array<{ data: string; mimeType: string }>, targetDraftKey?: string, files?: ChatDraftFile[]) => void;
+  restoreIdentified: (key: string, identity: import("@/lib/draft-recovery-transaction").RecoveryIdentity, draft: import("@/lib/draft-store").ChatDraft) => Promise<boolean>;
 }
 
 export interface AttachedImage {
@@ -442,16 +469,19 @@ function getResidentSessionData(sessionId: string): SessionData | null {
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked,
-    modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
+    modelsRefreshKey, onBranchDataChange, onSessionStatsPanelOpen,
     onOpenSettings,
   } = opts;
   const executionEngine = resolveExecutionEngine(opts.executionEngine, "pi", session?.id);
+  const connectionId = opts.connectionId;
 
   const isNew = session === null && newSessionCwd !== null;
+  const modelCatalogScope = JSON.stringify([executionEngine, connectionId ?? null, isNew, newSessionCwd, session?.cwd ?? null, session?.id ?? null]);
 
   const [data, setData] = useState<SessionData | null>(() => session ? getResidentSessionData(session.id) : null);
   const [loading, setLoading] = useState(!isNew && !data);
   const [error, setError] = useState<string | null>(null);
+  const [historyPageNotice, setHistoryPageNotice] = useState<{sessionId:string; generation:number; leafId:string|null; before:string|null; message:string} | null>(null);
   const [historySyncing, setHistorySyncing] = useState(false);
   const historySyncOwnerRef = useRef<object | null>(null);
   const [activeLeafId, setActiveLeafId] = useState<string | null>(data?.leafId ?? null);
@@ -462,12 +492,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [hasEarlierMessages, setHasEarlierMessages] = useState(data?.context.hasMore ?? false);
   const [streamState, dispatch] = useReducer(streamReducer, INITIAL_STREAMING_STATE);
   const [agentRunning, setAgentRunning] = useState(false);
+  const [nativeTaskClock, setNativeTaskClock] = useState<NativeTaskClock | null>(null);
+  const nativeTaskClockRef = useRef<NativeTaskClock | null>(null);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<{ command: string; excludeFromContext: boolean } | null>(null);
   const [modelNames, setModelNames] = useState<Record<string, string>>({});
   const [modelList, setModelList] = useState<ModelEntry[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
+  const [thinkingPersistenceEnabled, setThinkingPersistenceEnabled] = useState(false);
+  const lastThinkingRestoreRef = useRef<string | null>(null);
   const [modelScopeWarnings, setModelScopeWarnings] = useState<string[]>([]);
   const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, string[]>>({});
   const [modelThinkingLevelMaps, setModelThinkingLevelMaps] = useState<Record<string, Record<string, string | null>>>({});
@@ -480,9 +514,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [newSessionDefaultThinkingLevel, setNewSessionDefaultThinkingLevel] = useState<ConcreteThinkingLevel | null>(null);
   const [currentThinkingOverride, setCurrentThinkingOverride] = useState<ConcreteThinkingLevel | null>(null);
   const [liveThinkingLevel, setLiveThinkingLevel] = useState<ConcreteThinkingLevel | null>(null);
+  const settingsEventRevisionRef = useRef(0);
   const [retryInfo, setRetryInfo] = useState<{ attempt: number; maxAttempts: number; errorMessage?: string } | null>(null);
   const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
-  const [systemPrompt, setSystemPrompt] = useState<string | null>(null);
+  const [contextUsageUnavailable, setContextUsageUnavailable] = useState<{
+    sessionId: string;
+    engine: "pi" | "codex";
+    reason: string;
+  } | null>(null);
   const [forkingEntryId, setForkingEntryId] = useState<string | null>(null);
   const [currentModelOverride, setCurrentModelOverride] = useState<{ sid: string; provider: string; modelId: string } | null>(null);
   const currentModelOverrideRef = useRef(currentModelOverride);
@@ -497,12 +536,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(null);
   const [stopRequested, setStopRequested] = useState(false);
+  const stopRequestedRef = useRef(false);
   const preparationRef = useRef<AbortController | null>(null);
   const stopInFlightRef = useRef<Promise<void> | null>(null);
   const forkInFlightRef = useRef(false);
-  useEffect(() => { setStopRequested(false); }, [session?.id]);
+  useEffect(() => { stopRequestedRef.current = false; setStopRequested(false); }, [session?.id]);
   useEffect(() => {
-    if (!agentRunning && !bashRunning) setStopRequested(false);
+    if (!agentRunning && !bashRunning) { stopRequestedRef.current = false; setStopRequested(false); }
   }, [agentRunning, bashRunning]);
   const [promptAnchorActive, setPromptAnchorActive] = useState(false);
   const [promptScrollRevision, setPromptScrollRevision] = useState(0);
@@ -515,22 +555,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [hiddenExtensionRequests, setHiddenExtensionRequests] = useState<Set<string>>(() => new Set());
   const [extensionCustomUis, setExtensionCustomUis] = useState<ExtensionUiCustomRequest[]>([]);
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
-  const composerStatusOwner = useRef(session?.id);
-  useEffect(() => {
-    if (composerStatusOwner.current !== session?.id) {
-      composerStatusOwner.current = session?.id;
-      return; // Do not project the previous session's status into the new owner.
-    }
-    if (!session?.id) return;
-    const status = extensionStatuses.find(item => item.key === "composer-modes");
-    if (!status) return;
-    try {
-      const state: unknown = JSON.parse(status.text);
-      const bridge = (window as Window & { __PI_ENH_COMMIT_COMPOSER_MODE_STATE__?: (id: string, state: unknown) => void })
-        .__PI_ENH_COMMIT_COMPOSER_MODE_STATE__;
-      bridge?.(session.id, state);
-    } catch { /* Invalid extension status never overrides the last confirmed mode. */ }
-  }, [session?.id, extensionStatuses]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
   const [queuedMessages, setQueuedMessagesState] = useState<QueuedMessages>(() =>
     session && isSessionMemoryCacheEnabled()
@@ -555,7 +579,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const normalized = normalizeQueuedMessages(value);
     const sid = sessionIdRef.current;
     const consumed = consumedPromptQueueRequestsRef.current;
-    const next = sid && consumed.sessionId === sid
+    // Codex native queue allows repeated client request IDs. A user receipt
+    // cannot identify which independently queued native item was consumed.
+    const next = sid && !sid.startsWith("codex:") && consumed.sessionId === sid
       ? filterConsumedQueueRequests(normalized, consumed.ids)
       : normalized;
     setQueueSyncStatus("ready");
@@ -564,7 +590,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       && next.steering.every((text, i) => text === previous.steering[i])
       && next.followUp.every((text, i) => text === previous.followUp[i])
       && JSON.stringify(next.deliveryStates) === JSON.stringify(previous.deliveryStates)
-      && JSON.stringify(next.requestIds) === JSON.stringify(previous.requestIds)) return;
+      && JSON.stringify(next.requestIds) === JSON.stringify(previous.requestIds)
+      && JSON.stringify(next.queueTokens) === JSON.stringify(previous.queueTokens)) return;
     queuedMessagesRef.current = next;
     setQueuedMessagesState(next);
     const resident = sid && isSessionMemoryCacheEnabled() ? getSessionViewSnapshot(sid, false) : null;
@@ -583,9 +610,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [setQueuedMessages]);
   // IndexedDB enumerates by primary key, not queue order. Use admission time
   // for recall/restoration regardless of whether disk or the server wins hydration.
+  const currentPromptSessionId = session?.id ?? sessionIdRef.current ?? undefined;
+  // Exact persisted-user evidence affects presentation only; never delete the
+  // original backup or infer delivery from matching message text.
+  const mountTimeRef = useRef(Date.now());
+  const [persistedDeliveries, setPersistedDeliveries] = useState<Map<string, PendingPromptSubmission>>(() => new Map());
+  const persistedDeliveriesRef = useRef(persistedDeliveries);
+  persistedDeliveriesRef.current = persistedDeliveries;
+  const [initialCheckSettledKeys, setInitialCheckSettledKeys] = useState<Set<string>>(() => new Set());
   const unconfirmedSubmissions = useMemo(() => pendingSubmissions
-    .filter((row) => row.sessionId === (session?.id ?? sessionIdRef.current))
-    .sort((a, b) => a.createdAt - b.createdAt), [pendingSubmissions, session?.id]);
+    .filter((row) => row.sessionId === currentPromptSessionId && !sameRetainedOriginal(persistedDeliveries.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true))
+    .sort((a, b) => a.createdAt - b.createdAt), [pendingSubmissions, currentPromptSessionId, persistedDeliveries]);
+  const queueRetainedSubmissions = useMemo(
+    () => selectQueueRetainedSubmissions(unconfirmedSubmissions, mountTimeRef.current, initialCheckSettledKeys, deliveryObservationKey),
+    [unconfirmedSubmissions, initialCheckSettledKeys],
+  );
+  const recoverableSubmissions = useMemo(() => pendingSubmissions
+    .filter((row) => needsPromptRecovery(row) && !sameRetainedOriginal(persistedDeliveries.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true))
+    .sort((a, b) => a.createdAt - b.createdAt), [pendingSubmissions, persistedDeliveries]);
   const sessionPropIdRef = useRef<string | null>(session?.id ?? null);
   // False while the session carries no tool selection of its own, so its loadout
   // follows settings.json defaultTools and the picker must say so rather than
@@ -611,6 +653,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const ensuringNewSessionRef = useRef<Promise<string | null> | null>(null);
   const creationRequestIdRef = useRef<string | null>(null);
+  const settingsAdmissionScope = session?.id ? `session:${session.id}` : JSON.stringify([
+    "draft", executionEngine, connectionId ?? "legacy", newSessionDraftKey ?? newSessionCwd,
+  ]);
+  const settingsAdmissionRef = useRef({ scope: settingsAdmissionScope, previousScope: null as string | null, generation: 0 });
+  if (settingsAdmissionRef.current.scope !== settingsAdmissionScope) {
+    settingsAdmissionRef.current = { scope: settingsAdmissionScope,
+      previousScope: settingsAdmissionRef.current.scope, generation: settingsAdmissionRef.current.generation + 1 };
+  }
+
   // The command list as last loaded, and the get_commands request under way, if
   // any. A bare /mcp reads them to tell whose /mcp it is (handleBuiltinSlashCommand).
   // The generation moves on with every request and every clear, and only a request
@@ -622,6 +673,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const newSessionPromotedRef = useRef(false);
   const newSessionModelOverrideRef = useRef<SelectedModel | null>(null);
   const modelCatalogReadyRef = useRef(false);
+  const modelCatalogScopeRef = useRef<string | null>(null);
   const thinkingLevelOverrideRef = useRef<ConcreteThinkingLevel | null>(null);
   const thinkingLevelPinsRef = useRef<Record<string, string>>({});
   const defaultThinkingLevelRef = useRef<ConcreteThinkingLevel | null>(null);
@@ -633,6 +685,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const sessionHookMountedRef = useRef(true);
   // In-flight session reads, keyed by session id (or force:<id> for fresh reads).
   const loadFlightsRef = useRef(new Map<string, Promise<unknown>>());
+  const loadFlightSignalsRef = useRef(new WeakMap<Promise<unknown>, AbortSignal>());
   const latestLoadRequestRef = useRef<object | null>(null);
   const historyRecoveryTimerRef = useRef<{ id: ReturnType<typeof setTimeout>; sid: string } | null>(null);
   const historyRecoveryPendingDirtySidRef = useRef<string | null>(null);
@@ -645,6 +698,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const historyCursorRef = useRef<string | null>(null);
   const hasEarlierMessagesRef = useRef(false);
   const pageHiddenRef = useRef(false);
+  const historyNoticeViewRef = useRef({sid: session?.id ?? null, leaf: activeLeafId, generation: 0});
+  if (historyNoticeViewRef.current.sid !== (session?.id ?? null) || historyNoticeViewRef.current.leaf !== activeLeafId) {
+    historyNoticeViewRef.current = {sid: session?.id ?? null, leaf: activeLeafId, generation: historyNoticeViewRef.current.generation + 1};
+  }
 
   sessionPropIdRef.current = session?.id ?? null;
   dataRef.current = data;
@@ -657,7 +714,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   if (!eventConnectionRef.current) {
     eventConnectionRef.current = new AgentEventConnection({
       createSource: (sid) => createAgentEventBatchSource(sid),
-      onEvent: (event) => handleAgentEventRef.current?.(event as AgentEvent),
+      onEvent: (event, sid) => {
+        if (sessionIdRef.current === sid) handleAgentEventRef.current?.(event as AgentEvent);
+      },
       shouldMaintain: (sid) => (
         sessionHookMountedRef.current
         && sessionIdRef.current === sid
@@ -721,6 +780,23 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   };
   const composerDraftKey = session?.id ?? newSessionDraftKey ?? undefined;
 
+  const recordNativeTaskTiming = useCallback((sid: string, timing: unknown, confirmedRunning = false) => {
+    if (sessionIdRef.current !== sid || (sessionPropIdRef.current && sessionPropIdRef.current !== sid)) return;
+    const next = acceptTaskTiming(nativeTaskClockRef.current, sid, timing, { confirmedRunning });
+    if (next !== nativeTaskClockRef.current) {
+      nativeTaskClockRef.current = next;
+      setNativeTaskClock(next);
+    }
+  }, []);
+  const observeNativeTaskStart = useCallback((sid: string, taskId?: string) => {
+    if (sessionIdRef.current !== sid || (sessionPropIdRef.current && sessionPropIdRef.current !== sid)) return;
+    const next = observeTaskStart(nativeTaskClockRef.current, sid, Date.now(), taskId);
+    if (next !== nativeTaskClockRef.current) {
+      nativeTaskClockRef.current = next;
+      setNativeTaskClock(next);
+    }
+  }, []);
+
   const syncLiveModel = useCallback((state?: AgentStateResponse, stateSid?: string) => {
     const sid = stateSid ?? sessionIdRef.current;
     if (executionEngine !== "codex") {
@@ -770,6 +846,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     text: string,
     images: Array<{ data: string; mimeType: string }> | undefined,
     targetDraftKey: string | undefined,
+    files?: ChatDraftFile[],
   ) => {
     const draftImages = images?.map(({ data, mimeType }) => ({ data, mimeType }));
     const destinationDraftKey = resolveComposerDraftKey(targetDraftKey);
@@ -780,13 +857,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     ) return;
     const input = opts.chatInputRef?.current;
     if (input) {
-      input.restoreSubmission(text, draftImages, destinationDraftKey);
+      input.restoreSubmission(text, draftImages, destinationDraftKey, files);
     } else if (destinationDraftKey) {
-      restoreDraftSubmission(destinationDraftKey, text, draftImages);
+      restoreDraftSubmission(destinationDraftKey, text, draftImages, files);
     }
   }, [newSessionDraftKey, opts.chatInputRef, resolveComposerDraftKey]);
 
   const sessionStats = useMemo(() => {
+    const currentSessionId = session?.id ?? sessionIdRef.current;
+    const contextUsageUnavailableReason = contextUsageUnavailable?.sessionId === currentSessionId
+      && contextUsageUnavailable.engine === executionEngine
+      ? contextUsageUnavailable.reason : undefined;
     const usageStats=data?.usage ? {tokens:data.usage.tokens??{input:0,output:0,cacheRead:0,cacheWrite:0,total:0},
       tokenUsageAvailable:data.usage.tokens!==null,messageCountsScope:"loaded" as const} : {};
     if (sessionStatsOverride) {
@@ -794,6 +875,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         ...sessionStatsOverride,
         ...usageStats,
         contextUsage:contextUsage??undefined,
+        contextUsageUnavailableReason:contextUsage?.tokens != null ? undefined : contextUsageUnavailableReason,
         totalActiveMs: data?.totalActiveMs,
         ...(contextUsage ? { contextUsage } : {}),
       };
@@ -808,11 +890,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       ...stats,
       ...usageStats,
       totalActiveMs: data?.totalActiveMs,
+      contextUsageUnavailableReason:contextUsage?.tokens != null ? undefined : contextUsageUnavailableReason,
       ...(contextUsage ? { contextUsage } : {}),
     } satisfies SessionStatsInfo;
-  }, [messages, sessionStatsOverride, contextUsage, data?.context.messages, data?.filePath, data?.totalActiveMs, data?.stats, data?.usage, session?.id, session?.name]);
+  }, [messages, sessionStatsOverride, contextUsage, contextUsageUnavailable, executionEngine, data?.context.messages, data?.filePath, data?.totalActiveMs, data?.stats, data?.usage, session?.id, session?.name]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; streamRetry?: boolean; streamRetryCount?: number; abortRetry?: boolean; signal?: AbortSignal; resident?: boolean }): Promise<unknown> => {
+    if (sessionIdRef.current === sid && (showLoading || options?.force)) {
+      historyNoticeViewRef.current.generation += 1;
+      setHistoryPageNotice(null);
+    }
     const syncOwner = {};
     const tracksCurrentView = sessionHookMountedRef.current && sessionIdRef.current === sid;
     if (tracksCurrentView) historySyncOwnerRef.current = syncOwner;
@@ -832,19 +919,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // reconcile) share one request unless the caller forces a fresh read.
     const syncEnabled = isSessionMemoryCacheEnabled();
     // Every new request supersedes earlier reads; only same-epoch reads may share a flight.
-    if (options?.resident && syncEnabled) await waitForSessionPreload(sid);
+    // Foreground selection must not queue behind a speculative background read.
+    // Cancel only its history GET; model runs, submissions and explicit reloads are untouched.
+    if (options?.resident && syncEnabled) cancelBackgroundSessionPreload(sid);
     if (options?.resident && (!sessionHookMountedRef.current || sessionIdRef.current !== sid)) return null;
     const reuseResident = Boolean(options?.resident && !options.force && syncEnabled && isSessionResidentFresh(sid) && getSessionWireBaseline(sid, false)?.data && !getSessionViewSnapshot(sid, false)?.livePreview);
     const previousEpoch = getSessionEpoch(sid);
     const inflight = !options?.force ? loadFlightsRef.current.get(`${sid}:${previousEpoch}:${syncEnabled}`) : undefined;
-    if (inflight) return await inflight;
+    if (inflight && !loadFlightSignalsRef.current.get(inflight)?.aborted) return await inflight;
     const requestEpoch = bumpSessionEpoch(sid);
     const readOwner = {};
     latestLoadRequestRef.current = readOwner;
     const ownsCurrentView = () => sessionHookMountedRef.current && sessionIdRef.current === sid
       && latestLoadRequestRef.current === readOwner && isSessionMemoryCacheEnabled() === syncEnabled;
     const flightKey = `${sid}:${requestEpoch}:${syncEnabled}`;
-    const isCurrentRead = () => sessionHookMountedRef.current && sessionIdRef.current === sid
+    const isCurrentRead = (readSignal?: AbortSignal) => !options?.signal?.aborted && !readSignal?.aborted
+      && sessionHookMountedRef.current && sessionIdRef.current === sid
       && isEpochFresh(sid, requestEpoch) && isSessionMemoryCacheEnabled() === syncEnabled;
     const cachedWire = syncEnabled ? getSessionWireBaseline(sid) : null;
     let wireBaseline = cachedWire?.data ? cachedWire : null;
@@ -854,11 +944,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     let willRetryAbort = false;
     let readDiagnostic: ReturnType<typeof beginConnectionAttempt> | undefined;
     let readStatus: number | undefined;
+    const deadline = createSessionLoadDeadline(options?.signal);
+    const isActiveHistoryRead = () => {
+      deadline.signal.throwIfAborted();
+      return isCurrentRead(deadline.signal);
+    };
     try {
       if (showLoading) setLoading(true);
       if (syncEnabled && !wireBaseline) {
-        const restored = await readSessionWireDisk(sid);
-        if (!isCurrentRead()) return null;
+        const restored = await deadline.waitFor(readSessionWireDisk(sid));
+        if (!isActiveHistoryRead()) return null;
         if (restored?.data) {
           wireBaseline = restored; baseRevision = restored.revision;
           setSessionWireBaseline(restored, false);
@@ -877,15 +972,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Resident cache paints immediately, but only a server response certifies freshness.
       // Other devices can commit a turn without changing this tab's known catalog.
       for (let attempt = 0; !reconciled && attempt < 2; attempt++) {
+        if (!isActiveHistoryRead()) return null;
         const url = buildSessionSyncUrl({ sessionId: sid, baseRevision, force: options?.force || Boolean(options?.resident && !reuseResident), syncEnabled, treeFormat: "summary" });
         // A newer epoch may request the same URL while an older read is still
         // pending. Bypass the browser cache so it cannot queue behind that read.
         readDiagnostic = beginConnectionAttempt({ operation: "session_read", url, sessionId: sid, engine: sid.startsWith("codex:") ? "codex" : "pi" });
-        const res = await fetch(url, { cache: "no-store", headers: readDiagnostic.headers, ...(options?.signal ? { signal: options.signal } : {}) });
+        const res = await deadline.waitFor(fetch(url, { cache: "no-store", headers: readDiagnostic.headers, signal: deadline.signal }));
         readStatus = res.status;
-        if (!isCurrentRead()) return null;
+        if (!isActiveHistoryRead()) return null;
+        // A selected session with displayed history can briefly look absent
+        // during a handoff. Retry only its read, never the submitted prompt.
+        const prior = dataRef.current;
+        const hasCurrentHistory = prior?.sessionId === sid && prior.context.messages.length > 0;
         if (res.status === 404 || res.status === 401 || res.status === 403) {
           readDiagnostic.fail(null, { status: res.status });
+          if (res.status === 404 && attempt === 0 && hasCurrentHistory) {
+            baseRevision = null;
+            continue;
+          }
           if (res.status === 404) deleteSessionViewSnapshot(sid);
           else clearSessionViewCache();
           setData(null); setActiveLeafId(null); setMessages([]); setEntryIds([]);
@@ -897,15 +1001,50 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // The server explicitly rejects a snapshot changed during its read.
         // Retry within this same owner instead of surfacing an expected write race.
         if (res.status === 409 && attempt === 0) continue;
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const payload = await res.json();
-        if (!isCurrentRead()) return null;
+        if (!res.ok) {
+          let detail: string | undefined;
+          const reader = res.body?.getReader();
+          try {
+            if (reader) {
+              const decoder = new TextDecoder();
+              let text = "", bytes = 0, done = false;
+              while (!done && bytes < 8192) {
+                const chunk = await deadline.waitFor(reader.read());
+                done = chunk.done;
+                if (chunk.value) { bytes += chunk.value.byteLength; if (bytes <= 8192) text += decoder.decode(chunk.value, { stream: true }); }
+              }
+              if (done && bytes <= 8192) {
+                const body = JSON.parse(text + decoder.decode());
+                if (typeof body?.error === "string" && body.error.trim() && body.error.length <= 240) detail = body.error.trim();
+              }
+            }
+          } catch (error) {
+            if (deadline.signal.aborted) throw error;
+          } finally {
+            if (reader) void reader.cancel().catch(() => {});
+          }
+          if (!isActiveHistoryRead()) return null;
+          throw new Error(detail || `HTTP ${res.status}`);
+        }
+        const payload = await deadline.waitFor(res.json());
+        if (!isActiveHistoryRead()) return null;
         reconciled = reconcileSyncResponse({ sessionId: sid, status: res.status, payload, wireBaseline,
           currentMessages: messagesRef.current, currentEntryIds: entryIdsRef.current });
+        if (attempt === 0 && hasCurrentHistory
+          && (reconciled.action === "delta" || reconciled.action === "reset" || reconciled.action === "legacy")
+          && reconciled.data.context.messages.length === 0) {
+          // Do not cache an empty candidate or paint it before a second read.
+          // If that read also confirms empty, allow legitimate empty branches.
+          readDiagnostic.fail(null, { status: res.status });
+          baseRevision = null;
+          reconciled = undefined;
+          continue;
+        }
         if (reconciled.action !== "invalid_delta") break;
         if (attempt === 1) throw new Error(`Session sync rejected: ${reconciled.reason}`);
         deleteSessionWireBaseline(sid); wireBaseline = null; baseRevision = null; reconciled = undefined;
       }
+      if (!isActiveHistoryRead()) return null;
       let d: SessionData;
       if (reconciled?.action === "unchanged" && wireBaseline?.data) {
         const exact = wireBaseline.data;
@@ -939,7 +1078,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         && historyCursorRef.current.split(".")[0] === d.context.oldestEntryId.split(".")[0]));
       // A history read during preparation may predate the submitted prompt.
       // Keep its local echo visible without adding it to a certified baseline.
-      bindUserHistoryIdentities(d.context.messages, d.context.entryIds, d.promptEntryIds);
+      const promptEntryIds = sid.startsWith("codex:")
+        ? Object.fromEntries(Object.entries(d.promptEntryIds ?? {}).filter(([requestId]) => {
+          const attempt = d.promptEntryAttempts?.[requestId];
+          return matchesClientPromptAttempt(sid, requestId, attempt, getPendingPromptSubmissions(), optimisticUserMessageRef.current);
+        }))
+        : d.promptEntryIds;
+      bindUserHistoryIdentities(d.context.messages, d.context.entryIds, promptEntryIds);
       const liveAssistantRun = assistantRunIdentityRef.current;
       const ownsLiveAssistantRun = liveAssistantRun && liveAssistantRun.sessionId === sid
         && liveAssistantRun.leafId === activeLeafIdRef.current
@@ -949,6 +1094,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const liveMessages = preserveLiveUserMessages(d.context.messages, messagesRef.current, sid);
       const withLiveAssistant = preserveLiveAssistantMessages(liveMessages, messagesRef.current, d.context.entryIds, ownsLiveAssistantRun);
       const displayMessages = preservePendingUserMessage(withLiveAssistant, d.context.entryIds, sid, optimisticUserMessageRef.current);
+      if (!isActiveHistoryRead()) return null;
       dataRef.current = d; messagesRef.current = displayMessages; entryIdsRef.current = d.context.entryIds;
       setData(d); setActiveLeafId(d.leafId); setMessages(displayMessages); setEntryIds(d.context.entryIds);
       setHistoryCursor(d.context.oldestEntryId ?? null); setHasEarlierMessages(Boolean(d.context.hasMore));
@@ -964,7 +1110,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       } else {
         setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
       }
-      setCurrentThinkingOverride(null); setError(null);
+      setCurrentThinkingOverride(null); setError(null); historyNoticeViewRef.current.generation += 1; setHistoryPageNotice(null);
+      if (!isActiveHistoryRead()) return null;
       if (syncEnabled && d.treeFormat === "summary") {
         setSessionViewSnapshot({ sessionId: sid, queuePreview: queuedMessagesRef.current, revision: d.snapshotRevision ?? null, livePreview: !d.snapshotRevision, ...(!d.snapshotRevision ? { data: d } : {}), messages: d.context.messages,
           entryIds: d.context.entryIds, leafId: d.leafId, oldestEntryId: d.context.oldestEntryId,
@@ -982,6 +1129,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setLiveThinkingLevel(asConcreteThinkingLevel(d.context.thinkingLevel));
       }
 
+      if (!isActiveHistoryRead()) return null;
       readDiagnostic?.success();
       messagesLoaded = true;
       if (ownsSyncPresentation()) setHistorySyncing(false);
@@ -996,35 +1144,88 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setLoading(false);
       if (!includeState) return null;
 
+      // A slow but valid history read must not consume the state query's whole
+      // budget. These are distinct read-only operations and neither aborts the agent.
+      deadline.dispose();
+      const stateDeadline = createSessionLoadDeadline(options?.signal);
       try {
         const stateRunId = promptRunIdRef.current;
         const stateRevision = agentStateRevisionRef.current;
-        const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, options?.signal ? { signal: options.signal } : undefined);
+        const composerStore = typeof window === "undefined" ? null : initializeNativeComposerModeStore(window);
+        const composerRead = composerStore?.beginRead(sid);
+        const stateRes = await stateDeadline.waitFor(fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, { signal: stateDeadline.signal, cache: "no-store", headers: NATIVE_STATE_HEADERS }));
+        stateDeadline.signal.throwIfAborted();
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
-        const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
-        if (!isCurrentRead() || promptRunIdRef.current !== stateRunId
+        const agentState = await stateDeadline.waitFor(stateRes.json()) as { running: boolean; runtimeAlive?: boolean; state?: AgentStateResponse };
+        stateDeadline.signal.throwIfAborted();
+        if (!isCurrentRead(stateDeadline.signal) || promptRunIdRef.current !== stateRunId
           || agentStateRevisionRef.current !== stateRevision) return null;
 
         const liveState = agentState.state;
+        if (agentState.running && (liveState?.isStreaming || liveState?.isPromptRunning)) {
+          recordNativeTaskTiming(sid, liveState.taskTiming, true);
+          if (nativeTaskClockRef.current?.sessionId !== sid || !nativeTaskClockRef.current.active) observeNativeTaskStart(sid);
+        }
         syncLiveModel(liveState, sid);
         if (liveState) {
-          if (liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
-          if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
-          if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
+          if (liveState.contextUsage !== undefined) {
+            setContextUsage(liveState.contextUsage ?? null);
+            if (executionEngine === "pi") {
+              setContextUsageUnavailable(liveState.contextUsage?.tokens == null
+                ? {
+                    sessionId: sid,
+                    engine: executionEngine,
+                    reason: liveState.contextUsage
+                      ? "运行态没有可用的最近模型用量记录，当前占用 Token 数未知。"
+                      : "Pi 运行态未提供上下文占用或上限，当前无法确定。",
+                  }
+                : null);
+            }
+          }
+          if (liveState.extensionStatuses !== undefined) {
+            if (composerRead) composerStore?.commitRead(composerRead, parseComposerModeStatus(liveState.extensionStatuses));
+            setExtensionStatuses(liveState.extensionStatuses ?? []);
+          }
           if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
           if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
           if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled ?? true);
         } else if (!agentState.running) {
           setQueuedMessages({ steering: [], followUp: [] });
+          if (executionEngine === "pi" && agentState.runtimeAlive === false) {
+            setContextUsage(null);
+            setContextUsageUnavailable({
+              sessionId: sid,
+              engine: executionEngine,
+              reason: "历史会话没有保存当时的上下文占用；累计 Token 是全会话总量，不能还原当时占用。下一次模型调用后才能显示实时值。",
+            });
+          }
         }
         return agentState;
       } catch (e) {
-        if (isCurrentRead()) setQueueSyncStatus(current => current === "ready" ? current : "error");
-        console.error("Failed to load agent state:", e);
+        if (isCurrentRead(stateDeadline.signal) && !stateDeadline.callerAborted()) setQueueSyncStatus(current => current === "ready" ? current : "error");
+        if (!stateDeadline.callerAborted()) {
+          if (executionEngine === "pi" && isCurrentRead(stateDeadline.signal)) {
+            setContextUsageUnavailable({
+              sessionId: sid,
+              engine: executionEngine,
+              reason: "未能读取 Pi 运行态，当前上下文占用未知。",
+            });
+          }
+          console.error("Failed to load agent state:", e);
+        }
         return null;
+      } finally {
+        stateDeadline.dispose();
       }
     } catch (e) {
-      readDiagnostic?.fail(e, { status: readStatus, cancelled: Boolean(options?.signal?.aborted) || !isCurrentRead() });
+      readDiagnostic?.fail(e, { status: readStatus, cancelled: deadline.callerAborted() || !isCurrentRead() });
+      if (deadline.timedOut()) {
+        if (isCurrentRead()) setError(SESSION_LOAD_TIMEOUT_ERROR);
+        return "error";
+      }
+      // An explicit cancellation is not a network failure or a retry request,
+      // including when its abort reason is not named AbortError.
+      if (deadline.callerAborted()) return null;
       if (isAbortError(e)) {
         const isExplicitCallerAbort = Boolean(options?.signal?.aborted);
         const canRetry = ownsCurrentView() && !options?.abortRetry && !isExplicitCallerAbort;
@@ -1045,14 +1246,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (isCurrentRead()) setError(String(e));
       return "error";
     } finally {
+      deadline.dispose();
       if (ownsCurrentView() && !messagesLoaded) {
         if (willRetryAbort) {
           if (dataRef.current) setLoading(false);
-        } else if (!isEpochFresh(sid, requestEpoch) && !options?.streamRetry) {
+        } else if (!deadline.callerAborted() && !isEpochFresh(sid, requestEpoch) && !options?.streamRetry) {
           queueMicrotask(() => {
             if (ownsCurrentView()) void loadSession(sid, true, includeState, { force: true, streamRetry: true });
           });
-        } else if (!isEpochFresh(sid, requestEpoch)) {
+        } else if (!deadline.callerAborted() && !isEpochFresh(sid, requestEpoch)) {
           const retryCount = options?.streamRetryCount ?? 0;
           const MAX_TIMER_RETRIES = 3;
           if (retryCount < MAX_TIMER_RETRIES) {
@@ -1075,9 +1277,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               clearTimeout(historyRecoveryTimerRef.current.id);
               historyRecoveryTimerRef.current = null;
             }
-            // A moving transcript is not a load failure. The existing running
-            // reconcile tick or settlement barrier resumes this dirty read.
-            if (!dataRef.current) setLoading(true);
+            // The next running reconcile or settlement can still repair this
+            // dirty read. If no cached transcript exists, expose a retry rather
+            // than leaving an unbounded loading screen when events stop.
+            if (!dataRef.current) setError(SESSION_LOAD_CHANGING_ERROR);
           }
         } else {
           setLoading(false);
@@ -1085,6 +1288,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
     }
     })();
+    if (options?.signal) loadFlightSignalsRef.current.set(flight, options.signal);
     loadFlightsRef.current.set(flightKey, flight);
     flight.finally(() => {
       if (loadFlightsRef.current.get(flightKey) === flight) loadFlightsRef.current.delete(flightKey);
@@ -1093,24 +1297,29 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       if (ownsSyncPresentation()) setHistorySyncing(false);
     }
-  }, [setToolPresetState, syncLiveModel]);
+  }, [executionEngine, observeNativeTaskStart, recordNativeTaskTiming, setToolPresetState, syncLiveModel]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
     const pageKey = before && sid.startsWith("codex:") ? `history-page:${sid}` : null;
     const precedingTailReads = pageKey ? [...loadFlightsRef.current.entries()]
       .filter(([key]) => key.startsWith(`${sid}:`)).map(([, flight]) => flight) : [];
     const flight = (async () => {
+    const viewGeneration = historyNoticeViewRef.current.generation;
+      const isOwner = () => (
+        viewGeneration === historyNoticeViewRef.current.generation
+        && sessionIdRef.current === sid
+        && (sessionPropIdRef.current === null || sessionPropIdRef.current === sid)
+        && (before ? activeLeafIdRef.current === leafId : true)
+        && !options?.signal?.aborted
+        && sessionHookMountedRef.current
+      );
+      const isCurrent = () => isOwner() && (!before || historyCursorRef.current === before);
     let contextDiagnostic: ReturnType<typeof beginConnectionAttempt> | undefined;
     let contextStatus: number | undefined;
     try {
       await Promise.allSettled(precedingTailReads);
-      const isCurrent = () => (
-        sessionIdRef.current === sid
-        && (sessionPropIdRef.current === null || sessionPropIdRef.current === sid)
-        && (before ? (activeLeafIdRef.current === leafId && historyCursorRef.current === before) : true)
-        && !options?.signal?.aborted
-        && sessionHookMountedRef.current
-      );
+      if (!isCurrent()) return;
+
 
       let contextData: { context: SessionData["context"] } | null = null;
       if (before && isSessionMemoryCacheEnabled()) {
@@ -1135,9 +1344,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (options?.tail) params.set("tail", String(options.tail));
         const url = `/api/sessions/${encodeURIComponent(sid)}/context?${params}`;
         contextDiagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId: sid, engine: sid.startsWith("codex:") ? "codex" : "pi" });
-        const res = await fetch(url, { signal: options?.signal, headers: contextDiagnostic.headers });
+        const res = await fetch(url, { signal: options?.signal, headers: { ...contextDiagnostic.headers, ...(before ? { [NATIVE_HISTORY_HEADER]: "1" } : {}) } });
         contextStatus = res.status;
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new HistoryPageHttpError(res.status);
         contextData = await res.json() as { context: SessionData["context"] };
       }
 
@@ -1146,38 +1355,48 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         || !isCurrent()
       ) return;
       const d = contextData;
+      const acceptedPage = before ? selectUnloadedHistoryPage(d.context, entryIdsRef.current, before) : d.context;
+      if (!isCurrent()) return;
+      if (before) getEnhancementWindow()?.__PI_ENH_PREPARE_HISTORY_COMMIT__?.();
+      setHistoryPageNotice(null);
       contextDiagnostic?.success();
       historyCursorRef.current = d.context.oldestEntryId ?? null;
       hasEarlierMessagesRef.current = Boolean(d.context.hasMore);
       setHistoryCursor(d.context.oldestEntryId);
       setHasEarlierMessages(d.context.hasMore);
       setData((prev) => {
-        if (!prev || prev.sessionId !== sid) return prev;
+        if (!prev || prev.sessionId !== sid || !isOwner()) return prev;
+        const page = before ? selectUnloadedHistoryPage(d.context, prev.context.entryIds ?? [], before) : d.context;
         const context = before ? {
           ...prev.context,
-          messages: [...d.context.messages, ...prev.context.messages],
-          entryIds: [...d.context.entryIds, ...prev.context.entryIds],
+          messages: [...page.messages, ...prev.context.messages],
+          entryIds: [...page.entryIds, ...prev.context.entryIds],
           oldestEntryId: d.context.oldestEntryId,
           hasMore: d.context.hasMore,
-        } : d.context;
+        } : page;
         return { ...prev, context };
       });
       if (before) {
-        // Older page: prepend so scroll position stays anchored.
-        messagesRef.current = [...d.context.messages, ...messagesRef.current];
-        entryIdsRef.current = [...d.context.entryIds, ...entryIdsRef.current];
-        setMessages((prev) => [...d.context.messages, ...prev]);
-        setEntryIds((prev) => [...d.context.entryIds, ...prev]);
+        // Only the accepted page owns these IDs; late responses have no side effects.
+        messagesRef.current = [...acceptedPage.messages, ...messagesRef.current];
+        entryIdsRef.current = [...acceptedPage.entryIds, ...entryIdsRef.current];
+        setMessages((prev) => isOwner() ? [...acceptedPage.messages, ...prev] : prev);
+        setEntryIds((prev) => isOwner() ? [...acceptedPage.entryIds, ...prev] : prev);
       } else {
         messagesRef.current = d.context.messages;
         entryIdsRef.current = d.context.entryIds ?? [];
         setMessages(d.context.messages);
         setEntryIds(d.context.entryIds ?? []);
       }
-      return d.context;
+      return acceptedPage;
     } catch (e) {
       contextDiagnostic?.fail(e, { status: contextStatus, cancelled: Boolean(options?.signal?.aborted) || sessionIdRef.current !== sid });
-      if (!options?.signal?.aborted) console.error("Failed to load context:", e);
+      if (isCurrent()) {
+        if (e instanceof HistoryPageHttpError && (e.statusCode === 400 || e.statusCode === 409)) {
+          setHistoryPageNotice({sessionId:sid,generation:viewGeneration,leafId,before:before ?? null,message:"历史记录暂时无法继续加载，当前已显示内容未被清除。请重新打开会话后再试。"});
+        }
+        console.error("Failed to load context:", e);
+      }
     }
     })();
     if (pageKey) loadFlightsRef.current.set(pageKey, flight);
@@ -1188,19 +1407,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, []);
 
   const loadTools = useCallback(async (sid: string) => {
-    if (sid.startsWith("codex:")) { onSystemToolsChange?.([]); return []; }
+    if (sid.startsWith("codex:")) return [];
     try {
       const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" });
       if (!tools || !sessionHookMountedRef.current || sessionIdRef.current !== sid) return null;
       const { getPresetFromTools } = await import("@/lib/tool-presets");
       setToolPresetState(sessionToolsPinnedRef.current ? getPresetFromTools(tools) : CONFIGURED_TOOL_PRESET);
-      onSystemToolsChange?.(tools);
       return tools;
     } catch (e) {
       console.error("Failed to load tools:", e);
       return null;
     }
-  }, [onSystemToolsChange, setToolPresetState]);
+  }, [setToolPresetState]);
 
   const promoteNewSession = useCallback((messageCount = 0, firstMessage = "(no messages)") => {
     const sid = sessionIdRef.current;
@@ -1258,6 +1476,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         body: JSON.stringify({
           cwd: newSessionCwd,
           engine: executionEngine,
+          ...(isCodex && connectionId && connectionId !== "legacy" ? { connectionId } : {}),
           type: "ensure_session",
           ...(isCodex ? { creationRequestId: creationRequestIdRef.current } : {}),
           ...(toolNames !== undefined ? { toolNames } : {}),
@@ -1312,38 +1531,35 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       ensuringNewSessionRef.current = null;
     }
-  }, [isNew, newSessionCwd, toolPreset, executionEngine]);
+  }, [isNew, newSessionCwd, toolPreset, executionEngine, connectionId]);
 
   // Only settings selected while a Codex draft is being created belong to this
   // admission barrier. Keep a rejection until the draft is remounted: a failed
   // native confirmation must never silently release the waiting first prompt.
   const updateNewCodexSettings = useCallback((command: Parameters<typeof sendAgentCommand>[1]) => {
-    if (!sessionIdRef.current && !ensuringNewSessionRef.current) return Promise.resolve(null);
+    const capturedSid = sessionIdRef.current;
+    const capturedCreation = ensuringNewSessionRef.current;
+    if (!capturedSid && !capturedCreation) return Promise.resolve(null);
+    const admission = { ...settingsAdmissionRef.current };
+    const capturedCommand = structuredClone(command);
     const previous = pendingNewSessionSettingsPromiseRef.current ?? Promise.resolve();
     const next = previous.then(async () => {
-      const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-      if (!sid) throw new Error("新会话尚未确认，已保留输入");
-      return sendAgentCommand(sid, command);
+      // Resolve only the creation admitted at enqueue time, never a later ref.
+      const sid = capturedSid ?? await capturedCreation;
+      const current = settingsAdmissionRef.current;
+      const sameScope = current.generation === admission.generation && current.scope === admission.scope;
+      const ownPromotion = Boolean(admission.scope.startsWith('["draft",') && sid
+        && current.generation === admission.generation + 1
+        && current.previousScope === admission.scope && current.scope === `session:${sid}`);
+      if (!sid || !sessionHookMountedRef.current || (!sameScope && !ownPromotion)
+        || sessionIdRef.current !== sid) {
+        throw new Error("原设置所属会话已变更，未向其他会话发送设置");
+      }
+      return sendAgentCommand(sid, capturedCommand);
     });
     pendingNewSessionSettingsPromiseRef.current = next;
     return next;
   }, []);
-
-  // Opening the System or Tools panel may initialize an otherwise dormant
-  // session. This is deliberately a non-prompt command: it creates no message
-  // or model run, but lets users inspect the exact prompt before sending one.
-  const loadSystemInfo = useCallback(async () => {
-    const sid = sessionIdRef.current ?? await ensureNewSession();
-    if (!sid) return;
-
-    const [state] = await Promise.all([
-      sendAgentCommand<AgentStateResponse>(sid, { type: "get_state" }),
-      loadTools(sid),
-    ]);
-    if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
-    syncLiveModel(state);
-    setSystemPrompt(state.systemPrompt ?? "");
-  }, [ensureNewSession, loadTools, syncLiveModel]);
 
   const replaceSlashCommands = useCallback((commands: SlashCommandInfo[]) => {
     slashCommandsRef.current = commands;
@@ -1438,6 +1654,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     sessionHookMountedRef.current = true;
     maintainEventsConnected(sid);
     return () => {
+      if (typeof window !== "undefined") initializeNativeComposerModeStore(window).invalidateReads(sid);
       if (sessionIdRef.current === sid) eventConnectionRef.current?.close();
     };
   }, [maintainEventsConnected, session?.id, data?.sessionId]);
@@ -1499,6 +1716,43 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     dispatchNotice({ type: "add", notice: item });
   }, []);
 
+  const restoreRejectedIdentity = useCallback(async (row: PendingPromptSubmission) => {
+    if (row.sessionId !== sessionIdRef.current) return false;
+    const identity = { server: window.location.origin, session: row.sessionId, request: row.requestId, operation: "rejected-to-draft-v1" };
+    if(row.composerRecoveryMemoryOnly){
+      const recovery=opts.chatInputRef?.current ? takeMemoryComposerRecovery(row.sessionId,row.requestId) : null;
+      if(recovery)opts.chatInputRef?.current?.restoreSubmission(recovery.text,row.images,row.sessionId,recovery.files);
+      addNotice({type:"warning",message:"临时文件仅在本页内存中恢复，原始提交仍保留；刷新后请先核对附件，勿重复发送。"});
+      return false;
+    }
+    const draft = { value: row.composerRecovery?.text ?? row.message, images: row.images ?? [], ...(row.composerRecovery ? {files:row.composerRecovery.files}:{}) };
+    const input = opts.chatInputRef?.current;
+    const ok = input ? await input.restoreIdentified(row.sessionId, identity, draft) : false;
+    if (!ok) addNotice({ type: "warning", message: "草稿恢复尚未确认；原始消息仍保留，请勿重复发送。" });
+    return ok;
+  }, [opts.chatInputRef, addNotice]);
+
+
+
+
+  useEffect(() => {
+    const deliver = (notice: CodexDiskReloadNotice) => {
+      if (!claimCodexDiskReloadNotice(notice.id)) return;
+      addNotice({ id: notice.id, message: notice.message, type: notice.type });
+    };
+    const receive = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== "object" || Array.isArray(detail)) return;
+      const notice = detail as Partial<CodexDiskReloadNotice>;
+      if (typeof notice.id !== "string" || typeof notice.sessionId !== "string" || typeof notice.batchId !== "string"
+        || typeof notice.message !== "string" || !["已排队", "已完成", "部分完成", "失败"].includes(notice.status ?? "")
+        || !["info", "warning", "error"].includes(notice.type ?? "")) return;
+      deliver(notice as CodexDiskReloadNotice);
+    };
+    window.addEventListener(CODEX_DISK_RELOAD_NOTICE_EVENT, receive);
+    for (const notice of takePendingCodexDiskReloadNotices()) deliver(notice);
+    return () => window.removeEventListener(CODEX_DISK_RELOAD_NOTICE_EVENT, receive);
+  }, [addNotice]);
 
   const dismissNotice = useCallback((id: string) => dispatchNotice({ type: "remove", id }), []);
 
@@ -1637,6 +1891,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "setStatus":
+        if (request.statusKey === "composer-modes" && request.statusText && sessionIdRef.current && typeof window !== "undefined") {
+          initializeNativeComposerModeStore(window).commitEvent(sessionIdRef.current,
+            parseComposerModeStatus([{ key: "composer-modes", text: request.statusText }]));
+        }
         setExtensionStatuses((prev) => {
           const rest = prev.filter((item) => item.key !== request.statusKey);
           return request.statusText !== undefined
@@ -1688,7 +1946,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (!response.ok) return;
         const snapshot = await response.json();
         if (controller.signal.aborted || sessionIdRef.current !== sid) return;
-        if (Array.isArray(snapshot.uncommittedPrompts)) mergeServerPromptSubmissions(snapshot.uncommittedPrompts);
+        if (Array.isArray(snapshot.uncommittedPrompts)) mergeServerPromptSubmissions(snapshot.uncommittedPrompts.filter((row: PendingPromptSubmission) => row?.sessionId === sid));
         if (extensionUiRevisionRef.current !== revision) return;
         if (!Array.isArray(snapshot.pendingExtensionUiRequests)) return;
         const pendingIds = new Set<string>(snapshot.pendingExtensionUiRequests.map((request: ExtensionUiRequest) => request.id));
@@ -1715,7 +1973,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const response = await fetch(`/api/agent/${encodeURIComponent(sid)}?inbox=1`, { cache: "no-store", signal: AbortSignal.timeout(8000) });
         if (!response.ok) return;
         const snapshot = await response.json();
-        if (sessionHookMountedRef.current && sessionIdRef.current === sid && Array.isArray(snapshot.uncommittedPrompts)) mergeServerPromptSubmissions(snapshot.uncommittedPrompts);
+        if (sessionHookMountedRef.current && sessionIdRef.current === sid && Array.isArray(snapshot.uncommittedPrompts)) mergeServerPromptSubmissions(snapshot.uncommittedPrompts.filter((row: PendingPromptSubmission) => row?.sessionId === sid));
       } while (flight.dirty && sessionHookMountedRef.current && sessionIdRef.current === sid);
     }).catch(() => {}).finally(() => { if (inboxFlightRef.current === flight) inboxFlightRef.current = null; });
     inboxFlightRef.current = flight;
@@ -1735,6 +1993,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const wasRunning = agentRunningRef.current;
     agentRunningRef.current = false;
     setAgentRunning(false);
+    const sid = sessionIdRef.current;
+    if (sid) {
+      const next = settleTaskTiming(nativeTaskClockRef.current, sid);
+      if (next !== nativeTaskClockRef.current) {
+        nativeTaskClockRef.current = next;
+        setNativeTaskClock(next);
+      }
+    }
     setAgentPhase(null);
     setRetryInfo(null);
     setActiveToolResults(new Map());
@@ -1766,7 +2032,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       ) return;
 
       try {
-        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+        const settingsRevision = settingsEventRevisionRef.current;
+        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`, { cache: "no-store", headers: NATIVE_STATE_HEADERS });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json() as { running?: boolean; runtimeAlive?: boolean; state?: AgentStateResponse };
         if (
@@ -1776,7 +2043,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         ) return;
 
         const state = data.state;
-        syncLiveModel(state);
+        if (settingsEventRevisionRef.current === settingsRevision) syncLiveModel(state);
         const promptActive = Boolean(data.running && state && (state.isStreaming || state.isPromptRunning));
         if (promptActive) {
           eventStreamGraceActiveRef.current = false;
@@ -1841,7 +2108,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (promptRunIdRef.current !== runId || sessionIdRef.current !== sid) return;
       try {
         const revision = agentStateRevisionRef.current;
-        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`, { cache: "no-store", headers: NATIVE_STATE_HEADERS });
         if (res.ok) {
           const data = await res.json() as { running?: boolean; runtimeAlive?: boolean; state?: AgentStateResponse };
           if (promptRunIdRef.current !== runId || sessionIdRef.current !== sid) return;
@@ -1849,6 +2116,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const state = data.state;
           syncLiveModel(state);
           if (!data.running || !state || (!state.isStreaming && !state.isPromptRunning && !state.isCompacting)) {
+            if (!stopRequestedRef.current && isStreamingPromptDispatchingForSession(sid)) { await delay(PROMPT_SETTLE_POLL_MS); continue; }
             await finishPromptWithoutStream(sid, runId);
             return;
           }
@@ -1871,10 +2139,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     ) {
       await delay(BASH_STATE_RECONCILE_MS);
       try {
-        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+        const settingsRevision = settingsEventRevisionRef.current;
+        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`, { cache: "no-store", headers: NATIVE_STATE_HEADERS });
         if (!res.ok) continue;
         const data = await res.json() as { state?: AgentStateResponse };
-        syncLiveModel(data.state);
+        if (sessionIdRef.current !== sid || bashRecoveryIdRef.current !== recoveryId) return;
+        if (settingsEventRevisionRef.current === settingsRevision) syncLiveModel(data.state);
         if (data.state?.isBashRunning) continue;
 
         await loadSession(sid);
@@ -1898,8 +2168,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!agentRunningRef.current || sessionIdRef.current !== sid) return;
     const runId = promptRunIdRef.current;
     const revision = agentStateRevisionRef.current;
+    const composerStore = typeof window === "undefined" ? null : initializeNativeComposerModeStore(window);
+    const composerRead = composerStore?.beginRead(sid);
     try {
-      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`, { cache: "no-store", headers: NATIVE_STATE_HEADERS });
       if (!res.ok) return;
       const data = await res.json() as { running?: boolean; runtimeAlive?: boolean; state?: AgentStateResponse };
       // A slow response can straddle a run boundary (previous run finished
@@ -1918,29 +2190,34 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       else if (!data.running && data.runtimeAlive !== true) setQueuedMessages({ steering: [], followUp: [] });
       if (state) {
         if (state.contextUsage !== undefined) setContextUsage(state.contextUsage ?? null);
-        if (state.systemPrompt !== undefined) setSystemPrompt(state.systemPrompt ?? null);
-        if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
+        if (state.extensionStatuses !== undefined) {
+          if (composerRead) composerStore?.commitRead(composerRead, parseComposerModeStatus(state.extensionStatuses));
+          setExtensionStatuses(state.extensionStatuses ?? []);
+        }
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
       }
       const busy = data.running && state
         && (state.isStreaming || state.isPromptRunning || state.isCompacting);
       if (busy) {
+        recordNativeTaskTiming(sid, state.taskTiming, true);
+        if (nativeTaskClockRef.current?.sessionId !== sid || !nativeTaskClockRef.current.active) observeNativeTaskStart(sid);
         sdkAgentActiveRef.current = Boolean(state.isStreaming);
         rpcPromptPendingRef.current = Boolean(state.isPromptRunning);
+        if (state.isStreaming) setAgentPhase(current => current?.kind === "waiting_followup" ? { kind: "waiting_model" } : current);
         return;
       }
       if (!agentRunningRef.current) return;
       // An idle snapshot can belong to the previous turn while the user's
       // next prompt is still connecting or awaiting admission. The durable
       // submission receipt owns that uncertainty; do not end it optimistically.
-      if (preparationRef.current || getPendingPromptSubmissions().some(
+      if (!stopRequestedRef.current && (preparationRef.current || isStreamingPromptDispatchingForSession(sid) || getPendingPromptSubmissions().some(
         (row) => row.sessionId === sid && row.status === "sending",
-      )) return;
+      ))) return;
       await finishPromptWithoutStream(sid, runId);
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [finishPromptWithoutStream, syncLiveModel]);
+  }, [finishPromptWithoutStream, observeNativeTaskStart, recordNativeTaskTiming, syncLiveModel]);
 
   // Recovery net for missed SSE events: while the agent is running, verify
   // against the server periodically and whenever the tab returns to the
@@ -2058,6 +2335,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     const eventSessionId = sessionIdRef.current;
+    const beforeClock = nativeTaskClockRef.current;
+    const isCodexEvent = Boolean(eventSessionId?.startsWith("codex:"));
+    if (eventSessionId && isCodexEvent && ["agent_end", "agent_settled", "prompt_done"].includes(event.type)
+        && typeof event.turnId === "string" && beforeClock?.sessionId === eventSessionId
+        && beforeClock.active && !beforeClock.active.approximate && beforeClock.active.taskId !== event.turnId) return;
+    const eventMessage = event.message as { role?: unknown } | undefined;
+    if (eventSessionId && (event.type === "connected" || event.type === "agent_start"
+        || (event.type === "message_start" && eventMessage?.role === "user"))) {
+      const timing = event.taskTiming as { taskId?: unknown; startedAt?: unknown } | null | undefined;
+      const hasValidTiming = typeof timing?.taskId === "string" && Boolean(timing.taskId.trim())
+        && typeof timing.startedAt === "number" && Number.isFinite(timing.startedAt) && timing.startedAt > 0;
+      const identifiedStart = isCodexEvent && event.type === "agent_start" && typeof event.turnId === "string" && event.turnId.trim()
+        ? event.turnId : undefined;
+      if (identifiedStart && hasValidTiming && timing?.taskId !== identifiedStart) return;
+      recordNativeTaskTiming(eventSessionId, event.taskTiming);
+      if (isCodexEvent && event.type === "agent_start" && hasValidTiming
+          && nativeTaskClockRef.current?.active?.taskId !== timing?.taskId) return;
+      if (identifiedStart && !hasValidTiming) {
+        observeNativeTaskStart(eventSessionId, identifiedStart);
+        if (nativeTaskClockRef.current?.active?.taskId !== identifiedStart) return;
+      } else if ((event.type === "connected" && event.isStreaming === true)
+          || (event.type === "agent_start" && (beforeClock?.sessionId !== eventSessionId || !beforeClock.lastSettled))) {
+        if (nativeTaskClockRef.current?.sessionId !== eventSessionId || !nativeTaskClockRef.current.active) observeNativeTaskStart(eventSessionId);
+      }
+    }
     if (eventSessionId && typeof window !== "undefined") {
       const bridge = (window as Window & {
         __PI_ENH_HANDLE_SESSION_STREAM_EVENT__?: (sessionId: string, event: AgentEvent) => void;
@@ -2071,11 +2373,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
     }
     const promptReceipt = event.type === "prompt_delivery"
-      ? event.receipt as { status?: string; entryId?: string } | undefined : undefined;
-    const committedRequestId = promptReceipt?.status === "committed" && typeof promptReceipt.entryId === "string" && promptReceipt.entryId.length > 0
+      ? event.receipt as { status?: string; entryId?: string; clientAttemptId?: string } | undefined : undefined;
+    const eventSid = sessionIdRef.current;
+    const eventAttempt = event.type === "prompt_delivery" ? promptReceipt?.clientAttemptId : event.clientAttemptId;
+    const codexEvent = executionEngine === "codex" || Boolean(eventSid?.startsWith("codex:"));
+    const matchingEventAttempt = !codexEvent || Boolean(eventSid && typeof event.requestId === "string"
+      && matchesClientPromptAttempt(eventSid, event.requestId, eventAttempt, getPendingPromptSubmissions(), optimisticUserMessageRef.current));
+    const committedRequestId = matchingEventAttempt && promptReceipt?.status === "committed" && typeof promptReceipt.entryId === "string" && promptReceipt.entryId.length > 0
       && typeof event.requestId === "string" && event.requestId.length > 0
       ? event.requestId : null;
-    const deliveredQueueRequestId = event.type === "message_end"
+    const deliveredQueueRequestId = matchingEventAttempt && event.type === "message_end"
       && (event.message as AgentMessage | undefined)?.role === "user"
       && typeof event.requestId === "string" && event.requestId.length > 0
       && typeof event.entryId === "string" && event.entryId.length > 0
@@ -2084,7 +2391,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       || (event.type === "connected" && Array.isArray(event.pendingExtensionUiIds))) {
       extensionUiRevisionRef.current += 1;
     }
-    if (["connected", "agent_start", "agent_end", "agent_settled", "prompt_done", "queue_update"].includes(event.type)
+    if ((event.type === "message_start" && eventMessage?.role === "user")
+      || ["connected", "agent_start", "agent_end", "agent_settled", "prompt_done", "queue_update"].includes(event.type)
       || (event.type === "message_end" && event.queuedMessages !== undefined)
       || ((committedRequestId !== null || deliveredQueueRequestId !== null) && sessionIdRef.current !== null)) {
       agentStateRevisionRef.current += 1;
@@ -2099,6 +2407,34 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       bumpSessionEpoch(sessionIdRef.current);
     }
     switch (event.type) {
+      case "session_settings": {
+        if (executionEngine !== "codex" || !sessionIdRef.current || event.sessionId !== sessionIdRef.current) break;
+        const model = event.model as { provider?: unknown; id?: unknown } | null;
+        const validModel = model?.provider === "codex" && typeof model.id === "string" && model.id.trim();
+        const level = typeof event.thinkingLevel === "string" ? asConcreteThinkingLevel(event.thinkingLevel) : null;
+        if (!validModel && !level) break;
+        // A native snapshot owns an existing Codex session. Mark the browser
+        // preference as considered for this model so observing another client
+        // never writes the saved preference back over the native setting.
+        if (sessionPropIdRef.current === event.sessionId && typeof window !== "undefined") {
+          try {
+            const preferred = parsePersistedThinkingLevel(window.localStorage.getItem(THINKING_PERSISTENCE_KEY));
+            const snapshotModel = validModel ? { provider: "codex", modelId: model!.id as string } : displayModelSnapshotRef.current.model;
+            if (preferred && snapshotModel) lastThinkingRestoreRef.current = JSON.stringify([
+              `session:${event.sessionId}`, `${snapshotModel.provider}:${snapshotModel.modelId}`, preferred,
+            ]);
+          } catch { /* Storage is optional. */ }
+        }
+        settingsEventRevisionRef.current += 1;
+        agentStateRevisionRef.current += 1;
+        if (validModel) {
+          setLiveModel({ provider: "codex", modelId: model!.id as string });
+          const override = currentModelOverrideRef.current;
+          if (override && override.sid === event.sessionId && !modelSwitchPendingRef.current) setCurrentModelOverride(null);
+        }
+        if (level) setLiveThinkingLevel(level);
+        break;
+      }
       case "session_history_changed": {
         // Read after this barrier, not a shared flight begun before the final
         // reply was committed. The existing loader owns stale-response guards.
@@ -2133,7 +2469,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // The stream snapshot only replays the current message. Completed
           // turns missed while disconnected still belong to native history.
           const sid = sessionIdRef.current;
-          if (sid) void loadSession(sid);
+          if (sid) {
+            void loadSession(sid);
+            void reconcileAgentState(sid);
+          }
         } else if (agentRunningRef.current && !rpcPromptPendingRef.current) {
           // A connected snapshot can reveal that the server is already idle.
           // Keep a prompt whose POST is still awaiting acceptance alive.
@@ -2185,6 +2524,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // it is not model activity and must not keep Stop / waiting visible.
 
         const sid = sessionIdRef.current;
+        if (sid && !stopRequestedRef.current && isStreamingPromptDispatchingForSession(sid)) {
+          // The old run ended while this tab is still admitting the next input.
+          // Keep the activity surface stable without claiming model execution.
+          setAgentPhase({ kind: "waiting_followup" });
+          setIsCompacting(false);
+          void loadSession(sid);
+          break;
+        }
+        // Pi terminal callbacks carry no task identity. A delayed callback
+        // must not settle a follow-up already accepted by the same SDK run.
+        if (sid && executionEngine === "pi" && agentRunningRef.current) {
+          void reconcileAgentState(sid);
+          break;
+        }
         const wasRunning = settleUiStage();
         setIsCompacting(false);
         if (sid) {
@@ -2201,6 +2554,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const runId = promptRunIdRef.current;
           const promptWasPending = rpcPromptPendingRef.current;
           rpcPromptPendingRef.current = false;
+          const continuationSid = sessionIdRef.current;
+          if (continuationSid && agentRunningRef.current && !stopRequestedRef.current && !sdkAgentActiveRef.current && isStreamingPromptDispatchingForSession(continuationSid)) {
+            setAgentPhase({ kind: "waiting_followup" });
+            void loadSession(continuationSid);
+            break;
+          }
           if (!promptWasPending && notifiedPromptRunIdRef.current === runId) {
             const sid = sessionIdRef.current;
             if (sid) void loadSession(sid);
@@ -2213,9 +2572,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // command's prompt_done. Keep that active stage visible and let its
           // agent_settled event perform the next completion transition.
           if (!sdkAgentActiveRef.current) {
-            settleUiStage();
-            notifyPromptStage(runId);
-            if (sid) scheduleEventStreamClose(sid);
+            if (sid && executionEngine === "pi" && agentRunningRef.current) {
+              void reconcileAgentState(sid);
+            } else {
+              settleUiStage();
+              notifyPromptStage(runId);
+              if (sid) scheduleEventStreamClose(sid);
+            }
           } else if (sid) {
             // prompt_done can survive a lost agent_settled event. Verify the
             // runtime so its stale SDK flag cannot leave Stop visible; a real
@@ -2296,10 +2659,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // already appended it optimistically. Consume only the still-adjacent
           // optimistic bubble; later same-text queue deliveries must render.
           const delivered = normalizeToolCalls(completed);
-          const requestId = typeof event.requestId === "string" ? event.requestId : undefined;
+          const requestId = matchingEventAttempt && typeof event.requestId === "string" ? event.requestId : undefined;
           bindUserMessageIdentity(delivered, { requestId, sessionId: sessionIdRef.current ?? undefined, awaitingHistory: true, entryId: typeof event.entryId === "string" ? event.entryId : undefined });
+          if (!codexEvent && eventSid && requestId && typeof event.entryId === "string") {
+            void recordObservedPiUserEntry(eventSid, requestId, event.entryId, delivered).catch(() => { /* Keep the original when observation cannot be saved. */ });
+          }
           const pending = optimisticUserMessageRef.current;
-          const ownsEcho = pending && (pending.requestId ? pending.requestId === requestId : !requestId);
+          const ownsEcho = pending && (!codexEvent || matchingEventAttempt) && (pending.requestId ? pending.requestId === requestId : !requestId);
           if (ownsEcho) optimisticUserMessageRef.current = null;
           if (!ownsEcho) {
             // Steering/follow-up delivery is a new user turn too. The initial
@@ -2416,13 +2782,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "prompt_delivery": {
         const sid = sessionIdRef.current;
         const requestId = event.requestId;
-        if (!sid || typeof requestId !== "string") break;
-        const receipt = event.receipt as { status?: string; entryId?: string } | undefined;
+        if (!sid || typeof requestId !== "string" || !matchingEventAttempt) break;
+        const receipt = event.receipt as { status?: string; entryId?: string; clientAttemptId?: string } | undefined;
         if (receipt?.status === "committed" && typeof receipt.entryId === "string") {
           const entryId = receipt.entryId;
           setMessages((prev) => reconcileUserReceipt(prev, requestId, entryId));
         }
-        if (typeof receipt?.status === "string") reconcilePromptSubmission(requestId, { status: receipt.status });
+        if (typeof receipt?.status === "string") reconcileObservedPromptSubmission(requestId, { status: receipt.status, clientAttemptId: receipt.clientAttemptId }, sid);
         break;
       }
       case "queue_update":
@@ -2431,6 +2797,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           followUp: [...((event.followUp as string[] | undefined) ?? [])],
           ...(Array.isArray(event.deliveryStates) ? { deliveryStates: event.deliveryStates as QueuedMessages["deliveryStates"] } : {}),
           ...(event.requestIds ? { requestIds: event.requestIds as QueuedMessages["requestIds"] } : {}),
+          ...(event.queueTokens ? { queueTokens: event.queueTokens as QueuedMessages["queueTokens"] } : {}),
         });
         break;
       case "auto_retry_start":
@@ -2466,14 +2833,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setExtensionCustomUis((queue) => removeExtensionUiRequest(queue, event.id as string));
         break;
     }
-  }, [addNotice, cancelEventStreamGrace, handleExtensionUiRequest, loadSession, notifyPromptStage, reconcileAgentState, rememberConsumedQueueRequest, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
+  }, [addNotice, cancelEventStreamGrace, executionEngine, handleExtensionUiRequest, loadSession, notifyPromptStage, observeNativeTaskStart, reconcileAgentState, recordNativeTaskTiming, rememberConsumedQueueRequest, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
   handleAgentEventRef.current = handleAgentEvent;
 
-  const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
+  const handleSend = useCallback(async (message: string, images?: AttachedImage[], recovery?: ComposerFileRecovery) => {
     const trimmedMessage = message.trim();
     if (!trimmedMessage && !images?.length) return;
+    const restoreOriginal = () => recovery
+      ? restoreSubmission(recovery.text, images, composerDraftKey, recovery.files)
+      : restoreSubmission(message, images, composerDraftKey);
     if (agentRunningRef.current || bashRunningRef.current) {
-      restoreSubmission(message, images, composerDraftKey);
+      restoreOriginal();
       return;
     }
     const isSlashCommandPrompt = !images?.length && trimmedMessage.startsWith("/");
@@ -2483,7 +2853,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const isExcluded = trimmedMessage.startsWith("!!");
       const bashCmd = (isExcluded ? trimmedMessage.slice(2) : trimmedMessage.slice(1)).trim();
       if (!bashCmd) {
-        restoreSubmission(message, images, composerDraftKey);
+        restoreOriginal();
         return;
       }
       await executeBashRef.current?.(bashCmd, isExcluded);
@@ -2508,10 +2878,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       timestamp: Date.now(),
     };
     optimisticUserMessageRef.current = { sessionId: sessionIdRef.current, message: userMsg, precedingEntryIds: entryIdsRef.current };
-    const onPromptRegistered = ({ requestId }: { requestId: string }) => {
+    let registeredRequestId: string | undefined;
+    const onPromptRegistered = ({ requestId, clientAttemptId }: { requestId: string; clientAttemptId?: string }) => {
+      registeredRequestId = requestId;
       const pending = optimisticUserMessageRef.current;
       if (pending?.message === userMsg) {
         pending.requestId = requestId;
+        pending.clientAttemptId = clientAttemptId;
         bindUserMessageIdentity(userMsg, { requestId });
       }
     };
@@ -2531,8 +2904,25 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     let promptRequestStarted = false;
     const preparation = new AbortController();
     preparationRef.current = preparation;
+    stopRequestedRef.current = false;
     setStopRequested(false);
     const prepare = <T,>(operation: Promise<T>) => waitForPromptPreparation(operation, preparation.signal);
+    const onPriorAdmission = (status: string) => {
+      // A staging readback can reveal an earlier admission for this exact ID.
+      // It is no longer safe to treat the request as definitely unsent.
+      preparationRef.current = null;
+      promptRequestStarted = true;
+      if (preparation.signal.aborted && sentSessionId && !stopInFlightRef.current
+          && ["pending", "accepted", "unconfirmed", "unknown", "committed"].includes(status)) {
+        const operation = sendAgentCommand<void>(sentSessionId, { type: "abort" }).catch((error) => {
+          stopRequestedRef.current = false;
+          setStopRequested(false);
+          addNotice({ type: "error", message: "停止请求未确认，请重试。", error });
+        });
+        stopInFlightRef.current = operation;
+        void operation.finally(() => { if (stopInFlightRef.current === operation) stopInFlightRef.current = null; });
+      }
+    };
 
     try {
       if (isNew && newSessionCwd) {
@@ -2561,28 +2951,43 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
         }
         maintainEventsConnected(sid);
-        preparationRef.current = null;
-        promptRequestStarted = true;
         bumpSessionEpoch(sid);
         const result = await sendAgentCommand<{ stopped?: boolean } | null>(sid, {
           type: "prompt",
           message,
           ...(piImages?.length ? { images: piImages } : {}),
-        }, { onPromptRegistered });
+        }, { sessionRecovery:{cwd:newSessionCwd,executionEngine}, composerRecovery: recovery, onPromptRegistered, onPriorAdmission, beforeDispatch: async () => {
+          preparation.signal.throwIfAborted();
+          const input = opts.chatInputRef?.current;
+          if (!sourceDraftKey || !input || !await input.migrateDraft(sourceDraftKey, sid)) {
+            addNotice({type:"warning",message:"会话草稿迁移尚未确认；原始提交已保留，未发送。请勿重复发送。"});throw new Error("会话草稿迁移尚未确认；原始提交已保留，未发送。请勿重复发送。");
+          }
+          // The move is atomic but cannot be cancelled halfway through. Wait
+          // for it to settle, then fence a Stop before admitting the prompt.
+          preparation.signal.throwIfAborted();
+          // Durable outbox and atomic draft ownership precede navigation and POST.
+          promoteNewSession(0, message);
+        }, onDispatch: () => {
+          preparation.signal.throwIfAborted();
+          preparationRef.current = null;
+          promptRequestStarted = true;
+        } });
         promoteNewSession(1, message);
         if (result?.stopped) await reconcileAgentState(sid);
       } else if (session) {
         sentSessionId = session.id;
         assistantRunIdentityRef.current = assistantRunIdentityFor(session.id, dataRef.current, activeLeafIdRef.current, promptRunId);
         maintainEventsConnected(session.id);
-        preparationRef.current = null;
-        promptRequestStarted = true;
         bumpSessionEpoch(session.id);
         const result = await sendAgentCommand<{ stopped?: boolean } | null>(session.id, {
           type: "prompt",
           message,
           ...(piImages?.length ? { images: piImages } : {}),
-        }, { onPromptRegistered });
+        }, { composerRecovery: recovery, onPromptRegistered, onPriorAdmission, onDispatch: () => {
+          preparation.signal.throwIfAborted();
+          preparationRef.current = null;
+          promptRequestStarted = true;
+        } });
         if (result?.stopped) await reconcileAgentState(session.id);
       } else {
         throw new Error("No active session for the prompt");
@@ -2593,15 +2998,85 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (e) {
       const cancelledBeforeDispatch = preparation.signal.aborted && !promptRequestStarted;
       if (!cancelledBeforeDispatch) console.error("Failed to send message:", e);
+      if (e instanceof AgentCommandError && e.code === "prompt_cancelled_unstored") {
+        const retained = registeredRequestId && sentSessionId && getPendingPromptSubmissions().some(row => row.sessionId === sentSessionId && row.requestId === registeredRequestId);
+        if (retained) {
+          const target = (promptRequestStarted ? sentSessionId : sourceDraftKey) ?? composerDraftKey;
+          if (!sessionHookMountedRef.current && !newSessionPromotedRef.current && target === newSessionDraftKey && target) {
+            restoreDraftSubmission(resolveComposerDraftKey(target) ?? target, recovery?.text ?? message, images, recovery?.files);
+          } else {
+            restoreSubmission(recovery?.text ?? message, images, target, recovery?.files);
+          }
+        }
+        rpcPromptPendingRef.current = false;
+        setMessages((prev) => prev.filter((item) => item !== userMsg));
+        if (optimisticUserMessageRef.current?.message === userMsg) optimisticUserMessageRef.current = null;
+        addNotice({ type: "warning", message: e.message });
+        if (sentSessionId) void reconcileAgentState(sentSessionId);
+        return;
+      }
+      if (e instanceof AgentCommandError && e.code === "prompt_recalled") {
+        rpcPromptPendingRef.current = false;
+        setMessages((prev) => prev.filter((item) => item !== userMsg));
+        if (optimisticUserMessageRef.current?.message === userMsg) optimisticUserMessageRef.current = null;
+        addNotice({ type: "info", message: e.message });
+        if (sentSessionId) void reconcileAgentState(sentSessionId);
+        return;
+      }
       const definitivelyRejected = !promptRequestStarted || isPromptRejectedError(e);
       // A transport/proxy failure after dispatch is ambiguous: the server may
       // have accepted the prompt before the response was lost. Keep SSE alive
       // until server state confirms the run is idle.
       if (!definitivelyRejected && sentSessionId) {
+        // Unknown delivery must stay visible, not look like a successful send
+        // followed by silence. Keep the original and reconcile read-only.
+        addNotice({ type: "warning", message: "发送结果待确认，原消息已保留，未重复发送。请查看待确认消息。", error: e });
         void waitForPromptSettlement(sentSessionId, promptRunId);
         return;
       }
       if (cancelledBeforeDispatch) {
+        if (registeredRequestId) {
+          // The client already retained this exact original. Do not create a
+          // second server submission or release it while draft ownership settles.
+          rpcPromptPendingRef.current = false;
+          agentRunningRef.current = false;
+          setAgentRunning(false);
+          stopRequestedRef.current = false;
+          setStopRequested(false);
+          setAgentPhase(null);
+          dispatch({ type: "end" });
+          if (isNew) promoteNewSession(0, message);
+          const retained = sentSessionId && getPendingPromptSubmissions().find(row => row.sessionId === sentSessionId && row.requestId === registeredRequestId);
+          const confirmed = retained && sentSessionId && (retained.status === "staged" || await confirmPromptRecoveryStored(sentSessionId, registeredRequestId));
+          if (!confirmed) {
+            addNotice({ type: "warning", message: "已停止发送，原文状态尚未确认；请先核对，勿重复发送。" });
+          } else if (retained.composerRecoveryMemoryOnly || (retained.status === "staged" && retained.composerRecovery)) {
+            addNotice({ type: "warning", message: "已停止发送，原文已保留；附件卡片仅在当前页面，关闭或刷新前请先核对。" });
+          } else {
+            addNotice({ type: "info", message: "已停止发送，原文已保留；请在已保留消息中核对。" });
+          }
+          closeEvents();
+          return;
+        }
+        if (isPromptRejectedError(e)) {
+          // Neither local retention nor server staging was confirmed. The
+          // prompt was not dispatched, so restore the submitted input instead
+          // of claiming a backup or creating a second server-side original.
+          if (sourceDraftKey) onSessionSubmissionChange?.(sourceDraftKey, null);
+          setMessages((prev) => prev.filter((item) => item !== userMsg));
+          optimisticUserMessageRef.current = null;
+          restoreOriginal();
+          rpcPromptPendingRef.current = false;
+          agentRunningRef.current = false;
+          setAgentRunning(false);
+          stopRequestedRef.current = false;
+          setStopRequested(false);
+          setAgentPhase(null);
+          dispatch({ type: "end" });
+          addNotice({ type: "warning", message: "已停止发送，内容已退回输入框；备份未确认。" });
+          closeEvents();
+          return;
+        }
         // Stop cancels execution, not the submitted message. Finish only session
         // creation and retain it natively; never reconnect or replay the prompt.
         try {
@@ -2615,6 +3090,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           rpcPromptPendingRef.current = false;
           agentRunningRef.current = false;
           setAgentRunning(false);
+          stopRequestedRef.current = false;
           setStopRequested(false);
           setAgentPhase(null);
           dispatch({ type: "end" });
@@ -2635,7 +3111,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           : [...prev.slice(0, optimisticIndex), ...prev.slice(optimisticIndex + 1)];
       });
       if (!cancelledBeforeDispatch) addNotice({ type: "error", message: e instanceof Error ? e.message : String(e), error: e });
-      restoreSubmission(message, images, composerDraftKey);
+      const retainedOriginal = registeredRequestId && sentSessionId
+        ? getPendingPromptSubmissions().find(row => row.requestId === registeredRequestId && row.sessionId === sentSessionId) : undefined;
+      if (retainedOriginal) {
+        if (await restoreRejectedIdentity(retainedOriginal)) releasePromptSubmission(retainedOriginal.requestId, retainedOriginal.sessionId, retainedOriginal.clientAttemptId);
+      } else if (!registeredRequestId) restoreOriginal();
+      else addNotice({ type: "warning", message: "原始提交状态尚未核实，未重复恢复或发送。" });
       optimisticUserMessageRef.current = null;
       // Rejection only describes this submission. Another tab or an event we
       // missed may still have a real run active for the same session, so keep
@@ -2652,7 +3133,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       if (preparationRef.current === preparation) preparationRef.current = null;
     }
-  }, [isNew, newSessionCwd, newSessionDraftKey, newSessionModel, session, executionEngine, ensureNewSession, maintainEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, composerDraftKey, reconcileAgentState, restoreSubmission, onSessionSubmissionChange, loadSession]);
+  }, [isNew, newSessionCwd, newSessionDraftKey, newSessionModel, session, executionEngine, ensureNewSession, maintainEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, composerDraftKey, reconcileAgentState, restoreSubmission, restoreRejectedIdentity, onSessionSubmissionChange, loadSession, opts.chatInputRef, resolveComposerDraftKey]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (agentRunningRef.current || bashRunningRef.current) return;
@@ -2660,6 +3141,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     bashRunningRef.current = true;
     setPendingBash({ command, excludeFromContext });
     setBashRunning(true);
+    stopRequestedRef.current = false;
     setStopRequested(false);
     const preparation = new AbortController();
     preparationRef.current = preparation;
@@ -2693,6 +3175,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const handleAbort = useCallback(async () => {
     if (preparationRef.current) {
+      stopRequestedRef.current = true;
       setStopRequested(true);
       preparationRef.current.abort();
       return;
@@ -2700,11 +3183,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (stopInFlightRef.current) return stopInFlightRef.current;
     const sid = sessionIdRef.current;
     if (!sid) return;
+    stopRequestedRef.current = true;
     setStopRequested(true);
     const operation = (async () => {
       try {
         await sendAgentCommand(sid, { type: bashRunningRef.current ? "abort_bash" : "abort" });
       } catch (e) {
+        stopRequestedRef.current = false;
         setStopRequested(false);
         console.error("Failed to abort:", e);
         addNotice({ type: "error", message: "停止请求未确认，请重试。" });
@@ -2819,6 +3304,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const target = { sid, provider, modelId };
     const previousOverride = currentModelOverrideRef.current;
     const switchGen = ++modelSwitchGenerationRef.current;
+    const settingsEventRevision = settingsEventRevisionRef.current;
     if (executionEngine === "codex") agentStateRevisionRef.current++;
     modelSwitchPendingRef.current = true;
     setCurrentModelOverride(target);
@@ -2826,7 +3312,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       const selected = await sendAgentCommand<{ provider: string; id: string }>(sid, { type: "set_model", provider, modelId });
       if (executionEngine === "codex") agentStateRevisionRef.current++;
-      if (sessionHookMountedRef.current && sessionIdRef.current === sid && switchGen >= modelSwitchGenerationRef.current) {
+      if (sessionHookMountedRef.current && sessionIdRef.current === sid && switchGen >= modelSwitchGenerationRef.current
+          && settingsEventRevisionRef.current === settingsEventRevision) {
         setLiveModel({ provider: selected.provider, modelId: selected.id });
       }
       // Pi persists model_change synchronously. Reload the canonical session so
@@ -2882,6 +3369,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const modelCwd = newSessionCwd ?? session?.cwd ?? "";
     const modelQuery = new URLSearchParams(modelCwd ? { cwd: modelCwd } : {});
     modelQuery.set("engine", executionEngine);
+    if (connectionId && connectionId !== "legacy") modelQuery.set("connectionId", connectionId);
     if (session?.id) modelQuery.set("sessionId", session.id);
     const modelsUrl = `/api/models?${modelQuery}`;
     let d: ModelsResponse;
@@ -2900,7 +3388,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (e instanceof DOMException && e.name === "AbortError") throw e;
           // Non-JSON error responses fall back to the HTTP status.
         }
-        throw new Error(detail || `暂时无法获取模型（HTTP ${res.status}），请稍后重试。`);
+        const nonRetryable = res.status === 400 || res.status === 403 || res.status === 404;
+        throw Object.assign(new Error(detail || `暂时无法获取模型（HTTP ${res.status}），请稍后重试。`), { nonRetryable });
       }
       d = await res.json() as ModelsResponse;
       signal?.throwIfAborted();
@@ -2953,7 +3442,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
     }
     modelCatalogReadyRef.current = true;
-  }, [executionEngine, isNew, newSessionCwd, session?.cwd, session?.id]);
+    modelCatalogScopeRef.current = modelCatalogScope;
+  }, [executionEngine, connectionId, isNew, newSessionCwd, session?.cwd, session?.id, modelCatalogScope]);
 
   const handleBuiltinSlashCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
     if (!text.startsWith("/")) return { handled: false };
@@ -2962,6 +3452,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
     const [, commandName, rawArgs = ""] = match;
     const args = rawArgs.trim();
+    // Retired Codex statistics must not create a session or request metadata.
+    if (commandName === "session" && (executionEngine === "codex" || sessionIdRef.current?.startsWith("codex:"))) {
+      const message = "Codex 统计已停用，请使用官方账号统计";
+      addNotice({ type: "info", message });
+      return { handled: true, message };
+    }
     const sid = sessionIdRef.current ?? await ensureNewSession();
     const complete = (result: BuiltinSlashCommandResult): BuiltinSlashCommandResult => {
       if (!result.handled) return result;
@@ -3087,7 +3583,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       if (commandName === "compact") setIsCompacting(false);
     }
-  }, [activeLeafId, addNotice, ensureNewSession, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, slashCommandsForMcp]);
+  }, [activeLeafId, addNotice, ensureNewSession, executionEngine, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, slashCommandsForMcp]);
 
   // Let AgentSession.prompt decide atomically whether to queue against the
   // current run or start a new turn if it settled while the request was in
@@ -3097,9 +3593,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     behavior: "steer" | "followUp",
     images?: AttachedImage[],
     onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
   ) => {
     const sid = sessionIdRef.current;
-    const restore = () => restoreSubmission(message, images, composerDraftKey);
+    const restore = () => recovery
+      ? restoreSubmission(recovery.text, images, composerDraftKey, recovery.files)
+      : restoreSubmission(message, images, composerDraftKey);
     if (!sid) {
       if (!onRegistered) restore();
       addNotice({ type: "error", message: "当前没有可接收队列消息的会话" });
@@ -3107,6 +3606,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     const piImages = images?.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
     let registered = false;
+    let registeredRequestId: string | undefined;
     try {
       maintainEventsConnected(sid);
       // A notification connection is never a prerequisite for durable admission.
@@ -3116,8 +3616,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         streamingBehavior: behavior,
         ...(piImages?.length ? { images: piImages } : {}),
       }, {
+        composerRecovery: recovery,
         onPromptIdentified: (identity) => onRegistered?.({ ...identity, draftKey: composerDraftKey, durable: false }),
-        onPromptRegistered: (identity) => { registered = true; onRegistered?.({ ...identity, draftKey: composerDraftKey, durable: true }); },
+        onPromptRegistered: (identity) => { registered = true; registeredRequestId = identity.requestId; onRegistered?.({ ...identity, draftKey: composerDraftKey, durable: true }); },
       });
       return true;
     } catch (e) {
@@ -3125,82 +3626,211 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // A transport failure after dispatch is ambiguous: the server may have
       // accepted the queued prompt before the response was lost. Restoring in
       // that case would invite a duplicate turn.
-      if (isPromptRejectedError(e) && (registered || !onRegistered)) restore();
+      if (e instanceof AgentCommandError && e.code === "prompt_cancelled_unstored" && registeredRequestId
+          && getPendingPromptSubmissions().some(row => row.sessionId === sid && row.requestId === registeredRequestId)) {
+        restoreSubmission(recovery?.text ?? message, images, sid, recovery?.files);
+      }
+      if (isPromptRejectedError(e) && (registered || !onRegistered)) {
+        const row = registeredRequestId ? getPendingPromptSubmissions().find(r => r.sessionId === sid && r.requestId === registeredRequestId) : undefined;
+        if (row) { if (await restoreRejectedIdentity(row)) releasePromptSubmission(row.requestId, row.sessionId, row.clientAttemptId); }
+        else if (!registeredRequestId) restore();
+      }
       addNotice({
         type: "error",
         message: e instanceof Error ? e.message : String(e),
       });
       return false;
+    } finally {
+      // If the old run settled and admission failed or completed without an
+      // event, reconcile against the authoritative runtime rather than leaving
+      // the waiting phase on screen indefinitely.
+      if (sessionIdRef.current === sid && agentRunningRef.current && !sdkAgentActiveRef.current
+          && !isStreamingPromptDispatchingForSession(sid)) void reconcileAgentState(sid);
     }
-  }, [addNotice, composerDraftKey, restoreSubmission, maintainEventsConnected]);
+  }, [addNotice, composerDraftKey, restoreSubmission, restoreRejectedIdentity, maintainEventsConnected, reconcileAgentState]);
 
   // Queue editing and receipt recovery share the tab-local native owner,
   // including late replies across A -> B -> A. No hook-local competing claim.
   const handleRestoreRecall = useCallback((payload: RecalledPromptRestoration) =>
     restoreRecalledPrompts(payload, restoreSubmission), [restoreSubmission]);
-  const confirmPendingSubmission = useCallback(async (row: PendingPromptSubmission, recoverRecall = true) => {
+  const observePersistedDelivery = useCallback(async (row: PendingPromptSubmission) => {
+    // Verify delivery and the local backup before hiding the row, so a verified
+    // backup cannot unnecessarily consume the next admission slot.
+    const { verified } = await certifyDeliveredPromptCapacity(row);
+    if (!verified) return false;
+    const latest = getPendingPromptSubmissions().find((item) => item.sessionId === row.sessionId && item.requestId === row.requestId);
+    if (!latest || !sameRetainedOriginal(latest, row, true) || !sessionHookMountedRef.current) return false;
+    const key = deliveryObservationKey(row.sessionId, row.requestId);
+    setPersistedDeliveries((previous) => {
+      if (sameRetainedOriginal(previous.get(key), latest, true)) return previous;
+      const next = new Map(previous);
+      next.set(key, structuredClone(latest));
+      if (next.size > 512) next.delete(next.keys().next().value!);
+      return next;
+    });
+    return true;
+  }, []);
+  const confirmPendingSubmission = useCallback(async (row: PendingPromptSubmission, recoverRecall = true, manualCheck = false) => {
     try {
       const receipt = await readPromptReceipt(row.sessionId, row.requestId);
-      const current = getPendingPromptSubmissions().find((item) => item.requestId === row.requestId);
+      const current = getPendingPromptSubmissions().find((item) => item.sessionId === row.sessionId && item.requestId === row.requestId);
       if (!current) return;
+      // Pre-attempt backups can use the existing read-only original/content
+      // proof. They never gain authority to mutate or replay a receipt.
+      if (row.sessionId.startsWith("codex:") && row.clientAttemptId === undefined) {
+        const verified = current.clientAttemptId === undefined && receipt.clientAttemptId === undefined
+          && receipt.persistedUserConfirmed === true && await observePersistedDelivery(row);
+        if (manualCheck) addNotice(verified
+          ? { type: "info", message: "历史会话中匹配到相同原文，原件仍保留。" }
+          : { type: "warning", message: "消息身份尚未确认；原文已保留，本次未重新发送。" });
+        return;
+      }
+      if (row.sessionId.startsWith("codex:") && (!row.clientAttemptId || current.clientAttemptId !== row.clientAttemptId || receipt.clientAttemptId !== row.clientAttemptId)) {
+        if (manualCheck) addNotice({ type: "warning", message: "消息身份尚未确认；原文已保留，本次未重新发送。" });
+        return;
+      }
+      // Exact persisted native identity and the immutable original fingerprint
+      // outrank an earlier failed/recall status for presentation only.
+      if (row.sessionId.startsWith("codex:") && receipt.persistedUserConfirmed === true) {
+        const verified = await observePersistedDelivery(row);
+        if (manualCheck) addNotice(verified
+          ? { type: "info", message: "已确认消息发送到会话。" }
+          : { type: "warning", message: "消息身份仍需核对；原文已保留，本次未恢复或重新发送。" });
+        return;
+      }
+      if (current.terminalObserved && !["committed", "cancelled", "handoff"].includes(receipt.status)) {
+        if (manualCheck) addNotice({ type: "warning", message: "回执与先前观察不一致，原文和附件仍保留；请核对会话内容，本次未恢复或重新发送。" });
+        return;
+      }
+      if (receipt.status === "staged") {
+        // A saved-but-undispatched original is never replayed automatically.
+        // Explicit recovery races safely with dispatch under the server lock.
+        if (!manualCheck) return;
+        const result = await sendAgentCommand<{ status: string }>(row.sessionId, { type: "recall_staged_prompt", requestId: row.requestId, ...(row.clientAttemptId ? { clientAttemptId: row.clientAttemptId } : {}) });
+        if (result?.status === "recalled") {
+          markPromptSubmissionsRecalled([row.requestId], false, row.sessionId, row.clientAttemptId ? [{ requestId: row.requestId, clientAttemptId: row.clientAttemptId }] : undefined);
+          if (row.sessionId === sessionIdRef.current && recoverRecall) {
+            const restored = await handleRestoreRecall({ sessionId: row.sessionId, targetDraftKey: row.sessionId,
+              entries: [{ requestId: row.requestId, ...(row.clientAttemptId ? { clientAttemptId: row.clientAttemptId } : {}), text: row.message, images: row.images }] });
+            if (!restored) addNotice({ type: "warning", message: "消息尚未发送，原文已保留；草稿恢复未确认，请稍后重试。" });
+          } else addNotice({ type: "warning", message: "消息尚未发送，原文已保留；请切回对应会话恢复。" });
+        } else {
+          addNotice({ type: "warning", message: "消息状态已变化，原文仍保留；请再次核对，未重新发送。" });
+        }
+        return;
+      }
       if (receipt.status === "committed") {
-        releasePromptSubmission(row.requestId);
-        if (sessionHookMountedRef.current && sessionIdRef.current === row.sessionId) {
+        // A receipt observation is not permission to delete the retained original.
+        const verified = !row.sessionId.startsWith("codex:") && await observePersistedDelivery(row);
+        reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
+        if (manualCheck) addNotice({ type: "info", message: verified ? "已确认消息发送到会话，原件仍保留。" : "已观察到提交回执；原文和附件仍保留，请核对会话内容，本次未重新发送。" });
+        const skipInitialReload = verified && !manualCheck && row.createdAt < mountTimeRef.current;
+        if (!skipInitialReload && sessionHookMountedRef.current && sessionIdRef.current === row.sessionId) {
           maintainEventsConnected(row.sessionId);
           promoteNewSession(1, row.message);
           void loadSession(row.sessionId);
           void reconcileAgentState(row.sessionId);
         }
       } else if (receipt.status === "recalled") {
-        if (current.status !== "recalled") markPromptSubmissionsRecalled([row.requestId]);
+        if (current.status !== "recalled") markPromptSubmissionsRecalled([row.requestId], false, row.sessionId, row.clientAttemptId ? [{ requestId: row.requestId, clientAttemptId: row.clientAttemptId }] : undefined);
         // Automatic recovery restores the original, then acknowledges only a
         // persisted draft. Repeated receipt reads cannot duplicate the draft.
-        if (recoverRecall) {
+        if (recoverRecall && sessionIdRef.current === row.sessionId) {
           const restored = await handleRestoreRecall({ sessionId: row.sessionId, targetDraftKey: row.sessionId,
-            entries: [{ requestId: row.requestId, text: row.message, images: row.images }] });
+            entries: [{ requestId: row.requestId, ...(row.clientAttemptId ? { clientAttemptId: row.clientAttemptId } : {}), text: row.message, images: row.images }] });
           if (restored && receipt.reason === "runtime_exit" && sessionIdRef.current === row.sessionId) {
             addNotice({ type: "info", message: "运行进程已退出，排队消息原文和附件已恢复到本会话草稿，未重新发送。" });
+          } else if (!restored && manualCheck) {
+            addNotice({ type: "warning", message: "已确认消息已撤回，但草稿恢复尚未确认；原文仍保留，可稍后重试。" });
           }
+        } else if (manualCheck) {
+          addNotice({ type: "warning", message: "已确认这条消息已撤回。原文仍保留；请切回对应会话后再恢复，避免跨会话写入草稿。" });
         }
-      } else if (receipt.status === "cancelled") {
-        // Delete or an acknowledged recall already owns removal. Do not
-        // resurrect cancelled queue contents in an unrelated composer.
-        releasePromptSubmission(row.requestId);
+      } else if (receipt.status === "cancelled" || receipt.status === "handoff") {
+        // Observe the terminal receipt without deleting, restoring or replaying.
+        // Explicit cancellation and persisted-draft ACK retain their command paths.
+        reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
+        if (manualCheck) addNotice({ type: "info", message: "已读取取消或移交回执；原文副本仍保留待核，本次未恢复或重新发送。" });
       } else if (receipt.status === "unknown") {
-        await handoffUnsubmittedPrompt(current);
+        // Absence of a receipt does not establish non-delivery. Preserve the
+        // original and surface uncertainty; never dispatch it automatically.
+        reconcilePromptSubmission(row.requestId, receipt, row.sessionId);
+        if (manualCheck) addNotice({ type: "warning", message: "服务器暂时没有可确认的回执；原文仍保留，本次未重新发送。请检查连接后重试。" });
       } else if (["accepted", "pending", "unconfirmed"].includes(receipt.status)) {
-        reconcilePromptSubmission(row.requestId, receipt);
+        reconcilePromptSubmission(row.requestId, receipt, row.sessionId);
+        if (manualCheck) addNotice({ type: "info", message: "服务器仍将这条消息标记为待确认；原文已保留，本次未重新发送。" });
       } else if (receipt.status === "rejected") {
-        // Preserve the original owner even if this read returns after a switch.
-        restoreSubmission(row.message, row.images, row.sessionId);
-        releasePromptSubmission(row.requestId);
+        if (row.sessionId !== sessionIdRef.current) {
+          if (manualCheck) addNotice({ type: "warning", message: "已确认这条消息未发送。为避免跨会话恢复丢失草稿，原文仍保留；请切回对应会话后再恢复。" });
+          return;
+        }
+        // Only the owning session may restore a rejected prompt into its draft.
+        if (!await restoreRejectedIdentity(row)) return;
+        releasePromptSubmission(row.requestId, row.sessionId, row.clientAttemptId);
         if (isNew && newSessionDraftKey && sessionIdRef.current === row.sessionId) onSessionSubmissionChange?.(newSessionDraftKey, null);
         if (sessionIdRef.current === row.sessionId) addNotice({ type: "error", message: `消息未发送，已退回输入框：${receipt.error ?? "请求被拒绝"}` });
       }
     } catch (error) {
-      if (isPromptRejectedError(error)) {
-        restoreSubmission(row.message, row.images, row.sessionId);
-        addNotice({ type: "error", message: `消息未被接收，已退回输入框：${error.message}` });
+      if (isPromptRejectedError(error) && !row.sessionId.startsWith("codex:")) {
+        if (row.sessionId === sessionIdRef.current) {
+          if (!await restoreRejectedIdentity(row)) return;
+          releasePromptSubmission(row.requestId, row.sessionId, row.clientAttemptId);
+          addNotice({ type: "error", message: `消息未被接收，已退回输入框：${error.message}` });
+        } else if (manualCheck) {
+          addNotice({ type: "warning", message: "暂时无法核对这条其他会话的消息；原文仍保留且未重新发送。请切回原会话处理。" });
+        }
+      } else if (manualCheck) {
+        addNotice({ type: "warning", message: "暂时无法核对这条已保留消息；原文仍保留且未重新发送。请检查连接后重试。" });
+      }
+    } finally {
+      if (sessionHookMountedRef.current) {
+        const settledKey = deliveryObservationKey(row.sessionId, row.requestId);
+        setInitialCheckSettledKeys((previous) => {
+          if (previous.has(settledKey)) return previous;
+          const next = new Set(previous);
+          next.add(settledKey);
+          while (next.size > 512) next.delete(next.values().next().value!);
+          return next;
+        });
       }
     }
-  }, [addNotice, handleRestoreRecall, loadSession, maintainEventsConnected, promoteNewSession, reconcileAgentState, restoreSubmission, isNew, newSessionDraftKey, onSessionSubmissionChange]);
+  }, [addNotice, currentPromptSessionId, handleRestoreRecall, loadSession, maintainEventsConnected, promoteNewSession, reconcileAgentState, restoreSubmission, restoreRejectedIdentity, isNew, newSessionDraftKey, onSessionSubmissionChange, observePersistedDelivery]);
+  const confirmSavedPromptSubmission = useCallback((row: PendingPromptSubmission) =>
+    confirmPendingSubmission(row, row.sessionId === currentPromptSessionId, true),
+  [confirmPendingSubmission, currentPromptSessionId]);
 
   // Metadata/UI callbacks may change each render. Keep the existing recovery
   // clock stable while using the latest owner when a receipt check runs.
   const confirmUncertainSubmission = useEffectEvent((row: PendingPromptSubmission) => confirmPendingSubmission(row, true));
+  const pendingCheckSignature = useMemo(
+    () => (currentPromptSessionId
+      ? pendingSubmissions
+        .filter((row) => row.sessionId === currentPromptSessionId)
+        .map((row) => `${row.requestId}:${row.status}`)
+        .sort()
+        .join("|")
+      : ""),
+    [pendingSubmissions, currentPromptSessionId],
+  );
   useEffect(() => {
-    const pending = unconfirmedSubmissions;
-    if (!pending.length) return;
+    if (!currentPromptSessionId || !pendingCheckSignature) return;
     let active = true;
     let checking = false;
     const check = async () => {
       if (!active || checking) return;
       checking = true;
-      // Restoration prepends to the existing draft: newest first preserves queue order.
-      try { for (const row of [...pending].reverse()) {
-        if (!active) break;
-        if (!isPromptSubmissionDispatching(row.requestId)) await confirmUncertainSubmission(row);
-      } }
+      // Check unconfirmed submissions newest-first in bounded parallel batches without restarting on each delivery.
+      try {
+        const rows = getPendingPromptSubmissions()
+          .filter((row) => row.sessionId === currentPromptSessionId
+            && !sameRetainedOriginal(persistedDeliveriesRef.current.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true)
+            && !isPromptSubmissionDispatching(row.requestId, row.sessionId))
+          .sort((a, b) => b.createdAt - a.createdAt);
+        for (let offset = 0; offset < rows.length; offset += 6) {
+          if (!active) break;
+          await Promise.all(rows.slice(offset, offset + 6).map((row) => confirmUncertainSubmission(row)));
+        }
+      }
       finally { checking = false; }
     };
     void check();
@@ -3210,10 +3840,73 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
     return () => { active = false; clearInterval(interval); window.removeEventListener("online", onOnline); document.removeEventListener("visibilitychange", onVisible); };
-  }, [unconfirmedSubmissions]);
+  }, [currentPromptSessionId, pendingCheckSignature]);
 
-  const handleSteer = useCallback(async (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void) => {
-    return await sendStreamingPrompt(message, "steer", images, onRegistered);
+  // Cross-session receipts must not delay the current session's ordered draft
+  // recovery. This independent clock reads at most four receipts per pass.
+  const otherReceiptCursorRef = useRef<string | null>(null);
+  const hasOtherPendingSubmissions = pendingSubmissions.some((row) => row.sessionId !== currentPromptSessionId);
+  const checkOtherPendingSubmissions = useEffectEvent(async () => {
+    const rows = getPendingPromptSubmissions()
+      .filter((row) => row.sessionId !== sessionIdRef.current
+        && !sameRetainedOriginal(persistedDeliveries.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true))
+      .sort((a, b) => a.createdAt - b.createdAt);
+    if (!rows.length) return;
+    const key = (row: PendingPromptSubmission) => JSON.stringify([row.sessionId, row.requestId]);
+    const previous = rows.findIndex((row) => key(row) === otherReceiptCursorRef.current);
+    const start = previous < 0 ? 0 : (previous + 1) % rows.length;
+    const batch = Array.from({ length: Math.min(4, rows.length) }, (_, offset) => rows[(start + offset) % rows.length]);
+    otherReceiptCursorRef.current = key(batch[batch.length - 1]);
+    await Promise.all(batch.map(async (row) => {
+      if (isPromptSubmissionDispatching(row.requestId, row.sessionId)) return;
+      try {
+        const receipt = await readPromptReceipt(row.sessionId, row.requestId);
+        // Exact native proof still requires the immutable original to match.
+        // This only changes presentation; it never dispatches or restores.
+        if ((row.sessionId.startsWith("codex:") && receipt.persistedUserConfirmed === true)
+            || (!row.sessionId.startsWith("codex:") && receipt.status === "committed")) {
+          if (!await observePersistedDelivery(row)) reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
+        } else {
+          reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
+        }
+      } catch { /* unknown/offline originals remain retained for the next pass */ }
+    }));
+  });
+  useEffect(() => {
+    if (!hasOtherPendingSubmissions) return;
+    let active = true;
+    let checking = false;
+    const check = async () => {
+      if (!active || checking) return;
+      checking = true;
+      try { await checkOtherPendingSubmissions(); }
+      finally { checking = false; }
+    };
+    void check();
+    const onVisible = () => { if (document.visibilityState === "visible") void check(); };
+    const interval = setInterval(onVisible, 8000);
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { active = false; clearInterval(interval); window.removeEventListener("online", check); document.removeEventListener("visibilitychange", onVisible); };
+  }, [hasOtherPendingSubmissions]);
+
+  // Independent bounded passive ownership checks. Never dispatch or restore drafts.
+  const proofCursorRef=useRef(0);
+  const checkDurableOwnership=useEffectEvent(async()=>{
+    const rows=getPendingPromptSubmissions();if(!rows.length)return;
+    const start=proofCursorRef.current%rows.length;
+    const batch=Array.from({length:Math.min(4,rows.length)},(_,i)=>rows[(start+i)%rows.length]);
+    proofCursorRef.current=(start+batch.length)%rows.length;
+    await Promise.all(batch.map(r=>reconcileDurableHandoff(r.sessionId,r.requestId)));
+  });
+  useEffect(()=>{if(!pendingSubmissions.length)return;let active=true,busy=false;
+    const check=async()=>{if(!active||busy)return;busy=true;try{await checkDurableOwnership()}finally{busy=false}};
+    void check();const timer=setInterval(()=>{if(document.visibilityState==='visible')void check()},8000);
+    return()=>{active=false;clearInterval(timer)};
+  },[pendingSubmissions.length]);
+
+  const handleSteer = useCallback(async (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => {
+    return await sendStreamingPrompt(message, "steer", images, onRegistered, recovery);
   }, [sendStreamingPrompt]);
 
   const handlePromptWithStreamingBehavior = useCallback(async (
@@ -3221,12 +3914,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     behavior: "steer" | "followUp",
     images?: AttachedImage[],
     onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
   ) => {
-    return await sendStreamingPrompt(message, behavior, images, onRegistered);
+    return await sendStreamingPrompt(message, behavior, images, onRegistered, recovery);
   }, [sendStreamingPrompt]);
 
-  const handleFollowUp = useCallback(async (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void) => {
-    return await sendStreamingPrompt(message, "followUp", images, onRegistered);
+  const handleFollowUp = useCallback(async (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => {
+    return await sendStreamingPrompt(message, "followUp", images, onRegistered, recovery);
   }, [sendStreamingPrompt]);
 
   const handleAbortCompaction = useCallback(async () => {
@@ -3258,7 +3952,26 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     });
   }, [addNotice, composerDraftKey, handleRestoreRecall, restoreSubmission]);
 
+  const thinkingScope = session?.id ? `session:${session.id}` : isNew
+    ? JSON.stringify(["draft", executionEngine, connectionId ?? "legacy", newSessionDraftKey ?? newSessionCwd]) : null;
+  // Invalidate both old-session callbacks and older choices within one session.
+  const thinkingRequestRef = useRef({ scope: thinkingScope, generation: 0 });
+  if (thinkingRequestRef.current.scope !== thinkingScope) {
+    thinkingRequestRef.current = { scope: thinkingScope, generation: thinkingRequestRef.current.generation + 1 };
+  }
+  const thinkingNativeReady = executionEngine !== "codex" || isNew || nativeThinkingSettingsReady(extensionStatuses,session?.id);
+  const thinkingNativeReadyRef=useRef(false);
+  thinkingNativeReadyRef.current=thinkingNativeReady;
   const handleThinkingLevelChange = useCallback(async (requested: ThinkingLevelOption) => {
+    const requestScope = thinkingScope;
+    const requestGeneration = ++thinkingRequestRef.current.generation;
+    const isCurrentRequest = () => sessionHookMountedRef.current
+      && thinkingRequestRef.current.scope === requestScope
+      && thinkingRequestRef.current.generation === requestGeneration;
+    if(requested!=="auto" && executionEngine==="codex" && !isNew && !thinkingNativeReadyRef.current){
+      addNotice({type:"warning",message:"思考深度尚未应用：正在等待此会话的原生实时快照。请在 Codex 桌面打开此会话并等待连接；输入内容不会重发。"});
+      return;
+    }
     const level = requested === "auto" ? "auto" : clampModelThinkingLevel(requested, displayModel
       ? modelThinkingLevels[`${displayModel.provider}:${displayModel.modelId}`] : null)!;
     if (level === "auto") {
@@ -3275,10 +3988,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (executionEngine === "codex") {
         try {
           const result = await updateNewCodexSettings({ type: "set_thinking_level", level }) as { thinkingLevel?: string } | null;
-          if (result && sessionHookMountedRef.current) {
+          if (result && isCurrentRequest()) {
             setLiveThinkingLevel(asConcreteThinkingLevel(result.thinkingLevel) ?? level);
           }
         } catch (e) {
+          if (!isCurrentRequest()) return;
           console.error("Failed to set thinking level:", e);
           addNotice({ type: "error", message: `设置思考深度未确认，输入已保留：${e instanceof Error ? e.message : String(e)}`, error: e });
         }
@@ -3288,19 +4002,67 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setCurrentThinkingOverride(level);
     }
     const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-    if (!sid) return;
+    if (!sid || !isCurrentRequest()) return;
+    const settingsEventRevision = settingsEventRevisionRef.current;
     try {
       const result = await sendAgentCommand<{ thinkingLevel?: string }>(sid, { type: "set_thinking_level", level });
-      if (sessionHookMountedRef.current && sessionIdRef.current === sid) {
-        setLiveThinkingLevel(asConcreteThinkingLevel(result?.thinkingLevel) ?? level);
+      if (isCurrentRequest() && sessionIdRef.current === sid) {
+        if (settingsEventRevisionRef.current === settingsEventRevision) {
+          setLiveThinkingLevel(asConcreteThinkingLevel(result?.thinkingLevel) ?? level);
+        }
         setCurrentThinkingOverride(null);
       }
     } catch (e) {
+      if (!isCurrentRequest() || sessionIdRef.current !== sid) return;
       console.error("Failed to set thinking level:", e);
       setCurrentThinkingOverride(null);
       addNotice({ type: "error", message: `设置思考深度失败：${e instanceof Error ? e.message : String(e)}` });
     }
-  }, [addNotice, displayModel, executionEngine, isNew, modelThinkingLevels, updateNewCodexSettings]);
+  }, [addNotice, displayModel, executionEngine, isNew, modelThinkingLevels, thinkingScope, updateNewCodexSettings]);
+
+  const thinkingModelKey = displayModel ? `${displayModel.provider}:${displayModel.modelId}` : null;
+
+  // Only a genuine user selection writes the preference, including reselecting
+  // the active level. Automatic restoration does not change stored preference.
+  const recordThinkingLevelChoice = useCallback((level: ThinkingLevelOption) => {
+    if (!thinkingPersistenceEnabled || typeof window === "undefined") return;
+    try { window.localStorage.setItem(THINKING_PERSISTENCE_KEY, level); } catch { return; }
+    lastThinkingRestoreRef.current = thinkingNativeReady && thinkingScope && thinkingModelKey
+      ? JSON.stringify([thinkingScope, thinkingModelKey, level]) : null;
+  }, [thinkingNativeReady, thinkingPersistenceEnabled, thinkingScope, thinkingModelKey]);
+
+  useEffect(() => {
+    const sync = (event?: Event) => {
+      const enabled = (event as CustomEvent<{ enabled?: unknown }> | undefined)?.detail?.enabled;
+      lastThinkingRestoreRef.current = null;
+      setThinkingPersistenceEnabled(typeof enabled === "boolean" ? enabled : isEnhancementPluginEnabled("thinking-persistence"));
+    };
+    const storage = (event: StorageEvent) => {
+      if (event.key === null || event.key === "pi-enh-settings-v1" || event.key === "pi-enh-plugin-thinking-persistence") sync();
+    };
+    window.addEventListener(THINKING_PERSISTENCE_EVENT, sync);
+    window.addEventListener("storage", storage);
+    sync();
+    return () => { window.removeEventListener(THINKING_PERSISTENCE_EVENT, sync); window.removeEventListener("storage", storage); };
+  }, []);
+
+  useEffect(() => {
+    let preferred = null;
+    try { preferred = parsePersistedThinkingLevel(window.localStorage.getItem(THINKING_PERSISTENCE_KEY)); } catch { /* storage unavailable */ }
+    const ownsSession = isNew || Boolean(session?.id && sessionIdRef.current === session.id && data?.sessionId === session.id);
+    const decision = thinkingRestoreDecision({
+      enabled: thinkingPersistenceEnabled,
+      ready: thinkingNativeReady && sessionHookMountedRef.current && ownsSession && modelCatalogReadyRef.current && modelCatalogScopeRef.current === modelCatalogScope && !modelsLoading && !modelSwitching,
+      scope: thinkingScope, model: thinkingModelKey, preferred,
+      current: isNew && newSessionThinkingLevel === null ? "auto" : displayThinkingLevel,
+      supported: thinkingModelKey ? modelThinkingLevels[thinkingModelKey] ?? null : null,
+      lastAttempt: lastThinkingRestoreRef.current,
+    });
+    if (!decision) return;
+    lastThinkingRestoreRef.current = decision.key;
+    if (decision.level) void handleThinkingLevelChange(decision.level);
+  }, [thinkingNativeReady, thinkingPersistenceEnabled, thinkingScope, thinkingModelKey, session?.id,
+    data?.sessionId, isNew, newSessionThinkingLevel, modelCatalogScope, modelsLoading, modelSwitching, modelThinkingLevels, displayThinkingLevel, handleThinkingLevelChange]);
 
   const handleToolPresetChange = useCallback(async (preset: ToolPreset) => {
     const toolNames = getToolNamesForPreset(preset);
@@ -3337,12 +4099,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       clearSlashCommands();
       setExtensionStatuses([]);
       setExtensionWidgets([]);
+      const settingsRevision = settingsEventRevisionRef.current;
       const [state] = await Promise.all([
         sendAgentCommand<AgentStateResponse>(activeSessionId, { type: "get_state" }),
         loadTools(activeSessionId),
       ]);
-      if (sessionHookMountedRef.current && sessionIdRef.current === activeSessionId) {
-        setSystemPrompt(state.systemPrompt ?? "");
+      if (sessionHookMountedRef.current && sessionIdRef.current === activeSessionId && settingsEventRevisionRef.current === settingsRevision) {
         syncLiveModel(state);
       }
     } catch (e) {
@@ -3488,6 +4250,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   // Load session on mount
   useEffect(() => {
+    const mountRead = new AbortController();
     sessionHookMountedRef.current = true;
     if (historyRecoveryTimerRef.current && historyRecoveryTimerRef.current.sid !== session?.id) {
       clearTimeout(historyRecoveryTimerRef.current.id);
@@ -3514,7 +4277,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setError(null); setLoading(false);
       }
       const cached = Boolean(dataRef.current);
-      loadSession(session.id, !cached, true, { resident: true }).then((loadedAgentState) => {
+      loadSession(session.id, !cached, true, { resident: true, signal: mountRead.signal }).then((loadedAgentState) => {
+        if (mountRead.signal.aborted || !sessionHookMountedRef.current || sessionIdRef.current !== session.id) return;
         const agentState = loadedAgentState as { running: boolean; state?: AgentStateResponse } | null;
         if (agentState?.running) {
           loadTools(session.id);
@@ -3542,13 +4306,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (agentState?.state) {
           if (agentState.state.isCompacting !== undefined) setIsCompacting(agentState.state.isCompacting);
           if (agentState.state.contextUsage !== undefined) setContextUsage(agentState.state.contextUsage ?? null);
-          if (agentState.state.systemPrompt !== undefined) setSystemPrompt(agentState.state.systemPrompt ?? null);
-          if (agentState.state.extensionStatuses !== undefined) setExtensionStatuses(agentState.state.extensionStatuses ?? []);
           if (agentState.state.extensionWidgets !== undefined) setExtensionWidgets(agentState.state.extensionWidgets ?? []);
         }
       });
     }
     return () => {
+      mountRead.abort();
       sessionHookMountedRef.current = false;
       if (historyRecoveryTimerRef.current !== null) {
         clearTimeout(historyRecoveryTimerRef.current.id);
@@ -3574,15 +4337,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    onSystemPromptChange?.(systemPrompt);
-  }, [systemPrompt, onSystemPromptChange]);
-
-  useEffect(() => {
-    onSystemInfoLoaderChange?.(loadSystemInfo);
-    return () => onSystemInfoLoaderChange?.(null);
-  }, [loadSystemInfo, onSystemInfoLoaderChange]);
 
   const branchSwitchLocked = agentRunning || bashRunning || isCompacting;
   useEffect(() => {
@@ -3669,8 +4423,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         } catch (e) {
           if (controller.signal.aborted) return;
           if (e instanceof DOMException && e.name === "AbortError") return;
-          if (attempt >= MODELS_RETRY_DELAYS_MS.length) {
-            setModelError("暂时无法获取模型，请稍后重试。");
+          const nonRetryable = Boolean((e as { nonRetryable?: boolean } | null)?.nonRetryable);
+          if (nonRetryable || attempt >= MODELS_RETRY_DELAYS_MS.length) {
+            setModelError(nonRetryable ? "当前工作目录不可用或无权访问，暂时无法获取模型。" : "暂时无法获取模型，请稍后重试。");
             setModelsLoading(false);
             return;
           }
@@ -3809,11 +4564,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           messages.filter(m => m.role === "user").length - data.context.messages.filter(m => m.role === "user").length)
       : sessionStats?.userMessages ?? 0,
     // State
-    data, loading, historySyncing, error, activeLeafId, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
-    agentRunning, modelNames, modelList, modelError, modelsLoading, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
-    retryInfo, contextUsage, systemPrompt, forkingEntryId,
+    data, loading, historySyncing, error, historyPageNotice: historyPageNotice?.sessionId === sessionIdRef.current && historyPageNotice.generation === historyNoticeViewRef.current.generation && historyPageNotice.leafId === activeLeafId && historyPageNotice.before === historyCursor ? historyPageNotice.message : null, activeLeafId, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
+    agentRunning, nativeTaskTiming: agentRunning && nativeTaskClock?.sessionId === (session?.id ?? sessionIdRef.current) ? nativeTaskClock.active : null,
+    modelNames, modelList, modelError, modelsLoading, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
+    retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
-    slashCommands, slashCommandsLoading, queuedMessages, queueSyncStatus, unconfirmedSubmissions,
+    slashCommands, slashCommandsLoading, queuedMessages, queueSyncStatus, unconfirmedSubmissions, queueRetainedSubmissions,
+    recoverableSubmissions, currentPromptSessionId, confirmSavedPromptSubmission,
     notices: noticeState.visible, extensionDialogs, extensionCustomUis, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, hiddenExtensionCount, restoreHiddenExtensionUi, closeExtensionUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput, checkPendingExtensionUi,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,
@@ -3830,7 +4587,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleRecallQueue, handleRestoreRecall,
     handleBuiltinSlashCommand,
     setNoticePaused: setPausedNoticeId, dismissNotice,
-    handleToolPresetChange, handleThinkingLevelChange, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages, loadContext,
+    handleToolPresetChange, handleThinkingLevelChange, recordThinkingLevelChoice, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages, loadContext,
     scrollToBottom, scrollUserMsgToTop, scrollToMessage,
     retryLoadSession,
     dispatch, setAgentRunning, setForkingEntryId,

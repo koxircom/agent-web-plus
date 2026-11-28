@@ -134,6 +134,18 @@
 
   addManagedListener(window, "scroll", handleTooltipScrollOrResize, { capture: true, passive: true });
   addManagedListener(window, "resize", handleTooltipScrollOrResize, { passive: true });
+  addManagedListener(document, "pointerdown", (e) => {
+    if (!activeTooltipType) return;
+    const tt = activeTooltipType === "usage" ? usageTooltip : durationTooltip;
+    if (tt && !tt.contains(e.target) && !tt.__currentBadge?.contains(e.target)) {
+      hideAllTooltips();
+    }
+  }, { capture: true, passive: true });
+  addManagedListener(window, "keydown", (e) => {
+    if (e.key === "Escape" && activeTooltipType) {
+      hideAllTooltips();
+    }
+  });
 
   function formatSec(sec) {
     if (sec < 60) return `${Number(sec).toFixed(1)}s`;
@@ -162,50 +174,22 @@
   window.__PI_ENH_KNOWN_TURN_METRICS__ = knownTurnMetrics;
   window.__PI_ENH_FORMAT_SEC__ = formatSec;
 
-  // Active session turn start tracking: sessionId -> { startTime: number, startEntryId: string | null, authoritative: boolean, taskId?: string, authoritativeTaskTiming?: boolean }
+  // Active session turn start tracking: sessionId -> { startTime: number, startEntryId: string | null, authoritative: boolean }
   const activeSessionTurns = new Map();
-  function recordActiveTurnStart(sessionId, startTime, entryId = null, authoritative = false, options = null) {
+  function recordActiveTurnStart(sessionId, startTime, entryId = null, authoritative = false) {
     if (!sessionId || !startTime || startTime <= 0) return;
     const existing = activeSessionTurns.get(sessionId);
-    const isAuthoritativeTiming = Boolean(options?.authoritativeTaskTiming);
-
-    // 权威 taskTiming 确立后，普通 metrics 解析出的旧 uTime 绝不允许覆盖
-    if (existing?.authoritativeTaskTiming && !isAuthoritativeTiming) {
-      return;
-    }
-
     // Ordinary composer/steering submissions only provide a provisional hint.
     // Once a turn has a start, never move it forward until a new agent_start
     // explicitly establishes an independent turn (or metrics calibrate it).
-    if (existing && !authoritative && !isAuthoritativeTiming) {
+    if (existing && !authoritative) {
       return;
     }
-
-    const rawTaskId = options?.taskId || (isAuthoritativeTiming ? null : existing?.taskId) || null;
-    const taskId = typeof rawTaskId === "string" && rawTaskId.trim().length > 0 ? rawTaskId.trim() : null;
-    if (isAuthoritativeTiming && !taskId) {
-      // 权威 taskTiming 必须有明确非空 string taskId，无 id 权威禁止确立
-      return;
-    }
-
-    // 迟到的旧 task 快照 / 旧 state / 旧 connected startedAt 更早，绝不可回退当前的最新任务
-    if (existing?.authoritativeTaskTiming && isAuthoritativeTiming && startTime < existing.startTime) {
-      return;
-    }
-
-    let validStartTime = Math.min(startTime, Date.now());
-
-    // 相同 taskId 恢复同 start 不重启，保持现有 startTime
-    if (existing?.authoritativeTaskTiming && isAuthoritativeTiming && taskId && existing.taskId === taskId) {
-      validStartTime = existing.startTime;
-    }
-
+    const validStartTime = Math.min(startTime, Date.now());
     activeSessionTurns.set(sessionId, {
       startTime: validStartTime,
       startEntryId: entryId || existing?.startEntryId || null,
-      authoritative: Boolean(authoritative || isAuthoritativeTiming),
-      taskId,
-      authoritativeTaskTiming: Boolean(isAuthoritativeTiming || (existing?.authoritativeTaskTiming && !options)),
+      authoritative: Boolean(authoritative),
     });
   }
   function getActiveTurnStartTime(sessionId) {
@@ -219,10 +203,6 @@
   function clearActiveTurn(sessionId) {
     if (!sessionId) return;
     activeSessionTurns.delete(sessionId);
-    if (sessionId === getCurrentSessionId()) {
-      activeTurnStartTime = null;
-      activeTurnEntryId = null;
-    }
   }
   window.__PI_ENH_ACTIVE_TURNS__ = activeSessionTurns;
   window.__PI_ENH_RECORD_ACTIVE_TURN_START__ = recordActiveTurnStart;
@@ -231,7 +211,7 @@
 
   // Per-assistant-step throughput. This intentionally uses provider-reported
   // `usage.output`, not rendered thinking text: Gemini may stream encrypted or
-  // empty thinking blocks, which made Agent Web Plus's native CJK estimate stay at 0.
+  // empty thinking blocks, which made Pi Web's native CJK estimate stay at 0.
   const knownStepSpeeds = new Map();
   const liveStepSpeeds = new Map();
   const MAX_KNOWN_STEP_SPEEDS = 500;
@@ -248,52 +228,18 @@
     const type = eventData.type;
     const now = Date.now();
 
-    // 优先 taskTiming 可信 id + startedAt 更新
-    const taskTiming = eventData.taskTiming;
-    const isValidTiming = taskTiming && typeof taskTiming === "object" && typeof taskTiming.startedAt === "number" && Number.isFinite(taskTiming.startedAt) && taskTiming.startedAt > 0;
-    const rawTaskId = taskTiming && typeof taskTiming === "object" ? (taskTiming.taskId || taskTiming.requestId) : null;
-    const taskId = typeof rawTaskId === "string" && rawTaskId.trim().length > 0 ? rawTaskId.trim() : null;
-
-    if (isValidTiming && taskId) {
-      const startedAt = Number(taskTiming.startedAt);
-      const existing = activeSessionTurns.get(sessionId);
-      if (existing?.authoritativeTaskTiming && existing.startTime && startedAt < existing.startTime) {
-        // 忽略 startedAt 更早的旧 task / 迟到的 state 快照，不可回退当前较新任务
-      } else if (existing?.authoritativeTaskTiming && existing.taskId && existing.taskId === taskId) {
-        // 同一任务已有权威计时，保持现有 startedAt，不重复重启
-      } else {
-        recordActiveTurnStart(sessionId, startedAt, null, true, { taskId, authoritativeTaskTiming: true });
-        if (sessionId === getCurrentSessionId()) {
-          activeTurnStartTime = startedAt;
-        }
-      }
-    }
-
-    // connected 空闲终态时清理旧计时，防止旧 timer 复活；若本地已有权威任务正在运行且为旧 connected，不可回退当前权威任务
-    if (type === "connected" && (!taskTiming || taskTiming === null) && eventData.isStreaming === false) {
-      const existing = activeSessionTurns.get(sessionId);
-      const observedAt = eventData.taskTimingObservedAt;
-      if (!existing?.authoritativeTaskTiming ||
-          (typeof observedAt === "number" && Number.isFinite(observedAt) && observedAt >= existing.startTime)) {
-        clearActiveTurn(sessionId);
-        scheduleModelSpeedSync();
-      }
-      return;
-    }
-
     if (type === "agent_start") {
       liveStepSpeeds.delete(sessionId);
-      const existing = activeSessionTurns.get(sessionId);
-      // 双 agent_start 不要无限重置：如果已有权威 taskTiming，保留不重置
-      if (!existing?.authoritativeTaskTiming) {
-        clearActiveTurn(sessionId);
-        if (sessionId === getCurrentSessionId()) {
-          activeTurnStartTime = null;
-          activeTurnEntryId = null;
-          recordActiveTurnStart(sessionId, now, null, false);
-        }
-      }
+      // SSE agent_start is the only explicit boundary for a new independent
+      // turn. Invalidate both the per-session authoritative cache and the
+      // current-page fallback so the stopwatch cannot inherit an old turn.
+      clearActiveTurn(sessionId);
       if (sessionId === getCurrentSessionId()) {
+        activeTurnStartTime = null;
+        activeTurnEntryId = null;
+        recordActiveTurnStart(sessionId, now, null, false);
+        // The provisional `now` start is replaced by the new user timestamp
+        // when session metrics arrive; start calibration immediately.
         scheduleCurrentSessionMetrics(0);
       }
       scheduleModelSpeedSync();
@@ -357,7 +303,7 @@
   window.__PI_ENH_HANDLE_MODEL_SPEED_STREAM_EVENT__ = handleModelSpeedStreamEvent;
 
   function setKnownStepSpeed(entryId, metrics) {
-    if (!entryId || !metrics || !(metrics.output > 0) || !(metrics.durationSec > 0)) return;
+    if (!entryId || !metrics || !Number.isFinite(metrics.output) || !Number.isFinite(metrics.durationSec) || !(metrics.output > 0) || !(metrics.durationSec > 0)) return;
     const existing = knownStepSpeeds.get(entryId);
     if (existing && existing.exact && !metrics.exact) return;
     if (knownStepSpeeds.size >= MAX_KNOWN_STEP_SPEEDS && !knownStepSpeeds.has(entryId)) {
@@ -387,6 +333,7 @@
 
     for (let h = 0; h < hosts.length; h++) {
       const host = hosts[h];
+      if (host.getAttribute("data-pi-native-model-speed-host") === "true") continue;
       const badges = host.querySelectorAll(".pi-enh-model-speed");
       let badge = badges[0] || null;
       for (let i = 1; i < badges.length; i++) {
@@ -439,7 +386,7 @@
 
   function syncAllModelSpeedBadges() {
     if (!isPluginEnabled("model-generation-speed")) {
-      for (const badge of document.querySelectorAll(".pi-enh-model-speed")) {
+      for (const badge of document.querySelectorAll(".pi-enh-model-speed:not([data-pi-native-model-speed])")) {
         badge.remove();
       }
       return;
@@ -461,76 +408,30 @@
     }
   }
 
-  function findTimestampElement(footer) {
-    if (!footer) return null;
-    const marked = footer.querySelector('span[data-pi-enh-timestamp="true"]');
-    if (marked) return marked;
-    const spans = footer.querySelectorAll("span");
-    for (let i = spans.length - 1; i >= 0; i--) {
-      const s = spans[i];
-      if (s.classList && (s.classList.contains("pi-enh-duration-badge") || s.classList.contains("pi-enh-live-timer") || s.classList.contains("pi-enh-usage-dot"))) continue;
-      const text = (s.textContent || "").trim();
-      if (/\d{1,2}:\d{2}/.test(text) || /\d{1,2}月\d{1,2}日/.test(text) || (s.style && s.style.marginLeft === "auto")) {
-        s.setAttribute("data-pi-enh-timestamp", "true");
-        return s;
-      }
-    }
-    return null;
-  }
-
   function findUserMessages() {
     return document.querySelectorAll
       ? Array.from(document.querySelectorAll('[data-message-role="user"]'))
       : [];
   }
 
+  const MESSAGE_METRICS_HOST_SELECTOR = '[data-pi-enh-message-metrics-host="true"]';
+
+  function findMessageMetricsHost(msg) {
+    return msg && typeof msg.querySelector === "function"
+      ? msg.querySelector(MESSAGE_METRICS_HOST_SELECTOR)
+      : null;
+  }
+
   function insertDurationBadge(msg, totalSec, queueSec = 0, toolCounts = {}, uTime = 0, aTime = 0, activeSec = null, pausedSec = 0, steerCount = 0, interruptCount = 0) {
     if (!msg || totalSec <= 0) return;
-    const footer = msg.querySelector('div[style*="margin-top: 4px"], div[style*="marginTop: 4px"]') ||
-                   msg.querySelector('div[style*="gap: 8px"]') ||
-                   msg.lastElementChild;
-    if (!footer) return;
+    const host = findMessageMetricsHost(msg);
+    if (!host) return;
+    if (host.hasAttribute("data-pi-native-duration-owner")) return;
 
-    // Remove any live timer from this completed message
-    const liveTimer = footer.querySelector(".pi-enh-live-timer");
+    const liveTimer = host.querySelector(".pi-enh-live-timer");
     if (liveTimer) liveTimer.remove();
 
-    // Remove the legacy compiled-bundle badge so this script remains the
-    // single source of truth for the visible total duration.
-    for (const legacyBadge of msg.querySelectorAll('div[title="任务执行总耗时"]')) {
-      if (!String(legacyBadge.className || "").split(/\s+/).includes("pi-enh-duration-badge")) {
-        legacyBadge.remove();
-      }
-    }
-
-    let badge = msg.querySelector(".pi-enh-duration-badge");
-    const copyBtn = findCopyButton(footer);
-    const usageEl = typeof findUsageElement === "function" ? findUsageElement(footer) : null;
-    const timeSpan = findTimestampElement(footer);
-
-    function anchorBadgeElement(targetBadge) {
-      targetBadge.style.marginLeft = "auto";
-      targetBadge.style.marginRight = "4px";
-      if (timeSpan) {
-        if (timeSpan.style && timeSpan.style.marginLeft === "auto") {
-          timeSpan.style.marginLeft = "0";
-        }
-        if (targetBadge.nextElementSibling !== timeSpan) {
-          footer.insertBefore(targetBadge, timeSpan);
-        }
-      } else if (copyBtn) {
-        if (targetBadge.previousElementSibling !== copyBtn) {
-          copyBtn.after(targetBadge);
-        }
-      } else if (usageEl) {
-        if (targetBadge.previousElementSibling !== usageEl) {
-          usageEl.after(targetBadge);
-        }
-      } else if (targetBadge.parentElement !== footer) {
-        footer.appendChild(targetBadge);
-      }
-    }
-
+    let badge = host.querySelector(".pi-enh-duration-badge");
     if (!badge) {
       badge = document.createElement("div");
       badge.className = "pi-enh-duration-badge";
@@ -544,11 +445,10 @@
       badge.style.whiteSpace = "nowrap";
       badge.style.flexShrink = "0";
       badge.style.cursor = "pointer";
-
-      anchorBadgeElement(badge);
-    } else {
-      anchorBadgeElement(badge);
+      host.appendChild(badge);
     }
+    const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
+    if (badge.style.marginTop !== badgeMarginTop) badge.style.marginTop = badgeMarginTop;
 
     const realActiveSec = activeSec !== null ? activeSec : Math.max(1, totalSec - pausedSec);
     badge.setAttribute("data-total-sec", String(totalSec));
@@ -568,7 +468,6 @@
     // Reassigning textContent replaces its child text node. With the chat
     // MutationObserver this would cause a self-triggering render loop.
     if (badge.textContent !== badgeText) badge.textContent = badgeText;
-    msg.setAttribute("data-pi-enh-completed", "true");
   }
 
   function parseSessionData(data, explicitSessionId = null) {
@@ -779,19 +678,6 @@
           });
         }
       } else if (!initialUMsg && targetAMsg && targetAEntryId && turnUsage.stepCount > 0) {
-        if (String(explicitSessionId || getCurrentSessionId() || "").startsWith("codex:")) {
-          // A paged Codex fragment does not contain the native turn's start or
-          // total duration. Never invent a completed total from its last step.
-          knownTurnMetrics.delete(targetAEntryId);
-          if ((explicitSessionId || getCurrentSessionId()) === getCurrentSessionId()) {
-            for (const node of document.querySelectorAll('div[data-message-role="assistant"]')) {
-              if (getMessageEntryId(node) !== targetAEntryId) continue;
-              for (const badge of node.querySelectorAll(".pi-enh-duration-badge")) badge.remove();
-              node.removeAttribute("data-pi-enh-completed");
-            }
-          }
-          return;
-        }
         // 兜底保障：当历史由于极端截断未包含 user 起点消息时，依然为终态 assistant 消息记录多步执行耗时与累计 Token/费用
         const fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || 0;
         const aStartTime = parseTime(targetAMsg.timestamp);
@@ -904,21 +790,25 @@
         if (msgModel && !turnUsage.model) {
           turnUsage.model = msgModel;
         }
-        const assistantStartedAt = parseTime(msg.timestamp);
-        const stepCompletedAt = extractCompletedAt(msg);
-        let assistantCompletedAt = (stepCompletedAt > 0 && isFinite(stepCompletedAt) && stepCompletedAt >= assistantStartedAt) ? stepCompletedAt : 0;
-        if (!assistantCompletedAt && entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0) {
-          const fallbackEnd = getTreeEntryCompletionTime(entryId);
-          if (fallbackEnd > 0 && isFinite(fallbackEnd) && fallbackEnd >= assistantStartedAt) {
-            assistantCompletedAt = fallbackEnd;
+        // The native message owns its persisted speed. Keep this calculator
+        // only for older pages that do not advertise that capability.
+        if (window.__PI_ENH_NATIVE_HISTORY_SPEED__ !== 1) {
+          const assistantStartedAt = parseTime(msg.timestamp);
+          const stepCompletedAt = extractCompletedAt(msg);
+          let assistantCompletedAt = (stepCompletedAt > 0 && isFinite(stepCompletedAt) && stepCompletedAt >= assistantStartedAt) ? stepCompletedAt : 0;
+          if (!assistantCompletedAt && entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0) {
+            const fallbackEnd = getTreeEntryCompletionTime(entryId);
+            if (fallbackEnd > 0 && isFinite(fallbackEnd) && fallbackEnd >= assistantStartedAt) {
+              assistantCompletedAt = fallbackEnd;
+            }
           }
-        }
-        if (entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0 && assistantCompletedAt - assistantStartedAt >= 100) {
-          setKnownStepSpeed(entryId, {
-            output: msg.usage.output,
-            durationSec: (assistantCompletedAt - assistantStartedAt) / 1000,
-            exact: true,
-          });
+          if (entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0 && assistantCompletedAt - assistantStartedAt >= 100) {
+            setKnownStepSpeed(entryId, {
+              output: msg.usage.output,
+              durationSec: (assistantCompletedAt - assistantStartedAt) / 1000,
+              exact: true,
+            });
+          }
         }
         turnUsage.stepCount++;
         let hasTool = false;
@@ -1216,7 +1106,7 @@
     // 针对最后一条消息：如果已被记录完成，或属于已终结回合中的工具调用，判定为完成
     const entryId = getMessageEntryId(message);
     if (entryId && knownTurnMetrics.has(entryId)) return true;
-    if (message.hasAttribute("data-pi-enh-completed")) return true;
+    if (findMessageMetricsHost(message)?.querySelector(".pi-enh-duration-badge")) return true;
     for (const metrics of knownTurnMetrics.values()) {
       if (metrics.toolEntryIds && metrics.toolEntryIds.includes(entryId)) return true;
     }
@@ -1617,7 +1507,6 @@
 
   activeCleanups.push(clearMinimapNavigationScrollGuard);
   activeCleanups.push(clearNativeMinimapRevealScrollBlock);
-  activeCleanups.push(() => { activeSessionTurns.clear(); });
 
   function releaseHistoryTailForMinimapNavigation(nativeOwner = false) {
     blurComposerForMinimapNavigation();
@@ -2621,6 +2510,7 @@
     const allSpans = document.querySelectorAll("span");
     for (const s of allSpans) {
       if ((s.textContent || "").trim() !== "compaction") continue;
+      if (s.closest?.('[data-pi-native-compaction="true"]')) continue;
       const header = s.parentElement;
       if (!header) continue;
       const body = header.nextElementSibling || header.nextSibling;
@@ -2772,10 +2662,14 @@
       ? findCompatibleSessionDetail(memEntry, `/api/sessions/${encodedId}?deferThinking=1&deferMedia=1&tail=1000`)
       : null;
     const nativeReader = window.__PI_WEB_GET_RESIDENT_SESSION_DATA__;
+    // Codex deep links can be observed before React mounts the chat owner.
+    // Do not start a competing full-tail read while that owner is starting;
+    // its data-change event will schedule metrics after the first native read.
+    if (sessionId.startsWith("codex:") && typeof nativeReader !== "function") return null;
     let data = typeof nativeReader === "function" ? nativeReader(sessionId) : null;
     // A registered native owner will notify when its first read settles.
     // Starting another read here would race and duplicate that request.
-    if ((typeof nativeReader === "function" || sessionId.startsWith("codex:")) && !data) return null;
+    if (typeof nativeReader === "function" && !data) return null;
     const nativeInput = data ? { sessionId, messages: data.context?.messages,
       entryIds: data.context?.entryIds, tree: data.tree } : null;
     if (nativeInput && lastNativeMetricsInput?.sessionId === sessionId
@@ -2804,9 +2698,14 @@
     let context = data?.context;
     let pagesLoaded = 0;
 
+    // A partially loaded Codex turn is not enough to calculate reliable
+    // duration/usage metrics. Do not walk thousands of rows in the background:
+    // the native owner will notify again if the user loads earlier history.
+    if (sessionId.startsWith("codex:") && context?.hasMore
+        && (!hasCompleteTurnStart(context.messages) || context.messages?.[0]?.role === "user")) return null;
+
     // 当会话超过 1000 条且尚未获取到当前回合完整起点时，向前安全分页追溯（最多 10 页，每页 1000 条）
     while (
-      !sessionId.startsWith("codex:") &&
       context?.hasMore &&
       (!hasCompleteTurnStart(context.messages)
         // A user at the page edge may be steering within an older turn.
@@ -2861,8 +2760,10 @@
 
   function syncAllDurationBadges() { 
     if (!isPluginEnabled("turn-duration")) {
-      for (const staleBadge of document.querySelectorAll(".pi-enh-duration-badge")) {
-        staleBadge.remove();
+      for (const host of document.querySelectorAll(MESSAGE_METRICS_HOST_SELECTOR)) {
+        for (const staleBadge of host.querySelectorAll(".pi-enh-duration-badge")) {
+          staleBadge.remove();
+        }
       }
       return;
     }
@@ -2873,6 +2774,9 @@
 
     for (let i = 0; i < assistantMsgs.length; i++) {
       const msg = assistantMsgs[i];
+      const host = findMessageMetricsHost(msg);
+      if (!host) continue;
+      if (host.hasAttribute("data-pi-native-duration-owner")) continue;
       const entryId = getMessageEntryId(msg);
       const metrics = entryId ? knownTurnMetrics.get(entryId) : null;
 
@@ -2895,26 +2799,16 @@
             break;
           }
         }
-        const existingBadge = msg.querySelector(".pi-enh-duration-badge");
+        const existingBadge = host.querySelector(".pi-enh-duration-badge");
         const hasValidExistingBadge = existingBadge && Number(existingBadge.getAttribute("data-total-sec")) > 0;
         // 关键保护：只要已拥有大于 0 秒的有效耗时徽章，且并非中间临时工具卡片，坚决保留绝不误删
         if (hasValidExistingBadge && !isKnownTool) {
-          const footer = msg.querySelector('div[style*="margin-top: 4px"], div[style*="marginTop: 4px"]') ||
-                         msg.querySelector('div[style*="gap: 8px"]') ||
-                         msg.lastElementChild;
-          if (footer && typeof findTimestampElement === "function") {
-            const timeSpan = findTimestampElement(footer);
-            if (timeSpan && existingBadge.nextElementSibling !== timeSpan) {
-              footer.insertBefore(existingBadge, timeSpan);
-            }
-          }
           continue;
         }
 
-        for (const staleBadge of msg.querySelectorAll(".pi-enh-duration-badge")) {
+        for (const staleBadge of host.querySelectorAll(".pi-enh-duration-badge")) {
           staleBadge.remove();
         }
-        msg.removeAttribute("data-pi-enh-completed");
         continue;
       }
 
@@ -2931,40 +2825,6 @@
         metrics.interruptCount
       );
     }
-  }
-
-  function findUsageElement(footer) {
-    if (!footer) return null;
-    const children = footer.children || [];
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (child.classList && child.classList.contains("pi-enh-duration-badge")) continue;
-      if (child.classList && child.classList.contains("pi-enh-live-timer")) continue;
-      if (child.tagName && child.tagName.toLowerCase() === "button") continue;
-      const text = child.textContent || "";
-      if (text.includes(" in") || text.includes(" out") || text.includes("$") || text.includes("cache")) {
-        return child;
-      }
-    }
-    return null;
-  }
-
-  function findCopyButton(container) {
-    if (!container) return null;
-    try {
-      const q = container.querySelector('button[title*="Copy" i], button[title*="复制" i]');
-      if (q) return q;
-    } catch (e) {}
-    const buttons = container.querySelectorAll("button");
-    for (let i = 0; i < buttons.length; i++) {
-      const b = buttons[i];
-      const title = (b.getAttribute("title") || "").toLowerCase();
-      const text = (b.textContent || "").toLowerCase();
-      if (title.includes("copy") || title.includes("复制") || text.includes("复制") || text.includes("copy")) {
-        return b;
-      }
-    }
-    return null;
   }
 
   // 各模型基准费率表 (USD / 百万 Tokens: [input, output, cacheRead, cacheWrite])
@@ -3707,16 +3567,10 @@
     return chunkHtmls.join(' <span class="pi-enh-usage-dot">·</span> ');
   }
 
-  function clearTurnUsageBadge(usageEl) {
-    const raw = usageEl.getAttribute("data-pi-enh-raw-usage");
-    if (raw !== null && usageEl.textContent !== raw) usageEl.textContent = raw;
-    for (const attr of ["data-pi-enh-raw-usage", "data-pi-enh-rendered-text", "data-turn-usage", "data-last-step-usage"]) {
-      usageEl.removeAttribute(attr);
-    }
-    usageEl.classList?.remove("pi-enh-usage-badge");
-    if ((usageEl.getAttribute("title") || "").includes("回合真实消耗")) usageEl.removeAttribute("title");
-    if (usageEl.style?.cursor === "pointer") usageEl.style.removeProperty("cursor");
-    if (usageTooltip?.__currentBadge === usageEl) hideUsageTooltip();
+  function clearTurnUsageBadge(usageBadge) {
+    if (!usageBadge) return;
+    if (usageTooltip?.__currentBadge === usageBadge) hideUsageTooltip();
+    usageBadge.remove();
   }
 
   function syncAllUsageBadges() {
@@ -3724,16 +3578,17 @@
     const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
 
     for (const msg of assistantMsgs) {
-      const footer = msg.querySelector('div[style*="margin-top: 4px"], div[style*="marginTop: 4px"]') ||
-                     msg.querySelector('div[style*="gap: 8px"]') ||
-                     msg.footer ||
-                     msg.lastElementChild;
-      if (!footer) continue;
-      const usageEl = findUsageElement(footer);
-      if (!usageEl) continue;
+      const host = findMessageMetricsHost(msg);
+      if (!host) continue;
+      let usageBadge = host.querySelector(".pi-enh-usage-badge");
+
+      if (host.hasAttribute("data-pi-native-usage-owner")) {
+        clearTurnUsageBadge(usageBadge);
+        continue;
+      }
 
       if (!enabled) {
-        clearTurnUsageBadge(usageEl);
+        clearTurnUsageBadge(usageBadge);
         continue;
       }
 
@@ -3742,43 +3597,39 @@
       let turnUsage = metrics?.turnUsage || null;
       let lastStepUsage = metrics?.lastStepUsage || null;
 
-      // 无完整权威 metrics 时必须保留原生 DOM 文本，绝不伪造“回合真实总计”，绝不回退当前 composer/Gemini 模型
+      // 无完整权威 metrics 时不创建汇总徽章，原生消息用量始终由 React 保持原样。
       if (!turnUsage) {
-        clearTurnUsageBadge(usageEl);
+        clearTurnUsageBadge(usageBadge);
         continue;
       }
 
       const stepCount = turnUsage.stepCount || 1;
+      const targetText = formatTurnUsageText(turnUsage, stepCount, lastStepUsage);
 
-      // 多步回合（stepCount > 1）：替换文本为回合汇总文字并高亮
-      if (stepCount > 1) {
-        const targetText = formatTurnUsageText(turnUsage, stepCount, lastStepUsage);
-        if (!usageEl.hasAttribute("data-pi-enh-raw-usage")) {
-          usageEl.setAttribute("data-pi-enh-raw-usage", usageEl.textContent || "");
-        }
-
-        const prevRendered = usageEl.getAttribute("data-pi-enh-rendered-text");
-        if (prevRendered !== targetText) {
-          usageEl.setAttribute("data-pi-enh-rendered-text", targetText);
-          usageEl.innerHTML = renderTurnUsageHTML(targetText);
-          // 如果是 Node.js 虚拟 DOM 测试环境，同步 _textContent，确保单元测试单步断言通过
-          if (typeof usageEl._textContent === "string" && !usageEl.isConnected) {
-            usageEl._textContent = targetText;
-          }
-        }
+      if (!usageBadge) {
+        usageBadge = document.createElement("span");
+        usageBadge.className = "pi-enh-usage-badge";
+        host.appendChild(usageBadge);
+      }
+      const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
+      if (usageBadge.style.marginTop !== badgeMarginTop) usageBadge.style.marginTop = badgeMarginTop;
+      const badgeText = stepCount > 1 ? targetText : "用量明细";
+      const renderedText = usageBadge.getAttribute("data-pi-enh-rendered-text");
+      if (renderedText !== targetText) {
+        usageBadge.setAttribute("data-pi-enh-rendered-text", targetText);
+        usageBadge.innerHTML = stepCount > 1 ? renderTurnUsageHTML(targetText) : badgeText;
       }
 
-      // 无论单步还是多步，统一挂载交互类与详情元数据，保证点击 100% 弹出消耗明细
-      if (usageEl.classList && usageEl.classList.add) {
-        usageEl.classList.add("pi-enh-usage-badge");
-      }
-      usageEl.setAttribute("data-turn-usage", JSON.stringify(turnUsage));
+      // This badge and its descendants belong to the explicit React host.
+      usageBadge.setAttribute("data-turn-usage", JSON.stringify(turnUsage));
       if (lastStepUsage) {
-        usageEl.setAttribute("data-last-step-usage", JSON.stringify(lastStepUsage));
+        usageBadge.setAttribute("data-last-step-usage", JSON.stringify(lastStepUsage));
+      } else {
+        usageBadge.removeAttribute("data-last-step-usage");
       }
       const modelDisplayName = formatModelDisplayName(turnUsage.model);
-      usageEl.setAttribute("title", `点击查看 ${modelDisplayName} 回合真实消耗与 DeepSeek 折算明细`);
-      usageEl.style.cursor = "pointer";
+      usageBadge.setAttribute("title", `点击查看 ${modelDisplayName} 回合真实消耗与 DeepSeek 折算明细`);
+      usageBadge.style.cursor = "pointer";
     }
   }
 
@@ -3802,7 +3653,7 @@
     }
     syncOperationErrors.set(fnName, { signature: errSig, error: errorObj, lastLoggedAt: now });
 
-    console.error(`[Agent Web Plus Enhancements] Sync operation "${fnName}" failed:`, errorObj);
+    console.error(`[Pi Web Enhancements] Sync operation "${fnName}" failed:`, errorObj);
   }
 
   function recordSyncStepSuccess(fnName) {
@@ -3855,56 +3706,50 @@
     return false;
   }
 
-  function ensurePiAgentUpdateStyle() {
-    if (document.getElementById("pi-enh-agent-update-style")) return;
+  const MARKDOWN_LIST_FIX_STYLE_ID = "pi-enh-markdown-list-fix-style";
+  function ensureMarkdownListNumberFixStyle() {
+    if (typeof document === "undefined") return;
+    if (document.getElementById(MARKDOWN_LIST_FIX_STYLE_ID)) return;
     const style = document.createElement("style");
-    style.id = "pi-enh-agent-update-style";
+    style.id = MARKDOWN_LIST_FIX_STYLE_ID;
     style.textContent = `
-      .pi-enh-agent-update-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 3.5px;
-        margin-left: 6px;
-        padding: 1px 7px 1px 6px;
-        border-radius: 9999px;
-        font-size: 10px;
-        font-weight: 600;
-        font-family: var(--font-mono, monospace);
-        background: rgba(16, 185, 129, 0.12);
-        color: #10b981;
-        border: 1px solid rgba(16, 185, 129, 0.35);
-        text-decoration: none;
-        cursor: pointer;
-        line-height: 1.35;
-        vertical-align: middle;
-        transition: all 0.18s ease;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-        flex-shrink: 0;
+      .markdown-body ol {
+        padding-left: 32px !important;
       }
-      .pi-enh-agent-update-badge:hover {
-        background: rgba(16, 185, 129, 0.22);
-        border-color: rgba(16, 185, 129, 0.6);
-        color: #059669;
-        transform: translateY(-0.5px);
-        text-decoration: none;
-        box-shadow: 0 2px 5px rgba(16, 185, 129, 0.2);
+      @media (max-width: 640px) {
+        .markdown-body ol {
+          padding-left: 34px !important;
+        }
       }
-      .pi-enh-agent-update-dot {
-        width: 5px;
-        height: 5px;
-        border-radius: 50%;
-        background: #10b981;
-        box-shadow: 0 0 5px rgba(16, 185, 129, 0.9);
-        animation: pi-enh-agent-dot-pulse 2s infinite ease-in-out;
-        flex-shrink: 0;
+      header,
+      [data-mobile-toolbar="true"],
+      #mobile-toolbar-actions,
+      .sidebar-container,
+      .chat-composer-footer,
+      .chat-composer-card:not(textarea):not(input),
+      .chat-composer-goal-host,
+      .chat-composer-goal-summary,
+      .extension-status-shelf,
+      .extension-status-line,
+      .assistant-message-copy,
+      .pi-enh-turn-number-badge,
+      [data-message-role="assistant"] > div:first-child,
+      button,
+      summary {
+        -webkit-user-select: none !important;
+        user-select: none !important;
       }
-      @keyframes pi-enh-agent-dot-pulse {
-        0%, 100% { opacity: 0.55; transform: scale(0.9); }
-        50% { opacity: 1; transform: scale(1.15); box-shadow: 0 0 8px rgba(16, 185, 129, 1); }
+      .markdown-body,
+      .markdown-user-message,
+      textarea,
+      input {
+        -webkit-user-select: text !important;
+        user-select: text !important;
       }
     `;
-    document.head.appendChild(style);
+    (document.head || document.documentElement).appendChild(style);
   }
+  ensureMarkdownListNumberFixStyle();
 
   function getPiAgentUpdateState() {
     if (!window.__PI_AGENT_UPDATE_STATE__) {
@@ -3957,13 +3802,11 @@
     piAgentCheckInFlight = (async () => {
       try {
         let latestVer = null;
-        let releaseUrl = null;
-        // 统一同源 API：非 force 只读服务端 cache 不访问公网，force 显式检查触发上游检查
+        // Native release cache is authoritative; cachedOnly never fetches upstream.
         try {
           const ctrl = new AbortController();
-          const tid = setTimeout(() => ctrl.abort(), force ? 8000 : 3000);
-          const apiUrl = force ? "/api/pi-update?force=1" : "/api/pi-update?cachedOnly=1";
-          const resp = await fetch(apiUrl, {
+          const tid = setTimeout(() => ctrl.abort(), 2000);
+          const resp = await fetch("/api/pi-update?cachedOnly=1", {
             signal: ctrl.signal,
             cache: "no-store",
           });
@@ -3972,17 +3815,56 @@
             const json = await resp.json();
             if (json && typeof json.latestVersion === "string" && json.latestVersion.trim()) {
               latestVer = json.latestVersion.trim();
-              if (typeof json.releaseUrl === "string" && json.releaseUrl.trim()) {
-                releaseUrl = json.releaseUrl.trim();
-              }
             }
           }
         } catch (e) {}
 
+        if (force) {
+          // 只有用户显式点“立即检查更新”时才访问上游公网服务。
+          // 页面初始化和后台静默刷新只读取同源静态清单，避免阻塞首屏网络。
+          try {
+            const ctrl = new AbortController();
+            const tid = setTimeout(() => ctrl.abort(), 4000);
+            const resp = await fetch("https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest", {
+              signal: ctrl.signal,
+              cache: "no-store",
+            });
+            clearTimeout(tid);
+            if (resp && resp.ok) {
+              const json = await resp.json();
+              if (json && typeof json.version === "string" && json.version.trim()) {
+                const npmVer = json.version.trim();
+                if (!latestVer || isNewerSemVer(npmVer, latestVer)) {
+                  latestVer = npmVer;
+                }
+              }
+            }
+          } catch (e) {}
+
+          // 策略 2: 备用访问 GitHub releases/latest API
+          try {
+            const ctrl = new AbortController();
+            const tid = setTimeout(() => ctrl.abort(), 4000);
+            const resp = await fetch("https://api.github.com/repos/earendil-works/pi/releases/latest", {
+              signal: ctrl.signal,
+              cache: "no-store",
+              headers: { Accept: "application/vnd.github.v3+json" },
+            });
+            clearTimeout(tid);
+            if (resp && resp.ok) {
+              const json = await resp.json();
+              const tag = (json && typeof json.tag_name === "string" ? json.tag_name : "").replace(/^v/i, "").trim();
+              if (tag && (!latestVer || isNewerSemVer(tag, latestVer))) {
+                latestVer = tag;
+              }
+            }
+          } catch (e) {}
+        }
+
         if (latestVer) {
           state.latestVersion = latestVer;
           state.updateAvailable = isNewerSemVer(latestVer, state.currentVersion);
-          state.releaseUrl = releaseUrl || `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${latestVer}`;
+          state.releaseUrl = `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${latestVer}`;
           state.checkedAt = Date.now();
           try {
             localStorage.setItem(PI_AGENT_UPDATE_STORAGE_KEY, JSON.stringify({
@@ -4008,6 +3890,7 @@
         if (state.latestVersion && typeof scheduleDomSync === "function") {
           scheduleDomSync();
         }
+        try { window.dispatchEvent(new CustomEvent("pi-agent-update-state-change")); } catch (_) {}
       }
       return state;
     })();
@@ -4017,86 +3900,35 @@
 
   window.__PI_ENH_CHECK_AGENT_UPDATE__ = checkPiAgentUpdate;
 
-  function syncPiAgentUpdateBadge(el, officialPiVer) {
-    if (!el || el.closest?.("[data-pi-native-version-header]")) return;
-    ensurePiAgentUpdateStyle();
-    const enabled = isPluginEnabled("pi-agent-update-notice");
-    const state = getPiAgentUpdateState();
+  let lastFullDomSyncTime = performance.now();
 
-    if (enabled && !state.latestVersion && !state.isChecking && !state.checkedAt) {
-      checkPiAgentUpdate(false);
-    }
 
-    const existingBadge = el.querySelector(".pi-enh-agent-update-badge");
-
-    const curVer = officialPiVer || state.currentVersion;
-    const isNewer = Boolean(
-      state.latestVersion && curVer && isNewerSemVer(state.latestVersion, curVer)
-    );
-
-    if (!enabled || !state.updateAvailable || !isNewer) {
-      if (existingBadge) {
-        existingBadge.style.display = "none";
-        existingBadge.remove();
-      }
-      return;
-    }
-
-    if (!existingBadge) {
-      el.style.display = "inline-flex";
-      el.style.alignItems = "center";
-      el.style.gap = "2px";
-      el.style.flexWrap = "nowrap";
-
-      const badge = document.createElement("a");
-      badge.className = "pi-enh-agent-update-badge";
-      badge.target = "_blank";
-      badge.rel = "noopener noreferrer";
-      badge.href = state.releaseUrl;
-      badge.title = `Pi Agent 上游新版本 v${state.latestVersion} 发布，点击查看 Release 说明`;
-      badge.innerHTML = `
-        <span class="pi-enh-agent-update-dot"></span>
-        <span>Update: v${state.latestVersion}</span>
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M17 7H7M17 7V17"/></svg>
-      `;
-      el.appendChild(badge);
-    } else {
-      if ((existingBadge.getAttribute("href") || "") !== state.releaseUrl) {
-        existingBadge.href = state.releaseUrl;
-      }
-      const labelSpan = existingBadge.querySelector("span:nth-child(2)");
-      if (labelSpan && labelSpan.textContent !== `Update: v${state.latestVersion}`) {
-        labelSpan.textContent = `Update: v${state.latestVersion}`;
-      }
-    }
-  }
-
-  function syncStandaloneVersionDom() {
-    try {
-      const spans = document.querySelectorAll("span");
-      const officialPiVer = (typeof window !== "undefined" && window.__PI_OFFICIAL_AGENT_VERSION__) || "0.99.1";
-      for (let i = 0; i < spans.length; i++) {
-        const el = spans[i];
-        if (el.closest?.("[data-pi-native-version-header]")) continue;
-        if (el.childNodes && el.childNodes.length === 2 && el.childNodes[0].nodeType === 3) {
-          const prefix = el.childNodes[0].nodeValue || "";
-          const inner = el.querySelector("span");
-          if (!inner) continue;
-          if (/^web\s+$/i.test(prefix)) {
-            const targetWebVer = `v${ENHANCEMENT_SUITE_VERSION}`;
-            if (inner.textContent !== targetWebVer) inner.textContent = targetWebVer;
-          } else if (/^pi\s+$/i.test(prefix)) {
-            const targetPiVer = `v${officialPiVer}`;
-            if (inner.textContent !== targetPiVer) inner.textContent = targetPiVer;
-            syncPiAgentUpdateBadge(el, officialPiVer);
-          }
+  // ==========================================
+  // 3.6 SVG Code Block Preview & Exclusive Media Playback (借鉴官方 v0.13.0)
+  // ==========================================
+  function setupExclusiveMediaPlayback() {
+    if (typeof window === "undefined" || isDisposed || window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__) return;
+    window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__ = true;
+    addManagedListener(window, "play", (event) => {
+      if (window.__PI_NATIVE_EXCLUSIVE_MEDIA_OWNER__ === true) return;
+      const activeMedia = event.target;
+      if (!activeMedia || (activeMedia.tagName !== "AUDIO" && activeMedia.tagName !== "VIDEO")) return;
+      const allMedia = document.querySelectorAll("audio, video");
+      for (let i = 0; i < allMedia.length; i++) {
+        const media = allMedia[i];
+        if (media !== activeMedia && !media.paused) {
+          try { media.pause(); } catch (_) {}
         }
       }
-    } catch (e) {}
+    }, true);
+    activeCleanups.push(() => { delete window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__; });
+  }
+
+  if (typeof window !== "undefined") {
+    setupExclusiveMediaPlayback();
   }
 
   const ALL_SYNC_STEPS = [
-    { fn: syncStandaloneVersionDom, scope: "full" },
     { fn: syncWorkspacePickerHover, scope: "full" },
     { fn: syncAllDurationBadges, scope: "chat-text" },
     { fn: syncAllUsageBadges, scope: "chat-text" },
@@ -4105,9 +3937,9 @@
     { fn: syncSubagentDispatchCards, scope: "full" },
     { fn: syncHistoryScrollStability, scope: "chat-text" },
     { fn: syncCompactionCards, scope: "chat-text" },
+    { fn: syncModelScopeWarnings, scope: "full" },
     { fn: hideQuickActionAnalysisCards, scope: "full" },
     { fn: syncQuickActionButtons, scope: "full" },
-    { fn: syncEmptySendContinue, scope: "full" },
     { fn: syncBottomShortcutsBar, scope: "full" },
     { fn: syncProjectStatusIndicators, scope: "full" },
     { fn: syncScrollbarPlugin, scope: "chat-text" },
@@ -4116,32 +3948,27 @@
     { fn: syncMinimapEnhancements, scope: "chat-text" },
     { fn: syncSessionScrollTracking, scope: "chat-text" },
     { fn: syncLocalPathLauncher, scope: "full" },
-    { fn: syncSessionPinArchiveControls, scope: "full" },
+    { fn: reconcileUnreadSessions, scope: "full" },
     { fn: syncSessionBatchActions, scope: "full" },
-    { fn: syncSessionModelLabels, scope: "full" },
     { fn: syncSessionItemCompact, scope: "full" },
     { fn: syncSessionColorEffects, scope: "full" },
-    { fn: syncSessionTags, scope: "full" },
     { fn: syncSessionSectionHeaders, scope: "full" },
     { fn: syncSessionSearchTagFilterBar, scope: "full" },
     { fn: highlightSearchResultsKeywords, scope: "full" },
     { fn: syncSearchResultsArchivedDecoration, scope: "full" },
-    { fn: syncSearchResultsFoldingBars, scope: "full" },
+    { fn: syncComposerFilePaste, scope: "full" },
     { fn: syncComposerImageZoom, scope: "full" },
     { fn: syncRunningModelSwitch, scope: "full" },
+    { fn: syncComposerQueuePanel, scope: "full" },
     { fn: syncComposerToolButtons, scope: "full" },
     { fn: syncComposerMarkdownFormat, scope: "full" },
     { fn: syncComposerModes, scope: "full" },
     { fn: syncAtMentionPluginsFeature, scope: "full" },
     { fn: syncComposerCleanPlaceholder, scope: "full" },
     { fn: syncImageDblClickPreview, scope: "full" },
-    { fn: syncSessionPanelBinding, scope: "full" },
-    { fn: syncFilePanelOverlayGuard, scope: "full" },
-    { fn: syncSearchButtonHint, scope: "full" },
     { fn: syncStreamingThinkingGuard, scope: "chat-text" },
-    { fn: syncMarkdownViewerMode, scope: "full" },
-    { fn: syncExcelViewerMode, scope: "full" },
-    { fn: checkAndAutoRecoverAccessDenied, scope: "full" }
+    { fn: checkAndAutoRecoverAccessDenied, scope: "full" },
+    { fn: () => typeof window.__PI_ENH_SCAN_NATIVE_NOTICES__ === "function" && window.__PI_ENH_SCAN_NATIVE_NOTICES__(document), scope: "full" }
   ];
 
   function runAllSyncOperations(scopeOrOptions) {
@@ -4149,6 +3976,10 @@
     const targetScope = (typeof scopeOrOptions === "string" ? scopeOrOptions : scopeOrOptions?.scope) === "chat-text"
       ? "chat-text"
       : "full";
+
+    if (targetScope === "full") {
+      lastFullDomSyncTime = performance.now();
+    }
 
     withMutationGuard(() => {
       if (isDisposed) return;
@@ -4169,7 +4000,6 @@
 
   setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
   addManagedListener(window, "online", () => {
-    projectStatusNextPoll = 0;
     refreshProjectInteractions();
     const currentId = getActiveSessionId() || getCurrentSessionId();
     if (currentId) scheduleTerminalSyncCheck(currentId, { reason: "online", force: true });
@@ -4197,15 +4027,10 @@
   });
   addManagedListener(window, "pageshow", (event) => {
     // 页面从 BFCache 或后台恢复
-    if (document.visibilityState !== "hidden") {
-      setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-      if (typeof window.__PI_WEB_REFRESH_PROJECT_STATUS__ === "function") {
-        try {
-          window.__PI_WEB_REFRESH_PROJECT_STATUS__();
-        } catch (e) {}
-      }
-    }
     if (event.persisted) {
+      if (document.visibilityState !== "hidden") {
+        setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
+      }
       const currentId = getActiveSessionId() || getCurrentSessionId();
       if (currentId) {
         if (typeof scheduleTerminalSyncCheck === "function") {
@@ -4221,12 +4046,14 @@
   activeCleanups.push(() => {
     projectStatusDisposed = true;
     setProjectStatusMonitoring(false);
-    if (window.__PI_ENH_COMPOSE_WINDOW_TITLE__ === composeProjectWindowTitle) {
-      delete window.__PI_ENH_COMPOSE_WINDOW_TITLE__;
-      delete window.__PI_ENH_CLEAR_SESSION_ATTENTION__;
-      delete window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__;
-      delete window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__;
-    }
+    if (window.__PI_ENH_CLEAR_SESSION_ATTENTION__ === clearSessionAttention) delete window.__PI_ENH_CLEAR_SESSION_ATTENTION__;
+    if (window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__ === markLocalActiveSessionAttention) delete window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__;
+    if (window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__ === getEffectiveProjectStatusEntry) delete window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__;
+    if (window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__ === acknowledgeSessionError) delete window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__;
+    if (window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__ === getCurrentProjectStatusKey) delete window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__;
+    if (window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__ === getCurrentEffectiveStatus) delete window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__;
+    if (window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__ === getProjectStatusForSummary) delete window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__;
+    if (window.__PI_ENH_GET_PROJECT_ACTIVITY__ === getProjectActivity) delete window.__PI_ENH_GET_PROJECT_ACTIVITY__;
     if (window.__PI_ENH_RUNNING_SNAPSHOT__ === getProjectStatusRunningSnapshot) delete window.__PI_ENH_RUNNING_SNAPSHOT__;
     removeProjectStatusIndicators();
   });
@@ -4247,21 +4074,15 @@
     const sessionId = getCurrentSessionId();
     if (sessionId !== observedSessionId) {
       sessionChanged = true;
-      const oldSessionId = observedSessionId;
       observedSessionId = sessionId;
       autoLoadEarlierTriggered = false;
       handleSessionSwitchLiveCleanup();
-      if (oldSessionId && typeof captureSessionPanelState === "function") {
-        captureSessionPanelState(oldSessionId);
-      }
-      if (typeof applySessionPanelState === "function") {
-        applySessionPanelState(sessionId);
-      }
       if (isPluginEnabled("task-tool-auto-collapse")) {
         syncAllTaskToolAutoCollapse();
       }
       syncComposerMarkdownFormat();
       syncComposerModes();
+      syncComposerQueuePanel();
       scheduleCurrentSessionMetrics(300);
       if (sessionId && typeof scheduleTerminalSyncCheck === "function") {
         scheduleTerminalSyncCheck(sessionId, { reason: "session_switch" });
@@ -4272,9 +4093,8 @@
     }
     const isForeground = typeof document === "undefined" || document.visibilityState !== "hidden";
     if (isForeground) {
-      // DOM/config changes and navigation already invalidate their own scopes.
-      // Keep lifecycle reconciliation, but do not rescan unchanged messages.
-      if (sessionChanged || runningStateChanged) {
+      const now = performance.now();
+      if (sessionChanged || runningStateChanged || (now - lastFullDomSyncTime >= 5000)) {
         if (typeof scheduleDomSync === "function") {
           scheduleDomSync("full");
         }
@@ -4294,13 +4114,18 @@
     if (event.detail?.sessionId === getCurrentSessionId()) scheduleCurrentSessionMetrics(0);
   });
   scheduleCurrentSessionMetrics(200);
+  let lastNativeHistoryUrl = window.location.href;
   addManagedListener(window, "popstate", () => {
+    const currentUrl = window.location.href;
+    if (window.__PI_ENH_NATIVE_STATE_API__ && currentUrl === lastNativeHistoryUrl) return;
+    lastNativeHistoryUrl = currentUrl;
     clearHistorySyncWarning();
     handleSessionSwitchLiveCleanup();
     const oldSessionId = observedSessionId;
     const newSessionId = getCurrentSessionId();
     syncComposerMarkdownFormat();
     syncComposerModes();
+    syncComposerQueuePanel();
     if (typeof syncComposerDraftSessionContext === "function") {
       syncComposerDraftSessionContext();
     }
@@ -4342,6 +4167,16 @@
     const original = window.history && window.history[method];
     if (typeof original !== "function" || original.__piEnhDurationWrapped) continue;
     const wrapped = function (...args) {
+      if (window.__PI_ENH_NATIVE_STATE_API__) {
+        let sameNativeUrl = false;
+        try {
+          const current = new URL(window.location.href);
+          const next = new URL(args[2] == null ? current.href : args[2], current.href);
+          const legacyUuidPath = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current.pathname.replace(/^\/+|\/+$/g, ""));
+          sameNativeUrl = !legacyUuidPath && next.href === current.href;
+        } catch (_) { /* Let the original operation handle malformed URLs. */ }
+        if (sameNativeUrl) return original.apply(this, args);
+      }
       // 关键修复：URL 规范化防御！
       // 拦截并纠正任何带有会话 UUID 路径的 History 操作，将 pathname 严格纠正为 /，
       // 避免 Next.js 的 router.replace(window.location.pathname) 将错误的 UUID 路径作为目标导致 404！
@@ -4370,17 +4205,18 @@
       // Draft ownership comes from ChatInput, never from either history URL.
       saveCurrentComposerDraft();
       const result = original.apply(this, args);
+      lastNativeHistoryUrl = window.location.href;
       if (typeof syncComposerDraftSessionContext === "function") {
         syncComposerDraftSessionContext();
       }
       if (isPluginEnabled("task-tool-auto-collapse")) {
         syncAllTaskToolAutoCollapse();
       }
-      if (isPluginEnabled("session-model-label")) {
-        syncSessionModelLabels();
-      }
       if (typeof syncComposerModes === "function") {
         syncComposerModes();
+      }
+      if (typeof syncComposerQueuePanel === "function") {
+        syncComposerQueuePanel();
       }
       scheduleCurrentSessionMetrics(0);
       try {
@@ -4537,7 +4373,7 @@
   }
 
   function toggleInlineNewFolderRow(picker) {
-    if (!picker) return;
+    if (!picker || picker.hasAttribute("data-pi-native-directory-picker")) return;
     const list = picker.querySelector(".directory-picker-list");
     if (!list) return;
 
@@ -4779,7 +4615,7 @@
 
   function getMinimapHistorySettings() {
     return {
-      initialTurns: Math.max(5, clampMinimapTurnSetting(getPluginSetting("minimap-full-nav", "initialTurns"), 5)),
+      initialTurns: clampMinimapTurnSetting(getPluginSetting("minimap-full-nav", "initialTurns"), 5),
       stepTurns: clampMinimapTurnSetting(getPluginSetting("minimap-full-nav", "stepTurns"), 5),
     };
   }
@@ -4980,9 +4816,6 @@
         clearTerminalReconcileTimers(currentSid);
       }
       handleSessionSwitchPreflight(targetSid);
-      if (currentSid && typeof captureSessionPanelState === "function") {
-        captureSessionPanelState(currentSid);
-      }
     }
   }
 
@@ -5005,7 +4838,7 @@
   codeBlockScanObserver = null;
 
   function protectCodeBlockElement(element) {
-    if (!element || typeof element.setAttribute !== "function" || element.hasAttribute(CODE_SCAN_GUARD_MARKER)) return;
+    if (!element || typeof element.setAttribute !== "function" || element.hasAttribute("data-pi-native-code-guard") || element.hasAttribute(CODE_SCAN_GUARD_MARKER)) return;
     const previous = {};
     for (const [name, value] of Object.entries(CODE_SCAN_GUARD_ATTRIBUTES)) {
       previous[name] = element.hasAttribute(name) ? element.getAttribute(name) : null;
@@ -5252,6 +5085,8 @@
       ".markdown-body img:not([data-pi-img-resolved]), [data-chat-scroll-container] img:not([data-pi-img-resolved]), main img:not([data-pi-img-resolved])"
     );
     for (const img of imgs) {
+      if (img.getAttribute("data-pi-native-markdown-image") === "true" ||
+          img.closest?.('[data-user-message-images="true"]')) continue;
       const rawSrc = (img.getAttribute("src") || "").trim();
       if (rawSrc) {
         if (rawSrc.startsWith("/api/files/")) {
@@ -5304,7 +5139,8 @@
           fetchSessionMarkdownImages(sid).then((list) => {
             if (!Array.isArray(list) || list.length === 0) return;
             const match = (altText && list.find((item) => item.alt === altText)) || list[list.length - 1];
-            if (match && match.apiUrl && !img.getAttribute("src")) {
+            if (match && match.apiUrl && !img.getAttribute("src") &&
+                !img.closest?.('[data-user-message-images="true"]')) {
               img.setAttribute("src", match.apiUrl);
               img.setAttribute("data-pi-img-resolved", "true");
             }
@@ -5336,6 +5172,7 @@
 
     const codeElements = chatContainer.querySelectorAll("code:not([data-pi-path-enhanced])");
     for (const code of codeElements) {
+      if (code.closest?.('[data-pi-native-local-path-owner="true"]')) continue;
       // 立即打上处理标记，杜绝每次轮询都把数百个非路径 code 块重新扫描一遍！
       code.setAttribute("data-pi-path-enhanced", "true");
 
@@ -5405,7 +5242,7 @@
 
   function removeLocalPathLauncher() {
     for (const el of document.querySelectorAll(".pi-enh-path-actions")) {
-      el.remove();
+      if (!el.closest?.('[data-pi-native-local-path-owner="true"]')) el.remove();
     }
     for (const code of document.querySelectorAll("[data-pi-path-enhanced]")) {
       code.removeAttribute("data-pi-path-enhanced");
@@ -5414,7 +5251,7 @@
 
   function onLocalPathClick(e) {
     const btn = e.target && typeof e.target.closest === "function" ? e.target.closest(".pi-enh-path-btn") : null;
-    if (!btn) return;
+    if (!btn || btn.closest?.('[data-pi-native-local-path-owner="true"]')) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -5426,12 +5263,12 @@
       btn.classList.contains("pi-enh-path-open") ? "open" : "copy"
     );
 
+    if (act !== "view" && !window.__PI_WEB_NATIVE_PANELS__?.authorizeFileAction()) return;
     if (act === "copy") {
       copyText(rawPath, "已复制本地路径: " + rawPath);
       flashPathBtn(btn, "✓");
     } else if (act === "view") {
-      flashPathBtn(btn, "✓", 800);
-      openFileInRightViewer(rawPath);
+      if (openFileInRightViewer(rawPath)) flashPathBtn(btn, "✓", 800);
     } else if (act === "open") {
       flashPathBtn(btn, "⏳", 4000);
       // 优先通过本地免确认 HTTP 桥接直开资源管理器，彻底避免浏览器外部协议确认弹窗
@@ -5462,9 +5299,14 @@
   // ==========================================
   // 3.8. Obsidian & Markdown Viewer Plugin (Obsidian 笔记与 Markdown 预览增强)
   // ==========================================
-  async function handleObsidianFileFetch(input, init, urlStr, activeFetch) {
-    if (!isPluginEnabled("obsidian-markdown-viewer")) return null;
+  viewerFileContentCache = new Map();
 
+    // ==========================================
+  // 全局通用跨平台文件自愈桥 (Universal Cross-Platform File Bridge)
+  // 彻底解决：手机在外面访问群晖等非 Windows 环境时，点击 Windows 绝对路径报 Access denied 的缺陷
+  // 支持：.yaml, .json, .md, .png, .jpg, .py, .sh, .txt 等所有文件类型
+  // ==========================================
+  async function handleUniversalCrossPlatformFileFetch(input, init, urlStr, activeFetch) {
     const baseOrigin = (typeof window !== "undefined" && window.location?.origin) ||
       (typeof window !== "undefined" && window.location?.href) ||
       "http://127.0.0.1:30141";
@@ -5483,7 +5325,7 @@
     if (!rawPath) return null;
 
     const reqType = parsedUrl.searchParams.get("type") || "list";
-    if (reqType !== "read" && reqType !== "meta" && reqType !== "download") {
+    if (reqType !== "read" && reqType !== "meta" && reqType !== "download" && reqType !== "preview") {
       return null;
     }
 
@@ -5494,91 +5336,98 @@
       candidatePath = rawPath;
     }
 
-    // 智能识别外部 UNC / 群晖共享 / 知识库路径
-    const isUncOrObsidian = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath)
-      || /^(\\\\|\/\/)/.test(candidatePath)
-      || candidatePath.includes("Obsidian");
+    // 1. 生成跨平台候选工作区路径列表 (Windows D:\\Pi\\... <-> Linux workspace/...)
+    const norm = candidatePath.replace(/\\+/g, "/").replace(/\/+/g, "/");
+    const clean = norm.replace(/^\/+/, "");
+    const candidatePaths = [];
 
-    if (isUncOrObsidian) {
-      if (/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath)) {
-        candidatePath = "\\\\" + candidatePath.replace(/\//g, "\\");
-      } else if (/^[a-zA-Z]:[\\/]/.test(candidatePath)) {
-        candidatePath = candidatePath.replace(/\//g, "\\");
+    // 模式 A: 匹配带冒号或不带冒号的 Windows 盘符路径（如 D:/Pi/..., D/Pi/..., /D/Pi/..., C:/Users/user/...）
+    if (/^([a-zA-Z]:?)\//i.test(clean)) {
+      const sub = clean.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, "");
+      const fileName = sub.split("/").pop();
+
+      // 候选 1: D:\\Pi\\work\\... -> workspace/work/...
+      if (/^Pi\//i.test(sub)) {
+        candidatePaths.push("workspace/" + sub.replace(/^Pi\//i, ""));
+      } else if (/^workspace\//i.test(sub)) {
+        candidatePaths.push("workspace/" + sub.replace(/^workspace\//i, ""));
+      } else {
+        candidatePaths.push("workspace/" + sub);
       }
 
-      // 针对明确外部 UNC 路径直接由本地高速桥接服务（30149）读取，避开原生后端超时挂起
-      try {
-        const rawFetch = originalWindowFetch || (typeof fetch === "function" ? fetch : activeFetch);
-        const bridgeUrl = `http://127.0.0.1:30149/read-file?path=${encodeURIComponent(candidatePath)}`;
-        const bridgeResp = await rawFetch(bridgeUrl, {
-          method: "GET",
-          mode: "cors"
-        });
+      // 候选 2: C:\\Users\\*\\.pi\\... -> root/.pi/...
+      if (/^Users\/[^\/]+\/\.pi\//i.test(sub)) {
+        candidatePaths.push("root/.pi/" + sub.replace(/^Users\/[^\/]+\/\.pi\//i, ""));
+      }
 
-        if (bridgeResp && bridgeResp.ok) {
-          const bridgeData = await bridgeResp.json();
-          if (bridgeData && bridgeData.ok) {
-            const lang = bridgeData.language || "markdown";
-
-            if (reqType === "read") {
-              const payload = {
-                content: bridgeData.content,
-                nextOffset: bridgeData.size,
-                truncated: false,
-                language: lang,
-                size: bridgeData.size
-              };
-              return new Response(JSON.stringify(payload), {
-                status: 200,
-                headers: { "Content-Type": "application/json" }
-              });
-            }
-
-            if (reqType === "meta") {
-              const payload = {
-                size: bridgeData.size,
-                language: lang,
-                mime: lang === "markdown" ? "text/markdown" : "text/plain",
-                previewKind: null
-              };
-              return new Response(JSON.stringify(payload), {
-                status: 200,
-                headers: { "Content-Type": "application/json" }
-              });
-            }
-
-            if (reqType === "download") {
-              const filename = candidatePath.split(/[\\/]/).pop() || "note.md";
-              return new Response(bridgeData.content, {
-                status: 200,
-                headers: {
-                  "Content-Type": "text/markdown; charset=utf-8",
-                  "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`
-                }
-              });
-            }
-          }
-        }
-      } catch (err) {}
+      // 候选 3: 直接按文件名匹配 workspace/work/ 与 workspace/
+      if (fileName) {
+        candidatePaths.push("workspace/work/" + fileName);
+        candidatePaths.push("workspace/" + fileName);
+        candidatePaths.push("workspace/odoo/" + fileName);
+      }
+    } else if (/^workspace\//i.test(clean)) {
+      const fileName = clean.split("/").pop();
+      if (fileName) {
+        candidatePaths.push("workspace/work/" + fileName);
+      }
     }
 
-    // 非明确外部路径：优先让原生后端尝试
+    // 2. 首先尝试原生请求（如果处于 Windows 环境且能正常读取，原汁原味返回）
     let nativeResp = null;
     try {
       nativeResp = await activeFetch(input, init);
     } catch (e) {}
 
-    // 若原生能正常读取（HTTP 200），直接使用原生响应
     if (nativeResp && nativeResp.ok) {
+      if (reqType === "read") {
+        try {
+          const clone = nativeResp.clone();
+          clone.json().then((data) => {
+            if (data && typeof data.content === "string") {
+              viewerFileContentCache.set(candidatePath, data.content);
+              viewerFileContentCache.set(rawPath, data.content);
+            }
+          }).catch(() => {});
+        } catch (_) {}
+      }
       return nativeResp;
     }
 
-    // 原生失败（403 Access denied、404 等），尝试通过本地桥接服务（30149）二次兜底读取
-    if (!isUncOrObsidian) {
-      if (/^[a-zA-Z]:[\\/]/.test(candidatePath)) {
-        candidatePath = candidatePath.replace(/\//g, "\\");
-      }
+    // 3. 原生失败（403 Access denied、404 等），优先按候选列表执行跨平台自愈请求
+    for (const cand of candidatePaths) {
+      try {
+        const mappedUrl = new URL(parsedUrl.toString());
+        mappedUrl.pathname = "/api/files/" + cand.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+        mappedUrl.searchParams.delete("engine");
+        mappedUrl.searchParams.delete("executionEngine");
+        if (mappedUrl.searchParams.get("sessionId")?.startsWith("codex:")) {
+          mappedUrl.searchParams.delete("sessionId");
+        }
+        const mappedResp = await activeFetch(mappedUrl.toString(), init);
+        if (mappedResp && mappedResp.ok) {
+          if (reqType === "read") {
+            try {
+              const clone = mappedResp.clone();
+              clone.json().then((data) => {
+                if (data && typeof data.content === "string") {
+                  viewerFileContentCache.set(candidatePath, data.content);
+                  viewerFileContentCache.set(rawPath, data.content);
+                }
+              }).catch(() => {});
+            } catch (_) {}
+          }
+          return mappedResp;
+        }
+      } catch (_) {}
+    }
 
+    // 4. 若为明确外部 UNC/Obsidian 路径且处于 PC 本地环境，尝试通过本地桥接 (30149) 兜底
+    const isUncOrObsidian = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath)
+      || /^(\\\\|\/\/)/.test(candidatePath)
+      || candidatePath.includes("Obsidian");
+
+    if (isUncOrObsidian) {
       try {
         const rawFetch = originalWindowFetch || (typeof fetch === "function" ? fetch : activeFetch);
         const bridgeUrl = `http://127.0.0.1:30149/read-file?path=${encodeURIComponent(candidatePath)}`;
@@ -5586,12 +5435,11 @@
           method: "GET",
           mode: "cors"
         });
-
         if (bridgeResp && bridgeResp.ok) {
           const bridgeData = await bridgeResp.json();
           if (bridgeData && bridgeData.ok) {
-            const lang = bridgeData.language || "markdown";
-
+            const ext = candidatePath.split(".").pop()?.toLowerCase() || "";
+            const lang = bridgeData.language || (ext === "yaml" || ext === "yml" ? "yaml" : ext === "json" ? "json" : "text");
             if (reqType === "read") {
               const payload = {
                 content: bridgeData.content,
@@ -5600,73 +5448,34 @@
                 language: lang,
                 size: bridgeData.size
               };
+              viewerFileContentCache.set(candidatePath, bridgeData.content);
+              viewerFileContentCache.set(rawPath, bridgeData.content);
               return new Response(JSON.stringify(payload), {
                 status: 200,
                 headers: { "Content-Type": "application/json" }
               });
             }
-
             if (reqType === "meta") {
-              const payload = {
+              return new Response(JSON.stringify({
                 size: bridgeData.size,
                 language: lang,
-                mime: lang === "markdown" ? "text/markdown" : "text/plain",
+                mime: "text/plain",
                 previewKind: null
-              };
-              return new Response(JSON.stringify(payload), {
+              }), {
                 status: 200,
                 headers: { "Content-Type": "application/json" }
               });
             }
           }
         }
-      } catch (err) {}
+      } catch (_) {}
     }
 
     return nativeResp;
   }
-
-  function syncMarkdownViewerMode() {
-    const enabled = isPluginEnabled("obsidian-markdown-viewer");
-    window.dispatchEvent(new CustomEvent("pi:obsidian-markdown-viewer-preferences-change", {
-      detail: { enabled },
-    }));
-  }
-
+  const handleObsidianFileFetch = handleUniversalCrossPlatformFileFetch;
+  window.__PI_ENH_HANDLE_OBSIDIAN_FETCH__ = handleUniversalCrossPlatformFileFetch;
   // 全局直达文件浏览窗口（点击链接直接在右侧浏览窗口查看）
-  cachedNativeOnOpenFile = null;
-
-  function findNativeOnOpenFile() {
-    if (typeof cachedNativeOnOpenFile === "function") return cachedNativeOnOpenFile;
-    const candidates = [
-      document.getElementById("session-sidebar"),
-      document.getElementById("file-panel"),
-      document.querySelector(".sidebar-container"),
-      document.querySelector(".right-panel-container"),
-      document.body,
-    ].filter(Boolean);
-
-    for (const root of candidates) {
-      const els = [root, ...Array.from(root.querySelectorAll("*"))];
-      for (const el of els) {
-        for (const k in el) {
-          if (k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")) {
-            let fiber = el[k];
-            while (fiber) {
-              const fn = fiber.memoizedProps?.onOpenFile || fiber.pendingProps?.onOpenFile;
-              if (typeof fn === "function") {
-                cachedNativeOnOpenFile = fn;
-                return fn;
-              }
-              fiber = fiber.return;
-            }
-          }
-        }
-      }
-    }
-    return null;
-  }
-
   function openFileInRightViewer(rawPath) {
     if (!rawPath || typeof rawPath !== "string") return false;
     let cleanPath = rawPath.trim();
@@ -5678,61 +5487,48 @@
       try { cleanPath = decodeURIComponent(cleanPath); } catch (e) {}
     }
 
-    const onOpenFile = findNativeOnOpenFile();
-    const fileName = cleanPath.split("/").pop() || cleanPath.split("\\").pop() || cleanPath;
+    // 跨平台工作区路径智能自愈映射 (Windows D:\\Pi\\... <-> Linux /workspace/work/...)
+    let targetFilePath = cleanPath;
+    let targetCwd = undefined;
+    const winNorm = cleanPath.replace(/\\+/g, "/").replace(/\/+/g, "/");
+    const cleanWin = winNorm.replace(/^\/+/, "");
 
-    if (typeof onOpenFile === "function") {
-      try {
-        onOpenFile(cleanPath, fileName);
-        setTimeout(() => {
-          if (!isFilePanelOpen()) {
-            openFilePanel();
-          }
-        }, 150);
-        return true;
-      } catch (e) {}
+    if (/^([a-zA-Z]:?)\//i.test(cleanWin)) {
+      const sub = cleanWin.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, "");
+      const fileName = sub.split("/").pop();
+      if (/^Pi\//i.test(sub)) {
+        targetFilePath = "/workspace/" + sub.replace(/^Pi\//i, "");
+      } else if (/^workspace\//i.test(sub)) {
+        targetFilePath = "/" + sub;
+      } else {
+        targetFilePath = "/workspace/work/" + fileName;
+      }
+      targetCwd = "/workspace/work";
     }
 
-    openFilePanel();
-    return false;
+    const fileName = cleanPath.replace(/\\/g, "/").split("/").pop() || cleanPath;
+    return window.__PI_WEB_NATIVE_PANELS__?.openFile(targetFilePath, fileName, { cwd: targetCwd }) === true;
   }
   window.__PI_ENH_OPEN_FILE_IN_RIGHT_VIEWER__ = openFileInRightViewer;
 
-  // 原生 MarkdownBody 已负责普通文件链接；兼容层只处理自己生成的文件控件。
-  function onLegacyFileLinkClick(e) {
-    if (e.defaultPrevented || e.button !== 0 || e.shiftKey || e.altKey) return;
-    const a = e.target?.closest?.(".pi-enh-file-link, [data-file-path]");
-    if (!a) return;
-    const rawPath = a.getAttribute("data-file-path");
-    const href = rawPath || a.getAttribute("href") || "";
-    if (!href || /^https?:/i.test(href)) return;
-    const filePath = rawPath || normalizeToLocalFsPath(href);
-    if (!filePath) return;
-    e.preventDefault();
-    e.stopPropagation();
-    openFileInRightViewer(filePath);
-  }
-  addManagedListener(document, "click", onLegacyFileLinkClick, true);
-
-  // FileViewer calls this after its native content commits; no full-page observer is added.
-  window.__PI_ENH_SYNC_FILE_VIEWER__ = () => {
-    if (isDisposed) return;
-    executeSyncStep(syncMarkdownViewerMode);
-    executeSyncStep(syncExcelViewerMode);
-  };
+  window.dispatchEvent(new CustomEvent("pi:excel-sheet-preview-preferences-change", {
+    detail: { enabled: isPluginEnabled("excel-sheet-preview") },
+  }));
 
   function checkAndAutoRecoverAccessDenied() {
     if (!isPluginEnabled("obsidian-markdown-viewer")) return;
 
     const errorDivs = Array.from(document.querySelectorAll('div[style*="#f87171"], div[style*="rgb(248, 113, 113)"]'));
-    const accessDeniedDiv = errorDivs.find((d) => /Access denied/i.test(d.textContent || ""));
+    const accessDeniedDiv = errorDivs.find((d) => !d.closest?.('[data-pi-native-file-error="true"]') && /Access denied/i.test(d.textContent || ""));
     if (!accessDeniedDiv) return;
 
     const activeTab = document.querySelector('[role="tab"][aria-selected="true"]');
     const tabTitle = activeTab?.querySelector("span[title]")?.getAttribute("title") || "";
     if (!tabTitle) return;
 
-    if (/\.md$/i.test(tabTitle) || /\.markdown$/i.test(tabTitle) || tabTitle.includes("Obsidian")) {
+    const isWindowsOrExternal = /^[a-zA-Z]:[\\/]/i.test(tabTitle) || /^[\\/]{2}/.test(tabTitle);
+    const isTextFile = /\.(md|markdown|ya?ml|json|toml|txt|py|sh|conf|cfg|ini|env|log)$/i.test(tabTitle);
+    if (isWindowsOrExternal || isTextFile || tabTitle.includes("Obsidian") || tabTitle.includes("10.0.0.2")) {
       if (accessDeniedDiv.__piRecoverAttempted) return;
       accessDeniedDiv.__piRecoverAttempted = true;
 
@@ -5755,385 +5551,6 @@
       }, 300);
     }
   }
-
-  function removeMarkdownViewerEnhancements() {
-    window.dispatchEvent(new CustomEvent("pi:obsidian-markdown-viewer-preferences-change", {
-      detail: { enabled: false },
-    }));
-  }
-
-  // ==========================================================================
-  // Excel Sheet Interactive Preview (Excel 在线交互表格预览)
-  // ==========================================================================
-  let activeExcelViewerPath = null;
-  let excelUserExplicitSourcePaths = new Set();
-  let excelWorkbookCache = new Map(); // path -> { workbook, activeSheet, searchQuery, loading, error }
-  function getXlsxEngine() {
-    return window.XLSX && typeof window.XLSX.read === "function" ? window.XLSX : null;
-  }
-
-  function ensureXlsxEngine() {
-    return window.__PI_ENH_LOAD_OPTIONAL__("xlsx-engine");
-  }
-
-  function getExcelColName(idx) {
-    let name = "";
-    let n = idx;
-    while (n >= 0) {
-      name = String.fromCharCode((n % 26) + 65) + name;
-      n = Math.floor(n / 26) - 1;
-    }
-    return name;
-  }
-
-  function formatExcelCellValue(val) {
-    if (val == null || val === "") return "";
-    if (val instanceof Date) {
-      const y = val.getFullYear();
-      const m = String(val.getMonth() + 1).padStart(2, "0");
-      const d = String(val.getDate()).padStart(2, "0");
-      return y + "-" + m + "-" + d;
-    }
-    if (typeof val === "number") {
-      return String(val);
-    }
-    return String(val);
-  }
-
-  function syncExcelViewerMode() {
-    if (!isPluginEnabled("excel-sheet-preview")) {
-      removeExcelViewerEnhancements();
-      return;
-    }
-
-    const viewerShell = document.querySelector(".file-viewer-shell");
-    if (!viewerShell) {
-      activeExcelViewerPath = null;
-      return;
-    }
-
-    const pathEl = viewerShell.querySelector(".file-viewer-path");
-    const rawPath = pathEl?.getAttribute("title") || pathEl?.textContent || "";
-    const cleanPath = (rawPath || "").trim();
-    const isExcel = /\.(xlsx|xls|csv|tsv)$/i.test(cleanPath);
-
-    if (!isExcel) {
-      removeExcelViewerEnhancements();
-      activeExcelViewerPath = null;
-      return;
-    }
-
-    // 用户显式要求查看纯文本源码
-    if (excelUserExplicitSourcePaths.has(cleanPath)) {
-      const container = viewerShell.querySelector(".pi-enh-excel-container");
-      if (container) container.style.display = "none";
-      const nativeContent = viewerShell.querySelector(".file-viewer-content");
-      if (nativeContent) nativeContent.style.display = "";
-      decorateExcelSourceSwitcher(viewerShell, cleanPath);
-      return;
-    }
-
-    // 隐藏原生纯文本容器（避免乱码闪烁）
-    const nativeContent = viewerShell.querySelector(".file-viewer-content");
-    if (nativeContent && nativeContent.style.display !== "none") {
-      nativeContent.style.display = "none";
-    }
-
-    // 检查缓存状态
-    let state = excelWorkbookCache.get(cleanPath);
-    if (!state) {
-      state = { workbook: null, activeSheet: "", searchQuery: "", loading: true, error: null };
-      excelWorkbookCache.set(cleanPath, state);
-      loadExcelWorkbook(cleanPath, viewerShell);
-    }
-
-    renderExcelViewer(viewerShell, cleanPath);
-  }
-
-  function loadExcelWorkbook(filePath, viewerShell) {
-    const encoded = encodeURIComponent(filePath.replace(/^[\\/]+/, ""));
-    const downloadUrl = "/api/files/" + encoded + "?type=download";
-
-    fetch(downloadUrl)
-      .then((res) => {
-        if (!res.ok) throw new Error("HTTP " + res.status + " " + res.statusText);
-        return res.arrayBuffer();
-      })
-      .then(async (buf) => {
-        const XLSX = await ensureXlsxEngine();
-        if (!XLSX) throw new Error("Excel 解析引擎初始化失败");
-        const isCsv = /\.csv$/i.test(filePath);
-        const readOpts = isCsv ? { type: "array" } : { type: "array", cellStyles: true, cellDates: true };
-        const wb = XLSX.read(new Uint8Array(buf), readOpts);
-        const state = excelWorkbookCache.get(filePath) || {};
-        state.workbook = wb;
-        state.activeSheet = (wb.SheetNames && wb.SheetNames[0]) || "Sheet1";
-        state.loading = false;
-        state.error = null;
-        excelWorkbookCache.set(filePath, state);
-        renderExcelViewer(viewerShell, filePath);
-      })
-      .catch((err) => {
-        console.error("[pi-enh-excel] 加载解析失败:", err);
-        const state = excelWorkbookCache.get(filePath) || {};
-        state.loading = false;
-        state.error = err.message || "文件读取解析失败";
-        excelWorkbookCache.set(filePath, state);
-        renderExcelViewer(viewerShell, filePath);
-      });
-  }
-
-  function renderExcelViewer(viewerShell, filePath) {
-    let container = viewerShell.querySelector(".pi-enh-excel-container");
-    if (!container) {
-      container = document.createElement("div");
-      container.className = "pi-enh-excel-container";
-      viewerShell.appendChild(container);
-    }
-    container.style.display = "flex";
-
-    const state = excelWorkbookCache.get(filePath) || { loading: true };
-
-    if (state.loading) {
-      container.innerHTML = `
-        <div class="pi-enh-excel-status-spinner">
-          <div style="font-size:22px;animation:spin 1s linear infinite;">⏳</div>
-          <div>正在解析 Excel 表格数据...</div>
-        </div>
-      `;
-      return;
-    }
-
-    if (state.error || !state.workbook) {
-      container.innerHTML = `
-        <div class="pi-enh-excel-status-spinner">
-          <div style="font-size:22px;">⚠️</div>
-          <div style="color:#f87171;">无法解析该表格: ${escapeHtml(state.error || "未知格式")}</div>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            <button type="button" class="pi-enh-excel-btn" data-action="retry">重新加载</button>
-            <button type="button" class="pi-enh-excel-btn" data-action="source">查看原始文本</button>
-          </div>
-        </div>
-      `;
-      container.querySelector('[data-action="retry"]')?.addEventListener("click", () => {
-        excelWorkbookCache.delete(filePath);
-        syncExcelViewerMode();
-      });
-      container.querySelector('[data-action="source"]')?.addEventListener("click", () => {
-        excelUserExplicitSourcePaths.add(filePath);
-        syncExcelViewerMode();
-      });
-      return;
-    }
-
-    const wb = state.workbook;
-    const sheetNames = wb.SheetNames || [];
-    const activeSheetName = state.activeSheet || sheetNames[0] || "";
-    const sheet = wb.Sheets[activeSheetName] || {};
-
-    const XLSX = getXlsxEngine();
-    const rows = XLSX ? XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" }) : [];
-    const totalRows = rows.length;
-    let maxCols = 0;
-    for (let i = 0; i < rows.length; i++) {
-      if (rows[i] && rows[i].length > maxCols) maxCols = rows[i].length;
-    }
-    if (maxCols === 0 && totalRows === 0) maxCols = 5;
-
-    // 解析合并单元格 (Merges)
-    const merges = sheet["!merges"] || [];
-    const mergeMap = new Map(); // "r,c" -> { rowSpan, colSpan, skip }
-    for (const m of merges) {
-      const sR = m.s.r;
-      const sC = m.s.c;
-      const eR = m.e.r;
-      const eC = m.e.c;
-      mergeMap.set(sR + "," + sC, { rowSpan: eR - sR + 1, colSpan: eC - sC + 1, skip: false });
-      for (let r = sR; r <= eR; r++) {
-        for (let c = sC; c <= eC; c++) {
-          if (r !== sR || c !== sC) {
-            mergeMap.set(r + "," + c, { skip: true });
-          }
-        }
-      }
-    }
-
-    const ext = (filePath.split(".").pop() || "xlsx").toUpperCase();
-    const query = (state.searchQuery || "").trim().toLowerCase();
-
-    // 构造 HTML
-    let tableHtml = '<table class="pi-enh-excel-table"><thead><tr><th class="pi-enh-excel-th pi-enh-excel-corner"></th>';
-    for (let c = 0; c < maxCols; c++) {
-      tableHtml += `<th class="pi-enh-excel-th">${getExcelColName(c)}</th>`;
-    }
-    tableHtml += '</tr></thead><tbody>';
-
-    let matchCount = 0;
-    const maxRenderRows = Math.min(totalRows, 1500); // 性能保护：首屏最多渲染1500行
-    for (let r = 0; r < maxRenderRows; r++) {
-      const rowData = rows[r] || [];
-      tableHtml += `<tr class="pi-enh-excel-tr"><td class="pi-enh-excel-row-num">${r + 1}</td>`;
-      for (let c = 0; c < maxCols; c++) {
-        const mInfo = mergeMap.get(r + "," + c);
-        if (mInfo && mInfo.skip) continue;
-
-        const val = rowData[c];
-        const strVal = formatExcelCellValue(val);
-        const isNum = typeof val === "number" && !isNaN(val);
-        const isDate = val instanceof Date;
-
-        let isMatch = false;
-        if (query && strVal && strVal.toLowerCase().includes(query)) {
-          isMatch = true;
-          matchCount++;
-        }
-
-        const cls = ["pi-enh-excel-td"];
-        if (isNum) cls.push("num");
-        if (isDate) cls.push("date");
-        if (isMatch) cls.push("is-match");
-
-        let spanAttr = "";
-        if (mInfo && mInfo.rowSpan > 1) spanAttr += ` rowspan="${mInfo.rowSpan}"`;
-        if (mInfo && mInfo.colSpan > 1) spanAttr += ` colspan="${mInfo.colSpan}"`;
-
-        tableHtml += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}" title="${escapeHtml(strVal)}"${spanAttr}>${escapeHtml(strVal)}</td>`;
-      }
-      tableHtml += '</tr>';
-    }
-    if (totalRows > maxRenderRows) {
-      tableHtml += `<tr><td colspan="${maxCols + 1}" style="text-align:center;padding:12px;color:var(--text-dim);font-size:11px;">⚠️ 已显示前 ${maxRenderRows} 行，更多行请下载原件查看</td></tr>`;
-    }
-    tableHtml += '</tbody></table>';
-
-    // 构造底栏 Sheet 切换 Tabs
-    let tabsHtml = '';
-    if (sheetNames.length > 0) {
-      tabsHtml += '<div class="pi-enh-excel-bottom-bar">';
-      for (const name of sheetNames) {
-        const isActive = name === activeSheetName;
-        tabsHtml += `<button type="button" class="pi-enh-excel-tab ${isActive ? "is-active" : ""}" data-sheet="${escapeHtml(name)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.75;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>${escapeHtml(name)}</button>`;
-      }
-      tabsHtml += '</div>';
-    }
-
-    container.innerHTML = `
-      <div class="pi-enh-excel-toolbar">
-        <span class="pi-enh-excel-badge">${ext}</span>
-        <span class="pi-enh-excel-meta" title="${escapeHtml(activeSheetName)}">
-          ${escapeHtml(activeSheetName)} · ${totalRows} 行 × ${maxCols} 列 ${sheetNames.length > 1 ? "(" + sheetNames.length + "个工作表)" : ""}
-        </span>
-        <div class="pi-enh-excel-search">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.6;flex-shrink:0;"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-          <input type="text" placeholder="搜索单元格..." value="${escapeHtml(state.searchQuery || "")}" />
-          ${query ? `<span style="font-size:10px;color:#34d399;flex-shrink:0;">${matchCount}项</span>` : ""}
-        </div>
-        <button type="button" class="pi-enh-excel-btn" data-action="copy" title="复制当前工作表为TSV表格"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>复制数据</button>
-        <button type="button" class="pi-enh-excel-btn" data-action="download" title="下载原文件"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>下载原件</button>
-        <button type="button" class="pi-enh-excel-btn" data-action="toggle-source" title="切换到纯文本源码查看"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>文本源码</button>
-      </div>
-      <div class="pi-enh-excel-grid-wrap">
-        ${tableHtml}
-      </div>
-      ${tabsHtml}
-    `;
-
-    // 绑定事件：搜索输入
-    const searchInput = container.querySelector(".pi-enh-excel-search input");
-    if (searchInput) {
-      searchInput.addEventListener("input", (e) => {
-        state.searchQuery = e.target.value || "";
-        renderExcelViewer(viewerShell, filePath);
-      });
-      if (state.searchQuery) {
-        searchInput.focus();
-        searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
-      }
-    }
-
-    // 绑定事件：复制工作表 TSV
-    container.querySelector('[data-action="copy"]')?.addEventListener("click", () => {
-      try {
-        const tsv = rows.map((r) => (r || []).map((v) => formatExcelCellValue(v).replace(/\t/g, " ")).join("\t")).join("\n");
-        navigator.clipboard.writeText(tsv);
-        showToast("已复制当前工作表数据至剪贴板", null, 1800);
-      } catch (e) {
-        showToast("复制失败", null, 1800);
-      }
-    });
-
-    // 绑定事件：下载原件
-    container.querySelector('[data-action="download"]')?.addEventListener("click", () => {
-      const encoded = encodeURIComponent(filePath.replace(/^[\\/]+/, ""));
-      const a = document.createElement("a");
-      a.href = "/api/files/" + encoded + "?type=download";
-      a.download = filePath.split("/").pop() || "download.xlsx";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    });
-
-    // 绑定事件：切换到文本源码
-    container.querySelector('[data-action="toggle-source"]')?.addEventListener("click", () => {
-      excelUserExplicitSourcePaths.add(filePath);
-      syncExcelViewerMode();
-    });
-
-    // 绑定事件：切换工作表 Tab
-    for (const tabBtn of container.querySelectorAll(".pi-enh-excel-tab")) {
-      tabBtn.addEventListener("click", () => {
-        const targetSheet = tabBtn.getAttribute("data-sheet");
-        if (targetSheet && targetSheet !== state.activeSheet) {
-          state.activeSheet = targetSheet;
-          state.searchQuery = "";
-          renderExcelViewer(viewerShell, filePath);
-        }
-      });
-    }
-
-    // 绑定事件：单元格点击高亮
-    container.querySelector(".pi-enh-excel-grid-wrap")?.addEventListener("click", (e) => {
-      const cell = e.target?.closest?.(".pi-enh-excel-td");
-      if (cell) {
-        container.querySelectorAll(".pi-enh-excel-td.is-selected").forEach((el) => el.classList.remove("is-selected"));
-        cell.classList.add("is-selected");
-      }
-    });
-  }
-
-  function decorateExcelSourceSwitcher(viewerShell, filePath) {
-    let customBtn = viewerShell.querySelector(".pi-enh-excel-switch-btn");
-    if (!customBtn) {
-      const controls = viewerShell.querySelector(".file-viewer-controls") || viewerShell.querySelector(".file-viewer-toolbar");
-      if (!controls) return;
-      customBtn = document.createElement("button");
-      customBtn.type = "button";
-      customBtn.className = "pi-enh-excel-switch-btn pi-enh-excel-btn";
-      customBtn.innerHTML = "📊 表格预览";
-      customBtn.title = "返回 Excel 交互表格预览";
-      customBtn.style.marginLeft = "6px";
-      customBtn.addEventListener("click", () => {
-        excelUserExplicitSourcePaths.delete(filePath);
-        syncExcelViewerMode();
-      });
-      controls.appendChild(customBtn);
-    }
-  }
-
-  function removeExcelViewerEnhancements() {
-    for (const el of document.querySelectorAll(".pi-enh-excel-container")) {
-      el.remove();
-    }
-    for (const el of document.querySelectorAll(".pi-enh-excel-switch-btn")) {
-      el.remove();
-    }
-    const nativeContent = document.querySelector(".file-viewer-shell .file-viewer-content");
-    if (nativeContent && nativeContent.style.display === "none") {
-      nativeContent.style.display = "";
-    }
-    activeExcelViewerPath = null;
-  }
-
 
   addManagedListener(document, "click", (e) => {
     const link = e.target?.closest?.("a, [role='tab'], .file-viewer-mode-button");

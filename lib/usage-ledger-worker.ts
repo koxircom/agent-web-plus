@@ -3,7 +3,7 @@ import path from "node:path";
 import { resolveUsageGuardBinDir } from "./usage-delete-guard";
 import type { UsageLedgerMode } from "./usage-ledger-service";
 
-type Result = { body: Uint8Array<ArrayBuffer>; compressed?: Uint8Array<ArrayBuffer>; mode: UsageLedgerMode; status: number };
+type Result = { body: Uint8Array<ArrayBuffer>; mode: UsageLedgerMode; status: number };
 type Pending = { resolve: (result: Result) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 
 export function createUsageLedgerWorker(options: { scriptPath?: string; timeoutMs?: number } = {}) {
@@ -31,10 +31,9 @@ export function createUsageLedgerWorker(options: { scriptPath?: string; timeoutM
       pending.delete(message.id);
       clearTimeout(task.timer);
       if (!(message.body instanceof Uint8Array) || ![200, 503].includes(message.status)
-          || !["native-local", "legacy-central"].includes(message.mode)
-          || (message.compressed !== undefined && !(message.compressed instanceof Uint8Array))) {
+          || !["native-local", "legacy-central"].includes(message.mode)) {
         task.reject(new Error("Invalid usage worker response"));
-      } else task.resolve({ body: message.body, compressed: message.compressed, mode: message.mode, status: message.status });
+      } else task.resolve({ body: message.body, mode: message.mode, status: message.status });
       if (pending.size === 0) target.unref();
     });
     target.on("error", error => stop(error instanceof Error ? error : new Error("Usage snapshot worker failed"), target));

@@ -427,6 +427,19 @@ export function snapshot(session: unknown): QueueActionsSnapshot {
   };
 }
 
+/** Resolve the exact live SDK queue object, without reading or mutating it.
+ * Only the runtime wrapper may use this object to bind a token to its own
+ * request-identity map. Tokens themselves are process-local and not durable. */
+export function getQueuedMessageIdentity(session: unknown, token: unknown): object {
+  if (!session) throw new Error("Invalid session: session is required");
+  if (typeof token !== "string" || !token.trim()) throw new Error("Invalid token: token must be a non-empty string");
+  validateQueueConsistency(session);
+  const active = [...session.agent.steeringQueue.messages, ...session.agent.followUpQueue.messages];
+  const message = getSessionRegistry(session).findMessage(token, active);
+  if (!message) throw new Error("Token invalid or message no longer in queue");
+  return message;
+}
+
 /**
  * Read-only fetch of a single queued message entry by its token.
  */
@@ -490,10 +503,9 @@ export function promote(session: unknown, token: unknown): PromoteQueuedMessageR
     throw new Error("Cannot promote queued message: session is not streaming");
   }
 
-  if (candidate.isCompacting) {
-    throw new Error("Cannot promote queued message: session is currently compacting");
-  }
-
+  // This only moves the existing SDK message between queues. During automatic
+  // compaction the active run remains streaming; Pi drains the queue after
+  // compaction, so no prompt is dispatched or retried here.
   validateQueueConsistency(session);
 
   const registry = getSessionRegistry(session);

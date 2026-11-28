@@ -1,6 +1,9 @@
 """Normalize desktop state without changing the native thread or provider."""
+import base64
+import binascii
 import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -8,6 +11,137 @@ import re
 from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 import ntpath
+
+from bridge.features.workspace.uploads import image_type
+
+
+MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_INLINE_IMAGE_BASE64_CHARS = 4 * ((MAX_INLINE_IMAGE_BYTES + 2) // 3)
+MAX_INLINE_IMAGE_URL_CHARS = MAX_INLINE_IMAGE_BASE64_CHARS + 64
+MAX_INLINE_ROLLOUT_LINE_BYTES = 64 * 1024 * 1024
+INLINE_IMAGE_MIMES = frozenset(("image/png", "image/jpeg", "image/gif", "image/webp"))
+INLINE_IMAGE_ID = re.compile(r"^[0-9a-f]{64}$")
+INLINE_IMAGE_URL = re.compile(
+    r"^data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$"
+)
+
+
+def decode_inline_image_block(block):
+    """Decode a supported Codex user image without accepting external sources."""
+    if not isinstance(block, dict) or block.get("type") not in ("image", "input_image"):
+        return None
+    data_url = block.get("image_url")
+    if data_url is None and block.get("type") == "image":
+        data_url = block.get("url")
+    if not isinstance(data_url, str) or len(data_url) > MAX_INLINE_IMAGE_URL_CHARS:
+        return None
+    match = INLINE_IMAGE_URL.fullmatch(data_url)
+    if not match:
+        return None
+    mime, encoded = match.groups()
+    if len(encoded) % 4:
+        return None
+    padding = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
+    if (len(encoded) // 4) * 3 - padding > MAX_INLINE_IMAGE_BYTES:
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if (not data or len(data) > MAX_INLINE_IMAGE_BYTES
+            or base64.b64encode(data).decode("ascii") != encoded
+            or image_type(data) != mime):
+        return None
+    return data, mime
+
+
+def inline_image_attachment(block):
+    """Return a small, browser-safe reference for a native inline image block."""
+    if not isinstance(block, dict) or block.get("type") not in ("image", "input_image"):
+        return None
+    existing_id = block.get("inlineId")
+    existing_mime = block.get("mime")
+    if (isinstance(existing_id, str) and INLINE_IMAGE_ID.fullmatch(existing_id)
+            and isinstance(existing_mime, str) and existing_mime in INLINE_IMAGE_MIMES):
+        return {"type": "image", "inlineId": existing_id, "mime": existing_mime}
+    decoded = decode_inline_image_block(block)
+    if decoded:
+        data, mime = decoded
+        return {"type": "image", "inlineId": hashlib.sha256(data).hexdigest(), "mime": mime}
+    # Do not let data URLs, remote URLs, nested sources, or inline bytes cross
+    # into timeline metadata when the input is unsupported or malformed.
+    if (block.get("type") == "input_image"
+            or any(key in block for key in ("image_url", "url", "source", "data"))):
+        return {"type": "image"}
+    return None
+
+
+def inline_image_from_state(state, expected_id):
+    """Find a verified inline image only in user content for this state."""
+    if not isinstance(state, dict) or not isinstance(expected_id, str) or not INLINE_IMAGE_ID.fullmatch(expected_id):
+        return None
+    for turn in ordered_turns(state):
+        for item in items_array(turn.get("items", [])):
+            if item.get("type") not in ("userMessage", "steeringUserMessage"):
+                continue
+            content = item.get("content") or item.get("input") or []
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                decoded = decode_inline_image_block(block)
+                if decoded and hashlib.sha256(decoded[0]).hexdigest() == expected_id:
+                    return decoded
+    return None
+
+
+def inline_image_from_rollout(stream, expected_id, *, max_line_bytes=MAX_INLINE_ROLLOUT_LINE_BYTES,
+                              include_source=False):
+    """Find a target image in bounded JSONL user records without loading a rollout."""
+    if (not isinstance(expected_id, str) or not INLINE_IMAGE_ID.fullmatch(expected_id)
+            or not isinstance(max_line_bytes, int) or isinstance(max_line_bytes, bool)
+            or max_line_bytes <= 0):
+        return None
+    while True:
+        try:
+            record_offset = stream.tell()
+        except (AttributeError, OSError):
+            record_offset = None
+        line = stream.readline(max_line_bytes + 1)
+        if not line:
+            return None
+        if len(line) > max_line_bytes:
+            # Drain one oversized record in fixed-size reads, then continue at
+            # the next JSONL boundary without retaining its contents.
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(65536)
+            continue
+        try:
+            record = json.loads(line)
+        except (UnicodeDecodeError, ValueError, TypeError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        payload = record.get("payload", {})
+        content = None
+        if (record.get("type") == "response_item" and isinstance(payload, dict)
+                and payload.get("type") == "message" and payload.get("role") == "user"):
+            content = payload.get("content")
+        elif (record.get("type") == "event_msg" and isinstance(payload, dict)
+                and payload.get("type") == "item_completed"):
+            item = payload.get("item")
+            if isinstance(item, dict) and item.get("type") in (
+                    "UserMessage", "userMessage", "SteeringUserMessage", "steeringUserMessage"):
+                content = item.get("content", item.get("input"))
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            decoded = decode_inline_image_block(block)
+            if decoded and hashlib.sha256(decoded[0]).hexdigest() == expected_id:
+                if include_source:
+                    if record_offset is None:
+                        return None
+                    return (*decoded, (record_offset, len(line), hashlib.sha256(line).digest(), line.endswith(b"\n")))
+                return decoded
 
 
 def normalize_timestamp(value):
@@ -199,8 +333,15 @@ def normalize_item(item):
         row.update(role="assistant", title="计划", text=item.get("planContent", ""))
     else:
         row.update(role="activity", title=kind, text=json.dumps(item, ensure_ascii=False, indent=2))
-    # Preserve non-text attachment descriptors. They are not fetched from arbitrary URLs.
-    attachments = [x for x in item.get("content", []) if isinstance(x, dict) and x.get("type") not in ("text", "input_text", "output_text")] if isinstance(item.get("content"), list) else []
+    # Preserve non-text descriptors, but replace Codex inline image payloads
+    # with a content hash before the timeline can retain or serialize them.
+    attachments = []
+    if isinstance(item.get("content"), list):
+        for part in item["content"]:
+            if not isinstance(part, dict) or part.get("type") in ("text", "input_text", "output_text", "inputText"):
+                continue
+            normalized_image = inline_image_attachment(part)
+            attachments.append(normalized_image if normalized_image is not None else part)
     if attachments:
         row["attachments"] = attachments
     return row
@@ -259,7 +400,7 @@ def token_usage(state):
 
 def native_task_timing(state, turns):
     """Keep the native turn clock; observing a thread never starts a task."""
-    if state.get("threadRuntimeStatus", {}).get("type") != "active" or not turns:
+    if not isinstance(state.get("threadRuntimeStatus"), dict) or state["threadRuntimeStatus"].get("type") != "active" or not turns:
         return None
     turn = turns[-1]
     identifier = turn.get("turnId") or turn.get("id")
@@ -267,6 +408,23 @@ def native_task_timing(state, turns):
     if turn.get("status") != "inProgress" or not isinstance(identifier, str) or not identifier.strip() or started is None:
         return None
     return {"taskId": identifier, "startedAt": started}
+
+
+def snapshot_effort(state):
+    """Current native settings only; explicit null never borrows an old turn."""
+    settings = state.get("latestThreadSettings") or {}
+    collaboration = state.get("latestCollaborationMode") or {}
+    mode = collaboration.get("settings") or {} if isinstance(collaboration, dict) else {}
+    for obj, keys in ((state, ("latestReasoningEffort",)),
+                      (settings, ("effort", "reasoningEffort", "reasoning_effort")),
+                      (mode, ("reasoning_effort", "effort", "reasoningEffort"))):
+        if not isinstance(obj, dict):
+            continue
+        for key in keys:
+            if key in obj:
+                value = obj[key]
+                return value if isinstance(value, str) and value.strip() else None
+    return None
 
 
 def normalize_state(state, connected=True, *, include_turns=True):
@@ -315,8 +473,8 @@ def normalize_state(state, connected=True, *, include_turns=True):
     settings = state.get('latestThreadSettings') or {}
     tier = settings if 'serviceTier' in settings else (turns[-1].get('params') or {}) if turns else {}
     return {"id": state.get("id", state.get("sessionId")), "title": state.get("title") or "未命名聊天",
-            "cwd": state.get("cwd"), "model": state.get("latestModel"), "provider": state.get("modelProvider"), "effort": state.get("latestReasoningEffort") or (state.get("latestThreadSettings") or {}).get("effort"),
-            "connected": connected, "status": state.get("threadRuntimeStatus", {}).get("type", "idle"),
+            "cwd": state.get("cwd"), "model": state.get("latestModel"), "provider": state.get("modelProvider"), "effort": snapshot_effort(state),
+            "connected": connected, "status": state["threadRuntimeStatus"].get("type", "unknown") if isinstance(state.get("threadRuntimeStatus"), dict) else "unknown",
             "taskTiming": native_task_timing(state, turns),
             "permissionMode": permission_mode(state),
             "contextUsage": context_usage(state),

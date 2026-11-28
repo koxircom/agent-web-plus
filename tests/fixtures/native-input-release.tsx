@@ -10,7 +10,13 @@ export interface NativeInputTestApi {
   setMode: (mode: "composer" | "ask-user" | "ask-user-text") => void;
   setIsStreaming: (streaming: boolean) => void;
   setDraftKey: (draftKey: string) => void;
+  setStableComposer: (stable: boolean) => void;
   setCwd: (cwd: string) => void;
+  setExecutionContext: (context: {
+    executionEngine?: "pi" | "codex";
+    connectionId?: string | null;
+    currentPromptSessionId?: string | null;
+  }) => void;
   setInlineSuggestion: (suggestion: InlineSuggestion | null) => void;
   setAskUserProps: (props: {
     request?: ExtensionUiRequest;
@@ -35,7 +41,11 @@ function TestContainer() {
   const [mode, setMode] = useState<"composer" | "ask-user" | "ask-user-text">("composer");
   const [isStreaming, setIsStreaming] = useState(false);
   const [draftKey, setDraftKey] = useState("session-1");
+  const [stableComposer, setStableComposer] = useState(false);
   const [cwd, setCwd] = useState("/workspace/test");
+  const [executionEngine, setExecutionEngine] = useState<"pi" | "codex">("pi");
+  const [connectionId, setConnectionId] = useState<string | null>(null);
+  const [currentPromptSessionId, setCurrentPromptSessionId] = useState<string | null>(null);
   const [inlineSuggestion, setInlineSuggestion] = useState<InlineSuggestion | null>(null);
 
   // AskUser 状态
@@ -129,7 +139,13 @@ function TestContainer() {
       setMode,
       setIsStreaming,
       setDraftKey,
+      setStableComposer,
       setCwd,
+      setExecutionContext: (context) => {
+        if (context.executionEngine !== undefined) setExecutionEngine(context.executionEngine);
+        if (context.connectionId !== undefined) setConnectionId(context.connectionId);
+        if (context.currentPromptSessionId !== undefined) setCurrentPromptSessionId(context.currentPromptSessionId);
+      },
       setInlineSuggestion,
       setAskUserProps: (props) => {
         if (props.request !== undefined) setAskRequest(props.request);
@@ -158,9 +174,12 @@ function TestContainer() {
     <div style={{ padding: 16, maxWidth: 960, margin: "0 auto", boxSizing: "border-box" }}>
       {mode === "composer" && (
         <ChatInput
-          key={`composer-${draftKey}`}
+          key={stableComposer ? "composer-stable" : `composer-${draftKey}`}
           draftKey={draftKey}
           cwd={cwd}
+          executionEngine={executionEngine}
+          connectionId={connectionId}
+          currentPromptSessionId={currentPromptSessionId ?? undefined}
           isStreaming={isStreaming}
           inlineSuggestion={inlineSuggestion}
           onSend={handleSend}

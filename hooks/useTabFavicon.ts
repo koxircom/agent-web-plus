@@ -1,12 +1,49 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useBrowserTabTitle } from "./useBrowserTabTitle";
 import { mountTabThemeColor } from "@/lib/browser-tab-appearance";
 import { mountTabFavicon } from "@/lib/tab-favicon";
+import { deriveNativeTabStatus, type NativeTabStatusEnvelope } from "@/lib/tab-status";
+import { isSettingsPluginEnabled, settingsExtensionRegistry } from "@/lib/settings-extensions";
 
-export function useTabFavicon(engine: "pi" | "codex") {
+type PublishedStatus = NativeTabStatusEnvelope & { observedAt: number };
+type TabWindow = Window & { __PI_WEB_TAB_STATUS_CONTEXT__?: PublishedStatus };
+const STATUS_TTL_MS = 12000;
+
+/** SessionSidebar owns the status transport; this hook only renders its latest
+ * engine-scoped snapshot and stops its icon when the snapshot becomes stale. */
+export function useTabFavicon(engine: "pi" | "codex", activeCwd: string | null, selectedSessionId: string | null) {
   const { appearance } = useBrowserTabTitle();
   const logoColor = appearance?.logoColor ?? "", themeColor = appearance?.themeColor ?? "";
-  useEffect(() => mountTabFavicon(engine, document, window, logoColor), [engine, logoColor]);
+  const [enabled, setEnabled] = useState(() => isSettingsPluginEnabled("project-status-indicator"));
+  useEffect(() => {
+    const sync = () => setEnabled(isSettingsPluginEnabled("project-status-indicator"));
+    const unsubscribe = settingsExtensionRegistry.subscribePreferences(sync);
+    window.addEventListener("storage", sync);
+    sync();
+    return () => { unsubscribe(); window.removeEventListener("storage", sync); };
+  }, []);
+  useEffect(() => {
+    const icon = mountTabFavicon(engine, document, window, logoColor);
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const update = (event?: Event) => {
+      clearTimeout(expiryTimer);
+      if (!enabled) { icon.update({ disabled: true }); return; }
+      const envelope = (event as CustomEvent<PublishedStatus> | undefined)?.detail ??
+        (window as TabWindow).__PI_WEB_TAB_STATUS_CONTEXT__;
+      const age = envelope && Number.isFinite(envelope.observedAt) ? performance.now() - envelope.observedAt : Infinity;
+      if (!envelope || age < 0 || age >= STATUS_TTL_MS) { icon.update({ healthy: false }); return; }
+      const status = deriveNativeTabStatus(envelope, engine, activeCwd, selectedSessionId);
+      icon.update(status);
+      expiryTimer = setTimeout(() => icon.update({ healthy: false }), STATUS_TTL_MS - age);
+    };
+    window.addEventListener("pi-web-project-status", update);
+    update();
+    return () => {
+      clearTimeout(expiryTimer);
+      window.removeEventListener("pi-web-project-status", update);
+      icon.dispose();
+    };
+  }, [engine, logoColor, enabled, activeCwd, selectedSessionId]);
   useEffect(() => mountTabThemeColor(themeColor, document), [themeColor]);
 }

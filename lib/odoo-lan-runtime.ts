@@ -1,3 +1,4 @@
+import { assertMaintenanceAllowsOdoo, maintenanceHold } from "./maintenance-hold.ts";
 import path from "node:path";
 import {markOdooStopFence,readOdooStopFences,clearOdooStopFences,isOdooStopped} from './odoo-lan-cancellation.ts';
 import type {
@@ -322,6 +323,7 @@ export interface OdooLanDispatcher {
   start(): void;
   stop(): Promise<void>;
   triggerScan(): Promise<void>;
+  quiesceForMaintenance(timeoutMs?: number): Promise<{scanSettled:boolean; safeToRestart:false; remoteState:"unknown"; existingConsumers:"not-cancelled"}>;
   cancelSessionWakeups(sessionId: string): void;
   resetSessionWakeups(sessionId: string): void;
   isAlive(): boolean;
@@ -467,6 +469,7 @@ export function createOdooLanDispatcher(options: OdooLanDispatcherOptions): Odoo
   };
 
   const triggerScan = (): Promise<void> => {
+    if (maintenanceHold()) return Promise.resolve(); // No scan or recovery during hold.
     if (stopped) return Promise.resolve();
     if (scanPromise) {
       rescan = true;
@@ -488,6 +491,7 @@ export function createOdooLanDispatcher(options: OdooLanDispatcherOptions): Odoo
   };
 
   const start = () => {
+    assertMaintenanceAllowsOdoo();
     if (stopped || running) return;
     running = true;
 
@@ -521,6 +525,26 @@ export function createOdooLanDispatcher(options: OdooLanDispatcherOptions): Odoo
     coldRestoreFailures.clear();
   };
 
+  const quiesceForMaintenance = async (timeoutMs = 1500) => {
+    stopped = true;
+    running = false;
+    rescan = false;
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
+    unsubscribeClient?.(); unsubscribeClient = undefined;
+    // Deliberately do not cancel consumers, clear durable state, close transport,
+    // send authority commands or replay work. Existing remote actions remain unknown.
+    const active = scanPromise;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let scanSettled = !active;
+    if (active) {
+      try { scanSettled = await Promise.race([
+        active.then(()=>true,()=>false),
+        new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),Math.max(1,Math.min(timeoutMs,10000)));}),
+      ]); } finally { if (timer) clearTimeout(timer); }
+    }
+    return {scanSettled,safeToRestart:false as const,remoteState:"unknown" as const,existingConsumers:"not-cancelled" as const};
+  };
+
   const cancelSessionWakeups = (sessionId: string) => {
     cancelledSessions.add(sessionId);
     markOdooStopFence(sessionId);
@@ -534,6 +558,7 @@ export function createOdooLanDispatcher(options: OdooLanDispatcherOptions): Odoo
     start,
     stop,
     triggerScan,
+    quiesceForMaintenance,
     cancelSessionWakeups,
     resetSessionWakeups,
     isAlive: () => running && !stopped,
@@ -549,6 +574,7 @@ export function getOdooLanDispatcher(): OdooLanDispatcher | undefined {
 }
 
 export function startOdooLanDispatcher(options: OdooLanDispatcherOptions): OdooLanDispatcher {
+  assertMaintenanceAllowsOdoo();
   const existing = getOdooLanDispatcher();
   if (existing?.isAlive()) return existing;
   const dispatcher = createOdooLanDispatcher(options);
@@ -569,6 +595,7 @@ export async function stopOdooLanDispatcher(): Promise<void> {
  * 关停时仅停止 dispatcher 与关闭自家子进程，绝不释放业务持锁！
  */
 export async function startOdooLanLifecycle(): Promise<void> {
+  if (maintenanceHold()) return; // No client creation, status, subscription or scan.
   try {
     const { resolveOdooLanClient } = await import("./odoo-lan-service.ts");
     const client = await resolveOdooLanClient().catch(() => undefined);

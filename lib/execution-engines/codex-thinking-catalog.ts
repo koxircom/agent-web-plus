@@ -100,10 +100,12 @@ export function resolveCodexModelThinking(
  */
 export function resolveCodexCatalogThinking(catalog: {
   models?: CodexRawCatalogModel[] | null;
+  currentModel?: string | null;
   currentEffort?: string | null;
 }): CodexCatalogThinkingSummary {
   const models = Array.isArray(catalog.models) ? catalog.models : [];
-  const defaultModel = models.find(m => m.isDefault) || models[0] || null;
+  const defaultModel = models.find(m => m.id === catalog.currentModel)
+    || models.find(m => m.isDefault) || models[0] || null;
 
   const thinkingLevels: Record<string, string[]> = {};
   for (const m of models) {

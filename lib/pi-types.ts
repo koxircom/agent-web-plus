@@ -58,6 +58,8 @@ export interface SessionStatsInfo {
   };
   cost: number;
   contextUsage?: ContextUsage;
+  /** Why current context occupancy is unavailable for this session. */
+  contextUsageUnavailableReason?: string;
   /** Estimated active time across all entries in the session file. */
   totalActiveMs?: number;
 }

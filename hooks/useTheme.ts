@@ -80,11 +80,22 @@ function syncAutoThemeFromSystem(): void {
   setThemeState("auto", theme, false);
 }
 
+function syncThemeFromStorage(event: StorageEvent): void {
+  if (event.key !== STORAGE_KEY && event.key !== null) return;
+  const preference = readStoredPreference();
+  const theme = resolveTheme(preference);
+  const current = ensureState();
+  if (current.preference === preference && current.theme === theme) return;
+  // A sibling tab already persisted the choice; do not echo another write.
+  setThemeState(preference, theme, false);
+}
+
 function ensureSystemListener(): void {
   if (systemListening || typeof window === "undefined" || !window.matchMedia) return;
 
   const mql = window.matchMedia("(prefers-color-scheme: dark)");
   mql.addEventListener("change", syncAutoThemeFromSystem);
+  window.addEventListener("storage", syncThemeFromStorage);
   // Some browsers delay or miss scheme events while backgrounded.
   window.addEventListener("focus", syncAutoThemeFromSystem);
   document.addEventListener("visibilitychange", () => {

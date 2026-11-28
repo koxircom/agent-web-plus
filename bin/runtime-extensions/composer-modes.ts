@@ -244,9 +244,9 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
     },
   });
 
-  // Register unambiguous slash command for controlling goal pause/resume
+  // Register unambiguous slash command for controlling the active goal.
   pi.registerCommand("composer-goal", {
-    description: "Control active goal pause/resume: pause | resume",
+    description: "Control active goal: pause | resume | delete",
     handler: async (args, ctx) => {
       const raw = (args || "").trim();
       const parts = raw.split(/\s+/).filter(Boolean);
@@ -257,13 +257,26 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
         return;
       }
 
-      if (action !== "pause" && action !== "resume" && action !== "unpause") {
-        ctx.ui.notify(`无效的目标控制参数 "${raw}"。允许的值: pause, resume`, "error");
+      if (action !== "pause" && action !== "resume" && action !== "unpause" && action !== "delete" && action !== "clear" && action !== "remove") {
+        ctx.ui.notify(`无效的目标控制参数 "${raw}"。允许的值: pause, resume, delete`, "error");
         return;
       }
 
       if (parts.length > 1) {
         ctx.ui.notify(`命令 composer-goal ${action} 不接受多余参数: "${raw}"`, "error");
+        return;
+      }
+
+      if (action === "delete" || action === "clear" || action === "remove") {
+        // Match the installed Pi extension: persist the cleared state before
+        // stopping the active goal turn, and clear any queued mode selection.
+        pendingMode = undefined;
+        setMode("normal", ctx);
+        ctx.ui.notify("已删除当前目标，恢复普通模式", "info");
+        if (!ctx.isIdle()) {
+          const abortFn = (ctx as ExtensionContext & { abort?: () => void }).abort;
+          if (typeof abortFn === "function") abortFn.call(ctx);
+        }
         return;
       }
 

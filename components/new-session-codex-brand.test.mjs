@@ -87,7 +87,7 @@ test('Pi keeps its engine symbol and installed Agent version under the Agent Web
 
 test('the native welcome version subtree rejects old enhancement ownership', () => {
   const source = fs.readFileSync(new URL('../enhancements/modules/06-chat-view-and-tool-cards.js', import.meta.url), 'utf8');
-  assert.equal((source.match(/el\.closest\?\.\("\[data-pi-native-version-header\]"\)/g) || []).length, 2);
+  assert.doesNotMatch(source, /syncStandaloneVersionDom|syncPiAgentUpdateBadge/);
 });
 
 test('both engines share a bottom-aligned two-column header with a shrinking SVG', () => {
@@ -120,8 +120,8 @@ test('initial pending state without injected status displays loading indicator i
 });
 
 test('fast local-only update query is sent first and preserves real status on subsequent check failure', () => {
-  assert.match(componentSource, /fetch\("\/api\/codex-update\?localOnly=1"/);
-  assert.match(componentSource, /fetch\("\/api\/codex-update"/);
+  assert.match(componentSource, /fetch\(["`\x27]\/api\/codex-update\?localOnly=1/);
+  assert.match(componentSource, /fetch\(["`\x27]\/api\/codex-update(?:\$\{|["`\x27])/);
   assert.match(componentSource, /roundFreshLocal/);
   assert.match(componentSource, /prevInstalled/);
   assert.match(componentSource, /状态读取失败/);
@@ -149,3 +149,89 @@ test('stale version snapshot on read failure shows last-known version with failu
   assert.match(html, /更新检查暂不可用/);
 });
 
+
+test('Desktop-managed mode is compact and does not fabricate installed CLI or running state', () => {
+  const html = render({ executionEngine: 'codex', codexStatus: { runtimeKind: 'windows-desktop', installedVersion:null, runningVersion:null, currentVersion:null, runtimeStatus:'unknown', activationState:'manual', activationMessage:'', latestVersion:null, updateAvailable:false, releaseUrl:'' } });
+  assert.match(html, /Codex 桌面托管/);
+  assert.doesNotMatch(html, /CLI 已安装|版本暂不可用|运行状态暂不可用/);
+});
+
+test('self-reported running-only Codex shows running version with update link and hides unavailable installed row', () => {
+  const html = render({
+    executionEngine: 'codex',
+    codexStatus: {
+      currentVersion: null,
+      installedVersion: null,
+      runningVersion: '0.171.0',
+      runningVersionSource: 'server-initialize',
+      runtimeStatus: 'running',
+      activationState: 'manual',
+      activationMessage: '运行状态暂不可用',
+      latestVersion: '0.172.0',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.172.0',
+      versionError: 'Codex CLI 版本暂不可用',
+    },
+  });
+  assert.match(html, /运行端自报/);
+  assert.match(html, /v0\.171\.0/);
+  assert.match(html, /href="https:\/\/github\.com\/openai\/codex"/);
+  assert.match(html, /href="https:\/\/github\.com\/openai\/codex\/releases\/tag\/rust-v0\.172\.0"/);
+  assert.doesNotMatch(html, /版本暂不可用/);
+  assert.doesNotMatch(html, /连接端 CLI 已安装/);
+});
+
+test('renders one-click Codex upgrade button when canUpgrade is true and hides it when false', () => {
+  const switchHtml = render({
+    executionEngine: 'codex',
+    codexStatus: {
+      currentVersion: '0.172.0',
+      installedVersion: '0.172.0',
+      runningVersion: '0.171.0',
+      runtimeStatus: 'running',
+      activationState: 'waiting_for_idle',
+      activationMessage: '等待当前任务空闲后切换',
+      latestVersion: '0.172.0',
+      updateAvailable: false,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.172.0',
+      canUpgrade: true,
+    },
+  });
+  assert.match(switchHtml, /data-pi-element="codex-cli-upgrade-button"/);
+  assert.match(switchHtml, /切换至 v0\.172\.0/);
+
+  const downloadHtml = render({
+    executionEngine: 'codex',
+    codexStatus: {
+      currentVersion: '0.172.0',
+      installedVersion: '0.172.0',
+      runningVersion: '0.172.0',
+      runtimeStatus: 'running',
+      activationState: 'current',
+      activationMessage: '已安装版本与运行中版本一致',
+      latestVersion: '0.173.0',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.173.0',
+      canUpgrade: true,
+    },
+  });
+  assert.match(downloadHtml, /data-pi-element="codex-cli-upgrade-button"/);
+  assert.match(downloadHtml, /升级到 v0\.173\.0/);
+
+  const readonlyHtml = render({
+    executionEngine: 'codex',
+    codexStatus: {
+      currentVersion: '0.171.0',
+      installedVersion: '0.171.0',
+      runningVersion: '0.171.0',
+      runtimeStatus: 'running',
+      activationState: 'current',
+      activationMessage: '当前 CLI 版本已生效',
+      latestVersion: '0.172.0',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.172.0',
+      canUpgrade: false,
+    },
+  });
+  assert.doesNotMatch(readonlyHtml, /codex-cli-upgrade-button/);
+});

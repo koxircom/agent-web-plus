@@ -31,6 +31,32 @@ const OMITTED_EVENT_TYPES = new Set([
   "entry_appended",
 ]);
 
+const LIFECYCLE_EVENT_TYPES = new Set(["agent_start", "agent_end", "agent_settled", "prompt_done"]);
+
+function toClientLifecycleEvent(event: AgentEventLike): AgentEventLike {
+  const projected: AgentEventLike = { type: event.type };
+  if (typeof event.sessionId === "string" && event.sessionId.trim()) projected.sessionId = event.sessionId;
+  if (event.engine === "codex") projected.engine = "codex";
+  if (typeof event.sourceFingerprint === "string" && /^[a-f0-9]{64}$/.test(event.sourceFingerprint)) {
+    projected.sourceFingerprint = event.sourceFingerprint;
+  }
+  if (typeof event.epoch === "string" && event.epoch.trim()) projected.epoch = event.epoch;
+  if (Number.isSafeInteger(event.sequence) && Number(event.sequence) >= 0) projected.sequence = event.sequence;
+  if (typeof event.turnId === "string" && event.turnId.trim()) projected.turnId = event.turnId;
+  const statusAllowed = event.type === "agent_start"
+    ? event.turnStatus === "inProgress"
+    : typeof event.turnStatus === "string" && ["completed", "failed", "interrupted"].includes(event.turnStatus);
+  if (statusAllowed) projected.turnStatus = event.turnStatus;
+  if (event.type === "agent_start" && isObject(event.taskTiming)) {
+    const { taskId, startedAt } = event.taskTiming;
+    if (typeof taskId === "string" && taskId.trim() && typeof startedAt === "number"
+      && Number.isFinite(startedAt) && startedAt > 0) {
+      projected.taskTiming = { taskId, startedAt };
+    }
+  }
+  return projected;
+}
+
 /**
  * How many nested calls a codemode progress snapshot keeps. The script
  * publishes every call made so far each time one starts or finishes, so the
@@ -178,7 +204,7 @@ export function toClientAgentEvent(
     || event.type === "tool_execution_end"
   ) return toClientToolExecutionEvent(event);
 
-  if (event.type === "agent_end") return { type: "agent_end" };
+  if (LIFECYCLE_EVENT_TYPES.has(event.type)) return toClientLifecycleEvent(event);
   return event;
 }
 

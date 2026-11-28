@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/NousResearch/hermes-agent",
+  "commit": "aa6d201dfdd530b4bcc4df377181b6e7170e17eb",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2025 Nous Research",
+  "upstreamHashes": {
+    "composer-outbox-landed.ts": "fde40f92b6b6f1f5aa1089be72ac97ea6c3c2893b53d14b9d2294b296ef71984",
+    "LICENSE": "821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6",
+    "admitted-submissions.ts": "b580c84c5f376425ffb1b8e9f786c0b0f53b105f499df67bb44bf5451f6a1f3c"
+  },
+  "decision": "Reuse pending snapshot registry and ID-based pending/history traversal; replace false-on-unknown recovery semantics with fail-closed three-state result; no TTL deletion or retry engine. Additional AWP identity/content/revision trust gate remains required.",
+  "adaptations": {
+    "vendor/admitted-submissions.ts": "byte-identical upstream",
+    "landed.ts": "adapted pending-before-history, exact submission ID/role and bounded pagination; adds owner/hash/revision validation and three-state unknown preservation"
+  }
+}

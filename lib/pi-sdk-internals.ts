@@ -64,7 +64,10 @@ export type McpOAuthCredentialStore = NonNullable<McpExtensionOptions["credentia
 export type McpOAuthServerStore = ReturnType<McpOAuthCredentialStore["forServer"]>;
 
 /** pi-mcp's `McpOAuthStateStore`, which sign-in reads and writes. */
-export type McpOAuthStateStore = Pick<McpOAuthServerStore, "load" | "save">;
+export type McpOAuthStateStore = Pick<McpOAuthServerStore, "load" | "save"> & {
+  /** Added by pi-mcp 1.5.2; older SDK stores did not require this lock. */
+  withRefreshLock?: <T>(run: () => Promise<T>) => Promise<T>;
+};
 
 /** pi-mcp's `StdioTransportOptions`. */
 export interface StdioTransportOptions {
@@ -326,6 +329,25 @@ function resolveMcpClientEntry(packageDir: string): string {
   return join(manifestPath, "..", entry);
 }
 
+/** Pi 1.5.2 moved the sign-in cancellation class to pi-mcp's public OAuth
+ * subpath. Resolve the very same pi-mcp package the SDK's OAuth code uses. */
+function resolveMcpOAuthEntry(packageDir: string): string {
+  const runtimeImporter = pathToFileURL(join(packageDir, SDK_MODULES.mcpRuntime)).href;
+  const oauthImporter = pathToFileURL(join(packageDir, SDK_MODULES.mcpOAuth)).href;
+  const runtimeManifest = findPackageJSON(MCP_PACKAGE, runtimeImporter);
+  const oauthManifest = findPackageJSON(MCP_PACKAGE, oauthImporter);
+  if (!runtimeManifest || !oauthManifest || !sameRealPath(realpathSync(runtimeManifest), realpathSync(oauthManifest))) {
+    throw new Error(`cannot resolve a single ${MCP_PACKAGE} for MCP runtime and OAuth`);
+  }
+  const manifest: unknown = JSON.parse(readFileSync(oauthManifest, "utf8"));
+  const exports = isRecord(manifest) ? manifest.exports : undefined;
+  const entry = isRecord(exports) ? conditionalTarget(exports["./oauth"]) : undefined;
+  if (typeof entry !== "string" || !entry.startsWith("./") || entry.split("/").includes("..")) {
+    throw new Error(`${oauthManifest} declares no safe OAuth import entry`);
+  }
+  return join(oauthManifest, "..", entry);
+}
+
 function resolvedSdkPackageDir(cwd: string): string {
   // Next.js runs the server with the project as cwd, and resolves externals
   // from its build output inside the project, so both find the same package.
@@ -349,6 +371,16 @@ async function importSdkModules(packageDir: string): Promise<LoadedModules | str
       modules[name] = await importFile(path);
     } catch (error) {
       return `cannot load ${path}: ${errorMessage(error)}`;
+    }
+  }
+  // Older SDKs exported this class directly; newer SDKs use the identical
+  // class from pi-mcp/oauth. Preserve class identity for instanceof checks.
+  if (modules.mcpOAuth.McpSignInCancelledError === undefined) {
+    try {
+      const oauth = await importFile(resolveMcpOAuthEntry(packageDir));
+      modules.mcpOAuth = { ...modules.mcpOAuth, McpSignInCancelledError: oauth.McpSignInCancelledError };
+    } catch (error) {
+      return `cannot load ${MCP_PACKAGE}/oauth: ${errorMessage(error)}`;
     }
   }
   return modules;

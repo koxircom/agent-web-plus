@@ -34,7 +34,8 @@ function setup(fetchImpl) {
   const context = {
     Error, DOMException, AbortSignal, URLSearchParams,
     controller: new AbortController(),
-    newSessionCwd: "/project", session: null, isNew: true, executionEngine: "pi",
+    newSessionCwd: "/project", session: null, isNew: true, executionEngine: "pi", connectionId: null,
+    modelCatalogScope: "fixture-scope", modelCatalogScopeRef: { current: null },
     sessionIdRef: { current: null }, thinkingLevelOverrideRef: { current: null }, newSessionModelOverrideRef: { current: null }, modelCatalogReadyRef: { current: false },
     thinkingLevelPinsRef: { current: {} }, defaultThinkingLevelRef: { current: null },
     getNewSessionModelPreference: () => null,
@@ -75,6 +76,7 @@ test("model-load failures become visible only after bounded retries and clear on
   });
   await recovered.run();
   assert.equal(attempts, 2);
+  assert.equal(recovered.context.modelCatalogScopeRef.current, "fixture-scope");
   assert.deepEqual(recovered.delays, [2_000]);
   assert.deepEqual(recovered.writes.filter(([name]) => name === "ModelError"), [["ModelError", null]]);
   assert.ok(recovered.writes.some(([name, value]) => name === "ModelList" && value[0].id === "test"));

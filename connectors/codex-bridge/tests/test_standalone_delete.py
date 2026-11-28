@@ -15,6 +15,31 @@ ID = '01901234-5678-7000-8000-000000000001'
 
 
 class DeleteTests(unittest.TestCase):
+    def test_direct_bridge_delete_delegates_to_delete_thread(self):
+        with tempfile.TemporaryDirectory() as root:
+            bridge, backend = self.fixture(root)
+            self.assertEqual(bridge.message_action(ID, {'action': 'delete'}), {'ok': True})
+            self.assertEqual([m for m, _ in backend.calls], ['thread/read', 'thread/queue/list', 'thread/delete'])
+            self.assertNotIn(ID, bridge.records['threads'])
+
+    def test_http_delete_delegates_to_delete_thread_and_cleans_registry(self):
+        from test_windows_http_boundary import WindowsHttpBoundaryTests
+        harness = WindowsHttpBoundaryTests('runTest')
+        harness.setUp()
+        self.addCleanup(harness.tearDown)
+        bridge, backend = self.fixture(harness.data_dir)
+        bridge.clients = None
+        server, request = harness._start_server(bridge)
+        try:
+            status, body = request('POST', f'/api/sessions/{ID}/message-action', {'action': 'delete'})
+            self.assertEqual(status, 200)
+            self.assertEqual(body, {'ok': True})
+            self.assertEqual([m for m, _ in backend.calls], ['thread/read', 'thread/queue/list', 'thread/delete'])
+            self.assertNotIn(ID, bridge.records['threads'])
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_provider_changed_history_delete_reads_metadata_without_resuming(self):
         with tempfile.TemporaryDirectory() as root:
             b, backend = self.fixture(root)
@@ -64,7 +89,7 @@ class DeleteTests(unittest.TestCase):
                           'titleOverrides': {ID: '名称'}, 'creations': {'r': {'id': ID, 'title': '名称'}}}
         bridge.workspaces = [{'path': Path(root)}]
         bridge.runtime = backend
-        history = SimpleNamespace(lock=threading.RLock(), sessions={ID: object()}, get=lambda _: {'cwd':root,'archived':False})
+        history = SimpleNamespace(lock=threading.RLock(), sessions={ID: object()}, get=lambda _: {'cwd':root,'archived':False}, deletion_descendants=lambda _: {'agents':[], 'limited':False})
         bridge.history, bridge.web_history = None, history
         bridge.live = {}
         bridge.saved = []
@@ -78,7 +103,7 @@ class DeleteTests(unittest.TestCase):
             chat = SimpleNamespace(actions=threading.RLock(), condition=threading.Condition(),
                                    queue_event=threading.Event(), closed=False, submissions={}, state={})
             b.live[ID] = chat
-            self.assertEqual(b.message_action(ID, {'action': 'delete'}), {'ok': True})
+            self.assertEqual(b.delete_thread(ID), {'ok': True})
             self.assertEqual([m for m, _ in backend.calls], ['thread/read', 'thread/queue/list', 'thread/delete'])
             self.assertEqual(backend.calls[-1][1], {'threadId': ID})
             self.assertEqual(set(b.records['threads']), {'other'})
@@ -305,7 +330,7 @@ class DeleteTests(unittest.TestCase):
             b._history_backend = lambda: backend
             b.runtime = SimpleNamespace(start=lambda: self.fail('unrelated owner started'))
             b._adopt_record = lambda _: self.fail('history must not be adopted for deletion')
-            self.assertEqual(b.message_action(ID, {'action': 'delete'}), {'ok': True})
+            self.assertEqual(b.delete_thread(ID), {'ok': True})
             self.assertEqual(backend.calls[-1], ('thread/delete', {'threadId': ID}))
 
     def test_delete_does_not_hold_bridge_lock_while_waiting_for_a_sender(self):

@@ -275,7 +275,7 @@ test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-test("[Component & Browser E2E] multi-viewport multi-theme queue drag: drop line, non-overlap (>= 0), no sibling shifts, exact token/target CAS update", async () => {
+test("[Component & Browser E2E] multi-viewport multi-theme queue drag: smooth sibling displacement, non-overlap (>= 0), exact token/target CAS update", async () => {
   for (const engine of ["pi", "codex"]) {
     for (const viewport of [{ width: 390, height: 844 }, { width: 1124, height: 800 }]) {
       for (const theme of ["dark", "light"]) {
@@ -345,13 +345,27 @@ test("[Component & Browser E2E] multi-viewport multi-theme queue drag: drop line
         assert.equal(dropLineStyle.height, "2px");
         assert.ok(dropLineStyle.top, "Drop line top position set");
 
-        // Assert: Siblings DO NOT transform
-        const siblingTransforms = await page.locator(".pi-enh-queue-row:not(.pi-enh-queue-row-dragging)").evaluateAll((nodes) =>
-          nodes.map((n) => n.style.transform || "none"),
+        // Assert: Dragged row follows pointer without transition lag
+        const draggedStyle = await page.locator(".pi-enh-queue-row-dragging").evaluate((node) => {
+          const s = window.getComputedStyle(node);
+          return { transform: node.style.transform, transition: s.transition };
+        });
+        assert.match(draggedStyle.transform, /translateY\([0-9.]+px\)/);
+        assert.ok(
+          draggedStyle.transition.includes("none") || !draggedStyle.transition.includes("transform"),
+          "Dragged row must follow the pointer immediately without transition lag",
         );
-        for (const tr of siblingTransforms) {
-          assert.equal(tr, "none", "Siblings must not shift or translateY during drag");
-        }
+
+        // Assert: Sibling followUp 2 shifts upward (-height) to smoothly yield space (购物车式让位)
+        const row2Transform = await page.locator(".pi-enh-queue-row").nth(2).evaluate((n) => n.style.transform);
+        assert.match(row2Transform, /translateY\(-[1-9]\d*(\.\d+)?px\)/, "Sibling followUp 2 must shift upward to yield space");
+
+        const row2Transition = await page.locator(".pi-enh-queue-row").nth(2).evaluate((n) => window.getComputedStyle(n).transition);
+        assert.ok(row2Transition.includes("transform"), "Sibling shift must have smooth transition");
+
+        // Assert: Different kind (steer at row 0) does not shift
+        const row0Transform = await page.locator(".pi-enh-queue-row").nth(0).evaluate((n) => n.style.transform || "none");
+        assert.ok(row0Transform === "none" || row0Transform === "translateY(0px)", "Different kind row must not shift");
 
         // Save screenshot of drag in progress
         const shotPath = resolve(screenshotDir, `queue-drag-active-${engine}-${viewport.width}-${theme}.png`);
@@ -416,6 +430,45 @@ test("[Component & Browser E2E] multi-viewport multi-theme queue drag: drop line
   }
 });
 
+test("pending same-kind rows beyond another group are never sortable targets", async () => {
+  resetMockState(
+    [{ text: "普通任务 1" }, { text: "普通任务 2" }],
+    [{ text: "优先任务 A" }, { text: "优先任务 B" }],
+  );
+  const queue = {
+    steering: ["优先任务 A", "优先任务 B"],
+    followUp: ["普通任务 1", "普通任务 2"],
+    requestIds: { steering: ["id-steer-A", "id-steer-B"], followUp: ["id-follow-1", "id-follow-2"] },
+  };
+  const query = new URLSearchParams({ engine: "pi", pendingSteer: "1", initialQueue: JSON.stringify(queue) });
+  const context = await browser.newContext({ viewport: { width: 800, height: 700 } });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/?${query}`);
+    await page.waitForFunction(() => {
+      const handles = document.querySelectorAll(".pi-enh-queue-sort");
+      return handles.length === 5 && !handles[0].disabled;
+    });
+    const handles = page.locator(".pi-enh-queue-sort");
+    const from = await handles.nth(0).boundingBox();
+    const pending = await handles.nth(4).boundingBox();
+    assert(from && pending);
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2, pending.y + pending.height / 2, { steps: 5 });
+    await page.waitForFunction(() => document.querySelectorAll(".pi-enh-queue-row")[1]?.style.transform.includes("-"));
+    const transforms = await page.locator(".pi-enh-queue-row").evaluateAll(nodes => nodes.map(n => n.style.transform));
+    assert.match(transforms[1], /translateY\(-/);
+    for (const index of [2, 3, 4]) assert(!transforms[index] || transforms[index] === "translateY(0px)");
+    await page.mouse.up();
+    await page.waitForFunction(() => document.querySelector(".pi-enh-queue-text")?.textContent === "优先任务 B");
+    assert.equal(mockServerState.reorderCalls.at(-1)?.token, "token-steer-1");
+    assert.equal(mockServerState.reorderCalls.at(-1)?.targetToken, "token-steer-2");
+  } finally {
+    await context.close();
+  }
+});
+
 test("[Component & E2E] upward drag to head boundary and downward drag to tail boundary with exact token assert", async () => {
   resetMockState();
   const pageErrors = [];
@@ -444,6 +497,13 @@ test("[Component & E2E] upward drag to head boundary and downward drag to tail b
 
   const dropLine = page.locator(".pi-enh-queue-drop-line");
   await dropLine.waitFor({ state: "visible" });
+
+  // Assert upward drag smooth sibling displacement: follow-up 1 and 2 shift downward
+  const row1UpTransform = await page.locator(".pi-enh-queue-row").nth(1).evaluate((n) => n.style.transform);
+  const row2UpTransform = await page.locator(".pi-enh-queue-row").nth(2).evaluate((n) => n.style.transform);
+  assert.match(row1UpTransform, /translateY\([1-9]\d*(\.\d+)?px\)/, "Follow-up 1 must shift downward");
+  assert.match(row2UpTransform, /translateY\([1-9]\d*(\.\d+)?px\)/, "Follow-up 2 must shift downward");
+
   await page.mouse.up();
 
   // Optimistic order should place "普通任务 3" first among follow-ups

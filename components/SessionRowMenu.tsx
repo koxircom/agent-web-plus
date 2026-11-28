@@ -1,0 +1,730 @@
+"use client";
+import { CodexRestoreAction } from "@/components/CodexRestoreAction";
+import { CodexReconcileAction } from "@/components/CodexReconcileAction";
+
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { isSyntheticDeleteFixtureId, readSyntheticDeleteCapability } from "@/lib/codex-synthetic-delete-client";
+import { copyText } from "@/lib/clipboard";
+import { archiveCodexBatch, isCodexArchiveSessionId, reconcileCodexArchiveIntents } from "@/lib/codex-archive-batch";
+import { clampSessionMenu, readSessionRowMenuState, readSessionRowMenuStateStrict, sessionMenuCall, sessionRowCommand, SESSION_MENU_DELETE_CONFIRM_MS, useSessionBatchState } from "@/lib/session-row-menu-actions";
+
+interface Tag { id: string; name: string; color: string }
+type BatchActionOutcome = true | { ok: false; message: string };
+interface Props {
+  id: string; title: string; x: number; y: number; executionEngine: "pi" | "codex";
+  openingPointerId?: number;
+  pinned?: boolean; unread?: boolean; nativePinStateById: ReadonlyMap<string, boolean | null>;
+  archiveMetaById: ReadonlyMap<string, { id: string; name: string; cwd: string }>;
+  onClose: () => void; onRename: () => void; onRefresh?: () => void; onTogglePin?: (sessionId: string) => Promise<boolean>;
+  onArchiveStarted?: (sessionId: string) => void;
+  onCodexUnreadSync?: (ids: string[], unread: boolean) => void;
+}
+const PATHS: Record<string, string> = {
+  pin: "M12 17v5M8 3h8M9 3v5l-3 4v2h12v-2l-3-4V3", read: "M9 12l2 2 4-4M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0",
+  rename: "M16 3l5 5L8 21H3v-5ZM14 5l5 5", reload: "M21 3v6h-6M21 9a9 9 0 1 0 0 7",
+  archive: "M3 8v13h18V8M2 3h20v5H2ZM10 12h4", delete: "M3 6h18M5 6l1 15h12l1-15M9 6V3h6v3M10 10v7M14 10v7",
+  tags: "M20 13l-7 7-11-11V2h7ZM7 7h.01", batch: "M3 3h6v6H3ZM3 15h6v6H3ZM13 5h8M13 17h8M13 9h5M13 21h5",
+  link: "M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2",
+};
+function Icon({ name }: { name: string }) {
+  return <svg className="pi-native-session-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATHS[name] || PATHS.batch} /></svg>;
+}
+
+/** One React owner for desktop right-click, touch hold and keyboard menus. */
+export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEngine, pinned, unread, nativePinStateById, archiveMetaById, onClose, onRename, onRefresh, onTogglePin, onArchiveStarted, onCodexUnreadSync }: Props) {
+  const root = useRef<HTMLDivElement>(null);
+  const soleTagButton = useRef<HTMLButtonElement>(null);
+  const hoverOpen = useRef(false);
+  const returnToTagsTrigger = useRef(false);
+  const editTrigger = useRef<HTMLButtonElement | null>(null);
+  const [panelPositions, setPanelPositions] = useState<Record<string, { left: number; top: number; maxHeight: number }>>({});
+  const releaseGuard = useRef<{ pointerId: number; x: number; y: number; at: number } | null>(null);
+  const previousFocus = useRef(typeof document !== "undefined" ? document.activeElement as HTMLElement | null : null);
+  const [position, setPosition] = useState<{ x: number; y: number; maxHeight?: number }>({ x, y });
+  const [view, setView] = useState<"main" | "tags">("main");
+  const deleteArmedAt = useRef(0);
+  const actionInFlight = useRef(false);
+  const [confirmation, setConfirmation] = useState<"single" | "batch" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [syntheticDeleteAllowedId, setSyntheticDeleteAllowedId] = useState<string | null>(null);
+  useEffect(() => {
+    setSyntheticDeleteAllowedId(null);
+    if (executionEngine !== "codex" || !isSyntheticDeleteFixtureId(id)) return;
+    const controller = new AbortController();
+    void readSyntheticDeleteCapability(id, controller.signal).then(allowed => {
+      if (!controller.signal.aborted) setSyntheticDeleteAllowedId(allowed ? id : null);
+    }).catch(() => { if (!controller.signal.aborted) setSyntheticDeleteAllowedId(null); });
+    return () => controller.abort();
+  }, [id, executionEngine]);
+
+  const [error, setError] = useState("");
+  const [archiveCheckNeeded, setArchiveCheckNeeded] = useState(false);
+  const [archiveNotice, setArchiveNotice] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [rowState, setRowState] = useState(() => readSessionRowMenuState(id));
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [tagMappings, setTagMappings] = useState<Record<string, string[]>>({});
+  const [batchRowStates, setBatchRowStates] = useState<Record<string, ReturnType<typeof readSessionRowMenuStateStrict>>>({});
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [editingTag, setEditingTag] = useState<Tag | null>(null);
+  const [tagName, setTagName] = useState("");
+  const [tagColor, setTagColor] = useState("#60a5fa");
+  const [removeTag, setRemoveTag] = useState<string | null>(null);
+  const batch = useSessionBatchState();
+  const batchIdsKey = JSON.stringify(batch.ids);
+  const previousBatchMode = useRef(batch.active);
+
+  useEffect(() => {
+    const modeChanged = previousBatchMode.current !== batch.active;
+    if (modeChanged) {
+      previousBatchMode.current = batch.active;
+      setView("main");
+      setConfirmation(null);
+    }
+    setConfirmation(null);
+    if (!batch.active || batch.ids.length === 0) setBatchRowStates({});
+    else {
+      try { setBatchRowStates(readBatchRowStates(batch.ids)); if (!archiveCheckNeeded) setError(""); }
+      catch (e) { setBatchRowStates({}); if (!archiveCheckNeeded) setError(e instanceof Error ? e.message : "无法读取所选会话状态"); }
+    }
+    if (view === "tags" && !modeChanged) {
+      try { loadTags(); setError(""); }
+      catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); }
+    }
+    if (batch.active) { setEditingTag(null); setRemoveTag(null); }
+  }, [batchIdsKey, batch.active, view, archiveCheckNeeded]);
+  useEffect(() => {
+    if (!confirmation) return;
+    const timer = setTimeout(() => setConfirmation(null), SESSION_MENU_DELETE_CONFIRM_MS);
+    return () => clearTimeout(timer);
+  }, [confirmation]);
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (!node) return;
+    const viewport = window.visualViewport;
+    const fit = () => {
+      const width = viewport?.width ?? window.innerWidth, height = viewport?.height ?? window.innerHeight;
+      const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+      const main = node.querySelector<HTMLElement>('[data-menu-panel="main"]');
+      if (!main) return;
+      const rect = main.getBoundingClientRect(), maxHeight = Math.max(0, height - 16);
+      const naturalHeight = main.scrollHeight + rect.height - main.clientHeight;
+      // Only the main panel determines its anchor. Descendants never move it.
+      const anchor = clampSessionMenu(x - left, y - top, rect.width, Math.min(naturalHeight, maxHeight), width, height);
+      setPosition(current => current.x === anchor.x + left && current.y === anchor.y + top && current.maxHeight === maxHeight
+        ? current : { x: anchor.x + left, y: anchor.y + top, maxHeight });
+      const next: Record<string, { left: number; top: number; maxHeight: number }> = {};
+      let parentLeft = anchor.x + left, parentWidth = rect.width;
+      for (const name of ["tags", "editor"]) {
+        const child = node.querySelector<HTMLElement>(`[data-menu-panel="${name}"]`);
+        if (!child) continue;
+        const bounds = child.getBoundingClientRect();
+        const trigger = name === "tags" ? node.querySelector<HTMLElement>('[data-action="tags"]') : editTrigger.current;
+        const triggerTop = trigger?.getBoundingClientRect().top ?? anchor.y + top;
+        const right = parentLeft + parentWidth + 6;
+        const childLeft = right + bounds.width <= left + width - 8 ? right
+          : parentLeft - bounds.width - 6 >= left + 8 ? parentLeft - bounds.width - 6
+          : Math.max(left + 8, Math.min(parentLeft + 20, left + width - bounds.width - 8));
+        const childHeight = Math.min(child.scrollHeight + bounds.height - child.clientHeight, maxHeight);
+        next[name] = { left: childLeft, top: Math.max(top + 8, Math.min(triggerTop, top + height - childHeight - 8)), maxHeight };
+        parentLeft = childLeft; parentWidth = bounds.width;
+      }
+      setPanelPositions(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    node.querySelectorAll("[data-menu-panel]").forEach(panel => observer.observe(panel));
+    window.addEventListener("resize", fit);
+    viewport?.addEventListener("resize", fit);
+    viewport?.addEventListener("scroll", fit);
+    return () => { observer.disconnect(); window.removeEventListener("resize", fit); viewport?.removeEventListener("resize", fit); viewport?.removeEventListener("scroll", fit); };
+  }, [x, y, position.x, position.y, view, batch.active, batch.ids.length, feedback, error, editingTag, tags.length, query, removeTag]);
+  useEffect(() => {
+    if (view !== "tags") return;
+    let closeTags: ReturnType<typeof setTimeout> | undefined;
+    let closeEditor: ReturnType<typeof setTimeout> | undefined;
+    const track = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse" || busy || batch.busy) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const inTags = Boolean(target?.closest('[data-action="tags"], [data-menu-panel="tags"], [data-menu-panel="editor"]'));
+      const inEditor = Boolean(target?.closest('[data-edit-tag="true"], [data-menu-panel="editor"]'));
+      if (inTags) { clearTimeout(closeTags); closeTags = undefined; }
+      else if (!closeTags) closeTags = setTimeout(() => { setView("main"); setEditingTag(null); setRemoveTag(null); }, 180);
+      if (inEditor) { clearTimeout(closeEditor); closeEditor = undefined; }
+      else if (editingTag && !closeEditor) closeEditor = setTimeout(() => { setEditingTag(null); setRemoveTag(null); }, 180);
+    };
+    window.addEventListener("pointermove", track);
+    return () => { window.removeEventListener("pointermove", track); clearTimeout(closeTags); clearTimeout(closeEditor); };
+  }, [view, editingTag, busy, batch.busy]);
+  function entryFocusTarget(fallback: string) {
+    const tag = soleTagButton.current;
+    return tag && !tag.disabled ? tag : root.current?.querySelector<HTMLElement>(fallback);
+  }
+  useLayoutEffect(() => {
+    if (returnToTagsTrigger.current && view === "main") { returnToTagsTrigger.current = false; root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus({ preventScroll: true }); return; }
+    if (hoverOpen.current) { hoverOpen.current = false; return; }
+    entryFocusTarget(view === "tags" ? ".pi-native-session-menu-tags input" : "button:not(:disabled)")?.focus({ preventScroll: true });
+  }, [view]);
+  useLayoutEffect(() => {
+    if (openingPointerId === undefined) return;
+    let armed = true;
+    const release = (event: globalThis.PointerEvent) => {
+      if (!armed || event.pointerId !== openingPointerId) return;
+      armed = false;
+      // Touch pointer capture can send pointerup to the original row while the
+      // subsequent click is hit-tested against a menu item that appeared above it.
+      releaseGuard.current = { pointerId: openingPointerId, x: event.clientX, y: event.clientY, at: performance.now() };
+    };
+    const cancel = (event: globalThis.PointerEvent) => { if (armed && event.pointerId === openingPointerId) { armed = false; releaseGuard.current = null; } };
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", cancel, true);
+    return () => { window.removeEventListener("pointerup", release, true); window.removeEventListener("pointercancel", cancel, true); };
+  }, [openingPointerId]);
+  useEffect(() => {
+    const before = previousFocus.current;
+    const outside = (event: PointerEvent) => { if (!busy && event.target instanceof Node && !root.current?.contains(event.target)) onClose(); };
+    window.addEventListener("pointerdown", outside);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      const active = document.activeElement;
+      // Closing for inline rename transfers focus to its newly mounted input.
+      // Restore only when focus was lost with the portal, not after that transfer.
+      if (before?.isConnected && (active === document.body || active === document.documentElement || root.current?.contains(active))) {
+        before.focus({ preventScroll: true });
+      }
+    };
+  }, [busy, onClose]);
+
+  useEffect(() => {
+    // Clipboard and disabled async controls can leave focus on body. Escape
+    // still belongs to this mounted menu, not to the legacy global shortcuts.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      if (editingTag) { setEditingTag(null); setRemoveTag(null); editTrigger.current?.focus({ preventScroll: true }); }
+      else if (view === "main") onClose(); else { returnToTagsTrigger.current = true; setView("main"); setEditingTag(null); setRemoveTag(null); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); }
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [view, editingTag, busy, onClose]);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(onClose, 900);
+    return () => clearTimeout(timer);
+  }, [feedback, onClose]);
+
+  function readBatchRowStates(ids: string[]) {
+    const next: Record<string, ReturnType<typeof readSessionRowMenuStateStrict>> = {};
+    for (const sessionId of ids) next[sessionId] = readSessionRowMenuStateStrict(sessionId);
+    return next;
+  }
+  function readTagMappings() {
+    const value = sessionMenuCall<unknown>("READ_SESSION_TAG_MAPPINGS");
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("会话标签数据异常");
+    const result: Record<string, string[]> = {};
+    for (const [sessionId, tagIds] of Object.entries(value)) {
+      if (!Array.isArray(tagIds) || tagIds.some(tagId => typeof tagId !== "string")) throw new Error("会话标签数据异常");
+      result[sessionId] = tagIds;
+    }
+    return result;
+  }
+  function readTagDefinitions() {
+    const value = sessionMenuCall<unknown>("READ_SESSION_TAGS");
+    if (!Array.isArray(value) || value.some(tag => !tag || typeof tag !== "object" || typeof tag.id !== "string" || typeof tag.name !== "string" || typeof tag.color !== "string")) {
+      throw new Error("会话标签数据异常");
+    }
+    return value as Tag[];
+  }
+  function batchTargets() {
+    if (!batch.active) throw new Error("请先进入批量选择模式");
+    const ids = Array.from(new Set(batch.ids));
+    if (!ids.length) throw new Error("请先勾选会话");
+    return ids;
+  }
+  async function forEachTarget(ids: string[], action: (sessionId: string) => void | Promise<void>, label: string): Promise<BatchActionOutcome> {
+    let applied = 0;
+    let firstError = "";
+    for (const sessionId of ids) {
+      try { await action(sessionId); applied++; }
+      catch (e) { if (!firstError) firstError = e instanceof Error ? e.message : String(e); }
+    }
+    if (applied !== ids.length) {
+      return { ok: false, message: `${label}：已确认 ${applied}/${ids.length} 项，${ids.length - applied} 项未能确认。${firstError}` };
+    }
+    return true;
+  }
+  async function perform(action: () => unknown, close = true, decoration: "tags" | null = null) {
+    if (actionInFlight.current || busy || batch.busy) return;
+    actionInFlight.current = true;
+    setBusy(true); setError(""); setArchiveNotice(""); setConfirmation(null);
+    try {
+      const result = await action();
+      if (decoration) {
+        const persistName = "PERSIST_DECORATIONS_TO_SERVER";
+        const saved = await sessionMenuCall<Promise<boolean>>(persistName);
+        if (saved !== true) throw new Error("尚未获得保存确认，请检查后重试");
+        loadTags();
+      }
+      if (result === false) throw new Error("操作未获得完成确认");
+      if (result && typeof result === "object" && (result as { ok?: unknown }).ok === false) {
+        throw new Error((result as { message?: string }).message || "部分会话未能确认操作结果");
+      }
+      if (close) onClose();
+    }
+    catch (e) { setError(e instanceof Error ? e.message : "操作未完成，请重试"); }
+    finally { actionInFlight.current = false; setBusy(false); }
+  }
+  function loadTags() {
+    const definitions = readTagDefinitions();
+    const mappings = readTagMappings();
+    setTags(definitions);
+    setTagMappings(mappings);
+    setSelectedTags(mappings[id] || []);
+  }
+  async function applyTagState(ids: string[], tagId: string, desired: boolean): Promise<BatchActionOutcome> {
+    return forEachTarget(ids, sessionId => {
+      const before = readTagMappings();
+      const hasTag = (before[sessionId] || []).includes(tagId);
+      if (hasTag === desired) return;
+      if (desired) {
+        if (sessionMenuCall<boolean>("ADD_SESSION_TAG", sessionId, tagId) !== true) throw new Error("标签未能添加");
+      } else if (sessionMenuCall<boolean>("TOGGLE_SESSION_TAG", sessionId, tagId) !== false) {
+        throw new Error("标签未能移除");
+      }
+      const after = readTagMappings();
+      if ((after[sessionId] || []).includes(tagId) !== desired) throw new Error("标签状态未能确认");
+    }, "标签");
+  }
+  async function toggleTagForTargets(tagId: string): Promise<BatchActionOutcome> {
+    const ids = batch.active ? batchTargets() : [id];
+    const mappings = readTagMappings();
+    const desired = batch.active
+      ? !ids.every(sessionId => (mappings[sessionId] || []).includes(tagId))
+      : !(mappings[id] || []).includes(tagId);
+    const outcome = await applyTagState(ids, tagId, desired);
+    setTagMappings(readTagMappings());
+    return outcome;
+  }
+  async function clearTagsForTargets(): Promise<BatchActionOutcome> {
+    const ids = batch.active ? batchTargets() : [id];
+    const outcome = await forEachTarget(ids, sessionId => {
+      const before = readTagMappings();
+      if (!(before[sessionId] || []).length) return;
+      if (sessionMenuCall<boolean>("CLEAR_SESSION_TAGS", sessionId) !== true) throw new Error("标签未能清除");
+      const after = readTagMappings();
+      if ((after[sessionId] || []).length) throw new Error("标签清除状态未能确认");
+    }, "清除标签");
+    setTagMappings(readTagMappings());
+    return outcome;
+  }
+  async function saveTag() {
+    const name = tagName.trim();
+    if (!name) return true;
+    if (editingTag && !batch.active) {
+      if (sessionMenuCall<boolean>("UPDATE_SESSION_TAG", editingTag.id, { name, color: tagColor }) !== true) throw new Error("标签未能保存");
+      return true;
+    }
+    const tag = sessionMenuCall<Tag | null>("CREATE_SESSION_TAG", name, tagColor);
+    if (!tag?.id) throw new Error("标签未能创建");
+    return applyTagState(batch.active ? batchTargets() : [id], tag.id, true);
+  }
+  function currentBatchPinStates(): boolean[] | null {
+    if (!batch.ids.length) return null;
+    if (executionEngine === "codex") {
+      const states = batch.ids.map(sessionId => nativePinStateById.get(sessionId));
+      return states.every((state): state is boolean => typeof state === "boolean") ? states : null;
+    }
+    const states = batch.ids.map(sessionId => batchRowStates[sessionId]?.pinned);
+    return states.every((state): state is boolean => typeof state === "boolean") ? states : null;
+  }
+  async function toggleSinglePin() {
+    const current = executionEngine === "codex" ? pinned === true : readSessionRowMenuStateStrict(id).pinned;
+    const target = !current;
+    if (executionEngine === "codex") {
+      if (!onTogglePin || await onTogglePin(id) !== target) throw new Error("置顶操作未获得确认");
+    } else {
+      if (await sessionRowCommand(id, "pin") === false || readSessionRowMenuStateStrict(id).pinned !== target) throw new Error("置顶状态未能确认");
+      if (await sessionMenuCall<Promise<boolean>>("PERSIST_PINNED_TO_SERVER") !== true) throw new Error("置顶尚未获得保存确认");
+    }
+    setRowState(readSessionRowMenuState(id));
+    return true;
+  }
+  async function toggleBatchPin(): Promise<BatchActionOutcome> {
+    const ids = batchTargets();
+    const current = currentBatchPinStates();
+    if (!current || current.length !== ids.length) throw new Error("无法确认全部所选会话的置顶状态");
+    if (executionEngine === "codex" && !onTogglePin) throw new Error("原生置顶操作暂不可用");
+    const target = !current.every(Boolean);
+    const initial = new Map(ids.map((sessionId, index) => [sessionId, current[index]]));
+    const outcome = await forEachTarget(ids, async sessionId => {
+      if (initial.get(sessionId) === target) return;
+      if (executionEngine === "codex") {
+        if (await onTogglePin!(sessionId) !== target) throw new Error("原生置顶未确认");
+      } else {
+        if (await sessionRowCommand(sessionId, "pin") === false || readSessionRowMenuStateStrict(sessionId).pinned !== target) {
+          throw new Error("本地置顶状态未能确认");
+        }
+      }
+    }, "置顶");
+    if (outcome === true && executionEngine === "pi" && await sessionMenuCall<Promise<boolean>>("PERSIST_PINNED_TO_SERVER") !== true) {
+      throw new Error("置顶尚未获得保存确认，请核对后重试");
+    }
+    try { setBatchRowStates(readBatchRowStates(ids)); } catch (e) { setError(e instanceof Error ? e.message : "无法刷新所选会话状态"); }
+    return outcome;
+  }
+  async function setCodexNativeUnread(ids: string[], targetUnread: boolean): Promise<BatchActionOutcome> {
+    const action = targetUnread ? "unread" : "read";
+    const confirmed: string[] = [];
+    const outcome = await forEachTarget(ids, async sessionId => {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || body?.ok !== true || !body?.session || body.session.id !== sessionId || body.session.unread !== targetUnread) {
+        throw new Error(typeof body?.error === "string" ? body.error : "原生未读状态未获得确认");
+      }
+      confirmed.push(sessionId);
+    }, targetUnread ? "标为未读" : "标为已读");
+    if (confirmed.length > 0) {
+      if (onCodexUnreadSync) {
+        onCodexUnreadSync(confirmed, targetUnread);
+      } else {
+        for (const sid of confirmed) {
+          try { sessionMenuCall("TOGGLE_SESSION_UNREAD", sid, targetUnread); } catch { /* native state already confirmed */ }
+        }
+      }
+      onRefresh?.();
+    }
+    return outcome;
+  }
+  async function setSingleUnread() {
+    if (executionEngine === "codex") {
+      const currentUnread = typeof unread === "boolean" ? unread : readSessionRowMenuState(id).unread;
+      const target = !currentUnread;
+      const outcome = await setCodexNativeUnread([id], target);
+      if (outcome !== true) throw new Error(outcome.message);
+      setRowState(readSessionRowMenuState(id));
+      return true;
+    }
+    const target = !readSessionRowMenuStateStrict(id).unread;
+    if (sessionMenuCall<boolean>("TOGGLE_SESSION_UNREAD", id, target) !== target || readSessionRowMenuStateStrict(id).unread !== target) {
+      throw new Error("本地未读状态未能确认");
+    }
+    setRowState(readSessionRowMenuState(id));
+    return true;
+  }
+  async function toggleBatchUnread(): Promise<BatchActionOutcome> {
+    const ids = batchTargets();
+    if (executionEngine === "codex") {
+      const allUnread = ids.every(sessionId => readSessionRowMenuState(sessionId).unread);
+      return setCodexNativeUnread(ids, !allUnread);
+    }
+    const states = ids.map(sessionId => readSessionRowMenuStateStrict(sessionId).unread);
+    const target = !states.every(Boolean);
+    const outcome = await forEachTarget(ids, sessionId => {
+      if (readSessionRowMenuStateStrict(sessionId).unread === target) return;
+      if (sessionMenuCall<boolean>("TOGGLE_SESSION_UNREAD", sessionId, target) !== target || readSessionRowMenuStateStrict(sessionId).unread !== target) {
+        throw new Error("本地未读状态未能确认");
+      }
+    }, target ? "标为未读" : "标为已读");
+    try { setBatchRowStates(readBatchRowStates(ids)); } catch (e) { setError(e instanceof Error ? e.message : "无法刷新所选会话状态"); }
+    return outcome;
+  }
+  function blocksPermanentDelete(_ids: readonly string[]) {
+    return false;
+  }
+  function unsupportedArchiveTargets(ids: readonly string[]) {
+    return executionEngine === "codex"
+      ? ids.some(sessionId => !isCodexArchiveSessionId(sessionId))
+      : ids.some(sessionId => sessionId.startsWith("codex:"));
+  }
+  function assertArchiveTargets(ids: readonly string[]) {
+    if (unsupportedArchiveTargets(ids)) throw new Error("会话来源与当前执行端不一致或格式无效；未发送归档请求，请重新选择同一来源的会话。");
+  }
+  async function verifyCodexArchiveTargets(ids: string[], clearBatchSelection = false) {
+    assertArchiveTargets(ids);
+    onArchiveStarted?.(id);
+    const result = await reconcileCodexArchiveIntents(ids);
+    if (clearBatchSelection) {
+      for (const sessionId of result.confirmed) sessionMenuCall("TOGGLE_SESSION_BATCH_SELECT", sessionId, false, false);
+    }
+    if (result.confirmed.length) onRefresh?.();
+    if (result.unresolved.length) {
+      setArchiveCheckNeeded(true);
+      throw new Error(`只读核对尚未确认 ${result.unresolved.length} 项；来源变化或列表未命中时会继续锁定，不会重发。`);
+    }
+    if (!result.confirmed.length) throw new Error("没有找到可核对的归档记录；请重新读取列表后再操作。");
+    setArchiveCheckNeeded(false);
+    setArchiveNotice(`只读核对已确认 ${result.confirmed.length} 项归档；未发送新的归档请求。`);
+    return true;
+  }
+  async function verifyCodexArchiveBatch() {
+    return verifyCodexArchiveTargets(batchTargets(), true);
+  }
+  async function archiveCodexTargets(ids: string[], clearBatchSelection = false) {
+    assertArchiveTargets(ids);
+    if (archiveCheckNeeded) throw new Error("归档结果仍待核对；请使用只读核对入口。");
+    onArchiveStarted?.(id);
+    const result = await archiveCodexBatch(ids);
+    if (clearBatchSelection) {
+      for (const sessionId of result.confirmed) sessionMenuCall("TOGGLE_SESSION_BATCH_SELECT", sessionId, false, false);
+    }
+    if (result.unconfirmed.length) {
+      setArchiveCheckNeeded(true);
+      const message = `已确认归档 ${result.confirmed.length} 项；${result.unconfirmed.length} 项结果未知，另有 ${result.notStarted.length} 项未开始。${result.error || "请只读核对，不要重发。"}`;
+      setArchiveNotice(message);
+      onRefresh?.();
+      throw new Error(message);
+    }
+    if (result.error) {
+      if (result.confirmed.length) onRefresh?.();
+      const message = `已确认归档 ${result.confirmed.length} 项；${result.notStarted.length} 项未开始。${result.error}`;
+      setArchiveNotice(message);
+      throw new Error(message);
+    }
+    onRefresh?.();
+    return true;
+  }
+  async function archiveBatch() {
+    const ids = batchTargets();
+    assertArchiveTargets(ids);
+    if (executionEngine === "codex") {
+      return archiveCodexTargets(ids, true);
+    }
+    const archivedAt = Date.now();
+    const targets = ids.map(sessionId => {
+      const meta = archiveMetaById.get(sessionId);
+      if (!meta) throw new Error("所选会话信息尚未就绪，请刷新后重试");
+      return { ...meta, archivedAt };
+    });
+    const archiveSessions = (window as unknown as {
+      __PI_ENH_ARCHIVE_SESSIONS__?: (entries: typeof targets) => Promise<{ ok?: boolean; pending?: boolean; error?: string }>;
+    }).__PI_ENH_ARCHIVE_SESSIONS__;
+    if (typeof archiveSessions !== "function") {
+      throw new Error("安全归档入口尚未就绪；未发送操作");
+    }
+    const result = await archiveSessions(targets);
+    if (!result?.ok) {
+      if (result?.pending) setArchiveCheckNeeded(true);
+      throw new Error(result?.error || "归档未获服务端确认；本地意图已保留");
+    }
+    const manifest = (window as unknown as { __PI_ENH_ARCHIVED_MANIFEST__?: unknown }).__PI_ENH_ARCHIVED_MANIFEST__;
+    if (!Array.isArray(manifest) || !ids.every(sessionId => manifest.some(entry => (typeof entry === "string" ? entry : entry?.id) === sessionId))) {
+      throw new Error("服务端已确认归档，但本地列表尚未同步；刷新后核对");
+    }
+    for (const sessionId of ids) sessionMenuCall("TOGGLE_SESSION_BATCH_SELECT", sessionId, false, false);
+    onRefresh?.();
+    return true;
+  }
+  async function archiveSingle() {
+    assertArchiveTargets([id]);
+    if (executionEngine === "codex") {
+      if (!isCodexArchiveSessionId(id)) throw new Error("Codex 会话来源格式无效；未发送归档请求");
+      return archiveCheckNeeded
+        ? verifyCodexArchiveTargets([id])
+        : archiveCodexTargets([id]);
+    }
+    await sessionRowCommand(id, "archive");
+    if (sessionMenuCall<boolean>("IS_SESSION_RECENTLY_ARCHIVED", id) !== true) throw new Error("归档状态未能确认");
+    return true;
+  }
+  async function confirmDelete(kind: "single" | "batch") {
+    if (blocksPermanentDelete(kind === "single" ? [id] : batch.ids)) {
+      setError("测试会话删除能力未确认，未发送删除请求。");
+      setConfirmation(null);
+      return;
+    }
+    if (confirmation !== kind) { deleteArmedAt.current = performance.now(); setConfirmation(kind); return; }
+    if (performance.now() - deleteArmedAt.current < 800) return;
+    setConfirmation(null);
+    if (kind === "single") {
+      void perform(async () => {
+        if (executionEngine === "codex" && isSyntheticDeleteFixtureId(id) && !await readSyntheticDeleteCapability(id)) { setSyntheticDeleteAllowedId(null); throw new Error("合成会话删除能力已变化或未确认，未发送删除请求。"); }
+        if (await sessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
+        onRefresh?.();
+        return true;
+      });
+      return;
+    }
+    const ids = batchTargets();
+    void perform(async () => {
+      const started = await sessionMenuCall<unknown>("EXECUTE_BATCH_DELETE_SESSIONS", ids);
+      if (started === false) throw new Error("删除未能启动");
+      const busyNow = sessionMenuCall<boolean>("IS_SESSION_BATCH_BUSY");
+      const activeNow = sessionMenuCall<boolean>("IS_SESSION_BATCH_MODE");
+      const remaining = sessionMenuCall<string[]>("GET_SELECTED_BATCH_SESSION_IDS");
+      if (busyNow) throw new Error("删除仍在进行，等待完成确认后再操作");
+      if (activeNow || remaining.length || ids.some(sessionId => remaining.includes(sessionId))) {
+        throw new Error(`删除未全部确认；当前仍保留 ${remaining.length} 个所选会话，选择已保留。`);
+      }
+      return true;
+    });
+  }
+  function item(action: string, label: string, icon: string, handler: () => void, options: { danger?: boolean; confirming?: boolean; disabled?: boolean; title?: string } = {}) {
+    return <button type="button" role="menuitem" data-action={action} key={action}
+      title={options.confirming && (action === "delete" || action === "batch-delete") ? `永久删除所选会话${deleteIncludesChildren ? "及子会话" : ""}，无法撤销。再次确认才执行。` : options.title}
+      aria-label={options.confirming && (action === "delete" || action === "batch-delete") ? `确认永久删除${action === "batch-delete" ? batch.ids.length + "个" : ""}会话${deleteIncludesChildren ? "及子会话" : ""}，无法撤销` : undefined}
+      style={action === "delete" || action === "batch-delete" ? { height: 34, minHeight: 34, whiteSpace: "nowrap" } : undefined}
+      aria-haspopup={action === "tags" ? "menu" : undefined}
+      aria-expanded={action === "tags" ? view === action : undefined}
+      onPointerEnter={event => { if (event.pointerType === "mouse" && !busy && !batch.busy && !options.disabled && (action === "tags") && view !== action) { hoverOpen.current = true; setConfirmation(null); handler(); } }}
+      onKeyDown={event => { if ((action === "delete" || action === "batch-delete") && event.repeat) { event.preventDefault(); return; } if (event.key === "ArrowRight" && (action === "tags")) { event.preventDefault(); handler(); requestAnimationFrame(() => entryFocusTarget(".pi-native-session-submenu input, .pi-native-session-submenu button:not(:disabled)")?.focus()); } }}
+      className={`pi-native-session-menu-item${options.danger ? " is-danger" : ""}${options.confirming ? " is-confirming" : ""}`}
+      disabled={busy || batch.busy || options.disabled} onClick={event => {
+        if ((action === "delete" || action === "batch-delete") && event.detail > 1) return;
+        if (action === "tags" && event.detail === 0) soleTagButton.current?.focus({ preventScroll: true });
+        handler();
+      }}>
+      <Icon name={icon} /><span>{label}</span>{(action === "tags") && <span className="pi-menu-chevron" aria-hidden="true">›</span>}
+    </button>;
+  }
+  function group(label: string, children: ReactNode) {
+    return <div role="group" aria-label={label}>{children}</div>;
+  }
+  const isPinned = executionEngine === "codex" ? pinned === true : rowState.pinned;
+  const singleIsUnread = executionEngine === "codex" && typeof unread === "boolean" ? unread : rowState.unread;
+  const batchAllUnread = batch.ids.length > 0 && batch.ids.every(sessionId => readSessionRowMenuState(sessionId).unread);
+  const batchPinStates = currentBatchPinStates();
+  const batchPinReady = batchPinStates !== null && (executionEngine !== "codex" || Boolean(onTogglePin));
+  const batchPinLabel = batchPinStates?.every(Boolean) ? "取消所选会话置顶" : "置顶所选会话";
+  const batchHasTags = batch.ids.some(sessionId => (tagMappings[sessionId] || []).length > 0);
+  const canUseBatchActions = batch.active && batch.ids.length > 0;
+  const hasUnsupportedCodexArchiveTargets = unsupportedArchiveTargets(batch.ids);
+  const deleteIncludesChildren = executionEngine === "codex" || (batch.active ? batch.ids : [id]).some(sessionId => sessionId.startsWith("codex:"));
+  const singleDeleteBlocked = blocksPermanentDelete([id]);
+  const batchDeleteBlocked = blocksPermanentDelete(batch.ids);
+  return createPortal(<div ref={root} role="menu" aria-label={batch.active ? "批量会话操作" : "会话操作"} data-pi-native-session-menu="true"
+    className="pi-native-session-cascade"
+    onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }} onClick={e => e.stopPropagation()}
+    onPointerDownCapture={() => { releaseGuard.current = null; }}
+    onClickCapture={event => {
+      const guard = releaseGuard.current;
+      if (!guard || event.detail === 0) return;
+      const pointerId = (event.nativeEvent as globalThis.MouseEvent & { pointerId?: number }).pointerId;
+      const matchingPointer = typeof pointerId === "number" && pointerId >= 0
+        ? pointerId === guard.pointerId
+        : Math.hypot(event.clientX - guard.x, event.clientY - guard.y) <= 10;
+      if (performance.now() - guard.at <= 700 && matchingPointer) { event.preventDefault(); event.stopPropagation(); }
+      releaseGuard.current = null;
+    }}
+    onKeyDown={event => {
+      event.stopPropagation();
+      if ((event.target as HTMLElement).matches("input")) return;
+      const panel = (event.target as HTMLElement).closest("[data-menu-panel]") || root.current;
+      if (event.key === "ArrowLeft" && panel !== root.current?.firstElementChild) { event.preventDefault(); if (editingTag) { setEditingTag(null); setRemoveTag(null); editTrigger.current?.focus({ preventScroll: true }); } else { returnToTagsTrigger.current = true; setView("main"); setEditingTag(null); setRemoveTag(null); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); } return; }
+      const controls = Array.from(panel?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || []);
+      const index = controls.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === "ArrowDown" ? (index + 1) % controls.length : event.key === "ArrowUp" ? (index - 1 + controls.length) % controls.length : event.key === "Home" ? 0 : event.key === "End" ? controls.length - 1 : -1;
+      if (next >= 0) { event.preventDefault(); controls[next]?.focus(); }
+    }}>
+    <div className="pi-native-session-menu pi-native-session-main" data-menu-panel="main" style={{ left: position.x, top: position.y, maxHeight: position.maxHeight }}>
+    {batch.active && <div className="pi-native-session-menu-header">
+      <span title={`当前勾选 ${batch.ids.length} 个会话`}>{`批量操作 · 所选 ${batch.ids.length} 项`}</span>
+    </div>}
+    {batch.active && batch.ids.length === 0 && <div className="pi-native-session-menu-note" role="status">当前没有勾选会话，请先在列表中选择。</div>}
+    {<>
+
+      {batch.active ? <>
+        {group("批量操作", <>
+          {item("batch-pin", batchPinLabel, "pin", () => void perform(toggleBatchPin), { disabled: !canUseBatchActions || !batchPinReady, title: executionEngine === "codex" && !batchPinReady ? "所选会话中有项目不支持原生置顶或状态不可用" : undefined })}
+          {item("batch-unread", batchAllUnread ? "标为已读" : "标为未读", "read", () => void perform(toggleBatchUnread), { disabled: !canUseBatchActions })}
+          {item("tags", "会话标签（应用于所选会话）", "tags", () => { try { loadTags(); setView("tags"); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); } }, { disabled: !canUseBatchActions })}
+          {item("archive", archiveCheckNeeded ? "只读核对归档结果" : executionEngine === "codex" ? "归档所选会话（可恢复）" : "归档所选会话", "archive", () => void perform(archiveCheckNeeded ? verifyCodexArchiveBatch : archiveBatch, !archiveCheckNeeded), {
+            disabled: !canUseBatchActions || hasUnsupportedCodexArchiveTargets || (executionEngine !== "codex" && !batch.ids.every(sessionId => archiveMetaById.has(sessionId))),
+            title: hasUnsupportedCodexArchiveTargets ? "会话来源混合或格式无效；请重新选择同一来源的会话" : archiveCheckNeeded ? "只查询同一连接版本的归档列表，不发送新请求" : undefined,
+          })}
+          {item("batch-copy", `复制所选会话链接（${batch.ids.length} 项）`, "link", () => void perform(async () => {
+            await copyText(batchTargets().map(sessionId => `${location.origin}/?session=${encodeURIComponent(sessionId)}`).join("\n"));
+            return true;
+          }), { disabled: !canUseBatchActions })}
+          {item("batch-delete", batchDeleteBlocked ? "永久删除（安全保护）" : confirmation === "batch" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : `删除所选会话（${batch.ids.length} 项）`, "delete", () => void confirmDelete("batch"), { danger: true, confirming: confirmation === "batch", disabled: batchDeleteBlocked || !canUseBatchActions, title: batchDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
+          {item("batch-all", "全选会话", "batch", () => void perform(() => { sessionMenuCall("TOGGLE_SELECT_ALL_BATCH", true); return true; }))}
+
+        </>)}
+        {group("批量操作", <>
+          {item("rename", "重命名会话（请退出批量选择）", "rename", () => {}, { disabled: true })}
+
+        </>)}
+      </> : <>
+        {group("常用", <>
+          {item("pin", isPinned ? "取消置顶" : "置顶会话", "pin", () => void perform(toggleSinglePin))}
+          {item("toggle-unread", singleIsUnread ? "标为已读" : "标为未读", "read", () => void perform(setSingleUnread))}
+          {item("rename", "重命名会话", "rename", () => { onClose(); onRename(); })}
+          {item("delete", singleDeleteBlocked ? "永久删除（安全保护）" : confirmation === "single" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : "删除会话", "delete", () => void confirmDelete("single"), { danger: true, confirming: confirmation === "single", disabled: singleDeleteBlocked, title: singleDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
+        </>)}
+        {group("整理", <>
+          {item("tags", "会话标签", "tags", () => { try { loadTags(); setView("tags"); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); } })}
+          {item("archive", executionEngine === "codex" && archiveCheckNeeded ? "只读核对归档结果" : executionEngine === "codex" ? "归档（可恢复）" : "归档会话", "archive", () => void perform(archiveSingle, !(executionEngine === "codex" && archiveCheckNeeded)), {
+            disabled: unsupportedArchiveTargets([id]),
+            title: unsupportedArchiveTargets([id]) ? "会话来源与当前执行端不一致或格式无效；未发送归档请求" : executionEngine === "codex" && archiveCheckNeeded ? "只查询同一连接版本的归档列表，不发送新请求" : undefined,
+          })}
+        </>)}
+        {group("分享", item("copy-link", "复制会话链接", "link", () => void perform(async () => { await copyText(`${location.origin}/?session=${encodeURIComponent(id)}`); setFeedback("链接已复制"); return true; }, false)))}
+
+      </>}
+    </>}
+    {!batch.active && executionEngine === "codex" && <><CodexReconcileAction key={id} id={id} refreshKey={busy} /><CodexRestoreAction key={"restore:"+id} id={id} refreshKey={busy} /></>}
+    {feedback && <div role="status">{feedback}</div>}
+    {archiveNotice && <div role="status">{archiveNotice}</div>}
+    {error && <div role="alert" className="pi-native-session-menu-error">{error}</div>}
+    </div>
+    {view === "tags" && <div className="pi-native-session-menu pi-native-session-submenu pi-native-session-menu-tags" data-menu-panel="tags" style={panelPositions.tags} role="menu" aria-label="会话标签">
+      <button type="button" className="pi-menu-back" onClick={() => { setView("main"); setEditingTag(null); setRemoveTag(null); }}>‹ 返回</button>
+      {batch.active && <div className="pi-native-session-menu-note" role="note">标签归属按全部所选统一添加或移除；混合状态会统一添加。标签名称与删除影响所有会话，批量模式下不提供。</div>}
+      {tags.length > 12 && <input aria-label="搜索会话标签" placeholder="搜索标签" value={query} onChange={e => setQuery(e.target.value)} />}
+      {tags.filter(tag => (tags.length <= 12 || tag.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))).map(tag => {
+        const selectedCount = batch.active
+          ? batch.ids.filter(sessionId => (tagMappings[sessionId] || []).includes(tag.id)).length
+          : (selectedTags.includes(tag.id) ? 1 : 0);
+        const total = batch.active ? batch.ids.length : 1;
+        const checked = total > 0 && selectedCount === total;
+        const mixed = selectedCount > 0 && selectedCount < total;
+        const tagLabel = batch.active ? mixed ? `${tag.name} · 统一添加` : checked ? `${tag.name} · 全部移除` : `${tag.name} · 全部添加` : tag.name;
+        return <div className="pi-native-session-menu-tag-row" key={tag.id}>
+          <button ref={tags.length === 1 ? soleTagButton : undefined} type="button" role="menuitemcheckbox" aria-checked={mixed ? "mixed" : checked} disabled={busy || batch.busy || (batch.active && !canUseBatchActions)}
+            onClick={() => void perform(() => toggleTagForTargets(tag.id), true, "tags")}>
+            <span style={{ color: tag.color }}>{mixed ? "−" : checked ? "✓" : "○"}</span><span>{tagLabel}</span>
+          </button>
+
+        </div>;
+      })}
+      {!tags.some(tag => (tags.length <= 12 || tag.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) && <p>没有匹配的标签</p>}
+      {!editingTag && (<form className="pi-native-session-menu-tag-form" onSubmit={event => { event.preventDefault(); if (tagName.trim()) void perform(saveTag, true, "tags"); }}>
+        <input aria-label="标签名称" placeholder={editingTag && !batch.active ? "编辑标签" : batch.active ? "新标签名称（添加到所选）" : "新标签名称"}
+          value={tagName} onChange={e => setTagName(e.target.value)} maxLength={40} disabled={busy || batch.busy || (batch.active && Boolean(editingTag))} />
+        <input type="color" aria-label="标签颜色" value={/^#[0-9a-f]{6}$/i.test(tagColor) ? tagColor : "#60a5fa"} onChange={e => setTagColor(e.target.value)} disabled={busy || batch.busy || (batch.active && Boolean(editingTag))} />
+        <button type="submit" disabled={busy || batch.busy || !tagName.trim() || (batch.active && !canUseBatchActions)}>{editingTag && !batch.active ? "保存" : batch.active ? "添加到所选" : "添加"}</button>
+      </form>)}
+      {item("tags-clear", batch.active ? "清除所选会话的标签" : "清除此会话的标签", "tags", () => void perform(clearTagsForTargets, true, "tags"), {
+        disabled: batch.active ? !canUseBatchActions || !batchHasTags : selectedTags.length === 0,
+      })}
+    </div>}
+    {editingTag && view === "tags" && !batch.active && <div className="pi-native-session-menu pi-native-session-submenu pi-native-session-editor" data-menu-panel="editor" style={panelPositions.editor} role="menu" aria-label={`编辑标签 ${editingTag.name}`}>
+      <button type="button" className="pi-menu-back" onClick={() => { setEditingTag(null); setRemoveTag(null); }}>‹ 返回标签</button>
+      <div className="pi-native-session-menu-group-label">{`编辑标签 · ${editingTag.name}`}</div>
+      <form className="pi-native-session-menu-tag-form" onSubmit={event => { event.preventDefault(); if (tagName.trim()) void perform(saveTag, true, "tags"); }}>
+        <input aria-label="标签名称" placeholder={editingTag && !batch.active ? "编辑标签" : batch.active ? "新标签名称（添加到所选）" : "新标签名称"}
+          value={tagName} onChange={e => setTagName(e.target.value)} maxLength={40} disabled={busy || batch.busy || (batch.active && Boolean(editingTag))} />
+        <input type="color" aria-label="标签颜色" value={/^#[0-9a-f]{6}$/i.test(tagColor) ? tagColor : "#60a5fa"} onChange={e => setTagColor(e.target.value)} disabled={busy || batch.busy || (batch.active && Boolean(editingTag))} />
+        <button type="submit" disabled={busy || batch.busy || !tagName.trim() || (batch.active && !canUseBatchActions)}>{editingTag && !batch.active ? "保存" : batch.active ? "添加到所选" : "添加"}</button>
+      </form>
+      {editingTag && !batch.active && <>
+        {item("tag-edit-cancel", "取消编辑", "tags", () => { setEditingTag(null); setTagName(""); editTrigger.current?.focus({ preventScroll: true }); })}
+        {item("tag-delete", removeTag === editingTag.id ? "确认删除标签（所有会话）" : "删除此标签（所有会话）", "delete", () => {
+          if (removeTag !== editingTag.id) { setRemoveTag(editingTag.id); return; }
+          void perform(() => {
+            const result = sessionMenuCall<boolean>("DELETE_SESSION_TAG", editingTag.id);
+            if (result !== true) throw new Error("标签未能删除");
+            return true;
+          }, true, "tags");
+        }, { danger: true, confirming: removeTag === editingTag.id })}
+      </>}
+    </div>}
+  </div>, document.body);
+}

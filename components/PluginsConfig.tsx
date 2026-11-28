@@ -12,6 +12,7 @@ import type {
 } from "@/lib/api-types";
 import { useI18n } from "@/hooks/useI18n";
 import { shortenPath } from "@/lib/display-path";
+import { formatWorkspaceConfigError } from "@/lib/workspace-error-message";
 import {
   getLastSettingsSelection,
   setLastSettingsSelection,
@@ -632,7 +633,7 @@ export function PluginsConfig({
             : null;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatWorkspaceConfigError(err));
     } finally {
       setLoading(false);
     }
@@ -929,7 +930,7 @@ export function PluginsConfig({
                             }}
                           >
                             <ConfigStatusDot active={extension.enabled} />
-                            <ConfigSidebarText className={`is-grow${extension.enabled ? "" : " is-muted"}`}>
+                            <ConfigSidebarText title={extension.name} className={`is-grow${extension.enabled ? "" : " is-muted"}`}>
                               {extension.name}
                             </ConfigSidebarText>
                           </ConfigSidebarItem>
@@ -975,7 +976,7 @@ export function PluginsConfig({
                               }}
                             >
                               <ConfigStatusDot active={!pkg.disabled} color={statusColor(pkg.status)} />
-                              <ConfigSidebarText className={`is-grow${pkg.disabled ? " is-muted" : ""}`}>
+                              <ConfigSidebarText title={pkg.source} className={`is-grow${pkg.disabled ? " is-muted" : ""}`}>
                                 {pkg.source}
                               </ConfigSidebarText>
                               {updateStatuses[packageKey(pkg)]?.state === "update-available" && (

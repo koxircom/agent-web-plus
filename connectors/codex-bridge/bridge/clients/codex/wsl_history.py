@@ -10,13 +10,16 @@ from bridge.features.sessions.model import normalize_state
 from bridge.features.sessions.store import SessionStore, StoreUnavailable
 from bridge.features.sessions.compressed_rollout import resolve_rollout_path
 from bridge.features.sessions.timeline import Timeline
+from bridge.features.workspace.project_scopes import resolve_managed_worktree
 
 
 class WslHistory(SessionStore):
-    def __init__(self, home, workspaces):
-        super().__init__(home)
+    def __init__(self, home, workspaces, managed_worktree_root=None, database_view=None):
+        super().__init__(home, database_view=database_view)
         self.workspaces = [{**item, 'path': Path(item['path']).resolve(strict=True)}
                            for item in workspaces]
+        self.managed_worktree_root = (Path(managed_worktree_root).resolve(strict=True)
+                                      if managed_worktree_root else None)
         self.sessions = {}
         self.lock = threading.RLock()
 
@@ -35,9 +38,17 @@ class WslHistory(SessionStore):
                 'turns': list(snapshot['previews'])}
 
     def workspace(self, cwd):
-        path = Path(cwd).resolve()
+        try:
+            path = Path(cwd).resolve()
+        except (TypeError, ValueError, OSError, RuntimeError):
+            return None
         matches = [item for item in self.workspaces if path.is_relative_to(item['path'])]
         if not matches:
+            if self.managed_worktree_root and path.is_relative_to(self.managed_worktree_root):
+                try:
+                    return resolve_managed_worktree(str(path), str(self.managed_worktree_root), self.workspaces)['workspace']
+                except (PermissionError, ValueError, OSError):
+                    pass
             return None
         return max(matches, key=lambda item: len(item['path'].parts))
 
@@ -61,22 +72,40 @@ class WslHistory(SessionStore):
             pass
         return None
 
+    def managed_identity(self, cwd):
+        """Bind a managed session to the directory seen during authorization."""
+        path = Path(cwd)
+        if not self.managed_worktree_root or not path.is_relative_to(self.managed_worktree_root):
+            return None
+        before = path.stat()
+        if path.resolve(strict=True) != path or not self.workspace(path):
+            raise PermissionError('工作树目录已变化，请刷新会话')
+        after = path.stat()
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            raise PermissionError('工作树目录已变化，请刷新会话')
+        return (after.st_dev, after.st_ino)
+
     def _rows(self, query='', limit=100, offset=0, archived=False, identifier=None, identifiers=None):
         scopes, params = [], []
         for item in self.workspaces:
             root, prefix = str(item['path']), str(item['path']) + '/'
-            scopes.append('(cwd = ? OR substr(cwd, 1, ?) = ?)')
+            scopes.append('(t.cwd = ? OR substr(t.cwd, 1, ?) = ?)')
             params.extend([root, len(prefix), prefix])
-        where = ['(' + ' OR '.join(scopes) + ')', 'archived = ?',
-                 "COALESCE(source, '') NOT LIKE '%\"subagent\"%'",
-                 "COALESCE(thread_source, '') != 'subagent'"]
+        if self.managed_worktree_root:
+            root = str(self.managed_worktree_root)
+            prefix = root + '/'
+            scopes.append('(t.cwd = ? OR substr(t.cwd, 1, ?) = ?)')
+            params.extend([root, len(prefix), prefix])
+        where = ['(' + ' OR '.join(scopes) + ')', 't.archived = ?',
+                 "COALESCE(t.source, '') NOT LIKE '%\"subagent\"%'",
+                 "COALESCE(t.thread_source, '') != 'subagent'"]
         params.append(int(archived))
         if identifier is not None:
             uuid.UUID(identifier)
             # A deep link may refer to either an active or archived thread.
             where[1] = '1 = 1'
             params.pop()
-            where.append('id = ?')
+            where.append('t.id = ?')
             params.append(identifier)
         if identifiers is not None:
             if not identifiers or len(identifiers) > 500:
@@ -85,23 +114,41 @@ class WslHistory(SessionStore):
                 uuid.UUID(value)
             where[1] = '1 = 1'
             params.pop()
-            where.append('id IN (' + ','.join('?' for _ in identifiers) + ')')
+            where.append('t.id IN (' + ','.join('?' for _ in identifiers) + ')')
             params.extend(identifiers)
         if query:
-            where.append('(name LIKE ? OR title LIKE ? OR cwd LIKE ?)')
+            where.append('(t.name LIKE ? OR t.title LIKE ? OR t.cwd LIKE ?)')
             params.extend(['%' + query + '%'] * 3)
+        scopes_by_cwd = {}
+        def scope_for(cwd):
+            if cwd not in scopes_by_cwd:
+                scopes_by_cwd[cwd] = self.workspace(cwd)
+            return scopes_by_cwd[cwd]
         with self._connect() as conn:
-            rows = conn.execute('SELECT * FROM threads WHERE ' + ' AND '.join(where) +
-                ' ORDER BY COALESCE(recency_at_ms, recency_at * 1000, updated_at * 1000) DESC, id DESC LIMIT ? OFFSET ?',
+            if self.managed_worktree_root:
+                # Filter before LIMIT/OFFSET: rejected worktrees must not hide
+                # authorized sessions later in the same page.
+                conn.create_function('bridge_managed_scope', 1, lambda cwd: int(bool(scope_for(cwd))))
+                where.append('bridge_managed_scope(t.cwd) = 1')
+            has_receipts = bool(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_read_receipts'"
+            ).fetchone())
+            select_sql = (
+                'SELECT t.*, rr.first_unread_turn AS read_first_unread_turn, '
+                'rr.revision AS read_revision, rr.last_published_turn AS read_last_published_turn '
+                'FROM threads t LEFT JOIN thread_read_receipts rr ON rr.thread_id = t.id'
+                if has_receipts else
+                'SELECT t.*, NULL AS read_first_unread_turn, NULL AS read_revision, NULL AS read_last_published_turn '
+                'FROM threads t'
+            )
+            rows = conn.execute(select_sql + ' WHERE ' + ' AND '.join(where) +
+                ' ORDER BY COALESCE(t.recency_at_ms, t.recency_at * 1000, t.updated_at * 1000) DESC, t.id DESC LIMIT ? OFFSET ?',
                 params + [limit, offset]).fetchall()
         # Resolve each distinct cwd once per snapshot, retaining symlink checks.
-        scopes_by_cwd = {}
         result = []
         for row in rows:
             cwd = row['cwd']
-            if cwd not in scopes_by_cwd:
-                scopes_by_cwd[cwd] = self.workspace(cwd)
-            if scopes_by_cwd[cwd]:
+            if scope_for(cwd):
                 result.append(dict(row))
         return result
 
@@ -114,6 +161,24 @@ class WslHistory(SessionStore):
             raise KeyError('找不到指定 WSL 工作区内的会话')
         return rows[0]
 
+    def read_receipts_many(self, identifiers):
+        if not identifiers or len(identifiers) > 500:
+            return {}
+        for value in identifiers:
+            uuid.UUID(value)
+        with self._connect() as conn:
+            has_receipts = bool(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_read_receipts'"
+            ).fetchone())
+            if not has_receipts:
+                return {}
+            placeholders = ','.join('?' for _ in identifiers)
+            rows = conn.execute(
+                f'SELECT thread_id, first_unread_turn, revision, last_published_turn FROM thread_read_receipts WHERE thread_id IN ({placeholders})',
+                list(identifiers),
+            ).fetchall()
+            return {row['thread_id']: dict(row) for row in rows}
+
     def list(self, query='', limit=100, offset=0, archived=False):
         result, projects = [], {}
         naming_status = read_status(self.home)
@@ -125,12 +190,19 @@ class WslHistory(SessionStore):
             has_section = 'thread_section_id' in r
             pinned = bool(has_section and r.get('thread_section_id') == PINNED_SECTION_ID)
             title = r.get('name') or r['title'] or '未命名聊天'
+            unread = bool(r.get('read_first_unread_turn'))
             result.append({'id': r['id'], 'title': title, 'name': title,
                  'cwd': r['cwd'], 'host': 'local', 'hostLabel': 'WSL Codex',
                  'projectName': project['name'], 'projectKey': project['key'],
                  'recency': r.get('recency_at_ms') or (r.get('recency_at') or r['updated_at']) * 1000,
                  'updatedAt': r['updated_at'], 'path': path, 'archived': bool(r['archived']),
                  'pinned': pinned,
+                 'unread': unread,
+                 'readState': {
+                     'unread': unread,
+                     'firstUnreadTurn': r.get('read_first_unread_turn'),
+                     'revision': r.get('read_revision'),
+                 },
                  'nativeMetadata': {
                      'desktopShared': True,
                      'pinningSupported': bool(has_section),

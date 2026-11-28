@@ -1,0 +1,3 @@
+import {readRestoreCapability,restoreAction} from "@/lib/codex-restore-server";
+import {CodexBridgeError} from "@/lib/execution-engines/codex-bridge-client";
+export async function GET(request:Request,{params}:{params:Promise<{id:string}>}){try{return Response.json(await restoreAction((await params).id,false),{headers:{"Cache-Control":"no-store"}});}catch(e){const status=e instanceof CodexBridgeError&&Number.isInteger(e.status)&&e.status>=400&&e.status<=599?e.status:500;return Response.json({error:e instanceof Error?e.message:"恢复结果未确认",deletionConfirmed:false},{status,headers:{"Cache-Control":"no-store"}});}}

@@ -14,6 +14,7 @@ export interface AgentEventStreamSession {
   isRunning?(): boolean;
   getCurrentTaskTiming?(): TaskTiming | null;
   getPendingExtensionUiRequests?(): AgentEventLike[];
+  getSessionSettingsEvent?(): AgentEventLike | null;
   onEvent(listener: (event: AgentEventLike) => void): () => void;
 }
 
@@ -166,6 +167,11 @@ export function extractSessionSnapshotEvents(
       if (clientEvent) events.push(clientEvent);
     }
   }
+
+  // A reconnect or second subscriber needs the current value, not the
+  // settings that happened to be buffered while the hub first subscribed.
+  const settings = session.getSessionSettingsEvent?.();
+  if (settings) events.push(settings);
 
   if (snapshot !== undefined && snapshot !== null) {
     events.push({ type: "message_start", message: snapshot });

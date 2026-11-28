@@ -20,7 +20,6 @@
   window.__PI_ENH_SET_ACTIVE_MENU__ = (m) => { activeMenu = m; };
   window.__PI_ENH_CLOSE_MENU__ = closeMenu;
 
-  const sessionOverflowIcon = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle></svg>`;
   const sessionPinIcon = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"></path><path d="M8 3h8"></path><path d="M9 3v5l-3 4v2h12v-2l-3-4V3"></path></svg>`;
   sessionArchiveIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V8"></path><path d="M1 3h22v5H1z"></path><path d="M10 12h4"></path></svg>`;
   const sessionDeleteIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>`;
@@ -171,7 +170,9 @@
     if (!sessionId) return false;
     if (typeof window !== "undefined" && typeof window.__PI_ENH_IS_SESSION_UNREAD__ === "function") {
       try {
-        if (window.__PI_ENH_IS_SESSION_UNREAD__(sessionId)) return true;
+        const nativeUnread = Boolean(window.__PI_ENH_IS_SESSION_UNREAD__(sessionId));
+        if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return nativeUnread;
+        if (nativeUnread) return true;
       } catch (e) {}
     }
     if (readUnreadSessionIds().has(sessionId)) return true;
@@ -185,6 +186,9 @@
   }
 
   function markSessionAsRead(sessionId, explicit = false) {
+    // Legacy callers include navigation/focus, not proof that content was viewed.
+    // Native content-view guard owns automatic reads; manual menu uses toggle.
+    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
     if (!sessionId) return;
     if (typeof isPluginEnabled === "function" && !isPluginEnabled("session-pin-archive")) return;
     if (typeof document !== "undefined" && document.visibilityState !== "visible" && !explicit) return;
@@ -246,7 +250,31 @@
   function toggleSessionUnread(sessionId, forceState) {
     if (!sessionId) return false;
     const currentUnread = isSessionUnread(sessionId);
+    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__) && window.__PI_ENH_UNREAD_READY__?.() !== true) return currentUnread;
     const targetState = typeof forceState === "boolean" ? forceState : !currentUnread;
+
+    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) {
+      if (targetState) {
+        recordSessionManualUnread(sessionId);
+        if (typeof markProjectCompletionUnread === "function") {
+          markProjectCompletionUnread(sessionId);
+        }
+      } else {
+        recordSessionReadWatermark(sessionId);
+        if (typeof markProjectCompletionRead === "function") {
+          markProjectCompletionRead(sessionId);
+        }
+      }
+      if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
+        try {
+          window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, targetState, true);
+        } catch (e) {}
+      }
+      if (!targetState && typeof persistReadWatermarksToServer === "function") {
+        void persistReadWatermarksToServer();
+      }
+      return targetState;
+    }
 
     const ids = readUnreadSessionIds();
     if (targetState) {
@@ -267,7 +295,7 @@
     // 1. 优先调用 React 原生状态桥接，实现零延迟即时重绘与指示器联动
     if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
       try {
-        window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, targetState);
+        window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, targetState, true);
       } catch (e) {}
     }
 
@@ -315,6 +343,7 @@
   window.__PI_ENH_TOGGLE_SESSION_UNREAD__ = toggleSessionUnread;
 
   function reconcileUnreadSessions() {
+    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
     if (typeof isPluginEnabled === "function" && !isPluginEnabled("session-pin-archive")) return;
 
     const storedIds = readUnreadSessionIds();
@@ -451,6 +480,7 @@
     const targetStorage = (typeof localStorage !== "undefined") ? localStorage : window.localStorage;
 
     function filterUnreadValue(rawVal) {
+      if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return { value: rawVal, purgedIds: [] };
       if (typeof rawVal !== "string") return { value: rawVal, purgedIds: [] };
       try {
         const parsed = JSON.parse(rawVal);
@@ -587,16 +617,9 @@
               sessionReadWatermarksRevision: revision,
             };
 
-            // 保护归档与置顶状态：避免未读水位线覆写时使用陈旧服务端快照回滚本地最新修改
-            if (typeof readStoredArchivedEntries === "function") {
-              const localArchived = readStoredArchivedEntries();
-              const localArchivedRev = typeof getLocalArchivedRevision === "function" ? getLocalArchivedRevision() : 0;
-              const serverArchivedRev = Number(currentConfig.archivedRevision) || 0;
-              if (localArchivedRev >= serverArchivedRev || (typeof hasPendingArchivedPush !== "undefined" && hasPendingArchivedPush)) {
-                putPayload.archivedSessions = localArchived;
-                putPayload.archivedRevision = Math.max(localArchivedRev, serverArchivedRev);
-              }
-            }
+            // 无关水位写入不携带归档快照；服务端在锁内保留当前权威归档数据。
+            delete putPayload.archivedSessions;
+            delete putPayload.archivedRevision;
             if (typeof readStoredSessionIds === "function" && typeof PINNED_SESSION_STORAGE_KEY !== "undefined") {
               const localPinnedIds = Array.from(readStoredSessionIds(PINNED_SESSION_STORAGE_KEY));
               const localPinnedRev = typeof getLocalPinnedRevision === "function" ? getLocalPinnedRevision() : 0;
@@ -751,18 +774,25 @@
     } catch (e) {}
   }
 
-  function removeSessionPinArchiveControls() {
-    document.documentElement.classList.remove("pi-enh-session-pin-archive-active");
-    for (const selector of [".pi-enh-session-overflow", ".pi-enh-session-pinned-indicator", ".pi-enh-session-menu"]) {
-      for (const element of document.querySelectorAll(selector)) {
-        if (!element.hasAttribute("data-pi-native-session-pin")) {
-          element.remove();
-        }
-      }
+  async function restoreSearchResult(sessionId) {
+    let result;
+    try {
+      result = await restoreArchivedSession(sessionId);
+    } catch (error) {
+      result = { ok: false, error: error?.message || "还原结果待确认；本地操作意图已保留" };
     }
+    requestSessionListRefresh();
+    if (!result?.ok) {
+      showToast(result?.error || "还原未确认；本地操作意图已保留", sessionArchiveIcon, 6500);
+    } else {
+      showToast("已确认还原会话", sessionArchiveIcon);
+    }
+    return result;
   }
+  window.__PI_ENH_RESTORE_SEARCH_RESULT__ = restoreSearchResult;
+  activeCleanups.push(() => { delete window.__PI_ENH_RESTORE_SEARCH_RESULT__; });
 
-  function restoreSessionDeleteLocalState(sessionId, snapshot) {
+  async function restoreSessionDeleteLocalState(sessionId, snapshot) {
     if (snapshot?.wasPinned) {
       snapshot.pinnedIds.add(sessionId);
       writeStoredSessionIds(PINNED_SESSION_STORAGE_KEY, snapshot.pinnedIds);
@@ -771,41 +801,49 @@
       window.__PI_ENH_PINNED_MANIFEST__ = snapshot.pinnedManifestBefore;
     }
     if (snapshot?.archivedEntry) {
-      const currentEntries = readStoredArchivedEntries();
-      if (!currentEntries.some((entry) => entry.id === sessionId)) {
-        const restoreIndex = Math.max(0, Math.min(snapshot.archivedIndex, currentEntries.length));
-        currentEntries.splice(restoreIndex, 0, snapshot.archivedEntry);
-        writeStoredArchivedEntries(currentEntries);
+      try {
+        const readArchiveState = window.__PI_ENH_READ_ARCHIVE_STATE__;
+        if (typeof readArchiveState !== "function") throw new Error("归档状态存储不可用");
+        const state = await readArchiveState();
+        if (state.invalid || state.legacy?.blocked || state.operations?.length) throw new Error("归档状态待核对");
+        const currentEntries = state.snapshot.entries.slice();
+        if (!currentEntries.some((entry) => entry.id === sessionId)) {
+          const restoreIndex = Math.max(0, Math.min(snapshot.archivedIndex, currentEntries.length));
+          currentEntries.splice(restoreIndex, 0, snapshot.archivedEntry);
+          if (!await writeStoredArchivedEntries(currentEntries, state.generation)) {
+            throw new Error("归档状态已并发更新");
+          }
+        }
+      } catch (error) {
+        console.error("[pi-enh] 无法恢复本地归档元数据；保留双方状态:", error?.message || error);
+        return false;
       }
     }
     if (snapshot?.archivedManifestBefore) {
       window.__PI_ENH_ARCHIVED_MANIFEST__ = snapshot.archivedManifestBefore;
     }
+    return true;
   }
 
   function beginFastSessionDelete(sessionId) {
-    if (!sessionId) return;
+    if (!sessionId) return Promise.resolve(false);
 
     const inFlightDeletes = (typeof window !== "undefined" && window.__PI_ENH_FAST_SESSION_DELETE_IDS__ instanceof Set)
       ? window.__PI_ENH_FAST_SESSION_DELETE_IDS__
       : ((typeof window !== "undefined" && (window.__PI_ENH_FAST_SESSION_DELETE_IDS__ = new Set())) || new Set());
-    if (inFlightDeletes.has(sessionId)) return;
+    if (inFlightDeletes.has(sessionId)) return Promise.resolve(false);
     inFlightDeletes.add(sessionId);
 
-    // 所有删除入口只可标 pending，网络前严禁提前清理或清除 metadata。
-    // markSessionAsDeleted 通过 React sidebar bridge 复制本地数组，首帧即可重算过滤与虚拟坐标。
-    markSessionAsDeleted(sessionId);
-    showToast("正在删除会话…", sessionDeleteIcon);
+    showToast("正在等待删除结果…", sessionDeleteIcon);
 
-    (async () => {
+    return (async () => {
       try {
         await deleteArchivedSession(sessionId);
-        requestSessionListRefresh(false, true);
         showToast("已删除会话", sessionDeleteIcon);
+        return true;
       } catch (err) {
-        restoreSessionDeleteState(sessionId);
-        requestSessionListRefresh(false, true);
-        showToast("删除会话失败，已恢复会话: " + escapeHtml(err?.message || String(err)), sessionDeleteIcon);
+        showToast(escapeHtml(err?.message || "删除结果未确认，会话已保留。"), sessionDeleteIcon);
+        throw err;
       } finally {
         inFlightDeletes.delete(sessionId);
       }
@@ -817,187 +855,19 @@
   // 会话行内重命名统一调度器 (Inline Rename Controller)
   // ==========================================
   function triggerSessionInlineRename(sessionId) {
-    if (!sessionId) return false;
     const row = getSessionRowById(sessionId);
     if (!row) return false;
-
+    // The existing native event is the only editor entry. No DOM fallback.
     return !row.dispatchEvent(new CustomEvent("pi-web:session-row-rename", { cancelable: true }));
   }
   window.__PI_ENH_TRIGGER_SESSION_INLINE_RENAME__ = triggerSessionInlineRename;
 
-  // ==========================================
-  // 会话引擎与合法 Native 路径识别核心逻辑
-  // ==========================================
-  function buildAgentRelayPrompt({ origin, sessionId, engine, title, sessionPath, cwd, projectRoot }) {
-    const field = (value) => (typeof value === "string" && value.trim() ? value : "未提供");
-    let sessionUrl = "未提供";
-
-    if (typeof sessionId === "string" && sessionId && typeof origin === "string" && origin) {
-      try {
-        const parsedOrigin = new URL(origin);
-        if (parsedOrigin.protocol === "http:" || parsedOrigin.protocol === "https:") {
-          const url = new URL("/", parsedOrigin.origin);
-          url.searchParams.set("session", sessionId);
-          sessionUrl = url.href;
-        }
-      } catch (_) {}
-    }
-
-    const engineLabel = engine === "codex" ? "Codex" : engine === "pi" ? "Pi Agent" : "未提供";
-    return [
-      "请接手下面明确指定的既有会话，并只延续该会话中已经授权的工作。",
-      "",
-      `- 引擎: ${engineLabel}`,
-      `- Session ID: ${field(sessionId)}`,
-      `- Session URL: ${sessionUrl}`,
-      `- 会话标题: ${field(title)}`,
-      `- 会话记录文件: ${field(sessionPath)}`,
-      `- 工作目录 (cwd): ${field(cwd)}`,
-      `- 项目根目录 (projectRoot): ${field(projectRoot)}`,
-      "",
-      "接手顺序与边界：",
-      "1. 先通过指定 Session URL/ID 读取该会话的完整历史和当前上下文，再读取历史中引用的现有交付物、验收回执及进度记录；确认原始目标、已完成项、未完成项和最新状态后再续做。未提供的路径不要猜测，也不要按会话 ID 拼造文件路径。",
-      "2. 继续前核对这项工作的运行状态、相关锁/租约及持有人、工作树现有改动，并检查已有回执和副作用；确认尚未完成后再执行，避免重复写入、提交、发布或其它不确定操作。",
-      "3. 仅处理上述指定会话及其已授权任务；本提示不增加业务授权。不要遍历、发送命令或无差别控制其它会话、设备或全局配置。",
-      "4. 保留他人和其它会话的现有改动，禁止覆盖或回退；锁冲突或归属不清时先协调，超出原授权的事项先报告。",
-      "5. 根据已核实的当前进度继续未完成项，并用与改动范围相称的证据验证；开始执行前简要回报已读到的进度、未完成项和下一步。",
-    ].join("\n");
-  }
-
-  function isLegalAbsolutePath(p) {
-    if (typeof p !== "string") return false;
-    const trimmed = p.trim();
-    if (!trimmed) return false;
-    if (trimmed.startsWith("codex:")) return false;
-    if (trimmed.startsWith("/")) return true;
-    if (/^[a-zA-Z]:[/\\]/.test(trimmed)) return true;
-    if (/^([/\\]{2})[^/\\]+/.test(trimmed)) return true;
-    return false;
-  }
-
-  function resolveSessionRolloutPath(sessionId, explicitPath) {
-    if (isLegalAbsolutePath(explicitPath)) {
-      return explicitPath.trim();
-    }
-    if (typeof window !== "undefined" && typeof window.__PI_ENH_GET_RAW_SESSIONS__ === "function") {
-      try {
-        const rawSessions = window.__PI_ENH_GET_RAW_SESSIONS__();
-        if (Array.isArray(rawSessions)) {
-          const found = rawSessions.find((s) => s && s.id === sessionId);
-          if (found && isLegalAbsolutePath(found.path)) {
-            return found.path.trim();
-          }
-        }
-      } catch (_) {}
-    }
-    return null;
-  }
-
-  function isCodexSession(sessionId, explicitEngine) {
-    if (explicitEngine === "codex") return true;
-    if (explicitEngine === "pi") return false;
-    if (typeof sessionId === "string" && sessionId.startsWith("codex:")) return true;
-
-    // 检查 rawSessions
-    if (typeof window !== "undefined" && typeof window.__PI_ENH_GET_RAW_SESSIONS__ === "function") {
-      try {
-        const raw = window.__PI_ENH_GET_RAW_SESSIONS__();
-        if (Array.isArray(raw)) {
-          const s = raw.find((item) => item && item.id === sessionId);
-          if (s) {
-            if (s.executionEngine === "codex" || (typeof s.path === "string" && s.path.startsWith("codex:"))) {
-              return true;
-            }
-            if (s.executionEngine === "pi") {
-              return false;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    // 检查 DOM row 属性
-    const row = typeof getSessionRowById === "function" ? getSessionRowById(sessionId) : null;
-    const rowEngine = row?.getAttribute?.("data-execution-engine");
-    if (rowEngine === "codex") return true;
-    if (rowEngine === "pi") return false;
-
-    // 若 sessionId 存在且未指明 codex，明确 Pi id 不能被当前页面引擎覆盖，直接视为非 Codex 会话
-    if (sessionId) return false;
-
-    // 仅在无具体 sessionId 时的兜底参考全局当前页面引擎
-    if (typeof window !== "undefined" && typeof window.__PI_ENH_GET_EXECUTION_ENGINE__ === "function") {
-      try {
-        if (window.__PI_ENH_GET_EXECUTION_ENGINE__() === "codex") return true;
-      } catch (_) {}
-    }
-    return false;
-  }
-
-  async function handleSessionReload(sessionId, options = {}) {
-    if (!sessionId) return false;
-    const isCodex = isCodexSession(sessionId, options.executionEngine);
-    if (!isCodex) {
-      if (typeof window.__PI_ENH_RELOAD_SPECIFIC_SESSION__ === "function") {
-        window.__PI_ENH_RELOAD_SPECIFIC_SESSION__(sessionId, true);
-        return true;
-      }
-      return false;
-    }
-
-    const isCurrentResident = Boolean(
-      typeof window.__PI_WEB_GET_RESIDENT_SESSION_DATA__ === "function" &&
-      window.__PI_WEB_GET_RESIDENT_SESSION_DATA__(sessionId)
-    );
-
-    if (isCurrentResident) {
-      if (typeof window.__PI_WEB_RELOAD_SESSION__ !== "function") {
-        showToast("当前环境未提供原生会话重读接口", "error");
-        return false;
-      }
-      try {
-        showToast("正在重新读取原生会话...");
-        const reloadResult = await window.__PI_WEB_RELOAD_SESSION__(sessionId, true, true, { force: true });
-        if (reloadResult === false) {
-          showToast("重新读取原生会话失败", "error");
-          return false;
-        }
-        return true;
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : (err?.message || "重新读取原生会话失败"), "error");
-        return false;
-      }
-    } else {
-      try {
-        const targetUrl = `/?session=${encodeURIComponent(sessionId)}`;
-        if (typeof window !== "undefined" && window.location) {
-          if (typeof window.location.assign === "function") {
-            window.location.assign(targetUrl);
-          } else {
-            window.location.href = targetUrl;
-          }
-        }
-        return true;
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : "导航到目标会话失败", "error");
-        return false;
-      }
-    }
-  }
-
   async function handleSessionPinArchiveAction(sessionId, action) {
     if (action === "pin") {
-      try {
-        const pinFn = (typeof toggleSessionPin === "function")
-          ? toggleSessionPin
-          : (typeof window !== "undefined" ? window.__PI_ENH_TOGGLE_SESSION_PIN__ : null);
-        const pinned = pinFn ? await pinFn(sessionId) : false;
-        syncSessionPinArchiveControls();
-        requestSessionListRefresh();
-        showToast(pinned ? "已置顶会话" : "已取消置顶会话", sessionPinIcon);
-      } catch (err) {
-        showToast(err?.message || "置顶状态切换未确认，已保留原状态", undefined, 3500);
-      }
+      const pinned = toggleSessionPin(sessionId);
+      reconcileUnreadSessions();
+      requestSessionListRefresh();
+      showToast(pinned ? "已置顶会话" : "已取消置顶会话", sessionPinIcon);
       return;
     }
     if (action === "toggle-unread" || action === "unread") {
@@ -1006,26 +876,52 @@
       return;
     }
     if (action === "archive") {
+      const row = getSessionRowById(sessionId);
+      const sessionName = extractSessionTitleFromRow(row, sessionId);
+      const archiveFn = (typeof archiveSession === "function")
+        ? archiveSession
+        : (typeof window !== "undefined" ? window.__PI_ENH_ARCHIVE_SESSION__ : null);
+      let result = null;
       try {
-        const row = getSessionRowById(sessionId);
-        const sessionName = extractSessionTitleFromRow(row, sessionId);
-        const archiveFn = (typeof archiveSession === "function")
-          ? archiveSession
-          : (typeof window !== "undefined" ? window.__PI_ENH_ARCHIVE_SESSION__ : null);
-        const archived = archiveFn ? await archiveFn(sessionId, { name: sessionName }) : false;
-
-        if (archived) {
-          syncSessionPinArchiveControls();
-          requestSessionListRefresh(false, true);
-          if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-            try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (e) {}
-          }
-          showToast("已归档会话，可在“设置 → 已归档”中还原", sessionArchiveIcon, 4200);
-          return;
-        }
-      } catch (err) {
-        showToast(err?.message || "归档未确认，会话已保留在列表中", undefined, 3500);
+        result = archiveFn ? await archiveFn(sessionId, { name: sessionName }) : null;
+      } catch (error) {
+        result = { ok: false, error: error?.message || "归档结果待确认；本地操作意图已保留" };
       }
+
+      if (!result?.ok) {
+        reconcileUnreadSessions();
+        requestSessionListRefresh(false, true);
+        showToast(result?.error || "归档未确认；本地操作意图已保留", sessionArchiveIcon, 6500);
+        return;
+      }
+
+      reconcileUnreadSessions();
+      requestSessionListRefresh(false, true);
+      if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
+        try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (e) {}
+      }
+      showToast("已确认归档会话，可在“设置 → 已归档”中还原", sessionArchiveIcon, 4200);
+
+      // 若归档的恰好是当前正在查看的活动会话，主动切换到其他可用会话或新建会话
+      try {
+        const currentSid = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null) ||
+                          (typeof getActiveSessionId === "function" ? getActiveSessionId() : null) ||
+                          (typeof getSessionIdFromCurrentUrl === "function" ? getSessionIdFromCurrentUrl() : null);
+        if (currentSid === sessionId) {
+          setTimeout(() => {
+            try {
+              const remainingRows = Array.from(document.querySelectorAll('.pi-enh-session-row-host[data-pi-enh-session-id]'))
+                .filter((r) => r.getAttribute('data-pi-enh-session-id') !== sessionId);
+              if (remainingRows.length > 0) {
+                remainingRows[0].click();
+              } else {
+                const newBtn = document.querySelector('button[aria-label="新建会话"], button[aria-label="New Session"], .pi-native-sidebar-header-actions button');
+                if (newBtn && !newBtn.disabled) newBtn.click();
+              }
+            } catch (_) {}
+          }, 50);
+        }
+      } catch (_) {}
       return;
     }
     if (action === "rename") {
@@ -1035,193 +931,38 @@
     }
     if (action === "reload") {
       closeMenu();
-      void handleSessionReload(sessionId);
+      if (typeof window.__PI_ENH_RELOAD_SPECIFIC_SESSION__ === "function") {
+        window.__PI_ENH_RELOAD_SPECIFIC_SESSION__(sessionId, true);
+      }
       return;
     }
     if (action === "delete") {
-      beginFastSessionDelete(sessionId);
-      return;
+      return beginFastSessionDelete(sessionId);
     }
   }
 
-  function showSessionOverflowMenu(sessionId, trigger) {
-    closeMenu();
-    if (typeof window.__PI_ENH_DISMISS_SNAPSHOT_OVERLAY__ === "function") {
-      try { window.__PI_ENH_DISMISS_SNAPSHOT_OVERLAY__("menu-opened"); } catch (e) {}
+  // Native React owns the row menu. This bridge exposes existing commands only;
+  // it never creates controls, menus, listeners or a second preference store.
+  window.__PI_ENH_GET_SESSION_ROW_STATE__ = (sessionId) => ({
+    pinned: readStoredSessionIds(PINNED_SESSION_STORAGE_KEY).has(sessionId),
+    unread: isSessionUnread(sessionId),
+    color: readSessionColors()[sessionId] || "",
+  });
+  window.__PI_ENH_SESSION_ROW_COMMAND__ = (sessionId, action) => {
+    if (typeof sessionId !== "string" || !sessionId) throw new Error("无效的会话");
+    if (!["pin", "toggle-unread", "rename", "reload", "archive", "delete"].includes(action)) {
+      throw new Error("不支持的会话操作");
     }
-    if (typeof window.__PI_ENH_DISMISS_LOADING_PLACEHOLDER__ === "function") {
-      try { window.__PI_ENH_DISMISS_LOADING_PLACEHOLDER__("menu-opened"); } catch (e) {}
+    if (action === "pin" && sessionId.startsWith("codex:")) {
+      if (typeof window.__PI_ENH_TOGGLE_NATIVE_SESSION_PIN__ !== "function") throw new Error("原生置顶操作暂不可用");
+      return window.__PI_ENH_TOGGLE_NATIVE_SESSION_PIN__(sessionId);
     }
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.classList.remove("pi-enh-scroll-restoring");
-    }
-    const isPinnedFn = typeof window.__PI_ENH_IS_SESSION_PINNED__ === "function"
-      ? window.__PI_ENH_IS_SESSION_PINNED__
-      : (id) => readStoredSessionIds(PINNED_SESSION_STORAGE_KEY).has(id);
-    const pinned = isPinnedFn(sessionId);
-    const unread = isSessionUnread(sessionId);
-    const isCodex = isCodexSession(sessionId);
-    const menu = document.createElement("div");
-    menu.className = "pi-enh-menu pi-enh-session-menu";
-    menu.innerHTML = `
-      <div class="pi-enh-menu-item" data-session-action="pin">${sessionPinIcon}<span>${pinned ? "取消置顶" : "置顶会话"}</span></div>
-      <div class="pi-enh-menu-item" data-session-action="toggle-unread">${unread ? sessionReadIcon : sessionUnreadIcon}<span>${unread ? "标为已读" : "标为未读"}</span></div>
-      <div class="pi-enh-menu-item" data-session-action="rename"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg><span>重命名</span></div>
-      <div class="pi-enh-menu-item" data-session-action="reload"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg><span>${isCodex ? "重新读取原生会话" : "从磁盘重载 (Alt+R)"}</span></div>
-      <div class="pi-enh-menu-sep"></div>
-      <div class="pi-enh-menu-item" data-session-action="archive">${sessionArchiveIcon}<span>归档会话</span></div>
-      <div class="pi-enh-menu-item pi-enh-menu-item-danger" data-session-action="delete" data-stage="init" title="点击一次进入确认，再次点击彻底删除，无法撤销"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg><span>删除会话</span></div>
-    `;
-    document.body.appendChild(menu);
-    activeMenu = menu;
-    const triggerRect = typeof trigger?.getBoundingClientRect === "function"
-      ? trigger.getBoundingClientRect()
-      : { right: 0, bottom: 0, top: 0, left: 0 };
-    const menuRect = typeof menu.getBoundingClientRect === "function" ? menu.getBoundingClientRect() : {};
-    const menuWidth = menuRect.width || menu.offsetWidth || 210;
-    const menuHeight = menuRect.height || menu.offsetHeight || 220;
-    const PADDING = 8;
-
-    let posX = (triggerRect.right || 0) - menuWidth;
-    posX = Math.max(PADDING, Math.min(posX, window.innerWidth - menuWidth - PADDING));
-
-    const fitsBelow = (triggerRect.bottom || 0) + 4 + menuHeight <= window.innerHeight - PADDING;
-    const fitsAbove = (triggerRect.top || 0) - 4 - menuHeight >= PADDING;
-    let posY;
-    if (fitsBelow) {
-      posY = (triggerRect.bottom || 0) + 4;
-    } else if (fitsAbove) {
-      posY = (triggerRect.top || 0) - 4 - menuHeight;
-    } else {
-      posY = Math.max(PADDING, window.innerHeight - menuHeight - PADDING);
-    }
-
-    menu.style.left = `${Math.round(posX)}px`;
-    menu.style.top = `${Math.round(posY)}px`;
-
-    const deleteMenuItem = menu.querySelector('[data-session-action="delete"]');
-    menu._deleteConfirmItem = deleteMenuItem;
-    const resetDeleteMenuItem = () => {
-      if (!deleteMenuItem) return;
-      if (deleteMenuItem._confirmTimer) {
-        clearManagedTimeout(deleteMenuItem._confirmTimer);
-        deleteMenuItem._confirmTimer = null;
-      }
-      deleteMenuItem.setAttribute("data-stage", "init");
-      deleteMenuItem.classList.remove("pi-enh-menu-item-confirming");
-      deleteMenuItem.title = "点击一次进入确认，再次点击彻底删除，无法撤销";
-      deleteMenuItem.innerHTML = `${sessionDeleteIcon}<span>删除会话</span>`;
-    };
-    const armDeleteMenuItem = () => {
-      if (!deleteMenuItem) return;
-      deleteMenuItem.setAttribute("data-stage", "confirm");
-      deleteMenuItem.classList.add("pi-enh-menu-item-confirming");
-      deleteMenuItem.title = "再次点击彻底删除此会话，无法撤销";
-      deleteMenuItem.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>确认删除</span>`;
-      if (deleteMenuItem._confirmTimer) clearManagedTimeout(deleteMenuItem._confirmTimer);
-      deleteMenuItem._confirmTimer = addManagedTimeout(resetDeleteMenuItem, 4000);
-    };
-
-    menu.addEventListener("click", (event) => {
-      const item = event.target.closest("[data-session-action]");
-      const action = item?.getAttribute("data-session-action");
-      if (!action) return;
-      event.stopPropagation();
-      if (action === "delete") {
-        if ((item.getAttribute("data-stage") || "init") !== "confirm") {
-          armDeleteMenuItem();
-          return;
-        }
-        resetDeleteMenuItem();
-      }
-      closeMenu();
-      handleSessionPinArchiveAction(sessionId, action);
-    });
-  }
-
-  function syncSessionPinArchiveControls() {
-    if (!isPluginEnabled("session-pin-archive")) {
-      removeSessionPinArchiveControls();
-      return;
-    }
-    document.documentElement.classList.add("pi-enh-session-pin-archive-active");
-    const pinnedIds = readStoredSessionIds(PINNED_SESSION_STORAGE_KEY);
-    const sessionRows = Array.from(document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]"));
-    for (const row of sessionRows) {
-      const sessionId = row.getAttribute("data-pi-enh-session-id");
-      if (!sessionId) continue;
-      const isCodex = sessionId.startsWith("codex:");
-      let indicator = row.querySelector(".pi-enh-session-pinned-indicator");
-
-      if (isCodex) {
-        // Codex 会话置顶标记完全由原生 React 受管，04 绝不为 Codex 会话追加、移除或重新插入原生 marker
-        if (indicator && !indicator.hasAttribute("data-pi-native-session-pin")) {
-          indicator.remove();
-          indicator = null;
-        }
-      } else {
-        const isPinned = pinnedIds.has(sessionId);
-        if (isPinned) {
-          // The pin marker is an action, not a passive decoration: clicking it
-          // immediately toggles the current row back to unpinned.
-          if (!indicator || indicator.tagName?.toLowerCase() !== "button") {
-            indicator?.remove();
-            indicator = document.createElement("button");
-            indicator.type = "button";
-            indicator.className = "pi-enh-session-pinned-indicator";
-            indicator.addEventListener("click", (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              handleSessionPinArchiveAction(sessionId, "pin");
-            });
-          }
-          indicator.setAttribute("title", "取消置顶");
-          indicator.setAttribute("aria-label", "取消置顶");
-          indicator.setAttribute("aria-pressed", "true");
-          indicator.innerHTML = sessionPinIcon;
-        } else if (indicator && !indicator.hasAttribute("data-pi-native-session-pin")) {
-          indicator.remove();
-          indicator = null;
-        }
-      }
-
-      let trigger = row.querySelector(".pi-enh-session-overflow");
-      if (!trigger) {
-        trigger = document.createElement("button");
-        trigger.type = "button";
-        trigger.className = "pi-enh-session-overflow";
-        trigger.setAttribute("aria-label", "会话更多操作");
-        trigger.setAttribute("title", "更多操作");
-        trigger.innerHTML = sessionOverflowIcon;
-      }
-      if (!trigger._piEnhOverflowBound) {
-        trigger._piEnhOverflowBound = true;
-        trigger.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (typeof window.__PI_ENH_DISMISS_SNAPSHOT_OVERLAY__ === "function") {
-            try { window.__PI_ENH_DISMISS_SNAPSHOT_OVERLAY__("menu-trigger-clicked"); } catch (e) {}
-          }
-          if (typeof window.__PI_ENH_DISMISS_LOADING_PLACEHOLDER__ === "function") {
-            try { window.__PI_ENH_DISMISS_LOADING_PLACEHOLDER__("menu-trigger-clicked"); } catch (e) {}
-          }
-          showSessionOverflowMenu(sessionId, trigger);
-        });
-      }
-      // React may add its native action container after our controls. Re-append
-      // the overflow button on every sync so it is always the final row item.
-      if (row.children[row.children.length - 1] !== trigger) row.appendChild(trigger);
-
-      // 关键修复：确保置顶图钉 indicator 紧随内容之后、排在 trigger (overflow) 之前，绝不落在第一位
-      // 该段只限 Pi / 非 native 遗留 marker，原生 Codex 完全退出，绝不移动 React 节点
-      if (indicator && !indicator.hasAttribute("data-pi-native-session-pin") && !isCodex && trigger) {
-        if (indicator.nextSibling !== trigger) {
-          row.insertBefore(indicator, trigger);
-        }
-      }
-    }
-    reconcileUnreadSessions();
-  }
+    return handleSessionPinArchiveAction(sessionId, action);
+  };
+  activeCleanups.push(() => {
+    delete window.__PI_ENH_GET_SESSION_ROW_STATE__;
+    delete window.__PI_ENH_SESSION_ROW_COMMAND__;
+  });
 
   function syncSearchResultsArchivedDecoration() {
     if (!isPluginEnabled("session-pin-archive")) return;
@@ -1237,6 +978,7 @@
     if (searchButtons.length === 0) return;
 
     for (const btn of searchButtons) {
+      if (btn.hasAttribute("data-pi-native-search-result")) continue;
       const sessionId = btn.getAttribute("data-search-session-id");
       if (!sessionId || !archivedIds.has(sessionId)) {
         btn.classList.remove("pi-enh-search-archived-item");
@@ -1267,406 +1009,20 @@
         restoreBtn.addEventListener("click", async (e) => {
           e.preventDefault();
           e.stopPropagation();
+          restoreBtn.style.pointerEvents = "none";
           try {
-            const ok = await restoreArchivedSession(sessionId);
-            if (!ok) return;
-            requestSessionListRefresh();
-            showToast("已还原会话", sessionArchiveIcon);
-            addManagedTimeout(syncSearchResultsArchivedDecoration, 50);
-          } catch (err) {
-            showToast(err instanceof Error ? err.message : "还原会话失败", "error");
+            await restoreSearchResult(sessionId);
+          } finally {
+            restoreBtn.style.pointerEvents = "";
           }
+          addManagedTimeout(syncSearchResultsArchivedDecoration, 50);
         });
         metaRow.appendChild(restoreBtn);
       }
     }
   }
 
-  addManagedListener(window, "pi-web:session-row-contextmenu", (event) => {
-    if (!isPluginEnabled("context-menu")) return;
-    event.preventDefault();
-    closeMenu();
 
-    // 长按/右键菜单弹出时，立即清空任何残留的文本选区并隐藏引用工具条
-    closeNativeQuoteSelectionToolbar();
-    try {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0) {
-        sel.removeAllRanges();
-      }
-    } catch (_) {}
-
-    const { id, path, cwd, name, clientX, clientY, executionEngine } = event.detail || {};
-    if (!id) return;
-
-    // 检查是否处于多选批量模式
-    const isBatchActive = Boolean(isSessionBatchMode && selectedSessionBatchIds && selectedSessionBatchIds.size > 0);
-    let targetSessionIds = [id];
-    if (isBatchActive) {
-      if (!selectedSessionBatchIds.has(id)) {
-        selectedSessionBatchIds.add(id);
-        if (typeof updateSingleBatchRow === "function") {
-          updateSingleBatchRow(id, true);
-        }
-        if (typeof syncSessionBatchBar === "function") {
-          syncSessionBatchBar();
-        }
-      }
-      targetSessionIds = Array.from(selectedSessionBatchIds);
-    }
-    const isMultiSelect = targetSessionIds.length > 1;
-    const multiCount = targetSessionIds.length;
-
-    const isCodex = isCodexSession(id, executionEngine);
-    const validRolloutPath = resolveSessionRolloutPath(id, path);
-
-    const isPinnedFn = typeof window.__PI_ENH_IS_SESSION_PINNED__ === "function"
-      ? window.__PI_ENH_IS_SESSION_PINNED__
-      : (sid) => (typeof PINNED_SESSION_STORAGE_KEY !== "undefined" && typeof readStoredSessionIds === "function" ? readStoredSessionIds(PINNED_SESSION_STORAGE_KEY).has(sid) : false);
-
-    const allTargetUnread = targetSessionIds.every((sid) => isSessionUnread(sid));
-    const allTargetPinned = targetSessionIds.every((sid) => isPinnedFn(sid));
-
-    const unreadActionTitle = allTargetUnread
-      ? (isMultiSelect ? `批量标为已读 (${multiCount})` : "标为已读")
-      : (isMultiSelect ? `批量标为未读 (${multiCount})` : "标为未读");
-    const unreadIcon = allTargetUnread ? sessionReadIcon : sessionUnreadIcon;
-
-    const pinActionTitle = allTargetPinned
-      ? (isMultiSelect ? `批量取消置顶 (${multiCount})` : "取消置顶")
-      : (isMultiSelect ? `批量置顶会话 (${multiCount})` : "置顶会话");
-
-    const disabledAttr = isMultiSelect ? 'class="pi-enh-menu-item pi-enh-menu-item-disabled" style="opacity:0.42;cursor:not-allowed;pointer-events:none;"' : 'class="pi-enh-menu-item"';
-
-    const menu = document.createElement("div");
-    menu.className = "pi-enh-menu";
-    const displayName = isMultiSelect
-      ? `已选 ${multiCount} 项 (批量操作)`
-      : (name || id.slice(0, 18) + "...");
-
-    menu.innerHTML = `
-      <div class="pi-enh-menu-header"></div>
-      <div class="pi-enh-menu-sep"></div>
-      <div class="pi-enh-menu-item" data-action="toggle-unread">
-        ${unreadIcon}
-        <span>${unreadActionTitle}</span>
-      </div>
-      <div ${disabledAttr} data-action="rename-session" ${isMultiSelect ? 'title="多选状态下不支持重命名"' : ""}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        <span>重命名会话</span>
-      </div>
-      ${isPluginEnabled("session-pin-archive") ? `
-      <div class="pi-enh-menu-item" data-action="pin-session">
-        ${sessionPinIcon}
-        <span>${pinActionTitle}</span>
-      </div>
-      <div class="pi-enh-menu-item" data-action="archive-session">
-        ${sessionArchiveIcon}
-        <span>${isMultiSelect ? `批量归档会话 (${multiCount})` : "归档会话"}</span>
-      </div>
-      ` : ""}
-      ${isPluginEnabled("session-tags") ? `
-      <div class="pi-enh-menu-item pi-enh-menu-item-with-arrow" data-action="open-session-tags">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-          <line x1="7" y1="7" x2="7.01" y2="7"></line>
-        </svg>
-        <span>${isMultiSelect ? `批量会话标签 (${multiCount})` : "会话标签 (Web 偏好)"}</span>
-        <span class="pi-enh-menu-arrow" style="margin-left:auto;opacity:0.6;font-size:11px;">▶</span>
-      </div>
-      ` : ""}
-      <div class="pi-enh-menu-sep"></div>
-      <div class="pi-enh-menu-item" data-action="copy-id">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-        <span>${isMultiSelect ? `复制已选 ${multiCount} 个会话 ID` : "复制会话 ID (Session ID)"}</span>
-      </div>
-      <div class="pi-enh-menu-item" data-action="copy-url">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
-        <span>${isMultiSelect ? `复制已选 ${multiCount} 个会话链接` : "复制会话链接 (Session URL)"}</span>
-      </div>
-      <div class="pi-enh-menu-item" data-action="copy-path">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-        <span>${isMultiSelect ? `复制已选 ${multiCount} 个文件路径` : "复制会话文件完整路径"}</span>
-      </div>
-      <div ${disabledAttr} data-action="copy-prompt" ${isMultiSelect ? 'title="接力提示词仅支持单个会话"' : ""}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M10 8h4"></path><path d="M10 12h4"></path></svg>
-        <span>复制 Agent 接力提示词 (Codex/其他)</span>
-      </div>
-      <div class="pi-enh-menu-sep"></div>
-      <div class="pi-enh-menu-item" data-action="copy-cwd">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-        <span>复制项目工作目录</span>
-      </div>
-      <div ${disabledAttr} data-action="reload-session" ${isMultiSelect ? 'title="从磁盘重载仅支持单个会话"' : ""}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-        <span>${isCodex ? "重新读取原生会话" : "从磁盘重载 (Alt+R)"}</span>
-      </div>
-      ${renderSessionColorMenuItems(id)}
-    `;
-    const header = menu.querySelector(".pi-enh-menu-header");
-    header.textContent = isMultiSelect ? `已选 ${multiCount} 项 (批量操作)` : `会话: ${displayName}`;
-    header.title = id;
-
-    document.body.appendChild(menu);
-    activeMenu = menu;
-
-    const menuRect = typeof menu.getBoundingClientRect === "function" ? menu.getBoundingClientRect() : {};
-    const menuWidth = menuRect.width || menu.offsetWidth || 250;
-    const menuHeight = menuRect.height || menu.offsetHeight || 420;
-    const PADDING = 8;
-
-    let posX = Number(clientX) || 0;
-    let posY = Number(clientY) || 0;
-
-    // 水平定位
-    if (posX + menuWidth > window.innerWidth - PADDING) {
-      if (posX - menuWidth >= PADDING) {
-        posX = posX - menuWidth;
-      } else {
-        posX = window.innerWidth - menuWidth - PADDING;
-      }
-    }
-    posX = Math.max(PADDING, posX);
-
-    // 垂直定位
-    if (posY + menuHeight > window.innerHeight - PADDING) {
-      if (posY - menuHeight >= PADDING) {
-        posY = posY - menuHeight;
-      } else {
-        posY = window.innerHeight - menuHeight - PADDING;
-      }
-    }
-    posY = Math.max(PADDING, posY);
-
-    menu.style.left = `${Math.round(posX)}px`;
-    menu.style.top = `${Math.round(posY)}px`;
-
-    // 鼠标悬停自动展开会话标签二级菜单
-    const tagsMenuItem = menu.querySelector('.pi-enh-menu-item[data-action="open-session-tags"]');
-    if (tagsMenuItem) {
-      tagsMenuItem.addEventListener("mouseenter", () => {
-        if (tagsMenuItem._closeSubmenuTimer) {
-          clearTimeout(tagsMenuItem._closeSubmenuTimer);
-          tagsMenuItem._closeSubmenuTimer = null;
-        }
-        if (!activeSessionTagsPopover) {
-          tagsMenuItem._openSubmenuTimer = setTimeout(() => {
-            const triggerRect = tagsMenuItem.getBoundingClientRect();
-            openSessionTagsPopover(id, tagsMenuItem, null, triggerRect, isMultiSelect ? targetSessionIds : null);
-          }, 120);
-        } else {
-          tagsMenuItem.classList.add("is-submenu-open");
-        }
-      });
-
-      tagsMenuItem.addEventListener("mouseleave", () => {
-        if (tagsMenuItem._openSubmenuTimer) {
-          clearTimeout(tagsMenuItem._openSubmenuTimer);
-          tagsMenuItem._openSubmenuTimer = null;
-        }
-        if (activeSessionTagsPopover) {
-          if (document.activeElement && activeSessionTagsPopover.contains(document.activeElement)) {
-            return;
-          }
-          tagsMenuItem._closeSubmenuTimer = setTimeout(() => {
-            if (document.activeElement && activeSessionTagsPopover?.contains(document.activeElement)) {
-              return;
-            }
-            closeSessionTagsPopover(false);
-          }, 220);
-        }
-      });
-
-      const siblingItems = menu.querySelectorAll('.pi-enh-menu-item:not([data-action="open-session-tags"])');
-      for (const sib of siblingItems) {
-        sib.addEventListener("mouseenter", () => {
-          if (tagsMenuItem._openSubmenuTimer) {
-            clearTimeout(tagsMenuItem._openSubmenuTimer);
-            tagsMenuItem._openSubmenuTimer = null;
-          }
-          if (activeSessionTagsPopover && document.activeElement && activeSessionTagsPopover.contains(document.activeElement)) {
-            return;
-          }
-          if (activeSessionTagsPopover) {
-            closeSessionTagsPopover(false);
-          }
-        });
-      }
-    }
-
-    menu.addEventListener("click", async (e) => {
-      const item = e.target.closest("[data-action]");
-      if (!item) return;
-      const action = item.dataset.action;
-
-      if (action === "toggle-unread") {
-        closeMenu();
-        if (isMultiSelect) {
-          const targetUnread = !allTargetUnread;
-          for (const sid of targetSessionIds) {
-            toggleSessionUnread(sid, targetUnread);
-          }
-          reconcileUnreadSessions();
-          showToast(targetUnread ? `已将 ${multiCount} 个会话标为未读` : `已将 ${multiCount} 个会话标为已读`, targetUnread ? sessionUnreadIcon : sessionReadIcon);
-        } else {
-          const unread = toggleSessionUnread(id);
-          showToast(unread ? "已标为未读" : "已标为已读", unread ? sessionUnreadIcon : sessionReadIcon);
-        }
-        return;
-      } else if (action === "rename-session") {
-        if (isMultiSelect) return;
-        closeMenu();
-        triggerSessionInlineRename(id);
-        return;
-      } else if (action === "pin-session") {
-        closeMenu();
-        if (isMultiSelect) {
-          const targetPinned = !allTargetPinned;
-          const pinFn = (typeof toggleSessionPin === "function") ? toggleSessionPin : (typeof window !== "undefined" ? window.__PI_ENH_TOGGLE_SESSION_PIN__ : null);
-          if (pinFn) {
-            for (const sid of targetSessionIds) {
-              if (isPinnedFn(sid) !== targetPinned) {
-                await pinFn(sid);
-              }
-            }
-            syncSessionPinArchiveControls();
-            requestSessionListRefresh();
-            showToast(targetPinned ? `已置顶 ${multiCount} 个会话` : `已取消置顶 ${multiCount} 个会话`, sessionPinIcon);
-          }
-        } else {
-          void handleSessionPinArchiveAction(id, "pin");
-        }
-        return;
-      } else if (action === "archive-session") {
-        closeMenu();
-        if (isMultiSelect) {
-          const archiveFn = (typeof archiveSession === "function") ? archiveSession : (typeof window !== "undefined" ? window.__PI_ENH_ARCHIVE_SESSION__ : null);
-          if (archiveFn) {
-            let archivedCount = 0;
-            for (const sid of targetSessionIds) {
-              const row = getSessionRowById(sid);
-              const sessionName = extractSessionTitleFromRow(row, sid);
-              const ok = await archiveFn(sid, { name: sessionName });
-              if (ok) {
-                archivedCount++;
-                selectedSessionBatchIds.delete(sid);
-              }
-            }
-            syncSessionPinArchiveControls();
-            if (typeof syncSessionBatchBar === "function") syncSessionBatchBar();
-            if (typeof syncSessionBatchRowStates === "function") syncSessionBatchRowStates();
-            requestSessionListRefresh(false, true);
-            if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-              try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (_) {}
-            }
-            showToast(`已批量归档 ${archivedCount} 个会话，可在“设置 → 已归档”中还原`, sessionArchiveIcon, 4200);
-          }
-        } else {
-          void handleSessionPinArchiveAction(id, "archive");
-        }
-        return;
-      } else if (action === "open-session-tags") {
-        e.stopPropagation();
-        const triggerRect = item.getBoundingClientRect();
-        if (!activeSessionTagsPopover) {
-          openSessionTagsPopover(id, item, e, triggerRect, isMultiSelect ? targetSessionIds : null);
-        } else {
-          const searchInput = activeSessionTagsPopover.querySelector(".pi-enh-tags-search-input");
-          if (searchInput) searchInput.focus();
-        }
-        return;
-      } else if (action === "copy-id") {
-        if (isMultiSelect) {
-          copyText(targetSessionIds.join("\n"), `已复制已选 ${multiCount} 个会话 ID`);
-        } else {
-          copyText(id, `已复制会话 ID: ${id.slice(0, 12)}...`);
-        }
-      } else if (action === "copy-url") {
-        const origin = window.location ? window.location.origin : "";
-        if (isMultiSelect) {
-          const urls = targetSessionIds.map(sid => `${origin}/?session=${encodeURIComponent(sid)}`).join("\n");
-          copyText(urls, `已复制已选 ${multiCount} 个会话链接`);
-        } else {
-          const url = `${origin}/?session=${encodeURIComponent(id)}`;
-          copyText(url, `已复制会话链接: ${id.slice(0, 12)}...`);
-        }
-      } else if (action === "copy-path") {
-        if (isMultiSelect) {
-          const paths = targetSessionIds.map(sid => resolveSessionRolloutPath(sid)).filter(Boolean);
-          if (paths.length > 0) {
-            copyText(paths.join("\n"), `已复制已选 ${paths.length} 个文件路径`);
-          } else {
-            showToast("所选会话均无独立文件路径");
-          }
-        } else {
-          const targetPath = resolveSessionRolloutPath(id, path);
-          if (targetPath) {
-            copyText(targetPath, `已复制会话文件完整路径`);
-          } else {
-            showToast(isCodex ? "该 Codex 会话暂无本地文件路径" : "会话无独立文件路径");
-          }
-        }
-      } else if (action === "copy-prompt") {
-        if (isMultiSelect) return;
-        let rawSession = null;
-        try {
-          const rawSessions = typeof window.__PI_ENH_GET_RAW_SESSIONS__ === "function"
-            ? window.__PI_ENH_GET_RAW_SESSIONS__()
-            : null;
-          rawSession = Array.isArray(rawSessions) ? rawSessions.find((session) => session && session.id === id) || null : null;
-        } catch (_) {}
-        const prompt = buildAgentRelayPrompt({
-          origin: window.location?.origin,
-          sessionId: id,
-          engine: isCodex ? "codex" : "pi",
-          title: name || rawSession?.name || rawSession?.firstMessage,
-          sessionPath: validRolloutPath,
-          cwd: cwd || rawSession?.cwd,
-          projectRoot: rawSession?.projectRoot,
-        });
-        copyText(prompt, `已复制跨 Agent 接力提示词`);
-      } else if (action === "copy-cwd") {
-        if (isMultiSelect) {
-          const cwds = Array.from(new Set(targetSessionIds.map(sid => {
-            const r = getSessionRowById(sid);
-            return r?.getAttribute("data-pi-enh-cwd") || cwd || "";
-          }).filter(Boolean)));
-          copyText(cwds.join("\n") || cwd || "", `已复制工作目录`);
-        } else {
-          copyText(cwd || "", `已复制工作目录`);
-        }
-      } else if (action === "reload-session") {
-        if (isMultiSelect) return;
-        void handleSessionReload(id, { executionEngine });
-      } else if (action === "set-session-color") {
-        const color = item.getAttribute("data-session-color") || "";
-        const preset = SESSION_COLOR_PRESETS.find((candidate) => candidate.id === color);
-        if (isMultiSelect) {
-          for (const sid of targetSessionIds) {
-            setSessionColor(sid, color);
-          }
-          showToast(`已为已选 ${multiCount} 个会话设为${preset?.name || "所选"}背景`);
-        } else {
-          if (setSessionColor(id, color)) showToast(`已设为${preset?.name || "所选"}背景`);
-        }
-      } else if (action === "clear-session-color") {
-        if (isMultiSelect) {
-          for (const sid of targetSessionIds) {
-            clearSessionColor(sid);
-          }
-          showToast(`已为已选 ${multiCount} 个会话清除背景颜色`);
-        } else {
-          if (clearSessionColor(id)) showToast("已清除会话背景颜色");
-        }
-      }
-      closeMenu();
-    });
-  });
-
-  // ==========================================
-  // 会话双击重命名 (Session DblClick Rename)
-  // 手机（含折叠屏展开及桌面模式）不以视口宽度或输入模式偏好判定。
-  // ==========================================
   function isMobileSessionRenameDisabled(event) {
     if (event?.sourceCapabilities?.firesTouchEvents || event?.pointerType === "touch" || event?.pointerType === "pen") return true;
     const ua = navigator.userAgent || "";
@@ -1682,7 +1038,7 @@
 
     const target = event.target;
     // 忽略控制类按钮、链接、输入框、下拉框、或者增强插件控制按钮的点击
-    if (target.closest("button, a, input, select, textarea, [role='button'], .pi-enh-session-overflow, .pi-enh-session-pinned-indicator, .pi-enh-session-menu")) {
+    if (target.closest("button, a, input, select, textarea, [role='button']")) {
       return;
     }
     const row = target.closest(".pi-enh-session-row-host[data-pi-enh-session-id]");
@@ -1710,7 +1066,7 @@
 
     if (event.detail >= 2) {
       const target = event.target;
-      if (target.closest("button, a, input, select, textarea, [role='button'], .pi-enh-session-overflow, .pi-enh-session-pinned-indicator, .pi-enh-session-menu")) {
+      if (target.closest("button, a, input, select, textarea, [role='button']")) {
         return;
       }
       const row = target.closest(".pi-enh-session-row-host[data-pi-enh-session-id]");
@@ -1724,13 +1080,12 @@
   addManagedListener(document, "dblclick", handleSessionRowDblClick, true);
   addManagedListener(document, "mousedown", handleSessionRowMouseDown, true);
 
-  // 会话行内重命名焦点与失焦自愈联动：聚焦即刻隐藏模型徽标，失焦即刻精准恢复
+  // 仅处理重命名文本输入；批量选择复选框不是编辑器。
   addManagedListener(document, "focusin", (event) => {
     const input = event.target;
-    if (input?.tagName === "INPUT" && input.type === "text" && input.closest?.(".pi-enh-session-row-host")) {
+    if (input?.tagName === "INPUT" && input.type !== "checkbox" && input.closest?.(".pi-enh-session-row-host")) {
       const row = input.closest(".pi-enh-session-row-host");
       row?.setAttribute("data-pi-enh-editing", "true");
-      row?.querySelector(".pi-enh-session-model-badge")?.remove();
       // 记录聚焦时的原始标题，便于空文本回滚
       if (!input.hasAttribute("data-pi-enh-orig-title")) {
         const sessionId = row?.getAttribute("data-pi-enh-session-id");
@@ -1745,7 +1100,7 @@
   // 2. 当用户在会话名称输入框按下回车提交空文本时，阻止清空、弹出温和提示并自动恢复原标题
   addManagedListener(document, "keydown", (event) => {
     const input = event.target;
-    if (input?.tagName !== "INPUT" || input.type !== "text" || !input.closest?.(".pi-enh-session-row-host")) return;
+    if (input?.tagName !== "INPUT" || input.type === "checkbox" || !input.closest?.(".pi-enh-session-row-host")) return;
 
     // 1. Ctrl+Z / Cmd+Z 一键还原初始标题文本
     if ((event.ctrlKey || event.metaKey) && (event.key === "z" || event.key === "Z") && !event.shiftKey) {
@@ -1803,7 +1158,7 @@
 
   addManagedListener(document, "focusout", (event) => {
     const input = event.target;
-    if (input?.tagName === "INPUT" && input.type === "text" && input.closest?.(".pi-enh-session-row-host")) {
+    if (input?.tagName === "INPUT" && input.type !== "checkbox" && input.closest?.(".pi-enh-session-row-host")) {
       const row = input.closest(".pi-enh-session-row-host");
       const rawVal = input.value || "";
       if (!rawVal.trim()) {
@@ -1828,15 +1183,13 @@
       }
 
       setTimeout(() => {
-        if (row && !row.querySelector('input:not([type="checkbox"])')) {
+        if (row && !row.querySelector("input")) {
           row.removeAttribute("data-pi-enh-editing");
         }
-        if (typeof syncSessionModelLabels === "function") syncSessionModelLabels();
-        if (typeof syncSessionPinArchiveControls === "function") syncSessionPinArchiveControls();
+        if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
       }, 50);
       setTimeout(() => {
-        if (typeof syncSessionModelLabels === "function") syncSessionModelLabels();
-        if (typeof syncSessionPinArchiveControls === "function") syncSessionPinArchiveControls();
+        if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
       }, 250);
     }
   }, true);
@@ -1846,14 +1199,18 @@
       closeMenu();
     }
   });
+  addManagedListener(document, "pointerdown", (e) => {
+    if (activeMenu && !activeMenu.contains(e.target) && !(activeSessionTagsPopover && activeSessionTagsPopover.contains(e.target))) {
+      closeMenu();
+    }
+  }, { capture: true, passive: true });
+  addManagedListener(window, "scroll", () => {
+    if (activeMenu) closeMenu();
+  }, { capture: true, passive: true });
   addManagedListener(window, "blur", closeMenu);
   function handleGlobalEscapeKey(e) {
     if (e.key !== "Escape" && e.keyCode !== 27) return;
-    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-
-    // Native Settings owns focus, nested dialogs and Escape. Do not bypass
-    // that owner by clicking its close button from a global capture listener.
-    if (document.querySelector(".settings-dialog-backdrop")) return;
+    if (document.querySelector('[data-pi-native-session-menu="true"]')) return;
 
     // 0. 最高优先级：关闭全屏大图预览 / 退出标注编辑 (全屏最高 z-index 模态层最优先响应，保障 MacBook 等环境)
     const zoomDialog = (typeof activeZoomDialog !== "undefined" && activeZoomDialog && activeZoomDialog.open)
@@ -1919,15 +1276,6 @@
       return;
     }
 
-    // 会话批量删除确认弹窗优先响应 Esc 关闭
-    if (batchDeleteModal) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-      closeBatchDeleteModal();
-      return;
-    }
-
     // 处于会话批量管理模式时，按 Esc 退出批量管理模式
     if (isSessionBatchMode && isPluginEnabled("session-batch-actions")) {
       if (typeof e.preventDefault === "function") e.preventDefault();
@@ -1944,6 +1292,26 @@
       if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
       closeAnnotationEditor();
       return;
+    }
+
+    // 1. 最高优先级：退出设置弹窗等模态对话框 (LIFO 顶层优先)
+    const settingsBackdrop = document.querySelector(".settings-dialog-backdrop, [role='dialog'].settings-dialog-backdrop");
+    if (settingsBackdrop) {
+      const closeBtn = settingsBackdrop.querySelector(".settings-dialog-close, button.config-close-button");
+      if (closeBtn) {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        if (typeof e.stopPropagation === "function") e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+        closeBtn.click();
+        return;
+      }
+      if (typeof settingsBackdrop.click === "function") {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        if (typeof e.stopPropagation === "function") e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+        settingsBackdrop.click();
+        return;
+      }
     }
 
     // 2. 次高优先级：关闭自定义右键菜单、引用工具条与耗时/消耗浮层
@@ -2010,10 +1378,10 @@
       const isInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
       const nativeTextarea = document.querySelector?.("textarea.chat-input-textarea");
       const formattedComposer = target?.closest?.(".pi-enh-formatted-composer");
-      const nativeFieldset = nativeTextarea?.closest?.("[data-pi-native-composer-host]");
-      const formattedFieldset = formattedComposer?.closest?.("[data-pi-native-composer-host]");
+      const nativeComposerHost = nativeTextarea?.closest?.("[data-pi-native-composer-host]") || nativeTextarea?.closest?.(".pi-enh-cursor-composer, fieldset");
+      const formattedComposerHost = formattedComposer?.closest?.("[data-pi-native-composer-host]") || formattedComposer?.closest?.(".pi-enh-cursor-composer, fieldset");
       const isMainComposer = target === nativeTextarea || Boolean(
-        formattedComposer && nativeFieldset && formattedFieldset === nativeFieldset
+        formattedComposer && nativeComposerHost && formattedComposerHost === nativeComposerHost
       );
       const isImeEscape = Boolean(
         e.isComposing || e.keyCode === 229 || (typeof isComposingInput !== "undefined" && isComposingInput)
@@ -2033,6 +1401,7 @@
   window.__PI_ENH_HANDLE_GLOBAL_ESCAPE_KEY__ = handleGlobalEscapeKey;
 
   function handleGlobalShortcuts(e) {
+    if (document.querySelector('[data-pi-native-session-menu="true"]')) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "r" || e.key === "R" || e.code === "KeyR")) {
       const sid = getCurrentSessionId();
       if (sid && typeof window.__PI_ENH_RELOAD_CURRENT_SESSION__ === "function") {
@@ -2100,7 +1469,6 @@
             quote: normalizeAnnotationText(item.quote),
             comment: normalizeAnnotationText(item.comment),
             createdAt: Number(item.createdAt) || Date.now(),
-            kind: item.kind === "dom" ? "dom" : "quote",
           }))
           .filter((item) => item.quote);
       }
@@ -2118,26 +1486,20 @@
     return annotationItems.map((item) => ({ ...item }));
   }
 
-  function enabledAnnotations() {
-    if (!isPluginEnabled("quick-quote")) return [];
-    return listAnnotations();
-  }
-
   function notifyAnnotationSubmissionState() {
-    const hasAnnotations = enabledAnnotations().length > 0;
+    const hasAnnotations = isPluginEnabled("quick-quote") && annotationItems.length > 0;
     if (lastAnnotationSubmissionState === hasAnnotations) return;
     lastAnnotationSubmissionState = hasAnnotations;
     window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
   }
 
-  function addAnnotation(quote, comment, options) {
+  function addAnnotation(quote, comment) {
     ensureAnnotationSession();
     const normalizedQuote = normalizeAnnotationText(quote);
     if (!normalizedQuote) return listAnnotations();
     annotationItems.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       quote: normalizedQuote,
-      kind: options?.kind === "dom" ? "dom" : "quote",
       comment: normalizeAnnotationText(comment),
       createdAt: Date.now(),
     });
@@ -2182,12 +1544,12 @@
   }
 
   function annotationLabel() {
-    return `${enabledAnnotations().length} 条注释`;
+    return `${listAnnotations().length} 条注释`;
   }
 
   function serializeAnnotations(body) {
     const normalizedBody = String(body || "").trim();
-    const items = enabledAnnotations();
+    const items = listAnnotations();
     if (!items.length) return normalizedBody;
     const blocks = items.map((item, index) => {
       const quoteLines = item.quote
@@ -2286,14 +1648,95 @@
 
   let annotationBatchSelectChecked = false;
 
+  const ANNOTATION_STYLE_ID = "pi-enh-annotation-composer-style";
+  function ensureAnnotationComposerStyle() {
+    if (typeof document === "undefined" || document.getElementById(ANNOTATION_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = ANNOTATION_STYLE_ID;
+    style.textContent = `
+      .chat-composer-card .pi-enh-annotation-rail,
+      .pi-enh-cursor-composer .pi-enh-annotation-rail,
+      form .pi-enh-annotation-rail {
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 4px 0 6px 0 !important;
+        padding: 0 !important;
+        display: flex !important;
+        flex-direction: row !important;
+        align-items: center !important;
+        gap: 6px !important;
+        flex-shrink: 0 !important;
+        grid-column: 1 / -1 !important;
+      }
+      .chat-composer-card .pi-enh-annotation-badge,
+      .pi-enh-cursor-composer .pi-enh-annotation-badge,
+      form .pi-enh-annotation-badge {
+        margin: 0 !important;
+        display: inline-flex !important;
+        flex-direction: row !important;
+        align-items: center !important;
+        gap: 6px !important;
+        height: 28px !important;
+        min-height: 28px !important;
+        width: auto !important;
+        max-width: fit-content !important;
+        padding: 0 8px 0 10px !important;
+        border-radius: 8px !important;
+        font-size: 12px !important;
+        white-space: nowrap !important;
+        background: color-mix(in srgb, var(--accent, #3b82f6) 12%, var(--bg-panel, #27272a)) !important;
+        border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 35%, transparent) !important;
+        color: var(--text, #f4f4f5) !important;
+        box-sizing: border-box !important;
+        flex-shrink: 0 !important;
+      }
+      .chat-composer-card .pi-enh-annotation-badge-summary,
+      .pi-enh-cursor-composer .pi-enh-annotation-badge-summary,
+      form .pi-enh-annotation-badge-summary {
+        display: inline-flex !important;
+        flex-direction: row !important;
+        align-items: center !important;
+        gap: 6px !important;
+        white-space: nowrap !important;
+        height: 100% !important;
+        padding: 0 !important;
+      }
+      .chat-composer-card .pi-enh-annotation-badge-label,
+      .pi-enh-cursor-composer .pi-enh-annotation-badge-label,
+      form .pi-enh-annotation-badge-label {
+        white-space: nowrap !important;
+        font-size: 12px !important;
+        line-height: 28px !important;
+        display: inline-block !important;
+      }
+      .chat-composer-card .pi-enh-annotation-badge-remove,
+      .pi-enh-cursor-composer .pi-enh-annotation-badge-remove,
+      form .pi-enh-annotation-badge-remove {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        width: 18px !important;
+        height: 18px !important;
+        min-width: 18px !important;
+        border-radius: 50% !important;
+        margin-left: 4px !important;
+        cursor: pointer !important;
+        opacity: 0.8 !important;
+        flex-shrink: 0 !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
   function syncAnnotationComposer() {
     notifyAnnotationSubmissionState();
     if (!isPluginEnabled("quick-quote")) {
       removeAnnotationUi();
       return;
     }
+    ensureAnnotationComposerStyle();
     const textarea = getComposerTextarea();
-    const items = enabledAnnotations();
+    const items = listAnnotations();
     if (!textarea || !items.length) {
       closeAnnotationList();
       if (annotationBadge) {
@@ -2313,23 +1756,17 @@
       annotationBatchSelectChecked = false;
       return;
     }
-    const nativeHost = textarea.closest?.('[data-pi-native-composer-host]');
-    const nativeSlot = nativeHost?.querySelector?.('[data-pi-native-annotation-host]') || null;
-    const composerCard = nativeHost?.querySelector?.('.chat-composer-card') ||
-                         (nativeHost ? textarea.closest?.('.chat-composer-card') : null) ||
-                         textarea.closest?.('.pi-enh-cursor-composer');
-    const composerHost = composerCard?.parentElement || nativeHost;
-    const targetHost = nativeHost ? nativeSlot : composerHost;
+    const composerCard = textarea.closest?.('.chat-composer-card') ||
+                         textarea.closest?.('fieldset > div[style*="max-width"]') ||
+                         textarea.closest?.('.pi-enh-cursor-composer') ||
+                         textarea.closest?.('fieldset') ||
+                         textarea.closest?.('form');
+    const composerHost = composerCard?.parentElement || textarea.parentElement?.parentElement || textarea.parentElement;
 
-    if (!targetHost) {
-      if (annotationRail && annotationRail.parentElement) {
-        try { annotationRail.remove(); } catch {}
-      }
-      return;
-    }
-
-    if (!annotationRail || !annotationRail.isConnected || annotationRail.parentElement !== targetHost) {
-      if (annotationRail && annotationRail.parentElement && annotationRail.parentElement !== targetHost) {
+    // 核心调整：根据用户要求，引用注释胶囊必须置于输入框卡片 (composerCard) 内部的最顶端，类似于图片添加一样的方式
+    const targetParent = composerCard || composerHost;
+    if (!annotationRail || !annotationRail.isConnected || annotationRail.parentElement !== targetParent) {
+      if (annotationRail && annotationRail.parentElement && annotationRail.parentElement !== targetParent) {
         try { annotationRail.remove(); } catch {}
       }
       if (!annotationRail || !annotationRail.isConnected) {
@@ -2338,20 +1775,18 @@
         annotationRail.setAttribute("role", "region");
         annotationRail.setAttribute("aria-label", "引用注释栏");
       }
-      if (nativeSlot) {
-        nativeSlot.appendChild(annotationRail);
-      } else if (composerCard && composerCard.parentElement) {
-        // 不要每次强制rail紧挨card，优先在queuePanel前插入或card前插入，避免与queuePanel互相移动DOM死循环
-        const queuePanel = composerCard.parentElement.querySelector?.(".pi-enh-queue-panel");
-        const insertTarget = (queuePanel && queuePanel.parentElement === composerCard.parentElement) ? queuePanel : composerCard;
-        composerCard.parentElement.insertBefore(annotationRail, insertTarget);
+      if (composerCard) {
+        const firstChild = composerCard.firstElementChild;
+        if (firstChild && firstChild !== annotationRail) {
+          composerCard.insertBefore(annotationRail, firstChild);
+        } else if (!firstChild && annotationRail.parentElement !== composerCard) {
+          composerCard.appendChild(annotationRail);
+        }
       } else if (composerHost) {
         composerHost.insertBefore(annotationRail, textarea.parentElement || textarea);
       }
     }
-    if (nativeSlot && annotationRail) {
-      annotationRail.style.maxWidth = "";
-    } else if (composerCard?.style?.maxWidth && annotationRail) {
+    if (composerCard?.style?.maxWidth && annotationRail) {
       annotationRail.style.maxWidth = composerCard.style.maxWidth;
     }
 
@@ -2910,7 +2345,7 @@
   function resizeAnnotationComment(textarea) {
     if (!textarea) return;
     textarea.style.height = "auto";
-    const height = Math.max(30, Math.min(220, textarea.scrollHeight || 30));
+    const height = Math.max(38, Math.min(220, textarea.scrollHeight || 38));
     textarea.style.height = `${height}px`;
     textarea.style.overflowY = (textarea.scrollHeight || 0) > 220 ? "auto" : "hidden";
   }
@@ -3047,7 +2482,7 @@
 
   function openAnnotationList() {
     if (annotationList) return;
-    const items = enabledAnnotations();
+    const items = listAnnotations();
     if (!items.length) return;
     const panel = document.createElement("section");
     panel.className = "pi-enh-annotation-list";
@@ -3089,7 +2524,7 @@
         cancelAnnotationListClose();
         removeAnnotation(item.id);
         syncAnnotationComposer();
-        const remaining = enabledAnnotations();
+        const remaining = listAnnotations();
         if (!remaining.length) {
           closeAnnotationList();
           return;
@@ -3147,7 +2582,8 @@
   }
 
   function prepareNativeComposerSubmission(kind, body) {
-    const snapshot = enabledAnnotations();
+    if (!isPluginEnabled("quick-quote")) return null;
+    const snapshot = listAnnotations();
     if (!snapshot.length) return null;
     const sessionId = getAnnotationSessionId();
     return {
@@ -3250,9 +2686,11 @@
   // ==========================================
   // Pure state model: transport, DOM and storage never decide whether a request closed.
   function createProjectStatusModel() {
-    let catalog = new Map(), entries = new Map(), epoch = null, activeSource = null, catalogReady = false;
-    let sync = { state: "connecting", at: 0 }, unread = new Set();
-    const acknowledged = new Map(), streams = new Map();
+    let catalog = new Map(), entries = new Map(), epoch = null, revision = -1;
+    let sync = { state: "connecting", at: 0 }, unread = new Set(), activeEngine = "pi";
+    let acknowledged = new Set();
+    const streams = new Map();
+    const failureKey = (id, item) => item?.runId ? JSON.stringify([id, item.runId]) : null;
     let completedRead = new Set();
     const completionKey = (id, item) => JSON.stringify([id, item.runId]);
     const isCompletedRead = (id, item) => {
@@ -3274,73 +2712,79 @@
     const titleOf = session => String(session?.name || "").trim()
       || String(session?.firstMessage || "").trim().split(/\r?\n/, 1)[0].slice(0, 50)
       || String(session?.id || "").slice(0, 12) || "未命名会话";
-    const key = value => String(value || "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-    const empty = id => ({ id, status: "idle", execution: "idle", pendingRequests: [], runId: "", toolNames: [], observedAt: 0 });
-    const buildEntry = id => {
-      // Browser storage is metadata/read history, never a runtime receipt.
-      const item = entries.get(id) || empty(id);
-      const session = catalog.get(id) || {};
-      return { ...item, projectKey: key(session.projectKey || session.projectRoot || session.cwd || item.projectKey),
-        title: titleOf({ ...session, id, title: item.title }), cwd: session.cwd || item.cwd || "",
-        unread: item.status === "completed" && !!item.runId && !isCompletedRead(id, item) };
+    const key = value => {
+      const raw = String(value || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+      const prefix = raw.startsWith("codex:") ? "codex:" : "", body = prefix ? raw.slice(prefix.length) : raw;
+      return prefix + (/^[a-z]:\//i.test(body) || body.startsWith("//") ? body.toLowerCase() : body);
     };
-    const list = () => [...(catalogReady ? catalog.keys() : entries.keys())].map(buildEntry);
-    const entry = id => (catalogReady ? catalog.has(id) : entries.has(id))
-      ? buildEntry(id)
-      : empty(id);
+    const empty = id => ({ id, status: sync.state === "live" ? "idle" : "unknown", execution: sync.state === "live" ? "idle" : "unknown", pendingRequests: [], runId: "", toolNames: [], observedAt: 0 });
+    const buildEntry = id => {
+      // Persisted or last-known states are never evidence of a current run.
+      const sameEngine = (id.startsWith("codex:") ? "codex" : "pi") === activeEngine;
+      const item = !sameEngine ? { ...empty(id), status: "unknown", execution: "unknown" } : sync.state === "live" ? (entries.get(id) || empty(id)) : empty(id);
+      const session = catalog.get(id) || {};
+      return { ...item, syncState: sameEngine ? sync.state : "unavailable", projectKey: key(session.projectKey || session.projectRoot || session.cwd || item.projectKey),
+        title: titleOf({ ...session, id, title: item.title }), cwd: session.cwd || item.cwd || "",
+        unread: item.status === "completed" && !!item.runId && !isCompletedRead(id, item),
+        unseenError: item.status === "interrupted" && !acknowledged.has(failureKey(id, item)) };
+    };
+    const list = () => [...catalog.keys()].map(buildEntry);
+    const entry = id => (entries.has(id) || catalog.has(id)) ? buildEntry(id) : empty(id);
     // Native unread flags are session-level activity hints, not evidence of a
     // new assistant answer. Ended rounds remain factual row labels only.
     const items = (projectKey, status = null, others = false) => list().filter(entry =>
       (projectKey === null || (others ? entry.projectKey !== key(projectKey) : entry.projectKey === key(projectKey)))
       && (!status || entry.status === status) && entry.status !== "completed"
-      && !(entry.status === "interrupted" && acknowledged.get(entry.id) === entry.runId));
-    const apply = (payload, now, source = "default") => {
+      && !(entry.status === "interrupted" && !entry.unseenError));
+    const apply = (payload, now, engine = "pi") => {
+      if (engine !== "pi" && engine !== "codex") return { accepted: false, newRequests: [] };
+      const old = streams.get(engine) || { entries: new Map(), epoch: null, revision: -1, retiredEpochs: new Set(), sync: { state: "connecting", at: 0 } };
       const interactions = payload?.interactionState, stamp = payload?.statusSnapshot;
-      const reject = state => { sync = { ...sync, state }; return { accepted: false, newRequests: [] }; };
+      const reject = state => {
+        old.sync = { ...old.sync, state }; streams.set(engine, old);
+        if (engine === activeEngine) sync = old.sync;
+        return { accepted: false, newRequests: [] };
+      };
       if (interactions?.version !== 1 || stamp?.version !== 1) return reject("unsupported");
       if (!Array.isArray(interactions.sessions) || !Array.isArray(stamp.executions) || !Array.isArray(payload.runningSessionIds)
         || payload.runningSessionIds.some(id => typeof id !== "string") || !stamp.epoch || typeof stamp.epoch !== "string"
         || !Number.isSafeInteger(stamp.revision) || stamp.revision < 0) return reject("unavailable");
-      // Pi and Codex have independent server epochs. Visiting another engine
-      // must not retire this engine's live epoch or erase its stale-read guard.
-      const stream = streams.get(source);
-      if (stream?.retiredEpochs.has(stamp.epoch) || stream?.epoch === stamp.epoch && stamp.revision < stream.revision) return { accepted: false, newRequests: [] };
+      if (old.retiredEpochs.has(stamp.epoch) || old.epoch === stamp.epoch && stamp.revision < old.revision) return { accepted: false, newRequests: [] };
+      const sameEngine = id => (id.startsWith("codex:") ? "codex" : "pi") === engine;
+      const running = new Set(payload.runningSessionIds);
+      if (running.size !== payload.runningSessionIds.length || [...running].some(id => !sameEngine(id))) return reject("unavailable");
       const next = new Map(), seen = new Set(), newRequests = [];
       for (const item of stamp.executions) {
-        if (!item || typeof item.sessionId !== "string" || !item.sessionId || next.has(item.sessionId)
-          || !["running", "idle", "ended", "failed", "stopped"].includes(item.state)
+        if (!item || typeof item.sessionId !== "string" || !item.sessionId || !sameEngine(item.sessionId) || next.has(item.sessionId)
+          || !["running", "idle", "ended", "failed", "stopped", "unknown"].includes(item.state)
           || (item.toolNames !== undefined && (!Array.isArray(item.toolNames) || item.toolNames.some(name => typeof name !== "string")))) return reject("unavailable");
+        if ((item.state === "running") !== running.has(item.sessionId)) return reject("unavailable");
         const status = { ended: "completed", failed: "interrupted" }[item.state] || item.state;
-        next.set(item.sessionId, { ...empty(item.sessionId), status, execution: item.state, runId: String(item.runId || ""), toolNames: item.toolNames || [] });
+        // A malformed failure ID cannot authorize a click even if it stringifies to a real run ID.
+        const runId = item.state === "failed" && typeof item.runId !== "string" ? "" : String(item.runId || "");
+        next.set(item.sessionId, { ...empty(item.sessionId), status, execution: item.state, runId, toolNames: item.toolNames || [] });
       }
-      // The runtime set is authoritative even if an old server ledger misses an end event.
-      const running = new Set(payload.runningSessionIds);
-      for (const item of next.values()) {
-        if (running.has(item.id)) { item.status = item.execution = "running"; }
-        else if (item.execution === "running") { item.status = item.execution = "idle"; }
-      }
-      for (const id of running) if (!next.has(id)) next.set(id, { ...empty(id), status: "running", execution: "running" });
+      if ([...running].some(id => !next.has(id))) return reject("unavailable");
       for (const item of interactions.sessions) {
-        if (!item || typeof item.sessionId !== "string" || !item.sessionId || seen.has(item.sessionId) || !Array.isArray(item.pendingRequests)) return reject("unavailable");
+        if (!item || typeof item.sessionId !== "string" || !item.sessionId || !sameEngine(item.sessionId) || seen.has(item.sessionId) || !Array.isArray(item.pendingRequests)) return reject("unavailable");
         seen.add(item.sessionId);
-        const ids = new Set(), previous = activeSource === source && epoch === stamp.epoch ? entries.get(item.sessionId) : null;
+        const ids = new Set(), previous = old.epoch === stamp.epoch ? old.entries.get(item.sessionId) : null;
         for (const request of item.pendingRequests) {
           if (!request || typeof request.id !== "string" || !request.id || ids.has(request.id)
             || !["select", "confirm", "input", "editor", "custom"].includes(request.method)) return reject("unavailable");
           ids.add(request.id);
           if (!previous?.pendingRequests.some(old => old.id === request.id)) newRequests.push({ sessionId: item.sessionId, id: request.id, epoch: stamp.epoch });
         }
-        const entry = next.get(item.sessionId) || empty(item.sessionId);
+        const entry = next.get(item.sessionId) || { ...empty(item.sessionId), status: "idle", execution: "idle" };
         entry.pendingRequests = item.pendingRequests.map(request => ({ id: request.id, method: request.method }));
         if (ids.size) { entry.status = "attention"; entry.observedAt = previous?.observedAt || now; }
         next.set(item.sessionId, entry);
       }
       // Commit only after the entire snapshot validates; no partial DOM transitions.
-      const retiredEpochs = stream?.retiredEpochs || new Set();
-      if (stream && stream.epoch !== stamp.epoch) retiredEpochs.add(stream.epoch);
-      streams.set(source, { epoch: stamp.epoch, revision: stamp.revision, retiredEpochs });
-      entries = next; epoch = stamp.epoch; activeSource = source;
-      sync = { state: "live", at: now };
+      if (old.epoch && old.epoch !== stamp.epoch) old.retiredEpochs.add(old.epoch);
+      old.entries = next; old.epoch = stamp.epoch; old.revision = stamp.revision; old.sync = { state: "live", at: now };
+      streams.set(engine, old); activeEngine = engine;
+      entries = old.entries; epoch = old.epoch; revision = old.revision; sync = old.sync;
       return { accepted: true, newRequests };
     };
     const markAttention = (id, pendingRequests = []) => {
@@ -3365,7 +2809,7 @@
       }
     };
     return {
-      apply, list, items, titleOf, markAttention, clearAttention, setCatalog: sessions => { catalogReady = true; catalog = new Map(sessions.filter(s => s?.id).map(s => [s.id, s])); },
+      apply, list, items, titleOf, markAttention, clearAttention, setCatalog: sessions => { catalog = new Map(sessions.filter(s => s?.id).map(s => [s.id, s])); },
       entry,
       setUnread: ids => { unread = new Set(ids); }, // Native activity is not completion-read evidence.
       setCompletedRead: keys => {
@@ -3408,8 +2852,19 @@
           } catch (e) {}
         }
       },
-      acknowledge: id => { acknowledged.set(id, (entries.get(id) || empty(id)).runId); },
-      unavailable: state => { sync = { ...sync, state }; }, health: () => ({ ...sync }),
+      setAcknowledged: tokens => { acknowledged = new Set((tokens || []).filter(token => typeof token === "string")); },
+      acknowledge: id => {
+        const item = entry(id);
+        if (sync.state !== "live" || item.status !== "interrupted") return null;
+        const token = failureKey(id, item);
+        if (!token || acknowledged.has(token)) return null;
+        acknowledged.add(token);
+        return token;
+      },
+      unavailable: state => {
+        sync = { ...sync, state };
+        const current = streams.get(activeEngine); if (current) current.sync = sync;
+      }, health: () => ({ ...sync }),
       summary(projectKey) {
         const counts = { attention: 0, interrupted: 0, running: 0, completed: 0, status: null };
         for (const entry of items(projectKey)) {
@@ -3522,12 +2977,8 @@
   // END APPROVAL SOUND
 
   let approvalSound = null, approvalSoundNotifier = null;
-  let projectStatusLastLegacyResponseAt = 0;
   function isProjectStatusHealthy() {
-    if (projectStatusDisposed) return false;
-    const health = projectStatusModel?.health?.();
-    if (!health) return false;
-    return health.state === "live" && Date.now() - health.at < 12000;
+    return !projectStatusDisposed && projectStatusModel?.health?.().state === "live";
   }
   function readNoticeSeen(key) { try { const value = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(value) ? value : []; } catch { return []; } }
   function writeNoticeSeen(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }
@@ -3563,7 +3014,7 @@
   let isApprovalSoundUnlocked = false;
   async function unlockApprovalSound(preview = false) {
     if (isApprovalSoundUnlocked && !preview) return;
-    if (!approvalSoundEnabled()) { if (preview) showToast("请开启审批提示音，并检查 Agent Web Plus 声音总开关"); return; }
+    if (!approvalSoundEnabled()) { if (preview) showToast("请开启审批提示音，并检查 Pi Web 声音总开关"); return; }
     const sound = getApprovalSound();
     if (sound.ready() && !preview) {
       isApprovalSoundUnlocked = true;
@@ -3586,11 +3037,6 @@
   }, { passive: true });
   addManagedListener(document, "click", event => { if (event.target?.closest?.("[data-attention-sound-preview]")) void unlockApprovalSound(true); });
   activeCleanups.push(disposeApprovalSound);
-
-  function renderAttentionNotices() {
-    // Keep the cleanup hook for existing call sites, but do not recreate the removed in-page card.
-    document.querySelector(".pi-enh-attention-notice")?.remove();
-  }
 
   let desktopAttentionNotifier = null;
   function canSendDesktopAttention() {
@@ -3655,12 +3101,12 @@
           try {
             const registration = await navigator.serviceWorker.getRegistration();
             if (registration) {
-              await registration.showNotification("Agent Web Plus · 待你处理", options);
+              await registration.showNotification("Pi Web · 待你处理", options);
               return () => { void registration.getNotifications({tag:payload.tag}).then(items => items.forEach(item => item.close())).catch(() => {}); };
             }
           } catch { /* Same fallback as native browser-notifications.ts. */ }
         }
-        const notification = new Notification("Agent Web Plus · 待你处理", options);
+        const notification = new Notification("Pi Web · 待你处理", options);
         notification.onclick = () => { notification.close(); window.focus(); openProjectStatusSession(payload.sessionId); };
         return () => { notification.onclick = null; notification.close(); };
       },
@@ -3680,21 +3126,8 @@
   // execution outcome. Keep it outside the authoritative cross-tab model.
   const localSessionLoadErrors = new Map();
   const PROJECT_STATUS_STORAGE_KEY_V1 = "pi-enh-project-status-v1";
-  const PROJECT_STATUS_META = {
-    attention: { color: "#f59e0b", label: "待你处理", title: "待处理" },
-    interrupted: { color: "#f87171", label: "异常停止", title: "任务中断" },
-    "load-error": { color: "#f87171", label: "加载异常", title: "任务中断" },
-    completed: { color: "#4ade80", label: "本轮结束", title: "本轮结束" },
-    running: { color: "#60a5fa", label: "运行中", title: "运行" },
-    stopped: { color: "#a1a1aa", label: "已停止", title: "已停止" },
-    idle: { color: "#a1a1aa", label: "空闲", title: "空闲" },
-  };
   projectStatusState = readProjectStatusState();
   projectStatusCatalog = new Map();
-  let projectStatusIntervalId = null;
-  let projectTabStatusSnapshot = null;
-  let projectInteractionInterval = null;
-  let projectInteractionController = null;
   let projectInteractionGeneration = 0;
   projectStatusDisposed = false;
 
@@ -3703,26 +3136,26 @@
       const raw = localStorage.getItem(PROJECT_STATUS_STORAGE_KEY_V1);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && parsed.sessions) {
-          // Preserve metadata only. Pending/running/error facts must be read live.
-          parsed.sessions = Object.fromEntries(Object.entries(parsed.sessions).map(([id, entry]) =>
-            [id, { id, title: entry?.title || "", cwd: entry?.cwd || "", projectKey: entry?.projectKey || "", status: "idle", pendingRequests: [] }]));
-          return parsed;
-        }
+        if (parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object") return parsed;
       }
     } catch (e) {}
     return { sessions: {} };
   }
 
   function persistProjectStatusState() {
+    const previous = projectStatusState.sessions || {};
     const listEntries = projectStatusModel.list().map(entry => {
+      // Unknown is a presentation state, not permission to erase the last
+      // observed pending request or persisted metadata.
+      if (entry.status === "unknown" && previous[entry.id]) return [entry.id, previous[entry.id]];
       const status = (entry.status === "completed" && !entry.unread) ? "idle" : entry.status;
       return [entry.id, { ...entry, status }];
     });
-    const previous = projectStatusState.sessions || {};
     const nextSessions = Object.fromEntries(listEntries);
     for (const [id, prev] of Object.entries(previous)) {
-      if (nextSessions[id]) {
+      if (!nextSessions[id]) {
+        nextSessions[id] = prev;
+      } else {
         nextSessions[id].title = nextSessions[id].title || prev.title;
         nextSessions[id].cwd = nextSessions[id].cwd || prev.cwd;
         nextSessions[id].projectKey = nextSessions[id].projectKey || prev.projectKey;
@@ -3765,19 +3198,12 @@
       syncApprovalSound();
       syncDesktopAttention();
     }
-    if (options.broadcast !== false && typeof projectStatusChannel?.postMessage === "function") {
-      try {
-        projectStatusChannel.postMessage({ type: "attention", sessionId, pendingRequests });
-      } catch (e) {}
-    }
   }
 
   function normalizeProjectStatusKey(value) {
-    return String(value || "")
-      .trim()
-      .replace(/\//g, "\\")
-      .replace(/[\\\\]+$/, "")
-      .toLowerCase();
+    const raw = String(value || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const prefix = raw.startsWith("codex:") ? "codex:" : "", body = prefix ? raw.slice(prefix.length) : raw;
+    return prefix + (/^[a-z]:\//i.test(body) || body.startsWith("//") ? body.toLowerCase() : body);
   }
 
   function getSessionProjectStatusKey(session) {
@@ -3872,9 +3298,50 @@
     return null;
   }
 
+  function isSessionCurrentlyExecuting(id) {
+    if (!id) return false;
+
+    // 1. 服务端权威快照优先：若服务端明确告知运行中列表且不包含该会话，直接返回 false！
+    try {
+      if (typeof projectStatusLastPayload?.runningSessionIds === "object" && Array.isArray(projectStatusLastPayload.runningSessionIds)) {
+        if (!projectStatusLastPayload.runningSessionIds.includes(id)) {
+          return false;
+        }
+      }
+    } catch (_) {}
+
+    // 2. 检查 projectStatusModel 中记录的真实状态
+    try {
+      if (typeof projectStatusModel?.isSessionRunning === "function") {
+        return Boolean(projectStatusModel.isSessionRunning(id));
+      }
+      if (typeof projectStatusLastPayload?.runningSessionIds === "object" && Array.isArray(projectStatusLastPayload.runningSessionIds)) {
+        return projectStatusLastPayload.runningSessionIds.includes(id);
+      }
+    } catch (_) {}
+
+    // 3. 当前活跃会话的前台实时兜底：必须同时具备活跃停止按钮或等待模型中，严禁仅凭静态耗时徽章误判！
+    try {
+      const activeId = typeof getActiveSessionCleanId === "function" ? getActiveSessionCleanId() : null;
+      if (activeId === id) {
+        const stopBtn = document.querySelector('button[aria-label*="停止"], button[title*="停止"], .chat-stop-button');
+        const isStopBtnActive = Boolean(stopBtn && !stopBtn.disabled && (stopBtn.offsetWidth > 0 || stopBtn.offsetHeight > 0));
+        const hasWaitingModel = Boolean(document.querySelector('.chat-content')?.textContent?.includes("正在等待模型"));
+        if (isStopBtnActive || hasWaitingModel) {
+          return true;
+        }
+      }
+    } catch (_) {}
+
+    return false;
+  }
+
   function getEffectiveProjectStatusEntry(id) {
     const entry = projectStatusModel.entry(id);
-    if (!isProjectStatusHealthy()) return { ...entry, status: "unknown", pendingRequests: [], unread: false };
+    // A stale persisted/cache state cannot turn an unavailable service into an
+    // active spinner, an idle task, or an acknowledged completion.
+    if (projectStatusModel.health().state !== "live" || entry.status === "unknown" || entry.status === "attention") return entry;
+    if (isSessionCurrentlyExecuting(id)) return { ...entry, status: "running" };
     if (localSessionLoadErrors.has(id) && entry.status === "idle") {
       return { ...entry, status: "load-error", loadError: localSessionLoadErrors.get(id) };
     }
@@ -3891,17 +3358,6 @@
     });
   }
 
-  function getEffectiveProjectStatusSummary(projectKey) {
-    const counts = { attention: 0, interrupted: 0, running: 0, completed: 0, status: null };
-    for (const entry of getEffectiveProjectStatusItems(projectKey)) {
-      const status = entry.status === "load-error" ? "interrupted" : entry.status;
-      if (Object.hasOwn(counts, status)) counts[status]++;
-    }
-    counts.status = ["attention", "interrupted", "running"].find(status => counts[status]) || null;
-    return counts;
-  }
-
-  function getProjectStatus(key) { return getEffectiveProjectStatusSummary(key).status; }
 
   function findNativeSessionLoadError() {
     return Array.from(document.querySelectorAll("main .text-red-400")).find(node => {
@@ -3922,173 +3378,6 @@
     }
   }
 
-  function findSessionForStatusRow(row) {
-    const sessionId = row.getAttribute("data-pi-enh-session-id");
-    if (sessionId) {
-      const session = projectStatusCatalog.get(sessionId);
-      if (session) return session;
-      const stored = projectStatusState.sessions[sessionId];
-      if (stored) return { id: sessionId, ...stored };
-    }
-    const titleNodes = row.querySelectorAll("[title]");
-    const titles = Array.from(titleNodes).map((node) => String(node.getAttribute("title") || "").trim()).filter(Boolean);
-    for (const session of projectStatusCatalog.values()) {
-      const candidates = [session.name, session.firstMessage, session.id].map((value) => String(value || "").trim()).filter(Boolean);
-      if (candidates.some((candidate) => titles.includes(candidate))) return session;
-    }
-    for (const [id, entry] of Object.entries(projectStatusState.sessions)) {
-      if (entry?.title && titles.includes(String(entry.title).trim())) return { id, ...entry };
-    }
-    return null;
-  }
-
-  function getSessionStatusRows() {
-    const explicitRows = Array.from(document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]"));
-    if (explicitRows.length > 0) return explicitRows;
-    const sidebar = (typeof document !== "undefined" && (document.querySelector(".sessions-sidebar, aside, [data-session-list], nav") || document)) || null;
-    if (!sidebar) return [];
-    const fastRows = sidebar.querySelectorAll('div[style*="54px"]');
-    if (fastRows && fastRows.length > 0) {
-      return Array.from(fastRows).filter((element) => element.querySelectorAll("[title]").length > 0);
-    }
-    const divs = sidebar.querySelectorAll("div");
-    return Array.from(divs).filter((element) => {
-      if (element.style?.height !== "54px") return false;
-      return element.querySelectorAll("[title]").length > 0;
-    });
-  }
-
-  function restoreStatusRow(row) {
-    row.removeAttribute("data-pi-enh-completed-unread");
-    row.classList.remove("pi-enh-session-needs-attention");
-    row.removeAttribute("data-pi-enh-project-status");
-    const originalBackground = row.getAttribute("data-pi-enh-original-background");
-    const originalBorderLeft = row.getAttribute("data-pi-enh-original-border-left");
-    if (originalBackground !== null) row.style.background = originalBackground;
-    if (originalBorderLeft !== null) row.style.borderLeft = originalBorderLeft;
-    row.removeAttribute("data-pi-enh-original-background");
-    row.removeAttribute("data-pi-enh-original-border-left");
-  }
-
-  function decorateProjectStatusRows() {
-    const rows = getSessionStatusRows();
-    for (const row of rows) {
-      if (row.hasAttribute("data-pi-native-project-status")) continue;
-      const session = findSessionForStatusRow(row);
-      const entry = session ? getEffectiveProjectStatusEntry(session.id) : null;
-      const status = entry?.status || null;
-      if (!status || status === "idle") { restoreStatusRow(row); continue; }
-      // 完成态保留内部未读/业务状态，不再插入挤占标题的文字标签，无论未读已读均恢复普通行
-      if (status === "completed") { restoreStatusRow(row); continue; }
-      if (row.getAttribute("data-pi-enh-project-status") !== status) {
-        restoreStatusRow(row);
-        row.setAttribute("data-pi-enh-project-status", status);
-        if (status === "attention") row.classList.add("pi-enh-session-needs-attention");
-      }
-      const unreadValue = status === "completed" ? String(entry.unread) : null;
-      if (unreadValue !== null && row.getAttribute("data-pi-enh-completed-unread") !== unreadValue) row.setAttribute("data-pi-enh-completed-unread", unreadValue);
-      else if (unreadValue === null && row.hasAttribute("data-pi-enh-completed-unread")) row.removeAttribute("data-pi-enh-completed-unread");
-
-    }
-  }
-
-  function restoreProjectStatusDot(dot) {
-    const created = dot.getAttribute("data-pi-enh-project-status-created") === "true";
-    if (created) {
-      dot.remove();
-      return;
-    }
-    const originalBackground = dot.getAttribute("data-pi-enh-original-background");
-    const originalTitle = dot.getAttribute("data-pi-enh-original-title");
-    const originalAriaLabel = dot.getAttribute("data-pi-enh-original-aria-label");
-    if (originalBackground !== null) dot.style.background = originalBackground;
-    if (originalTitle !== null) dot.setAttribute("title", originalTitle);
-    if (originalAriaLabel !== null) dot.setAttribute("aria-label", originalAriaLabel);
-    dot.removeAttribute("data-pi-enh-project-status");
-    dot.removeAttribute("data-pi-enh-project-status-dot");
-    dot.removeAttribute("data-pi-enh-project-status-created");
-    dot.removeAttribute("data-pi-enh-original-background");
-    dot.removeAttribute("data-pi-enh-original-title");
-    dot.removeAttribute("data-pi-enh-original-aria-label");
-    dot.classList.remove("pi-enh-project-status-dot");
-  }
-
-  function syncProjectStatusDot(projectButton, status) {
-    if (!projectButton || projectButton.hasAttribute("data-pi-native-project-status")) return;
-    let dot = projectButton.querySelector("[data-pi-enh-project-status-dot]");
-    if (!dot) {
-      dot = projectButton.querySelector("[title]");
-      if (!dot || dot === projectButton || !/有新活动|new activity/i.test(dot.getAttribute("title") || "")) dot = null;
-    }
-    if (!status) {
-      if (dot?.hasAttribute("data-pi-enh-project-status")) restoreProjectStatusDot(dot);
-      return;
-    }
-    if (!dot) {
-      dot = document.createElement("span");
-      dot.setAttribute("data-pi-enh-project-status-created", "true");
-      projectButton.appendChild(dot);
-    } else if (!dot.hasAttribute("data-pi-enh-project-status")) {
-      dot.setAttribute("data-pi-enh-original-background", dot.style.background || "");
-      dot.setAttribute("data-pi-enh-original-title", dot.getAttribute("title") || "");
-      dot.setAttribute("data-pi-enh-original-aria-label", dot.getAttribute("aria-label") || "");
-    }
-    const meta = PROJECT_STATUS_META[status];
-    dot.classList.add("pi-enh-project-status-dot");
-    dot.setAttribute("data-pi-enh-project-status-dot", "true");
-    dot.setAttribute("data-pi-enh-project-status", status);
-    dot.setAttribute("title", meta.title);
-    dot.setAttribute("aria-label", meta.title);
-    dot.style.background = meta.color;
-  }
-
-  function cleanSessionTitleBase(title) {
-    if (!title) return "";
-    let clean = String(title)
-      .replace(/^\(⏱️.*?\)\s*/, "")
-      .replace(/^⏱️\s+[\d.]+s\s+·\s+/, "")
-      .replace(/^✅\s*\(.*?\)\s*/, "")
-      .replace(/^(?:🔵|🟠【等待答复】|⚠️\s*需要确认|🟠\s*需要确认|🔴\s*任务中断|🟢\s*已完成待验收|🟢\s*已完成)\s*(?:·\s*)?/, "")
-      .replace(/\s+·\s+(?:🟠【等待答复】|⚠️\s*需要确认|🟠\s*需要确认|🔴\s*任务中断|🟢\s*已完成待验收|🟢\s*已完成|🔵\s*运行中|🔵)\s*$/, "")
-      .replace(/\s*[-·|_]\s*(?:π\+\s*)?\bPi\s*Web\b(?:\s+Plus\b|\s*\+)?/gi, "")
-      .replace(/(?:π\+\s*)?\bPi\s*Web\b(?:\s+Plus\b|\s*\+)?\s*[-·|_]\s*/gi, "")
-      .replace(/(?:π\+\s*)?\bPi\s*Web\b(?:\s+Plus\b|\s*\+)?/gi, "")
-      .replace(/\s*[-·|_]\s*$/, "")
-      .trim();
-    return clean || "work";
-  }
-
-  function stripProjectStatusTitleSuffix(title) {
-    return cleanSessionTitleBase(title);
-  }
-
-  function getCurrentProjectTabStatusSnapshot() {
-    const projectKey = getCurrentProjectStatusKey();
-    const counts = { running: 0, attention: 0 };
-    const healthy = isProjectStatusHealthy();
-    if (healthy && projectKey) {
-      const target = normalizeProjectStatusKey(projectKey);
-      for (const entry of projectStatusModel.list()) {
-        if (entry.projectKey !== target) continue;
-        if (entry.status === "attention" && entry.pendingRequests.length) counts.attention++;
-        else if (entry.status === "running") counts.running++;
-      }
-    }
-    return { projectKey: normalizeProjectStatusKey(projectKey), ...counts,
-      count: counts.running + counts.attention, hasAttention: counts.attention > 0, healthy };
-  }
-
-  function syncProjectTabStatusSnapshot(force = false) {
-    const currentProjectKey = normalizeProjectStatusKey(getCurrentProjectStatusKey());
-    if (!force && projectTabStatusSnapshot?.projectKey === currentProjectKey) return projectTabStatusSnapshot;
-    projectTabStatusSnapshot = projectStatusDisposed || !isPluginEnabled("project-status-indicator")
-      ? { projectKey: currentProjectKey, count: 0, hasAttention: false }
-      : getCurrentProjectTabStatusSnapshot();
-    window.__PI_WEB_PROJECT_TAB_STATUS__ = projectTabStatusSnapshot;
-    window.dispatchEvent(new Event("pi-web-project-tab-status-change"));
-    return projectTabStatusSnapshot;
-  }
-
   function hasActiveAskUserOnScreen() {
     // Visibility is a read-only hint; pending/closed request state stays server-owned.
     const picker = document.querySelector('[data-ask-user-picker]');
@@ -4103,116 +3392,63 @@
     return false;
   }
 
-  function hasAnyAttentionSession() {
-    if (typeof projectStatusState === "undefined" || !projectStatusState?.sessions) return false;
-    for (const entry of Object.values(projectStatusState.sessions)) {
-      if (entry?.status === "attention" && entry.pendingRequests && entry.pendingRequests.length > 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function getCurrentEffectiveStatus(key = null) {
-    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator") || !isProjectStatusHealthy()) return null;
-    return getProjectStatusForSummary(key || getCurrentProjectStatusKey());
-  }
-
-  function formatProjectTabTitle(base, snapshot) {
-    const cleanBase = cleanSessionTitleBase(base);
-    // Unknown transport health has no task count. Keep diagnostics in the workspace
-    // indicator instead of an unexplained question mark in the browser tab.
-    if (!snapshot.healthy) return cleanBase;
-    const parts = [];
-    if (snapshot.running) parts.push(`🔵${snapshot.running}`);
-    if (snapshot.attention) parts.push(`🟡${snapshot.attention}`);
-    return parts.length ? `${cleanBase} ${parts.join(" ")}` : cleanBase;
-  }
-
-  function composeProjectWindowTitle(base) {
-    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) {
-      return window.__PI_WEB_NATIVE_TITLE_BASE__ || base || "Agent Web Plus";
+    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return null;
+    if (hasActiveAskUserOnScreen() || isCurrentSessionInAttention()) {
+      return "attention";
     }
-    const snapshot = syncProjectTabStatusSnapshot(false);
-    return formatProjectTabTitle(base, snapshot);
+    const projectKey = key || getCurrentProjectStatusKey();
+    let status = projectKey ? getProjectStatusForSummary(projectKey) : null;
+    if (!status && typeof isLiveRunning === "function" && isLiveRunning()) {
+      status = "running";
+    }
+    return status;
   }
-  window.__PI_ENH_COMPOSE_WINDOW_TITLE__ = composeProjectWindowTitle;
+
   window.__PI_ENH_CLEAR_SESSION_ATTENTION__ = clearSessionAttention;
   window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__ = markLocalActiveSessionAttention;
   window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__ = getEffectiveProjectStatusEntry;
   window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__ = getCurrentProjectStatusKey;
   window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__ = getCurrentEffectiveStatus;
   window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__ = getProjectStatusForSummary;
-  window.__PI_ENH_GET_PROJECT_ACTIVITY__ = (projectKey, others = false) => {
-    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return null;
-    const healthy = isProjectStatusHealthy();
-    const counts = { running: 0, attention: 0, interrupted: 0 };
-    if (healthy) for (const entry of projectStatusModel.items(projectKey, null, others)) {
-      if (Object.hasOwn(counts, entry.status)) counts[entry.status]++;
-    }
-    const status = healthy ? ["attention", "interrupted", "running"].find(s => counts[s]) || null : "unknown";
-    const parts = [];
-    if (counts.running) parts.push(`运行 ${counts.running}`);
-    if (counts.attention) parts.push(`待回复 ${counts.attention}`);
-    if (counts.interrupted) parts.push(`异常停止 ${counts.interrupted}`);
-    return { ...counts, status, label: healthy ? parts.join("，") || "无运行或待回复任务" : "状态待确认" };
-  };
-
-  function updateProjectStatusTitle() {
-    syncProjectTabStatusSnapshot(true);
-    window.dispatchEvent(new Event("pi-enh-title-change"));
-  }
-
-  function getCurrentProjectButton() {
-    const explicit = document.querySelector("[data-pi-enh-current-project]");
-    if (explicit) return explicit;
-    const currentKey = getCurrentProjectStatusKey();
-    const candidates = document.querySelectorAll("button");
-    for (const button of candidates) {
-      const title = normalizeProjectStatusKey(button.getAttribute("title"));
-      if (currentKey && title === currentKey) return button;
-    }
-    return Array.from(candidates).find((button) => {
-      const title = button.getAttribute("title") || "";
-      return /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(title) && !/在 .* 中/.test(title);
-    }) || null;
-  }
 
   function getProjectStatusForSummary(projectKey, others = false) {
+    return getProjectActivity(projectKey, others)?.status || null;
+  }
+
+  function getProjectActivity(projectKey, others = false) {
+    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return null;
     const target = normalizeProjectStatusKey(projectKey);
     if (!target && !others) return null;
-    const counts = { attention: 0, interrupted: 0, running: 0 };
-    for (const rawEntry of projectStatusModel.items(target, null, others)) {
-      const entry = getEffectiveProjectStatusEntry(rawEntry.id);
+    const rows = getEffectiveProjectStatusItems(target, null, others);
+    if (others && rows.length === 0) return null;
+    const live = projectStatusModel.health().state === "live";
+    const counts = { attention: 0, interrupted: 0, running: 0, unknown: 0 };
+    for (const entry of rows) {
+      if (live && entry.status === "unknown" && entry.execution === "unknown" && typeof entry.id === "string" && entry.id.startsWith("codex:")) continue;
       if (Object.hasOwn(counts, entry.status)) counts[entry.status]++;
     }
-    return ["attention", "interrupted", "running"].find(status => counts[status]) || null;
+    if (!rows.length && !live) counts.unknown++;
+    const status = ["attention", "interrupted", "running", "unknown"].find(key => counts[key]) || null;
+    const labels = { attention: "待回复", interrupted: "异常停止", running: "运行中", unknown: "状态待确认" };
+    return { attention: counts.attention, interrupted: counts.interrupted, running: counts.running, status, label: status ? labels[status] : "" };
   }
+  window.__PI_ENH_GET_PROJECT_ACTIVITY__ = getProjectActivity;
 
-  function syncProjectStatusDots() {
-    const knownProjectKeys = getKnownProjectStatusKeys();
-    const currentKey = getCurrentProjectStatusKey();
-    const currentProjectButton = getCurrentProjectButton();
-    const activeDots = new Set();
-    for (const button of document.querySelectorAll("button")) {
-      const projectKey = normalizeProjectStatusKey(button.getAttribute("title"));
-      if (!projectKey || !knownProjectKeys.has(projectKey)) continue;
-      const status = button === currentProjectButton
-        ? getProjectStatusForSummary(currentKey, true)
-        : getProjectStatusForSummary(projectKey);
-      syncProjectStatusDot(button, status);
-      const dot = button.querySelector("[data-pi-enh-project-status-dot]");
-      if (dot) activeDots.add(dot);
-    }
-    for (const dot of document.querySelectorAll("[data-pi-enh-project-status-dot]")) {
-      if (!activeDots.has(dot)) restoreProjectStatusDot(dot);
+  let projectStatusRenderSignature = null, projectStatusHiddenNotified = false;
+  function notifyNativeProjectStatus() {
+    projectStatusHiddenNotified = false;
+    const rows = projectStatusModel.list().map(item => {
+      const entry = getEffectiveProjectStatusEntry(item.id);
+      return [entry.id, entry.projectKey, entry.status, entry.unread, entry.unseenError, entry.runId, entry.pendingRequests];
+    });
+    const signature = JSON.stringify([projectStatusModel.health().state, rows]);
+    if (signature !== projectStatusRenderSignature && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
+      projectStatusRenderSignature = signature;
+      window.__PI_ENH_RERENDER_SESSIONS__();
     }
   }
 
-  /*
-   * Keep project status rows and browser chrome sourced from one snapshot so
-   * read completion and resolved Ask User state update together.
-   */
   function syncProjectStatusIndicators() {
     if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) {
       removeProjectStatusIndicators();
@@ -4229,23 +3465,18 @@
         }
       }
     }
-    decorateProjectStatusRows();
-    renderAttentionNotices();
-    syncProjectStatusDots();
-    renderProjectStatusSummary();
-    updateProjectStatusTitle();
-    window.__PI_ENH_RERENDER_SESSIONS__?.();
+    notifyNativeProjectStatus();
   }
 
   function removeProjectStatusIndicators() {
     disposeDesktopAttention();
     disposeApprovalSound();
     document.documentElement.removeAttribute("data-pi-enh-interaction-sync");
-    for (const node of document.querySelectorAll(".pi-enh-project-status-summary, .pi-enh-status-popover, .pi-enh-attention-notice")) node.remove();
-    for (const row of getSessionStatusRows()) if (!row.hasAttribute("data-pi-native-project-status")) restoreStatusRow(row);
-    for (const dot of document.querySelectorAll("[data-pi-enh-project-status-dot]")) restoreProjectStatusDot(dot);
-    updateProjectStatusTitle();
-    window.__PI_ENH_RERENDER_SESSIONS__?.();
+    projectStatusRenderSignature = null;
+    if (!projectStatusHiddenNotified && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
+      projectStatusHiddenNotified = true;
+      window.__PI_ENH_RERENDER_SESSIONS__();
+    }
   }
 
   function clearSessionAttention(sessionId, nextStatus = null, resolvedRequestIds = []) {
@@ -4262,7 +3493,6 @@
         pendingRequests: [],
       };
     }
-    renderAttentionNotices();
     persistProjectStatusState();
     syncProjectStatusIndicators();
     if (typeof schedulePrioritySessionPreloads === "function") {
@@ -4275,13 +3505,10 @@
     approvalSoundNotifier?.reconcile(requests);
   }
 
-  function resolveCurrentAskUserStatus(sessionId = getSessionIdFromCurrentUrl()) {
-    if (sessionId) {
-      clearSessionAttention(sessionId);
-      projectStatusChannel?.postMessage({ type: "clear-attention", sessionId });
-    }
-    // DOM unmount/navigation is NOT a server response. Reconcile instead.
-    void refreshProjectInteractions(true);
+  function resolveCurrentAskUserStatus() {
+    // DOM unmount/navigation is not a server response: keep the pending fact
+    // until the native owner returns an authoritative update or exact result.
+    void refreshProjectInteractions();
   }
 
   function resolveAskUserToolResult(sessionId, toolCallId, broadcast = true) {
@@ -4301,8 +3528,8 @@
     return true;
   }
 
-  projectStatusLeader = false; projectStatusChannel = null; let projectStatusLockController = null, releaseProjectStatusLock = null;
-  projectStatusLastPayload = null; let projectStatusCatalogVersion = null, projectStatusNextPoll = 0, projectStatusFailures = 0;
+  projectStatusLeader = false; projectStatusChannel = null;
+  projectStatusLastPayload = null;
   const projectStatusResolvedAskUserRequests = new Map();
 
   function getProjectStatusAskUserRequestBucketKey(sessionId, epoch = null) {
@@ -4346,7 +3573,23 @@
       ? { ...payload, interactionState: { ...payload.interactionState, sessions: nextSessions } }
       : payload;
   }
-  let projectStatusCatalogController = null, projectStatusRefreshQueued = false;
+  // Acknowledgement only changes notification state, never the execution ledger.
+  // Run identity survives polling/refresh; a later failed run is a new notification.
+  const ERROR_READ_KEY = "pi-enh-error-read-v1";
+  const inMemoryErrorTokens = new Set();
+  function readErrorTokens() {
+    try { const value = JSON.parse(localStorage.getItem(ERROR_READ_KEY) || "[]"); return [...new Set([...inMemoryErrorTokens, ...(Array.isArray(value) ? value.filter(item => typeof item === "string") : [])])]; } catch { return [...inMemoryErrorTokens]; }
+  }
+  projectStatusModel.setAcknowledged(readErrorTokens());
+  function acknowledgeSessionError(id) {
+    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return;
+    const token = projectStatusModel.acknowledge(id);
+    if (!token) return;
+    inMemoryErrorTokens.add(token);
+    try { localStorage.setItem(ERROR_READ_KEY, JSON.stringify([...new Set([...readErrorTokens(), token])].slice(-1000))); } catch {}
+    syncProjectStatusIndicators();
+  }
+  window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__ = acknowledgeSessionError;
   const COMPLETED_READ_KEY = "pi-enh-completed-read-v1";
   function readCompletedTokens() {
     try { const value = JSON.parse(localStorage.getItem(COMPLETED_READ_KEY) || "[]"); return Array.isArray(value) ? value.filter(item => typeof item === "string") : []; } catch { return []; }
@@ -4360,7 +3603,6 @@
     const tokens = [...new Set([...readCompletedTokens(), token])].slice(-500);
     try { localStorage.setItem(COMPLETED_READ_KEY, JSON.stringify(tokens)); } catch {}
     persistProjectStatusState();
-    updateProjectStatusTitle();
   }
 
   function markProjectCompletionUnread(id) {
@@ -4383,176 +3625,95 @@
       try { localStorage.setItem(COMPLETED_READ_KEY, JSON.stringify(filtered)); } catch {}
       persistProjectStatusState();
     }
-    updateProjectStatusTitle();
   }
 
-  function receiveProjectStatus(payload, catalog = null) {
+  function receiveProjectStatus(payload, catalog = null, engine = "pi") {
     const reconciledPayload = filterResolvedAskUserRequests(payload);
-    const source = window.__PI_ENH_GET_EXECUTION_ENGINE__?.() || "pi";
-    const result = projectStatusModel.apply(reconciledPayload, Date.now(), source);
+    const result = projectStatusModel.apply(reconciledPayload, Date.now(), engine);
     if (result.accepted) {
       projectStatusLastPayload = reconciledPayload;
       if (catalog) refreshProjectStatusCatalog(catalog);
       projectStatusModel.setUnread([...readUnreadSessionIds()]);
       projectStatusModel.setCompletedRead(readCompletedTokens());
+      projectStatusModel.setAcknowledged(readErrorTokens());
       if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
       persistProjectStatusState();
       syncApprovalSound();
       syncDesktopAttention();
-    }
-
-    // 无论是否带 interactionState，只要能正常拿到 runningSessionIds，就是健康状态
-    if (result.accepted) {
-      projectStatusFailures = 0;
-      const runningSet = new Set(payload.runningSessionIds || []);
+      const runningSet = new Set(payload.runningSessionIds);
       try {
         for (const [sId, entry] of sessionMemoryCache.entries()) {
+          if ((sId.startsWith("codex:") ? "codex" : "pi") !== engine) continue;
           if (entry.isRunning && !runningSet.has(sId)) markSessionRunning(sId, false);
         }
         for (const rId of runningSet) markSessionRunning(rId, true);
       } catch (e) {}
     }
     syncProjectStatusIndicators();
-    if (typeof schedulePrioritySessionPreloads === "function") {
-      schedulePrioritySessionPreloads();
-    }
+    if (typeof schedulePrioritySessionPreloads === "function") schedulePrioritySessionPreloads();
     return result.accepted;
   }
 
-  let isProjectStatusMonitoringActive = false;
+  let isProjectStatusMonitoringActive = false, projectStatusNativeListener = null;
+  function currentProjectStatusEngine() {
+    const engine = window.__PI_ENH_GET_EXECUTION_ENGINE__?.();
+    return engine === "pi" || engine === "codex" ? engine : null;
+  }
+  function consumeNativeProjectStatus(detail) {
+    const engine = currentProjectStatusEngine();
+    if (!detail || !engine || detail.engine !== engine) return;
+    const age = typeof detail.observedAt === "number" ? performance.now() - detail.observedAt : Infinity;
+    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= 12000) {
+      projectStatusLastPayload = null;
+      projectStatusModel.unavailable("unavailable");
+      syncProjectStatusIndicators();
+      return;
+    }
+    receiveProjectStatus(detail.payload, detail.catalog, detail.engine);
+  }
   function setProjectStatusMonitoring(enabled) {
     projectInteractionGeneration++;
-    projectInteractionController?.abort(); projectInteractionController = null;
-    projectStatusCatalogController?.abort(); projectStatusCatalogController = null;
-    projectStatusRefreshQueued = false;
-    projectStatusLockController?.abort(); projectStatusLockController = null;
-    releaseProjectStatusLock?.(); releaseProjectStatusLock = null;
+    if (projectStatusNativeListener) window.removeEventListener("pi-web-project-status", projectStatusNativeListener);
+    projectStatusNativeListener = null;
     projectStatusLeader = false;
     projectStatusChannel?.close(); projectStatusChannel = null;
-    if (projectInteractionInterval !== null) clearInterval(projectInteractionInterval);
-    if (projectStatusIntervalId !== null) clearInterval(projectStatusIntervalId);
-    projectInteractionInterval = projectStatusIntervalId = null;
     if (!enabled || projectStatusDisposed || isLoginPage()) {
       isProjectStatusMonitoringActive = false;
       return;
     }
     isProjectStatusMonitoringActive = true;
+    projectStatusLeader = true; // Notification dedupe is handled by withAttentionDeliveryLock.
     const generation = projectInteractionGeneration;
-    if (typeof window.__PI_WEB_REFRESH_PROJECT_STATUS__ === "function") {
-      if (window.__PI_WEB_PROJECT_STATUS_SNAPSHOT__) receiveProjectStatus(window.__PI_WEB_PROJECT_STATUS_SNAPSHOT__, window.__PI_ENH_GET_RAW_SESSIONS__?.());
-      return;
-    }
     if (typeof BroadcastChannel === "function") {
       projectStatusChannel = new BroadcastChannel("pi-web-status-v2");
       projectStatusChannel.onmessage = event => {
         if (generation !== projectInteractionGeneration) return;
-        const data = event.data;
-        if (data?.type === "hello" && projectStatusLeader && projectStatusLastPayload) projectStatusChannel.postMessage({ type: "snapshot", payload: projectStatusLastPayload, catalog: [...projectStatusCatalog.values()] });
-        if (data?.type === "snapshot") receiveProjectStatus(data.payload, data.catalog);
-        if (data?.type === "attention" && data.sessionId) {
-          markLocalActiveSessionAttention(data.sessionId, {
-            pendingRequests: data.pendingRequests,
-            broadcast: false,
-            notify: false,
-          });
-        }
-        if (data?.type === "refresh" && projectStatusLeader) requestProjectStatusRefresh();
-        if (data?.type === "clear-attention" && data.sessionId) clearSessionAttention(data.sessionId);
-        if (data?.type === "resolved-ask-user" && data.sessionId && data.toolCallId) resolveAskUserToolResult(data.sessionId, data.toolCallId, false);
-        if (data?.type === "unavailable") { projectStatusModel.unavailable("unavailable"); syncProjectStatusIndicators(); }
+        const data = event.data, engine = currentProjectStatusEngine();
+        if (!data?.sessionId || engine && (data.sessionId.startsWith("codex:") ? "codex" : "pi") !== engine) return;
+        // Legacy attention and clear-attention messages may be stale. The
+        // native status owner broadcasts authoritative pending requests.
+        // Legacy clear-attention messages may only reflect DOM unmount; ignore
+        // them. A real tool result carries an exact toolCallId.
+        if (data.type === "resolved-ask-user" && data.toolCallId) resolveAskUserToolResult(data.sessionId, data.toolCallId, false);
       };
-      projectStatusChannel.postMessage({ type: "hello" });
     }
-    // 排除浏览器隐藏导致全监控退出；即使后台标签可能被系统深度冻结，也不主动终止监控
-    const start = () => {
-      if (generation !== projectInteractionGeneration) return;
-      projectStatusLeader = true; projectStatusNextPoll = 0;
-      projectInteractionInterval = setInterval(refreshProjectInteractions, 2000);
-      void refreshProjectInteractions();
-    };
-    if (typeof navigator !== "undefined" && navigator.locks && projectStatusChannel) {
-      projectStatusLockController = new AbortController();
-      navigator.locks.request("pi-web-status-observer-v2", { signal: projectStatusLockController.signal }, async () => {
-        if (generation !== projectInteractionGeneration) return;
-        start();
-        await new Promise(resolve => { releaseProjectStatusLock = resolve; });
-      }).catch(() => {});
-    } else start(); // Explicit fallback: no cross-tab poll coordination on older browsers.
+    projectStatusNativeListener = event => consumeNativeProjectStatus(event.detail);
+    window.addEventListener("pi-web-project-status", projectStatusNativeListener);
+    if (window.__PI_WEB_TAB_STATUS_CONTEXT__) consumeNativeProjectStatus(window.__PI_WEB_TAB_STATUS_CONTEXT__);
+    else { projectStatusModel.unavailable("unavailable"); syncProjectStatusIndicators(); }
   }
 
-  function requestProjectStatusRefresh(urgent = false) {
+  function requestProjectStatusRefresh() {
     if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return;
-    projectStatusNextPoll = 0;
-    if (typeof window.__PI_WEB_REFRESH_PROJECT_STATUS__ === "function") {
-      void window.__PI_WEB_REFRESH_PROJECT_STATUS__();
-      return;
-    }
-    if (!projectStatusLeader && !urgent) { projectStatusChannel?.postMessage({ type: "refresh" }); return; }
-    if (projectInteractionController) {
-      if (!urgent) { projectStatusRefreshQueued = true; return; }
-      projectInteractionController.abort(); projectInteractionController = null;
-    }
-    // A reply may originate in a follower tab while its observer is throttled.
-    // One acknowledgement-driven read is safe; it does not take over polling.
-    void refreshProjectInteractions(urgent);
+    // The native sidebar owns status transport and cross-tab synchronization.
+    if (typeof window.__PI_WEB_REFRESH_PROJECT_STATUS__ === "function") void window.__PI_WEB_REFRESH_PROJECT_STATUS__();
+    else { projectStatusModel.unavailable("unavailable"); syncProjectStatusIndicators(); }
   }
 
-  function refreshProjectStatusCatalogInBackground(version) {
-    if (projectStatusCatalogController || projectStatusCatalog.size && version === projectStatusCatalogVersion) return;
-    const controller = new AbortController(), generation = projectInteractionGeneration;
-    projectStatusCatalogController = controller;
-    const timer = setTimeout(() => controller.abort(), 8000);
-    void refreshProjectStatus(version, controller.signal).then(() => {
-      if (generation !== projectInteractionGeneration || projectStatusDisposed) return;
-      syncProjectStatusIndicators();
-      projectStatusChannel?.postMessage({ type: "snapshot", payload: projectStatusLastPayload, catalog: [...projectStatusCatalog.values()] });
-    }).catch(() => { /* Metadata failure must not roll back healthy execution status. */ }).finally(() => {
-      clearTimeout(timer);
-      if (projectStatusCatalogController === controller) projectStatusCatalogController = null;
-    });
-  }
-
-  async function refreshProjectInteractions(force = false) {
-    if (typeof window.__PI_WEB_REFRESH_PROJECT_STATUS__ === "function") return window.__PI_WEB_REFRESH_PROJECT_STATUS__();
-    if ((!projectStatusLeader && !force) || projectStatusDisposed || isLoginPage() || !isPluginEnabled("project-status-indicator") || projectInteractionController || Date.now() < projectStatusNextPoll) return;
-    const generation = projectInteractionGeneration, controller = new AbortController();
-    projectInteractionController = controller;
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    try {
-      const response = await originalWindowFetch("/api/agent/running", { cache: "no-store", signal: controller.signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const payload = await response.json();
-      if (generation !== projectInteractionGeneration || projectStatusDisposed || controller.signal.aborted) return;
-      const accepted = receiveProjectStatus(payload);
-      refreshProjectStatusCatalogInBackground(payload.sessionListVersion);
-      // 权威状态仍负责提供 pending 候选；context 扫描只用真实 toolResult.toolCallId 做补充核销，不能以空/失败响应清除状态。
-      if (typeof refreshPendingAskUserSessions === "function") {
-        void refreshPendingAskUserSessions(Array.from(projectStatusCatalog.values()), payload.runningSessionIds || []);
-      }
-      if (accepted) {
-        projectStatusFailures = 0;
-        projectStatusChannel?.postMessage({ type: "snapshot", payload, catalog: [...projectStatusCatalog.values()] });
-      } else projectStatusFailures++;
-    } catch (error) {
-      if (generation === projectInteractionGeneration && !projectStatusDisposed) {
-        projectStatusFailures++;
-        projectStatusModel.unavailable("unavailable");
-        projectStatusChannel?.postMessage({ type: "unavailable" });
-        syncProjectStatusIndicators();
-      }
-    } finally {
-      clearTimeout(timeout);
-      if (projectInteractionController === controller) {
-        projectInteractionController = null;
-        if (generation === projectInteractionGeneration) {
-          projectStatusNextPoll = projectStatusFailures ? Date.now() + Math.min(30000, 2000 * 2 ** Math.min(projectStatusFailures, 4)) : 0;
-          if (projectStatusRefreshQueued) { projectStatusRefreshQueued = false; requestProjectStatusRefresh(); }
-        }
-      }
-    }
-  }
+  async function refreshProjectInteractions() { requestProjectStatusRefresh(); }
 
   function openProjectStatusSession(id) {
+    acknowledgeSessionError(id);
     if (typeof markSessionAsRead === "function") {
       markSessionAsRead(id, true);
     } else {
@@ -4562,18 +3723,6 @@
     window.dispatchEvent(new CustomEvent("pi-enh-open-session", { detail: { sessionId: id } }));
   }
 
-  function renderProjectStatusSummary() {
-    // Statuses are shown on each session row; the separate summary bar and list
-    // are intentionally removed to keep the project header uncluttered.
-    document.querySelector(".pi-enh-project-status-summary")?.remove();
-    document.querySelector(".pi-enh-status-popover")?.remove();
-  }
-
-  const projectStatusAskUserChecks = new Set();
-  const projectStatusAttentionScanTokens = new Map();
-  const projectStatusAskUserLastChecked = new Map();
-  const PROJECT_STATUS_ATTENTION_SCAN_LIMIT = 5;
-
   function getAskUserToolCallId(value) {
     if (!value || typeof value !== "object") return null;
     const rawId = value.toolCallId ?? value.tool_call_id ?? value.id;
@@ -4582,10 +3731,6 @@
 
   function isAskUserToolCall(block) {
     return block?.type === "toolCall" && (block.name === "ask_user" || block.toolName === "ask_user");
-  }
-
-  function isAskUserToolResult(message) {
-    return message?.role === "toolResult" && (message.toolName === "ask_user" || message.name === "ask_user");
   }
 
   function getPendingAskUserRequests(messages) {
@@ -4633,188 +3778,8 @@
     return askCalls.filter(c => !resolvedIds.has(c.id));
   }
 
-  // 仅在历史中出现可验证的 ask_user toolResult 时返回 resolved；空/失败响应保持 unknown，调用方不得清除 attention。
-  function getAskUserResolutionState(messages, trackedRequests = []) {
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return { state: "unknown", pendingRequests: [], resolvedIds: [] };
-    }
-
-    const pendingRequests = getPendingAskUserRequests(messages);
-    if (pendingRequests.length > 0) {
-      return { state: "pending", pendingRequests, resolvedIds: [] };
-    }
-
-    const askCallIds = new Set();
-    let latestAskCallIds = new Set();
-    const resultIds = new Set();
-    for (const message of messages) {
-      if (message?.role === "assistant") {
-        const assistantAskIds = new Set();
-        for (const block of Array.isArray(message.content) ? message.content : []) {
-          if (isAskUserToolCall(block)) {
-            const id = getAskUserToolCallId(block);
-            if (id) {
-              askCallIds.add(id);
-              assistantAskIds.add(id);
-            }
-          }
-        }
-        if (assistantAskIds.size > 0) latestAskCallIds = assistantAskIds;
-      }
-      if (isAskUserToolResult(message)) {
-        const resultId = getAskUserToolCallId(message);
-        if (resultId) resultIds.add(resultId);
-      }
-    }
-
-    const trackedIds = new Set((Array.isArray(trackedRequests) ? trackedRequests : [])
-      .map(request => getAskUserToolCallId(request))
-      .filter(Boolean));
-    // 存在真实待决 ID 时，历史中旧的已答复 ask_user 不能清除另一条待决请求。
-    // 只有 legacy 占位 ID 才回退到最近一条 ask_user 的请求 ID。
-    const explicitTrackedIds = [...trackedIds].filter(id => id !== "local-ask" && id !== "pending-ask");
-    const knownIds = explicitTrackedIds.length > 0 ? new Set(explicitTrackedIds) : latestAskCallIds;
-    const resolvedIds = [...resultIds].filter(id => knownIds.has(id));
-    if (resolvedIds.length === 0 || explicitTrackedIds.some(id => !resultIds.has(id))) {
-      return { state: "unknown", pendingRequests: [], resolvedIds: [] };
-    }
-    return { state: "resolved", pendingRequests: [], resolvedIds };
-  }
-
   function hasPendingAskUser(messages) {
     return getPendingAskUserRequests(messages).length > 0;
-  }
-
-  function getProjectStatusAttentionScanToken(session) {
-    return [session?.modified, session?.updatedAt, session?.lastModified, session?.messageCount].map((value) => String(value || "")).join("|");
-  }
-
-  function getPendingAskUserScanCandidates(sessions, runningSessionIds = []) {
-    const catalogMap = new Map((sessions || []).filter(s => s?.id).map(s => [s.id, s]));
-    const runningSet = new Set((runningSessionIds || []).filter(id => typeof id === "string" && id));
-    const candidateMap = new Map();
-
-    // 1. 仅 runningSessionIds 中的会话（running 缺 catalog 则补 { id }）
-    for (const rId of runningSet) {
-      const sessionObj = catalogMap.get(rId) || { id: rId };
-      candidateMap.set(rId, sessionObj);
-    }
-
-    // 2. 已有 attention 的会话（仅检查本地状态与模型，绝不补历史无关会话）
-    const localStateSessions = projectStatusState?.sessions || {};
-    for (const [id, entry] of Object.entries(localStateSessions)) {
-      if (entry?.status === "attention" && !candidateMap.has(id)) {
-        candidateMap.set(id, catalogMap.get(id) || { id, status: "attention" });
-      }
-    }
-    if (typeof projectStatusModel !== "undefined") {
-      for (const entry of projectStatusModel.list()) {
-        if (entry?.status === "attention" && !candidateMap.has(entry.id)) {
-          candidateMap.set(entry.id, catalogMap.get(entry.id) || { id: entry.id, status: "attention" });
-        }
-      }
-    }
-
-    // 3. 排除 inflight（正在进行 context 请求的会话）
-    const candidates = Array.from(candidateMap.values()).filter(s => !projectStatusAskUserChecks.has(s.id));
-
-    // 4. 按 lastChecked 最旧优先排序（未检查过的为 0 最优先）
-    candidates.sort((a, b) => {
-      const timeA = projectStatusAskUserLastChecked.get(a.id) || 0;
-      const timeB = projectStatusAskUserLastChecked.get(b.id) || 0;
-      return timeA - timeB;
-    });
-
-    return candidates.slice(0, Math.max(0, PROJECT_STATUS_ATTENTION_SCAN_LIMIT - projectStatusAskUserChecks.size));
-  }
-
-  async function refreshPendingAskUserSessions(sessions, runningSessionIds = []) {
-    if (projectStatusDisposed || isLoginPage() || !isPluginEnabled("project-status-indicator")) return;
-    const generation = projectInteractionGeneration;
-    const candidates = getPendingAskUserScanCandidates(sessions, runningSessionIds);
-
-    await Promise.all(candidates.map(async (session) => {
-      if (!session?.id || projectStatusAskUserChecks.has(session.id)) return;
-      projectStatusAskUserChecks.add(session.id);
-      // 无论成功与否，调度开始均更新时间戳，确保轮转按序推进
-      projectStatusAskUserLastChecked.set(session.id, Date.now());
-      const scanController = new AbortController();
-      const scanTimeout = setTimeout(() => scanController.abort(), 6000);
-      try {
-        // Bypass conversation-memory caching: this is a live pending-state probe.
-        const response = await originalWindowFetch(`/api/sessions/${encodeURIComponent(session.id)}/context?deferThinking=1&deferMedia=1&tail=24`, {
-          cache: "no-store",
-          signal: scanController.signal,
-        });
-        if (!response?.ok) return;
-        const data = await response.json();
-        if (generation !== projectInteractionGeneration || projectStatusDisposed || scanController.signal.aborted) return;
-        if (!Array.isArray(data?.context?.messages)) return;
-
-        projectStatusAttentionScanTokens.set(session.id, getProjectStatusAttentionScanToken(session));
-        const messages = data.context.messages;
-        const currentEntry = getEffectiveProjectStatusEntry(session.id);
-        const trackedRequests = [
-          ...(currentEntry?.pendingRequests || []),
-          ...(projectStatusState.sessions?.[session.id]?.pendingRequests || []),
-        ];
-        const resolution = getAskUserResolutionState(messages, trackedRequests);
-        if (resolution.state === "pending") {
-          markLocalActiveSessionAttention(session.id, { pendingRequests: resolution.pendingRequests });
-          syncProjectStatusIndicators();
-        } else if (resolution.state === "resolved"
-          && (currentEntry?.status === "attention" || projectStatusState.sessions?.[session.id]?.status === "attention")) {
-          const acknowledgedRequestIds = resolution.resolvedIds;
-          clearSessionAttention(session.id, null, acknowledgedRequestIds);
-        }
-      } catch (e) {
-        // 断网不误清：网络失败或超时保留原有 attention 状态，绝不清除
-      } finally {
-        clearTimeout(scanTimeout);
-        projectStatusAskUserChecks.delete(session.id);
-        // 重试或完成均确认更新调度时间
-        projectStatusAskUserLastChecked.set(session.id, Date.now());
-      }
-    }));
-  }
-
-  async function refreshEndedSessionStatus(sessions, runningSessionIds = []) {
-    const runningSet = new Set(runningSessionIds);
-    for (const session of sessions) {
-      const stored = projectStatusState.sessions[session.id];
-      if ((stored?.status === "running" || stored?.needsInterruptionRecheck === true) && !runningSet.has(session.id)) {
-        try {
-          const fetcher = (typeof window !== "undefined" && window.fetch) || baseFetch || (typeof fetch === "function" ? fetch : null);
-          if (!fetcher) continue;
-          const response = await fetcher(`/api/sessions/${encodeURIComponent(session.id)}?deferThinking=1&deferMedia=1&tail=1`, { cache: "no-store" });
-          if (!response?.ok) continue;
-          const data = await response.json();
-          const msgs = data?.context?.messages;
-          const lastMsg = Array.isArray(msgs) ? msgs.at(-1) : null;
-          const isInterrupted = lastMsg?.stopReason === "aborted" || lastMsg?.stopReason === "error";
-          stored.status = isInterrupted ? "interrupted" : "completed";
-          stored.execution = isInterrupted ? "failed" : "ended";
-          delete stored.needsInterruptionRecheck;
-          persistProjectStatusState();
-          syncProjectStatusIndicators();
-        } catch (e) {}
-      }
-    }
-  }
-
-  async function refreshProjectStatus(version, signal) {
-    const generation = projectInteractionGeneration;
-    const response = await originalWindowFetch("/api/sessions", { cache: "no-store", signal });
-    if (!response.ok) throw new Error(`Catalog HTTP ${response.status}`);
-    const payload = await response.json();
-    if (generation !== projectInteractionGeneration || projectStatusDisposed) return;
-    if (!Array.isArray(payload.sessions)) throw new Error("Invalid session catalog");
-    refreshProjectStatusCatalog(payload.sessions);
-    projectStatusCatalogVersion = version;
-    if (projectStatusModel.health().state === "unsupported") {
-      void refreshPendingAskUserSessions(payload.sessions);
-      void refreshEndedSessionStatus(payload.sessions, payload.runningSessionIds || []);
-    }
   }
 
   function getProjectStatusRunningSnapshot() {
@@ -4837,25 +3802,9 @@
   window.__PI_ENH_GET_DESKTOP_PENDING_REQUESTS__ = getDesktopPendingRequests;
   window.__PI_ENH_REFRESH_PROJECT_INTERACTIONS__ = refreshProjectInteractions;
   window.__PI_ENH_SET_PROJECT_STATUS_MONITORING__ = setProjectStatusMonitoring;
-  window.__PI_ENH_GET_SCAN_CANDIDATES__ = getPendingAskUserScanCandidates;
   window.__PI_ENH_PROJECT_STATUS_MODEL__ = projectStatusModel;
   window.__PI_ENH_IS_PROJECT_STATUS_HEALTHY__ = isProjectStatusHealthy;
   window.__PI_ENH_RECEIVE_PROJECT_STATUS__ = receiveProjectStatus;
-  addManagedListener(window, "pi-web-project-status", event => {
-    if (!isProjectStatusMonitoringActive || projectStatusDisposed) return;
-    const detail = event.detail;
-    if (detail?.payload) receiveProjectStatus(detail.payload, detail.catalog || window.__PI_ENH_GET_RAW_SESSIONS__?.());
-    else { projectStatusModel.unavailable("unavailable"); syncProjectStatusIndicators(); }
-  });
-  addManagedListener(window, "pi-web-session-catalog", event => {
-    if (!isProjectStatusMonitoringActive || !Array.isArray(event.detail?.sessions)) return;
-    refreshProjectStatusCatalog(event.detail.sessions);
-    syncProjectStatusIndicators();
-  });
-  addManagedListener(window, "pi-web-project-status-owner", () => {
-    if (isProjectStatusMonitoringActive) setProjectStatusMonitoring(true);
-  });
-  window.__PI_ENH_RENDER_NOTIFICATION_PANEL__ = renderNotificationPanel;
   window.__PI_ENH_DEBUG_NOTIF_CONDITIONS__ = () => ({
     disposed: projectStatusDisposed,
     statusPlugin: isPluginEnabled("project-status-indicator"),
@@ -4883,12 +3832,6 @@
             const match = href.match(/[?&]session=([^&#]+)/);
             if (match) sessionId = decodeURIComponent(match[1]);
           } catch (e) {}
-        }
-      } else {
-        const row = target?.closest?.('div[style*="54px"]');
-        if (row) {
-          const session = findSessionForStatusRow(row);
-          if (session?.id) sessionId = session.id;
         }
       }
     }
@@ -4926,6 +3869,10 @@
     }
   });
   addManagedListener(window, "storage", event => {
+    if (event.key === ERROR_READ_KEY) {
+      projectStatusModel.setAcknowledged(readErrorTokens());
+      syncProjectStatusIndicators();
+    }
     if (event.key === COMPLETED_READ_KEY) {
       projectStatusModel.setCompletedRead(readCompletedTokens());
       syncProjectStatusIndicators();
@@ -4934,7 +3881,7 @@
       if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
       syncProjectStatusIndicators();
     }
-    if (event.key === UNREAD_SESSION_STORAGE_KEY) {
+    if (event.key === UNREAD_SESSION_STORAGE_KEY && !(NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) {
       try {
         const oldArr = event.oldValue ? JSON.parse(event.oldValue) : [];
         const newArr = event.newValue ? JSON.parse(event.newValue) : [];
@@ -4980,7 +3927,7 @@
       question: "优先查看哪类验收证据？",
       context: "单选后自动进入下一题；可使用“上一题”回来修改。",
       options: [
-        { title: "真实浏览器操作", description: "直接在 Agent Web Plus 中点击、填写与提交，最接近实际体验；适合确认布局、动画、焦点和交互路径。" },
+        { title: "真实浏览器操作", description: "直接在 Pi Web 中点击、填写与提交，最接近实际体验；适合确认布局、动画、焦点和交互路径。" },
         { title: "自动化回归结果", description: "可重复执行，适合覆盖状态切换、边界条件和未来改动后的回归保护。" },
         { title: "两者都看", description: "先跑自动测试确认基础行为，再用真实页面验证视觉和最终交互。适合重要的用户可见功能。" },
       ],
@@ -5214,7 +4161,3 @@
     };
     renderAskUserBatchPrototype();
   }
-
-
-
-

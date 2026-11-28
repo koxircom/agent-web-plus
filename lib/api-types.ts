@@ -807,11 +807,13 @@ export interface AppUpdateResponse {
 
 /** GET /api/codex-update: installed/running CLI versions and verified upstream release status. */
 export interface CodexCliReleaseStatus {
+  runtimeKind?: "cli" | "windows-desktop";
   /** Compatibility alias for the installed CLI version. */
   currentVersion: string | null;
   installedVersion: string | null;
   /** Null when an older connector cannot report the process version. */
   runningVersion: string | null;
+  runningVersionSource?: "server-initialize";
   runtimeStatus: "running" | "stopped" | "unknown";
   activationState: "current" | "waiting_for_idle" | "switching" | "error" | "manual";
   activationMessage: string;
@@ -820,6 +822,10 @@ export interface CodexCliReleaseStatus {
   releaseUrl: string;
   versionError?: string;
   updateError?: string;
+  canUpgrade?: boolean;
+  upgradeState?: "idle" | "checking" | "downloading" | "checking_idle" | "waiting_for_idle" | "restarting" | "completed" | "error";
+  upgradeMessage?: string;
+  upgradeTargetVersion?: string | null;
 }
 
 export interface PushConfigResponse {

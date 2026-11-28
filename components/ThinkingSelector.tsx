@@ -16,10 +16,11 @@ interface Props {
   disabled: boolean;
   native: boolean;
   onChange: (level: Level) => void;
+  onSelect?: (level: Level) => void;
 }
 
 /** A native anchored menu; its portal never participates in the composer grid. */
-export function ThinkingSelector({ levels, value, displayLabel, levelMap, descriptions, label, title, disabled, native, onChange }: Props) {
+export function ThinkingSelector({ levels, value, displayLabel, levelMap, descriptions, label, title, disabled, native, onChange, onSelect }: Props) {
   const isMobile = useIsMobile();
   const keyboardOpen = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -73,7 +74,7 @@ export function ThinkingSelector({ levels, value, displayLabel, levelMap, descri
   const maxHeight = Math.max(0, Math.min(320, useAbove ? above : below));
   return (
     <div className="thinking-selector" data-pi-native-thinking-selector="true" data-pi-thinking-control={native ? "true" : undefined}>
-      <button ref={trigger} type="button" aria-label={label} title={title} aria-haspopup="listbox" aria-expanded={open} disabled={disabled}
+      <button ref={trigger} type="button" aria-label={label} title={title} aria-haspopup="listbox" aria-expanded={open} data-thinking-level={value} disabled={disabled}
         style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, height: 32, padding: "0 8px", border: "none", borderRadius: 9, background: "transparent", color: "var(--text-muted)", fontSize: 12, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.5 : 1 }}
         onPointerDown={(event) => { keyboardOpen.current = false; const active = document.activeElement; if (isMobile && active?.matches("textarea, input, [contenteditable]")) event.preventDefault(); }}
         onClick={() => { updateAnchor(); setOpen((current) => !current); }}
@@ -93,9 +94,9 @@ export function ThinkingSelector({ levels, value, displayLabel, levelMap, descri
           {levels.map((level) => {
             const mapped = levelMap?.[level];
             const active = level === value;
-            return <button key={level} type="button" role="option" aria-selected={active} className="thinking-selector-option"
+            return <button key={level} type="button" role="option" aria-selected={active} data-thinking-level={level} className="thinking-selector-option"
               onPointerDown={(event) => { if (isMobile && !keyboardOpen.current) event.preventDefault(); }}
-              onClick={() => { close(true); if (!active) onChange(level); }}>
+              onClick={() => { close(true); onSelect?.(level); if (!active) onChange(level); }}>
               <span style={{ width: 12, flexShrink: 0, color: "var(--text)", textAlign: "center" }} aria-hidden="true">{active ? "✓" : ""}</span>
               <span style={{ whiteSpace: "nowrap" }}>{mapped ?? level}{mapped && mapped !== level ? ` (${level})` : ""}</span>
               <span className="thinking-selector-description">{descriptions[level]}</span>

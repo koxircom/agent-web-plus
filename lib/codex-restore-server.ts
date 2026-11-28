@@ -1,0 +1,8 @@
+import { syntheticMaintenanceEnabled } from "./synthetic-maintenance";
+import "server-only";
+import {createHash} from "node:crypto";
+import {restoreProfile,acceptsRestoreCapability,acceptsRestoreResult} from "./codex-restore-protocol";
+import {CodexBridgeError,codexBridgeConnectionIdentity,codexBridgeJson} from "./execution-engines/codex-bridge-client";
+async function sourceFor(id:string){const p=restoreProfile(id);if(!syntheticMaintenanceEnabled()||process.env.PORT!=="30140"||!p)throw new CodexBridgeError("此会话不支持恢复",403);const identity=createHash("sha256").update(JSON.stringify({enabled:true,url:p.url,username:"",password:""})).digest("hex");if(await codexBridgeConnectionIdentity(p.connectionId)!==identity)throw new CodexBridgeError("连接来源变化，未发送请求",409);return {root:id.slice(("codex:"+p.connectionId+":").length),options:{connectionId:p.connectionId,connectionIdentity:identity}};}
+export async function readRestoreCapability(id:string){const s=await sourceFor(id);const v=await codexBridgeJson(`/api/sessions/${s.root}/restore-capability`,undefined,s.options);if(!acceptsRestoreCapability(id,v))throw new CodexBridgeError("恢复能力未核实",409);return v;}
+export async function restoreAction(id:string,write:boolean){const cap=await readRestoreCapability(id);if(write&&!cap.allowed)throw new CodexBridgeError("不能重新发起恢复，请只查询状态",409);const s=await sourceFor(id);const v=await codexBridgeJson(`/api/sessions/${s.root}/`+(write?"restore":"restore-status"),write?{action:"restore"}:undefined,{...s.options,timeout:25000});if(!acceptsRestoreResult(id,cap,v))throw new CodexBridgeError("恢复结果未确认，不能自动重试",502);return v;}

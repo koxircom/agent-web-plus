@@ -19,13 +19,17 @@ export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
     const cwd = url.searchParams.get("cwd");
-    const engine = url.searchParams.get("engine");
+    const requestedEngine = url.searchParams.get("engine");
+    const connectionId = url.searchParams.get("connectionId");
+    if (connectionId !== null && !connectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    if (connectionId && requestedEngine === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
+    const engine = connectionId ? "codex" : requestedEngine;
     if (!cwd) {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
     }
     if (engine === "codex") {
       const { fetchCodexWorktrees } = await import("@/lib/execution-engines/codex-workspaces");
-      const data = await fetchCodexWorktrees(cwd);
+      const data = await fetchCodexWorktrees(cwd, connectionId || undefined);
       return NextResponse.json(data);
     }
     const denied = await checkCwdAllowed(cwd);
@@ -63,16 +67,19 @@ export async function GET(req: Request) {
 // POST /api/worktrees  body: { cwd, branch }  →  { path, branch }
 export async function POST(req: Request) {
   try {
-    const body = await req.json() as { cwd?: string; branch?: string; engine?: string };
+    const body = await req.json() as { cwd?: string; branch?: string; engine?: string; connectionId?: string };
     if (!body.cwd || typeof body.cwd !== "string") {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
     }
     if (!body.branch || typeof body.branch !== "string") {
       return NextResponse.json({ error: "branch is required" }, { status: 400 });
     }
-    if (body.engine === "codex") {
+    if (body.connectionId !== undefined && (typeof body.connectionId !== "string" || !body.connectionId.trim() || body.engine === "pi")) {
+      return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
+    }
+    if (body.connectionId || body.engine === "codex") {
       const { createCodexWorktree } = await import("@/lib/execution-engines/codex-workspaces");
-      const result = await createCodexWorktree(body.cwd, body.branch);
+      const result = await createCodexWorktree(body.cwd, body.branch, body.connectionId);
       return NextResponse.json(result);
     }
     const denied = await checkCwdAllowed(body.cwd);

@@ -34,6 +34,15 @@ export const VIDEO_EXT_TO_MIME: Record<string, string> = {
   webm: "video/webm",
   mov: "video/quicktime",
   ogv: "video/ogg",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  flv: "video/x-flv",
+  wmv: "video/x-ms-wmv",
+  "3gp": "video/3gpp",
+  mpeg: "video/mpeg",
+  mpg: "video/mpeg",
+  m2ts: "video/mp2t",
+  mts: "video/mp2t",
 };
 
 export const DOCUMENT_EXT_TO_MIME: Record<DocumentPreviewKind, string> = {

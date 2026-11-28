@@ -143,7 +143,7 @@ test("trusting from Settings › MCP reloads, in place, the other mounted sectio
 });
 
 test("offers five palettes and system theme selection with native radios", () => {
-  for (const preference of ["light", "dark", "mist", "rose", "pine", "auto"]) {
+  for (const preference of ["light", "dark", "black", "mist", "rose", "pine", "auto"]) {
     assert.match(themeOptionsSource, new RegExp(`id: "${preference}"`));
   }
   assert.match(panelSource, /THEME_OPTIONS\.map/);
@@ -195,10 +195,10 @@ test("uses one vertical sidebar navigation at every viewport", () => {
   assert.match(panelSource, /className="settings-section-tab"/);
   assert.match(cssSource, /\.settings-section-tab \{[\s\S]*?width: 100%/);
   assert.match(cssSource, /\.settings-section-icon \{[\s\S]*?flex-shrink: 0/);
-  assert.match(cssSource, /\.settings-section-tab::after \{[\s\S]*?width: 3px/);
-  assert.match(cssSource, /\.settings-section-tab\[aria-current="page"\]::after/);
+  assert.doesNotMatch(cssSource, /\.settings-section-tab(?::[^\s{]+)?::after/);
+  assert.match(cssSource, /\.settings-section-tab\[aria-current="page"\] \{[^}]*color: var\(--text\)/);
   assert.match(cssSource, /\.settings-section-tab:focus-visible:not\(\[aria-current="page"\]\)/);
-  assert.match(cssSource, /\.settings-section-tab:focus-visible\[aria-current="page"\][\s\S]*?outline: none/);
+  assert.match(cssSource, /\.settings-section-tab:focus-visible\[aria-current="page"\][\s\S]*?outline: 2px solid var\(--accent\)/);
   assert.doesNotMatch(panelSource, /width: isMobile \? "100%" : 188/);
   assert.match(panelSource, /<main className="settings-dialog-main">/);
   assert.doesNotMatch(panelSource, /<style>/);
@@ -214,7 +214,7 @@ test("labels agent profiles as sub-agents", () => {
 test("uses the child-session robot glyph for the sub-agents tab", () => {
   const robotGlyph = /<rect x="5" y="7" width="14" height="11" rx="2" \/>\s*<path d="M9 11h\.01M15 11h\.01M9 15h6M12 7V4M10 4h4" \/>/;
   assert.match(panelSource, robotGlyph);
-  assert.match(sidebarSource, robotGlyph);
+  assert.match(shellSource, robotGlyph);
   assert.match(panelSource, /section === "agents"[\s\S]*?className="settings-section-icon is-agent"/);
   assert.match(cssSource, /\.settings-section-icon\.is-agent \{[\s\S]*?transform: scale\(1\.25\)/);
 });
@@ -234,9 +234,9 @@ test("keeps password authentication to one login field and one settings action",
   assert.match(globalCssSource, /\.web-login-composer \{[\s\S]*?display: flex;[\s\S]*?border-radius: 14px/);
 });
 
-test("provides React-owned childless isolated hosts for extension sections and maintenance", () => {
-  // One shared lifecycle, with React's loading node outside the childless host.
-  assert.equal((panelSource.match(/<IsolatedSettingsHost/g) ?? []).length, 2);
+test("provides React-owned childless isolated host for remaining extension sections and native maintenance", () => {
+  // Extension sections keep IsolatedSettingsHost; maintenance, notifications, and tags are native React.
+  assert.equal((panelSource.match(/<IsolatedSettingsHost/g) ?? []).length, 1);
   assert.match(isolatedHostSource, /useSyncExternalStore\(subscribe, getRenderer, noServerRenderer\)/);
   assert.match(isolatedHostSource, /className="settings-extension-loading" role=\{mountFailed \? "alert" : "status"\}/);
   assert.match(isolatedHostSource, /ref=\{hostRef\}[\s\S]*?data-host-id=\{id\}[\s\S]*?\/\>/);
@@ -244,7 +244,7 @@ test("provides React-owned childless isolated hosts for extension sections and m
   assert.match(isolatedHostSource, /\[id, renderer, sectionId, mountAttempt(?:, active)?\]/);
   assert.doesNotMatch(panelSource, /cleanupRef|subscribeRenderer\(/);
 
-  assert.match(panelSource, /id="maintenance" sectionId="general"/);
+  assert.match(panelSource, /<GeneralMaintenanceSection\s*\/>/);
   assert.match(panelSource, /<MaintenanceHost/);
   assert.match(panelSource, /className="settings-section-tab-row"/);
   assert.doesNotMatch(panelSource, /TabActionHost|settings-tab-action-host/);
@@ -316,7 +316,8 @@ test("general styles enforce full main width, 276px themes, switch row sizing an
 });
 
 test("collaboration relay settings tab is registered natively with lazy loading and requires no project", () => {
-  assert.match(panelSource, /\{ id: "collaboration", label: "协作接力", requiresProject: false \}/);
+  assert.match(panelSource, /\{ id: "collaboration", label: t\("settings\.collaboration"\), requiresProject: false \}/);
+  assert.match(zhSource, /"settings\.collaboration": "协作接力"/);
   assert.match(panelSource, /const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)\.then\(\(module\) => module\.CollaborationSettings\);/);
   assert.match(panelSource, /const CollaborationSettings = dynamic\(loadCollaborationSettings, \{ loading: \(props\) => <SettingsSectionLoading section="collaboration"/);
   assert.match(panelSource, /\{sectionHost\("collaboration", <CollaborationSettings \/>\)\}/);

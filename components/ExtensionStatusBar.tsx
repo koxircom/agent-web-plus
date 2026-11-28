@@ -6,6 +6,8 @@ import type { ExtensionStatusItem, ExtensionWidgetItem } from "@/lib/types";
 import { isSettingsPluginEnabled, settingsExtensionRegistry } from "@/lib/settings-extensions";
 import { AnsiText } from "./AnsiText";
 import { ExtensionWidgets } from "./ExtensionWidgets";
+import { formatComposerStatusText } from "@/lib/composer-status-text";
+import { useComposerLayoutPreferences } from "@/hooks/useComposerLayoutPreferences";
 
 export function sanitizeExtensionStatusText(text: string): string {
   return text
@@ -53,6 +55,7 @@ export function ExtensionStatusBar({
   enabled: controlledEnabled,
   renderSlot = false,
 }: ExtensionStatusBarProps) {
+  const { modesEnabled } = useComposerLayoutPreferences();
   const [pluginEnabled, setPluginEnabled] = useState(() => {
     if (controlledEnabled !== undefined) return controlledEnabled;
     return isSettingsPluginEnabled("collapsed-sidebar-session-title");
@@ -85,6 +88,8 @@ export function ExtensionStatusBar({
   // Keep it in the session hook for GET/SSE synchronization; other extensions render normally.
   const visibleStatuses = statuses.filter(status => status.key !== "composer-modes");
 
+  const criticalLiveStatus = visibleStatuses.find(status => status.key === "codex-live-status" && status.text.trim());
+
   const effectiveTitle = collapsedTitle ?? (session ? getSafeSessionTitle(session) : null);
   const showCollapsedTitle = Boolean(isFeatureEnabled && sidebarCollapsed && effectiveTitle);
 
@@ -97,13 +102,22 @@ export function ExtensionStatusBar({
     return null;
   }
 
-  const statusLine = formatExtensionStatusLine(visibleStatuses);
-  const plainStatusLine = stripAnsi(statusLine);
+  const rawStatusLine = formatExtensionStatusLine(visibleStatuses);
+  const statusLine = modesEnabled ? formatComposerStatusText(rawStatusLine, true) : rawStatusLine;
+  const plainStatusLine = stripAnsi(modesEnabled ? formatComposerStatusText(rawStatusLine, false) : rawStatusLine);
+  const criticalText = criticalLiveStatus?.text ?? "";
+  const visibleCriticalText = modesEnabled ? formatComposerStatusText(criticalText, true) : criticalText;
+  const accessibleCriticalText = stripAnsi(modesEnabled ? formatComposerStatusText(criticalText, false) : criticalText);
   const shelfClassName = `extension-status-shelf${widgets.length > 0 ? " has-widgets" : ""}${visibleStatuses.length > 0 ? " has-status" : ""}${showCollapsedTitle ? " has-collapsed-title" : ""}`;
 
   return (
     <div className={shelfClassName}>
       {widgets.length > 0 && <ExtensionWidgets widgets={widgets} />}
+      {showCollapsedTitle && criticalLiveStatus && (
+        <div role="status" data-native-live-warning="true" data-pi-native-composer-status-owner="true" className="extension-status-line" style={{ flex: "0 0 100%", boxSizing: "border-box" }} aria-label={accessibleCriticalText} title={accessibleCriticalText}>
+          <span className="extension-status-text" style={{ whiteSpace: "normal" }}><AnsiText text={visibleCriticalText} /></span>
+        </div>
+      )}
       {showCollapsedTitle ? (
         <div
           role="button"
@@ -123,48 +137,14 @@ export function ExtensionStatusBar({
             }
           }}
           className="pi-enh-collapsed-session-title-badge"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "5px",
-            padding: "2px 8px",
-            fontSize: "11px",
-            lineHeight: "1.4",
-            color: "var(--text-muted, #a1a1aa)",
-            background: "color-mix(in srgb, var(--accent, #3b82f6) 5%, var(--bg-panel, #18181b))",
-            border: "1px solid color-mix(in srgb, var(--accent, #3b82f6) 22%, transparent)",
-            borderRadius: "6px",
-            maxWidth: "min(360px, 60vw)",
-            cursor: "pointer",
-            userSelect: "none",
-            transition: "background 0.15s ease, border-color 0.15s ease, transform 0.1s ease",
-            flexShrink: 0,
-            boxSizing: "border-box",
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.background = "color-mix(in srgb, var(--accent, #3b82f6) 12%, var(--bg-panel, #18181b))";
-            e.currentTarget.style.borderColor = "color-mix(in srgb, var(--accent, #3b82f6) 38%, transparent)";
-            e.currentTarget.style.color = "var(--text, #ffffff)";
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = "color-mix(in srgb, var(--accent, #3b82f6) 5%, var(--bg-panel, #18181b))";
-            e.currentTarget.style.borderColor = "color-mix(in srgb, var(--accent, #3b82f6) 22%, transparent)";
-            e.currentTarget.style.color = "var(--text-muted, #a1a1aa)";
-          }}
         >
           <span
             className="pi-enh-collapsed-session-title-badge-icon"
             aria-hidden="true"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
           >
             <svg
-              width="12"
-              height="12"
+              width="14"
+              height="14"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -177,12 +157,6 @@ export function ExtensionStatusBar({
           </span>
           <span
             className="pi-enh-collapsed-session-title-badge-text"
-            style={{
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              minWidth: 0,
-            }}
           >
             {effectiveTitle}
           </span>
@@ -192,6 +166,7 @@ export function ExtensionStatusBar({
           <div
             role="status"
             className="extension-status-line"
+            data-pi-native-composer-status-owner="true"
             aria-label={plainStatusLine}
             title={plainStatusLine}
           >

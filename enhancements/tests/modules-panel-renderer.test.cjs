@@ -46,7 +46,7 @@ test("静态审计：renderEnhancementModulesPanel 声明存在且没有重复 i
 
 test("运行审计：在隔离沙箱中执行 renderEnhancementsPanel 正确调用 modules renderer", async () => {
   // 仅截取 08 模块中包含 renderEnhancementModulesPanel、applyEnhancementPanelFilter 和 renderEnhancementsPanel 的切片
-  const startIdx = moduleSource.indexOf('  const ENHANCEMENT_SETTINGS_RENDERER_REVISION = "1.4.61.2";');
+  const startIdx = moduleSource.indexOf('  function renderEnhancementModulesPanel(panel, nav) {');
   assert.ok(startIdx > 0, "必须能定位 renderEnhancementModulesPanel 起始点");
 
   const endIdx = moduleSource.indexOf("  function applyEnhancementPanelFilter(panel) {", startIdx);
@@ -154,6 +154,7 @@ test("运行审计：在隔离沙箱中执行 renderEnhancementsPanel 正确调�
     toggleModuleFromPanel: () => {},
     isPluginSelected: () => true,
     isPluginEnabled: () => true,
+    getPluginSetting: () => null,
     setPluginSetting: () => {},
     purgeExpiredArchives: async () => {},
     clearSessionCaches: async () => {},

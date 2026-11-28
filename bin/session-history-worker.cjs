@@ -279,6 +279,22 @@ function buildSessionContext(entries, leafId, options = {}) {
     excludeLeaf,
     byId
   );
+  if (before === void 0 && excludeLeaf === void 0 && tail === 50 && sliced.length === rawWindowCap(tail) && sliced[0].parentId && sliced.every((entry) => entry.type === "model_change" || entry.type === "message" && entry.message.role === "toolResult")) {
+    const prefix = [];
+    const seen = new Set(sliced.map((entry) => entry.id));
+    let parentId = sliced[0].parentId;
+    while (parentId && prefix.length < tail && !seen.has(parentId)) {
+      const parent = byId.get(parentId);
+      if (!parent) break;
+      prefix.push(parent);
+      if (parent.type === "message" && parent.message.role === "user") {
+        sliced.unshift(...prefix.reverse());
+        break;
+      }
+      seen.add(parentId);
+      parentId = parent.parentId;
+    }
+  }
   const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
   const omittedTargets = /* @__PURE__ */ new Set();
   for (const entry of sliced) {

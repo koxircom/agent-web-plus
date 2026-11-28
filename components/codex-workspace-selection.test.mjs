@@ -41,10 +41,17 @@ test('native remote picker keeps sole ownership of directory actions',()=>{
  const picker=fs.readFileSync(new URL('./DirectoryPicker.tsx',import.meta.url),'utf8');
  assert.match(picker,/data-pi-native-directory-picker="true"/);
  assert.match(picker,/const canCreate = executionEngine !== "codex" && canSelect/);
+ assert.match(picker,/setCreateOpen\(true\);\s*setCreateError\(null\)/);
+ assert.match(picker,/createDirectory\(currentPath, name, executionEngine, connectionId\)/);
+ assert.match(picker,/await navigateTo\(createdPath, inputRevision\)/);
  const legacy=fs.readFileSync(new URL('../enhancements/modules/06-chat-view-and-tool-cards.js',import.meta.url),'utf8');
  assert.match(legacy,/if \(!picker \|\| picker.hasAttribute\("data-pi-native-directory-picker"\)\) return/);
+ assert.match(legacy,/function toggleInlineNewFolderRow\(picker\)\s*\{\s*if \(!picker \|\| picker.hasAttribute\("data-pi-native-directory-picker"\)\) return/);
+ assert.match(legacy,/footer\.insertBefore\(leftBox, footer\.firstChild\)/);
+ assert.match(legacy,/document\.documentElement\.classList\.toggle\("pi-enh-workspace-picker-hover-active", enabled\)/);
  const css=fs.readFileSync(new URL("../app/enhancements.css",import.meta.url),"utf8");
  assert.match(css,/\.directory-picker-panel:not\(\[data-pi-native-directory-picker\]\) \.directory-picker-footer button/);
+ assert.match(css,/html\.pi-enh-workspace-picker-hover-active \.directory-picker-panel \.directory-picker-entry:hover/);
 });
 
 test('SessionSidebar hides worktree remove button for Codex engine and tracks engine in closure deps',()=>{
@@ -56,4 +63,11 @@ test('SessionSidebar hides worktree remove button for Codex engine and tracks en
  assert.match(sidebar,/handleRemoveWorktree[\s\S]*?\[worktreeState, wtBusy, currentWorktreePath, executionEngine, isCodexEngine\]/);
  // projectFor resolves worktreeState before session search in codex mode
  assert.match(sidebar,/if \(isCodexEngine\) \{\s*if \(worktreeState && \(worktreeState\.forCwd === cwd \|\| worktreeState\.worktrees\.some/);
+});
+
+test("SessionSidebar hides worktree switcher bar and row branch badge in Codex mode", () => {
+ const sidebar = fs.readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+ assert.match(sidebar, /const showWorktreeSwitcher = Boolean\(\s*!isCodexEngine/);
+ assert.match(sidebar, /if \(isCodexEngine\) setWtDropdownOpen\(false\)/);
+ assert.match(sidebar, /\{executionEngine !== "codex" && session\.isWorktree && session\.branch && \(/);
 });

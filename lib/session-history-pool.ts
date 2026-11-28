@@ -2,6 +2,7 @@ import { Worker } from "worker_threads";
 import * as os from "os";
 import * as path from "path";
 import * as fs from "fs";
+import { resolveUsageGuardBinDir } from "./usage-delete-guard";
 
 export class HistoryQueueFullError extends Error {
   statusCode = 503;
@@ -129,7 +130,7 @@ export class SessionHistoryPool {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.slots = new Array(this.maxWorkers).fill(null);
-    this.workerScriptPath = options.workerScriptPath ?? path.resolve(process.cwd(), "bin", "session-history-worker.cjs");
+    this.workerScriptPath = options.workerScriptPath ?? path.resolve(resolveUsageGuardBinDir(), "..", "session-history-worker.cjs");
   }
 
   public getMaxWorkers(): number {

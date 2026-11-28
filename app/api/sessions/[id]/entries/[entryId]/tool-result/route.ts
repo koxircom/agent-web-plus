@@ -1,3 +1,4 @@
+import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { handleToolResultRequest } from "@/lib/session-tool-result-service";
 
@@ -10,7 +11,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     try {
       const { codexBridgeJson } = await import("@/lib/execution-engines/codex-bridge-client");
       const { rowText } = await import("@/lib/execution-engines/codex-engine");
-      const detail = await codexBridgeJson(`/api/sessions/${id.slice(6)}/detail?${new URLSearchParams({ key: entryId, offset: "0", version: revision })}`);
+      const source = decodeCodexSessionId(id);
+      const detail = await codexBridgeJson(`/api/sessions/${source.threadId}/detail?${new URLSearchParams({ key: entryId, offset: "0", version: revision })}`,
+        undefined, source.connectionId !== "legacy" ? { connectionId: source.connectionId } : undefined);
       if (detail.version !== revision) return Response.json({ error: "工具结果已更新，请刷新会话" }, { status: 409 });
       const text = await rowText(id, epoch, { key, turnId: "", order: 0, version: revision, role: "activity", text: detail.text, truncated: detail.next !== null });
       return Response.json({ entryId, revision, result: { role: "toolResult", toolCallId: key, content: [{ type: "text", text }] } }, { headers: { "Cache-Control": "private, no-store" } });

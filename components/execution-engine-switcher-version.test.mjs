@@ -13,11 +13,12 @@ test("ExecutionEngineSwitcher displays build-injected version badge in connected
 
   // 已连接状态 badge 中显示 · v{version}
   assert.match(switcher, /className="pi-enh-header-version"/);
-  assert.match(switcher, /\{`· v\$\{version\}`\}/);
+  assert.match(switcher, /`· v\$\{version\}`/);
+  assert.match(switcher, /服务 v\$\{serverVersion\}（页面 v\$\{version\}）/);
   assert.match(switcher, /data-version=\{version\}/);
 
   // 保留离线、连接与状态文案
-  assert.match(switcher, /connected \? "已连接" : "连接恢复中…"/);
+  assert.match(switcher, /connected \? "已连接" : "状态待确认"/);
   assert.match(switcher, /pending \? "正在切换…" :/);
   assert.match(switcher, /error \? "切换失败" :/);
 
@@ -48,8 +49,22 @@ test("04 module completely retires syncPersistentVersionBadges without zombie co
   const module04 = read("../enhancements/modules/04-sidebar-and-session-management.js");
 
   // 彻底退休 syncPersistentVersionBadges，不留空函数或 DOM query
-  assert.doesNotMatch(module04, /syncPersistentVersionBadges/);
+  assert.doesNotMatch(module04, /syncPersistentVersionBadges|syncVersionBadges|enforceSingleRowHeader|injectVersionBadgeStyles|APP_LATEST_VERSION|filterTemporaryProjects|pi-enh-top-version-label|caches\.delete/);
 
   // 移除老旧的 1.4.41 硬编码 DOM 覆写
   assert.doesNotMatch(module04, /const CURRENT_APP_VERSION = "1\.4\.41";/);
+});
+
+test("settings reads the native version without overwriting its owner", () => {
+  const settings = read("../enhancements/modules/08-settings-panels-and-lifecycle.js");
+  assert.match(settings, /const suiteVer = String\(window\.__PI_WEB_STANDALONE_VERSION__/);
+  assert.doesNotMatch(settings, /APP_LATEST_VERSION|__PI_WEB_STANDALONE_VERSION__\s*=/);
+});
+
+
+test("unavailable status never promises active recovery or a completed task",()=>{
+ const source=read("./ExecutionEngineSwitcher.tsx");
+ assert.match(source,/状态待确认/);
+ assert.match(source,/不会自动重发/);
+ assert.doesNotMatch(source,/连接恢复中|正在恢复连接/);
 });

@@ -11,6 +11,7 @@ from bridge.features.workspace.project_scopes import (
     create_scoped_worktree,
     get_scoped_worktree_info,
     remove_scoped_worktree,
+    resolve_managed_worktree,
     resolve_scoped_cwd,
     run_git_command,
 )
@@ -183,6 +184,58 @@ class ProjectScopesTests(unittest.TestCase):
         self.assertFalse(info_main_sub["isTopLevel"])
         self.assertTrue(info_linked["isTopLevel"])
         self.assertFalse(info_linked_sub["isTopLevel"])
+
+    def test_managed_worktree_requires_trusted_registration(self):
+        projects = self.ws_root / "projects"
+        managed = self.ws_root / "managed"
+        projects.mkdir()
+        managed.mkdir()
+        repo = projects / "repo"
+        repo.mkdir()
+        for args in (["init"], ["config", "user.email", "fixture@example.invalid"],
+                     ["config", "user.name", "Fixture"], ["commit", "--allow-empty", "-m", "fixture"]):
+            self.assertEqual(run_git_command(repo, args)[0], 0)
+        linked = managed / "linked"
+        self.assertEqual(run_git_command(repo, ["worktree", "add", "--detach", str(linked)])[0], 0)
+        subdir = linked / "sub"
+        subdir.mkdir()
+        workspace = {"key": "work", "name": "Work", "path": str(projects)}
+        result = resolve_managed_worktree(str(subdir), str(managed), [workspace])
+        self.assertEqual(result["projectRoot"], repo)
+        self.assertEqual(result["worktree"], linked)
+        self.assertEqual(result["cwd"], subdir)
+        self.assertEqual(result["workspace"], workspace)
+        fake = managed / "fake"
+        fake.mkdir()
+        (fake / ".git").write_text((linked / ".git").read_text())
+        with self.assertRaises(PermissionError):
+            resolve_managed_worktree(str(fake), str(managed), [workspace])
+        escape = managed / "escape"
+        escape.symlink_to(projects, target_is_directory=True)
+        with self.assertRaises(PermissionError):
+            resolve_managed_worktree(str(escape), str(managed), [workspace])
+        with self.assertRaises(PermissionError):
+            resolve_managed_worktree(str(subdir), str(managed), [{"key": "other", "path": str(fake)}])
+
+    def test_unregistered_gitdir_does_not_inherit_project_identity(self):
+        repo = self.ws_root / "repo"
+        repo.mkdir()
+        for args in (["init"], ["config", "user.email", "fixture@example.invalid"],
+                     ["config", "user.name", "Fixture"], ["commit", "--allow-empty", "-m", "fixture"]):
+            code, _, _ = run_git_command(repo, args)
+            self.assertEqual(code, 0)
+        linked = self.ws_root / "linked"
+        self.assertEqual(run_git_command(repo, ["worktree", "add", "--detach", str(linked)])[0], 0)
+        fake = self.ws_root / "fake"
+        fake.mkdir()
+        (fake / ".git").write_text((linked / ".git").read_text())
+        with self.assertRaises(PermissionError):
+            get_scoped_worktree_info(fake, self.workspaces[0])
+        nested_fake = repo / "nested-fake"
+        nested_fake.mkdir()
+        (nested_fake / ".git").write_text((linked / ".git").read_text())
+        with self.assertRaises(PermissionError):
+            get_scoped_worktree_info(nested_fake, self.workspaces[0])
 
     def test_worktree_escaping_workspace_fails_closed(self):
         repo = self.ws_root / "repo_escape"

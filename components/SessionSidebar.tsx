@@ -1,30 +1,42 @@
 "use client";
+import { restoreNativeUnread, persistNativeUnread, nativeUnreadLedgerKey, recordNativeUnreadDelta, diffNativeUnreadLedger, acknowledgeExplicitRead, updateUnreadIds, recordUnreadCompletions, isCurrentUnreadGeneration, hasViewedPiTerminalEntry } from "@/lib/session-read-actions";
+import { CodexRestoreAction } from "@/components/CodexRestoreAction";
+import { CodexReconcileAction } from "@/components/CodexReconcileAction";
+
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
 
-import { codexProjectKey } from "@/lib/execution-engines/codex-projection";
-
-import { useTouchContextMenu } from "@/hooks/useTouchContextMenu";
+import { useSessionBatchTouch } from "@/hooks/useSessionBatchTouch";
+import { useTouchContextMenu, type TouchMenuOrigin } from "@/hooks/useTouchContextMenu";
 
 import { mergeLocalSessions } from "@/lib/session-catalog-client";
+import { reconcileOmittedCodexSession } from "@/lib/codex-session-membership";
 
 import { registerSessionPreloadBridge, updateSessionPreloadCatalog } from "@/lib/session-preload";
 
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useId, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { listSessionFamilies } from "@/lib/session-family";
+import { getWorkgroupRoleTag, mergeWorkgroupRoleTag, groupWorkgroupSidebarFamilies } from "@/lib/workgroup-sidebar";
+import type { WorkgroupRecord } from "@/lib/enhancement-state-store.cjs";
 import { loadExplorerOpen, saveExplorerOpen } from "@/lib/file-explorer-state";
-import { dispatchSessionRowContextMenu, SESSION_ROW_RENAME_EVENT } from "@/lib/session-row-context-menu";
+import { SESSION_ROW_RENAME_EVENT } from "@/lib/session-row-context-menu";
+import { SessionRowMenu } from "./SessionRowMenu";
+import { SessionModelLabel } from "./SessionModelLabel";
+import { selectSessionBatch, sessionMenuCall, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
-import { getProjectActivity, getRecentProjects, sessionsForProject } from "@/lib/project-groups";
+import { codexWorkspaceKeyOf, getProjectActivity, getRecentProjects, sessionsForProject, type CodexProject } from "@/lib/project-groups";
+import { filterHiddenProjects, projectScope, type HiddenProject } from "@/lib/hidden-projects";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import {
   createSidebarShortcutsFallbackHandler,
   getEnhancementProjectActivity,
   getEnhancementSessionStatus,
+  acknowledgeEnhancementSessionError,
   type EnhancementProjectActivity,
   getEnhancementSessionItemHeight,
   getEnhancementSessionTags,
+  getEnhancementSessionSectionLayout,
   hasEnhancementSessionLayout,
   getEnhancementSessionItemTop,
   getEnhancementSessionOdooAddons,
@@ -33,17 +45,23 @@ import {
   registerEnhancementOpenSettings,
   registerEnhancementSidebarBridge,
 } from "@/lib/enhancement-sidebar-bridge";
+import { isEnhancementPluginEnabled as isEnhancementChatPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
 import { useI18n } from "@/hooks/useI18n";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
+import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
 import { DismissButton } from "./DismissButton";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
-import { SessionSearch } from "./SessionSearch";
+import { SessionSearch, SessionSearchTagFilter } from "./SessionSearch";
 import { ExecutionEngineSwitcher } from "./ExecutionEngineSwitcher";
 
 // Base row height; decorations extend it through the shared layout owner.
 const SESSION_LIST_ITEM_HEIGHT = 54;
+const SESSION_SEARCH_PREFERENCES_EVENT = "pi:session-search-preferences-change";
+const ENHANCEMENT_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
+const SESSION_SEARCH_SHORTCUT_STORAGE_KEY = "pi-enh-plugin-session-search-shortcut";
 
 interface FileManagerAvailability {
   supported: boolean;
@@ -51,13 +69,23 @@ interface FileManagerAvailability {
   platform: string;
 }
 
+type SessionRowMenuAnchor = {
+  sessionId: string;
+  title: string;
+  x: number;
+  y: number;
+  openingPointerId?: number;
+  executionEngine: "pi" | "codex";
+  pinned?: boolean;
+};
+
 // Server error codes with a translation; any other code is shown verbatim.
 const FILE_MANAGER_ERROR_KEYS: Record<string, string> = {
   remote: "sidebar.openInExplorerRemoteOnly",
   "unsupported-platform": "sidebar.openInExplorerUnsupported",
 };
 
-export function getSessionListIndices(count: number, scrollTop: number, viewportHeight: number, focusedIndex = -1, itemTops?: readonly number[]): number[] {
+export function getSessionListIndices(count: number, scrollTop: number, viewportHeight: number, focusedIndex = -1, itemTops?: readonly number[], retainedIndices: readonly number[] = []): number[] {
   const overscan = 8;
   let firstVisible = Math.floor(scrollTop / SESSION_LIST_ITEM_HEIGHT);
   let visibleCount = Math.ceil((viewportHeight || 600) / SESSION_LIST_ITEM_HEIGHT) + overscan * 2;
@@ -77,11 +105,12 @@ export function getSessionListIndices(count: number, scrollTop: number, viewport
   }
   const start = Math.max(0, Math.min(firstVisible - overscan, count - visibleCount));
   const end = Math.min(count, start + visibleCount);
-  const indices = Array.from({ length: end - start }, (_, offset) => start + offset);
-  // Keep a focused row mounted so scrolling cannot discard an inline rename.
-  if (focusedIndex >= 0 && focusedIndex < start) indices.unshift(focusedIndex);
-  if (focusedIndex >= end && focusedIndex < count) indices.push(focusedIndex);
-  return indices;
+  const indices = new Set(Array.from({ length: end - start }, (_, offset) => start + offset));
+  // Keep focused and state-owning rows mounted outside the viewport window.
+  for (const index of [focusedIndex, ...retainedIndices]) {
+    if (index >= 0 && index < count) indices.add(index);
+  }
+  return [...indices].sort((a, b) => a - b);
 }
 
 declare global {
@@ -151,10 +180,10 @@ function ToolbarIconButton({
   );
 }
 
-function sessionListUrl(summary: boolean, force: boolean, engine: "pi" | "codex"): string {
-  if (summary) return `/api/sessions?engine=${engine}&summary=1`;
-  if (force) return `/api/sessions?engine=${engine}&force=1`;
-  return `/api/sessions?engine=${engine}`;
+function sessionListUrl(summary: boolean, force: boolean, engine: "pi" | "codex", connectionId?: string | null): string {
+  const base = summary ? `/api/sessions?engine=${engine}&summary=1`
+    : force ? `/api/sessions?engine=${engine}&force=1` : `/api/sessions?engine=${engine}`;
+  return connectionId && connectionId !== "legacy" ? `${base}&connectionId=${encodeURIComponent(connectionId)}` : base;
 }
 
 const EMPTY_LOCAL_SESSIONS: SessionInfo[] = [];
@@ -165,6 +194,10 @@ interface Props {
   explorerVisible?: boolean;
   bootstrap?: SidebarBootstrap;
   executionEngine?: "pi" | "codex";
+  connectionId?: string | null;
+  codexProjects?: readonly CodexProject[];
+  codexProjectCatalogGeneration?: number | null;
+  codexProjectCatalogStatus?: "idle" | "loading" | "ready" | "failed";
   codexEnabled?: boolean;
   onExecutionEngineChange?: (engine: "pi" | "codex") => Promise<void>;
   initialCwd?: string | null;
@@ -189,6 +222,7 @@ interface Props {
   onExplorerRefresh?: () => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   onAtMentions?: (relativePaths: string[]) => void;
+  onFocusComposer?: () => void;
   /** Fired when a session that is not currently selected finishes running.
    *  Lets the app play a cross-workspace completion tone. */
   onBackgroundTaskDone?: () => void;
@@ -208,6 +242,8 @@ interface WorktreeState {
   projectRoot: string;
   /** Stable server-computed identity; never derive OS path semantics here. */
   projectKey: string;
+  /** Exact registered Codex workspace key, if the bridge can provide it. */
+  codexWorkspaceKey?: string;
   isGit: boolean;
   /** False when forCwd is a repo subdirectory — the switcher is hidden there
    *  because subdir sessions keep their own project identity */
@@ -220,17 +256,20 @@ interface WorktreeState {
 interface ProjectSelection {
   root: string;
   key: string;
+  name?: string;
 }
 
 interface ValidatedProject {
   cwd: string;
   root: string;
   key: string;
+  codexWorkspaceKey?: string;
 }
 
 const UNREAD_SESSIONS_STORAGE_KEY = "pi-web:unread-session-ids";
 const LAST_CUSTOM_CWD_STORAGE_KEY = "pi-web:last-custom-cwd";
 const RUNNING_SESSIONS_POLL_MS = 2500;
+const BACKGROUND_STATUS_POLL_MS = 8000;
 const SESSION_DETAILS_HYDRATION_DELAY_MS = 750;
 const SESSION_PANE_DEFAULT_HEIGHT = 320;
 const SESSION_PANE_MIN_HEIGHT = 80;
@@ -256,26 +295,19 @@ function saveLastCustomCwd(cwd: string, engine: "pi" | "codex"): void {
   }
 }
 
-function loadUnreadSessionIds(): Set<string> {
+function loadUnreadSessionIds(engine: string): Set<string> {
   if (typeof window === "undefined") return new Set();
-  try {
-    const raw = window.localStorage.getItem(UNREAD_SESSIONS_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw) as unknown;
-    if (Array.isArray(parsed)) return new Set(parsed.filter((id): id is string => typeof id === "string"));
-    return new Set();
-  } catch {
-    return new Set();
-  }
+  try { return restoreNativeUnread(window.localStorage, window.sessionStorage, UNREAD_SESSIONS_STORAGE_KEY, engine); } catch { return new Set(); }
 }
-
-function saveUnreadSessionIds(ids: Set<string>): void {
+function saveUnreadSessionIds(
+  ids: Set<string>,
+  engine: string,
+  delta?: { ids: readonly string[]; unread: boolean },
+): void {
   if (typeof window === "undefined") return;
-  try {
-    if (ids.size === 0) window.localStorage.removeItem(UNREAD_SESSIONS_STORAGE_KEY);
-    else window.localStorage.setItem(UNREAD_SESSIONS_STORAGE_KEY, JSON.stringify([...ids]));
-  } catch {
-    // ignore storage quota / privacy-mode errors
+  try { persistNativeUnread(window.sessionStorage, engine, ids); } catch { /* Storage unavailable: in-memory only. */ }
+  if (delta && delta.ids.length > 0) {
+    try { recordNativeUnreadDelta(window.localStorage, UNREAD_SESSIONS_STORAGE_KEY, engine, delta.ids, delta.unread); } catch { /* Storage unavailable. */ }
   }
 }
 
@@ -350,9 +382,13 @@ function AnimatedDropdown({ open, children, style }: { open: boolean; children: 
 
 
 
-export function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", codexEnabled = false, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, localSessions = EMPTY_LOCAL_SESSIONS }: Props) {
+export function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, localSessions = EMPTY_LOCAL_SESSIONS }: Props) {
+  const compactSessionItems = useEnhancementPreference("session-item-compact");
+  const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
   const isCodexEngine = executionEngine === "codex";
   const { t } = useI18n();
+  const batch = useSessionBatchState();
+  const [batchModeError, setBatchModeError] = useState<string | null>(null);
   // First client render must use the server snapshot clock; subsequent renders
   // resume local relative times after hydration.
   const [initialRenderTime, setInitialRenderTime] = useState<Date | undefined>(() => bootstrap ? new Date(bootstrap.renderedAt) : undefined);
@@ -361,14 +397,57 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   // Tags, pins and visibility belong to this sidebar. Refreshing decorations
   // must not masquerade as new server metadata and redraw the active chat.
   const [decorationRevision, setDecorationRevision] = useState(0);
+  const [workgroups, setWorkgroups] = useState<Record<string, WorkgroupRecord>>(() => bootstrap?.decorations?.state?.workgroups ?? {});
+  const [verifiedDecorations, setVerifiedDecorations] = useState(bootstrap?.decorations?.state);
+  const workgroupRevisionRef = useRef(bootstrap?.decorations?.revision ?? 0);
+  const [collapsedWorkgroups, setCollapsedWorkgroups] = useState<Set<string>>(() => new Set());
+  // The server journal is authoritative; this is only a revision-fenced view
+  // snapshot. Errors preserve the last known relationship rather than guessing.
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/enhancement-state", { cache: "no-store", signal: controller.signal }).then(async response => {
+      if (!response.ok) return;
+      const data = await response.json();
+      if (controller.signal.aborted || !data?.ok || typeof data.revision !== "number" || data.revision < workgroupRevisionRef.current ||
+          !data.state || typeof data.state !== "object" || Array.isArray(data.state)) return;
+      const next = data.state.workgroups;
+      if (next !== undefined && (!next || typeof next !== "object" || Array.isArray(next))) return;
+      workgroupRevisionRef.current = data.revision;
+      setWorkgroups(next ?? {});
+      setVerifiedDecorations(data.state);
+    }).catch(() => { /* Preserve the previous verified view. */ });
+    return () => controller.abort();
+  }, [decorationRevision, refreshKey]);
   const allSessions = useMemo(() => mergeLocalSessions(serverSessions, localSessions), [serverSessions, localSessions]);
+  const archiveMetaById = useMemo(() => new Map(allSessions.filter(session => !session.transient && !session.submissionPending).map(session => [session.id, {
+    id: session.id,
+    name: (session.name?.trim() || session.firstMessage?.trim() || session.id.slice(0, 12)).slice(0, 120),
+    cwd: session.cwd || "",
+  }] as const)), [allSessions]);
+  const nativePinStateById = useMemo(() => new Map<string, boolean | null>(allSessions.map((session) => [
+    session.id,
+    session.nativeMetadata?.pinningSupported === true && typeof session.pinned === "boolean" ? session.pinned : null,
+  ] as const)), [allSessions]);
   // Tracked in a ref only: the version is compared against the polled value to
   // decide whether the list needs reloading, and no render reads it.
   const sessionListVersionRef = useRef<number | null>(bootstrap?.sessionListVersion ?? null);
   const sessionLoadIdRef = useRef(0);
   const sessionListLoadingRef = useRef(false);
+  // The catalog may omit an explicitly opened session. Keep only the current
+  // candidate; the gateway must confirm native membership on every omission.
+  const selectedCatalogCandidateRef = useRef<SessionInfo | null>(null);
+  const selectedIdentityRef = useRef(selectedSessionId);
+  const selectedGenerationRef = useRef(0);
+  if (selectedIdentityRef.current !== selectedSessionId) {
+    selectedIdentityRef.current = selectedSessionId;
+    selectedGenerationRef.current += 1;
+  }
+  const selectedSourceRef = useRef({ executionEngine, connectionId });
+  selectedSourceRef.current = { executionEngine, connectionId };
+
   const [loading, setLoading] = useState(!bootstrap);
   const [error, setError] = useState<string | null>(null);
+  const [initialRestoreError, setInitialRestoreError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(() => {
     const sessions = bootstrap?.sessions ?? [];
     const requested = selectedCwdProp ?? initialCwd;
@@ -376,7 +455,57 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       ?? (requested && sessions.some((session) => session.cwd === requested) ? requested : null);
   });
   const [homeDir, setHomeDir] = useState<string>("");
+  const [hiddenProjects, setHiddenProjects] = useState<HiddenProject[] | null>(null);
+  const [hiddenProjectsError, setHiddenProjectsError] = useState(false);
+  const [hiddenBusy, setHiddenBusy] = useState(false);
+  const [showHiddenProjects, setShowHiddenProjects] = useState(false);
+  const hiddenRequestRef = useRef(0);
+  const hiddenMutationRef = useRef(false);
+  const hiddenScope = useMemo(() => projectScope(executionEngine, connectionId), [executionEngine, connectionId]);
+  const refreshHiddenProjects = useCallback(async () => {
+    if (hiddenMutationRef.current) return;
+    const request = ++hiddenRequestRef.current;
+    try {
+      const response = await fetch("/api/hidden-projects", {cache: "no-store"});
+      if (!response.ok) throw new Error("hidden projects unavailable");
+      const data = await response.json();
+      if (!Array.isArray(data.projects)) throw new Error("invalid hidden projects");
+      if (request === hiddenRequestRef.current) { setHiddenProjects(data.projects); setHiddenProjectsError(false); }
+    } catch {
+      if (request === hiddenRequestRef.current) {
+        // A broken preference must not make every workspace inaccessible.
+        // Keep any last known state; on initial load fall back to the normal list.
+        setHiddenProjects(current => current ?? []);
+        setHiddenProjectsError(true);
+      }
+    }
+  }, []);
+  useEffect(() => { void refreshHiddenProjects(); return () => { hiddenRequestRef.current++; }; }, [refreshHiddenProjects]);
+  const changeProjectVisibility = useCallback(async (project: HiddenProject, hidden: boolean) => {
+    if (hiddenMutationRef.current) return;
+    hiddenMutationRef.current = true;
+    setHiddenBusy(true);
+    const request = ++hiddenRequestRef.current;
+    let failed = false;
+    try {
+      const response = await fetch("/api/hidden-projects", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({project, hidden})});
+      if (!response.ok) throw new Error("hidden project update failed");
+      const data = await response.json();
+      if (!Array.isArray(data.projects)) throw new Error("invalid hidden projects");
+      if (request === hiddenRequestRef.current) { setHiddenProjects(data.projects); setHiddenProjectsError(false); }
+    } catch {
+      failed = true;
+    } finally {
+      hiddenMutationRef.current = false;
+      setHiddenBusy(false);
+      if (failed) {
+        await refreshHiddenProjects();
+        setHiddenProjectsError(true);
+      }
+    }
+  }, [refreshHiddenProjects]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  useEffect(() => { if (dropdownOpen) void refreshHiddenProjects(); }, [dropdownOpen, refreshHiddenProjects]);
   const [projectFilter, setProjectFilter] = useState("");
   const [wtFilter, setWtFilter] = useState("");
   const [customPathOpen, setCustomPathOpen] = useState(false);
@@ -393,7 +522,6 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   const [wtError, setWtError] = useState<string | null>(null);
   const [wtBusy, setWtBusy] = useState(false);
   const [wtConfirmRemove, setWtConfirmRemove] = useState<string | null>(null);
-  const [worktreeLoadingCwd, setWorktreeLoadingCwd] = useState<string | null>(null);
   const wtDropdownRef = useRef<HTMLDivElement>(null);
   const wtNewInputRef = useRef<HTMLInputElement>(null);
   const [explorerOpen, setExplorerOpen] = useState(true);
@@ -403,8 +531,54 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   const [explorerUploadBusy, setExplorerUploadBusy] = useState(false);
   const [fileSearchOpen, setFileSearchOpen] = useState(false);
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
+  const [sessionSearchShortcutEnabled, setSessionSearchShortcutEnabled] = useState(true);
   const [sessionSearchQuery, setSessionSearchQuery] = useState("");
+  const sessionSearchInputRef = useRef<HTMLInputElement>(null);
+  const selectSearchOnOpenRef = useRef(false);
   const sessionSearchActive = sessionSearchOpen && Boolean(sessionSearchQuery.trim());
+  useEffect(() => {
+    const syncFromPreferences = () => setSessionSearchShortcutEnabled(isEnhancementChatPluginEnabled("session-search-shortcut"));
+    const syncFromStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== ENHANCEMENT_SETTINGS_STORAGE_KEY && event.key !== SESSION_SEARCH_SHORTCUT_STORAGE_KEY) return;
+      setSessionSearchShortcutEnabled(isEnhancementPluginFastActive("session-search-shortcut"));
+    };
+
+    syncFromPreferences();
+    window.addEventListener(SESSION_SEARCH_PREFERENCES_EVENT, syncFromPreferences);
+    window.addEventListener("storage", syncFromStorage);
+    return () => {
+      window.removeEventListener(SESSION_SEARCH_PREFERENCES_EVENT, syncFromPreferences);
+      window.removeEventListener("storage", syncFromStorage);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!sessionSearchOpen || !selectSearchOnOpenRef.current) return;
+    selectSearchOnOpenRef.current = false;
+    sessionSearchInputRef.current?.focus();
+    sessionSearchInputRef.current?.select();
+  }, [sessionSearchOpen]);
+  useEffect(() => {
+    if (!sessionSearchShortcutEnabled) return;
+    const handleShortcut = (event: globalThis.KeyboardEvent) => {
+      if (!isEnhancementChatPluginEnabled("session-search-shortcut")) return;
+      if (event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "f" && event.code !== "KeyF" && event.keyCode !== 70) return;
+      if (document.querySelector('.settings-dialog-backdrop, [role="dialog"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (sessionSearchOpen) {
+        setSessionSearchOpen(false);
+        onFocusComposer?.();
+      } else {
+        selectSearchOnOpenRef.current = true;
+        setSessionSearchOpen(true);
+      }
+      setWtDropdownOpen(false);
+    };
+    document.addEventListener("keydown", handleShortcut, true);
+    return () => document.removeEventListener("keydown", handleShortcut, true);
+  }, [onFocusComposer, sessionSearchOpen, sessionSearchShortcutEnabled]);
   const [changesCount, setChangesCount] = useState(0);
   const [changesCollapsed, setChangesCollapsed] = useState(true);
   const [explorerRefreshDone, setExplorerRefreshDone] = useState(false);
@@ -415,7 +589,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadHydrated, setUnreadHydrated] = useState(false);
   useEffect(() => {
-    setUnreadSessionIds(loadUnreadSessionIds());
+    setUnreadSessionIds(loadUnreadSessionIds(executionEngine));
     setUnreadHydrated(true);
   }, []);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
@@ -425,13 +599,14 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   // running state; late /api/sessions responses must not overwrite it.
   const runningPollAuthoritativeRef = useRef(false);
   const [runningStatusHealthy, setRunningStatusHealthy] = useState(false);
-  const completedReceiptIdsRef = useRef(new Set<string>());
+  const completedReceiptIdsRef = useRef(new Map<string, string | undefined>());
   const detailsHydrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const explorerRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
 
   // Virtualized session list: only the visible window of rows is mounted.
   const listScrollRef = useRef<HTMLDivElement>(null);
+  useSessionBatchTouch(listScrollRef, batch, executionEngine + ":" + (connectionId || "") + ":" + (selectedCwd || ""));
   const explorerScrollRef = useRef<HTMLDivElement>(null);
   useScrollbarVisibility(listScrollRef);
   useScrollbarVisibility(explorerScrollRef, explorerVisible && explorerOpen && Boolean(selectedCwdProp || selectedCwd));
@@ -471,6 +646,31 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   const [listViewportH, setListViewportH] = useState(0);
   const [listScrollTop, setListScrollTop] = useState(0);
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
+  const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
+  const [openMenuAnchor, setOpenMenuAnchor] = useState<SessionRowMenuAnchor | null>(null);
+  const [retainedBatchMenuSessionId, setRetainedBatchMenuSessionId] = useState<string | null>(null);
+  const previousSelectedSessionIdForMenuRef = useRef(selectedSessionId);
+  useLayoutEffect(() => {
+    if (previousSelectedSessionIdForMenuRef.current === selectedSessionId) return;
+    previousSelectedSessionIdForMenuRef.current = selectedSessionId;
+    if (retainedBatchMenuSessionId && retainedBatchMenuSessionId === openMenuSessionId) return;
+    setOpenMenuSessionId(null);
+    setOpenMenuAnchor(null);
+    setRetainedBatchMenuSessionId(null);
+  }, [openMenuSessionId, retainedBatchMenuSessionId, selectedSessionId]);
+  const updateOpenMenuSession = useCallback((sessionId: string, open: boolean, anchor?: SessionRowMenuAnchor) => {
+    if (open && retainedBatchMenuSessionId) return;
+    setOpenMenuSessionId(current => open ? sessionId : current === sessionId ? null : current);
+    setOpenMenuAnchor(current => open ? anchor ?? current : current?.sessionId === sessionId ? null : current);
+    if (open) setRetainedBatchMenuSessionId(null);
+  }, [retainedBatchMenuSessionId]);
+  const retainBatchMenuOwner = useCallback((sessionId: string) => {
+    setRetainedBatchMenuSessionId(sessionId);
+  }, []);
+  const closeBatchMenu = useCallback((sessionId: string) => {
+    setRetainedBatchMenuSessionId(current => current === sessionId ? null : current);
+    updateOpenMenuSession(sessionId, false);
+  }, [updateOpenMenuSession]);
   const listScrollRafRef = useRef<number | null>(null);
   const listScrollTopRef = useRef(0);
   const renderedListScrollTopRef = useRef(0);
@@ -504,7 +704,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     sessionListLoadingRef.current = true;
     try {
       if (showLoading) setLoading(true);
-      const res = await fetch(sessionListUrl(summary, force, executionEngine), {
+      const res = await fetch(sessionListUrl(summary, force, executionEngine, connectionId), {
         cache: "no-store",
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -516,7 +716,8 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         collaborationWaitingSessions?: Record<string, { status: "waiting" | "handoff"; ownerNode: string; ownerTitle: string; addon: string }>;
         collaborationAuthorityAvailable?: boolean;
       };
-      if (loadId !== sessionLoadIdRef.current) return;
+      if (loadId !== sessionLoadIdRef.current || selectedSourceRef.current.executionEngine !== executionEngine
+          || selectedSourceRef.current.connectionId !== connectionId) return;
       if (data.collaborationAuthorityAvailable === false) {
         if (data.collaborationWaitingSessions) {
           setWaitingSessions(data.collaborationWaitingSessions);
@@ -524,12 +725,41 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       } else if (data.collaborationWaitingSessions) {
         setWaitingSessions(data.collaborationWaitingSessions);
       }
+      let membershipNotice: string | null = null;
+      let catalogSessions = data.sessions;
+      const candidate = selectedCatalogCandidateRef.current;
+      const generation = selectedGenerationRef.current;
+      const isCandidateCurrent = () => selectedCatalogCandidateRef.current === candidate
+        && selectedGenerationRef.current === generation
+        && selectedSourceRef.current.executionEngine === executionEngine
+        && selectedSourceRef.current.connectionId === connectionId
+        && (selectedIdentityRef.current === candidate?.id
+          || (!selectedIdentityRef.current && new URLSearchParams(window.location.search).get("session") === candidate?.id));
+      if (executionEngine === "codex" && candidate && isCandidateCurrent() && !catalogSessions.some(row => row.id === candidate.id)) {
+        const result = await reconcileOmittedCodexSession(catalogSessions, candidate, async (id) => {
+          const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/membership`, {
+            cache: "no-store", signal: AbortSignal.timeout(5_000),
+          });
+          if (!response.ok) throw new Error("membership unavailable");
+          return response.json();
+        });
+        if (loadId !== sessionLoadIdRef.current || selectedSourceRef.current.executionEngine !== executionEngine
+            || selectedSourceRef.current.connectionId !== connectionId) return;
+        // A user selection or source change wins over the delayed authority read.
+        if (isCandidateCurrent()) {
+          catalogSessions = result.sessions;
+          // Keep the selected identity as a candidate even while absent. An
+          // external unarchive can make it active again before it reappears in
+          // a truncated catalogue; only a fresh authority read may restore it.
+          if (result.status === "unknown") membershipNotice = "已打开会话的列表状态暂时无法核对，请稍后刷新。";
+        }
+      }
       sessionListVersionRef.current = data.sessionListVersion;
       // Status effects can run before React commits this catalogue. Publish to
       // the existing bridge ref now so an already listed running chat is not
       // mistaken for a missing chat and fetched a second time.
-      sidebarBridgeStateRef.current.allSessions = data.sessions;
-      setAllSessions(data.sessions);
+      sidebarBridgeStateRef.current.allSessions = catalogSessions;
+      setAllSessions(catalogSessions);
       // Treat the fetched running set as an initial fallback only. Once the
       // lightweight poll is live, a slow session-list fetch cannot overwrite it.
       if (!runningPollAuthoritativeRef.current) {
@@ -541,16 +771,30 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       // Drop markers for deleted sessions and for subagents, whose completion
       // is intentionally silent even if an older client marked them unread.
       const unreadEligibleIds = new Set(
-        data.sessions
+        catalogSessions
           .filter((session) => session.relation?.kind !== "subagent")
           .map((session) => session.id),
       );
-      setUnreadSessionIds((prev) => {
-        if (prev.size === 0) return prev;
-        const next = new Set([...prev].filter((id) => unreadEligibleIds.has(id)));
-        return next.size === prev.size ? prev : next;
-      });
-      setError(null);
+      const hasNativeUnreadField = executionEngine === "codex" && catalogSessions.some((session) => typeof session.unread === "boolean");
+      if (hasNativeUnreadField) {
+        const nextUnread = new Set(
+          catalogSessions
+            .filter((session) => session.relation?.kind !== "subagent" && session.unread === true)
+            .map((session) => session.id),
+        );
+        sidebarBridgeStateRef.current.unreadSessionIds = nextUnread;
+        if (sidebarBridgeStateRef.current.unreadHydrated) {
+          saveUnreadSessionIds(nextUnread, executionEngine);
+        }
+        setUnreadSessionIds((prev) => (prev.size === nextUnread.size && [...prev].every((id) => nextUnread.has(id)) ? prev : nextUnread));
+      } else {
+        setUnreadSessionIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set([...prev].filter((id) => unreadEligibleIds.has(id)));
+          return next.size === prev.size ? prev : next;
+        });
+      }
+      setError(membershipNotice);
     } catch (e) {
       if (loadId === sessionLoadIdRef.current) setError(String(e));
     } finally {
@@ -559,7 +803,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         setLoading(false);
       }
     }
-  }, [executionEngine]);
+  }, [executionEngine, connectionId]);
 
   const isMountedRef = useRef(true);
   const mountGenerationRef = useRef(0);
@@ -692,11 +936,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     }
   }, [loadSessions]);
 
+  const codexTabSelectionRef = useRef<{ cwd: string | null; key: string | null }>({ cwd: null, key: null });
   const sidebarBridgeStateRef = useRef({
     loadSessions,
     allSessions,
     onSessionDeleted,
     unreadSessionIds,
+    unreadHydrated,
     executionEngine,
     sessionFamilies: [] as unknown[],
   });
@@ -705,9 +951,93 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     allSessions,
     onSessionDeleted,
     unreadSessionIds,
+    unreadHydrated,
     executionEngine,
     sessionFamilies: sidebarBridgeStateRef.current?.sessionFamilies ?? [],
   };
+
+  const inFlightCodexReadSyncRef = useRef<Set<string>>(new Set());
+  const syncCodexReadToNative = useCallback((ids: readonly string[]) => {
+    for (const sessionId of ids) {
+      if (!sessionId.startsWith("codex:") || inFlightCodexReadSyncRef.current.has(sessionId)) continue;
+      inFlightCodexReadSyncRef.current.add(sessionId);
+      void fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "read" }),
+      }).catch(() => {}).finally(() => {
+        inFlightCodexReadSyncRef.current.delete(sessionId);
+      });
+    }
+  }, []);
+
+  const markSessionsRead = useCallback((ids: readonly string[], explicit = false) => {
+    if (!sidebarBridgeStateRef.current.unreadHydrated) return;
+    const frozenIds = [...new Set(ids)];
+    const engine = sidebarBridgeStateRef.current.executionEngine;
+    if (explicit && sidebarBridgeStateRef.current.unreadHydrated) {
+      const envelope = (window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: unknown }).__PI_WEB_TAB_STATUS_CONTEXT__;
+      for (const id of frozenIds) void acknowledgeExplicitRead(envelope, engine, id, performance.now());
+    }
+    const hadLocalUnread = frozenIds.some(id => sidebarBridgeStateRef.current.unreadSessionIds.has(id));
+    const hasNativeUnread = engine === "codex" && (hadLocalUnread || frozenIds.some(id =>
+      sidebarBridgeStateRef.current.allSessions.some(session => session.id === id && session.unread === true)));
+    if (hasNativeUnread) {
+      syncCodexReadToNative(frozenIds);
+    }
+    if (!hadLocalUnread) {
+      recordNativeUnreadDelta(window.localStorage, UNREAD_SESSIONS_STORAGE_KEY, engine, frozenIds, false, { onlyIfTracked: true });
+      return;
+    }
+    sidebarBridgeStateRef.current.unreadSessionIds = updateUnreadIds(sidebarBridgeStateRef.current.unreadSessionIds, frozenIds, false);
+    saveUnreadSessionIds(sidebarBridgeStateRef.current.unreadSessionIds, engine, { ids: frozenIds, unread: false });
+    setUnreadSessionIds(prev => updateUnreadIds(prev, frozenIds, false));
+  }, [syncCodexReadToNative]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const ledgerKey = nativeUnreadLedgerKey(executionEngine);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== ledgerKey || !sidebarBridgeStateRef.current.unreadHydrated) return;
+      const { newlyRead, newlyUnread } = diffNativeUnreadLedger(event.oldValue, event.newValue);
+      if (!newlyRead.length && !newlyUnread.length) return;
+      if (newlyUnread.length > 0) recordUnreadCompletions(newlyUnread);
+      let next = updateUnreadIds(sidebarBridgeStateRef.current.unreadSessionIds, newlyRead, false);
+      next = updateUnreadIds(next, newlyUnread, true);
+      sidebarBridgeStateRef.current.unreadSessionIds = next;
+      try { persistNativeUnread(window.sessionStorage, executionEngine, next); } catch { /* Storage unavailable. */ }
+      setUnreadSessionIds((prev) => {
+        let updated = updateUnreadIds(prev, newlyRead, false);
+        updated = updateUnreadIds(updated, newlyUnread, true);
+        return updated.size === prev.size && [...updated].every(id => prev.has(id)) ? prev : updated;
+      });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [executionEngine]);
+
+  useEffect(() => {
+    const viewed = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string; engine?: string; generation?: number }>).detail;
+      if (detail?.engine === executionEngine && detail.sessionId === selectedSessionId && isCurrentUnreadGeneration(detail.sessionId, detail.generation) && document.visibilityState === "visible") {
+        markSessionsRead([detail.sessionId]);
+      }
+    };
+    window.addEventListener("pi-web-session-content-viewed", viewed);
+    return () => window.removeEventListener("pi-web-session-content-viewed", viewed);
+  }, [executionEngine, selectedSessionId, markSessionsRead]);
+
+  useEffect(() => { if (unreadHydrated) window.dispatchEvent(new Event("pi-web-unread-hydrated")); }, [unreadHydrated]);
+
+  useEffect(() => {
+    const win = window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: Record<string, unknown> };
+    const previous = win.__PI_WEB_TAB_STATUS_CONTEXT__;
+    if (!previous || previous.engine !== executionEngine) return;
+    // Do NOT renew observedAt: a local read is not a fresh server heartbeat.
+    const detail = { ...previous, unreadSessionIds: [...unreadSessionIds], unreadKnown: unreadHydrated };
+    win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
+    window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
+  }, [unreadSessionIds, unreadHydrated, executionEngine]);
 
   useEffect(() => {
     return registerEnhancementSidebarBridge({
@@ -722,15 +1052,24 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       notifySessionDeleted: (sessionId: string) => {
         sidebarBridgeStateRef.current.onSessionDeleted?.(sessionId);
       },
-      setUnreadSession: (sessionId: string, isUnread: boolean) => {
+      isUnreadReady: () => sidebarBridgeStateRef.current.unreadHydrated,
+      setUnreadSession: (sessionId: string, isUnread: boolean, explicit = false) => {
+        if (!sessionId || !sidebarBridgeStateRef.current.unreadHydrated) return;
+        const shouldBeUnread = Boolean(isUnread);
+        if (!shouldBeUnread) { markSessionsRead([sessionId], explicit); return; }
+        recordUnreadCompletions([sessionId]);
+        const next = new Set(sidebarBridgeStateRef.current.unreadSessionIds);
+        if (shouldBeUnread) next.add(sessionId);
+        else next.delete(sessionId);
+        // Keep synchronous bridge reads aligned with the queued React update.
+        sidebarBridgeStateRef.current.unreadSessionIds = next;
+        saveUnreadSessionIds(next, sidebarBridgeStateRef.current.executionEngine, { ids: [sessionId], unread: true });
         setUnreadSessionIds((prev) => {
-          if (!sessionId) return prev;
-          const shouldBeUnread = Boolean(isUnread);
           if (prev.has(sessionId) === shouldBeUnread) return prev;
-          const next = new Set(prev);
-          if (shouldBeUnread) next.add(sessionId);
-          else next.delete(sessionId);
-          return next;
+          const updated = new Set(prev);
+          if (shouldBeUnread) updated.add(sessionId);
+          else updated.delete(sessionId);
+          return updated;
         });
       },
       isSessionUnread: (sessionId: string) =>
@@ -828,7 +1167,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   // Persist unread markers so they survive a browser refresh before the user
   // has actually opened the completed session.
   useEffect(() => {
-    if (unreadHydrated) saveUnreadSessionIds(unreadSessionIds);
+    if (unreadHydrated) saveUnreadSessionIds(unreadSessionIds, executionEngine);
   }, [unreadHydrated, unreadSessionIds]);
 
   useEffect(() => {
@@ -843,19 +1182,29 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
 
     let refreshQueued = false;
     let expiryTimer: ReturnType<typeof setTimeout> | null = null;
-    const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(`pi-web-native-status-v1:${executionEngine}`) : null;
+    const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(`pi-web-native-status-v1:${executionEngine}:${connectionId && connectionId !== "legacy" ? connectionId : "legacy"}`) : null;
     let lastStamp: { epoch: string; revision: number } | null = null;
     let authoritativeEpoch: string | null = null;
     const retiredEpochs = new Set<string>();
     const publish = (payload: unknown = null, catalog?: SessionInfo[]) => {
       const win = window as unknown as Record<string, unknown>;
+      const detail = {
+        payload,
+        catalog: catalog ?? sidebarBridgeStateRef.current.allSessions.filter(session => !session.submissionPending),
+        engine: executionEngine,
+        unreadSessionIds: [...sidebarBridgeStateRef.current.unreadSessionIds],
+        unreadKnown: sidebarBridgeStateRef.current.unreadHydrated,
+        observedAt: performance.now(),
+        ...(executionEngine === "codex" ? { codexSelection: codexTabSelectionRef.current } : {}),
+      };
       win.__PI_WEB_PROJECT_STATUS_SNAPSHOT__ = payload;
-      window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail: { payload, catalog } }));
+      win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
+      window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
     };
     const invalidateSnapshot = () => {
       // Missing task data is unknown, never a completion receipt.
       setRunningSessionIds(prev => prev.size ? new Set() : prev);
-      completedReceiptIdsRef.current = new Set();
+      completedReceiptIdsRef.current = new Map();
       publish();
     };
     const unavailable = () => {
@@ -868,12 +1217,15 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     };
     const armExpiry = () => {
       clearExpiry();
-      // Native pickers/background tabs suspend polling; only visible time can
-      // establish that a transport has stopped answering.
-      if (!stopped && document.visibilityState === "visible") expiryTimer = setTimeout(unavailable, 12000);
+      // A hidden tab cannot keep proving the last status. Expire the shared
+      // snapshot rather than silently retaining running/idle indefinitely.
+      if (!stopped) expiryTimer = setTimeout(() => {
+        if (document.visibilityState === "visible") unavailable();
+        else invalidateSnapshot(); // A suspended native picker is not a transport failure.
+      }, 12000);
     };
-    const accept = (data: { runningSessionIds: string[]; completionNotificationSuppressedSessionIds?: string[];
-      statusSnapshot?: { epoch: string; revision: number; executions: { state: string; sessionId: string }[] };
+    const accept = (data: { runningSessionIds: string[]; nativeUnreadSessionIds?: string[]; completionNotificationSuppressedSessionIds?: string[];
+      statusSnapshot?: { epoch: string; revision: number; executions: { state: string; sessionId: string; terminalEntryId?: string }[] };
       collaborationWaitingSessions?: Record<string, { status: "waiting" | "handoff"; ownerNode: string; ownerTitle: string; addon: string }>;
       collaborationAuthorityAvailable?: boolean;
     }, fromHttp = false, catalog?: SessionInfo[]) => {
@@ -898,9 +1250,20 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       }
       runningPollAuthoritativeRef.current = true;
       currentSuppressedCompletionSessionIdsRef.current = new Set(data.completionNotificationSuppressedSessionIds ?? []);
-      completedReceiptIdsRef.current = new Set<string>((stamp?.executions ?? []).filter(item => item.state === "ended").map(item => item.sessionId));
+      completedReceiptIdsRef.current = new Map<string, string | undefined>((stamp?.executions ?? [])
+        .filter(item => item.state === "ended").map(item => [item.sessionId, item.terminalEntryId]));
       const nextIds = new Set<string>(data.runningSessionIds);
       setRunningSessionIds(prev => prev.size === nextIds.size && [...prev].every(id => nextIds.has(id)) ? prev : nextIds);
+      if (executionEngine === "codex" && Array.isArray(data.nativeUnreadSessionIds)) {
+        const nextNativeUnread = new Set(
+          data.nativeUnreadSessionIds.filter((id): id is string => typeof id === "string" && !inFlightCodexReadSyncRef.current.has(id))
+        );
+        sidebarBridgeStateRef.current.unreadSessionIds = nextNativeUnread;
+        if (sidebarBridgeStateRef.current.unreadHydrated) {
+          saveUnreadSessionIds(nextNativeUnread, executionEngine);
+        }
+        setUnreadSessionIds((prev) => (prev.size === nextNativeUnread.size && [...prev].every((id) => nextNativeUnread.has(id)) ? prev : nextNativeUnread));
+      }
       if (data.collaborationAuthorityAvailable === false) {
         // 权威断线不能把 waiting{} 清成空闲，保留已知等待/unknown 橙色，绝不拖垮 native running 状态
         if (data.collaborationWaitingSessions && typeof data.collaborationWaitingSessions === "object") {
@@ -918,23 +1281,32 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       return true;
     };
     if (channel) channel.onmessage = event => {
-      if (event.data?.payload && Date.now() - event.data.at < 12000) accept(event.data.payload, false, event.data.catalog);
+      if (event.data?.payload && Date.now() - event.data.at < 12000 && accept(event.data.payload, false, event.data.catalog)) {
+        // A fresh sibling snapshot makes another background request unnecessary.
+        if (document.visibilityState !== "visible") schedule();
+      }
     };
     const schedule = () => {
       clearTimer();
-      if (!stopped && document.visibilityState === "visible") timer = setTimeout(() => void poll(), RUNNING_SESSIONS_POLL_MS);
+      if (!stopped) timer = setTimeout(() => void poll(), document.visibilityState === "visible" ? RUNNING_SESSIONS_POLL_MS : BACKGROUND_STATUS_POLL_MS);
     };
     const poll = async () => {
-      if (stopped || document.visibilityState !== "visible") return;
+      if (stopped) return;
       if (controller) { refreshQueued = true; return; }
       const current = new AbortController();
       controller = current;
-      const diagnostic = beginConnectionAttempt({ operation: "status_poll", url: `/api/agent/running?engine=${executionEngine}`, engine: executionEngine, timeoutMs: 8000 });
+      const runningUrl = `/api/agent/running?engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`;
+      // Codex status may include several sequential, independently bounded
+      // bridge reads. Do not abort their shared catalog at the old 8s UI
+      // freshness deadline; armExpiry still marks stale status unavailable.
+      const timeoutMs = executionEngine === "codex" ? 30000 : 8000;
+      const diagnostic = beginConnectionAttempt({ operation: "status_poll", url: runningUrl, engine: executionEngine, timeoutMs });
+      const startedAt = performance.now();
       let responseStatus: number | undefined;
       let timedOut = false;
-      const timeout = setTimeout(() => { timedOut = true; current.abort(); }, 8000);
+      const timeout = setTimeout(() => { timedOut = true; current.abort(); }, timeoutMs);
       try {
-        const res = await fetch(`/api/agent/running?engine=${executionEngine}`, { cache: "no-store", signal: current.signal, headers: diagnostic.headers });
+        const res = await fetch(runningUrl, { cache: "no-store", signal: current.signal, headers: diagnostic.headers });
         responseStatus = res.status;
         if (!res.ok) {
           if (res.status === 401 || res.status === 403) unavailable();
@@ -943,6 +1315,14 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         const data = await res.json();
         if (!Array.isArray(data.runningSessionIds) || data.runningSessionIds.some((id: unknown) => typeof id !== "string")) throw new SyntaxError("Invalid running status");
         if (stopped || controller !== current || current.signal.aborted) return;
+        // A long request can finish after the freshness window has elapsed.
+        // Its catalog may warm the next poll, but it cannot make stale task
+        // facts authoritative again.
+        if (executionEngine === "codex" && performance.now() - startedAt >= 12000) {
+          unavailable();
+          diagnostic.fail(new Error("Status snapshot expired"), { status: responseStatus });
+          return;
+        }
         if (accept(data, true)) diagnostic.success();
         else diagnostic.fail(new SyntaxError("Status snapshot rejected"), { status: responseStatus });
         if (data.sessionListVersion !== sessionListVersionRef.current && !sessionListLoadingRef.current) void loadSessions();
@@ -981,12 +1361,12 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         }
       } else {
         clearTimer();
-        clearExpiry();
         if (boundaryRevalidateTimer) {
           clearTimeout(boundaryRevalidateTimer);
           boundaryRevalidateTimer = null;
         }
         controller?.abort("tab-hidden");
+        schedule();
       }
     };
     const onPageShow = () => {
@@ -1013,13 +1393,15 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       if (boundaryRevalidateTimer) clearTimeout(boundaryRevalidateTimer);
       channel?.close();
       if (win.__PI_WEB_REFRESH_PROJECT_STATUS__ === poll) {
+        publish();
         delete win.__PI_WEB_REFRESH_PROJECT_STATUS__;
         delete win.__PI_WEB_PROJECT_STATUS_SNAPSHOT__;
+        delete win.__PI_WEB_TAB_STATUS_CONTEXT__;
       }
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pageshow", onPageShow);
     };
-  }, [loadSessions]);
+  }, [loadSessions, executionEngine, connectionId]);
 
   useEffect(() => registerSessionPreloadBridge(), []);
   useEffect(() => {
@@ -1044,7 +1426,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       return;
     }
     const previous = previousRunningSessionIdsRef.current;
-    const completedInBackground = [...previous].filter((id) => !runningSessionIds.has(id) && id !== selectedSessionId);
+    const completedInBackground = [...previous].filter((id) => !runningSessionIds.has(id));
     const knownSubagentIds = new Set(
       allSessions
         .filter((session) => session.relation?.kind === "subagent")
@@ -1055,11 +1437,15 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     );
     const newlyRunning = [...runningSessionIds].filter((id) => !previous.has(id));
 
-    if (completedWithNotifications.length > 0 || newlyRunning.length > 0) {
-      setUnreadSessionIds((prev) => {
+    if (completedWithNotifications.length > 0) {
+      const unreadCompletions = executionEngine === "pi" ? completedWithNotifications.filter(id =>
+        !hasViewedPiTerminalEntry(id, completedReceiptIdsRef.current.get(id))) : completedWithNotifications;
+      recordUnreadCompletions(unreadCompletions);
+      if (unreadCompletions.length > 0) setUnreadSessionIds((prev) => {
         const next = new Set(prev);
-        runningSessionIds.forEach((id) => next.delete(id));
-        completedWithNotifications.forEach((id) => next.add(id));
+        // Starting a new run must not erase an older unread result.
+        unreadCompletions.forEach((id) => next.add(id));
+        saveUnreadSessionIds(next, executionEngine, { ids: unreadCompletions, unread: true });
         return next;
       });
     }
@@ -1079,17 +1465,9 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         (id) => currentSuppressedCompletionSessionIdsRef.current.has(id) || knownSubagentIds.has(id),
       ),
     );
-  }, [runningStatusHealthy, runningSessionIds, selectedSessionId, allSessions, loadSessions, onBackgroundTaskDone]);
+  }, [runningStatusHealthy, runningSessionIds, selectedSessionId, allSessions, loadSessions, onBackgroundTaskDone, executionEngine]);
 
-  useEffect(() => {
-    if (!selectedSessionId) return;
-    setUnreadSessionIds((prev) => {
-      if (!prev.has(selectedSessionId)) return prev;
-      const next = new Set(prev);
-      next.delete(selectedSessionId);
-      return next;
-    });
-  }, [selectedSessionId]);
+  // Read state is cleared only after the ChatWindow reports rendered content.
 
   useEffect(() => {
     const previousKey = previousExplorerRefreshKeyRef.current;
@@ -1104,27 +1482,57 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   }, [explorerRefreshKey]);
 
   useEffect(() => {
-    fetch(`/api/home?engine=${executionEngine}`).then((r) => r.json()).then((d: { home?: string }) => {
+    fetch(`/api/home?engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`).then((r) => r.json()).then((d: { home?: string }) => {
       if (d.home) setHomeDir(d.home);
     }).catch(() => {});
-  }, [executionEngine]);
+  }, [executionEngine, connectionId]);
 
   const restoredRef = useRef(false);
 
-  const projectSelection = useCallback((root: string, key: string): ProjectSelection => ({
+  const registeredCodexProjects = useMemo(() => (
+    isCodexEngine && codexProjectCatalogStatus === "ready"
+      ? codexProjects
+      : []
+  ), [isCodexEngine, codexProjectCatalogGeneration, codexProjectCatalogStatus, codexProjects, connectionId]);
+  const codexProjectsByKey = useMemo(() => new Map(registeredCodexProjects.map((project) => [project.key, project])), [registeredCodexProjects]);
+  const recentProjects = useMemo(() => hiddenProjects
+    ? filterHiddenProjects(isCodexEngine ? registeredCodexProjects : getRecentProjects(allSessions), hiddenProjects, hiddenScope)
+    : [], [isCodexEngine, registeredCodexProjects, allSessions, hiddenProjects, hiddenScope]);
+  const projectSelection = useCallback((root: string, key: string, name?: string): ProjectSelection => ({
     root,
     key,
+    name,
   }), []);
 
   /** Resolve both display root and stable identity from server-provided data. */
   const projectFor = useCallback((cwd: string | null): ProjectSelection | null => {
     if (!cwd) return null;
     if (isCodexEngine) {
-      if (worktreeState && (worktreeState.forCwd === cwd || worktreeState.worktrees.some((w) => w.path === cwd))) {
-        return projectSelection(worktreeState.projectRoot, worktreeState.projectKey);
+      if (codexProjectCatalogStatus !== "ready") return null;
+      const selectedSession = selectedSessionId
+        ? allSessions.find((session) => session.id === selectedSessionId && session.cwd === cwd)
+        : undefined;
+      const sessionForCwd = selectedSession ?? allSessions.find((session) => session.cwd === cwd);
+      if (sessionForCwd) {
+        const key = codexWorkspaceKeyOf(sessionForCwd);
+        const project = key ? codexProjectsByKey.get(key) : undefined;
+        return project ? projectSelection(project.root, project.key, project.name) : null;
       }
-      const match = allSessions.find(session => session.cwd === cwd || session.projectRoot === cwd);
-      return projectSelection(match?.projectRoot ?? cwd, match ? workspaceKeyOf(match) : codexProjectKey(cwd));
+      if (validatedProject?.cwd === cwd && validatedProject.codexWorkspaceKey) {
+        const project = codexProjectsByKey.get(validatedProject.codexWorkspaceKey);
+        return project ? projectSelection(project.root, project.key, project.name) : null;
+      }
+      if (worktreeState && (worktreeState.forCwd === cwd || worktreeState.worktrees.some((w) => w.path === cwd))) {
+        const project = worktreeState.codexWorkspaceKey
+          ? codexProjectsByKey.get(worktreeState.codexWorkspaceKey) : undefined;
+        return project ? projectSelection(project.root, project.key, project.name) : null;
+      }
+      if (validatedProject?.cwd === cwd) {
+        const exactRoot = registeredCodexProjects.find((entry) => entry.cwd === cwd);
+        return exactRoot ? projectSelection(exactRoot.root, exactRoot.key, exactRoot.name) : null;
+      }
+      const project = registeredCodexProjects.find((entry) => entry.cwd === cwd);
+      return project ? projectSelection(project.root, project.key, project.name) : null;
     }
     // /api/cwd/validate resolves identity before a custom path becomes active,
     // preventing one render with a raw path key from looking like a switch.
@@ -1145,7 +1553,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     return match
       ? projectSelection(match.projectRoot ?? match.cwd, workspaceKeyOf(match))
       : projectSelection(cwd, cwd);
-  }, [isCodexEngine, validatedProject, worktreeState, allSessions, projectSelection]);
+  }, [isCodexEngine, codexProjectCatalogStatus, selectedSessionId, allSessions, codexProjectsByKey, registeredCodexProjects, validatedProject, worktreeState, projectSelection]);
 
   // A worktree/session refresh can hydrate the stable key without changing
   // cwd, so notify when either changes. The parent treats same-cwd key changes
@@ -1180,16 +1588,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   useLayoutEffect(() => {
     if (!selectedCwd) {
       setWorktreeState(null);
-      setWorktreeLoadingCwd(null);
       return;
     }
     let cancelled = false;
-    setWorktreeLoadingCwd(selectedCwd);
-    fetch(`/api/worktrees?cwd=${encodeURIComponent(selectedCwd)}&engine=${executionEngine}`)
+    fetch(`/api/worktrees?cwd=${encodeURIComponent(selectedCwd)}&engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`)
       .then((r) => r.json())
-      .then((d: { projectRoot?: string; projectKey?: string; isGit?: boolean; isTopLevel?: boolean; currentWorktreePath?: string | null; worktrees?: WorktreeEntry[]; error?: string }) => {
+      .then((d: { projectRoot?: string; projectKey?: string; codexWorkspaceKey?: string; isGit?: boolean; isTopLevel?: boolean; currentWorktreePath?: string | null; worktrees?: WorktreeEntry[]; error?: string }) => {
         if (cancelled) return;
-        setWorktreeLoadingCwd(null);
         if (d.error || !d.projectRoot) {
           setWorktreeState(null);
           return;
@@ -1198,6 +1603,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
           forCwd: selectedCwd,
           projectRoot: d.projectRoot,
           projectKey: d.projectKey ?? d.projectRoot,
+          codexWorkspaceKey: d.codexWorkspaceKey,
           isGit: d.isGit ?? false,
           isTopLevel: d.isTopLevel ?? false,
           currentWorktreePath: d.currentWorktreePath ?? null,
@@ -1206,34 +1612,111 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       })
       .catch(() => {
         if (!cancelled) {
-          setWorktreeLoadingCwd(null);
           setWorktreeState(null);
         }
       });
     return () => { cancelled = true; };
-  }, [executionEngine, selectedCwd, wtRefreshKey, refreshKey]);
+  }, [executionEngine, connectionId, selectedCwd, wtRefreshKey, refreshKey]);
 
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
-    if (allSessions.length === 0 || skipInitialProjectSelection) return;
+    if ((allSessions.length === 0 && !(isCodexEngine && registeredCodexProjects.length > 0)) || skipInitialProjectSelection) return;
 
     // The directory can already be visible from the server snapshot. URL
     // session restoration must still run once after hydration.
     if (initialSessionId && !restoredRef.current) {
-      restoredRef.current = true;
       const target = allSessions.find((s) => s.id === initialSessionId);
       if (target) {
+        restoredRef.current = true;
+        setInitialRestoreError(null);
+        selectedCatalogCandidateRef.current = target;
         setSelectedCwd(target.cwd);
         onSelectSession(target, true);
         return;
       }
-      onInitialRestoreDone?.();
+      // The first catalogue can be partial. Keep the explicit identity alive
+      // until its engine-specific metadata lookup confirms the session.
+      return;
     }
     if (selectedCwd === null) {
-      const projects = getRecentProjects(allSessions);
-      if (projects.length > 0) setSelectedCwd(projects[0].root);
+      if (!hiddenProjects) return;
+      if (recentProjects.length > 0) setSelectedCwd(recentProjects[0].root);
     }
-  }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone]);
+  }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, executionEngine, isCodexEngine, registeredCodexProjects, onSelectSession, onInitialRestoreDone, hiddenProjects, hiddenScope, recentProjects]);
+
+  // Restore an explicit Pi URL or per-tab session when the first catalogue is
+  // incomplete. A missing row is not evidence that the session is gone.
+  useEffect(() => {
+    if (skipInitialProjectSelection || executionEngine !== "pi" || !initialSessionId || initialSessionId.startsWith("codex:") || restoredRef.current || selectedSessionId) return;
+    const controller = new AbortController();
+    const initialSearch = window.location.search;
+    const stillOwnsRestore = () => !controller.signal.aborted && !restoredRef.current && !selectedSessionId
+      && window.location.search === initialSearch;
+    void (async () => {
+      try {
+        const response = await fetch(`/api/sessions/${encodeURIComponent(initialSessionId)}?lookup=1&restore=1`, {
+          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+        });
+        if (!response.ok) throw new Error(response.status === 404 ? "会话不存在或已归档，请检查会话链接。" : "会话恢复失败，请刷新后重试。");
+        const data = await response.json() as { info?: SessionInfo };
+        if (!data.info || data.info.id !== initialSessionId || typeof data.info.cwd !== "string" || !data.info.cwd) {
+          throw new Error("会话信息不完整，请刷新后重试。");
+        }
+        if (!stillOwnsRestore()) return;
+        restoredRef.current = true;
+        setInitialRestoreError(null);
+        const info = data.info;
+        selectedCatalogCandidateRef.current = info;
+        setAllSessions((current) => current.some((session) => session.id === info.id) ? current : [info, ...current]);
+        setSelectedCwd(info.cwd);
+        onSelectSession(info, true);
+      } catch (error) {
+        if (!stillOwnsRestore()) return;
+        const message = error instanceof Error && ["会话不存在或已归档，请检查会话链接。", "会话信息不完整，请刷新后重试。"].includes(error.message)
+          ? error.message : "会话恢复失败，请刷新后重试。";
+        setInitialRestoreError(message);
+      }
+    })();
+    return () => controller.abort();
+  }, [executionEngine, initialSessionId, onSelectSession, selectedSessionId, skipInitialProjectSelection]);
+
+  // Restore an explicit Codex link without waiting for the full catalogue.
+  // The server validates both the immutable source and the returned metadata.
+  useEffect(() => {
+    if (skipInitialProjectSelection || executionEngine !== "codex" || !initialSessionId?.startsWith("codex:") || restoredRef.current || selectedSessionId) return;
+    const controller = new AbortController();
+    const stillOwnsRestore = () => !controller.signal.aborted && !restoredRef.current
+      && new URLSearchParams(window.location.search).get("session") === initialSessionId;
+    void (async () => {
+      try {
+        const response = await fetch(`/api/sessions/${encodeURIComponent(initialSessionId)}?lookup=1&restore=1`, {
+          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+        });
+        if (!response.ok) throw new Error(response.status === 404 ? "会话不存在或已归档，请检查会话链接。" : "会话恢复失败，请刷新后重试。");
+        const data = await response.json() as { info?: SessionInfo };
+        if (!data.info || data.info.id !== initialSessionId || typeof data.info.cwd !== "string" || !data.info.cwd) {
+          throw new Error("会话信息不完整，请刷新后重试。");
+        }
+        if (!stillOwnsRestore()) return;
+        restoredRef.current = true;
+        setInitialRestoreError(null);
+        const info = data.info;
+        selectedCatalogCandidateRef.current = info;
+        setAllSessions((current) => current.some((session) => session.id === info.id) ? current : [info, ...current]);
+        setSelectedCwd(info.cwd);
+        onSelectSession(info, true);
+      } catch (error) {
+        if (!stillOwnsRestore()) return;
+        // A failed read is not restoration. Keep the explicit source and URL
+        // owned by this request; a later catalogue result or refresh can recover.
+        const message = error instanceof Error && ["会话不存在或已归档，请检查会话链接。", "会话信息不完整，请刷新后重试。"].includes(error.message)
+          ? error.message : "会话恢复失败，请刷新后重试。";
+        setInitialRestoreError(message);
+
+      }
+    })();
+    return () => controller.abort();
+  }, [executionEngine, initialSessionId, onInitialRestoreDone, onSelectSession, selectedSessionId, skipInitialProjectSelection]);
 
   // Prefer an exact UI selection while a refetch is in flight. Once the
   // response catches up, the server-resolved path handles Windows case and
@@ -1257,12 +1740,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       const res = await fetch("/api/cwd/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: path, engine: executionEngine }),
+        body: JSON.stringify({ cwd: path, engine: executionEngine, ...(connectionId && connectionId !== "legacy" ? { connectionId } : {}) }),
       });
       const data = await res.json().catch(() => ({})) as {
         cwd?: string;
         projectRoot?: string;
         projectKey?: string;
+        codexWorkspaceKey?: string;
         error?: string;
       };
       if (!res.ok || data.error || !data.cwd || !data.projectRoot || !data.projectKey) {
@@ -1273,6 +1757,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         cwd: data.cwd,
         root: data.projectRoot,
         key: data.projectKey,
+        ...(data.codexWorkspaceKey ? { codexWorkspaceKey: data.codexWorkspaceKey } : {}),
       });
       saveLastCustomCwd(data.cwd, executionEngine);
       setCustomPathValue(data.cwd);
@@ -1284,7 +1769,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     } finally {
       setCustomPathValidating(false);
     }
-  }, [customPathValue, customPathValidating, executionEngine]);
+  }, [customPathValue, customPathValidating, executionEngine, connectionId]);
 
   const handleCustomPathClick = useCallback(() => {
     setCustomPathOpen(true);
@@ -1293,7 +1778,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   }, []);
   const handleDefaultCwd = useCallback(async () => {
     try {
-      const res = await fetch(`/api/default-cwd?engine=${executionEngine}`, { method: "POST" });
+      const res = await fetch(`/api/default-cwd?engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`, { method: "POST" });
       const data = await res.json() as { cwd?: string; error?: string };
       if (data.cwd) {
         setSelectedCwd(data.cwd);
@@ -1304,7 +1789,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     } catch {
       // ignore
     }
-  }, [executionEngine]);
+  }, [executionEngine, connectionId]);
 
   const handleCreateWorktree = useCallback(async () => {
     const branch = wtNewBranch.trim();
@@ -1315,7 +1800,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       const res = await fetch("/api/worktrees", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: worktreeState.projectRoot, branch, engine: executionEngine }),
+        body: JSON.stringify({ cwd: worktreeState.projectRoot, branch, engine: executionEngine, ...(connectionId && connectionId !== "legacy" ? { connectionId } : {}) }),
       });
       const data = await res.json().catch(() => ({})) as { path?: string; error?: string };
       if (!res.ok || data.error || !data.path) {
@@ -1341,7 +1826,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     } finally {
       setWtBusy(false);
     }
-  }, [wtNewBranch, wtBusy, worktreeState, executionEngine]);
+  }, [wtNewBranch, wtBusy, worktreeState, executionEngine, connectionId]);
 
   const handleRemoveWorktree = useCallback(async (path: string, force: boolean) => {
     if (!worktreeState || wtBusy) return;
@@ -1355,7 +1840,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       const res = await fetch("/api/worktrees", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: worktreeState.projectRoot, path, force, engine: executionEngine }),
+        body: JSON.stringify({ cwd: worktreeState.projectRoot, path, force, engine: executionEngine, ...(connectionId && connectionId !== "legacy" ? { connectionId } : {}) }),
       });
       const data = await res.json().catch(() => ({})) as { error?: string; dirty?: boolean };
       if (!res.ok) {
@@ -1375,7 +1860,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     } finally {
       setWtBusy(false);
     }
-  }, [worktreeState, wtBusy, currentWorktreePath, executionEngine, isCodexEngine]);
+  }, [worktreeState, wtBusy, currentWorktreePath, executionEngine, connectionId, isCodexEngine]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -1403,12 +1888,17 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   // open session after manually switching worktrees.
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
     if (s.submissionPending) return;
+    restoredRef.current = true;
+    selectedGenerationRef.current += 1;
+    selectedCatalogCandidateRef.current = s;
+    setInitialRestoreError(null);
     setAllSessions((current) => current.some((session) => session.id === s.id) ? current : [s, ...current]);
     if (s.cwd) setSelectedCwd(s.cwd);
     onSelectSession(s, false, entryId, blockIndex);
   }, [onSelectSession]);
 
   const handleUnavailableSearchSession = useCallback((sessionId: string) => {
+    if (selectedCatalogCandidateRef.current?.id === sessionId) selectedCatalogCandidateRef.current = null;
     setAllSessions((current) => current.filter((session) => session.id !== sessionId));
     void loadSessions(false, true);
   }, [loadSessions]);
@@ -1418,33 +1908,51 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     const now = Date.now();
     if (now - lastNewSessionTapRef.current < 350) return;
     lastNewSessionTapRef.current = now;
-    const effectiveCwd = selectedCwd ?? selectedCwdProp ?? allSessions[0]?.cwd ?? (homeDir || null);
+    const effectiveCwd = selectedCwd ?? selectedCwdProp ?? recentProjects[0]?.root ?? (isCodexEngine ? null : homeDir || null);
     if (!effectiveCwd) return;
+    restoredRef.current = true;
+    selectedGenerationRef.current += 1;
+    selectedCatalogCandidateRef.current = null;
+    setInitialRestoreError(null);
     // Generate a temporary UUID client-side — no backend call needed.
     // Pi will be spawned lazily when the user sends the first message.
     const tempId = typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     onNewSession?.(tempId, effectiveCwd, executionEngine);
-  }, [selectedCwd, selectedCwdProp, allSessions, homeDir, onNewSession, executionEngine]);
+  }, [selectedCwd, selectedCwdProp, recentProjects, onNewSession, executionEngine, isCodexEngine]);
 
-  const recentProjects = useMemo(() => getRecentProjects(allSessions), [allSessions]);
+  const hiddenInScope = useMemo(() => (hiddenProjects ?? []).filter(project => project.engine === hiddenScope.engine && project.connectionId === hiddenScope.connectionId), [hiddenProjects, hiddenScope]);
   const showProjectFilter = recentProjects.length > 8;
   const visibleProjects = useMemo(() => {
     const query = projectFilter.trim().toLowerCase();
     return query
-      ? recentProjects.filter((project) => project.root.toLowerCase().includes(query))
+      ? recentProjects.filter((project) => project.root.toLowerCase().includes(query) || project.name?.toLowerCase().includes(query))
       : recentProjects;
   }, [projectFilter, recentProjects]);
 
   // Sessions of every worktree in the selected project are shown together
   const selectedProject = useMemo(() => projectFor(selectedCwd), [projectFor, selectedCwd]);
+  codexTabSelectionRef.current = { cwd: selectedCwd, key: isCodexEngine ? selectedProject?.key ?? null : null };
+  useEffect(() => {
+    if (!isCodexEngine) return;
+    const win = window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: Record<string, unknown> };
+    const previous = win.__PI_WEB_TAB_STATUS_CONTEXT__;
+    if (!previous || previous.engine !== "codex") return;
+    // Reuse the sidebar's registered-project identity for the favicon. A
+    // worktree cwd and its registered project can have different paths.
+    const detail = { ...previous, codexSelection: { cwd: selectedCwd, key: selectedProject?.key ?? null } };
+    win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
+    window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
+  }, [isCodexEngine, selectedCwd, selectedProject?.key]);
 
   // Per-project activity counts (running / unread) for the workspace selector.
   // Uses the same stable server key as the project list and filtering.
   const projectActivity = useMemo(
-    () => getProjectActivity(allSessions, runningSessionIds, unreadSessionIds),
-    [allSessions, runningSessionIds, unreadSessionIds],
+    () => getProjectActivity(allSessions, runningSessionIds, unreadSessionIds, isCodexEngine
+      ? { engine: "codex", allowedProjectKeys: new Set(codexProjectsByKey.keys()) }
+      : { engine: "pi" }),
+    [allSessions, runningSessionIds, unreadSessionIds, isCodexEngine, codexProjectsByKey],
   );
 
   // Any activity in a project other than the one currently selected — shown as
@@ -1457,8 +1965,12 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     [projectActivity, selectedProject],
   );
 
-  const currentProjectStatus = getEnhancementProjectActivity(selectedProject?.key ?? null);
-  const otherProjectStatus = getEnhancementProjectActivity(selectedProject?.key ?? null, true);
+  // Older Codex decoration state may still be indexed by cwd-derived keys.
+  // Use exact bridge-key native activity for Codex; keep Pi's existing owner.
+  const currentProjectStatus = isCodexEngine ? null : getEnhancementProjectActivity(selectedProject?.key ?? null);
+  const otherProjectStatus = isCodexEngine ? null : getEnhancementProjectActivity(selectedProject?.key ?? null, true);
+  const currentNativeActivity = selectedProject ? projectActivity.get(selectedProject.key) : undefined;
+  const hasCurrentWorkspaceActivity = Boolean(currentNativeActivity && (currentNativeActivity.running > 0 || currentNativeActivity.unread > 0));
   const selectorStatus = currentProjectStatus?.status ? currentProjectStatus : otherProjectStatus?.status ? otherProjectStatus : currentProjectStatus;
   const selectorStatusLabel = currentProjectStatus
     ? `当前工作区：${currentProjectStatus.label}；其他工作区：${otherProjectStatus?.label || "无运行或待回复任务"}`
@@ -1466,67 +1978,178 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
 
   const filteredSessions = useMemo(
     () => {
-      if (!selectedProject) return allSessions;
-      const projectIds = new Set(sessionsForProject(allSessions, selectedProject.key).map((session) => session.id));
+      if (!selectedProject) return isCodexEngine
+        ? allSessions.filter((session) => (
+          (session.submissionPending && session.cwd === selectedCwd)
+          || (codexProjectCatalogStatus === "ready" && selectedSessionId !== null && session.id === selectedSessionId)
+        ))
+        : allSessions;
+      const projectIds = new Set(sessionsForProject(allSessions, selectedProject.key, isCodexEngine ? selectedCwd : null, isCodexEngine ? "codex" : "pi").map((session) => session.id));
       return allSessions.filter((session) => projectIds.has(session.id)
         || (session.submissionPending && session.cwd === selectedCwd));
     },
-    [allSessions, selectedProject, selectedCwd],
+    [allSessions, selectedProject, selectedCwd, isCodexEngine, codexProjectCatalogStatus, selectedSessionId],
   );
   const showWorktreeSwitcher = Boolean(
-    worktreeState?.isGit
+    !isCodexEngine
+    && worktreeState?.isGit
     && worktreeState.isTopLevel
     && selectedCwd
     && selectedProject?.key === worktreeState.projectKey
   );
-  const worktreeGuide = selectedCwd
-    && worktreeState
-    && selectedProject?.key === worktreeState.projectKey
-    && !showWorktreeSwitcher
-    ? (worktreeState.isGit
-        ? {
-             label: t("sidebar.openRepoRoot"),
-             title: t("sidebar.openRepoRootTitle"),
-          }
-        : {
-             label: t("sidebar.gitRepoRootOnly"),
-             title: t("sidebar.gitRepoRootOnlyTitle"),
-          })
-    : null;
-  const worktreeLoading = Boolean(selectedCwd && worktreeLoadingCwd === selectedCwd);
-  const inactiveWorktreeSelector = worktreeGuide
-    ?? (worktreeLoading && !showWorktreeSwitcher
-      ? {
-           label: t("sidebar.worktrees"),
-           title: t("sidebar.checkingWorktrees"),
+  useEffect(() => {
+    if (isCodexEngine) setWtDropdownOpen(false);
+  }, [isCodexEngine]);
+
+  const sessionFamilies = useMemo(() => {
+    // Filter/sort the individual roots first, then group only those still
+    // visible. A missing parent must never make a matching child disappear.
+    const sorted = processEnhancementSessionGroups(listSessionFamilies(filteredSessions));
+    const grouped = groupWorkgroupSidebarFamilies(sorted, workgroups, collapsedWorkgroups).map(family => {
+      // Publish display geometry with the existing group snapshot, not browser tag caches.
+      const decorate = <T extends { root: typeof family.root }>(row: T) => ({
+        ...row, root: { ...row.root, nativeTagRow: mergeWorkgroupRoleTag(
+          getEnhancementSessionTags(row.root.id, verifiedDecorations),
+          getWorkgroupRoleTag(row.root.id, verifiedDecorations),
+        ).length > 0 },
+      });
+      return { ...decorate(family), visibleWorkgroupChildren: family.visibleWorkgroupChildren.map(decorate) };
+    });
+    // Refresh the existing section-layout owner's authoritative group snapshot.
+    return processEnhancementSessionGroups(grouped);
+  }, [filteredSessions, decorationRevision, workgroups, collapsedWorkgroups, verifiedDecorations]);
+  const orderedBatchSessionIds = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const family of sessionFamilies) {
+      if (family.root.id && !seen.has(family.root.id)) {
+        seen.add(family.root.id);
+        ordered.push(family.root.id);
+      }
+      for (const child of family.visibleWorkgroupChildren) {
+        if (child.root.id && !seen.has(child.root.id)) {
+          seen.add(child.root.id);
+          ordered.push(child.root.id);
         }
-      : null);
-
-  const sessionFamilies = useMemo(
-    () => processEnhancementSessionGroups(listSessionFamilies(filteredSessions)),
-    [filteredSessions, decorationRevision],
-  );
+      }
+    }
+    return ordered;
+  }, [sessionFamilies]);
+  const handleBatchSelect = useCallback((sessionId: string, selected: boolean, range: boolean) => {
+    selectSessionBatch(sessionId, selected, range, orderedBatchSessionIds);
+  }, [orderedBatchSessionIds]);
+  const handleCodexUnreadSync = useCallback((ids: string[], unread: boolean) => {
+    const idSet = new Set(ids);
+    const next = updateUnreadIds(sidebarBridgeStateRef.current.unreadSessionIds, ids, unread);
+    sidebarBridgeStateRef.current.unreadSessionIds = next;
+    if (sidebarBridgeStateRef.current.unreadHydrated) {
+      saveUnreadSessionIds(next, "codex", { ids, unread });
+    }
+    setUnreadSessionIds(next);
+    setAllSessions((prev) => prev.map((session) => (idSet.has(session.id) ? { ...session, unread } : session)));
+  }, []);
   sidebarBridgeStateRef.current.sessionFamilies = sessionFamilies;
+  useEffect(() => {
+    const win = window as unknown as { __PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__?: () => string[] };
+    win.__PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__ = () => orderedBatchSessionIds;
+    return () => {
+      delete win.__PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__;
+    };
+  }, [orderedBatchSessionIds]);
+  useEffect(() => {
+    if (!openMenuSessionId) return;
+    const rowIsVisible = sessionFamilies.some(family => family.root.id === openMenuSessionId
+      || family.visibleWorkgroupChildren.some(child => child.root.id === openMenuSessionId));
+    if (!rowIsVisible && retainedBatchMenuSessionId !== openMenuSessionId) {
+      setOpenMenuSessionId(null);
+      setOpenMenuAnchor(null);
+    }
+  }, [openMenuSessionId, retainedBatchMenuSessionId, sessionFamilies]);
 
-  const initialDecorations = bootstrap?.decorations?.state;
+  const initialDecorations = verifiedDecorations;
   const enhancedLayout = hasEnhancementSessionLayout();
+  const sectionLayout = getEnhancementSessionSectionLayout(sessionFamilies);
   // Share exact prefix coordinates with both positioning and virtualization.
   // Recompute when decorations change, not on every scroll frame.
   const itemTops = useMemo(() => {
     if (enhancedLayout) return Array.from({ length: sessionFamilies.length + 1 }, (_, index) =>
       getEnhancementSessionItemTop(index, sessionFamilies, SESSION_LIST_ITEM_HEIGHT));
     const tops = [0];
-    for (const family of sessionFamilies) tops.push(tops[tops.length - 1] + SESSION_LIST_ITEM_HEIGHT
-      + (getEnhancementSessionTags(family.root.id, initialDecorations).length ? 18 : 0));
+    const rowHeight = (id: string) => SESSION_LIST_ITEM_HEIGHT + (mergeWorkgroupRoleTag(getEnhancementSessionTags(id, initialDecorations), getWorkgroupRoleTag(id, initialDecorations)).length ? 18 : 0);
+    for (const family of sessionFamilies) tops.push(tops[tops.length - 1] + rowHeight(family.root.id)
+      + family.visibleWorkgroupChildren.reduce((sum, child) => sum + rowHeight(child.root.id), 0));
     return tops;
   }, [enhancedLayout, sessionFamilies, initialDecorations, decorationRevision]);
+  const openMenuFamilyIndex = openMenuSessionId ? sessionFamilies.findIndex(family => family.root.id === openMenuSessionId
+    || family.visibleWorkgroupChildren.some(child => child.root.id === openMenuSessionId)) : -1;
   const virtualIndices = useMemo(() => getSessionListIndices(
     sessionFamilies.length,
     listScrollTop,
     listViewportH,
     sessionFamilies.findIndex((family) => family.root.id === focusedSessionId),
     itemTops,
-  ), [focusedSessionId, listScrollTop, listViewportH, sessionFamilies, itemTops]);
+    openMenuFamilyIndex >= 0 ? [openMenuFamilyIndex] : [],
+  ), [focusedSessionId, openMenuFamilyIndex, listScrollTop, listViewportH, sessionFamilies, itemTops]);
+
+  const anchorScope = JSON.stringify([executionEngine, connectionId, selectedCwd, selectedProject?.key]);
+  const listAnchor = useRef<{
+    el: HTMLDivElement; scope: string; ids: string[]; tops: typeof itemTops;
+    top: number; applied: number; pending: boolean;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const el = listScrollRef.current;
+    if (!el || sessionSearchActive) {
+      listAnchor.current = null;
+      return;
+    }
+    const ids = sessionFamilies.map(family => family.root.id);
+    const remember = () => {
+      listAnchor.current = { el, scope: anchorScope, ids, tops: itemTops,
+        top: el.scrollTop, applied: el.scrollTop, pending: false };
+    };
+    const old = listAnchor.current;
+    const maxTop = el.scrollHeight - el.clientHeight;
+    let retain = false;
+    if (old?.el === el && old.scope === anchorScope && old.top > 0
+        && el.scrollTop === Math.min(old.applied, maxTop)
+        && (old.pending || ids.length !== old.ids.length || ids.some((id, i) => id !== old.ids[i]))) {
+      const indices = new Map(ids.map((id, i) => [id, i]));
+      const surviving = old.ids.flatMap((id, i) => {
+        const index = indices.get(id);
+        return index === undefined ? [] : [{ oldIndex: i, index }];
+      });
+      if (!ids.length) {
+        retain = true;
+      } else if (surviving.length && surviving.every((row, i) => !i || row.index > surviving[i - 1].index)) {
+        const first = old.tops.findIndex((_, i) => old.tops[i + 1] > old.top);
+        if (first >= 0) {
+          // Prefer the first visible family, then its next survivor, then its predecessor.
+          const row = surviving.find(row => row.oldIndex >= first) ?? surviving[surviving.length - 1];
+          const inset = Math.min(old.top - old.tops[first], itemTops[row.index + 1] - itemTops[row.index] - 1);
+          const target = itemTops[row.index] + inset;
+          const bounded = Math.max(0, Math.min(target, maxTop));
+          if (el.scrollTop !== bounded) el.scrollTop = bounded;
+          listScrollTopRef.current = el.scrollTop;
+          const windowTop = Math.floor(el.scrollTop / SESSION_LIST_ITEM_HEIGHT) * SESSION_LIST_ITEM_HEIGHT;
+          if (renderedListScrollTopRef.current !== windowTop) {
+            renderedListScrollTopRef.current = windowTop;
+            setListScrollTop(windowTop);
+          }
+          retain = row.oldIndex !== first || target !== bounded;
+        }
+      }
+    }
+    if (retain && old) {
+      // Keep the original anchor across an absence or clamp until it returns or the user scrolls.
+      old.applied = el.scrollTop;
+      old.pending = true;
+    } else remember();
+    const onScroll = () => {
+      if (el.scrollTop !== listAnchor.current?.applied) remember();
+    };
+    el.addEventListener("scroll", onScroll);
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [anchorScope, sessionFamilies, itemTops, sessionSearchActive]);
 
   useEffect(() => {
     const shortcutsHost = sessionPaneResizer.panelRef.current?.nextElementSibling as HTMLElement | null;
@@ -1553,6 +2176,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       {customPathOpen && (
         <DirectoryPicker
           executionEngine={executionEngine}
+          connectionId={connectionId}
           initialPath={customPathValue}
           busy={customPathValidating}
           error={customPathError}
@@ -1620,10 +2244,11 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                   setSessionSearchOpen((open) => !open);
                   setWtDropdownOpen(false);
                 }}
-                title={t("sidebar.toggleSessionSearch")}
-                aria-label={t("sidebar.toggleSessionSearch")}
+                title={`${t("sidebar.toggleSessionSearch")}${sessionSearchShortcutEnabled ? " (Ctrl+F)" : ""}`}
+                aria-label={`${t("sidebar.toggleSessionSearch")}${sessionSearchShortcutEnabled ? " (Ctrl+F)" : ""}`}
                 aria-expanded={sessionSearchOpen}
                 aria-controls="session-search-input"
+                data-pi-native-session-search-shortcut="true"
                 className={`flex h-[32px] w-[32px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] border border-border hover:bg-bg-selected focus-visible:outline-2 focus-visible:outline-accent ${sessionSearchOpen ? "bg-bg-selected text-accent" : "bg-bg-hover text-text-muted"}`}
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1631,11 +2256,30 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                 </svg>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setBatchModeError(null);
+                try { sessionMenuCall("SET_SESSION_BATCH_MODE", !batch.active); }
+                catch (error) { setBatchModeError(error instanceof Error ? error.message : "批量选择状态不可用"); }
+              }}
+              disabled={batch.busy || retainedBatchMenuSessionId !== null}
+              title={batch.active ? "退出批量选择" : "批量选择会话"}
+              aria-label={batch.active ? "退出批量选择" : "批量选择会话"}
+              aria-pressed={batch.active}
+              className={`flex h-[32px] w-[32px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] border border-border hover:bg-bg-selected focus-visible:outline-2 focus-visible:outline-accent ${batch.active ? "bg-bg-selected text-accent" : "bg-bg-hover text-text-muted"}`}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1" /><path d="m4.5 6.5 1.5 1.5 3-3" />
+                <path d="M14 5h7M14 12h7M14 19h7" /><rect x="3" y="15" width="7" height="7" rx="1" />
+              </svg>
+            </button>
           </div>} />
         </div>
+        {batchModeError && <div role="alert" style={{ padding: "5px 10px", color: "#f87171", fontSize: 11, overflowWrap: "anywhere" }}>{batchModeError}</div>}
 
         {/* CWD picker */}
-        <div ref={dropdownRef} style={{ position: "relative" }}>
+        <div ref={dropdownRef} data-pi-native-workspace-picker="true" data-pi-workspace-hover={workspaceHoverEnabled ? "true" : undefined} style={{ position: "relative" }}>
           <button data-pi-native-project-status="true" data-pi-enh-current-project={selectedProject?.key || ""}
             onClick={() => setDropdownOpen((v) => !v)}
             title={selectedProject?.root ?? selectedCwd ?? ""}
@@ -1658,7 +2302,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
           >
             {selectedCwd ? (
               <PathLabel
-                text={displayCwd(selectedProject?.root ?? selectedCwd, homeDir)}
+                text={selectedProject?.name ?? displayCwd(selectedProject?.root ?? selectedCwd, homeDir)}
                 style={{
                   flex: 1,
                   fontFamily: "var(--font-mono)",
@@ -1683,7 +2327,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
             )}
             {selectorStatus?.status ? (
               <ProjectStatusDot activity={selectorStatus} label={selectorStatusLabel} />
-            ) : !currentProjectStatus && hasOtherWorkspaceActivity ? (
+            ) : !currentProjectStatus && (hasOtherWorkspaceActivity || (isCodexEngine && hasCurrentWorkspaceActivity)) ? (
               <span data-pi-native-project-status-dot="activity" title={t("sidebar.newActivity")} aria-label={t("sidebar.newActivity")}
                 style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, marginLeft: 6, background: "var(--accent)" }} />
             ) : null}
@@ -1732,10 +2376,19 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                   />
                 </div>
               )}
+              {isCodexEngine && codexProjectCatalogStatus === "loading" && (
+                <div role="status" style={{ padding: "8px 10px", fontSize: 11, color: "var(--text-dim)" }}>正在加载当前连接登记的项目…</div>
+              )}
+              {isCodexEngine && codexProjectCatalogStatus === "failed" && (
+                <div role="alert" style={{ padding: "8px 10px", fontSize: 11, color: "var(--text-muted)" }}>无法读取当前连接登记的项目，请检查执行端连接。</div>
+              )}
+              {isCodexEngine && codexProjectCatalogStatus === "ready" && recentProjects.length === 0 && (
+                <div role="status" style={{ padding: "8px 10px", fontSize: 11, color: "var(--text-dim)" }}>当前连接没有可显示的登记项目。</div>
+              )}
               <div style={{ maxHeight: "min(50vh, 380px)", overflowY: "auto" }}>
                 {visibleProjects.map((project) => (
+                  <div key={project.key} style={{display: "flex", alignItems: "center", borderBottom: "1px solid var(--border)"}}>
                   <button
-                    key={project.key}
                     data-pi-native-project-status="true"
                     onClick={() => {
                       setSelectedCwd(project.root);
@@ -1752,7 +2405,8 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                       padding: "8px 10px",
                       background: "var(--bg)",
                       border: "none",
-                      borderBottom: "1px solid var(--border)",
+                      borderBottom: "none",
+                      minWidth: 0,
                       color: project.key === selectedProject?.key ? "var(--text)" : "var(--text-muted)",
                       cursor: "pointer",
                       textAlign: "left",
@@ -1770,12 +2424,24 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                       </svg>
                     )}
                     {project.key !== selectedProject?.key && <span style={{ width: 10, flexShrink: 0 }} />}
-                    <PathLabel text={displayCwd(project.root, homeDir)} style={{ flex: 1 }} />
+                    <PathLabel text={project.name ?? displayCwd(project.root, homeDir)} style={{ flex: 1 }} />
                     {getEnhancementProjectActivity(project.key)
                       ? <ProjectStatusBadges activity={getEnhancementProjectActivity(project.key)!} />
                       : showProjectActivity(projectActivity.get(project.key), t)}
                   </button>
+                  <button type="button" disabled={hiddenBusy} aria-label={`${t("sidebar.hideProject")}: ${project.root}`}
+                    onClick={() => void changeProjectVisibility({...hiddenScope, ...project}, true)}
+                    style={{flexShrink: 0, padding: "8px", border: 0, background: "none", color: "var(--text-muted)", cursor: "pointer"}}>{t("sidebar.hideProject")}</button>
+                  </div>
                 ))}
+                {hiddenInScope.length > 0 && <>
+                  <button type="button" onClick={() => setShowHiddenProjects(open => !open)} style={{width: "100%", padding: "8px 10px", textAlign: "left", border: 0, background: "none", color: "var(--text-muted)", cursor: "pointer"}}>{t("sidebar.hiddenProjects")} ({hiddenInScope.length})</button>
+                  {showHiddenProjects && hiddenInScope.map(project => <div key={project.key} style={{display: "flex", alignItems: "center", paddingLeft: 10, borderBottom: "1px solid var(--border)"}}>
+                    <PathLabel text={codexProjectsByKey.get(project.key)?.name ?? displayCwd(project.root, homeDir)} style={{flex: 1, minWidth: 0, color: "var(--text-muted)"}} />
+                    <button type="button" disabled={hiddenBusy} aria-label={`${t("sidebar.restoreProject")}: ${project.root}`} onClick={() => void changeProjectVisibility(project, false)} style={{padding: 8, border: 0, background: "none", color: "var(--text-muted)", cursor: "pointer"}}>{t("sidebar.restoreProject")}</button>
+                  </div>)}
+                </>}
+                {hiddenProjectsError && <div role="alert" style={{padding: 8, color: "var(--text-muted)"}}>{t("sidebar.hiddenProjectsError")} <button type="button" onClick={() => void refreshHiddenProjects()}>{t("sidebar.retryHiddenProjects")}</button></div>}
                 {visibleProjects.length === 0 && projectFilter.trim() && (
                    <div style={{ padding: "8px 10px", fontSize: 11, color: "var(--text-dim)" }}>{t("sidebar.noMatchingProjects")}</div>
                 )}
@@ -1839,6 +2505,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         {sessionSearchOpen && (
           <input
             id="session-search-input"
+            ref={sessionSearchInputRef}
             type="search"
             autoFocus
             value={sessionSearchQuery}
@@ -1856,9 +2523,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                 }
               }
             }}
-            className="mt-[6px] block h-[29px] w-full min-w-0 rounded-[7px] border border-border bg-bg px-[10px] text-xs text-text focus:outline-2 focus:outline-accent"
+            className="mt-[6px] block h-[29px] w-full min-w-0 rounded-[7px] border border-border bg-bg px-[10px] text-xs text-text focus:border-text focus:outline-none"
           />
         )}
+
+        <div data-pi-native-tag-filter-host="true">
+          <SessionSearchTagFilter open={sessionSearchOpen} />
+        </div>
 
         {/* Worktree switcher — shown only for git projects at a checkout top
             level (repo subdirs keep their own project identity, so switching
@@ -2175,42 +2846,6 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
             </div>
           );
         })()}
-        {!sessionSearchOpen && inactiveWorktreeSelector && (
-          <button
-            type="button"
-            aria-disabled="true"
-            tabIndex={-1}
-            title={inactiveWorktreeSelector.title}
-            style={{
-              width: "100%",
-              height: 29,
-              boxSizing: "border-box",
-              marginTop: 6,
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              padding: "0 10px",
-              border: "1px solid var(--border)",
-              borderRadius: 7,
-              background: "var(--bg-hover)",
-              color: "var(--text-dim)",
-              fontSize: 11,
-              lineHeight: 1.35,
-              whiteSpace: "nowrap",
-              textAlign: "left",
-              cursor: "default",
-              opacity: 0.82,
-            }}
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{inactiveWorktreeSelector.label}</span>
-          </button>
-        )}
       </div>
 
       {/* Session list */}
@@ -2229,13 +2864,18 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         {error && <div role="status" data-pi-catalog-stale="true" title={error} style={{ padding: "12px 14px", color: "#f87171", fontSize: 12 }}>
           {t(allSessions.length ? "sidebar.catalogStale" : "sidebar.catalogReadFailed")}
         </div>}
+        {initialRestoreError && <div role="alert" data-pi-session-restore-error="true" style={{ padding: "12px 14px", color: "#f87171", fontSize: 12, overflowWrap: "anywhere" }}>
+          {initialRestoreError}
+          {initialSessionId && executionEngine === "codex" && <><CodexReconcileAction key={initialSessionId} id={initialSessionId} /><CodexRestoreAction key={"restore:"+initialSessionId} id={initialSessionId} /></>}
+        </div>}
         {pinActionError && <div role="alert" data-pi-native-pin-error="true" style={{ padding: "8px 14px", color: "#f87171", fontSize: 12, display: "flex", gap: 8, alignItems: "start" }}>
           <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{pinActionError}</span>
           <button type="button" aria-label="关闭置顶提示" onClick={() => setPinActionError(null)} style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer", flexShrink: 0 }}>×</button>
         </div>}
-        <SessionSearch executionEngine={executionEngine} open={sessionSearchOpen} query={sessionSearchQuery} sessions={allSessions} selectedSessionId={selectedSessionId} onSelectSession={handleSelectSessionFromList} onUnavailableSession={handleUnavailableSearchSession}>
+        <SessionSearch executionEngine={executionEngine} connectionId={connectionId} currentProjectKey={selectedProject?.key ?? null} open={sessionSearchOpen} query={sessionSearchQuery} sessions={allSessions} selectedSessionId={selectedSessionId} onSelectSession={handleSelectSessionFromList} onUnavailableSession={handleUnavailableSearchSession}>
         <div
           ref={listScrollRef}
+          data-pi-native-session-scroll="true"
           onScroll={handleListScroll}
           className="scrollbar-subtle"
           style={{
@@ -2257,14 +2897,45 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         )}
         {sessionFamilies.length > 0 && (
           <div
+            data-pi-native-session-list-root="true"
             style={{
               position: "relative",
               height: itemTops[itemTops.length - 1],
             }}
           >
+            {sectionLayout.pinnedCount > 0 && (
+              <div
+                className="pi-enh-session-section-header pi-enh-session-section-pinned"
+                data-pi-enh-section="pinned"
+                style={{
+                  position: "absolute", top: 0, left: 0, right: 0,
+                  height: sectionLayout.pinnedHeaderHeight,
+                  display: "flex", alignItems: "center",
+                  paddingLeft: 14, paddingRight: 8,
+                }}
+              >
+                Pinned
+              </div>
+            )}
+            {sectionLayout.recentsTop !== null && (
+              <div
+                className="pi-enh-session-section-header pi-enh-session-section-recents"
+                data-pi-enh-section="recents"
+                style={{
+                  position: "absolute", top: sectionLayout.recentsTop, left: 0, right: 0,
+                  height: sectionLayout.recentsHeaderHeight,
+                  display: "flex", alignItems: "flex-end",
+                  paddingLeft: 14, paddingRight: 8, paddingBottom: 5,
+                }}
+              >
+                Recents
+              </div>
+            )}
             {virtualIndices.map((index) => {
               const family = sessionFamilies[index];
               const familySessions = [family.root, ...family.subagents];
+              const collapsed = collapsedWorkgroups.has(family.root.id);
+              const hiddenMembers = collapsed ? family.allWorkgroupChildren.flatMap(child => [child.root, ...child.subagents]) : [];
               const displaySession = family.latestModified === family.root.modified
                 ? family.root
                 : { ...family.root, modified: family.latestModified };
@@ -2285,16 +2956,46 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                     initialRenderTime={initialRenderTime}
                     initialDecorations={initialDecorations}
                     executionEngine={executionEngine}
+                    compactSessionItems={compactSessionItems}
+                    nativePinStateById={nativePinStateById} archiveMetaById={archiveMetaById}
                     session={displaySession}
-                    isSelected={familySessions.some((session) => session.id === selectedSessionId)}
-                    isRunning={familySessions.some((session) => runningSessionIds.has(session.id))}
-                    waitingInfo={waitingSessions[displaySession.id] || familySessions.map((s) => waitingSessions[s.id]).find(Boolean)}
-                    isUnread={familySessions.some((session) => unreadSessionIds.has(session.id))}
+                    isSelected={[...familySessions, ...hiddenMembers].some((session) => session.id === selectedSessionId)}
+                    isRunning={[...familySessions, ...hiddenMembers].some((session) => runningSessionIds.has(session.id))}
+                    waitingInfo={waitingSessions[displaySession.id] || [...familySessions, ...hiddenMembers].map((s) => waitingSessions[s.id]).find(Boolean)}
+                    isUnread={[...familySessions, ...hiddenMembers].some((session) => unreadSessionIds.has(session.id))}
                     onClick={() => handleSelectSessionFromList(family.root)}
                     onRenamed={loadSessions}
                     onTogglePin={toggleNativeSessionPin}
+                    onBatchSelect={handleBatchSelect}
+                    onCodexUnreadSync={handleCodexUnreadSync}
                     isPinBusy={inFlightPinSessionIds.has(displaySession.id)}
+                    openMenuSessionId={openMenuSessionId}
+                    onMenuSessionChange={updateOpenMenuSession}
+                    hasChildren={family.hasWorkgroupChildren}
+                    collapsed={collapsed}
+                    onToggleCollapse={() => setCollapsedWorkgroups(previous => {
+                      const next = new Set(previous);
+                      if (next.has(family.root.id)) next.delete(family.root.id); else next.add(family.root.id);
+                      return next;
+                    })}
                   />
+                  {family.visibleWorkgroupChildren.length > 0 && (
+                    <div data-pi-workgroup-children={family.root.id}>
+                      {family.visibleWorkgroupChildren.map(child => {
+                        const childSessions = [child.root, ...child.subagents];
+                        const childDisplay = child.latestModified === child.root.modified ? child.root : { ...child.root, modified: child.latestModified };
+                        return <SessionItem key={child.root.id} initialRenderTime={initialRenderTime} initialDecorations={initialDecorations}
+                          executionEngine={executionEngine} compactSessionItems={compactSessionItems} nativePinStateById={nativePinStateById} archiveMetaById={archiveMetaById} session={childDisplay} depth={1}
+                          isSelected={childSessions.some(session => session.id === selectedSessionId)}
+                          isRunning={childSessions.some(session => runningSessionIds.has(session.id))}
+                          waitingInfo={waitingSessions[childDisplay.id] || childSessions.map(session => waitingSessions[session.id]).find(Boolean)}
+                          isUnread={childSessions.some(session => unreadSessionIds.has(session.id))}
+                          onClick={() => handleSelectSessionFromList(child.root)} onRenamed={loadSessions}
+                          onTogglePin={toggleNativeSessionPin} onBatchSelect={handleBatchSelect} onCodexUnreadSync={handleCodexUnreadSync} isPinBusy={inFlightPinSessionIds.has(childDisplay.id)}
+                          openMenuSessionId={openMenuSessionId} onMenuSessionChange={updateOpenMenuSession} />;
+                      })}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -2371,8 +3072,8 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
             </button>
             <ToolbarIconButton
               onClick={() => { void openInFileManager(); }}
-              disabled={fileManagerUnavailable}
-              title={fileManagerUnavailable
+              disabled={fileManagerUnavailable || isCodexEngine}
+              title={isCodexEngine ? t("sidebar.openInExplorerRemoteOnly") : fileManagerUnavailable
                 ? t(fileManager?.reason === "remote" ? "sidebar.openInExplorerRemoteOnly" : "sidebar.openInExplorerUnsupported")
                 : fileManagerLabel}
               color="var(--text-dim)"
@@ -2475,6 +3176,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                 cwd={selectedCwd ?? selectedCwdProp!}
                 sessionId={selectedSessionId}
                 executionEngine={executionEngine}
+                connectionId={connectionId}
                 onOpenFile={onOpenFile ?? (() => {})}
                 refreshKey={explorerKey}
                 onAtMention={onAtMention}
@@ -2489,6 +3191,28 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
           )}
         </div>
       )}
+      {openMenuAnchor && openMenuAnchor.executionEngine === "codex" && openMenuSessionId === openMenuAnchor.sessionId
+        && (batch.active || retainedBatchMenuSessionId === openMenuAnchor.sessionId) && (
+        <SessionRowMenu
+          key={openMenuAnchor.sessionId}
+          id={openMenuAnchor.sessionId}
+          title={openMenuAnchor.title}
+          x={openMenuAnchor.x}
+          y={openMenuAnchor.y}
+          openingPointerId={openMenuAnchor.openingPointerId}
+          executionEngine={openMenuAnchor.executionEngine}
+          pinned={openMenuAnchor.pinned}
+          unread={unreadSessionIds.has(openMenuAnchor.sessionId)}
+          nativePinStateById={nativePinStateById}
+          archiveMetaById={archiveMetaById}
+          onClose={() => closeBatchMenu(openMenuAnchor.sessionId)}
+          onRename={() => {}}
+          onRefresh={() => void loadSessions(false, true)}
+          onTogglePin={toggleNativeSessionPin}
+          onArchiveStarted={retainBatchMenuOwner}
+          onCodexUnreadSync={handleCodexUnreadSync}
+        />
+      )}
     </div>
   );
 }
@@ -2497,35 +3221,60 @@ function RunningSessionIndicator() {
   const { t } = useI18n();
   return (
     <span
+      className="pi-running-session-indicator"
       title={t("sidebar.agentRunning")}
       aria-label={t("sidebar.agentRunning")}
-      style={{
-        width: 14,
-        height: 14,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-        color: "var(--accent)",
-      }}
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ display: "block" }}>
-        <g>
-          <path
-            d="M21 12a9 9 0 1 1-3.8-7.4"
-            stroke="currentColor"
-            strokeWidth="2.8"
-            strokeLinecap="round"
-          />
-          <animateTransform
-            attributeName="transform"
-            type="rotate"
-            from="0 12 12"
-            to="360 12 12"
-            dur="0.9s"
-            repeatCount="indefinite"
-          />
-        </g>
+      <svg
+        className="pi-running-session-spinner"
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M 14.33 20.69 A 9 9 0 0 1 5.11 17.79"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeOpacity="0.15"
+        />
+        <path
+          d="M 5.11 17.79 A 9 9 0 0 1 4.63 6.84"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeOpacity="0.38"
+        />
+        <path
+          d="M 4.63 6.84 A 9 9 0 0 1 15.08 3.54"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeOpacity="0.68"
+        />
+        <path
+          d="M 15.08 3.54 A 9 9 0 0 1 21 12"
+          stroke="currentColor"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          strokeOpacity="0.95"
+        />
+        <circle
+          cx="21"
+          cy="12"
+          r="2.2"
+          fill="currentColor"
+          className="pi-running-session-halo"
+        />
+        <circle
+          cx="21"
+          cy="12"
+          r="1.8"
+          fill="currentColor"
+          className="pi-running-session-head"
+        />
       </svg>
     </span>
   );
@@ -2611,7 +3360,14 @@ function showProjectActivity(
   );
 }
 
+function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getEnhancementSessionStatus>): string | null {
+  if (status?.status !== "interrupted" || status.unseenError !== true || !("id" in status) || status.id !== sessionId
+      || !("runId" in status) || typeof status.runId !== "string" || !status.runId.trim()) return null;
+  return status.runId;
+}
+
 function SessionItem({
+  compactSessionItems,
   initialRenderTime,
   initialDecorations,
   executionEngine,
@@ -2623,12 +3379,19 @@ function SessionItem({
   onClick,
   onRenamed,
   onTogglePin,
+  onBatchSelect,
+  onCodexUnreadSync,
+  nativePinStateById,
+  archiveMetaById,
   isPinBusy = false,
+  openMenuSessionId = null,
+  onMenuSessionChange,
   depth = 0,
   hasChildren = false,
   collapsed = false,
   onToggleCollapse,
 }: {
+  compactSessionItems: boolean;
   initialRenderTime?: Date;
   initialDecorations?: import("@/lib/enhancement-state-store.cjs").EnhancementDurableState;
   executionEngine: "pi" | "codex";
@@ -2640,7 +3403,13 @@ function SessionItem({
   onClick: () => void;
   onRenamed?: () => void;
   onTogglePin?: (sessionId: string) => Promise<boolean>;
+  onBatchSelect?: (sessionId: string, selected: boolean, range: boolean) => void;
+  onCodexUnreadSync?: (ids: string[], unread: boolean) => void;
+  nativePinStateById: ReadonlyMap<string, boolean | null>;
+  archiveMetaById: ReadonlyMap<string, { id: string; name: string; cwd: string }>;
   isPinBusy?: boolean;
+  openMenuSessionId?: string | null;
+  onMenuSessionChange?: (sessionId: string, open: boolean, anchor?: SessionRowMenuAnchor) => void;
   depth?: number;
   hasChildren?: boolean;
   collapsed?: boolean;
@@ -2648,7 +3417,7 @@ function SessionItem({
 }) {
   const { locale, t } = useI18n();
   const batchTitleId = useId();
-  const [hovered, setHovered] = useState(false);
+  const checkboxShiftRef = useRef(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const rowRef = useRef<HTMLDivElement>(null);
@@ -2721,26 +3490,46 @@ function SessionItem({
     }
   }, [renameValue, session.id, session.name, onRenamed, title]);
 
-  const openContextMenu = useCallback((clientX: number, clientY: number) => {
-    return dispatchSessionRowContextMenu({
-      executionEngine,
-      id: session.id,
-      path: session.path,
-      cwd: session.cwd,
-      name: session.name,
-      clientX,
-      clientY,
-      refresh: () => { onRenamed?.(); },
+  const [menuPoint, setMenuPoint] = useState<{ x: number; y: number; openingPointerId?: number } | null>(null);
+  const batch = useSessionBatchState();
+  const closeRowMenu = useCallback(() => {
+    setMenuPoint(null);
+    onMenuSessionChange?.(session.id, false);
+  }, [onMenuSessionChange, session.id]);
+  useEffect(() => { setMenuPoint(null); }, [session.id]);
+  useEffect(() => {
+    if (menuPoint && openMenuSessionId !== session.id) setMenuPoint(null);
+  }, [menuPoint, openMenuSessionId, session.id]);
+  const openContextMenu = useCallback((clientX: number, clientY: number, origin?: TouchMenuOrigin) => {
+    if (session.transient || session.submissionPending) return false;
+    setMenuPoint({ x: clientX, y: clientY, openingPointerId: origin?.pointerId });
+    onMenuSessionChange?.(session.id, true, {
+      sessionId: session.id, title, x: clientX, y: clientY, openingPointerId: origin?.pointerId,
+      executionEngine, pinned: session.pinned,
     });
-  }, [executionEngine, onRenamed, session.cwd, session.id, session.name, session.path]);
+    return true;
+  }, [executionEngine, onMenuSessionChange, session.id, session.pinned, session.transient, session.submissionPending, title]);
 
-  const contextMenu = useTouchContextMenu(openContextMenu, !renaming && !session.submissionPending);
+  const contextMenu = useTouchContextMenu(openContextMenu, !renaming && !session.submissionPending && !session.transient);
   const handleContextMenu = contextMenu.onContextMenu;
 
-  const isPinArchivePluginActive = isEnhancementPluginEnabled("session-pin-archive");
-  const taskStatus = getEnhancementSessionStatus(session.id);
-  const rowStatus = taskStatus?.status === "completed" && !taskStatus.unread ? undefined : taskStatus?.status;
-  const tags = getEnhancementSessionTags(session.id, initialDecorations);
+  const displayedSessionId = session.id;
+  const taskStatus = getEnhancementSessionStatus(displayedSessionId);
+  const displayedRunId = displayedErrorRunId(displayedSessionId, taskStatus);
+  const selectRow = () => {
+    onClick();
+    if (session.submissionPending || displayedRunId === null) return;
+    // Selection may change the model. Check the displayed failure immediately before the synchronous acknowledgement.
+    const current = getEnhancementSessionStatus(displayedSessionId);
+    if (displayedErrorRunId(displayedSessionId, current) === displayedRunId) {
+      acknowledgeEnhancementSessionError(displayedSessionId);
+    }
+  };
+  const rowStatus = (taskStatus?.status === "completed" && !taskStatus.unread) || (executionEngine === "codex" && taskStatus?.status === "unknown" && taskStatus?.execution === "unknown" && taskStatus?.syncState === "live") ? undefined : taskStatus?.status;
+  const roleTag = getWorkgroupRoleTag(session.id, initialDecorations);
+  const rawTags = getEnhancementSessionTags(session.id, initialDecorations);
+  // Roles use the established lower tag row, including cold/disabled browser caches.
+  const tags = mergeWorkgroupRoleTag(rawTags, roleTag);
   const showTags = !renaming && tags.length > 0;
   const odooAddons = getEnhancementSessionOdooAddons(session.id);
   const showOdooAddons = !renaming && odooAddons.length > 0;
@@ -2758,27 +3547,58 @@ function SessionItem({
       data-pi-native-session-odoo-addons="true"
       data-pi-native-project-status="true"
       data-pi-waiting={waitingInfo ? waitingInfo.status : undefined}
+      data-pi-unseen-error={taskStatus?.unseenError === true ? "true" : undefined}
+      data-pi-title-highlight={isRunning || rowStatus === "running" || (rowStatus === "completed" && taskStatus?.unread === true) ? "true" : undefined}
       data-pi-enh-project-status={rowStatus && rowStatus !== "idle" ? rowStatus : undefined}
       data-pi-enh-completed-unread={rowStatus === "completed" ? String(taskStatus?.unread) : undefined}
       data-pi-enh-has-tags={showTags ? "true" : undefined}
       data-pi-enh-has-odoo-addons={showOdooAddons ? "true" : undefined}
-      className={`pi-enh-session-row-host${rowStatus === "attention" ? " pi-enh-session-needs-attention" : ""}`}
+      className={`pi-enh-session-row-host pi-native-session-row${rowStatus === "attention" ? " pi-enh-session-needs-attention" : ""}${isSelected ? " is-selected" : ""}${batch.active && batch.ids.includes(session.id) ? " is-batch-selected" : ""}`}
+      data-pi-native-session-menu-owner="true"
+      data-pi-native-session-compact={compactSessionItems ? "true" : "false"}
+      aria-current={isSelected ? "page" : undefined}
+      aria-label={title}
+      tabIndex={renaming || session.submissionPending ? -1 : 0}
       aria-disabled={session.submissionPending || undefined}
-      onClick={renaming || session.submissionPending ? undefined : onClick}
+      onMouseDown={event => {
+        if (batch.active && event.shiftKey) event.preventDefault();
+      }}
+      onClick={event => {
+        if (renaming || session.submissionPending || batch.busy) return;
+        if (batch.active || event.ctrlKey || event.metaKey || event.shiftKey) {
+          event.preventDefault();
+          const trigger = onBatchSelect ?? selectSessionBatch;
+          trigger(session.id, !batch.ids.includes(session.id), event.shiftKey);
+        } else selectRow();
+      }}
+      onKeyDown={event => {
+        if ((event.target as HTMLElement).matches("input")) return;
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (openContextMenu(rect.left + 16, rect.top + 16)) { event.preventDefault(); event.stopPropagation(); }
+        } else if (event.key === "Escape" && batch.active) {
+          event.preventDefault(); sessionMenuCall("SET_SESSION_BATCH_MODE", false);
+        } else if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          if (batch.active) (onBatchSelect ?? selectSessionBatch)(session.id, !batch.ids.includes(session.id), event.shiftKey);
+          else selectRow();
+        }
+      }}
+      onPointerEnter={event => {
+        if (batch.active && !batch.busy && event.pointerType === "mouse" && event.buttons === 1 && !batch.ids.includes(session.id)) {
+          (onBatchSelect ?? selectSessionBatch)(session.id, true, false);
+        }
+      }}
       {...contextMenu}
       onContextMenu={renaming ? undefined : handleContextMenu}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => { setHovered(false); }}
       style={{
         height: getEnhancementSessionItemHeight(session.id, SESSION_LIST_ITEM_HEIGHT + (tags.length ? 18 : 0)),
         display: "flex",
         alignItems: "center",
         paddingLeft: depth > 0 ? depth * 12 + 14 : 14,
-        paddingRight: 8,
+        paddingRight: 10,
         cursor: renaming || session.submissionPending ? "default" : "pointer",
-        background: isSelected ? "var(--bg-selected)" : hovered ? "var(--bg-hover)" : "transparent",
-        borderLeft: isSelected ? "2px solid var(--accent)" : "2px solid transparent",
-        transition: "background 0.1s",
+
         gap: 6,
         overflow: "hidden",
       }}
@@ -2810,28 +3630,29 @@ function SessionItem({
       ) : (
         /* ── Normal view ── */
         <>
-          {/* Subagent indicator for child sessions */}
+          {batch.active && <input type="checkbox" className="pi-native-session-batch-checkbox"
+            aria-label={`选择会话 ${title}`} checked={batch.ids.includes(session.id)} disabled={batch.busy}
+            onMouseDown={event => { if (event.shiftKey) event.preventDefault(); }}
+            onClick={event => { event.stopPropagation(); checkboxShiftRef.current = event.shiftKey; }}
+            onKeyDown={event => { if (event.key === " ") checkboxShiftRef.current = event.shiftKey; }}
+            onChange={event => {
+              const isShift = checkboxShiftRef.current || Boolean((event.nativeEvent as MouseEvent | undefined)?.shiftKey);
+              checkboxShiftRef.current = false;
+              (onBatchSelect ?? selectSessionBatch)(session.id, event.target.checked, isShift);
+            }} />}
+          {/* Independent work sessions are nested visually, not represented as SDK subagents. */}
           {depth > 0 && (
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <rect x="5" y="7" width="14" height="11" rx="2" />
-              <path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="var(--text-dim)" strokeWidth="1.4" aria-hidden="true" style={{ flexShrink: 0 }}>
+              <path d="M2 1v7a2 2 0 0 0 2 2h7" />
             </svg>
           )}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 5,
-                minWidth: 0,
-                fontSize: 12,
-                fontWeight: isSelected ? 500 : 400,
-                lineHeight: 1.4,
-                color: "var(--text)",
-              }}
+              className="pi-native-session-title pi-enh-session-title"
+              style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, fontSize: 12, lineHeight: 1.4 }}
               title={title}
             >
-              <span id={batchTitleId} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, wordBreak: "break-all", overflowWrap: "anywhere" }}>
+              <span id={batchTitleId} style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, wordBreak: "break-all", overflowWrap: "anywhere" }}>
                 {title}
               </span>
               {session.titleNaming?.status === "failed" && (
@@ -2841,8 +3662,22 @@ function SessionItem({
                   自动命名失败
                 </span>
               )}
+              {hasChildren && (
+                <button type="button" data-pi-workgroup-toggle="true" aria-expanded={!collapsed}
+                  aria-label={collapsed ? "展开被控会话" : "收起被控会话"} title={collapsed ? "展开被控会话" : "收起被控会话"}
+                  onClick={event => { event.stopPropagation(); onToggleCollapse?.(); }}
+                  onKeyDown={event => event.stopPropagation()}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 22, height: 20,
+                    padding: 0, flexShrink: 0, background: "none", border: "none", color: "var(--text-dim)", cursor: "pointer" }}>
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8"
+                    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                    style={{ transform: collapsed ? "rotate(-90deg)" : "none", transition: "transform 0.15s" }}>
+                    <polyline points="2 3.5 5 6.5 8 3.5" />
+                  </svg>
+                </button>
+              )}
             </div>
-            <div style={{ marginTop: 2, display: "flex", alignItems: "center", gap: 8, color: "var(--text-dim)", fontSize: 11, minWidth: 0 }}>
+            <div className="pi-native-session-meta pi-enh-session-meta" style={{ marginTop: 2, display: "flex", alignItems: "center", gap: 8, fontSize: 11, minWidth: 0 }}>
               {waitingInfo ? (
                 <span
                   className="pi-native-waiting-badge"
@@ -2888,19 +3723,20 @@ function SessionItem({
                 <span title="服务端任务状态暂不可确认">状态待确认</span>
               ) : rowStatus === "attention" ? (
                 <span title="等待你的回复" style={{ color: "#f59e0b" }}>待回复</span>
+              ) : (isRunning || rowStatus === "running") ? (
+                <RunningSessionIndicator />
               ) : rowStatus === "interrupted" ? (
                 <span title="本轮任务异常停止，点击会话查看具体错误" style={{ color: "#f87171", fontWeight: 600 }}>异常停止</span>
-              ) : (taskStatus ? rowStatus === "running" : isRunning) ? (
-                <RunningSessionIndicator />
               ) : isUnread ? (
                 <UnreadSessionIndicator />
               ) : (
-                <span title={session.modified}>{formatRelativeTime(session.modified, locale, initialRenderTime)}</span>
+                <span title={session.nativeUpdatedAt ?? session.modified}>{formatRelativeTime(session.nativeUpdatedAt ?? session.modified, locale, initialRenderTime)}</span>
               )}
-              <span>
+              <span className="pi-enh-session-msg-count" title={session.detailsPending ? undefined : t("sidebar.messagesCount", { count: session.messageCount })}>
                 {session.detailsPending ? "…" : t("sidebar.messagesCount", { count: session.messageCount })}
               </span>
-              {session.isWorktree && session.branch && (
+              {!session.submissionPending && <SessionModelLabel sessionId={session.id} />}
+              {executionEngine !== "codex" && session.isWorktree && session.branch && (
                 <span
                   title={`Worktree: ${session.cwd}`}
                   style={{ display: "flex", alignItems: "center", gap: 3, color: "var(--accent)", minWidth: 0, overflow: "hidden" }}
@@ -2919,7 +3755,7 @@ function SessionItem({
               <div className="pi-enh-session-tags-row">
                 {tags.slice(0, 2).map((tag) => {
                   const color = tag.color || "#9ca3af";
-                  return <span key={tag.id} className="pi-enh-session-tag-pill" title={tag.name}
+                  return <span key={tag.id} className="pi-enh-session-tag-pill" data-pi-native-workgroup-role={tag.id === roleTag?.id ? "true" : undefined} title={tag.name}
                     style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)`, border: `1px solid color-mix(in srgb, ${color} 35%, transparent)` }}>
                     <span className="pi-enh-tag-dot" style={{ background: color }} />
                     <span className="pi-enh-tag-name">{tag.name}</span>
@@ -2932,82 +3768,35 @@ function SessionItem({
             )}
             {showOdooAddons && (
               <div className="pi-enh-session-odoo-addons">
-                {odooAddons.map((addon) => (
-                  <div className="pi-enh-odoo-addon-row" key={addon.technical}>
-                    <span
-                      className={`pi-enh-odoo-addon-pill${addon.isLatest ? " is-latest" : ""}`}
-                      data-pi-enh-latest={addon.isLatest ? "true" : "false"}
-                      title={`${addon.technical} · ${addon.status}${addon.isLatest ? " · 最新实际更新会话" : ""}`}
-                      aria-label={`${addon.technical}${addon.isLatest ? "（最新实际更新会话）" : ""}`}
-                    >
-                      <span className="pi-enh-odoo-addon-dot" aria-hidden="true" />
-                      <span className="pi-enh-odoo-addon-name">{addon.technical}</span>
-                    </span>
-                  </div>
-                ))}
+                {odooAddons.map((addon) => {
+                  const isLatest = Boolean(addon.isLatest);
+                  const status = addon.status || "";
+                  const tone = addon.tone || (isLatest ? "latest" : "default");
+                  const toneClass = tone === "latest" ? " is-latest" : (tone === "compat" ? " is-compat" : (tone === "warning" ? " is-warning" : ""));
+                  const baseTooltip = status ? `${addon.technical} · ${status}` : addon.technical;
+                  const tooltip = isLatest ? `${baseTooltip} · 最新实际更新会话` : `${baseTooltip} · 历史更新会话`;
+                  const ariaLabel = isLatest ? `${addon.technical}（最新实际更新会话）` : `${addon.technical}（历史更新会话）`;
+                  return (
+                    <div className="pi-enh-odoo-addon-row" key={addon.technical}>
+                      <span
+                        className={`pi-enh-odoo-addon-pill${toneClass}`}
+                        data-pi-enh-latest={isLatest ? "true" : "false"}
+                        title={tooltip}
+                        aria-label={ariaLabel}
+                      >
+                        <span className="pi-enh-odoo-addon-dot" aria-hidden="true" />
+                        <span className="pi-enh-odoo-addon-name">{addon.technical}</span>
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Collapse toggle — always visible when has children */}
-          {hasChildren && (
-            <button
-              onClick={(e) => { e.stopPropagation(); onToggleCollapse?.(); }}
-              title={t(collapsed ? "sidebar.expandSubagents" : "sidebar.collapseSubagents")}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                width: 20, height: 20, padding: 0, flexShrink: 0,
-                background: "none", border: "none",
-                color: "var(--text-dim)", cursor: "pointer",
-                transform: collapsed ? "rotate(-90deg)" : "none",
-                transition: "transform 0.15s",
-              }}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="2 3.5 5 6.5 8 3.5" />
-              </svg>
-            </button>
-          )}
-
-          {/* Codex native pin marker */}
-          {isPinArchivePluginActive && executionEngine === "codex" && typeof session.id === "string" && session.id.startsWith("codex:") && session.pinned && (
-            <button
-              type="button"
-              data-pi-native-session-pin="true"
-              className="pi-enh-session-pinned-indicator"
-              title={isPinBusy ? "正在更新置顶状态..." : "取消置顶"}
-              aria-label={isPinBusy ? "正在更新置顶状态" : "取消置顶"}
-              aria-pressed="true"
-              aria-busy={isPinBusy ? "true" : undefined}
-              disabled={isPinBusy}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                // The native sidebar command owns its visible error receipt.
-                void onTogglePin?.(session.id)?.catch(() => {});
-              }}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 22,
-                height: 22,
-                padding: 0,
-                margin: 0,
-                border: "none",
-                background: "transparent",
-                color: "var(--accent)",
-                cursor: isPinBusy ? "not-allowed" : "pointer",
-                flexShrink: 0,
-              }}
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 17v5" />
-                <path d="M8 3h8" />
-                <path d="M9 3v5l-3 4v2h12v-2l-3-4V3" />
-              </svg>
-            </button>
-          )}
+          {menuPoint && openMenuSessionId === session.id && (!batch.active || executionEngine !== "codex") && <SessionRowMenu key={session.id} id={session.id} title={title}
+            x={menuPoint.x} y={menuPoint.y} openingPointerId={menuPoint.openingPointerId} executionEngine={executionEngine} pinned={session.pinned} unread={isUnread}
+            nativePinStateById={nativePinStateById} archiveMetaById={archiveMetaById} onClose={closeRowMenu} onRename={startRename} onRefresh={() => onRenamed?.()} onTogglePin={onTogglePin} onCodexUnreadSync={onCodexUnreadSync} />}
 
 
         </>

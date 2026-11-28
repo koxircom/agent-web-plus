@@ -98,7 +98,7 @@ test("renders backslash-escaped backticks inside inline code", () => {
 test("keeps inline math readable in server markup before the browser loads KaTeX", () => {
   const html = renderMarkdown(String.raw`射线为 \(r_c = K^{-1}p\)。`);
 
-  assert.match(html, /<code class="[^"]*math-inline[^"]*">r_c = K\^\{-1\}p<\/code>/);
+  assert.match(html, /<code class="[^"]*math-inline[^"]*"[^>]*>r_c = K\^\{-1\}p<\/code>/);
   assert.doesNotMatch(html, /class="katex"/);
   assert.match(html, /r_c/);
 });
@@ -109,7 +109,7 @@ P(\lambda)=o_b+\lambda r_b
 \]`);
   const oneLineHtml = renderMarkdown(String.raw`\[P(\lambda)=o_b+\lambda r_b\]`);
 
-  assert.match(html, /<code class="[^"]*math-display[^"]*">[\s\S]*lambda[\s\S]*<\/code>/);
+  assert.match(html, /<code class="[^"]*math-display[^"]*"[^>]*>[\s\S]*lambda[\s\S]*<\/code>/);
   assert.doesNotMatch(html, /class="katex-display"/);
   assert.match(html, /lambda/);
   assert.match(oneLineHtml, /class="[^"]*math-display[^"]*"/);
@@ -278,5 +278,33 @@ test("does not nest links when an inline-code URL is already a link label", () =
   const html = renderMarkdown("[`http://example.com`](https://example.com/docs)");
   assert.equal((html.match(/<a\b/g) ?? []).length, 1);
   assert.match(html, /href="https:\/\/example.com\/docs"/);
-  assert.match(html, /<code class="markdown-inline-code">http:\/\/example.com<\/code>/);
+  assert.match(html, /<code class="markdown-inline-code"[^>]*>http:\/\/example.com<\/code>/);
+});
+
+test("markdown image file requests follow their message session, including existing file API URLs", () => {
+  const sessionId = "codex:connection-A:thread-A";
+  const html = renderMarkdown("![local](file:///home/me/project/docs/a.png) ![relative](docs/b.png) ![api](/api/files/home/me/project/c.png?type=read)", { sessionId });
+  const session = "sessionId=codex%3Aconnection-A%3Athread-A";
+  assert.equal((html.match(new RegExp(session, "g")) ?? []).length, 3);
+  assert.match(html, /src="\/api\/files\/home\/me\/project\/docs\/a\.png\?type=read&amp;sessionId=/);
+  assert.match(html, /src="\/api\/files\/home\/me\/project\/docs\/b\.png\?type=read&amp;sessionId=/);
+  assert.match(html, /src="\/api\/files\/home\/me\/project\/c\.png\?type=read&amp;sessionId=/);
+});
+
+test("explicitly sessionless markdown does not borrow the browser URL owner", () => {
+  const prior = globalThis.window;
+  globalThis.window = { location: { search: "?session=other-session" } };
+  try {
+    const html = renderMarkdown("![local](file:///home/me/project/a.png)", { sessionId: null });
+    assert.doesNotMatch(html, /other-session/);
+  } finally {
+    if (prior === undefined) delete globalThis.window; else globalThis.window = prior;
+  }
+});
+
+test("markdown keeps an explicit file URL owner and never attaches session data to external images", () => {
+  const html = renderMarkdown("![kept](/api/files/home/me/a.png?type=read&sessionId=original#part) ![remote](https://example.com/a.png)", { sessionId: "current-owner" });
+  assert.match(html, /sessionId=original#part/);
+  assert.doesNotMatch(html, /sessionId=current-owner/);
+  assert.match(html, /src="https:\/\/example\.com\/a\.png"/);
 });

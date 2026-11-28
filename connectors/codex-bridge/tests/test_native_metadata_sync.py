@@ -8,11 +8,14 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge.clients.codex.native_metadata import PINNED_SECTION_ID
-from bridge.clients.codex.standalone import StandaloneBridge
+from bridge.clients.codex.standalone import Chat, StandaloneBridge
 from bridge.clients.codex.wsl_history import WslHistory
 
 THREAD_1 = "01901234-5678-7000-8000-000000000001"
@@ -32,13 +35,22 @@ class MockBackend:
         self.calls.append((method, params))
         if self.timeout_on_method == method:
             raise TimeoutError(f"{method} request timed out")
-        if method == "thread/resume":
+        if method in ("thread/resume", "thread/read"):
+            thread_id = params.get("threadId")
+            with sqlite3.connect(self.db_path) as conn:
+                cwd = conn.execute("SELECT cwd FROM threads WHERE id = ?", (thread_id,)).fetchone()[0]
+                has_rr = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_read_receipts'").fetchone()
+                rr = conn.execute("SELECT first_unread_turn, revision FROM thread_read_receipts WHERE thread_id = ?", (thread_id,)).fetchone() if has_rr else None
             return {
                 "thread": {
-                    "id": params.get("threadId"),
+                    "id": thread_id,
                     "status": {"type": self.status},
-                    "cwd": sqlite3.connect(self.db_path).execute("SELECT cwd FROM threads WHERE id = ?", (params['threadId'],)).fetchone()[0],
-                }
+                    "cwd": cwd,
+                },
+                "readState": {
+                    "firstUnread": {"type": "turn", "turnId": rr[0]} if rr and rr[0] else None,
+                    "revision": rr[1] if rr else "rev-1",
+                },
             }
         if method == "thread/queue/list":
             return {"data": self.queue, "nextCursor": None}
@@ -69,6 +81,22 @@ class MockBackend:
                         "UPDATE threads SET name = ?, title = ? WHERE id = ?",
                         (params.get("name"), params.get("name"), thread_id),
                     )
+                elif method == "thread/readState/update":
+                    op = (params.get("operation") or {}).get("type")
+                    first_unread = "turn-unread-1" if op == "unread" else None
+                    rev = f"rev-{op}"
+                    conn.execute(
+                        "INSERT INTO thread_read_receipts (thread_id, first_unread_turn, revision) VALUES (?, ?, ?) "
+                        "ON CONFLICT(thread_id) DO UPDATE SET first_unread_turn=excluded.first_unread_turn, revision=excluded.revision",
+                        (thread_id, first_unread, rev),
+                    )
+                    conn.commit()
+                    return {
+                        "readState": {
+                            "firstUnread": {"type": "turn", "turnId": first_unread} if first_unread else None,
+                            "revision": rev,
+                        }
+                    }
                 conn.commit()
 
         return {}
@@ -140,6 +168,14 @@ class NativeMetadataSyncTests(unittest.TestCase):
                     thread_source TEXT,
                     originator TEXT
                     {section_col}
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE thread_read_receipts (
+                    thread_id TEXT PRIMARY KEY,
+                    first_unread_turn TEXT,
+                    revision TEXT NOT NULL,
+                    last_published_turn TEXT
                 )
             """)
             # Insert THREAD_1
@@ -217,6 +253,155 @@ class NativeMetadataSyncTests(unittest.TestCase):
             ),
             self.backend.calls,
         )
+
+    def test_metadata_rpc_does_not_hold_bridge_lock(self):
+        entered, release = threading.Event(), threading.Event()
+        original = self.backend.request
+
+        def blocked_request(method, params, timeout=30):
+            if method == "thread/section/move":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("metadata barrier was not released")
+            return original(method, params, timeout)
+
+        self.backend.request = blocked_request
+        errors = []
+
+        def update_metadata():
+            try:
+                self.bridge.message_action(THREAD_1, {"action": "pin"})
+            except Exception as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=update_metadata)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(5), "metadata update did not reach its RPC barrier")
+            acquired = self.bridge.lock.acquire(timeout=1)
+            self.assertTrue(acquired, "metadata RPC held the bridge-wide lock")
+            self.bridge.lock.release()
+        finally:
+            release.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+
+    def test_metadata_action_rejects_owner_replaced_before_action_lock(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class BlockedAction:
+            def __enter__(self):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("metadata action barrier was not released")
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        old = type("OldChat", (), {"actions": BlockedAction(), "shared": True})()
+        self.bridge.live[THREAD_1] = old
+        errors = []
+
+        def update_metadata():
+            try:
+                self.bridge.message_action(THREAD_1, {"action": "pin"})
+            except Exception as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=update_metadata)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(5), "metadata action did not acquire its owner snapshot")
+            with self.bridge.lock:
+                self.bridge.live[THREAD_1] = object()
+        finally:
+            release.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIn("状态已变化", str(errors[0]))
+        self.assertFalse(any(method == "thread/section/move" for method, _ in self.backend.calls))
+
+    def test_archive_without_live_chat_serializes_owner_adoption_and_send(self):
+        self.backend.start = lambda: None
+        self.backend.process = SimpleNamespace(poll=lambda: None)
+        self.backend.shared = True
+        self.bridge.uploads = None
+        self.bridge.catalog_reader = None
+        self.bridge.runtime = self.backend
+        self.bridge._resume_history = lambda _backend, identifier: {
+            "thread": {"id": identifier, "cwd": str(self.workspace_dir),
+                       "turns": [], "status": {"type": "idle"}}
+        }
+        self.bridge._start_queue = lambda _chat: None
+
+        archive_entered, release_archive, send_waiting = (
+            threading.Event(), threading.Event(), threading.Event()
+        )
+        original_request = self.backend.request
+
+        def blocked_request(method, params, timeout=30):
+            if method == "thread/archive":
+                archive_entered.set()
+                if not release_archive.wait(5):
+                    raise TimeoutError("archive barrier was not released")
+            return original_request(method, params, timeout)
+
+        self.backend.request = blocked_request
+        original_session = self.bridge.session
+
+        def observed_session(thread_id, *args, **kwargs):
+            send_waiting.set()
+            return original_session(thread_id, *args, **kwargs)
+
+        self.bridge.session = observed_session
+        archive_results, send_results, errors = [], [], []
+
+        def archive():
+            try:
+                archive_results.append(self.bridge.message_action(THREAD_1, {"action": "archive"}))
+            except Exception as error:
+                errors.append(error)
+
+        def send():
+            try:
+                send_results.append(self.bridge.send(THREAD_1, "synthetic", str(uuid.uuid4())))
+            except Exception as error:
+                errors.append(error)
+
+        def synthetic_send(chat, text, submission_id, *_args, **_kwargs):
+            archived = self.history.get(THREAD_1).get("archived")
+            self.assertTrue(archived, "send crossed the archive operation")
+            chat.runtime.request("turn/start", {"threadId": chat.id, "text": text})
+            return {"id": submission_id, "status": "accepted"}
+
+        with patch.object(Chat, "refresh_native_goal", lambda _chat: None), \
+                patch.object(Chat, "send", synthetic_send):
+            archive_worker = threading.Thread(target=archive)
+            send_worker = threading.Thread(target=send)
+            archive_worker.start()
+            try:
+                self.assertTrue(archive_entered.wait(5), "archive did not reach native RPC")
+                self.assertTrue(self.bridge.lock.acquire(timeout=1), "archive held the global bridge lock")
+                self.bridge.lock.release()
+                send_worker.start()
+                self.assertTrue(send_waiting.wait(5), "send did not reach same-thread owner attach")
+                self.assertEqual(self.bridge.live, {}, "new Chat published before archive completed")
+                self.assertFalse(any(method == "turn/start" for method, _ in self.backend.calls))
+            finally:
+                release_archive.set()
+                archive_worker.join(10)
+                if send_worker.ident is not None:
+                    send_worker.join(10)
+
+        self.assertFalse(archive_worker.is_alive())
+        self.assertFalse(send_worker.is_alive())
+        self.assertEqual(len(archive_results), 1)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(send_results), 1)
+        self.assertEqual(sum(method == "turn/start" for method, _ in self.backend.calls), 1)
 
     def test_idle_archive_and_restore_with_bounded_readback(self):
         """Idle archive and unarchive update authoritative DB and reflect in queries."""
@@ -434,6 +619,26 @@ class NativeMetadataSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '正在执行任务'):
             self.bridge.message_action(THREAD_1, {'action':'archive'})
         self.assertFalse(any(method == 'thread/archive' for method, _ in self.backend.calls))
+
+    def test_read_unread_completion_and_notloaded_archive(self):
+        # 1. Mark unread & reflect in list/completion_snapshot
+        res_unread = self.bridge.message_action(THREAD_1, {"action": "unread"})
+        self.assertTrue(res_unread["ok"])
+        self.assertTrue(res_unread["session"]["unread"])
+        snap = self.bridge.completion_snapshot("legacy", [THREAD_1])
+        self.assertEqual(snap["sessions"], [{"sessionId": THREAD_1, "pendingTurnIds": ["turn-unread-1"]}])
+
+        # 2. Mark read via completion_viewed -> clears unread & snapshot
+        self.assertEqual(self.bridge.completion_viewed("legacy", THREAD_1, ["turn-unread-1"]), {"ok": True})
+        self.assertEqual(self.bridge.completion_snapshot("legacy", [THREAD_1])["sessions"], [])
+        listed = self.history.list()
+        self.assertFalse(listed[0]["unread"])
+
+        # 3. Archived guard accepts notLoaded threads via thread/read
+        self.backend.status = "notLoaded"
+        arch = self.bridge.message_action(THREAD_1, {"action": "archive"})
+        self.assertTrue(arch["ok"])
+        self.assertTrue(arch["session"]["archived"])
 
 
 if __name__ == "__main__":

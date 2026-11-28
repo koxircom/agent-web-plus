@@ -1,0 +1,21 @@
+// Shared Pi/Codex MessageView with synthetic image-only and text+image messages.
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+const require=createRequire(import.meta.url),{build}=require('esbuild'),{chromium}=require('playwright');
+const root=fileURLToPath(new URL('..',import.meta.url));
+const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90"><rect width="120" height="90" fill="blue"/></svg>').toString('base64');
+const result=await build({stdin:{resolveDir:root,loader:'tsx',contents:`
+import React from 'react'; import {createRoot} from 'react-dom/client'; import {MessageView} from './components/MessageView'; import {I18nProvider} from './hooks/useI18n';
+const image={type:'image',source:{type:'url',url:'data:image/svg+xml;base64,${svg}'}};
+const message={role:'user',content:[{type:'text',text:'合成消息'},image,image],timestamp:1};
+const onlyImage={role:'user',content:[image],timestamp:2};
+createRoot(document.getElementById('root')).render(<I18nProvider><section id="pi"><MessageView message={message} executionEngine="pi" sessionId="fixture-pi" /></section><section id="codex"><MessageView message={message} executionEngine="codex" sessionId="codex:fixture" /></section><section id="image-only"><MessageView message={onlyImage} executionEngine="pi" sessionId="fixture-only" /></section></I18nProvider>);
+`},bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',loader:{'.css':'empty'},outdir:path.join(root,'.native-user-image-test')});
+const script=result.outputFiles.find(f=>f.path.endsWith('.js')).contents;
+const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('Content-Type','application/javascript');res.end(script);return}res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><body style="margin:0"><div id="root"></div><script src="/bundle.js"></script></body></html>')});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
+const browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
+try{const results=[];for(const width of [390,768,1280]){const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.name));await page.goto(origin);for(const engine of ['pi','codex']){const host=page.locator('#'+engine+' [data-message-role="user"]');await host.locator('[data-user-message-images] img').first().waitFor();const geometry=await host.evaluate(el=>{const img=el.querySelector('[data-user-message-images]'),bubble=el.querySelector('[data-user-message-bubble]'),a=img.getBoundingClientRect(),b=bubble.getBoundingClientRect(),h=el.getBoundingClientRect();return{imageCount:img.querySelectorAll('img').length,imageSizes:[...img.querySelectorAll('img')].map(i=>[i.getBoundingClientRect().width,i.getBoundingClientRect().height]),loaded:[...img.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0),imageBottom:a.bottom,bubbleTop:b.top,imageRight:a.right,hostRight:h.right,scroll:document.documentElement.scrollWidth,viewport:innerWidth}});assert.equal(geometry.imageCount,2);assert.deepEqual(geometry.imageSizes,[[120,120],[120,120]]);assert.equal(geometry.loaded,true);assert.ok(geometry.imageBottom<=geometry.bubbleTop,'images appear above the text bubble');assert.ok(Math.abs(geometry.imageRight-geometry.hostRight)<=1,'images align with the right message edge');assert.ok(geometry.scroll<=geometry.viewport,'no horizontal overflow');}assert.equal(await page.locator('#image-only [data-user-message-images] img').count(),1);assert.equal(await page.locator('#image-only [data-user-message-bubble]').count(),0);assert.deepEqual(errors,[]);if(process.env.AWP_TEST_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.AWP_TEST_SCREENSHOT_DIR,`awp151-user-images-${width}.png`)});results.push({width,pi:true,codex:true,imageOnly:true});await context.close()}console.log(JSON.stringify({results}));}finally{await browser.close();await new Promise(r=>server.close(r))}

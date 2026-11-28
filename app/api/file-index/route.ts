@@ -1,4 +1,5 @@
 import { codexConnectionIdentity } from "@/lib/execution-engine-settings";
+import { codexBridgeConnectionIdentity } from "@/lib/execution-engines/codex-bridge-client";
 import { NextRequest, NextResponse } from "next/server";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -13,6 +14,7 @@ import {
 import { buildEntriesFromFiles, filterFileEntries, type FileIndexEntry } from "@/lib/file-fuzzy";
 import {
   codexWorkspaceJson,
+  resolveCodexWorkspaceConnectionId,
   resolveCodexWorkspaceTarget,
   shouldUseCodexWorkspace,
   type CodexWorkspaceTarget,
@@ -183,9 +185,13 @@ export async function GET(req: NextRequest) {
     const query = req.nextUrl.searchParams.get("q")?.slice(0, MAX_QUERY_LENGTH) ?? "";
     const sessionId = req.nextUrl.searchParams.get("sessionId");
     const requestedEngine = req.nextUrl.searchParams.get("engine") ?? req.nextUrl.searchParams.get("executionEngine");
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine)) {
-      const target = await resolveCodexWorkspaceTarget(cwd);
-      const cacheKey = `codex:${await codexConnectionIdentity()}:${target.project.key}:${target.fullPath}`;
+    const rawConnectionId = req.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      const target = await resolveCodexWorkspaceTarget(cwd, connectionId, sessionId);
+      const identity = connectionId ? await codexBridgeConnectionIdentity(connectionId) : await codexConnectionIdentity();
+      const cacheKey = `codex:${connectionId || "legacy"}:${identity}:${target.project.key}:${target.fullPath}`;
       const cache = getIndexCache();
       const now = Date.now();
       let cached = cache.get(cacheKey);

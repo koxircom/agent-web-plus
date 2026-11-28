@@ -41,7 +41,21 @@ export function getInitialNavigation(
 export function withTabOpen(
   navigation: InitialNavigation,
   tabOpen: TabOpen | null,
+  options: { isReload?: boolean } = {},
 ): InitialNavigation {
+  // A reload must keep the page that was actually open in this tab even if
+  // a stale cwd-only URL still points at an older composer. Explicit links
+  // and history navigation continue to follow their URL instead.
+  if (options.isReload && navigation.requestedCwd && !navigation.sessionId && tabOpen?.kind === "session"
+    && (!navigation.engine || navigation.engine === (tabOpen.sessionId.startsWith("codex:") ? "codex" : "pi"))) {
+    const engine = tabOpen.sessionId.startsWith("codex:") ? "codex" : "pi";
+    return { ...navigation, requestedCwd: null, sessionId: tabOpen.sessionId, engine };
+  }
+  if (options.isReload && navigation.requestedCwd && !navigation.sessionId && tabOpen?.kind === "new"
+    && tabOpen.cwd !== navigation.requestedCwd
+    && (!navigation.engine || navigation.engine === tabOpen.engine)) {
+    return { ...navigation, requestedCwd: tabOpen.cwd, ...(tabOpen.engine ? { engine: tabOpen.engine } : {}) };
+  }
   // Old cwd-only links can use this tab's exact composer context. Never borrow
   // another directory's engine, or override an explicit link/session identity.
   if (navigation.requestedCwd && !navigation.engine && tabOpen?.kind === "new"

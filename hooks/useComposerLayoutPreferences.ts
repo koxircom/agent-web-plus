@@ -10,6 +10,7 @@ export interface ComposerLayoutPreferences {
   codexLayoutEnabled: boolean;
   modelReasoningPillEnabled: boolean;
   modesEnabled: boolean;
+  stopFeedbackEnabled: boolean;
   customHeight: number | null;
   heightLocked: boolean;
 }
@@ -18,6 +19,7 @@ export const DEFAULT_COMPOSER_PREFERENCES: Readonly<ComposerLayoutPreferences> =
   codexLayoutEnabled: true,
   modelReasoningPillEnabled: true,
   modesEnabled: true,
+  stopFeedbackEnabled: true,
   customHeight: null,
   heightLocked: false,
 });
@@ -85,13 +87,14 @@ function getPreferencesSnapshot(ownerKey?: string): ComposerLayoutPreferences {
   const codexLayoutEnabled = isEnhancementPluginFastActive("codex-composer-layout");
   const modelReasoningPillEnabled = isEnhancementPluginFastActive("composer-model-reasoning-pill");
   const modesEnabled = isEnhancementPluginFastActive("composer-modes");
+  const stopFeedbackEnabled = isEnhancementPluginFastActive("stop-fast-response");
 
   const { customHeight, heightLocked } = readHeight(ownerKey);
-  const signature = `${codexLayoutEnabled}:${modelReasoningPillEnabled}:${modesEnabled}:${customHeight}:${heightLocked}`;
+  const signature = `${codexLayoutEnabled}:${modelReasoningPillEnabled}:${modesEnabled}:${stopFeedbackEnabled}:${customHeight}:${heightLocked}`;
   const key = heightKey(ownerKey);
   const cached = snapshots.get(key);
   if (cached?.signature === signature) return cached.value;
-  const value = { codexLayoutEnabled, modelReasoningPillEnabled, modesEnabled, customHeight, heightLocked };
+  const value = { codexLayoutEnabled, modelReasoningPillEnabled, modesEnabled, stopFeedbackEnabled, customHeight, heightLocked };
   snapshots.set(key, { signature, value });
   return value;
 }

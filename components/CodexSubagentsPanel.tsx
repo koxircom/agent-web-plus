@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { MarkdownBody } from "./MarkdownBody";
+import { classifySessionId } from "@/lib/codex-connection-session-id";
 import type {
   CodexSubagentItem,
   CodexSubagentDetailResponse,
@@ -210,13 +211,15 @@ export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose
       childrenMap.set(a.parentId, list);
     }
 
+    const classifiedRoot = classifySessionId(sessionId);
+    const rootThreadId = classifiedRoot.kind === "codex" ? classifiedRoot.threadId : sessionId;
     const result: TreeAgentItem[] = [];
     const visited = new Set<string>();
 
     function traverse(item: CodexSubagentItem, depth: number) {
       visited.add(item.id);
       let parentName: string | undefined;
-      if (item.parentId !== sessionId) {
+      if (item.parentId !== rootThreadId && item.parentId !== sessionId) {
         const p = map.get(item.parentId);
         parentName = p ? p.nickname || p.title : "上级子任务";
       }
@@ -243,8 +246,8 @@ export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose
       }
     }
 
-    // Top-level subagents (direct children of sessionId or roots)
-    const directChildren = childrenMap.get(sessionId) || [];
+    // Top-level subagents (direct children of rootThreadId/sessionId or roots)
+    const directChildren = childrenMap.get(rootThreadId) || childrenMap.get(sessionId) || [];
     for (const rootItem of directChildren) {
       if (!visited.has(rootItem.id)) {
         traverse(rootItem, 0);

@@ -51,7 +51,7 @@ export async function PUT(req: Request) {
   }
 
   try {
-    writeModelsConfig(body);
+    writeModelsConfig(body, undefined, { protectArchive: true });
     return NextResponse.json({ success: true });
   } catch (error) {
     if (error instanceof ModelsConfigConflictError) {

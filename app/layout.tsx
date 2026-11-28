@@ -1,17 +1,21 @@
 import type { Metadata, Viewport } from "next";
-import { Noto_Sans_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import { PwaRegistration } from "@/components/PwaRegistration";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import { BRAND_NAME } from "@/lib/branding";
 import "./globals.css";
+import "../components/NativeTurnUsage.css";
 import "../components/ComposerQueue.css";
 import "./settings.css";
 import "./composer.css";
 import "./enhancements.css";
 import "./ask-user.css";
 
-const notoSansMono = Noto_Sans_Mono({
-  subsets: ["latin", "cyrillic"],
+const notoSansMono = localFont({
+  src: [
+    { path: "../public/fonts/NotoSansMono-Regular.ttf", weight: "400", style: "normal" },
+    { path: "../public/fonts/NotoSansMono-Bold.ttf", weight: "700", style: "normal" },
+  ],
   variable: "--font-noto-mono",
   display: "swap",
 });

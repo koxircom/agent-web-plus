@@ -1,31 +1,214 @@
+import { hasExactPersistedUserEvidence } from "../codex-persisted-delivery";
+import { rustFixtureForId, isRustFixtureRoot, acceptsRustFixtureCapability } from "../codex-rust-fixture";
+import { permitsSyntheticCodexDelete } from "../codex-synthetic-delete-safety";
+import { readCodexCompletionRows, type CodexCompletionRows } from "./codex-completion-status";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { codexConnectionIdentity, codexThreadId } from "../execution-engine-settings";
-import { CodexBridgeError, codexBridgeJson, codexBridgeRequest } from "./codex-bridge-client";
-import { assistantText, codexComposerStatuses, projectCodexPage, projectCodexPendingRequests, projectCodexUsage, projectCodexRow, projectCodexSession, publicCodexId, type CodexMeta, type CodexPage, type CodexRow, type CodexRequest } from "./codex-projection";
+import { codexConnectionIdentity, codexThreadId, readCodexConnectionServiceSnapshot, readValidatedLegacyCodexSource } from "../execution-engine-settings";
+import { codexBridgeConnectionIdentity, CodexBridgeError, codexBridgeJson, codexBridgeRequest } from "./codex-bridge-client";
+import { decodeCodexSessionId, encodeCodexSessionId, encodeLegacyCodexSessionId, LEGACY_CONNECTION_ID } from "../codex-connection-session-id";
+import { assistantText, codexComposerStatuses, codexRuntimeVerified, projectCodexPage, projectCodexPendingRequests, projectCodexUsage, projectCodexRow, projectCodexSession, type CodexMeta, type CodexPage, type CodexRow, type CodexRequest } from "./codex-projection";
 import type { AgentEventLike } from "../agent-event-wire";
 import type { AgentMessage, SessionInfo } from "../types";
-import { acceptPromptDelivery, markPromptDeliveryUnconfirmed, cancelPromptDelivery, commitPromptDelivery, recallPromptDelivery, validPromptRequestId } from "../prompt-delivery";
+import { acceptPromptDelivery, markPromptDeliveryUnconfirmed, cancelPromptDelivery, commitPromptDelivery, recallPromptDelivery, getNativePromptAttempt, getClientPromptAttempt, getPromptReceipt, validPromptRequestId } from "../prompt-delivery";
 import { effortToThinkingLevel, resolveCodexCatalogThinking, thinkingLevelToEffort, type CodexRawCatalogModel } from "./codex-thinking-catalog";
 
-export async function codexProjects(): Promise<{ key: string; name: string; cwd: string }[]> {
-  const result = await codexBridgeJson("/api/projects");
+type CodexConnectionContext = { connectionId?: string; identity: string; cacheKey: string };
+
+async function codexConnectionContext(connectionId?: string): Promise<CodexConnectionContext> {
+  const selected = connectionId && connectionId !== LEGACY_CONNECTION_ID ? connectionId : undefined;
+  const identity = selected ? await codexBridgeConnectionIdentity(selected) : await codexConnectionIdentity();
+  return { connectionId: selected, identity, cacheKey: selected ? selected + ":" + identity : identity };
+}
+async function codexSessionContext(id: string): Promise<CodexConnectionContext> {
+  const decoded = decodeCodexSessionId(id);
+  return codexConnectionContext(decoded.connectionId);
+}
+function codexSessionPublicId(threadId: string, source: CodexConnectionContext) {
+  return source.connectionId ? encodeCodexSessionId(source.connectionId, threadId) : encodeLegacyCodexSessionId(threadId);
+}
+function codexBridgeOptions(source: CodexConnectionContext, extra: { signal?: AbortSignal; timeout?: number } = {}) {
+  return { connectionIdentity: source.identity, ...(source.connectionId ? { connectionId: source.connectionId } : {}), ...extra };
+}
+async function assertCurrentCodexSource(source: CodexConnectionContext) {
+  if ((await codexConnectionContext(source.connectionId)).identity !== source.identity) {
+    throw new CodexBridgeError("Codex 连接配置已改变，请重新打开会话", 409, "codex_session_refresh");
+  }
+}
+
+type CodexDiskReloadOperation = "start" | "status" | "cancel" | "apply";
+const CODEX_DISK_RELOAD_STATUSES = ["pending", "complete", "cancelled", "failed", "applying", "applied"] as const;
+type CodexDiskReloadStatus = typeof CODEX_DISK_RELOAD_STATUSES[number];
+type CodexDiskReloadReceipt = { applied: true; partial: boolean };
+const CODEX_DISK_RELOAD_TASK_ID = /^[A-Za-z0-9_-]{10,128}$/;
+const CODEX_DISK_RELOAD_FINGERPRINT = /^[a-f0-9]{64}$/;
+const CODEX_DISK_RELOAD_FAILURE = "Codex 磁盘重载未完成，请检查任务状态后重试";
+
+function codexDiskReloadSourceFingerprint(source: CodexConnectionContext): string {
+  return createHash("sha256")
+    .update("pi-web:codex-disk-reload:v1\0")
+    .update(source.connectionId ?? LEGACY_CONNECTION_ID)
+    .update("\0")
+    .update(source.identity)
+    .digest("hex");
+}
+
+function safeCodexDiskReloadError(value: unknown, source: CodexConnectionContext, threadId: string, fingerprint: string): string {
+  if (typeof value !== "string") return CODEX_DISK_RELOAD_FAILURE;
+  const message = value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  const exposesIdentity = [source.identity, fingerprint, source.connectionId, threadId]
+    .some((identity) => Boolean(identity && message.includes(identity)));
+  const exposesSecret = /https?:\/\/|\b[a-f0-9]{64}\b|\bcc_[0-9a-f-]{36}\b|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b|\b[A-Za-z0-9_./+=-]{24,}\b|\b(password|passwd|token|cookie|authorization|credential|secret)\b/i.test(message);
+  if (!message || message.length > 280 || !/[\u3400-\u9fff]/.test(message) || exposesIdentity || exposesSecret) {
+    return CODEX_DISK_RELOAD_FAILURE;
+  }
+  return message;
+}
+
+function projectCodexDiskReloadResponse(
+  value: unknown,
+  operation: CodexDiskReloadOperation,
+  threadId: string,
+  source: CodexConnectionContext,
+  fingerprint: string,
+  requestedTaskId?: string,
+): { taskId: string | null; status: CodexDiskReloadStatus; error?: string; receipt?: CodexDiskReloadReceipt; sourceFingerprint?: string } {
+  const malformed = () => new CodexBridgeError("Codex 磁盘重载响应格式异常", 502, "codex_malformed_response");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw malformed();
+  const row = value as Record<string, unknown>;
+  if (row.threadId !== threadId || typeof row.status !== "string"
+      || !CODEX_DISK_RELOAD_STATUSES.includes(row.status as CodexDiskReloadStatus)) throw malformed();
+  const status = row.status as CodexDiskReloadStatus;
+  if (operation === "start" && !["pending", "complete", "failed"].includes(status)) throw malformed();
+  if (operation === "apply" && status !== "applied" && status !== "failed" && status !== "applying") throw malformed();
+  let taskId: string | null;
+  if (operation === "start") {
+    if (status === "failed") {
+      if (row.taskId !== null) throw malformed();
+      taskId = null;
+    } else {
+      if (typeof row.taskId !== "string" || !CODEX_DISK_RELOAD_TASK_ID.test(row.taskId)) throw malformed();
+      taskId = row.taskId;
+    }
+  } else {
+    if (!requestedTaskId || row.taskId !== requestedTaskId) throw malformed();
+    taskId = requestedTaskId;
+  }
+  if (row.error !== undefined && ((status !== "failed" && status !== "cancelled") || typeof row.error !== "string")) throw malformed();
+  const error = status === "failed" || status === "cancelled"
+    ? safeCodexDiskReloadError(row.error, source, threadId, fingerprint)
+    : undefined;
+  let receipt: CodexDiskReloadReceipt | undefined;
+  if (row.receipt !== undefined) {
+    if (!row.receipt || typeof row.receipt !== "object" || Array.isArray(row.receipt)) throw malformed();
+    const candidate = row.receipt as Record<string, unknown>;
+    if (Object.keys(candidate).some((key) => key !== "applied" && key !== "partial")
+        || candidate.applied !== true || typeof candidate.partial !== "boolean" || status !== "applied") throw malformed();
+    receipt = { applied: true, partial: candidate.partial };
+  }
+  if (status === "applied" && !receipt) throw malformed();
+  return {
+    taskId,
+    status,
+    ...(error ? { error } : {}),
+    ...(receipt ? { receipt } : {}),
+    sourceFingerprint: fingerprint,
+  };
+}
+
+export async function codexDiskReload(
+  id: string,
+  input: { operation: CodexDiskReloadOperation; taskId?: string; sourceFingerprint?: string },
+  signal?: AbortSignal,
+) {
+  const decoded = decodeCodexSessionId(id);
+  const source = await codexSessionContext(id);
+  const fingerprint = codexDiskReloadSourceFingerprint(source);
+  if (input.operation !== "start" && input.operation !== "status" && input.operation !== "cancel" && input.operation !== "apply") {
+    throw new CodexBridgeError("磁盘重载操作无效", 400, "codex_invalid_request", false, false);
+  }
+  if (input.sourceFingerprint !== undefined && (typeof input.sourceFingerprint !== "string"
+      || !CODEX_DISK_RELOAD_FINGERPRINT.test(input.sourceFingerprint))) {
+    throw new CodexBridgeError("磁盘重载来源指纹格式不正确", 400, "codex_invalid_request", false, false);
+  }
+  if (input.operation === "start") {
+    if (input.taskId !== undefined) throw new CodexBridgeError("启动操作不能包含任务标识", 400, "codex_invalid_request", false, false);
+  } else if (typeof input.taskId !== "string" || !CODEX_DISK_RELOAD_TASK_ID.test(input.taskId)) {
+    throw new CodexBridgeError("磁盘重载任务标识格式不正确", 400, "codex_invalid_request", false, false);
+  }
+  if (input.operation !== "start" && input.sourceFingerprint !== fingerprint) {
+    throw new CodexBridgeError("Codex 会话来源已变化，请重新开始磁盘重载", 409, "codex_session_refresh", false, false);
+  }
+  if (input.operation === "start" && input.sourceFingerprint !== undefined && input.sourceFingerprint !== fingerprint) {
+    throw new CodexBridgeError("Codex 会话来源已变化，请重新开始磁盘重载", 409, "codex_session_refresh", false, false);
+  }
+
+  const body = { operation: input.operation, ...(input.operation === "start" ? {} : { taskId: input.taskId }) };
+  await assertCurrentCodexSource(source);
+  let result: unknown;
+  try {
+    result = await codexBridgeJson(`/api/sessions/${decoded.threadId}/disk-reload`, body, codexBridgeOptions(source, { signal }));
+  } finally {
+    await assertCurrentCodexSource(source);
+  }
+  return projectCodexDiskReloadResponse(result, input.operation, decoded.threadId, source, fingerprint, input.taskId);
+}
+
+export async function codexProjects(connectionId?: string): Promise<{ key: string; name: string; cwd: string }[]> {
+  const source = await codexConnectionContext(connectionId);
+  const result = await codexBridgeJson("/api/projects", undefined, codexBridgeOptions(source));
   if (!Array.isArray(result.projects)) throw new Error("Codex 服务工作区格式不正确");
+  await assertCurrentCodexSource(source);
   return result.projects;
 }
 const catalogKey = Symbol.for("pi-web.codex-catalog");
 type CatalogRow = {
   id: string;
   recency?: number;
+  updatedAt?: number;
   title: string;
   cwd: string;
+  projectKey?: string;
+  projectRoot?: string;
   pinned?: boolean;
   archived?: boolean | 0 | 1;
+  unread?: boolean;
   nativeMetadata?: { desktopShared: boolean; pinningSupported: boolean };
   titleNaming?: SessionInfo["titleNaming"];
 };
-type CatalogCache = { identity: string; version: number; loadedAt: number; rows: CatalogRow[] };
-const catalogGlobals = globalThis as unknown as Record<symbol, CatalogCache | undefined>;
+type CatalogCache = { identity: string; version: number; loadedAt: number; rows: CatalogRow[]; complete: boolean };
+const catalogGlobals = globalThis as unknown as Record<symbol, CatalogCache | Map<string, CatalogCache> | undefined>;
+function catalogCacheBySource(): Map<string, CatalogCache> {
+  const old = catalogGlobals[catalogKey];
+  if (old instanceof Map) return old;
+  // Migrate an existing in-process single-source cache on hot reload.
+  const values = new Map<string, CatalogCache>();
+  if (old?.identity) values.set(old.identity, old);
+  catalogGlobals[catalogKey] = values;
+  return values;
+}
+export function readCodexCatalogCache(identity: string, maxAgeMs: number, now = Date.now()): CatalogCache | undefined {
+  const values = catalogCacheBySource();
+  const cached = values.get(identity);
+  if (!cached || now - cached.loadedAt >= maxAgeMs) return undefined;
+  values.delete(identity); values.set(identity, cached);
+  return cached;
+}
+export function rememberCodexCatalogCache(value: CatalogCache): void {
+  const values = catalogCacheBySource();
+  values.delete(value.identity); values.set(value.identity, value);
+  while (values.size > 64) values.delete(values.keys().next().value!);
+}
+export function invalidateCodexCatalogCache(identity: string): void {
+  const old = catalogGlobals[catalogKey];
+  if (!old) return;
+  if (!(old instanceof Map)) {
+    if (old.identity === identity) catalogGlobals[catalogKey] = undefined;
+    return;
+  }
+  old.delete(identity);
+  if (!old.size) catalogGlobals[catalogKey] = undefined;
+}
 type SharedFlight<T> = { promise: Promise<T>; controller: AbortController; waiters: number; settled: boolean };
 function sharedFlight<T>(flights: Map<string, SharedFlight<T>>, key: string, work: (signal: AbortSignal) => Promise<T>) {
   let flight = flights.get(key);
@@ -76,21 +259,117 @@ const flightGlobals = globalThis as unknown as Record<symbol, unknown>;
 const catalogFlights = (flightGlobals[catalogFlightsKey] ||= new Map()) as Map<string, SharedFlight<CatalogCache>>;
 const statusFlights = (flightGlobals[statusFlightsKey] ||= new Map()) as Map<string, SharedFlight<Awaited<ReturnType<typeof buildCodexRunningStatus>>>>;
 
-const CODEX_STATUS_CATALOG_TTL_MS = 10_000;
+const CODEX_STATUS_CATALOG_TTL_MS = 2_500;
+const CODEX_SEARCH_MAX_SESSIONS = 200;
+const CODEX_SEARCH_PAGE_SIZE = 100;
+const CODEX_SEARCH_PAGE_WINDOW = CODEX_SEARCH_MAX_SESSIONS + CODEX_SEARCH_PAGE_SIZE;
+const CODEX_SEARCH_MAX_RESULTS = 100;
+const CODEX_SEARCH_TIME_BUDGET_MS = 4_000;
+
+function codexSearchTimestamp(row: CatalogRow): number | null {
+  if (typeof row.recency === "number" && Number.isFinite(row.recency) && row.recency > 0) return row.recency;
+  if (typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt) && row.updatedAt > 0) return row.updatedAt * 1000;
+  return null;
+}
+
+export function sortCodexSearchRows(rows: readonly CatalogRow[]): CatalogRow[] {
+  return rows.map((row, index) => ({ row, index, timestamp: codexSearchTimestamp(row) }))
+    .sort((a, b) => {
+      if (a.timestamp === null) return b.timestamp === null ? a.index - b.index : 1;
+      if (b.timestamp === null) return -1;
+      return b.timestamp - a.timestamp || a.index - b.index;
+    })
+    .map(({ row }) => row);
+}
+
+type CodexSearchCatalogPage = { sessions?: unknown; unavailableHosts?: unknown };
+type CodexSearchPageFetcher = (offset: number, signal: AbortSignal, timeoutMs: number) => Promise<CodexSearchCatalogPage>;
+
+function isCodexCatalogRow(row: unknown): row is CatalogRow {
+  if (!row || typeof row !== "object") return false;
+  const candidate = row as Partial<CatalogRow>;
+  return typeof candidate.id === "string" && Boolean(candidate.id.trim())
+    && typeof candidate.title === "string" && typeof candidate.cwd === "string";
+}
+
+export async function loadRecentCodexSearchRows(
+  identity: string,
+  signal: AbortSignal,
+  deadline: number,
+  fetchPage?: CodexSearchPageFetcher,
+  connectionId?: string,
+): Promise<{ rows: CatalogRow[]; truncated: boolean }> {
+  const rowsById = new Map<string, CatalogRow>();
+  let truncated = false;
+  for (let offset = 0; offset < CODEX_SEARCH_PAGE_WINDOW; offset += CODEX_SEARCH_PAGE_SIZE) {
+    if (signal.aborted || Date.now() >= deadline) {
+      truncated = true;
+      break;
+    }
+    try {
+      const pageResponse = fetchPage
+      ? await fetchPage(offset, signal, Math.max(1, Math.min(1_000, deadline - Date.now())))
+      : await codexBridgeJson(`/api/sessions?offset=${offset}`, undefined, {
+          connectionIdentity: identity, ...(connectionId ? { connectionId } : {}), signal,
+          timeout: Math.max(1, Math.min(1_000, deadline - Date.now())),
+        });
+      if (!Array.isArray(pageResponse.sessions)) {
+        if (!rowsById.size) throw new CodexBridgeError("Codex 执行端返回格式异常，缺少会话列表数组", 502, "codex_malformed_response");
+        truncated = true;
+        break;
+      }
+      if (Array.isArray(pageResponse.unavailableHosts) && pageResponse.unavailableHosts.length > 0) truncated = true;
+      const page = pageResponse.sessions as unknown[];
+      const validRows = page.filter(isCodexCatalogRow).slice(0, CODEX_SEARCH_PAGE_SIZE);
+      if (validRows.length !== page.length) truncated = true;
+      for (const row of validRows) {
+        const previous = rowsById.get(row.id);
+        if (!previous) {
+          rowsById.set(row.id, row);
+          continue;
+        }
+        // Offset pages can overlap while the connector catalog changes. Keep
+        // one row per session key and prefer the newest observed metadata.
+        truncated = true;
+        const previousTimestamp = codexSearchTimestamp(previous);
+        const currentTimestamp = codexSearchTimestamp(row);
+        if (currentTimestamp !== null && (previousTimestamp === null || currentTimestamp > previousTimestamp)) {
+          rowsById.set(row.id, row);
+        }
+      }
+      if (page.length < CODEX_SEARCH_PAGE_SIZE) break;
+      if (offset + CODEX_SEARCH_PAGE_SIZE >= CODEX_SEARCH_PAGE_WINDOW) truncated = true;
+    } catch (error) {
+      if (signal.aborted || Date.now() >= deadline || rowsById.size > 0) {
+        truncated = true;
+        break;
+      }
+      throw error;
+    }
+  }
+  const ordered = sortCodexSearchRows([...rowsById.values()]);
+  if (ordered.length > CODEX_SEARCH_MAX_SESSIONS || ordered.some(row => codexSearchTimestamp(row) === null)) truncated = true;
+  return { rows: ordered.slice(0, CODEX_SEARCH_MAX_SESSIONS), truncated };
+}
+
 function catalogVersion(rows: CatalogRow[]) {
-  const entries = rows.map(row => [row.id, row.title, row.cwd, row.recency ?? null, row.pinned ?? null, row.archived ?? null, row.titleNaming ?? null]);
+  const entries = rows.map(row => [row.id, row.title, row.cwd, row.projectKey ?? null, row.projectRoot ?? null, row.recency ?? null, row.updatedAt ?? null, row.pinned ?? null, row.archived ?? null, row.unread ?? null, row.titleNaming ?? null]);
   return Number.parseInt(createHash("sha256").update(JSON.stringify(entries)).digest("hex").slice(0, 12), 16);
 }
-function mapCodexSession(row: CatalogRow): SessionInfo {
+function mapCodexSession(row: CatalogRow, source: CodexConnectionContext): SessionInfo {
   const session = projectCodexSession(row);
+  session.id = codexSessionPublicId(row.id, source);
+  session.path = session.id;
   if (row.pinned !== undefined) session.pinned = row.pinned;
   if (row.archived === true || row.archived === 1) session.archived = true;
   else if (row.archived === false || row.archived === 0) session.archived = false;
+  if (typeof row.unread === "boolean") session.unread = row.unread;
   if (row.nativeMetadata !== undefined) session.nativeMetadata = row.nativeMetadata;
   if (row.titleNaming !== undefined) session.titleNaming = row.titleNaming;
   return session;
 }
-async function loadCodexCatalog(identity: string, signal?: AbortSignal, maxAgeMs = 0, force = false): Promise<CatalogCache> {
+async function loadCodexCatalog(source: CodexConnectionContext, signal?: AbortSignal, maxAgeMs = 0, force = false): Promise<CatalogCache> {
+  const identity = source.cacheKey;
   if (force) {
     const olderFlight = catalogFlights.get(identity);
     if (olderFlight && !olderFlight.controller.signal.aborted) {
@@ -106,80 +385,111 @@ async function loadCodexCatalog(identity: string, signal?: AbortSignal, maxAgeMs
   } else {
     const pending = catalogFlights.get(identity);
     if (pending && !pending.controller.signal.aborted) return joinFlight(pending, signal);
-    const cached = catalogGlobals[catalogKey];
-    if (cached?.identity === identity && Date.now() - cached.loadedAt < maxAgeMs) return cached;
+    const cached = readCodexCatalogCache(identity, maxAgeMs);
+    if (cached) return cached;
   }
   const flight: SharedFlight<CatalogCache> = sharedFlight(catalogFlights, identity, async flightSignal => {
     const rows: CatalogRow[] = [];
+    let complete = false;
     for (let offset = 0; offset < 5000; offset += 100) {
-      const page = (await codexBridgeJson(`/api/sessions?offset=${offset}`, undefined, { connectionIdentity: identity, signal: flightSignal })).sessions;
+      const page = (await codexBridgeJson(`/api/sessions?offset=${offset}`, undefined, codexBridgeOptions(source, { signal: flightSignal }))).sessions;
       rows.push(...page);
-      if (page.length < 100) break;
+      if (page.length < 100) { complete = true; break; }
     }
-    if (await codexConnectionIdentity() !== identity) throw new CodexBridgeError("执行端配置已改变，请重新打开会话", 409, "codex_session_refresh");
+    await assertCurrentCodexSource(source);
     if (flightSignal.aborted || catalogFlights.get(identity) !== flight) {
       throw flightSignal.reason ?? new DOMException("The operation was aborted", "AbortError");
     }
-    const result = { identity, version: catalogVersion(rows), loadedAt: Date.now(), rows };
-    catalogGlobals[catalogKey] = result;
+    const result = { identity, version: catalogVersion(rows), loadedAt: Date.now(), rows, complete };
+    rememberCodexCatalogCache(result);
     return result;
   });
   return joinFlight(flight, signal);
 }
-async function codexActivity(rows: CatalogRow[], identity: string, signal?: AbortSignal) {
+async function codexActivity(rows: CatalogRow[], source: CodexConnectionContext, signal?: AbortSignal) {
   const activity = [];
   for (let offset = 0; offset < rows.length; offset += 500) {
     const result = await codexBridgeJson("/api/activity", { hosts: { local: rows.slice(offset, offset + 500).map(r => r.id) } },
-      { connectionIdentity: identity, signal });
+      codexBridgeOptions(source, { signal }));
     activity.push(...result.sessions);
   }
   return activity;
 }
 
 export class CodexStatusRevision {
-  private identity: string | null = null;
-  private epoch = randomUUID();
-  private revision = 0;
-  private fingerprint: string | null = null;
+  private readonly sources = new Map<string, { epoch: string; revision: number; fingerprint: string | null }>();
 
   update(identity: string, activity: unknown[]) {
-    if (this.identity !== identity) {
-      this.identity = identity;
-      this.epoch = randomUUID();
-      this.revision = 0;
-      this.fingerprint = null;
-    }
+    let source = this.sources.get(identity);
+    if (!source) source = { epoch: randomUUID(), revision: 0, fingerprint: null };
+    // Each immutable connection identity owns its own epoch. Alternating
+    // sources must not invalidate one another's otherwise unchanged status.
+    this.sources.delete(identity);
+    this.sources.set(identity, source);
+    while (this.sources.size > 64) this.sources.delete(this.sources.keys().next().value!);
     const fingerprint = JSON.stringify(activity);
-    if (fingerprint !== this.fingerprint) {
-      this.fingerprint = fingerprint;
-      this.revision++;
+    if (fingerprint !== source.fingerprint) {
+      source.fingerprint = fingerprint;
+      source.revision++;
     }
-    return { epoch: this.epoch, revision: this.revision };
+    return { epoch: source.epoch, revision: source.revision };
   }
 }
 const statusRevisionKey = Symbol.for("pi-web.codex-status-revision");
 const statusGlobals = globalThis as unknown as Record<symbol, CodexStatusRevision | undefined>;
 const statusRevision = (statusGlobals[statusRevisionKey] ||= new CodexStatusRevision());
 
-async function buildCodexRunningStatus(identity: string, signal: AbortSignal) {
-  const catalog = await loadCodexCatalog(identity, signal, CODEX_STATUS_CATALOG_TTL_MS);
-  const activity = await codexActivity(catalog.rows, identity, signal);
+async function buildCodexRunningStatus(source: CodexConnectionContext, signal: AbortSignal) {
+  const identity = source.cacheKey;
+  const catalog = await loadCodexCatalog(source, signal, CODEX_STATUS_CATALOG_TTL_MS);
+  const activity = await codexActivity(catalog.rows, source, signal);
   const pending = await readCodexAttentionRequests(activity.filter(row => row.hasPendingRequests === true
-    || (row.hasPendingRequests === undefined && row.status === "active")), identity, signal);
-  if (await codexConnectionIdentity() !== identity) throw new CodexBridgeError("执行端配置已改变，请重新打开会话", 409, "codex_session_refresh");
+    || (row.hasPendingRequests === undefined && row.status === "active")), source, signal);
+  await assertCurrentCodexSource(source);
   const sessions = pending.map(session => ({ sessionId: session.sessionId, pendingRequests: projectCodexPendingRequests(session.requests) }))
     .filter(session => session.pendingRequests.length > 0);
-  const stamp = statusRevision.update(identity, [activity, sessions]);
+  const unknownReview: CodexCompletionRows = { version: 1, available: false, sessions: [] };
+  const review = catalog.complete === true ? await readCodexCompletionRows(
+    source.connectionId ?? LEGACY_CONNECTION_ID, catalog.rows.map(row => row.id),
+    (connectionId, threads) => codexBridgeJson("/api/completion/snapshot", { source: connectionId, threads }, codexBridgeOptions(source, { signal })),
+  ) : unknownReview;
+  if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+  await assertCurrentCodexSource(source);
+  let sourceRevision: number | undefined;
+  if (review.available) {
+    try {
+      const registry = (await readCodexConnectionServiceSnapshot()).registry;
+      const connectionId = source.connectionId ?? LEGACY_CONNECTION_ID;
+      const registered = registry.connections.find(item => item.id === connectionId && item.enabled);
+      if (registered) {
+        if (connectionId === LEGACY_CONNECTION_ID) {
+          const checked = await readValidatedLegacyCodexSource(registry.revision);
+          if (checked.identity === source.identity) sourceRevision = registry.revision;
+        } else {
+          sourceRevision = registry.revision;
+        }
+      }
+    } catch { /* Completion may be shown, but cannot be marked viewed without a source revision. */ }
+  }
+  await assertCurrentCodexSource(source);
+  const completionReview = review.available ? { version: 1 as const, available: true,
+    ...(sourceRevision === undefined ? {} : { sourceRevision }),
+    ...(review.unknownThreads?.length ? { unknownSessionIds: review.unknownThreads.map(id => codexSessionPublicId(id, source)) } : {}),
+    sessions: review.sessions.map(row => ({ sessionId: codexSessionPublicId(row.sessionId, source), pendingTurnIds: row.pendingTurnIds }))
+  } : unknownReview;
+  const nativeUnreadSessionIds = catalog.rows.filter(r => r.unread === true).map(r => codexSessionPublicId(r.id, source));
+  const stamp = statusRevision.update(identity, [activity, sessions, completionReview, nativeUnreadSessionIds]);
   return { sessionListVersion: catalog.version,
-    runningSessionIds: activity.filter(r => r.status === "active").map(r => publicCodexId(r.id)),
-    completionNotificationSuppressedSessionIds: [],
-    statusSnapshot: { version: 1, epoch: stamp.epoch, revision: stamp.revision, executions: activity.map(r => ({ sessionId: publicCodexId(r.id), state: r.status === "active" ? "running" : "idle", runId: "" })) },
+    runningSessionIds: activity.filter(r => r.status === "active").map(r => codexSessionPublicId(r.id, source)),
+    nativeUnreadSessionIds,
+    completionNotificationSuppressedSessionIds: [], completionReview,
+    statusSnapshot: { version: 1, epoch: stamp.epoch, revision: stamp.revision, executions: activity.map(r => ({ sessionId: codexSessionPublicId(r.id, source), state: r.status === "active" ? "running" : r.status === "idle" ? "idle" : "unknown", runId: "" })) },
     interactionState: { version: 1, sessions } };
 }
-export async function codexRunningStatus(signal?: AbortSignal) {
-  const identity = await codexConnectionIdentity();
+export async function codexRunningStatus(signal?: AbortSignal, connectionId?: string) {
+  const source = await codexConnectionContext(connectionId);
   if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
-  const flight = sharedFlight(statusFlights, identity, flightSignal => buildCodexRunningStatus(identity, flightSignal));
+  const flight = sharedFlight(statusFlights, source.cacheKey, flightSignal => buildCodexRunningStatus(source, flightSignal));
   return joinFlight(flight, signal);
 }
 export type ListCodexSessionsOptions = {
@@ -188,6 +498,7 @@ export type ListCodexSessionsOptions = {
   limit?: number;
   force?: boolean;
   signal?: AbortSignal;
+  connectionId?: string;
 };
 export async function listCodexSessions(options?: ListCodexSessionsOptions | AbortSignal) {
   const signal = options instanceof AbortSignal ? options : options?.signal;
@@ -195,13 +506,15 @@ export async function listCodexSessions(options?: ListCodexSessionsOptions | Abo
   const offset = options && !(options instanceof AbortSignal) ? options.offset : undefined;
   const limit = options && !(options instanceof AbortSignal) ? options.limit : undefined;
   const isForce = options && !(options instanceof AbortSignal) && options.force === true;
-  const identity = await codexConnectionIdentity();
+  const connectionId = options && !(options instanceof AbortSignal) ? options.connectionId : undefined;
+  const source = await codexConnectionContext(connectionId);
+  const identity = source.cacheKey;
 
   if (isArchived) {
     const query = new URLSearchParams({ archived: "true" });
     if (typeof offset === "number") query.set("offset", String(offset));
     if (typeof limit === "number") query.set("limit", String(limit));
-    const result = await codexBridgeJson(`/api/sessions?${query.toString()}`, undefined, { connectionIdentity: identity, signal });
+    const result = await codexBridgeJson(`/api/sessions?${query.toString()}`, undefined, codexBridgeOptions(source, { signal }));
     if (!result || typeof result !== "object" || !Array.isArray(result.sessions)) {
       throw new CodexBridgeError("Codex 执行端返回格式异常，缺少会话列表数组", 502, "codex_malformed_response");
     }
@@ -213,9 +526,9 @@ export async function listCodexSessions(options?: ListCodexSessionsOptions | Abo
       || (row.archived !== true && row.archived !== 1))) {
       throw new CodexBridgeError("Codex 执行端返回的归档会话格式异常", 502, "codex_malformed_response");
     }
-    if (await codexConnectionIdentity() !== identity) throw new CodexBridgeError("执行端配置已改变，请重新打开会话", 409, "codex_session_refresh");
+    await assertCurrentCodexSource(source);
     return {
-      sessions: rows.map(mapCodexSession),
+      sessions: rows.map(row => mapCodexSession(row, source)),
       sessionListVersion: catalogVersion(rows),
       runningSessionIds: [],
       completionNotificationSuppressedSessionIds: [],
@@ -224,24 +537,24 @@ export async function listCodexSessions(options?: ListCodexSessionsOptions | Abo
 
   // The explicit session-list request is the user's refresh action; it always
   // reads the authoritative catalog instead of trusting the status TTL.
-  const catalog = await loadCodexCatalog(identity, signal, 0, isForce);
+  const catalog = await loadCodexCatalog(source, signal, 0, isForce);
   // Query runtime metadata only. Listing never creates or resumes a Codex thread.
-  const activity = await codexActivity(catalog.rows, identity, signal);
-  if (await codexConnectionIdentity() !== identity) throw new CodexBridgeError("执行端配置已改变，请重新打开会话", 409, "codex_session_refresh");
-  return { sessions: catalog.rows.map(mapCodexSession), sessionListVersion: catalog.version,
-    runningSessionIds: activity.filter(r => r.status === "active").map(r => publicCodexId(r.id)), completionNotificationSuppressedSessionIds: [] };
+  const activity = await codexActivity(catalog.rows, source, signal);
+  await assertCurrentCodexSource(source);
+  return { sessions: catalog.rows.map(row => mapCodexSession(row, source)), sessionListVersion: catalog.version,
+    runningSessionIds: activity.filter(r => r.status === "active").map(r => codexSessionPublicId(r.id, source)), completionNotificationSuppressedSessionIds: [] };
 }
 /** Metadata-only live attention reads for the server notification owner. */
-export async function readCodexAttentionSnapshot(signal: AbortSignal) {
-  const identity = await codexConnectionIdentity();
-  const catalog = await loadCodexCatalog(identity, signal, CODEX_STATUS_CATALOG_TTL_MS);
-  const activity = await codexActivity(catalog.rows, identity, signal);
-  const sessions = await readCodexAttentionRequests(activity, identity, signal);
-  if (await codexConnectionIdentity() !== identity) throw new Error("执行端配置已改变");
+export async function readCodexAttentionSnapshot(signal: AbortSignal, connectionId?: string) {
+  const source = await codexConnectionContext(connectionId);
+  const catalog = await loadCodexCatalog(source, signal, CODEX_STATUS_CATALOG_TTL_MS);
+  const activity = await codexActivity(catalog.rows, source, signal);
+  const sessions = await readCodexAttentionRequests(activity, source, signal);
+  await assertCurrentCodexSource(source);
   return sessions;
 }
 async function readCodexAttentionRequests(
-  activity: { id: string; status: string; hasPendingRequests?: boolean }[], identity: string, signal: AbortSignal | undefined,
+  activity: { id: string; status: string; hasPendingRequests?: boolean }[], source: CodexConnectionContext, signal: AbortSignal | undefined,
 ) {
   // Async questions can remain pending after their turn has completed.
   const active = activity.filter(row => row.status === "active" || row.hasPendingRequests);
@@ -249,23 +562,23 @@ async function readCodexAttentionRequests(
   for (let offset = 0; offset < active.length; offset += 4) {
     const batch = await Promise.all(active.slice(offset, offset + 4).map(async row => {
       const meta: CodexMeta = await codexBridgeJson(`/api/sessions/${row.id}?metadata=1`, undefined,
-        { connectionIdentity: identity, signal });
+        codexBridgeOptions(source, { signal }));
       if (row.hasPendingRequests === true && !Array.isArray(meta.requests)) {
         throw new CodexBridgeError("Codex 待处理状态格式异常，请稍后刷新", 502, "codex_malformed_response");
       }
-      return { sessionId: publicCodexId(row.id), title: meta.title || "未命名会话", requests: meta.requests || [] };
+      return { sessionId: codexSessionPublicId(row.id, source), title: meta.title || "未命名会话", requests: meta.requests || [] };
     }));
     sessions.push(...batch);
   }
   return sessions;
 }
 
-export async function rowText(id: string, epoch: string, row: CodexRow, identity?: string, signal?: AbortSignal) {
+async function rowTextForSource(id: string, epoch: string, row: CodexRow, source: CodexConnectionContext, signal?: AbortSignal) {
   if (!row.truncated) return row.text;
   let text = "", offset = 0;
   while (text.length < 512000) {
     const query = new URLSearchParams({ key: `${epoch}.${row.key}`, offset: String(offset), version: row.version });
-    const detail = await codexBridgeJson(`/api/sessions/${codexThreadId(id)}/detail?${query}`, undefined, { connectionIdentity: identity, signal });
+    const detail = await codexBridgeJson(`/api/sessions/${codexThreadId(id)}/detail?${query}`, undefined, codexBridgeOptions(source, { signal }));
     // A concurrent edit invalidates the cursor. Never concatenate different versions.
     if (detail.version !== row.version || detail.offset !== offset) return row.text;
     text += detail.text;
@@ -275,48 +588,118 @@ export async function rowText(id: string, epoch: string, row: CodexRow, identity
   }
   return text + "\n（内容过长，已显示前 512 KB）";
 }
+export async function rowText(id: string, epoch: string, row: CodexRow, identity?: string, signal?: AbortSignal) {
+  if (!row.truncated) return row.text;
+  const source = await codexSessionContext(id);
+  if (identity && identity !== source.identity) throw new CodexBridgeError("执行端配置已改变，请重新打开会话", 409, "codex_session_refresh");
+  return rowTextForSource(id, epoch, row, source, signal);
+}
+/** Read native membership only from the connection encoded in the session ID. */
+export async function codexSessionMembership(id: string, signal?: AbortSignal): Promise<{ sessionId: string; membership: "active" | "archived" | "missing" | "unknown" }> {
+  const source = await codexSessionContext(id);
+  const threadId = codexThreadId(id);
+  const result = await codexBridgeJson(`/api/sessions/${threadId}/membership`, undefined, codexBridgeOptions(source, { signal }));
+  if (!result || typeof result !== "object" || result.id !== threadId
+      || !["active", "archived", "missing", "unknown"].includes(result.membership)) {
+    throw new CodexBridgeError("无法核对 Codex 会话状态", 502, "codex_malformed_response");
+  }
+  await assertCurrentCodexSource(source);
+  return { sessionId: id, membership: result.membership };
+}
 export async function codexNavigationIndex(id: string, signal?: AbortSignal) {
-  return codexBridgeJson(`/api/sessions/${codexThreadId(id)}/navigation`, undefined, { signal });
+  const source = await codexSessionContext(id);
+  return codexBridgeJson(`/api/sessions/${codexThreadId(id)}/navigation`, undefined, codexBridgeOptions(source, { signal }));
 }
 export async function codexSessionPage(id: string, options: { before?: string; limit?: number; identity?: string; timeout?: number; signal?: AbortSignal } = {}): Promise<CodexPage> {
+  const source = await codexSessionContext(id);
+  return codexSessionPageForSource(id, source, options);
+}
+async function codexSessionPageForSource(id: string, source: CodexConnectionContext, options: { before?: string; limit?: number; identity?: string; timeout?: number; signal?: AbortSignal }): Promise<CodexPage> {
+  if (options.identity && options.identity !== source.identity) throw new CodexBridgeError("执行端配置已改变，请重新打开会话", 409, "codex_session_refresh");
+  const bridgeOptions = codexBridgeOptions(source, { timeout: options.timeout, signal: options.signal });
   const query = new URLSearchParams({ limit: String(Math.max(1, Math.min(1000, options.limit || 50))) });
   if (options.before) query.set("before", options.before);
   const base = `/api/sessions/${codexThreadId(id)}`;
-  let page = await codexBridgeJson(`${base}/timeline?${query}`, undefined, { connectionIdentity: options.identity, timeout: options.timeout, signal: options.signal }) as CodexPage;
+  let page = await codexBridgeJson(`${base}/timeline?${query}`, undefined, bridgeOptions) as CodexPage;
   if (options.before && !page.rows.length && page.meta.historyComplete === false) {
     // This explicit older-history read never resumes or starts a turn.
-    await codexBridgeJson(`${base}/history`, {}, { connectionIdentity: options.identity, timeout: options.timeout, signal: options.signal });
-    page = await codexBridgeJson(`${base}/timeline?${query}`, undefined, { connectionIdentity: options.identity, timeout: options.timeout, signal: options.signal });
+    await codexBridgeJson(`${base}/history`, {}, bridgeOptions);
+    page = await codexBridgeJson(`${base}/timeline?${query}`, undefined, bridgeOptions);
   }
   if (options.before && page.reset) throw new CodexBridgeError("历史记录边界已变化，请重新打开会话后继续加载", 409);
   // Preserve complete assistant replies; tool previews stay bounded until expanded.
   const replies = page.rows.filter(row => row.truncated && row.role === "assistant");
   for (let start = 0; start < replies.length; start += 4) {
     await Promise.all(replies.slice(start, start + 4).map(async row => {
-      row.text = await rowText(id, page.epoch, row, options.identity, options.signal); row.truncated = false;
+      row.text = await rowTextForSource(id, page.epoch, row, source, options.signal); row.truncated = false;
     }));
   }
+  await assertCurrentCodexSource(source);
+  if (source.connectionId) page.meta.id = id;
   return page;
 }
+function projectCodexRestoreInfo(id: string, threadId: string, value: unknown): SessionInfo {
+  const malformed = () => new CodexBridgeError("Codex 会话元数据格式异常", 502, "codex_malformed_response");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw malformed();
+  const meta = value as Record<string, unknown>;
+  const title = meta.title;
+  const cwd = meta.cwd;
+  const absoluteCwd = typeof cwd === "string" && (cwd.startsWith("/") || /^[A-Za-z]:[\\/]/.test(cwd)
+    || /^\\\\[^\\]+\\[^\\]+/.test(cwd) || /^\/\/[^/]+\/[^/]+/.test(cwd));
+  if (meta.id !== threadId || typeof title !== "string" || !title.trim()
+      || typeof cwd !== "string" || !absoluteCwd || cwd.length > 4096 || /[\u0000-\u001f\u007f]/.test(cwd)) throw malformed();
+
+  const optionalTime = (key: "recency" | "updatedAt", maximum: number) => {
+    if (!Object.prototype.hasOwnProperty.call(meta, key) || meta[key] === null || meta[key] === undefined) return undefined;
+    const time = meta[key];
+    if (typeof time !== "number" || !Number.isFinite(time) || time < 0 || time > maximum) throw malformed();
+    return time;
+  };
+  const session = projectCodexSession({
+    id: threadId,
+    title,
+    cwd,
+    recency: optionalTime("recency", 8_640_000_000_000_000),
+    updatedAt: optionalTime("updatedAt", 8_640_000_000_000),
+  });
+  // projectCodexSession owns date fallback and Codex project identity; preserve
+  // the source-qualified ID supplied by the immutable session URL.
+  session.id = id;
+  session.path = id;
+  return session;
+}
 export async function readCodexSession(id: string, request?: Request) {
+  const source = await codexSessionContext(id);
   const query = request ? new URL(request.url).searchParams : null;
   if (query?.get("lookup") === "1") {
-    await codexBridgeJson(`/api/sessions/${codexThreadId(id)}?metadata=1`);
-    return { exists: true, sessionId: id };
+    const restore = query.get("restore") === "1";
+    const threadId = codexThreadId(id);
+    await assertCurrentCodexSource(source);
+    const meta = await codexBridgeJson(`/api/sessions/${threadId}?metadata=1`, undefined,
+      codexBridgeOptions(source, restore ? { signal: request?.signal } : {}));
+    if (!restore) return { exists: true, sessionId: id };
+    const info = projectCodexRestoreInfo(id, threadId, meta);
+    await assertCurrentCodexSource(source);
+    return { exists: true, sessionId: id, info };
   }
   const rawTail = Number(query?.get("tail"));
   const limit = Number.isFinite(rawTail) && rawTail > 0 ? Math.min(1000, rawTail) : 50;
-  return projectCodexPage(await codexSessionPage(id, { limit, signal: request?.signal }), id);
+  return projectCodexPage(await codexSessionPageForSource(id, source, { limit, signal: request?.signal }), id, row => {
+    if (!row.requestId || !row.nativeSubmissionId || getNativePromptAttempt(id, row.requestId) !== row.nativeSubmissionId) return null;
+    const clientAttemptId = getClientPromptAttempt(id, row.requestId);
+    return clientAttemptId && getNativePromptAttempt(id, row.requestId) === row.nativeSubmissionId
+      && getClientPromptAttempt(id, row.requestId) === clientAttemptId ? clientAttemptId : null;
+  });
 }
-async function codexWorkspace(cwd?: string) {
-  const projects = await codexProjects();
+async function codexWorkspace(cwd?: string, connectionId?: string) {
+  const projects = await codexProjects(connectionId);
   const requestedCwd = cwd;
   let project: (typeof projects)[number] | undefined = requestedCwd ? projects.filter(p => p.cwd === requestedCwd || requestedCwd.startsWith(p.cwd.replace(/\/$/, "") + "/"))
     .sort((a, b) => b.cwd.length - a.cwd.length)[0] : projects[0];
   if (!project && cwd) {
     const { validateCodexCwd } = await import("./codex-workspaces");
     try {
-      const resolved = await validateCodexCwd(cwd);
+      const resolved = await validateCodexCwd(cwd, connectionId);
       project = projects.find(p => p.key === resolved.projectKey || p.cwd === resolved.projectRoot);
       cwd = resolved.cwd;
     } catch (error) {
@@ -326,11 +709,13 @@ async function codexWorkspace(cwd?: string) {
   if (!project) throw new CodexBridgeError("请选择 Codex 服务已配置的工作区", 400, "codex_workspace_required");
   return { project, cwd: cwd || project.cwd };
 }
-export async function codexModels(cwd?: string) {
-  const workspace = await codexWorkspace(cwd);
-  const catalog = await codexBridgeJson(`/api/projects/catalog?${new URLSearchParams({ project: workspace.project.key, kind: "models", cwd: workspace.cwd })}`);
+export async function codexModels(cwd?: string, connectionId?: string) {
+  const source = await codexConnectionContext(connectionId);
+  const workspace = await codexWorkspace(cwd, source.connectionId);
+  const catalog = await codexBridgeJson(`/api/projects/catalog?${new URLSearchParams({ project: workspace.project.key, kind: "models", cwd: workspace.cwd })}`, undefined, codexBridgeOptions(source));
   const models = (catalog.models || []) as CodexRawCatalogModel[];
-  const thinkingSummary = resolveCodexCatalogThinking({ models, currentEffort: catalog.currentEffort });
+  await assertCurrentCodexSource(source);
+  const thinkingSummary = resolveCodexCatalogThinking({ models, currentModel: catalog.currentModel, currentEffort: catalog.currentEffort });
   return {
     models: Object.fromEntries(models.map(m => ["codex:" + m.id, m.name || m.id])),
     modelList: models.map(m => ({ id: m.id, name: m.name || m.id, provider: "codex", input: ["text", "image"] })),
@@ -341,13 +726,14 @@ export async function codexModels(cwd?: string) {
     defaultThinkingLevel: thinkingSummary.defaultThinkingLevel,
   };
 }
-export async function createCodexSession(cwd: string, command: Record<string, unknown>) {
+export async function createCodexSession(cwd: string, command: Record<string, unknown>, connectionId?: string) {
   if (command.type !== "ensure_session") throw new Error("请先创建 Codex 会话，再提交消息");
   if (!cwd.trim()) throw new CodexBridgeError("请选择 Codex 服务已配置的工作区", 400, "codex_workspace_required");
   if (command.creationRequestId !== undefined && !validPromptRequestId(command.creationRequestId)) {
     throw new CodexBridgeError("新会话请求标识无效", 400, "codex_creation_invalid");
   }
-  const workspace = await codexWorkspace(cwd);
+  const source = await codexConnectionContext(connectionId);
+  const workspace = await codexWorkspace(cwd, source.connectionId);
   cwd = workspace.cwd;
   let targetModelId = typeof command.modelId === "string" && command.modelId.trim() ? command.modelId.trim() : null;
   let targetThinkingLevel = typeof command.thinkingLevel === "string" && command.thinkingLevel.trim() ? command.thinkingLevel.trim() : null;
@@ -355,7 +741,7 @@ export async function createCodexSession(cwd: string, command: Record<string, un
   if (!targetModelId) {
     let catalog;
     try {
-      catalog = await codexModels(cwd);
+      catalog = await codexModels(cwd, source.connectionId);
     } catch (e) {
       throw new Error(`Codex 目录获取失败，无法解析默认模型: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -371,8 +757,8 @@ export async function createCodexSession(cwd: string, command: Record<string, un
 
   const creationId = typeof command.creationRequestId === "string"
     ? submissionUuid("create:" + command.creationRequestId) : randomUUID();
-  const created = await codexBridgeJson("/api/sessions", { project: workspace.project.key, title: "新聊天", id: creationId, cwd }, { timeout: 90000 });
-  const id = publicCodexId(created.id);
+  const created = await codexBridgeJson("/api/sessions", { project: workspace.project.key, title: "新聊天", id: creationId, cwd }, codexBridgeOptions(source, { timeout: 90000 }));
+  const id = codexSessionPublicId(created.id, source);
   const runtime = await getCodexRuntime(id);
 
   if (targetModelId) {
@@ -399,23 +785,68 @@ export async function createCodexSession(cwd: string, command: Record<string, un
     model: { provider: "codex", modelId: runtime.meta.model || targetModelId || "Codex" },
     thinkingLevel: effortToThinkingLevel(runtime.meta.effort || (targetThinkingLevel ? thinkingLevelToEffort(targetThinkingLevel) : "high")) };
 }
-export async function reconcileCodexDelivery(id: string, requestId: string) {
-  const submissionId = submissionUuid(requestId);
-  const receipt = await codexBridgeJson(`/api/sessions/${codexThreadId(id)}/submissions/${submissionId}`);
-  if (receipt.status === "accepted" || receipt.status === "queued") acceptPromptDelivery(id, requestId);
+/** Read-only proof: only an exact persisted native user item counts as delivered. */
+export async function readCodexDeliveryReceipt(id: string, requestId: string, expectedNativeId?: string): Promise<unknown> {
+  const source = await codexSessionContext(id);
+  const submissionId = expectedNativeId ?? getNativePromptAttempt(id, requestId) ?? submissionUuid(requestId);
+  return codexBridgeJson(`/api/sessions/${codexThreadId(id)}/submissions/${submissionId}`, undefined, codexBridgeOptions(source, { timeout: 6000 }));
+}
+export async function hasCodexPersistedUser(id: string, requestId: string): Promise<boolean> {
+  const nativeId = getNativePromptAttempt(id, requestId) ?? submissionUuid(requestId);
+  return hasExactPersistedUserEvidence(await readCodexDeliveryReceipt(id, requestId, nativeId), nativeId);
+}
+/** Confirm the native persisted payload, not just its reusable client identity. */
+export async function hasCodexPersistedOriginal(id: string, requestId: string, original: Record<string, unknown>): Promise<boolean> {
+  if (!validPromptRequestId(requestId) || typeof original.message !== "string" || original.message.length > 20000
+      || (original.toolNames !== undefined && (!Array.isArray(original.toolNames) || original.toolNames.length > 0))
+      || (original.images !== undefined && (!Array.isArray(original.images) || original.images.length > 10))) return false;
+  const images: Array<{ sha256: string; mimeType: string }> = [];
+  let totalBytes = 0;
+  for (const value of (original.images ?? []) as unknown[]) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const image = value as { data?: unknown; mimeType?: unknown };
+    if (typeof image.data !== "string" || image.data.length > 28 * 1024 * 1024
+        || typeof image.mimeType !== "string" || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.mimeType)) return false;
+    const bytes = Buffer.from(image.data, "base64");
+    totalBytes += bytes.length;
+    if (!bytes.length || bytes.length > 20 * 1024 * 1024 || totalBytes > 100 * 1024 * 1024) return false;
+    images.push({ sha256: createHash("sha256").update(bytes).digest("hex"), mimeType: image.mimeType });
+  }
+  const source = await codexSessionContext(id);
+  const attemptId = getNativePromptAttempt(id, requestId);
+  const nativeId = attemptId ?? submissionUuid(requestId);
+  const result = await codexBridgeJson(`/api/sessions/${codexThreadId(id)}/submissions/${nativeId}/verify-original`,
+    { requestId, message: original.message, images, ...(attemptId ? { proofVersion: 2 } : {}) }, codexBridgeOptions(source, { timeout: 6000 }));
+  return Boolean(getNativePromptAttempt(id, requestId) === attemptId
+    && result && result.id === nativeId && result.proofVersion === (attemptId ? 2 : 1) && result.verified === true);
+}
+export async function reconcileCodexDelivery(id: string, requestId: string, observed?: unknown, expectedAttemptId?: string, expectedClientAttemptId?: string) {
+  const submissionId = expectedAttemptId ?? getNativePromptAttempt(id, requestId);
+  const clientAttemptId = expectedClientAttemptId ?? getClientPromptAttempt(id, requestId);
+  if (!submissionId || !clientAttemptId || getNativePromptAttempt(id, requestId) !== submissionId || getClientPromptAttempt(id, requestId) !== clientAttemptId) return "unknown";
+  const receipt = (observed === undefined ? await readCodexDeliveryReceipt(id, requestId, submissionId) : observed) as any;
+  // Read-only reconciliation must bind every transition, not only commit, to
+  // the requested native receipt. A foreign/partial response cannot retire the
+  // retained original or turn an uncertain delivery back into accepted.
+  if (!receipt || typeof receipt !== "object" || receipt.id !== submissionId
+      || !["accepted", "queued", "failed", "unknown", "recalled", "cancelled"].includes(receipt.status)) {
+    markPromptDeliveryUnconfirmed(id, requestId, submissionId, clientAttemptId);
+    return "unknown";
+  }
+  if (receipt.status === "accepted" || receipt.status === "queued") acceptPromptDelivery(id, requestId, submissionId, clientAttemptId);
   else if (receipt.status === "failed" && receipt.id === submissionId && receipt.nativeQueueRejected === true) {
-    recallPromptDelivery(id, requestId); // Automatic original-text/image draft restoration.
+    recallPromptDelivery(id, requestId, submissionId, clientAttemptId); // Automatic original-text/image draft restoration.
     return "recalled";
   }
-  else if (receipt.status === "unknown" || receipt.status === "failed") markPromptDeliveryUnconfirmed(id, requestId);
-  else if (receipt.status === "recalled") recallPromptDelivery(id, requestId);
-  else if (receipt.status === "cancelled") cancelPromptDelivery(id, requestId);
+  else if (receipt.status === "unknown" || receipt.status === "failed") markPromptDeliveryUnconfirmed(id, requestId, submissionId, clientAttemptId);
+  else if (receipt.status === "recalled") recallPromptDelivery(id, requestId, submissionId, clientAttemptId);
+  else if (receipt.status === "cancelled") cancelPromptDelivery(id, requestId, submissionId, clientAttemptId);
   // The native receipt is independent of the browser/runtime's bounded tail.
   // An acknowledged write is insufficient; only the exact persisted user echo
   // releases the shared inbox, even after reconnect or wrapper eviction.
   if (receipt.id === submissionId && (["accepted", "unknown"].includes(receipt.status) && receipt.deliveryConfirmed === true
       || ["accepted", "queued"].includes(receipt.status) && receipt.nativeQueueConfirmed === true && typeof receipt.nativeQueueId === "string")) {
-    await commitPromptDelivery(id, requestId, { handled: true });
+    await commitPromptDelivery(id, requestId, { handled: true, nativeAttemptId: submissionId, clientAttemptId });
     return "committed";
   }
   return receipt.status;
@@ -488,26 +919,66 @@ export function isCodexUncertainDeleteError(error: unknown): boolean {
 
 /** Reconcile only an authoritative missing result; never replay the destructive request. */
 export async function confirmCodexDeleteMissing(id: string, expectedConnectionIdentity: string): Promise<boolean> {
-  if (await codexConnectionIdentity() !== expectedConnectionIdentity) return false;
+  const source = await codexSessionContext(id);
+  if (source.identity !== expectedConnectionIdentity) return false;
   try {
     await codexBridgeJson(`/api/sessions/${codexThreadId(id)}?metadata=1`, undefined,
-      { connectionIdentity: expectedConnectionIdentity, timeout: 10000 });
+      codexBridgeOptions(source, { timeout: 10000 }));
     return false;
   } catch (error) {
     return error instanceof CodexBridgeError && error.status === 404 &&
-      await codexConnectionIdentity() === expectedConnectionIdentity;
+      (await codexConnectionContext(source.connectionId)).identity === expectedConnectionIdentity;
   }
 }
 
+// The owner explicitly opted out of AWP Codex usage accounting.
+// Native deletion keeps writer locks and history-reference guards.
+// Never unlink rollouts or stop Desktop here. Source binding, synthetic fixture
+// receipts and uncertain-result handling below remain independent boundaries.
+export async function getCodexSyntheticDeleteCapability(id: string) {
+  const denied = { allowed: false, sessionId: id };
+  const source = await codexSessionContext(id);
+  const threadId = codexThreadId(id);
+  if (!permitsSyntheticCodexDelete({ port: process.env.PORT, connectionId: source.connectionId, identity: source.identity, threadId })) return denied;
+  const result = await codexBridgeJson(`/api/sessions/${threadId}/delete-capability`, undefined, codexBridgeOptions(source, { timeout: 5000 }));
+  if (result?.threadId !== threadId) return denied;
+  if (isRustFixtureRoot(id)) {
+    if (!acceptsRustFixtureCapability(id, result)) return denied;
+  } else if (result?.allowed !== true || result?.scope !== "synthetic_fixture") return denied;
+  if ((await codexConnectionContext(source.connectionId)).identity !== source.identity) return denied;
+  const fixture = rustFixtureForId(id);
+  return fixture
+    ? { allowed: true, scope: fixture.scope, storeIdentity: fixture.storeIdentity, registrySha: fixture.registrySha, sessionId: id }
+    : { allowed: true, scope: "synthetic_fixture", sessionId: id };
+}
+
 export async function deleteCodexSession(id: string, expectedConnectionIdentity?: string) {
-  const threadId = codexThreadId(id), identity = await codexConnectionIdentity();
-  if (expectedConnectionIdentity && identity !== expectedConnectionIdentity) {
+  const source = await codexSessionContext(id);
+  const threadId = codexThreadId(id), identity = source.cacheKey;
+  if (isRustFixtureRoot(id) && (await getCodexSyntheticDeleteCapability(id)).allowed !== true) {
+    throw new CodexBridgeError("Synthetic capability not confirmed; deletion not sent", 409, "synthetic_operation_pending");
+  }
+  if (expectedConnectionIdentity && source.identity !== expectedConnectionIdentity) {
     throw new CodexBridgeError("执行端配置已改变，批量删除已停止，请重新打开会话列表", 409, "codex_session_refresh");
   }
+  // Dispatch single-shot native thread/delete after bridge preflight (descendants + active/queue checks).
   const result = await codexBridgeJson(`/api/sessions/${threadId}/message-action`, { action: "delete" },
-    { connectionIdentity: expectedConnectionIdentity ?? identity, timeout: 60000 });
+    codexBridgeOptions(source, { timeout: 60000 }));
   if (result?.ok !== true) throw new CodexBridgeError("执行端未确认删除结果，请刷新列表确认；不会自动重试", 502);
-  if (catalogGlobals[catalogKey]?.identity === identity) catalogGlobals[catalogKey] = undefined;
+  if (isRustFixtureRoot(id)) {
+    const fixture = rustFixtureForId(id)!;
+    const receipt = result?.receipt;
+    const expected = fixture.expectedClosures[threadId];
+    const members = receipt?.members;
+    const actual = Array.isArray(members) ? members.map((member: unknown) => Array.isArray(member) ? member[0] : null) : [];
+    if (result?.syntheticOnly !== true || receipt?.status !== "deleted" || receipt?.storeIdentity !== fixture.storeIdentity ||
+        typeof receipt?.operationId !== "string" || !/^[0-9a-f-]{36}$/.test(receipt.operationId) ||
+        typeof receipt?.manifestSha256 !== "string" || !/^[0-9a-f]{64}$/.test(receipt.manifestSha256) ||
+        !expected || actual.length !== expected.length || new Set(actual).size !== expected.length || expected.some(member => !actual.includes(member))) {
+      throw new CodexBridgeError("Synthetic deletion receipt unconfirmed; do not retry", 502, "synthetic_operation_pending");
+    }
+  }
+  invalidateCodexCatalogCache(identity);
   for (const pending of [catalogFlights, statusFlights]) {
     pending.get(identity)?.controller.abort();
     pending.delete(identity);
@@ -517,23 +988,84 @@ export async function deleteCodexSession(id: string, expectedConnectionIdentity?
   flights.delete(identity + ":" + id);
 }
 
+export type CodexSessionSourceCondition = {
+  connectionId: string;
+  registryRevision: number;
+};
+
+async function codexSessionContextForCondition(
+  id: string,
+  expectedSource: CodexSessionSourceCondition,
+): Promise<{ source: CodexConnectionContext; receipt: CodexSessionSourceCondition }> {
+  const rejectedBeforeDispatch = (error: unknown): CodexBridgeError => {
+    if (error instanceof CodexBridgeError) {
+      return new CodexBridgeError(error.message, error.status, error.code, false, error.retryable);
+    }
+    const shaped = error as { code?: unknown; message?: unknown; status?: unknown };
+    const code = typeof shaped?.code === "string" ? shaped.code : "codex_session_refresh";
+    const status = typeof shaped?.status === "number" && shaped.status >= 400 && shaped.status <= 599
+      ? shaped.status
+      : code === "LOCK_BUSY" ? 503 : 409;
+    const message = error instanceof Error ? error.message : "无法核验 Codex 会话来源，请刷新后重试";
+    return new CodexBridgeError(message, status, code, false, status >= 500);
+  };
+
+  try {
+    const decoded = decodeCodexSessionId(id);
+    if (decoded.connectionId !== expectedSource.connectionId) {
+      throw new CodexBridgeError("会话来源与提交的连接来源不一致", 409, "codex_session_refresh");
+    }
+
+    if (decoded.connectionId === LEGACY_CONNECTION_ID) {
+      const validated = await readValidatedLegacyCodexSource(expectedSource.registryRevision);
+      return {
+        source: { identity: validated.identity, cacheKey: validated.identity },
+        receipt: { connectionId: validated.connectionId, registryRevision: validated.registryRevision },
+      };
+    }
+
+    const before = await readCodexConnectionServiceSnapshot();
+    if (before.registry.revision !== expectedSource.registryRevision) {
+      throw new CodexBridgeError("连接注册表已变化，请刷新后重试", 409, "codex_session_refresh");
+    }
+
+    // Capture only the immutable source encoded in the session ID. The bridge
+    // compares this identity against the exact config snapshot it dispatches.
+    const source = await codexSessionContext(id);
+    const after = await readCodexConnectionServiceSnapshot();
+    if (after.registry.revision !== expectedSource.registryRevision) {
+      throw new CodexBridgeError("连接注册表在来源核验期间已变化，请刷新后重试", 409, "codex_session_refresh");
+    }
+    return {
+      source,
+      receipt: { connectionId: decoded.connectionId, registryRevision: after.registry.revision },
+    };
+  } catch (error) {
+    throw rejectedBeforeDispatch(error);
+  }
+}
+
 export async function messageActionCodexSession(
   id: string,
-  action: "pin" | "unpin" | "archive" | "unarchive",
+  action: "pin" | "unpin" | "archive" | "unarchive" | "read" | "unread",
   signal?: AbortSignal,
+  expectedSource?: CodexSessionSourceCondition,
 ) {
-  const identity = await codexConnectionIdentity();
+  const conditioned = expectedSource ? await codexSessionContextForCondition(id, expectedSource) : undefined;
+  const source = conditioned?.source ?? await codexSessionContext(id);
+  const identity = source.cacheKey;
   const threadId = codexThreadId(id);
   const result = await codexBridgeJson(
     `/api/sessions/${threadId}/message-action`,
     { action },
-    { connectionIdentity: identity, signal },
+    codexBridgeOptions(source, { signal }),
   );
   if (result?.ok !== true || !result?.session) {
     throw new CodexBridgeError(result?.error || "执行端未确认操作", 502);
   }
-  const session = mapCodexSession(result.session);
-  const expectedPublicId = publicCodexId(threadId);
+  if (result.session.id !== threadId) throw new CodexBridgeError("执行端返回的会话标识不匹配", 502);
+  const session = mapCodexSession(result.session, source);
+  const expectedPublicId = codexSessionPublicId(threadId, source);
   if (session.id !== expectedPublicId && session.id !== id) {
     throw new CodexBridgeError("执行端返回的会话标识不匹配", 502);
   }
@@ -549,24 +1081,50 @@ export async function messageActionCodexSession(
   if (action === "unarchive" && session.archived !== false) {
     throw new CodexBridgeError("执行端未确认还原状态，会话保持原状", 502);
   }
-  if (await codexConnectionIdentity() !== identity) {
-    throw new CodexBridgeError("执行端配置已改变，请重新打开会话", 409, "codex_session_refresh");
+  if (action === "read" && session.unread !== false) {
+    throw new CodexBridgeError("执行端未确认已读状态，会话保持原状", 502);
   }
-  if (catalogGlobals[catalogKey]?.identity === identity) catalogGlobals[catalogKey] = undefined;
+  if (action === "unread" && session.unread !== true) {
+    throw new CodexBridgeError("执行端未确认未读状态，会话保持原状", 502);
+  }
+  await assertCurrentCodexSource(source);
+  invalidateCodexCatalogCache(identity);
   for (const pending of [catalogFlights, statusFlights]) {
     pending.get(identity)?.controller.abort();
     pending.delete(identity);
   }
-  return { ok: true, session };
+  return {
+    ok: true,
+    session,
+    ...(conditioned ? { accepted: true, source: conditioned.receipt } : {}),
+  };
+}
+export async function renameCodexSession(id: string, name: string, signal?: AbortSignal) {
+  const source = await codexSessionContext(id);
+  const identity = source.cacheKey;
+  const threadId = codexThreadId(id);
+  await codexBridgeJson(
+    `/api/sessions/${threadId}/rename`,
+    { title: name },
+    codexBridgeOptions(source, { signal }),
+  );
+  await assertCurrentCodexSource(source);
+  invalidateCodexCatalogCache(identity);
+  for (const pending of [catalogFlights, statusFlights]) {
+    pending.get(identity)?.controller.abort();
+    pending.delete(identity);
+  }
+  return { ok: true };
 }
 export async function getCodexRuntime(id: string) {
   codexThreadId(id);
-  const identity = await codexConnectionIdentity(), key = identity + ":" + id;
+  const source = await codexSessionContext(id);
+  const identity = source.cacheKey, key = identity + ":" + id;
   const cached = runtimes.get(key);
   if (cached?.isAlive() && cached.hasViewers()) return cached;
   let flight = flights.get(key);
   if (!flight) {
-    flight = codexSessionPage(id, { identity }).then(page => {
+    flight = codexSessionPage(id, { identity: source.identity }).then(page => {
       if (flights.get(key) !== flight) throw new CodexBridgeError("会话已删除，请返回会话列表", 404);
       if (!runtimes.has(key) && runtimes.size >= 32) {
         const idle = [...runtimes].find(([, runtime]) => !runtime.hasViewers());
@@ -575,7 +1133,7 @@ export async function getCodexRuntime(id: string) {
       }
       // Reuse an in-flight projection only while it has viewers; otherwise take
       // a fresh authoritative snapshot after browser suspension or navigation.
-      const runtime = new CodexRuntime(id, identity, page); runtimes.set(key, runtime); return runtime;
+      const runtime = new CodexRuntime(id, source.identity, page, source.connectionId); runtimes.set(key, runtime); return runtime;
     }).finally(() => { if (flights.get(key) === flight) flights.delete(key); });
     flights.set(key, flight);
   }
@@ -591,9 +1149,35 @@ function queue(meta: CodexMeta) {
   }
   return { steering: steering.map(row => row.text), followUp: followUp.map(row => row.text),
     requestIds: { steering: steering.map(row => row.clientRequestId ?? null), followUp: followUp.map(row => row.clientRequestId ?? null) },
+    queueTokens: { steering: steering.map(row => row.id || null), followUp: followUp.map(row => row.id || null) },
     ...(hasDeliveryStates ? { deliveryStates: [...steering, ...followUp].map(row => ({ status: row.status, ...(row.error ? { error: row.error } : {}) })) } : {}) };
 }
 const CODEX_POLL_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000, 5000];
+const CODEX_TERMINAL_TURN_STATUSES = new Set(["completed", "failed", "interrupted"]);
+const CODEX_ACTIVE_TURN_STATUS = "inProgress";
+
+function isCodexTerminalTurnStatus(value: unknown): value is "completed" | "failed" | "interrupted" {
+  return typeof value === "string" && CODEX_TERMINAL_TURN_STATUSES.has(value);
+}
+
+function codexActiveTurnId(page: CodexPage): string | null {
+  for (const row of [...page.rows].reverse()) {
+    if (row.turnStatus === CODEX_ACTIVE_TURN_STATUS && typeof row.turnId === "string" && row.turnId.trim()) {
+      return row.turnId;
+    }
+  }
+  return null;
+}
+
+function codexTerminalTurnRow(rows: Iterable<CodexRow>, turnId: string): CodexRow | undefined {
+  const matching = [...rows].filter(row => row.turnId === turnId && isCodexTerminalTurnStatus(row.turnStatus));
+  return matching.at(-1);
+}
+
+function codexRuntimeSourceFingerprint(identity: string): string {
+  return createHash("sha256").update(identity).digest("hex");
+}
+
 function isRetryableBridgeFailure(error: unknown) {
   return Boolean(error && typeof error === "object" && "retryable" in error && error.retryable === true);
 }
@@ -613,20 +1197,41 @@ function waitForPollRetry(delay: number, signal: AbortSignal) {
   });
 }
 
+function compareQueueRevision(incoming: CodexMeta, current: CodexMeta): number | null {
+  const a = incoming.queueRevision, b = current.queueRevision;
+  if (!a || !b || typeof a.epoch !== "string" || !a.epoch || a.epoch !== b.epoch
+    || !Number.isSafeInteger(a.sequence) || a.sequence < 0
+    || !Number.isSafeInteger(b.sequence) || b.sequence < 0) return null;
+  return Math.sign(a.sequence - b.sequence);
+}
+
 export class CodexRuntime {
   private listeners = new Set<(event: AgentEventLike) => void>();
   private polling = false;
   private pollController: AbortController | null = null;
   private reachable = true;
-  private publishedStreaming: boolean;
+  private publishedStreaming = false;
   private publishedTaskId: string | null;
   private publishedQueue: string;
   private queueMutationGeneration = 0;
+  private queueReadGeneration = 0;
+  private queueStateReadSequence = 0;
+  private lastAppliedQueueStateRead = 0;
+  private queueSnapshotSequence: number;
   private publishedUsage: string;
   private publishedComposer: string;
+  private publishedSettings: string;
   private rows = new Map<string, CodexRow>();
+  private rowEpochs = new Map<string, string>();
   private assistantKey: string | null = null;
   private completedAssistantKeys = new Set<string>();
+  private acceptedEpochs = new Set<string>();
+  private publishedRuntimeActive = false;
+  private observedActiveTurnId: string | null = null;
+  private observedActiveEpoch: string | null = null;
+  private pendingTerminalTurnId: string | null = null;
+  private pendingTerminalEpoch: string | null = null;
+  private terminalLifecycleKey: string | null = null;
   private requests = new Map<string, { native: CodexRequest; event: AgentEventLike; questionId?: string }>();
   private answers = new Map<string, Record<string, string[]>>();
   private draftAnswers = new Map<string, Record<string, string[]>>();
@@ -636,24 +1241,76 @@ export class CodexRuntime {
   private settingsChain: Promise<void> = Promise.resolve();
   streamingMessage: AgentMessage | null = null;
   meta: CodexMeta;
-  constructor(readonly id: string, readonly identity: string, private page: CodexPage) {
+  private readonly cacheKey: string;
+  private readonly sourceFingerprint: string;
+  constructor(readonly id: string, readonly identity: string, private page: CodexPage, readonly connectionId?: string) {
+    this.cacheKey = connectionId ? connectionId + ":" + identity : identity;
+    this.sourceFingerprint = codexRuntimeSourceFingerprint(identity);
+    this.acceptedEpochs.add(page.epoch);
     this.meta = page.meta;
+    this.queueSnapshotSequence = page.sequence;
     this.publishedQueue = JSON.stringify(queue(page.meta));
     this.publishedUsage = JSON.stringify(projectCodexUsage(page.meta));
-    this.publishedComposer = codexComposerStatuses(page.meta)[0].text;
-    this.publishedStreaming = this.isStreaming;
+    this.publishedComposer = JSON.stringify(codexComposerStatuses(page.meta, this.id));
+    this.publishedSettings = JSON.stringify(this.getSessionSettingsEvent());
+    if (codexRuntimeVerified(this.meta.status)) this.publishedStreaming = this.isStreaming;
+    this.publishedRuntimeActive = this.meta.status === "active";
+    this.observedActiveTurnId = this.publishedRuntimeActive ? codexActiveTurnId(page) : null;
+    this.observedActiveEpoch = this.observedActiveTurnId ? page.epoch : null;
     this.publishedTaskId = this.getCurrentTaskTiming()?.taskId ?? null;
-    for (const row of page.rows) this.rows.set(row.key, row);
-    const last = page.rows.at(-1);
-    const liveLast = this.isStreaming && last?.role === "assistant" && last.turnStatus === "inProgress";
-    for (const row of page.rows) if (row.role === "assistant" && !(liveLast && row === last)) this.completedAssistantKeys.add(row.key);
-    if (liveLast && last) {
-      this.assistantKey = last.key; this.streamingMessage = assistantText(this.meta, last.text, last.timestamp);
+    for (const row of page.rows) {
+      this.rows.set(row.key, row);
+      this.rowEpochs.set(row.key, page.epoch);
+    }
+    const liveTurnId = this.observedActiveTurnId;
+    const liveAssistant = this.isStreaming && liveTurnId
+      ? [...page.rows].reverse().find(row => row.role === "assistant" && row.turnId === liveTurnId && row.turnStatus === CODEX_ACTIVE_TURN_STATUS)
+      : undefined;
+    for (const row of page.rows) if (row.role === "assistant" && row !== liveAssistant) this.completedAssistantKeys.add(row.key);
+    if (liveAssistant) {
+      this.assistantKey = liveAssistant.key; this.streamingMessage = assistantText(this.meta, liveAssistant.text, liveAssistant.timestamp);
     }
     this.updateRequests();
   }
-  private adoptMeta(incoming: CodexMeta, queueGeneration = this.queueMutationGeneration, snapshotRequestSequence = this.modelWriteSequence): CodexMeta {
-    const submissions = queueGeneration < this.queueMutationGeneration
+  private validateIncomingPage(next: CodexPage) {
+    if (!next || typeof next !== "object" || !Array.isArray(next.rows) || !next.meta
+      || typeof next.epoch !== "string" || !next.epoch.trim()
+      || !Number.isSafeInteger(next.sequence) || next.sequence < 0
+      || typeof next.meta !== "object" || typeof next.meta.id !== "string") {
+      throw new CodexBridgeError("Codex 执行端返回的会话变化格式异常", 502, "codex_malformed_response", false, false);
+    }
+    const acceptedSessionIds = new Set([this.id, codexThreadId(this.id), this.meta.id]);
+    if (!acceptedSessionIds.has(next.meta.id)) {
+      throw new CodexBridgeError("Codex 会话变化不属于当前会话", 409, "codex_session_refresh", false, false);
+    }
+    if (next.epoch === this.page.epoch) {
+      if (next.sequence < this.page.sequence || (next.sequence === this.page.sequence
+        && compareQueueRevision(next.meta, this.page.meta) !== 1)) {
+        throw new CodexBridgeError("Codex 会话变化序列已过期", 409, "codex_stale_event", false, false);
+      }
+    } else if (this.acceptedEpochs.has(next.epoch)) {
+      throw new CodexBridgeError("Codex 会话变化时期已过期", 409, "codex_stale_event", false, false);
+    }
+  }
+  private lifecycleMetadata(epoch: string, sequence: number, turnId: string, turnStatus?: string): Record<string, unknown> {
+    return {
+      sessionId: this.id,
+      engine: "codex",
+      sourceFingerprint: this.sourceFingerprint,
+      epoch,
+      sequence,
+      turnId,
+      ...(turnStatus ? { turnStatus } : {}),
+    };
+  }
+  private adoptMeta(incoming: CodexMeta, queueGeneration = this.queueMutationGeneration, snapshotRequestSequence = this.modelWriteSequence, resetQueueRevision = false): CodexMeta {
+    if (this.connectionId) incoming = { ...incoming, id: this.id };
+    const staleRevision = compareQueueRevision(incoming, this.meta) === -1;
+    const missingRevision = Boolean(this.meta.queueRevision && !incoming.queueRevision && !resetQueueRevision);
+    const wrongEpoch = Boolean(this.meta.queueRevision && incoming.queueRevision && !resetQueueRevision
+      && this.meta.queueRevision.epoch !== incoming.queueRevision.epoch);
+    const preserveQueue = queueGeneration < this.queueMutationGeneration || staleRevision || missingRevision || wrongEpoch;
+    const submissions = preserveQueue
       ? this.meta.submissions
       : incoming.submissions;
 
@@ -687,13 +1344,14 @@ export class CodexRuntime {
     this.meta = {
       ...(preserveCurrent ? { ...incoming, composerState: currentState ?? incoming.composerState } : incoming),
       submissions,
+      ...(preserveQueue ? { queueRevision: this.meta.queueRevision } : {}),
       model,
       effort,
     };
     return this.meta;
   }
   private json(path: string, body?: unknown, options?: { signal?: AbortSignal; timeout?: number }) {
-    return codexBridgeJson(path, body, { connectionIdentity: this.identity, signal: options?.signal, timeout: options?.timeout });
+    return codexBridgeJson(path, body, { connectionIdentity: this.identity, ...(this.connectionId ? { connectionId: this.connectionId } : {}), signal: options?.signal, timeout: options?.timeout });
   }
   get isStreaming() {
     // Async questions can remain answerable after a completed turn. Only
@@ -717,7 +1375,7 @@ export class CodexRuntime {
     // changed. Waiting for a later history/state read leaves a false empty UI.
     listener({ type: "queue_update", ...queue(this.meta) });
     listener({type:"session_usage",sessionId:this.id,usage:projectCodexUsage(this.meta)});
-    listener(this.composerEvent());
+    for (const event of this.composerEvents()) listener(event);
     for (const event of this.pendingRequests()) listener(event);
     if (!this.polling) void this.poll();
     return () => {
@@ -726,15 +1384,32 @@ export class CodexRuntime {
     };
   }
   private emit(event: AgentEventLike) { for (const listener of this.listeners) listener(event); }
-  private composerEvent(): AgentEventLike {
-    return { type: "extension_ui_request", id: "codex-composer:" + this.id,
-      method: "setStatus", statusKey: "composer-modes", statusText: codexComposerStatuses(this.meta)[0].text };
+  getSessionSettingsEvent(): AgentEventLike | null {
+    const model = typeof this.meta.model === "string" && this.meta.model.trim() ? this.meta.model : null;
+    const effort = typeof this.meta.effort === "string" && this.meta.effort.trim() ? this.meta.effort : null;
+    if (!model && !effort) return null;
+    return { type: "session_settings", sessionId: this.id,
+      ...(model ? { model: { provider: "codex", id: model } } : {}),
+      ...(effort ? { thinkingLevel: effortToThinkingLevel(effort) } : {}) };
+  }
+  private publishSettings() {
+    const event = this.getSessionSettingsEvent();
+    const key = JSON.stringify(event);
+    if (key !== this.publishedSettings) {
+      this.publishedSettings = key;
+      if (event) this.emit(event);
+    }
+  }
+  private composerEvents(): AgentEventLike[] {
+    return codexComposerStatuses(this.meta, this.id).map(status => ({ type: "extension_ui_request",
+      id: "codex-status:" + this.id + ":" + status.key, method: "setStatus", statusKey: status.key,
+      statusText: status.text || undefined }));
   }
   private publishComposer() {
-    const text = codexComposerStatuses(this.meta)[0].text;
+    const text = JSON.stringify(codexComposerStatuses(this.meta, this.id));
     if (text !== this.publishedComposer) {
       this.publishedComposer = text;
-      this.emit(this.composerEvent());
+      for (const event of this.composerEvents()) this.emit(event);
     }
   }
   private updateRequests() {
@@ -782,28 +1457,103 @@ export class CodexRuntime {
     this.streamingMessage = null; this.assistantKey = null;
   }
   hasConfirmedDelivery(requestId: string) {
-    return [...this.rows.values()].some(row => row.role === "user" && row.requestId === requestId && row.deliveryConfirmed === true);
+    const nativeAttemptId = getNativePromptAttempt(this.id, requestId);
+    if (!nativeAttemptId) return false;
+    const expectedEpoch = this.page.epoch;
+    const expectedTurnId = this.observedActiveEpoch === expectedEpoch ? this.observedActiveTurnId : null;
+    return [...this.rows.values()].some(row => {
+      if (row.role !== "user" || row.requestId !== requestId || row.nativeSubmissionId !== nativeAttemptId || row.deliveryConfirmed !== true) return false;
+      // A row is bound to the epoch in which the native echo was observed.
+      // Legacy rows have no explicit source fields, so the durable echo itself
+      // remains valid when no active turn is currently exposed.
+      if (this.rowEpochs.get(row.key) !== expectedEpoch) return false;
+      const candidate = row as CodexRow & Record<string, unknown>;
+      if (candidate.epoch !== undefined && candidate.epoch !== expectedEpoch) return false;
+      if (candidate.sourceFingerprint !== undefined && candidate.sourceFingerprint !== this.sourceFingerprint) return false;
+      const nativeTurnId = typeof candidate.nativeTurnId === "string" ? candidate.nativeTurnId : undefined;
+      if (nativeTurnId && (!expectedTurnId || nativeTurnId !== expectedTurnId)) return false;
+      if (expectedTurnId && row.turnId && row.turnId !== expectedTurnId && !nativeTurnId) return false;
+      const connectionGeneration = candidate.connectionGeneration;
+      if (connectionGeneration !== undefined && (typeof connectionGeneration !== "string" || !connectionGeneration.trim())) return false;
+      return true;
+    });
   }
   private async accept(next: CodexPage, queueGeneration = this.queueMutationGeneration, snapshotRequestSequence = this.modelWriteSequence) {
+    this.validateIncomingPage(next);
     // A concurrent get_state/settings read can refresh meta before this poll.
     // Lifecycle edges belong to the event stream, not to those read snapshots.
+    const epochChanged = next.epoch !== this.page.epoch;
+    const resetBoundary = epochChanged || next.reset === true;
     const wasActive = this.publishedStreaming;
+    const wasRuntimeActive = this.publishedRuntimeActive;
+    const previousActiveTurnId = this.observedActiveEpoch === this.page.epoch ? this.observedActiveTurnId : null;
+    const pendingTerminal = this.pendingTerminalEpoch === this.page.epoch ? this.pendingTerminalTurnId : null;
     const nextActive = next.meta.status === "active" || Boolean(next.meta.requests?.length);
+    const nextRuntimeActive = next.meta.status === "active";
+    const nextRuntimeIdle = next.meta.status === "idle";
+    const nextActiveTurnId = nextRuntimeActive ? codexActiveTurnId(next) : null;
+    const terminalCandidateTurnId = !resetBoundary && nextRuntimeIdle
+      ? (wasRuntimeActive ? previousActiveTurnId : pendingTerminal)
+      : null;
+    const terminalRowFromNext = terminalCandidateTurnId ? codexTerminalTurnRow(next.rows, terminalCandidateTurnId) : undefined;
+    const terminalRowFromPrevious = terminalCandidateTurnId && !terminalRowFromNext
+      ? codexTerminalTurnRow(this.rows.values(), terminalCandidateTurnId)
+      : undefined;
+    const terminalRow = terminalRowFromNext || terminalRowFromPrevious;
+    const resolvingTurnId = nextRuntimeActive ? nextActiveTurnId : terminalCandidateTurnId;
+    const canResolvePendingTurn = Boolean(resolvingTurnId && (nextActive || wasActive || pendingTerminal || previousActiveTurnId));
     // Resolve fallible answer reads before publishing or consuming this batch.
     // A failed detail request must leave its row version and completion edge
     // available to the existing changes-loop retry.
     const answerBodies = new Map<string, string>();
     for (const row of next.rows) {
-      if (row.role === "assistant" && this.rows.get(row.key)?.version !== row.version
-        && !this.completedAssistantKeys.has(row.key) && (nextActive || wasActive)
-        && !(next.reset && row.turnStatus !== "inProgress")) {
+      const liveResetRow = Boolean(nextActiveTurnId && row.turnId === nextActiveTurnId && row.turnStatus === CODEX_ACTIVE_TURN_STATUS);
+      if (row.role === "assistant"
+        && this.rows.get(row.key)?.version !== row.version
+        && (resetBoundary ? liveResetRow : !this.completedAssistantKeys.has(row.key))
+        && canResolvePendingTurn
+        && row.turnId === resolvingTurnId
+        && (!resetBoundary || liveResetRow)) {
         answerBodies.set(row.key, await rowText(this.id, next.epoch, row, this.identity));
       }
     }
-    this.adoptMeta(next.meta, queueGeneration, snapshotRequestSequence);
+    // Detail fetches above can yield while a newer timeline is accepted.
+    // Recheck the epoch and sequence before publishing any older state.
+    this.validateIncomingPage(next);
+    const queueRevisionOrder = compareQueueRevision(next.meta, this.meta);
+    // The snapshot combines native and bridge-owned rows. A newer native
+    // revision cannot make an older bridge sequence safe, or vice versa.
+    const staleQueueSnapshot = !resetBoundary && (queueRevisionOrder === -1
+      || next.sequence < this.queueSnapshotSequence);
+    this.adoptMeta(next.meta, staleQueueSnapshot ? -1 : queueGeneration, snapshotRequestSequence, resetBoundary);
+    if (resetBoundary) {
+      // Sequence numbers from the previous epoch are not comparable.
+      this.queueMutationGeneration++;
+      this.queueSnapshotSequence = next.sequence;
+      this.lastAppliedQueueStateRead = 0;
+    } else if (!staleQueueSnapshot && queueGeneration === this.queueMutationGeneration) {
+      this.queueSnapshotSequence = next.sequence;
+    }
+    this.publishSettings();
+    if (resetBoundary) {
+      // An epoch/reset snapshot establishes a new baseline. No old row,
+      // assistant completion, task identity, or terminal edge may settle it.
+      this.rows.clear();
+      this.rowEpochs.clear();
+      this.completedAssistantKeys.clear();
+      this.assistantKey = null;
+      this.streamingMessage = null;
+      this.publishedTaskId = null;
+      this.pendingTerminalTurnId = null;
+      this.pendingTerminalEpoch = null;
+      this.observedActiveTurnId = null;
+      this.observedActiveEpoch = null;
+      this.terminalLifecycleKey = null;
+      this.publishedRuntimeActive = false;
+    }
     const queueSnapshot = queue(this.meta);
     this.publishComposer();
-    this.publishedStreaming = this.isStreaming;
+    if (codexRuntimeVerified(this.meta.status)) this.publishedStreaming = this.isStreaming;
     const usage=projectCodexUsage(this.meta),usageKey=JSON.stringify(usage);
     if (usageKey!==this.publishedUsage) {
       this.publishedUsage=usageKey;
@@ -811,45 +1561,57 @@ export class CodexRuntime {
     }
     this.updateRequests();
     const taskTiming = this.getCurrentTaskTiming();
-    if (this.isStreaming && (!wasActive || (taskTiming && taskTiming.taskId !== this.publishedTaskId))) {
-      this.emit({ type: "agent_start", ...(taskTiming ? { taskTiming } : {}) });
+    const shouldStart = nextRuntimeActive && nextActiveTurnId !== null
+      && (!wasRuntimeActive || previousActiveTurnId !== nextActiveTurnId || resetBoundary);
+    if (shouldStart && nextActiveTurnId) {
+      this.emit({ type: "agent_start", ...this.lifecycleMetadata(next.epoch, next.sequence, nextActiveTurnId, CODEX_ACTIVE_TURN_STATUS), ...(taskTiming ? { taskTiming } : {}) });
     }
-    this.publishedTaskId = taskTiming?.taskId ?? null;
-    let historyChanged = Boolean(next.reset);
+    if (codexRuntimeVerified(this.meta.status)) this.publishedTaskId = taskTiming?.taskId ?? null;
+    let historyChanged = resetBoundary;
     // Reset is a full authoritative snapshot, not permission to replay saved
     // assistant entries into the native append-only event channel.
     for (const row of next.rows) {
       const prior = this.rows.get(row.key);
       this.rows.set(row.key, row);
-      const sameUserReceipt = row.role !== "user" || (prior?.requestId === row.requestId && prior?.deliveryConfirmed === row.deliveryConfirmed);
+      this.rowEpochs.set(row.key, next.epoch);
+      const liveRow = Boolean(nextActiveTurnId && row.turnId === nextActiveTurnId && row.turnStatus === CODEX_ACTIVE_TURN_STATUS);
+      const resolvesTurn = Boolean(resolvingTurnId && row.turnId === resolvingTurnId);
+      if (resetBoundary && !liveRow) {
+        if (row.role === "assistant") this.completedAssistantKeys.add(row.key);
+        historyChanged = true;
+        continue;
+      }
+      const sameUserReceipt = row.role !== "user" || (prior?.requestId === row.requestId && prior?.nativeSubmissionId === row.nativeSubmissionId && prior?.deliveryConfirmed === row.deliveryConfirmed);
       if (prior?.version === row.version && sameUserReceipt && (row.role === "assistant" || row.kind === "reasoning" || (prior?.turnStatus === row.turnStatus && prior?.status === row.status))) continue;
       if (row.role === "assistant") {
         // Completion can precede the saved final answer, and reconnects can
         // reveal missed/corrected completed rows. Reconcile the authoritative
         // transcript instead of dropping them or replaying saved bubbles.
-        if (this.completedAssistantKeys.has(row.key) || !(this.isStreaming || wasActive)
-          || (next.reset && row.turnStatus !== "inProgress")) {
+        if (this.completedAssistantKeys.has(row.key) || !canResolvePendingTurn || !resolvesTurn
+          || (resetBoundary && !liveRow)) {
           this.completedAssistantKeys.add(row.key);
           historyChanged = true;
           continue;
         }
         if (this.assistantKey && this.assistantKey !== row.key) this.finishAssistant();
         this.assistantKey = row.key;
-        this.streamingMessage = assistantText(this.meta, answerBodies.get(row.key)!, row.timestamp);
+        this.streamingMessage = assistantText(this.meta, answerBodies.get(row.key) ?? row.text, row.timestamp);
         this.emit({ type: "message_start", message: this.streamingMessage });
       } else if (row.role === "user") {
-        this.emit({ type: "message_end", entryId: row.key + ":0", ...(row.requestId ? { requestId: row.requestId } : {}), message: projectCodexRow(row, this.meta)[0], queuedMessages: queueSnapshot });
-        // Only the durable user echo completes handoff; queue admission alone
-        // keeps the original in both the server inbox and browser outbox.
-        if (row.requestId && row.deliveryConfirmed === true) {
+        const clientAttemptId = row.requestId ? getClientPromptAttempt(this.id, row.requestId) : null;
+        const boundRequestId = row.requestId && row.nativeSubmissionId && row.deliveryConfirmed === true && clientAttemptId
+          && getNativePromptAttempt(this.id, row.requestId) === row.nativeSubmissionId ? row.requestId : undefined;
+        this.emit({ type: "message_end", entryId: row.key + ":0", ...(boundRequestId ? { requestId: boundRequestId, clientAttemptId } : {}), message: projectCodexRow(row, this.meta)[0], queuedMessages: queueSnapshot });
+        // A user echo may settle only the attempt named by its native identity.
+        if (boundRequestId && row.requestId && row.nativeSubmissionId && clientAttemptId) {
           try {
-            await commitPromptDelivery(this.id, row.requestId, { handled: true });
-            this.emit({ type: "prompt_delivery", requestId: row.requestId, receipt: { status: "committed", entryId: row.key + ":0" } });
-          } catch { markPromptDeliveryUnconfirmed(this.id, row.requestId); }
+            await commitPromptDelivery(this.id, row.requestId, { handled: true, nativeAttemptId: row.nativeSubmissionId, clientAttemptId });
+            this.emit({ type: "prompt_delivery", requestId: row.requestId, receipt: { status: "committed", entryId: row.key + ":0", clientAttemptId } });
+          } catch { /* A stale or unbound native row cannot change the current attempt. */ }
         }
-      } else if (row.role === "activity" && row.kind === "reasoning" && (this.isStreaming || wasActive)) {
+      } else if (row.role === "activity" && row.kind === "reasoning" && resolvesTurn && (this.isStreaming || wasActive || canResolvePendingTurn)) {
         this.emit({ type: "message_end", message: { ...assistantText(this.meta, "", row.timestamp), content: [{ type: "thinking", thinking: row.text }] } });
-      } else if (row.role === "activity" && (this.isStreaming || wasActive)) {
+      } else if (row.role === "activity" && resolvesTurn && (this.isStreaming || wasActive || canResolvePendingTurn)) {
         this.finishAssistant();
         const name = row.kind === "commandExecution" ? "bash" : "codex_tool";
         if (!prior) {
@@ -872,18 +1634,50 @@ export class CodexRuntime {
     // need no queue event or React render.
     const nextQueue = JSON.stringify(queueSnapshot);
     if (nextQueue !== this.publishedQueue) {
+      // A published native queue change invalidates earlier state reads.
+      this.queueMutationGeneration++;
       this.publishedQueue = nextQueue;
       this.emit({ type: "queue_update", ...queueSnapshot });
     }
     this.page = { ...next, before: next.before || this.page.before };
+    this.acceptedEpochs.add(next.epoch);
     if (historyChanged) this.emit({ type: "session_history_changed" });
-    if ((wasActive && !this.isStreaming) || (next.rows.length && !this.isStreaming)) {
+    const terminalLifecycleKey = terminalRow && terminalCandidateTurnId
+      ? `${next.epoch}:${terminalCandidateTurnId}` : null;
+    const shouldSettle = Boolean(terminalRow && terminalCandidateTurnId && nextRuntimeIdle
+      && terminalLifecycleKey !== this.terminalLifecycleKey);
+    if (shouldSettle && terminalRow && terminalCandidateTurnId) {
       this.finishAssistant();
-      this.emit({ type: "agent_end" }); this.emit({ type: "agent_settled" }); this.emit({ type: "prompt_done" });
+      const lifecycle = this.lifecycleMetadata(next.epoch, next.sequence, terminalCandidateTurnId, terminalRow.turnStatus);
+      this.emit({ type: "agent_end", ...lifecycle });
+      this.emit({ type: "agent_settled", ...lifecycle });
+      this.emit({ type: "prompt_done", ...lifecycle });
+      this.terminalLifecycleKey = terminalLifecycleKey;
+      this.pendingTerminalTurnId = null;
+      this.pendingTerminalEpoch = null;
+      this.observedActiveTurnId = null;
+      this.observedActiveEpoch = null;
+    } else if (wasRuntimeActive && nextRuntimeIdle && previousActiveTurnId && !resetBoundary) {
+      // An idle edge without a terminal row is intentionally left pending;
+      // a later authoritative page may carry the delayed final turn status.
+      this.pendingTerminalTurnId = previousActiveTurnId;
+      this.pendingTerminalEpoch = next.epoch;
+    }
+    this.publishedRuntimeActive = nextRuntimeActive;
+    if (nextRuntimeActive && nextActiveTurnId) {
+      this.observedActiveTurnId = nextActiveTurnId;
+      this.observedActiveEpoch = next.epoch;
+      if (this.pendingTerminalEpoch === next.epoch && this.pendingTerminalTurnId !== nextActiveTurnId) {
+        this.pendingTerminalTurnId = null;
+        this.pendingTerminalEpoch = null;
+      }
+    } else if (resetBoundary) {
+      this.observedActiveTurnId = null;
+      this.observedActiveEpoch = null;
     }
     while (this.rows.size > 150) {
       const oldest = this.rows.keys().next().value!;
-      this.rows.delete(oldest); this.completedAssistantKeys.delete(oldest);
+      this.rows.delete(oldest); this.rowEpochs.delete(oldest); this.completedAssistantKeys.delete(oldest);
     }
   }
   private async poll() {
@@ -903,6 +1697,10 @@ export class CodexRuntime {
           retry = 0;
         } catch (error) {
           if (controller.signal.aborted || !this.listeners.size || (error instanceof Error && error.name === "AbortError")) break;
+          // Strict page validation intentionally rejects an already observed
+          // epoch/sequence. A stale poll must not tear down a healthy session;
+          // the next long-poll starts from the accepted cursor.
+          if (error instanceof CodexBridgeError && error.code === "codex_stale_event") continue;
           if (!isRetryableBridgeFailure(error)) {
             this.reachable = false;
             this.emit({ type: "session_shutdown" });
@@ -920,6 +1718,7 @@ export class CodexRuntime {
   }
   async send(command: Record<string, unknown>): Promise<unknown> {
     const queueGeneration = this.queueMutationGeneration;
+    const queueReadGeneration = this.queueReadGeneration;
     const base = `/api/sessions/${codexThreadId(this.id)}`;
     switch (command.type) {
       case "get_queue_actions":
@@ -930,50 +1729,93 @@ export class CodexRuntime {
       case "recall_all_queued_messages":
       case "reorder_queued_message":
       case "clear_queue": {
-        const priorRequestIds = new Map((this.meta.submissions || []).map(row => [row.id, row.clientRequestId]));
+        const priorRows = new Map((this.meta.submissions || []).map(row => [row.id, row]));
         const result = await this.json(base + "/queue", command);
         const recalled = new Set<string>(result.recalledPromptRequestIds || []);
         const identifyRecall = (entry: Record<string, unknown>) => {
-          const requestId = priorRequestIds.get(String(entry.token));
-          return requestId && recalled.has(requestId) ? { ...entry, requestId } : entry;
+          const row = priorRows.get(String(entry.token)), requestId = row?.clientRequestId;
+          if (!row || !requestId || !recalled.has(requestId)) return entry;
+          const clientAttemptId = getClientPromptAttempt(this.id, requestId);
+          return { ...entry, requestId, ...(row.nativeSubmissionId && clientAttemptId
+            && getNativePromptAttempt(this.id, requestId) === row.nativeSubmissionId ? { clientAttemptId } : {}) };
         };
         if (Array.isArray(result.entries)) result.entries = result.entries.map(identifyRecall);
-        else if (recalled.size === 1) result.requestId = [...recalled][0];
-        for (const requestId of result.cancelledPromptRequestIds || []) {
-          if (recalled.has(requestId)) recallPromptDelivery(this.id, requestId);
-          else cancelPromptDelivery(this.id, requestId);
+        else if (recalled.size === 1) {
+          const requestId = [...recalled][0]; result.requestId = requestId;
+          const candidates = (this.meta.submissions || []).filter(row => row.clientRequestId === requestId && row.nativeSubmissionId);
+          const clientAttemptId = getClientPromptAttempt(this.id, requestId);
+          if (candidates.length === 1 && clientAttemptId && getNativePromptAttempt(this.id, requestId) === candidates[0].nativeSubmissionId)
+            result.clientAttemptId = clientAttemptId;
         }
+        const cancelledClientAttempts: Array<{ requestId: string; clientAttemptId: string }> = [];
+        const recalledClientAttempts: Array<{ requestId: string; clientAttemptId: string }> = [];
+        for (const requestId of result.cancelledPromptRequestIds || []) {
+          const candidates = (this.meta.submissions || []).filter(row => row.clientRequestId === requestId && row.nativeSubmissionId);
+          // A repeated browser ID may identify more than one queue item. Do not
+          // bind a terminal mutation unless this snapshot identifies one attempt.
+          if (candidates.length !== 1 || !candidates[0].nativeSubmissionId) continue;
+          const nativeAttemptId = candidates[0].nativeSubmissionId;
+          const clientAttemptId = getClientPromptAttempt(this.id, requestId);
+          if (!clientAttemptId || getNativePromptAttempt(this.id, requestId) !== nativeAttemptId) continue;
+          try {
+            if (recalled.has(requestId)) recallPromptDelivery(this.id, requestId, nativeAttemptId, clientAttemptId);
+            else cancelPromptDelivery(this.id, requestId, nativeAttemptId, clientAttemptId);
+            if (getNativePromptAttempt(this.id, requestId) !== nativeAttemptId || getClientPromptAttempt(this.id, requestId) !== clientAttemptId) continue;
+            const status = getPromptReceipt(this.id, requestId).status;
+            if (recalled.has(requestId) && status === "recalled") recalledClientAttempts.push({ requestId, clientAttemptId });
+            else if (!recalled.has(requestId) && status === "cancelled") cancelledClientAttempts.push({ requestId, clientAttemptId });
+          } catch { /* A changed attempt retains its original. */ }
+        }
+        result.cancelledClientAttempts = cancelledClientAttempts;
+        result.recalledClientAttempts = recalledClientAttempts;
+        const staleQueueSnapshot = queueGeneration < this.queueMutationGeneration
+          || queueReadGeneration < this.queueReadGeneration;
         if (!["get_queue_actions", "get_queued_message"].includes(String(command.type))) {
           this.queueMutationGeneration++;
-          if (Array.isArray(result.queuedSubmissions)) this.meta = { ...this.meta, submissions: result.queuedSubmissions };
+          if (!staleQueueSnapshot && Array.isArray(result.queuedSubmissions)) this.meta = { ...this.meta, submissions: result.queuedSubmissions };
         }
+        if (staleQueueSnapshot && Array.isArray(result.queuedSubmissions)) result.queuedSubmissions = this.meta.submissions ?? [];
         if (result.queuedMessages) {
-          const staleRead = queueGeneration < this.queueMutationGeneration
-            && ["get_queue_actions", "get_queued_message"].includes(String(command.type));
           // Bridge v2's text-only reply is not a second queue owner. Preserve
           // the generation barrier and project identities from the same rows.
-          if (staleRead) result.queuedMessages = queue(this.meta);
+          if (staleQueueSnapshot) result.queuedMessages = queue(this.meta);
           else if (Array.isArray(result.queuedSubmissions)) result.queuedMessages = queue({ ...this.meta, submissions: result.queuedSubmissions });
           this.publishedQueue = JSON.stringify(result.queuedMessages);
           this.emit({ type: "queue_update", ...result.queuedMessages });
         }
         return result;
       }
+      // Codex has no SDK reload; preserve the existing explicit no-op result
+      // for older callers instead of claiming that a thread was reloaded.
+      case "reload": return { success: true, reloaded: false };
       case "get_commands": return { commands: [] };
       case "get_tools": return [];
-      case "get_session_stats": {
-        const view=await this.json(base + "?metadata=1") as CodexMeta;
-        const usage=projectCodexUsage(view);
-        const {mergeSessionStats}=await import("../session-stats");
-        const stats=mergeSessionStats(undefined,[],[...this.rows.values()].flatMap(row=>projectCodexRow(row,view)));
-        return {sessionId:this.id,sessionFile:this.id,sessionName:view.title,...stats,
-          tokens:usage.tokens??{input:0,output:0,cacheRead:0,cacheWrite:0,total:0},
-          tokenUsageAvailable:usage.tokens!==null,messageCountsScope:"loaded",contextUsage:usage.contextUsage};
-      }
+      case "get_session_stats":
+        return { disabled: true, reason: "codex_statistics_retired", message: "Codex 统计已停用，请使用官方账号统计" };
       case "get_state": {
         const requestGeneration = this.modelWriteSequence;
+        const queueReadSequence = ++this.queueStateReadSequence;
+        const queueReadEpoch = this.page.epoch;
         const view = await this.json(base + "?metadata=1") as CodexMeta;
-        this.adoptMeta(view, queueGeneration, requestGeneration);
+        const sequence = Number.isSafeInteger(view.sequence) && view.sequence >= 0 ? view.sequence : null;
+        const revisionOrder = compareQueueRevision(view, this.meta);
+        const wrongQueueEpoch = Boolean(view.queueRevision && this.meta.queueRevision
+          && view.queueRevision.epoch !== this.meta.queueRevision.epoch);
+        const staleQueueRead = queueReadEpoch !== this.page.epoch
+          || queueGeneration < this.queueMutationGeneration
+          || wrongQueueEpoch
+          || Boolean(this.meta.queueRevision && !view.queueRevision)
+          || revisionOrder === -1
+          || (sequence !== null && sequence < this.queueSnapshotSequence)
+          || (((revisionOrder === 0 || revisionOrder === null) && (sequence === null || sequence === this.queueSnapshotSequence))
+            && queueReadSequence < this.lastAppliedQueueStateRead);
+        const oldQueue = JSON.stringify(this.meta.submissions ?? []);
+        this.adoptMeta(view, staleQueueRead ? -1 : queueGeneration, requestGeneration);
+        if (!staleQueueRead) {
+          if (oldQueue !== JSON.stringify(this.meta.submissions ?? [])) this.queueReadGeneration++;
+          if (sequence !== null) this.queueSnapshotSequence = sequence;
+          this.lastAppliedQueueStateRead = queueReadSequence;
+        }
         this.updateRequests();
         const effectiveModel = this.meta.model;
         const effectiveEffort = this.meta.effort;
@@ -982,7 +1824,7 @@ export class CodexRuntime {
           isStreaming: this.isStreaming, isPromptRunning: this.isStreaming, isBashRunning: false, isCompacting: false,
           taskTiming: this.getCurrentTaskTiming(),
           autoCompactionEnabled: false, contextUsage: projectCodexUsage(this.meta).contextUsage,
-          queuedMessages: queue(this.meta), extensionStatuses: codexComposerStatuses(this.meta), extensionWidgets: [] };
+          queuedMessages: queue(this.meta), extensionStatuses: codexComposerStatuses(this.meta, this.id), extensionWidgets: [] };
       }
       case "set_composer_mode": {
         if (!["normal", "plan", "goal"].includes(String(command.mode))) throw new Error("模式参数无效");
@@ -990,14 +1832,42 @@ export class CodexRuntime {
         if (view.composerState?.mode !== command.mode) throw new Error("Codex 模式切换尚未确认，消息未发送");
         this.adoptMeta(view, queueGeneration);
         this.publishComposer();
-        return { extensionStatuses: codexComposerStatuses(this.meta) };
+        return { extensionStatuses: codexComposerStatuses(this.meta, this.id) };
       }
       case "composer_goal_action": {
         if (command.action === "delete" || command.action === "clear") {
+          const expected = command.expected;
+          if (!expected || typeof expected !== "object" || Array.isArray(expected)
+              || typeof (expected as { objective?: unknown }).objective !== "string"
+              || !(expected as { objective: string }).objective.trim()) {
+            throw new Error("目标删除预期状态不正确，未执行删除");
+          }
+          // The bridge compares this exact snapshot before clearing the native
+          // goal. A failed or unknown receipt is never retried automatically.
+          const receipt = await this.json(base + "/goal/cancel", { id: randomUUID(), expected });
+          if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || receipt.confirmed !== true) {
+            throw new Error("Codex 目标删除结果待确认，不会自动重发");
+          }
+
+          const cleared = await this.json(base + "?metadata=1") as CodexMeta;
+          const clearedState = cleared.composerState;
+          const goalStillPresent = Boolean(clearedState?.goal)
+            || clearedState?.goalIdentity != null;
+          if (clearedState?.goalKnown !== true || goalStillPresent) {
+            throw new CodexBridgeError("Codex 目标删除尚未由权威状态确认，请刷新状态。", 409, "codex_session_refresh", false, false);
+          }
+
+          // Reflect the confirmed clear even if the following mode switch
+          // fails; that failure remains visible to the caller and is not retried.
+          this.adoptMeta(cleared, queueGeneration);
+          this.publishComposer();
           const view = await this.json(base + "/composer", { mode: "normal" }) as CodexMeta;
+          if (view.composerState?.mode !== "normal") {
+            throw new Error("目标已删除，但普通模式切换尚未确认");
+          }
           this.adoptMeta(view, queueGeneration);
           this.publishComposer();
-          return { extensionStatuses: codexComposerStatuses(this.meta) };
+          return { extensionStatuses: codexComposerStatuses(this.meta, this.id) };
         }
         if (!["pause", "resume"].includes(String(command.action))) throw new Error("目标操作无效");
         const receipt = await this.json(base + "/goal/status", { id: randomUUID(),
@@ -1008,29 +1878,41 @@ export class CodexRuntime {
         if (view.composerState?.goalStatus !== expectedStatus) throw new CodexBridgeError("Codex 目标操作尚未确认，请刷新状态。", 409, "codex_session_refresh", false, false);
         this.adoptMeta(view, queueGeneration);
         this.publishComposer();
-        return { extensionStatuses: codexComposerStatuses(this.meta) };
+        return { extensionStatuses: codexComposerStatuses(this.meta, this.id) };
       }
       case "prompt": {
         if (typeof command.message !== "string" || typeof command.requestId !== "string") throw new Error("消息内容或请求标识不正确");
+        const nativeAttemptId = typeof command.nativeAttemptId === "string" ? command.nativeAttemptId : null;
+        const clientAttemptId = typeof command.clientAttemptId === "string" ? command.clientAttemptId : null;
+        if (!nativeAttemptId || !clientAttemptId || getNativePromptAttempt(this.id, command.requestId) !== nativeAttemptId || getClientPromptAttempt(this.id, command.requestId) !== clientAttemptId)
+          throw Object.assign(new Error("发送身份不可确认"), { deliveryUncertain: true });
         const attachments: string[] = [];
         if (Array.isArray(command.images)) {
           if (command.images.length > 10) throw new Error("最多添加 10 张图片");
           for (let index = 0; index < command.images.length; index++) {
             const image = command.images[index] as { data: string; mimeType: string };
             if (typeof image.data !== "string" || image.data.length > 28 * 1024 * 1024 || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.mimeType)) throw new Error("图片格式或大小不受支持");
-            const upload = submissionUuid(command.requestId + ":image:" + index);
+            const upload = submissionUuid(nativeAttemptId + ":image:" + index);
             const suffix = ({ "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" })[image.mimeType];
             const query = new URLSearchParams({ id: upload, name: `图片-${index + 1}.${suffix}` });
             const result = await (await codexBridgeRequest(base + "/uploads?" + query, undefined,
-              { bytes: Buffer.from(image.data, "base64"), contentType: image.mimeType, connectionIdentity: this.identity })).json();
+              { bytes: Buffer.from(image.data, "base64"), contentType: image.mimeType, connectionIdentity: this.identity, ...(this.connectionId ? { connectionId: this.connectionId } : {}) })).json();
             attachments.push(result.id);
           }
         }
         const behavior = command.streamingBehavior;
         const mode = behavior === "steer" ? "steer" : behavior === "followUp" ? "queue" : "auto";
+        // Establish the completion baseline before dispatch when possible. A
+        // status-feature outage must never prevent the user's message; the
+        // source remains unknown until a later successful observation.
+        try {
+          await this.json("/api/completion/snapshot", { source: this.connectionId ?? LEGACY_CONNECTION_ID, threads: [] }, { timeout: 750 });
+        } catch { /* Prompt delivery remains independent of completion status. */ }
+        if (getNativePromptAttempt(this.id, command.requestId) !== nativeAttemptId || getClientPromptAttempt(this.id, command.requestId) !== clientAttemptId)
+          throw Object.assign(new Error("发送身份已变化"), { deliveryUncertain: true });
         let result;
         try {
-          result = await this.json(base + "/send", { id: submissionUuid(command.requestId), clientRequestId: command.requestId, text: command.message, attachments, mode, uiLocale: "zh-CN" });
+          result = await this.json(base + "/send", { id: nativeAttemptId, clientRequestId: command.requestId, text: command.message, attachments, mode, uiLocale: "zh-CN" });
         } catch (error) {
           // Timeout/5xx can occur after the executor accepted the turn.
           const native = error && typeof error === "object" ? error as { status?: number; code?: string; dispatched?: boolean | null } : null;
@@ -1050,11 +1932,15 @@ export class CodexRuntime {
         }
         // Accepted/queued is admission, not evidence that the original user
         // message has reached history. Preserve its recoverable inbox content.
-        if (result.id === submissionUuid(command.requestId) && result.nativeQueueConfirmed === true && typeof result.nativeQueueId === "string") {
+        if (result.id === nativeAttemptId && result.nativeQueueConfirmed === true && typeof result.nativeQueueId === "string") {
           // The original native queue now durably owns the exact input. This is
           // a completed handoff, including when the HTTP/SSE response is lost.
+          const staleQueueSnapshot = queueGeneration < this.queueMutationGeneration
+            || queueReadGeneration < this.queueReadGeneration;
           this.queueMutationGeneration++;
-          if (Array.isArray(result.queuedSubmissions)) {
+          if (staleQueueSnapshot && Array.isArray(result.queuedSubmissions)) {
+            result.queuedSubmissions = this.meta.submissions ?? [];
+          } else if (Array.isArray(result.queuedSubmissions)) {
             this.meta = { ...this.meta, submissions: result.queuedSubmissions };
             const snapshot = queue(this.meta), key = JSON.stringify(snapshot);
             if (key !== this.publishedQueue) {
@@ -1062,8 +1948,8 @@ export class CodexRuntime {
               this.emit({ type: "queue_update", ...snapshot });
             }
           }
-          await commitPromptDelivery(this.id, command.requestId, { handled: true });
-        } else acceptPromptDelivery(this.id, command.requestId);
+          await commitPromptDelivery(this.id, command.requestId, { handled: true, nativeAttemptId, clientAttemptId });
+        } else acceptPromptDelivery(this.id, command.requestId, nativeAttemptId, clientAttemptId);
         return result;
       }
       case "abort": {
@@ -1090,6 +1976,7 @@ export class CodexRuntime {
           // are stale too, not only reads started before the write began.
           this.lastConfirmedModelWrite = ++this.modelWriteSequence;
           this.adoptMeta(view, queueGeneration, this.lastConfirmedModelWrite);
+          this.publishSettings();
           return { provider: "codex", id: view.model };
         } finally {
           chainResolver!();
@@ -1112,6 +1999,7 @@ export class CodexRuntime {
           if (view.model !== currentModel || view.effort !== effort) throw new Error("Codex thinking level 设置未得到原生确认");
           this.lastConfirmedModelWrite = ++this.modelWriteSequence;
           this.adoptMeta(view, queueGeneration, this.lastConfirmedModelWrite);
+          this.publishSettings();
           return { thinkingLevel: effortToThinkingLevel(view.effort || "") };
         } finally {
           chainResolver!();
@@ -1192,14 +2080,14 @@ export class CodexRuntime {
         if (!childId || childId === codexThreadId(this.id)) throw new Error("分支创建结果无效，请刷新后重试");
 
         // 清除 catalog 缓存而不停止源线程
-        const identity = this.identity;
-        if (catalogGlobals[catalogKey]?.identity === identity) catalogGlobals[catalogKey] = undefined;
+        const identity = this.cacheKey;
+        invalidateCodexCatalogCache(identity);
         for (const pending of [catalogFlights, statusFlights]) {
           pending.get(identity)?.controller.abort();
           pending.delete(identity);
         }
 
-        return { newSessionId: publicCodexId(childId) };
+        return { newSessionId: this.connectionId ? encodeCodexSessionId(this.connectionId, childId) : encodeLegacyCodexSessionId(childId) };
       }
       default: throw new CodexBridgeError("当前网页暂不支持这项 Codex 操作，请查看处理方式。", 501, "codex_operation_unsupported", false, false);
     }
@@ -1208,37 +2096,82 @@ export class CodexRuntime {
 
 // Explicit search shares the native result component. It never resumes a thread,
 // starts a model, or scans indefinitely; partial scope is shown by that component.
-export async function searchCodexSessions(query: string, signal: AbortSignal) {
+export async function searchCodexSessions(query: string, signal: AbortSignal, connectionId?: string) {
   const response: import("../session-search").SessionSearchResponse = { results: [], truncated: false };
   if (!query) return response;
-  const identity = await codexConnectionIdentity();
-  if (catalogGlobals[catalogKey]?.identity !== identity) await listCodexSessions();
-  const rows = catalogGlobals[catalogKey]?.rows || [];
-  const deadline = Date.now() + 3000, needle = query.toLocaleLowerCase();
-  for (const [i, row] of rows.entries()) {
-    if (i >= 30 || Date.now() >= deadline || signal.aborted || response.results.length >= 30) { response.truncated = true; break; }
+  const deadline = Date.now() + CODEX_SEARCH_TIME_BUDGET_MS;
+  const timeoutSignal = AbortSignal.timeout(CODEX_SEARCH_TIME_BUDGET_MS);
+  const searchSignal = AbortSignal.any([signal, timeoutSignal]);
+  const source = await codexConnectionContext(connectionId);
+  const identity = source.identity;
+  const catalog = await loadRecentCodexSearchRows(identity, searchSignal, deadline, undefined, source.connectionId);
+  await assertCurrentCodexSource(source);
+  const candidates = catalog.rows;
+  const incompleteReasons = new Set<import("../session-search").SessionSearchIncompleteReason>();
+  let scannedSessions = 0;
+  let readErrors = 0;
+  if (catalog.truncated) incompleteReasons.add("history_or_source_incomplete");
+  const needle = query.toLocaleLowerCase();
+  for (const [i, row] of candidates.entries()) {
+    if (Date.now() >= deadline || searchSignal.aborted || response.results.length >= CODEX_SEARCH_MAX_RESULTS) {
+      incompleteReasons.add("history_or_source_incomplete");
+      break;
+    }
+    scannedSessions++;
     const session = projectCodexSession(row);
+    session.id = codexSessionPublicId(row.id, source);
+    session.path = session.id;
+    const appendTitleMatch = () => {
+      const title = row.title + " " + row.cwd, at = title.toLocaleLowerCase().indexOf(needle);
+      if (at < 0) return;
+      response.results.push({ session, searchTimestamp: codexSearchTimestamp(row), blockIndex: 0,
+        before: title.slice(Math.max(0, at - 80), at), match: title.slice(at, at + query.length), after: title.slice(at + query.length, at + query.length + 80) });
+      if (response.results.length >= CODEX_SEARCH_MAX_RESULTS && i < candidates.length - 1) incompleteReasons.add("history_or_source_incomplete");
+    };
+    let found = false;
     try {
-      const page = await codexSessionPage(session.id, { identity, limit: 50, signal, timeout: Math.max(1, Math.min(1000, deadline - Date.now())) });
-      if (page.hasMore || page.meta.historyComplete === false) response.truncated = true;
+      const page = await codexSessionPage(session.id, { identity, limit: 50, signal: searchSignal, timeout: Math.max(1, Math.min(1000, deadline - Date.now())) });
+      if (page.hasMore || page.meta.historyComplete === false) incompleteReasons.add("history_or_source_incomplete");
       const projected = projectCodexPage(page, session.id);
       const messages = projected.context.messages;
-      let found = false;
       for (let index = 0; index < messages.length; index++) {
         const message = messages[index];
         if (message.role !== "user" && message.role !== "assistant") continue;
         const text = typeof message.content === "string" ? message.content : message.content.filter(b => b.type === "text").map(b => b.type === "text" ? b.text : "").join("\n");
         const at = text.toLocaleLowerCase().indexOf(needle);
         if (at < 0) continue;
-        response.results.push({ session, entryId: projected.context.entryIds[index], blockIndex: 0,
+        response.results.push({ session, searchTimestamp: codexSearchTimestamp(row), entryId: projected.context.entryIds[index], blockIndex: 0,
           before: text.slice(Math.max(0, at - 80), at), match: text.slice(at, at + query.length), after: text.slice(at + query.length, at + query.length + 80) });
+        if (response.results.length >= CODEX_SEARCH_MAX_RESULTS && i < candidates.length - 1) incompleteReasons.add("history_or_source_incomplete");
         found = true; break;
       }
-      if (!found) {
-        const title = row.title + " " + row.cwd, at = title.toLocaleLowerCase().indexOf(needle);
-        if (at >= 0) response.results.push({ session, blockIndex: 0, before: title.slice(Math.max(0,at-80),at), match: title.slice(at,at+query.length), after: title.slice(at+query.length,at+query.length+80) });
-      }
-    } catch { response.truncated = true; }
+      if (!found) appendTitleMatch();
+    } catch {
+      incompleteReasons.add("history_or_source_incomplete");
+      if (!searchSignal.aborted && Date.now() < deadline) readErrors++;
+      // The title and cwd came from the fresh catalog page, so they remain
+      // searchable when loading message history fails or times out.
+      appendTitleMatch();
+    }
+  }
+  await assertCurrentCodexSource(source);
+  if (incompleteReasons.size > 0) {
+    response.truncated = true;
+    // Codex history/catalog APIs do not expose enough detail to attribute every
+    // partial result to one limit safely. Keep the reason generic and numeric
+    // coverage limited to the candidates/history pages this request attempted.
+    response.coverage = {
+      candidateSessions: candidates.length,
+      scannedSessions,
+      resultCount: response.results.length,
+      readErrors,
+      reasons: [...incompleteReasons],
+      limits: {
+        maxFiles: CODEX_SEARCH_MAX_SESSIONS,
+        maxResults: CODEX_SEARCH_MAX_RESULTS,
+        timeBudgetMs: CODEX_SEARCH_TIME_BUDGET_MS,
+      },
+    };
   }
   return response;
 }

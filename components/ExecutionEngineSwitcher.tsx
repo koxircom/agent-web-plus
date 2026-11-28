@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 
 type Engine = "pi" | "codex";
@@ -20,6 +20,34 @@ export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, versi
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [serverVersion, setServerVersion] = useState<string | null>(null);
+  useEffect(() => {
+    let controller: AbortController | undefined;
+    let active = true;
+    const refresh = () => {
+      if (document.visibilityState === "hidden") return;
+      controller?.abort();
+      const current = controller = new AbortController();
+      void fetch("/api/runtime-version", { cache: "no-store", signal: current.signal })
+        .then((response) => response.ok ? response.json() : null)
+        .then((result) => {
+          if (active && !current.signal.aborted && typeof result?.version === "string") setServerVersion(result.version);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      controller?.abort();
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+  const versionMismatch = Boolean(version && serverVersion && version !== serverVersion);
   const options: ModelSelectorOption[] = [
     { provider: "agent", modelId: "pi", name: "Pi Agent" },
     { provider: "agent", modelId: "codex", name: "Codex", disabled: !codexEnabled },
@@ -47,12 +75,12 @@ export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, versi
       }}
     />
     {actions}
-    <div role="status" aria-live="polite" className="pi-native-engine-status" title={error || (connected ? (version ? `Agent Web Plus v${version}（网页服务已连接，任务状态自动同步）` : "网页服务已连接，任务状态自动同步") : "正在恢复连接，聊天记录和草稿会保留")}>
+    <div role="status" aria-live="polite" className="pi-native-engine-status" title={error || (connected ? (versionMismatch ? `服务端版本 v${serverVersion}，当前页面版本 v${version}；刷新页面后加载当前版本` : version ? `Agent Web Plus v${version}（网页服务已连接，任务状态自动同步）` : "网页服务已连接，任务状态自动同步") : "尚未取得有效任务状态，请检查执行引擎连接；聊天记录和草稿会保留，不会自动重发")}>
       <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: "50%", background: connected ? "#22c55e" : "#eab308", flexShrink: 0 }} />
-      <span>{error ? "切换失败" : (pending ? "正在切换…" : connected ? "已连接" : "连接恢复中…")}</span>
+      <span>{error ? "切换失败" : (pending ? "正在切换…" : connected ? "已连接" : "状态待确认")}</span>
       {connected && !error && !pending && version ? (
         <span className="pi-enh-header-version" data-version={version}>
-          {`· v${version}`}
+          {versionMismatch ? `· 服务 v${serverVersion}（页面 v${version}）` : `· v${version}`}
         </span>
       ) : null}
     </div>

@@ -12,9 +12,13 @@ export interface ChatDraftFile {
   name: string;
   size: number;
   type: string;
+  kind?: "upload" | "inline-text";
+  textContent?: string;
+  inlineLanguage?: string;
+  previewUrl?: string;
   serverRelativePath?: string;
   serverAbsPath?: string;
-  status: "uploading" | "uploaded" | "error";
+  status: "reading" | "uploading" | "ready" | "uploaded" | "error";
   error?: string;
 }
 
@@ -24,6 +28,12 @@ export interface ChatDraft {
   files?: ChatDraftFile[];
 }
 
+/** In-memory original UI state for a submission known not to have been sent. */
+export interface ComposerFileRecovery {
+  text: string;
+  files: ChatDraftFile[];
+}
+
 const drafts = new Map<string, ChatDraft>();
 const DRAFT_STORAGE_PREFIX = "pi-enh-composer-draft-v3:";
 const DRAFT_NEW_SCOPED_PREFIX = `${DRAFT_STORAGE_PREFIX}new-scoped:`;
@@ -31,7 +41,10 @@ const MAX_PERSISTED_DRAFTS = 10;
 const MAX_PERSISTED_IMAGES = 10;
 const NEW_DRAFT_MAX_AGE_MS = 7 * 86400 * 1000;
 const knownPersistedDraftKeys = new Set<string>();
-const hydratedScopedDraftOwners = new Map<string, string>();
+// Keep the original snapshot until rekey. Composer hydration immediately saves
+// its value again; that save must not erase the fact that both keys originated
+// from the same workspace-scoped draft.
+const hydratedScopedDraftOwners = new Map<string, { ownerKey: string; snapshot: ChatDraft }>();
 let draftMaintenanceCounter = 0;
 const pendingPersistence = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -54,6 +67,18 @@ function cloneDraft(draft: ChatDraft): ChatDraft {
 
 function isEmptyDraft(draft: ChatDraft): boolean {
   return !draft.value && draft.images.length === 0 && (!draft.files || draft.files.length === 0);
+}
+
+function sameDraft(left: ChatDraft | null, right: ChatDraft): boolean {
+  if (!left || left.value !== right.value || left.images.length !== right.images.length) return false;
+  if (left.images.some((image, i) => image.data !== right.images[i].data || image.mimeType !== right.images[i].mimeType)) return false;
+  const a = left.files ?? [], b = right.files ?? [];
+  if (a.length !== b.length) return false;
+  return a.every((file, i) => {
+    const other = b[i];
+    const keys = new Set([...Object.keys(file), ...Object.keys(other)]);
+    return [...keys].every((key) => file[key as keyof ChatDraftFile] === other[key as keyof ChatDraftFile]);
+  });
 }
 
 function isNewSessionDraftOwnerKey(key: string): boolean {
@@ -107,6 +132,8 @@ function validPersistedDraft(value: unknown): value is PersistedChatDraft {
   const filesValid = candidate.files === undefined || (
     Array.isArray(candidate.files) && candidate.files.every((file) => (
       file && typeof file.id === "string" && typeof file.name === "string" && typeof file.size === "number"
+      && file.kind !== "inline-text" && typeof file.textContent !== "string"
+      && typeof file.inlineLanguage !== "string" && typeof file.previewUrl !== "string"
     ))
   );
   return candidate.version === 3
@@ -204,13 +231,13 @@ function readPersistedDraft(key: string): ChatDraft | null {
       || getDraftCwdFromOwnerKey(scoped.ownerKey) !== getDraftCwdFromOwnerKey(key)) {
       return exact ? cloneDraft(exact) : null;
     }
-    const isNonEmpty = Boolean(scoped.value || scoped.images.length);
+    const isNonEmpty = Boolean(scoped.value || scoped.images.length || scoped.files?.length);
     const isRecent = !scoped.updatedAt || Date.now() - scoped.updatedAt < NEW_DRAFT_MAX_AGE_MS;
     // A temporary new-session owner may be newer than the refresh owner's
     // previous value. Never resurrect that older exact draft ahead of it.
     const current = isNonEmpty && isRecent && (!exact || scoped.updatedAt > exact.updatedAt)
       ? scoped : exact;
-    if (current === scoped) hydratedScopedDraftOwners.set(key, scoped.ownerKey);
+    if (current === scoped) hydratedScopedDraftOwners.set(key, { ownerKey: scoped.ownerKey, snapshot: cloneDraft(scoped) });
     return current ? cloneDraft(current) : null;
   } catch {
     return null;
@@ -247,6 +274,24 @@ function savePersistedDraft(key: string, draft: ChatDraft): boolean {
   if (!key || typeof draft.value !== "string" || !isDraftPersistenceEnabled()) return false;
   if (isEmptyDraft(draft)) return removePersistedDraft(key);
 
+  // Small text files are deliberately memory-only. Persist other draft fields,
+  // but never serialize their contents or report a complete durable snapshot.
+  const hasMemoryOnlyText = draft.files?.some((file) => (
+    file.kind === "inline-text" || typeof file.textContent === "string"
+  )) === true;
+  const durableFiles = draft.files?.filter((file) => (
+    file.kind !== "inline-text" && typeof file.textContent !== "string"
+  )) ?? [];
+  const durableDraft: ChatDraft = {
+    value: draft.value,
+    images: draft.images,
+    ...(durableFiles.length ? { files: durableFiles } : {}),
+  };
+  if (isEmptyDraft(durableDraft)) {
+    removePersistedDraft(key);
+    return !hasMemoryOnlyText;
+  }
+
   // Keep the full in-memory composer state when more than ten images are
   // temporarily present, but do not leave an older durable snapshot behind.
   if (draft.images.length > MAX_PERSISTED_IMAGES || !draft.images.every((image) => (
@@ -267,8 +312,17 @@ function savePersistedDraft(key: string, draft: ChatDraft): boolean {
       images: draft.images.map(({ data, mimeType }) => ({ data, mimeType })),
       updatedAt: Date.now(),
     };
-    if (draft.files) {
-      persisted.files = draft.files.map((file) => ({ ...file }));
+    if (durableFiles.length) {
+      persisted.files = durableFiles.map((file) => ({
+        id: file.id,
+        name: file.name,
+        size: file.size,
+        type: file.type,
+        ...(file.serverRelativePath ? { serverRelativePath: file.serverRelativePath } : {}),
+        ...(file.serverAbsPath ? { serverAbsPath: file.serverAbsPath } : {}),
+        status: file.status,
+        ...(file.error ? { error: file.error } : {}),
+      }));
     }
     const storageKey = draftStorageKey(key);
     const serialized = JSON.stringify(persisted);
@@ -306,7 +360,7 @@ function savePersistedDraft(key: string, draft: ChatDraft): boolean {
         }
       }
     }
-    return true;
+    return !hasMemoryOnlyText;
   } catch {
     return false;
   }
@@ -330,8 +384,7 @@ export function getDraftInMemory(key: string): ChatDraft | null {
   return draft ? cloneDraft(draft) : null;
 }
 
-export function setDraft(key: string, draft: ChatDraft): boolean {
-  hydratedScopedDraftOwners.delete(key);
+function setDraftLegacy(key: string, draft: ChatDraft): boolean {
   if (isEmptyDraft(draft)) {
     cancelDraftPersistence(key);
     drafts.delete(key);
@@ -342,7 +395,7 @@ export function setDraft(key: string, draft: ChatDraft): boolean {
   return queueDraftPersistence(key);
 }
 
-export function clearDraft(key: string): boolean {
+function clearDraftLegacy(key: string): boolean {
   hydratedScopedDraftOwners.delete(key);
   cancelDraftPersistence(key);
   drafts.delete(key);
@@ -366,7 +419,8 @@ export function mergeRestoredSubmissionDraft(
   const images = [...(submittedImages ?? []), ...currentImages]
     .filter(isBase64ImageWithinLimits)
     .map(({ data, mimeType }) => ({ data, mimeType }));
-  const files = [...(submittedFiles ?? []), ...(currentFiles ?? [])];
+  const existingIds = new Set((currentFiles ?? []).map((file) => file.id));
+  const files = [...(submittedFiles ?? []).filter((file) => !existingIds.has(file.id)), ...(currentFiles ?? [])];
 
   const result: ChatDraft = {
     value: mergeRestoredSubmissionText(submittedText, currentText),
@@ -382,6 +436,7 @@ export function restoreDraftSubmission(
   key: string,
   text: string,
   images?: ChatDraftImage[],
+  files?: ChatDraftFile[],
 ): ChatDraft {
   const current = getDraft(key) ?? { value: "", images: [] };
   const restored = mergeRestoredSubmissionDraft(
@@ -389,12 +444,14 @@ export function restoreDraftSubmission(
     images,
     current.value,
     current.images,
+    files,
+    current.files,
   );
   setDraft(key, restored);
   return restored;
 }
 
-export function rekeyDraft(
+function rekeyDraftLegacy(
   previousKey: string,
   nextKey: string,
   currentDraft?: ChatDraft,
@@ -405,16 +462,114 @@ export function rekeyDraft(
   const previous = currentDraft && !isEmptyDraft(currentDraft)
     ? cloneDraft(currentDraft)
     : (storedPrevious ?? (currentDraft ? cloneDraft(currentDraft) : null));
+  // getDraft can clear stale hydration metadata when the target was emptied;
+  // retain the captured relationship so an explicit clear stays cleared.
+  const priorAlias = hydratedScopedDraftOwners.get(nextKey);
   const next = getDraft(nextKey);
-  const nextIsPreviousScopedAlias = hydratedScopedDraftOwners.get(nextKey) === previousKey;
-  clearDraft(previousKey);
+  const alias = hydratedScopedDraftOwners.get(nextKey) ?? priorAlias;
+  const sharesPrevious = alias?.ownerKey === previousKey;
+  clearDraftLegacy(previousKey);
+  if (sharesPrevious && sameDraft(previous, alias.snapshot)) {
+    // Target is the same original draft, possibly edited or cleared since
+    // hydration. Do not prepend the original a second time.
+    if (next) setDraftLegacy(nextKey, next);
+    else clearDraftLegacy(nextKey);
+    return next ? cloneDraft(next) : null;
+  }
   if (!previous) return next;
 
-  const merged = next && !nextIsPreviousScopedAlias
+  const merged = next && !(sharesPrevious && sameDraft(next, alias.snapshot))
     ? mergeRestoredSubmissionDraft(next.value, next.images, previous.value, previous.images, next.files, previous.files)
     : previous;
-  setDraft(nextKey, merged);
+  setDraftLegacy(nextKey, merged);
   return cloneDraft(merged);
+}
+
+// Identified rejected recovery is opt-in. Every legacy writer of an activated
+// owner participates in this serial CAS chain; conflict keeps the original backup.
+type RecoveryState = { revision: number; blocked: boolean; chain: Promise<void> };
+const recoveryOwners = new Map<string, RecoveryState>();
+const draftMutations = new Map<string, number>();
+function changed(key:string) {draftMutations.set(key,(draftMutations.get(key)??0)+1);}
+function mirrorChange(key:string,action:{type:"set";draft:ChatDraft}|{type:"clear"}) {
+ const state=recoveryOwners.get(key);if(!state)return;
+ const copy=structuredClone(action);
+ state.chain=state.chain.then(async()=>{if(state.blocked)return;const api=await import("./draft-recovery-transaction");const result=await api.changeDraft(key,state.revision,copy);if(!result.ok){state.blocked=true;return;}state.revision=result.row.revision;}).catch(()=>{state.blocked=true;});
+}
+export function setDraft(key:string,draft:ChatDraft):boolean {if(!sameDraft(getDraft(key)??{value:"",images:[]},draft))changed(key);const ok=setDraftLegacy(key,draft);mirrorChange(key,{type:"set",draft});return ok;}
+export function clearDraft(key:string):boolean {if(!isEmptyDraft(getDraft(key)??{value:"",images:[]}))changed(key);const ok=clearDraftLegacy(key);mirrorChange(key,{type:"clear"});return ok;}
+export function rekeyDraft(previousKey:string,nextKey:string,currentDraft?:ChatDraft):ChatDraft|null {
+ if(previousKey===nextKey)return rekeyDraftLegacy(previousKey,nextKey,currentDraft);
+ const moved=completedDraftMoves.get(JSON.stringify([previousKey,nextKey]));
+ if(moved && moved.previousMutation===(draftMutations.get(previousKey)??0) && moved.nextMutation===(draftMutations.get(nextKey)??0))return getDraft(nextKey);
+ const previousState=recoveryOwners.get(previousKey),nextState=recoveryOwners.get(nextKey);
+ changed(previousKey);changed(nextKey);
+ const result=rekeyDraftLegacy(previousKey,nextKey,currentDraft);
+ // A synchronous legacy caller cannot certify an asynchronous cross-owner move.
+ // Fail closed until the explicit async migration API resolves both owners.
+ if(previousState)previousState.blocked=true;if(nextState)nextState.blocked=true;
+ return result;
+}
+export async function waitForDraftRecoveryWrites(key:string):Promise<boolean>{const state=recoveryOwners.get(key);if(!state)return false;await state.chain;return !state.blocked;}
+
+async function activateRecoveryOwner(key:string):Promise<RecoveryState>{
+ let state=recoveryOwners.get(key);
+ if(!state){
+  state={revision:0,blocked:false,chain:Promise.resolve()};recoveryOwners.set(key,state);
+  const initial=cloneDraft(getDraft(key)??{value:"",images:[]}),mutation=draftMutations.get(key)??0;
+  const captured=state;
+  captured.chain=(async()=>{const api=await import("./draft-recovery-transaction");let row=await api.readDraftRecord(key);
+   if((draftMutations.get(key)??0)!==mutation){captured.blocked=true;return;}
+   if(row){if(!sameDraft(initial,row.draft)){
+     // An empty legacy cache is not authoritative over a committed recovery.
+     // Only untouched pages may hydrate; a user edit or nonempty disagreement fails closed.
+     if(mutation===0 && isEmptyDraft(initial) && row.operations.length>0){setDraftLegacy(key,row.draft);if(!isEmptyDraft(row.draft)&&!persistDraftNow(key)){captured.blocked=true;return;}}
+     else {captured.blocked=true;return;}
+    }captured.revision=row.revision;}
+   else {const seeded=await api.changeDraft(key,0,{type:"set",draft:initial});if(!seeded.ok){captured.blocked=true;return;}captured.revision=seeded.row.revision;}
+  })().catch(()=>{captured.blocked=true;});
+ }
+ await state.chain; return state;
+}
+export async function hydrateCommittedRecoveryDraft(key:string):Promise<ChatDraft|null>{
+ if(!key || key.startsWith("new:") || key.startsWith("parked-new:"))return null;
+ const mutation=draftMutations.get(key)??0;
+ const api=await import("./draft-recovery-transaction");const row=await api.readDraftRecord(key).catch(()=>null);
+ if(!row?.operations.length || (draftMutations.get(key)??0)!==mutation)return null;
+ const state=await activateRecoveryOwner(key);if(state.blocked)return null;
+ return cloneDraft(getDraft(key)??row.draft);
+}
+const completedDraftMoves = new Map<string, { previousMutation:number; nextMutation:number }>();
+export async function migrateIdentifiedDraft(previousKey:string,nextKey:string):Promise<ChatDraft|null>{
+ if(!previousKey || !nextKey || previousKey===nextKey || nextKey.startsWith("new:") || nextKey.startsWith("parked-new:"))return null;
+ const previous=await activateRecoveryOwner(previousKey),next=await activateRecoveryOwner(nextKey);
+ await Promise.all([previous.chain,next.chain]);if(previous.blocked||next.blocked)return null;
+ const a=draftMutations.get(previousKey)??0,b=draftMutations.get(nextKey)??0;
+ const api=await import("./draft-recovery-transaction");const result=await api.moveDraft(previousKey,nextKey,previous.revision,next.revision);
+ if(!result.ok){previous.blocked=true;next.blocked=true;return null;}
+ previous.revision++;next.revision=result.row.revision;
+ if((draftMutations.get(previousKey)??0)!==a||(draftMutations.get(nextKey)??0)!==b){previous.blocked=true;next.blocked=true;return null;}
+ clearDraftLegacy(previousKey);setDraftLegacy(nextKey,result.row.draft);
+ if(!isEmptyDraft(result.row.draft)&&!persistDraftNow(nextKey)){previous.blocked=true;next.blocked=true;return null;}
+ completedDraftMoves.set(JSON.stringify([previousKey,nextKey]),{previousMutation:a,nextMutation:b});
+ return cloneDraft(result.row.draft);
+}
+
+export async function recoverIdentifiedDraft(key:string,identity:import("./draft-recovery-transaction").RecoveryIdentity,draft:ChatDraft):Promise<ChatDraft|null>{
+ // Receipt recovery is only ever the actual owning session, never workspace alias.
+ if(!identity || identity.session!==key || key.startsWith("new:") || key.startsWith("parked-new:"))return null;
+ const original=structuredClone(draft),binding=structuredClone(identity);
+ const state=await activateRecoveryOwner(key);
+ const owner=state;let recovered:ChatDraft|null=null;
+ owner.chain=owner.chain.then(async()=>{if(owner.blocked)return;const mutation=draftMutations.get(key)??0;const api=await import("./draft-recovery-transaction");const result=await api.changeDraft(key,owner.revision,{type:"recover",identity:binding,draft:original});
+  if(!result.ok){owner.blocked=true;return;}
+  owner.revision=result.row.revision;
+  if((draftMutations.get(key)??0)!==mutation){owner.blocked=true;return;}
+  // Commit/readback happened before presentation. Do not replay on uncertain result.
+  setDraftLegacy(key,result.row.draft);if(!isEmptyDraft(result.row.draft)&&!persistDraftNow(key)){owner.blocked=true;return;}
+  recovered=cloneDraft(result.row.draft);
+ }).catch(()=>{owner.blocked=true;});
+ await owner.chain;return recovered;
 }
 
 if (typeof window !== "undefined") {
@@ -427,6 +582,7 @@ if (typeof window !== "undefined") {
       set: typeof setDraft;
       clear: typeof clearDraft;
       flush: typeof flushDraftPersistence;
+      persistNow: typeof persistDraftNow;
     };
   }).__PI_NATIVE_DRAFT_STORE__ = {
     version: 1,
@@ -434,5 +590,6 @@ if (typeof window !== "undefined") {
     set: setDraft,
     clear: clearDraft,
     flush: flushDraftPersistence,
+    persistNow: persistDraftNow,
   };
 }

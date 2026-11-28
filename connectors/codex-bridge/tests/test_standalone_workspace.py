@@ -4,6 +4,7 @@ import threading
 import unittest
 import uuid
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,6 +64,249 @@ class StandaloneWorkspaceTests(unittest.TestCase):
         start_calls = [c for c in calls if c[0] == "thread/start"]
         self.assertEqual(len(start_calls), 1)
         self.assertEqual(start_calls[0][1]["cwd"], str(sub))
+
+    def test_create_chat_accepts_validated_managed_worktree_cwd(self):
+        repo = self.ws_root / "repo"
+        repo.mkdir()
+        managed_root = self.ws_root.parent / (self.ws_root.name + "-managed")
+        managed_root.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "--quiet"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "fixture@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Fixture"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "--allow-empty", "-m", "fixture", "--quiet"], check=True)
+        worktree = managed_root / "managed-feature"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(worktree)], check=True)
+        calls = []
+
+        class MockBackend:
+            process = SimpleNamespace(poll=lambda: None)
+
+            def start(self):
+                pass
+
+            def request(self, method, params, timeout=30):
+                calls.append((method, params))
+                if method == "thread/start":
+                    return {"thread": {"id": str(uuid.uuid4()), "cwd": params["cwd"]}}
+                if method == "thread/name/set":
+                    return {"ok": True}
+                return {}
+
+        bridge = StandaloneBridge.__new__(StandaloneBridge)
+        workspace = {"key": "local|test", "name": "TestWS", "path": self.ws_root}
+        bridge.workspaces = [workspace]
+        bridge.workspace_by_key = {workspace["key"]: workspace}
+        bridge.history = SimpleNamespace(managed_worktree_root=managed_root)
+        bridge.history_socket = None
+        bridge.runtime = MockBackend()
+        bridge.lock = threading.RLock()
+        bridge.registry_lock = threading.RLock()
+        bridge.records = {"creations": {}, "threads": {}}
+        bridge.live = {}
+        bridge.uploads = None
+        bridge.catalog_reader = None
+        bridge.save = lambda: None
+        bridge.history_home = None
+        bridge.store = SimpleNamespace(home=Path(self.temp_dir))
+        bridge._validated_rollout_path = lambda _path, _home: None
+        bridge._start_queue = lambda _chat: None
+
+        validated = bridge.validate_cwd(str(worktree))
+        self.assertEqual(validated["projectKey"], workspace["key"])
+        result = bridge.create_chat(workspace["key"], "托管工作树会话", str(uuid.uuid4()), cwd=validated["cwd"])
+        self.assertTrue(result["opened"])
+        self.assertEqual(result["cwd"], str(worktree))
+        starts = [params for method, params in calls if method == "thread/start"]
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0]["cwd"], str(worktree))
+
+    def _assert_managed_worktree_swap_during_start_is_rejected(self, swap_kind):
+        project = self.ws_root / f"project-{swap_kind}"
+        project.mkdir()
+        repo = project / "repo"
+        repo.mkdir()
+        managed_root = self.ws_root.parent / f"{self.ws_root.name}-managed-{swap_kind}"
+        managed_root.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "--quiet"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "fixture@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Fixture"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "--allow-empty", "-m", "fixture", "--quiet"], check=True)
+        worktree = managed_root / "managed-feature"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(worktree)], check=True)
+        outside = project / "outside"
+        outside.mkdir()
+        moved = managed_root / "original-worktree"
+        original_identity = (worktree.stat().st_dev, worktree.stat().st_ino)
+        start_entered, release_start = threading.Event(), threading.Event()
+        starts, runtime_cwds = [], []
+
+        class MockBackend:
+            shared = True
+            process = SimpleNamespace(poll=lambda: None)
+
+            def start(self):
+                pass
+
+            def request(self, method, params, timeout=30):
+                if method == "thread/start":
+                    starts.append(dict(params))
+                    start_entered.set()
+                    if not release_start.wait(5):
+                        raise TimeoutError("thread/start path replacement barrier was not released")
+                    resolved = Path(params["cwd"]).resolve(strict=True)
+                    info = resolved.stat()
+                    runtime_cwds.append((resolved, (info.st_dev, info.st_ino)))
+                    return {"thread": {"id": "01901234-5678-7000-8000-000000000021",
+                                        "cwd": str(resolved), "turns": [],
+                                        "status": {"type": "idle"}}}
+                if method == "thread/name/set":
+                    return {"ok": True}
+                return {}
+
+        backend = MockBackend()
+        workspace = {"key": "local|test", "name": "TestWS", "path": project}
+        bridge = StandaloneBridge.__new__(StandaloneBridge)
+        bridge.workspaces = [workspace]
+        bridge.workspace_by_key = {workspace["key"]: workspace}
+        bridge.history = SimpleNamespace(managed_worktree_root=managed_root)
+        bridge.history_socket = None
+        bridge.runtime = backend
+        bridge.lock = threading.RLock()
+        bridge.registry_lock = threading.RLock()
+        bridge.records = {"creations": {}, "threads": {}}
+        bridge.live = {}
+        bridge.uploads = None
+        bridge.catalog_reader = None
+        bridge.save = lambda: None
+        bridge.history_home = None
+        bridge.store = SimpleNamespace(home=project)
+        bridge._validated_rollout_path = lambda _path, _home: None
+        bridge._start_queue = lambda _chat: None
+        request_id = str(uuid.uuid4())
+        results, errors = [], []
+
+        def create():
+            try:
+                results.append(bridge.create_chat(workspace["key"], "竞态会话", request_id, cwd=str(worktree)))
+            except Exception as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=create)
+        worker.start()
+        try:
+            self.assertTrue(start_entered.wait(5), "thread/start did not reach its barrier")
+            worktree.rename(moved)
+            if swap_kind == "symlink":
+                worktree.symlink_to(outside, target_is_directory=True)
+            else:
+                worktree.mkdir()
+        finally:
+            release_start.set()
+            worker.join(10)
+
+        self.assertFalse(worker.is_alive(), "create_chat remained blocked after thread/start returned")
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0]["cwd"], str(worktree))
+        self.assertEqual(len(runtime_cwds), 1)
+        resolved_runtime_cwd, runtime_identity = runtime_cwds[0]
+        expected_runtime_cwd = outside.resolve() if swap_kind == "symlink" else worktree.resolve()
+        self.assertEqual(resolved_runtime_cwd, expected_runtime_cwd)
+        self.assertNotEqual(runtime_identity, original_identity,
+                            "the fake runtime must observe the replacement directory identity")
+
+        # Restore the registered path before retrying the durable request ID.
+        if swap_kind == "symlink":
+            worktree.unlink()
+        else:
+            worktree.rename(managed_root / "replacement-worktree")
+        moved.rename(worktree)
+
+        self.assertEqual(
+            len(errors), 1,
+            f"create_chat published {results!r} after runtime resolved {resolved_runtime_cwd} "
+            f"with identity {runtime_identity}; authorized identity was {original_identity}",
+        )
+        self.assertIsInstance(errors[0], PermissionError)
+        self.assertEqual(bridge.live, {})
+        self.assertNotIn("01901234-5678-7000-8000-000000000021", bridge.records["threads"])
+        self.assertNotIn("id", bridge.records["creations"][request_id])
+        with self.assertRaisesRegex(ValueError, "上次创建结果未确认"):
+            bridge.create_chat(workspace["key"], "竞态会话", request_id, cwd=str(worktree))
+        self.assertEqual(len(starts), 1, "uncertain native creation must never be sent twice")
+
+    def test_create_chat_rejects_managed_directory_replaced_during_start(self):
+        self._assert_managed_worktree_swap_during_start_is_rejected("directory")
+
+    def test_create_chat_rejects_managed_worktree_symlink_escape_during_start(self):
+        self._assert_managed_worktree_swap_during_start_is_rejected("symlink")
+
+    def test_created_chat_refuses_send_after_managed_cwd_is_replaced(self):
+        project = self.ws_root / "project-send"
+        project.mkdir()
+        repo = project / "repo"
+        repo.mkdir()
+        managed_root = self.ws_root.parent / f"{self.ws_root.name}-managed-send"
+        managed_root.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "--quiet"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "fixture@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Fixture"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "--allow-empty", "-m", "fixture", "--quiet"], check=True)
+        worktree = managed_root / "managed-feature"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(worktree)], check=True)
+        outside = project / "outside"
+        outside.mkdir()
+        calls = []
+
+        class MockBackend:
+            shared = True
+            process = SimpleNamespace(poll=lambda: None)
+
+            def start(self):
+                pass
+
+            def request(self, method, params, timeout=30):
+                calls.append((method, params))
+                if method == "thread/start":
+                    return {"thread": {"id": "01901234-5678-7000-8000-000000000022",
+                                        "cwd": params["cwd"], "turns": [],
+                                        "status": {"type": "idle"}}}
+                if method == "thread/resume":
+                    return {"thread": {"id": params["threadId"], "cwd": str(worktree),
+                                        "turns": [], "status": {"type": "idle"}}}
+                return {"ok": True}
+
+        backend = MockBackend()
+        workspace = {"key": "local|test", "name": "TestWS", "path": project}
+        bridge = StandaloneBridge.__new__(StandaloneBridge)
+        bridge.workspaces = [workspace]
+        bridge.workspace_by_key = {workspace["key"]: workspace}
+        bridge.history = SimpleNamespace(managed_worktree_root=managed_root)
+        bridge.history_socket = None
+        bridge.runtime = backend
+        bridge.lock = threading.RLock()
+        bridge.registry_lock = threading.RLock()
+        bridge.records = {"creations": {}, "threads": {}}
+        bridge.live = {}
+        bridge.uploads = None
+        bridge.catalog_reader = None
+        bridge.save = lambda: None
+        bridge.history_home = None
+        bridge.store = SimpleNamespace(home=project)
+        bridge._validated_rollout_path = lambda _path, _home: None
+        bridge._start_queue = lambda _chat: None
+
+        session_id = "01901234-5678-7000-8000-000000000022"
+        bridge.create_chat(workspace["key"], "发送边界", str(uuid.uuid4()), cwd=str(worktree))
+        chat = bridge.live[session_id]
+        expected_identity = bridge.records["threads"][session_id]["cwdIdentity"]
+        worktree.rename(managed_root / "original-worktree")
+        worktree.symlink_to(outside, target_is_directory=True)
+        self.assertNotEqual((worktree.stat().st_dev, worktree.stat().st_ino),
+                            (expected_identity["cwd"]["device"], expected_identity["cwd"]["inode"]))
+        with self.assertRaisesRegex(PermissionError, "目录身份已变化"):
+            bridge.send(session_id, "必须拒绝", str(uuid.uuid4()))
+        self.assertIs(bridge.live[session_id], chat)
+        self.assertEqual([method for method, _ in calls], ["thread/start", "thread/name/set"])
 
     def test_create_chat_idempotency_checks_cwd_and_legacy_records(self):
         sub1 = self.ws_root / "ws-sub1"
@@ -254,6 +498,121 @@ class StandaloneWorkspaceTests(unittest.TestCase):
         self.assertEqual(h.outputs[0][0], 200)
         self.assertTrue(h.outputs[0][1].get("legacy"))
 
+
+    def test_create_chat_rejects_intermediate_symlink_and_archives_orphan_thread(self):
+        project = self.ws_root / "project-inter"
+        project.mkdir()
+        repo = project / "repo"
+        repo.mkdir()
+        managed_root = self.ws_root.parent / f"{self.ws_root.name}-managed-inter"
+        managed_root.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "--quiet"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "fixture@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Fixture"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "--allow-empty", "-m", "fixture", "--quiet"], check=True)
+        parent = managed_root / "team-a"
+        parent.mkdir()
+        worktree = parent / "managed-feature"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(worktree)], check=True)
+        outside = project / "outside"
+        outside.mkdir()
+        moved_parent = managed_root / "moved-team-a"
+        start_entered, release_start = threading.Event(), threading.Event()
+        calls = []
+
+        class MockBackend:
+            shared = True
+            process = SimpleNamespace(poll=lambda: None)
+            def start(self): pass
+            def request(self, method, params, timeout=30):
+                calls.append((method, dict(params)))
+                if method == "thread/start":
+                    start_entered.set()
+                    if not release_start.wait(5):
+                        raise TimeoutError("barrier timeout")
+                    return {"thread": {"id": "01901234-5678-7000-8000-000000000031",
+                                        "cwd": str(worktree), "turns": [], "status": {"type": "idle"}}}
+                return {"ok": True}
+
+        workspace = {"key": "local|test", "name": "TestWS", "path": project}
+        bridge = StandaloneBridge.__new__(StandaloneBridge)
+        bridge.workspaces = [workspace]
+        bridge.workspace_by_key = {workspace["key"]: workspace}
+        bridge.history = SimpleNamespace(managed_worktree_root=managed_root)
+        bridge.history_socket = None
+        bridge.runtime = MockBackend()
+        bridge.lock = threading.RLock()
+        bridge.registry_lock = threading.RLock()
+        bridge.records = {"creations": {}, "threads": {}}
+        bridge.live = {}
+        bridge.uploads = None
+        bridge.catalog_reader = None
+        bridge.save = lambda: None
+        bridge.history_home = None
+        bridge.store = SimpleNamespace(home=project)
+        bridge._validated_rollout_path = lambda _path, _home: None
+        bridge._start_queue = lambda _chat: None
+
+        errors = []
+        def run_create():
+            try:
+                bridge.create_chat(workspace["key"], "中间符号链接测试", str(uuid.uuid4()), cwd=str(worktree))
+            except Exception as err:
+                errors.append(err)
+
+        worker = threading.Thread(target=run_create)
+        worker.start()
+        try:
+            self.assertTrue(start_entered.wait(5))
+            parent.rename(moved_parent)
+            (outside / "managed-feature").mkdir()
+            parent.symlink_to(outside, target_is_directory=True)
+        finally:
+            release_start.set()
+            worker.join(10)
+
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], PermissionError)
+        self.assertEqual(bridge.live, {})
+        self.assertNotIn("01901234-5678-7000-8000-000000000031", bridge.records["threads"])
+        self.assertIn(("thread/archive", {"threadId": "01901234-5678-7000-8000-000000000031"}), calls)
+
+    def test_missing_cwd_identity_and_unregistered_codex_dir_rejected(self):
+        from bridge.clients.codex.standalone import Chat
+        project = self.ws_root / "project-missing-id"
+        project.mkdir()
+        codex_home = self.ws_root.parent / f"{self.ws_root.name}-codex-home"
+        unregistered = codex_home / "unregistered-dir"
+        unregistered.mkdir(parents=True)
+        managed_root = codex_home / "worktrees"
+        managed_root.mkdir()
+
+        workspace = {"key": "local|test", "name": "TestWS", "path": project}
+        bridge = StandaloneBridge.__new__(StandaloneBridge)
+        bridge.workspaces = [workspace]
+        bridge.workspace_by_key = {workspace["key"]: workspace}
+        bridge.history = SimpleNamespace(managed_worktree_root=managed_root)
+        bridge.history_socket = None
+        bridge.lock = threading.RLock()
+        bridge.registry_lock = threading.RLock()
+        bridge.records = {"creations": {}, "threads": {}}
+        bridge.live = {}
+
+        with self.assertRaises(PermissionError):
+            bridge.validate_cwd(str(unregistered))
+        with self.assertRaises(PermissionError):
+            bridge.worktree_info(str(unregistered))
+        with self.assertRaises(PermissionError):
+            bridge.create_chat(workspace["key"], "未授权目录", str(uuid.uuid4()), cwd=str(unregistered))
+
+        chat = object.__new__(Chat)
+        chat.id = "01901234-5678-7000-8000-000000000032"
+        chat.bridge = bridge
+        chat.shared = False
+        chat.cwd_identity = None
+        chat.state = {"cwd": str(unregistered)}
+        with self.assertRaises(PermissionError):
+            chat.require_current_shared_owner()
 
 if __name__ == "__main__":
     unittest.main()

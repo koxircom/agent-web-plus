@@ -10,7 +10,7 @@ import {fileURLToPath} from 'node:url';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const require=createRequire(import.meta.url),{chromium}=require('playwright');
-const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ask-dismiss-browser-'));
+const scratch=fs.mkdtempSync(path.join(root,'tmp','ask-dismiss-browser-'));
 const origin='http://127.0.0.1:31368',password=crypto.randomUUID();
 const sid='codex:01901234-5678-7000-8000-000000000001',id='codex-request:fixture:question';
 const model={provider:'codex',modelId:'gpt-6.1-sol',id:'gpt-6.1-sol'};
@@ -51,11 +51,11 @@ async function fixture(route){
 }
 try{
  await new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject);s.listen(31368,'127.0.0.1',()=>s.close(resolve));});
- child=spawn(process.execPath,[require.resolve('next/dist/bin/next'),'start','-H','127.0.0.1','-p','31368'],{cwd:root,env:{...process.env,PI_CODING_AGENT_DIR:scratch,PI_AGENT_DIR:scratch,PI_WEB_PASSWORD:password,NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
+ child=spawn(process.execPath,[require.resolve('next/dist/bin/next'),'start','-H','127.0.0.1','-p','31368'],{cwd:root,env:{...process.env,PI_CODING_AGENT_DIR:scratch,PI_AGENT_DIR:scratch,PI_WEB_PASSWORD:password,NEXT_TELEMETRY_DISABLED:'1',PI_WEB_MAINTENANCE_HOLD:'1',PI_WEB_LOCAL_CODEX_AUTOSTART:'0'},stdio:['ignore','pipe','pipe']});
  child.stdout.on('data',x=>log+=x);child.stderr.on('data',x=>log+=x);
  for(let i=0;i<80;i++){if(child.exitCode!==null)throw Error(log);try{if((await fetch(origin+'/login')).ok)break}catch{}await new Promise(r=>setTimeout(r,250));}
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined,args:['--no-sandbox']});
- for(const width of [1280,390]){
+ for(const width of [1440,768,390]){
   const context=await browser.newContext({viewport:{width,height:800},hasTouch:width===390,locale:'zh-CN',serviceWorkers:'block'});
   const token='v1.'+(Math.floor(Date.now()/1000)+3600)+'.'+crypto.randomBytes(16).toString('hex');
   await context.addCookies([{name:'pi_web_session',value:token+'.'+crypto.createHmac('sha256',password).update('pi-web-session:'+token).digest('hex'),url:origin}]);
@@ -63,21 +63,44 @@ try{
   active=true;allowDefer=true;answerPosts=0;dismissPosts=0;
   await page.goto(origin+'/?session='+encodeURIComponent(sid));
   const dialog=page.getByRole('dialog',{name:'隔离测试问题'});await dialog.waitFor({timeout:20000});
+  fs.mkdirSync(path.join(root,'..','qa'),{recursive:true});await page.screenshot({path:path.join(root,'..','qa','dialog-'+width+'.png'),fullPage:true});
   await dialog.getByRole('textbox',{name:'自定义回答'}).fill('保留的回答');await dialog.getByRole('button',{name:'发送',exact:true}).click();
   await page.getByText('结果待确认，未重复发送',{exact:true}).waitFor();
-  if(width===1280)await dialog.getByRole('button',{name:'关闭',exact:true}).click();
-  else await page.getByRole('button',{name:'关闭交互提示'}).click();
+  assert.equal(await page.getByRole('button',{name:'关闭交互提示'}).count(),0);
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
   await dialog.waitFor({state:'hidden'});
   assert.equal(answerPosts,1);assert.equal(dismissPosts,1);
   await page.reload();await page.locator('textarea').last().waitFor({timeout:20000});assert.equal(await dialog.count(),0);
   active=true;allowDefer=false;await page.reload();await dialog.waitFor({timeout:20000});
-  await page.getByRole('textbox',{name:'自定义回答'}).fill('需要保留的草稿');await page.getByRole('button',{name:'关闭交互提示'}).click();
-  await dialog.waitFor({state:'hidden'});await page.getByRole('button',{name:/查看已隐藏的请求/}).click();await dialog.waitFor();
-  assert.equal(await page.getByRole('textbox',{name:'自定义回答'}).inputValue(),'需要保留的草稿');assert.equal(dismissPosts,1);
+  await page.getByRole('textbox',{name:'自定义回答'}).fill('需要保留的草稿');
+  const handle=page.getByRole('button',{name:'调整交互弹窗高度，双击最小化'});
+  const box=await handle.boundingBox();
+  const content=page.locator('.pi-interaction-content');
+  const before=(await content.boundingBox()).height;
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2-90,{steps:8});await page.mouse.up();
+  assert.ok((await content.boundingBox()).height>before+20,'upward drag grows');
+  await page.waitForTimeout(450);
+  await handle.dblclick();await dialog.waitFor({state:'hidden'});
+  assert.equal(answerPosts,1);assert.equal(dismissPosts,1);
+  await page.getByRole('button',{name:'展开交互弹窗'}).click();await dialog.waitFor();
+  assert.equal(await page.getByRole('textbox',{name:'自定义回答'}).inputValue(),'需要保留的草稿');
+  assert.equal(await page.getByRole('button',{name:'暂时隐藏',exact:true}).count(),0);
+  await page.waitForTimeout(450);
+  if(width===390){
+    const b=await handle.boundingBox();
+    await page.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);await page.waitForTimeout(80);await page.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);
+    await dialog.waitFor({state:'hidden'});await page.getByRole('button',{name:'展开交互弹窗'}).tap();await dialog.waitFor();
+  }
+  await handle.focus();await page.keyboard.press('Enter');await dialog.waitFor({state:'hidden'});
+  await page.keyboard.press('Enter');await dialog.waitFor();
+  assert.equal(await page.getByRole('textbox',{name:'自定义回答'}).inputValue(),'需要保留的草稿');
+  assert.equal(answerPosts,1);assert.equal(dismissPosts,1);
+  await page.screenshot({path:path.join(root,'..','qa','drag-'+width+'.png'),fullPage:true});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await context.close();
  }
- assert.deepEqual(errors,[]);console.log(JSON.stringify({status:'passed',viewports:[1280,390],checks:['uncertain-close','no-repeat-answer','reload','hidden-draft','no-overflow']}));
+ assert.deepEqual(errors,[]);console.log(JSON.stringify({status:'passed',viewports:[1440,768,390],checks:['uncertain-close','no-repeat-answer','reload','resize','doubleclick','touch-doubletap','keyboard-toggle','minimized-draft','no-overflow']}));
 }catch(error){
  if(browser)for(const context of browser.contexts())for(const page of context.pages()){
   console.error('FIXTURE PAGE',await page.locator('body').innerText().catch(()=>''));

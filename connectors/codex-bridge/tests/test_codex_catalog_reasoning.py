@@ -25,6 +25,8 @@ class ApiCatalogReasoningTests(unittest.TestCase):
             calls.append((method, params, timeout))
             if method == 'config/read':
                 return {'config': self.config}
+            if method == 'account/read':
+                return {'account': {'type': 'chatgpt'}}
             if method == 'model/list':
                 if native_error:
                     raise native_error
@@ -69,12 +71,44 @@ class ApiCatalogReasoningTests(unittest.TestCase):
         self.assertEqual(rows['gpt-6-astra']['defaultReasoningEffort'], 'low')
         self.assertEqual([effort['reasoningEffort'] for effort in rows['gpt-6-astra']['supportedReasoningEfforts']],
                          ['low', 'high', 'ultra'])
-        self.assertNotIn('isDefault', rows['gpt-6-astra'])
+        self.assertTrue(rows['gpt-6-astra']['isDefault'])
         self.assertNotIn('supportedReasoningEfforts', rows['gpt-6-luna-alias'])
         self.assertNotIn('defaultReasoningEffort', rows['gpt-6-luna-alias'])
         self.assertNotIn('supportedReasoningEfforts', rows['gpt-image-2'])
         self.assertEqual([method for method, _, _ in calls], ['config/read', 'model/list'])
         self.assertEqual(calls[-1][2], 12)
+
+    def test_configured_model_survives_custom_catalog(self):
+        self.config['model'] = 'gpt-6-luna'
+        request, _ = self.request_for()
+        with patch('bridge.clients.codex.catalog.model_ids', return_value=['codex-auto-review', 'gpt-6-luna']):
+            value = self.catalog.read_models(request, '/workspace')
+        self.assertEqual(value['currentModel'], 'gpt-6-luna')
+
+    def test_profile_model_overrides_base_config(self):
+        self.config.update({'model': 'base-model', 'profile': 'chosen', 'profiles': {'chosen': {'model': 'profile-model'}}})
+        request, _ = self.request_for()
+        with patch('bridge.clients.codex.catalog.model_ids', return_value=['base-model', 'profile-model']):
+            value = self.catalog.read_models(request, '/workspace')
+        self.assertEqual(value['currentModel'], 'profile-model')
+
+    def test_configured_model_survives_native_catalog(self):
+        self.config = {'model': 'native-selected', 'model_reasoning_effort': 'medium'}
+        request, _ = self.request_for({'data': [{'model': 'native-selected'}], 'nextCursor': None})
+        value = self.catalog.read_models(request, '/workspace')
+        self.assertEqual(value['modelSource'], 'codex')
+        self.assertEqual(value['currentModel'], 'native-selected')
+
+    def test_native_default_is_retained_when_configured_model_is_not_in_api_catalog(self):
+        self.config['model'] = 'old-model'
+        request, _ = self.request_for({'data': [
+            {'model': 'gpt-6.1-sol', 'isDefault': True},
+            {'model': 'not-in-api', 'isDefault': True},
+        ], 'nextCursor': None})
+        with patch('bridge.clients.codex.catalog.model_ids', return_value=['codex-auto-review', 'gpt-6.1-sol']):
+            value = self.catalog.read_models(request, '/workspace')
+        self.assertEqual(value['currentModel'], 'old-model')
+        self.assertEqual([row['model'] for row in value['models'] if row.get('isDefault')], ['gpt-6.1-sol'])
 
     def test_native_catalog_failure_preserves_api_model_ids(self):
         for failure in (CatalogError('native catalog unavailable'), OSError('runtime pipe closed')):
@@ -98,7 +132,7 @@ class ApiCatalogReasoningTests(unittest.TestCase):
         with patch('bridge.clients.codex.catalog.model_ids', return_value=['gpt-image-2']):
             value = self.catalog.read_models(request, '/workspace')
 
-        self.assertEqual(value['models'], [{'model': 'gpt-image-2', 'displayName': 'gpt-image-2'}])
+        self.assertEqual(value['models'], [{'model': 'gpt-image-2', 'displayName': 'gpt-image-2', 'isDefault': True}])
 
 
 if __name__ == '__main__':

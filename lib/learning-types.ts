@@ -16,6 +16,7 @@ export interface LearningReview {
   updatedAt: string;
   error?: string;
   lessonCount?: number;
+  maintenanceCount?: number;
   sourceSessionId?: string;
   model?: string;
 }

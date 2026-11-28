@@ -18,8 +18,8 @@ function buildOptionalAssets(enhancementsDir = __dirname, { write = false } = {}
     manifest[id] = { path: `/pi-web-assets/${name}`, integrity: `sha256-${hash.toString("base64")}`, bytes: bytes.length };
   }
   const loader = fs.readFileSync(path.join(enhancementsDir, "lazy-assets.js"), "utf8");
-  if (loader.split("__PI_OPTIONAL_ASSET_MANIFEST__").length !== 2) throw new Error("可选组件资源清单占位符必须唯一");
-  const script = loader.replace("__PI_OPTIONAL_ASSET_MANIFEST__", JSON.stringify(manifest));
+  if (loader.split("__PI_OPTIONAL_ASSET_MANIFEST_PLACEHOLDER__").length !== 2) throw new Error("可选组件资源清单占位符必须唯一");
+  const script = loader.replace("__PI_OPTIONAL_ASSET_MANIFEST_PLACEHOLDER__", JSON.stringify(manifest));
   new vm.Script(script, { filename: "lazy-assets.js" });
   return { script, manifest };
 }

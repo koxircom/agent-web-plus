@@ -1,8 +1,8 @@
-# 1.2.0 原生整合说明
+# 独立版原生整合说明
 
 独立发行版的输入框、模型/思考菜单、设置导航、品牌、阅读位置和会话显示缓存由原生 React 组件及 hooks 所有。共享增强样式位于 `app/enhancements.css`，由 Next 构建并在首帧加载；不得重新注入 runtime style 或修改原生 DOM 方法以掩盖所有权冲突。统计增强优先读取现有原生会话数据，只有缺少回合起点时补足历史。独立可关闭附加功能仍由八个受控模块承载，Excel 与用量面板按使用入口加载。
 
-源码维护后执行正常 `npm run build`/`npm pack`，构建器确定性覆盖输出并验证所有权与资源指纹。旧的 patch/self-healing 工具仅用于历史上游兼容，不属于当前独立版升级入口；不要将下面历史注入方式用于 1.2.0。
+源码维护后执行正常 `npm run build`/`npm pack`，构建器确定性覆盖输出并验证所有权与资源指纹。旧的 patch/self-healing 工具仅用于历史上游兼容，不属于当前独立版升级入口；不要将历史注入方式用于当前独立版。
 
 ---
 
@@ -23,7 +23,7 @@
 3. **即时热生效与状态清理 (Instant Toggle & Safe Cleanup)**：
    插件关闭时立即自动清理已渲染的 DOM 元素与定时器；开启时即时计算与挂载，无需硬刷新。
 4. **持久化与防更新自愈 (LocalStorage Persistence & Self-Healing)**：
-   用户偏好保存在 `localStorage`。更新 Pi Web 版本后，执行自愈脚本 `patch-pi-web.js` 即可自动完成补丁重新注入，零痛点平滑升级。
+   用户偏好保存在 `localStorage`。独立版通过正常源码构建更新；旧页面兼容性按具体功能保留。
 
 ---
 
@@ -53,7 +53,7 @@
 ```text
 enhancements/
 ├── pi-web-enhancements.js         # 增强插件核心运行时脚本
-├── patch-pi-web.js                # 自动化构建补丁注入与自愈脚本
+├── patch-pi-web.js                # 历史兼容工具，不作为独立版部署入口
 ├── install-pi-web-queue-actions.cjs # 消息队列操作支持补丁
 ├── pi-usage-delete-patch.cjs      # 用量账本防误删与持久化补丁
 ├── pi-web-native-collapse-patch.js # 原生折叠增强逻辑
@@ -65,18 +65,9 @@ enhancements/
 
 ## 快速使用
 
-### 方式一：注入到已有 Pi Web 服务
-在部署或安装了 `@agegr/pi-web` 的环境中直接执行：
-```bash
-node enhancements/patch-pi-web.js
-```
-脚本将自动定位本地的 Pi Web 静态资源与构建输出，安全注入增强脚本与热加载器。
+### 独立版构建与部署
 
-### 方式二：静态资源直接引用
-若作为 Next.js 独立运行，`public/pi-web-enhancements.js` 已经置于公共目录，可通过 HTML Head 或 Script 标签直接加载：
-```html
-<script src="/pi-web-enhancements.js" defer></script>
-```
+在源码目录执行 `npm run build`，通过既有的版本、备份和部署流程更新服务。旧版注入和自愈脚本仅保留供历史兼容分析，不作为独立版的安装或升级入口。
 
 ---
 

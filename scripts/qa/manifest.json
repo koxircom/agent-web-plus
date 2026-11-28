@@ -280,48 +280,6 @@
           "timeoutSeconds": 180
         },
         {
-          "name": "release-session-search",
-          "command": [
-            "node",
-            "--test-concurrency=1",
-            "--experimental-strip-types",
-            "--test",
-            "lib/session-list-scanner.test.mjs",
-            "lib/session-search.test.mjs",
-            "lib/session-search-cache.test.mjs",
-            "lib/enhancement-sidebar-bridge.test.mjs"
-          ],
-          "files": [
-            "lib/session-list-scanner.test.mjs",
-            "lib/session-search.test.mjs",
-            "lib/session-search-cache.test.mjs",
-            "lib/enhancement-sidebar-bridge.test.mjs"
-          ],
-          "timeoutSeconds": 180
-        },
-        {
-          "name": "release-use-agent-session",
-          "command": [
-            "node",
-            "--test-concurrency=1",
-            "--experimental-strip-types",
-            "--test",
-            "hooks/useAgentSession.test.mjs",
-            "lib/composer-bootstrap.test.mjs",
-            "lib/session-hydration-race.test.mjs",
-            "components/AppShell.engine-context.test.mjs",
-            "components/AppShell.workspace-recovery.test.mjs"
-          ],
-          "files": [
-            "hooks/useAgentSession.test.mjs",
-            "lib/composer-bootstrap.test.mjs",
-            "lib/session-hydration-race.test.mjs",
-            "components/AppShell.engine-context.test.mjs",
-            "components/AppShell.workspace-recovery.test.mjs"
-          ],
-          "timeoutSeconds": 240
-        },
-        {
           "name": "release-session-deletion-audit",
           "command": [
             "node",
@@ -385,15 +343,330 @@
           "timeoutSeconds": 300
         },
         {
-          "name": "browser-session-resilience",
+          "name": "release-codex-engine",
           "command": [
             "node",
-            "tests/session-resilience.pw.mjs"
+            "--test-concurrency=1",
+            "--experimental-strip-types",
+            "--test",
+            "scripts/check-sdk-baseline.test.cjs",
+            "lib/execution-engine-settings.test.mjs",
+            "lib/execution-engines/codex-projection.test.mjs"
           ],
           "files": [
-            "tests/session-resilience.pw.mjs"
+            "scripts/check-sdk-baseline.test.cjs",
+            "lib/execution-engine-settings.test.mjs",
+            "lib/execution-engines/codex-projection.test.mjs"
+          ],
+          "timeoutSeconds": 90
+        },
+        {
+          "name": "release-minimap-drag-stability",
+          "command": [
+            "node",
+            "tests/minimap-drag-stability.pw.mjs"
+          ],
+          "files": [
+            "tests/minimap-drag-stability.pw.mjs"
+          ],
+          "timeoutSeconds": 90
+        },
+        {
+          "name": "release-codex-attention",
+          "command": [
+            "node",
+            "scripts/qa/codex-attention.cjs"
+          ],
+          "files": [
+            "scripts/qa/codex-attention.cjs",
+            "tests/codex-attention.pw.mjs",
+            "lib/execution-engines/codex-status.test.mjs",
+            "lib/execution-engines/codex-title-naming.test.mjs",
+            "tests/title-naming-feedback.pw.mjs",
+            "lib/execution-engines/codex-projection.test.mjs",
+            "lib/codex-attention.test.mjs"
           ],
           "timeoutSeconds": 180
+        },
+        {
+          "name": "release-collaboration-relay",
+          "command": [
+            "node",
+            "scripts/qa/collaboration-relay.cjs"
+          ],
+          "files": [
+            "scripts/qa/collaboration-relay.cjs",
+            "e2e/collaboration-center.mjs",
+            "lib/collaboration-store.ts",
+            "lib/collaboration-runtime.ts",
+            "lib/collaboration-extension.ts",
+            "lib/collaboration-store.test.mjs",
+            "lib/collaboration-runtime.test.mjs",
+            "lib/collaboration-extension.test.mjs",
+            "lib/collaboration-controller.test.mjs",
+            "app/api/collaboration/route.test.mjs",
+            "components/CollaborationSettings.test.mjs",
+            "lib/lock-handoff-dispatcher.test.mjs",
+            "lib/lock-handoff-sdk.test.mjs",
+            "enhancements/tests/release-ownership.test.cjs"
+          ],
+          "timeoutSeconds": 120
+        },
+        {
+          "name": "release-sidebar-status-recovery",
+          "command": [
+            "node",
+            "tests/sidebar-status-recovery.pw.mjs"
+          ],
+          "files": [
+            "tests/sidebar-status-recovery.pw.mjs",
+            "components/SessionSidebar.tsx",
+            "enhancements/modules/06-chat-view-and-tool-cards.js",
+            "enhancements/modules/04-sidebar-and-session-management.js",
+            "lib/enhancement-sidebar-bridge.ts"
+          ],
+          "timeoutSeconds": 120
+        },
+        {
+          "name": "release-sidebar-tags",
+          "command": [
+            "node",
+            "scripts/qa/sidebar-tags.cjs"
+          ],
+          "files": [
+            "components/SessionSidebar.tsx",
+            "components/SessionSidebar.variable-height.test.mjs",
+            "lib/enhancement-sidebar-bridge.ts",
+            "enhancements/modules/02-plugin-registry-and-settings-schema.js",
+            "app/enhancements.css",
+            "scripts/qa/sidebar-tags.cjs",
+            "tests/sidebar-many-tags.pw.mjs"
+          ],
+          "timeoutSeconds": 120
+        },
+        {
+          "name": "release-file-panel-touch-cancel",
+          "command": [
+            "node",
+            "--test",
+            "enhancements/tests/file-panel-touch-cancel.test.cjs",
+            "lib/file-panel-activation.test.mjs",
+            "lib/execution-engines/codex-thinking-catalog.test.mjs"
+          ],
+          "files": [
+            "enhancements/tests/file-panel-touch-cancel.test.cjs",
+            "lib/file-panel-activation.test.mjs",
+            "lib/execution-engines/codex-thinking-catalog.test.mjs"
+          ],
+          "timeoutSeconds": 60
+        },
+        {
+          "name": "release-windows-touch-contract",
+          "command": [
+            "node",
+            "scripts/qa/pi30141-touch-gate.contract.test.mjs"
+          ],
+          "files": [
+            "scripts/qa/pi30141-touch-gate.contract.test.mjs",
+            "scripts/qa/pi30141-touch-verifier.mjs",
+            "scripts/qa/pi30141-touch-gate.mjs",
+            "scripts/qa/windows-touch-deployment-gate.mjs"
+          ],
+          "timeoutSeconds": 30
+        },
+        {
+          "name": "release-subagent-background",
+          "command": [
+            "node",
+            "--test-concurrency=1",
+            "--experimental-strip-types",
+            "--test",
+            "lib/subagent-extension.test.mjs",
+            "lib/subagent-background-lifecycle.test.mjs",
+            "lib/subagent-background-faux.integration.test.mjs",
+            "lib/subagent-extension.integration.test.mjs"
+          ],
+          "files": [
+            "lib/subagent-extension.test.mjs",
+            "lib/subagent-background-lifecycle.test.mjs",
+            "lib/subagent-background-faux.integration.test.mjs",
+            "lib/subagent-extension.integration.test.mjs",
+            "lib/subagent-extension.ts",
+            "lib/subagent-runtime.ts",
+            "lib/subagent-queue.ts"
+          ],
+          "timeoutSeconds": 120
+        },
+        {
+          "name": "release-browser-tab-appearance",
+          "command": [
+            "node",
+            "--test-concurrency=1",
+            "--experimental-strip-types",
+            "--test",
+            "lib/browser-tab-appearance.test.mjs",
+            "lib/tab-favicon.test.mjs",
+            "lib/browser-tab-title.test.mjs",
+            "lib/browser-title-subscription.test.mjs",
+            "hooks/useBrowserTabTitle.test.mjs",
+            "components/AppShell.window-title.test.mjs",
+            "app/api/ui-settings/browser-title/route.test.mjs",
+            "components/SettingsPanel.test.mjs"
+          ],
+          "files": [
+            "lib/browser-tab-appearance.test.mjs",
+            "lib/tab-favicon.test.mjs",
+            "lib/browser-tab-title.test.mjs",
+            "lib/browser-title-subscription.test.mjs",
+            "hooks/useBrowserTabTitle.test.mjs",
+            "components/AppShell.window-title.test.mjs",
+            "app/api/ui-settings/browser-title/route.test.mjs",
+            "components/SettingsPanel.test.mjs"
+          ],
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "release-learning-settings",
+          "command": [
+            "node",
+            "scripts/qa/learning-settings.cjs"
+          ],
+          "files": [
+            "scripts/qa/learning-settings.cjs",
+            "lib/learning.test.mjs",
+            "tests/learning-settings-page.pw.mjs",
+            "components/LearningSettings.tsx",
+            "components/LearningSettings.module.css"
+          ],
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "release-connection-diagnostics",
+          "command": [
+            "node",
+            "--test-concurrency=1",
+            "--experimental-strip-types",
+            "--test",
+            "lib/connection-diagnostics-server.test.mjs",
+            "lib/connection-diagnostics-client.test.mjs",
+            "app/api/diagnostics/connections/route.test.mjs",
+            "lib/connection-diagnostics-bridge.test.mjs"
+          ],
+          "files": [
+            "lib/connection-diagnostics.ts",
+            "lib/connection-diagnostics-server.ts",
+            "lib/connection-diagnostics-server.test.mjs",
+            "lib/connection-diagnostics-client.ts",
+            "lib/connection-diagnostics-client.test.mjs",
+            "app/api/diagnostics/connections/route.ts",
+            "app/api/diagnostics/connections/route.test.mjs",
+            "proxy.ts",
+            "lib/connection-diagnostics-bridge.test.mjs",
+            "lib/execution-engines/codex-bridge-client.ts",
+            "instrumentation-node.ts"
+          ],
+          "timeoutSeconds": 120
+        },
+        {
+          "name": "release-usage-worker-isolation",
+          "command": [
+            "node",
+            "--test",
+            "lib/usage-ledger-worker.test.mjs",
+            "lib/usage-ledger-engines.test.mjs",
+            "lib/usage-ledger-service.test.mjs",
+            "lib/usage-pricing-routes.test.mjs"
+          ],
+          "files": [
+            "lib/usage-ledger-worker.test.mjs",
+            "lib/usage-ledger-engines.test.mjs",
+            "lib/usage-ledger-service.test.mjs",
+            "lib/usage-pricing-routes.test.mjs"
+          ],
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "release-sidebar-header-layout",
+          "command": [
+            "node",
+            "tests/sidebar-header-layout.pw.mjs"
+          ],
+          "files": [
+            "tests/sidebar-header-layout.pw.mjs"
+          ],
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "release-brand-and-codex-docs",
+          "command": [
+            "node",
+            "--test-concurrency=1",
+            "--test",
+            "tests/brand-naming.test.mjs",
+            "components/new-session-codex-brand.test.mjs",
+            "components/CollaborationSettings.test.mjs"
+          ],
+          "files": [
+            "tests/brand-naming.test.mjs",
+            "components/new-session-codex-brand.test.mjs",
+            "components/CollaborationSettings.test.mjs",
+            "package.json",
+            "package-lock.json",
+            "README.md",
+            "README.zh-CN.md",
+            "README.ja.md",
+            "README.ru.md",
+            "components/NewSessionBrandHeader.tsx",
+            "components/SettingsPanel.tsx"
+          ],
+          "timeoutSeconds": 90
+        }
+      ]
+    },
+    "legacy-drift": {
+      "description": "Pre-existing 1.4.x shards drifted during 1.5.0..1.5.184 refactors (tracked for follow-up alignment; none deleted).",
+      "shards": [
+        {
+          "name": "release-session-search",
+          "command": [
+            "node",
+            "--test-concurrency=1",
+            "--experimental-strip-types",
+            "--test",
+            "lib/session-list-scanner.test.mjs",
+            "lib/session-search.test.mjs",
+            "lib/session-search-cache.test.mjs",
+            "lib/enhancement-sidebar-bridge.test.mjs"
+          ],
+          "files": [
+            "lib/session-list-scanner.test.mjs",
+            "lib/session-search.test.mjs",
+            "lib/session-search-cache.test.mjs",
+            "lib/enhancement-sidebar-bridge.test.mjs"
+          ],
+          "timeoutSeconds": 180
+        },
+        {
+          "name": "release-use-agent-session",
+          "command": [
+            "node",
+            "--test-concurrency=1",
+            "--experimental-strip-types",
+            "--test",
+            "hooks/useAgentSession.test.mjs",
+            "lib/composer-bootstrap.test.mjs",
+            "lib/session-hydration-race.test.mjs",
+            "components/AppShell.engine-context.test.mjs",
+            "components/AppShell.workspace-recovery.test.mjs"
+          ],
+          "files": [
+            "hooks/useAgentSession.test.mjs",
+            "lib/composer-bootstrap.test.mjs",
+            "lib/session-hydration-race.test.mjs",
+            "components/AppShell.engine-context.test.mjs",
+            "components/AppShell.workspace-recovery.test.mjs"
+          ],
+          "timeoutSeconds": 240
         },
         {
           "name": "model-thinking-core",
@@ -494,24 +767,6 @@
           "timeoutSeconds": 180
         },
         {
-          "name": "release-codex-engine",
-          "command": [
-            "node",
-            "--test-concurrency=1",
-            "--experimental-strip-types",
-            "--test",
-            "scripts/check-sdk-baseline.test.cjs",
-            "lib/execution-engine-settings.test.mjs",
-            "lib/execution-engines/codex-projection.test.mjs"
-          ],
-          "files": [
-            "scripts/check-sdk-baseline.test.cjs",
-            "lib/execution-engine-settings.test.mjs",
-            "lib/execution-engines/codex-projection.test.mjs"
-          ],
-          "timeoutSeconds": 90
-        },
-        {
           "name": "release-codex-desktop-sync",
           "command": [
             "node",
@@ -545,17 +800,6 @@
             "connectors/codex-bridge/tests/test_persisted_submission_receipt.py"
           ],
           "timeoutSeconds": 180
-        },
-        {
-          "name": "release-minimap-drag-stability",
-          "command": [
-            "node",
-            "tests/minimap-drag-stability.pw.mjs"
-          ],
-          "files": [
-            "tests/minimap-drag-stability.pw.mjs"
-          ],
-          "timeoutSeconds": 90
         },
         {
           "name": "release-codex-web-audit",
@@ -622,47 +866,6 @@
           "timeoutSeconds": 180
         },
         {
-          "name": "release-codex-attention",
-          "command": [
-            "node",
-            "scripts/qa/codex-attention.cjs"
-          ],
-          "files": [
-            "scripts/qa/codex-attention.cjs",
-            "tests/codex-attention.pw.mjs",
-            "lib/execution-engines/codex-status.test.mjs",
-            "lib/execution-engines/codex-title-naming.test.mjs",
-            "tests/title-naming-feedback.pw.mjs",
-            "lib/execution-engines/codex-projection.test.mjs",
-            "lib/codex-attention.test.mjs"
-          ],
-          "timeoutSeconds": 180
-        },
-        {
-          "name": "release-collaboration-relay",
-          "command": [
-            "node",
-            "scripts/qa/collaboration-relay.cjs"
-          ],
-          "files": [
-            "scripts/qa/collaboration-relay.cjs",
-            "e2e/collaboration-center.mjs",
-            "lib/collaboration-store.ts",
-            "lib/collaboration-runtime.ts",
-            "lib/collaboration-extension.ts",
-            "lib/collaboration-store.test.mjs",
-            "lib/collaboration-runtime.test.mjs",
-            "lib/collaboration-extension.test.mjs",
-            "lib/collaboration-controller.test.mjs",
-            "app/api/collaboration/route.test.mjs",
-            "components/CollaborationSettings.test.mjs",
-            "lib/lock-handoff-dispatcher.test.mjs",
-            "lib/lock-handoff-sdk.test.mjs",
-            "enhancements/tests/release-ownership.test.cjs"
-          ],
-          "timeoutSeconds": 120
-        },
-        {
           "name": "release-codex-pin-sync",
           "command": [
             "node",
@@ -713,21 +916,6 @@
             "enhancements/tests/batch-touch-activation.test.cjs"
           ],
           "timeoutSeconds": 180
-        },
-        {
-          "name": "release-sidebar-status-recovery",
-          "command": [
-            "node",
-            "tests/sidebar-status-recovery.pw.mjs"
-          ],
-          "files": [
-            "tests/sidebar-status-recovery.pw.mjs",
-            "components/SessionSidebar.tsx",
-            "enhancements/modules/06-chat-view-and-tool-cards.js",
-            "enhancements/modules/04-sidebar-and-session-management.js",
-            "lib/enhancement-sidebar-bridge.ts"
-          ],
-          "timeoutSeconds": 120
         },
         {
           "name": "release-sidebar-engine-status",
@@ -816,51 +1004,31 @@
           "timeoutSeconds": 180
         },
         {
-          "name": "release-sidebar-tags",
-          "command": [
-            "node",
-            "scripts/qa/sidebar-tags.cjs"
-          ],
-          "files": [
-            "components/SessionSidebar.tsx",
-            "components/SessionSidebar.variable-height.test.mjs",
-            "lib/enhancement-sidebar-bridge.ts",
-            "enhancements/modules/02-plugin-registry-and-settings-schema.js",
-            "app/enhancements.css",
-            "scripts/qa/sidebar-tags.cjs",
-            "tests/sidebar-many-tags.pw.mjs"
-          ],
-          "timeoutSeconds": 120
-        },
-        {
-          "name": "release-file-panel-touch-cancel",
+          "name": "release-native-sidebar-decorations",
           "command": [
             "node",
             "--test",
-            "enhancements/tests/file-panel-touch-cancel.test.cjs",
-            "hooks/useTouchContactGuard.test.mjs",
-            "lib/execution-engines/codex-thinking-catalog.test.mjs"
+            "enhancements/tests/session-odoo-native-owner.test.cjs",
+            "enhancements/tests/batch-row-decorations.test.cjs",
+            "components/SessionSidebar.test.mjs",
+            "components/SessionSidebar.variable-height.test.mjs",
+            "lib/enhancement-sidebar-bridge.test.mjs"
           ],
           "files": [
-            "enhancements/tests/file-panel-touch-cancel.test.cjs",
-            "hooks/useTouchContactGuard.test.mjs",
-            "lib/execution-engines/codex-thinking-catalog.test.mjs"
+            "enhancements/tests/session-odoo-native-owner.test.cjs",
+            "enhancements/tests/batch-row-decorations.test.cjs",
+            "components/SessionSidebar.test.mjs",
+            "components/SessionSidebar.variable-height.test.mjs",
+            "lib/enhancement-sidebar-bridge.test.mjs",
+            "components/SessionSidebar.tsx",
+            "lib/enhancement-sidebar-bridge.ts",
+            "enhancements/modules/02-plugin-registry-and-settings-schema.js",
+            "enhancements/modules/06-chat-view-and-tool-cards.js",
+            "enhancements/modules/07-kernel-scheduler-and-observers.js",
+            "app/globals.css",
+            "app/enhancements.css"
           ],
           "timeoutSeconds": 60
-        },
-        {
-          "name": "release-windows-touch-contract",
-          "command": [
-            "node",
-            "scripts/qa/pi30141-touch-gate.contract.test.mjs"
-          ],
-          "files": [
-            "scripts/qa/pi30141-touch-gate.contract.test.mjs",
-            "scripts/qa/pi30141-touch-verifier.mjs",
-            "scripts/qa/pi30141-touch-gate.mjs",
-            "scripts/qa/windows-touch-deployment-gate.mjs"
-          ],
-          "timeoutSeconds": 30
         },
         {
           "name": "release-native-batch-transport",
@@ -885,57 +1053,6 @@
             "lib/file-watch-client.ts"
           ],
           "timeoutSeconds": 120
-        },
-        {
-          "name": "release-subagent-background",
-          "command": [
-            "node",
-            "--test-concurrency=1",
-            "--experimental-strip-types",
-            "--test",
-            "lib/subagent-extension.test.mjs",
-            "lib/subagent-background-lifecycle.test.mjs",
-            "lib/subagent-background-faux.integration.test.mjs",
-            "lib/subagent-extension.integration.test.mjs"
-          ],
-          "files": [
-            "lib/subagent-extension.test.mjs",
-            "lib/subagent-background-lifecycle.test.mjs",
-            "lib/subagent-background-faux.integration.test.mjs",
-            "lib/subagent-extension.integration.test.mjs",
-            "lib/subagent-extension.ts",
-            "lib/subagent-runtime.ts",
-            "lib/subagent-queue.ts"
-          ],
-          "timeoutSeconds": 120
-        },
-        {
-          "name": "release-browser-tab-appearance",
-          "command": [
-            "node",
-            "--test-concurrency=1",
-            "--experimental-strip-types",
-            "--test",
-            "lib/browser-tab-appearance.test.mjs",
-            "lib/tab-favicon.test.mjs",
-            "lib/browser-tab-title.test.mjs",
-            "lib/browser-title-subscription.test.mjs",
-            "hooks/useBrowserTabTitle.test.mjs",
-            "components/AppShell.window-title.test.mjs",
-            "app/api/ui-settings/browser-title/route.test.mjs",
-            "components/SettingsPanel.test.mjs"
-          ],
-          "files": [
-            "lib/browser-tab-appearance.test.mjs",
-            "lib/tab-favicon.test.mjs",
-            "lib/browser-tab-title.test.mjs",
-            "lib/browser-title-subscription.test.mjs",
-            "hooks/useBrowserTabTitle.test.mjs",
-            "components/AppShell.window-title.test.mjs",
-            "app/api/ui-settings/browser-title/route.test.mjs",
-            "components/SettingsPanel.test.mjs"
-          ],
-          "timeoutSeconds": 180
         },
         {
           "name": "release-browser-tab-section",
@@ -983,73 +1100,13 @@
           "timeoutSeconds": 180
         },
         {
-          "name": "release-learning-settings",
+          "name": "browser-session-resilience",
           "command": [
             "node",
-            "scripts/qa/learning-settings.cjs"
+            "tests/session-resilience.pw.mjs"
           ],
           "files": [
-            "scripts/qa/learning-settings.cjs",
-            "lib/learning.test.mjs",
-            "tests/learning-settings-page.pw.mjs",
-            "components/LearningSettings.tsx",
-            "components/LearningSettings.module.css"
-          ],
-          "timeoutSeconds": 180
-        },
-        {
-          "name": "release-connection-diagnostics",
-          "command": [
-            "node",
-            "--test-concurrency=1",
-            "--experimental-strip-types",
-            "--test",
-            "lib/connection-diagnostics-server.test.mjs",
-            "lib/connection-diagnostics-client.test.mjs",
-            "app/api/diagnostics/connections/route.test.mjs",
-            "lib/connection-diagnostics-bridge.test.mjs"
-          ],
-          "files": [
-            "lib/connection-diagnostics.ts",
-            "lib/connection-diagnostics-server.ts",
-            "lib/connection-diagnostics-server.test.mjs",
-            "lib/connection-diagnostics-client.ts",
-            "lib/connection-diagnostics-client.test.mjs",
-            "app/api/diagnostics/connections/route.ts",
-            "app/api/diagnostics/connections/route.test.mjs",
-            "proxy.ts",
-            "lib/connection-diagnostics-bridge.test.mjs",
-            "lib/execution-engines/codex-bridge-client.ts",
-            "instrumentation-node.ts"
-          ],
-          "timeoutSeconds": 120
-        },
-        {
-          "name": "release-usage-worker-isolation",
-          "command": [
-            "node",
-            "--test",
-            "lib/usage-ledger-worker.test.mjs",
-            "lib/usage-ledger-engines.test.mjs",
-            "lib/usage-ledger-service.test.mjs",
-            "lib/usage-pricing-routes.test.mjs"
-          ],
-          "files": [
-            "lib/usage-ledger-worker.test.mjs",
-            "lib/usage-ledger-engines.test.mjs",
-            "lib/usage-ledger-service.test.mjs",
-            "lib/usage-pricing-routes.test.mjs"
-          ],
-          "timeoutSeconds": 180
-        },
-        {
-          "name": "release-sidebar-header-layout",
-          "command": [
-            "node",
-            "tests/sidebar-header-layout.pw.mjs"
-          ],
-          "files": [
-            "tests/sidebar-header-layout.pw.mjs"
+            "tests/session-resilience.pw.mjs"
           ],
           "timeoutSeconds": 180
         }

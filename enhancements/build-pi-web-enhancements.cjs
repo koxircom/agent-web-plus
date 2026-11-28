@@ -136,8 +136,9 @@ function validateOwnershipGate() {
     if (module03.includes(token)) throw new Error("会话显示必须由原生缓存拥有：" + token);
   }
   const module08 = fs.readFileSync(path.join(MODULES_DIR, "08-settings-panels-and-lifecycle.js"), "utf8");
-  if (!module08.includes("const state = getPiAgentUpdateState();")) {
-    throw new Error("设置版本卡片必须读取现有版本状态，不能使用独立的旧版默认值");
+  const maintenanceNative = fs.readFileSync(path.join(__dirname, "..", "components/settings/GeneralMaintenanceSection.tsx"), "utf8");
+  if (!maintenanceNative.includes("__PI_AGENT_UPDATE_STATE__") || maintenanceNative.includes("\"0.99.1\"")) {
+    throw new Error("原生设置版本卡片必须读取现有版本状态，不能使用独立的旧版默认值");
   }
   const module01 = fs.readFileSync(path.join(MODULES_DIR, "01-bootstrap-and-core-state.js"), "utf8");
   const layout = fs.readFileSync(path.join(__dirname, "..", "app/layout.tsx"), "utf8");
@@ -165,7 +166,14 @@ function validateOwnershipGate() {
   }
 }
 
+function validateOptionalLoaderOwnership(code) {
+  if (/\b__PI_ENH_LOAD_OPTIONAL__\s*=(?!=)/.test(code)) {
+    throw new Error("可选组件加载器只能由构建生成，原始模块不可重复定义");
+  }
+}
+
 function buildPublicBundle(bundleBuffer, writeAssets = false) {
+  validateOptionalLoaderOwnership(bundleBuffer.toString("utf8"));
   // One geometry source for React chips, menu icons, and the legacy SVG asset.
   const modeIcons = require("../lib/composer-mode-icons.json");
   const iconPaths = (mode) => modeIcons[mode].map(d => `<path d="${d}" />`).join("");
@@ -546,16 +554,10 @@ function main() {
   if (args.has("--verify")) {
     runVerify();
   }
-  if (args.has("--deploy")) {
-    const patchScript = path.join(path.dirname(PRIMARY_BUNDLE_PATH), "patch-pi-web.js");
-    if (fs.existsSync(patchScript)) {
-      require(patchScript).run({ staticOnly: true, skipBuilderSync: true });
-      console.log("[build-pi-web-enhancements] Static deployment complete.");
-    }
-  }
 }
 
 module.exports = {
+  validateOptionalLoaderOwnership,
   runBuild,
   runSplit,
   runVerify,

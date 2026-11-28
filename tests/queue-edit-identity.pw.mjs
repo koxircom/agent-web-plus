@@ -108,7 +108,7 @@ try{
   const boxes=await page.locator('.pi-enh-queue-row').evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return {y:r.y,bottom:r.bottom}}));
   for(let i=1;i<boxes.length;i++)assert(boxes[i].y>=boxes[i-1].bottom,'adjacent queue rows overlap');
   assert.equal(await page.getByText('正在同步队列',{exact:true}).count(),0);
-  await page.waitForFunction(sid=>new Promise(resolve=>{const r=indexedDB.open('pi-web-prompt-submissions-v1',1);r.onsuccess=()=>{const db=r.result;if(!db.objectStoreNames.contains('submissions')){db.close();return resolve(false)}const q=db.transaction('submissions').objectStore('submissions').getAll();q.onsuccess=()=>{const found=q.result.filter(x=>x.sessionId===sid&&x.status==='accepted').length;db.close();resolve(found===3)};q.onerror=()=>{db.close();resolve(false)}};r.onerror=()=>resolve(false)}),a.sid);
+  await page.waitForFunction(sid=>new Promise(resolve=>{const r=indexedDB.open('pi-web-prompt-submissions-v1',2);r.onsuccess=()=>{const db=r.result;if(!db.objectStoreNames.contains('submissions')){db.close();return resolve(false)}const q=db.transaction('submissions').objectStore('submissions').getAll();q.onsuccess=()=>{const found=q.result.filter(x=>x.sessionId===sid&&x.status==='accepted').length;db.close();resolve(found===3)};q.onerror=()=>{db.close();resolve(false)}};r.onerror=()=>resolve(false)}),a.sid);
   await page.screenshot({path:output+`/queue-${engine}-${width}-before.png`,animations:'disabled'});
   await page.locator('textarea').last().fill('已有草稿内容');a.dropAck=true;const reads=a.reads;
   await clickEdit(page,rows[0].text);assert(a.actions.includes('recall_queued_message'),'must execute actual queue action, never call restore directly');

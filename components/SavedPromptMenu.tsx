@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { needsPromptRecovery, type PendingPromptSubmission } from "@/lib/prompt-submissions";
+import { isBase64ImageWithinLimits } from "@/lib/image-attachments";
 
 const buttonStyle: CSSProperties = {
   display: "inline-flex", alignItems: "center", justifyContent: "center",
@@ -11,16 +12,22 @@ const buttonStyle: CSSProperties = {
   border: 0, borderRadius: 8, background: "transparent", color: "var(--text-muted)", cursor: "pointer",
 };
 
-function SavedPrompt({ submission, onConfirm }: {
+function SavedPrompt({ submission, currentSessionId, onConfirm }: {
   submission: PendingPromptSubmission;
+  currentSessionId?: string;
   onConfirm: (submission: PendingPromptSubmission) => Promise<void>;
 }) {
   const { t } = useI18n();
   const [checking, setChecking] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const isCurrentSession = submission.sessionId === currentSessionId;
   return (
-    <article data-pi-saved-prompt={submission.requestId} style={{ padding: "12px 0", borderTop: "1px solid var(--border)" }}>
+    <article data-pi-saved-prompt={submission.requestId} data-pi-saved-prompt-session-id={submission.sessionId} style={{ padding: "12px 0", borderTop: "1px solid var(--border)" }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <span>{t(submission.status === "recalled" ? "chat.recalledTitle" : submission.status === "unconfirmed" ? "chat.pendingSaveFailedTitle" : "chat.pendingTitle")}</span>
+        <span>{submission.terminalObserved ? "已观察到终态，原文仍待核对" : submission.status === "staged" ? "已备份，尚未发送" : t(submission.status === "recalled" ? "chat.recalledTitle" : submission.status === "unconfirmed" ? "chat.pendingSaveFailedTitle" : "chat.pendingTitle")}</span>
+        <span data-pi-saved-prompt-session={isCurrentSession ? "current" : "other"} title={submission.sessionId} style={{ minWidth: 0, overflowWrap: "anywhere", color: "var(--text-muted)" }}>
+          {isCurrentSession ? "当前会话" : `其他会话 · ${submission.sessionId}`}
+        </span>
         <button type="button" disabled={checking} className="rounded-md border border-border px-2 py-1 text-text-muted hover:bg-bg-hover disabled:opacity-50"
           onClick={async () => {
             if (checking) return;
@@ -28,13 +35,26 @@ function SavedPrompt({ submission, onConfirm }: {
             try { await onConfirm(submission); }
             finally { setChecking(false); }
           }}>
-          {t(checking ? "chat.pendingChecking" : submission.status === "recalled" ? (submission.recallRestored ? "chat.recalledConfirm" : "chat.recalledRestore") : "chat.pendingCheck")}
+          {checking ? "正在核对…" : isCurrentSession
+            ? submission.status === "staged" ? "恢复未发送消息" : t(submission.status === "recalled" ? (submission.recallRestored ? "chat.recalledConfirm" : "chat.recalledRestore") : "chat.pendingCheck")
+            : "核对状态"}
         </button>
       </div>
-      <details style={{ marginTop: 8 }}>
+      {!isCurrentSession && <p style={{ margin: "8px 0 0", color: "var(--text-muted)", overflowWrap: "anywhere" }}>这是其他会话的消息。核对不会重新发送；如确认未发送，请切回该会话后恢复。</p>}
+      <details open={showOriginal} style={{ marginTop: 8 }} onToggle={(event) => setShowOriginal(event.currentTarget.open)}>
         <summary style={{ cursor: "pointer", color: "var(--text-muted)" }}>原文</summary>
         <div style={{ marginTop: 8, whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>{submission.message}</div>
         {!!submission.images?.length && <p>{t("chat.pendingImages", { count: submission.images.length })}</p>}
+        {!!submission.composerRecovery?.files.length && <div style={{ marginTop: 8 }}>
+          <p>文件记录（仅名称和状态，无法由此确认文件本体已保存）：</p>
+          <ul>{submission.composerRecovery.files.map(file => <li key={file.id} style={{ overflowWrap: "anywhere" }}>{file.name} · {file.status}</li>)}</ul>
+        </div>}
+        {submission.composerRecoveryMemoryOnly && <p>部分附件资料仅在发送前的页面内存中，刷新后无法从此副本恢复。</p>}
+        {showOriginal && submission.images?.map((image, index) => {
+          if (!isBase64ImageWithinLimits(image)) return null;
+          const extension = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" } as Record<string, string>)[image.mimeType.toLowerCase()] ?? "bin";
+          return <a key={index} download={`保留图片-${index + 1}.${extension}`} href={`data:application/octet-stream;base64,${image.data}`} style={{ display: "inline-block", marginRight: 12 }}>下载图片 {index + 1}</a>;
+        })}
       </details>
     </article>
   );
@@ -42,8 +62,9 @@ function SavedPrompt({ submission, onConfirm }: {
 
 /** Receipts own delivery, not presentation. Backups never mount a chat alert or
  * replay a prompt. The original is available only after opening this menu. */
-export function SavedPromptMenu({ submissions, onConfirm }: {
+export function SavedPromptMenu({ submissions, currentSessionId, onConfirm }: {
   submissions: PendingPromptSubmission[];
+  currentSessionId?: string;
   onConfirm: (submission: PendingPromptSubmission) => Promise<void>;
 }) {
   const rows = submissions.filter(needsPromptRecovery);
@@ -97,7 +118,7 @@ export function SavedPromptMenu({ submissions, onConfirm }: {
             <span>已保留消息</span>
             <button ref={closeRef} type="button" aria-label="关闭已保留消息" style={buttonStyle} onClick={() => close(true)}>×</button>
           </div>
-          {rows.map(row => <SavedPrompt key={row.requestId} submission={row} onConfirm={onConfirm} />)}
+          {rows.map(row => <SavedPrompt key={`${row.sessionId}:${row.requestId}`} submission={row} currentSessionId={currentSessionId} onConfirm={onConfirm} />)}
         </div>, document.body,
       )}
     </>

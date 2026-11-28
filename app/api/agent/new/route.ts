@@ -8,7 +8,7 @@ import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
-import { getPromptReceipt, runPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
+import { getPromptReceipt, isPromptCoordinationUncertain, runPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -30,10 +30,16 @@ export async function POST(req: Request) {
   let createdSessionId: string | undefined;
   try {
     const body = await req.json() as { cwd?: string; [key: string]: unknown };
-    const { cwd, engine: requestedEngine, ...command } = body;
-    const engine = resolveExecutionEngine(requestedEngine, (await readExecutionEngineSettings()).defaultEngine);
+    const { cwd, engine: requestedEngine, connectionId, ...command } = body;
+    if (command.type === "get_queue_handoff_candidates" || command.type === "recall_queued_for_handoff") {
+      return NextResponse.json({ error: "Internal handoff command requires a coordinator" }, { status: 403 });
+    }
+    if (connectionId !== undefined && (typeof connectionId !== "string" || !connectionId.trim() || requestedEngine === "pi")) {
+      return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
+    }
+    const engine = resolveExecutionEngine(connectionId ? "codex" : requestedEngine, (await readExecutionEngineSettings()).defaultEngine);
     if (engine === "codex") {
-      return Response.json(await (await import("@/lib/execution-engines/codex-engine")).createCodexSession(String(cwd || ""), command));
+      return Response.json(await (await import("@/lib/execution-engines/codex-engine")).createCodexSession(String(cwd || ""), command, connectionId as string | undefined));
     }
     commandType = typeof command.type === "string" ? command.type : undefined;
     if (commandType === "prompt") {
@@ -123,12 +129,12 @@ export async function POST(req: Request) {
     if (error instanceof CodexBridgeError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status });
     if (error instanceof RangeError) return NextResponse.json({ error: error.message, code: "engine_invalid" }, { status: 400 });
     const receipt = createdSessionId && promptRequestId ? getPromptReceipt(createdSessionId, promptRequestId) : null;
-    const uncertain = receipt && !["unknown", "rejected"].includes(receipt.status);
+    const uncertain = isPromptCoordinationUncertain(error) || Boolean(receipt && !["unknown", "rejected"].includes(receipt.status));
     return NextResponse.json({
       error: error instanceof Error ? error.message : String(error),
       ...(createdSessionId && promptRequestId ? { sessionId: createdSessionId, requestId: promptRequestId } : {}),
       ...(commandType === "prompt" && !promptAccepted
-        ? { code: uncertain ? "prompt_uncertain" : "prompt_rejected", accepted: Boolean(uncertain) }
+        ? { code: uncertain ? "prompt_uncertain" : "prompt_rejected", ...(uncertain ? {} : { accepted: false }) }
         : {}),
     }, { status: 500 });
   }

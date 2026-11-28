@@ -21,6 +21,7 @@ writeFileSync(
 );
 
 const originalFetch = globalThis.fetch;
+const uploadedFixtures = [];
 globalThis.fetch = async (url, _options = {}) => {
   const parsed = new URL(url);
   if (parsed.pathname === "/api/login") {
@@ -33,6 +34,23 @@ globalThis.fetch = async (url, _options = {}) => {
     return Response.json({
       projects: [{ key: "fixture", cwd: "/configured/workspace", name: "隔离工作区" }],
     });
+  }
+  const fixtureThread = "01901234-5678-7000-8000-000000000001";
+  if (parsed.pathname === `/api/sessions/${fixtureThread}`) {
+    return Response.json({ id: fixtureThread, cwd: "/managed/fixture" });
+  }
+  if (parsed.pathname === `/api/sessions/${fixtureThread}/workspace`) {
+    return Response.json({ entries: [{ name: "fixture.txt", kind: "file", size: 7, modified: 1770000000 }] });
+  }
+  if (parsed.pathname === `/api/sessions/${fixtureThread}/workspace/info`) {
+    return Response.json({ kind: "file", size: 7 });
+  }
+  if (parsed.pathname === `/api/sessions/${fixtureThread}/workspace/download`) {
+    return new Response("fixture");
+  }
+  if (parsed.pathname === `/api/sessions/${fixtureThread}/workspace/upload`) {
+    uploadedFixtures.push({ path: parsed.searchParams.get("path"), bytes: Buffer.from(_options.body).toString() });
+    return Response.json({ existing: false });
   }
   if (parsed.pathname === "/api/projects/workspace") {
     const op = parsed.searchParams.get("operation");
@@ -72,6 +90,31 @@ const { GET: filesGET, POST: filesPOST } = await jiti.import(join(sourceRoot, "a
 const { GET: fileIndexGET } = await jiti.import("../app/api/file-index/route.ts");
 const { GET: gitStatusGET } = await jiti.import("../app/api/git/status/route.ts");
 const { GET: gitDiffGET } = await jiti.import("../app/api/git/diff/route.ts");
+
+test("managed worktree files use the authorized session root", async () => {
+  const sessionId = "codex:01901234-5678-7000-8000-000000000001";
+  const query = new URLSearchParams({ type: "list", engine: "codex", sessionId });
+  const list = await filesGET(new NextRequest(`http://localhost/api/files/managed/fixture?${query}`),
+    { params: Promise.resolve({ path: ["managed", "fixture"] }) });
+  assert.equal(list.status, 200, await list.clone().text());
+  assert.equal((await list.json()).entries[0].name, "fixture.txt");
+  query.set("type", "download");
+  const download = await filesGET(new NextRequest(`http://localhost/api/files/managed/fixture/fixture.txt?${query}`),
+    { params: Promise.resolve({ path: ["managed", "fixture", "fixture.txt"] }) });
+  assert.equal(download.status, 200, await download.clone().text());
+  assert.equal(await download.text(), "fixture");
+  const outside = await filesGET(new NextRequest(`http://localhost/api/files/managed/other?${query}`),
+    { params: Promise.resolve({ path: ["managed", "other"] }) });
+  assert.equal(outside.status, 404);
+  const form = new FormData();
+  form.append("files", new File(["upload-fixture"], "upload.txt", { type: "text/plain" }));
+  query.set("type", "upload");
+  const upload = await filesPOST(new NextRequest(`http://localhost/api/files/managed/fixture?${query}`, {
+    method: "POST", headers: { Origin: "http://localhost", Host: "localhost" }, body: form,
+  }), { params: Promise.resolve({ path: ["managed", "fixture"] }) });
+  assert.equal(upload.status, 200, await upload.clone().text());
+  assert.deepEqual(uploadedFixtures, [{ path: "upload.txt", bytes: "upload-fixture" }]);
+});
 
 test("反例1: defaultPi + sessionless engineCodex: 显式访问Codex工作区，不走Pi鉴权并返回Codex原生特有条目", async () => {
   const result = await shouldUseCodexWorkspace(null, "codex");
@@ -126,7 +169,7 @@ test("反例3: 真实session优先: sessionId严格覆盖显式engine", async ()
   // sessionId 为真实 pi session，即使传入 engine=codex 也必须解析为 pi
   assert.equal(await shouldUseCodexWorkspace("pi-sess-1", "codex"), false);
   // sessionId 为真实 codex session，即使传入 engine=pi 也必须解析为 codex
-  assert.equal(await shouldUseCodexWorkspace("codex:sess-1", "pi"), true);
+  assert.equal(await shouldUseCodexWorkspace("codex:01901234-5678-7000-8000-000000000001", "pi"), true);
 });
 
 test("反例4: 非法engine应在所有文件相关API中严格返回400，不fallback更不改读NAS", async () => {

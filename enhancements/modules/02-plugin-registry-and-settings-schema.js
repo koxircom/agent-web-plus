@@ -8,15 +8,20 @@
       desc: "消除停止与中断指令被后台 SSE 连接准备阻塞的延迟，直通发送 abort 请求，并提供正在停止即时反馈与网络去重。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
+    },
+    {
+      id: "user-message-reconcile",
+      name: "用户消息状态对齐与大图去重",
+      desc: "智能对齐发送含大图消息时的乐观状态与服务端 SSE 消息，消除重复追加气泡，修复 React 状态并杜绝旧轮误匹配。",
+      category: "交互增强",
+      defaultEnabled: true,
     },
     {
       id: "general-settings-dashboard",
       name: "常规设置双列布局与服务重启",
-      desc: "将设置弹窗“常规”面板优化为现代双列卡片仪表盘布局，消除右侧大片空白，并在页面维护模块增加一键重启 Agent Web Plus 服务功能。",
+      desc: "将设置弹窗“常规”面板优化为现代双列卡片仪表盘布局，消除右侧大片空白，并在页面维护模块增加一键重启 Pi Web 服务功能。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "model-generation-speed",
@@ -24,7 +29,6 @@
       desc: "模型运行时实时显示供应商输出 Token/s，单步结束后保留平均速度，并在会话数据落盘后锁定精确值。", 
       category: "运行监控",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "turn-duration",
@@ -32,7 +36,6 @@
       desc: "任务完成后在消息底部显示精确的总耗时徽章（如 ⏱️ 3分29秒），鼠标悬浮或手机点击可查看排队、模型生成与工具调用的耗时拆解。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "turn-number-indicator",
@@ -40,7 +43,6 @@
       desc: "在每一轮用户消息下面的时间左边显示轮次序号（如 #1、#2），直观掌握对话轮次与上下文深度。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "task-tool-auto-collapse",
@@ -48,7 +50,6 @@
       desc: "任务处理、等待模型及工具调用期间保持全部过程展开；仅任务完成后自动折叠本轮过程（bash、wiki 等）。最终答复保持可见，工具卡片仍可按需手动展开。", 
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "tool-card-layout-stability",
@@ -56,15 +57,13 @@
       desc: "限制所有会话中工具调用卡片在聊天列内伸缩与截断长路径，并在移动端与桌面端保持工具卡片及思考胶囊 100% 全宽撑满与文字左对齐，根除居中悬挂或向右阶梯式偏移。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "subagent-dispatch-cards",
       name: "子代理调度原生折叠卡片",
-      desc: "隐藏旧式“调度子代理”正文播报，并在 Agent Web Plus 原生 subagent 折叠卡片中补充无图标模型名；保留原生耗时、展开箭头和交互。",
+      desc: "隐藏旧式“调度子代理”正文播报，并在 Pi Web 原生 subagent 折叠卡片中补充无图标模型名；保留原生耗时、展开箭头和交互。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "subagent-model-override",
@@ -79,7 +78,6 @@
       desc: "自动加载早期记录并保留阅读位置；打开已完成会话后若已在底部，后续正文、图片与缓存校验加载期间持续贴底，主动上滚立即停止；支持手机阻尼下拉、慢响应和超时重试提示。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-scroll-restore",
@@ -95,7 +93,6 @@
       desc: "采用现代浏览器硬件级 content-visibility 视口虚拟化技术：自动跳过视口外历史消息的排版与代码高亮，将数百轮长会话的首次渲染与切换耗时降低90%以上，彻底根除CPU主线程卡顿。",
       category: "性能优化",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "compaction-auto-collapse",
@@ -117,7 +114,6 @@
       desc: "任务运行中在会话内显示执行时长；标签页标题由统一状态管理，避免计时前缀闪烁。", 
       category: "运行监控",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "model-scope-warning",
@@ -139,7 +135,6 @@
       desc: "双击设置弹窗的任意选项卡，可快速将其添加到侧边栏左下角的快捷入口；再次双击可取消。",
       category: "快捷操作",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "context-menu",
@@ -147,7 +142,6 @@
       desc: "在左侧侧边栏会话列表上右键单击，弹出快捷菜单：复制会话 ID、文件路径、跨 Agent 接力提示词与工作目录。",
       category: "快捷操作",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "thinking-persistence",
@@ -169,15 +163,13 @@
       desc: "恢复并美化右侧对话内容的原生垂直滚动条，方便直观拖拽滑块与快速定位长会话。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "native-message-font",
       name: "助手正文原生字号",
-      desc: "将助手 Markdown 正文恢复为 Agent Web Plus 原生 14px 排版；不改变消息底部的时间、Token 消耗和费用显示。",
+      desc: "将助手 Markdown 正文恢复为 Pi Web 原生 14px 排版；不改变消息底部的时间、Token 消耗和费用显示。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "turn-usage-total",
@@ -185,7 +177,6 @@
       desc: "自动按回合（Turn）累加该轮任务中所有工具调用与模型交互产生的真实 Token 及总费用，纠正原生界面仅显示单步零头的缺陷，并支持鼠标悬浮查看明细对比。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "minimap-full-nav",
@@ -193,7 +184,6 @@
       desc: "显示完整历史总轮数与绝对序号；支持按需向上加载更早历史、屏幕边缘点按/纵向拖拽快切及触屏右滑关闭；拖拽松手按最终触点落定，重新点击当前选中方块可收起导航。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "esc-guard",
@@ -215,7 +205,6 @@
       desc: "清空主输入框中冗长繁杂的占位提示词（如‘输入 / 使用命令，输入 @ 查找文件’），去除折行干扰，优化中文字体呈现，保持输入框纯净极简。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "ask-user-web-native",
@@ -223,15 +212,13 @@
       desc: "原生稳定问答卡片：先选择、再确认，选项说明直接可读，背景与补充意见按需展开；关闭后使用终端兼容视图。", 
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "project-status-indicator",
       name: "跨项目会话状态提示",
-      desc: "精简标签页标题，移除冗余 Agent Web Plus 标识与跳动的计时秒数。运行中以蓝色小球 🔵 纯净指示，需要确认 🟠、错误 🔴、已完成 🟢 显示状态文字与对应颜色小球；多标签页一目了然。", 
+      desc: "精简标签页标题，移除冗余 Pi Web 标识与跳动的计时秒数。运行中以蓝色小球 🔵 纯净指示，需要确认 🟠、错误 🔴、已完成 🟢 显示状态文字与对应颜色小球；多标签页一目了然。", 
       category: "运行监控",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-attention-sound",
@@ -253,8 +240,6 @@
       desc: "仅用于预览四题批量问答的自动下一题、上一题、复杂选项说明与汇总提交；不会向 Agent 提交任何答案。",
       category: "交互增强",
       defaultEnabled: false,
-      uiHidden: true,
-      alwaysOff: true,
     },
     {
       id: "quick-action-buttons",
@@ -276,7 +261,6 @@
       desc: "向上浏览历史消息离开底部时，在输入框上方浮现类似 Codex 的向下箭头圆钮，点击一键平滑滚动到最新消息。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "local-path-launcher",
@@ -284,7 +268,6 @@
       desc: "自动识别对话消息中的本地文件路径与 file:// 链接，在右侧快捷提供 📂 直接打开资源管理器与 📋 一键复制按钮。",
       category: "快捷操作",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-history-integrity",
@@ -299,7 +282,6 @@
       desc: "防止慢速历史请求覆盖已到达的最新流式消息，自动对齐消息版本并覆盖乱序并发旧响应。",
       category: "安全防护",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-memory-cache",
@@ -314,7 +296,6 @@
       desc: "展示 Usage 服务端快照、角色模型拆分与费用非账单（SDK 记录），快捷键 Alt+U 随时唤起并支持一键穿透直达会话。",
       category: "运行监控",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "cross-device-session-sync",
@@ -329,7 +310,6 @@
       desc: "为新增的 pre/code 代码块增量添加禁止翻译与拼写检查属性，减少第三方文本扫描干扰；关闭时恢复原始属性。",
       category: "性能优化",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-pin-archive",
@@ -337,7 +317,6 @@
       desc: "在会话悬浮的更多菜单中置顶、标为未读或归档；置顶会话支持服务端清单跨浏览器统一读取；归档会话从主列表隐藏，可在设置中统一还原或删除；在已归档会话中布置新任务时自动唤醒恢复至列表。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-section-headers",
@@ -345,7 +324,6 @@
       desc: "模仿 Codex 桌面端，在左侧栏存在置顶会话时分别展示 Pinned 与 Recents 视觉分组小标题，清晰区隔置顶与常规会话。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-model-label",
@@ -359,14 +337,6 @@
       name: "会话列表紧凑与排版自适应",
       desc: "优化会话列表在手机浏览器与窄屏侧边栏的排版：手机端精简掉排不下的“多少条消息”，时间与标签强制单行防折行撑高，模型名称支持自适应省略截断，彻底避免挤压导致标题丢失与文字竖排问题。",
       category: "显示增强",
-      defaultEnabled: true,
-      alwaysOn: true,
-    },
-    {
-      id: "session-color",
-      name: "会话背景颜色",
-      desc: "在会话右键菜单中用六种低饱和预设色标记会话；颜色仅保存于当前浏览器，可随时清除。",
-      category: "交互增强",
       defaultEnabled: true,
     },
     {
@@ -389,7 +359,6 @@
       desc: "双击左侧会话列表中的任意会话即可直接进入重命名编辑输入框，按 Enter 保存，按 Escape 取消；编辑状态自动隐藏模型徽标并优化输入框宽度。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "composer-draft-cache",
@@ -404,7 +373,6 @@
       desc: "支持添加、粘贴（Ctrl+V）或拖拽图片、视频与各类文件：以附件卡片显示原始文件名、类型与大小；支持视频在线播放预览，并在会话进行中与历史复盘时在用户气泡顶部呈现高颜值附件卡片，隔离上传至 .pi-uploads/<会话>，支持一键预览与下载。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-search-shortcut",
@@ -419,7 +387,6 @@
       desc: "默认优先呈现本项目的匹配会话；其他项目与已归档的匹配会话默认折叠收起，清晰呈现匹配总数徽章，支持一键点击展开/收起。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "mobile-swipe-drawer",
@@ -429,20 +396,11 @@
       defaultEnabled: true,
     },
     {
-      id: "collapsed-sidebar-session-title",
-      name: "折叠侧边栏显示会话标题",
-      desc: "当侧边栏折叠时，在输入框底栏状态架显示当前会话标题，点击可快速展开会话列表。",
-      category: "显示增强",
-      defaultEnabled: true,
-      alwaysOn: true,
-    },
-    {
       id: "composer-image-zoom",
       name: "输入框图片放大与标注",
       desc: "点击输入框图片进入默认矩形标注；支持 Ctrl/Cmd+Z 30+ 次撤销，桌面滚轮与手机双指上下滑实时调节屏幕可见边框/画笔粗细。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "codex-composer-layout",
@@ -450,7 +408,6 @@
       desc: "编辑区与底栏统一网格，发送按键采用 Cursor 纯色圆形向上箭头 (↑)，模型居左、操作居右；停止按钮图标化，适配手机窄屏。", 
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "composer-model-reasoning-pill",
@@ -458,7 +415,6 @@
       desc: "将底栏的模型名称、思考深度与下拉箭头整合为 Cursor/Codex 风格的连贯圆角立体胶囊，保留各自原生选择菜单与切换行为。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "running-model-switch",
@@ -466,7 +422,6 @@
       desc: "任务执行期间保持模型选择器可用；切换后的模型由 Pi 原生 set_model 通道保存，并用于后续排队消息，不中断当前正在生成的回复。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "composer-queue-panel",
@@ -474,7 +429,6 @@
       desc: "排队消息独立显示在输入框上方，每条末尾提供转为引导的箭头。单条操作需服务端原子队列接口；旧后端保持安全禁用，不会清空再重发。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "composer-format-toggle",
@@ -524,7 +478,6 @@
       desc: "双击右侧文件预览、对话消息及页面中的任意图片，即可以全屏弹窗打开；支持滚轮缩放、拖拽平移、标注与全屏查看，复用图片查看器能力。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-panel-binding",
@@ -532,7 +485,6 @@
       desc: "右侧文件面板与当前会话深度绑定；切换会话时自动恢复该会话的面板开闭状态，避免上个会话打开的面板在其他会话中残留干扰。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "file-panel-overlay-guard",
@@ -540,7 +492,6 @@
       desc: "当打开右侧文件/预览窗口时，确保预览窗口位于最顶层，底部输入框与工具栏自动沉降在下层，彻底杜绝底部元素遮挡预览内容。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "client-crash-diagnostics",
@@ -555,7 +506,6 @@
       desc: "借鉴 Codex CLI 单例思考模型：当模型深度推理产生大量细碎空思考块（如 💡...）时，自动将其聚合为一个动态单例指示器并折叠多余空节点，防止数千个空灯泡刷屏及移动端 DOM 爆炸卡顿。",
       category: "安全防护",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "notification-center",
@@ -563,7 +513,6 @@
       desc: "按通知来源和级别控制站内提示、提示音及桌面通知，并保留最近通知历史供随时查看。",
       category: "偏好记忆",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "obsidian-markdown-viewer",
@@ -571,7 +520,6 @@
       desc: "打通群晖 NAS 与外部知识库路径读取权限，解决右侧面板 Access denied 问题；打开 Markdown 文件时默认呈现格式化预览，并提供便捷的源码/预览切换开关。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "excel-sheet-preview",
@@ -579,7 +527,6 @@
       desc: "在右侧文件面板中直接交互式预览 Excel（.xlsx / .xls / .csv）工作簿，支持多工作表标签切换、冻结表头、行列标尺与单元格搜索。",
       category: "显示增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "workspace-picker-hover",
@@ -587,7 +534,6 @@
       desc: "为侧边栏工作区/项目下拉菜单中的所有选项（历史路径、使用默认目录、自定义路径）添加平滑悬停与点击交互反馈，防止视觉上产生卡顿感。",
       category: "交互增强",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "session-batch-actions",
@@ -595,7 +541,6 @@
       desc: "支持在左侧会话列表进行鼠标多选、Shift 范围连续选择、全选并一键批量彻底删除会话。",
       category: "快捷操作",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "pi-agent-update-notice",
@@ -603,15 +548,22 @@
       desc: "实时检测上游官方 Pi Coding Agent (https://github.com/earendil-works/pi) 的版本发布。当有新版本时，在新建会话页面与设置面板中以轻量徽章形式醒目提示，并提供直达 Release 链接。",
       category: "运行监控",
       defaultEnabled: true,
-      alwaysOn: true,
     },
     {
       id: "pi-web-plus-branding",
-      name: "Agent Web Plus 品牌装饰",
-      desc: "控制侧边栏与界面的附加紧凑头距、字体和间距等品牌装饰样式；原生「π+ Agent Web Plus」自有基础品牌标识始终保持生效。",
+      name: "Pi Web Plus 品牌装饰",
+      desc: "控制侧边栏与界面的附加紧凑头距、字体和间距等品牌装饰样式；原生「π+ Pi Web Plus」自有基础品牌标识始终保持生效。",
       version: "1.0.0",
       category: "显示增强",
       defaultEnabled: true,
+    },
+    {
+      id: "collapsed-sidebar-session-title",
+      name: "收起列表底栏会话标题",
+      desc: "当会话列表侧边栏收起时，在输入框左下方状态条显示当前会话标题矩形胶囊背景，点击可快速唤出侧边栏。",
+      category: "显示增强",
+      defaultEnabled: true,
+      builtin: true,
     },
   ];
 
@@ -637,20 +589,35 @@
     "mobile-enter-newline": {
       deviceMode: { type: "select", defaultValue: "auto", options: ["auto", "desktop", "mobile"], legacyKey: "pi-enh-mobile-enter-device-mode" },
     },
+    "codex-composer-layout": {
+      maxRows: { type: "range", defaultValue: 4, min: 2, max: 16, step: 1, legacyKey: "pi-enh-composer-max-rows" },
+    },
   };
   const ENHANCEMENT_MODULES = [
-    { id: "task-insights", name: "任务运行信息", desc: "集中管理任务耗时、速度和回合用量信息。", category: "运行监控", version: "1.0.0", defaultEnabled: true, features: ["model-generation-speed", "turn-duration", "turn-number-indicator", "live-stopwatch", "turn-usage-total", "usage-cost-dashboard", "pi-agent-update-notice"] },
-    { id: "conversation-navigation", name: "对话阅读与导航", desc: "管理阅读位置、折叠偏好和会话导航参数。", category: "交互增强", version: "1.0.0", defaultEnabled: true, features: ["task-tool-auto-collapse", "tool-card-layout-stability", "subagent-dispatch-cards", "history-scroll-stability", "session-scroll-restore", "session-virtual-scroll", "compaction-auto-collapse", "pi-mail-auto-collapse", "chat-scrollbar", "native-message-font", "minimap-full-nav", "scroll-to-bottom", "image-dblclick-preview"] },
-    { id: "subagent-dispatch", name: "子 Agent 调度", desc: "管理全部子任务统一使用的服务端模型；实际模型由服务端动态读取。", category: "偏好记忆", version: "1.0.0", defaultEnabled: true, features: ["subagent-model-override"] },
-    { id: "selection-context", name: "划选引用与上下文", desc: "管理文本划选引用、注释与发送上下文。", category: "交互增强", version: "1.0.0", defaultEnabled: true, features: ["quick-quote"] },
-    { id: "session-sidebar", name: "会话列表增强", desc: "管理标签、颜色、模型显示和手势等偏好。", category: "交互增强", version: "1.0.0", defaultEnabled: true, features: ["context-menu", "session-pin-archive", "session-section-headers", "session-model-label", "session-item-compact", "session-color", "session-tags", "session-odoo-addons", "session-dblclick-rename", "session-search-shortcut", "session-search-project-folding", "session-batch-actions", "settings-tab-shortcuts", "mobile-swipe-drawer", "collapsed-sidebar-session-title"] },
-    { id: "composer-workflow", name: "输入与附件增强", desc: "管理快捷回复、输入方式和输入框按钮等偏好。", category: "交互增强", version: "1.0.0", defaultEnabled: true, features: ["stop-fast-response", "quick-action-buttons", "empty-send-continue", "composer-draft-cache", "composer-file-paste", "composer-image-zoom", "mobile-enter-newline", "composer-clean-placeholder", "codex-composer-layout", "composer-model-reasoning-pill", "composer-queue-panel", "running-model-switch", "composer-markdown-format", "composer-format-toggle", "composer-compact-button", "composer-tool-preset", "composer-modes", "at-mention-plugins"] },
-    { id: "ask-user-experience", name: "ask_user 交互", desc: "管理网页原生问答选择器与批量原型预览。", category: "交互增强", version: "1.1.1", defaultEnabled: true, features: ["ask-user-web-native", "ask-user-batch-prototype"] },
-    { id: "background-attention", name: "后台会话提醒", desc: "管理提示音与桌面通知。", category: "运行监控", version: "1.0.0", defaultEnabled: true, features: ["project-status-indicator", "session-attention-sound", "session-attention-desktop"] },
-    { id: "notification-management", name: "通知管理", desc: "管理所有站内通知、网页操作提示、提示音与桌面提醒，并查看通知历史。", category: "偏好记忆", version: "1.0.0", defaultEnabled: true, features: ["notification-center"] },
-    { id: "safety-performance", name: "安全与性能保护", desc: "管理按键保护、模型提示和本地诊断。", category: "安全防护", version: "1.0.0", defaultEnabled: true, features: ["model-scope-warning", "esc-guard", "code-block-scan-guard", "streaming-thinking-guard", "client-crash-diagnostics"] },
-    { id: "local-workspace", name: "本地工作区工具", desc: "管理缓存、跨端同步、严格读取和外观偏好。", category: "快捷操作", version: "1.0.0", defaultEnabled: true, features: ["local-path-launcher", "obsidian-markdown-viewer", "excel-sheet-preview", "session-memory-cache", "session-history-integrity", "session-history-order-guard", "cross-device-session-sync", "session-panel-binding", "file-panel-overlay-guard", "general-settings-dashboard", "workspace-picker-hover", "pi-web-plus-branding"] },
-    { id: "preference-memory", name: "偏好记忆", desc: "管理思考深度的跨会话记忆与浏览器增强设置归档。", category: "偏好记忆", version: "1.0.0", defaultEnabled: true, features: ["thinking-persistence", "enhancement-settings-archive"] },
+    { id: "task-insights", name: "任务运行信息", desc: "集中管理任务耗时、速度和回合用量信息。", category: "运行监控", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["model-generation-speed", "turn-duration", "turn-number-indicator", "live-stopwatch", "turn-usage-total", "usage-cost-dashboard", "pi-agent-update-notice"] },
+    { id: "conversation-navigation", name: "对话阅读与导航", desc: "管理过程折叠、工具卡片布局、滚动稳定、会话导航和回到底部工具。", category: "交互增强", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["user-message-reconcile", "task-tool-auto-collapse", "tool-card-layout-stability", "subagent-dispatch-cards", "history-scroll-stability", "session-scroll-restore", "session-virtual-scroll", "compaction-auto-collapse", "pi-mail-auto-collapse", "chat-scrollbar", "native-message-font", "minimap-full-nav", "scroll-to-bottom", "image-dblclick-preview"] },
+    { id: "subagent-dispatch", name: "子 Agent 调度", desc: "管理全部子任务统一使用的服务端模型；实际模型由服务端动态读取。", category: "偏好记忆", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["subagent-model-override"] },
+    { id: "selection-context", name: "划选引用与上下文", desc: "管理文本划选引用、注释与发送上下文。", category: "交互增强", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["quick-quote"] },
+    { id: "session-sidebar", name: "会话列表增强", desc: "管理会话列表的快捷菜单、归档、标签、布局、颜色、快捷入口和搜索。", category: "交互增强", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["context-menu", "session-pin-archive", "session-section-headers", "session-model-label", "session-item-compact", "session-tags", "session-odoo-addons", "session-dblclick-rename", "session-search-shortcut", "session-search-project-folding", "session-batch-actions", "settings-tab-shortcuts", "mobile-swipe-drawer", "collapsed-sidebar-session-title"] },
+    { id: "composer-workflow", name: "输入与附件增强", desc: "管理编辑器快捷操作、草稿、附件和移动端输入保护。", category: "交互增强", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["stop-fast-response", "quick-action-buttons", "empty-send-continue", "composer-draft-cache", "composer-file-paste", "composer-image-zoom", "mobile-enter-newline", "composer-clean-placeholder", "codex-composer-layout", "composer-model-reasoning-pill", "composer-queue-panel", "running-model-switch", "composer-markdown-format", "composer-format-toggle", "composer-compact-button", "composer-tool-preset", "composer-modes", "at-mention-plugins"] },
+    { id: "ask-user-experience", name: "ask_user 交互", desc: "管理网页原生问答选择器与批量原型预览。", category: "交互增强", version: "1.1.1", defaultEnabled: true,
+      builtin: true, features: ["ask-user-web-native", "ask-user-batch-prototype"] },
+    { id: "background-attention", name: "后台会话提醒", desc: "管理跨项目状态、提示音与桌面通知。", category: "运行监控", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["project-status-indicator", "session-attention-sound", "session-attention-desktop"] },
+    { id: "notification-management", name: "通知管理", desc: "管理所有站内通知、网页操作提示、提示音与桌面提醒，并查看通知历史。", category: "偏好记忆", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["notification-center"] },
+    { id: "safety-performance", name: "安全与性能保护", desc: "管理误触保护、模型警告可见性和代码块扫描保护。", category: "安全防护", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["model-scope-warning", "esc-guard", "code-block-scan-guard", "streaming-thinking-guard", "client-crash-diagnostics"] },
+    { id: "local-workspace", name: "本地工作区工具", desc: "管理本地路径直达和会话缓存。", category: "快捷操作", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["local-path-launcher", "obsidian-markdown-viewer", "excel-sheet-preview", "session-memory-cache", "session-history-integrity", "session-history-order-guard", "cross-device-session-sync", "session-panel-binding", "file-panel-overlay-guard", "general-settings-dashboard", "workspace-picker-hover", "pi-web-plus-branding"] },
+    { id: "preference-memory", name: "偏好记忆", desc: "管理思考深度的跨会话记忆与浏览器增强设置归档。", category: "偏好记忆", version: "1.0.0", defaultEnabled: true,
+      builtin: true, features: ["thinking-persistence", "enhancement-settings-archive"] },
   ];
   const ENHANCEMENT_MODULE_SETTINGS = {
     "safety-performance": [
@@ -660,6 +627,7 @@
       { kind: "subagent-model", featureId: "subagent-model-override", key: "subagentModel", label: "子任务模型", description: "覆盖 worker、scout 等所有 profile 自带的模型；单次 Agent 调用显式传入 model 时仍优先。" },
     ],
     "composer-workflow": [
+      { kind: "setting", featureId: "codex-composer-layout", key: "maxRows", label: "输入框默认自适应行数", unit: "行" },
       { kind: "setting", featureId: "mobile-enter-newline", key: "deviceMode", label: "回车设备模式" },
     ],
     "conversation-navigation": [
@@ -764,7 +732,7 @@
     }
     for (const plugin of ENHANCEMENT_PLUGINS) {
       const legacyValue = includeLegacyPreferences ? readEnhancementStorage(`pi-enh-plugin-${plugin.id}`) : null;
-      config.features[plugin.id] = { enabled: legacyValue === null ? defaultFeatureEnabled(plugin) : legacyValue === "true" };
+      config.features[plugin.id] = { enabled: legacyValue === null ? plugin.defaultEnabled : legacyValue === "true" };
     }
     for (const [featureId, definitions] of Object.entries(ENHANCEMENT_PLUGIN_SETTINGS)) {
       config.settings[featureId] = {};
@@ -898,15 +866,6 @@
     return ENHANCEMENT_MODULES.find((module) => module.features.includes(featureId)) || null;
   }
 
-  function getVisibleModuleFeatures(module) {
-    return module.features.map((id) => ENHANCEMENT_PLUGINS.find((plugin) => plugin.id === id))
-      .filter((plugin) => plugin && !plugin.alwaysOn && !plugin.uiHidden);
-  }
-
-  function getVisibleEnhancementModules() {
-    return ENHANCEMENT_MODULES.filter((module) => getVisibleModuleFeatures(module).length || module.settings.length);
-  }
-
   function isModuleEnabled(moduleId) {
     const module = getEnhancementModule(moduleId);
     if (!module) return true;
@@ -932,19 +891,15 @@
   }
 
   function isPluginSelected(id) {
-    const plugin = ENHANCEMENT_PLUGINS.find((entry) => entry.id === id);
-    if (plugin?.alwaysOn) return true;
-    if (plugin?.alwaysOff) return false;
     return getEnhancementConfig().features[id]?.enabled === true;
   }
 
   function getModuleState(moduleId) {
     const module = getEnhancementModule(moduleId);
     if (!module) return null;
-    const features = getVisibleModuleFeatures(module);
-    const selected = features.filter((plugin) => isPluginSelected(plugin.id)).length;
+    const selected = module.features.filter(isPluginSelected).length;
     const active = isModuleEnabled(moduleId) ? selected : 0;
-    const total = features.length;
+    const total = module.features.length;
     const state = active === 0 ? "off" : active === total ? "on" : "partial";
     return { state, active, selected, total };
   }
@@ -971,7 +926,7 @@
     Object.assign(getEnhancementConfig(), defaults);
     writeEnhancementConfig();
     for (const plugin of ENHANCEMENT_PLUGINS) {
-      try { localStorage.setItem(`pi-enh-plugin-${plugin.id}`, String(defaultFeatureEnabled(plugin))); } catch (e) {}
+      try { localStorage.setItem(`pi-enh-plugin-${plugin.id}`, String(plugin.defaultEnabled)); } catch (e) {}
       const next = isPluginEnabled(plugin.id);
       if (next !== previous.get(plugin.id)) onPluginStateChanged(plugin.id, next);
     }
@@ -982,24 +937,19 @@
     syncEnhancementPanelControls();
   }
 
-  function defaultFeatureEnabled(plugin) {
-    return !plugin.alwaysOff && (plugin.alwaysOn || plugin.defaultEnabled);
-  }
-
   function isPluginEnabled(id) {
     const plugin = ENHANCEMENT_PLUGINS.find((p) => p.id === id);
     if (!plugin) return true;
-    if (plugin.alwaysOn) return true;
-    if (plugin.alwaysOff) return false;
+    if (plugin.builtin) return true;
     const module = getModuleForPlugin(id);
     if (module && !isModuleEnabled(module.id)) return false;
     const enabled = getEnhancementConfig().features[id]?.enabled;
-    return typeof enabled === "boolean" ? enabled : defaultFeatureEnabled(plugin);
+    return typeof enabled === "boolean" ? enabled : plugin.defaultEnabled;
   }
 
   function setPluginEnabled(id, enabled) {
     const plugin = ENHANCEMENT_PLUGINS.find((p) => p.id === id);
-    if (!plugin || plugin.alwaysOn || plugin.alwaysOff) return;
+    if (!plugin) return;
     const previous = isPluginEnabled(id);
     hasStoredEnhancementConfigInitially = true;
     const config = getEnhancementConfig();
@@ -1021,6 +971,7 @@
   function onPluginStateChanged(id, enabled) {
     if (id === "settings-tab-shortcuts") syncBottomShortcutsBar(true);
     if (id === "stop-fast-response") {
+      window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
       if (!enabled) {
         if (typeof window !== "undefined" && typeof window.__PI_ENH_CLEAR_STOP_FEEDBACK__ === "function") {
           try { window.__PI_ENH_CLEAR_STOP_FEEDBACK__(); } catch (_) {}
@@ -1038,15 +989,16 @@
       window.__PI_ENH_CRASH_DIAGNOSTICS__?.setEnabled(enabled);
     } else if (id === "notification-center") {
       applyNotificationVisibility();
+      window.dispatchEvent(new Event("pi-native-notification-policy-change"));
       if (enabled) {
         initNotificationCapture();
       }
+    } else if (id === "pi-agent-update-notice") {
+      window.dispatchEvent(new Event("pi:agent-update-preferences-change"));
     } else if (id === "obsidian-markdown-viewer") {
-      if (!enabled) removeMarkdownViewerEnhancements();
-      else syncMarkdownViewerMode();
+      window.dispatchEvent(new CustomEvent("pi:obsidian-markdown-viewer-preferences-change", { detail: { enabled } }));
     } else if (id === "excel-sheet-preview") {
-      if (!enabled && typeof removeExcelViewerEnhancements === "function") removeExcelViewerEnhancements();
-      else if (typeof syncExcelViewerMode === "function") syncExcelViewerMode();
+      window.dispatchEvent(new CustomEvent("pi:excel-sheet-preview-preferences-change", { detail: { enabled } }));
     } else if (id === "model-scope-warning") {
       syncModelScopeWarnings();
     } else if (id === "turn-duration") {
@@ -1058,17 +1010,16 @@
         syncAllDurationBadges();
       }
     } else if (id === "turn-number-indicator") {
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
-      }
+      window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
     } else if (id === "model-generation-speed") {
       if (!enabled) {
-        for (const badge of document.querySelectorAll(".pi-enh-model-speed")) {
+        for (const badge of document.querySelectorAll(".pi-enh-model-speed:not([data-pi-native-model-speed])")) {
           badge.remove();
         }
       } else {
         syncAllModelSpeedBadges();
       }
+      window.dispatchEvent(new Event("pi:native-model-speed-change"));
     } else if (id === "tool-card-layout-stability") {
       syncToolCardLayoutStability();
     } else if (id === "subagent-dispatch-cards") {
@@ -1102,6 +1053,7 @@
       } else {
         removeCompactionEnhancements();
       }
+      window.dispatchEvent(new Event("pi:compaction-preferences-change"));
     } else if (id === "pi-mail-auto-collapse") {
       if (typeof syncPiMailActiveState === "function") {
         syncPiMailActiveState();
@@ -1125,9 +1077,6 @@
       if (!enabled) {
         for (const timer of document.querySelectorAll(".pi-enh-live-timer")) {
           timer.remove();
-        }
-        if (document.title.startsWith("⏱️ ")) {
-          document.title = document.title.replace(/^⏱️\s+[\d.]+s\s+·\s+/, "");
         }
       }
     } else if (id === "turn-usage-total") {
@@ -1173,8 +1122,7 @@
       if (!enabled) removeQuickActionButtons();
       else syncQuickActionButtons();
     } else if (id === "empty-send-continue") {
-      if (!enabled) removeEmptySendContinue();
-      else syncEmptySendContinue();
+      window.__PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__?.();
     } else if (id === "chat-scrollbar") {
       syncScrollbarPlugin();
     } else if (id === "native-message-font") {
@@ -1187,6 +1135,7 @@
     } else if (id === "local-path-launcher") {
       if (!enabled) removeLocalPathLauncher();
       else syncLocalPathLauncher();
+      window.dispatchEvent(new Event("pi:local-path-preferences-change"));
     } else if (id === "session-memory-cache") {
       window.dispatchEvent(new CustomEvent("pi:session-cache-change"));
       if (!enabled) {
@@ -1217,24 +1166,23 @@
       syncStreamingThinkingGuard(enabled);
     } else if (id === "session-pin-archive") {
       if (!enabled) {
-        removeSessionPinArchiveControls();
         removeSessionSectionHeaders();
       } else {
-        syncSessionPinArchiveControls();
+        reconcileUnreadSessions();
         void syncManifestPinnedEntries();
         void syncManifestArchivedEntries();
       }
-      syncSessionOdooAddonsLayout();
       syncSessionSectionHeaders();
       window.__PI_ENH_RERENDER_SESSIONS__?.();
+      requestSessionListRefresh();
+      window.dispatchEvent(new Event("pi:session-search-preferences-change"));
     } else if (id === "session-section-headers") {
       if (!enabled) removeSessionSectionHeaders();
-      syncSessionOdooAddonsLayout();
       syncSessionSectionHeaders();
       window.__PI_ENH_RERENDER_SESSIONS__?.();
+      requestSessionListRefresh();
     } else if (id === "session-model-label") {
-      if (!enabled) removeSessionModelLabels();
-      else syncSessionModelLabels();
+      if (!enabled) stopSessionModelRequests();
     } else if (id === "session-item-compact") {
       if (!enabled) removeSessionItemCompact();
       else syncSessionItemCompact();
@@ -1242,23 +1190,15 @@
       if (!enabled) removeSessionColorEffects();
       else syncSessionColorEffects();
     } else if (id === "session-tags") {
-      if (!enabled) {
-        removeSessionTagsRowAll();
-        closeSessionTagsPopover();
-        const tagMenuItem = activeMenu?.querySelector('[data-action="open-session-tags"]');
-        if (tagMenuItem) {
-          clearTimeout(tagMenuItem._openSubmenuTimer);
-          clearTimeout(tagMenuItem._closeSubmenuTimer);
-          tagMenuItem.remove();
-        }
-      } else {
-        syncSessionTags();
-      }
+      if (!enabled) closeSessionTagsPopover();
+      syncSessionTags();
     } else if (id === "session-odoo-addons") {
       if (enabled && typeof refreshSessionOdooAddonsManifest === "function") {
         void refreshSessionOdooAddonsManifest({ force: true, reason: "plugin-toggle" });
       }
-      syncSessionOdooAddons();
+      try {
+        window.__PI_ENH_RERENDER_SESSIONS__?.();
+      } catch (e) {}
       requestSessionListRefresh();
     } else if (id === "session-dblclick-rename") {
       // 双击监听内部实时校验 isPluginEnabled("session-dblclick-rename")，无需额外重排 DOM
@@ -1269,13 +1209,19 @@
         restoreComposerDraftIfNeeded();
       }
     } else if (id === "composer-file-paste") {
-      // 普通文件上传与粘贴已完全由原生 ChatInput 接管，无需旧增强 DOM 劫持
+      if (!enabled) {
+        removeComposerFilePaste();
+      } else {
+        syncComposerFilePaste();
+      }
+      window.dispatchEvent(new CustomEvent("pi:composer-file-paste-preferences-change", { detail: { enabled } }));
     } else if (id === "composer-image-zoom") {
       if (!enabled) {
         removeComposerImageZoom();
       } else {
         syncComposerImageZoom();
       }
+      window.dispatchEvent(new Event("pi:composer-image-zoom-preferences-change"));
     } else if (id === "codex-composer-layout" || id === "composer-model-reasoning-pill") {
       window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
     } else if (id === "composer-clean-placeholder") {
@@ -1284,7 +1230,9 @@
       } else {
         syncComposerCleanPlaceholder();
       }
-
+    } else if (id === "composer-queue-panel") {
+      if (enabled) syncComposerQueuePanel();
+      else removeComposerQueuePanel();
     } else if (id === "composer-format-toggle") {
       syncComposerMarkdownFormat();
     } else if (id === "composer-compact-button" || id === "composer-tool-preset") {
@@ -1316,20 +1264,8 @@
       } else {
         syncImageDblClickPreview();
       }
-    } else if (id === "session-panel-binding") {
-      if (enabled) {
-        syncSessionPanelBinding();
-      }
-    } else if (id === "file-panel-overlay-guard") {
-      if (enabled) {
-        syncFilePanelOverlayGuard();
-      } else {
-        removeFilePanelOverlayGuard();
-      }
     } else if (id === "thinking-persistence") {
-      if (!enabled) {
-        restoredThinkingSessionScopes.clear();
-      }
+      window.dispatchEvent(new CustomEvent("pi:thinking-persistence-change", { detail: { enabled: Boolean(enabled) } }));
     } else if (id === "enhancement-settings-archive") {
       if (enabled) {
         hasStoredEnhancementConfigInitially = true;
@@ -1337,26 +1273,11 @@
           queuePreferencesSnapshotIfNeeded();
         }
       }
-    } else if (id === "session-search-shortcut") {
-      syncSearchButtonHint();
+    } else if (id === "session-search-shortcut" || id === "session-search-project-folding") {
+      window.dispatchEvent(new Event("pi:session-search-preferences-change"));
     } else if (id === "session-batch-actions") {
-      if (!enabled) {
-        setSessionBatchMode(false);
-        removeSessionBatchTrigger();
-        removeSessionBatchBar();
-      } else {
-        syncSessionBatchTriggerButton();
-      }
-    } else if (id === "mobile-swipe-drawer") {
-      syncMobileSwipeDrawer(enabled);
-    } else if (id === "collapsed-sidebar-session-title") {
-      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-        try {
-          window.dispatchEvent(new CustomEvent("pi-collapsed-title-toggle", { detail: { enabled } }));
-        } catch (_) {
-          window.dispatchEvent(new Event("pi-collapsed-title-toggle"));
-        }
-      }
+      if (!enabled) setSessionBatchMode(false);
+
     } else if (id === "pi-web-plus-branding") {
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
         try {
@@ -1574,12 +1495,171 @@
   window.__PI_ENH_RESET_SETTINGS__ = resetEnhancementSettings;
   window.__PI_ENH_CRASH_DIAGNOSTICS__?.setEnabled(isPluginEnabled("client-crash-diagnostics"));
   window.__PI_ENH_IS_PLUGIN_ENABLED__ = isPluginEnabled;
+  window.dispatchEvent(new Event("pi:compaction-preferences-change"));
+  window.dispatchEvent(new Event("pi:composer-image-zoom-preferences-change"));
+  window.dispatchEvent(new CustomEvent("pi:thinking-persistence-change", { detail: { enabled: isPluginEnabled("thinking-persistence") } }));
+  window.dispatchEvent(new CustomEvent("pi:composer-file-paste-preferences-change", {
+    detail: { enabled: isPluginEnabled("composer-file-paste") },
+  }));
   window.__PI_ENH_SET_PLUGIN__ = setPluginEnabled;
   window.__PI_ENH_GET_PLUGIN_SETTING__ = getPluginSetting;
   window.__PI_ENH_SET_PLUGIN_SETTING__ = setPluginSetting;
   window.__PI_ENH_CONFIG__ = getEnhancementConfig();
 
-  // User-message identity and reconciliation belong to the native session hook.
+  // ==========================================
+  // 用户消息状态对齐与大图去重 (User Message Reconcile)
+  // ==========================================
+
+  function extractContentText(content) {
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => (part && typeof part === "object" && part.type === "text" && typeof part.text === "string" ? part.text : ""))
+        .filter(Boolean)
+        .join("\n");
+    }
+    return "";
+  }
+
+  function extractContentImages(content) {
+    if (!Array.isArray(content)) return [];
+    return content.filter((part) => part && typeof part === "object" && part.type === "image");
+  }
+
+  function stripDimensionNotes(text) {
+    if (typeof text !== "string") return "";
+    return text.replace(/\n*\s*\[Image:\s*original\s+[\s\S]*?\]\s*/gi, "").trim();
+  }
+
+  function reconcileUserMessage(prevMessages, serverMsg, options = {}) {
+    const fallback = typeof options.fallback === "function"
+      ? options.fallback
+      : () => [...(Array.isArray(prevMessages) ? prevMessages : []), serverMsg];
+
+    if (!isPluginEnabled("user-message-reconcile")) {
+      return fallback();
+    }
+
+    if (!Array.isArray(prevMessages) || prevMessages.length === 0) {
+      return [serverMsg];
+    }
+
+    if (!serverMsg || serverMsg.role !== "user") {
+      return fallback();
+    }
+
+    const lastFingerprint = options.lastFingerprint;
+    const serverFingerprint = options.serverFingerprint;
+    const fingerprintFn = typeof options.fingerprintFn === "function" ? options.fingerprintFn : null;
+
+    // 严格倒序扫描：向后仅跳过 role 为 system 或 custom 的元数据消息
+    // assistant / toolResult / 其他任何角色均视为边界，绝不跨越
+    let targetIdx = -1;
+    for (let i = prevMessages.length - 1; i >= 0; i--) {
+      const msg = prevMessages[i];
+      if (!msg) break;
+      if (msg.role === "system" || msg.role === "custom") {
+        continue;
+      }
+      if (msg.role === "user") {
+        targetIdx = i;
+        break;
+      }
+      break;
+    }
+
+    if (targetIdx === -1) {
+      return fallback();
+    }
+
+    const targetMsg = prevMessages[targetIdx];
+    if (!targetMsg) {
+      return fallback();
+    }
+
+    // 替换候选必须保留后缀元数据，不能 slice(0, -1) 误删 system/custom
+    const replaceTarget = () => [
+      ...prevMessages.slice(0, targetIdx),
+      serverMsg,
+      ...prevMessages.slice(targetIdx + 1)
+    ];
+
+    // 1. 防重复 SSE：
+    // 1a. 若目标消息已是本次服务端消息（相同对象引用）
+    if (targetMsg === serverMsg) {
+      return prevMessages;
+    }
+    // 1b. 权威 ID 判定：
+    if (serverMsg.id && targetMsg.id) {
+      if (serverMsg.id === targetMsg.id) {
+        return prevMessages;
+      }
+      // 权威 id 冲突：两者都有不同权威 ID 时，不去重且不替换，直接 fallback 追加
+      return fallback();
+    }
+
+    const isOptimistic = Boolean(targetMsg && targetMsg.__piEnhOptimistic);
+
+    // 1c. 服务端消息无 id（或服务端 ID 不可靠），但属于不同引用的重复 SSE 事件：
+    // 必须仅对非乐观消息、相同 timestamp 且精确相同 fingerprint 才去重；禁止纯文本/时间窗吞同文历史
+    const hasValidTimestamp = typeof serverMsg.timestamp === "number" &&
+      typeof targetMsg.timestamp === "number" &&
+      serverMsg.timestamp === targetMsg.timestamp;
+
+    if (!isOptimistic && hasValidTimestamp) {
+      let isExactFingerprint = false;
+      if (fingerprintFn) {
+        const fpTarget = fingerprintFn(targetMsg);
+        const fpServer = typeof serverFingerprint === "string" ? serverFingerprint : fingerprintFn(serverMsg);
+        isExactFingerprint = Boolean(fpTarget && fpServer && fpTarget === fpServer);
+      } else if (serverFingerprint && typeof lastFingerprint === "string") {
+        isExactFingerprint = lastFingerprint === serverFingerprint;
+      } else {
+        isExactFingerprint = JSON.stringify(targetMsg.content) === JSON.stringify(serverMsg.content);
+      }
+
+      if (isExactFingerprint) {
+        return prevMessages;
+      }
+    }
+
+    // 2. 深度比对当前回合乐观消息与服务端消息：
+    // 铁律：仅在明确具有 __piEnhOptimistic 标记时才做文本/图片归一化替换！
+    // 绝不能对无标记的已持久化历史消息凭同文误吞
+    if (isOptimistic) {
+      const textA = extractContentText(targetMsg.content).trim();
+      const textB = extractContentText(serverMsg.content).trim();
+      const imgsA = extractContentImages(targetMsg.content);
+      const imgsB = extractContentImages(serverMsg.content);
+
+      // 2a. 高分辨率图片消息对齐：两端包含相同数量的图片，
+      // 且服务端文本在剥离 [Image: original ...] 尺寸标注后与乐观消息文本一致
+      if (imgsA.length > 0 && imgsA.length === imgsB.length) {
+        const cleanTextB = stripDimensionNotes(textB);
+        const cleanTextA = stripDimensionNotes(textA);
+        if (textA === textB || textA === cleanTextB || cleanTextA === cleanTextB) {
+          return replaceTarget();
+        }
+      }
+
+      // 2b. 纯文本消息对齐：文本完全一致时将客户端乐观项替换为权威服务端消息
+      if (imgsA.length === 0 && imgsB.length === 0 && textA.length > 0 && textA === textB) {
+        return replaceTarget();
+      }
+    }
+
+    // 2c. 原生指纹完全匹配（在标记缺失时仍保留原有兜底）：
+    // 若发送时记录的 lastFingerprint 还在且与目标消息匹配，
+    // 原生指纹匹配也应替换为权威对象避免后续重放
+    if (lastFingerprint && fingerprintFn && fingerprintFn(targetMsg) === lastFingerprint) {
+      return replaceTarget();
+    }
+
+    // 3. 其他情况（不同文本、不同内容、历史未标记消息）：绝不乱去重，走 fallback 追加
+    return fallback();
+  }
+
+  window.__PI_ENH_RECONCILE_USER_MESSAGE__ = reconcileUserMessage;
 
   // ==========================================
   // 0.1 Codex-style Session Pin & Archive (会话置顶与归档状态)
@@ -1640,18 +1720,78 @@
       window.__PI_ENH_RECENTLY_RESTORED_ARCHIVED_IDS__.delete(sessionId);
     }
   }
+
+  const RECENTLY_ARCHIVED_COOLDOWN_KEY = "pi-enh-recently-archived-cooldown-v1";
+
+  function isSessionRecentlyArchived(sessionId) {
+    if (!sessionId) return false;
+    try {
+      const raw = localStorage.getItem(RECENTLY_ARCHIVED_COOLDOWN_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null) return false;
+      const ts = Number(parsed[sessionId]);
+      if (ts && Date.now() - ts < 25000) return true;
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function markSessionAsRecentlyArchived(sessionId) {
+    if (!sessionId) return;
+    try {
+      const raw = localStorage.getItem(RECENTLY_ARCHIVED_COOLDOWN_KEY);
+      const parsed = (raw && typeof raw === "string") ? JSON.parse(raw) : {};
+      parsed[sessionId] = Date.now();
+      const now = Date.now();
+      for (const [id, ts] of Object.entries(parsed)) {
+        if (now - Number(ts) >= 60000) delete parsed[id];
+      }
+      localStorage.setItem(RECENTLY_ARCHIVED_COOLDOWN_KEY, JSON.stringify(parsed));
+    } catch (e) {}
+    if (typeof window !== "undefined" && window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__ instanceof Set) {
+      window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__.add(sessionId);
+    }
+  }
+
+  function unmarkSessionAsRecentlyArchived(sessionId) {
+    if (!sessionId) return;
+    try {
+      const raw = localStorage.getItem(RECENTLY_ARCHIVED_COOLDOWN_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === "object" && parsed !== null && sessionId in parsed) {
+          delete parsed[sessionId];
+          localStorage.setItem(RECENTLY_ARCHIVED_COOLDOWN_KEY, JSON.stringify(parsed));
+        }
+      }
+    } catch (e) {}
+    if (typeof window !== "undefined" && window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__ instanceof Set) {
+      window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__.delete(sessionId);
+    }
+  }
+  // Initialise deletion state before publishing the model store: subscribers can
+  // synchronously request metadata from the store-ready event.
+  const pendingDeletedSessionIds = window.__PI_ENH_PENDING_DELETED_SESSION_IDS__ instanceof Set
+    ? window.__PI_ENH_PENDING_DELETED_SESSION_IDS__
+    : new Set();
+  window.__PI_ENH_PENDING_DELETED_SESSION_IDS__ = pendingDeletedSessionIds;
+  const confirmedDeletedSessionIds = window.__PI_ENH_CONFIRMED_DELETED_SESSION_IDS__ instanceof Map
+    ? window.__PI_ENH_CONFIRMED_DELETED_SESSION_IDS__
+    : new Map();
+  window.__PI_ENH_CONFIRMED_DELETED_SESSION_IDS__ = confirmedDeletedSessionIds;
+
   const SESSION_MODEL_STORAGE_KEY = "pi-enh-session-model-meta-v1";
   const knownSessionTitles = new Map();
   const knownSessionsMap = new Map();
   const SESSION_MODEL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
   const sessionModelMetadata = new Map();
   const sessionModelRequests = new Set();
+  const sessionModelControllers = new Map();
+  const sessionModelRevisions = new Map();
   const pendingModelMetadataQueue = [];
   let activeModelMetadataWorkers = 0;
-
-  function isModelMetadataSession(sessionId) {
-    return typeof sessionId === "string" && Boolean(sessionId) && !sessionId.startsWith("new:");
-  }
 
   function loadPersistedSessionModelMetadata() {
     try {
@@ -1660,12 +1800,12 @@
       const parsed = JSON.parse(raw);
       if (typeof parsed !== "object" || parsed === null) return;
       for (const [sId, item] of Object.entries(parsed)) {
-        if (!isModelMetadataSession(sId) || !item || typeof item !== "object" || !item.modelId) continue;
+        if (!sId || !item || typeof item !== "object" || typeof item.modelId !== "string" || !item.modelId) continue;
         const updatedAt = Number(item.updatedAt) || 0;
         sessionModelMetadata.set(sId, {
-          provider: item.provider || "",
-          modelId: item.modelId || "",
-          thinkingLevel: item.thinkingLevel || "off",
+          provider: typeof item.provider === "string" ? item.provider : "",
+          modelId: item.modelId,
+          thinkingLevel: typeof item.thinkingLevel === "string" ? item.thinkingLevel : "off",
           expiresAt: updatedAt + SESSION_MODEL_CACHE_TTL_MS,
           updatedAt,
         });
@@ -1678,7 +1818,7 @@
     try {
       const validEntries = [];
       for (const [sId, meta] of sessionModelMetadata.entries()) {
-        if (!isModelMetadataSession(sId) || !meta?.modelId) continue;
+        if (!sId || !meta?.modelId) continue;
         validEntries.push({
           id: sId,
           provider: meta.provider || "",
@@ -1703,21 +1843,25 @@
   }
 
   function recordSessionModelMetadataFromPayload(sessionId, payload) {
-    if (!isModelMetadataSession(sessionId) || !payload?.context?.model?.modelId) return;
+    if (!sessionId || typeof payload?.context?.model?.modelId !== "string" || !payload.context.model.modelId || !isPluginEnabled("session-model-label")) return;
     const m = payload.context.model;
     const now = Date.now();
     sessionModelMetadata.set(sessionId, {
-      provider: m.provider || "",
-      modelId: m.modelId || "",
-      thinkingLevel: payload.context.thinkingLevel || "off",
+      provider: typeof m.provider === "string" ? m.provider : "",
+      modelId: m.modelId,
+      thinkingLevel: typeof payload.context.thinkingLevel === "string" ? payload.context.thinkingLevel : "off",
       expiresAt: now + SESSION_MODEL_CACHE_TTL_MS,
       updatedAt: now,
     });
+    sessionModelRevisions.set(sessionId, (sessionModelRevisions.get(sessionId) || 0) + 1);
     persistSessionModelMetadata();
+    publishSessionModelMetadata(sessionId);
   }
 
-  function removeSessionModelLabels() {
-    for (const badge of document.querySelectorAll(".pi-enh-session-model-badge")) badge.remove();
+  function publishSessionModelMetadata(sessionId) {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("pi:session-model-metadata-change", { detail: { sessionId } }));
+    }
   }
 
   function findSessionMessageCountElement(row) {
@@ -1753,6 +1897,7 @@
 
     const rows = document.querySelectorAll(".pi-enh-session-row-host");
     for (const row of rows) {
+      if (row.hasAttribute("data-pi-native-session-menu-owner")) continue;
       findSessionMessageCountElement(row);
 
       const contentHost = row.querySelector("div[style*='flex: 1'], div[style*='flex:1']") || row.firstElementChild;
@@ -1772,102 +1917,59 @@
     }
   }
 
-  function renderSessionModelLabel(row, metadata) {
-    const existing = row.querySelector(".pi-enh-session-model-badge");
-    // 关键守卫：若当前行处于编辑状态（包含重命名输入框或标记为 editing），严禁强行显示模型名字
-    if (row.querySelector('input:not([type="checkbox"])') || row.getAttribute("data-pi-enh-editing") === "true") {
-      existing?.remove();
-      return;
-    }
-    if (!metadata?.modelId) {
-      existing?.remove();
-      return;
-    }
-    const badge = existing || document.createElement("span");
-    if (!existing) badge.className = "pi-enh-session-model-badge";
-
-    const messageCount = findSessionMessageCountElement(row);
-    if (messageCount?.parentElement) {
-      if (badge.parentElement !== messageCount.parentElement || messageCount.nextSibling !== badge) {
-        if (badge.parentElement) badge.remove();
-        messageCount.after(badge);
-      }
-    } else {
-      // 安全锚定回退：必须挂在第二行元数据容器内，绝不允许直接挂在顶层 row 上挤压标题
-      const metaContainer = row.querySelector(".pi-enh-session-meta") ||
-        row.querySelector("div[style*='flex: 1'] > div:last-child") ||
-        row.querySelector("div[style*='flex:1'] > div:last-child");
-      if (metaContainer) {
-        if (badge.parentElement !== metaContainer) {
-          if (badge.parentElement) badge.remove();
-          metaContainer.appendChild(badge);
-        }
-      } else {
-        // 若找不到第二行元数据容器，说明当前处于编辑、加载或非标准布局，严禁挂在顶层 row 上！
-        badge.remove();
-        return;
-      }
-    }
-
-    const thinkingLevel = metadata.thinkingLevel || "off";
-    const nextText = `${metadata.modelId} · ${thinkingLevel}`;
-    const nextTitle = `${metadata.provider || "未知 Provider"} / ${metadata.modelId} · 思考深度：${thinkingLevel}`;
-    const nextAria = `模型 ${metadata.modelId}，思考深度 ${thinkingLevel}`;
-
-    if (badge.textContent !== nextText) badge.textContent = nextText;
-    if (badge.getAttribute("title") !== nextTitle) badge.setAttribute("title", nextTitle);
-    if (badge.getAttribute("aria-label") !== nextAria) badge.setAttribute("aria-label", nextAria);
-  }
-
+  // Model metadata remains owned by this cache/queue; React owns its row DOM.
   async function fetchSessionModelMetadata(sessionId) {
-    if (!isModelMetadataSession(sessionId) || sessionModelRequests.has(sessionId)) return;
+    if (!sessionId || isSessionDeleted(sessionId) || sessionModelRequests.has(sessionId)) return;
+    const revision = sessionModelRevisions.get(sessionId) || 0;
+    const controller = new AbortController();
     sessionModelRequests.add(sessionId);
+    sessionModelControllers.set(sessionId, controller);
     try {
-      const isCodex = sessionId.startsWith("codex:");
-      const url = isCodex ? `/api/agent/${encodeURIComponent(sessionId)}`
-        : `/api/sessions/${encodeURIComponent(sessionId)}?deferThinking=1&deferMedia=1&tail=1`;
-      const response = await fetch(url, { cache: "no-store" });
-      if (!response?.ok) {
-        sessionModelMetadata.set(sessionId, {
-          provider: "",
-          modelId: "",
-          thinkingLevel: "off",
-          expiresAt: Date.now() + 5000,
-          updatedAt: Date.now(),
-        });
-        return;
-      }
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?deferThinking=1&deferMedia=1&tail=1`, {
+        cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      });
+      if (!response?.ok) throw new Error("session metadata unavailable");
       const payload = await response.json();
-      const context = isCodex ? payload?.state : payload?.context;
-      const model = context?.model;
+      if (isDisposed || controller.signal.aborted || !isPluginEnabled("session-model-label") || (sessionModelRevisions.get(sessionId) || 0) !== revision) return;
+      const model = payload?.context?.model;
       const now = Date.now();
       sessionModelMetadata.set(sessionId, {
-        provider: model?.provider || "",
-        modelId: model?.modelId || model?.id || "",
-        thinkingLevel: context?.thinkingLevel || "off",
+        provider: typeof model?.provider === "string" ? model.provider : "",
+        modelId: typeof model?.modelId === "string" ? model.modelId : "",
+        thinkingLevel: typeof payload?.context?.thinkingLevel === "string" ? payload.context.thinkingLevel : "off",
         expiresAt: now + SESSION_MODEL_CACHE_TTL_MS,
         updatedAt: now,
       });
-      if (model?.modelId || model?.id) {
-        persistSessionModelMetadata();
-      }
-    } catch (e) {
+      if (model?.modelId) persistSessionModelMetadata();
+      publishSessionModelMetadata(sessionId);
+    } catch (_) {
+      if (isDisposed || controller.signal.aborted || !isPluginEnabled("session-model-label") || (sessionModelRevisions.get(sessionId) || 0) !== revision) return;
+      const previous = sessionModelMetadata.get(sessionId);
+      const now = Date.now();
       sessionModelMetadata.set(sessionId, {
-        provider: "",
-        modelId: "",
-        thinkingLevel: "off",
-        expiresAt: Date.now() + 5000,
-        updatedAt: Date.now(),
+        provider: previous?.provider || "", modelId: previous?.modelId || "",
+        thinkingLevel: previous?.thinkingLevel || "off", expiresAt: now + 5000,
+        updatedAt: previous?.updatedAt || now,
       });
+      publishSessionModelMetadata(sessionId);
+      // Subscribers that remain mounted may request again at the existing 5s backoff;
+      // when the row unmounts this notification cannot trigger a fetch.
+      addManagedTimeout(() => publishSessionModelMetadata(sessionId), 5000);
     } finally {
       sessionModelRequests.delete(sessionId);
-      if (isPluginEnabled("session-model-label")) syncSessionModelLabels();
+      if (sessionModelControllers.get(sessionId) === controller) sessionModelControllers.delete(sessionId);
+      if (controller.signal.aborted && !isDisposed && isPluginEnabled("session-model-label")) publishSessionModelMetadata(sessionId);
     }
   }
 
+  function stopSessionModelRequests() {
+    pendingModelMetadataQueue.length = 0;
+    for (const controller of sessionModelControllers.values()) controller.abort();
+  }
+
   function enqueueSessionModelMetadata(sessionId) {
-    if (!isModelMetadataSession(sessionId) || sessionModelRequests.has(sessionId) || pendingModelMetadataQueue.includes(sessionId)) return;
-    pendingModelMetadataQueue.push(sessionId);
+    if (!sessionId || sessionModelRequests.has(sessionId)) return;
+    if (!pendingModelMetadataQueue.includes(sessionId)) pendingModelMetadataQueue.push(sessionId);
     pumpSessionModelMetadataQueue();
   }
 
@@ -1877,15 +1979,14 @@
     setTimeout(async () => {
       try {
         while (pendingModelMetadataQueue.length > 0 && !isDisposed && isPluginEnabled("session-model-label")) {
-          // 若当前有主会话详情正在加载，优先让路给主会话切换
           if (typeof inFlightSessionDetailRequests !== "undefined" && inFlightSessionDetailRequests.size > 0) {
             await new Promise((r) => setTimeout(r, 250));
             continue;
           }
           const sid = pendingModelMetadataQueue.shift();
-          if (!sid) continue;
+          if (!sid || isSessionDeleted(sid)) continue;
           const existing = sessionModelMetadata.get(sid);
-          if (existing && existing.modelId && existing.expiresAt > Date.now()) continue;
+          if (existing && existing.expiresAt > Date.now()) continue;
           await fetchSessionModelMetadata(sid);
           await new Promise((r) => setTimeout(r, 80));
         }
@@ -1895,23 +1996,40 @@
     }, 600);
   }
 
-  function syncSessionModelLabels() {
-    if (!isPluginEnabled("session-model-label")) {
-      removeSessionModelLabels();
-      return;
-    }
-    const now = Date.now();
-    for (const row of document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]")) {
-      const sessionId = row.getAttribute("data-pi-enh-session-id");
-      if (!isModelMetadataSession(sessionId)) continue;
-      const metadata = sessionModelMetadata.get(sessionId);
-      if (metadata && metadata.modelId) {
-        renderSessionModelLabel(row, metadata);
-      }
-      if (!metadata || metadata.expiresAt <= now) {
-        enqueueSessionModelMetadata(sessionId);
-      }
-    }
+  const sessionModelStore = {
+    get: (id) => sessionModelMetadata.get(id) || null,
+    request: (id) => {
+      if (!id || isDisposed || isSessionDeleted(id) || !isPluginEnabled("session-model-label")) return;
+      // Codex detail reads can decompress a complete historical rollout. A
+      // sidebar label must not start that work for every unopened session;
+      // metadata observed while opening a session still populates the cache.
+      if (id.startsWith("codex:")) return;
+      const item = sessionModelMetadata.get(id);
+      if (!item || item.expiresAt <= Date.now()) enqueueSessionModelMetadata(id);
+    },
+  };
+  if (typeof window !== "undefined") {
+    window.__PI_ENH_SESSION_MODEL_STORE__ = sessionModelStore;
+    window.dispatchEvent(new Event("pi:session-model-store-ready"));
+    addManagedListener(window, "storage", (event) => {
+      if (event.key !== SESSION_MODEL_STORAGE_KEY || !event.newValue) return;
+      try {
+        const incoming = JSON.parse(event.newValue);
+        for (const [id, item] of Object.entries(incoming || {})) {
+          const updatedAt = Number(item?.updatedAt) || 0;
+          if (!id || typeof item?.modelId !== "string" || !item.modelId || updatedAt <= (sessionModelMetadata.get(id)?.updatedAt || 0)) continue;
+          sessionModelRevisions.set(id, (sessionModelRevisions.get(id) || 0) + 1);
+          sessionModelMetadata.set(id, { provider: typeof item.provider === "string" ? item.provider : "", modelId: item.modelId,
+            thinkingLevel: typeof item.thinkingLevel === "string" ? item.thinkingLevel : "off", updatedAt, expiresAt: updatedAt + SESSION_MODEL_CACHE_TTL_MS });
+          publishSessionModelMetadata(id);
+        }
+      } catch (_) {}
+    });
+    activeCleanups.push(() => {
+      stopSessionModelRequests();
+      if (window.__PI_ENH_SESSION_MODEL_STORE__ === sessionModelStore) delete window.__PI_ENH_SESSION_MODEL_STORE__;
+      window.dispatchEvent(new Event("pi:session-model-store-ready"));
+    });
   }
 
   const SESSION_COLOR_STORAGE_KEY = "pi-enh-session-colors-v1";
@@ -2106,7 +2224,6 @@
 
   function isDurableStateEnabled() {
     return typeof window !== "undefined" && !!window &&
-      window.__PI_ENH_DURABLE_STATE_ENABLED__ === true &&
       window.__PI_ENH_NATIVE_STATE_API__ === true;
   }
 
@@ -2350,7 +2467,6 @@
       writeSessionTagsDefinitions(replayedDefs);
       writeSessionTagMappings(replayedMappings);
       syncSessionTags();
-      window.__PI_ENH_RERENDER_SESSIONS__?.();
     }
 
     if (state.sessionColors && typeof state.sessionColors === "object" && !Array.isArray(state.sessionColors)) {
@@ -2380,22 +2496,15 @@
           ? `${getDurableStateBaseUrl()}/enhancement-state`
           : `${getDurableStateBaseUrl()}/enhancement-state?instance=${getDurableStateInstanceParam()}`;
         let res, data;
-        const initial = isNative ? window.__PI_ENH_INITIAL_DURABLE_STATE__ : null;
-        if (isNative) delete window.__PI_ENH_INITIAL_DURABLE_STATE__;
         try {
-          if (!force && initial) {
-            data = await Promise.resolve(initial);
-            res = { ok: data.ok === true };
-          } else {
-            const fetchRes = await fetchModelsConfigBounded(endpoint, {
-              method: "GET",
-              credentials: "include",
-              cache: "no-store",
-              readJson: true,
-            }, 15000);
-            res = fetchRes?.resp;
-            data = fetchRes?.json;
-          }
+          const fetchRes = await fetchModelsConfigBounded(endpoint, {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+            readJson: true,
+          }, 15000);
+          res = fetchRes?.resp;
+          data = fetchRes?.json;
         } catch (netErr) {
           console.warn("[pi-enh] 独立状态服务读取离线或失败，保留本地缓存:", netErr?.message);
           return;
@@ -2439,11 +2548,7 @@
           setLocalDurableStateRevision(remoteRevision);
         }
 
-        const tagsPanel = typeof document !== "undefined" ? document.querySelector(".pi-enh-tags-panel") : null;
-        const nav = typeof document !== "undefined" ? document.querySelector(".settings-section-tabs") : null;
-        if (tagsPanel && tagsPanel.style.display !== "none" && typeof renderTagsPanel === "function") {
-          renderTagsPanel(tagsPanel, nav);
-        }
+        try { window.dispatchEvent(new CustomEvent("pi-enh-session-tags-change")); } catch (_) {}
       } catch (e) {
         console.error("[pi-enh] 独立状态同步异常:", e);
       } finally {
@@ -2451,36 +2556,6 @@
       }
     })();
     return activeDurableStateSyncPromise;
-  }
-
-  async function trySwitchToCanonicalDurableState(configData) {
-    if (!configData || typeof configData !== "object") return false;
-    const rev = Number(configData.enhancementStateRevision);
-    if (!Number.isFinite(rev) || rev <= 0) return false;
-
-    if (typeof window !== "undefined" && window) {
-      window.__PI_ENH_DURABLE_STATE_ENABLED__ = true;
-      if (window.__PI_ENH_NATIVE_STATE_API__ !== true) {
-        window.__PI_ENH_NATIVE_STATE_API__ = true;
-      }
-    }
-
-    if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
-      for (const op of pendingDecorationOperations) {
-        if (op && op.opId) {
-          try {
-            const key = DECORATION_OP_PREFIX + op.opId;
-            if (!localStorage.getItem(key)) {
-              localStorage.setItem(key, JSON.stringify(op));
-            }
-          } catch (e) {}
-        }
-      }
-    }
-
-    restorePendingDecorationOperationsFromStorage();
-    await syncDurableState(true);
-    return true;
   }
 
   let decorationOpSequence = 0;
@@ -2883,16 +2958,6 @@
               return false;
             }
 
-            // 发现 positive enhancementStateRevision，平滑切换至 canonical durable state，避免继续 legacy PUT
-            if (Number(currentConfig.enhancementStateRevision) > 0) {
-              const switched = await trySwitchToCanonicalDurableState(currentConfig);
-              if (switched) {
-                const commitSuccess = await persistDecorationsToServer();
-                currentResolvers.forEach((r) => r(commitSuccess));
-                return commitSuccess;
-              }
-            }
-
             // 应用待提交操作批次至远端最新 config 的克隆
             const { updatedConfig, hasColorChanges, hasTagChanges, tagIdRemap } = applyDecorationOperations(currentConfig, batchToCommit);
 
@@ -2926,24 +2991,6 @@
             const ok = Boolean(putResp?.ok) && !isDisposed;
             if (!ok) {
               console.error("[pi-enh] persistDecorationsToServer PUT failed:", putResp?.status, putResp?.statusText);
-
-              // 409 时重新 probe/GET 同机制只一次，不重复 blind PUT，也不重发已 ack ops
-              if (putResp?.status === 409) {
-                try {
-                  const { resp: probeResp, json: probeData } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
-                  if (probeResp?.ok && Number(probeData?.enhancementStateRevision) > 0) {
-                    const switched = await trySwitchToCanonicalDurableState(probeData);
-                    if (switched) {
-                      const commitSuccess = await persistDecorationsToServer();
-                      currentResolvers.forEach((r) => r(commitSuccess));
-                      return commitSuccess;
-                    }
-                  }
-                } catch (probeErr) {
-                  console.error("[pi-enh] 409 后 probe models-config 失败:", probeErr?.message);
-                }
-              }
-
               // 失败保留，不制造重试循环
               currentResolvers.forEach((r) => r(false));
               return false;
@@ -3014,12 +3061,6 @@
         const resp = await activeFetch("/api/models-config", { cache: "no-store" });
         if (!resp?.ok) return;
         const data = await resp.json();
-
-        if (Number(data?.enhancementStateRevision) > 0) {
-          const switched = await trySwitchToCanonicalDurableState(data);
-          if (switched) return;
-        }
-
         const remoteColors = data?.sessionColors;
         const remoteRevision = Number(data?.sessionColorsRevision) || 0;
 
@@ -3081,63 +3122,15 @@
     }
   }
 
+  // Retired UI feature. Keep stored color data and synchronization compatible,
+  // but never apply old colors or let stale menu callers mutate them.
   function syncSessionColorEffects() {
-    if (!isPluginEnabled("session-color")) {
-      removeSessionColorEffects();
-      return;
-    }
-    const colors = readSessionColors();
-    for (const row of document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]")) {
-      const sessionId = row.getAttribute("data-pi-enh-session-id");
-      const color = colors[sessionId];
-      if (color) row.setAttribute("data-pi-enh-session-color", color);
-      else row.removeAttribute("data-pi-enh-session-color");
-    }
+    removeSessionColorEffects();
   }
 
-  function setSessionColor(sessionId, color) {
-    if (!sessionId || !SESSION_COLOR_IDS.has(color)) return false;
-    const colors = readSessionColors();
-    colors[sessionId] = color;
-    writeSessionColors(colors);
-    syncSessionColorEffects();
-    recordDecorationOperation({
-      type: "session_color_set",
-      sessionId: sessionId,
-      color: color,
-    });
-    void persistSessionColorsToServer(colors);
-    return true;
-  }
-
-  function clearSessionColor(sessionId) {
-    if (!sessionId) return false;
-    const colors = readSessionColors();
-    if (!colors[sessionId]) return false;
-    delete colors[sessionId];
-    writeSessionColors(colors);
-    syncSessionColorEffects();
-    recordDecorationOperation({
-      type: "session_color_clear",
-      sessionId: sessionId,
-    });
-    void persistSessionColorsToServer(colors);
-    return true;
-  }
-
-  function renderSessionColorMenuItems(sessionId) {
-    if (!sessionId || !isPluginEnabled("session-color")) return "";
-    const selected = readSessionColors()[sessionId] || "";
-    const choices = SESSION_COLOR_PRESETS.map((preset) => `
-      <button type="button" class="pi-enh-session-color-choice${selected === preset.id ? " is-selected" : ""}" data-action="set-session-color" data-session-color="${preset.id}" style="--pi-enh-session-color-choice: ${preset.value};" title="设为${preset.name}背景" aria-label="设为${preset.name}背景"></button>
-    `).join("");
-    return `
-      <div class="pi-enh-menu-sep"></div>
-      <div class="pi-enh-session-color-label">会话背景颜色 (Web 偏好)</div>
-      <div class="pi-enh-session-color-grid" role="group" aria-label="会话背景颜色 (Web 偏好)">${choices}</div>
-      <div class="pi-enh-menu-item" data-action="clear-session-color"><span>清除背景颜色</span></div>
-    `;
-  }
+  function setSessionColor() { return false; }
+  function clearSessionColor() { return false; }
+  function renderSessionColorMenuItems() { return ""; }
 
   window.__PI_ENH_SET_SESSION_COLOR__ = setSessionColor;
   window.__PI_ENH_CLEAR_SESSION_COLOR__ = clearSessionColor;
@@ -3301,11 +3294,6 @@
         try {
           const { resp, json: data } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
           if (resp?.ok) {
-            if (Number(data?.enhancementStateRevision) > 0) {
-              const switched = await trySwitchToCanonicalDurableState(data);
-              if (switched) return;
-            }
-
             // 契约：服务端字段缺失/类型错误不能被当成合法空数据清本地
             if (
               data &&
@@ -3335,6 +3323,18 @@
           if (!isLocalEmpty) {
             return;
           }
+          // 即使 force 也不能用静态清单替换非空本地缓存；空端仅只读兜底。
+          try {
+            const res = await activeFetch("/pi-tags-manifest.json?v=" + Date.now(), { cache: "no-store" });
+            if (res?.ok) {
+              const json = await res.json();
+              if (Array.isArray(json?.definitions)) {
+                remoteDefs = json.definitions;
+                remoteMappings = (json?.mappings && typeof json.mappings === "object" && !Array.isArray(json.mappings)) ? json.mappings : {};
+                remoteRevision = Number(json?.revision) || 0;
+              }
+            }
+          } catch (e) {}
 
           // 兜底内置 Manifest（如启动时 patch-pi-web.js 注入的静态备份，绝对不触发写入）
           if (!Array.isArray(remoteDefs) && typeof window !== "undefined" && window.__PI_ENH_TAGS_MANIFEST__) {
@@ -3381,13 +3381,8 @@
         }
 
         syncSessionTags();
-        window.__PI_ENH_RERENDER_SESSIONS__?.();
 
-        const tagsPanel = typeof document !== "undefined" ? document.querySelector(".pi-enh-tags-panel") : null;
-        const nav = typeof document !== "undefined" ? document.querySelector(".settings-section-tabs") : null;
-        if (tagsPanel && tagsPanel.style.display !== "none" && typeof renderTagsPanel === "function") {
-          renderTagsPanel(tagsPanel, nav);
-        }
+        try { window.dispatchEvent(new CustomEvent("pi-enh-session-tags-change")); } catch (_) {}
       } catch (e) {
       } finally {
         activeSessionTagsSyncPromise = null;
@@ -3552,25 +3547,19 @@
     // 清除会话中对该标签的映射
     const mappings = readSessionTagMappings();
     let changed = false;
-    const sessionsBecameEmpty = [];
     for (const sessionId of Object.keys(mappings)) {
       if (Array.isArray(mappings[sessionId]) && mappings[sessionId].includes(tagId)) {
         mappings[sessionId] = mappings[sessionId].filter((id) => id !== tagId);
         if (mappings[sessionId].length === 0) {
           delete mappings[sessionId];
-          sessionsBecameEmpty.push(sessionId);
         }
         changed = true;
       }
     }
     if (changed) {
       writeSessionTagMappings(mappings);
-      for (const sid of sessionsBecameEmpty) {
-        applyInstantVirtualListLayout(sid, true, false);
-      }
     }
     syncSessionTags();
-    requestSessionListRefresh(false, true);
     recordDecorationOperation({
       type: "tag_delete",
       tagId: tagId,
@@ -3590,75 +3579,14 @@
   }
 
   function getSessionTags(sessionId) {
+    if (!sessionId || !isPluginEnabled("session-tags")) return [];
     const validTags = readSessionTagsDefinitions();
     const validMap = new Map(validTags.map((t) => [t.id, t]));
     return getSessionTagIds(sessionId).map((id) => validMap.get(id)).filter(Boolean);
   }
 
-  function applyInstantVirtualListLayout(changedSessionId, arg2, arg3) {
-    if (!changedSessionId) return;
-
-    let delta = 0;
-    let newHeight = 0;
-    let isTagged = false;
-
-    if (typeof arg2 === "number" && typeof arg3 === "number") {
-      // 显式高度模式：applyInstantVirtualListLayout(sessionId, oldTotalHeight, newTotalHeight)
-      if (arg2 === arg3) return;
-      delta = arg3 - arg2;
-      newHeight = arg3;
-    } else {
-      // 兼容原有标签模式：applyInstantVirtualListLayout(sessionId, hadTagsBefore, hasTagsNow)
-      const hadTagsBefore = !!arg2;
-      const hasTagsNow = !!arg3;
-      if (hadTagsBefore === hasTagsNow) return;
-      delta = hasTagsNow ? (SESSION_TAGGED_ITEM_HEIGHT - SESSION_NORMAL_ITEM_HEIGHT) : -(SESSION_TAGGED_ITEM_HEIGHT - SESSION_NORMAL_ITEM_HEIGHT);
-      newHeight = (hasTagsNow ? SESSION_TAGGED_ITEM_HEIGHT : SESSION_NORMAL_ITEM_HEIGHT) +
-        getSessionOdooAddonsExtraHeight(getSessionOdooAddons(changedSessionId).length);
-      isTagged = hasTagsNow;
-    }
-
-    const row = getSessionRowById(changedSessionId);
-    if (!row) return;
-
-    const currentWrapper = row.parentElement;
-    if (!currentWrapper) return;
-    const listContainer = currentWrapper.parentElement;
-    if (!listContainer) return;
-
-    const currentTop = parseFloat(currentWrapper.style.top) || 0;
-
-    // 1. 同步提升当前项与其外层 wrapper 高度
-    currentWrapper.style.height = newHeight + "px";
-    row.style.height = newHeight + "px";
-    if (isTagged) {
-      row.setAttribute("data-pi-enh-has-tags", "true");
-    } else if (typeof arg2 !== "number") {
-      row.removeAttribute("data-pi-enh-has-tags");
-    }
-
-    // 2. 瞬时原子推进下方所有兄弟节点，绝对不留哪怕 1 毫秒的重叠与溢出延迟
-    for (const child of listContainer.children) {
-      if (child === currentWrapper) continue;
-      const childTop = parseFloat(child.style.top);
-      if (!isNaN(childTop) && childTop > currentTop) {
-        child.style.top = (childTop + delta) + "px";
-      }
-    }
-
-    // 3. 同步扩充容器总高度
-    const containerHeight = parseFloat(listContainer.style.height);
-    if (!isNaN(containerHeight)) {
-      listContainer.style.height = (containerHeight + delta) + "px";
-    }
-
-    // 4. 同步请求 React 刷新以彻底对齐底层 virtualizer 状态
-    requestSessionListRefresh(false, true);
-  }
-
   function toggleSessionTag(sessionId, tagId) {
     if (!sessionId || !tagId) return false;
-    const hadTagsBefore = getSessionTagIds(sessionId).length > 0;
     const mappings = readSessionTagMappings();
     const current = Array.isArray(mappings[sessionId]) ? [...mappings[sessionId]] : [];
     const idx = current.indexOf(tagId);
@@ -3675,10 +3603,7 @@
       mappings[sessionId] = current;
     }
     writeSessionTagMappings(mappings);
-    const hasTagsNow = getSessionTagIds(sessionId).length > 0;
-    applyInstantVirtualListLayout(sessionId, hadTagsBefore, hasTagsNow);
-    const row = getSessionRowById(sessionId);
-    if (row) syncSessionTagsRow(row, sessionId);
+    syncSessionTags();
     recordDecorationOperation({
       type: isAdded ? "session_tag_add" : "session_tag_remove",
       sessionId: sessionId,
@@ -3690,17 +3615,13 @@
 
   function addSessionTag(sessionId, tagId) {
     if (!sessionId || !tagId) return false;
-    const hadTagsBefore = getSessionTagIds(sessionId).length > 0;
     const mappings = readSessionTagMappings();
     const current = Array.isArray(mappings[sessionId]) ? [...mappings[sessionId]] : [];
     if (!current.includes(tagId)) {
       current.push(tagId);
       mappings[sessionId] = current;
       writeSessionTagMappings(mappings);
-      const hasTagsNow = true;
-      applyInstantVirtualListLayout(sessionId, hadTagsBefore, hasTagsNow);
-      const row = getSessionRowById(sessionId);
-      if (row) syncSessionTagsRow(row, sessionId);
+      syncSessionTags();
       recordDecorationOperation({
         type: "session_tag_add",
         sessionId: sessionId,
@@ -3714,14 +3635,11 @@
 
   function clearSessionTags(sessionId) {
     if (!sessionId) return false;
-    const hadTagsBefore = getSessionTagIds(sessionId).length > 0;
     const mappings = readSessionTagMappings();
     if (!mappings[sessionId]) return false;
     delete mappings[sessionId];
     writeSessionTagMappings(mappings);
-    applyInstantVirtualListLayout(sessionId, hadTagsBefore, false);
-    const row = getSessionRowById(sessionId);
-    if (row) syncSessionTagsRow(row, sessionId);
+    syncSessionTags();
     recordDecorationOperation({
       type: "session_tag_clear",
       sessionId: sessionId,
@@ -3742,96 +3660,25 @@
     return count;
   }
 
-  function syncSessionTagsRow(row, sessionId) {
-    if (!row || !sessionId) return;
-
-    // 行内重命名守卫：处于编辑状态时隐藏标签
-    if (!isPluginEnabled("session-tags") || row.querySelector('input:not([type="checkbox"])') || row.getAttribute("data-pi-enh-editing") === "true") {
-      row.querySelector(".pi-enh-session-tags-row")?.remove();
-      row.removeAttribute("data-pi-enh-has-tags");
-      return;
-    }
-
-    const tags = getSessionTags(sessionId);
-    let tagsRow = row.querySelector(".pi-enh-session-tags-row");
-
-    if (tags.length === 0) {
-      tagsRow?.remove();
-      row.removeAttribute("data-pi-enh-has-tags");
-      return;
-    }
-
-    row.setAttribute("data-pi-enh-has-tags", "true");
-
-    if (!tagsRow) {
-      tagsRow = document.createElement("div");
-      tagsRow.className = "pi-enh-session-tags-row";
-    }
-
-    const contentHost = row.querySelector(".pi-enh-session-meta")?.parentElement ||
-      row.querySelector("div[style*='flex: 1'], div[style*='flex:1']") ||
-      row.firstElementChild;
-
-    if (!contentHost) {
-      tagsRow.remove();
-      return;
-    }
-
-    const metaDiv = contentHost.querySelector(".pi-enh-session-meta") ||
-      (contentHost.children && contentHost.children.length >= 2 ? contentHost.children[1] : null);
-
-    if (metaDiv && metaDiv.nextSibling !== tagsRow) {
-      metaDiv.after(tagsRow);
-    } else if (tagsRow.parentElement !== contentHost) {
-      contentHost.appendChild(tagsRow);
-    }
-
-    const visibleTags = tags.slice(0, 2);
-    const overflowCount = tags.length - visibleTags.length;
-
-    let pillsHtml = visibleTags.map((tag) => {
-      const palette = getTagPaletteItem(tag.color);
-      return `<span class="pi-enh-session-tag-pill" style="background:${palette.bg};border:1px solid ${palette.border};color:${palette.color};" title="${escapeHtml(tag.name)}">
-        <span class="pi-enh-tag-dot" style="background:${tag.color};"></span>
-        <span class="pi-enh-tag-name">${escapeHtml(tag.name)}</span>
-      </span>`;
-    }).join("");
-
-    if (overflowCount > 0) {
-      const allTagNames = tags.map((t) => t.name).join("、");
-      pillsHtml += `<span class="pi-enh-session-tag-pill pi-enh-session-tag-more" style="background:rgba(156,163,175,0.16);border:1px solid rgba(156,163,175,0.35);color:#9ca3af;" title="全部标签：${escapeHtml(allTagNames)}">+${overflowCount}</span>`;
-    }
-
-    if (tagsRow.__renderedHtml !== pillsHtml || !tagsRow.firstElementChild) {
-      tagsRow.innerHTML = pillsHtml;
-      tagsRow.__renderedHtml = pillsHtml;
-    }
-  }
-
-  function removeSessionTagsRowAll() {
-    for (const el of document.querySelectorAll(".pi-enh-session-tags-row")) {
-      el.remove();
-    }
-    for (const row of document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-has-tags]")) {
-      row.removeAttribute("data-pi-enh-has-tags");
-    }
-  }
-
+  // Existing tag-data ABI: notify the native list, never mutate its React nodes or coordinates.
   function syncSessionTags() {
-    if (!isPluginEnabled("session-tags")) {
-      removeSessionTagsRowAll();
-      syncSessionOdooAddonsLayout();
-      return;
-    }
-    const rows = document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    for (const row of rows) {
-      const sessionId = row.getAttribute("data-pi-enh-session-id");
-      if (sessionId) {
-        syncSessionTagsRow(row, sessionId);
+    try { if (typeof invalidateSearchCache === "function") invalidateSearchCache(); } catch (_) {}
+    try { window.dispatchEvent(new Event("pi:session-tag-filter-change")); } catch (_) {}
+    try { window.dispatchEvent(new Event("pi-enh-session-tags-change")); } catch (_) {}
+    try {
+      if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
+        window.__PI_ENH_RERENDER_SESSIONS__();
+        return;
       }
-    }
-    syncSessionOdooAddonsLayout();
+    } catch (_) {}
+    requestSessionListRefresh(false, true);
   }
+
+  addManagedListener(window, "storage", (event) => {
+    if (event.key === null || event.key === SESSION_TAGS_STORAGE_KEY || event.key === SESSION_TAG_MAPPING_STORAGE_KEY) {
+      syncSessionTags();
+    }
+  });
 
   let activeSessionTagsPopover = null;
   let activeSessionTagsCleanup = null;
@@ -3867,7 +3714,7 @@
     }
   }
 
-  function openSessionTagsPopover(sessionId, triggerItem, event, triggerRect, extraSessionIds) {
+  function openSessionTagsPopover(sessionId, triggerItem, event, triggerRect) {
     if (activeSessionTagsPopover && activeSessionTagsPopover.getAttribute("data-session-id") === sessionId) {
       if (triggerItem) {
         activeSessionTagsTriggerItem = triggerItem;
@@ -3888,10 +3735,6 @@
     if (triggerItem) triggerItem.classList.add("is-submenu-open");
 
     let allTags = readSessionTagsDefinitions();
-    const targetSessionIds = (Array.isArray(extraSessionIds) && extraSessionIds.length > 0)
-      ? extraSessionIds
-      : [sessionId];
-    const isMulti = targetSessionIds.length > 1;
     let currentTagIds = new Set(getSessionTagIds(sessionId));
     let recommendedColorItem = getRecommendedTagColor(allTags);
 
@@ -4050,24 +3893,12 @@
       if (optionItem) {
         const tagId = optionItem.getAttribute("data-tag-id");
         if (tagId) {
+          const wasSelected = currentTagIds.has(tagId);
+          toggleSessionTag(sessionId, tagId);
+          currentTagIds = new Set(getSessionTagIds(sessionId));
           const targetTag = allTags.find((t) => t.id === tagId);
           const tagName = targetTag ? targetTag.name : "标签";
-          if (isMulti) {
-            const anyHas = targetSessionIds.some((sid) => getSessionTagIds(sid).includes(tagId));
-            const shouldAdd = !anyHas;
-            for (const sid of targetSessionIds) {
-              const has = getSessionTagIds(sid).includes(tagId);
-              if (has !== shouldAdd) {
-                toggleSessionTag(sid, tagId);
-              }
-            }
-            showToast(shouldAdd ? `已为 ${targetSessionIds.length} 个会话打上「${tagName}」标签` : `已为 ${targetSessionIds.length} 个会话移除「${tagName}」标签`);
-          } else {
-            const wasSelected = currentTagIds.has(tagId);
-            toggleSessionTag(sessionId, tagId);
-            currentTagIds = new Set(getSessionTagIds(sessionId));
-            showToast(wasSelected ? `已移除会话「${tagName}」标签` : `已为会话打上「${tagName}」标签`);
-          }
+          showToast(wasSelected ? `已移除会话「${tagName}」标签` : `已为会话打上「${tagName}」标签`);
           closeSessionTagsPopover(true);
         }
       }
@@ -4081,17 +3912,9 @@
         closeSessionTagsPopover(true);
         triggerShortcutNavigation("tags");
       } else if (action === "clear-tags") {
-        if (isMulti) {
-          for (const sid of targetSessionIds) {
-            clearSessionTags(sid);
-          }
-          currentTagIds.clear();
-          showToast(`已清除 ${targetSessionIds.length} 个会话的所有标签`);
-        } else {
-          clearSessionTags(sessionId);
-          currentTagIds.clear();
-          showToast("已清除会话所有标签");
-        }
+        clearSessionTags(sessionId);
+        currentTagIds.clear();
+        showToast("已清除会话所有标签");
         closeSessionTagsPopover(true);
       }
     });
@@ -4194,294 +4017,9 @@
     };
   }
 
-  function renderTagsPanel(panel, nav) {
-    if (!panel) return;
-    if (!panel.classList.contains("pi-enh-tags-panel")) {
-      panel.classList.add("pi-enh-tags-panel");
-    }
+  // Tags settings UI is natively owned by components/settings/TagsSettingsPanel.tsx.
 
-    let allTags = readSessionTagsDefinitions();
-    let currentNewColor = getRecommendedTagColor(allTags).color;
-
-    panel.innerHTML = `
-      <div style="margin-bottom: 20px;">
-        <h2 style="font-size: 18px; font-weight: 600; margin: 0 0 6px;">会话标签管理</h2>
-        <div style="font-size: 12px; color: var(--text-muted, #a1a1aa); line-height: 1.5;">
-          自定义多维标签与固定色彩体系，可在会话右键菜单中快速打标；新建标签将智能分配均衡色彩，并在整个界面中保持视觉统一。
-        </div>
-      </div>
-
-      <!-- 新建标签卡片 -->
-      <div class="pi-enh-tags-card">
-        <div style="font-size: 13px; font-weight: 600; margin-bottom: 12px; display: flex; align-items: center; gap: 6px;">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>
-          <span>新建标签</span>
-        </div>
-        <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px;">
-          <input type="text" class="pi-enh-tag-add-name-input" placeholder="输入新标签名称（例如：重要、工作、复盘）" style="flex: 1 1 200px; min-width: 180px; padding: 7px 10px; background: var(--bg-subtle, rgba(125, 125, 125, 0.08)); border: 1px solid var(--border, #27272a); border-radius: 6px; color: var(--text, #f4f4f5); font-size: 13px; outline: none;" />
-          <button type="button" class="pi-enh-btn-primary pi-enh-tag-add-btn" style="padding: 7px 14px; background: var(--accent, #38bdf8); color: #09090b; font-weight: 600; font-size: 12px; border-radius: 6px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-            <span>添加标签</span>
-          </button>
-        </div>
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-muted, #71717a);">
-          <span>标签色彩：</span>
-          <div class="pi-enh-tag-color-palette-grid">
-            ${DEFAULT_TAG_PALETTE.map((p) => `
-              <button type="button" class="pi-enh-tag-color-dot-choice${p.color.toLowerCase() === currentNewColor.toLowerCase() ? " is-active" : ""}" data-color="${p.color}" title="${p.name}" style="background: ${p.color};"></button>
-            `).join("")}
-          </div>
-          <button type="button" class="pi-enh-tag-random-color-btn" style="background: none; border: 1px solid var(--border, #27272a); border-radius: 4px; padding: 2px 7px; color: var(--text-muted, #71717a); cursor: pointer; font-size: 11px; margin-left: 6px;">换随机色</button>
-        </div>
-      </div>
-
-      <!-- 标签管理列表 -->
-      <div class="pi-enh-tags-card" style="padding: 0; overflow: hidden;">
-        <div style="padding: 12px 16px; border-bottom: 1px solid var(--border, #27272a); font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: space-between;">
-          <span>已有标签列表 (${allTags.length})</span>
-        </div>
-        <div class="pi-enh-tag-table-wrap">
-          ${renderTagsTableContent(allTags)}
-        </div>
-      </div>
-    `;
-
-    const paletteBtns = panel.querySelectorAll(".pi-enh-tag-color-dot-choice");
-    paletteBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        currentNewColor = btn.getAttribute("data-color");
-        paletteBtns.forEach((b) => b.classList.remove("is-active"));
-        btn.classList.add("is-active");
-      });
-    });
-
-    const randomBtn = panel.querySelector(".pi-enh-tag-random-color-btn");
-    randomBtn?.addEventListener("click", () => {
-      const rec = getRecommendedTagColor(allTags);
-      currentNewColor = rec.color;
-      paletteBtns.forEach((b) => {
-        if (b.getAttribute("data-color").toLowerCase() === rec.color.toLowerCase()) {
-          b.classList.add("is-active");
-        } else {
-          b.classList.remove("is-active");
-        }
-      });
-    });
-
-    const addNameInput = panel.querySelector(".pi-enh-tag-add-name-input");
-    const addBtn = panel.querySelector(".pi-enh-tag-add-btn");
-    const handleAdd = () => {
-      const val = (addNameInput.value || "").trim();
-      if (!val) {
-        showToast("标签名称不能为空", null, 2500);
-        addNameInput?.focus();
-        return;
-      }
-      if (allTags.some((t) => t.name.toLowerCase() === val.toLowerCase())) {
-        showToast("已存在同名标签", null, 2500);
-        addNameInput?.focus();
-        return;
-      }
-      const created = createSessionTag(val, currentNewColor);
-      if (created) {
-        showToast(`已创建标签「${created.name}」`);
-        renderTagsPanel(panel, nav);
-      }
-    };
-    addBtn?.addEventListener("click", handleAdd);
-    addNameInput?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        handleAdd();
-      }
-    });
-
-    bindTagsTableActions(panel, nav);
-  }
-
-  function renderTagsTableContent(allTags) {
-    if (allTags.length === 0) {
-      return `
-        <div style="padding: 32px 16px; text-align: center; color: var(--text-muted, #71717a); font-size: 13px;">
-          暂无自定义标签。在上方输入名称并点击「添加标签」开始创建。
-        </div>
-      `;
-    }
-
-    return `
-      <table class="pi-enh-tag-table">
-        <thead>
-          <tr>
-            <th style="width: 70px; text-align: center;">颜色</th>
-            <th style="min-width: 180px;">标签名称</th>
-            <th style="width: 140px; text-align: center;">标记会话数</th>
-            <th style="width: 120px; text-align: right; padding-right: 18px;">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${allTags.map((tag) => {
-            const usageCount = countSessionTagUsage(tag.id);
-            const palette = getTagPaletteItem(tag.color);
-            return `
-              <tr data-tag-row-id="${tag.id}">
-                <td style="text-align: center;">
-                  <div style="position: relative; display: inline-flex; align-items: center; justify-content: center;">
-                    <button type="button" class="pi-enh-tag-row-color-btn" data-action="pick-color" data-tag-id="${tag.id}" title="点击修改颜色" style="width: 22px; height: 22px; border-radius: 50%; background: ${tag.color}; border: 2px solid rgba(255,255,255,0.25); cursor: pointer; padding: 0;"></button>
-                  </div>
-                </td>
-                <td>
-                  <div class="pi-enh-tag-name-cell" style="display: flex; align-items: center; gap: 8px;">
-                    <span class="pi-enh-session-tag-pill" style="background:${palette.bg};border:1px solid ${palette.border};color:${palette.color};">
-                      <span class="pi-enh-tag-dot" style="background:${tag.color};"></span>
-                      <span class="pi-enh-tag-name">${escapeHtml(tag.name)}</span>
-                    </span>
-                    <button type="button" class="pi-enh-tag-rename-btn" data-action="start-rename" data-tag-id="${tag.id}" title="修改名称" style="background:none;border:none;color:var(--text-muted,#71717a);cursor:pointer;padding:2px;font-size:11px;">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-                    </button>
-                  </div>
-                </td>
-                <td style="text-align: center;">
-                  <span style="font-size: 12px; color: var(--text-muted, #a1a1aa); white-space: nowrap;">${usageCount} 个会话</span>
-                </td>
-                <td style="text-align: right; padding-right: 18px;">
-                  <button type="button" class="pi-enh-tag-delete-btn" data-action="delete-tag" data-tag-id="${tag.id}" data-stage="init" style="background: none; border: 1px solid rgba(239, 68, 68, 0.35); color: #fb7185; border-radius: 4px; padding: 4px 10px; font-size: 11px; cursor: pointer; white-space: nowrap;">
-                    删除
-                  </button>
-                </td>
-              </tr>
-            `;
-          }).join("")}
-        </tbody>
-      </table>
-    `;
-  }
-
-  function bindTagsTableActions(panel, nav) {
-    const tableWrap = panel.querySelector(".pi-enh-tag-table-wrap");
-    if (!tableWrap) return;
-
-    tableWrap.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-action]");
-      if (!btn) return;
-      const action = btn.getAttribute("data-action");
-      const tagId = btn.getAttribute("data-tag-id");
-      if (!tagId) return;
-
-      if (action === "pick-color") {
-        openTagRowColorPicker(btn, tagId, () => {
-          renderTagsPanel(panel, nav);
-        });
-      } else if (action === "start-rename") {
-        const row = btn.closest("tr");
-        const nameCell = row?.querySelector(".pi-enh-tag-name-cell");
-        if (!nameCell) return;
-        const allTags = readSessionTagsDefinitions();
-        const tag = allTags.find((t) => t.id === tagId);
-        if (!tag) return;
-
-        nameCell.innerHTML = `
-          <input type="text" class="pi-enh-tag-rename-input" value="${escapeHtml(tag.name)}" style="padding: 3px 6px; font-size: 12px; background: var(--bg-subtle, #27272a); border: 1px solid var(--accent, #38bdf8); border-radius: 4px; color: var(--text, #f4f4f5); outline: none; width: 140px;" />
-          <button type="button" class="pi-enh-tag-save-rename-btn" style="background: var(--accent, #38bdf8); border: none; border-radius: 4px; color: #000; font-size: 11px; padding: 3px 7px; cursor: pointer; font-weight: 600;">保存</button>
-          <button type="button" class="pi-enh-tag-cancel-rename-btn" style="background: none; border: none; color: var(--text-muted, #71717a); font-size: 11px; padding: 3px 5px; cursor: pointer;">取消</button>
-        `;
-        const input = nameCell.querySelector(".pi-enh-tag-rename-input");
-        input?.focus();
-        input?.select();
-
-        const save = () => {
-          const newName = input.value.trim();
-          if (!newName) {
-            showToast("名称不能为空");
-            renderTagsPanel(panel, nav);
-            return;
-          }
-          if (newName !== tag.name && allTags.some((t) => t.name.toLowerCase() === newName.toLowerCase())) {
-            showToast("已存在同名标签");
-            renderTagsPanel(panel, nav);
-            return;
-          }
-          updateSessionTag(tagId, { name: newName });
-          showToast(`已重命名标签为「${newName}」`);
-          renderTagsPanel(panel, nav);
-        };
-
-        nameCell.querySelector(".pi-enh-tag-save-rename-btn")?.addEventListener("click", save);
-        nameCell.querySelector(".pi-enh-tag-cancel-rename-btn")?.addEventListener("click", () => {
-          renderTagsPanel(panel, nav);
-        });
-        input?.addEventListener("keydown", (evt) => {
-          if (evt.key === "Enter") {
-            evt.preventDefault();
-            save();
-          } else if (evt.key === "Escape") {
-            renderTagsPanel(panel, nav);
-          }
-        });
-      } else if (action === "delete-tag") {
-        const stage = btn.getAttribute("data-stage");
-        if (stage !== "confirm") {
-          btn.setAttribute("data-stage", "confirm");
-          btn.textContent = "确认删除？";
-          btn.style.background = "rgba(239, 68, 68, 0.2)";
-          btn.style.borderColor = "#ef4444";
-          setTimeout(() => {
-            if (btn.isConnected && btn.getAttribute("data-stage") === "confirm") {
-              btn.setAttribute("data-stage", "init");
-              btn.textContent = "删除";
-              btn.style.background = "none";
-              btn.style.borderColor = "rgba(239, 68, 68, 0.3)";
-            }
-          }, 3500);
-        } else {
-          deleteSessionTag(tagId);
-          showToast("已删除标签及其所有会话映射");
-          renderTagsPanel(panel, nav);
-        }
-      }
-    });
-  }
-
-  function openTagRowColorPicker(anchorBtn, tagId, onChange) {
-    document.querySelector(".pi-enh-tag-row-picker-popup")?.remove();
-    const popup = document.createElement("div");
-    popup.className = "pi-enh-tag-row-picker-popup";
-    popup.style.cssText = "position: fixed; z-index: 100010; background: #18181b; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 8px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; width: 160px; box-shadow: 0 10px 25px rgba(0,0,0,0.5);";
-
-    popup.innerHTML = DEFAULT_TAG_PALETTE.map((p) => `
-      <button type="button" data-color="${p.color}" title="${p.name}" style="width: 18px; height: 18px; border-radius: 50%; background: ${p.color}; border: 1px solid rgba(255,255,255,0.2); cursor: pointer; padding: 0;"></button>
-    `).join("");
-
-    document.body.appendChild(popup);
-    const rect = anchorBtn.getBoundingClientRect();
-    popup.style.left = `${Math.max(8, rect.left)}px`;
-    popup.style.top = `${Math.max(8, rect.bottom + 4)}px`;
-
-    const closePopup = () => {
-      popup.remove();
-      document.removeEventListener("pointerdown", onDown, true);
-    };
-
-    const onDown = (e) => {
-      if (!popup.contains(e.target) && e.target !== anchorBtn) {
-        closePopup();
-      }
-    };
-    setTimeout(() => {
-      document.addEventListener("pointerdown", onDown, true);
-    }, 10);
-
-    popup.addEventListener("click", (e) => {
-      const choice = e.target.closest("[data-color]");
-      if (!choice) return;
-      const col = choice.getAttribute("data-color");
-      if (col) {
-        updateSessionTag(tagId, { color: col });
-        closePopup();
-        if (typeof onChange === "function") onChange();
-      }
-    });
-  }
-
+  window.__PI_ENH_GET_SESSION_TAGS__ = getSessionTags;
   window.__PI_ENH_READ_SESSION_TAGS__ = readSessionTagsDefinitions;
   window.__PI_ENH_WRITE_SESSION_TAGS__ = writeSessionTagsDefinitions;
   window.__PI_ENH_READ_SESSION_TAG_MAPPINGS__ = readSessionTagMappings;
@@ -4496,7 +4034,6 @@
   window.__PI_ENH_SYNC_MANIFEST_SESSION_TAGS__ = syncManifestSessionTags;
   window.__PI_ENH_PERSIST_SESSION_TAGS_TO_SERVER__ = persistSessionTagsToServer;
   window.__PI_ENH_PERSIST_DECORATIONS_TO_SERVER__ = persistDecorationsToServer;
-  window.__PI_ENH_TRY_SWITCH_TO_CANONICAL_DURABLE_STATE__ = trySwitchToCanonicalDurableState;
   window.__PI_ENH_OPEN_SESSION_TAGS_POPOVER__ = openSessionTagsPopover;
   window.__PI_ENH_CLOSE_SESSION_TAGS_POPOVER__ = closeSessionTagsPopover;
   window.__PI_ENH_DEFAULT_TAG_PALETTE__ = DEFAULT_TAG_PALETTE;
@@ -4561,6 +4098,7 @@
   const SESSION_ODOO_ADDON_BASE_MARGIN = 4;
   const SESSION_ODOO_ADDON_ROW_HEIGHT = 24;
   const SESSION_ODOO_ADDONS_MANIFEST_URL = "/api/session-addon-updates";
+  const SESSION_ODOO_ADDONS_FALLBACK_URL = "/pi-odoo-addons-manifest.json";
   const SESSION_ODOO_ADDONS_POLL_INTERVAL_MS = 15000;
   const SESSION_ODOO_ADDONS_MIN_REFRESH_GAP_MS = 3000;
 
@@ -4642,11 +4180,17 @@
         normalizedItem.name = item.name;
       }
       const isLatest = sessionId ? isLatestSessionForOdooAddon(sessionId, technical, manifest) : false;
-      Object.defineProperty(normalizedItem, "isLatest", {
-        value: isLatest,
-        enumerable: false,
-        configurable: true,
-        writable: true,
+      let tone = "default";
+      if (isLatest) {
+        tone = "latest";
+      } else if (/兼容|compat/i.test(status)) {
+        tone = "compat";
+      } else if (/待|需|warn|fail/i.test(status)) {
+        tone = "warning";
+      }
+      Object.defineProperties(normalizedItem, {
+        isLatest: { value: isLatest, enumerable: false, configurable: true, writable: true },
+        tone: { value: tone, enumerable: false, configurable: true, writable: true },
       });
       unique.set(technical, normalizedItem);
     }
@@ -4694,165 +4238,6 @@
     const manifest = window.__PI_ENH_ODOO_ADDONS_MANIFEST__;
     const items = manifest?.sessions?.[sessionId];
     return normalizeSessionOdooAddonItems(items, sessionId, manifest);
-  }
-
-  function syncSessionOdooAddonsHeight(row, sessionId) {
-    const height = getSessionItemHeight(sessionId) + "px";
-    if (row.style.height !== height) row.style.height = height;
-    const wrapper = row.parentElement;
-    if (wrapper?.style.position === "absolute" && wrapper.style.height !== height) wrapper.style.height = height;
-  }
-
-  function removeSessionOdooAddonsAll() {
-    for (const row of document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-has-odoo-addons='true']")) {
-      if (row.getAttribute("data-pi-native-session-odoo-addons") === "true") continue;
-      row.querySelector(".pi-enh-session-odoo-addons")?.remove();
-      row.removeAttribute("data-pi-enh-has-odoo-addons");
-      syncSessionOdooAddonsHeight(row, row.dataset.piEnhSessionId);
-    }
-  }
-
-  function syncSessionOdooAddonsRow(row, sessionId) {
-    if (!row || !sessionId || row.getAttribute("data-pi-native-session-odoo-addons") === "true") return;
-
-    if (!isPluginEnabled("session-odoo-addons") || row.querySelector('input:not([type="checkbox"])') || row.getAttribute("data-pi-enh-editing") === "true") {
-      row.querySelector(".pi-enh-session-odoo-addons")?.remove();
-      row.removeAttribute("data-pi-enh-has-odoo-addons");
-      syncSessionOdooAddonsHeight(row, sessionId);
-      return;
-    }
-
-    const addons = getSessionOdooAddons(sessionId);
-    let container = row.querySelector(".pi-enh-session-odoo-addons");
-
-    if (addons.length === 0) {
-      container?.remove();
-      row.removeAttribute("data-pi-enh-has-odoo-addons");
-      syncSessionOdooAddonsHeight(row, sessionId);
-      return;
-    }
-
-    if (row.getAttribute("data-pi-enh-has-odoo-addons") !== "true") row.setAttribute("data-pi-enh-has-odoo-addons", "true");
-
-    if (!container) {
-      container = document.createElement("div");
-      container.className = "pi-enh-session-odoo-addons";
-    }
-
-    // 独立的全宽第二行，不挤占第一行标题、标签与操作按钮，也不继承元数据截断。
-    if (container.parentElement !== row) row.appendChild(container);
-
-    // 渲染每个插件一行：仅显示插件的技术标识名称（不显示中文，如仅显示 kx_srm）
-    let html = "";
-    const activeManifest = window.__PI_ENH_ODOO_ADDONS_MANIFEST__;
-    for (const addon of addons) {
-      const tech = (typeof addon === "string" ? addon : (addon.technical || addon.name || "")).trim();
-      if (!tech) continue;
-      const isLatest = isLatestSessionForOdooAddon(sessionId, tech, activeManifest);
-      const baseTooltip = addon.status ? `${tech} · ${addon.status}` : tech;
-      const tooltip = isLatest ? `${baseTooltip} · 最新实际更新会话` : `${baseTooltip} · 历史更新会话`;
-      const ariaLabel = isLatest ? `${tech}（最新实际更新会话）` : `${tech}（历史更新会话）`;
-      const pillClass = isLatest ? "pi-enh-odoo-addon-pill is-latest" : "pi-enh-odoo-addon-pill";
-
-      html += `<div class="pi-enh-odoo-addon-row">
-        <span class="${pillClass}" data-pi-enh-latest="${isLatest ? "true" : "false"}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}">
-          <span class="pi-enh-odoo-addon-dot" aria-hidden="true"></span>
-          <span class="pi-enh-odoo-addon-name">${escapeHtml(tech)}</span>
-        </span>
-      </div>`;
-    }
-
-    // 不重复替换相同节点，避免 MutationObserver 自激和悬停/选择闪烁。
-    if (container.__renderedHtml !== html && container.innerHTML !== html) {
-      container.innerHTML = html;
-    }
-    container.__renderedHtml = html;
-    syncSessionOdooAddonsHeight(row, sessionId);
-  }
-
-  function syncSessionOdooAddonsLayout() {
-    // React owns the filtered list, including an empty result. Never restore
-    // bootstrap groups or request another render from a layout observation:
-    // an engine/project switch can legitimately hide every catalogue row.
-
-    const rows = document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    if (!rows || rows.length === 0) {
-      if (typeof removeSessionSectionHeaders === "function") removeSessionSectionHeaders();
-      return;
-    }
-
-    // 按其所属虚拟列表容器 container = row.parentElement?.parentElement 分组
-    const containerMap = new Map();
-    for (const row of rows) {
-      const wrapper = row.parentElement;
-      if (!wrapper || wrapper.style.position !== "absolute") continue;
-      const container = wrapper.parentElement;
-      if (!container) continue;
-      let list = containerMap.get(container);
-      if (!list) {
-        list = [];
-        containerMap.set(container, list);
-      }
-      list.push({ row, wrapper, sid: row.dataset.piEnhSessionId });
-    }
-
-    const hasKnownGroups =
-      Array.isArray(latestKnownSessionGroups) &&
-      latestKnownSessionGroups.length > 0 &&
-      latestKnownSessionGroups.every((group) => Boolean(group?.root?.id));
-    const indices = hasKnownGroups ? new Map(latestKnownSessionGroups.map((group, index) => [group.root.id, index])) : null;
-
-    for (const [container, entries] of containerMap.entries()) {
-      let allHit = hasKnownGroups && indices !== null;
-      if (allHit) {
-        for (const entry of entries) {
-          if (!indices.has(entry.sid)) {
-            allHit = false;
-            break;
-          }
-        }
-      }
-
-      if (allHit) {
-        const groups = latestKnownSessionGroups;
-        for (const entry of entries) {
-          const index = indices.get(entry.sid);
-          const top = getSessionItemTop(index, groups) + "px";
-          if (entry.wrapper.style.top !== top) entry.wrapper.style.top = top;
-          syncSessionOdooAddonsHeight(entry.row, entry.sid);
-        }
-        const height = (SESSION_NORMAL_ITEM_HEIGHT * groups.length + getSessionHeadersHeight(groups)) + "px";
-        if (container.style.height !== height) container.style.height = height;
-        const pinnedCount = getPinnedSessionCount(groups);
-        const recents = container.querySelector(".pi-enh-session-section-recents");
-        if (recents && pinnedCount && recents.getAttribute("data-pi-enh-fallback") === "true") {
-          const top = (getSessionItemTop(pinnedCount, groups) - SESSION_RECENTS_HEADER_HEIGHT) + "px";
-          if (recents.style.top !== top) recents.style.top = top;
-        }
-      } else if (typeof removeSessionSectionHeaders === "function") {
-        removeSessionSectionHeaders(container);
-      }
-    }
-    if (typeof syncSessionSectionHeaders === "function") {
-      syncSessionSectionHeaders();
-    }
-  }
-
-  function syncSessionOdooAddons() {
-    if (!isPluginEnabled("session-odoo-addons")) {
-      removeSessionOdooAddonsAll();
-      syncSessionOdooAddonsLayout();
-      return;
-    }
-
-    const rows = document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    for (const row of rows) {
-      const sessionId = row.getAttribute("data-pi-enh-session-id");
-      if (sessionId) {
-        syncSessionOdooAddonsRow(row, sessionId);
-      }
-    }
-    syncSessionOdooAddonsLayout();
   }
 
   let activeOdooAddonsRefreshPromise = null;
@@ -4933,7 +4318,10 @@
           fetchOpts.signal = controller.signal;
         }
 
-        const res = await activeFetch(`${SESSION_ODOO_ADDONS_MANIFEST_URL}?v=${Date.now()}`, fetchOpts);
+        let res = await activeFetch(`${SESSION_ODOO_ADDONS_MANIFEST_URL}?v=${Date.now()}`, fetchOpts);
+        if (!res || !res.ok) {
+          res = await activeFetch(`${SESSION_ODOO_ADDONS_FALLBACK_URL}?v=${Date.now()}`, fetchOpts);
+        }
         if (isDisposed || isOdooAddonsRefreshDisposed || (controller && controller.signal && controller.signal.aborted)) {
           return { updated: false, changed: false, skipped: true, reason: "aborted" };
         }
@@ -4976,8 +4364,7 @@
         }
 
         window.__PI_ENH_ODOO_ADDONS_MANIFEST__ = nextManifest;
-        syncSessionOdooAddons();
-        if (contentChanged) {
+        if (contentChanged || versionChanged) {
           try {
             window.__PI_ENH_RERENDER_SESSIONS__?.();
           } catch (e) {}
@@ -5088,7 +4475,7 @@
   window.__PI_ENH_GET_SESSION_ODOO_ADDONS__ = getSessionOdooAddons;
   // 旧的客户端写入口作废：只有带明确 session ID 的记录器可写持久清单。
   delete window.__PI_ENH_SET_SESSION_ODOO_ADDONS__;
-  window.__PI_ENH_SYNC_SESSION_ODOO_ADDONS__ = syncSessionOdooAddons;
+  delete window.__PI_ENH_SYNC_SESSION_ODOO_ADDONS__;
   window.__PI_ENH_REFRESH_SESSION_ODOO_ADDONS_MANIFEST__ = refreshSessionOdooAddonsManifest;
   window.__PI_ENH_CANCEL_SESSION_ODOO_ADDONS_REFRESH__ = cancelSessionOdooAddonsRefresh;
 
@@ -5122,17 +4509,18 @@
   const ARCHIVED_REVISION_STORAGE_KEY = "pi-enh-session-archived-rev";
 
   function getLocalArchivedRevision() {
-    try {
-      return Number(localStorage.getItem(ARCHIVED_REVISION_STORAGE_KEY)) || 0;
-    } catch (e) {
-      return 0;
-    }
+    return Number(archiveStateCache?.revision) || 0;
   }
 
-  function setLocalArchivedRevision(rev) {
-    try {
-      localStorage.setItem(ARCHIVED_REVISION_STORAGE_KEY, String(rev));
-    } catch (e) {}
+  async function setLocalArchivedRevision(rev, expectedGeneration) {
+    const result = await mutateArchiveState((state) => {
+      if (state.legacy.blocked || state.operations.length || state.generation !== expectedGeneration) {
+        return { ok: false, changed: false };
+      }
+      state.revision = Number.isSafeInteger(rev) && rev >= 0 ? rev : state.revision;
+      return { ok: true, changed: true, value: true };
+    });
+    return Boolean(result?.ok);
   }
 
   function normalizeArchivedEntry(item) {
@@ -5195,24 +4583,698 @@
     };
   }
 
-  function readStoredArchivedEntries() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(ARCHIVED_SESSION_STORAGE_KEY) || "[]");
-      if (!Array.isArray(parsed)) return [];
-      const restoredIds = getRecentlyRestoredArchivedIds();
-      return parsed
-        .map(normalizeArchivedEntry)
-        .filter((e) => Boolean(e) && !restoredIds.has(e.id));
-    } catch (e) {
-      return [];
+  const ARCHIVED_BASE_SNAPSHOT_STORAGE_KEY = "pi-enh-session-archived-base-v1";
+  const ARCHIVED_PENDING_INTENTS_STORAGE_KEY = "pi-enh-session-archived-intents-v1";
+  const ARCHIVE_STATE_DB_NAME = "pi-enh-archive-state-v1";
+  const ARCHIVE_STATE_DB_VERSION = 1;
+  const ARCHIVE_STATE_STORE = "state";
+  const ARCHIVE_STATE_KEY = "archive";
+  const ARCHIVE_STATE_CHANNEL_NAME = "pi-enh-archive-state-v1";
+  let archiveStateDbPromise = null;
+  let archiveStateChannel = null;
+  let archiveStateCache = null;
+  let archivedLocalWriteSeq = 0;
+
+  function emptyArchiveState() {
+    return {
+      key: ARCHIVE_STATE_KEY,
+      schemaVersion: 1,
+      generation: 0,
+      sequence: 0,
+      snapshot: { exists: false, entries: [] },
+      base: null,
+      revision: 0,
+      operations: [],
+      legacy: { blocked: false, source: null, changed: null },
+    };
+  }
+
+  function readLegacyArchiveRaw() {
+    const result = {};
+    let readFailed = false;
+    for (const key of [ARCHIVED_SESSION_STORAGE_KEY, ARCHIVED_BASE_SNAPSHOT_STORAGE_KEY, ARCHIVED_REVISION_STORAGE_KEY, ARCHIVED_PENDING_INTENTS_STORAGE_KEY]) {
+      try { result[key] = localStorage.getItem(key); }
+      catch (e) { result[key] = null; readFailed = true; }
+    }
+    result.__readFailed = readFailed;
+    return result;
+  }
+
+  function migrateLegacyArchiveState() {
+    const rawBefore = readLegacyArchiveRaw();
+    const state = emptyArchiveState();
+    state.legacy.source = { ...rawBefore };
+    let blocked = Boolean(rawBefore.__readFailed);
+
+    if (rawBefore[ARCHIVED_SESSION_STORAGE_KEY] !== null) {
+      try {
+        const parsed = JSON.parse(rawBefore[ARCHIVED_SESSION_STORAGE_KEY]);
+        if (!Array.isArray(parsed)) throw new Error("invalid snapshot");
+        const entries = parsed.map(normalizeArchivedEntry);
+        if (entries.some((entry) => !entry) || new Set(entries.map((entry) => entry.id)).size !== entries.length) {
+          throw new Error("invalid snapshot entries");
+        }
+        state.snapshot = { exists: true, entries };
+      } catch (e) {
+        blocked = true;
+        state.snapshot = { exists: true, entries: [] };
+      }
+    }
+
+    if (rawBefore[ARCHIVED_BASE_SNAPSHOT_STORAGE_KEY] !== null) {
+      try {
+        const parsed = JSON.parse(rawBefore[ARCHIVED_BASE_SNAPSHOT_STORAGE_KEY]);
+        if (!parsed || !Array.isArray(parsed.entries) || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0) {
+          throw new Error("invalid base");
+        }
+        const entries = parsed.entries.map(normalizeArchivedEntry);
+        if (entries.some((entry) => !entry) || new Set(entries.map((entry) => entry.id)).size !== entries.length) {
+          throw new Error("invalid base entries");
+        }
+        state.base = { entries, revision: parsed.revision };
+      } catch (e) {
+        blocked = true;
+      }
+    }
+
+    const localRevision = Number(rawBefore[ARCHIVED_REVISION_STORAGE_KEY]);
+    if (Number.isSafeInteger(localRevision) && localRevision >= 0) state.revision = localRevision;
+
+    const pendingRaw = rawBefore[ARCHIVED_PENDING_INTENTS_STORAGE_KEY];
+    if (pendingRaw !== null) {
+      try {
+        const parsed = JSON.parse(pendingRaw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+          || !parsed.operations || typeof parsed.operations !== "object" || Array.isArray(parsed.operations)) {
+          throw new Error("invalid pending intents");
+        }
+        state.sequence = Number.isSafeInteger(parsed.sequence) && parsed.sequence >= 0 ? parsed.sequence : 0;
+        for (const [sessionId, value] of Object.entries(parsed.operations)) {
+          if (!sessionId || !value || typeof value !== "object"
+            || !["archive", "restore"].includes(value.action)) throw new Error("invalid pending operation");
+          const entry = value.entry ? normalizeArchivedEntry({ ...value.entry, id: sessionId }) : null;
+          if (value.action === "archive" && !entry) throw new Error("invalid pending archive entry");
+          const nextSequence = Math.max(state.sequence, Number.isSafeInteger(value.version) ? value.version : 0) + 1;
+          state.sequence = nextSequence;
+          state.operations.push({
+            operationId: "archive-intent-" + nextSequence,
+            id: sessionId,
+            sessionId,
+            action: value.action,
+            entry,
+            version: nextSequence,
+            outcome: "unknown",
+            updatedAt: Number(value.updatedAt) || Date.now(),
+            legacy: true,
+          });
+        }
+      } catch (e) {
+        blocked = true;
+      }
+    }
+
+    state.legacy.blocked = blocked;
+    const rawAfter = readLegacyArchiveRaw();
+    if (JSON.stringify(rawAfter) !== JSON.stringify(rawBefore)) {
+      state.legacy.blocked = true;
+      state.legacy.changed = { ...rawAfter };
+    }
+    return state;
+  }
+
+  function normalizeArchiveState(value) {
+    if (!value || typeof value !== "object" || value.key !== ARCHIVE_STATE_KEY
+      || value.schemaVersion !== 1 || !Number.isSafeInteger(value.generation) || value.generation < 0
+      || !Number.isSafeInteger(value.sequence) || value.sequence < 0
+      || !value.snapshot || typeof value.snapshot !== "object" || typeof value.snapshot.exists !== "boolean"
+      || !Array.isArray(value.snapshot.entries) || !Array.isArray(value.operations)
+      || !value.legacy || typeof value.legacy !== "object") return null;
+    const snapshotEntries = value.snapshot.entries.map(normalizeArchivedEntry);
+    if (snapshotEntries.some((entry) => !entry) || new Set(snapshotEntries.map((entry) => entry.id)).size !== snapshotEntries.length) return null;
+    let base = null;
+    if (value.base !== null) {
+      if (!value.base || typeof value.base !== "object" || !Array.isArray(value.base.entries)
+        || !Number.isSafeInteger(value.base.revision) || value.base.revision < 0) return null;
+      const baseEntries = value.base.entries.map(normalizeArchivedEntry);
+      if (baseEntries.some((entry) => !entry) || new Set(baseEntries.map((entry) => entry.id)).size !== baseEntries.length) return null;
+      base = { entries: baseEntries, revision: value.base.revision };
+    }
+    const operations = [];
+    const operationIds = new Set();
+    const sessionIds = new Set();
+    for (const raw of value.operations) {
+      if (!raw || typeof raw !== "object" || typeof raw.operationId !== "string" || !raw.operationId
+        || typeof raw.sessionId !== "string" || !raw.sessionId || !["archive", "restore"].includes(raw.action)
+        || !Number.isSafeInteger(raw.version) || raw.version <= 0 || raw.version > value.sequence
+        || raw.operationId !== "archive-intent-" + raw.version
+        || !["not-submitted", "unknown", "observed-match", "verified"].includes(raw.outcome)
+        || operationIds.has(raw.operationId) || sessionIds.has(raw.sessionId)) return null;
+      const entry = raw.entry ? normalizeArchivedEntry({ ...raw.entry, id: raw.sessionId }) : null;
+      if (raw.action === "archive" && !entry) return null;
+      operationIds.add(raw.operationId);
+      sessionIds.add(raw.sessionId);
+      operations.push({ ...raw, id: raw.sessionId, entry, updatedAt: Number(raw.updatedAt) || 0 });
+    }
+    return {
+      key: ARCHIVE_STATE_KEY,
+      schemaVersion: 1,
+      generation: value.generation,
+      sequence: value.sequence,
+      snapshot: { exists: Boolean(value.snapshot.exists), entries: snapshotEntries },
+      base,
+      revision: Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
+      operations,
+      legacy: {
+        blocked: Boolean(value.legacy.blocked),
+        source: value.legacy.source && typeof value.legacy.source === "object" ? value.legacy.source : null,
+        changed: value.legacy.changed && typeof value.legacy.changed === "object" ? value.legacy.changed : null,
+      },
+    };
+  }
+
+  function openArchiveStateDatabase() {
+    if (archiveStateDbPromise) return archiveStateDbPromise;
+    archiveStateDbPromise = new Promise((resolve, reject) => {
+      if (typeof window === "undefined" || !window.indexedDB) {
+        reject(new Error("当前环境无法使用 IndexedDB，归档操作已禁用"));
+        return;
+      }
+      let settled = false;
+      const request = window.indexedDB.open(ARCHIVE_STATE_DB_NAME, ARCHIVE_STATE_DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(ARCHIVE_STATE_STORE)) {
+          db.createObjectStore(ARCHIVE_STATE_STORE, { keyPath: "key" });
+        }
+      };
+      request.onblocked = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("归档状态数据库正在升级，操作已禁用"));
+        }
+      };
+      request.onsuccess = () => {
+        if (settled) {
+          request.result.close();
+          return;
+        }
+        settled = true;
+        request.result.onversionchange = () => request.result.close();
+        resolve(request.result);
+      };
+      request.onerror = () => {
+        if (!settled) {
+          settled = true;
+          reject(request.error || new Error("无法打开归档状态数据库"));
+        }
+      };
+    });
+    archiveStateDbPromise.catch((error) => {
+      archiveStateCache = null;
+      window.__PI_ENH_ARCHIVE_STATE_STATUS__ = {
+        ready: false, available: false, blocked: true, reason: error?.message || "无法读取归档状态",
+      };
+    });
+    return archiveStateDbPromise;
+  }
+
+  function publishArchiveState(state, broadcast = true) {
+    const previousGeneration = archiveStateCache?.generation;
+    const previousStatus = window.__PI_ENH_ARCHIVE_STATE_STATUS__;
+    const changed = !archiveStateCache || JSON.stringify(archiveStateCache) !== JSON.stringify(state)
+      || !previousStatus?.ready || !previousStatus?.available || previousStatus.blocked !== Boolean(state.legacy.blocked);
+    archiveStateCache = state;
+    archivedLocalWriteSeq = state.generation;
+    window.__PI_ENH_ARCHIVE_STATE_STATUS__ = {
+      ready: true,
+      available: true,
+      blocked: state.legacy.blocked,
+      reason: state.legacy.blocked ? "检测到未验证的旧归档数据或旧标签写入" : "",
+      generation: state.generation,
+      pendingCount: state.operations.length,
+    };
+    if (broadcast) {
+      try { archiveStateChannel?.postMessage({ type: "changed" }); } catch (e) {}
+    }
+    if (changed) {
+      try {
+        if (typeof CustomEvent === "function") {
+          window.dispatchEvent(new CustomEvent("pi-enh:archive-state-changed"));
+        }
+      } catch (e) {}
+    }
+    if (previousGeneration !== state.generation) {
+      try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
     }
   }
 
-  function writeStoredArchivedEntries(entries) {
-    try {
-      localStorage.setItem(ARCHIVED_SESSION_STORAGE_KEY, JSON.stringify(entries));
-    } catch (e) {}
+  function transactArchiveState(mutator) {
+    return openArchiveStateDatabase().then((db) => new Promise((resolve, reject) => {
+      let transaction;
+      try { transaction = db.transaction(ARCHIVE_STATE_STORE, "readwrite"); }
+      catch (error) { reject(error); return; }
+      const store = transaction.objectStore(ARCHIVE_STATE_STORE);
+      const request = store.get(ARCHIVE_STATE_KEY);
+      let result = { ok: false, error: "归档状态事务未完成" };
+      let nextState = null;
+      let writeState = false;
+      let transactionError = null;
+      transaction.oncomplete = () => {
+        if (transactionError) {
+          reject(transactionError);
+          return;
+        }
+        if (nextState) publishArchiveState(nextState, writeState);
+        resolve({ ...result, state: nextState });
+      };
+      transaction.onerror = () => {
+        transactionError = transaction.error || new Error("归档状态写入失败");
+      };
+      transaction.onabort = () => {
+        reject(transactionError || transaction.error || new Error("归档状态事务已中止"));
+      };
+      request.onerror = () => {
+        transactionError = request.error || new Error("无法读取归档状态");
+        try { transaction.abort(); } catch (e) {}
+      };
+      request.onsuccess = () => {
+        const wasMissing = request.result === undefined;
+        const current = wasMissing ? migrateLegacyArchiveState() : normalizeArchiveState(request.result);
+        if (!current) {
+          transactionError = new Error("归档状态格式无效，原始数据已保留且操作已禁用");
+          try { transaction.abort(); } catch (e) {}
+          return;
+        }
+        const draft = JSON.parse(JSON.stringify(current));
+        if (!current.legacy.blocked) {
+          const observedLegacy = readLegacyArchiveRaw();
+          if (!current.legacy.source || JSON.stringify(observedLegacy) !== JSON.stringify(current.legacy.source)) {
+            draft.legacy.blocked = true;
+            draft.legacy.changed = { ...(draft.legacy.changed || {}), ...observedLegacy };
+            draft.generation = current.generation + 1;
+            nextState = draft;
+            writeState = true;
+            result = { ok: true, changed: true, value: null };
+            try { store.put(draft); }
+            catch (error) {
+              transactionError = error;
+              try { transaction.abort(); } catch (e) {}
+            }
+            return;
+          }
+        }
+        let decision;
+        try { decision = mutator(draft, current) || { ok: true, changed: false, value: null }; }
+        catch (error) {
+          transactionError = error;
+          try { transaction.abort(); } catch (e) {}
+          return;
+        }
+        if (decision.error) {
+          result = { ok: false, error: decision.error };
+          writeState = wasMissing || Boolean(decision.changed);
+          if (decision.changed) {
+            draft.generation = current.generation + 1;
+            nextState = draft;
+            try { store.put(draft); }
+            catch (error) {
+              transactionError = error;
+              try { transaction.abort(); } catch (e) {}
+            }
+          } else if (wasMissing) {
+            nextState = current;
+            try { store.put(current); }
+            catch (error) {
+              transactionError = error;
+              try { transaction.abort(); } catch (e) {}
+            }
+          } else {
+            nextState = current;
+          }
+          return;
+        }
+        result = decision;
+        writeState = wasMissing || Boolean(decision.changed);
+        if (writeState) {
+          draft.generation = current.generation + 1;
+          nextState = draft;
+          try { store.put(draft); }
+          catch (error) {
+            transactionError = error;
+            try { transaction.abort(); } catch (e) {}
+          }
+        } else {
+          nextState = current;
+        }
+      };
+    }));
   }
+
+  async function readArchiveStateFresh() {
+    try {
+      let result = await transactArchiveState(() => ({ ok: true, changed: false, value: null }));
+      if (!result.ok || !result.state) return { invalid: true, error: result.error || "归档状态无法读取" };
+      let state = result.state;
+      if (!state.legacy.blocked && state.legacy.source
+        && JSON.stringify(readLegacyArchiveRaw()) !== JSON.stringify(state.legacy.source)) {
+        const changedRaw = readLegacyArchiveRaw();
+        await mutateArchiveState((draft) => {
+          draft.legacy.blocked = true;
+          draft.legacy.changed = { ...(draft.legacy.changed || {}), ...changedRaw };
+          return { ok: true, changed: true, value: true };
+        });
+        result = await transactArchiveState(() => ({ ok: true, changed: false, value: null }));
+        if (!result.ok || !result.state) return { invalid: true, error: result.error || "归档状态无法读取" };
+        state = result.state;
+      }
+      return { invalid: false, ...state };
+    } catch (error) {
+      window.__PI_ENH_ARCHIVE_STATE_STATUS__ = {
+        ready: false, available: false, blocked: true, reason: error?.message || "归档状态无法读取",
+      };
+      return { invalid: true, error: error?.message || "归档状态无法读取" };
+    }
+  }
+
+  async function mutateArchiveState(mutator) {
+    try {
+      return await transactArchiveState((draft, current) => mutator(draft, current));
+    } catch (error) {
+      window.__PI_ENH_ARCHIVE_STATE_STATUS__ = {
+        ready: false, available: false, blocked: true, reason: error?.message || "归档状态无法写入",
+      };
+      return { ok: false, error: error?.message || "归档状态无法写入" };
+    }
+  }
+
+  async function refreshArchiveStateCache() {
+    const state = await readArchiveStateFresh();
+    if (state.invalid) {
+      archiveStateCache = null;
+      return false;
+    }
+    return true;
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      if (typeof BroadcastChannel === "function") {
+        archiveStateChannel = new BroadcastChannel(ARCHIVE_STATE_CHANNEL_NAME);
+        archiveStateChannel.onmessage = () => { void refreshArchiveStateCache(); };
+      }
+    } catch (e) {}
+    window.addEventListener?.("focus", () => { void refreshArchiveStateCache(); });
+    window.addEventListener?.("storage", (event) => {
+      if (![ARCHIVED_SESSION_STORAGE_KEY, ARCHIVED_BASE_SNAPSHOT_STORAGE_KEY, ARCHIVED_REVISION_STORAGE_KEY, ARCHIVED_PENDING_INTENTS_STORAGE_KEY].includes(event.key)) return;
+      void mutateArchiveState((state) => {
+        state.legacy.blocked = true;
+        state.legacy.changed = { ...(state.legacy.changed || {}), [event.key]: event.newValue };
+        return { ok: true, changed: true, value: true };
+      });
+    });
+    if (typeof document !== "undefined") {
+      document.addEventListener?.("visibilitychange", () => {
+        if (document.visibilityState === "visible") void refreshArchiveStateCache();
+      });
+    }
+  }
+
+  function readRawStoredArchivedState() {
+    if (!archiveStateCache) return { exists: false, invalid: true, entries: [] };
+    return {
+      exists: Boolean(archiveStateCache.snapshot.exists),
+      invalid: false,
+      entries: archiveStateCache.snapshot.entries.slice(),
+      generation: archiveStateCache.generation,
+    };
+  }
+
+  async function writeStoredArchivedEntries(entries, expectedGeneration) {
+    if (!Array.isArray(entries) || !Number.isSafeInteger(expectedGeneration)) return false;
+    const normalized = entries.map(normalizeArchivedEntry);
+    if (normalized.some((entry) => !entry) || new Set(normalized.map((entry) => entry.id)).size !== normalized.length) return false;
+    const result = await mutateArchiveState((state) => {
+      if (state.legacy.blocked || state.operations.length || state.generation !== expectedGeneration) {
+        return { ok: false, changed: false };
+      }
+      state.snapshot = { exists: true, entries: normalized };
+      return { ok: true, changed: true, value: true };
+    });
+    return Boolean(result?.ok && result.value);
+  }
+
+  function getPendingArchiveIntents() {
+    return archiveStateCache
+      ? archiveStateCache.operations.slice().sort((a, b) => a.version - b.version)
+      : [];
+  }
+
+  function hasPendingArchiveIntents() {
+    return !archiveStateCache || archiveStateCache.legacy.blocked || archiveStateCache.operations.length > 0;
+  }
+  async function readPendingArchiveState() {
+    const state = await readArchiveStateFresh();
+    if (state.invalid) return { invalid: true, sequence: 0, operations: new Map(), generation: null };
+    return {
+      invalid: Boolean(state.legacy.blocked),
+      sequence: state.sequence,
+      generation: state.generation,
+      operations: new Map(state.operations.map((operation) => [operation.sessionId, operation])),
+    };
+  }
+
+  async function beginPendingArchiveIntents(specs, expectedGeneration) {
+    const result = await mutateArchiveState((state) => {
+      if (state.legacy.blocked) return { ok: false, error: "旧归档数据发生变化，需人工核对；未发送操作" };
+      if (!Number.isSafeInteger(expectedGeneration) || state.generation !== expectedGeneration) {
+        return { ok: false, error: "归档状态已更新，请重新确认操作" };
+      }
+      if (state.operations.length) return { ok: false, error: "已有待确认归档操作；请先只读核对，未发送新操作" };
+      const versions = new Map();
+      for (const spec of specs) {
+        const entry = normalizeArchivedEntry(spec.entry);
+        if (spec.action === "archive" && !entry) return { ok: false, error: "无法保留本地归档意图" };
+        const version = ++state.sequence;
+        const operationId = "archive-intent-" + version;
+        state.operations.push({
+          operationId,
+          id: spec.id,
+          sessionId: spec.id,
+          action: spec.action,
+          entry,
+          version,
+          outcome: "not-submitted",
+          updatedAt: Date.now(),
+        });
+        versions.set(spec.id, operationId);
+      }
+      return { ok: true, changed: true, value: versions };
+    });
+    if (!result?.ok) throw new Error(result?.error || "无法原子保存归档意图；未发送操作");
+    return { versions: result.value, state: result.state };
+  }
+
+  async function setPendingArchiveOutcome(versions, outcome) {
+    const allowed = ["not-submitted", "unknown", "observed-match", "verified"];
+    if (!allowed.includes(outcome)) return false;
+    const result = await mutateArchiveState((state) => {
+      if (state.legacy.blocked) return { ok: false, error: "旧归档数据发生变化，需人工核对" };
+      const operations = new Map(state.operations.map((operation) => [operation.sessionId, operation]));
+      for (const [sessionId, operationId] of versions) {
+        if (operations.get(sessionId)?.operationId !== operationId) return { ok: false, error: "归档操作身份不匹配" };
+      }
+      for (const [sessionId, operationId] of versions) {
+        const operation = operations.get(sessionId);
+        operation.outcome = outcome;
+        operation.updatedAt = Date.now();
+      }
+      return { ok: true, changed: versions.size > 0, value: true };
+    });
+    return Boolean(result?.ok && result.value);
+  }
+
+  async function clearPendingArchiveIntents(versions) {
+    const result = await mutateArchiveState((state) => {
+      if (state.legacy.blocked) return { ok: false, error: "旧归档数据发生变化，需人工核对" };
+      const operations = new Map(state.operations.map((operation) => [operation.sessionId, operation]));
+      for (const [sessionId, operationId] of versions) {
+        const operation = operations.get(sessionId);
+        if (operation?.operationId !== operationId || operation.outcome !== "verified") {
+          return { ok: false, error: "服务端操作未确认，保留本地意图" };
+        }
+      }
+      state.operations = state.operations.filter((operation) => ![...versions.values()].includes(operation.operationId));
+      return { ok: true, changed: versions.size > 0, value: true };
+    });
+    return Boolean(result?.ok && result.value);
+  }
+
+  function hasPendingArchiveIntent(sessionId, action) {
+    const operation = archiveStateCache?.operations.find((item) => item.sessionId === sessionId);
+    return Boolean(operation && (!action || operation.action === action));
+  }
+
+  function applyPendingArchiveIntents(entries) {
+    // Pending operations are not confirmed state: keep the last confirmed
+    // archive snapshot visible until the server readback commits the change.
+    return entries.slice();
+  }
+
+  function readStoredArchivedEntries() {
+    const raw = readRawStoredArchivedState();
+    if (raw.invalid) return [];
+    const restoredIds = getRecentlyRestoredArchivedIds();
+    const pendingRestores = new Set((archiveStateCache?.operations || [])
+      .filter((operation) => operation.action === "restore")
+      .map((operation) => operation.sessionId));
+    const baseEntries = raw.entries.filter((entry) => !restoredIds.has(entry.id) || pendingRestores.has(entry.id));
+    return applyPendingArchiveIntents(baseEntries);
+  }
+
+  function readConfirmedArchiveBase() {
+    return archiveStateCache && !archiveStateCache.legacy.blocked
+      ? archiveStateCache.base
+      : null;
+  }
+
+  async function writeConfirmedArchiveBase(entries, revision, expectedGeneration) {
+    const normalized = entries.map(normalizeArchivedEntry);
+    if (normalized.some((entry) => !entry) || new Set(normalized.map((entry) => entry.id)).size !== normalized.length
+      || !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(expectedGeneration)) return false;
+    const result = await mutateArchiveState((state) => {
+      if (state.legacy.blocked || state.operations.length || state.generation !== expectedGeneration) {
+        return { ok: false, changed: false };
+      }
+      state.base = { entries: normalized, revision };
+      state.revision = revision;
+      return { ok: true, changed: true, value: true };
+    });
+    return Boolean(result?.ok && result.value);
+  }
+  async function commitArchiveSnapshotAndBase(expectedGeneration, entries, baseEntries, revision, clearOperations = null) {
+    const normalizedEntries = entries.map(normalizeArchivedEntry);
+    const normalizedBase = baseEntries.map(normalizeArchivedEntry);
+    if (normalizedEntries.some((entry) => !entry) || normalizedBase.some((entry) => !entry)
+      || new Set(normalizedEntries.map((entry) => entry.id)).size !== normalizedEntries.length
+      || new Set(normalizedBase.map((entry) => entry.id)).size !== normalizedBase.length
+      || !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(expectedGeneration)) {
+      return { ok: false, error: "归档状态格式无效，保留原意图" };
+    }
+    const result = await mutateArchiveState((state) => {
+      if (state.legacy.blocked) return { ok: false, error: "旧归档数据发生变化，保留本地和服务端状态" };
+      if (state.generation !== expectedGeneration) return { ok: false, error: "本地归档状态已更新，保留两侧状态" };
+      if (clearOperations) {
+        const current = new Map(state.operations.map((operation) => [operation.sessionId, operation]));
+        for (const [sessionId, operationId] of clearOperations) {
+          const operation = current.get(sessionId);
+          if (operation?.operationId !== operationId
+            || !["not-submitted", "unknown"].includes(operation.outcome)) {
+            return { ok: false, error: "归档意图身份或状态发生变化，保留本地和服务端状态" };
+          }
+        }
+        if (state.operations.length !== clearOperations.size) {
+          return { ok: false, error: "存在其他待确认意图，保留本地和服务端状态" };
+        }
+        state.operations = [];
+      } else if (state.operations.length) {
+        return { ok: false, error: "存在待确认操作，未覆盖本地归档状态" };
+      }
+      state.snapshot = { exists: true, entries: normalizedEntries };
+      state.base = { entries: normalizedBase, revision };
+      state.revision = revision;
+      return { ok: true, changed: true, value: true };
+    });
+    return { ok: Boolean(result?.ok && result.value), error: result?.error, state: result?.state };
+  }
+
+  function getArchiveIntentStoreStatus() {
+    const status = window.__PI_ENH_ARCHIVE_STATE_STATUS__ || {};
+    return {
+      ...status,
+      ready: Boolean(archiveStateCache),
+      available: Boolean(archiveStateCache),
+      blocked: !archiveStateCache || Boolean(archiveStateCache.legacy.blocked),
+      pendingCount: archiveStateCache?.operations.length || 0,
+      operations: archiveStateCache?.operations.slice() || [],
+      generation: archiveStateCache?.generation ?? null,
+    };
+  }
+
+  window.__PI_ENH_GET_PENDING_ARCHIVE_INTENTS__ = getPendingArchiveIntents;
+  window.__PI_ENH_HAS_PENDING_ARCHIVE_INTENT__ = hasPendingArchiveIntent;
+  window.__PI_ENH_GET_ARCHIVE_STATE_STATUS__ = getArchiveIntentStoreStatus;
+  window.__PI_ENH_REFRESH_ARCHIVE_STATE__ = refreshArchiveStateCache;
+  window.__PI_ENH_READ_ARCHIVE_STATE__ = readArchiveStateFresh;
+  window.__PI_ENH_WRITE_ARCHIVED_ENTRIES__ = writeStoredArchivedEntries;
+
+  void refreshArchiveStateCache();
+
+  function archiveRecordId(record) {
+    return typeof record === "string" ? record : record?.id;
+  }
+
+  function archiveCanonical(value) {
+    if (Array.isArray(value)) return value.map(archiveCanonical);
+    if (value && typeof value === "object") {
+      const out = {};
+      for (const key of Object.keys(value).sort()) out[key] = archiveCanonical(value[key]);
+      return out;
+    }
+    return value;
+  }
+
+  function archiveRecordEqual(left, right) {
+    return JSON.stringify(archiveCanonical(left ?? null)) === JSON.stringify(archiveCanonical(right ?? null));
+  }
+
+  function archiveEntryMap(entries) {
+    const map = new Map();
+    for (const raw of entries) {
+      const entry = normalizeArchivedEntry(raw);
+      if (!entry || map.has(entry.id)) return null;
+      map.set(entry.id, entry);
+    }
+    return map;
+  }
+
+  function reconcileArchiveSnapshots(baseEntries, localEntries, remoteEntries) {
+    const local = archiveEntryMap(localEntries);
+    const remote = archiveEntryMap(remoteEntries);
+    if (!local || !remote) return { status: "unverified", local: localEntries, remote: remoteEntries };
+    if (baseEntries === null) {
+      const same = local.size === remote.size && [...local].every(([id, entry]) => archiveRecordEqual(entry, remote.get(id) || null));
+      return same
+        ? { status: "clean", entries: [...remote.values()], pending: [] }
+        : { status: "unverified", local: localEntries, remote: remoteEntries };
+    }
+    const base = archiveEntryMap(baseEntries);
+    if (!base) return { status: "unverified", local: localEntries, remote: remoteEntries };
+    const ids = new Set([...base.keys(), ...local.keys(), ...remote.keys()]);
+    const conflicts = [];
+    const pending = [];
+    for (const id of ids) {
+      const original = base.get(id) || null;
+      const desired = local.get(id) || null;
+      const latest = remote.get(id) || null;
+      if (archiveRecordEqual(original, desired) || archiveRecordEqual(desired, latest)) continue;
+      if (!archiveRecordEqual(original, latest)) {
+        conflicts.push(id);
+        continue;
+      }
+      pending.push({ id, expected: latest, desired });
+    }
+    if (conflicts.length) return { status: "conflict", conflicts, local: localEntries, remote: remoteEntries };
+    const merged = new Map(remote);
+    for (const operation of pending) {
+      if (operation.desired === null) merged.delete(operation.id);
+      else merged.set(operation.id, operation.desired);
+    }
+    return { status: pending.length ? "pending" : "clean", entries: [...merged.values()], pending };
+  }
+
+  window.__PI_ENH_GET_PENDING_ARCHIVE_INTENTS__ = getPendingArchiveIntents;
+  window.__PI_ENH_HAS_PENDING_ARCHIVE_INTENT__ = hasPendingArchiveIntent;
+
 
   // 版本号只用于同步排序；归档内容相同时不重复重写整个 models.json。
   function archivedEntriesHaveSameContent(left, right) {
@@ -5229,6 +5291,376 @@
     return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
   }
 
+
+  function isValidArchiveRecord(record) {
+    if (typeof record === "string") return Boolean(record) && record.length <= 512 && record.trim() === record;
+    return Boolean(record && typeof record === "object" && !Array.isArray(record)
+      && typeof record.id === "string" && Boolean(record.id) && record.id.length <= 512 && record.id.trim() === record.id);
+  }
+
+  async function readArchiveServerSnapshot() {
+    const activeFetch = typeof window !== "undefined" && typeof window.fetch === "function"
+      ? window.fetch.bind(window)
+      : (typeof fetch === "function" ? fetch : null);
+    if (!activeFetch) throw new Error("当前环境无法读取服务端归档状态");
+    let response;
+    try {
+      response = await activeFetch("/api/models-config", { cache: "no-store" });
+    } catch (e) {
+      throw new Error("无法读取服务端归档状态");
+    }
+    if (!response?.ok) throw new Error("服务端归档状态读取失败（HTTP " + (response?.status || "未知") + "）");
+    let config;
+    try {
+      config = await response.json();
+    } catch (e) {
+      throw new Error("服务端归档状态格式无效");
+    }
+    if (!config || typeof config !== "object" || Array.isArray(config)
+      || !config.providers || typeof config.providers !== "object" || Array.isArray(config.providers)
+      || (config.archivedSessions !== undefined && !Array.isArray(config.archivedSessions))) {
+      throw new Error("服务端归档状态格式无效");
+    }
+    const rawEntries = config.archivedSessions || [];
+    const ids = rawEntries.map(archiveRecordId);
+    if (!rawEntries.every(isValidArchiveRecord) || new Set(ids).size !== ids.length) {
+      throw new Error("服务端归档状态格式无效");
+    }
+    const revision = config.archivedRevision === undefined ? 0 : config.archivedRevision;
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("服务端归档版本无效");
+    return { rawEntries, entries: rawEntries.map(normalizeArchivedEntry).filter(Boolean), revision };
+  }
+
+  async function postArchiveOperations(operations) {
+    if (!operations.length) return;
+    const activeFetch = typeof window !== "undefined" && typeof window.fetch === "function"
+      ? window.fetch.bind(window)
+      : (typeof fetch === "function" ? fetch : null);
+    if (!activeFetch) throw new Error("当前环境无法提交归档操作");
+    let response;
+    try {
+      response = await activeFetch("/api/archive-operations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operations }),
+      });
+    } catch (e) {
+      throw new Error("归档操作结果待确认");
+    }
+    if (!response?.ok) {
+      // HTTP 状态可能由代理或上游生成；没有 API 明确的“未写入”回执时，一律保留为未知。
+      const error = new Error(response?.status === 503 ? "归档服务响应待核对" : "归档操作结果待确认");
+      error.archiveOutcome = "unknown";
+      throw error;
+    }
+    let receipt;
+    try {
+      receipt = await response.json();
+    } catch (e) {
+      throw new Error("归档操作结果待确认");
+    }
+    if (!receipt || receipt.ok !== true) throw new Error("归档操作结果待确认");
+  }
+
+  function setArchiveSyncStatus(status, details = {}) {
+    window.__PI_ENH_ARCHIVE_SYNC_STATUS__ = { status, ...details, at: Date.now() };
+  }
+
+  function refreshArchiveIntentView() {
+    window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
+    try {
+      if (typeof requestSessionListRefresh === "function") requestSessionListRefresh(false, true);
+      if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") window.__PI_ENH_RERENDER_SESSIONS__();
+      const panel = document.querySelector(".pi-enh-archived-panel");
+      const nav = document.querySelector(".settings-section-tabs");
+      if (panel && panel.style.display !== "none" && typeof renderArchivedPanel === "function") renderArchivedPanel(panel, nav);
+    } catch (e) {}
+  }
+
+  function archiveOperationStateMatches(action, id, entries) {
+    const exists = entries.some((entry) => archiveRecordId(entry) === id);
+    return action === "archive" ? exists : !exists;
+  }
+
+  function buildArchiveOperations(specs, snapshot) {
+    const records = new Map(snapshot.rawEntries.map((entry) => [archiveRecordId(entry), entry]));
+    const operations = [];
+    for (const spec of specs) {
+      const expected = records.get(spec.id) ?? null;
+      if (spec.action === "archive") {
+        if (expected !== null) continue;
+        operations.push({ id: spec.id, expected: null, desired: spec.entry });
+      } else if (expected !== null) {
+        operations.push({ id: spec.id, expected, desired: null });
+      }
+    }
+    return operations;
+  }
+
+  async function performArchiveIntentMutation(inputSpecs) {
+    if (!Array.isArray(inputSpecs) || inputSpecs.length === 0 || inputSpecs.length > 500) {
+      return { ok: false, count: 0, error: "请选择有效的会话" };
+    }
+    const seen = new Set();
+    const state = await readArchiveStateFresh();
+    if (state.invalid || state.legacy.blocked) {
+      return { ok: false, count: 0, pending: true, error: state.error || "归档状态无法核实，操作已禁用" };
+    }
+    if (state.operations.length) {
+      const checked = await retryPendingArchiveIntents();
+      return {
+        ...checked,
+        ok: false,
+        pending: true,
+        error: checked.error || "已有待确认操作；仅执行只读核对，未发送新操作",
+      };
+    }
+
+    const specs = [];
+    for (const raw of inputSpecs) {
+      if (!raw || typeof raw.id !== "string" || !raw.id || raw.id.length > 512 || raw.id.trim() !== raw.id
+        || !["archive", "restore"].includes(raw.action) || seen.has(raw.id)) {
+        return { ok: false, count: 0, error: "请选择有效的会话" };
+      }
+      seen.add(raw.id);
+      const local = state.snapshot.entries.find((entry) => entry.id === raw.id);
+      const entry = normalizeArchivedEntry(raw.entry || local);
+      if (raw.action === "archive" && !entry) return { ok: false, count: 0, error: "无法保留本地归档意图" };
+      specs.push({ id: raw.id, action: raw.action, entry });
+    }
+
+    let versions;
+    let begun;
+    try {
+      begun = await beginPendingArchiveIntents(specs, state.generation);
+      versions = begun.versions;
+    } catch (error) {
+      return { ok: false, count: specs.length, pending: false, error: error?.message || "无法原子保存归档意图；未发送操作" };
+    }
+
+    refreshArchiveIntentView();
+    setArchiveSyncStatus("pending", { ids: specs.map((spec) => spec.id) });
+
+    let submissionStarted = false;
+    try {
+      const before = await readArchiveServerSnapshot();
+      const afterBegin = await readArchiveStateFresh();
+      if (afterBegin.invalid || afterBegin.legacy.blocked
+        || specs.some((spec) => afterBegin.operations.find((item) => item.sessionId === spec.id)?.operationId !== versions.get(spec.id))) {
+        throw new Error("归档意图身份或持久状态发生变化");
+      }
+
+      const operations = buildArchiveOperations(specs, before);
+      if (operations.length) {
+        if (!await setPendingArchiveOutcome(versions, "unknown")) {
+          throw new Error("无法原子保存待确认状态，未发送操作");
+        }
+        submissionStarted = true;
+        await postArchiveOperations(operations);
+      }
+
+      const after = operations.length ? await readArchiveServerSnapshot() : before;
+      if (!specs.every((spec) => archiveOperationStateMatches(spec.action, spec.id, after.rawEntries))) {
+        throw new Error("服务端尚未确认归档状态");
+      }
+
+      const stateBeforeCommit = await readArchiveStateFresh();
+      if (stateBeforeCommit.invalid || stateBeforeCommit.legacy.blocked) {
+        throw new Error("归档状态无法核实；本地意图保留");
+      }
+      const nextEntries = stateBeforeCommit.snapshot.entries.slice();
+      for (const spec of specs) {
+        if (spec.action === "restore") {
+          const index = nextEntries.findIndex((entry) => entry.id === spec.id);
+          if (index >= 0) nextEntries.splice(index, 1);
+        } else {
+          const confirmed = after.entries.find((entry) => entry.id === spec.id) || spec.entry;
+          const index = nextEntries.findIndex((entry) => entry.id === spec.id);
+          if (index >= 0) nextEntries[index] = mergeSingleArchivedEntry(nextEntries[index], confirmed);
+          else nextEntries.unshift(confirmed);
+        }
+      }
+      const committed = await commitArchiveSnapshotAndBase(
+        stateBeforeCommit.generation,
+        nextEntries,
+        after.entries,
+        after.revision,
+        versions,
+      );
+      if (!committed.ok) throw new Error(committed.error || "服务端已确认，但本地事务未提交；意图仍保留");
+
+      for (const spec of specs) {
+        if (spec.action === "archive") {
+          unmarkSessionAsRecentlyRestored(spec.id);
+          markSessionAsRecentlyArchived(spec.id);
+        } else {
+          markSessionAsRecentlyRestored(spec.id);
+          unmarkSessionAsRecentlyArchived(spec.id);
+        }
+      }
+      hasPendingArchivedPush = false;
+      window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
+      delete window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__;
+      setArchiveSyncStatus("clean", { revision: after.revision });
+      refreshArchiveIntentView();
+      return { ok: true, count: specs.length, revision: after.revision };
+    } catch (error) {
+      const outcome = !submissionStarted || error?.archiveOutcome === "not-submitted" ? "not-submitted" : "unknown";
+      await setPendingArchiveOutcome(versions, outcome);
+      const message = error?.message || "归档操作结果待确认";
+      setArchiveSyncStatus(message.includes("冲突") ? "conflict" : "unverified", { ids: specs.map((spec) => spec.id), outcome });
+      refreshArchiveIntentView();
+      return {
+        ok: false,
+        count: specs.length,
+        pending: true,
+        error: message + "；本地意图已保留，不会自动重放",
+      };
+    }
+  }
+
+  async function archiveSessions(sessionEntries) {
+    if (!Array.isArray(sessionEntries) || sessionEntries.length === 0 || sessionEntries.length > 500) {
+      return { ok: false, count: 0, error: "请选择有效的会话" };
+    }
+    const seen = new Set();
+    const specs = [];
+    for (const raw of sessionEntries) {
+      if (!raw || typeof raw.id !== "string" || !raw.id || raw.id.length > 512
+        || raw.id.trim() !== raw.id || seen.has(raw.id)) {
+        return { ok: false, count: sessionEntries.length, error: "请选择有效的会话" };
+      }
+      const entry = normalizeArchivedEntry(raw);
+      if (!entry || entry.id !== raw.id) {
+        return { ok: false, count: sessionEntries.length, error: "所选会话信息无效，未发送归档操作" };
+      }
+      seen.add(raw.id);
+      specs.push({ id: raw.id, action: "archive", entry });
+    }
+    return performArchiveIntentMutation(specs);
+  }
+
+  window.__PI_ENH_ARCHIVE_SESSIONS__ = archiveSessions;
+
+  async function retryPendingArchiveIntents() {
+    const state = await readArchiveStateFresh();
+    if (state.invalid || state.legacy.blocked) {
+      return { ok: false, count: 0, error: state.error || "归档状态无法核实，未发送操作" };
+    }
+    const operations = state.operations.slice();
+    if (!operations.length) {
+      return { ok: false, count: 0, checked: false, error: "当前没有待确认操作" };
+    }
+    try {
+      const current = await readArchiveServerSnapshot();
+      let matchedCount = 0;
+      const matched = new Map();
+      for (const operation of operations) {
+        if (archiveOperationStateMatches(operation.action, operation.sessionId, current.rawEntries)) {
+          matchedCount++;
+          matched.set(operation.sessionId, operation.operationId);
+        }
+      }
+      if (matched.size) await setPendingArchiveOutcome(matched, "observed-match");
+      window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = current.entries;
+      setArchiveSyncStatus(matchedCount === operations.length ? "pending-verified" : "conflict", {
+        checkedAtRevision: current.revision,
+        ids: operations.map((operation) => operation.sessionId),
+        matchedIds: [...matched.keys()],
+        readOnly: true,
+      });
+      return {
+        ok: false,
+        count: operations.length,
+        pending: true,
+        checked: true,
+        matchedCount,
+        revision: current.revision,
+        error: matchedCount === operations.length
+          ? "服务端当前状态与待确认意图一致，但无法据此归因原操作；意图保留且未重发"
+          : "服务端状态与本地意图冲突；双方状态均保留，未发送操作",
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        count: operations.length,
+        pending: true,
+        checked: false,
+        error: "无法读取服务端状态；原本地意图已保留，未发送操作",
+      };
+    }
+  }
+
+  async function reissueNotSubmittedArchiveIntents() {
+    const result = await retryPendingArchiveIntents();
+    return {
+      ...result,
+      ok: false,
+      pending: true,
+      error: "已执行只读核对；旧待确认意图仍保留。当前状态存储无法安全区分原意图与新提交，本入口不会重新发送",
+    };
+  }
+
+  window.__PI_ENH_RETRY_PENDING_ARCHIVE_INTENTS__ = retryPendingArchiveIntents;
+  window.__PI_ENH_REISSUE_NOT_SUBMITTED_ARCHIVE_INTENTS__ = reissueNotSubmittedArchiveIntents;
+
+  async function archiveFenceCapability(sessionId, archivedAt) {
+    if (typeof sessionId !== "string" || !sessionId || typeof archivedAt !== "number" || !Number.isFinite(archivedAt) || archivedAt <= 0) return false;
+    try {
+      const url = "/api/archive-intent-fence?id=" + encodeURIComponent(sessionId) + "&archivedAt=" + encodeURIComponent(String(archivedAt));
+      const response = await window.fetch(url, { cache: "no-store" });
+      if (!response?.ok) return false;
+      return (await response.json())?.available === true;
+    } catch (_) { return false; }
+  }
+  window.__PI_ENH_ARCHIVE_FENCE_CAPABILITY__ = archiveFenceCapability;
+
+  // Fence this exact legacy archive submission before acknowledging its unknown outcome.
+  // The server must run the fence-aware archive route for every incoming request.
+  async function fencePendingArchiveIntent(sessionId, operationId) {
+    const state = await readArchiveStateFresh();
+    if (state.invalid || state.legacy.blocked) return { ok: false, error: "归档状态无法核实，意图已保留" };
+    const operation = state.operations.find((item) => item.sessionId === sessionId && item.operationId === operationId);
+    const archivedAt = operation?.entry?.archivedAt;
+    if (!operation || operation.legacy || operation.action !== "archive" || operation.outcome !== "unknown"
+      || typeof archivedAt !== "number" || !Number.isFinite(archivedAt) || archivedAt <= 0) {
+      return { ok: false, error: "归档意图身份或状态已变化，原意图已保留" };
+    }
+    let receipt;
+    try {
+      const response = await window.fetch("/api/archive-intent-fence", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: sessionId, archivedAt }),
+      });
+      if (!response?.ok) throw new Error("fence not confirmed");
+      receipt = await response.json();
+      if (receipt?.ok !== true || receipt.id !== sessionId || receipt.archivedAt !== archivedAt
+        || !Number.isSafeInteger(receipt.revision) || receipt.revision < 0
+        || (receipt.current !== null && (!isValidArchiveRecord(receipt.current) || archiveRecordId(receipt.current) !== sessionId))) {
+        throw new Error("invalid fence receipt");
+      }
+    } catch (_) {
+      return { ok: false, error: "无法确认服务端栅栏；归档意图已保留" };
+    }
+    if (receipt.current !== null) {
+      return { ok: false, error: "服务端当前已归档；栅栏已保存，本地意图和快照继续保留" };
+    }
+    const result = await mutateArchiveState((draft) => {
+      const item = draft.operations.find((candidate) => candidate.sessionId === sessionId && candidate.operationId === operationId);
+      if (draft.legacy.blocked || draft.generation !== state.generation || !item
+        || item.action !== "archive" || item.outcome !== "unknown" || item.entry?.archivedAt !== archivedAt) {
+        return { ok: false, error: "本地归档状态已变化，意图已保留" };
+      }
+      draft.operations = draft.operations.filter((candidate) => candidate !== item);
+      return { ok: true, changed: true, value: true };
+    });
+    if (!result?.ok || !result.value) return { ok: false, error: result?.error || "本地意图未解除" };
+    refreshArchiveIntentView();
+    return { ok: true, current: receipt.current, revision: receipt.revision };
+  }
+
+  window.__PI_ENH_FENCE_PENDING_ARCHIVE_INTENT__ = fencePendingArchiveIntent;
+
   let pendingPersistArchivedTimer = null;
   let pendingPersistArchivedResolvers = [];
   let latestArchivedEntriesToPersist = null;
@@ -5237,120 +5669,105 @@
   let archivedPersistFailures = 0;
   const MAX_ARCHIVED_PERSIST_FAILURES = 3;
 
-  async function persistArchivedSessionsToServer(entriesToPersist, customRevision, immediate = false, automatic = false) {
+  async function persistArchiveSnapshotConditionally(entriesToPersist) {
+    if (isDisposed) return false;
+    const localState = await readArchiveStateFresh();
+    if (localState.invalid || localState.legacy.blocked || localState.operations.length) {
+      setArchiveSyncStatus(localState.legacy?.blocked ? "conflict" : "unverified", {
+        reason: "archive-state-unavailable-or-pending",
+        readOnly: true,
+      });
+      return false;
+    }
+    const desired = Array.isArray(entriesToPersist)
+      ? entriesToPersist.map(normalizeArchivedEntry).filter(Boolean)
+      : localState.snapshot.entries;
+    if (!archiveSnapshotMapsEqual(desired, localState.snapshot.entries)) {
+      setArchiveSyncStatus("conflict", { reason: "stale-local-snapshot", readOnly: true });
+      return false;
+    }
+    let remote;
+    try {
+      remote = await readArchiveServerSnapshot();
+    } catch (error) {
+      setArchiveSyncStatus("unverified", { reason: "read-failed" });
+      console.error("[pi-enh] 读取归档状态失败，保留本地意图:", error?.message || error);
+      return false;
+    }
+    if (!localState.base) {
+      if ((!localState.snapshot.exists || archiveSnapshotMapsEqual(localState.snapshot.entries, remote.entries))
+        && archiveSnapshotMapsEqual(desired, remote.entries)) {
+        const result = await commitArchiveSnapshotAndBase(
+          localState.generation, localState.snapshot.entries, remote.entries, remote.revision,
+        );
+        if (!result.ok) {
+          setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
+          return false;
+        }
+        setArchiveSyncStatus("clean", { revision: remote.revision });
+        return true;
+      }
+      window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
+      setArchiveSyncStatus("unverified", { reason: "missing-base", readOnly: true });
+      console.warn("[pi-enh] 缺少可信归档基线，保留本地意图且不提交");
+      return false;
+    }
+    const reconciliation = reconcileArchiveSnapshots(localState.base.entries, desired, remote.entries);
+    if (reconciliation.status !== "clean") {
+      window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
+      setArchiveSyncStatus(reconciliation.status, { conflicts: reconciliation.conflicts || [], readOnly: true });
+      console.warn("[pi-enh] 归档意图需人工重新发起，旧快照未提交");
+      return false;
+    }
+    const result = await commitArchiveSnapshotAndBase(
+      localState.generation, localState.snapshot.entries, remote.entries, remote.revision,
+    );
+    if (!result.ok) {
+      setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
+      return false;
+    }
+    setArchiveSyncStatus("clean", { revision: remote.revision });
+    return true;
+  }
+
+  function archiveSnapshotMapsEqual(left, right) {
+    const a = archiveEntryMap(left || []);
+    const b = archiveEntryMap(right || []);
+    return Boolean(a && b && a.size === b.size
+      && [...a].every(([id, entry]) => archiveRecordEqual(entry, b.get(id) || null)));
+  }
+
+  function persistArchivedSessionsToServer(entriesToPersist, customRevision, immediate = false, automatic = false) {
     if (isDisposed) return Promise.resolve(false);
-    const currentEntries = Array.isArray(entriesToPersist) ? entriesToPersist : readStoredArchivedEntries();
-    latestArchivedEntriesToPersist = currentEntries;
-    const revision = customRevision || Math.max(Date.now(), getLocalArchivedRevision() + 1);
-    setLocalArchivedRevision(revision);
+    latestArchivedEntriesToPersist = Array.isArray(entriesToPersist) ? entriesToPersist : readStoredArchivedEntries();
     hasPendingArchivedPush = true;
-    const writeSeq = ++archivedPersistSeq;
+    archivedPersistSeq++;
     if (!automatic) archivedPersistFailures = 0;
 
-    // 1. 同设备跨标签页广播
-    try {
-      crossDeviceSyncChannel?.postMessage({
-        type: "archived_sessions_updated",
-        archivedEntries: currentEntries,
-        revision: revision,
-        at: Date.now()
-      });
-    } catch (e) {}
-
-    // 2. 向服务端 models-config 持久化
     return new Promise((resolve) => {
       pendingPersistArchivedResolvers.push(resolve);
-
       const triggerPersist = () => {
         if (pendingPersistArchivedTimer) {
           clearTimeout(pendingPersistArchivedTimer);
           pendingPersistArchivedTimer = null;
         }
-        const currentResolvers = pendingPersistArchivedResolvers;
+        const resolvers = pendingPersistArchivedResolvers;
         pendingPersistArchivedResolvers = [];
-
-        runWithModelsConfigLock(async () => {
-          if (isDisposed) {
-            archivedPersistFailures++;
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
-          try {
-            let currentConfig = null;
-            try {
-              const { resp: getResp, json: data } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
-              if (getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && data.providers && typeof data.providers === "object" && !Array.isArray(data.providers)) {
-                currentConfig = data;
-              } else {
-                console.error("[pi-enh] models-config GET returned invalid data for archived sessions");
-              }
-            } catch (e) {
-              console.error("[pi-enh] models-config GET network error for archived sessions:", e?.message || "network error");
-            }
-
-            if (!currentConfig || isDisposed) {
-              archivedPersistFailures++;
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-
-            const latestEntries = latestArchivedEntriesToPersist || readStoredArchivedEntries();
-            const serverRev = Number(currentConfig.archivedRevision) || 0;
-            if (archivedEntriesHaveSameContent(currentConfig.archivedSessions, latestEntries)) {
-              window.__PI_ENH_ARCHIVED_MANIFEST__ = latestEntries;
-              // 不清除 GET 期间新排队的真实改动。
-              if (writeSeq === archivedPersistSeq) {
-                hasPendingArchivedPush = false;
-                setLocalArchivedRevision(serverRev);
-              }
-              archivedPersistFailures = 0;
-              currentResolvers.forEach((r) => r(true));
-              return true;
-            }
-            const finalRevision = Math.max(Date.now(), serverRev + 1, getLocalArchivedRevision() || revision);
-            setLocalArchivedRevision(finalRevision);
-
-            const putPayload = {
-              ...currentConfig,
-              archivedSessions: latestEntries,
-              archivedRevision: finalRevision
-            };
-
-            const { resp: putResp } = await fetchModelsConfigBounded("/api/models-config", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(putPayload),
-              readJson: false,
-            });
-
-            const ok = Boolean(putResp?.ok) && !isDisposed;
-            if (ok) {
-              window.__PI_ENH_ARCHIVED_MANIFEST__ = latestEntries;
-              if (writeSeq === archivedPersistSeq) {
-                hasPendingArchivedPush = false;
-              }
-              archivedPersistFailures = 0;
-            } else {
-              archivedPersistFailures++;
-              console.error("[pi-enh] persistArchivedSessionsToServer PUT failed:", putResp?.status, putResp?.statusText);
-            }
-            currentResolvers.forEach((r) => r(ok));
-            return ok;
-          } catch (err) {
-            archivedPersistFailures++;
-            console.error("[pi-enh] persistArchivedSessionsToServer error:", err?.message || "unknown error");
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
+        const latestEntries = latestArchivedEntriesToPersist || readStoredArchivedEntries();
+        persistArchiveSnapshotConditionally(latestEntries).then((ok) => {
+          if (ok) archivedPersistFailures = 0;
+          else archivedPersistFailures++;
+          resolvers.forEach((resolver) => resolver(Boolean(ok)));
+        }).catch((error) => {
+          archivedPersistFailures++;
+          console.error("[pi-enh] 归档条件写入失败，保留本地意图:", error?.message || error);
+          resolvers.forEach((resolver) => resolver(false));
         });
       };
 
-      if (immediate) {
-        triggerPersist();
-      } else {
-        if (pendingPersistArchivedTimer) {
-          clearTimeout(pendingPersistArchivedTimer);
-        }
+      if (immediate) triggerPersist();
+      else {
+        if (pendingPersistArchivedTimer) clearTimeout(pendingPersistArchivedTimer);
         pendingPersistArchivedTimer = setTimeout(triggerPersist, 150);
       }
     });
@@ -5361,44 +5778,46 @@
     if (isLoginPage() || isSyncingArchivedTitles) return;
     isSyncingArchivedTitles = true;
     try {
+      const initialState = await readArchiveStateFresh();
+      if (initialState.invalid || initialState.legacy.blocked || initialState.operations.length) return;
       const res = await fetch("/api/sessions", { cache: "no-store" });
       if (!res?.ok) return;
       const data = await res.json();
       const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
-
-      for (const s of sessions) {
-        if (!s?.id) continue;
-        knownSessionsMap.set(s.id, s);
-        const title = computeSessionTitle(s);
-        knownSessionTitles.set(s.id, title);
+      for (const session of sessions) {
+        if (!session?.id) continue;
+        knownSessionsMap.set(session.id, session);
+        knownSessionTitles.set(session.id, computeSessionTitle(session));
       }
 
-      const entries = readStoredArchivedEntries();
+      const entries = initialState.snapshot.entries.map((entry) => ({ ...entry }));
       let updated = false;
       for (const entry of entries) {
-        const found = sessions.find((s) => s.id === entry.id);
-        if (found) {
-          const freshTitle = computeSessionTitle(found);
-          if (entry.name !== freshTitle || entry.name === entry.id || !entry.name) {
-            entry.name = freshTitle;
-            updated = true;
-          }
-          if (found.cwd && !entry.cwd) {
-            entry.cwd = found.cwd;
-            updated = true;
-          }
+        const found = sessions.find((session) => session.id === entry.id);
+        if (!found) continue;
+        const freshTitle = computeSessionTitle(found);
+        if (entry.name !== freshTitle || entry.name === entry.id || !entry.name) {
+          entry.name = freshTitle;
+          updated = true;
+        }
+        if (found.cwd && !entry.cwd) {
+          entry.cwd = found.cwd;
+          updated = true;
         }
       }
       if (updated) {
-        writeStoredArchivedEntries(entries);
+        const saved = await writeStoredArchivedEntries(entries, initialState.generation);
+        if (!saved) {
+          setArchiveSyncStatus("conflict", { reason: "title-refresh-generation-changed", readOnly: true });
+          return;
+        }
         void persistArchivedSessionsToServer(entries);
         const panel = document.querySelector(".pi-enh-archived-panel");
         const nav = document.querySelector(".settings-section-tabs");
-        if (panel && panel.style.display !== "none") {
-          renderArchivedPanel(panel, nav);
-        }
+        if (panel && panel.style.display !== "none") renderArchivedPanel(panel, nav);
       }
-    } catch (e) {
+    } catch (error) {
+      setArchiveSyncStatus("unverified", { reason: "title-refresh-failed", readOnly: true });
     } finally {
       isSyncingArchivedTitles = false;
     }
@@ -5408,181 +5827,125 @@
   function syncManifestArchivedEntries(force = false) {
     if (activeArchivedSyncPromise) return activeArchivedSyncPromise;
     activeArchivedSyncPromise = (async () => {
+      const local = await readArchiveStateFresh();
+      if (local.invalid || local.legacy.blocked) {
+        setArchiveSyncStatus("unverified", { reason: "archive-store-blocked", readOnly: true });
+        window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
+        return;
+      }
+      if (local.operations.length) {
+        setArchiveSyncStatus("pending", {
+          ids: local.operations.map((operation) => operation.sessionId),
+          readOnly: true,
+        });
+        window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
+        return;
+      }
+
       try {
-        const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-        if (!activeFetch) return;
-
-        let remoteFetchSuccess = false;
-        let remoteHasArchivedConfig = false;
-        let remoteEntries = null;
-        let remoteRevision = 0;
-
-        try {
-          const resp = await activeFetch("/api/models-config", { cache: "no-store" });
-          if (resp?.ok) {
-            remoteFetchSuccess = true;
-            const data = await resp.json();
-            if (data && typeof data === "object" && "archivedSessions" in data) {
-              remoteHasArchivedConfig = true;
-              remoteRevision = Number(data.archivedRevision) || 0;
-              if (Array.isArray(data.archivedSessions)) {
-                remoteEntries = data.archivedSessions.map(normalizeArchivedEntry).filter(Boolean);
+        const remote = await readArchiveServerSnapshot();
+        if (!local.base) {
+          if (!local.snapshot.exists) {
+            if (!remote.entries.length) {
+              let staticManifest = [];
+              if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
+                staticManifest = window.__PI_ENH_ARCHIVED_MANIFEST__.map(normalizeArchivedEntry).filter(Boolean);
               } else {
-                remoteEntries = [];
-              }
-              const restoredIds = getRecentlyRestoredArchivedIds();
-              if (restoredIds.size > 0 && Array.isArray(remoteEntries)) {
-                const prevCount = remoteEntries.length;
-                remoteEntries = remoteEntries.filter((e) => !restoredIds.has(e.id));
-                if (remoteEntries.length < prevCount) {
-                  remoteRevision = Math.max(Date.now(), remoteRevision + 1);
-                  void persistArchivedSessionsToServer(remoteEntries, remoteRevision, true);
-                }
-              }
-            }
-          }
-        } catch (e) {}
-
-        // 显式区分 models-config GET 成功与失败：GET 失败不覆盖也不写
-        if (!remoteFetchSuccess) {
-          return;
-        }
-
-        const localRev = getLocalArchivedRevision();
-        const localEntries = readStoredArchivedEntries();
-
-        // 首次迁移：localRev === 0
-        if (localRev === 0) {
-          let staticManifestList = [];
-          if (!remoteHasArchivedConfig) {
-            if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__) && window.__PI_ENH_ARCHIVED_MANIFEST__.length > 0) {
-              staticManifestList = window.__PI_ENH_ARCHIVED_MANIFEST__.map(normalizeArchivedEntry).filter(Boolean);
-            } else {
-              try {
-                const res = await activeFetch("/pi-archived-manifest.json?v=" + Date.now(), { cache: "no-store" });
-                if (res?.ok) {
-                  const json = await res.json();
-                  if (Array.isArray(json)) {
-                    staticManifestList = json.map(normalizeArchivedEntry).filter(Boolean);
+                try {
+                  const response = await fetch("/pi-archived-manifest.json?v=" + Date.now(), { cache: "no-store" });
+                  if (response?.ok) {
+                    const data = await response.json();
+                    if (Array.isArray(data)) staticManifest = data.map(normalizeArchivedEntry).filter(Boolean);
                   }
+                } catch (error) {
+                  console.warn("[pi-enh] 读取静态归档清单失败:", error?.message || error);
                 }
-              } catch (e) {}
-            }
-          }
-
-          const mergedMap = new Map();
-          for (const item of staticManifestList) {
-            if (item?.id) mergedMap.set(item.id, item);
-          }
-          if (Array.isArray(remoteEntries)) {
-            for (const item of remoteEntries) {
-              if (item?.id) {
-                const existing = mergedMap.get(item.id);
-                mergedMap.set(item.id, mergeSingleArchivedEntry(existing, item));
+              }
+              if (staticManifest.length) {
+                const saved = await writeStoredArchivedEntries(staticManifest, local.generation);
+                if (!saved) {
+                  setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
+                  return;
+                }
+                window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
+                setArchiveSyncStatus("unverified", { reason: "static-manifest", readOnly: true });
+                refreshArchiveIntentView();
+                return;
               }
             }
-          }
-          let hasLocalAdditions = false;
-          for (const item of localEntries) {
-            if (item?.id) {
-              const existing = mergedMap.get(item.id);
-              if (!existing) {
-                hasLocalAdditions = true;
-                mergedMap.set(item.id, item);
-              } else {
-                const merged = mergeSingleArchivedEntry(existing, item);
-                if (merged.name !== existing.name || merged.cwd !== existing.cwd) {
-                  hasLocalAdditions = true;
-                }
-                mergedMap.set(item.id, merged);
-              }
+            const result = await commitArchiveSnapshotAndBase(
+              local.generation, remote.entries, remote.entries, remote.revision,
+            );
+            if (!result.ok) {
+              setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
+              return;
             }
-          }
-
-          const mergedEntries = Array.from(mergedMap.values());
-
-          if (remoteHasArchivedConfig && !hasLocalAdditions && remoteRevision > 0) {
-            writeStoredArchivedEntries(remoteEntries);
-            setLocalArchivedRevision(remoteRevision);
-            window.__PI_ENH_ARCHIVED_MANIFEST__ = remoteEntries;
-          } else {
-            const newRev = Math.max(Date.now(), remoteRevision + 1);
-            writeStoredArchivedEntries(mergedEntries);
-            setLocalArchivedRevision(newRev);
-            window.__PI_ENH_ARCHIVED_MANIFEST__ = mergedEntries;
-            void persistArchivedSessionsToServer(mergedEntries, newRev);
-          }
-
-          window.__PI_ENH_RERENDER_SESSIONS__?.();
-          const panel = document.querySelector(".pi-enh-archived-panel");
-          const nav = document.querySelector(".settings-section-tabs");
-          if (panel && panel.style.display !== "none") {
-            renderArchivedPanel(panel, nav);
-          }
-          return;
-        }
-
-        // 非首次迁移：localRev > 0
-        // 2) GET 成功但服务端尚无 archivedSessions 且 localRev>0 时，补写本地快照（包括空数组）
-        if (!remoteHasArchivedConfig) {
-          if (archivedPersistFailures >= MAX_ARCHIVED_PERSIST_FAILURES) return;
-          const pushRev = Math.max(Date.now(), localRev);
-          setLocalArchivedRevision(pushRev);
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = localEntries;
-          void persistArchivedSessionsToServer(localEntries, pushRev, false, true);
-          return;
-        }
-
-        // 相同内容只对齐服务端版本，终止不同标签页互相抬高版本号的反馈循环。
-        if (remoteRevision > 0 && archivedEntriesHaveSameContent(remoteEntries, localEntries)) {
-          setLocalArchivedRevision(remoteRevision);
-          hasPendingArchivedPush = false;
-          archivedPersistFailures = 0;
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = remoteEntries;
-          return;
-        }
-
-        // 3) GET 成功且 remoteRevision < localRev 时，视本地为更新状态并补写
-        if (remoteRevision < localRev || hasPendingArchivedPush) {
-          if (archivedPersistFailures >= MAX_ARCHIVED_PERSIST_FAILURES) {
+            window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
+            hasPendingArchivedPush = false;
+            setArchiveSyncStatus("clean", { revision: remote.revision });
+            refreshArchiveIntentView();
             return;
           }
-          const pushRev = Math.max(Date.now(), localRev);
-          setLocalArchivedRevision(pushRev);
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = localEntries;
-          void persistArchivedSessionsToServer(localEntries, pushRev, false, true);
+          if (archiveSnapshotMapsEqual(local.snapshot.entries, remote.entries)) {
+            const result = await commitArchiveSnapshotAndBase(
+              local.generation, local.snapshot.entries, remote.entries, remote.revision,
+            );
+            if (!result.ok) {
+              setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
+              return;
+            }
+            window.__PI_ENH_ARCHIVE_MANIFEST__ = local.snapshot.entries;
+            setArchiveSyncStatus("clean", { revision: remote.revision });
+            return;
+          }
+          setArchiveSyncStatus("unverified", {
+            reason: "missing-base",
+            readOnly: true,
+            localIds: local.snapshot.entries.map((entry) => entry.id),
+            remoteIds: remote.entries.map((entry) => entry.id),
+          });
+          window.__PI_ENH_ARCHIVED_MANIFEST__ = local.snapshot.entries;
+          console.warn("[pi-enh] 无可信归档基线且本地与服务端不同；保留本地意图，不覆盖任一侧");
           return;
         }
 
-        // 3) remoteRevision > localRev 时仍远端权威覆盖；force 时也允许应用
-        const shouldApply = force || (remoteRevision > 0 && remoteRevision > localRev);
-        if (shouldApply) {
-          let changed = !Array.isArray(localEntries) || localEntries.length !== remoteEntries.length;
-          if (!changed) {
-            for (let i = 0; i < localEntries.length; i++) {
-              if (localEntries[i]?.id !== remoteEntries[i]?.id) {
-                changed = true;
-                break;
-              }
-            }
-          }
-          writeStoredArchivedEntries(remoteEntries);
-          if (remoteRevision > 0) setLocalArchivedRevision(remoteRevision);
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = remoteEntries;
-          if (changed || force) {
-            window.__PI_ENH_RERENDER_SESSIONS__?.();
-            const panel = document.querySelector(".pi-enh-archived-panel");
-            const nav = document.querySelector(".settings-section-tabs");
-            if (panel && panel.style.display !== "none") {
-              renderArchivedPanel(panel, nav);
-            }
-          }
+        const reconciliation = reconcileArchiveSnapshots(local.base.entries, local.snapshot.entries, remote.entries);
+        if (reconciliation.status === "unverified") {
+          setArchiveSyncStatus("unverified", { reason: "snapshot-invalid", readOnly: true });
+          window.__PI_ENH_ARCHIVED_MANIFEST__ = local.snapshot.entries;
+          return;
         }
-      } catch (e) {
-      } finally {
-        activeArchivedSyncPromise = null;
+        if (reconciliation.status === "conflict") {
+          setArchiveSyncStatus("conflict", { conflicts: reconciliation.conflicts, readOnly: true });
+          window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
+          window.__PI_ENH_ARCHIVED_MANIFEST__ = local.snapshot.entries;
+          console.warn("[pi-enh] 归档状态冲突；本地意图和服务端快照均保留，未重放");
+          return;
+        }
+
+        const result = await commitArchiveSnapshotAndBase(
+          local.generation, reconciliation.entries, remote.entries, remote.revision,
+        );
+        if (!result.ok) {
+          setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
+          window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
+          return;
+        }
+        window.__PI_ENH_ARCHIVED_MANIFEST__ = reconciliation.entries;
+        hasPendingArchivedPush = false;
+        setArchiveSyncStatus(reconciliation.status, {
+          revision: remote.revision,
+          pendingIds: reconciliation.pending.map((operation) => operation.id),
+          readOnly: true,
+        });
+        if (force || !archiveSnapshotMapsEqual(local.snapshot.entries, reconciliation.entries)) refreshArchiveIntentView();
+      } catch (error) {
+        setArchiveSyncStatus("unverified", { reason: "read-failed", readOnly: true });
+        console.error("[pi-enh] 归档同步读取失败；保留本地状态:", error?.message || error);
       }
-    })();
+    })().finally(() => {
+      activeArchivedSyncPromise = null;
+    });
     return activeArchivedSyncPromise;
   }
 
@@ -5820,8 +6183,8 @@
           }
 
           if (collectionChanged || force || isFirstVisit) {
-            window.__PI_ENH_RERENDER_SESSIONS__?.();
-            syncSessionPinArchiveControls();
+            requestSessionListRefresh();
+            reconcileUnreadSessions();
           }
         }
       } catch (e) {
@@ -5868,17 +6231,7 @@
     } catch (e) {}
   }
 
-  const pendingDeletedSessionIds = window.__PI_ENH_PENDING_DELETED_SESSION_IDS__ instanceof Set
-    ? window.__PI_ENH_PENDING_DELETED_SESSION_IDS__
-    : new Set();
-  window.__PI_ENH_PENDING_DELETED_SESSION_IDS__ = pendingDeletedSessionIds;
-
-  // 记录已确认删除的会话 ID 及其过期时间，确保在后端数据完全同步前绝对不会闪现复活
-  const confirmedDeletedSessionIds = window.__PI_ENH_CONFIRMED_DELETED_SESSION_IDS__ instanceof Map
-    ? window.__PI_ENH_CONFIRMED_DELETED_SESSION_IDS__
-    : new Map();
-  window.__PI_ENH_CONFIRMED_DELETED_SESSION_IDS__ = confirmedDeletedSessionIds;
-
+  // 已确认删除的 ID 只在短暂同步窗口内隐藏；失败时必须显式恢复。
   function isSessionDeleted(sessionId) {
     if (!sessionId) return false;
     if (pendingDeletedSessionIds.has(sessionId)) return true;
@@ -5894,6 +6247,11 @@
     if (!sessionId) return;
     pendingDeletedSessionIds.add(sessionId);
     confirmedDeletedSessionIds.set(sessionId, Date.now() + retentionMs);
+    // Drop queued metadata work and cancel in-flight reads before the server deletes the file.
+    for (let i = pendingModelMetadataQueue.length - 1; i >= 0; i--) {
+      if (pendingModelMetadataQueue[i] === sessionId) pendingModelMetadataQueue.splice(i, 1);
+    }
+    sessionModelControllers.get(sessionId)?.abort();
     try {
       if (typeof window !== "undefined" && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
         window.__PI_ENH_RERENDER_SESSIONS__();
@@ -5911,6 +6269,7 @@
     if (!sessionId) return;
     pendingDeletedSessionIds.delete(sessionId);
     confirmedDeletedSessionIds.delete(sessionId);
+    publishSessionModelMetadata(sessionId);
     try {
       if (typeof window !== "undefined" && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
         window.__PI_ENH_RERENDER_SESSIONS__();
@@ -5936,12 +6295,12 @@
         }
         void persistPinnedSessionsToServer(pinnedIds);
       }
-      const archivedEntries = readStoredArchivedEntries();
-      if (archivedEntries.some((e) => e.id === sessionId)) {
-        writeStoredArchivedEntries(archivedEntries.filter((e) => e.id !== sessionId));
+      // A deleted native Codex session must not be restored by the Pi archive cleanup.
+      if (!sessionId.startsWith("codex:")) {
+        void restoreArchivedSession(sessionId).then((result) => {
+          if (!result?.ok) console.error("[pi-enh] 删除会话后的归档还原未确认:", result?.error || "状态待确认");
+        });
       }
-      // A confirmed Codex deletion must never issue another native mutation.
-      if (!sessionId.startsWith("codex:")) void restoreArchivedSession(sessionId).catch(() => {});
       try { clearSessionTags(sessionId); } catch (e) {}
       try {
         const uIds = readUnreadSessionIds();
@@ -5960,6 +6319,24 @@
   let activeSessionFilterTagId = "all";
   let microtaskSidebarSyncPending = false;
 
+  function getSearchTagFilterState() {
+    const tags = readSessionTagsDefinitions().filter((tag) => typeof tag.id === "string" && typeof tag.name === "string").map((tag) => {
+      const color = typeof tag.color === "string" ? tag.color : "";
+      const palette = getTagPaletteItem(color);
+      return { id: tag.id, name: tag.name, color: palette.color, bg: palette.bg, border: palette.border };
+    });
+    return { enabled: isPluginEnabled("session-tags"), activeTagId: activeSessionFilterTagId, tags, mappings: readSessionTagMappings() };
+  }
+
+  function setSearchTagFilter(id) {
+    if (!isPluginEnabled("session-tags") || typeof id !== "string") return;
+    if (id !== "all" && !readSessionTagsDefinitions().some((tag) => tag.id === id)) return;
+    const next = id === "all" || id === activeSessionFilterTagId ? "all" : id;
+    if (next === activeSessionFilterTagId) return;
+    activeSessionFilterTagId = next;
+    syncSessionTags();
+  }
+
   function scheduleImmediateSidebarRowsSync() {
     if (microtaskSidebarSyncPending) return;
     microtaskSidebarSyncPending = true;
@@ -5972,36 +6349,6 @@
         syncSessionSectionHeaders();
       }
     });
-  }
-
-  function isSessionPinnedItem(group, pinnedIds) {
-    const rootId = group?.root?.id;
-    if (!rootId) return false;
-    if (typeof rootId === "string" && rootId.startsWith("codex:")) {
-      return Boolean(group?.root?.pinned);
-    }
-    return Boolean(pinnedIds && pinnedIds.has(rootId));
-  }
-
-  function isSessionPinned(sessionId) {
-    if (!sessionId) return false;
-    if (typeof sessionId === "string" && sessionId.startsWith("codex:")) {
-      if (typeof window !== "undefined" && typeof window.__PI_ENH_GET_RAW_SESSIONS__ === "function") {
-        try {
-          const rawList = window.__PI_ENH_GET_RAW_SESSIONS__();
-          if (Array.isArray(rawList)) {
-            const found = rawList.find((s) => s?.id === sessionId);
-            if (found && typeof found.pinned === "boolean") return found.pinned;
-          }
-        } catch (_) {}
-      }
-      const group = latestKnownSessionGroups.find((g) => g?.root?.id === sessionId);
-      if (group?.root && typeof group.root.pinned === "boolean") return group.root.pinned;
-      const entry = knownSessionsMap.get(sessionId);
-      if (entry && typeof entry.pinned === "boolean") return entry.pinned;
-      return false;
-    }
-    return readStoredSessionIds(PINNED_SESSION_STORAGE_KEY).has(sessionId);
   }
 
   function processSessionGroups(groups) {
@@ -6018,12 +6365,15 @@
       const rootId = group?.root?.id;
       if (!rootId) continue;
       if (group.root) {
-        knownSessionsMap.set(rootId, group.root);
-        knownSessionTitles.set(rootId, computeSessionTitle(group.root));
+        const prev = knownSessionsMap.get(rootId);
+        if (!prev || !prev.modified || (group.root.modified && group.root.modified > prev.modified)) {
+          knownSessionsMap.set(rootId, group.root);
+          knownSessionTitles.set(rootId, computeSessionTitle(group.root));
+        } else if (!knownSessionTitles.has(rootId)) {
+          knownSessionTitles.set(rootId, computeSessionTitle(group.root));
+        }
       }
-      const isCodex = typeof rootId === "string" && rootId.startsWith("codex:");
-      const isArchived = isCodex ? Boolean(group?.root?.archived) : archivedIds.has(rootId);
-      if (isArchived || isSessionDeleted(rootId)) {
+      if (archivedIds.has(rootId) || isSessionDeleted(rootId)) {
         continue;
       }
       // 标签快速过滤：若选中了某个特定标签，仅保留拥有该标签的会话
@@ -6040,11 +6390,20 @@
       presentRootIds.add(rootId);
     }
 
+    const isGroupPinned = (group) => {
+      const root = group && group.root;
+      if (!root || !root.id) return false;
+      if (root.id.startsWith("codex:") || typeof root.pinned === "boolean") {
+        return root.pinned === true;
+      }
+      return pinnedIds.has(root.id);
+    };
+
     // 置顶排序：仅对当前项目/工作区原生存活的会话按置顶状态排在最前，
     // 严格按所属项目隔离，严禁将其他项目的置顶会话跨工作区注入当前列表
     const result = !isPinArchiveEnabled
       ? filtered
-      : filtered.sort((left, right) => Number(isSessionPinnedItem(right, pinnedIds)) - Number(isSessionPinnedItem(left, pinnedIds)));
+      : filtered.sort((left, right) => Number(isGroupPinned(right)) - Number(isGroupPinned(left)));
 
     latestKnownSessionGroups = result;
     scheduleImmediateSidebarRowsSync();
@@ -6085,12 +6444,25 @@
     return String(m);
   }
 
-  function isSessionLayoutSnapshotValid(snapshot) {
+  function getNativePinnedSignature(groups) {
+    if (!Array.isArray(groups)) return "";
+    const parts = [];
+    for (const group of groups) {
+      const root = group && group.root;
+      if (root && root.id && (root.id.startsWith("codex:") || typeof root.pinned === "boolean")) {
+        parts.push(root.id + ":" + (root.pinned === true ? "1" : "0"));
+      }
+    }
+    return parts.join(",");
+  }
+
+  function isSessionLayoutSnapshotValid(snapshot, groups) {
     if (!snapshot) return false;
 
     const rawPinned = safeGetLocalStorageItem(PINNED_SESSION_STORAGE_KEY);
     if (snapshot.rawPinned !== rawPinned) return false;
     if (rawPinned === null && snapshot.pinnedManifestSig !== getPinnedManifestSignature()) return false;
+    if (snapshot.nativePinnedSig !== getNativePinnedSignature(groups)) return false;
 
     const rawTagMappings = safeGetLocalStorageItem(SESSION_TAG_MAPPING_STORAGE_KEY);
     if (snapshot.rawTagMappings !== rawTagMappings) return false;
@@ -6123,13 +6495,14 @@
       sessionLayoutSnapshot &&
       sessionLayoutSnapshot.groups === groups &&
       sessionLayoutSnapshot.groupsLength === groups.length &&
-      isSessionLayoutSnapshotValid(sessionLayoutSnapshot)
+      isSessionLayoutSnapshotValid(sessionLayoutSnapshot, groups)
     ) {
       return sessionLayoutSnapshot;
     }
 
     const rawPinned = safeGetLocalStorageItem(PINNED_SESSION_STORAGE_KEY);
     const pinnedManifestSig = rawPinned === null ? getPinnedManifestSignature() : null;
+    const nativePinnedSig = getNativePinnedSignature(groups);
     const rawTagMappings = safeGetLocalStorageItem(SESSION_TAG_MAPPING_STORAGE_KEY);
     const rawTagDefs = safeGetLocalStorageItem(SESSION_TAGS_STORAGE_KEY);
 
@@ -6139,12 +6512,18 @@
     const sectionHeadersEnabled = isPluginEnabled("session-section-headers");
     const manifest = (typeof window !== "undefined" && window?.__PI_ENH_ODOO_ADDONS_MANIFEST__) || null;
 
-    // 1. 置顶统计 (单次批次仅读取/解析 1 次)
+    // 1. 置顶统计 (单次批次仅读取/解析 1 次，同时识别 Codex 原生置顶属性)
     let pinnedCount = 0;
     if (pinArchiveEnabled && sectionHeadersEnabled) {
       const pinnedIds = readStoredSessionIds(PINNED_SESSION_STORAGE_KEY);
       for (const group of groups) {
-        if (isSessionPinnedItem(group, pinnedIds)) {
+        const root = group && group.root;
+        const rootId = root && root.id;
+        if (!rootId) break;
+        const pinnedNow = (rootId.startsWith("codex:") || typeof root.pinned === "boolean")
+          ? root.pinned === true
+          : Boolean(pinnedIds && pinnedIds.has(rootId));
+        if (pinnedNow) {
           pinnedCount += 1;
         } else {
           break;
@@ -6184,27 +6563,34 @@
     itemTops[0] = currentTop;
     let recentsHeaderTop = 0;
 
-    for (let i = 0; i < total; i++) {
-      const group = groups[i];
-      const rootId = group?.root?.id;
-      let h = SESSION_NORMAL_ITEM_HEIGHT;
-
-      if (rootId) {
-        if (tagsEnabled && tagMappings && validTagIds) {
-          const tIds = tagMappings[rootId];
-          if (Array.isArray(tIds) && tIds.some((id) => validTagIds.has(id))) {
-            h += SESSION_TAG_ROW_EXTRA;
-          }
+    // A visible workgroup is one virtual item with its own root and nested
+    // independent session rows. The map retains each actual row height, while
+    // the prefix sum includes all expanded children and moves later headers.
+    const measureRow = (sessionId, nativeTagRow) => {
+      let height = SESSION_NORMAL_ITEM_HEIGHT;
+      if (sessionId) {
+        if (typeof nativeTagRow === "boolean") {
+          if (nativeTagRow) height += SESSION_TAG_ROW_EXTRA;
+        } else if (tagsEnabled && tagMappings && validTagIds) {
+          const tIds = tagMappings[sessionId];
+          if (Array.isArray(tIds) && tIds.some((id) => validTagIds.has(id))) height += SESSION_TAG_ROW_EXTRA;
         }
         if (addonsEnabled) {
           try {
-            const addons = getSessionOdooAddons(rootId);
-            if (addons && addons.length > 0) {
-              h += getSessionOdooAddonsExtraHeight(addons.length);
-            }
+            const addons = getSessionOdooAddons(sessionId);
+            if (addons && addons.length > 0) height += getSessionOdooAddonsExtraHeight(addons.length);
           } catch (e) {}
         }
-        itemHeightsMap.set(rootId, h);
+        itemHeightsMap.set(sessionId, height);
+      }
+      return height;
+    };
+
+    for (let i = 0; i < total; i++) {
+      const group = groups[i];
+      let h = measureRow(group?.root?.id, group?.root?.nativeTagRow);
+      if (Array.isArray(group?.visibleWorkgroupChildren)) {
+        for (const child of group.visibleWorkgroupChildren) h += measureRow(child?.root?.id, child?.root?.nativeTagRow);
       }
 
       if (h > SESSION_NORMAL_ITEM_HEIGHT) {
@@ -6226,6 +6612,7 @@
       groupsLength: total,
       rawPinned,
       pinnedManifestSig,
+      nativePinnedSig,
       rawTagMappings,
       rawTagDefs,
       tagsEnabled,
@@ -6278,27 +6665,27 @@
     return h;
   }
 
-  function getPinnedSessionCount(groups) {
-    if (!Array.isArray(groups) || groups.length === 0) return 0;
-    const isPinArchiveEnabled = isPluginEnabled("session-pin-archive");
-    const isSectionHeadersEnabled = isPluginEnabled("session-section-headers");
-    if (!isPinArchiveEnabled || !isSectionHeadersEnabled) return 0;
-
+  function getSessionSectionLayout(groups) {
+    if (!Array.isArray(groups) || groups.length === 0) {
+      return {
+        pinnedCount: 0,
+        pinnedHeaderHeight: SESSION_PINNED_HEADER_HEIGHT,
+        recentsTop: null,
+        recentsHeaderHeight: SESSION_RECENTS_HEADER_HEIGHT,
+      };
+    }
     const snapshot = ensureSessionLayoutSnapshot(groups);
-    if (snapshot) {
-      return snapshot.pinnedCount;
-    }
+    const pinnedCount = snapshot?.pinnedCount || 0;
+    return {
+      pinnedCount,
+      pinnedHeaderHeight: SESSION_PINNED_HEADER_HEIGHT,
+      recentsTop: pinnedCount > 0 && pinnedCount < groups.length ? snapshot.recentsHeaderTop : null,
+      recentsHeaderHeight: SESSION_RECENTS_HEADER_HEIGHT,
+    };
+  }
 
-    const pinnedIds = readStoredSessionIds(PINNED_SESSION_STORAGE_KEY);
-    let count = 0;
-    for (const group of groups) {
-      if (isSessionPinnedItem(group, pinnedIds)) {
-        count += 1;
-      } else {
-        break;
-      }
-    }
-    return count;
+  function getPinnedSessionCount(groups) {
+    return getSessionSectionLayout(groups).pinnedCount;
   }
 
   function getSessionHeadersHeight(groups) {
@@ -6326,7 +6713,7 @@
   }
 
   function getSessionHeaders(r, groups) {
-    const pinnedCount = getPinnedSessionCount(groups);
+    const { pinnedCount, pinnedHeaderHeight, recentsTop, recentsHeaderHeight } = getSessionSectionLayout(groups);
     if (pinnedCount <= 0 || !r || typeof r.jsx !== "function") return [];
     const total = Array.isArray(groups) ? groups.length : 0;
     const headers = [];
@@ -6342,14 +6729,14 @@
           top: 0,
           left: 0,
           right: 0,
-          height: SESSION_PINNED_HEADER_HEIGHT,
+          height: pinnedHeaderHeight,
           display: "flex",
           alignItems: "center",
           paddingLeft: 14,
           paddingRight: 8,
           fontSize: 12,
-          fontWeight: 400,
-          color: "var(--text-muted, #71717a)",
+          fontWeight: 500,
+          color: "var(--text, #f4f4f5)",
           userSelect: "none",
           pointerEvents: "none",
           letterSpacing: "0.01em",
@@ -6359,23 +6746,7 @@
     );
 
     // Recents Header (仅当存在非置顶的最近会话时才渲染)
-    if (pinnedCount < total) {
-      let recentsTop = 0;
-      if (
-        sessionLayoutSnapshot &&
-        sessionLayoutSnapshot.groups === groups &&
-        sessionLayoutSnapshot.pinnedCount === pinnedCount &&
-        isSessionLayoutSnapshotValid(sessionLayoutSnapshot)
-      ) {
-        recentsTop = sessionLayoutSnapshot.recentsHeaderTop;
-      } else {
-        let pinnedSessionsHeight = 0;
-        for (let i = 0; i < pinnedCount && i < groups.length; i++) {
-          const rootId = groups[i]?.root?.id;
-          pinnedSessionsHeight += getSessionItemHeight(rootId);
-        }
-        recentsTop = SESSION_PINNED_HEADER_HEIGHT + pinnedSessionsHeight;
-      }
+    if (recentsTop !== null && pinnedCount < total) {
       headers.push(
         r.jsx("div", {
           key: "pi-enh-header-recents",
@@ -6386,15 +6757,15 @@
             top: recentsTop,
             left: 0,
             right: 0,
-            height: SESSION_RECENTS_HEADER_HEIGHT,
+            height: recentsHeaderHeight,
             display: "flex",
             alignItems: "flex-end",
             paddingLeft: 14,
             paddingRight: 8,
             paddingBottom: 5,
             fontSize: 12,
-            fontWeight: 400,
-            color: "var(--text-muted, #71717a)",
+            fontWeight: 500,
+            color: "var(--text, #f4f4f5)",
             userSelect: "none",
             pointerEvents: "none",
             letterSpacing: "0.01em",
@@ -6440,6 +6811,7 @@
     if (!fallbackNodes || fallbackNodes.length === 0) return;
     const doRemove = () => {
       for (const node of fallbackNodes) {
+        if (typeof node.closest === "function" && node.closest("[data-pi-native-session-list-root='true']")) continue;
         if (targetContainer && node.parentElement !== targetContainer) continue;
         node.remove();
       }
@@ -6470,8 +6842,8 @@
     if (el.style.paddingRight !== "8px") el.style.paddingRight = "8px";
     if (!isPinned && el.style.paddingBottom !== "5px") el.style.paddingBottom = "5px";
     if (el.style.fontSize !== "12px") el.style.fontSize = "12px";
-    if (el.style.fontWeight !== "400") el.style.fontWeight = "400";
-    if (el.style.color !== "var(--text-muted, #71717a)") el.style.color = "var(--text-muted, #71717a)";
+    if (el.style.fontWeight !== "500") el.style.fontWeight = "500";
+    if (el.style.color !== "var(--text, #f4f4f5)") el.style.color = "var(--text, #f4f4f5)";
     if (el.style.userSelect !== "none") el.style.userSelect = "none";
     if (el.style.pointerEvents !== "none") el.style.pointerEvents = "none";
     if (el.style.letterSpacing !== "0.01em") el.style.letterSpacing = "0.01em";
@@ -6521,6 +6893,7 @@
       const activePinnedContainers = new Set();
 
       for (const [container, entries] of containerMap.entries()) {
+        if (container.getAttribute("data-pi-native-session-list-root") === "true") continue;
         const childHeaders = Array.from(container.children).filter(
           (el) => el.classList && el.classList.contains("pi-enh-session-section-header")
         );
@@ -6582,8 +6955,9 @@
           recentsCandidates[i].remove();
         }
 
-        if (pinnedCount < total) {
-          const recentsTopPx = (getSessionItemTop(pinnedCount, groups) - SESSION_RECENTS_HEADER_HEIGHT) + "px";
+        const { recentsTop } = getSessionSectionLayout(groups);
+        if (recentsTop !== null && pinnedCount < total) {
+          const recentsTopPx = recentsTop + "px";
           if (!recentsEl) {
             recentsEl = document.createElement("div");
             recentsEl.className = "pi-enh-session-section-header pi-enh-session-section-recents";
@@ -6628,21 +7002,15 @@
 
   window.__PI_ENH_GET_SESSION_HEADERS_HEIGHT__ = getSessionHeadersHeight;
   window.__PI_ENH_GET_SESSION_HEADERS__ = getSessionHeaders;
+  window.__PI_ENH_GET_SESSION_SECTION_LAYOUT__ = getSessionSectionLayout;
   window.__PI_ENH_GET_SESSION_ITEM_TOP__ = getSessionItemTop;
   window.__PI_ENH_GET_SESSION_ITEM_HEIGHT__ = getSessionItemHeight;
   window.__PI_ENH_GET_PINNED_SESSION_COUNT__ = getPinnedSessionCount;
   window.__PI_ENH_SYNC_SESSION_SECTION_HEADERS__ = syncSessionSectionHeaders;
   window.__PI_ENH_REMOVE_SESSION_SECTION_HEADERS__ = removeSessionSectionHeaders;
 
-  async function toggleSessionPin(sessionId) {
+  function toggleSessionPin(sessionId) {
     if (!sessionId) return false;
-    if (typeof sessionId === "string" && sessionId.startsWith("codex:")) {
-      const nativeFn = (typeof window !== "undefined") ? window.__PI_ENH_TOGGLE_NATIVE_SESSION_PIN__ : null;
-      if (typeof nativeFn === "function") {
-        return await nativeFn(sessionId);
-      }
-      throw new Error("原生置顶服务不可用");
-    }
     const pinnedIds = readStoredSessionIds(PINNED_SESSION_STORAGE_KEY);
     const isPinned = pinnedIds.has(sessionId);
     if (isPinned) pinnedIds.delete(sessionId);
@@ -6655,146 +7023,62 @@
     if (Array.isArray(latestKnownSessionGroups) && latestKnownSessionGroups.length > 0) {
       processSessionGroups(latestKnownSessionGroups);
     }
-    syncSessionOdooAddonsLayout();
     syncSessionSectionHeaders();
     void persistPinnedSessionsToServer(pinnedIds);
     return !isPinned;
   }
 
   async function archiveSession(sessionId, meta = {}) {
-    if (!sessionId) return false;
-    if (typeof sessionId === "string" && sessionId.startsWith("codex:")) {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "archive" }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || "归档操作未确认，会话状态已保留");
-      }
-      const data = await res.json().catch(() => ({}));
-      if (data?.ok !== true || !data.session || data.session.id !== sessionId || data.session.archived !== true) {
-        throw new Error(data?.error || "归档操作未获得原生确认，会话状态已保留");
-      }
-      const entry = knownSessionsMap.get(sessionId);
-      if (entry) entry.archived = true;
-      requestSessionListRefresh(false, true);
-      syncSessionOdooAddonsLayout();
-      syncSessionSectionHeaders();
-      return true;
+    if (!sessionId || typeof sessionId !== "string") {
+      return { ok: false, count: 0, error: "请选择有效的会话" };
     }
-    unmarkSessionAsRecentlyRestored(sessionId);
-    const entries = readStoredArchivedEntries();
-    if (entries.some((e) => e.id === sessionId)) {
-      writeStoredArchivedEntries(entries);
-      void persistArchivedSessionsToServer(entries, undefined, true);
-      return true;
+    const state = await readArchiveStateFresh();
+    if (state.invalid || state.legacy.blocked) {
+      return { ok: false, count: 0, pending: true, error: state.error || "归档状态无法核实，操作已禁用" };
     }
+    const pending = state.operations.find((operation) => operation.sessionId === sessionId);
+    const existing = state.snapshot.entries.find((entry) => entry.id === sessionId);
     const knownTitle = knownSessionTitles.get(sessionId);
-    const finalName = (meta.name && meta.name !== sessionId) ? meta.name : (knownTitle || meta.name || sessionId.slice(0, 12));
-    entries.unshift({
+    const finalName = (meta.name && meta.name !== sessionId)
+      ? meta.name
+      : (existing?.name || knownTitle || pending?.entry?.name || sessionId.slice(0, 12));
+    const entry = existing || pending?.entry || {
       id: sessionId,
       name: finalName,
-      cwd: meta.cwd || "",
-      archivedAt: meta.archivedAt || Date.now(),
-    });
-    writeStoredArchivedEntries(entries);
-    if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
-      window.__PI_ENH_ARCHIVED_MANIFEST__ = window.__PI_ENH_ARCHIVED_MANIFEST__.filter((e) => (typeof e === "string" ? e !== sessionId : e?.id !== sessionId));
-      window.__PI_ENH_ARCHIVED_MANIFEST__.unshift(entries[0]);
-    }
-    try {
-      const uIds = readUnreadSessionIds();
-      if (uIds.has(sessionId)) {
-        uIds.delete(sessionId);
-        writeUnreadSessionIds(uIds);
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-          window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, false);
-        }
-      }
-    } catch (e) {}
-    void persistArchivedSessionsToServer(entries, undefined, true);
-    return true;
+      cwd: typeof meta.cwd === "string" ? meta.cwd : "",
+      archivedAt: typeof meta.archivedAt === "number" && meta.archivedAt > 0 ? meta.archivedAt : Date.now(),
+    };
+    return performArchiveIntentMutation([{ id: sessionId, action: "archive", entry }]);
   }
 
   async function restoreArchivedSessions(sessionIds) {
-    if (!Array.isArray(sessionIds) || sessionIds.length === 0) return 0;
-    const codexIds = sessionIds.map(id => typeof id === "string" ? id.trim() : id?.id).filter(id => typeof id === "string" && id.startsWith("codex:"));
-    const piIds = sessionIds.map(id => typeof id === "string" ? id.trim() : id?.id).filter(id => typeof id === "string" && Boolean(id) && !id.startsWith("codex:"));
-    let restoredCount = 0;
-    const succeededIds = [];
-    const failedIds = [];
-
-    if (codexIds.length > 0) {
-      let firstError = null;
-      for (const cid of codexIds) {
-        try {
-          const res = await fetch(`/api/sessions/${encodeURIComponent(cid)}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "unarchive" }),
-          });
-          if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            throw new Error(data.error || `还原会话 ${cid} 未确认，操作已中止`);
-          }
-          const data = await res.json().catch(() => ({}));
-          if (data?.ok !== true || !data.session || data.session.id !== cid || data.session.archived !== false) {
-            throw new Error(data?.error || `还原会话 ${cid} 未获得原生确认，操作已中止`);
-          }
-          const entry = knownSessionsMap.get(cid);
-          if (entry) entry.archived = false;
-          restoredCount++;
-          succeededIds.push(cid);
-        } catch (err) {
-          failedIds.push(cid);
-          if (!firstError) firstError = err;
-        }
-      }
-      if (succeededIds.length > 0) {
-        requestSessionListRefresh(false, true);
-      }
-      if (firstError) {
-        const error = new Error(firstError.message || "部分会话还原未确认，已保留归档状态");
-        error.succeededIds = succeededIds;
-        error.failedIds = failedIds;
-        error.restoredCount = restoredCount;
-        throw error;
-      }
+    if (!Array.isArray(sessionIds) || sessionIds.length === 0 || sessionIds.length > 500) {
+      return { ok: false, count: 0, error: "请选择有效的会话" };
     }
-
-    if (piIds.length > 0) {
-      const targetSet = new Set(piIds);
-      const entries = readStoredArchivedEntries();
-      const next = entries.filter((e) => !targetSet.has(e.id));
-      const piRestored = entries.length - next.length;
-      if (piRestored > 0) {
-        for (const sid of targetSet) {
-          markSessionAsRecentlyRestored(sid);
-          succeededIds.push(sid);
-        }
-        writeStoredArchivedEntries(next);
-        if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = window.__PI_ENH_ARCHIVED_MANIFEST__.filter((e) => {
-            const id = typeof e === "string" ? e : e?.id;
-            return id && !targetSet.has(id);
-          });
-        }
-        void persistArchivedSessionsToServer(next, undefined, true);
-        restoredCount += piRestored;
-      }
+    const ids = sessionIds.map((item) => (typeof item === "string" ? item : item?.id));
+    if (!ids.every((id) => typeof id === "string" && id && id.length <= 512 && id.trim() === id)
+      || new Set(ids).size !== ids.length) {
+      return { ok: false, count: 0, error: "请选择有效的会话" };
     }
-    const resultObj = new Number(restoredCount);
-    resultObj.succeededIds = succeededIds;
-    resultObj.failedIds = failedIds;
-    resultObj.restoredCount = restoredCount;
-    return resultObj;
+    const state = await readArchiveStateFresh();
+    if (state.invalid || state.legacy.blocked) {
+      return { ok: false, count: ids.length, pending: true, error: state.error || "归档状态无法核实，操作已禁用" };
+    }
+    const specs = ids.map((id) => ({
+      id,
+      action: "restore",
+      entry: state.snapshot.entries.find((entry) => entry.id === id)
+        || state.operations.find((operation) => operation.sessionId === id)?.entry
+        || null,
+    }));
+    return performArchiveIntentMutation(specs);
   }
 
   async function restoreArchivedSession(sessionId) {
-    if (!sessionId) return false;
-    return (await restoreArchivedSessions([sessionId])) > 0;
+    if (!sessionId || typeof sessionId !== "string") {
+      return { ok: false, count: 0, error: "请选择有效的会话" };
+    }
+    return restoreArchivedSessions([sessionId]);
   }
 
   function isArchiveAutoRestoreOnPromptEnabled() {
@@ -6802,33 +7086,27 @@
     return val === undefined || Number(val) === 1 || val === true;
   }
 
-  function handleSessionWakeupIfArchived(sessionId) {
+  async function handleSessionWakeupIfArchived(sessionId) {
     if (!sessionId || !isPluginEnabled("session-pin-archive") || !isArchiveAutoRestoreOnPromptEnabled()) {
+      return false;
+    }
+    if (isSessionRecentlyArchived(sessionId)) {
       return false;
     }
     const archivedIds = readStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY);
     if (!archivedIds.has(sessionId)) return false;
 
-    // Pi 本地存储同步先移出，保证 Pi 自动恢复行为实时生效
-    archivedIds.delete(sessionId);
-    writeStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY, archivedIds);
-    const entries = readStoredArchivedEntries();
-    const next = entries.filter((e) => e.id !== sessionId);
-    writeStoredArchivedEntries(next);
-    void persistArchivedSessionsToServer(next, undefined, true);
-
-    restoreArchivedSession(sessionId).then((restored) => {
+    const result = await restoreArchivedSession(sessionId);
+    if (result?.ok) {
       requestSessionListRefresh();
       showToast("已自动唤醒会话并恢复至列表", sessionArchiveIcon);
       const panel = document.querySelector(".pi-enh-archived-panel");
       const nav = document.querySelector(".settings-section-tabs");
-      if (panel && panel.style.display !== "none") {
-        renderArchivedPanel(panel, nav);
-      }
-    }).catch((err) => {
-      console.warn("[pi-enh] 自动唤醒会话恢复确认异常:", err);
-    });
-    return true;
+      if (panel && panel.style.display !== "none") renderArchivedPanel(panel, nav);
+      return true;
+    }
+    if (result?.error) showToast(result.error, sessionArchiveIcon, 6500);
+    return false;
   }
 
   // ==========================================
@@ -6850,7 +7128,9 @@
     if (retentionDays <= 0) return 0;
 
     const cutoffTime = Date.now() - (retentionDays * 86400000);
-    const entries = readStoredArchivedEntries();
+    const archiveState = await readArchiveStateFresh();
+    if (archiveState.invalid || archiveState.legacy.blocked || archiveState.operations.length) return 0;
+    const entries = archiveState.snapshot.entries.slice();
     const expired = entries.filter((e) => e.archivedAt && e.archivedAt < cutoffTime);
     if (expired.length === 0) return 0;
 
@@ -6871,10 +7151,15 @@
     }
 
     if (purgedCount > 0) {
-      const remaining = readStoredArchivedEntries().filter((e) => !successfullyPurgedIds.has(e.id));
-      writeStoredArchivedEntries(remaining);
+      const remaining = entries.filter((entry) => !successfullyPurgedIds.has(entry.id));
+      const saved = await writeStoredArchivedEntries(remaining, archiveState.generation);
+      if (!saved) {
+        setArchiveSyncStatus("conflict", { reason: "purge-generation-changed", readOnly: true });
+        console.warn("[pi-enh] 归档状态在清理期间已变化；保留现有归档快照");
+        return purgedCount;
+      }
       if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
-        window.__PI_ENH_ARCHIVED_MANIFEST__ = window.__PI_ENH_ARCHIVED_MANIFEST__.filter((e) => (typeof e === "string" ? !successfullyPurgedIds.has(e) : !successfullyPurgedIds.has(e?.id)));
+        window.__PI_ENH_ARCHIVED_MANIFEST__ = window.__PI_ENH_ARCHIVED_MANIFEST__.filter((entry) => (typeof entry === "string" ? !successfullyPurgedIds.has(entry) : !successfullyPurgedIds.has(entry?.id)));
       }
       void persistArchivedSessionsToServer(remaining, undefined, true);
       requestSessionListRefresh();
@@ -6913,152 +7198,122 @@
     const isArchivePluginEnabled = isPluginEnabled("session-pin-archive");
     const archivedIds = isArchivePluginEnabled ? readStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY) : new Set();
     const currentProjectKey = getCurrentProjectStatusKey();
-
-    const currentActive = [];
-    const otherProjectsMap = new Map();
-    const archived = [];
-
-    for (const item of results) {
+    const classifications = results.map((item) => {
       const sessionId = item.session?.id;
-      const isArchived = Boolean(sessionId && archivedIds.has(sessionId));
-
-      if (isArchived) {
-        archived.push({
-          ...item,
-          isArchived: true,
-          searchGroup: "archived",
-        });
-      } else if (isFoldingEnabled && currentProjectKey && !isSessionInCurrentProject(item.session, currentProjectKey)) {
-        const pKey = getSessionProjectKey(item.session);
-        const pTitle = item.session?.projectRoot || item.session?.cwd || "其他项目";
-        if (!otherProjectsMap.has(pKey)) {
-          otherProjectsMap.set(pKey, { projectKey: pKey, projectTitle: pTitle, items: [] });
-        }
-        const enrichedItem = {
-          ...item,
-          isArchived: false,
-          isOtherProject: true,
-          searchGroup: "other",
-          searchProjectKey: pKey,
-          searchProjectTitle: pTitle,
-        };
-        otherProjectsMap.get(pKey).items.push(enrichedItem);
-      } else {
-        currentActive.push({
-          ...item,
-          isArchived: false,
-          isCurrentProject: true,
-          searchGroup: "current",
-        });
+      if (sessionId && archivedIds.has(sessionId)) return { group: "archived" };
+      if (isFoldingEnabled && currentProjectKey && !isSessionInCurrentProject(item.session, currentProjectKey)) {
+        const projectKey = getSessionProjectKey(item.session);
+        return { group: "other", projectKey, projectTitle: item.session?.projectRoot || item.session?.cwd || "其他项目" };
       }
-    }
+      return { group: "current" };
+    });
+    const otherSearchCount = classifications.filter((value) => value.group === "other").length;
+    const firstOtherIndex = classifications.findIndex((value) => value.group === "other");
+    const firstProjectIndexes = new Map();
+    const projectCounts = new Map();
+    classifications.forEach((value, index) => {
+      if (value.group !== "other") return;
+      projectCounts.set(value.projectKey, (projectCounts.get(value.projectKey) || 0) + 1);
+      if (!firstProjectIndexes.has(value.projectKey)) firstProjectIndexes.set(value.projectKey, index);
+    });
 
-    const otherItems = [];
-    for (const group of otherProjectsMap.values()) {
-      if (group.items.length > 0) {
-        group.items[0].isFirstInProject = true;
-        group.items[0].projectSearchCount = group.items.length;
-        group.items[0].projectTitle = group.projectTitle;
-        group.items[0].projectKey = group.projectKey;
-        otherItems.push(...group.items);
+    // Keep the API's single global recency order. Group fields only annotate
+    // existing rows so fold/archive controls never move results across groups.
+    return results.map((item, index) => {
+      const value = classifications[index];
+      if (value.group === "archived") {
+        return { ...item, isArchived: true, searchGroup: "archived" };
       }
-    }
-
-    if (otherItems.length > 0) {
-      otherItems[0].isFirstOther = true;
-      otherItems[0].otherSearchCount = otherItems.length;
-    }
-
-    if (archived.length > 0) {
-      // The native React search renderer owns this marker, which guarantees a
-      // single divider even while a query is repeatedly re-rendered.
-      archived[0].isFirstArchived = true;
-      archived[0].archivedSearchCount = archived.length;
-    }
-
-    return [...currentActive, ...otherItems, ...archived];
-  }
-
-  function sessionDeleteError(response, detail, fallback) {
-    const raw = typeof detail?.error === "string" ? detail.error
-      : (typeof detail?.message === "string" ? detail.message : fallback);
-    const reason = String(raw || fallback || "删除未确认").slice(0, 600);
-    const code = typeof detail?.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(detail.code)
-      ? detail.code : "";
-    const prefix = response ? `HTTP ${response.status}${code ? ` [${code}]` : ""}` : "";
-    const error = new Error(prefix ? `${prefix}: ${reason}` : reason);
-    if (response) error.status = response.status;
-    if (code) error.code = code;
-    return error;
+      if (value.group === "other") {
+        const isFirstInProject = firstProjectIndexes.get(value.projectKey) === index;
+        return { ...item, isArchived: false, isOtherProject: true, searchGroup: "other",
+          searchProjectKey: value.projectKey, searchProjectTitle: value.projectTitle,
+          isFirstOther: index === firstOtherIndex, ...(index === firstOtherIndex ? { otherSearchCount } : {}),
+          isFirstInProject, ...(isFirstInProject ? { projectSearchCount: projectCounts.get(value.projectKey), projectTitle: value.projectTitle, projectKey: value.projectKey } : {}) };
+      }
+      return { ...item, isArchived: false, isCurrentProject: true, searchGroup: "current" };
+    });
   }
 
   async function deleteArchivedSession(sessionId) {
     if (!sessionId) return false;
-    const isCodex = String(sessionId).startsWith("codex:");
-    markSessionAsDeleted(sessionId);
+    const path = "/api/sessions/" + encodeURIComponent(sessionId);
+    // Use the same guarded command as a single DELETE observed by the cache.
+    const receipt = await executeSessionDelete.call(window, sessionId, path, { method: "DELETE" }, baseFetch || originalWindowFetch);
+    if (receipt.state !== "confirmed") throw receipt.error;
 
     try {
-      const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE",
-      });
-      if (isCodex) {
-        if (!resp || !resp.ok) {
-          restoreSessionDeleteState(sessionId);
-          const detail = resp ? await resp.json().catch(() => ({})) : {};
-          throw sessionDeleteError(resp, detail, "无法连接执行端，请稍后重试");
-        }
-        const data = await resp.json().catch(() => ({}));
-        if (!data || data.ok !== true) {
-          restoreSessionDeleteState(sessionId);
-          throw sessionDeleteError(resp, data, "删除未确认，执行端未返回确认标记");
-        }
-      } else {
-        if (!resp || (!resp.ok && resp.status !== 404)) {
-          restoreSessionDeleteState(sessionId);
-          const detail = resp ? await resp.json().catch(() => ({})) : {};
-          throw sessionDeleteError(resp, detail, "无法连接执行端，请稍后重试");
+      const currentId = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null) ||
+        (typeof window !== "undefined" && window.location ? new URLSearchParams(window.location.search).get("session") : null);
+      const notifyNativeDeletion = typeof window !== "undefined" ? window.__PI_ENH_SESSION_DELETED__ : null;
+      if (typeof notifyNativeDeletion === "function") {
+        notifyNativeDeletion(sessionId);
+      }
+      if (currentId === sessionId && typeof window !== "undefined" && window.location) {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get("session") === sessionId) {
+          url.searchParams.delete("session");
+          window.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
         }
       }
+      requestSessionListRefresh(false, true);
+    } catch (e) {}
 
-      markSessionDeleteConfirmed(sessionId);
-      cleanupDeletedSessionEverywhere(sessionId);
-
-      try {
-        const currentId = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null) ||
-          (typeof window !== "undefined" && window.location ? new URLSearchParams(window.location.search).get("session") : null);
-        const notifyNativeDeletion = typeof window !== "undefined" ? window.__PI_ENH_SESSION_DELETED__ : null;
-        if (typeof notifyNativeDeletion === "function") {
-          notifyNativeDeletion(sessionId);
-        }
-        if (currentId === sessionId && typeof window !== "undefined" && window.location) {
-          const url = new URL(window.location.href);
-          if (url.searchParams.has("session")) {
-            url.searchParams.delete("session");
-            window.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
-          }
-        }
-        requestSessionListRefresh(false, true);
-      } catch (e) {}
-
-      return true;
-    } catch (err) {
-      restoreSessionDeleteState(sessionId);
-      throw err;
-    }
+    return true;
   }
 
+  function getComposerMaxRows() {
+    const val = getPluginSetting("codex-composer-layout", "maxRows");
+    if (typeof val === "number" && val >= 2 && val <= 30) return val;
+    try {
+      const legacy = localStorage.getItem("pi-enh-composer-max-rows");
+      if (legacy) {
+        const n = parseInt(legacy, 10);
+        if (n >= 2 && n <= 30) return n;
+      }
+    } catch (_) {}
+    return 4; // 默认 4 行（原为 8 行）
+  }
+
+  function setComposerMaxRows(rows) {
+    const n = Math.max(2, Math.min(20, Math.round(Number(rows) || 4)));
+    setPluginSetting("codex-composer-layout", "maxRows", n);
+    try { localStorage.setItem("pi-enh-composer-max-rows", String(n)); } catch (_) {}
+    try { window.dispatchEvent(new CustomEvent("pi:composer-preferences-change", { detail: { maxRows: n } })); } catch (_) {}
+    return n;
+  }
+
+  window.__PI_ENH_GET_COMPOSER_MAX_ROWS__ = getComposerMaxRows;
+  window.__PI_ENH_SET_COMPOSER_MAX_ROWS__ = setComposerMaxRows;
   window.__PI_ENH_PROCESS_SESSION_GROUPS__ = processSessionGroups;
-  window.__PI_ENH_IS_SESSION_PINNED__ = isSessionPinned;
   window.__PI_ENH_TOGGLE_SESSION_PIN__ = toggleSessionPin;
   window.__PI_ENH_ARCHIVE_SESSION__ = archiveSession;
   window.__PI_ENH_RESTORE_ARCHIVED_SESSION__ = restoreArchivedSession;
   window.__PI_ENH_RESTORE_ARCHIVED_SESSIONS__ = restoreArchivedSessions;
   window.__PI_ENH_UNMARK_RECENTLY_RESTORED__ = unmarkSessionAsRecentlyRestored;
+  window.__PI_ENH_IS_SESSION_RECENTLY_ARCHIVED__ = isSessionRecentlyArchived;
+  window.__PI_ENH_MARK_SESSION_RECENTLY_ARCHIVED__ = markSessionAsRecentlyArchived;
+  window.__PI_ENH_UNMARK_SESSION_RECENTLY_ARCHIVED__ = unmarkSessionAsRecentlyArchived;
   window.__PI_ENH_GET_RECENTLY_RESTORED__ = getRecentlyRestoredArchivedIds;
   window.__PI_ENH_DELETE_ARCHIVED_SESSION__ = deleteArchivedSession;
   window.__PI_ENH_HANDLE_SESSION_WAKEUP_IF_ARCHIVED__ = handleSessionWakeupIfArchived;
   window.__PI_ENH_IS_ARCHIVE_AUTO_RESTORE_ENABLED__ = isArchiveAutoRestoreOnPromptEnabled;
+  // Read-only view of the archive store; React classifies its own search rows.
+  window.__PI_ENH_GET_SEARCH_ARCHIVE_SNAPSHOT__ = () => ({
+    enabled: isPluginEnabled("session-pin-archive"),
+    ready: Boolean(archiveStateCache),
+    blocked: !archiveStateCache || Boolean(archiveStateCache.legacy.blocked),
+    generation: archiveStateCache?.generation ?? null,
+    ids: isPluginEnabled("session-pin-archive") ? [...readStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY)] : [],
+  });
   window.__PI_ENH_PROCESS_SEARCH_RESULTS__ = processSearchResults;
+  window.__PI_ENH_GET_SEARCH_TAG_FILTER__ = getSearchTagFilterState;
+  window.__PI_ENH_SET_SEARCH_TAG_FILTER__ = setSearchTagFilter;
+  activeCleanups.push(() => {
+    delete window.__PI_ENH_GET_SEARCH_TAG_FILTER__;
+    delete window.__PI_ENH_SET_SEARCH_TAG_FILTER__;
+  });
+  window.dispatchEvent(new Event("pi:session-tag-filter-change"));
   window.__PI_ENH_GET_ARCHIVE_RETENTION_DAYS__ = getArchiveRetentionDays;
   window.__PI_ENH_SET_ARCHIVE_RETENTION_DAYS__ = setArchiveRetentionDays;
   window.__PI_ENH_PURGE_EXPIRED_ARCHIVES__ = purgeExpiredArchives;

@@ -28,6 +28,7 @@ export interface DragCalculationResult {
   slot: number;
   targetIndex: number;
   hasMoved: boolean;
+  siblingOffsets: number[];
   dropLine: {
     top: number;
     visible: boolean;
@@ -37,7 +38,8 @@ export interface DragCalculationResult {
 
 /**
  * Pure geometric calculation for queue drag and drop indicator line.
- * Eliminates sibling shifting and calculates target index based on original row midlines.
+ * Provides smooth cart-style sibling displacement based on stable initial geometry,
+ * adjusted by container scroll delta to eliminate jitter.
  */
 export function calculateDragMetrics({
   pointerY,
@@ -57,6 +59,8 @@ export function calculateDragMetrics({
     }
   }
 
+  const siblingOffsets = new Array<number>(rows.length).fill(0);
+
   // Not enough items to reorder
   if (kindIndices.length <= 1 || dragIndex < 0 || dragIndex >= rows.length) {
     return {
@@ -64,17 +68,20 @@ export function calculateDragMetrics({
       slot: 0,
       targetIndex: dragIndex,
       hasMoved: false,
+      siblingOffsets,
       dropLine: { top: 0, visible: false },
       autoScrollDirection: 0,
     };
   }
 
-  const rawOffset = pointerY - startY + (scrollTop - startScrollTop);
+  const scrollDelta = scrollTop - startScrollTop;
+  const rawOffset = pointerY - startY + scrollDelta;
   const dragRect = rowRects[dragIndex];
+  const dragHeight = dragRect?.height ?? 0;
 
   // Calculate clamp boundaries
   let minTop = dragRect?.offsetTop ?? 0;
-  let maxBottom = (dragRect?.offsetTop ?? 0) + (dragRect?.height ?? 0);
+  let maxBottom = (dragRect?.offsetTop ?? 0) + dragHeight;
 
   for (const idx of kindIndices) {
     const r = rowRects[idx];
@@ -86,9 +93,8 @@ export function calculateDragMetrics({
   }
 
   const myTop = dragRect?.offsetTop ?? 0;
-  const myHeight = dragRect?.height ?? 0;
   const minOffset = minTop - myTop;
-  const maxOffset = maxBottom - (myTop + myHeight);
+  const maxOffset = maxBottom - (myTop + dragHeight);
   const offset = Math.max(minOffset - 12, Math.min(maxOffset + 12, rawOffset));
 
   const hasMoved = Math.abs(rawOffset) >= 4;
@@ -103,16 +109,20 @@ export function calculateDragMetrics({
     };
   });
 
+  // Target calculation is based on stable original geometry at drag start,
+  // corrected by container scroll delta (never reading transformed live bboxes).
+  const adjustedPointerY = pointerY + scrollDelta;
+
   // Calculate slot in range [0, otherIndices.length]
   let slot = 0;
   if (otherCenters.length > 0) {
-    if (pointerY < otherCenters[0].midY) {
+    if (adjustedPointerY < otherCenters[0].midY) {
       slot = 0;
-    } else if (pointerY >= otherCenters[otherCenters.length - 1].midY) {
+    } else if (adjustedPointerY >= otherCenters[otherCenters.length - 1].midY) {
       slot = otherCenters.length;
     } else {
       for (let j = 1; j < otherCenters.length; j++) {
-        if (pointerY < otherCenters[j].midY) {
+        if (adjustedPointerY < otherCenters[j].midY) {
           slot = j;
           break;
         }
@@ -121,7 +131,26 @@ export function calculateDragMetrics({
   }
 
   // Map slot directly to target index in the full rows array
-  const targetIndex = kindIndices[slot] ?? dragIndex;
+  const targetIndex = hasMoved ? (kindIndices[slot] ?? dragIndex) : dragIndex;
+
+  // Calculate sibling shifts for smooth cart-style yielding of space
+  if (hasMoved && targetIndex !== dragIndex) {
+    if (targetIndex > dragIndex) {
+      // Downward drag: items in (dragIndex, targetIndex] shift up by dragHeight
+      for (const idx of kindIndices) {
+        if (idx > dragIndex && idx <= targetIndex) {
+          siblingOffsets[idx] = -dragHeight;
+        }
+      }
+    } else {
+      // Upward drag: items in [targetIndex, dragIndex) shift down by dragHeight
+      for (const idx of kindIndices) {
+        if (idx >= targetIndex && idx < dragIndex) {
+          siblingOffsets[idx] = dragHeight;
+        }
+      }
+    }
+  }
 
   // Drop indicator line positioning
   let dropLineTop = 0;
@@ -159,6 +188,7 @@ export function calculateDragMetrics({
     slot,
     targetIndex,
     hasMoved,
+    siblingOffsets,
     dropLine: {
       top: dropLineTop,
       visible: isLineVisible,

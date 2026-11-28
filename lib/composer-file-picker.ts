@@ -16,6 +16,7 @@ export function getDocumentPickerAccept(userAgent?: string): string | undefined 
 export interface MediaPickerFilesRouting {
   imageFiles: File[];
   videoFiles: File[];
+  attachmentFiles: File[];
   rejectedFiles: File[];
 }
 
@@ -34,8 +35,15 @@ export function canUseOpenFilePicker(win?: any): boolean {
   return Boolean(target.isSecureContext && typeof target.showOpenFilePicker === "function");
 }
 
+export function isSvgFile(file: { name?: string; type?: string }): boolean {
+  const type = (file.type || "").trim().toLowerCase();
+  const name = (file.name || "").trim().toLowerCase();
+  return type === "image/svg+xml" || type.startsWith("image/svg+xml;") || name.endsWith(".svg");
+}
+
 export function isDocumentPickerImageFile(file: { name?: string; type?: string }): boolean {
-  const type = file.type || "";
+  if (isSvgFile(file)) return false;
+  const type = (file.type || "").trim().toLowerCase();
   const name = file.name || "";
   if (!type.startsWith("image/")) return false;
   if (type.startsWith("video/")) return false;
@@ -65,10 +73,15 @@ export function routeDocumentPickerFiles(files: File[] | Iterable<File>): Docume
 export function routeMediaPickerFiles(files: File[] | Iterable<File>): MediaPickerFilesRouting {
   const imageFiles: File[] = [];
   const videoFiles: File[] = [];
+  const attachmentFiles: File[] = [];
   const rejectedFiles: File[] = [];
 
   for (const file of files) {
-    const type = file.type || "";
+    if (isSvgFile(file)) {
+      attachmentFiles.push(file);
+      continue;
+    }
+    const type = (file.type || "").trim().toLowerCase();
     if (type.startsWith("image/")) {
       imageFiles.push(file);
     } else if (type.startsWith("video/")) {
@@ -78,5 +91,5 @@ export function routeMediaPickerFiles(files: File[] | Iterable<File>): MediaPick
     }
   }
 
-  return { imageFiles, videoFiles, rejectedFiles };
+  return { imageFiles, videoFiles, attachmentFiles, rejectedFiles };
 }

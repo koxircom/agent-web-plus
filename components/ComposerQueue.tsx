@@ -2,13 +2,15 @@
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { queueBackupPresentation } from "@/lib/queue-backup-presentation";
 import type { PendingPromptSubmission } from "@/lib/prompt-submissions";
 import type { QueuedMessages } from "@/hooks/useAgentSession";
 import type { RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import { useComposerQueueBridge } from "@/hooks/useComposerQueueBridge";
+import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { calculateDragMetrics, optimisticReorder, type RowRectMetric } from "@/lib/composer-queue-drag";
 
-type Entry = { kind: "steer" | "follow-up"; text: string };
+type Entry = { kind: "steer" | "follow-up"; text: string; token?: string | null; requireToken?: boolean };
 type Image = { data: string; mimeType: string; alt?: string };
 
 export function ComposerQueueIcon({ kind }: { kind: "more" | "delete" | "promote" | "sort" | "edit" }) {
@@ -66,6 +68,8 @@ export function ComposerQueue({
   syncStatus = "ready",
   retainedSubmissions = [],
   deliveredRequestIds = [],
+  goalVisible = false,
+  onGoalHostChange,
 }: {
   retainedSubmissions?: PendingPromptSubmission[];
   deliveredRequestIds?: readonly string[];
@@ -76,14 +80,35 @@ export function ComposerQueue({
   queuedMessages?: QueuedMessages | null;
   onRecallQueue?: () => void;
   onRestoreRecall?: (payload: RecalledPromptRestoration) => Promise<boolean>;
+  goalVisible?: boolean;
+  onGoalHostChange?: React.RefCallback<HTMLDivElement>;
 }) {
   const host = useRef<HTMLElement>(null);
+  const queueHeightRef = useRef(180);
+  const queueResizer = useResizablePanel({
+    ariaLabel: "调整排队消息高度",
+    axis: "vertical",
+    cssVariable: "--queue-max-height",
+    defaultWidth: 180,
+    getDefaultWidth: () => 180,
+    getInitialDragWidth: () => listRef.current?.getBoundingClientRect().height ?? queueHeightRef.current,
+    getMaxWidth: () => {
+      const vh = typeof window !== "undefined" ? (window.visualViewport?.height || window.innerHeight) : 800;
+      return Math.max(180, Math.min(500, Math.floor(vh * 0.6)));
+    },
+    growthDirection: "up",
+    maxWidth: 500,
+    minWidth: 40,
+    panelRef: host as unknown as React.MutableRefObject<HTMLElement | null>,
+    storageKey: "pi-web:composer-queue-height",
+    widthRef: queueHeightRef,
+  });
   const entries: Entry[] = useMemo(
     () => [
-      ...(queuedMessages?.steering ?? []).map((text) => ({ kind: "steer" as const, text })),
-      ...(queuedMessages?.followUp ?? []).map((text) => ({ kind: "follow-up" as const, text })),
+      ...(queuedMessages?.steering ?? []).map((text, index) => ({ kind: "steer" as const, text, token: queuedMessages?.queueTokens?.steering?.[index] ?? null, requireToken: executionEngine === "codex" })),
+      ...(queuedMessages?.followUp ?? []).map((text, index) => ({ kind: "follow-up" as const, text, token: queuedMessages?.queueTokens?.followUp?.[index] ?? null, requireToken: executionEngine === "codex" })),
     ],
-    [queuedMessages?.steering, queuedMessages?.followUp],
+    [queuedMessages?.steering, queuedMessages?.followUp, queuedMessages?.queueTokens, executionEngine],
   );
   const nativeIds = useMemo(
     () => [
@@ -97,7 +122,7 @@ export function ComposerQueue({
     (row) =>
       row.sessionId === sessionId &&
       row.streamingBehavior &&
-      row.status !== "recalled" &&
+      row.status !== "recalled" && row.status !== "staged" &&
       !represented.has(row.requestId),
   );
   const rows = [
@@ -174,6 +199,7 @@ export function ComposerQueue({
     index: number;
     target: number;
     offset: number;
+    siblingOffsets: number[];
     dropLineTop: number | null;
     moved: boolean;
   } | null>(null);
@@ -195,6 +221,7 @@ export function ComposerQueue({
     slot: number;
     lastFrame: number;
     autoScrollDirection: -1 | 0 | 1;
+    initialRowRects: (RowRectMetric | null)[];
   } | null>(null);
   const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
   const badgeRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -351,7 +378,7 @@ export function ComposerQueue({
     const d = drag.current,
       list = listRef.current;
     if (!d || !list) return;
-    const rowRects = getRowRects();
+    const rowRects = d.initialRowRects;
     const containerBounds = getContainerBounds();
     const metrics = calculateDragMetrics({
       pointerY: currentClientY,
@@ -360,7 +387,9 @@ export function ComposerQueue({
       startScrollTop: d.startScrollTop,
       dragIndex: d.index,
       dragKind: d.kind,
-      rows,
+      // Retained or still-pending rows are not sortable targets, even if their
+      // kind matches an authoritative queue entry across another group.
+      rows: effectiveRows.slice(0, entries.length),
       rowRects,
       containerBounds,
     });
@@ -377,7 +406,9 @@ export function ComposerQueue({
         prev.target === metrics.targetIndex &&
         Math.abs(prev.offset - metrics.offset) < 0.5 &&
         prev.dropLineTop === (metrics.dropLine.visible ? metrics.dropLine.top : null) &&
-        prev.moved === d.moved
+        prev.moved === d.moved &&
+        prev.siblingOffsets.length === metrics.siblingOffsets.length &&
+        prev.siblingOffsets.every((v, i) => v === metrics.siblingOffsets[i])
       ) {
         return prev;
       }
@@ -385,6 +416,7 @@ export function ComposerQueue({
         index: d.index,
         target: metrics.targetIndex,
         offset: metrics.offset,
+        siblingOffsets: metrics.siblingOffsets,
         dropLineTop: metrics.dropLine.visible ? metrics.dropLine.top : null,
         moved: d.moved,
       };
@@ -490,16 +522,34 @@ export function ComposerQueue({
   };
 
   const queueActionsAvailable = executionEngine === "pi" || executionEngine === "codex";
+  // A native queue item ID survives reordering even when client IDs repeat.
+  // Fall back to request identity and finally row position when unavailable.
+  const tokenCounts = new Map<string, number>();
+  const requestIdCounts = new Map<string, number>();
+  for (const row of rows) {
+    if ("token" in row && row.token) tokenCounts.set(row.token, (tokenCounts.get(row.token) ?? 0) + 1);
+    if (row.requestId) requestIdCounts.set(row.requestId, (requestIdCounts.get(row.requestId) ?? 0) + 1);
+  }
 
   return (
     <section
       ref={host}
-      className="pi-enh-queue-panel"
+      className="pi-enh-queue-panel chat-composer-stack-panel"
       data-pi-native-queue="true"
-      aria-label="排队消息"
+      aria-label={goalVisible ? "排队消息和进行中的目标" : "排队消息"}
       aria-busy={syncStatus === "loading" || undefined}
-      hidden={!rows.length && syncStatus === "ready" && !errorMessage}
+      hidden={!rows.length && !goalVisible && syncStatus === "ready" && !errorMessage}
+      style={{ "--queue-max-height": `${queueResizer.width}px` } as React.CSSProperties}
     >
+      {rows.length > 0 && (
+        <div
+          className={`pi-enh-queue-resizer${queueResizer.isResizing ? " pi-enh-queue-resizing" : ""}`}
+          title="双击恢复默认高度；拖动调整队列高度"
+          {...queueResizer.separatorProps}
+        >
+          <span className="pi-enh-queue-resizer-line" />
+        </div>
+      )}
       {syncStatus !== "ready" && (
         <div role="status" className="px-3 py-1 text-[11px] text-text-muted">
           {syncStatus === "error"
@@ -511,7 +561,8 @@ export function ComposerQueue({
               : "正在同步排队消息…"}
         </div>
       )}
-      <div ref={listRef} className="pi-enh-queue-list">
+      {(rows.length > 0 || goalVisible) && <div className="chat-composer-stack-frame" data-has-queue={rows.length > 0 ? "true" : undefined}>
+      <div ref={listRef} className="pi-enh-queue-list chat-composer-stack-list">
         {effectiveRows.map((entry, renderIndex) => {
           const originalIndex = rows.indexOf(entry);
           const images: Image[] =
@@ -541,6 +592,20 @@ export function ComposerQueue({
             entries.filter((row) => row.kind === entry.kind).length > 1;
 
           const isDragging = dragView?.index === renderIndex;
+          const isMoved = dragView?.moved ?? false;
+          const siblingOffset = isMoved ? dragView?.siblingOffsets[renderIndex] ?? 0 : 0;
+
+          let rowClassName = `pi-enh-queue-row${isDragging ? " pi-enh-queue-row-dragging" : ""}`;
+          if (!isDragging && dragView && isMoved) {
+            rowClassName += " pi-enh-queue-row-shifting";
+          }
+
+          let rowTransform: string | undefined;
+          if (isDragging && isMoved) {
+            rowTransform = `translateY(${dragView.offset}px)`;
+          } else if (!isDragging && dragView && isMoved) {
+            rowTransform = siblingOffset !== 0 ? `translateY(${siblingOffset}px)` : "translateY(0px)";
+          }
 
           return (
             <div
@@ -550,10 +615,11 @@ export function ComposerQueue({
               data-queue-index={renderIndex}
               data-queue-original-index={originalIndex}
               data-retained-request-id={entry.backup?.requestId}
-              className={`pi-enh-queue-row${isDragging ? " pi-enh-queue-row-dragging" : ""}`}
-              style={isDragging && dragView?.moved ? { transform: `translateY(${dragView.offset}px)` } : undefined}
+              className={rowClassName}
+              style={rowTransform ? { transform: rowTransform } : undefined}
               aria-busy={entry.pending || undefined}
-              key={entry.requestId || `${entry.kind}-${originalIndex}`}
+              key={"token" in entry && entry.token && tokenCounts.get(entry.token) === 1 ? `token:${entry.token}`
+                : entry.requestId && requestIdCounts.get(entry.requestId) === 1 ? `id:${entry.requestId}` : `index:${originalIndex}`}
               onContextMenu={() => {
                 if (drag.current) {
                   releaseOwnedCapture();
@@ -596,6 +662,8 @@ export function ComposerQueue({
                       activeCaptureRef.current = { element: targetEl, pointerId };
                     } catch {}
 
+                    const initialRowRects = getRowRects();
+
                     drag.current = {
                       index: renderIndex,
                       originalIndex,
@@ -610,6 +678,7 @@ export function ComposerQueue({
                       slot: 0,
                       lastFrame: performance.now(),
                       autoScrollDirection: 0,
+                      initialRowRects,
                     };
                     setMenu(null);
                     setHover(null);
@@ -642,7 +711,6 @@ export function ComposerQueue({
                     const d = drag.current;
                     if (!d || d.pointerId !== e.pointerId) return;
 
-                    const rowRects = getRowRects();
                     const finalMetrics = calculateDragMetrics({
                       pointerY: e.clientY,
                       startY: d.startY,
@@ -650,8 +718,8 @@ export function ComposerQueue({
                       startScrollTop: d.startScrollTop,
                       dragIndex: d.index,
                       dragKind: d.kind,
-                      rows: effectiveRows,
-                      rowRects,
+                      rows: effectiveRows.slice(0, entries.length),
+                      rowRects: d.initialRowRects,
                     });
                     const fromOriginalIndex = d.originalIndex;
                     const targetRenderIndex = finalMetrics.targetIndex;
@@ -740,12 +808,8 @@ export function ComposerQueue({
                 </span>
               )}
               {entry.backup && (
-                <span role="status">
-                  {entry.backup.status === "accepted"
-                    ? "正在同步队列"
-                    : entry.backup.status === "sending"
-                      ? "发送中"
-                      : "等待同步"}
+                <span role="status" title={queueBackupPresentation(entry.backup.status).title}>
+                  {queueBackupPresentation(entry.backup.status).label}
                 </span>
               )}
               {delivery?.status === "unknown" && <span role="status" title="内容已保留；确认结果前不会自动重发">发送待确认</span>}
@@ -798,6 +862,8 @@ export function ComposerQueue({
           />
         )}
       </div>
+      {goalVisible && <div ref={onGoalHostChange} className="chat-composer-goal-host" data-pi-native-goal-row="true" />}
+      </div>}
       {queueActionsAvailable &&
         menu !== null &&
         createPortal(

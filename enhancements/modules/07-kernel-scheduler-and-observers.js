@@ -151,7 +151,7 @@
             const m = mutations[i];
             if (isEditorLocalTextOrNodeMutation(m)) continue;
             const target = m.target;
-            if (target && typeof target.closest === "function" && target.closest("[data-pi-native-composer-host], .pi-enh-queue-panel, .pi-enh-cursor-composer")) {
+            if (target && typeof target.closest === "function" && target.closest("fieldset, .pi-enh-queue-panel, .pi-enh-cursor-composer")) {
               touchesComposer = true;
             }
           }
@@ -160,13 +160,14 @@
             // 严禁在此高频执行耗时的全量布局扫描与重排！
             const isTypingInComposer = Boolean(
               document.activeElement &&
-              document.activeElement.closest?.("[data-pi-native-composer-host], .pi-enh-cursor-composer")
+              document.activeElement.closest?.("fieldset, .pi-enh-cursor-composer")
             );
             const cardReady = Boolean(document.querySelector(".pi-enh-cursor-composer"));
             if (!isTypingInComposer || !cardReady) {
               withMutationGuard(() => {
                 syncComposerMarkdownFormat();
                 syncComposerModes();
+                syncComposerQueuePanel();
                 syncComposerCleanPlaceholder();
               });
             }
@@ -183,7 +184,7 @@
         chatObserver.observe(observedTarget, { childList: true, subtree: true });
       }
     } catch (e) {
-      console.warn("[Agent Web Plus Enhancements] chatObserver init warning:", e);
+      console.warn("[Pi Web Enhancements] chatObserver init warning:", e);
     }
   }
 
@@ -192,11 +193,9 @@
   function syncSidebarRowsImmediate() {
     withMutationGuard(() => {
       syncSessionItemCompact();
-      syncSessionPinArchiveControls();
+      reconcileUnreadSessions();
       syncSessionBatchActions();
-      syncSessionModelLabels();
       syncSessionColorEffects();
-      syncSessionTags();
       syncSessionSectionHeaders();
     });
   }
@@ -208,24 +207,9 @@
       sidebarObserver = new MutationObserver((mutations) => {
         if (isMutatingInternally) return;
         let hasSidebarRowOrHeaderChange = false;
-        let hasSessionTagContentChange = false;
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
           if (m.type === "childList") {
-            // React may prune the extension-owned tag node during a row-local update without replacing the row host.
-            const mutationTarget = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
-            const insideSessionRow = mutationTarget?.closest?.(".pi-enh-session-row-host[data-pi-enh-session-id]");
-            const insideSessionTagsRow = mutationTarget?.closest?.(".pi-enh-session-tags-row");
-            const changedNodes = [...(m.addedNodes || []), ...(m.removedNodes || [])];
-            if ((insideSessionRow || insideSessionTagsRow) && (insideSessionTagsRow || changedNodes.some((node) =>
-              node.nodeType === 1 && (
-                node.classList?.contains("pi-enh-session-tags-row") ||
-                (typeof node.querySelector === "function" && node.querySelector(".pi-enh-session-tags-row"))
-              )
-            ))) {
-              hasSessionTagContentChange = true;
-            }
-
             if (m.addedNodes && m.addedNodes.length > 0) {
               for (let j = 0; j < m.addedNodes.length; j++) {
                 const node = m.addedNodes[j];
@@ -257,15 +241,11 @@
         }
         if (hasSidebarRowOrHeaderChange && !isMutatingInternally) {
           syncSidebarRowsImmediate();
-        } else if (hasSessionTagContentChange && !isMutatingInternally) {
-          withMutationGuard(() => {
-            syncSessionTags();
-          });
         }
       });
       const root = document.querySelector(".sidebar-container") || document.documentElement || document.body;
       if (root) {
-        sidebarObserver.observe(root, { childList: true, characterData: true, subtree: true });
+        sidebarObserver.observe(root, { childList: true, subtree: true });
         activeCleanups.push(() => {
           if (sidebarObserver) {
             try { sidebarObserver.disconnect(); } catch (e) {}
@@ -296,7 +276,7 @@
 
   // 先于定时同步建立会话列表的布局保护；移动端点击会话后不能暴露原生 hover 操作，
   // 否则选中行会在首个 800ms 同步窗口内被压缩成竖排文本。
-  syncSessionPinArchiveControls();
+  reconcileUnreadSessions();
   syncSessionBatchActions();
   void syncManifestPinnedEntries();
   void syncManifestQuickShortcuts();
@@ -743,7 +723,7 @@
   });
 
   // ==========================================
-  // 4. Live Running Stopwatch & Browser Title Timer (实时运行与标签页计时)
+  // 4. Live Running Stopwatch (实时运行计时)
   // ==========================================
   activeTurnStartTime = null;
   activeTurnEntryId = null;
@@ -752,11 +732,8 @@
 
   function clearLiveStopwatchDom() {
     if (!document.querySelectorAll) return;
-    for (const timer of document.querySelectorAll(".pi-enh-live-timer")) {
+    for (const timer of document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')) {
       timer.remove();
-    }
-    for (const fb of document.querySelectorAll('[data-pi-enh-live-fallback="true"]')) {
-      fb.remove();
     }
   }
 
@@ -780,123 +757,11 @@
 
   function isCompletedAssistantMsg(m) {
     if (!m) return true;
-    if (m.hasAttribute?.("data-pi-enh-completed")) return true;
-    if (m.querySelector && m.querySelector(".pi-enh-duration-badge")) return true;
-    if (m.classList?.contains?.("pi-enh-duration-badge")) return true;
+    const metricsHost = m.querySelector?.('[data-pi-enh-message-metrics-host="true"]');
+    if (metricsHost?.querySelector?.(".pi-enh-duration-badge")) return true;
     const entryId = getMessageEntryId(m);
     if (entryId && knownTurnMetrics.has(entryId)) return true;
     return false;
-  }
-
-  function isCandidateNativeFooter(el, msgRoot) {
-    if (!el || el === msgRoot) return false;
-    if (el.hasAttribute?.("data-pi-enh-live-fallback")) return false;
-    if (!isElementVisibleForLiveTimer(el)) return false;
-    const rawStyle = String(el.getAttribute?.("style") || "");
-    const flexDir = el.style?.flexDirection || "";
-    if (/flex-direction\s*:\s*column|flexDirection\s*:\s*column/i.test(rawStyle) || flexDir === "column") {
-      return false;
-    }
-    if (el.querySelector?.("pre, [data-pi-enh-tool-card], [data-message-text]")) {
-      return false;
-    }
-    let cur = el;
-    while (cur && cur !== msgRoot) {
-      if (cur.hasAttribute?.("data-pi-enh-tool-card")) return false;
-      const cs = String(cur.getAttribute?.("style") || "");
-      if (/border-radius\s*:\s*7px/i.test(cs) || cur.style?.borderRadius === "7px") return false;
-      cur = cur.parentElement;
-    }
-    return true;
-  }
-
-  function findAvailableAssistantFooter(m) {
-    if (!m) return null;
-    if (typeof m.querySelectorAll === "function") {
-      const marginCandidates = m.querySelectorAll('div[style*="margin-top: 4px"], div[style*="marginTop: 4px"]');
-      for (let j = marginCandidates.length - 1; j >= 0; j--) {
-        if (isCandidateNativeFooter(marginCandidates[j], m)) return marginCandidates[j];
-      }
-      const gapCandidates = m.querySelectorAll('div[style*="gap: 8px"]');
-      for (let j = gapCandidates.length - 1; j >= 0; j--) {
-        if (isCandidateNativeFooter(gapCandidates[j], m)) return gapCandidates[j];
-      }
-    }
-    if (typeof m.querySelector === "function") {
-      const f = m.querySelector('div[style*="margin-top: 4px"], div[style*="marginTop: 4px"]') ||
-                m.querySelector('div[style*="gap: 8px"]');
-      if (f && isCandidateNativeFooter(f, m)) return f;
-    }
-    return null;
-  }
-
-  function findChatTailFallbackHost(lastUserMsg) {
-    if (lastUserMsg && isElementVisibleForLiveTimer(lastUserMsg)) {
-      const userRow = (typeof lastUserMsg.closest === "function" && lastUserMsg.closest("[data-entry-id]")) || lastUserMsg;
-      const parent = userRow.parentElement;
-      if (parent && parent.tagName && parent.tagName.toLowerCase() !== "html" && isElementVisibleForLiveTimer(parent)) {
-        return parent;
-      }
-    }
-    if (!document.querySelector) return null;
-    const candidates = [
-      document.querySelector('.chat-content div[style*="--chat-content-max-width"]'),
-      document.querySelector(".chat-content .message-content"),
-      typeof getChatScrollContainer === "function" ? getChatScrollContainer() : null,
-      document.querySelector(".chat-content"),
-    ];
-    for (let i = 0; i < candidates.length; i++) {
-      const c = candidates[i];
-      if (c && isElementVisibleForLiveTimer(c)) return c;
-    }
-    return null;
-  }
-
-  function ensureLiveTimerFallbackFooter(host) {
-    if (!host || typeof document.createElement !== "function") return null;
-    let fb = null;
-    const children = host.children || [];
-    for (let i = 0; i < children.length; i++) {
-      if (children[i]?.getAttribute?.("data-pi-enh-live-fallback") === "true") {
-        fb = children[i];
-        break;
-      }
-    }
-    if (!fb) {
-      fb = document.createElement("div");
-      fb.className = "pi-enh-live-timer-fallback";
-      fb.setAttribute("data-pi-enh-live-fallback", "true");
-      if (fb.style) {
-        fb.style.display = "flex";
-        fb.style.alignItems = "center";
-        fb.style.justifyContent = "flex-end";
-        fb.style.gap = "6px";
-        fb.style.marginTop = "6px";
-        fb.style.width = "100%";
-      }
-    }
-    let spacer = null;
-    for (let i = children.length - 1; i >= 0; i--) {
-      const ch = children[i];
-      if (ch === fb) continue;
-      if (ch.getAttribute?.("aria-hidden") === "true" && !(ch.textContent || "").trim() && (!ch.children || ch.children.length === 0)) {
-        spacer = ch;
-      }
-      break;
-    }
-    if (spacer && typeof host.insertBefore === "function") {
-      if (fb.nextElementSibling !== spacer) {
-        host.insertBefore(fb, spacer);
-      }
-    } else if (fb.parentElement !== host || host.lastElementChild !== fb) {
-      host.appendChild(fb);
-    }
-    if (document.querySelectorAll) {
-      for (const other of document.querySelectorAll('[data-pi-enh-live-fallback="true"]')) {
-        if (other !== fb) other.remove();
-      }
-    }
-    return fb;
   }
 
   function handleSessionSwitchLiveCleanup() {
@@ -1086,68 +951,29 @@
         }
       }
 
-      // 寻找当前活跃回合中挂载秒表的最佳卡片及 footer（若缺失原生 footer 则启用当前会话聊天区尾部可见兜底）
+      // 指标只挂载到 React 明确预留的空宿主；assistant 尚未生成卡片时使用最新 user 行的预留宿主。
       let currentMsg = null;
-      let footer = null;
-      let usingFallbackFooter = false;
+      let metricsHost = null;
 
       if (activeAssistantMsgs.length > 0) {
         const latestActiveMsg = activeAssistantMsgs[activeAssistantMsgs.length - 1];
-        const nativeFooter = findAvailableAssistantFooter(latestActiveMsg);
-        if (nativeFooter) {
+        const assistantHost = latestActiveMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]');
+        if (assistantHost) {
           currentMsg = latestActiveMsg;
-          footer = nativeFooter;
-        } else {
-          currentMsg = latestActiveMsg;
-          footer = ensureLiveTimerFallbackFooter(latestActiveMsg);
-          usingFallbackFooter = Boolean(footer);
+          metricsHost = assistantHost;
         }
-      } else if ((lastUserMsg && !hasCompletedAssistantAfterLastUser)
-        || activeSessionTurns.get(currentSessionId)?.authoritativeTaskTiming === true) {
-        // Native execution timing remains authoritative when history pagination removes
-        // the user/start card. Empty sessions were rejected above; mount on the chat
-        // tail rather than attaching a live clock to a completed historical assistant.
-        const tailHost = findChatTailFallbackHost(lastUserMsg);
-        if (tailHost) {
-          footer = ensureLiveTimerFallbackFooter(tailHost);
-          usingFallbackFooter = Boolean(footer);
-        }
+      }
+      if (!metricsHost && lastUserMsg && !hasCompletedAssistantAfterLastUser) {
+        metricsHost = lastUserMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]') || null;
       }
 
       syncAllModelSpeedBadges();
 
-      // ONLY attach liveBadge to the active uncompleted message or current turn chat-tail fallback
-      // NEVER attach to any previously completed assistant message!
-      if (footer) {
+      // Never attach to a completed assistant message or to React-owned footer children.
+      if (metricsHost && !metricsHost.hasAttribute("data-pi-native-live-timer-owner")) {
         activeTurnEntryId = currentMsg ? (getMessageEntryId(currentMsg) || null) : null;
-        let liveBadge = footer.querySelector(".pi-enh-live-timer") ||
-                        (document.querySelector ? document.querySelector(".pi-enh-live-timer") : null);
-        const copyBtn = findCopyButton(footer);
-        const usageEl = typeof findUsageElement === "function" ? findUsageElement(footer) : null;
-        const timeSpan = findTimestampElement(footer);
-
-        function anchorLiveTimer(targetBadge) {
-          targetBadge.style.marginLeft = "auto";
-          targetBadge.style.marginRight = "4px";
-          if (timeSpan) {
-            if (timeSpan.style && timeSpan.style.marginLeft === "auto") {
-              timeSpan.style.marginLeft = "0";
-            }
-            if (targetBadge.nextElementSibling !== timeSpan) {
-              footer.insertBefore(targetBadge, timeSpan);
-            }
-          } else if (copyBtn) {
-            if (targetBadge.previousElementSibling !== copyBtn) {
-              copyBtn.after(targetBadge);
-            }
-          } else if (usageEl) {
-            if (targetBadge.previousElementSibling !== usageEl) {
-              usageEl.after(targetBadge);
-            }
-          } else if (targetBadge.parentElement !== footer) {
-            footer.appendChild(targetBadge);
-          }
-        }
+        let liveBadge = metricsHost.querySelector(".pi-enh-live-timer") ||
+          (document.querySelector ? document.querySelector('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer') : null);
 
         if (!liveBadge) {
           liveBadge = document.createElement("span");
@@ -1160,35 +986,18 @@
           liveBadge.style.whiteSpace = "nowrap";
           liveBadge.style.flexShrink = "0";
           liveBadge.style.fontWeight = "500";
-          anchorLiveTimer(liveBadge);
-        } else {
-          anchorLiveTimer(liveBadge);
         }
-        if (!liveBadge.__piEnhRemoveWrapped) {
-          const nativeRemove = liveBadge.remove;
-          liveBadge.remove = function () {
-            const parentFb = this.parentElement?.getAttribute?.("data-pi-enh-live-fallback") === "true"
-              ? this.parentElement
-              : null;
-            if (typeof nativeRemove === "function") {
-              nativeRemove.call(this);
-            }
-            if (parentFb && (!parentFb.querySelector || !parentFb.querySelector(".pi-enh-live-timer"))) {
-              parentFb.remove();
-            }
-          };
-          liveBadge.__piEnhRemoveWrapped = true;
-        }
-        liveBadge.textContent = `⏱️ 运行中 ${timeStr}`;
-
-        if (!usingFallbackFooter && document.querySelectorAll) {
-          for (const fb of document.querySelectorAll('[data-pi-enh-live-fallback="true"]')) {
-            fb.remove();
-          }
-        }
+        if (liveBadge.parentElement !== metricsHost) metricsHost.appendChild(liveBadge);
+        const liveMarginTop = metricsHost.getAttribute("data-pi-enh-message-role") === "assistant"
+          && metricsHost.getAttribute("data-pi-enh-message-compact") === "true"
+          ? "4px"
+          : "0px";
+        if (liveBadge.style.marginTop !== liveMarginTop) liveBadge.style.marginTop = liveMarginTop;
+        const liveText = `⏱️ 运行中 ${timeStr}`;
+        if (liveBadge.textContent !== liveText) liveBadge.textContent = liveText;
 
         // 清理多余的残留 liveBadge
-        const allLiveTimers = document.querySelectorAll(".pi-enh-live-timer");
+        const allLiveTimers = document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer');
         for (const timer of allLiveTimers) {
           if (timer !== liveBadge) timer.remove();
         }
@@ -1268,28 +1077,9 @@
           }
 
           if (targetMsg) {
-            const hasFooter = targetMsg.querySelector('div[style*="margin-top: 4px"], div[style*="marginTop: 4px"]') ||
-                              targetMsg.querySelector('div[style*="gap: 8px"]');
-            if (!hasFooter && assistantMsgs.length > 0) {
-              for (let i = assistantMsgs.length - 1; i >= 0; i--) {
-                const candidate = assistantMsgs[i];
-                if (lastUserMsg && typeof lastUserMsg.compareDocumentPosition === "function") {
-                  const isPreceding = Boolean(lastUserMsg.compareDocumentPosition(candidate) & 2);
-                  if (isPreceding) continue;
-                }
-                const f = candidate.querySelector('div[style*="margin-top: 4px"], div[style*="marginTop: 4px"]') ||
-                          candidate.querySelector('div[style*="gap: 8px"]');
-                if (f) {
-                  targetMsg = candidate;
-                  break;
-                }
-              }
-            }
-          }
-
-          if (targetMsg) {
-            // Remove live badge from it
-            const liveBadge = targetMsg.querySelector(".pi-enh-live-timer");
+            // Remove the live badge only from the React-provided enhancement host.
+            const metricsHost = targetMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]');
+            const liveBadge = metricsHost?.querySelector?.(".pi-enh-live-timer");
             if (liveBadge) liveBadge.remove();
 
             insertDurationBadge(targetMsg, finalSec, 0, {}, turnStartTime, Date.now());
@@ -1309,7 +1099,7 @@
           activeTurnStartTime = null;
           activeTurnEntryId = null;
 
-          // Clean up any stray live timers and fallback hosts anywhere in the document
+          // Clean up any remaining live timer children in the explicit hosts.
           clearLiveStopwatchDom();
 
           // Fetch exact metrics after the mobile navigation quiet period.
@@ -1321,7 +1111,7 @@
       } else {
         notRunningConsecutiveTicks = 0;
         // 防御性清理：非运行态且页面上存在残留的实时秒表时，立即清除，根除切会话后的幽灵读秒
-        const strayTimers = document.querySelectorAll(".pi-enh-live-timer");
+        const strayTimers = document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer');
         if (strayTimers.length > 0) {
           strayTimers.forEach((el) => el.remove());
         }
@@ -1356,243 +1146,3 @@
     }
   } catch {}
 
-  // ==========================================
-  // 5. Thinking Level Persistence & Auto-Restore (思考深度记忆与自动恢复)
-  // ==========================================
-  const THINKING_STORAGE_KEY = "pi-thinking-level";
-  const VALID_THINKING_LEVELS = ["high", "medium", "low", "minimal", "off", "xhigh", "max", "auto"];
-  restoredThinkingSessionScopes = new Set();
-
-  function parseThinkingOptionLevel(opt) {
-    if (!opt) return null;
-    const hasDataAttr = typeof opt.hasAttribute === "function"
-      ? opt.hasAttribute("data-thinking-level")
-      : (opt.getAttribute && opt.getAttribute("data-thinking-level") !== null) || (opt.dataset && "thinkingLevel" in opt.dataset);
-
-    if (hasDataAttr) {
-      const rawAttr = (typeof opt.getAttribute === "function" ? opt.getAttribute("data-thinking-level") : null) ?? (opt.dataset ? opt.dataset.thinkingLevel : null);
-      if (rawAttr !== null && rawAttr !== undefined) {
-        const val = String(rawAttr).trim().toLowerCase();
-        if (VALID_THINKING_LEVELS.includes(val)) {
-          return val;
-        }
-      }
-      return null;
-    }
-
-    if (typeof opt.querySelectorAll === "function") {
-      const spans = opt.querySelectorAll("span");
-      for (const span of spans) {
-        const spanText = (span.textContent || "").trim().toLowerCase();
-        if (VALID_THINKING_LEVELS.includes(spanText)) {
-          return spanText;
-        }
-      }
-    }
-    const text = (opt.textContent || "").trim().toLowerCase();
-    for (const lvl of VALID_THINKING_LEVELS) {
-      if (text === lvl || text.startsWith(lvl + " ") || text.includes(`(${lvl})`) || text.startsWith(lvl + "(")) {
-        return lvl;
-      }
-    }
-    return null;
-  }
-
-  function isMatchingThinkingLevel(lvlA, lvlB) {
-    if (!lvlA || !lvlB) return false;
-    const a = lvlA.trim().toLowerCase();
-    const b = lvlB.trim().toLowerCase();
-    if (a === b) return true;
-    if ((a === "max" && b === "xhigh") || (a === "xhigh" && b === "max")) return true;
-    return false;
-  }
-
-  function findThinkingButton() {
-    const buttons = document.querySelectorAll("button");
-    for (const btn of buttons) {
-      if (btn.querySelector('path[d*="M9.5 2A5.5"]')) {
-        return btn;
-      }
-    }
-    return null;
-  }
-
-  function getButtonThinkingLevel(btn) {
-    if (!btn) return null;
-    const span = btn.querySelector("span");
-    return span ? span.textContent.trim().toLowerCase() : null;
-  }
-
-  function isModelReadyForThinking() {
-    const selector = document.querySelector(".model-selector");
-    if (!selector) return false;
-    const btn = selector.querySelector("button");
-    if (!btn) return false;
-    if (btn.disabled || btn.getAttribute("aria-busy") === "true") return false;
-    const text = (btn.textContent || "").trim();
-    if (!text) return false;
-    const notReadyTexts = ["select model", "no models", "no available models", "选择模型", "无可用模型", "switching model", "正在切换"];
-    const lower = text.toLowerCase();
-    if (notReadyTexts.some((marker) => lower.includes(marker))) return false;
-    return true;
-  }
-
-  function getThinkingSessionScope() {
-    const sessionId = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null) || "";
-    if (sessionId) return `session:${sessionId}`;
-    try {
-      const url = window.location.href;
-      return `draft:${url}`;
-    } catch {
-      return "draft:default";
-    }
-  }
-
-  // Record user selection when clicking inside the reasoning popup menu
-  addManagedListener(document, "click", (e) => {
-    if (!isPluginEnabled("thinking-persistence")) return;
-    const target = e.target;
-    if (!target) return;
-    let btn = null;
-    if (typeof target.closest === "function") {
-      btn = target.closest("button");
-    } else if (target.parentElement && typeof target.parentElement.closest === "function") {
-      btn = target.parentElement.closest("button");
-    }
-    if (!btn) return;
-
-    // Check if the clicked button is an option inside the reasoning menu
-    const triggerBtn = findThinkingButton();
-    if (!triggerBtn) return;
-    const host = triggerBtn.parentElement || triggerBtn;
-    if (!host.contains(btn) || btn === triggerBtn || btn.contains(triggerBtn)) return;
-
-    const lvl = parseThinkingOptionLevel(btn);
-    if (!lvl) return;
-
-    try {
-      localStorage.setItem(THINKING_STORAGE_KEY, lvl);
-    } catch {}
-    const scope = getThinkingSessionScope();
-    if (scope) restoredThinkingSessionScopes.add(scope);
-  }, true);
-
-  function isElementConnected(el) {
-    if (!el) return false;
-    if (typeof el.isConnected === "boolean") return el.isConnected;
-    try {
-      return Boolean(document && document.contains && document.contains(el));
-    } catch {
-      return false;
-    }
-  }
-
-  function hasOpenedNativeMenu(container, trigger) {
-    if (!container || typeof container.querySelectorAll !== "function") return false;
-    const buttons = container.querySelectorAll("button");
-    for (const b of buttons) {
-      if (b !== trigger && !b.contains(trigger) && !trigger.contains(b)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function safeCloseCurrentMenu(targetBtn, targetHost, targetScope) {
-    if (
-      getThinkingSessionScope() === targetScope &&
-      isElementConnected(targetBtn) &&
-      isElementConnected(targetHost) &&
-      targetHost.getAttribute("data-pi-enh-thinking-silent") === "true" &&
-      hasOpenedNativeMenu(targetHost, targetBtn)
-    ) {
-      targetBtn.click();
-    }
-  }
-
-  // Restore the last user-selected thinking level even when native defaults initialize another level.
-  isRestoringThinking = false;
-
-  function autoRestoreThinkingLevel() {
-    if (!isPluginEnabled("thinking-persistence")) return;
-    if (isRestoringThinking) return;
-
-    // 1. 用户偏好硬守卫：只有用户曾经主动设定过偏好，且不是 auto 时才执行恢复
-    let preferred = null;
-    try {
-      preferred = localStorage.getItem(THINKING_STORAGE_KEY);
-    } catch {}
-    if (!preferred || preferred === "auto") return;
-
-    // 2. 模型就绪硬守卫：如果模型选择器尚未加载完成或模型不可用，绝对不碰思考按钮，绝对不弹窗
-    if (!isModelReadyForThinking()) return;
-
-    // 3. 单会话单次尝试守卫：每个会话或新建草稿只允许尝试一次，避免死循环“弹啊弹”
-    const scope = getThinkingSessionScope();
-    if (restoredThinkingSessionScopes.has(scope)) return;
-
-    const btn = findThinkingButton();
-    if (!btn || btn.disabled) return;
-
-    const currentLevel = getButtonThinkingLevel(btn);
-    if (!currentLevel) return;
-    if (isMatchingThinkingLevel(currentLevel, preferred)) {
-      restoredThinkingSessionScopes.add(scope);
-      return;
-    }
-
-    isRestoringThinking = true;
-    restoredThinkingSessionScopes.add(scope);
-    if (restoredThinkingSessionScopes.size > 200) {
-      const first = restoredThinkingSessionScopes.values().next().value;
-      if (first) restoredThinkingSessionScopes.delete(first);
-    }
-
-    const host = btn.parentElement || btn;
-    host.setAttribute("data-pi-enh-thinking-silent", "true");
-
-    btn.click();
-    addManagedTimeout(() => {
-      try {
-        const pluginEnabled = isPluginEnabled("thinking-persistence");
-        const sameScope = getThinkingSessionScope() === scope;
-        const connected = isElementConnected(btn) && isElementConnected(host);
-        let currentPref = null;
-        try {
-          currentPref = localStorage.getItem(THINKING_STORAGE_KEY);
-        } catch {}
-        const prefUnchanged = currentPref === preferred;
-
-        // 复核：插件仍开启、同session scope、btn/host仍连接以及存储偏好未变化
-        if (!pluginEnabled || !sameScope || !connected || !prefUnchanged || !restoredThinkingSessionScopes.has(scope)) {
-          safeCloseCurrentMenu(btn, host, scope);
-          return;
-        }
-
-        let matchedBtn = null;
-        const options = host.querySelectorAll("button");
-        for (const opt of options) {
-          if (opt === btn || opt.contains(btn) || btn.contains(opt)) continue;
-          const optLevel = parseThinkingOptionLevel(opt);
-          if (isMatchingThinkingLevel(optLevel, preferred)) {
-            matchedBtn = opt;
-            break;
-          }
-        }
-        if (matchedBtn) {
-          matchedBtn.click();
-        } else {
-          // 当前模型不支持该思考级别，安全关闭弹窗，不再重试
-          safeCloseCurrentMenu(btn, host, scope);
-        }
-      } finally {
-        if (host && typeof host.removeAttribute === "function") {
-          host.removeAttribute("data-pi-enh-thinking-silent");
-        }
-        addManagedTimeout(() => {
-          isRestoringThinking = false;
-        }, 200);
-      }
-    }, 50);
-  }
-  const thinkingIntervalId = addManagedInterval(autoRestoreThinkingLevel, 1000);

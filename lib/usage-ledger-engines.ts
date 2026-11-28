@@ -53,16 +53,9 @@ export function combineUsageLedgers(pi: Outcome<PiResult>, codex: Outcome<Snapsh
   return { ledger, mode: piValue?.mode || "native-local" as UsageLedgerMode };
 }
 
-export async function readUsageByEngine(operation: () => Promise<PiResult>, readCodex?: () => Promise<Snapshot | null>, refreshCodex = false) {
-  const codex = readCodex || (async () => {
-    const { readExecutionEngineSettings } = await import("./execution-engine-settings");
-    if (!(await readExecutionEngineSettings()).codex.enabled) return null;
-    const { codexBridgeJson } = await import("./execution-engines/codex-bridge-client");
-    const ledger = await codexBridgeJson(`/api/usage/ledger${refreshCodex ? "?refresh=1" : ""}`, undefined, { timeout: 10000 });
-    // combineUsageLedgers validates this producer and the merged ledger. Do
-    // not repeat the full timeline scan before handing it to that owner.
-    return ledger as Snapshot;
-  });
-  const [piResult, codexResult] = await Promise.all([settle(operation), settle(codex)]);
-  return combineUsageLedgers(piResult, codexResult);
+/** Codex statistics are retired. Do not contact its bridge or mutate historical ledgers. */
+export async function readUsageByEngine(operation: () => Promise<PiResult>, _readCodex?: () => Promise<Snapshot | null>, _refreshCodex = false) {
+  const result = combineUsageLedgers(await settle(operation), { value: null });
+  result.ledger.engineStatus = { ...(result.ledger.engineStatus as object), codex: { status: "disabled", message: "Codex 统计已停用，请使用官方账号统计" } };
+  return result;
 }

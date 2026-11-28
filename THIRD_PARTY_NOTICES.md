@@ -1,5 +1,35 @@
 # Third-party notices
 
+## T3 Code settings presentation and dark palette
+
+The native `components/SettingsGroup.tsx` adapts T3 Code's SettingsGroup; its only functional adapter replaces `cn` with native class joining. The pure-black theme and settings navigation/control presentation adapt the standard dark canvas and semantic color roles. Existing Pi/Codex state, routing, authentication and settings persistence are not copied or replaced.
+
+Upstream: https://github.com/pingdotgg/t3code, tag `v0.1.7`, commit `322f6544dfad0a3c8a0c8cbecf2c7f7874b14268`.
+
+Sources: `apps/web/src/components/settings/SettingsGroup.tsx`, `SettingsSidebarNav.tsx`, `apps/web/src/components/ui/button.tsx`, `apps/web/src/index.css`, and `packages/shared/src/themePalettes.ts`. Exact provenance, role mappings and adapters: `docs/T3_SOURCE_REUSE.md`.
+
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Open WebUI menu transition
 
 The native dropdown and popover motion in `app/globals.css` adapts the `flyAndScale` transition from Open WebUI v0.6.5. It uses the same 8px upward travel, 0.95 starting scale, opacity fade, 200ms duration, and cubic-out easing.

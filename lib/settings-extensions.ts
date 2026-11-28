@@ -7,10 +7,8 @@ import {
 
 export type SettingsExtensionId =
   | "enhancements"
-  | "notifications"
   | "archived"
-  | "usage"
-  | "tags";
+  | "usage";
 
 export interface SettingsExtensionDefinition {
   id: SettingsExtensionId;
@@ -35,24 +33,10 @@ export const LEGACY_SETTINGS_EXTENSIONS: readonly SettingsExtensionDefinition[] 
     requiresProject: false,
   },
   {
-    id: "notifications",
-    label: "通知管理",
-    pluginId: "notification-center",
-    legacyTabAttr: "notifications",
-    requiresProject: false,
-  },
-  {
     id: "usage",
     label: "用量统计",
     pluginId: "usage-cost-dashboard",
     legacyTabAttr: "usage",
-    requiresProject: false,
-  },
-  {
-    id: "tags",
-    label: "会话标签",
-    pluginId: "session-tags",
-    legacyTabAttr: "tags",
     requiresProject: false,
   },
 ] as const;

@@ -4,7 +4,7 @@ import { useEffect, useRef, type RefObject } from "react";
 
 export interface UseMobileHorizontalSwipeOptions {
   containerRef: RefObject<HTMLElement | null>;
-  direction: "left" | "right";
+  direction: "left" | "right" | "either";
   enabled?: boolean;
   threshold?: number;
   dominantRatio?: number;
@@ -109,7 +109,7 @@ export interface SwipeEvalState {
 export function evaluateSwipeMove(
   deltaX: number,
   deltaY: number,
-  direction: "left" | "right",
+  direction: "left" | "right" | "either",
   state: SwipeEvalState,
   options?: { dominantRatio?: number }
 ): SwipeEvalState {
@@ -133,7 +133,7 @@ export function evaluateSwipeMove(
   }
 
   // Check if horizontal movement matches target direction
-  const directionMatches = direction === "left" ? deltaX < 0 : deltaX > 0;
+  const directionMatches = direction === "either" ? deltaX !== 0 : direction === "left" ? deltaX < 0 : deltaX > 0;
   if (!directionMatches && absX >= 8) {
     return { horizontalLocked: false, abandoned: true };
   }
@@ -150,7 +150,7 @@ export function evaluateSwipeMove(
 export function isFinalSwipeValid(
   deltaX: number,
   deltaY: number,
-  direction: "left" | "right",
+  direction: "left" | "right" | "either",
   state: SwipeEvalState,
   options?: { threshold?: number; dominantRatio?: number }
 ): boolean {
@@ -164,7 +164,7 @@ export function isFinalSwipeValid(
   if (absX < threshold) return false;
   if (absX < absY * ratio) return false;
 
-  return direction === "left" ? deltaX <= -threshold : deltaX >= threshold;
+  return direction === "either" ? Math.abs(deltaX) >= threshold : direction === "left" ? deltaX <= -threshold : deltaX >= threshold;
 }
 
 /**
