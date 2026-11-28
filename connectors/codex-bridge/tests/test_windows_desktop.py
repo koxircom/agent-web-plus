@@ -316,6 +316,9 @@ class NativeOwnerTest(unittest.TestCase):
         self.assertEqual(row["title"], "native-current-name")
         self.assertEqual(row["recency"], 1200000)
         self.assertEqual(row["updatedAt"], 1000)
+        self.assertEqual(row["project"], "native")
+        self.assertEqual(row["projectKey"], "native")
+        self.assertEqual(row["projectRoot"], str(self.root))
 
     def test_metadata_probe_and_optional_index_have_honest_contracts(self):
         view = self.bridge.view(self.thread, metadata=True)
