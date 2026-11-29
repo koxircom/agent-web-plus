@@ -139,68 +139,79 @@ function panelFixture(initialLedger, { connected = false, fetchLedgers = [] } = 
   return { context, panel, engineSelect, storage, timers, fetchCalls };
 }
 
-test('engine dropdown persists selection, resets model, and marks a legacy cache as Pi-only while refreshing', () => {
+test('engine dropdown exposes Pi Agent (Codex stats retired), persists selection, and resets model cleanly', () => {
   const oldLedger = ledger([bucket({ model: 'gpt-6-sol' })]);
   const f = panelFixture(oldLedger);
   f.context.PiUsagePanel.setFilters({ model: 'gpt-6-sol' });
   f.context.PiUsagePanel.render(f.panel, {}, { enabled: () => true });
   assert.match(f.panel.innerHTML, /data-usage-engine-select/);
-  assert.match(f.panel.innerHTML, /<option value="all"[^>]*>全部<\/option>/);
   assert.match(f.panel.innerHTML, /<option value="pi"[^>]*>Pi Agent<\/option>/);
-  assert.match(f.panel.innerHTML, /<option value="codex"[^>]*>Codex<\/option>/);
+  assert.doesNotMatch(f.panel.innerHTML, /<option value="codex"/);
 
-  f.engineSelect.value = 'codex';
+  f.engineSelect.value = 'pi';
   f.engineSelect.onchange({ target: f.engineSelect });
   const filters = f.context.PiUsagePanel.getFilters();
-  assert.equal(filters.engine, 'codex');
-  assert.equal(filters.model, 'all');
+  assert.equal(filters.engine, 'pi');
+  assert.equal(filters.model, 'gpt-6-sol');
   assert.equal(filters.timeRange, 'all');
   assert.equal(filters.role, 'all');
   const saved = JSON.parse(f.storage.get('pi-enh-usage-filters'));
-  assert.equal(saved.engine, 'codex');
-  assert.equal(saved.model, 'all');
-  assert.match(f.panel.innerHTML, /Codex：旧快照仅包含 Pi Agent/);
-  assert.match(f.panel.innerHTML, /data-usage-engine-status/);
+  assert.equal(saved.engine, 'pi');
+  assert.equal(saved.model, 'gpt-6-sol');
   assert.equal(f.fetchCalls.length, 0, 'disconnected fixture does not start a request');
 
+  // Retired engine values cannot leave Pi-only scope, and resetFilters restores model to 'all'
+  f.context.PiUsagePanel.setFilters({ engine: 'codex' });
+  assert.equal(f.context.PiUsagePanel.getFilters().engine, 'pi');
   f.context.PiUsagePanel.resetFilters();
-  assert.equal(f.context.PiUsagePanel.getFilters().engine, 'all');
+  assert.equal(f.context.PiUsagePanel.getFilters().engine, 'pi');
+  assert.equal(f.context.PiUsagePanel.getFilters().model, 'all');
 });
 
-test('Codex loading status polls the shared snapshot and stops when the status changes', async () => {
-  const loading = ledger([], {
+test('Pi loading status polls the shared snapshot and stops when ready while Codex-only loading stays idle', async () => {
+  const codexOnlyLoading = ledger([], {
     engineStatus: { pi: { status: 'ready' }, codex: { status: 'loading', message: 'Codex 快照生成中' } },
+  });
+  const fCodex = panelFixture(codexOnlyLoading, { connected: true });
+  fCodex.context.PiUsagePanel.render(fCodex.panel, {}, { enabled: () => true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(fCodex.panel.innerHTML, /data-usage-engine-status/);
+  assert.equal(fCodex.timers.size, 0, 'retired Codex status must not trigger polling in Pi-only dashboard');
+  fCodex.context.PiUsagePanel.dispose(fCodex.panel);
+
+  const loading = ledger([], {
+    engineStatus: { pi: { status: 'loading', message: 'Pi 快照生成中' }, codex: { status: 'disabled' } },
   });
   const ready = ledger([], {
     snapshotId: 'engine-fixture-ready',
     generatedAt: '2026-10-18T04:00:02.000Z',
-    engineStatus: { pi: { status: 'ready' }, codex: { status: 'ready' } },
+    engineStatus: { pi: { status: 'ready' }, codex: { status: 'disabled' } },
   });
   const f = panelFixture(loading, { connected: true, fetchLedgers: [loading, ready] });
   f.context.PiUsagePanel.render(f.panel, {}, { enabled: () => true });
-  assert.match(f.panel.innerHTML, /Codex 快照生成中；当前为已获取部分/);
+  assert.match(f.panel.innerHTML, /Pi 快照生成中/);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal([...f.timers.values()].filter(timer => timer.delay === 2000).length, 1);
+  assert.equal([...f.timers.values()].filter(timer => timer.delay === 10000).length, 1);
 
-  const [timerId, timer] = [...f.timers.entries()].find(([, item]) => item.delay === 2000);
+  const [timerId, timer] = [...f.timers.entries()].find(([, item]) => item.delay === 10000);
   f.timers.delete(timerId);
   await timer.callback();
   await new Promise(resolve => setImmediate(resolve));
   assert.doesNotMatch(f.panel.innerHTML, /data-usage-engine-status/);
-  assert.equal([...f.timers.values()].filter(item => item.delay === 2000).length, 0);
+  assert.equal([...f.timers.values()].filter(item => item.delay === 10000).length, 0);
   f.context.PiUsagePanel.dispose(f.panel);
 });
 
 test('disposing a loading panel clears its per-panel poll timer', async () => {
   const loading = ledger([], {
-    engineStatus: { pi: { status: 'ready' }, codex: { status: 'loading' } },
+    engineStatus: { pi: { status: 'loading' }, codex: { status: 'disabled' } },
   });
   const f = panelFixture(loading, { connected: true });
   f.context.PiUsagePanel.render(f.panel, {}, { enabled: () => true });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal([...f.timers.values()].filter(timer => timer.delay === 2000).length, 1);
+  assert.equal([...f.timers.values()].filter(timer => timer.delay === 10000).length, 1);
   f.context.PiUsagePanel.dispose(f.panel);
-  assert.equal([...f.timers.values()].filter(timer => timer.delay === 2000).length, 0);
+  assert.equal([...f.timers.values()].filter(timer => timer.delay === 10000).length, 0);
 });
 
 test('Pi background refresh is visible and updates the existing snapshot', async () => {

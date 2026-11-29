@@ -46,6 +46,8 @@ interface Props {
   onChangesCountChange?: (count: number) => void;
   fileSearchOpen?: boolean;
   onFileSearchOpenChange?: (open: boolean) => void;
+  onReviewAllChanges?: (prompt: string) => void;
+  onGitChanged?: () => void;
 }
 
 export interface FileExplorerHandle {
@@ -514,6 +516,27 @@ type OpenFileOptions = {
 
 type OpenFileHandler = (filePath: string, fileName: string, options?: OpenFileOptions) => void;
 
+export function buildReviewAllChangesPrompt(
+  files: readonly GitFileStatus[],
+  cwd: string,
+  stats: { additions: number; deletions: number },
+): string {
+  const fileLines = files.map((file, idx) => {
+    const rel = getRelativeFilePath(file.filePath, cwd);
+    const stagedFlag = file.indexStatus !== " " && file.indexStatus !== "?" ? "已暂存" : "未暂存";
+    return `${idx + 1}. \`${rel}\` [${file.code} / ${stagedFlag}]`;
+  });
+  return [
+    `请全面审阅当前工作区的 Git 变更（共 ${files.length} 个文件，+${stats.additions} / -${stats.deletions}）：`,
+    ...fileLines,
+    "",
+    "请重点检查：",
+    "1. 逻辑正确性与边界条件",
+    "2. 潜在安全风险与权限边界",
+    "3. 错误处理与代码可维护性",
+  ].join("\n");
+}
+
 function ChangeRow({
   status,
   cwd,
@@ -522,6 +545,9 @@ function ChangeRow({
   connectionId,
   onOpenFile,
   onAtMention,
+  canMutateGit,
+  onGitActionComplete,
+  onGitActionError,
   t,
 }: {
   status: GitFileStatus;
@@ -531,9 +557,42 @@ function ChangeRow({
   connectionId?: string | null;
   onOpenFile: OpenFileHandler;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
+  canMutateGit: boolean;
+  onGitActionComplete: () => void;
+  onGitActionError: (message: string | null) => void;
   t: Translate;
 }) {
   const [hovered, setHovered] = useState(false);
+  const [busyAction, setBusyAction] = useState<"stage" | "unstage" | "discard" | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const isFullyStaged = status.indexStatus !== " " && status.indexStatus !== "?" && status.worktreeStatus === " ";
+  const runFileAction = useCallback(async (action: "stage" | "unstage" | "discard") => {
+    if (busyAction) return;
+    setBusyAction(action);
+    onGitActionError(null);
+    try {
+      const res = await fetch("/api/git/file-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd, path: status.filePath, action }),
+      });
+      let payload: { error?: string } | null = null;
+      try {
+        payload = await res.json() as { error?: string };
+      } catch {
+        payload = null;
+      }
+      if (!res.ok) {
+        throw new Error(payload?.error || `操作失败 (HTTP ${res.status})`);
+      }
+      setConfirmDiscard(false);
+      onGitActionComplete();
+    } catch (err) {
+      onGitActionError(err instanceof Error ? err.message : "Git 文件操作失败");
+    } finally {
+      setBusyAction(null);
+    }
+  }, [busyAction, cwd, onGitActionComplete, onGitActionError, status.filePath]);
   const name = getFileName(status.filePath);
   const rel = getRelativeFilePath(status.filePath, cwd);
   // Split the path so the directory part ellipsizes while the file name stays fully visible
@@ -602,38 +661,135 @@ function ChangeRow({
           {baseName}
         </span>
       </span>
-      {onAtMention && hovered && (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onAtMention(rel, false);
-          }}
-          title={t("files.insertPath")}
-          style={{
-            position: "absolute",
-            right: 4,
-            top: "50%",
-            transform: "translateY(-50%)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 4,
-            padding: "0 8px",
-            height: 20,
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: 4,
-            color: "var(--accent)",
-            cursor: "pointer",
-            fontSize: 11,
-            fontWeight: 600,
-            whiteSpace: "nowrap",
-          }}
-        >
-          <MentionIcon />
-          {t("files.mention")}
-        </button>
-      )}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 3,
+          flexShrink: 0,
+        }}
+      >
+        {onAtMention && hovered && !confirmDiscard && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onAtMention(rel, false);
+            }}
+            title={t("files.insertPath")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 3,
+              padding: "0 5px",
+              height: 18,
+              background: "var(--bg-panel)",
+              border: "1px solid var(--border)",
+              borderRadius: 4,
+              color: "var(--accent)",
+              cursor: "pointer",
+              fontSize: 10,
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+            }}
+          >
+            <MentionIcon />
+          </button>
+        )}
+        {canMutateGit && (confirmDiscard ? (
+          <>
+            <button
+              type="button"
+              data-git-file-discard-confirm="true"
+              disabled={busyAction !== null}
+              onClick={() => { void runFileAction("discard"); }}
+              title="确认放弃该文件的本地更改"
+              style={{
+                padding: "0 5px",
+                height: 18,
+                borderRadius: 4,
+                border: "1px solid rgba(248, 113, 113, 0.55)",
+                background: "rgba(248, 113, 113, 0.16)",
+                color: "#f87171",
+                fontSize: 10,
+                fontWeight: 600,
+                cursor: busyAction ? "wait" : "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {busyAction === "discard" ? "处理中" : "确认放弃"}
+            </button>
+            <button
+              type="button"
+              data-git-file-discard-cancel="true"
+              disabled={busyAction !== null}
+              onClick={() => setConfirmDiscard(false)}
+              style={{
+                padding: "0 5px",
+                height: 18,
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "var(--bg-panel)",
+                color: "var(--text-muted)",
+                fontSize: 10,
+                cursor: busyAction ? "not-allowed" : "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              取消
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              {...(isFullyStaged ? { "data-git-file-unstage": "true" } : { "data-git-file-stage": "true" })}
+              disabled={busyAction !== null}
+              onClick={() => { void runFileAction(isFullyStaged ? "unstage" : "stage"); }}
+              title={isFullyStaged ? "取消暂存此文件" : "暂存此文件"}
+              style={{
+                padding: "0 5px",
+                height: 18,
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "var(--bg-panel)",
+                color: isFullyStaged ? "var(--text-muted)" : "var(--text)",
+                fontSize: 10,
+                cursor: busyAction ? "wait" : "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {busyAction === "stage" || busyAction === "unstage"
+                ? "..."
+                : isFullyStaged
+                  ? "取消暂存"
+                  : "暂存"}
+            </button>
+            <button
+              type="button"
+              data-git-file-discard="true"
+              disabled={busyAction !== null}
+              onClick={() => setConfirmDiscard(true)}
+              title="放弃此文件更改"
+              style={{
+                padding: "0 5px",
+                height: 18,
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "var(--bg-panel)",
+                color: "#f87171",
+                fontSize: 10,
+                cursor: busyAction ? "wait" : "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              放弃
+            </button>
+          </>
+        ))}
+      </div>
     </div>
   );
 }
@@ -652,6 +808,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   onChangesCountChange,
   fileSearchOpen = false,
   onFileSearchOpenChange,
+  onReviewAllChanges,
+  onGitChanged,
 }, ref) {
   const { t } = useI18n();
   const [roots, setRoots] = useState<FileNode[]>([]);
@@ -662,6 +820,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [highlightedPaths, setHighlightedPaths] = useState<Set<string>>(new Set());
   const [gitFiles, setGitFiles] = useState<GitFileStatus[]>([]);
   const [gitLineStats, setGitLineStats] = useState({ additions: 0, deletions: 0 });
+  const [gitActionError, setGitActionError] = useState<string | null>(null);
   const [uploadPhase, setUploadPhase] = useState<UploadPhase>("idle");
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -950,7 +1109,23 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
   useEffect(() => {
     onChangesCountChange?.(gitFiles.length);
-  }, [gitFiles, onChangesCountChange]);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("pi-web:git-status-files", {
+        detail: {
+          cwd,
+          files: gitFiles.map((item) => item.filePath),
+        },
+      }));
+    }
+  }, [cwd, gitFiles, onChangesCountChange]);
+
+  const handleGitFileActionComplete = useCallback(() => {
+    setTreeRefreshKey((k) => k + 1);
+    onGitChanged?.();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("pi-web:git-changed", { detail: { cwd } }));
+    }
+  }, [cwd, onGitChanged]);
 
   const showUploadFeedback = uploadBusy || pendingConflict !== null || uploadError !== null || uploadSummary !== null;
 
@@ -1167,7 +1342,40 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
             </span>
             <span style={{ color: GIT_STATUS_COLORS.added, fontFamily: "var(--font-mono)" }}>+{gitLineStats.additions}</span>
             <span style={{ color: GIT_STATUS_COLORS.deleted, fontFamily: "var(--font-mono)" }}>-{gitLineStats.deletions}</span>
+            <button
+              type="button"
+              data-git-review-all="true"
+              onClick={() => {
+                const prompt = buildReviewAllChangesPrompt(gitFiles, cwd, gitLineStats);
+                if (onReviewAllChanges) {
+                  onReviewAllChanges(prompt);
+                } else if (typeof window !== "undefined") {
+                  window.dispatchEvent(new CustomEvent("pi-web:review-all-changes", { detail: { cwd, prompt } }));
+                }
+              }}
+              title="汇总全部变更并填入审阅提示词"
+              style={{
+                marginLeft: "auto",
+                padding: "0 7px",
+                height: 20,
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "var(--bg-panel)",
+                color: "var(--accent)",
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              审阅全部
+            </button>
           </div>
+          {gitActionError && (
+            <div role="alert" style={{ padding: "3px 10px", fontSize: 11, color: "#f87171" }}>
+              {gitActionError}
+            </div>
+          )}
           {gitFiles.map((status) => (
             <ChangeRow
               key={status.filePath}
@@ -1178,6 +1386,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               connectionId={connectionId}
               onOpenFile={onOpenFile}
               onAtMention={onAtMention}
+              canMutateGit={executionEngine !== "codex"}
+              onGitActionComplete={handleGitFileActionComplete}
+              onGitActionError={setGitActionError}
               t={t}
             />
           ))}

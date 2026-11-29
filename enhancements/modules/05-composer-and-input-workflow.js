@@ -151,21 +151,6 @@
     try { localStorage.removeItem(QUICK_ACTIONS_DRAFT_STORAGE_KEY); } catch (e) {}
   }
 
-  function getEnabledQuickActions(config = quickActionsConfig) {
-    if (!config?.enabled) return [];
-    return config.actions
-      .map((action, index) => ({ action, index }))
-      .filter(({ action }) => action.enabled)
-      .sort((left, right) => right.action.priority - left.action.priority || left.index - right.index)
-      .map(({ action }) => action);
-  }
-
-  function quickActionIcon(action) {
-    if (action.id === "install-production") return "📦";
-    if (action.id === "start-implementation") return "🚀";
-    return "⚡";
-  }
-
   function setQuickActionsConfig(config, source = "test", resetDraft = true) {
     const normalized = normalizeQuickActionsConfig(config);
     if (!normalized) return false;
@@ -272,6 +257,7 @@
     return quickActionsSaveRequest;
   }
 
+  /* @pi-chunk:secondary-ui:start */
   function extractNormalText(content) {
     if (typeof content === "string") return content;
     if (!Array.isArray(content)) return "";
@@ -587,6 +573,7 @@
       }
     }
   }
+  /* @pi-chunk:secondary-ui:end */
 
   function isAgentStopButton(btn) {
     if (!btn || btn.disabled) return false;
@@ -792,6 +779,7 @@
   window.__PI_ENH_IS_CHAT_SESSION_RUNNING__ = isChatSessionRunning;
   window.__PI_ENH_FIND_ACTIVE_STOP_BUTTON__ = findActiveStopButton;
 
+  /* @pi-chunk:secondary-ui:start */
   function onCompositionStart() {
     isComposing = true;
     removeQuickActionDoms();
@@ -801,6 +789,7 @@
     isComposing = false;
     addManagedTimeout(() => syncQuickActionButtons(), 20);
   }
+  /* @pi-chunk:secondary-ui:end */
 
   function isComposerInputEmpty(textarea) {
     if (!textarea || isComposing) return false;
@@ -808,67 +797,12 @@
     return val.trim().length === 0;
   }
 
+  /* @pi-chunk:secondary-ui:start */
   function closeQuickActionMenu() {
     if (quickActionMenu) {
       quickActionMenu.remove();
       quickActionMenu = null;
     }
-  }
-
-  function executeQuickCommand(command, autoSend = true) {
-    closeQuickActionMenu();
-    const textarea = findComposerTextarea();
-    if (!textarea || !setComposerTextareaValue(textarea, command)) return;
-    if (typeof window !== "undefined" && window.__PI_ENH_SUPPRESS_AUTO_SEND__) return;
-
-    // 安全守卫 1：兜底菜单手动选取时，仅填充输入框并给轻提示，由用户核对后自主点击发送
-    if (!autoSend) {
-      showToast("已填入输入框，请核对后发送", null, 1800);
-      return;
-    }
-
-    // 安全守卫 2：空会话/新建会话无任何助手消息时，绝对不自动回车发送，防止无上下文创建多余会话
-    const assistantMsgs = document.querySelectorAll ? document.querySelectorAll('div[data-message-role="assistant"]') : [];
-    if (assistantMsgs.length === 0) {
-      showToast("空会话无上下文，已填入输入框供核对", null, 1800);
-      return;
-    }
-
-    addManagedTimeout(() => {
-      sendComposerText(textarea);
-    }, 0);
-  }
-
-  function openQuickActionMenu(anchor) {
-    if (quickActionMenu) {
-      closeQuickActionMenu();
-      return;
-    }
-    const menu = document.createElement("div");
-    menu.className = "pi-enh-quick-menu";
-    menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "快捷操作菜单");
-
-    for (const item of getEnabledQuickActions()) {
-      const opt = document.createElement("button");
-      opt.type = "button";
-      opt.className = "pi-enh-quick-menu-item";
-      opt.setAttribute("role", "menuitem");
-      opt.setAttribute("data-pi-enh-quick-action", item.id);
-      opt.textContent = `${quickActionIcon(item)} ${item.label}`;
-      opt.addEventListener("click", (e) => {
-        e.stopPropagation();
-        executeQuickCommand(item.message, true);
-      });
-      menu.appendChild(opt);
-    }
-
-    if (anchor && anchor.parentElement) {
-      anchor.parentElement.appendChild(menu);
-    } else {
-      document.body.appendChild(menu);
-    }
-    quickActionMenu = menu;
   }
 
   function bindComposerInputListener(textarea) {
@@ -945,6 +879,7 @@
     }
     isComposing = false;
   }
+  /* @pi-chunk:secondary-ui:end */
 
   // Shared by the image-zoom plugin. Never search message history as fallback.
   function findComposerImageContainer(textarea) {
@@ -1174,17 +1109,6 @@
     return persistNativeDraft();
   }
 
-  function queueNativeDraftSync() {
-    if (draftSyncQueued || !isPluginEnabled("composer-draft-cache")) return;
-    draftSyncQueued = true;
-    const generation = draftRuntimeGeneration;
-    Promise.resolve().then(() => {
-      if (generation !== draftRuntimeGeneration) return;
-      draftSyncQueued = false;
-      persistNativeDraft();
-    });
-  }
-
   // Compatibility entry points remain for the session lifecycle module. Draft
   // hydration is synchronous in native getDraft(); periodic DOM restore is gone.
   function attemptComposerDraftRestore() { return false; }
@@ -1253,6 +1177,7 @@
 
   let lastComposerSubmissionState = null;
 
+  /* @pi-chunk:secondary-ui:start */
   function getQuickReplySnapshot() {
     if (!isPluginEnabled("quick-action-buttons") || isChatSessionRunning()) return null;
     const reply = getActiveQuickReply();
@@ -1264,6 +1189,7 @@
           sessionId, assistantEntryId: selection.assistantEntryId, revision: selection.revision }
       : null;
   }
+  /* @pi-chunk:secondary-ui:end */
 
   function getComposerSubmissionState() {
     let hasAnnotations = false;
@@ -1292,6 +1218,7 @@
     window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
   }
 
+  /* @pi-chunk:secondary-ui:start */
   function isVideoFile(fileOrName, mimeType) {
     if (!fileOrName && !mimeType) return false;
     const rawMime = typeof mimeType === "string"
@@ -1460,6 +1387,7 @@
   // ChatInput is the sole owner of attachment files, previews, and recovery.
   // These bridge names remain for integrations; they delegate to the native
   // handle and never maintain a second queue or capture paste/drop events.
+  /* @pi-chunk:secondary-ui:end */
   function removeComposerFilePaste() {}
   function syncComposerFilePaste() {}
   function processComposerFiles(files) {
@@ -1509,6 +1437,7 @@
   // ==========================================
   activeZoomDialog = null;
 
+  /* @pi-chunk:secondary-ui:start */
   function isComposerAttachmentImage(el) {
     if (!el || !el.tagName || el.tagName.toLowerCase() !== "img") return false;
     let p = el.parentElement;
@@ -1627,23 +1556,6 @@
     });
   }
 
-  function getComposerImageEditContext(target) {
-    const native = readNativeComposerDraft();
-    if (!native?.handle) return null;
-    const textarea = findComposerTextarea();
-    const container = findComposerImageContainer(textarea);
-    if (!container?.querySelectorAll) return null;
-    const images = Array.from(container.querySelectorAll("img")).filter(isComposerAttachmentImage);
-    const index = images.indexOf(target);
-    const expectedImage = native.imagesRef.current?.[index];
-    if (index < 0 || !expectedImage || !validDraftImages([expectedImage])) return null;
-    return {
-      index,
-      expectedImage,
-      editSrc: `data:${expectedImage.mimeType};base64,${expectedImage.data}`,
-    };
-  }
-
   let imageEditorOpenGeneration = 0;
   let imageEditorFactory = null;
   let imageEditorOpen = null;
@@ -1735,6 +1647,7 @@
       }
     }
   }
+  /* @pi-chunk:secondary-ui:end */
 
   // ==========================================
   // Streaming Thinking Guard (流式思考聚合与防刷屏守卫)
@@ -1753,6 +1666,7 @@
     }
   }
 
+  /* @pi-chunk:secondary-ui:start */
   function handleComposerImageClick(event) {
     if (!isPluginEnabled("composer-image-zoom")) return;
     const rawTarget = event.target;
@@ -1847,6 +1761,7 @@
   window.__PI_ENH_CLOSE_IMAGE_ZOOM__ = closeComposerImageZoomModal;
   window.__PI_ENH_SYNC_COMPOSER_IMAGE_ZOOM__ = syncComposerImageZoom;
   window.__PI_ENH_REMOVE_COMPOSER_IMAGE_ZOOM__ = removeComposerImageZoom;
+  /* @pi-chunk:secondary-ui:end */
 
   // ==========================================
   // 3.55.1 Running Model Switch (任务运行中切换后续模型)
@@ -1907,6 +1822,7 @@
   window.__PI_ENH_SYNC_RUNNING_MODEL_SWITCH__ = syncRunningModelSwitch;
   window.__PI_ENH_RESTORE_RUNNING_MODEL_SWITCH__ = restoreRunningModelSwitch;
 
+  /* @pi-chunk:secondary-ui:start */
   // Dedicated IndexedDB & In-Memory Attachment Store for Queue Submissions
   const QUEUE_IDB_NAME = "pi-enh-queue-attachments-db";
   const QUEUE_IDB_STORE = "submissions";
@@ -2094,13 +2010,6 @@
     } catch (_) {}
   }
 
-  function triggerSessionHydration(sessionId) {
-    const activeSid = getEffectiveQueueSessionId(sessionId);
-    if (!activeSid || hydratedSessions.has(activeSid)) return;
-    hydratedSessions.add(activeSid);
-    void hydrateSessionQueueAttachments(activeSid);
-  }
-
   function recordCapturedSubmissionAttachment(sessionId, kind, text, rawImages) {
     const activeSid = getEffectiveQueueSessionId(sessionId);
     if (!activeSid) return;
@@ -2194,6 +2103,7 @@
 
   activeCleanups.push(() => removeComposerQueuePanel());
 
+  /* @pi-chunk:secondary-ui:end */
   // Foundation composer layout, pill and resize belong to native React/static CSS.
 
   // ==========================================
@@ -2314,6 +2224,7 @@
   window.__PI_ENH_SYNC_COMPOSER_TOOL_BUTTONS__ = syncComposerToolButtons;
   syncComposerToolButtons();
 
+  /* @pi-chunk:secondary-ui:start */
   // ==========================================
   // 3.55.2 Codex Style Markdown Formatting & Smart Paste (输入框粘贴保持格式与 Markdown 渲染)
   // ==========================================
@@ -2756,6 +2667,7 @@
 
   activeCleanups.push(removeComposerMarkdownFormat);
 
+  /* @pi-chunk:secondary-ui:end */
   // ==========================================
   // 3.55.25 Composer Clean Placeholder (清空主输入框提示词与字体优化)
   // ==========================================
@@ -2784,7 +2696,6 @@
   const SVG_GOAL_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#goal"></use></svg>`;
   const SVG_PLAN_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#plan"></use></svg>`;
   const SVG_ATTACH_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>`;
-  const SVG_IMAGE_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`;
   const SVG_CHECK_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 
   function parseExtensionStatus(data, key) {
@@ -2994,6 +2905,7 @@
 
   window.__PI_ENH_GET_COMPOSER_GOAL_STATE__ = getComposerGoalState;
 
+  /* @pi-chunk:secondary-ui:start */
   function emitComposerAddMenuChange(open) {
     try {
       window.dispatchEvent(new CustomEvent("pi-enh-composer-add-menu-change", { detail: { open: Boolean(open) } }));
@@ -3140,6 +3052,7 @@
     emitComposerAddMenuChange(true);
   }
 
+  /* @pi-chunk:secondary-ui:end */
   async function requestSwitchComposerMode(targetMode, targetSessionId) {
     if (!["normal", "plan", "goal"].includes(targetMode)) return false;
     findComposerTextarea()?.focus();
@@ -3266,6 +3179,7 @@
     } catch (e) {}
   }
 
+  /* @pi-chunk:secondary-ui:start */
   // ==========================================
   // 3.55.3.1 原生底栏状态文本清洗（隐藏/人性化 composer-modes JSON，保留其他扩展状态）
   // ==========================================
@@ -4013,6 +3927,7 @@
     } catch (e) {}
   }
 
+  /* @pi-chunk:secondary-ui:end */
   function handleComposerModesResize() {
     if (!composerAddMenuEl) return;
     const currentWidth = window.innerWidth;
@@ -4253,718 +4168,32 @@
   window.__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__ = handleComposerGoalAction;
 
   // ==========================================
-  // 3.55.4 At-Mention Plugins & Workflow Directives (@ 提及聚焦插件与目标计划)
+  // 3.55.4 At-Mention Plugins & Workflow Directives (Native ChatInput 偏好同步桥)
   // ==========================================
-  const AT_MENTION_STYLE_ID = "pi-enh-at-mention-style";
-  let atMentionMenuEl = null;
-  let activeAtTextarea = null;
-  let currentAtMatch = null;
-  let currentFilteredAtItems = [];
-  let currentActiveAtIndex = 0;
-  let cachedExtraSessionSkills = [];
-  let lastFetchedSkillsSessionId = null;
-  let isAtMentionGlobalClickBound = false;
-
-  const BASE_AT_MENTION_ITEMS = [
-    // 🧩 插件与技能（重点展示 Chrome use 及其它核心高频插件）
-    {
-      id: "chrome-use",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "chrome-use",
-      badge: "推荐",
-      subtitle: "Chrome 自动化浏览器 · 真实网页操作/数据抓取/验证",
-      insertText: "@chrome-use ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>',
-      keywords: ["chrome-use", "chrome", "browser", "浏览器", "网页", "抓取", "爬虫", "自动化"],
-      priority: 100,
-    },
-    {
-      id: "subagent",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "subagent",
-      badge: "并行",
-      subtitle: "子代理协作 · 派发独立工作代理执行任务",
-      insertText: "@subagent ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"></rect><circle cx="12" cy="5" r="2"></circle><path d="M12 7v4"></path><line x1="8" y1="16" x2="8" y2="16"></line><line x1="16" y1="16" x2="16" y2="16"></line></svg>',
-      keywords: ["subagent", "agent", "子代理", "派发", "并行", "worker", "scout"],
-      priority: 95,
-    },
-    {
-      id: "web_search",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "web_search",
-      badge: "联网",
-      subtitle: "联网深度搜索 · 多源检索与事实查证",
-      insertText: "@web_search ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>',
-      keywords: ["web_search", "web", "search", "联网", "搜索", "查资料", "检索"],
-      priority: 90,
-    },
-    {
-      id: "playwright",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "playwright",
-      badge: "测试",
-      subtitle: "端到端自动化测试 · 网页回归与控制台核验",
-      insertText: "@playwright ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#f472b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>',
-      keywords: ["playwright", "e2e", "test", "测试", "截图", "无头浏览器"],
-      priority: 85,
-    },
-    {
-      id: "systematic-debugging",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "systematic-debugging",
-      badge: "排错",
-      subtitle: "系统化调试 · 根因定位与防猜测试验",
-      insertText: "@systematic-debugging ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="14" x="8" y="6" rx="4"></rect><path d="m19 7-3 2"></path><path d="m5 7 3 2"></path><path d="m19 19-3-2"></path><path d="m5 19 3-2"></path><path d="M20 13h-4"></path><path d="M4 13h4"></path><path d="m10 4 1 2"></path><path d="m14 4-1 2"></path></svg>',
-      keywords: ["systematic-debugging", "debug", "排错", "根因", "定位", "bug"],
-      priority: 80,
-    },
-    {
-      id: "synology-docker-ops",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "synology-docker-ops",
-      badge: "NAS",
-      subtitle: "群晖 10.0.0.2 NAS 容器与存储安全运维",
-      insertText: "@synology-docker-ops ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 13h-4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h4"></path><path d="M2 13h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H2"></path><path d="M20 21a8 8 0 0 0-16 0"></path><rect x="9" y="3" width="6" height="6" rx="1"></rect></svg>',
-      keywords: ["synology-docker-ops", "synology", "nas", "群晖", "docker", "容器"],
-      priority: 75,
-    },
-    {
-      id: "local-clash-proxy",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "local-clash-proxy",
-      badge: "网络",
-      subtitle: "局域网双轨代理 · 本地/群晖 Clash 路由分流",
-      insertText: "@local-clash-proxy ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>',
-      keywords: ["local-clash-proxy", "clash", "proxy", "代理", "局域网"],
-      priority: 70,
-    },
-    {
-      id: "haier-codex-remote",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "haier-codex-remote",
-      badge: "服务器",
-      subtitle: "海尔服务器共享 Codex 容器与环境直连",
-      insertText: "@haier-codex-remote ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#a3e635" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>',
-      keywords: ["haier-codex-remote", "haier", "海尔", "服务器", "远程", "codex"],
-      priority: 65,
-    },
-    {
-      id: "android-automate",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "android-automate",
-      badge: "移动端",
-      subtitle: "Android 自动化 · Redmi K80 等多设备控制",
-      insertText: "@android-automate ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>',
-      keywords: ["android-automate", "android", "手机", "k80", "miro", "安卓"],
-      priority: 60,
-    },
-    {
-      id: "llm-wiki",
-      category: "plugin",
-      categoryLabel: "🧩 插件与技能",
-      title: "llm-wiki",
-      badge: "知识库",
-      subtitle: "持久化 LLM Wiki 知识沉淀与双向链接回溯",
-      insertText: "@llm-wiki ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>',
-      keywords: ["llm-wiki", "wiki", "知识库", "笔记", "知识", "沉淀"],
-      priority: 55,
-    },
-
-    // 🎯 目标与计划工作流指令
-    {
-      id: "target-goal",
-      category: "workflow",
-      categoryLabel: "🎯 目标与计划",
-      title: "目标 (Goal)",
-      badge: "指令",
-      subtitle: "明确当前任务的核心目标与最终交付标准",
-      insertText: "@目标: ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></svg>',
-      keywords: ["目标", "goal", "target", "核心目标", "目的", "交付", "mb"],
-      priority: 50,
-    },
-    {
-      id: "workflow-plan",
-      category: "workflow",
-      categoryLabel: "🎯 目标与计划",
-      title: "计划 (Plan)",
-      badge: "指令",
-      subtitle: "制定分步推演计划、执行路径与依赖关系",
-      insertText: "@计划: ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1"></rect><path d="M9 14h6"></path><path d="M9 18h6"></path><path d="M9 10h2"></path></svg>',
-      keywords: ["计划", "plan", "steps", "步骤", "执行计划", "阶段", "jh"],
-      priority: 45,
-    },
-    {
-      id: "workflow-todo",
-      category: "workflow",
-      categoryLabel: "🎯 目标与计划",
-      title: "待办清单 (Todo)",
-      badge: "指令",
-      subtitle: "列出当前任务必须逐项完成的 Checklist",
-      insertText: "@待办: ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11 3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>',
-      keywords: ["待办", "todo", "list", "清单", "任务", "checklist", "db"],
-      priority: 40,
-    },
-    {
-      id: "workflow-constraint",
-      category: "workflow",
-      categoryLabel: "🎯 目标与计划",
-      title: "约束与红线 (Constraint)",
-      badge: "指令",
-      subtitle: "强调核心不变量、禁止事项与安全边界",
-      insertText: "@约束: ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>',
-      keywords: ["约束", "constraint", "禁止", "铁律", "边界", "安全", "ys"],
-      priority: 35,
-    },
-    {
-      id: "workflow-idea",
-      category: "workflow",
-      categoryLabel: "🎯 目标与计划",
-      title: "技术思路 (Idea)",
-      badge: "指令",
-      subtitle: "架构设想、技术选型与备选方案分析",
-      insertText: "@思路: ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#eab308" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"></path><path d="M10 22h4"></path><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"></path></svg>',
-      keywords: ["思路", "idea", "方案", "架构", "设计", "推演", "sl"],
-      priority: 30,
-    },
-    {
-      id: "workflow-acceptance",
-      category: "workflow",
-      categoryLabel: "🎯 目标与计划",
-      title: "验收标准 (Acceptance)",
-      badge: "指令",
-      subtitle: "设定自动化测试、视觉核验与零用户复测要求",
-      insertText: "@验收: ",
-      icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>',
-      keywords: ["验收", "acceptance", "验证", "测试", "证据", "标准", "ys"],
-      priority: 25,
-    },
-  ];
-
-  function ensureAtMentionStyles() {
-    let style = document.getElementById(AT_MENTION_STYLE_ID);
-    if (!style) {
-      style = document.createElement("style");
-      style.id = AT_MENTION_STYLE_ID;
-      document.head.appendChild(style);
-    }
-    style.textContent = `
-      /* @ 提及增强插件样式 */
-      .pi-enh-at-mention-active .pi-enh-cursor-composer div[style*="max-height: min(48vh"],
-      .pi-enh-at-mention-active .pi-enh-cursor-composer div[style*="max-height:min(48vh"],
-      .pi-enh-at-mention-active div[style*="max-height: min(48vh"][style*="z-index: 120"] {
-        display: none !important;
-      }
-
-      .pi-enh-at-mention-menu {
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: calc(100% + 8px);
-        z-index: 130;
-        background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.16);
-        overflow: hidden;
-        box-sizing: border-box;
-        display: flex;
-        flex-direction: column;
-        max-height: min(48vh, 420px);
-        user-select: none;
-      }
-
-      .pi-enh-at-mention-menu .pi-enh-at-items-scroll::-webkit-scrollbar {
-        width: 5px;
-      }
-      .pi-enh-at-mention-menu .pi-enh-at-items-scroll::-webkit-scrollbar-thumb {
-        background: var(--border);
-        border-radius: 3px;
-      }
-
-      .pi-enh-at-item {
-        width: 100%;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 7px 10px;
-        border: none;
-        border-radius: 8px;
-        background: transparent;
-        color: var(--text);
-        cursor: pointer;
-        text-align: left;
-        box-sizing: border-box;
-        transition: background 0.1s, border-color 0.1s;
-        outline: none;
-      }
-      .pi-enh-at-item:hover,
-      .pi-enh-at-item.is-active {
-        background: var(--bg-selected) !important;
-      }
-      .pi-enh-at-item:focus {
-        outline: none;
-      }
-    `;
-  }
-
-  function removeAtMentionStyles() {
-    const style = document.getElementById(AT_MENTION_STYLE_ID);
-    if (style) {
-      try { style.remove(); } catch (e) {}
-    }
-    if (document.documentElement) {
-      document.documentElement.classList.remove("pi-enh-at-mention-active");
-    }
-  }
-
-  async function fetchExtraSessionSkills(sessionId) {
-    if (!sessionId || sessionId === lastFetchedSkillsSessionId) return;
-    lastFetchedSkillsSessionId = sessionId;
-    try {
-      const res = await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "get_commands" }),
-      });
-      if (!res.ok) return;
-      const data = await res.json().catch(() => null);
-      const commands = data?.data?.commands || [];
-      const skillCmds = commands.filter((c) => c?.source === "skill" && c?.name);
-      const existingIds = new Set(BASE_AT_MENTION_ITEMS.map((x) => x.id));
-      const extra = [];
-      for (const cmd of skillCmds) {
-        const rawName = cmd.name.replace(/^skill:/, "");
-        if (existingIds.has(rawName)) continue;
-        extra.push({
-          id: rawName,
-          category: "plugin",
-          categoryLabel: "🧩 插件与技能",
-          title: rawName,
-          badge: "技能",
-          subtitle: cmd.description || `系统技能 ${rawName}`,
-          insertText: `@${rawName} `,
-          icon: "⚡",
-          keywords: [rawName, "skill", "技能"],
-          priority: 20,
-        });
-      }
-      cachedExtraSessionSkills = extra;
-      if (atMentionMenuEl && atMentionMenuEl.isConnected && activeAtTextarea && currentAtMatch) {
-        renderAtMentionMenu(activeAtTextarea, currentAtMatch);
-      }
-    } catch (e) {}
-  }
-
-  function getAtMentionCandidates(query) {
-    const q = (query || "").trim().toLowerCase();
-    const all = [...BASE_AT_MENTION_ITEMS, ...(cachedExtraSessionSkills || [])];
-    if (!q) {
-      return all.sort((a, b) => (b.priority || 0) - (a.priority || 0));
-    }
-
-    const scored = [];
-    for (const item of all) {
-      let score = 0;
-      const id = (item.id || "").toLowerCase();
-      const title = (item.title || "").toLowerCase();
-      const sub = (item.subtitle || "").toLowerCase();
-      const keys = item.keywords || [];
-
-      if (id === q || title === q) score += 100;
-      else if (id.startsWith(q) || title.startsWith(q)) score += 80;
-      else if (keys.some((k) => k.toLowerCase() === q)) score += 75;
-      else if (keys.some((k) => k.toLowerCase().startsWith(q))) score += 60;
-      else if (id.includes(q) || title.includes(q)) score += 50;
-      else if (sub.includes(q)) score += 30;
-      else if (keys.some((k) => k.toLowerCase().includes(q))) score += 20;
-
-      if (score > 0) {
-        scored.push({ item, score: score + (item.priority || 0) * 0.1 });
-      }
-    }
-
-    scored.sort((a, b) => b.score - a.score);
-    return scored.map((s) => s.item);
-  }
-
-  function extractAtMentionMatch(textarea) {
-    if (!textarea) return null;
-    const text = textarea.value || "";
-    if (text.indexOf("@") === -1) return null;
-    const cursor = typeof textarea.selectionStart === "number" ? textarea.selectionStart : text.length;
-    const textBefore = text.slice(0, cursor);
-    if (textBefore.indexOf("@") === -1) return null;
-    const match = /(?:^|\s)@([^\s]*)$/.exec(textBefore);
-    if (!match) return null;
-    const query = match[1] || "";
-    const atStart = textBefore.length - query.length - 1;
-    return {
-      start: atStart,
-      query,
-      cursor,
-    };
-  }
-
-  function applyAtMentionCompletion(item) {
-    if (!item || !activeAtTextarea || !currentAtMatch) {
-      closeAtMentionMenu();
-      return;
-    }
-    const textarea = activeAtTextarea;
-    const val = textarea.value || "";
-    const atStart = currentAtMatch.start;
-    const cursor = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
-    const before = val.slice(0, atStart);
-    const after = val.slice(cursor);
-
-    const insertText = item.insertText;
-    const newVal = before + insertText + after;
-    const newCursor = before.length + insertText.length;
-
-    if (typeof setComposerTextareaValue === "function") {
-      setComposerTextareaValue(textarea, newVal, { focus: true });
-    } else {
-      const proto = window.HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : null;
-      const nativeSetter = proto ? Object.getOwnPropertyDescriptor(proto, "value")?.set : null;
-      if (nativeSetter) {
-        nativeSetter.call(textarea, newVal);
-      } else {
-        textarea.value = newVal;
-      }
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-
-    if (typeof syncComposerMarkdownFormat === "function") {
-      try { syncComposerMarkdownFormat(); } catch (e) {}
-    }
-
-    closeAtMentionMenu();
-
-    requestAnimationFrame(() => {
-      try {
-        textarea.focus();
-        textarea.setSelectionRange(newCursor, newCursor);
-      } catch (e) {}
-    });
-  }
-
-  function getActiveAtMentionMenu(textarea) {
-    if (!isPluginEnabled("at-mention-plugins") || activeAtTextarea !== textarea || !atMentionMenuEl?.isConnected) return null;
-    return { count: currentFilteredAtItems?.length || 0 };
-  }
-
-  function moveActiveAtMentionItem(delta) {
-    const count = currentFilteredAtItems?.length || 0;
-    if (!atMentionMenuEl?.isConnected || count === 0) return;
-    currentActiveAtIndex = (currentActiveAtIndex + delta + count) % count;
-    updateAtMentionActiveItem();
-  }
-
-  function applyActiveAtMentionItem() {
-    if (!atMentionMenuEl?.isConnected) return false;
-    const targetItem = currentFilteredAtItems?.[currentActiveAtIndex];
-    if (!targetItem) return false;
-    applyAtMentionCompletion(targetItem);
-    return true;
-  }
-
-  function renderAtMentionMenu(textarea, match) {
-    if (!isPluginEnabled("at-mention-plugins")) {
-      closeAtMentionMenu();
-      return;
-    }
-
-    const items = getAtMentionCandidates(match.query);
-    currentFilteredAtItems = items;
-    if (currentActiveAtIndex >= items.length) {
-      currentActiveAtIndex = 0;
-    }
-
-    const container = textarea.closest(".pi-enh-cursor-contents")
-      || textarea.closest("[data-pi-native-composer-host] > div")
-      || textarea.parentElement;
-    if (!container) return;
-
-    if (!atMentionMenuEl) {
-      atMentionMenuEl = document.createElement("div");
-      atMentionMenuEl.className = "pi-enh-at-mention-menu";
-      atMentionMenuEl.setAttribute("data-pi-at-menu", "true");
-      atMentionMenuEl.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-      });
-    }
-
-    const matchCountText = items.length === 1 ? "1 个匹配项" : `${items.length} 个匹配项`;
-    let html = `
-      <div style="padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-dim); flex-shrink: 0; background: var(--bg);">
-        <span style="font-weight: 500; display: flex; align-items: center; gap: 5px;">
-          <span>@ 插件功能与指令</span>
-          <span style="opacity: 0.6;">·</span>
-          <span>${matchCountText}</span>
-        </span>
-        <span style="font-family: var(--font-mono); font-size: 10px; opacity: 0.85;">Tab / Enter · ↑↓ 选择 · Esc</span>
-      </div>
-      <div class="pi-enh-at-items-scroll" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px;">
-    `;
-
-    if (items.length === 0) {
-      html += `
-        <div style="padding: 16px 12px; font-size: 12px; color: var(--text-dim); text-align: center;">
-          未找到匹配的插件功能或指令
-        </div>
-      `;
-    } else {
-      let lastCategory = null;
-      items.forEach((item, index) => {
-        if (!match.query && item.categoryLabel && item.categoryLabel !== lastCategory) {
-          lastCategory = item.categoryLabel;
-          html += `
-            <div style="padding: 6px 8px 3px; font-size: 10px; font-weight: 600; text-transform: uppercase; color: var(--text-dim); letter-spacing: 0.03em;">
-              ${item.categoryLabel}
-            </div>
-          `;
-        }
-
-        const active = index === currentActiveAtIndex;
-        const bg = active ? "var(--bg-selected)" : "transparent";
-        const badgeHtml = item.badge ? `<span style="display: inline-block; font-size: 9.5px; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); font-weight: 500; margin-left: 6px; vertical-align: middle;">${item.badge}</span>` : "";
-
-        html += `
-          <button
-            type="button"
-            class="pi-enh-at-item ${active ? 'is-active' : ''}"
-            data-index="${index}"
-            style="
-              width: 100%;
-              display: flex;
-              align-items: center;
-              justify-content: space-between;
-              gap: 8px;
-              padding: 7px 10px;
-              border: none;
-              border-radius: 8px;
-              background: ${bg};
-              color: var(--text);
-              cursor: pointer;
-              text-align: left;
-              box-sizing: border-box;
-              transition: background 0.1s;
-              outline: none;
-            "
-          >
-            <div style="display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 auto;">
-              <span style="font-size: 16px; flex-shrink: 0; line-height: 1; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: var(--bg-panel); border: 1px solid var(--border);">${item.icon || '⚡'}</span>
-              <div style="min-width: 0; flex: 1 1 auto;">
-                <div style="display: flex; align-items: center; line-height: 1.2;">
-                  <span style="font-size: 13px; font-weight: 600; font-family: var(--font-mono); color: var(--text);">${item.title}</span>
-                  ${badgeHtml}
-                </div>
-                <div style="font-size: 11px; color: var(--text-dim); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                  ${item.subtitle || ''}
-                </div>
-              </div>
-            </div>
-            <div style="flex-shrink: 0; font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); background: var(--bg-panel); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border);">
-              ${item.insertText.trim()}
-            </div>
-          </button>
-        `;
-      });
-    }
-
-    html += `</div>`;
-    atMentionMenuEl.innerHTML = html;
-
-    const btnNodes = atMentionMenuEl.querySelectorAll("button.pi-enh-at-item");
-    btnNodes.forEach((btn) => {
-      const idx = Number(btn.getAttribute("data-index"));
-      btn.addEventListener("mouseenter", () => {
-        currentActiveAtIndex = idx;
-        updateAtMentionActiveItem();
-      });
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        applyAtMentionCompletion(items[idx]);
-      });
-    });
-
-    if (!atMentionMenuEl.parentElement || atMentionMenuEl.parentElement !== container) {
-      container.appendChild(atMentionMenuEl);
-    }
-
-    updateAtMentionActiveItem();
-  }
-
-  function updateAtMentionActiveItem() {
-    if (!atMentionMenuEl) return;
-    const btnNodes = atMentionMenuEl.querySelectorAll("button.pi-enh-at-item");
-    btnNodes.forEach((btn, idx) => {
-      const active = idx === currentActiveAtIndex;
-      btn.style.background = active ? "var(--bg-selected)" : "transparent";
-      if (active) {
-        btn.classList.add("is-active");
-        try {
-          btn.scrollIntoView({ block: "nearest", inline: "nearest" });
-        } catch (e) {}
-      } else {
-        btn.classList.remove("is-active");
-      }
-    });
-  }
-
-  function closeAtMentionMenu() {
-    if (atMentionMenuEl) {
-      try { atMentionMenuEl.remove(); } catch (e) {}
-      atMentionMenuEl = null;
-    }
-    currentAtMatch = null;
-    currentFilteredAtItems = [];
-    currentActiveAtIndex = 0;
-  }
-
-  function checkAndHandleTextareaInput(textarea) {
-    // The native ChatInput has its own React-owned menu, selection, and key
-    // lifecycle. Keep this enhancer available to older pages without binding
-    // a second set of listeners or rendering a second menu in that host.
-    if (textarea?.closest?.("[data-pi-native-composer-host]")) {
-      if (activeAtTextarea === textarea) closeAtMentionMenu();
-      return;
-    }
-    if (!isPluginEnabled("at-mention-plugins")) {
-      closeAtMentionMenu();
-      return;
-    }
-    activeAtTextarea = textarea;
-    const match = extractAtMentionMatch(textarea);
-    if (!match) {
-      if (currentAtMatch || atMentionMenuEl) {
-        closeAtMentionMenu();
-      }
-      return;
-    }
-    currentAtMatch = match;
-    renderAtMentionMenu(textarea, match);
-
-    const sid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    if (sid) {
-      fetchExtraSessionSkills(sid);
-    }
-  }
-
-  function bindAtMentionToTextarea(textarea) {
-    if (textarea?.closest?.("[data-pi-native-composer-host]")) return;
-    if (!textarea || textarea.__piAtMentionBound) return;
-    textarea.__piAtMentionBound = true;
-
-    textarea.addEventListener("input", () => {
-      checkAndHandleTextareaInput(textarea);
-    });
-
-    textarea.addEventListener("click", () => {
-      checkAndHandleTextareaInput(textarea);
-    });
-
-    textarea.addEventListener("keyup", (e) => {
-      if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
-        checkAndHandleTextareaInput(textarea);
-      }
-    });
-
-    textarea.addEventListener("blur", () => {
-      setTimeout(() => {
-        if (atMentionMenuEl && !atMentionMenuEl.contains(document.activeElement)) {
-          closeAtMentionMenu();
-        }
-      }, 200);
-    });
-
-  }
+  // Native ChatInput & lib/at-mention-plugins.ts own @-mention menu rendering,
+  // skill fetching, keyboard navigation and completion insertion.
+  function closeAtMentionMenu() {}
+  function getActiveAtMentionMenu() { return null; }
+  function moveActiveAtMentionItem() {}
+  function applyActiveAtMentionItem() { return false; }
 
   function syncAtMentionPluginsFeature() {
-    const enabled = isPluginEnabled("at-mention-plugins");
-    window.__PI_ENH_DISABLE_NATIVE_AT_FILES__ = Boolean(enabled);
-
-    if (document.querySelector("[data-pi-native-composer-host]")) {
-      closeAtMentionMenu();
-      removeAtMentionStyles();
-      return;
-    }
-
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-at-mention-active", Boolean(enabled));
-    }
-
-    if (!enabled) {
-      closeAtMentionMenu();
-      removeAtMentionStyles();
-      return;
-    }
-
-    ensureAtMentionStyles();
-
-    if (!isAtMentionGlobalClickBound) {
-      isAtMentionGlobalClickBound = true;
-      document.addEventListener("click", (e) => {
-        if (atMentionMenuEl && !atMentionMenuEl.contains(e.target)) {
-          const ta = activeAtTextarea;
-          if (!ta || !ta.contains(e.target)) {
-            closeAtMentionMenu();
-          }
-        }
-      });
-    }
-
-    const textareas = document.querySelectorAll("textarea.chat-input-textarea, textarea");
-    textareas.forEach((ta) => bindAtMentionToTextarea(ta));
+    window.__PI_ENH_DISABLE_NATIVE_AT_FILES__ = Boolean(isPluginEnabled("at-mention-plugins"));
   }
 
   function syncAtMentionPluginsPluginState(enabled) {
     window.__PI_ENH_DISABLE_NATIVE_AT_FILES__ = Boolean(enabled);
-    if (!enabled) {
-      closeAtMentionMenu();
-      removeAtMentionStyles();
-    } else {
-      syncAtMentionPluginsFeature();
-    }
     window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
   }
 
   addManagedListener(window, "pi-native-composer-preferences-change", syncAtMentionPluginsFeature);
-
   window.__PI_ENH_SYNC_AT_MENTIONS__ = syncAtMentionPluginsFeature;
   window.__PI_ENH_GET_ACTIVE_AT_MENTION_MENU__ = getActiveAtMentionMenu;
   window.__PI_ENH_MOVE_ACTIVE_AT_MENTION__ = moveActiveAtMentionItem;
   window.__PI_ENH_APPLY_ACTIVE_AT_MENTION__ = applyActiveAtMentionItem;
-  window.__PI_ENH_GET_AT_MENTION_CANDIDATES__ = getAtMentionCandidates;
-  window.__PI_ENH_APPLY_AT_MENTION__ = applyAtMentionCompletion;
   window.__PI_ENH_CLOSE_AT_MENTION_MENU__ = closeAtMentionMenu;
-  window.__PI_ENH_EXTRACT_AT_MATCH__ = extractAtMentionMatch;
 
+  /* @pi-chunk:secondary-ui:start */
   // ==========================================
   // 3.56 Image Preview (历史消息单击预览，其余图片双击预览)
   // ==========================================
@@ -5246,7 +4475,7 @@
 
   // Native AppShell owns file-panel state and authorizes all openings.
   // Existing Android-back integration only needs these close/read adapters.
-  function isFilePanelOpen() { return window.__PI_WEB_NATIVE_PANELS__?.isOpen() === true; }
+  /* @pi-chunk:secondary-ui:end */
   function closeFilePanel() { return window.__PI_WEB_NATIVE_PANELS__?.close() ?? false; }
 
   // ==========================================
@@ -5383,34 +4612,9 @@
   function getSessionSidebarElement() {
     return document.getElementById("session-sidebar") || document.querySelector(".sidebar-container");
   }
-  function getSidebarBackdropElement() { return document.querySelector(".sidebar-overlay-backdrop"); }
   function isMobileDrawerMode() { return window.innerWidth <= 640; }
   function isSessionSidebarOpen() { return window.__PI_WEB_NATIVE_PANELS__?.isSidebarOpen() === true; }
   function closeSessionSidebar() { return window.__PI_WEB_NATIVE_PANELS__?.closeSidebar() ?? false; }
-  function getSidebarToggleButton() {
-    if (typeof document === "undefined") return null;
-    const exactBtn = document.querySelector(
-      'button[aria-label="显示侧边栏"], button[title="显示侧边栏"], button[aria-label="隐藏侧边栏"], button[title="隐藏侧边栏"], ' +
-      'button[aria-label="Show sidebar"], button[title="Show sidebar"], button[aria-label="Hide sidebar"], button[title="Hide sidebar"]'
-    );
-    if (exactBtn) return exactBtn;
-
-    const fuzzyBtn = document.querySelector('button[aria-label*="侧边栏"], button[title*="侧边栏"], button[aria-label*="sidebar" i], button[title*="sidebar" i]');
-    if (fuzzyBtn) return fuzzyBtn;
-
-    const allButtons = document.querySelectorAll("button");
-    for (const btn of allButtons) {
-      const lines = btn.querySelectorAll ? btn.querySelectorAll("line") : [];
-      if (lines.length === 3) return btn;
-    }
-
-    const topBar = document.querySelector("header, [class*='header'], [style*='padding-top']");
-    if (topBar) {
-      const firstBtn = topBar.querySelector("button");
-      if (firstBtn) return firstBtn;
-    }
-    return null;
-  }
 
 
   // ==========================================
@@ -5666,6 +4870,7 @@
   // ==========================================
   // 会话列表批量管理与删除 (Session Batch Actions)
   // ==========================================
+  /* @pi-chunk:secondary-ui:start */
   isSessionBatchMode = false;
   selectedSessionBatchIds = selectedSessionBatchIds || new Set();
   const batchRangeState = { anchorId: null, snapshot: new Set(), targetChecked: null };
@@ -5718,25 +4923,6 @@
       cachedGroupsLength = 0;
     }
     return result;
-  }
-
-  function getSessionTitleForBatch(sessionId) {
-    if (!sessionId) return "";
-    const row = getSessionRowById(sessionId);
-    if (row) {
-      const title = extractSessionTitleFromRow(row, sessionId);
-      if (title && title !== sessionId) return title;
-    }
-    if (Array.isArray(latestKnownSessionGroups)) {
-      const group = latestKnownSessionGroups.find((g) => g?.root?.id === sessionId);
-      if (group?.root) {
-        const name = group.root.name || group.root.title;
-        if (name) return name;
-        const firstMsg = group.root.firstMessage;
-        if (firstMsg) return firstMsg.slice(0, 36);
-      }
-    }
-    return sessionId.slice(0, 14) + "...";
   }
 
   // Batch data stays in the established owner. React owns every visible control.
@@ -6369,6 +5555,8 @@
   }
   void resumeBatchDeleteJobs();
 
+  /* @pi-chunk:secondary-ui:end */
+  /* @pi-chunk:secondary-ui:start */
   function latestAssistantAwaitsUserReply() {
     const assistants = Array.from(document.querySelectorAll('div[data-message-role="assistant"]'));
     if (assistants.length === 0) return false;
@@ -6389,54 +5577,6 @@
   const QUICK_REPLY_ORIGINAL_TEXT_ATTR = "data-pi-enh-original-text";
   const QUICK_REPLY_ORIGINAL_TITLE_ATTR = "data-pi-enh-original-title";
   const QUICK_REPLY_ORIGINAL_ARIA_ATTR = "data-pi-enh-original-aria";
-
-  const SYSTEM_RESERVED_WORDS = /^(?:后续消息|引导|发送|排队|停止|取消|确定|确认|继续|重试|撤回|删除|编辑|复制|查看|设置|提交|yes|no|ok|cancel|send|steer|follow-?up|stop|retry|continue|报错|错误|代码|如下|链接|命令|日志|信息|详情|结果|内容|参数)$/i;
-
-  function extractEphemeralQuickReply(assistantElement) {
-    if (!assistantElement) return null;
-    let target = assistantElement;
-    if (typeof assistantElement.cloneNode === "function") {
-      const clone = assistantElement.cloneNode(true);
-      if (clone && typeof clone.querySelectorAll === "function") {
-        for (const el of clone.querySelectorAll("pre, code, .pi-enh-tool-card, [data-pi-enh-tool-card], blockquote, [data-pi-enh-annotation-badge]")) {
-          if (typeof el.remove === "function") el.remove();
-        }
-        target = clone;
-      }
-    }
-    const text = String(target.textContent || "").trim();
-    if (!text) return null;
-
-    const patterns = [
-      /回复(?:我)?(?:一声|一句|一个|下)?(?:“|「|『|")([^"”」』\n\r]{1,24})(?:”|」|』|")/g,
-      /请(?:您)?回复(?:我)?(?:“|「|『|")([^"”」』\n\r]{1,24})(?:”|」|』|")/g,
-      /可(?:以)?回复(?:我)?(?:“|「|『|")([^"”」』\n\r]{1,24})(?:”|」|』|")/g,
-      /(?:请|可|若想|如需)(?:输入|发送)(?:“|「|『|")([^"”」』\n\r]{1,24})(?:”|」|』|")/g,
-      /(?:回复|发送|输入)【([^】\n\r]{1,24})】/g,
-      /【(?:回复|发送|输入)([^】\n\r]{1,24})】/g,
-      /(?:please\s+)?reply\s+(?:with\s+)?["\x27]([^"\x27\n\r]{1,24})["\x27]/gi,
-    ];
-
-    let candidates = [];
-    for (const pattern of patterns) {
-      pattern.lastIndex = 0;
-      let match;
-      while ((match = pattern.exec(text)) !== null) {
-        let val = String(match[1] || "").trim();
-        val = val.replace(/^[，。！？、：；,\.!?:;]+|[，。！？、：；,\.!?:;]+$/g, "").trim();
-        if (val && val.length >= 1 && val.length <= 20) {
-          if (!SYSTEM_RESERVED_WORDS.test(val)) {
-            const after = text.slice(match.index + match[0].length, match.index + match[0].length + 4);
-            if (!/^[后时之比如]/.test(after)) {
-              candidates.push({ text: val, index: match.index });
-            }
-          }
-        }
-      }
-      if (candidates.length > 0) break;
-    }
-    return candidates.length ? candidates[candidates.length - 1].text : null;
-  }
 
   function isNativeSendButton(button) {
     if (!button) return false;
@@ -6719,6 +5859,7 @@
     }
     closeQuickActionMenu();
   });
+  /* @pi-chunk:secondary-ui:end */
 
   // ==========================================
   // 新建会话光标自动聚焦输入框

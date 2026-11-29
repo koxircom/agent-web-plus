@@ -43,6 +43,7 @@ import {
   DEBUG_STATUS_KEYS,
   DEBUG_STREAM_ERROR_KEYS,
   DEBUG_STREAM_STATE_KEYS,
+  DEBUG_TELEMETRY_SOURCE_KEYS,
   DEBUG_TICK_MS,
   EMPTY_DEBUG_SAMPLES,
   EMPTY_DEBUG_SERVER_READING,
@@ -66,6 +67,8 @@ import {
   formatDebugDuration,
   formatDebugSeconds,
   formatSecondsCountdown,
+  formatShortDebugDuration,
+  formatTelemetryMs,
   freshnessTone,
   groupDebugSessions,
   holderGroupLabel,
@@ -82,6 +85,10 @@ import {
   sparkHeight,
   sparkStats,
   streamFreshness,
+  telemetryCleanupTone,
+  telemetryEventLoopTone,
+  telemetryMemoryTone,
+  telemetrySummaryTone,
   thisPageFirst,
   translateDebugCode,
   type DebugIssue,
@@ -338,6 +345,7 @@ export function DebugPanelView({ page, server, samples = EMPTY_DEBUG_SAMPLES, se
             <PageColumn page={page} samples={samples} reply={reply} ctx={ctx} />
             <div className="debug-col debug-col-server">
               <ServerHead reply={reply} ctx={ctx} />
+              <ServerTelemetry reply={reply} ctx={ctx} />
               <PageList reply={reply} ctx={ctx} />
             </div>
             <div className="debug-col debug-col-sessions">
@@ -981,6 +989,126 @@ function ServerHead({ reply, ctx }: { reply: DebugSnapshotResponse | null; ctx: 
  * server's total in the head. This page first, on the current row's tint. What a page is lives
  * here once rather than in every badge of every session it holds.
  */
+/**
+ * Process-level runtime telemetry from `server.telemetry`: event-loop latency percentiles and
+ * jank counter, RSS/heap memory usage, and bounded temporary-storage cleanup status. Highlights
+ * warning/error states when jank or high memory is observed.
+ */
+function ServerTelemetry({ reply, ctx }: { reply: DebugSnapshotResponse | null; ctx: Ctx }) {
+  const telemetry = reply?.server.telemetry;
+  if (!telemetry || !ctx.clock) return null;
+  const { t, clock } = ctx;
+  const { eventLoop, memory, storageCleanup } = telemetry;
+  const elTone = telemetryEventLoopTone(eventLoop);
+  const memTone = telemetryMemoryTone(memory);
+  const cleanupTone = telemetryCleanupTone(storageCleanup);
+  const summaryTone = telemetrySummaryTone(telemetry);
+  const hasAlert = summaryTone === "warning" || summaryTone === "error";
+  const statusKey = summaryTone === "error"
+    ? "debug.telemetry.status.error"
+    : summaryTone === "warning"
+      ? "debug.telemetry.status.warning"
+      : summaryTone === "ok"
+        ? "debug.telemetry.status.ok"
+        : "debug.telemetry.status.inactive";
+  const sampledTitle = t("debug.telemetry.sampledAgo", { time: formatAgo(clock.age(telemetry.sampledAt), t) });
+
+  const latencyText = t("debug.telemetry.latencyCompact", {
+    p50: formatTelemetryMs(eventLoop.p50Ms, t),
+    p95: formatTelemetryMs(eventLoop.p95Ms, t),
+    max: formatTelemetryMs(eventLoop.maxMs, t),
+  });
+  const jankText = eventLoop.jankCount > 0
+    ? t("debug.telemetry.jankCount", { count: eventLoop.jankCount })
+    : t("debug.telemetry.jankNone");
+  const elTitle = join([
+    translateDebugCode(eventLoop.source, DEBUG_TELEMETRY_SOURCE_KEYS, t),
+    t("debug.telemetry.samples", { count: eventLoop.sampleCount }),
+    t("debug.telemetry.jankThreshold", { threshold: formatTelemetryMs(eventLoop.jankThresholdMs, t) }),
+    eventLoop.lastJankAt !== null && eventLoop.lastJankMs !== null && t("debug.telemetry.jankLast", {
+      duration: formatTelemetryMs(eventLoop.lastJankMs, t),
+      time: formatAgo(clock.age(eventLoop.lastJankAt), t),
+    }),
+  ]);
+
+  const memoryText = t("debug.telemetry.memoryCompact", {
+    rss: formatBytes(memory.rssBytes),
+    heapUsed: formatBytes(memory.heapUsedBytes),
+    heapTotal: formatBytes(memory.heapTotalBytes),
+  });
+  const memTitle = t("debug.telemetry.memoryExternal", {
+    external: formatBytes(memory.externalBytes),
+    arrayBuffers: formatBytes(memory.arrayBuffersBytes),
+  });
+  const heapFraction = barFraction(memory.heapUsedBytes, memory.heapTotalBytes) ?? 0;
+
+  const cleanupText = !storageCleanup.enabled
+    ? t("debug.telemetry.cleanupDisabled")
+    : storageCleanup.runs === 0
+      ? t("debug.telemetry.cleanupPending", { ttl: formatShortDebugDuration(storageCleanup.ttlMs, t) })
+      : t("debug.telemetry.cleanupRuns", {
+          runs: storageCleanup.runs,
+          removed: storageCleanup.totalRemovedEntries,
+          reclaimed: formatBytes(storageCleanup.totalReclaimedBytes),
+        });
+  const cleanupTitle = join([
+    storageCleanup.lastRunAt !== null && t("debug.telemetry.cleanupLastRun", {
+      time: formatAgo(clock.age(storageCleanup.lastRunAt), t),
+      scanned: storageCleanup.lastScannedEntries,
+      protected: storageCleanup.lastSkippedProtected,
+    }),
+    storageCleanup.lastDurationMs !== null && formatDebugDuration(storageCleanup.lastDurationMs, t),
+    storageCleanup.lastError && t("debug.telemetry.cleanupError"),
+  ]);
+
+  return (
+    <div className={`debug-telemetry${hasAlert ? ` is-alert is-${summaryTone}` : ""}`} data-debug-telemetry="true">
+      <div className="debug-telemetry-head" title={sampledTitle}>
+        <span className="debug-telemetry-title">{t("debug.telemetry.title")}</span>
+        <span className={`debug-telemetry-state is-${summaryTone}`}>
+          {hasAlert
+            ? <Glyph kind={summaryTone === "error" ? "error" : "warning"} size={11} />
+            : <Dot tone={summaryTone} ring={summaryTone === "dim"} />}
+          <span>{t(statusKey)}</span>
+        </span>
+      </div>
+      <div className="debug-telemetry-rows">
+        <div
+          className={`debug-telemetry-row${elTone === "warning" || elTone === "error" ? ` is-alert is-${elTone}` : ""}`}
+          title={elTitle}
+        >
+          <span className="debug-telemetry-label">{t("debug.telemetry.eventLoop")}</span>
+          <span className="debug-telemetry-metrics">
+            <span className={`debug-telemetry-val${elTone === "warning" || elTone === "error" ? ` is-${elTone}` : ""}`}>{latencyText}</span>
+            <Chip tone={eventLoop.jankCount > 0 ? (elTone === "error" ? "error" : "warning") : "dim"}>{jankText}</Chip>
+          </span>
+        </div>
+        <div
+          className={`debug-telemetry-row${memTone === "warning" || memTone === "error" ? ` is-alert is-${memTone}` : ""}`}
+          title={memTitle}
+        >
+          <span className="debug-telemetry-label">{t("debug.telemetry.memory")}</span>
+          <span className="debug-telemetry-metrics">
+            <span className={`debug-telemetry-val${memTone === "warning" || memTone === "error" ? ` is-${memTone}` : ""}`}>{memoryText}</span>
+            <Bar fraction={heapFraction} tone={memTone === "ok" ? "dim" : memTone} width={48} height={4} title={memTitle} />
+            {(memTone === "warning" || memTone === "error") && <Chip tone={memTone}>{t("debug.telemetry.memoryHigh")}</Chip>}
+          </span>
+        </div>
+        <div
+          className={`debug-telemetry-row${cleanupTone === "warning" ? " is-alert is-warning" : ""}`}
+          title={cleanupTitle || undefined}
+        >
+          <span className="debug-telemetry-label">{t("debug.telemetry.cleanup")}</span>
+          <span className="debug-telemetry-metrics">
+            <span className={`debug-telemetry-val${cleanupTone === "warning" ? " is-warning" : ""}`}>{cleanupText}</span>
+            {storageCleanup.lastError && <Chip tone="warning">{t("debug.telemetry.cleanupError")}</Chip>}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function PageList({ reply, ctx }: { reply: DebugSnapshotResponse | null; ctx: Ctx }) {
   const { t, myHolder } = ctx;
   if (!reply) return null;
@@ -1777,6 +1905,84 @@ const DEBUG_PANEL_CSS = `
     flex-shrink: 0;
   }
 
+  /* Runtime telemetry card inside the server column. */
+  .debug-telemetry {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--bg-panel);
+  }
+  .debug-telemetry.is-alert {
+    border-color: color-mix(in srgb, currentColor 45%, var(--border));
+    background: color-mix(in srgb, currentColor 6%, var(--bg-panel));
+  }
+  .debug-telemetry-head {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .debug-telemetry-title {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .debug-telemetry-state {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+  }
+  .debug-telemetry-rows {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .debug-telemetry-row {
+    display: grid;
+    min-width: 0;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: baseline;
+    gap: 3px 8px;
+  }
+  .debug-telemetry-row.is-alert {
+    padding-left: 6px;
+    border-left: 2px solid currentColor;
+  }
+  .debug-telemetry-label {
+    color: var(--text-dim);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .debug-telemetry-metrics {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 6px;
+  }
+  .debug-telemetry-val {
+    min-width: 0;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .debug-panel .debug-telemetry-val.is-warning {
+    color: var(--dbg-warn);
+  }
+  .debug-panel .debug-telemetry-val.is-error {
+    color: var(--dbg-err);
+  }
+
   /* The connected pages: marks, browser and system, address, page, its stream count. */
   .debug-pages {
     display: flex;
@@ -2271,6 +2477,9 @@ const DEBUG_PANEL_CSS = `
     }
     .debug-server-head .debug-section-title {
       flex-basis: 100%;
+    }
+    .debug-telemetry-row {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 `;

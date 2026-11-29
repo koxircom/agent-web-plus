@@ -134,7 +134,7 @@ function harness({ idb = new FakeIndexedDB(), memory = new Map(), ids = ["a", "b
     showToast: text => notices.push(text), sessionDeleteIcon: {},
     notifyNativeSessionBatchState() {}, markSessionAsDeleted() {}, restoreSessionDeleteState() {},
     markSessionDeleteConfirmed() {}, cleanupDeletedSessionEverywhere(id) { cleaned.push(id); },
-    cleanupSessionUploadedFiles: async () => {}, requestSessionListRefresh() {}, setSessionBatchMode() {},
+    cleanupSessionUploadedFiles: async () => {}, requestSessionListRefresh() {}, resetBatchRangeState() {}, setSessionBatchMode() {},
     getCurrentSessionId() { return null; },
   };
   vm.createContext(context); vm.runInContext(source, context);

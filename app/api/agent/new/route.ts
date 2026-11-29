@@ -3,10 +3,11 @@ import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { existsSync } from "fs";
+import { existsSync, mkdirSync, writeFileSync } from "fs";
+import { dirname } from "path";
 import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
-import { invalidateSessionListCache } from "@/lib/session-reader";
+import { cacheSessionPath, invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
 import { getPromptReceipt, isPromptCoordinationUncertain, runPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
 
@@ -66,7 +67,7 @@ export async function POST(req: Request) {
     }
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames, thinkingLevel, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; [key: string]: unknown };
+    const { provider, modelId, toolNames, thinkingLevel, persist, sessionName, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; persist?: unknown; sessionName?: unknown; [key: string]: unknown };
     if ((provider && !modelId) || (!provider && modelId)) {
       throw new Error("provider and modelId must be provided together");
     }
@@ -90,12 +91,45 @@ export async function POST(req: Request) {
     invalidateSessionListCache();
 
     if (promptCommand.type === "ensure_session") {
+      const manager = (session.inner as unknown as {
+        sessionManager?: {
+          getSessionFile?: () => string | undefined;
+          getHeader?: () => unknown;
+          getEntries?: () => unknown[];
+          appendSessionInfo?: (name: string) => unknown;
+          flushed?: boolean;
+        };
+      })?.sessionManager;
+      const sessionFile = session.sessionFile || manager?.getSessionFile?.() || "";
+
+      if (persist === true && sessionFile) {
+        const trimmedName = typeof sessionName === "string" ? sessionName.trim() : "";
+        if (trimmedName && typeof manager?.appendSessionInfo === "function") {
+          manager.appendSessionInfo(trimmedName);
+        }
+        if (!existsSync(sessionFile)) {
+          const header = manager?.getHeader?.();
+          if (header) {
+            mkdirSync(dirname(sessionFile), { recursive: true });
+            const entries = manager?.getEntries?.() ?? [];
+            const content = [header, ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+            writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
+          }
+        }
+        if (manager && typeof manager === "object") {
+          manager.flushed = true;
+        }
+        cacheSessionPath(realSessionId, sessionFile);
+        invalidateSessionListCache();
+      }
+
       // The runtime already has its identity and initial model. Extension hooks
       // remain gated by send(prompt); querying full state here would wait for them.
       const state = { model: session.inner.model, thinkingLevel: session.inner.agent.state?.thinkingLevel ?? "off" };
       return NextResponse.json({
         success: true,
         sessionId: realSessionId,
+        sessionFile,
         data: null,
         model: state.model
           ? { provider: state.model.provider, modelId: state.model.id }

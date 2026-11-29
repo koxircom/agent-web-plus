@@ -793,3 +793,97 @@ test("AppShell keeps the chat's reader in a ref and the panel open across sessio
     assert.doesNotMatch(body, /setActiveTopPanel\(null\)/, name);
   }
 });
+
+function telemetryFixture(extra = {}) {
+  return {
+    sampledAt: SERVER - 2 * SECOND,
+    memory: {
+      rssBytes: 210 * 1024 * 1024,
+      heapUsedBytes: 84 * 1024 * 1024,
+      heapTotalBytes: 128 * 1024 * 1024,
+      externalBytes: 10 * 1024 * 1024,
+      arrayBuffersBytes: 3 * 1024 * 1024,
+      ...(extra.memory ?? {}),
+    },
+    eventLoop: {
+      active: true,
+      source: "perf_hooks",
+      sampleCount: 120,
+      p50Ms: 0.8,
+      p95Ms: 4.2,
+      maxMs: 18,
+      jankCount: 0,
+      jankThresholdMs: 100,
+      lastJankAt: null,
+      lastJankMs: null,
+      ...(extra.eventLoop ?? {}),
+    },
+    storageCleanup: {
+      enabled: true,
+      ttlMs: 7 * 24 * 60 * MINUTE,
+      intervalMs: 6 * 60 * MINUTE,
+      runs: 2,
+      lastRunAt: SERVER - 20 * MINUTE,
+      lastDurationMs: 14,
+      lastScannedEntries: 42,
+      lastRemovedEntries: 3,
+      lastReclaimedBytes: 2 * 1024 * 1024,
+      lastSkippedProtected: 8,
+      totalRemovedEntries: 5,
+      totalReclaimedBytes: 12 * 1024 * 1024,
+      lastError: false,
+      ...(extra.storageCleanup ?? {}),
+    },
+  };
+}
+
+test("server.telemetry renders event loop, memory, and temp cleanup, highlighting jank and high memory", () => {
+  const healthyAnswer = reply();
+  healthyAnswer.server.telemetry = telemetryFixture();
+  const healthyHtml = render({ server: server({ reply: healthyAnswer }) });
+  assert.match(healthyHtml, /data-debug-telemetry="true"/);
+  assert.match(healthyHtml, /<span class="debug-panel-status-text">OK<\/span>/);
+  const healthyText = visibleText(healthyHtml);
+  assert.ok(healthyText.includes("Runtime telemetry Healthy"), healthyText);
+  assert.ok(healthyText.includes("Event loop p50 0.8 ms · p95 4.2 ms · max 18 ms 0 jank"), healthyText);
+  assert.ok(healthyText.includes("Memory RSS 210.0 MB · Heap 84.0 MB / 128.0 MB"), healthyText);
+  assert.ok(healthyText.includes("Temp cleanup 2 runs · 5 removed (12.0 MB)"), healthyText);
+  assert.doesNotMatch(healthyHtml, /debug-telemetry is-alert/);
+
+  // Jank > 0 + high RSS highlight the telemetry card, rows, and top issues banner.
+  const alertAnswer = reply();
+  alertAnswer.server.telemetry = telemetryFixture({
+    eventLoop: { p50Ms: 3.2, p95Ms: 128, maxMs: 240, jankCount: 3, lastJankAt: SERVER - 5 * SECOND, lastJankMs: 240 },
+    memory: { rssBytes: 1.25 * 1024 * 1024 * 1024, heapUsedBytes: 820 * 1024 * 1024, heapTotalBytes: 960 * 1024 * 1024 },
+    storageCleanup: { lastError: true },
+  });
+  const alertHtml = render({ server: server({ reply: alertAnswer }) });
+  assert.match(alertHtml, /class="debug-telemetry is-alert is-warning"/);
+  assert.match(alertHtml, /<span class="debug-chip is-warning">3 jank<\/span>/);
+  assert.match(alertHtml, /<span class="debug-chip is-warning">High memory<\/span>/);
+  assert.match(alertHtml, /<span class="debug-chip is-warning">last run failed<\/span>/);
+  assert.match(alertHtml, /<span class="debug-panel-status-text">Issues: 3<\/span>/);
+
+  // Simplified Chinese rendering contains complete Chinese labels with zero leaked English UI labels.
+  const zh = (key, params) => {
+    assert.equal(typeof zhCNMessages[key], "string", `missing zh-CN translation ${key}`);
+    return interpolateMessage(zhCNMessages[key], params);
+  };
+  const zhHtml = render({ server: server({ reply: alertAnswer }), t: zh });
+  const zhTelemetryFrom = zhHtml.indexOf('data-debug-telemetry="true"');
+  assert.notEqual(zhTelemetryFrom, -1);
+  const zhTelemetryHtml = zhHtml.slice(zhTelemetryFrom, zhHtml.indexOf('<div class="debug-pages">', zhTelemetryFrom));
+  const zhTelemetryText = visibleText(zhTelemetryHtml);
+  assert.ok(zhTelemetryText.includes("运行遥测"), zhTelemetryText);
+  assert.ok(zhTelemetryText.includes("事件循环"), zhTelemetryText);
+  assert.ok(zhTelemetryText.includes("卡顿 3 次"), zhTelemetryText);
+  assert.ok(zhTelemetryText.includes("内存占用"), zhTelemetryText);
+  assert.ok(zhTelemetryText.includes("高内存警示"), zhTelemetryText);
+  assert.ok(zhTelemetryText.includes("临时存储清理"), zhTelemetryText);
+  assert.ok(zhTelemetryText.includes("上次清理失败"), zhTelemetryText);
+  assert.doesNotMatch(
+    zhTelemetryText,
+    /(Runtime|telemetry|Event|loop|jank|Memory|RSS|Heap|Temp|cleanup|runs|removed|failed|Warning|Healthy|Idle)/i,
+    `leaked English in zh-CN telemetry card: ${zhTelemetryText}`,
+  );
+});

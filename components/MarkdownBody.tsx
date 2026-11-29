@@ -1,16 +1,24 @@
 "use client";
 
-import { createContext, lazy, Suspense, useContext, useMemo, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
-import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
+import { createContext, Fragment, lazy, memo, Suspense, useContext, useEffect, useMemo, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import ReactMarkdown, { type Components, type ExtraProps, type Options as ReactMarkdownOptions } from "react-markdown";
 import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
 import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLinkTarget } from "@/lib/file-links";
 import { getFileApiUrl } from "@/lib/file-paths";
+import { takeHighlightBudget, waitForHighlight } from "@/lib/highlight-queue";
+import { parseFenceBlock, splitMarkdownBlocks } from "@/lib/markdown-blocks";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
 import { isCompleteSvgCode } from "@/lib/svg-code-preview";
 import { ImagePreview } from "./ImagePreview";
-import { MermaidBlock, CodeBlock } from "./MermaidBlock";
-import { SvgCodeBlock } from "./SvgCodeBlock";
+import { CodeBlock } from "./MermaidBlock";
+
+const MermaidBlock = lazy(() =>
+  import("./MermaidBlock").then((module) => ({ default: module.MermaidBlock })),
+);
+const SvgCodeBlock = lazy(() =>
+  import("./SvgCodeBlock").then((module) => ({ default: module.SvgCodeBlock })),
+);
 import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { NativeCodeScanGuardContext, useNativeCodeScanGuard } from "@/hooks/useNativeCodeScanGuard";
 
@@ -106,8 +114,121 @@ function MarkdownInlineCode({ children, ...props }: ComponentProps<"code"> & Ext
   return <a href={href} target="_blank" rel="noopener noreferrer">{code}</a>;
 }
 
-export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile, localPathActions = false, sessionId }: MarkdownBodyProps) {
+/**
+ * Defers syntax highlighting for finished code fences beyond the per-task
+ * character budget (lib/highlight-queue.ts). While queued, CodeBlock keeps its
+ * language header, copy button and monospace geometry with plain text, then
+ * upgrades one block per idle slice (newest first).
+ */
+const DeferredCodeBlock = memo(function DeferredCodeBlock({
+  code,
+  lang,
+  isStreaming,
+}: {
+  code: string;
+  lang: string;
+  isStreaming?: boolean;
+}) {
+  const [highlighted, setHighlighted] = useState(
+    () => !isStreaming && takeHighlightBudget(code.length),
+  );
+
+  useEffect(() => {
+    if (isStreaming || highlighted) return;
+    return waitForHighlight(() => setHighlighted(true));
+  }, [isStreaming, highlighted]);
+
+  return <CodeBlock code={code} lang={lang} isStreaming={Boolean(isStreaming) || !highlighted} />;
+});
+
+interface MarkdownBlockProps {
+  markdown: string;
+  remarkPlugins: ReactMarkdownOptions["remarkPlugins"];
+  rehypePlugins: ReactMarkdownOptions["rehypePlugins"];
+  components: Components;
+}
+
+/** One parse; skipped while its text and renderers stay the same. */
+const MarkdownBlock = memo(function MarkdownBlock({
+  markdown,
+  remarkPlugins,
+  rehypePlugins,
+  components,
+}: MarkdownBlockProps) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      urlTransform={markdownUrlTransform}
+      components={components}
+    >
+      {markdown}
+    </ReactMarkdown>
+  );
+});
+
+function MermaidBlockFallback({ code, isStreaming }: { code: string; isStreaming?: boolean }) {
+  const { t } = useI18n();
+  if (isStreaming) {
+    return (
+      <CodeBlock
+        code={code}
+        lang="mermaid"
+        isStreaming
+        headerAction={(
+          <button type="button" disabled className="markdown-code-action">
+            {t("i18n.preview")}
+          </button>
+        )}
+      />
+    );
+  }
+  return (
+    <div className="markdown-code-block">
+      <div className="markdown-code-header">
+        <span className="markdown-code-lang">mermaid</span>
+        <div className="markdown-code-actions">
+          <button type="button" disabled className="markdown-code-action is-active">
+            {t("i18n.source")}
+          </button>
+        </div>
+      </div>
+      <div className="mermaid-block mermaid-block-loading" aria-label={t("i18n.renderingMermaid")} />
+    </div>
+  );
+}
+
+function renderFence(lang: string, code: string, isStreaming: boolean | undefined, cwd?: string) {
+  if (lang === "mermaid") {
+    return (
+      <Suspense fallback={<MermaidBlockFallback code={code} isStreaming={isStreaming} />}>
+        <MermaidBlock
+          code={code}
+          isStreaming={isStreaming}
+          defaultPreview
+        />
+      </Suspense>
+    );
+  }
+  if (isCompleteSvgCode(code)) {
+    return (
+      <Suspense fallback={<CodeBlock code={code} lang={lang} isStreaming={isStreaming} />}>
+        <SvgCodeBlock code={code} lang={lang} cwd={cwd} isStreaming={isStreaming} />
+      </Suspense>
+    );
+  }
+  return <DeferredCodeBlock code={code} lang={lang} isStreaming={isStreaming} />;
+}
+
+export const MarkdownBody = memo(function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile, localPathActions = false, sessionId }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
+  // A streaming reply grows by a few characters per chunk; parsing all of it
+  // each time made a long reply quadratic. Its finished blocks keep their
+  // parse and only the last is parsed again. A finished message is one block.
+  const blocks = useMemo(
+    () => (isStreaming ? splitMarkdownBlocks(normalizedMarkdown) : [normalizedMarkdown]),
+    [isStreaming, normalizedMarkdown],
+  );
   const { remarkPlugins, rehypePlugins } = useMarkdownMathPlugins();
   const scanGuard = useNativeCodeScanGuard();
   // Stable renderer identities keep stateful blocks mounted across message hover updates.
@@ -121,19 +242,7 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
       const raw = String(children);
       const isBlock = className?.includes("language-") || raw.includes("\n");
       if (isBlock) {
-        if (lang === "mermaid") {
-          return (
-            <MermaidBlock
-              code={raw.replace(/\n$/, "")}
-              isStreaming={isStreaming}
-              defaultPreview
-            />
-          );
-        }
-        const code = raw.replace(/\n$/, "");
-        return isCompleteSvgCode(code)
-          ? <SvgCodeBlock code={code} lang={lang} cwd={cwd} isStreaming={isStreaming} />
-          : <CodeBlock code={code} lang={lang} isStreaming={isStreaming} />;
+        return renderFence(lang, raw.replace(/\n$/, ""), isStreaming, cwd);
       }
       return <MarkdownInlineCode {...props}>{children}</MarkdownInlineCode>;
     },
@@ -184,16 +293,24 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
     <div className={["markdown-body", className].filter(Boolean).join(" ")} data-pi-native-local-path-owner={localPathActions ? "true" : undefined}>
       <MarkdownPathActionsContext.Provider value={localPathActions}>
       <NativeCodeScanGuardContext.Provider value={scanGuard}>
-      <ReactMarkdown
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        urlTransform={markdownUrlTransform}
-        components={components}
-      >
-        {normalizedMarkdown}
-      </ReactMarkdown>
+      {blocks.map((block, index) => {
+        // While streaming, a block that is only a code fence skips the markdown
+        // parser: a long fence grows every chunk, and parsing all of it again
+        // each time was most of a streamed reply's work.
+        const fence = isStreaming ? parseFenceBlock(block) : null;
+        if (fence) return <Fragment key={index}>{renderFence(fence.lang, fence.code, true, cwd)}</Fragment>;
+        return (
+          <MarkdownBlock
+            key={index}
+            markdown={block}
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            components={components}
+          />
+        );
+      })}
       </NativeCodeScanGuardContext.Provider>
       </MarkdownPathActionsContext.Provider>
     </div>
   );
-}
+});

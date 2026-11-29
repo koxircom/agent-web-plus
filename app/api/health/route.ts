@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { NextResponse, type NextRequest } from "next/server";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getRpcSessionDebugSnapshots } from "@/lib/rpc-manager";
+import { getRuntimeTelemetrySnapshot } from "@/lib/runtime-telemetry";
 import { getTerminalStats } from "@/lib/terminal-manager";
 import {
   isValidBasicAuthorization,
@@ -80,7 +81,8 @@ function checkDataDirWritable(): boolean {
  * Health probe for Docker, CI, and operators.
  * - `GET /api/health` returns minimal public status with zero internal details.
  * - `GET /api/health?detail=1` requires authentication when password protection
- *   is enabled and reports writable storage + non-sensitive runtime counts.
+ *   is enabled and reports writable storage + non-sensitive runtime counts and
+ *   process telemetry (never exposing absolute host paths).
  */
 export function GET(request: NextRequest) {
   const version = readAppVersion();
@@ -109,6 +111,7 @@ export function GET(request: NextRequest) {
   const dataDirWritable = checkDataDirWritable();
   let activeSessions = 0;
   let activeTerminals = 0;
+  let telemetry = null;
   try {
     activeSessions = getRpcSessionDebugSnapshots().length;
   } catch {
@@ -118,6 +121,11 @@ export function GET(request: NextRequest) {
     activeTerminals = getTerminalStats().count;
   } catch {
     activeTerminals = 0;
+  }
+  try {
+    telemetry = getRuntimeTelemetrySnapshot();
+  } catch {
+    telemetry = null;
   }
 
   const ok = dataDirWritable;
@@ -135,6 +143,11 @@ export function GET(request: NextRequest) {
         sdk: readSdkVersions(),
         activeSessions,
         activeTerminals,
+        ...(telemetry ? {
+          memory: telemetry.memory,
+          eventLoop: telemetry.eventLoop,
+          storageCleanup: telemetry.storageCleanup,
+        } : {}),
       },
     },
     { status: ok ? 200 : 503, headers: NO_STORE_HEADERS },

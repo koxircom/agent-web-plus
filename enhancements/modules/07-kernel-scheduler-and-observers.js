@@ -1,5 +1,101 @@
-  // DOM 同步模式与限域判定
+  // DOM 同步模式与流式感知防抖/节流闸门
+  const IDLE_DOM_SYNC_DEBOUNCE_MS = 50;
+  const STREAMING_DOM_SYNC_THROTTLE_MS = 150; // >=120ms 流式尾缘节流合并窗口
+  const STREAMING_SETTLE_DELAY_MS = 180;      // 流式停止后完整收尾收敛窗口
+  const STREAMING_BURST_WINDOW_MS = 350;      // 高频突发突变滑动探测窗口
+  const STREAMING_BURST_THRESHOLD = 4;        // 窗口内 >=4 次聊天区回调判定为流式突发
+  const STREAMING_BURST_HOLD_MS = 150;        // 必须 < STREAMING_SETTLE_DELAY_MS，确保流式停止后首轮即完成最终收敛
+
   let pendingDomSyncMode = null;
+  let domSyncScheduledUrgent = false;
+  let lastDomSyncRunAt = 0;
+  let streamingFinalConvergencePending = false;
+  let streamingWasActive = false;
+  let streamingBurstTimestamps = [];
+  let streamingBurstUntil = 0;
+
+  const STREAMING_MICRO_TAGS = new Set([
+    "SPAN", "P", "STRONG", "EM", "B", "I", "U", "S", "DEL",
+    "CODE", "PRE", "LI", "UL", "OL", "BR", "HR",
+    "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "A", "DIV",
+    "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "SUP", "SUB", "MARK", "SMALL", "KBD",
+  ]);
+  const NATIVE_REACT_HARD_IGNORE_SELECTOR =
+    '[data-swarm-panel], [data-checkpoint-modal], [data-checkpoint-modal-backdrop], ' +
+    '[data-durable-banner], [data-durable-status-banner], [data-durable-banner-kind], ' +
+    '[data-native-owner], [data-minimap-native-owner], ' +
+    '.slash-command-menu, [data-slash-menu], [data-pi-slash-menu], ' +
+    '.at-mention-menu, [data-pi-at-mention-plugin-menu="true"]';
+  const INTERACTIVE_URGENT_SELECTOR =
+    '[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], [aria-modal="true"], ' +
+    '.pi-enh-menu, .directory-picker-panel, .settings-dialog, ' +
+    '[data-pi-native-session-menu="true"], [data-session-load-state], ' +
+    '[data-message-role="user"], fieldset, .pi-enh-queue-panel, .pi-enh-cursor-composer';
+
+  function isFloatingComposerOverlayElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const cls = typeof el.getAttribute === "function" ? String(el.getAttribute("class") || "") : "";
+    if (cls.includes("pi-enh-")) return false;
+    const style = el.style;
+    if (!style || style.position !== "absolute") return false;
+    const zIndex = Number.parseInt(String(style.zIndex || ""), 10);
+    if (!Number.isFinite(zIndex) || zIndex < 100) return false;
+    return typeof el.closest === "function"
+      && Boolean(el.closest('[data-pi-native-composer-layout="true"], fieldset'));
+  }
+
+  function isHardIgnoredNativeReactElement(node) {
+    if (!node) return false;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || el.nodeType !== 1) return false;
+    if (typeof el.closest === "function" && el.closest(NATIVE_REACT_HARD_IGNORE_SELECTOR)) {
+      return true;
+    }
+    if (typeof el.matches === "function" && el.matches(NATIVE_REACT_HARD_IGNORE_SELECTOR)) {
+      return true;
+    }
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 12) {
+      if (isFloatingComposerOverlayElement(cur)) return true;
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return false;
+  }
+
+  function isHardIgnoredNativeReactMutation(m) {
+    if (!m) return false;
+    if (isHardIgnoredNativeReactElement(m.target)) return true;
+    if (m.type === "childList") {
+      const added = m.addedNodes || [];
+      const removed = m.removedNodes || [];
+      let elementCount = 0;
+      for (let i = 0; i < added.length; i++) {
+        const node = added[i];
+        if (!node || node.nodeType !== 1) continue;
+        elementCount += 1;
+        if (!isHardIgnoredNativeReactElement(node)) return false;
+      }
+      for (let i = 0; i < removed.length; i++) {
+        const node = removed[i];
+        if (!node || node.nodeType !== 1) continue;
+        elementCount += 1;
+        if (!isHardIgnoredNativeReactElement(node)) return false;
+      }
+      if (elementCount > 0) return true;
+    }
+    return false;
+  }
+  const STREAMING_BODY_SELECTOR =
+    '[data-streaming="true"], [data-is-streaming="true"], [data-pi-streaming="true"], ' +
+    '[data-pi-native-live-timer="true"], .pi-enh-live-timer, ' +
+    '[data-message-role="assistant"] [data-message-text], ' +
+    '[data-message-role="assistant"] [data-message-text="true"], ' +
+    '[data-message-role="assistant"] .markdown-body';
+  const STREAMING_DOM_SIGNAL_SELECTOR =
+    '[data-streaming="true"], [data-is-streaming="true"], [data-pi-streaming="true"], ' +
+    '[data-pi-native-live-timer="true"], .pi-enh-live-timer, .animate-spin';
 
   function isEditorLocalTextOrNodeMutation(m) {
     if (!m) return false;
@@ -32,14 +128,129 @@
     return true;
   }
 
-  function isChatTextMutation(m) {
+  function hasActiveDomStreamingSignal(container) {
+    try {
+      const root = container || getChatContentContainer();
+      if (root && typeof root.querySelector === "function" && root.querySelector(STREAMING_DOM_SIGNAL_SELECTOR)) {
+        return true;
+      }
+      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+        if (document.querySelector('[data-pi-native-composer-host].has-running-controls, [data-pi-native-stop-owner="true"]')) {
+          return true;
+        }
+      }
+      if (typeof isChatSessionRunning === "function" && isChatSessionRunning()) return true;
+      if (wasRunning === true) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function isChatStreamingActive(container) {
+    if (hasActiveDomStreamingSignal(container)) return true;
+    return Date.now() < streamingBurstUntil;
+  }
+
+  function isInteractiveOrUrgentNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (isHardIgnoredNativeReactElement(node)) return false;
+    if (typeof node.matches === "function" && node.matches(INTERACTIVE_URGENT_SELECTOR)) return true;
+    if (node.hasAttribute?.("data-pi-native-scroll-owner")) return true;
+    if (typeof node.querySelector === "function") {
+      const match = node.querySelector(INTERACTIVE_URGENT_SELECTOR);
+      if (match && !isHardIgnoredNativeReactElement(match)) return true;
+    }
+    return false;
+  }
+
+  function isInteractiveOrUrgentMutation(m) {
+    if (!m) return false;
+    if (isHardIgnoredNativeReactMutation(m)) return false;
+    const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
+    if (targetEl && typeof targetEl.closest === "function") {
+      if (targetEl.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], [aria-modal="true"], .pi-enh-menu, .directory-picker-panel, .settings-dialog, [data-pi-native-session-menu="true"]')) {
+        return true;
+      }
+      if (m.type === "attributes" && targetEl.hasAttribute?.("data-pi-native-scroll-owner") && m.attributeName === "data-pi-native-scroll-owner") {
+        return true;
+      }
+    }
+    if (m.type === "childList") {
+      const added = m.addedNodes || [];
+      for (let i = 0; i < added.length; i++) {
+        if (isInteractiveOrUrgentNode(added[i])) return true;
+      }
+      const removed = m.removedNodes || [];
+      for (let i = 0; i < removed.length; i++) {
+        if (isInteractiveOrUrgentNode(removed[i])) return true;
+      }
+    }
+    return false;
+  }
+
+  function isStreamingMicroNode(node) {
+    if (!node) return false;
+    if (node.nodeType === 3 || node.nodeType === 8) return true;
+    if (node.nodeType !== 1) return false;
+    const tag = node.nodeName;
+    if (!STREAMING_MICRO_TAGS.has(tag)) return false;
+    if (
+      node.getAttribute?.("role") ||
+      node.hasAttribute?.("data-message-role") ||
+      node.hasAttribute?.("data-entry-id") ||
+      node.hasAttribute?.("data-pi-native-tool-summary") ||
+      node.hasAttribute?.("data-pi-enh-native-process") ||
+      node.hasAttribute?.("data-session-load-state") ||
+      node.hasAttribute?.("data-pi-native-scroll-owner") ||
+      node.hasAttribute?.("aria-modal")
+    ) {
+      return false;
+    }
+    if (typeof node.querySelector === "function" && node.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], textarea, fieldset, [data-message-role], [data-pi-native-tool-summary]')) {
+      return false;
+    }
+    return true;
+  }
+
+  function isPureStreamingNoiseMutation(m, container) {
     if (!m) return false;
     const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
     if (!targetEl || typeof targetEl.closest !== "function") return false;
-    const container = getChatContentContainer();
-    if (!container || !container.contains(targetEl)) return false;
-    if (!targetEl.closest('[data-message-role="assistant"] [data-message-text="true"]')) return false;
-    if (targetEl.closest('button, [role="dialog"], [role="alert"], pre, code, .pi-enh-queue-panel')) return false;
+    if (container && typeof container.contains === "function" && !container.contains(targetEl)) return false;
+    if (targetEl.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], .pi-enh-menu, .pi-enh-queue-panel')) {
+      return false;
+    }
+    const inStreamingBody = Boolean(targetEl.closest(STREAMING_BODY_SELECTOR)) ||
+      Boolean(targetEl.closest('[data-message-role="assistant"]'));
+    if (!inStreamingBody) return false;
+
+    if (m.type === "characterData") {
+      return true;
+    }
+    if (m.type === "attributes") {
+      const attr = String(m.attributeName || "");
+      // 流式态开关属性切换必须允许触发收尾同步，其余样式/计时/计数属性直接过滤
+      if (attr === "data-streaming" || attr === "data-is-streaming" || attr === "data-pi-streaming") {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function isChatTextMutation(m, container) {
+    if (!m) return false;
+    const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
+    if (!targetEl || typeof targetEl.closest !== "function") return false;
+    const root = container || getChatContentContainer();
+    if (root && typeof root.contains === "function" && !root.contains(targetEl)) return false;
+    const inAssistantBody = Boolean(
+      targetEl.closest(STREAMING_BODY_SELECTOR) ||
+      targetEl.closest('[data-message-role="assistant"]')
+    );
+    if (!inAssistantBody) return false;
+    if (targetEl.closest('button, [role="dialog"], [role="menu"], [role="listbox"], [role="alert"], .pi-enh-queue-panel')) {
+      return false;
+    }
 
     if (m.type === "characterData") {
       return true;
@@ -49,79 +260,237 @@
       const removed = m.removedNodes || [];
       if (added.length === 0 && removed.length === 0) return false;
       for (let i = 0; i < added.length; i++) {
-        if (added[i].nodeType !== 3) return false;
+        if (!isStreamingMicroNode(added[i])) return false;
       }
       for (let i = 0; i < removed.length; i++) {
-        if (removed[i].nodeType !== 3) return false;
+        if (!isStreamingMicroNode(removed[i])) return false;
       }
       return true;
     }
     return false;
   }
 
-  function getMutationSyncScope(mutations) {
+  function classifyChatMutations(mutations, container) {
     if (!mutations || !Array.isArray(mutations) || mutations.length === 0) {
-      return "full";
+      return { scope: "full", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
     }
+    const root = container || getChatContentContainer();
+    let hasUrgent = false;
+    let hasFull = false;
     let hasChatText = false;
+    let hasPureNoise = false;
+
     for (let i = 0; i < mutations.length; i++) {
-      const mutation = mutations[i];
-      if (isEditorLocalTextOrNodeMutation(mutation)) continue;
-      if (isChatTextMutation(mutation)) {
+      const m = mutations[i];
+      if (isHardIgnoredNativeReactMutation(m)) continue;
+      if (isEditorLocalTextOrNodeMutation(m)) continue;
+      if (isInteractiveOrUrgentMutation(m)) {
+        hasUrgent = true;
+        hasFull = true;
+        continue;
+      }
+      if (isPureStreamingNoiseMutation(m, root)) {
+        hasPureNoise = true;
+        continue;
+      }
+      if (isChatTextMutation(m, root)) {
         hasChatText = true;
         continue;
       }
-      return "full";
+      hasFull = true;
     }
-    return hasChatText ? "chat-text" : "none";
+
+    const now = Date.now();
+    const touchedChatNonUrgent = !hasUrgent && (hasPureNoise || hasChatText || hasFull);
+    if (touchedChatNonUrgent) {
+      streamingBurstTimestamps.push(now);
+      const cutoff = now - STREAMING_BURST_WINDOW_MS;
+      while (streamingBurstTimestamps.length > 0 && streamingBurstTimestamps[0] < cutoff) {
+        streamingBurstTimestamps.shift();
+      }
+      if (
+        streamingBurstTimestamps.length >= STREAMING_BURST_THRESHOLD ||
+        ((hasPureNoise || hasChatText) && mutations.length >= 6)
+      ) {
+        streamingBurstUntil = Math.max(streamingBurstUntil, now + STREAMING_BURST_HOLD_MS);
+      }
+    }
+
+    if (hasUrgent) {
+      return { scope: "full", urgent: true, streamingMicroOnly: false, filteredNoiseOnly: false };
+    }
+    if (hasFull) {
+      return { scope: "full", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
+    }
+    if (hasChatText) {
+      return { scope: "chat-text", urgent: false, streamingMicroOnly: true, filteredNoiseOnly: false };
+    }
+    if (hasPureNoise) {
+      return { scope: "none", urgent: false, streamingMicroOnly: true, filteredNoiseOnly: true };
+    }
+    return { scope: "none", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
   }
 
-  // Debounced DOM Synchronization and Mutex Guard
-  function scheduleDomSync(rawScope) {
+  function getMutationSyncScope(mutations) {
+    return classifyChatMutations(mutations).scope;
+  }
+
+  function cancelPendingDomSyncSchedule() {
+    if (domSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
+      try { cancelAnimationFrame(domSyncFrameId); } catch (e) {}
+    }
+    if (domSyncTimerId !== null) {
+      try { clearTimeout(domSyncTimerId); } catch (e) {}
+    }
+    domSyncFrameId = null;
+    domSyncTimerId = null;
+    domSyncScheduledUrgent = false;
+    syncScheduled = false;
+  }
+
+  function armStreamingConvergenceWatcher() {
+    if (isDisposed) return;
+    if (streamingSettleTimerId !== null) {
+      try { clearTimeout(streamingSettleTimerId); } catch (e) {}
+      streamingSettleTimerId = null;
+    }
+    streamingSettleTimerId = setTimeout(() => {
+      streamingSettleTimerId = null;
+      if (isDisposed) return;
+      const container = getChatContentContainer();
+      if (isChatStreamingActive(container)) {
+        if (streamingFinalConvergencePending) {
+          armStreamingConvergenceWatcher();
+        }
+        return;
+      }
+      streamingWasActive = false;
+      streamingBurstTimestamps = [];
+      streamingBurstUntil = 0;
+      if (streamingFinalConvergencePending) {
+        streamingFinalConvergencePending = false;
+        scheduleDomSync("full", { urgent: true });
+      }
+    }, STREAMING_SETTLE_DELAY_MS);
+  }
+
+  function notifyChatStreamingEnded() {
+    if (isDisposed) return;
+    streamingBurstTimestamps = [];
+    streamingBurstUntil = 0;
+    if (streamingSettleTimerId !== null) {
+      try { clearTimeout(streamingSettleTimerId); } catch (e) {}
+      streamingSettleTimerId = null;
+    }
+    if (streamingWasActive || streamingFinalConvergencePending) {
+      streamingWasActive = false;
+      streamingFinalConvergencePending = false;
+      scheduleDomSync("full", { urgent: true });
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.__PI_ENH_NOTIFY_STREAMING_ENDED__ = notifyChatStreamingEnded;
+  }
+
+  // Debounced / Streaming-Throttled DOM Synchronization and Mutex Guard
+  function scheduleDomSync(rawScope, rawOptions) {
     if (isDisposed) return;
 
+    const opts = (rawScope && typeof rawScope === "object") ? rawScope : (rawOptions || {});
     const requestedScope = typeof rawScope === "string" ? rawScope : rawScope?.scope;
     if (requestedScope === "none") return;
     const scopeToSchedule = requestedScope === "chat-text" ? "chat-text" : "full";
+    const urgent = Boolean(opts.urgent);
+    const streaming = !urgent && (opts.streaming === true || (opts.streaming !== false && isChatStreamingActive()));
 
     // One pending scope owns both scheduled and guarded requests; full cannot be downgraded.
     if (pendingDomSyncMode === null || scopeToSchedule === "full") {
       pendingDomSyncMode = scopeToSchedule;
+    }
+    if (streaming) {
+      streamingWasActive = true;
+      streamingFinalConvergencePending = true;
+      armStreamingConvergenceWatcher();
     }
     if (isMutatingInternally) {
       hasDeferredSync = true;
       return;
     }
 
+    // 非流式交互（按钮点击、会话切换、菜单/弹窗打开）或流式收尾立即抢占慢节流定时器
+    if (urgent && !domSyncScheduledUrgent && (domSyncTimerId !== null || domSyncFrameId !== null)) {
+      cancelPendingDomSyncSchedule();
+    }
+
     syncScheduled = true;
 
     // 防止持续重置计时器导致饥饿：若已有排期待触发，保留当前定时器并已合并更高优先级模式
-    if (domSyncTimerId !== null) {
+    if (domSyncTimerId !== null || domSyncFrameId !== null) {
       return;
     }
 
-    const flush = () => {
+    const runFlush = () => {
       domSyncFrameId = null;
       domSyncTimerId = null;
+      domSyncScheduledUrgent = false;
       syncScheduled = false;
-      const targetScope = pendingDomSyncMode || "full";
+      let targetScope = pendingDomSyncMode || "full";
       pendingDomSyncMode = null;
       if (isDisposed) return;
+      if (streamingFinalConvergencePending && !isChatStreamingActive()) {
+        targetScope = "full";
+        streamingFinalConvergencePending = false;
+        streamingWasActive = false;
+        if (streamingSettleTimerId !== null) {
+          try { clearTimeout(streamingSettleTimerId); } catch (e) {}
+          streamingSettleTimerId = null;
+        }
+      }
+      lastDomSyncRunAt = Date.now();
       runAllSyncOperations(targetScope);
     };
-    domSyncTimerId = setTimeout(flush, 50);
+
+    const scheduleViaRaf = () => {
+      domSyncTimerId = null;
+      if (isDisposed) return;
+      if (typeof requestAnimationFrame === "function") {
+        domSyncFrameId = requestAnimationFrame(runFlush);
+      } else {
+        runFlush();
+      }
+    };
+
+    if (urgent) {
+      domSyncScheduledUrgent = true;
+      scheduleViaRaf();
+      return;
+    }
+
+    if (streaming) {
+      const now = Date.now();
+      const elapsed = lastDomSyncRunAt > 0 ? Math.max(0, now - lastDomSyncRunAt) : STREAMING_DOM_SYNC_THROTTLE_MS;
+      const delay = elapsed < STREAMING_DOM_SYNC_THROTTLE_MS
+        ? Math.max(STREAMING_DOM_SYNC_THROTTLE_MS - elapsed, 120)
+        : STREAMING_DOM_SYNC_THROTTLE_MS;
+      domSyncTimerId = setTimeout(scheduleViaRaf, delay);
+      return;
+    }
+
+    domSyncTimerId = setTimeout(scheduleViaRaf, IDLE_DOM_SYNC_DEBOUNCE_MS);
   }
 
   activeCleanups.push(() => {
-    if (domSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(domSyncFrameId);
+    cancelPendingDomSyncSchedule();
+    if (streamingSettleTimerId !== null) {
+      try { clearTimeout(streamingSettleTimerId); } catch (e) {}
+      streamingSettleTimerId = null;
     }
-    if (domSyncTimerId !== null) clearTimeout(domSyncTimerId);
-    domSyncFrameId = null;
-    domSyncTimerId = null;
-    syncScheduled = false;
     hasDeferredSync = false;
     pendingDomSyncMode = null;
+    streamingFinalConvergencePending = false;
+    streamingWasActive = false;
+    streamingBurstTimestamps = [];
+    streamingBurstUntil = 0;
     if (chatObserver) {
       try { chatObserver.disconnect(); } catch (e) {}
       chatObserver = null;
@@ -135,8 +504,8 @@
       if (typeof MutationObserver !== "function") return;
       chatObserver = new MutationObserver((mutations) => {
         if (isMutatingInternally) return;
+        const container = getChatContentContainer();
         if (observedTarget === document.body || observedTarget === document.documentElement) {
-          const container = getChatContentContainer();
           if (container && container !== document.body && container !== document.documentElement) {
             chatObserver.disconnect();
             chatObserver.observe(container, { childList: true, subtree: true });
@@ -144,11 +513,12 @@
           }
         }
 
-        // 针对输入框、队列变动立即触发同步，消除 50ms 延时导致的界面跳动（带内部变更守卫防死循环）
+        // 针对输入框、队列变动立即触发同步，消除延时导致的界面跳动（带内部变更守卫防死循环）
         if (mutations && mutations.length > 0) {
           let touchesComposer = false;
           for (let i = 0; i < mutations.length; i++) {
             const m = mutations[i];
+            if (isHardIgnoredNativeReactMutation(m)) continue;
             if (isEditorLocalTextOrNodeMutation(m)) continue;
             const target = m.target;
             if (target && typeof target.closest === "function" && target.closest("fieldset, .pi-enh-queue-panel, .pi-enh-cursor-composer")) {
@@ -174,8 +544,27 @@
           }
         }
 
-        const syncScope = getMutationSyncScope(mutations);
-        scheduleDomSync(syncScope);
+        const classified = classifyChatMutations(mutations, container);
+        const streamingNow = isChatStreamingActive(container);
+
+        if (streamingNow && !classified.urgent) {
+          streamingWasActive = true;
+          streamingFinalConvergencePending = true;
+          armStreamingConvergenceWatcher();
+          // 流式期间纯 characterData / 无关属性微变动直接过滤，由尾缘收尾同步统一收敛
+          if (classified.scope === "none") return;
+          scheduleDomSync(classified.scope, { streaming: true });
+          return;
+        }
+
+        // 流式刚结束：立即收尾执行一次完整全量同步
+        if (!streamingNow && (streamingWasActive || streamingFinalConvergencePending)) {
+          notifyChatStreamingEnded();
+          if (classified.scope === "none") return;
+        }
+
+        if (classified.scope === "none") return;
+        scheduleDomSync(classified.scope, { urgent: classified.urgent, streaming: false });
       });
 
       const container = getChatContentContainer();
@@ -193,11 +582,91 @@
   function syncSidebarRowsImmediate() {
     withMutationGuard(() => {
       syncSessionItemCompact();
-      reconcileUnreadSessions();
       syncSessionBatchActions();
       syncSessionColorEffects();
       syncSessionSectionHeaders();
     });
+  }
+
+  function scheduleSidebarRowsSync() {
+    if (isDisposed) return;
+    if (sidebarSyncFrameId !== null || sidebarSyncTimerId !== null) return;
+    const run = () => {
+      sidebarSyncFrameId = null;
+      sidebarSyncTimerId = null;
+      if (isDisposed || isMutatingInternally) return;
+      syncSidebarRowsImmediate();
+    };
+    if (typeof requestAnimationFrame === "function") {
+      sidebarSyncFrameId = requestAnimationFrame(run);
+    } else {
+      sidebarSyncTimerId = setTimeout(run, 16);
+    }
+  }
+
+  const SIDEBAR_IGNORED_TARGET_SELECTOR =
+    '[data-pi-native-project-status-dot], [data-pi-native-project-status], ' +
+    '[data-pi-native-title-naming], [role="status"], ' +
+    '.pi-enh-project-status-dot, .pi-enh-session-tags-row, .pi-enh-session-odoo-addons';
+
+  function isSidebarStatusOrTextNode(node) {
+    if (!node || node.nodeType !== 1) return true;
+    if (
+      node.hasAttribute?.("data-pi-native-project-status-dot") ||
+      node.hasAttribute?.("data-pi-native-title-naming") ||
+      node.getAttribute?.("role") === "status" ||
+      node.classList?.contains("pi-enh-project-status-dot") ||
+      node.classList?.contains("animate-spin") ||
+      node.classList?.contains("animate-pulse")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function hasRelevantSidebarStructureChange(mutations) {
+    if (!mutations || !Array.isArray(mutations) || mutations.length === 0) return false;
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      if (isHardIgnoredNativeReactMutation(m)) continue;
+      // 过滤纯文本 (characterData) 与属性 (attributes) 高频变动（状态点/计时/高亮刷新）
+      if (m.type !== "childList") continue;
+      const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
+      if (targetEl && typeof targetEl.closest === "function") {
+        // 状态点或行内部徽章/文本局部刷新不会改变行结构，直接跳过
+        if (targetEl.closest(SIDEBAR_IGNORED_TARGET_SELECTOR)) continue;
+        if (targetEl.closest(".pi-enh-session-row-host")) continue;
+      }
+      if (m.addedNodes && m.addedNodes.length > 0) {
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          const node = m.addedNodes[j];
+          if (isSidebarStatusOrTextNode(node)) continue;
+          if (
+            node.classList?.contains("pi-enh-session-row-host") ||
+            node.classList?.contains("pi-enh-session-section-header") ||
+            (typeof node.querySelector === "function" &&
+              node.querySelector(".pi-enh-session-row-host, .pi-enh-session-section-header"))
+          ) {
+            return true;
+          }
+        }
+      }
+      if (m.removedNodes && m.removedNodes.length > 0) {
+        for (let j = 0; j < m.removedNodes.length; j++) {
+          const node = m.removedNodes[j];
+          if (isSidebarStatusOrTextNode(node)) continue;
+          if (
+            node.classList?.contains("pi-enh-session-row-host") ||
+            node.classList?.contains("pi-enh-session-section-header") ||
+            (typeof node.querySelector === "function" &&
+              node.querySelector(".pi-enh-session-row-host, .pi-enh-session-section-header"))
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   sidebarObserver = null;
@@ -206,57 +675,53 @@
     try {
       sidebarObserver = new MutationObserver((mutations) => {
         if (isMutatingInternally) return;
-        let hasSidebarRowOrHeaderChange = false;
-        for (let i = 0; i < mutations.length; i++) {
-          const m = mutations[i];
-          if (m.type === "childList") {
-            if (m.addedNodes && m.addedNodes.length > 0) {
-              for (let j = 0; j < m.addedNodes.length; j++) {
-                const node = m.addedNodes[j];
-                if (node.nodeType === 1) {
-                  if (node.classList?.contains("pi-enh-session-row-host") ||
-                      (typeof node.querySelector === "function" && node.querySelector(".pi-enh-session-row-host"))) {
-                    hasSidebarRowOrHeaderChange = true;
-                    break;
-                  }
-                }
-              }
-            }
-            if (!hasSidebarRowOrHeaderChange && m.removedNodes && m.removedNodes.length > 0) {
-              for (let j = 0; j < m.removedNodes.length; j++) {
-                const node = m.removedNodes[j];
-                if (node.nodeType === 1) {
-                  if (node.classList?.contains("pi-enh-session-row-host") ||
-                      node.classList?.contains("pi-enh-session-section-header") ||
-                      (typeof node.querySelector === "function" &&
-                        node.querySelector(".pi-enh-session-row-host, .pi-enh-session-section-header"))) {
-                    hasSidebarRowOrHeaderChange = true;
-                    break;
-                  }
-                }
-              }
-            }
+        // 若启动时挂载在 documentElement/body，待 .sidebar-container 就绪后立即收拢监听范围
+        if (sidebarObservedTarget === document.documentElement || sidebarObservedTarget === document.body) {
+          const sidebarRoot = document.querySelector(".sidebar-container");
+          if (sidebarRoot && sidebarRoot !== sidebarObservedTarget) {
+            try {
+              sidebarObserver.disconnect();
+              sidebarObserver.observe(sidebarRoot, { childList: true, subtree: true });
+              sidebarObservedTarget = sidebarRoot;
+            } catch (e) {}
           }
-          if (hasSidebarRowOrHeaderChange) break;
         }
-        if (hasSidebarRowOrHeaderChange && !isMutatingInternally) {
-          syncSidebarRowsImmediate();
+        if (hasRelevantSidebarStructureChange(mutations) && !isMutatingInternally) {
+          scheduleSidebarRowsSync();
         }
       });
       const root = document.querySelector(".sidebar-container") || document.documentElement || document.body;
       if (root) {
+        sidebarObservedTarget = root;
         sidebarObserver.observe(root, { childList: true, subtree: true });
         activeCleanups.push(() => {
+          if (sidebarSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
+            try { cancelAnimationFrame(sidebarSyncFrameId); } catch (e) {}
+            sidebarSyncFrameId = null;
+          }
+          if (sidebarSyncTimerId !== null) {
+            try { clearTimeout(sidebarSyncTimerId); } catch (e) {}
+            sidebarSyncTimerId = null;
+          }
           if (sidebarObserver) {
             try { sidebarObserver.disconnect(); } catch (e) {}
             sidebarObserver = null;
           }
+          sidebarObservedTarget = null;
         });
       }
     } catch (e) {}
   }
 
   initSidebarObserver();
+  if (typeof window !== "undefined") {
+    window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__ = isHardIgnoredNativeReactElement;
+    activeCleanups.push(() => {
+      if (window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__ === isHardIgnoredNativeReactElement) {
+        delete window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__;
+      }
+    });
+  }
 
   try {
     const rawSessions = typeof window !== "undefined" && typeof window.__PI_ENH_GET_RAW_SESSIONS__ === "function" ? window.__PI_ENH_GET_RAW_SESSIONS__() : null;
@@ -287,440 +752,7 @@
   syncToolCardLayoutStability();
   syncSidebarRowsImmediate();
 
-  function showDurationTooltip(badge) {
-    if (!badge || !isPluginEnabled("turn-duration")) return;
-    if (usageTooltip && usageTooltip.style.display !== "none") {
-      hideUsageTooltip();
-    }
-    const assistantMsg = badge.closest('[data-message-role="assistant"], div[data-message-role="assistant"]');
-    if (!assistantMsg) return;
-
-    // 1. Total duration accurately parsed
-    let totalSec = parseInt(badge.getAttribute("data-total-sec"), 10);
-    if (isNaN(totalSec) || totalSec <= 0) {
-      const badgeText = badge.textContent || "";
-      const mMatch = badgeText.match(/(\d+)\s*m/);
-      const sMatch = badgeText.match(/(\d+(\.\d+)?)\s*s/);
-      const mins = mMatch ? parseInt(mMatch[1], 10) : 0;
-      const secs = sMatch ? parseFloat(sMatch[1], 10) : 0;
-      totalSec = mins * 60 + secs;
-    }
-    if (totalSec <= 0) return;
-
-    const queueSec = parseInt(badge.getAttribute("data-queue-sec"), 10) || 0;
-    let badgeTools = {};
-    try {
-      badgeTools = JSON.parse(badge.getAttribute("data-tools") || "{}");
-    } catch(err){}
-
-    // 2. Scan all assistant messages belonging to this turn (from this assistant message backwards)
-    const turnElements = [assistantMsg];
-    let curr = assistantMsg.previousElementSibling;
-    while (curr) {
-      if (curr !== assistantMsg && curr.querySelector('div[title="任务执行总耗时"]')) break;
-      if (curr.style && (curr.style.alignItems === "flex-end" || curr.querySelector('[class*="markdown-user-message"]'))) {
-        break;
-      }
-      if (curr.getAttribute && curr.getAttribute("data-message-role") === "assistant") {
-        turnElements.push(curr);
-      }
-      curr = curr.previousElementSibling;
-    }
-
-    let thinkingSec = 0;
-    let toolSec = 0;
-    const scannedTools = {};
-
-    turnElements.forEach((el) => {
-      // Thinking spans
-      const thinkingSpans = el.querySelectorAll('button[aria-expanded] span[style*="tabular-nums"], button[aria-label*="Thinking"] span[style*="tabular-nums"]');
-      thinkingSpans.forEach((sp) => {
-        const s = parseFloat(sp.textContent?.replace("s", ""));
-        if (!isNaN(s) && s > 0) thinkingSec += s;
-      });
-
-      // Tool call spans
-      const tabularSpans = el.querySelectorAll('span[style*="tabular-nums"]');
-      tabularSpans.forEach((sp) => {
-        if (sp.closest("button[aria-expanded], button[aria-label*='Thinking']")) return;
-        const s = parseFloat(sp.textContent?.replace("s", ""));
-        if (!isNaN(s) && s > 0) {
-          toolSec += s;
-          const parentRow = sp.closest("div[style*='display: flex'], div[style*='display:flex']");
-          const nameEl = parentRow?.querySelector("span[style*='font-mono'], span[style*='fontFamily']");
-          const tName = nameEl?.textContent?.trim() || "tool";
-          scannedTools[tName] = (scannedTools[tName] || 0) + 1;
-        }
-      });
-    });
-
-    const finalTools = Object.keys(scannedTools).length > 0 ? scannedTools : badgeTools;
-    const hasTools = Object.keys(finalTools).length > 0;
-    const realActiveSec = parseInt(badge.getAttribute("data-active-sec"), 10) || Math.max(1, totalSec - queueSec);
-    const pausedSec = parseInt(badge.getAttribute("data-paused-sec"), 10) || 0;
-    const steerCount = parseInt(badge.getAttribute("data-steer-count"), 10) || 0;
-    const interruptCount = parseInt(badge.getAttribute("data-interrupt-count"), 10) || 0;
-
-    const activeSec = Math.max(1, realActiveSec - queueSec);
-
-    // If tools were called but tabular durations were not in DOM (e.g. collapsed/compacted)
-    if (hasTools && toolSec === 0) {
-      toolSec = Math.round(activeSec * 0.85);
-    }
-    toolSec = Math.min(activeSec, toolSec);
-
-    let genSec = Math.max(0, activeSec - thinkingSec - toolSec);
-    if (genSec === 0 && !hasTools) {
-      genSec = activeSec;
-    }
-
-    const queuePct = Math.round((queueSec / totalSec) * 100);
-    const pausedPct = Math.round((pausedSec / totalSec) * 100);
-    const thinkingPct = Math.round((thinkingSec / totalSec) * 100);
-    const toolPct = Math.round((toolSec / totalSec) * 100);
-    const genPct = Math.max(0, 100 - queuePct - pausedPct - thinkingPct - toolPct);
-
-    // 3. Construct tooltip content
-    const tt = getDurationTooltip();
-    tt.__currentBadge = badge;
-
-    const uTime = parseInt(badge.getAttribute("data-u-time"), 10) || 0;
-    const aTime = parseInt(badge.getAttribute("data-a-time"), 10) || 0;
-    let timeRowHtml = "";
-    if (uTime > 0 && aTime > 0) {
-      const uStr = new Date(uTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-      const aStr = new Date(aTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-      let notes = [];
-      if (steerCount > 0) notes.push(`含 ${steerCount} 次引导`);
-      if (interruptCount > 0) notes.push(`中断 ${interruptCount} 次`);
-      const notesStr = notes.length > 0 ? ` (${notes.join(" · ")})` : "";
-      timeRowHtml = `
-        <div class="pi-enh-tt-timestamps">
-          <span>🕒 下达: ${uStr}${notesStr}</span>
-          <span style="opacity: 0.35;">|</span>
-          <span>🏁 完成: ${aStr}</span>
-        </div>
-      `;
-    }
-
-    let toolTagsHtml = "";
-    const toolEntries = Object.entries(finalTools);
-    if (toolEntries.length > 0) {
-      toolTagsHtml = `
-        <div class="pi-enh-tt-tools-detail">
-          ${toolEntries.map(([tName, cnt]) => `<span class="pi-enh-tt-tool-tag">${tName} × ${cnt}</span>`).join("")}
-        </div>
-      `;
-    }
-
-    let queueRowHtml = "";
-    let queueBarHtml = "";
-    if (queueSec > 3) {
-      queueBarHtml = `<div class="pi-enh-tt-bar-seg" style="width: ${queuePct}%; background: #f59e0b;" title="任务排队等待: ${queuePct}%"></div>`;
-      queueRowHtml = `
-        <div class="pi-enh-tt-row">
-          <span style="display: flex; align-items: center; gap: 6px;">
-            <span style="display: inline-flex; align-items: center; justify-content: center; width: 16px; flex-shrink: 0;">⏳</span>
-            排队与首Token延迟
-          </span>
-          <span>${formatSec(queueSec)} (${queuePct}%)</span>
-        </div>
-      `;
-    }
-
-    let pausedRowHtml = "";
-    let pausedBarHtml = "";
-    if (pausedSec > 0) {
-      pausedBarHtml = `<div class="pi-enh-tt-bar-seg" style="width: ${pausedPct}%; background: #ef4444;" title="任务中断暂停: ${pausedPct}%"></div>`;
-      pausedRowHtml = `
-        <div class="pi-enh-tt-row" style="color: #f87171;">
-          <span style="display: flex; align-items: center; gap: 6px;">
-            <span style="display: inline-flex; align-items: center; justify-content: center; width: 16px; flex-shrink: 0;">⏸️</span>
-            任务中断暂停
-          </span>
-          <span>${formatSec(pausedSec)} (${pausedPct}%)</span>
-        </div>
-      `;
-    }
-
-    const titleSpanText = pausedSec > 0
-      ? `<span>⏱️ 任务总耗时 (净执行)</span><span style="color: #60a5fa; font-variant-numeric: tabular-nums;">${formatSec(realActiveSec)} <span style="font-size: 11px; color: var(--text-dim, #a1a1aa); font-weight: normal;">(总历时 ${formatSec(totalSec)})</span></span>`
-      : `<span>⏱️ 任务总耗时 (下达到完成)</span><span style="color: #60a5fa; font-variant-numeric: tabular-nums;">${formatSec(totalSec)}</span>`;
-
-    tt.innerHTML = `
-      <div class="pi-enh-tt-title">
-        ${titleSpanText}
-      </div>
-      <div class="pi-enh-tt-bar">
-        ${queueBarHtml}
-        ${pausedBarHtml}
-        ${thinkingSec > 0 ? `<div class="pi-enh-tt-bar-seg" style="width: ${thinkingPct}%; background: #a855f7;" title="深度思考: ${thinkingPct}%"></div>` : ""}
-        ${toolSec > 0 ? `<div class="pi-enh-tt-bar-seg" style="width: ${toolPct}%; background: #3b82f6;" title="工具调用: ${toolPct}%"></div>` : ""}
-        <div class="pi-enh-tt-bar-seg" style="width: ${genPct}%; background: #10b981;" title="生成与响应: ${genPct}%"></div>
-      </div>
-      ${queueRowHtml}
-      ${pausedRowHtml}
-      ${thinkingSec > 0 ? `
-      <div class="pi-enh-tt-row">
-        <span style="display: flex; align-items: center; gap: 6px;">
-          <span style="display: inline-flex; align-items: center; justify-content: center; width: 16px; flex-shrink: 0;">💭</span>
-          深度思考
-        </span>
-        <span>${formatSec(thinkingSec)} (${thinkingPct}%)</span>
-      </div>` : ""}
-      ${hasTools ? `
-      <div class="pi-enh-tt-row">
-        <span style="display: flex; align-items: center; gap: 6px;">
-          <span style="display: inline-flex; align-items: center; justify-content: center; width: 16px; flex-shrink: 0;">🛠️</span>
-          工具调用执行
-        </span>
-        <span>${formatSec(toolSec)} (${toolPct}%)</span>
-      </div>` : ""}
-      <div class="pi-enh-tt-row">
-        <span style="display: flex; align-items: center; gap: 6px;">
-          <span style="display: inline-flex; align-items: center; justify-content: center; width: 16px; flex-shrink: 0;">⚡</span>
-          生成与网络响应
-        </span>
-        <span>${formatSec(genSec)} (${genPct}%)</span>
-      </div>
-      ${toolTagsHtml}
-      ${timeRowHtml}
-    `;
-
-    tt.style.display = "block";
-    tt.style.visibility = "visible";
-    const maxAllowedWidth = Math.min(window.innerWidth - 24, 420);
-    tt.style.width = "";
-    tt.style.maxWidth = `${maxAllowedWidth}px`;
-    tt.style.boxSizing = "border-box";
-    activeTooltipType = "duration";
-    updateActiveTooltipPosition();
-  }
-
-  function showUsageTooltip(usageBadge) {
-    if (!usageBadge || !isPluginEnabled("turn-usage-total")) return;
-    if (durationTooltip && durationTooltip.style.display !== "none") {
-      hideDurationTooltip();
-    }
-    let turnUsage = null;
-    let lastStepUsage = null;
-    try {
-      turnUsage = JSON.parse(usageBadge.getAttribute("data-turn-usage") || "null");
-      lastStepUsage = JSON.parse(usageBadge.getAttribute("data-last-step-usage") || "null");
-    } catch (err) {}
-    if (!turnUsage) return;
-
-    // 严禁用当前 session.model 给历史回合补模型；未知标未知，真实记录 cost/缓存必须完整保留
-
-    const tt = getUsageTooltip();
-    tt.__currentBadge = usageBadge;
-    const costInfo = resolveTurnCostInfo(turnUsage, lastStepUsage);
-    const totalCost = costInfo.totalCost;
-    const lastCost = costInfo.lastCost;
-    const sym = costInfo.currency;
-    const costRatio = totalCost > 0 ? ((lastCost / totalCost) * 100).toFixed(1) : "0.0";
-    const cacheHitRate = (turnUsage.input + turnUsage.cacheRead) > 0
-      ? ((turnUsage.cacheRead / (turnUsage.input + turnUsage.cacheRead)) * 100).toFixed(1)
-      : "0.0";
-
-    const costBadgeHeader = totalCost > 0
-      ? `<span style="color: #7dd3fc; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; flex-shrink: 0; font-size: 13px;">${sym}${totalCost.toFixed(4)}</span>`
-      : `<span style="color: var(--text-dim, #a1a1aa); font-size: 11px; font-weight: 500; white-space: nowrap; flex-shrink: 0;">免费 / 未计费</span>`;
-
-    const costRowHtml = totalCost > 0
-      ? `
-        <div class="pi-enh-grid-col-left">
-          总计费用 <span style="font-size: 10px; color: var(--accent, #60a5fa);">${costInfo.isEstimate ? `(${costInfo.modelCategory ? `${costInfo.modelCategory}参考价` : "参考价"})` : "(记录值)"}</span>
-        </div>
-        <div class="pi-enh-grid-col-right" style="color: #7dd3fc; font-weight: 600;">
-          ${sym}${totalCost.toFixed(4)}
-        </div>
-        <div class="pi-enh-grid-col-right" style="color: var(--text-dim, #71717a);">
-          ${sym}${lastCost.toFixed(4)} (${costRatio}%)
-        </div>
-        <div class="pi-enh-grid-divider"></div>`
-      : "";
-
-    const subagent = turnUsage.subagent;
-    const hasSubagent = subagent && subagent.callCount > 0 && subagent.totalTokens > 0;
-    const allTurnTokens = (turnUsage.totalTokens || 0) + (hasSubagent ? subagent.totalTokens : 0);
-    const subagentTokenPct = hasSubagent && allTurnTokens > 0
-      ? ((subagent.totalTokens / allTurnTokens) * 100).toFixed(1)
-      : "0.0";
-
-    const savings = hasSubagent
-      ? (subagent.savings || computeSubagentSavings(subagent.items || [subagent], turnUsage.model || costInfo.modelName, (typeof totalCost === "number" && totalCost > 0) ? totalCost : (turnUsage.cost || 0)))
-      : null;
-    const subagentSavingsBoxHtml = (hasSubagent && savings)
-      ? renderSubagentSavingsHtml(savings)
-      : "";
-
-    const subagentRowHtml = hasSubagent
-      ? `
-        <div class="pi-enh-grid-divider" style="background: rgba(56, 189, 248, 0.22); margin: 6px 0;"></div>
-        <div class="pi-enh-grid-col-left" style="color: #38bdf8; font-weight: 600; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; white-space: normal; line-height: 1.35;" title="${(subagent.agents || []).join(', ')}">
-          <span style="white-space: nowrap;">子 Agent 消耗</span>
-          <span style="font-size: 9.5px; color: var(--text-dim, #a1a1aa); font-weight: 400; white-space: nowrap;">(${subagent.callCount}次)</span>
-        </div>
-        <div class="pi-enh-grid-col-right" style="color: #38bdf8; font-weight: 600;">
-          ${savings?.canEstimate === false ? "—" : `${sym}${(savings?.actualCost ?? subagent.actualCost).toFixed(4)}`}
-        </div>
-        <div class="pi-enh-grid-col-right" style="color: #38bdf8; font-weight: 500;">
-          ${subagent.totalTokens.toLocaleString()} <span style="font-size: 10px; color: #7dd3fc;">(${subagentTokenPct}%)</span>
-        </div>`
-      : "";
-
-    const deepseekRowHtml = costInfo.deepseekTotalCost > 0
-      ? `
-        <div class="pi-enh-grid-divider"></div>
-        <div class="pi-enh-grid-col-left" style="color: #fbbf24; font-weight: 500; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; white-space: normal; line-height: 1.35;">
-          <span style="white-space: nowrap;">折算 DeepSeek-V4.1 Flash</span>
-          <span style="font-size: 10px; color: var(--text-dim, #71717a); font-weight: 400; white-space: nowrap;">(低峰${costInfo.hasSubagent ? "·合并" : ""})</span>
-        </div>
-        <div class="pi-enh-grid-col-right" style="color: #fbbf24; font-weight: 600;">
-          ${sym}${costInfo.deepseekTotalCost.toFixed(4)} <span style="font-size: 11px; color: #fde68a; font-weight: 600; margin-left: 2px;" title="${costInfo.hasSubagent ? `主模型与子 Agent 合并总支出 (${sym}${costInfo.effectiveTotalCost.toFixed(4)}) 是 DeepSeek 最便宜低峰档的 ` : "当前模型原价是 DeepSeek 最便宜低峰档的 "}${costInfo.multiplier} 倍">(${costInfo.multiplier}x)</span>
-        </div>
-        <div class="pi-enh-grid-col-right" style="color: var(--text-dim, #71717a);">
-          ${sym}${costInfo.deepseekLastCost.toFixed(4)}
-        </div>`
-      : "";
-
-    const noteHtml = `
-      <div style="font-size: 10px; color: var(--text-dim, #71717a); border-top: 1px solid rgba(255,255,255,0.08); margin-top: 8px; padding-top: 5px; line-height: 1.45;">
-        <div>💡 费用按 ${costInfo.modelDisplayName} ${costInfo.isEstimate ? "参考价" : "记录值"}折算${costInfo.hasSubagent ? " · DeepSeek 折算已合并主模型与子 Agent 全部 Token" : ""}</div>
-        <div style="margin-top: 2px; color: var(--text-dim, #888892); white-space: normal;">DeepSeek-V4.1 Flash 官网最新低谷单价：输入 $0.15/M · 输出 $0.60/M · 缓存命中 $0.003/M</div>
-      </div>
-    `;
-
-    tt.innerHTML = `
-      <div class="pi-enh-tt-title" style="margin-bottom: 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-        <div style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; min-width: 0;">
-          <span style="flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink: 0; opacity: 0.85;">
-              <line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line>
-            </svg>
-            <span>回合消耗明细</span>
-          </span>
-          <span style="font-size: 11px; font-weight: 500; color: #93c5fd; background: rgba(59, 130, 246, 0.15); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(59, 130, 246, 0.3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${costInfo.modelDisplayName}">${costInfo.modelDisplayName}</span>
-          <span style="font-size: 11px; color: var(--text-dim, #71717a); font-weight: 400; flex-shrink: 0;">(${turnUsage.stepCount}轮)</span>
-        </div>
-        ${costBadgeHeader}
-      </div>
-
-      ${subagentSavingsBoxHtml}
-
-      <div class="pi-enh-usage-detail-scroll">
-        <div class="pi-enh-usage-grid">
-          <div class="pi-enh-grid-header pi-enh-grid-col-left">统计维度</div>
-          <div class="pi-enh-grid-header pi-enh-grid-col-right">回合总计 (真实)</div>
-          <div class="pi-enh-grid-header pi-enh-grid-col-right">最终单步 (原生)</div>
-
-          ${costRowHtml}
-
-          <div class="pi-enh-grid-col-left">输入 Tokens</div>
-          <div class="pi-enh-grid-col-right" style="font-weight: 500; color: #f4f4f5;">
-            ${(turnUsage.input || 0).toLocaleString()}
-          </div>
-          <div class="pi-enh-grid-col-right" style="color: var(--text-dim, #71717a);">
-            ${(lastStepUsage?.input || 0).toLocaleString()}
-          </div>
-
-          <div class="pi-enh-grid-col-left">输出 Tokens</div>
-          <div class="pi-enh-grid-col-right" style="font-weight: 500; color: #f4f4f5;">
-            ${(turnUsage.output || 0).toLocaleString()}
-          </div>
-          <div class="pi-enh-grid-col-right" style="color: var(--text-dim, #71717a);">
-            ${(lastStepUsage?.output || 0).toLocaleString()}
-          </div>
-
-          <div class="pi-enh-grid-col-left">缓存读取 (Cache R)</div>
-          <div class="pi-enh-grid-col-right" style="font-weight: 500; color: #f4f4f5;">
-            ${(turnUsage.cacheRead || 0).toLocaleString()}
-          </div>
-          <div class="pi-enh-grid-col-right" style="color: var(--text-dim, #71717a);">
-            ${(lastStepUsage?.cacheRead || 0).toLocaleString()}
-          </div>
-
-          ${turnUsage.cacheWrite > 0 ? `
-          <div class="pi-enh-grid-col-left">缓存写入 (Cache W)</div>
-          <div class="pi-enh-grid-col-right" style="font-weight: 500; color: #f4f4f5;">
-            ${(turnUsage.cacheWrite || 0).toLocaleString()}
-          </div>
-          <div class="pi-enh-grid-col-right" style="color: var(--text-dim, #71717a);">
-            ${(lastStepUsage?.cacheWrite || 0).toLocaleString()}
-          </div>` : ""}
-
-          <div class="pi-enh-grid-divider"></div>
-
-          <div class="pi-enh-grid-col-left" style="color: #60a5fa;">缓存命中率</div>
-          <div class="pi-enh-grid-col-right" style="color: #60a5fa; font-weight: 600;">
-            ${cacheHitRate}%
-          </div>
-          <div class="pi-enh-grid-col-right" style="color: var(--text-dim, #71717a);">-</div>
-
-          ${subagentRowHtml}
-
-          ${deepseekRowHtml}
-        </div>
-
-        ${noteHtml}
-      </div>
-    `;
-
-    tt.style.display = "flex";
-    tt.style.visibility = "visible";
-    tt.style.boxSizing = "border-box";
-    const ttWidth = Math.min(window.innerWidth - 24, 480);
-    tt.style.width = `${ttWidth}px`;
-    tt.style.maxWidth = `${ttWidth}px`;
-    activeTooltipType = "usage";
-    updateActiveTooltipPosition();
-  }
-
-  // 电脑端与手机端统一采用主动点击展开/收起机制（彻底禁用 hover 悬停，彻底消除误触）：
-  // 1. 点击耗时或消耗徽章：若已打开则收起；若未打开则展开并保持，同时互斥关闭另一浮层。
-  // 2. 点击浮层内部：保持显示，方便用户细看、滚动或选中文本。
-  // 3. 点击外部区域：平滑收起所有浮层。
-  addManagedListener(document, "click", (e) => {
-    const el = e.target && typeof e.target.closest === "function"
-      ? e.target
-      : (e.target && e.target.parentElement && typeof e.target.parentElement.closest === "function" ? e.target.parentElement : null);
-    const badge = el ? el.closest('div[title*="任务执行总耗时"], div[title*="任务执行耗时"], .pi-enh-duration-badge') : null;
-    const usageBadge = el ? el.closest(".pi-enh-usage-badge") : null;
-    const insideTooltip = el ? el.closest(".pi-enh-tooltip") : null;
-
-    if (badge) {
-      const isCurrent = activeTooltipType === "duration" && durationTooltip && durationTooltip.style.display !== "none" && durationTooltip.__currentBadge === badge;
-      if (isCurrent) {
-        hideDurationTooltip();
-      } else {
-        hideUsageTooltip();
-        showDurationTooltip(badge);
-      }
-      return;
-    }
-
-    if (usageBadge) {
-      const isCurrent = activeTooltipType === "usage" && usageTooltip && usageTooltip.style.display !== "none" && usageTooltip.__currentBadge === usageBadge;
-      if (isCurrent) {
-        hideUsageTooltip();
-      } else {
-        hideDurationTooltip();
-        showUsageTooltip(usageBadge);
-      }
-      return;
-    }
-
-    // 点击弹窗内部：保持打开，不执行关闭
-    if (insideTooltip) {
-      return;
-    }
-
-    // 点击外部其他区域：关闭所有打开的浮层
-    if (activeTooltipType || (durationTooltip && durationTooltip.style.display !== "none") || (usageTooltip && usageTooltip.style.display !== "none")) {
-      hideAllTooltips();
-    }
-  });
+  // Legacy duration/usage tooltip renderers retired: owned by NativeTurnDuration & NativeTurnUsage.
 
   // ==========================================
   // 4. Live Running Stopwatch (实时运行计时)
@@ -1108,6 +1140,7 @@
 
         wasRunning = false;
         notRunningConsecutiveTicks = 0;
+        notifyChatStreamingEnded();
       } else {
         notRunningConsecutiveTicks = 0;
         // 防御性清理：非运行态且页面上存在残留的实时秒表时，立即清除，根除切会话后的幽灵读秒

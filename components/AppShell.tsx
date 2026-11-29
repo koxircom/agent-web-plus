@@ -15,22 +15,16 @@ import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { SessionSidebar } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { CHAT_SCROLL_STORAGE_KEY, MAX_SAVED_CHAT_POSITIONS, readChatScrollPositions, serializeChatScrollPositions, type ChatScrollPosition } from "@/lib/chat-scroll-position";
-import { FileViewer } from "./FileViewer";
-import { TabBar, type Tab } from "./TabBar";
+import type { Tab } from "./TabBar";
 import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { EXPLORER_VISIBLE_STORAGE_KEY, loadExplorerVisible, saveExplorerVisible } from "@/lib/file-explorer-state";
-import { SettingsPanel } from "./SettingsPanel";
-import { SettingsShortcuts, resolveSettingsShortcutFocus } from "./SettingsShortcuts";
-import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
-import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
-import { AgentSessionPanel } from "./AgentSessionPanel";
+import type { ProjectTrustFailure } from "./ProjectTrustDialog";
 import { DebugPanelBoundary } from "./DebugPanelBoundary";
 import { focusIfLost } from "@/lib/stacked-dialog";
 import { startPageVisibilityTracking } from "@/lib/page-debug";
 import type { DebugClientSession } from "@/lib/debug-types";
-import { CodexSubagentsPanel } from "./CodexSubagentsPanel";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { useTheme } from "@/hooks/useTheme";
 import { BRAND_NAME } from "@/lib/branding";
@@ -80,6 +74,14 @@ import type { McpErrorResponse, ProjectTrustStatus } from "@/lib/api-types";
 import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { FileViewerState } from "@/lib/file-viewer-state";
+
+type ToolSafetyMode = "auto" | "confirm_destructive" | "read_only";
+const TOOL_SAFETY_ORDER: readonly ToolSafetyMode[] = ["auto", "confirm_destructive", "read_only"];
+const TOOL_SAFETY_LABELS: Record<ToolSafetyMode, string> = {
+  auto: "安全: 标准",
+  confirm_destructive: "安全: 高危审批",
+  read_only: "安全: 只读",
+};
 import { getSessionFamily } from "@/lib/session-family";
 import {
   codexProjectCatalogMatchesConnection,
@@ -89,6 +91,7 @@ import {
   type CodexProjectCatalogSnapshot,
 } from "@/lib/project-groups";
 import { registerEnhancementOpenSettings } from "@/lib/enhancement-sidebar-bridge";
+import { THINKING_PERSISTENCE_KEY, parsePersistedThinkingLevel } from "@/lib/thinking-persistence";
 import { type SettingsSection } from "@/lib/settings-navigation";
 
 function TerminalPanelLoading() {
@@ -105,6 +108,77 @@ const TerminalPanel = dynamic(() => import("./TerminalPanel").then((module) => m
 const DebugPanel = dynamic(() => import("./DebugPanel").then((module) => module.DebugPanel), {
   ssr: false,
 });
+
+function FileViewerLoading() {
+  return <div role="status" style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12 }}>正在加载文件预览…</div>;
+}
+
+// Non-first-screen panels, dialogs, and drawers are split out of the initial page chunk.
+const FileViewer = dynamic(() => import("./FileViewer").then((module) => module.FileViewer), {
+  ssr: false,
+  loading: FileViewerLoading,
+});
+
+const TabBar = dynamic(() => import("./TabBar").then((module) => module.TabBar), {
+  ssr: false,
+});
+
+const SettingsPanel = dynamic(() => import("./SettingsPanel").then((module) => module.SettingsPanel), {
+  ssr: false,
+});
+
+const SettingsShortcuts = dynamic(() => import("./SettingsShortcuts").then((module) => module.SettingsShortcuts), {
+  ssr: false,
+  loading: () => <div aria-hidden="true" style={{ height: 28, width: "100%" }} />,
+});
+
+const ProjectTrustDialog = dynamic(() => import("./ProjectTrustDialog").then((module) => module.ProjectTrustDialog), {
+  ssr: false,
+});
+
+const BranchNavigator = dynamic(() => import("./BranchNavigator").then((module) => module.BranchNavigator), {
+  ssr: false,
+});
+
+const AgentSessionPanel = dynamic(() => import("./AgentSessionPanel").then((module) => module.AgentSessionPanel), {
+  ssr: false,
+});
+
+const CodexSubagentsPanel = dynamic(() => import("./CodexSubagentsPanel").then((module) => module.CodexSubagentsPanel), {
+  ssr: false,
+});
+
+const SwarmPanel = dynamic(() => import("./SwarmPanel").then((module) => module.SwarmPanel), {
+  ssr: false,
+});
+
+const CheckpointRollbackModal = dynamic(
+  () => import("./CheckpointRollbackModal").then((module) => module.CheckpointRollbackModal),
+  { ssr: false },
+);
+
+const DurableStatusBanner = dynamic(
+  () => import("./DurableStatusBanner").then((module) => module.DurableStatusBanner),
+  { ssr: false },
+);
+
+function hasSessionBranches(nodes: SessionTreeNode[]): boolean {
+  if (nodes.length > 1) return true;
+  const stack: SessionTreeNode[] = [...nodes];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.children.length > 1) return true;
+    for (const child of node.children) stack.push(child);
+  }
+  return false;
+}
+
+function resolveSettingsShortcutFocus(host: HTMLElement | null, opener: Element): Element | null {
+  const id = opener.getAttribute("data-shortcut-id");
+  if (!id) return opener;
+  const buttons = Array.from(host?.querySelectorAll<HTMLButtonElement>("button[data-shortcut-id]:not(:disabled)") ?? []);
+  return buttons.find((button) => button.dataset.shortcutId === id) ?? buttons[0] ?? null;
+}
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
 
@@ -483,6 +557,26 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
 
   // Single active panel — only one dropdown open at a time
   const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "session" | "codex-subagents" | "debug" | null>(null);
+  const [swarmPanelOpen, setSwarmPanelOpen] = useState(false);
+  const [swarmInitialId, setSwarmInitialId] = useState<string | null>(null);
+  const [activeSwarmCount, setActiveSwarmCount] = useState(0);
+  const openSwarmPanel = useCallback((swarmId?: string | null) => {
+    setActiveTopPanel(null);
+    setCheckpointModal({ open: false, targetTurnId: null });
+    setMobileToolbarMoreOpen(false);
+    setSwarmInitialId(swarmId ?? null);
+    setSwarmPanelOpen(true);
+  }, []);
+  const [checkpointModal, setCheckpointModal] = useState<{ open: boolean; targetTurnId: string | null }>({
+    open: false,
+    targetTurnId: null,
+  });
+  const openCheckpointModal = useCallback((targetTurnId?: string | null) => {
+    setActiveTopPanel(null);
+    setSwarmPanelOpen(false);
+    setMobileToolbarMoreOpen(false);
+    setCheckpointModal({ open: true, targetTurnId: targetTurnId ?? null });
+  }, []);
   const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const debugButtonRef = useRef<HTMLButtonElement | null>(null);
   const closeDebugPanel = useCallback((restoreFocus: boolean) => {
@@ -1857,6 +1951,102 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, [newSessionDraftKey]);
   const showChat = !connectionRestoreError && (selectedSession !== null || effectiveNewSessionCwd !== null);
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
+  const ensureSwarmSessionPromiseRef = useRef<Promise<string | null> | null>(null);
+  const ensureActiveSessionForSwarm = useCallback(async (): Promise<string | null> => {
+    const existingId = selectedSessionIdRef.current ?? selectedSession?.id ?? null;
+    if (existingId) return existingId;
+    if (ensureSwarmSessionPromiseRef.current) return ensureSwarmSessionPromiseRef.current;
+
+    const targetCwd = activeCwdRef.current ?? newSessionCwdRef.current ?? effectiveNewSessionCwd ?? activeCwd;
+    if (!targetCwd) return null;
+
+    let task!: Promise<string | null>;
+    task = (async (): Promise<string | null> => {
+      try {
+        let preferredModel: { provider: string; modelId: string; thinkingLevel?: string | null } | null = null;
+        let preferredThinking: string | undefined;
+        try {
+          if (typeof window !== "undefined") {
+            const rawModelPref = window.localStorage.getItem("pi-new-session-model-pi-v1");
+            if (rawModelPref) {
+              const parsed = JSON.parse(rawModelPref) as { provider?: unknown; modelId?: unknown; thinkingLevel?: unknown } | null;
+              if (parsed && typeof parsed.provider === "string" && parsed.provider.trim() && typeof parsed.modelId === "string" && parsed.modelId.trim()) {
+                preferredModel = {
+                  provider: parsed.provider.trim(),
+                  modelId: parsed.modelId.trim(),
+                  thinkingLevel: typeof parsed.thinkingLevel === "string" ? parsed.thinkingLevel : null,
+                };
+              }
+            }
+            const persistedThinking = parsePersistedThinkingLevel(window.localStorage.getItem(THINKING_PERSISTENCE_KEY));
+            const candidateThinking =
+              persistedThinking && persistedThinking !== "auto"
+                ? persistedThinking
+                : preferredModel?.thinkingLevel ?? undefined;
+            if (candidateThinking && ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(candidateThinking)) {
+              preferredThinking = candidateThinking;
+            }
+          }
+        } catch {
+          // Storage can be unavailable in restricted browser contexts.
+        }
+
+        const response = await fetch("/api/agent/new", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            cwd: targetCwd,
+            engine: "pi",
+            type: "ensure_session",
+            persist: true,
+            sessionName: "多代理协作会话",
+            ...(preferredModel ? { provider: preferredModel.provider, modelId: preferredModel.modelId } : {}),
+            ...(preferredThinking ? { thinkingLevel: preferredThinking } : {}),
+          }),
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => null) as { error?: unknown } | null;
+          throw new Error(typeof body?.error === "string" && body.error.trim() ? body.error.trim() : `HTTP ${response.status}`);
+        }
+        const data = await response.json() as { sessionId?: unknown; sessionFile?: unknown };
+        const realId = typeof data.sessionId === "string" && data.sessionId.trim() ? data.sessionId.trim() : null;
+        if (!realId) return null;
+        const sessionFile = typeof data.sessionFile === "string" ? data.sessionFile : "";
+
+        const intent = advanceNavigationIntent();
+        const projectKey = activeProjectKeyRef.current ?? undefined;
+        const nowIso = new Date().toISOString();
+        const createdSession: SessionInfo = {
+          id: realId,
+          path: sessionFile,
+          cwd: targetCwd,
+          name: "多代理协作会话",
+          created: nowIso,
+          modified: nowIso,
+          messageCount: 0,
+          firstMessage: "",
+          transient: false,
+          ...(projectKey ? { projectKey } : {}),
+        };
+        selectedSessionIdRef.current = realId;
+        activeNewSessionDraftKeyRef.current = null;
+        invalidateWorkspaceRestore();
+        setRefreshKey((k) => k + 1);
+        setNewSessionCwd(null);
+        setSelectedSession(createdSession);
+        setSessionKey((k) => k + 1);
+        hydrateSelectedSession(realId, intent, createdSession);
+        replaceSessionUrl(`?session=${encodeURIComponent(realId)}`);
+        return realId;
+      } finally {
+        if (ensureSwarmSessionPromiseRef.current === task) {
+          ensureSwarmSessionPromiseRef.current = null;
+        }
+      }
+    })();
+    ensureSwarmSessionPromiseRef.current = task;
+    return task;
+  }, [activeCwd, advanceNavigationIntent, effectiveNewSessionCwd, hydrateSelectedSession, invalidateWorkspaceRestore, selectedSession?.id]);
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
 
@@ -1927,6 +2117,119 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
 
   const { customTitle: customBrowserTabTitle, appearance: browserTabAppearance } = useBrowserTabTitle();
   const activeFileTab = fileTabs.find((tab) => tab.id === activeFileTabId) ?? null;
+  const [toolSafetyMode, setToolSafetyMode] = useState<ToolSafetyMode>("auto");
+  const [toolSafetyUpdating, setToolSafetyUpdating] = useState(false);
+  const [gitDiffFilesByCwd, setGitDiffFilesByCwd] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    if (!piExecutionReady) return;
+    let cancelled = false;
+    fetch("/api/tools/safety-policy")
+      .then((res) => (res.ok ? res.json() as Promise<{ mode?: unknown }> : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (data.mode === "auto" || data.mode === "confirm_destructive" || data.mode === "read_only") {
+          setToolSafetyMode(data.mode);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [piExecutionReady]);
+
+  const handleCycleToolSafetyMode = useCallback(async () => {
+    if (toolSafetyUpdating) return;
+    const currentIndex = TOOL_SAFETY_ORDER.indexOf(toolSafetyMode);
+    const nextMode = TOOL_SAFETY_ORDER[(currentIndex + 1) % TOOL_SAFETY_ORDER.length]!;
+    const prevMode = toolSafetyMode;
+    setToolSafetyMode(nextMode);
+    setToolSafetyUpdating(true);
+    try {
+      const res = await fetch("/api/tools/safety-policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: nextMode }),
+      });
+      if (!res.ok) {
+        setToolSafetyMode(prevMode);
+        return;
+      }
+      const data = await res.json() as { mode?: unknown };
+      if (data.mode === "auto" || data.mode === "confirm_destructive" || data.mode === "read_only") {
+        setToolSafetyMode(data.mode);
+      }
+    } catch {
+      setToolSafetyMode(prevMode);
+    } finally {
+      setToolSafetyUpdating(false);
+    }
+  }, [toolSafetyMode, toolSafetyUpdating]);
+
+  useEffect(() => {
+    const onGitStatusFiles = (event: Event) => {
+      const detail = (event as CustomEvent<{ cwd?: unknown; files?: unknown }>).detail;
+      if (typeof detail?.cwd !== "string" || !Array.isArray(detail.files)) return;
+      const files = detail.files.filter((item): item is string => typeof item === "string");
+      setGitDiffFilesByCwd((prev) => ({ ...prev, [detail.cwd as string]: files }));
+    };
+    const onGitChangedEvent = () => {
+      setExplorerRefreshKey((k) => k + 1);
+    };
+    const onReviewAllChangesEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ prompt?: unknown }>).detail;
+      if (typeof detail?.prompt !== "string" || !detail.prompt) return;
+      chatInputRef.current?.insertText(detail.prompt);
+      chatInputRef.current?.focusEditable();
+      if (isMobile) {
+        setRightPanelOpen(false);
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener("pi-web:git-status-files", onGitStatusFiles);
+    window.addEventListener("pi-web:git-changed", onGitChangedEvent);
+    window.addEventListener("pi-web:review-all-changes", onReviewAllChangesEvent);
+    return () => {
+      window.removeEventListener("pi-web:git-status-files", onGitStatusFiles);
+      window.removeEventListener("pi-web:git-changed", onGitChangedEvent);
+      window.removeEventListener("pi-web:review-all-changes", onReviewAllChangesEvent);
+    };
+  }, [isMobile]);
+
+  const activeDiffTabCwd = activeFileTab?.cwd ?? activeCwd ?? null;
+  const activeDiffFiles = activeDiffTabCwd ? gitDiffFilesByCwd[activeDiffTabCwd] : undefined;
+  const activeTabIsDiff =
+    activeFileTab?.viewerState?.displayMode === "diff" || activeFileTab?.initialDisplayMode === "diff";
+
+  useEffect(() => {
+    if (!rightPanelOpen || !activeDiffTabCwd || !activeTabIsDiff) return;
+    if (gitDiffFilesByCwd[activeDiffTabCwd] !== undefined) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ cwd: activeDiffTabCwd });
+    if (activeFileTab?.sourceSessionId) params.set("sessionId", activeFileTab.sourceSessionId);
+    if (activeFileTab?.executionEngine) params.set("engine", activeFileTab.executionEngine);
+    if (activeFileTab?.connectionId && activeFileTab.connectionId !== "legacy") {
+      params.set("connectionId", activeFileTab.connectionId);
+    }
+    fetch(`/api/git/status?${params.toString()}`)
+      .then((res) => (res.ok ? res.json() as Promise<{ isGitRepository?: boolean; files?: Array<{ filePath?: string }> }> : null))
+      .then((status) => {
+        if (cancelled || !status) return;
+        const files = status.isGitRepository && Array.isArray(status.files)
+          ? status.files.map((item) => item.filePath).filter((item): item is string => typeof item === "string")
+          : [];
+        setGitDiffFilesByCwd((prev) => ({ ...prev, [activeDiffTabCwd]: files }));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [
+    activeDiffTabCwd,
+    activeFileTab?.connectionId,
+    activeFileTab?.executionEngine,
+    activeFileTab?.sourceSessionId,
+    activeTabIsDiff,
+    explorerRefreshKey,
+    gitDiffFilesByCwd,
+    rightPanelOpen,
+  ]);
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
   const windowTitle = activeCwdName ? `${activeCwdName} - ${BRAND_NAME}` : BRAND_NAME;
   const extensionWindowTitleRef = useRef<{ projectCwd: string | null; title: string } | null>(null);
@@ -2297,6 +2600,191 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       cost={sessionStats?.cost??0}/>;
   };
 
+  const renderSwarmButton = (mobile: boolean) => {
+    const open = swarmPanelOpen;
+    const fullLabel = locale === "zh-TW" ? "多代理協作" : locale.startsWith("zh") ? "多代理协作" : "Swarm";
+    const shortLabel = locale === "zh-TW" ? "協作" : locale.startsWith("zh") ? "协作" : "Swarm";
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setActiveTopPanel(null);
+          setCheckpointModal({ open: false, targetTurnId: null });
+          if (mobile) setMobileToolbarMoreOpen(false);
+          setSwarmInitialId(null);
+          setSwarmPanelOpen((prev) => !prev);
+        }}
+        title={fullLabel}
+        aria-label={fullLabel}
+        aria-pressed={open}
+        data-swarm-trigger="true"
+        data-mobile-toolbar-action={mobile ? "swarm" : undefined}
+        style={{
+          position: "relative",
+          marginLeft: mobile ? 0 : "auto",
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
+          height: "100%", padding: mobile ? 0 : "0 10px",
+          background: open ? "var(--bg-selected)" : "none",
+          border: "none",
+          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
+          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          color: open ? "var(--text)" : "var(--text-muted)",
+          cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
+          transition: "color 0.1s, background 0.1s",
+        }}
+        onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+        onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" />
+          <path d="M10.7 7.1 6.3 15.8M13.3 7.1l4.4 8.7M7.5 18h9" />
+        </svg>
+        {!mobile && <span>{shortLabel}</span>}
+        {activeSwarmCount > 0 && (
+          <span
+            aria-hidden="true"
+            style={{
+              minWidth: 15, height: 15, padding: "0 4px", display: "grid", placeItems: "center",
+              borderRadius: 7, background: "var(--bg-selected)", color: "var(--accent)",
+              fontSize: 10, lineHeight: 1, fontVariantNumeric: "tabular-nums",
+              ...(mobile ? { position: "absolute", top: 2, right: 2, minWidth: 13, height: 13, padding: "0 3px", fontSize: 9 } : {}),
+            }}
+          >
+            {activeSwarmCount}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const renderTerminalButton = (mobile: boolean) => {
+    if (!piExecutionReady || !activeCwd) return null;
+    const activeTerminalTab = rightPanelOpen
+      ? terminalTabs.find((tab) => tab.id === activeFileTabId && tab.cwd === activeCwd)
+      : undefined;
+    const open = Boolean(activeTerminalTab);
+    const fullLabel = translate("terminal.open");
+    const shortLabel = translate("terminal.title");
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setActiveTopPanel(null);
+          if (mobile) setMobileToolbarMoreOpen(false);
+          if (open) {
+            setRightPanelOpen(false);
+          } else {
+            handleOpenTerminal(activeCwd);
+          }
+        }}
+        title={fullLabel}
+        aria-label={fullLabel}
+        aria-pressed={open}
+        data-terminal-trigger="true"
+        data-mobile-toolbar-action={mobile ? "terminal" : undefined}
+        style={{
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
+          height: "100%", padding: mobile ? 0 : "0 10px",
+          background: open ? "var(--bg-selected)" : "none",
+          border: "none",
+          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
+          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          color: open ? "var(--text)" : "var(--text-muted)",
+          cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
+          transition: "color 0.1s, background 0.1s",
+        }}
+        onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+        onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="4 17 10 11 4 5" />
+          <line x1="12" y1="19" x2="20" y2="19" />
+        </svg>
+        {!mobile && <span>{shortLabel}</span>}
+      </button>
+    );
+  };
+
+  const renderCheckpointButton = (mobile: boolean) => {
+    if (!showChat || activeExecutionEngine === "codex") return null;
+    const open = checkpointModal.open;
+    const fullLabel = locale === "zh-TW" ? "程式碼快照回滾" : locale.startsWith("zh") ? "代码快照回滚" : "Code Checkpoint Rollback";
+    const shortLabel = locale === "zh-TW" ? "快照" : locale.startsWith("zh") ? "快照" : "Checkpoints";
+    return (
+      <button
+        type="button"
+        onClick={() => openCheckpointModal(null)}
+        title={fullLabel}
+        aria-label={fullLabel}
+        aria-pressed={open}
+        data-checkpoint-trigger="true"
+        data-mobile-toolbar-action={mobile ? "checkpoints" : undefined}
+        style={{
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
+          height: "100%", padding: mobile ? 0 : "0 10px",
+          background: open ? "var(--bg-selected)" : "none",
+          border: "none",
+          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
+          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          color: open ? "var(--text)" : "var(--text-muted)",
+          cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
+          transition: "color 0.1s, background 0.1s",
+        }}
+        onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+        onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" />
+        </svg>
+        {!mobile && <span>{shortLabel}</span>}
+      </button>
+    );
+  };
+
+  const renderSafetyModeButton = (mobile: boolean) => {
+    if (!piExecutionReady) return null;
+    const label = TOOL_SAFETY_LABELS[toolSafetyMode];
+    const active = toolSafetyMode !== "auto";
+    const accentColor = toolSafetyMode === "read_only"
+      ? "#60a5fa"
+      : toolSafetyMode === "confirm_destructive"
+        ? "#d6a84b"
+        : "var(--text-muted)";
+    return (
+      <button
+        type="button"
+        onClick={() => { void handleCycleToolSafetyMode(); }}
+        disabled={toolSafetyUpdating}
+        title={`${label}（点击切换标准 / 高危审批 / 只读）`}
+        aria-label={label}
+        data-safety-mode-trigger="true"
+        data-safety-mode={toolSafetyMode}
+        data-mobile-toolbar-action={mobile ? "safety-mode" : undefined}
+        style={{
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
+          height: "100%", padding: mobile ? 0 : "0 10px",
+          background: active ? "var(--bg-selected)" : "none",
+          border: "none",
+          borderTop: active ? `2px solid ${accentColor}` : "2px solid transparent",
+          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          color: accentColor,
+          cursor: toolSafetyUpdating ? "wait" : "pointer",
+          flexShrink: 0, fontSize: 11, fontWeight: active ? 600 : 400, whiteSpace: "nowrap",
+          transition: "color 0.1s, background 0.1s",
+        }}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+        </svg>
+        {!mobile && <span>{label}</span>}
+      </button>
+    );
+  };
+
   const renderDebugButton = (mobile: boolean) => {
     if (!showChat) return null;
     const open = activeTopPanel === "debug";
@@ -2310,7 +2798,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         aria-pressed={open}
         data-mobile-toolbar-action={mobile ? "debug" : undefined}
         style={{
-          marginLeft: mobile ? 0 : "auto",
+          marginLeft: 0,
           display: "flex", alignItems: "center", justifyContent: "center",
           width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
           background: open ? "var(--bg-selected)" : "none",
@@ -2349,7 +2837,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         aria-label={rightPanelOpen ? translate("files.hidePanel") : translate("files.showPanel")}
         data-mobile-toolbar-file={mobile ? "true" : undefined}
         style={{
-          marginLeft: !mobile && !showChat ? "auto" : 0,
+          marginLeft: 0,
           display: mobile ? "flex" : "var(--desktop-file-toggle-display, flex)", alignItems: "center", justifyContent: "center",
           width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
           background: rightPanelOpen ? "var(--bg-selected)" : "none",
@@ -2620,6 +3108,10 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
                     </svg>
                   </button>
                   {renderChatToolbarActions(true)}
+                  {renderSwarmButton(true)}
+                  {renderCheckpointButton(true)}
+                  {renderTerminalButton(true)}
+                  {renderSafetyModeButton(true)}
                   {renderDebugButton(true)}
                   {renderMainFileToggle(true)}
                 </div>
@@ -2630,6 +3122,10 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
             <>
               {renderProjectTrustWarning(false)}
               {renderChatToolbarActions(false)}
+              {renderSwarmButton(false)}
+              {renderCheckpointButton(false)}
+              {renderTerminalButton(false)}
+              {renderSafetyModeButton(false)}
               {renderDebugButton(false)}
               {renderSessionStatsButton(false)}
             </>
@@ -2906,6 +3402,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
 
         </div>
         {isMobile && renderProjectTrustWarning(true)}
+        {piExecutionReady && showChat && selectedSession && (
+          <DurableStatusBanner
+            sessionId={selectedSession.id}
+            refreshKey={sessionRefreshKey}
+            onOpenCheckpoints={openCheckpointModal}
+          />
+        )}
         </div>
 
         {/* Chat content */}
@@ -2943,6 +3446,8 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               onContextUsageChange={handleContextUsageChange}
               onOpenFile={handleOpenLinkedFile}
               onOpenSession={handleOpenSession}
+              onOpenCheckpoints={piExecutionReady ? openCheckpointModal : undefined}
+              onOpenSwarm={openSwarmPanel}
               onAskInNewChat={handleAskInNewChat}
               quoteSelectionEnabled={quoteSelectionEnabled}
               initialPrompt={pendingQuotePrompt?.sessionId === selectedSession?.id ? pendingQuotePrompt?.text : undefined}
@@ -3117,6 +3622,16 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               executionEngine={activeFileTab.executionEngine}
               connectionId={activeFileTab.connectionId}
               gitRefreshKey={explorerRefreshKey}
+              diffFiles={activeDiffFiles}
+              onSelectDiffFile={(nextPath) => {
+                handleOpenFile(nextPath, getFileName(nextPath), {
+                  modeHint: "diff",
+                  sourceSessionId: activeFileTab.sourceSessionId,
+                  executionEngine: activeFileTab.executionEngine,
+                  connectionId: activeFileTab.connectionId,
+                  cwd: activeFileTab.cwd ?? activeCwd ?? undefined,
+                });
+              }}
               initialDisplayMode={activeFileTab.initialDisplayMode}
               initialPage={activeFileTab.page}
               initialLines={activeFileTab.lines}
@@ -3129,6 +3644,24 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               )}
               onMentionLines={rightPanelOpen ? handleFileLineMention : undefined}
               onAtMention={handleAtMention}
+              onInsertReviewPrompt={(prompt) => {
+                chatInputRef.current?.insertText(prompt);
+                if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
+              }}
+              onSendReviewPrompt={async (prompt) => {
+                const targetSessionId = activeFileTab.sourceSessionId ?? selectedSession?.id;
+                if (!targetSessionId) {
+                  chatInputRef.current?.insertText(prompt);
+                  return;
+                }
+                await sendAgentCommand(targetSessionId, {
+                  type: "prompt",
+                  message: prompt,
+                  ...(runningSessionIds.has(targetSessionId) ? { streamingBehavior: "followUp" } : {}),
+                });
+                if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
+              }}
+              onGitChanged={handleExplorerRefresh}
               onOpenFile={(filePath, page) => handleOpenFile(
                 filePath,
                 getFileName(filePath),
@@ -3192,6 +3725,37 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         }}
         onConfirm={() => void handleTrustProject()}
         onStatus={setProjectTrust}
+      />
+    )}
+    {swarmPanelOpen && (
+      <SwarmPanel
+        open={swarmPanelOpen}
+        sessionId={selectedSession?.id ?? null}
+        cwd={activeCwd ?? null}
+        initialSwarmId={swarmInitialId}
+        onClose={() => {
+          setSwarmPanelOpen(false);
+          setSwarmInitialId(null);
+        }}
+        onActiveCountChange={setActiveSwarmCount}
+        onEnsureSession={ensureActiveSessionForSwarm}
+      />
+    )}
+    {checkpointModal.open && (
+      <CheckpointRollbackModal
+        open={checkpointModal.open}
+        sessionId={selectedSession?.id ?? null}
+        targetTurnId={checkpointModal.targetTurnId}
+        isSessionRunning={Boolean(selectedSession && runningSessionIds.has(selectedSession.id))}
+        onClose={() => setCheckpointModal({ open: false, targetTurnId: null })}
+        onRestored={(info) => {
+          setExplorerRefreshKey((k) => k + 1);
+          if (info.conversationRewound && selectedSession) {
+            setRefreshKey((k) => k + 1);
+            setSessionRefreshKey((k) => k + 1);
+            hydrateSelectedSession(selectedSession.id);
+          }
+        }}
       />
     )}
     </>

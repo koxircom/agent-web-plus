@@ -172,8 +172,7 @@ function validateOptionalLoaderOwnership(code) {
   }
 }
 
-function buildPublicBundle(bundleBuffer, writeAssets = false) {
-  validateOptionalLoaderOwnership(bundleBuffer.toString("utf8"));
+function getSharedPrefixParts(writeAssets = false) {
   // One geometry source for React chips, menu icons, and the legacy SVG asset.
   const modeIcons = require("../lib/composer-mode-icons.json");
   const iconPaths = (mode) => modeIcons[mode].map(d => `<path d="${d}" />`).join("");
@@ -200,26 +199,990 @@ function buildPublicBundle(bundleBuffer, writeAssets = false) {
     throw new Error("原生设置元数据漂移，请运行增强构建同步 canonical schema");
   }
   const reader = buildFastPluginReaderSnippet(metadata);
+  return { modeIconCode, usageLedger, optionalLoader, reader };
+}
+
+function buildPublicBundle(bundleBuffer, writeAssets = false) {
+  validateOptionalLoaderOwnership(bundleBuffer.toString("utf8"));
+  const { modeIconCode, usageLedger, optionalLoader, reader } = getSharedPrefixParts(writeAssets);
   if (bundleBuffer.includes(Buffer.from("PiUsagePanel =")) || bundleBuffer.includes(Buffer.from("make_xlsx_lib"))) throw new Error("低频组件重复内联，已阻止发布");
   const prefix = Buffer.from(`${modeIconCode}\n;\n${usageLedger}\n;\n${optionalLoader}\n;\n${reader}\n;\n`, "utf8");
   return Buffer.concat([prefix, bundleBuffer]);
 }
 
-// This is a normal source build transform; the reviewable raw closure remains
-// available for compatibility reloads, while first load uses immutable bytes.
-function buildRuntimeAsset(publicBuffer, write = false) {
-  const transformed = require("esbuild").transformSync(publicBuffer.toString("utf8"), {
+function extractConstArrayLiteral(source, varName) {
+  const marker = `  const ${varName} = [`;
+  const start = source.indexOf(marker);
+  if (start < 0) throw new Error(`Missing ${varName} declaration in bundle`);
+  const arrStart = source.indexOf("[", start);
+  let depth = 0;
+  let inStr = null;
+  let end = -1;
+  for (let i = arrStart; i < source.length; i++) {
+    const ch = source[i];
+    if (inStr) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === "`" && inStr === "`") { inStr = null; continue; }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { inStr = ch; continue; }
+    if (ch === "/" && source[i + 1] === "/") { while (i < source.length && source[i] !== "\n") i++; continue; }
+    if (ch === "/" && source[i + 1] === "*") { while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++; i++; continue; }
+    if (ch === "[") depth++;
+    else if (ch === "]") {
+      depth--;
+      if (depth === 0) { end = i + 1; break; }
+    }
+  }
+  if (end < 0) throw new Error(`Unterminated array literal: ${varName}`);
+  let stmtEnd = end;
+  while (stmtEnd < source.length && source[stmtEnd] !== ";") stmtEnd++;
+  if (source[stmtEnd] === ";") stmtEnd++;
+  const literal = source.slice(arrStart, end);
+  const value = vm.runInNewContext(`(${literal})`);
+  return { start, end: stmtEnd, value };
+}
+
+function compactModuleDef(mod) {
+  const out = { id: mod.id, features: Array.isArray(mod.features) ? mod.features : [] };
+  if (mod.defaultEnabled !== undefined) out.defaultEnabled = mod.defaultEnabled;
+  if (mod.alwaysOn) out.alwaysOn = true;
+  if (mod.alwaysOff) out.alwaysOff = true;
+  return out;
+}
+
+function compactPluginDef(plugin) {
+  const out = { id: plugin.id };
+  if (plugin.moduleId !== undefined) out.moduleId = plugin.moduleId;
+  if (plugin.defaultEnabled !== undefined) out.defaultEnabled = plugin.defaultEnabled;
+  if (plugin.alwaysOn) out.alwaysOn = true;
+  if (plugin.alwaysOff) out.alwaysOff = true;
+  if (Array.isArray(plugin.settings) && plugin.settings.length > 0) {
+    out.settings = plugin.settings.map((s) => {
+      const compact = { key: s.key, type: s.type, default: s.default };
+      if (s.min !== undefined) compact.min = s.min;
+      if (s.max !== undefined) compact.max = s.max;
+      if (s.step !== undefined) compact.step = s.step;
+      if (Array.isArray(s.options)) {
+        compact.options = s.options.map((opt) => (typeof opt === "object" && opt !== null ? { value: opt.value } : opt));
+      }
+      return compact;
+    });
+  }
+  return out;
+}
+
+function stripPluginUiStringsForCore(coreCode) {
+  const modulesLit = extractConstArrayLiteral(coreCode, "ENHANCEMENT_MODULES");
+  const fullModules = modulesLit.value;
+  const compactModulesCode = `  const ENHANCEMENT_MODULES = ${JSON.stringify(fullModules.map(compactModuleDef))};`;
+  let updated = coreCode.slice(0, modulesLit.start) + compactModulesCode + coreCode.slice(modulesLit.end);
+
+  const pluginsLit = extractConstArrayLiteral(updated, "ENHANCEMENT_PLUGINS");
+  const fullPlugins = pluginsLit.value;
+  const compactPluginsCode = `  const ENHANCEMENT_PLUGINS = ${JSON.stringify(fullPlugins.map(compactPluginDef))};`;
+  updated = updated.slice(0, pluginsLit.start) + compactPluginsCode + updated.slice(pluginsLit.end);
+
+  return { coreCode: updated, fullModules, fullPlugins };
+}
+
+// Core bridge & lazy proxies with AST-verified zero-leak scope binding
+const MUTABLE_SHARED_CORE_BINDINGS = new Set([
+  "isDisposed",
+  "isMutatingInternally",
+  "bridgeBaseSyncUrl",
+  "quickActionsDraftConfig",
+  "quickActionsDraftGeneration",
+  "quickActionsSyncStatus",
+  "latestKnownSessionGroups",
+  "annotationRail",
+  "annotationBadge",
+  "annotationDraftMarker",
+  "annotationItems",
+  "activeZoomDialog",
+  "composerQueuePanel",
+]);
+
+function collectTopLevelDecls(code) {
+  const ts = require("typescript");
+  const sf = ts.createSourceFile("scope.js", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const decls = new Set();
+  function walkStmts(stmts) {
+    for (const s of stmts) {
+      if (ts.isFunctionDeclaration(s) && s.name) decls.add(s.name.text);
+      if (ts.isVariableStatement(s)) {
+        for (const d of s.declarationList.declarations) {
+          if (ts.isIdentifier(d.name)) decls.add(d.name.text);
+        }
+      }
+    }
+  }
+  if (sf.statements.length === 1 && ts.isExpressionStatement(sf.statements[0])) {
+    let expr = sf.statements[0].expression;
+    if (ts.isCallExpression(expr) && ts.isParenthesizedExpression(expr.expression)) expr = expr.expression.expression;
+    if ((ts.isFunctionExpression(expr) || ts.isArrowFunction(expr)) && expr.body && ts.isBlock(expr.body)) {
+      walkStmts(expr.body.statements);
+      return decls;
+    }
+  }
+  walkStmts(sf.statements);
+  return decls;
+}
+
+const KNOWN_BROWSER_GLOBALS = new Set([
+  "window","document","globalThis","self","console","Math","Date","JSON","Map","Set","WeakMap","WeakSet",
+  "Promise","Error","TypeError","RangeError","SyntaxError","DOMException","RegExp","URL","URLSearchParams","CustomEvent","Event",
+  "AbortController","AbortSignal","Intl","Number","String","Boolean","Array","ArrayBuffer","Uint8Array","Object","Function","Symbol","BigInt",
+  "localStorage","sessionStorage","navigator","location","history","performance","requestAnimationFrame","cancelAnimationFrame",
+  "requestIdleCallback","cancelIdleCallback","setTimeout","clearTimeout","setInterval","clearInterval","queueMicrotask",
+  "MutationObserver","ResizeObserver","IntersectionObserver","Node","Element","HTMLElement","HTMLInputElement","HTMLTextAreaElement",
+  "HTMLButtonElement","HTMLImageElement","HTMLAnchorElement","HTMLSelectElement","FormData","File","Blob","FileReader","FileList",
+  "ClipboardEvent","KeyboardEvent","MouseEvent","PointerEvent","Range","Selection","NodeFilter","getComputedStyle","CSS",
+  "indexedDB","BroadcastChannel","Audio","AudioContext","webkitAudioContext","Notification","crypto","fetch","Headers","Request","Response",
+  "encodeURIComponent","decodeURIComponent","encodeURI","decodeURI","parseInt","parseFloat","isNaN","isFinite","undefined","NaN","Infinity",
+  "structuredClone","atob","btoa","alert","confirm","prompt","Image","TextEncoder","TextDecoder","DOMParser","XMLSerializer",
+  "matchMedia","innerWidth","innerHeight","visualViewport","devicePixelRatio","scrollTo","getSelection","arguments",
+  "COMPOSER_MODE_ICON_MARKUP","PiUsageLedger","__PI_ENH_CHUNK_MANIFEST__"
+]);
+
+function analyzeFreeIdentifiers(code) {
+  const ts = require("typescript");
+  const sf = ts.createSourceFile("chunk.js", code, ts.ScriptTarget.Latest, true);
+  const free = new Set();
+  const assignedFree = new Set();
+  const scopeStack = [];
+  function addPat(pat, set) {
+    if (!pat) return;
+    if (ts.isIdentifier(pat)) set.add(pat.text);
+    else if (ts.isObjectBindingPattern(pat) || ts.isArrayBindingPattern(pat)) {
+      for (const el of pat.elements) addPat(el.name || el, set);
+    } else if (ts.isBindingElement(pat)) addPat(pat.name, set);
+  }
+  function collectBodyDecls(nodes, set) {
+    function walk(n) {
+      if (ts.isFunctionDeclaration(n) && n.name) { set.add(n.name.text); return; }
+      if (ts.isClassDeclaration(n) && n.name) { set.add(n.name.text); return; }
+      if (ts.isVariableDeclaration(n)) addPat(n.name, set);
+      if (ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isFunctionDeclaration(n)) return;
+      ts.forEachChild(n, walk);
+    }
+    if (Array.isArray(nodes)) nodes.forEach(walk);
+    else walk(nodes);
+  }
+  function isDeclared(name) {
+    for (let i = scopeStack.length - 1; i >= 0; i--) if (scopeStack[i].has(name)) return true;
+    return false;
+  }
+  function markTargetAssigned(target) {
+    if (!target) return;
+    if (ts.isIdentifier(target) && !isDeclared(target.text) && !KNOWN_BROWSER_GLOBALS.has(target.text)) {
+      assignedFree.add(target.text);
+    } else if (ts.isParenthesizedExpression(target)) {
+      markTargetAssigned(target.expression);
+    }
+  }
+  function visit(n) {
+    if (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n)) {
+      const s = new Set();
+      if (n.name && ts.isIdentifier(n.name) && ts.isFunctionExpression(n)) s.add(n.name.text);
+      for (const p of n.parameters) addPat(p.name, s);
+      if (n.body && ts.isBlock(n.body)) collectBodyDecls(n.body.statements, s);
+      scopeStack.push(s);
+      if (n.body) visit(n.body);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isBlock(n)) {
+      const s = new Set();
+      for (const st of n.statements) {
+        if (ts.isVariableStatement(st) && (st.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
+          for (const d of st.declarationList.declarations) addPat(d.name, s);
+        }
+      }
+      scopeStack.push(s);
+      ts.forEachChild(n, visit);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n)) {
+      const s = new Set();
+      if (n.initializer && ts.isVariableDeclarationList(n.initializer)) {
+        for (const d of n.initializer.declarations) addPat(d.name, s);
+      }
+      scopeStack.push(s);
+      ts.forEachChild(n, visit);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isCatchClause(n)) {
+      const s = new Set();
+      if (n.variableDeclaration) addPat(n.variableDeclaration.name, s);
+      scopeStack.push(s);
+      ts.forEachChild(n, visit);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      markTargetAssigned(n.left);
+    } else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) {
+      markTargetAssigned(n.operand);
+    }
+    if (ts.isPropertyAccessExpression(n)) { visit(n.expression); return; }
+    if (ts.isPropertyAssignment(n)) {
+      if (ts.isComputedPropertyName(n.name)) visit(n.name.expression);
+      visit(n.initializer);
+      return;
+    }
+    if (ts.isShorthandPropertyAssignment(n)) {
+      if (!isDeclared(n.name.text) && !KNOWN_BROWSER_GLOBALS.has(n.name.text)) free.add(n.name.text);
+      return;
+    }
+    if (ts.isBreakStatement(n) || ts.isContinueStatement(n) || ts.isLabeledStatement(n)) return;
+    if (ts.isIdentifier(n)) {
+      const p = n.parent;
+      if (ts.isVariableDeclaration(p) && p.name === n) return;
+      if (ts.isParameter(p) && p.name === n) return;
+      if ((ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isMethodDeclaration(p)) && p.name === n) return;
+      if (ts.isPropertyAssignment(p) && p.name === n) return;
+      if (ts.isBindingElement(p) && p.propertyName === n) return;
+      if (!isDeclared(n.text) && !KNOWN_BROWSER_GLOBALS.has(n.text)) free.add(n.text);
+      return;
+    }
+    ts.forEachChild(n, visit);
+  }
+  const top = new Set();
+  collectBodyDecls(sf.statements, top);
+  scopeStack.push(top);
+  ts.forEachChild(sf, visit);
+  scopeStack.pop();
+  return { free, assignedFree };
+}
+
+function rewriteMutableBindingsInSource(source, mutableSet) {
+  const ts = require("typescript");
+  if (!mutableSet || mutableSet.size === 0) return source;
+  const prefix = "(function(){\n";
+  const wrapped = prefix + source + "\n})();";
+  const offset = prefix.length;
+  const sf = ts.createSourceFile("rewrite.js", wrapped, ts.ScriptTarget.Latest, true);
+  const replacements = [];
+  const scopeStack = [];
+  function addPat(pat, set) {
+    if (!pat) return;
+    if (ts.isIdentifier(pat)) set.add(pat.text);
+    else if (ts.isObjectBindingPattern(pat) || ts.isArrayBindingPattern(pat)) {
+      for (const el of pat.elements) addPat(el.name || el, set);
+    } else if (ts.isBindingElement(pat)) addPat(pat.name, set);
+  }
+  function collectBodyDecls(nodes, set) {
+    function walk(n) {
+      if (ts.isFunctionDeclaration(n) && n.name) { set.add(n.name.text); return; }
+      if (ts.isClassDeclaration(n) && n.name) { set.add(n.name.text); return; }
+      if (ts.isVariableDeclaration(n)) addPat(n.name, set);
+      if (ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isFunctionDeclaration(n)) return;
+      ts.forEachChild(n, walk);
+    }
+    if (Array.isArray(nodes)) nodes.forEach(walk); else walk(nodes);
+  }
+  function isDeclared(name) {
+    for (let i = scopeStack.length - 1; i >= 0; i--) if (scopeStack[i].has(name)) return true;
+    return false;
+  }
+  function visit(n) {
+    if (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n)) {
+      const s = new Set();
+      if (n.name && ts.isIdentifier(n.name) && ts.isFunctionExpression(n)) s.add(n.name.text);
+      for (const p of n.parameters) addPat(p.name, s);
+      if (n.body && ts.isBlock(n.body)) collectBodyDecls(n.body.statements, s);
+      scopeStack.push(s);
+      if (n.body) visit(n.body);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isBlock(n)) {
+      const s = new Set();
+      for (const st of n.statements) {
+        if (ts.isVariableStatement(st) && (st.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
+          for (const d of st.declarationList.declarations) addPat(d.name, s);
+        }
+      }
+      scopeStack.push(s);
+      ts.forEachChild(n, visit);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n)) {
+      const s = new Set();
+      if (n.initializer && ts.isVariableDeclarationList(n.initializer)) {
+        for (const d of n.initializer.declarations) addPat(d.name, s);
+      }
+      scopeStack.push(s);
+      ts.forEachChild(n, visit);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isCatchClause(n)) {
+      const s = new Set();
+      if (n.variableDeclaration) addPat(n.variableDeclaration.name, s);
+      scopeStack.push(s);
+      ts.forEachChild(n, visit);
+      scopeStack.pop();
+      return;
+    }
+    if (ts.isPropertyAccessExpression(n)) { visit(n.expression); return; }
+    if (ts.isPropertyAssignment(n)) {
+      if (ts.isComputedPropertyName(n.name)) visit(n.name.expression);
+      visit(n.initializer);
+      return;
+    }
+    if (ts.isShorthandPropertyAssignment(n)) {
+      const sym = n.name.text;
+      if (mutableSet.has(sym) && !isDeclared(sym)) {
+        replacements.push({ start: n.getStart(sf) - offset, end: n.getEnd() - offset, text: `${sym}: __core.${sym}` });
+      }
+      return;
+    }
+    if (ts.isBreakStatement(n) || ts.isContinueStatement(n) || ts.isLabeledStatement(n)) return;
+    if (ts.isIdentifier(n)) {
+      const sym = n.text;
+      if (!mutableSet.has(sym) || isDeclared(sym)) return;
+      const p = n.parent;
+      if (ts.isVariableDeclaration(p) && p.name === n) return;
+      if (ts.isParameter(p) && p.name === n) return;
+      if ((ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isMethodDeclaration(p)) && p.name === n) return;
+      if (ts.isPropertyAssignment(p) && p.name === n) return;
+      if (ts.isBindingElement(p) && p.propertyName === n) return;
+      replacements.push({ start: n.getStart(sf) - offset, end: n.getEnd() - offset, text: `__core.${sym}` });
+      return;
+    }
+    ts.forEachChild(n, visit);
+  }
+  const fnBody = sf.statements[0].expression.expression.expression.body;
+  const top = new Set();
+  collectBodyDecls(fnBody.statements, top);
+  scopeStack.push(top);
+  for (const st of fnBody.statements) visit(st);
+  scopeStack.pop();
+
+  replacements.sort((a, b) => b.start - a.start);
+  let out = source;
+  for (const r of replacements) {
+    out = out.slice(0, r.start) + r.text + out.slice(r.end);
+  }
+  return out;
+}
+
+function buildCoreBridgeSnippet(exportedCoreSymbols, mutableCoreSymbols = MUTABLE_SHARED_CORE_BINDINGS) {
+  const entries = [...exportedCoreSymbols].sort().map((sym) => {
+    if (mutableCoreSymbols.has(sym) || MUTABLE_SHARED_CORE_BINDINGS.has(sym)) {
+      return `      get ${sym}() { return ${sym}; },\n      set ${sym}(v) { ${sym} = v; }`;
+    }
+    return `      get ${sym}() { return typeof ${sym} !== "undefined" ? ${sym} : undefined; }`;
+  });
+
+  return `
+  // === Core Chunk Runtime Bridge & Lazy Triggers ===
+
+
+  function __piCallChunkHook(name, ...args) {
+    const hooks = chunkHooks || (typeof window !== "undefined" ? window.__PI_ENH_CHUNK_HOOKS__ : null);
+    const fn = hooks && hooks[name];
+    return typeof fn === "function" ? fn(...args) : undefined;
+  }
+
+  function __piLoadChunkSafe(name) {
+    if (typeof window !== "undefined" && typeof window.__PI_ENH_LOAD_CHUNK__ === "function") {
+      return window.__PI_ENH_LOAD_CHUNK__(name);
+    }
+    if (typeof window !== "undefined" && typeof window.__PI_ENH_LOAD_OPTIONAL__ === "function") {
+      return window.__PI_ENH_LOAD_OPTIONAL__(name);
+    }
+    return Promise.reject(new Error("Chunk loader unavailable: " + name));
+  }
+
+  function __piCallChunkAsync(chunkName, fnName, ...args) {
+    const existing = chunkHooks && chunkHooks[fnName];
+    if (typeof existing === "function") {
+      return Promise.resolve(existing(...args));
+    }
+    return __piLoadChunkSafe(chunkName).then(() => {
+      const fn = chunkHooks && chunkHooks[fnName];
+      if (typeof fn !== "function") throw new Error("Chunk handler missing: " + fnName);
+      return fn(...args);
+    });
+  }
+
+  function cleanupCoreSettingsProxy() {
+    for (const unreg of coreSettingsProxyUnregs) {
+      try { if (typeof unreg === "function") unreg(); } catch (_) {}
+    }
+    coreSettingsProxyUnregs = [];
+    coreSettingsProxyRegistered = false;
+  }
+
+  function installCoreSettingsProxy() {
+    if (coreSettingsProxyRegistered || isDisposed) return;
+    const abi = typeof window !== "undefined" ? window.__PI_WEB_SETTINGS_NATIVE__ : undefined;
+    if (!abi || typeof abi.registerRenderer !== "function") return;
+    if (window.__PI_ENH_CHUNKS__ && window.__PI_ENH_CHUNKS__["settings-panel"]) return;
+    coreSettingsProxyRegistered = true;
+
+    const mountLazySection = (sectionId, host, context) => {
+      let cancelled = false;
+      const renderLoading = () => {
+        host.innerHTML = '<div style="padding:18px;font-size:13px;color:var(--text-dim,#9ca3af);">正在按需加载设置面板...</div>';
+      };
+      const renderError = (err) => {
+        if (cancelled) return;
+        const msg = escapeHtml(String(err && err.message ? err.message : "加载设置面板失败"));
+        host.innerHTML = '<div style="padding:18px;font-size:13px;color:#f87171;display:flex;flex-direction:column;gap:10px;align-items:flex-start;">' +
+          '<span>' + msg + '</span>' +
+          '<button type="button" class="pi-enh-btn-sm" data-pi-retry-settings="true">重试加载</button>' +
+          '</div>';
+        const btn = host.querySelector('[data-pi-retry-settings="true"]');
+        if (btn) btn.addEventListener("click", () => { renderLoading(); trigger(); }, { once: true });
+      };
+      const trigger = () => {
+        __piLoadChunkSafe("settings-panel").then(() => {
+          if (cancelled) return;
+          const fn = chunkHooks[sectionId === "enhancements" ? "renderEnhancementsPanel" : sectionId === "archived" ? "renderArchivedPanel" : "renderUsagePanel"];
+          if (typeof fn === "function") {
+            host.innerHTML = "";
+            fn(host, context);
+          }
+        }).catch(renderError);
+      };
+      renderLoading();
+      trigger();
+      return () => { cancelled = true; host.innerHTML = ""; };
+    };
+
+    coreSettingsProxyUnregs = [
+      abi.registerRenderer("enhancements", (host, ctx) => mountLazySection("enhancements", host, ctx)),
+      abi.registerRenderer("archived", (host, ctx) => mountLazySection("archived", host, ctx)),
+      abi.registerRenderer("usage", (host, ctx) => mountLazySection("usage", host, ctx)),
+    ];
+    const allSections = ["general", "browser-tab", "help", "notifications", "models", "skills", "agents", "plugins", "mcp", "execution-engine", "collaboration", "enhancements", "archived", "usage", "tags"];
+    for (const sec of allSections) {
+      const unreg = abi.registerTabAction(sec, () => {
+        void __piCallChunkAsync("settings-panel", "toggleSettingsTabShortcut", sec);
+      });
+      if (typeof unreg === "function") coreSettingsProxyUnregs.push(unreg);
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    if (window.__PI_WEB_SETTINGS_NATIVE__) installCoreSettingsProxy();
+    else addManagedListener(window, "pi-web:settings-native-ready", () => installCoreSettingsProxy(), { once: true });
+
+    addManagedListener(document, "click", (e) => {
+      const target = e.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (target.closest('[data-action="open-settings"], [data-settings-btn], .pi-enh-shortcut-btn, [aria-label*="设置"], [title*="设置"]')) {
+        void __piLoadChunkSafe("settings-panel").catch(() => {});
+      }
+    }, { capture: true, passive: true });
+
+    const triggerSecondaryChunk = () => {
+      if (isDisposed || isLoginPage()) return;
+      void __piLoadChunkSafe("secondary-ui").catch(() => {});
+    };
+    if (!isLoginPage()) {
+      if (typeof window.requestIdleCallback === "function") {
+        const ricId = window.requestIdleCallback(() => triggerSecondaryChunk(), { timeout: 2500 });
+        activeCleanups.push(() => {
+          try { if (typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(ricId); } catch (_) {}
+        });
+      } else {
+        addManagedTimeout(triggerSecondaryChunk, 2200);
+      }
+    }
+
+    for (const evName of ["contextmenu", "dblclick", "paste", "drop"]) {
+      addManagedListener(document, evName, () => triggerSecondaryChunk(), { capture: true, passive: true, once: true });
+    }
+    addManagedListener(document, "mouseup", () => {
+      try {
+        const sel = window.getSelection?.();
+        if (sel && String(sel.toString() || "").trim().length > 0) triggerSecondaryChunk();
+      } catch (_) {}
+    }, { capture: true, passive: true });
+    addManagedListener(document, "click", (e) => {
+      const t = e.target;
+      if (!t || typeof t.closest !== "function") return;
+      if (t.closest('.directory-picker-panel, .markdown-body a, [data-pi-batch-select], [data-action="batch-delete"], .chat-input-container img, [data-pi-native-composer-layout] img')) {
+        triggerSecondaryChunk();
+      }
+    }, { capture: true, passive: true });
+
+    window.__PI_ENH_CORE_BRIDGE__ = {
+      isDisposed: () => isDisposed,
+      registerCleanup: (fn) => { if (typeof fn === "function") activeCleanups.push(fn); },
+      registerSyncStep: (fn, scope = "full") => {
+        if (typeof fn !== "function") return;
+        const entry = { fn, scope };
+        ALL_SYNC_STEPS.push(entry);
+        const remove = () => {
+          const idx = ALL_SYNC_STEPS.indexOf(entry);
+          if (idx >= 0) ALL_SYNC_STEPS.splice(idx, 1);
+        };
+        activeCleanups.push(remove);
+      },
+      registerHook: (name, fn) => {
+        chunkHooks[name] = fn;
+      },
+      cleanupCoreSettingsProxy,
+      hydratePluginsMeta: (fullModules, fullPlugins) => {
+        try {
+          if (Array.isArray(fullModules) && Array.isArray(ENHANCEMENT_MODULES)) {
+            const byId = new Map(fullModules.map(m => [m.id, m]));
+            for (const m of ENHANCEMENT_MODULES) {
+              const full = byId.get(m.id);
+              if (full) Object.assign(m, full);
+            }
+          }
+          if (Array.isArray(fullPlugins) && Array.isArray(ENHANCEMENT_PLUGINS)) {
+            const byId = new Map(fullPlugins.map(p => [p.id, p]));
+            for (const p of ENHANCEMENT_PLUGINS) {
+              const full = byId.get(p.id);
+              if (full) Object.assign(p, full);
+            }
+          }
+        } catch (_) {}
+      },
+      core: {
+${entries.join(",\n")}
+      },
+    };
+    activeCleanups.push(() => {
+      cleanupCoreSettingsProxy();
+      delete window.__PI_ENH_CORE_BRIDGE__;
+      delete window.__PI_ENH_CHUNK_HOOKS__;
+      delete window.__PI_ENH_CHUNKS__;
+    });
+  }
+`;
+}
+
+function transformCoreAfterStrip(rawCore) {
+  const secondarySyncSteps = new Set([
+    "syncWorkspacePickerHover",
+    "syncAllUsageBadges",
+    "syncModelScopeWarnings",
+    "syncLocalPathLauncher",
+    "syncSessionBatchActions",
+    "syncSessionSearchTagFilterBar",
+    "highlightSearchResultsKeywords",
+    "syncComposerMarkdownFormat",
+    "syncImageDblClickPreview",
+    "checkAndAutoRecoverAccessDenied",
+    "hideQuickActionAnalysisCards",
+    "syncQuickActionButtons",
+    "syncComposerImageZoom",
+  ]);
+  const core = rawCore.replace(
+    /    \{ fn: ([A-Za-z0-9_]+), scope: "(?:full|chat-text)" \},\n/g,
+    (line, fnName) => (secondarySyncSteps.has(fnName) ? "" : line)
+  );
+
+  const proxyDecls = `
+  function syncQuickActionButtons(...a) { return __piCallChunkHook("syncQuickActionButtons", ...a); }
+  function hideQuickActionAnalysisCards(...a) { return __piCallChunkHook("hideQuickActionAnalysisCards", ...a); }
+  function hideQuickActionToolCards(...a) { return __piCallChunkHook("hideQuickActionToolCards", ...a); }
+  function restoreQuickActionToolCards(...a) { return __piCallChunkHook("restoreQuickActionToolCards", ...a); }
+  function removeQuickActionButtons(...a) { return __piCallChunkHook("removeQuickActionButtons", ...a); }
+  function removeQuickActionDoms(...a) { return __piCallChunkHook("removeQuickActionDoms", ...a); }
+  function closeQuickActionMenu(...a) { return __piCallChunkHook("closeQuickActionMenu", ...a); }
+  function bindComposerInputListener(...a) { return __piCallChunkHook("bindComposerInputListener", ...a); }
+  function getQuickReplySnapshot(...a) { return __piCallChunkHook("getQuickReplySnapshot", ...a) || null; }
+  function parseQuickActionMessages(...a) { return __piCallChunkHook("parseQuickActionMessages", ...a) || null; }
+  function parseQuickActionTurnMessages(...a) { return __piCallChunkHook("parseQuickActionTurnMessages", ...a) || null; }
+  function matchConservativeQuickReplyFromText(...a) { return __piCallChunkHook("matchConservativeQuickReplyFromText", ...a) || null; }
+  function refreshQuickActionSelection(...a) { return __piCallChunkAsync("secondary-ui", "refreshQuickActionSelection", ...a); }
+  function currentQuickActionSelection(...a) { return __piCallChunkHook("currentQuickActionSelection", ...a) || null; }
+  function getActiveQuickReply(...a) { return __piCallChunkHook("getActiveQuickReply", ...a) || null; }
+  function consumeQuickReplyClick(...a) { return __piCallChunkHook("consumeQuickReplyClick", ...a); }
+  function syncComposerImageZoom(...a) { return __piCallChunkHook("syncComposerImageZoom", ...a); }
+  function removeComposerImageZoom(...a) { return __piCallChunkHook("removeComposerImageZoom", ...a); }
+  function openComposerImageZoomModal(...a) { return __piCallChunkAsync("secondary-ui", "openComposerImageZoomModal", ...a); }
+  function closeComposerImageZoomModal(...a) { return __piCallChunkHook("closeComposerImageZoomModal", ...a); }
+  function isComposerAttachmentImage(...a) { return Boolean(__piCallChunkHook("isComposerAttachmentImage", ...a)); }
+  function replaceComposerImageState(...a) { return __piCallChunkHook("replaceComposerImageState", ...a); }
+  function appendComposerImageState(...a) { return __piCallChunkHook("appendComposerImageState", ...a); }
+  function parseHistoryImageDataUrl(...a) { return __piCallChunkHook("parseHistoryImageDataUrl", ...a) || null; }
+  function historyImageBase64ByteLength(...a) { return __piCallChunkHook("historyImageBase64ByteLength", ...a) || 0; }
+  function readBlobAsDataUrl(...a) { return __piCallChunkAsync("secondary-ui", "readBlobAsDataUrl", ...a); }
+  function checkPiAgentUpdate(...a) { return __piCallChunkAsync("secondary-ui", "checkPiAgentUpdate", ...a); }
+  function getPiAgentUpdateState(...a) { return __piCallChunkHook("getPiAgentUpdateState", ...a) || null; }
+  function setupExclusiveMediaPlayback(...a) { return __piCallChunkHook("setupExclusiveMediaPlayback", ...a); }
+  window.__PI_ENH_CHECK_AGENT_UPDATE__ = checkPiAgentUpdate;
+  function syncModelScopeWarnings(...a) { return __piCallChunkHook("syncModelScopeWarnings", ...a); }
+  function clearModelScopeWarningVisibility(...a) { return __piCallChunkHook("clearModelScopeWarningVisibility", ...a); }
+  function syncLocalPathLauncher(...a) { return __piCallChunkHook("syncLocalPathLauncher", ...a); }
+  function removeLocalPathLauncher(...a) { return __piCallChunkHook("removeLocalPathLauncher", ...a); }
+  function syncComposerMarkdownFormat(...a) { return __piCallChunkHook("syncComposerMarkdownFormat", ...a); }
+  function removeComposerMarkdownFormat(...a) { return __piCallChunkHook("removeComposerMarkdownFormat", ...a); }
+  function syncImageDblClickPreview(...a) { return __piCallChunkHook("syncImageDblClickPreview", ...a); }
+  function removeImageDblClickPreview(...a) { return __piCallChunkHook("removeImageDblClickPreview", ...a); }
+  function syncSessionBatchActions(...a) { return __piCallChunkHook("syncSessionBatchActions", ...a); }
+  function setSessionBatchMode(...a) { return __piCallChunkHook("setSessionBatchMode", ...a); }
+  function syncWorkspacePickerHover(...a) { return __piCallChunkHook("syncWorkspacePickerHover", ...a); }
+  function syncCrossDeviceSessionSync(...a) { return __piCallChunkHook("syncCrossDeviceSessionSync", ...a); }
+  function notifySessionCatalogFreshness(...a) { return __piCallChunkHook("notifySessionCatalogFreshness", ...a); }
+  function broadcastSessionUpdate(...a) { return __piCallChunkHook("broadcastSessionUpdate", ...a); }
+  function removeAnnotationUi(...a) { return __piCallChunkHook("removeAnnotationUi", ...a); }
+  function syncAnnotationComposer(...a) { return __piCallChunkHook("syncAnnotationComposer", ...a); }
+  function syncAnnotationMarkers(...a) { return __piCallChunkHook("syncAnnotationMarkers", ...a); }
+  function removeAnnotationMarkers(...a) { return __piCallChunkHook("removeAnnotationMarkers", ...a); }
+  function closeAnnotationEditor(...a) { return __piCallChunkHook("closeAnnotationEditor", ...a); }
+  function closeAnnotationList(...a) { return __piCallChunkHook("closeAnnotationList", ...a); }
+  function scheduleAnnotationReposition(...a) { return __piCallChunkHook("scheduleAnnotationReposition", ...a); }
+  function openAnnotationEditor(...a) { return __piCallChunkAsync("secondary-ui", "openAnnotationEditor", ...a); }
+  function consumeAnnotationSnapshot(...a) { return __piCallChunkHook("consumeAnnotationSnapshot", ...a); }
+  function closeComposerAddMenu(...a) { return __piCallChunkHook("closeComposerAddMenu", ...a); }
+  function positionComposerAddMenu(...a) { return __piCallChunkHook("positionComposerAddMenu", ...a); }
+  function restoreComposerModesBottomStatus(...a) { return __piCallChunkHook("restoreComposerModesBottomStatus", ...a); }
+  function removeComposerGoalBar(...a) { return __piCallChunkHook("removeComposerGoalBar", ...a); }
+  function syncComposerGoalBar(...a) { return __piCallChunkHook("syncComposerGoalBar", ...a); }
+  function syncComposerModesBottomStatus(...a) { return __piCallChunkHook("syncComposerModesBottomStatus", ...a); }
+  function ensureComposerModesStatusObserver(...a) { return __piCallChunkHook("ensureComposerModesStatusObserver", ...a); }
+  function formatComposerModesStatusText(...a) { return __piCallChunkHook("formatComposerModesStatusText", ...a); }
+  function handleComposerGoalAction(...a) { return __piCallChunkAsync("secondary-ui", "handleComposerGoalAction", ...a); }
+  function clearGoalTimer() {}
+  function startCodeBlockScanGuard(...a) { return __piCallChunkHook("startCodeBlockScanGuard", ...a); }
+  function stopCodeBlockScanGuard(...a) { return __piCallChunkHook("stopCodeBlockScanGuard", ...a); }
+  function syncAllUsageBadges(...a) { return __piCallChunkHook("syncAllUsageBadges", ...a); }
+  function syncSessionSearchTagFilterBar(...a) { return __piCallChunkHook("syncSessionSearchTagFilterBar", ...a); }
+  function highlightSearchResultsKeywords(...a) { return __piCallChunkHook("highlightSearchResultsKeywords", ...a); }
+  function scheduleSearchResultsHighlight(...a) { return __piCallChunkHook("scheduleSearchResultsHighlight", ...a); }
+  function checkAndAutoRecoverAccessDenied(...a) { return __piCallChunkHook("checkAndAutoRecoverAccessDenied", ...a); }
+  function handleObsidianFileFetch(...a) { return __piCallChunkHook("handleObsidianFileFetch", ...a); }
+  function cleanupSessionUploadedFiles(...a) { return __piCallChunkHook("cleanupSessionUploadedFiles", ...a); }
+  function recordCapturedSubmissionAttachment(...a) { return __piCallChunkHook("recordCapturedSubmissionAttachment", ...a); }
+  function clearQueueDetailCache(...a) { return __piCallChunkHook("clearQueueDetailCache", ...a); }
+  function fetchQueuedMessageDetail(...a) { return __piCallChunkAsync("secondary-ui", "fetchQueuedMessageDetail", ...a); }
+  function isSessionIngested(...a) { return Boolean(__piCallChunkHook("isSessionIngested", ...a)); }
+  function ensureSessionIngestedBeforeDelete(...a) { return __piCallChunkAsync("secondary-ui", "ensureSessionIngestedBeforeDelete", ...a); }
+  function handleEnhancedSessionSearch(...a) { return __piCallChunkAsync("secondary-ui", "handleEnhancedSessionSearch", ...a); }
+  function openSessionTagsPopover(...a) { return __piCallChunkAsync("secondary-ui", "openSessionTagsPopover", ...a); }
+  function closeSessionTagsPopover(...a) { return __piCallChunkHook("closeSessionTagsPopover", ...a); }
+  function syncEnhancementPanelControls(...a) { return __piCallChunkHook("syncEnhancementPanelControls", ...a); }
+  function cleanupSettingsNativeBridge(...a) { cleanupCoreSettingsProxy(); return __piCallChunkHook("cleanupSettingsNativeBridge", ...a); }
+  function renderArchivedPanel(...a) { return __piCallChunkHook("renderArchivedPanel", ...a); }
+  function refreshQuickActionsEditorDom(...a) { return __piCallChunkHook("refreshQuickActionsEditorDom", ...a); }
+  function updateQuickActionDraft(...a) { return __piCallChunkHook("updateQuickActionDraft", ...a); }
+  function syncSubagentDispatchRemoteState(...a) { return __piCallChunkAsync("settings-panel", "syncSubagentDispatchRemoteState", ...a); }
+  function commitSubagentDispatchRemoteState(...a) { return __piCallChunkAsync("settings-panel", "commitSubagentDispatchRemoteState", ...a); }
+  function forceHardReloadApp(...a) { return __piCallChunkAsync("settings-panel", "forceHardReloadApp", ...a); }
+  function triggerManualRestartPiWebModal(...a) { return __piCallChunkAsync("settings-panel", "triggerManualRestartPiWebModal", ...a); }
+  function getEffectiveComposerCwdSyncOrEmpty() { return typeof window !== "undefined" && typeof window.__PI_ENH_GET_ACTIVE_CWD__ === "function" ? window.__PI_ENH_GET_ACTIVE_CWD__() : ""; }
+  function isVideoFile(...a) { return Boolean(__piCallChunkHook("isVideoFile", ...a)); }
+  function isTextFile(...a) { return Boolean(__piCallChunkHook("isTextFile", ...a)); }
+  function getLanguageForFilename(...a) { return __piCallChunkHook("getLanguageForFilename", ...a) || "text"; }
+  function formatTextFileSnippet(...a) { return __piCallChunkHook("formatTextFileSnippet", ...a) || ""; }
+  function getEffectiveComposerCwd(...a) { return __piCallChunkAsync("secondary-ui", "getEffectiveComposerCwd", ...a); }
+  function removeComposerQueuePanel(...a) { return __piCallChunkHook("removeComposerQueuePanel", ...a); }
+  function syncComposerQueuePanel(...a) { return __piCallChunkHook("syncComposerQueuePanel", ...a); }
+  function computeSubagentSavings(...a) { return __piCallChunkHook("computeSubagentSavings", ...a); }
+  function cancelComposerNativeSubmission() {}
+  function cleanupSessionScrollTracking() {}
+  function clearDomSessionSnapshots() {}
+  function removeDraftRestoredBadge() {}
+  function removePiMailEnhancements() {}
+  function removeScrollBottomButton() {}
+  function syncPiMailActiveState() {}
+  function syncPiMailCards() {}
+  function syncScrollBottomButton() {}
+  function getActiveSessionCleanId() { return typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null; }
+  function getChatInputArea() { return typeof document !== "undefined" ? document.querySelector("fieldset, .pi-enh-cursor-composer") : null; }
+  function hideQuoteBar() { return __piCallChunkHook("removeAnnotationUi"); }
+`;
+
+  const bootAnchor = "  window.__PI_WEB_ENHANCEMENTS_LOADED__ = true;";
+  const bootIdx = core.indexOf(bootAnchor);
+  if (bootIdx < 0) throw new Error("Missing bootAnchor in Core");
+
+  const { coreCode: strippedCore, fullModules, fullPlugins } = stripPluginUiStringsForCore(core);
+  return { coreWithoutBridge: strippedCore, proxyDecls, fullModules, fullPlugins, bootAnchor };
+}
+
+function wrapChunkWithAstBindings(chunkName, chunkBody, extraPrefix, coreDecls, hookExports) {
+  const combinedSource = `${extraPrefix || ""}\n${chunkBody}`;
+  const probeRaw = `(function (root) {
+  "use strict";
+  const __bridge = root.__PI_ENH_CORE_BRIDGE__;
+${combinedSource}
+})(window);`;
+  const localDecls = collectTopLevelDecls(probeRaw);
+  const { free: freeRefs, assignedFree } = analyzeFreeIdentifiers(probeRaw);
+  const ignoredLocals = new Set(["root", "__bridge", "__core", "isDisposed", "activeCleanups"]);
+  const importedFromCore = [];
+  const mutableCoreImports = new Set();
+  const unresolved = [];
+  for (const sym of [...freeRefs].sort()) {
+    if (ignoredLocals.has(sym) || localDecls.has(sym) || KNOWN_BROWSER_GLOBALS.has(sym)) continue;
+    if (coreDecls.has(sym)) {
+      importedFromCore.push(sym);
+      if (assignedFree.has(sym) || MUTABLE_SHARED_CORE_BINDINGS.has(sym)) {
+        mutableCoreImports.add(sym);
+      }
+    } else {
+      unresolved.push(sym);
+    }
+  }
+  if (unresolved.length > 0) {
+    throw new Error(`Unresolved identifiers in chunk ${chunkName}: ${unresolved.join(", ")}`);
+  }
+
+  const readonlyImports = importedFromCore.filter((sym) => !mutableCoreImports.has(sym));
+  const rewrittenBody = rewriteMutableBindingsInSource(combinedSource, mutableCoreImports);
+  const destructure = readonlyImports.length > 0 ? `  const { ${readonlyImports.join(", ")} } = __bridge.core;\n` : "";
+  const coreBind = mutableCoreImports.size > 0 ? "  const __core = __bridge.core;\n" : "";
+  const hookAssignments = hookExports
+    .filter((fn) => localDecls.has(fn))
+    .map((fn) => `  __bridge.registerHook(${JSON.stringify(fn)}, ${fn});`)
+    .join("\n");
+
+  const code = `(function (root) {
+  "use strict";
+  const __bridge = root.__PI_ENH_CORE_BRIDGE__;
+  if (!__bridge || __bridge.isDisposed()) return;
+${coreBind}${destructure}  let isDisposed = false;
+  const activeCleanups = [];
+  __bridge.registerCleanup(() => {
+    isDisposed = true;
+    while (activeCleanups.length > 0) {
+      const fn = activeCleanups.pop();
+      try { if (typeof fn === "function") fn(); } catch (_) {}
+    }
+  });
+${rewrittenBody}
+${hookAssignments}
+  root.__PI_ENH_CHUNKS__ = root.__PI_ENH_CHUNKS__ || {};
+  root.__PI_ENH_CHUNKS__[${JSON.stringify(chunkName)}] = true;
+})(window);
+`;
+  return { code, importedFromCore, mutableCoreImports };
+}
+
+
+function buildChunkedRuntimeAssets(bundleBuffer, write = false) {
+  const fullBundle = bundleBuffer.toString("utf8");
+  const chunkBodies = { "settings-panel": [], "secondary-ui": [] };
+  const stripRe = /  \/\* @pi-chunk:(settings-panel|secondary-ui):start \*\/\n([\s\S]*?)  \/\* @pi-chunk:\1:end \*\/\n?/g;
+  const strippedRaw = fullBundle.replace(stripRe, (_, name, body) => {
+    chunkBodies[name].push(body);
+    return "";
+  });
+
+  if (chunkBodies["settings-panel"].length === 0 || chunkBodies["secondary-ui"].length === 0) {
+    throw new Error("Chunk markers missing in modules: expected both settings-panel and secondary-ui blocks.");
+  }
+
+  const { coreWithoutBridge, proxyDecls, fullModules, fullPlugins, bootAnchor } = transformCoreAfterStrip(strippedRaw);
+  const corePreDecls = collectTopLevelDecls(coreWithoutBridge.replace("  let hasDeferredSync = false;", "  let hasDeferredSync = false;" + "\n  var chunkHooks = (typeof window !== \"undefined\" && (window.__PI_ENH_CHUNK_HOOKS__ = window.__PI_ENH_CHUNK_HOOKS__ || {})) || {};\n  var coreSettingsProxyUnregs = [];\n  var coreSettingsProxyRegistered = false;\n  var composerSubmissionInFlight = false;\n  var activeAnnotationSaveHandler = null;\n  var composerModesAttrMap = new WeakMap();\n  var composerModesTextNodeMap = new WeakMap();\n  var queuedMessageDetailCache = new Map();\n  var queuedMessageDetailInFlight = new Map();\n  var currentQueueDetailCacheBytes = 0;\n  var queueDetailCacheGeneration = 0;\n  var queueAttachmentRevision = 0;").replace(bootAnchor, proxyDecls + "\n" + bootAnchor));
+  const { modeIconCode, usageLedger, optionalLoader, reader } = getSharedPrefixParts(write);
+  const esbuild = require("esbuild");
+  const outputDir = path.join(__dirname, "..", "public", "pi-web-assets");
+  if (write) fs.mkdirSync(outputDir, { recursive: true });
+
+  // 1. Build settings-panel chunk (includes usage-ledger-core + full plugin/module UI metadata)
+  const settingsPanelExtra = `
+  __bridge.hydratePluginsMeta(${JSON.stringify(fullModules)}, ${JSON.stringify(fullPlugins)});
+  __bridge.cleanupCoreSettingsProxy();
+  let archivedDateCutoffValue = "";
+  let archivedPanelSearchQuery = "";
+  let isDateCleanPanelOpen = false;
+  let isForceReloading = false;
+  let lastCheckedArchivedIndex = null;
+  let selectedArchivedIds = new Set();
+  let usageDashboardModal = null;
+  function clearSessionCaches() { try { return window.__PI_ENH_CLEAR_SESSION_CACHE__?.(); } catch (_) {} }
+  function getSessionMemoryCacheLimit() { return window.__PI_ENH_GET_SESSION_CACHE_LIMIT__?.() ?? 40; }
+`;
+  const spBody = chunkBodies["settings-panel"].join("\n");
+  const spWrapped = wrapChunkWithAstBindings("settings-panel", spBody, settingsPanelExtra, corePreDecls, [
+    "toggleSettingsTabShortcut", "cleanupSettingsNativeBridge", "forceHardReloadApp", "triggerManualRestartPiWebModal",
+    "renderArchivedPanel", "renderEnhancementsPanel", "renderUsagePanel",
+    "refreshQuickActionsEditorDom", "updateQuickActionDraft", "syncEnhancementPanelControls",
+    "syncSubagentDispatchRemoteState", "commitSubagentDispatchRemoteState",
+  ]);
+  const settingsPanelRaw = `${usageLedger}\n;\n${spWrapped.code}`;
+  const settingsPanelMin = Buffer.from(esbuild.transformSync(settingsPanelRaw, {
+    loader: "js", target: "es2020", minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, legalComments: "eof",
+  }).code, "utf8");
+  new vm.Script(settingsPanelMin.toString("utf8"), { filename: "enh-chunk-settings-panel.js" });
+  const spHash = crypto.createHash("sha256").update(settingsPanelMin).digest();
+  const spPath = `/pi-web-assets/enh-chunk-settings-panel-${spHash.toString("hex").slice(0, 16)}.js`;
+  const spTarget = path.join(__dirname, "..", "public", spPath.slice(1));
+  if (write) fs.writeFileSync(spTarget, settingsPanelMin);
+  else if (!fs.existsSync(spTarget) || !fs.readFileSync(spTarget).equals(settingsPanelMin)) {
+    throw new Error("设置分片资源漂移：" + spPath);
+  }
+
+  // 2. Build secondary-ui chunk
+  const secondaryExtra = `
+  let activeMenu = null;
+  let activeSessionTagsPopover = null;
+  let activeSessionTagsCleanup = null;
+  let activeSessionTagsTriggerItem = null;
+  let annotationEditor = null;
+  let composerAddMenuContext = null;
+  let composerAddMenuEl = null;
+  let codeBlockScanObserver = null;
+  let isSessionBatchMode = false;
+  let selectedSessionBatchIds = new Set();
+  let batchDeleteModal = null;
+  let isSearchWarming = false;
+  let pendingSearchWarmupTimer = null;
+  let searchWarmupCompleted = false;
+  let searchWarmupPromise = null;
+  let recentlyRestoredArchivedSessionIds = new Set();
+  let isComposingInput = false;
+  let crossDeviceSyncChannel = null;
+  let durationTooltip = null;
+  let usageTooltip = null;
+  let activeTooltipType = null;
+  let activeZoomDialog = null;
+  let composerQueuePanel = null;
+  let quickActionSelection = null;
+  let quickActionSelectionSessionId = null;
+  let quickActionContextRequest = null;
+  let quickActionLastContextScanAt = 0;
+  let quickActionButton = null;
+  let quickActionFallbackTrigger = null;
+  let quickActionMenu = null;
+  let activeTextareaInputListener = null;
+  let activeTextareaElement = null;
+  function getEffectiveQueueSessionId(sid) { return sid || getEffectiveComposerSessionId(); }
+  function isComposerCompletionKey(e) { return e && (e.key === "Enter" || e.key === "Tab" || e.keyCode === 229); }
+  function renderArchivedPanel(p, n) { return window.__PI_ENH_CHUNK_HOOKS__?.renderArchivedPanel?.(p, n); }
+  function syncTabShortcutsInSettings() {}
+  function closeUsageDashboard() {}
+  const __origRegister = () => {
+    for (const [fn, scope] of [
+      [typeof syncWorkspacePickerHover === "function" ? syncWorkspacePickerHover : null, "full"],
+      [typeof syncAllUsageBadges === "function" ? syncAllUsageBadges : null, "chat-text"],
+      [typeof syncModelScopeWarnings === "function" ? syncModelScopeWarnings : null, "full"],
+      [typeof syncLocalPathLauncher === "function" ? syncLocalPathLauncher : null, "full"],
+      [typeof syncSessionBatchActions === "function" ? syncSessionBatchActions : null, "full"],
+      [typeof syncSessionSearchTagFilterBar === "function" ? syncSessionSearchTagFilterBar : null, "full"],
+      [typeof highlightSearchResultsKeywords === "function" ? highlightSearchResultsKeywords : null, "full"],
+      [typeof syncComposerMarkdownFormat === "function" ? syncComposerMarkdownFormat : null, "full"],
+      [typeof syncImageDblClickPreview === "function" ? syncImageDblClickPreview : null, "full"],
+      [typeof checkAndAutoRecoverAccessDenied === "function" ? checkAndAutoRecoverAccessDenied : null, "full"],
+      [typeof hideQuickActionAnalysisCards === "function" ? hideQuickActionAnalysisCards : null, "full"],
+      [typeof syncQuickActionButtons === "function" ? syncQuickActionButtons : null, "full"],
+      [typeof syncComposerImageZoom === "function" ? syncComposerImageZoom : null, "full"],
+    ]) {
+      if (fn) __bridge.registerSyncStep(fn, scope);
+    }
+    window.__PI_ENH_GET_QUEUE_ATTACHMENT_REVISION__ = () => queueAttachmentRevision;
+    window.__PI_ENH_GET_QUEUE_DETAIL_CACHE_STATS__ = () => ({
+      count: queuedMessageDetailCache.size,
+      bytes: currentQueueDetailCacheBytes,
+      generation: queueDetailCacheGeneration,
+      inFlightCount: queuedMessageDetailInFlight.size,
+    });
+    activeCleanups.push(() => {
+      try { if (typeof clearQueueDetailCache === "function") clearQueueDetailCache(); } catch (_) {}
+      try { if (typeof stopCodeBlockScanGuard === "function") stopCodeBlockScanGuard(); } catch (_) {}
+      try { if (typeof removeAnnotationUi === "function") removeAnnotationUi(); } catch (_) {}
+      try { if (typeof closeComposerAddMenu === "function") closeComposerAddMenu(); } catch (_) {}
+      try { if (typeof closeSessionTagsPopover === "function") closeSessionTagsPopover(); } catch (_) {}
+      try { if (typeof removeQuickActionButtons === "function") removeQuickActionButtons(); } catch (_) {}
+      try { if (typeof removeComposerImageZoom === "function") removeComposerImageZoom(); } catch (_) {}
+    });
+    if (!isDisposed && typeof scheduleDomSync === "function") {
+      scheduleDomSync("full");
+    }
+  };
+`;
+  const secondaryBodyWithMount = chunkBodies["secondary-ui"].join("\n") + "\n  __origRegister();\n";
+  const suWrapped = wrapChunkWithAstBindings("secondary-ui", secondaryBodyWithMount, secondaryExtra, corePreDecls, [
+    "syncModelScopeWarnings", "clearModelScopeWarningVisibility", "syncLocalPathLauncher", "removeLocalPathLauncher",
+    "syncComposerMarkdownFormat", "removeComposerMarkdownFormat", "syncImageDblClickPreview", "removeImageDblClickPreview",
+    "syncSessionBatchActions", "setSessionBatchMode", "syncWorkspacePickerHover", "syncCrossDeviceSessionSync",
+    "notifySessionCatalogFreshness", "broadcastSessionUpdate", "removeAnnotationUi", "syncAnnotationComposer",
+    "syncAnnotationMarkers", "removeAnnotationMarkers", "closeAnnotationEditor", "closeAnnotationList",
+    "scheduleAnnotationReposition", "openAnnotationEditor", "consumeAnnotationSnapshot", "closeComposerAddMenu",
+    "positionComposerAddMenu", "restoreComposerModesBottomStatus", "removeComposerGoalBar", "syncComposerGoalBar",
+    "syncComposerModesBottomStatus", "ensureComposerModesStatusObserver", "formatComposerModesStatusText",
+    "handleComposerGoalAction", "startCodeBlockScanGuard", "stopCodeBlockScanGuard", "syncAllUsageBadges",
+    "computeSubagentSavings", "syncSessionSearchTagFilterBar", "highlightSearchResultsKeywords",
+    "scheduleSearchResultsHighlight", "checkAndAutoRecoverAccessDenied", "handleObsidianFileFetch",
+    "cleanupSessionUploadedFiles", "recordCapturedSubmissionAttachment", "clearQueueDetailCache",
+    "fetchQueuedMessageDetail", "isSessionIngested", "ensureSessionIngestedBeforeDelete",
+    "handleEnhancedSessionSearch", "openSessionTagsPopover", "closeSessionTagsPopover",
+    "isVideoFile", "isTextFile", "getLanguageForFilename", "formatTextFileSnippet",
+    "getEffectiveComposerCwd", "removeComposerQueuePanel", "syncComposerQueuePanel",
+    "syncQuickActionButtons", "hideQuickActionAnalysisCards", "hideQuickActionToolCards", "restoreQuickActionToolCards", "removeQuickActionButtons", "removeQuickActionDoms", "closeQuickActionMenu", "bindComposerInputListener", "getQuickReplySnapshot", "parseQuickActionMessages", "parseQuickActionTurnMessages", "matchConservativeQuickReplyFromText", "refreshQuickActionSelection", "currentQuickActionSelection", "getActiveQuickReply", "consumeQuickReplyClick",
+    "syncComposerImageZoom", "removeComposerImageZoom", "openComposerImageZoomModal", "closeComposerImageZoomModal", "isComposerAttachmentImage", "replaceComposerImageState", "appendComposerImageState", "parseHistoryImageDataUrl", "historyImageBase64ByteLength", "readBlobAsDataUrl",
+    "checkPiAgentUpdate", "getPiAgentUpdateState", "setupExclusiveMediaPlayback",
+  ]);
+  const secondaryUiMin = Buffer.from(esbuild.transformSync(suWrapped.code, {
+    loader: "js", target: "es2020", minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, legalComments: "eof",
+  }).code, "utf8");
+  new vm.Script(secondaryUiMin.toString("utf8"), { filename: "enh-chunk-secondary-ui.js" });
+  const suHash = crypto.createHash("sha256").update(secondaryUiMin).digest();
+  const suPath = `/pi-web-assets/enh-chunk-secondary-ui-${suHash.toString("hex").slice(0, 16)}.js`;
+  const suTarget = path.join(__dirname, "..", "public", suPath.slice(1));
+  if (write) fs.writeFileSync(suTarget, secondaryUiMin);
+  else if (!fs.existsSync(suTarget) || !fs.readFileSync(suTarget).equals(secondaryUiMin)) {
+    throw new Error("次级交互分片资源漂移：" + suPath);
+  }
+
+  const chunksManifest = {
+    "settings-panel": {
+      path: spPath,
+      sha256: spHash.toString("hex"),
+      integrity: `sha256-${spHash.toString("base64")}`,
+      bytes: settingsPanelMin.length,
+    },
+    "secondary-ui": {
+      path: suPath,
+      sha256: suHash.toString("hex"),
+      integrity: `sha256-${suHash.toString("base64")}`,
+      bytes: secondaryUiMin.length,
+    },
+  };
+
+  // 3. Build lightweight Core first-screen runtime asset
+  const allNeededCoreExports = new Set([...spWrapped.importedFromCore, ...suWrapped.importedFromCore]);
+  const allMutableCoreExports = new Set([...spWrapped.mutableCoreImports, ...suWrapped.mutableCoreImports]);
+  const bridgeSnippet = buildCoreBridgeSnippet(allNeededCoreExports, allMutableCoreExports);
+  const bootIdx = coreWithoutBridge.indexOf(bootAnchor);
+  const topAnchor = "  let hasDeferredSync = false;";
+  const topIdx = coreWithoutBridge.indexOf(topAnchor);
+  if (topIdx < 0) throw new Error("Missing topAnchor in Core");
+  const coreWithTop = coreWithoutBridge.slice(0, topIdx + topAnchor.length) + "\n  var chunkHooks = (typeof window !== \"undefined\" && (window.__PI_ENH_CHUNK_HOOKS__ = window.__PI_ENH_CHUNK_HOOKS__ || {})) || {};\n  var coreSettingsProxyUnregs = [];\n  var coreSettingsProxyRegistered = false;\n  var composerSubmissionInFlight = false;\n  var activeAnnotationSaveHandler = null;\n  var composerModesAttrMap = new WeakMap();\n  var composerModesTextNodeMap = new WeakMap();\n  var queuedMessageDetailCache = new Map();\n  var queuedMessageDetailInFlight = new Map();\n  var currentQueueDetailCacheBytes = 0;\n  var queueDetailCacheGeneration = 0;\n  var queueAttachmentRevision = 0;" + coreWithoutBridge.slice(topIdx + topAnchor.length);
+  const bootIdx2 = coreWithTop.indexOf(bootAnchor);
+  const coreCode = coreWithTop.slice(0, bootIdx2) + proxyDecls + "\n" + bridgeSnippet + "\n" + coreWithTop.slice(bootIdx2);
+  const coreFullRaw = `${modeIconCode}\n;\nwindow.__PI_ENH_CHUNK_MANIFEST__ = ${JSON.stringify(chunksManifest)};\n;\n${optionalLoader}\n;\n${reader}\n;\n${coreCode}`;
+  const coreTransformed = esbuild.transformSync(coreFullRaw, {
     loader: "js", target: "es2020", minifyWhitespace: true, minifySyntax: true,
     minifyIdentifiers: false, legalComments: "eof",
   });
-  const bytes = Buffer.from(transformed.code);
-  validateSyntaxGate(transformed.code, "enhancements-runtime.js");
-  const hash = crypto.createHash("sha256").update(bytes).digest();
-  const assetPath = `/pi-web-assets/enhancements-${hash.toString("hex").slice(0,16)}.js`;
-  const target = path.join(__dirname, "..", "public", assetPath.slice(1));
-  if (write) { fs.mkdirSync(path.dirname(target), {recursive:true}); fs.writeFileSync(target, bytes); }
-  else if (!fs.existsSync(target) || !fs.readFileSync(target).equals(bytes)) throw new Error("首屏增强资源漂移：" + assetPath);
-  return { path: assetPath, sha256: hash.toString("hex"), integrity: `sha256-${hash.toString("base64")}`, bytes: bytes.length };
+  const coreBytes = Buffer.from(coreTransformed.code, "utf8");
+  validateSyntaxGate(coreTransformed.code, "enhancements-runtime.js");
+  const coreHash = crypto.createHash("sha256").update(coreBytes).digest();
+  const coreAssetPath = `/pi-web-assets/enhancements-${coreHash.toString("hex").slice(0, 16)}.js`;
+  const coreTarget = path.join(__dirname, "..", "public", coreAssetPath.slice(1));
+  if (write) fs.writeFileSync(coreTarget, coreBytes);
+  else if (!fs.existsSync(coreTarget) || !fs.readFileSync(coreTarget).equals(coreBytes)) {
+    throw new Error("首屏增强资源漂移：" + coreAssetPath);
+  }
+
+  return {
+    runtimeAsset: {
+      path: coreAssetPath,
+      sha256: coreHash.toString("hex"),
+      integrity: `sha256-${coreHash.toString("base64")}`,
+      bytes: coreBytes.length,
+    },
+    chunks: chunksManifest,
+  };
 }
 
 function syncMirrorBundle(bundleBuffer) {
@@ -229,12 +1192,16 @@ function syncMirrorBundle(bundleBuffer) {
 
 // Keep only this release's immutable assets; old hashes contain retired code.
 // This runs in the build checkout, never against an installed running service.
-function pruneRetiredAssets(runtimeAsset) {
+function pruneRetiredAssets(runtimeAsset, chunksManifest = {}) {
   const { manifest } = require("./build-optional-assets.cjs").buildOptionalAssets(__dirname);
-  const current = new Set([runtimeAsset.path, ...Object.values(manifest).map(asset => asset.path)]);
+  const current = new Set([
+    runtimeAsset.path,
+    ...Object.values(manifest).map(asset => asset.path),
+    ...Object.values(chunksManifest || {}).map(asset => asset.path),
+  ]);
   const dir = path.join(__dirname, "..", "public", "pi-web-assets");
   for (const name of fs.readdirSync(dir)) {
-    if (/^(enhancements|image-editor|usage-panel|xlsx-engine)-[a-f0-9]{16}\.js$/.test(name)
+    if (/^(enhancements|enh-chunk-settings-panel|enh-chunk-secondary-ui|image-editor|usage-panel|xlsx-engine)-[a-f0-9]{16}\.js$/.test(name)
         && !current.has(`/pi-web-assets/${name}`)) fs.unlinkSync(path.join(dir, name));
   }
 }
@@ -322,6 +1289,7 @@ function runSplit() {
   }
 
   syncMirrorBundle(rawBuffer);
+  const { runtimeAsset, chunks } = buildChunkedRuntimeAssets(rawBuffer, true);
   const manifest = {
     schemaVersion: 1,
     edition: `koxir-standalone-${PACKAGE_VERSION}`,
@@ -332,11 +1300,12 @@ function runSplit() {
     totalBytes: rawBuffer.length,
     bundleSha256: sha256Hex(rawBuffer),
     publicSha256: sha256Hex(fs.readFileSync(MIRROR_BUNDLE_PATH)),
-    runtimeAsset: buildRuntimeAsset(fs.readFileSync(MIRROR_BUNDLE_PATH), true),
+    runtimeAsset,
+    chunks,
     modules: manifestModules,
   };
 
-  pruneRetiredAssets(manifest.runtimeAsset);
+  pruneRetiredAssets(manifest.runtimeAsset, manifest.chunks);
   fs.writeFileSync(MANIFEST_PATH, JSON.stringify(manifest, null, 2) + "\n", "utf8");
 
   console.log(
@@ -386,6 +1355,7 @@ function runBuild() {
 
   fs.writeFileSync(PRIMARY_BUNDLE_PATH, combinedBuffer);
   syncMirrorBundle(combinedBuffer);
+  const { runtimeAsset, chunks } = buildChunkedRuntimeAssets(combinedBuffer, true);
 
   const manifest = {
     schemaVersion: 1,
@@ -397,14 +1367,15 @@ function runBuild() {
     totalBytes: combinedBuffer.length,
     bundleSha256: sha256Hex(combinedBuffer),
     publicSha256: sha256Hex(fs.readFileSync(MIRROR_BUNDLE_PATH)),
-    runtimeAsset: buildRuntimeAsset(fs.readFileSync(MIRROR_BUNDLE_PATH), true),
+    runtimeAsset,
+    chunks,
     modules: manifestModules,
   };
-  pruneRetiredAssets(manifest.runtimeAsset);
+  pruneRetiredAssets(manifest.runtimeAsset, manifest.chunks);
   fs.writeFileSync(MANIFEST_PATH, JSON.stringify(manifest, null, 2) + "\n", "utf8");
 
   console.log(
-    `[build-pi-web-enhancements] Build complete: ${manifest.totalLines} lines, ${manifest.totalBytes} bytes, vm.Script syntax gate passed.`
+    `[build-pi-web-enhancements] Build complete: ${manifest.totalLines} lines, ${manifest.totalBytes} bytes, core=${manifest.runtimeAsset.bytes} bytes, vm.Script syntax gate passed.`
   );
 }
 
@@ -472,8 +1443,10 @@ function runVerify() {
       throw new Error(`Public prefix/raw closure mismatch: ${MIRROR_BUNDLE_PATH}`);
     }
     validateSyntaxGate(mirrorBuffer.toString("utf8"), MIRROR_BUNDLE_PATH);
+    const builtRuntime = buildChunkedRuntimeAssets(combinedBuffer, false);
     if (manifest.version !== PACKAGE_VERSION || manifest.publicSha256 !== sha256Hex(mirrorBuffer)
-        || JSON.stringify(manifest.runtimeAsset) !== JSON.stringify(buildRuntimeAsset(mirrorBuffer))) {
+        || JSON.stringify(manifest.runtimeAsset) !== JSON.stringify(builtRuntime.runtimeAsset)
+        || JSON.stringify(manifest.chunks) !== JSON.stringify(builtRuntime.chunks)) {
       throw new Error("版本/正式资源来源指纹不匹配");
     }
   }
@@ -484,7 +1457,7 @@ function runVerify() {
   }
 
   console.log(
-    `[build-pi-web-enhancements] Verify OK: ${MODULE_SPECS.length} modules === ${PRIMARY_BUNDLE_PATH} & ${MIRROR_BUNDLE_PATH} (${manifest.totalLines} lines, ${combinedBuffer.length} bytes, sha256=${combinedSha.slice(0, 12)}..., vm.Script syntax OK).`
+    `[build-pi-web-enhancements] Verify OK: ${MODULE_SPECS.length} modules === ${PRIMARY_BUNDLE_PATH} & ${MIRROR_BUNDLE_PATH} (${manifest.totalLines} lines, ${combinedBuffer.length} bytes, core=${manifest.runtimeAsset.bytes} bytes, sha256=${combinedSha.slice(0, 12)}..., vm.Script syntax OK).`
   );
 }
 

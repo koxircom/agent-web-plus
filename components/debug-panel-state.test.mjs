@@ -872,8 +872,105 @@ test("every key chosen at run time is translated", () => {
     state.DEBUG_RUN_STATUS_KEYS,
     state.DEBUG_CLOSE_REASON_KEYS,
     state.DEBUG_STATUS_KEYS,
+    state.DEBUG_TELEMETRY_SOURCE_KEYS,
   ]) {
     for (const key of Object.values(map)) assert.equal(typeof messages[key], "string", key);
   }
   assert.match(messages["debug.poll.http"], /\{status\}/);
+});
+
+function runtimeTelemetry(extra = {}) {
+  return {
+    sampledAt: SERVER - 2 * SECOND,
+    memory: {
+      rssBytes: 220 * 1024 * 1024,
+      heapUsedBytes: 96 * 1024 * 1024,
+      heapTotalBytes: 144 * 1024 * 1024,
+      externalBytes: 12 * 1024 * 1024,
+      arrayBuffersBytes: 4 * 1024 * 1024,
+      ...(extra.memory ?? {}),
+    },
+    eventLoop: {
+      active: true,
+      source: "perf_hooks",
+      sampleCount: 120,
+      p50Ms: 0.8,
+      p95Ms: 4.5,
+      maxMs: 18,
+      jankCount: 0,
+      jankThresholdMs: 100,
+      lastJankAt: null,
+      lastJankMs: null,
+      ...(extra.eventLoop ?? {}),
+    },
+    storageCleanup: {
+      enabled: true,
+      ttlMs: 7 * 24 * HOUR,
+      intervalMs: 6 * HOUR,
+      runs: 2,
+      lastRunAt: SERVER - 30 * MINUTE,
+      lastDurationMs: 15,
+      lastScannedEntries: 40,
+      lastRemovedEntries: 3,
+      lastReclaimedBytes: 2 * 1024 * 1024,
+      lastSkippedProtected: 5,
+      totalRemovedEntries: 8,
+      totalReclaimedBytes: 12 * 1024 * 1024,
+      lastError: false,
+      ...(extra.storageCleanup ?? {}),
+    },
+  };
+}
+
+test("runtime telemetry validation, byte/ms formatting, tones, and alert issues", () => {
+  const withTelemetry = snapshot({ server: { ...snapshot().server, telemetry: runtimeTelemetry() } });
+  assert.equal(state.isDebugSnapshotResponse(withTelemetry), true);
+  assert.equal(
+    state.isDebugSnapshotResponse(snapshot({ server: { ...snapshot().server, telemetry: { sampledAt: "bad" } } })),
+    false,
+  );
+  assert.equal(state.formatBytes(1.5 * 1024 * 1024 * 1024), "1.50 GB");
+  assert.equal(state.formatTelemetryMs(0.84, t), "0.8 ms");
+  assert.equal(state.formatTelemetryMs(14.7, t), "15 ms");
+  assert.equal(state.formatTelemetryMs(1250, t), "1s");
+
+  // Healthy telemetry raises no issues.
+  assert.equal(state.telemetrySummaryTone(runtimeTelemetry()), "ok");
+  assert.deepEqual(issuesOf({ server: { reply: withTelemetry } }), []);
+
+  // Jank > 0 raises a warning (and escalates to error at >= 5).
+  const janky = runtimeTelemetry({ eventLoop: { p95Ms: 45, maxMs: 180, jankCount: 2, lastJankAt: SERVER - 5 * SECOND, lastJankMs: 180 } });
+  assert.equal(state.telemetryEventLoopTone(janky.eventLoop), "warning");
+  const jankIssues = issuesOf({ server: { reply: snapshot({ server: { ...snapshot().server, telemetry: janky } }) } });
+  assert.deepEqual(jankIssues.map((i) => `${i.tone}:${i.id}`), ["warning:telemetryEventLoop"]);
+  assert.match(jankIssues[0].text, /2 jank/);
+
+  const severeJank = runtimeTelemetry({ eventLoop: { jankCount: state.TELEMETRY_EVENT_LOOP_ERROR_JANK_COUNT } });
+  assert.equal(state.telemetryEventLoopTone(severeJank.eventLoop), "error");
+
+  // High memory raises warning at 1 GiB RSS / 768 MiB heap and error at 2 GiB RSS / 1.5 GiB heap.
+  const warnMem = runtimeTelemetry({ memory: { rssBytes: state.TELEMETRY_RSS_WARN_BYTES, heapUsedBytes: 512 * 1024 * 1024 } });
+  assert.equal(state.telemetryMemoryTone(warnMem.memory), "warning");
+  const errMem = runtimeTelemetry({ memory: { rssBytes: state.TELEMETRY_RSS_ERROR_BYTES } });
+  assert.equal(state.telemetryMemoryTone(errMem.memory), "error");
+  const memIssues = issuesOf({ server: { reply: snapshot({ server: { ...snapshot().server, telemetry: errMem } }) } });
+  assert.deepEqual(memIssues.map((i) => `${i.tone}:${i.id}`), ["error:telemetryMemory"]);
+
+  // Storage cleanup error raises a warning.
+  const cleanupErr = runtimeTelemetry({ storageCleanup: { lastError: true } });
+  assert.equal(state.telemetryCleanupTone(cleanupErr.storageCleanup), "warning");
+  const cleanupIssues = issuesOf({ server: { reply: snapshot({ server: { ...snapshot().server, telemetry: cleanupErr } }) } });
+  assert.deepEqual(cleanupIssues.map((i) => `${i.tone}:${i.id}`), ["warning:telemetryCleanup"]);
+});
+
+test("debug messages stay complete across en, zh-CN, and zh-TW", () => {
+  const enKeys = Object.keys(DEBUG_MESSAGES.en).sort();
+  assert.deepEqual(Object.keys(DEBUG_MESSAGES["zh-CN"]).sort(), enKeys);
+  assert.deepEqual(Object.keys(DEBUG_MESSAGES["zh-TW"]).sort(), enKeys);
+  for (const locale of ["en", "zh-CN", "zh-TW"]) {
+    for (const key of enKeys) {
+      assert.equal(typeof DEBUG_MESSAGES[locale][key], "string", `${locale}:${key}`);
+      assert.ok(DEBUG_MESSAGES[locale][key].trim().length > 0, `${locale}:${key}`);
+    }
+  }
 });

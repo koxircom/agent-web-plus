@@ -5,6 +5,10 @@ import type {
   DebugMcpServer,
   DebugPageVisibility,
   DebugRunningPoll,
+  DebugRuntimeEventLoop,
+  DebugRuntimeMemory,
+  DebugRuntimeStorageCleanup,
+  DebugRuntimeTelemetry,
   DebugSessionDetail,
   DebugSessionSummary,
   DebugSnapshotResponse,
@@ -117,6 +121,12 @@ export const DEBUG_CLOSE_REASON_KEYS: Record<DebugStreamCloseReason, string> = {
   replaced: "debug.stream.close.replaced",
 };
 
+export const DEBUG_TELEMETRY_SOURCE_KEYS: Record<DebugRuntimeEventLoop["source"], string> = {
+  perf_hooks: "debug.telemetry.source.perfHooks",
+  timer_fallback: "debug.telemetry.source.timerFallback",
+  none: "debug.telemetry.source.none",
+};
+
 /**
  * A code the panel shows (a server's string, a close reason): its word from one of the maps above,
  * else the code as it came, so a value newer than the map still reads as itself.
@@ -190,7 +200,16 @@ export function formatBytes(bytes: number): string {
   const value = clampMs(bytes);
   if (value < 1024) return `${Math.floor(value)} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/** Sub-second telemetry latency keeping one decimal place below 10 ms ("0.4 ms", "12 ms", "1s"). */
+export function formatTelemetryMs(ms: number, t: Translate): string {
+  const value = clampMs(ms);
+  if (value >= SECOND) return formatDebugDuration(value, t);
+  const rounded = value > 0 && value < 10 ? Number(value.toFixed(1)) : Math.round(value);
+  return t("debug.duration.ms", { count: rounded });
 }
 
 export function shortDebugId(id: string): string {
@@ -257,12 +276,49 @@ function isDetail(value: unknown): boolean {
     && (mcp === null || (isRecord(mcp) && Array.isArray(mcp.servers)));
 }
 
+function isRuntimeTelemetry(value: unknown): boolean {
+  if (!isRecord(value) || !isNumber(value.sampledAt)) return false;
+  const { memory, eventLoop, storageCleanup } = value;
+  return isRecord(memory)
+    && isNumber(memory.rssBytes)
+    && isNumber(memory.heapUsedBytes)
+    && isNumber(memory.heapTotalBytes)
+    && isNumber(memory.externalBytes)
+    && isNumber(memory.arrayBuffersBytes)
+    && isRecord(eventLoop)
+    && typeof eventLoop.active === "boolean"
+    && typeof eventLoop.source === "string"
+    && isNumber(eventLoop.sampleCount)
+    && isNumber(eventLoop.p50Ms)
+    && isNumber(eventLoop.p95Ms)
+    && isNumber(eventLoop.maxMs)
+    && isNumber(eventLoop.jankCount)
+    && isNumber(eventLoop.jankThresholdMs)
+    && isNumberOrNull(eventLoop.lastJankAt)
+    && isNumberOrNull(eventLoop.lastJankMs)
+    && isRecord(storageCleanup)
+    && typeof storageCleanup.enabled === "boolean"
+    && isNumber(storageCleanup.ttlMs)
+    && isNumber(storageCleanup.intervalMs)
+    && isNumber(storageCleanup.runs)
+    && isNumberOrNull(storageCleanup.lastRunAt)
+    && isNumberOrNull(storageCleanup.lastDurationMs)
+    && isNumber(storageCleanup.lastScannedEntries)
+    && isNumber(storageCleanup.lastRemovedEntries)
+    && isNumber(storageCleanup.lastReclaimedBytes)
+    && isNumber(storageCleanup.lastSkippedProtected)
+    && isNumber(storageCleanup.totalRemovedEntries)
+    && isNumber(storageCleanup.totalReclaimedBytes)
+    && typeof storageCleanup.lastError === "boolean";
+}
+
 function isServerGlobal(value: unknown): boolean {
   return isRecord(value)
     && isNumber(value.startedAt)
     && isRecord(value.wrappers)
     && isRecord(value.eventStreams) && isNumber(value.sseTotal) && Array.isArray(value.pages)
-    && isRecord(value.terminals);
+    && isRecord(value.terminals)
+    && (value.telemetry === undefined || isRuntimeTelemetry(value.telemetry));
 }
 
 /** Whether an answer has the shape the panel renders; anything else is reported, never rendered. */
@@ -599,6 +655,57 @@ export function mcpServerTone(server: DebugMcpServer): { tone: DebugTone; filled
   return { tone: "muted", filled: false };
 }
 
+// ── Server runtime telemetry thresholds ──
+
+/** Process RSS warning threshold (1 GiB). */
+export const TELEMETRY_RSS_WARN_BYTES = 1024 * 1024 * 1024;
+/** Process RSS error threshold (2 GiB). */
+export const TELEMETRY_RSS_ERROR_BYTES = 2 * 1024 * 1024 * 1024;
+/** V8 heap used warning threshold (768 MiB). */
+export const TELEMETRY_HEAP_WARN_BYTES = 768 * 1024 * 1024;
+/** V8 heap used error threshold (1.5 GiB). */
+export const TELEMETRY_HEAP_ERROR_BYTES = 1536 * 1024 * 1024;
+/** Event-loop p95 latency warning threshold when the runtime reports no positive jankThresholdMs. */
+export const TELEMETRY_EVENT_LOOP_WARN_P95_MS = 100;
+/** Event-loop p95 latency error threshold. */
+export const TELEMETRY_EVENT_LOOP_ERROR_P95_MS = 250;
+/** Event-loop jank count at or above which the highlight escalates to error. */
+export const TELEMETRY_EVENT_LOOP_ERROR_JANK_COUNT = 5;
+
+export function telemetryEventLoopTone(eventLoop: DebugRuntimeEventLoop): "ok" | "dim" | "warning" | "error" {
+  if (!eventLoop.active) return "dim";
+  const warnP95 = eventLoop.jankThresholdMs > 0 ? eventLoop.jankThresholdMs : TELEMETRY_EVENT_LOOP_WARN_P95_MS;
+  if (eventLoop.jankCount >= TELEMETRY_EVENT_LOOP_ERROR_JANK_COUNT || eventLoop.p95Ms >= TELEMETRY_EVENT_LOOP_ERROR_P95_MS) {
+    return "error";
+  }
+  if (eventLoop.jankCount > 0 || eventLoop.p95Ms >= warnP95) return "warning";
+  return "ok";
+}
+
+export function telemetryMemoryTone(memory: DebugRuntimeMemory): "ok" | "warning" | "error" {
+  if (memory.rssBytes >= TELEMETRY_RSS_ERROR_BYTES || memory.heapUsedBytes >= TELEMETRY_HEAP_ERROR_BYTES) return "error";
+  if (memory.rssBytes >= TELEMETRY_RSS_WARN_BYTES || memory.heapUsedBytes >= TELEMETRY_HEAP_WARN_BYTES) return "warning";
+  return "ok";
+}
+
+export function telemetryCleanupTone(cleanup: DebugRuntimeStorageCleanup): "ok" | "dim" | "warning" {
+  if (cleanup.lastError) return "warning";
+  if (!cleanup.enabled) return "dim";
+  return "ok";
+}
+
+export function telemetrySummaryTone(telemetry: DebugRuntimeTelemetry): "ok" | "dim" | "warning" | "error" {
+  const tones = [
+    telemetryEventLoopTone(telemetry.eventLoop),
+    telemetryMemoryTone(telemetry.memory),
+    telemetryCleanupTone(telemetry.storageCleanup),
+  ];
+  if (tones.includes("error")) return "error";
+  if (tones.includes("warning")) return "warning";
+  if (tones.includes("ok")) return "ok";
+  return "dim";
+}
+
 // ── This page's sources ──
 
 /** HTTP/1.1's connections per origin, for all of a browser's tabs (#1283). */
@@ -751,7 +858,8 @@ export function sparkStats(samples: readonly DebugSample[]): { count: number; me
 export interface DebugIssue {
   id:
     | "poll" | "reader" | "runningPoll" | "pool" | "source" | "stream" | "streamSilent" | "noServerStream"
-    | "dropped" | "lease" | "extensions" | "provider" | "mcp";
+    | "dropped" | "lease" | "extensions" | "provider" | "mcp"
+    | "telemetryEventLoop" | "telemetryMemory" | "telemetryCleanup";
   tone: "warning" | "error";
   text: string;
 }
@@ -886,6 +994,36 @@ export function debugIssues({ page, server, detail, t, titleOf }: DebugIssueInpu
   for (const mcpServer of detail?.mcp?.servers ?? []) {
     if (mcpServer.hasError || mcpServer.state === "failed" || mcpServer.state === "conflict") {
       add("mcp", "error", [`MCP ${mcpServer.name}`, translateDebugCode(mcpServer.state, MCP_SESSION_STATE_KEYS, t)]);
+    }
+  }
+
+  const telemetry = server.reply?.server.telemetry;
+  if (telemetry) {
+    const elTone = telemetryEventLoopTone(telemetry.eventLoop);
+    if (elTone === "warning" || elTone === "error") {
+      add("telemetryEventLoop", elTone, [
+        t("debug.telemetry.eventLoop"),
+        telemetry.eventLoop.jankCount > 0 && t("debug.telemetry.jankCount", { count: telemetry.eventLoop.jankCount }),
+        t("debug.telemetry.latencyCompact", {
+          p50: formatTelemetryMs(telemetry.eventLoop.p50Ms, t),
+          p95: formatTelemetryMs(telemetry.eventLoop.p95Ms, t),
+          max: formatTelemetryMs(telemetry.eventLoop.maxMs, t),
+        }),
+      ]);
+    }
+    const memTone = telemetryMemoryTone(telemetry.memory);
+    if (memTone === "warning" || memTone === "error") {
+      add("telemetryMemory", memTone, [
+        t("debug.telemetry.memoryHigh"),
+        t("debug.telemetry.memoryCompact", {
+          rss: formatBytes(telemetry.memory.rssBytes),
+          heapUsed: formatBytes(telemetry.memory.heapUsedBytes),
+          heapTotal: formatBytes(telemetry.memory.heapTotalBytes),
+        }),
+      ]);
+    }
+    if (telemetry.storageCleanup.lastError) {
+      add("telemetryCleanup", "warning", [t("debug.telemetry.cleanup"), t("debug.telemetry.cleanupError")]);
     }
   }
 

@@ -3,6 +3,7 @@ import { countAgentEventStreams, listAgentEventStreams } from "./agent-event-str
 import type {
   DebugEventStream,
   DebugParentNotification,
+  DebugRuntimeTelemetry,
   DebugServerGlobal,
   DebugServerPage,
   DebugSessionDetail,
@@ -19,6 +20,7 @@ import {
   SESSION_IDLE_TIMEOUT_MS,
   type RpcSessionDebugEntry,
 } from "./rpc-manager";
+import { getRuntimeTelemetrySnapshot } from "./runtime-telemetry";
 import { listRegisteredSessionLivenessProviders, listSessionLivenessProviders } from "./session-liveness";
 import { hasUnsettledSubagentRun, subagentDebugSnapshot } from "./subagent-runtime";
 import { getTerminalStats } from "./terminal-manager";
@@ -144,6 +146,7 @@ export function buildDebugSnapshot(sessionId: string | null, now = Date.now()): 
   const agentTotal = read(() => countAgentEventStreams(), streams.length);
   const fileWatches = read(() => countFileWatches(), 0);
   const terminals = read(() => getTerminalStats(now), NO_TERMINALS);
+  const telemetry = read<DebugRuntimeTelemetry | undefined>(() => getRuntimeTelemetrySnapshot(now), undefined);
 
   const server: DebugServerGlobal = {
     startedAt: Math.round(now - process.uptime() * 1000),
@@ -163,6 +166,7 @@ export function buildDebugSnapshot(sessionId: string | null, now = Date.now()): 
     pages: [...pages.values()],
     fileWatches,
     terminals,
+    ...(telemetry ? { telemetry } : {}),
   };
 
   return {

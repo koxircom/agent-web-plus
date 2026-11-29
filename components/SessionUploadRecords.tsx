@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentMessage } from "@/lib/types";
 import { extractOriginalFilename, parseUserMessageAttachments } from "@/lib/message-file-attachments";
-import { getFileApiUrl } from "./FileViewer";
+import { getFileApiUrl } from "@/lib/file-paths";
 import { AttachmentVideoThumbnail } from "./AttachmentVideoThumbnail";
 import { isVideoPath } from "@/lib/file-types";
 

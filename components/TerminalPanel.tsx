@@ -7,6 +7,11 @@ import { useI18n } from "@/hooks/useI18n";
 import { setTerminalTheme, useTerminalTheme } from "@/hooks/useTerminalTheme";
 import { createTerminalWriter, terminalRequest } from "@/lib/terminal-client";
 import { TERMINAL_XTERM_THEMES } from "@/lib/terminal-theme";
+import {
+  subscribeTerminalViaMux,
+  type ClientTerminalOutputEvent,
+  type ClientTerminalSubscriptionHandle,
+} from "@/lib/client-event-mux";
 import { createTerminalPollOwner } from "@/lib/terminal-poll-owner";
 import type { TerminalEvent } from "@/lib/terminal-manager";
 import type { TerminalTab } from "./terminal-tab-state";
@@ -45,6 +50,8 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
     let exited = false;
     let inputFailed = false;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let muxSub: ClientTerminalSubscriptionHandle | null = null;
+    let useBatchFallback = false;
     const pollOwner = createTerminalPollOwner();
 
     setStatus("connecting");
@@ -102,6 +109,49 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
       }
     };
 
+    const stopTransport = () => {
+      if (muxSub) {
+        muxSub.unsubscribe();
+        muxSub = null;
+      }
+      stopPolling();
+    };
+
+    const markReady = () => {
+      if (connected || disposed || exited) return;
+      connected = true;
+      if (!inputFailed) {
+        terminal.options.disableStdin = false;
+        setStatus("ready");
+        fitAndResize();
+        writer.resize(terminal.cols, terminal.rows);
+        if (container.offsetWidth && container.offsetHeight) terminal.focus();
+      }
+    };
+
+    const applyOutput = (output: ClientTerminalOutputEvent | Extract<TerminalEvent, { type: "output" }>) => {
+      if (output.reset) {
+        if (offset === undefined || output.offset > offset) {
+          terminal.reset();
+          terminal.write(output.data);
+          offset = output.offset;
+        }
+      } else if (offset === undefined || output.offset > offset) {
+        if (output.data) terminal.write(output.data);
+        offset = output.offset;
+      }
+    };
+
+    const markExited = (code: number | null) => {
+      if (exited || disposed) return;
+      exited = true;
+      connected = false;
+      terminal.options.disableStdin = true;
+      stopTransport();
+      setExitCode(code);
+      setStatus("exited");
+    };
+
     const schedulePoll = (delayMs: number) => {
       if (disposed || exited) return;
       if (pollTimer) clearTimeout(pollTimer);
@@ -142,36 +192,15 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
 
         if (!isCurrentPoll() || disposed || exited) return;
 
-        if (!connected) {
-          connected = true;
-          if (!inputFailed) {
-            terminal.options.disableStdin = false;
-            setStatus("ready");
-            fitAndResize();
-            writer.resize(terminal.cols, terminal.rows);
-            if (container.offsetWidth && container.offsetHeight) terminal.focus();
-          }
-        }
+        markReady();
 
         const output = data.output;
         if (output && output.type === "output") {
-          if (output.reset) {
-            terminal.reset();
-            terminal.write(output.data);
-            offset = output.offset;
-          } else if (offset === undefined || output.offset > offset) {
-            if (output.data) terminal.write(output.data);
-            offset = output.offset;
-          }
+          applyOutput(output);
         }
 
         if (data.exited) {
-          exited = true;
-          connected = false;
-          terminal.options.disableStdin = true;
-          stopPolling();
-          setExitCode(data.exitCode);
-          setStatus("exited");
+          markExited(data.exitCode);
           return;
         }
 
@@ -190,8 +219,55 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
 
     const connect = () => {
       if (disposed || exited || !navigator.onLine) return;
-      stopPolling();
-      void poll();
+      stopTransport();
+      if (useBatchFallback) {
+        void poll();
+        return;
+      }
+      muxSub = subscribeTerminalViaMux(
+        id,
+        {
+          onReady() {
+            markReady();
+          },
+          onOutput(output) {
+            if (disposed || exited) return;
+            markReady();
+            applyOutput(output);
+          },
+          onExit(code) {
+            markExited(code);
+          },
+          onClosed() {
+            markExited(null);
+          },
+          onGap() {
+            if (disposed || exited) return;
+            useBatchFallback = true;
+            if (muxSub) {
+              muxSub.unsubscribe();
+              muxSub = null;
+            }
+            void poll();
+          },
+          onError() {
+            if (disposed || exited) return;
+            useBatchFallback = true;
+            if (muxSub) {
+              muxSub.unsubscribe();
+              muxSub = null;
+            }
+            connected = false;
+            terminal.options.disableStdin = true;
+            setStatus("connecting");
+            void poll();
+          },
+        },
+        {
+          initialOffset: offset,
+          fallbackToBatchPoll: false,
+        },
+      );
     };
 
     startRef.current = (async () => {
@@ -216,7 +292,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
     const pageHide = () => {
       connected = false;
       terminal.options.disableStdin = true;
-      stopPolling();
+      stopTransport();
       if (!exited && !inputFailed) setStatus("connecting");
     };
     const pageShow = (event: PageTransitionEvent) => {
@@ -229,7 +305,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
 
     return () => {
       disposed = true;
-      stopPolling();
+      stopTransport();
       void writer.stop();
       resizeObserver.disconnect();
       onData.dispose();

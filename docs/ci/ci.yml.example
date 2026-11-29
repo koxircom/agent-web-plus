@@ -1,45 +1,131 @@
-name: CI
+name: CI Gate
 
 on:
   push:
+    branches:
+      - main
+      - "release/*"
   pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  quality-gates:
+  verify-static-and-unit:
+    name: Static Checks & Unit Tests (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Version sync check
+        run: npm run check:version
+
+      - name: Publication security check
+        run: npm run check:publication
+
+      - name: Unit tests
+        run: npm run test:v112
+
+  build-and-release-gate:
+    name: Production Build & Release Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-      - uses: actions/setup-python@v5
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+
       - name: Install dependencies
         run: npm ci
-      - name: TypeScript typecheck
-        run: npm run typecheck
-      - name: Version sync check
-        run: npm run check:version
-      - name: SDK baseline check
-        run: node scripts/check-sdk-baseline.cjs
-      - name: Core smoke tests
-        run: >
-          node --experimental-strip-types --test
-          app/api/health/route.test.mjs
-          lib/web-auth.test.mjs
-          lib/web-auth-proxy.test.mjs
-          app/api/http-proxy/route.test.mjs
-          app/api/tools/settings/route.test.mjs
-          app/api/notices/route.test.mjs
-          app/api/agent/debug-route.integration.test.mjs
-          scripts/check-version-sync.test.cjs
-          scripts/check-sdk-baseline.test.cjs
-      - name: Publication scanner tests
-        run: python3 -m unittest discover -s scripts -p test_check_publication.py -v
-      - name: Production build and client budget check
+
+      - name: Build production bundle (runs prebuild + postbuild client budget gate)
         run: npm run build
+
+      - name: Benchmark v1.12 performance
+        run: npm run bench:v112
+
+      - name: Release QA gate
+        run: npm run qa:release
+
+  playwright-e2e:
+    name: Playwright E2E Gate (v1.10, v1.11 & v1.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Run v1.10.0 E2E Gate
+        run: npm run test:e2e:v110
+
+      - name: Run v1.11.0 E2E Gate
+        run: npm run test:e2e:v111
+
+      - name: Run v1.12.0 E2E Gate
+        run: npm run test:e2e:v112
+
+      - name: Upload Playwright failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-diagnostics
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

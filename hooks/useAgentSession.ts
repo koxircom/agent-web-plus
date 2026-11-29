@@ -7,7 +7,7 @@ import { takeMemoryComposerRecovery } from "@/lib/agent-client";
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
 import type { DebugClientLease, DebugClientSession, DebugEventConnectionSnapshot, DebugStreamCloseReason } from "@/lib/debug-types";
 import { peekPageId, trackEventSource } from "@/lib/page-debug";
-import { createAgentEventBatchSource } from "@/lib/native-event-batch-client";
+import { createMultiplexedAgentEventSource } from "@/lib/client-event-mux";
 import { noticeRecoveryFromError, readNoticeRecovery, type NoticeRecovery } from "@/lib/notice-recovery";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { acceptTaskTiming, observeTaskStart, settleTaskTiming, type NativeTaskClock } from "@/lib/native-task-clock";
@@ -81,7 +81,8 @@ import { bindUserMessageIdentity, bindUserHistoryIdentities, bindLiveAssistantMe
 import { waitForPromptPreparation } from "@/lib/prompt-preparation";
 import { AgentEventConnection } from "@/lib/agent-event-connection";
 import { isNestedToolExecutionEvent, isSystemMessageEvent } from "@/lib/agent-event-wire";
-import { markLatestAssistantRetryAttempt } from "@/lib/message-display";
+import { isHiddenCustomMessage, markLatestAssistantRetryAttempt } from "@/lib/message-display";
+import { createIdleMessageReads, entriesAfter } from "@/lib/idle-message-read";
 import { getToolExecutionProgress } from "@/lib/tool-execution-progress";
 import { CODEMODE_TOOL_NAME, getCodemodeProgress } from "@/lib/codemode-view";
 import { updateExtensionWidgets } from "@/lib/extension-widgets";
@@ -727,7 +728,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   if (!eventConnectionRef.current) {
     eventConnectionRef.current = new AgentEventConnection({
-      createSource: (sid) => trackEventSource("agent", createAgentEventBatchSource(sid), sid),
+      createSource: (sid) => trackEventSource("agent", createMultiplexedAgentEventSource(sid), sid),
       onEvent: (event, sid) => {
         if (sessionIdRef.current === sid) handleAgentEventRef.current?.(event as AgentEvent);
       },
@@ -2371,6 +2372,87 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     agentRunningRef.current = agentRunning;
   }, [agentRunning]);
 
+  /**
+   * A message an extension posted while idle: the branch's newest entries (a
+   * tail read) appended after the loaded window, so the pages the reader loaded
+   * above stay. A read that does not reach back to the window's last entry, or a
+   * window holding messages no entry backs, takes the full read.
+   */
+  const idleMessageReadWanted = useCallback((sid: string) => (
+    sessionHookMountedRef.current
+    && sessionIdRef.current === sid
+    && !agentRunningRef.current
+    && !sid.startsWith("codex:")
+  ), []);
+  // The leaf an append moved the view to. activeLeafId stays the last full
+  // read's, as the tree the navigator finds it in does; /clone copies this one
+  // while the view still ends with that append and no read moved the leaf.
+  const appendedLeafRef = useRef<{ base: string | null; lastEntryId: string; leafId: string } | null>(null);
+  // A `!` command's record a tail read found before the command's own read.
+  const idleReadAfterBashRef = useRef<string | null>(null);
+  const readIdleMessages = useCallback(async (sid: string) => {
+    // `tail` counts user and assistant entries: 1 reads from the newest of them to the leaf.
+    const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", tail: "1" });
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/context?${params}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { context, leafId } = await res.json() as { context: SessionData["context"]; leafId?: string | null };
+    // A run started meanwhile shows its own messages, and its end reads them all.
+    if (!idleMessageReadWanted(sid)) return;
+    // The window as it is now: a read that landed meanwhile started after the
+    // message, so nothing follows its last entry then.
+    const anchor = entryIdsRef.current.at(-1);
+    const anchorMessage = messagesRef.current.at(-1);
+    const added = anchor !== undefined && messagesRef.current.length === entryIdsRef.current.length
+      ? entriesAfter(anchor, { messages: context.messages, entryIds: context.entryIds ?? [] })
+      : null;
+    if (!added) {
+      await loadSession(sid);
+      return;
+    }
+    if (added.entryIds.length === 0) return;
+    // A `!` command's record ahead of the command's own read would show beside its
+    // pending card: that read shows it, and this one comes again after the command.
+    if (bashRunningRef.current && added.messages.some((message) => message.role === "bashExecution")) {
+      idleReadAfterBashRef.current = sid;
+      return;
+    }
+    // The refs move with the state: a read landing before the render appends after these.
+    const nextEntryIds = [...entryIdsRef.current, ...added.entryIds];
+    const nextMessages = [...messagesRef.current, ...added.messages];
+    entryIdsRef.current = nextEntryIds;
+    messagesRef.current = nextMessages;
+    setEntryIds((prev) => (prev.at(-1) === anchor ? [...prev, ...added.entryIds] : prev));
+    setMessages((prev) => (prev.at(-1) === anchorMessage ? [...prev, ...added.messages] : prev));
+    const resolvedLeafId = leafId ?? added.entryIds.at(-1) ?? null;
+    if (resolvedLeafId) {
+      appendedLeafRef.current = { base: activeLeafIdRef.current, lastEntryId: added.entryIds.at(-1)!, leafId: resolvedLeafId };
+    }
+    // Keep the resident snapshot covering them too so switching back shows them
+    // immediately; its revision stays the old one so re-entry still syncs.
+    if (isSessionMemoryCacheEnabled()) {
+      const snapshot = getSessionViewSnapshot(sid, false);
+      if (snapshot) {
+        setSessionViewSnapshot({
+          ...snapshot,
+          messages: nextMessages,
+          entryIds: nextEntryIds,
+          loadedEntryIds: [...snapshot.loadedEntryIds, ...added.entryIds],
+        });
+      }
+    }
+  }, [idleMessageReadWanted, loadSession]);
+  const readIdleMessagesRef = useRef(readIdleMessages);
+  readIdleMessagesRef.current = readIdleMessages;
+  const idleMessageReadsRef = useRef<((sid: string) => void) | null>(null);
+  idleMessageReadsRef.current ??= createIdleMessageReads({
+    pendingReads: (sid) => Array.from(loadFlightsRef.current.entries())
+      .filter(([key]) => key === sid || key === `force:${sid}` || key.startsWith(`${sid}:`) || key === `history-page:${sid}`)
+      .map(([, flight]) => flight),
+    read: (sid) => readIdleMessagesRef.current(sid),
+    wanted: idleMessageReadWanted,
+    onError: (error) => console.error("Failed to read a message sent while idle:", error),
+  });
+
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     const eventSessionId = sessionIdRef.current;
     const beforeClock = nativeTaskClockRef.current;
@@ -2682,6 +2764,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // only late model output needs the history reconciliation guard.
         if (!agentRunningRef.current && completed?.role !== "user") {
           const sid = sessionIdRef.current;
+          if (completed?.role === "custom") {
+            const hidden = typeof isHiddenCustomMessage === "function"
+              ? isHiddenCustomMessage(completed)
+              : completed.display === false;
+            if (!hidden && sid) {
+              if (!sid.startsWith("codex:") && typeof idleMessageReadsRef !== "undefined" && idleMessageReadsRef.current) {
+                idleMessageReadsRef.current(sid);
+              } else {
+                void loadSession(sid);
+              }
+            }
+            break;
+          }
           if (sid) void loadSession(sid);
           break;
         }
@@ -3208,6 +3303,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       bashRunningRef.current = false;
       setPendingBash(null);
       setBashRunning(false);
+      if (typeof idleReadAfterBashRef !== "undefined") {
+        const idleRead = idleReadAfterBashRef.current;
+        idleReadAfterBashRef.current = null;
+        if (idleRead && typeof idleMessageReadsRef !== "undefined") idleMessageReadsRef.current?.(idleRead);
+      }
     }
   }, [addNotice, composerDraftKey, ensureNewSession, loadSession, promoteNewSession, restoreSubmission, session]);
   executeBashRef.current = executeBash;
@@ -3602,9 +3702,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (agentRunningRef.current || bashRunningRef.current) {
             return complete({ handled: true, error: "Cannot clone while the session is running" });
           }
+          const appended = typeof appendedLeafRef !== "undefined" ? appendedLeafRef.current : null;
+          const appendedLeafId = appended && appended.base === activeLeafId && entryIdsRef.current.at(-1) === appended.lastEntryId
+            ? appended.leafId
+            : null;
           const result = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string }>(sid, {
             type: "clone",
-            leafId: activeLeafId,
+            leafId: activeLeafId && appendedLeafId ? appendedLeafId : (appendedLeafId ?? activeLeafId),
           });
           if (result?.cancelled || !result?.newSessionId) {
             return complete({ handled: true, error: "Cannot clone an empty or unsaved session" });

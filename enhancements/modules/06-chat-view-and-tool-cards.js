@@ -1,151 +1,12 @@
   // ==========================================
   // 3. Task Total Duration & Turn Usage Tooltips (点击展开耗时拆解与消耗明细气泡)
   // ==========================================
+  // NativeTurnDuration & NativeTurnUsage own turn-level tooltips/popovers.
   durationTooltip = null;
   usageTooltip = null;
-  let activeTooltipType = null; // "duration" | "usage" | null
-
-  function getDurationTooltip() {
-    if (!durationTooltip) {
-      durationTooltip = document.createElement("div");
-      durationTooltip.className = "pi-enh-tooltip";
-      durationTooltip.style.display = "none";
-      document.body.appendChild(durationTooltip);
-    }
-    return durationTooltip;
-  }
-
-  function hideDurationTooltip() {
-    if (durationTooltip) {
-      durationTooltip.style.display = "none";
-      durationTooltip.style.visibility = "visible";
-      durationTooltip.__currentBadge = null;
-    }
-    if (activeTooltipType === "duration") {
-      activeTooltipType = null;
-    }
-  }
-
-  function getUsageTooltip() {
-    if (!usageTooltip) {
-      usageTooltip = document.createElement("div");
-      usageTooltip.className = "pi-enh-tooltip pi-enh-usage-tooltip";
-      usageTooltip.style.display = "none";
-      document.body.appendChild(usageTooltip);
-    }
-    return usageTooltip;
-  }
-
-  function hideUsageTooltip() {
-    if (usageTooltip) {
-      usageTooltip.style.display = "none";
-      usageTooltip.style.visibility = "visible";
-      usageTooltip.__currentBadge = null;
-    }
-    if (activeTooltipType === "usage") {
-      activeTooltipType = null;
-    }
-  }
-
-  function hideAllTooltips() {
-    hideDurationTooltip();
-    hideUsageTooltip();
-  }
-
-  function getComposerTopBoundary() {
-    try {
-      const textarea = findComposerTextarea();
-      if (textarea) {
-        const box = textarea.closest("form, [data-pi-native-composer-host], .chat-content > div:last-child") || textarea.parentElement?.parentElement || textarea;
-        if (box && typeof box.getBoundingClientRect === "function") {
-          const rect = box.getBoundingClientRect();
-          if (rect.top > 80 && rect.top < window.innerHeight) {
-            return rect.top;
-          }
-        }
-      }
-    } catch (e) {}
-    return window.innerHeight - 90;
-  }
-
-  function updateActiveTooltipPosition() {
-    let tt = null;
-    let badge = null;
-    let defaultWidth = 340;
-
-    if (activeTooltipType === "usage" && usageTooltip && usageTooltip.style.display !== "none") {
-      tt = usageTooltip;
-      badge = usageTooltip.__currentBadge;
-      defaultWidth = Math.min(window.innerWidth - 24, 480);
-    } else if (activeTooltipType === "duration" && durationTooltip && durationTooltip.style.display !== "none") {
-      tt = durationTooltip;
-      badge = durationTooltip.__currentBadge;
-      const maxAllowedWidth = Math.min(window.innerWidth - 24, 420);
-      tt.style.maxWidth = `${maxAllowedWidth}px`;
-      defaultWidth = maxAllowedWidth;
-    }
-
-    if (!tt || !badge || !badge.isConnected) {
-      return;
-    }
-
-    const rect = badge.getBoundingClientRect();
-    const composerTop = getComposerTopBoundary();
-
-    // 1. 防遮挡输入框：当徽章滚入或贴近底部输入框上沿（距离小于 14px），弹窗立即优雅隐藏，绝对不遮挡输入框！
-    if (rect.top >= composerTop - 14 || rect.bottom >= composerTop + 10) {
-      tt.style.visibility = "hidden";
-      return;
-    }
-
-    // 2. 防顶端越界：当徽章滚到屏幕过上方（距离顶部小于 24px），弹窗超出可视区，平滑隐藏
-    if (rect.top < 24 || rect.bottom < -40) {
-      tt.style.visibility = "hidden";
-      return;
-    }
-
-    if (activeTooltipType === "usage") {
-      // 空间不足时明细内部滚动，不能无限加高
-      // 徽章上方留出 12px 屏幕安全边距和 8px 呼吸间距，最大可用高度为 rect.top - 20
-      // 桌面最大限制为 560px，在靠近顶部或居中时按可用空间收敛，保证摘要卡片始终在可视区
-      const maxUsageHeight = Math.max(200, Math.min(560, rect.top - 20));
-      tt.style.maxHeight = `${maxUsageHeight}px`;
-    }
-
-    tt.style.visibility = "visible";
-    const ttWidth = tt.offsetWidth || parseInt(tt.style.width, 10) || defaultWidth;
-    const ttHeight = tt.offsetHeight || 215;
-
-    let posX = Math.max(12, Math.min(rect.left + rect.width / 2 - ttWidth / 2, window.innerWidth - ttWidth - 12));
-    // 垂直位置：永远且必须保持在徽章（小字）的正上方，留 8px 呼吸间距，绝对不翻转到下方遮挡正文与输入框
-    let posY = rect.top - ttHeight - 8;
-    if (activeTooltipType === "usage" && posY < 12) {
-      posY = 12;
-    }
-
-    tt.style.left = `${posX}px`;
-    tt.style.top = `${posY}px`;
-  }
-
-  function handleTooltipScrollOrResize() {
-    if (!activeTooltipType) return;
-    updateActiveTooltipPosition();
-  }
-
-  addManagedListener(window, "scroll", handleTooltipScrollOrResize, { capture: true, passive: true });
-  addManagedListener(window, "resize", handleTooltipScrollOrResize, { passive: true });
-  addManagedListener(document, "pointerdown", (e) => {
-    if (!activeTooltipType) return;
-    const tt = activeTooltipType === "usage" ? usageTooltip : durationTooltip;
-    if (tt && !tt.contains(e.target) && !tt.__currentBadge?.contains(e.target)) {
-      hideAllTooltips();
-    }
-  }, { capture: true, passive: true });
-  addManagedListener(window, "keydown", (e) => {
-    if (e.key === "Escape" && activeTooltipType) {
-      hideAllTooltips();
-    }
-  });
+  let activeTooltipType = null;
+  function hideUsageTooltip() { activeTooltipType = activeTooltipType === "usage" ? null : activeTooltipType; }
+  function hideAllTooltips() { activeTooltipType = null; }
 
   function formatSec(sec) {
     if (sec < 60) return `${Number(sec).toFixed(1)}s`;
@@ -637,7 +498,8 @@
 
       if (turnUsage.subagent && turnUsage.subagent.callCount > 0 && turnUsage.subagent.totalTokens > 0) {
         const turnMainCost = turnUsage.cost || 0;
-        const savings = computeSubagentSavings(turnUsage.subagent.items, targetModel, turnMainCost);
+        const computeSavingsFn = typeof computeSubagentSavings === "function" ? computeSubagentSavings : window.__PI_ENH_CHUNK_HOOKS__?.computeSubagentSavings;
+        const savings = typeof computeSavingsFn === "function" ? computeSavingsFn(turnUsage.subagent.items, targetModel, turnMainCost) : null;
         turnUsage.subagent.savings = savings;
         if (savings) {
           turnUsage.subagent.hypotheticalMainCost = savings.hypotheticalMainCost;
@@ -932,7 +794,6 @@
     syncAllTaskToolAutoCollapse();
   }
 
-  const TASK_TOOL_AUTO_COLLAPSE_MARKER = "data-pi-enh-task-tool-auto-collapsed";
 
   function syncToolCardLayoutStability() {
     const enabled = isPluginEnabled("tool-card-layout-stability");
@@ -1016,6 +877,7 @@
     }
 
     for (const button of document.querySelectorAll("button")) {
+      if (isSyncTargetHardIgnored(button)) continue;
       const parts = getSubagentCardParts(button);
       if (!parts) continue;
       const original = parts.preview.getAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR) || String(parts.preview.textContent || "").trim();
@@ -1070,309 +932,23 @@
     }
   }
 
-  function isNativeProcessGroupToggle(button) {
-    if (!button || !button.hasAttribute("aria-expanded")) return false;
-    const title = String(button.getAttribute("title") || "").toLowerCase();
-    const label = String(button.getAttribute("aria-label") || "").toLowerCase();
-    const text = String(button.textContent || "").toLowerCase();
-    const matchesTitle = /(?:收起|展开)处理详情|(?:collapse|expand)\s*process/.test(title);
-    const matchesLabel = /(?:收起|展开)处理详情|(?:collapse|expand)\s*process/.test(label);
-    const matchesText = text.includes("处理详情") || text.includes("process details") || (text.includes("次工具调用") && text.includes("条消息"));
-    return matchesTitle || matchesLabel || matchesText;
-  }
-
-  function collapseAllProcessDetailsGroups() {
-    if (isChatSessionRunning()) return;
-    for (const button of document.querySelectorAll("button")) {
-      if (!isNativeProcessGroupToggle(button)) continue;
-      if (button.hasAttribute(TASK_TOOL_AUTO_COLLAPSE_MARKER)) continue;
-
-      // Mark collapsed groups too, before the user's first manual expansion.
-      button.setAttribute(TASK_TOOL_AUTO_COLLAPSE_MARKER, "true");
-      if (button.getAttribute("aria-expanded") === "true") {
-        try { button.click(); } catch (e) {}
-      }
-    }
-  }
-
-  function isAssistantMessageFinished(message, index, totalMessages, isRunning) {
-    if (isRunning) {
-      // 处理期间保持整个回合可见；只在任务结算后折叠。
-      return false;
-    }
-    // 非运行状态下，排在前面的消息全部属于历史已完成回合
-    if (index < totalMessages - 1) return true;
-
-    // 针对最后一条消息：如果已被记录完成，或属于已终结回合中的工具调用，判定为完成
-    const entryId = getMessageEntryId(message);
-    if (entryId && knownTurnMetrics.has(entryId)) return true;
-    if (findMessageMetricsHost(message)?.querySelector(".pi-enh-duration-badge")) return true;
-    for (const metrics of knownTurnMetrics.values()) {
-      if (metrics.toolEntryIds && metrics.toolEntryIds.includes(entryId)) return true;
-    }
-    return false;
-  }
-
-  function collapseAllNativeToolCards() {
-    const isRunning = typeof isChatSessionRunning === "function" ? isChatSessionRunning() : false;
-    const assistantMessages = Array.from(document.querySelectorAll('div[data-message-role="assistant"]'));
-    if (assistantMessages.length === 0) return;
-
-    for (let i = 0; i < assistantMessages.length; i++) {
-      const message = assistantMessages[i];
-      if (!isAssistantMessageFinished(message, i, assistantMessages.length, isRunning)) {
-        continue;
-      }
-
-      for (const button of message.querySelectorAll("button")) {
-        if (!isNativeToolCardToggle(button)) continue;
-        const toolCard = button.parentElement?.parentElement;
-        if (!toolCard) continue;
-        toolCard.setAttribute("data-pi-enh-tool-card", "true");
-        if (toolCard.hasAttribute(TASK_TOOL_AUTO_COLLAPSE_MARKER)) continue;
-
-        // 原生工具卡片折叠时仅有 header（children.length === 1）；展开时有更多子元素
-        if ((toolCard.children?.length || 0) > 1) {
-          try {
-            button.click();
-          } catch (e) {}
-        }
-        toolCard.setAttribute(TASK_TOOL_AUTO_COLLAPSE_MARKER, "true");
-      }
-    }
-  }
-
+  // Native React ProcessDetailsGroup owns process disclosure & tool collapse.
   function syncAllTaskToolAutoCollapse() {
     syncTaskToolCollapseActiveState();
-    // Native React grouping owns the first render and completion transition.
-    // Never scan/click/hide its messages during scrolling or periodic sync.
-    if (window.__PI_ENH_NATIVE_PROCESS_COLLAPSE__ === 1) {
-      if (orphanOriginalDisplay.size) removeOrphanProcessBars();
-      return;
-    }
-    if (!isPluginEnabled("task-tool-auto-collapse")) {
-      removeOrphanProcessBars();
-      return;
-    }
-    collapseAllProcessDetailsGroups();
-    collapseAllNativeToolCards();
-    aggregateOrphanProcessSteps();
   }
 
   function hasPendingToolCollapse() {
-    if (!isPluginEnabled("task-tool-auto-collapse")) return false;
-    if (window.__PI_ENH_NATIVE_PROCESS_COLLAPSE__ === 1) return false;
-
-    const scroll = getChatScrollContainer() || document.querySelector(".chat-content");
-    if (!scroll) return false;
-
-    // 仅在当前会话聊天区内检查实际未折叠目标，杜绝全局遍历
-    const buttons = scroll.querySelectorAll("button");
-    for (const button of buttons) {
-      if (isNativeProcessGroupToggle(button) && !button.hasAttribute(TASK_TOOL_AUTO_COLLAPSE_MARKER)) {
-        if (button.getAttribute("aria-expanded") === "true") return true;
-      }
-      if (isNativeToolCardToggle(button)) {
-        const toolCard = button.parentElement?.parentElement;
-        if (toolCard && !toolCard.hasAttribute(TASK_TOOL_AUTO_COLLAPSE_MARKER)) {
-          if ((toolCard.children?.length || 0) > 1) return true;
-        }
-      }
-    }
-
-    // 孤立纯过程消息检查实际未折叠目标，严禁根据普通 assistant 条数盲判
-    if (typeof isChatSessionRunning === "function" && isChatSessionRunning()) return false;
-    const orphanCandidates = scroll.querySelectorAll('div[data-message-role="assistant"]:not([data-pi-enh-orphan-grouped])');
-    for (const msg of orphanCandidates) {
-      if (msg.closest('[data-pi-enh-orphan-grouped="true"]')) continue;
-      const row = msg.parentElement?.getAttribute("data-entry-id") === msg.getAttribute("data-entry-id") ? msg.parentElement : msg;
-      if (row && window.getComputedStyle(row).display === "none") continue;
-      if (isPureProcessAssistantMessage(msg)) {
-        return true;
-      }
-    }
     return false;
   }
   window.__PI_ENH_HAS_PENDING_TOOL_COLLAPSE__ = hasPendingToolCollapse;
   window.__PI_ENH_FORCE_TOOL_COLLAPSE__ = syncAllTaskToolAutoCollapse;
 
-  // ==========================================
-  // 孤立纯过程消息吸附聚合器 (Orphan Process Aggregator)
-  // ==========================================
-  orphanOriginalDisplay = new Map();
-
-  function hasNativeProcessBlock(el) {
-    return Array.from(el.querySelectorAll("button")).some((button) =>
-      isNativeToolCardToggle(button) || /^(thinking|思考)$/i.test(button.getAttribute("title") || "")
-    );
-  }
-
-  function isPureProcessAssistantMessage(el) {
-    if (!el || el.getAttribute("data-message-role") !== "assistant") return false;
-    if (el.querySelector('[role="alert"]')) return false;
-    const blockContainer = el.querySelector('div[style*="flex-direction: column"]');
-    if (blockContainer) {
-      const blocks = Array.from(blockContainer.children);
-      if (blocks.length > 0) {
-        const lastIdx = blocks.findLastIndex(hasNativeProcessBlock);
-        return lastIdx === blocks.length - 1;
-      }
-    }
-    const textNode = el.querySelector('[data-message-text="true"]');
-    return !textNode?.textContent?.trim() && hasNativeProcessBlock(el);
-  }
-
-  function restoreOrphanNode(node) {
-    if (!orphanOriginalDisplay.has(node)) return;
-    node.style.display = orphanOriginalDisplay.get(node);
-    node.removeAttribute("data-pi-enh-orphan-grouped");
-    node.removeAttribute("data-pi-enh-orphan-expanded");
-    orphanOriginalDisplay.delete(node);
-  }
-
-  function aggregateOrphanProcessSteps() {
-    const scroll = getChatScrollContainer() || document.querySelector(".chat-content");
-    if (!scroll) { removeOrphanProcessBars(); return; }
-    const isRunning = isChatSessionRunning();
-    const lists = new Set();
-    // Native layout: scroll > padding > list > [data-entry-id] > MessageView.
-    // Never wrap/reparent React-owned messages or regroup native process details.
-    for (const message of scroll.querySelectorAll('div[data-message-role="assistant"]')) {
-      let inNativeGroup = false;
-      for (let p = message.parentElement; p && p !== scroll; p = p.parentElement) {
-        if (Array.from(p.children).some((child) => child.tagName?.toLowerCase() === "button" && isNativeProcessGroupToggle(child))) {
-          inNativeGroup = true;
-          break;
-        }
-      }
-      if (inNativeGroup) continue;
-      const parent = message.parentElement;
-      const row = parent?.getAttribute("data-entry-id") === message.getAttribute("data-entry-id") ? parent : message;
-      if (row?.parentElement) lists.add(row.parentElement);
-    }
-
-    const oldBars = Array.from(document.querySelectorAll(".pi-enh-orphan-process-bar"));
-    const usedBars = new Set(), usedNodes = new Set();
-    for (const list of lists) {
-      let rows = Array.from(list.children).filter((row) => !row.classList.contains("pi-enh-orphan-process-bar"));
-      if (isRunning) {
-        // The whole live tail stays available, not merely the last DOM child.
-        const anchor = rows.findLastIndex((row) => row.getAttribute("data-message-role") === "user" ||
-          row.querySelector('[data-message-role="user"]') || row.querySelector(".markdown-user-message") || row.querySelector(".markdown-compaction-message"));
-        rows = anchor < 0 ? [] : rows.slice(0, anchor);
-      }
-      let group = [], anchorRow = null, stepCount = 0;
-      const flush = () => {
-        if (!group.length) return;
-        const bar = oldBars.find((bar) => !usedBars.has(bar) && bar.__boundOrphanNodes?.some((node) => group.includes(node)));
-        const active = applyOrphanProcessBar(group, anchorRow, stepCount, bar);
-        usedBars.add(active);
-        group.forEach((node) => usedNodes.add(node));
-        group = []; anchorRow = null; stepCount = 0;
-      };
-      for (const row of rows) {
-        const message = row.getAttribute("data-message-role") === "assistant" ? row :
-          Array.from(row.children).find((child) => child.getAttribute("data-message-role") === "assistant");
-        if (isPureProcessAssistantMessage(message)) {
-          anchorRow ||= row; group.push(row); stepCount++;
-        } else if (group.length && row.getAttribute("role") === "alert" && /websocket|error|failed|network/i.test(row.textContent || "")) {
-          group.push(row);
-        } else {
-          // Keep the final answer and its footer visible; fold all blocks up to and
-          // including the last process block (matching native React eI() processBlocks).
-          const blockContainer = message?.querySelector('div[style*="flex-direction: column"]');
-          const blocks = blockContainer ? Array.from(blockContainer.children) : [];
-          const lastProcessIdx = blocks.findLastIndex(hasNativeProcessBlock);
-          const prefix = lastProcessIdx >= 0 ? blocks.slice(0, lastProcessIdx + 1) : [];
-          if (prefix.length) { anchorRow ||= row; group.push(...prefix); stepCount++; }
-          flush();
-        }
-      }
-      flush();
-    }
-    for (const bar of oldBars) if (!usedBars.has(bar)) bar.remove();
-    for (const node of orphanOriginalDisplay.keys()) if (!usedNodes.has(node)) restoreOrphanNode(node);
-  }
-
-  function applyOrphanProcessBar(nodes, anchorRow = nodes[0], stepCount = nodes.length, existingBar = null) {
-    if (!nodes || nodes.length === 0) return;
-    const parent = anchorRow.parentElement;
-    if (!parent) return;
-
-    let bar = existingBar;
-    if (!bar) {
-      bar = document.createElement("div");
-      bar.className = "pi-enh-orphan-process-bar";
-      bar.style.marginBottom = "12px";
-
-      const toggle = document.createElement("button");
-      toggle.type = "button";
-      toggle.className = "pi-enh-orphan-process-toggle";
-      toggle.setAttribute("aria-expanded", "false");
-      toggle.style.display = "inline-flex";
-      toggle.style.alignItems = "center";
-      toggle.style.gap = "7px";
-      toggle.style.padding = "4px 10px";
-      toggle.style.border = "1px solid var(--border, #27272a)";
-      toggle.style.borderRadius = "6px";
-      toggle.style.background = "color-mix(in srgb, var(--bg-selected, #27272a) 40%, transparent)";
-      toggle.style.color = "var(--text-muted, #a1a1aa)";
-      toggle.style.fontSize = "12px";
-      toggle.style.fontWeight = "500";
-      toggle.style.cursor = "pointer";
-
-      const label = document.createElement("span");
-      label.className = "pi-enh-orphan-label";
-      const arrow = document.createElement("span");
-      arrow.className = "pi-enh-orphan-arrow";
-      arrow.textContent = "⌄";
-      toggle.append(label, arrow);
-
-      toggle.addEventListener("click", () => {
-        const expanded = toggle.getAttribute("aria-expanded") === "true";
-        const next = !expanded;
-        toggle.setAttribute("aria-expanded", next ? "true" : "false");
-        const arrow = toggle.querySelector(".pi-enh-orphan-arrow");
-        if (arrow) arrow.textContent = next ? "⌃" : "⌄";
-        for (const item of bar.__boundOrphanNodes || []) {
-          if (next) item.setAttribute("data-pi-enh-orphan-expanded", "true");
-          else item.removeAttribute("data-pi-enh-orphan-expanded");
-          item.style.display = next ? (orphanOriginalDisplay.get(item) || "") : "none";
-        }
-      });
-
-      bar.appendChild(toggle);
-    }
-    if (anchorRow.previousElementSibling !== bar) parent.insertBefore(bar, anchorRow);
-
-    bar.__boundOrphanNodes = nodes;
-    const label = bar.querySelector(".pi-enh-orphan-label");
-    const summary = `🛠️ 执行过程 · ${stepCount} 个中间步骤`;
-    if (label.textContent !== summary) label.textContent = summary;
-    const toggle = bar.querySelector(".pi-enh-orphan-process-toggle");
-    const isExpanded = toggle ? toggle.getAttribute("aria-expanded") === "true" : false;
-
-    for (const item of nodes) {
-      if (!orphanOriginalDisplay.has(item)) orphanOriginalDisplay.set(item, item.style.display || "");
-      if (!item.hasAttribute("data-pi-enh-orphan-grouped")) item.setAttribute("data-pi-enh-orphan-grouped", "true");
-      if (isExpanded) item.setAttribute("data-pi-enh-orphan-expanded", "true");
-      else item.removeAttribute("data-pi-enh-orphan-expanded");
-      const display = isExpanded ? orphanOriginalDisplay.get(item) : "none";
-      if (item.style.display !== display) item.style.display = display;
-    }
-    return bar;
-  }
-
   function removeOrphanProcessBars() {
     for (const bar of document.querySelectorAll(".pi-enh-orphan-process-bar")) {
       bar.remove();
     }
-    for (const node of orphanOriginalDisplay.keys()) restoreOrphanNode(node);
   }
 
-  // History prepend and folding must share the same final-layout reading anchor.
-  let historyScrollBinding = null;
-  let historyRestoreFrame = null;
   let historyAcceptedPage = null;
 
   async function deduplicateHistoryPage(url, response) {
@@ -1416,31 +992,6 @@
     }
   }
 
-  function cancelHistoryScrollRestore() {
-    if (historyRestoreFrame !== null) window.cancelAnimationFrame?.(historyRestoreFrame);
-    historyRestoreFrame = null;
-  }
-
-  const HISTORY_TAIL_ATTACH_PX = 80;
-
-  function getHistoryTailDistance(scroll) {
-    return Math.max(0, (scroll?.scrollHeight || 0) - (scroll?.clientHeight || 0) - (scroll?.scrollTop || 0));
-  }
-
-  function cancelHistoryTailFrame(binding) {
-    if (!binding || binding.tailFrame == null) return;
-    if (binding.tailFrameKind === "timeout") window.clearTimeout?.(binding.tailFrame);
-    else window.cancelAnimationFrame?.(binding.tailFrame);
-    binding.tailFrame = null;
-    binding.tailFrameKind = null;
-  }
-
-  function markHistoryTailGesture(binding) {
-    if (binding !== historyScrollBinding) return;
-    binding.tailGestureUntil = Date.now() + 1400;
-    cancelHistoryTailFrame(binding);
-  }
-
   function blurComposerForMinimapNavigation() {
     const active = document.activeElement;
     if (active?.matches?.('.pi-enh-formatted-composer[contenteditable="true"], textarea.chat-input-textarea')) {
@@ -1448,73 +999,11 @@
     }
   }
 
-  let minimapNavigationScrollGuard = null;
-  let minimapNativeRevealScrollBlock = null;
-
-  function clearNativeMinimapRevealScrollBlock() {
-    const block = minimapNativeRevealScrollBlock;
-    if (!block) return;
-    minimapNativeRevealScrollBlock = null;
-    if (block.timer !== null) clearManagedTimeout(block.timer);
-  }
-
-  function suppressNativeMinimapRevealScroll(scroll) {
-    clearNativeMinimapRevealScrollBlock();
-    if (!scroll) return;
-    const block = { scroll, timer: null, expiresAt: Date.now() + 2200 };
-    minimapNativeRevealScrollBlock = block;
-    block.timer = addManagedTimeout(() => {
-      if (minimapNativeRevealScrollBlock === block) clearNativeMinimapRevealScrollBlock();
-    }, 2200);
-  }
-
-  function clearMinimapNavigationScrollGuard() {
-    const guard = minimapNavigationScrollGuard;
-    if (!guard) return;
-    minimapNavigationScrollGuard = null;
-    if (guard.timer !== null) clearManagedTimeout(guard.timer);
-    if (guard.scroll.scrollTo === guard.wrapped) guard.scroll.scrollTo = guard.original;
-  }
-
-  function guardMinimapNavigationFromAutoFollow(scroll) {
-    clearMinimapNavigationScrollGuard();
-    if (!scroll || typeof scroll.scrollTo !== "function") return;
-    const original = scroll.scrollTo;
-    const sessionId = getCurrentSessionId();
-    const wrapped = function (...args) {
-      const options = args[0];
-      const maxTop = Math.max(0, this.scrollHeight - this.clientHeight);
-      if (this === scroll && minimapNativeRevealScrollBlock?.scroll === scroll &&
-          Date.now() < minimapNativeRevealScrollBlock.expiresAt && options?.behavior === "smooth") {
-        return;
-      }
-      if (this === scroll && options?.behavior === "smooth" && Number(options.top) >= maxTop - 30 && maxTop > 120) {
-        clearMinimapNavigationScrollGuard(); // Explicitly returning to the tail should re-enable live follow.
-      }
-      if (this === scroll && sessionId === getCurrentSessionId() && isPluginEnabled("minimap-full-nav") &&
-          options?.behavior === "auto" && Number(options.top) >= maxTop - 30 && maxTop > 120) {
-        return;
-      }
-      return original.apply(this, args);
-    };
-    scroll.scrollTo = wrapped;
-    const guard = { scroll, original, wrapped, timer: null };
-    minimapNavigationScrollGuard = guard;
-    guard.timer = addManagedTimeout(() => {
-      if (minimapNavigationScrollGuard === guard) clearMinimapNavigationScrollGuard();
-    }, 4000);
-  }
-
-  activeCleanups.push(clearMinimapNavigationScrollGuard);
-  activeCleanups.push(clearNativeMinimapRevealScrollBlock);
-
-  function releaseHistoryTailForMinimapNavigation(nativeOwner = false) {
+  function releaseHistoryTailForMinimapNavigation() {
     blurComposerForMinimapNavigation();
     const scroll = getChatScrollContainer();
-    // The native streaming follower keeps its own isNearBottomRef. Unlike a
-    // gesture inside the chat, clicking the sibling minimap never updates it.
-    // Leave the tail and notify its scroll listener before React's navigation
-    // click runs, so queued streaming frames cannot reclaim the viewport.
+    // Leave the tail and notify React's scroll listener before minimap navigation
+    // runs, so queued streaming frames cannot reclaim the viewport.
     if (scroll) {
       const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
       const distance = maxTop - scroll.scrollTop;
@@ -1527,966 +1016,24 @@
     if (typeof isSessionScrollRestoring === "function" && isSessionScrollRestoring(currentSid)) {
       cancelActiveScrollRestore("minimap-navigation");
     }
-    cancelHistoryScrollRestore();
-    cancelVirtualHistoryAnchor?.("minimap-navigation");
-    // Stream updates can race the smooth first-turn jump while React still
-    // considers the viewport attached to the tail. Ignore only its automatic
-    // bottom-follow calls for this navigation; explicit smooth bottom clicks
-    // and normal following outside this short window remain untouched.
-    if (!nativeOwner) guardMinimapNavigationFromAutoFollow(scroll);
-    if (!isPluginEnabled("history-scroll-stability")) return;
-    if (!historyScrollBinding || historyScrollBinding.sessionId !== currentSid || historyScrollBinding.scroll !== getChatScrollContainer()) {
-      syncHistoryScrollStability(true);
-    }
-    const binding = historyScrollBinding;
-    if (!binding || (currentSid && binding.sessionId !== currentSid)) return;
-    const now = Date.now();
-    const alreadyNavigating = now <= (binding.tailMinimapNavUntil || 0);
-    binding.tailPinned = false;
-    binding.tailGestureUntil = now + 1400;
-    binding.tailMinimapNavUntil = now + 1400;
-    if (!alreadyNavigating) {
-      binding.tailMinimapNavLeftBottom = getHistoryTailDistance(binding.scroll) > 2;
-    } else if (getHistoryTailDistance(binding.scroll) > 2) {
-      binding.tailMinimapNavLeftBottom = true;
-    }
-    binding.tailLastTop = binding.scroll?.scrollTop || 0;
-    cancelHistoryTailFrame(binding);
   }
 
-  // Native navigation announces intent; history-memory plugins cancel their own
-  // pending restore, without intercepting the React renderer or its scrollTo.
-  const handleNativeMinimapNavigation = () => releaseHistoryTailForMinimapNavigation(true);
+  // Native navigation announces intent; cancel pending restore without intercepting React scrollTo.
+  const handleNativeMinimapNavigation = () => releaseHistoryTailForMinimapNavigation();
   document.addEventListener("pi:minimap-navigation", handleNativeMinimapNavigation);
   activeCleanups.push(() => document.removeEventListener("pi:minimap-navigation", handleNativeMinimapNavigation));
-
-  function updateHistoryTailAttachment(binding) {
-    if (binding !== historyScrollBinding) return;
-    const scroll = binding.scroll;
-    const top = scroll.scrollTop || 0;
-    const distance = getHistoryTailDistance(scroll);
-    const inMinimapNav = Date.now() <= (binding.tailMinimapNavUntil || 0);
-    if (inMinimapNav && distance > 2) {
-      binding.tailMinimapNavLeftBottom = true;
-    }
-    const movingUpByGesture = (Date.now() <= binding.tailGestureUntil && top < binding.tailLastTop - 1)
-      || (inMinimapNav && top < binding.tailLastTop);
-    const earlyMinimapTailScroll = inMinimapNav && (!binding.tailMinimapNavLeftBottom || top <= binding.tailLastTop + 1);
-    if (movingUpByGesture) {
-      binding.tailPinned = false;
-    } else if (!binding.tailPinned && distance <= 2 && !earlyMinimapTailScroll) {
-      if (typeof isScrollRestoreProtectedForSession === "function" && isScrollRestoreProtectedForSession(binding.sessionId)) {
-        binding.tailPinned = false;
-      } else {
-        binding.tailPinned = true;
-      }
-    }
-    binding.tailLastTop = top;
-  }
-
-  function refreshHistoryTailObservedContent(binding) {
-    const content = binding.scroll.firstElementChild || null;
-    if (!binding.tailObserver || content === binding.tailContent) return;
-    if (binding.tailContent) binding.tailObserver.unobserve?.(binding.tailContent);
-    binding.tailContent = content;
-    if (content) binding.tailObserver.observe(content);
-  }
-
-  function isCurrentHistoryTailBinding(binding) {
-    return binding === historyScrollBinding
-      && binding.sessionId === getCurrentSessionId()
-      && isPluginEnabled("history-scroll-stability");
-  }
-
-  function bindHistoryTailStability(binding) {
-    const scroll = binding.scroll;
-    if (scroll.hasAttribute("data-pi-native-scroll-owner")) return;
-    const isProtected = typeof isScrollRestoreProtectedForSession === "function" && isScrollRestoreProtectedForSession(binding.sessionId);
-    const isSparse = (scroll.scrollHeight || 0) <= (scroll.clientHeight || 0) + 40;
-    binding.tailPinned = !isProtected && !isSparse && (getHistoryTailDistance(scroll) <= HISTORY_TAIL_ATTACH_PX);
-    binding.tailGestureUntil = 0;
-    binding.tailMinimapNavUntil = 0;
-    binding.tailMinimapNavLeftBottom = false;
-    binding.tailLastTop = scroll.scrollTop || 0;
-    binding.tailLastHeight = scroll.scrollHeight || 0;
-    const Resize = window.ResizeObserver;
-    if (typeof Resize !== "function") return;
-    binding.tailObserver = new Resize(() => {
-      if (!isCurrentHistoryTailBinding(binding)) return;
-      const nextHeight = scroll.scrollHeight || 0;
-      const grew = nextHeight > binding.tailLastHeight + 1;
-      binding.tailLastHeight = nextHeight;
-      if (!grew || !binding.tailPinned || binding.tailFrame != null) return;
-      const follow = () => {
-        binding.tailFrame = null;
-        binding.tailFrameKind = null;
-        if (!isCurrentHistoryTailBinding(binding) || !binding.tailPinned) return;
-        if (typeof isScrollRestoreProtectedForSession === "function" && isScrollRestoreProtectedForSession(binding.sessionId)) {
-          binding.tailPinned = false;
-          return;
-        }
-        scroll.scrollTop = Math.max(0, (scroll.scrollHeight || 0) - (scroll.clientHeight || 0));
-        binding.tailLastTop = scroll.scrollTop || 0;
-        binding.tailLastHeight = scroll.scrollHeight || 0;
-      };
-      if (typeof window.requestAnimationFrame === "function") {
-        binding.tailFrameKind = "raf";
-        binding.tailFrame = window.requestAnimationFrame(follow);
-      } else {
-        binding.tailFrameKind = "timeout";
-        binding.tailFrame = window.setTimeout?.(follow, 0);
-      }
-    });
-    binding.tailObserver.observe(scroll);
-    refreshHistoryTailObservedContent(binding);
-  }
 
   function armHistoryScrollRestore() {
     if (!isPluginEnabled("history-scroll-stability")) return;
     if (typeof window.__PI_ENH_PREPARE_HISTORY_COMMIT__ === "function") {
-      cancelHistoryScrollRestore();
       window.__PI_ENH_PREPARE_HISTORY_COMMIT__();
-      return;
-    }
-    if (typeof window.requestAnimationFrame !== "function") return;
-    const scroll = getChatScrollContainer();
-    if (!scroll || typeof scroll.getBoundingClientRect !== "function") return;
-    const viewport = scroll.getBoundingClientRect();
-    const candidates = Array.from(scroll.querySelectorAll("[data-entry-id]"));
-    const anchor = candidates.find((node) => {
-      const rect = node.getBoundingClientRect();
-      return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
-    });
-    if (!anchor) return;
-    const entryId = anchor.getAttribute("data-entry-id");
-    const offset = anchor.getBoundingClientRect().top - viewport.top;
-    const sessionId = getCurrentSessionId();
-    cancelHistoryScrollRestore();
-    let frames = 0;
-    const restore = () => {
-      historyRestoreFrame = null;
-      if (!isPluginEnabled("history-scroll-stability") || sessionId !== getCurrentSessionId() || getChatScrollContainer() !== scroll) return;
-      // Native effects can compensate after MutationObserver folding. Reconcile a
-      // bounded frame window only; any new user gesture cancels it immediately.
-      const current = Array.from(scroll.querySelectorAll("[data-entry-id]")).find((node) =>
-        node.getAttribute("data-entry-id") === entryId && node.getBoundingClientRect().height > 0);
-      if (current) {
-        const delta = current.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset;
-        if (Math.abs(delta) > 1) scroll.scrollTop += delta;
-      }
-      if (++frames < 12) historyRestoreFrame = window.requestAnimationFrame(restore);
-    };
-    historyRestoreFrame = window.requestAnimationFrame(restore);
-  }
-
-  function getHistoryPageKey(state) {
-    const ids = Array.isArray(state?.entryIds) ? state.entryIds : [];
-    return `${state?.sessionId || ""}:${ids.length}:${ids[0] || ""}:${ids[ids.length - 1] || ""}`;
-  }
-
-  function isHistorySentinelVisible(scroll, sentinel) {
-    if (!scroll || !sentinel) return false;
-    if (typeof scroll.getBoundingClientRect !== "function" || typeof sentinel.getBoundingClientRect !== "function") return scroll.scrollTop <= 16;
-    const viewport = scroll.getBoundingClientRect();
-    const target = sentinel.getBoundingClientRect();
-    return target.height >= 0 && target.bottom > viewport.top && target.top < viewport.bottom;
-  }
-
-  // Feedback is owned by this plugin, never by React's translated sentinel text.
-  function showHistoryFeedback(binding, phase, text) {
-    if (binding !== historyScrollBinding) return;
-    if (binding.hideTimer != null) window.clearTimeout?.(binding.hideTimer);
-    binding.hideTimer = null;
-    binding.phase = phase;
-    if (!binding.status) {
-      const status = document.createElement("div");
-      status.className = "pi-enh-history-status";
-      status.setAttribute("role", "status");
-      status.setAttribute("aria-live", "polite");
-      status.setAttribute("aria-atomic", "true");
-      binding.scroll.parentElement?.appendChild(status);
-      binding.status = status;
-    }
-    const rect = binding.scroll.getBoundingClientRect();
-    const status = binding.status;
-    status.hidden = phase === "idle";
-    binding.scroll.classList.toggle("pi-enh-history-feedback-active", !status.hidden);
-    status.setAttribute("data-state", phase);
-    status.style.top = `${rect.top + Math.max(8, (binding.pull?.distance || 0) / 2 - 10)}px`;
-    status.style.left = `${(rect.left || 0) + (rect.width || binding.scroll.clientWidth || 300) / 2}px`;
-    status.style.maxWidth = `${Math.max(120, (rect.width || 300) - 24)}px`;
-    if (text != null && status.textContent !== text) status.textContent = text;
-    const busy = ["loading", "slow", "waiting"].includes(phase);
-    if (busy) binding.sentinel?.setAttribute("aria-busy", "true");
-    else binding.sentinel?.removeAttribute("aria-busy");
-    if (phase === "success" || phase === "end") {
-      binding.hideTimer = window.setTimeout?.(() => {
-        binding.hideTimer = null;
-        if (binding === historyScrollBinding && !binding.pending && !binding.requests.size) showHistoryFeedback(binding, "idle");
-      }, 1600) ?? null;
     }
   }
 
-  // ==========================================
-  // Virtual History Scroll Anchor Stabilization (虚拟滚动前插阅读锚点纠偏)
-  // ==========================================
-  let activeVirtualHistoryAnchor = null;
-  let historyExpandGestureSeq = 0;
-  let historyExpandConsumedSeq = 0;
-  let historyExpandSessionId = null;
-
-  function markHistoryExpandUserGesture() {
-    const sid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    if (sid !== historyExpandSessionId) {
-      historyExpandSessionId = sid;
-      historyExpandConsumedSeq = 0;
-    }
-    historyExpandGestureSeq++;
-  }
-
-  addManagedListener(window, "wheel", (e) => {
-    if (e.deltaY < 0 && e.target?.closest?.(".chat-content")) {
-      markHistoryExpandUserGesture();
-    }
-  }, { capture: true, passive: true });
-  addManagedListener(window, "touchmove", (e) => {
-    if (e.target?.closest?.(".chat-content")) {
-      markHistoryExpandUserGesture();
-    }
-  }, { capture: true, passive: true });
-  addManagedListener(window, "pointerdown", (e) => {
-    if (e.target?.closest?.(".chat-content")) {
-      markHistoryExpandUserGesture();
-    }
-  }, { capture: true, passive: true });
-  addManagedListener(window, "keydown", (e) => {
-    if (["ArrowUp", "PageUp", "Home"].includes(e.key)) {
-      markHistoryExpandUserGesture();
-    }
-  }, { capture: true, passive: true });
-
-  function cancelVirtualHistoryAnchor(reason = "cancelled") {
-    const task = activeVirtualHistoryAnchor;
-    if (!task) return;
-    activeVirtualHistoryAnchor = null;
-    if (task.rafId !== null) {
-      window.cancelAnimationFrame?.(task.rafId);
-      task.rafId = null;
-    }
-    if (task.prePaintObserver) {
-      try { task.prePaintObserver.disconnect(); } catch {}
-      task.prePaintObserver = null;
-    }
-    task.cleanupListeners?.();
-  }
-
-  function reconcileVirtualHistoryAnchorNow(task) {
-    if (!task || task !== activeVirtualHistoryAnchor) return false;
-    const scroll = task.scroll;
-    if (!scroll || scroll.isConnected === false) return false;
-    const currentFirst = scroll.querySelector("[data-entry-id]");
-    const currentFirstId = currentFirst?.getAttribute("data-entry-id");
-    if (!task.prepended) {
-      if (currentFirstId && currentFirstId !== task.initialFirstId) {
-        task.prepended = true;
-        task.prependedAt = performance.now();
-      } else {
-        return false;
-      }
-    }
-    if (isPluginEnabled("task-tool-auto-collapse")) {
-      try { syncAllTaskToolAutoCollapse(); } catch {}
-    }
-    if (isPluginEnabled("compaction-auto-collapse") && typeof syncCompactionCards === "function") {
-      try { syncCompactionCards(); } catch {}
-    }
-    let targetNode = null;
-    if (task.anchorNode &&
-        task.anchorNode.isConnected !== false &&
-        task.anchorNode.getAttribute?.("data-entry-id") === task.anchorEntryId &&
-        (typeof scroll.contains === "function" ? scroll.contains(task.anchorNode) : true)) {
-      targetNode = task.anchorNode;
-    }
-    if (!targetNode && task.anchorEntryId) {
-      if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-        try {
-          targetNode = scroll.querySelector(`[data-entry-id="${CSS.escape(task.anchorEntryId)}"]`);
-        } catch {}
-      }
-      if (!targetNode) {
-        const candidates = typeof scroll.querySelectorAll === "function"
-          ? scroll.querySelectorAll("[data-entry-id]")
-          : [];
-        for (let i = 0; i < candidates.length; i++) {
-          if (candidates[i]?.getAttribute?.("data-entry-id") === task.anchorEntryId) {
-            targetNode = candidates[i];
-            break;
-          }
-        }
-      }
-      if (targetNode) task.anchorNode = targetNode;
-    }
-    if (!targetNode || typeof targetNode.getBoundingClientRect !== "function") return false;
-    const targetRect = targetNode.getBoundingClientRect();
-    if (targetRect.height <= 0) return false;
-    const viewportRect = scroll.getBoundingClientRect();
-    const currentOffset = targetRect.top - viewportRect.top;
-    const delta = currentOffset - task.initialOffset;
-    if (Math.abs(delta) > 0.5) {
-      scroll.scrollTop += delta;
-      return true;
-    }
-    return false;
-  }
-
-  function bindVirtualAnchorUserGestures(task) {
-    const scroll = task.scroll;
-    if (!scroll || typeof scroll.addEventListener !== "function") return;
-    const cancelOwned = (reason) => {
-      if (activeVirtualHistoryAnchor === task) {
-        cancelVirtualHistoryAnchor(reason);
-      }
-    };
-    const onWheel = (e) => {
-      // 触发加载的同一次上滚惯性事件（尚未 prepend 或刚 prepend 120ms 内仍在向上滚）不能杀死锚点保护
-      if (!task.prepended && (e?.deltaY ?? 0) <= 0 && scroll.scrollTop <= 24) return;
-      if (task.prepended && (e?.deltaY ?? 0) <= 0 && (performance.now() - (task.prependedAt || 0)) < 120) return;
-      cancelOwned("user-wheel");
-    };
-    const onTouchStart = () => cancelOwned("user-touchstart");
-    const onPointerDown = () => cancelOwned("user-pointerdown");
-    const onPointerMove = (e) => {
-      if (e.buttons) cancelOwned("user-pointermove-drag");
-    };
-    const onKeyDown = (e) => {
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
-        cancelOwned("user-keydown");
-      }
-    };
-
-    scroll.addEventListener("wheel", onWheel, { passive: true });
-    scroll.addEventListener("touchstart", onTouchStart, { passive: true });
-    scroll.addEventListener("pointerdown", onPointerDown, { passive: true });
-    scroll.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener?.("keydown", onKeyDown, { passive: true });
-
-    task.cleanupListeners = () => {
-      scroll.removeEventListener("wheel", onWheel);
-      scroll.removeEventListener("touchstart", onTouchStart);
-      scroll.removeEventListener("pointerdown", onPointerDown);
-      scroll.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener?.("keydown", onKeyDown);
-      task.cleanupListeners = null;
-    };
-  }
-
-  function triggerVirtualHistoryAnchor(task) {
-    if (!task || task !== activeVirtualHistoryAnchor) return;
-    if (typeof isDisposed !== "undefined" && isDisposed) {
-      cancelVirtualHistoryAnchor("disposed");
-      return;
-    }
-    const currentSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    const currentScroll = typeof getChatScrollContainer === "function" ? getChatScrollContainer() : null;
-    if (!isPluginEnabled("session-virtual-scroll") ||
-        !currentSid || currentSid !== task.sessionId ||
-        !currentScroll || currentScroll !== task.scroll ||
-        currentScroll.isConnected === false) {
-      cancelVirtualHistoryAnchor("task-invalidated-before-trigger");
-      return;
-    }
-
-    const startTime = performance.now();
-    let stableStartTime = null;
-
-    const step = () => {
-      if (task !== activeVirtualHistoryAnchor) return;
-      if (typeof isDisposed !== "undefined" && isDisposed) {
-        cancelVirtualHistoryAnchor("disposed");
-        return;
-      }
-      const sid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-      const scr = typeof getChatScrollContainer === "function" ? getChatScrollContainer() : null;
-      if (!isPluginEnabled("session-virtual-scroll") ||
-          !sid || sid !== task.sessionId ||
-          !scr || scr !== task.scroll ||
-          scr.isConnected === false) {
-        cancelVirtualHistoryAnchor("task-invalidated-during-step");
-        return;
-      }
-
-      const now = performance.now();
-      // 1500ms 有界超时
-      if (now - startTime > 1500) {
-        cancelVirtualHistoryAnchor("timeout-1500ms");
-        return;
-      }
-
-      // 必须观察真实 prepend（首 ID 变化）后才纠偏，不能提前 stable 退出
-      if (!task.prepended) {
-        const currentFirst = task.scroll.querySelector("[data-entry-id]");
-        const currentFirstId = currentFirst?.getAttribute("data-entry-id");
-        if (currentFirstId && currentFirstId !== task.initialFirstId) {
-          task.prepended = true;
-          task.prependedAt = now;
-        } else {
-          task.rafId = window.requestAnimationFrame(step);
-          return;
-        }
-      }
-
-      // 观察到 prepend，按同 entryId 实际 offset 差调整 scrollTop，不按总高
-      // 优先缓存捕获的 anchor 节点，失效才用 CSS.escape 安全查找或等价安全方法
-      let targetNode = null;
-      if (task.anchorNode &&
-          task.anchorNode.isConnected !== false &&
-          task.anchorNode.getAttribute?.("data-entry-id") === task.anchorEntryId &&
-          (typeof task.scroll.contains === "function" ? task.scroll.contains(task.anchorNode) : true)) {
-        targetNode = task.anchorNode;
-      }
-      if (!targetNode && task.anchorEntryId) {
-        if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-          try {
-            targetNode = task.scroll.querySelector(`[data-entry-id="${CSS.escape(task.anchorEntryId)}"]`);
-          } catch {}
-        }
-        if (!targetNode) {
-          const candidates = typeof task.scroll.querySelectorAll === "function"
-            ? task.scroll.querySelectorAll("[data-entry-id]")
-            : [];
-          for (let i = 0; i < candidates.length; i++) {
-            if (candidates[i]?.getAttribute?.("data-entry-id") === task.anchorEntryId) {
-              targetNode = candidates[i];
-              break;
-            }
-          }
-        }
-        if (targetNode) {
-          task.anchorNode = targetNode;
-        }
-      }
-
-      if (!targetNode || typeof targetNode.getBoundingClientRect !== "function") {
-        cancelVirtualHistoryAnchor("anchor-node-lost");
-        return;
-      }
-
-      const targetRect = targetNode.getBoundingClientRect();
-      if (targetRect.height <= 0) {
-        task.rafId = window.requestAnimationFrame(step);
-        return;
-      }
-
-      const viewportRect = task.scroll.getBoundingClientRect();
-      const currentOffset = targetRect.top - viewportRect.top;
-      const delta = currentOffset - task.initialOffset;
-
-      if (Math.abs(delta) > 0.5) {
-        task.scroll.scrollTop += delta;
-        stableStartTime = null; // 产生补偿调整，重置稳定窗口
-      } else {
-        if (stableStartTime === null) {
-          stableStartTime = now;
-        } else if (now - stableStartTime >= 200) {
-          // 至少 200ms 持续稳定，正常完成
-          cancelVirtualHistoryAnchor("stable-settled");
-          return;
-        }
-      }
-
-      task.rafId = window.requestAnimationFrame(step);
-    };
-
-    task.rafId = window.requestAnimationFrame(step);
-  }
-
-  function isSameOriginHistoryUrl(url) {
-    if (!url) return false;
-    try {
-      return new URL(url, window.location.origin).origin === window.location.origin;
-    } catch {
-      return false;
-    }
-  }
-
-  // Native IntersectionObserver/minimap loads do not call the enhancement loader.
-  // Observe the actual paginated GET too, including the body read and HTTP errors.
-  function beginHistoryPageRequest(url, input, init) {
-    // Native ChatWindow captures and commits its own history viewport.
-    if (getChatScrollContainer()?.hasAttribute("data-pi-native-scroll-owner")) return null;
-    if (!isSameOriginHistoryUrl(url)) return null;
-    const method = String(init?.method || input?.method || "GET").toUpperCase();
-    if (method !== "GET") return null;
-    const reqSid = extractSessionIdFromUrl(url);
-    const currentSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    if (!reqSid || !currentSid || reqSid !== currentSid) return null;
-    if (!/\/context\?/.test(url) || !/[?&]before=/.test(url) || /[?&]metricsOnly=/.test(url)) return null;
-
-    const stabilityEnabled = isPluginEnabled("history-scroll-stability");
-    const virtualEnabled = isPluginEnabled("session-virtual-scroll");
-    if (!stabilityEnabled && !virtualEnabled) return null;
-
-    historyExpandSessionId = currentSid;
-    historyExpandConsumedSeq = historyExpandGestureSeq;
-
-    let virtualTask = null;
-    if (virtualEnabled) {
-      cancelVirtualHistoryAnchor("new-page-request");
-      const scroll = typeof getChatScrollContainer === "function" ? getChatScrollContainer() : null;
-      if (scroll && typeof scroll.getBoundingClientRect === "function") {
-        const viewport = scroll.getBoundingClientRect();
-        const entries = Array.from(scroll.querySelectorAll("[data-entry-id]"));
-        const anchor = entries.find((node) => {
-          const rect = node.getBoundingClientRect();
-          return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
-        });
-        const firstEntry = entries[0];
-        const initialFirstId = firstEntry ? firstEntry.getAttribute("data-entry-id") : null;
-        if (anchor) {
-          const anchorEntryId = anchor.getAttribute("data-entry-id");
-          const initialOffset = anchor.getBoundingClientRect().top - viewport.top;
-          virtualTask = {
-            sessionId: currentSid,
-            scroll,
-            anchorNode: anchor,
-            anchorEntryId,
-            initialOffset,
-            initialFirstId,
-            prepended: false,
-            prependedAt: 0,
-            rafId: null,
-            prePaintObserver: null,
-            cleanupListeners: null,
-          };
-          activeVirtualHistoryAnchor = virtualTask;
-          bindVirtualAnchorUserGestures(virtualTask);
-          if (typeof MutationObserver === "function") {
-            try {
-              const obs = new MutationObserver(() => {
-                if (activeVirtualHistoryAnchor === virtualTask) {
-                  reconcileVirtualHistoryAnchorNow(virtualTask);
-                }
-              });
-              obs.observe(scroll, { childList: true, subtree: true });
-              virtualTask.prePaintObserver = obs;
-            } catch {}
-          }
-        }
-      }
-    }
-
-    if (!stabilityEnabled) {
-      return {
-        init,
-        async finish(response, error) {
-          try {
-            if (error || !response?.ok) {
-              if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-                cancelVirtualHistoryAnchor("request-failed");
-              }
-              return;
-            }
-            if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-              triggerVirtualHistoryAnchor(virtualTask);
-            }
-          } catch (e) {
-            if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-              cancelVirtualHistoryAnchor("finish-error");
-            }
-          }
-        },
-      };
-    }
-
-    // React may start paging before the 800ms enhancement sync has bound the DOM.
-    // Bind now without recursively starting a second pagination request.
-    if (!historyScrollBinding || historyScrollBinding.sessionId !== getCurrentSessionId()) syncHistoryScrollStability(true);
-    const binding = historyScrollBinding;
-    if (!binding) {
-      if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-        cancelVirtualHistoryAnchor("binding-failed");
-      }
-      return null;
-    }
-    // Earlier-history prepends own the reading anchor. Never let a queued tail
-    // follow override that restore, including when a short transcript is both
-    // at the top and at the bottom.
-    binding.tailPinned = false;
-    cancelHistoryTailFrame(binding);
-    const token = { slow: null, timeout: null, timedOut: false };
-    binding.requests.add(token);
-    const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const originalSignal = init?.signal || input?.signal;
-    const abort = () => controller?.abort(originalSignal.reason);
-    if (originalSignal?.aborted) abort();
-    else originalSignal?.addEventListener?.("abort", abort, { once: true });
-    showHistoryFeedback(binding, "loading", "正在加载更早消息…");
-    token.slow = window.setTimeout?.(() => {
-      if (binding.requests.has(token)) showHistoryFeedback(binding, "slow", "响应较慢，仍在加载…");
-    }, 5000);
-    token.timeout = window.setTimeout?.(() => {
-      token.timedOut = true;
-      controller?.abort(new Error("History request timed out"));
-    }, 20000);
-    return {
-      init: controller ? { ...init, signal: controller.signal } : init,
-      async finish(response, error) {
-        try {
-          window.clearTimeout?.(token.slow);
-          window.clearTimeout?.(token.timeout);
-          originalSignal?.removeEventListener?.("abort", abort);
-          binding.requests.delete(token);
-          if (binding !== historyScrollBinding || binding.sessionId !== getCurrentSessionId()) {
-            if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-              if (!error && response?.ok && !originalSignal?.aborted) triggerVirtualHistoryAnchor(virtualTask);
-              else cancelVirtualHistoryAnchor("request-invalid-after-binding-change");
-            }
-            return;
-          }
-          if (originalSignal?.aborted) {
-            if (!binding.requests.size) showHistoryFeedback(binding, "idle");
-            if (virtualTask && virtualTask === activeVirtualHistoryAnchor) cancelVirtualHistoryAnchor("signal-aborted");
-            return;
-          }
-          if (error || !response?.ok) {
-            binding.blockAuto = true;
-            const reason = token.timedOut ? "加载超时" : response ? `加载失败（HTTP ${response.status}）` : "连接失败";
-            showHistoryFeedback(binding, "error", `${reason}，请下拉重试`);
-            if (virtualTask && virtualTask === activeVirtualHistoryAnchor) cancelVirtualHistoryAnchor("request-failed");
-            return;
-          }
-          if (!binding.requests.size) {
-            // 立即启动锚点帧守护，不等待 response.clone().json() 造成帧滞后
-            if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-              triggerVirtualHistoryAnchor(virtualTask);
-            }
-            // Let React commit and its native anchor restore before another auto page.
-            binding.retryAfter = Date.now() + 450;
-            let context;
-            try { context = (await response.clone().json())?.context; } catch { /* Show failure; native parser still owns the response. */ }
-            if (binding !== historyScrollBinding) {
-              if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-                if (!originalSignal?.aborted && Array.isArray(context?.messages) && Array.isArray(context?.entryIds)) triggerVirtualHistoryAnchor(virtualTask);
-                else cancelVirtualHistoryAnchor("invalid-context-after-binding-change");
-              }
-              return;
-            }
-            if (!Array.isArray(context?.messages) || !Array.isArray(context?.entryIds)) {
-              binding.blockAuto = true;
-              showHistoryFeedback(binding, "error", "加载数据异常，请下拉重试");
-              if (virtualTask && virtualTask === activeVirtualHistoryAnchor) cancelVirtualHistoryAnchor("invalid-context");
-              return;
-            }
-            if (context?.hasMore === false) showHistoryFeedback(binding, "end", "已到最早消息");
-            else showHistoryFeedback(binding, "success", "已加载更早消息");
-          }
-        } catch (e) {
-          if (virtualTask && virtualTask === activeVirtualHistoryAnchor) {
-            cancelVirtualHistoryAnchor("finish-exception");
-          }
-          throw e;
-        }
-      },
-    };
-  }
-
-  function cleanupHistoryScrollStability() {
-    cancelHistoryScrollRestore();
-    historyAcceptedPage = null;
-    const binding = historyScrollBinding;
-    historyScrollBinding = null;
-    if (!binding) return;
-    for (const [type, fn] of binding.listeners) binding.scroll.removeEventListener(type, fn);
-    binding.observer?.disconnect?.();
-    binding.tailObserver?.disconnect?.();
-    cancelHistoryTailFrame(binding);
-    for (const id of [binding.retryTimer, binding.hideTimer]) if (id != null) window.clearTimeout?.(id);
-    for (const token of binding.requests) {
-      window.clearTimeout?.(token.slow);
-      window.clearTimeout?.(token.timeout);
-    }
-    binding.status?.remove();
-    binding.scroll.style.removeProperty("--pi-history-pull");
-    binding.scroll.classList?.remove("pi-enh-history-scroll-container", "pi-enh-history-pulling", "pi-enh-history-feedback-active");
-    binding.sentinel?.removeAttribute?.("data-pi-enh-history-sentinel");
-    binding.sentinel?.removeAttribute?.("aria-busy");
-    for (const button of binding.scroll.querySelectorAll?.(".pi-enh-history-load-earlier") || []) button.remove();
-  }
-
-  const HISTORY_SENTINEL_STYLE_ID = "pi-enh-history-sentinel-styles";
-  const HISTORY_SENTINEL_STYLE_CONTENT = `
-    .chat-content button[data-pi-enh-history-sentinel="true"] {
-      display: inline-flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-      gap: 6px !important;
-      margin: 10px auto 16px auto !important;
-      padding: 8px 20px !important;
-      min-height: 38px !important;
-      border-radius: 999px !important;
-      border: 1px solid color-mix(in srgb, var(--accent, #60a5fa) 45%, transparent) !important;
-      background: color-mix(in srgb, var(--accent, #60a5fa) 12%, var(--bg-panel, #242424)) !important;
-      color: var(--text, #e8e8e8) !important;
-      font-size: 13px !important;
-      font-weight: 500 !important;
-      line-height: 1.5 !important;
-      cursor: pointer !important;
-      transition: all 0.15s ease !important;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12) !important;
-      touch-action: manipulation !important;
-    }
-    .chat-content button[data-pi-enh-history-sentinel="true"]:hover {
-      background: color-mix(in srgb, var(--accent, #60a5fa) 24%, var(--bg-hover, #2e2e2e)) !important;
-      border-color: var(--accent, #60a5fa) !important;
-    }
-    .chat-content button[data-pi-enh-history-sentinel="true"]:active {
-      transform: scale(0.96) !important;
-    }
-  `;
-
-  function ensureHistorySentinelStyles() {
-    if (typeof document === "undefined") return;
-    if (document.getElementById(HISTORY_SENTINEL_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = HISTORY_SENTINEL_STYLE_ID;
-    style.textContent = HISTORY_SENTINEL_STYLE_CONTENT;
-    (document.head || document.documentElement).appendChild(style);
-  }
-
-  function syncHistoryScrollStability(suppressAuto = false) {
-    const scroll = getChatScrollContainer();
-    if (!isPluginEnabled("history-scroll-stability") || !scroll || scroll.hasAttribute("data-pi-native-scroll-owner")) { cleanupHistoryScrollStability(); return; }
-    ensureHistorySentinelStyles();
-    const sessionId = getCurrentSessionId();
-    if (historyScrollBinding && (historyScrollBinding.scroll !== scroll || historyScrollBinding.sessionId !== sessionId)) cleanupHistoryScrollStability();
-    if (!historyScrollBinding) {
-      const binding = {
-        scroll, sessionId, listeners: [], pending: false, requests: new Set(),
-        sentinel: null, observer: null, status: null, phase: "idle", pull: null,
-        retryTimer: null, hideTimer: null, blockAuto: false,
-        autoPageKey: null, autoAttemptKey: null, autoAttempts: 0, retryAfter: 0, lastGestureAt: 0,
-        tailObserver: null, tailContent: null, tailFrame: null, tailFrameKind: null,
-        tailPinned: false, tailGestureUntil: 0, tailMinimapNavUntil: 0, tailMinimapNavLeftBottom: false, tailLastTop: 0, tailLastHeight: 0,
-      };
-      historyScrollBinding = binding;
-      scroll.classList?.add("pi-enh-history-scroll-container");
-      const listen = (type, fn, passive = true) => { scroll.addEventListener(type, fn, { passive }); binding.listeners.push([type, fn]); };
-      bindHistoryTailStability(binding);
-      binding.load = (source = "gesture", suppliedPageKey = null) => {
-        if (binding !== historyScrollBinding || binding.pending || binding.requests.size || !isPluginEnabled("history-scroll-stability")) return Promise.resolve(false);
-        const state = window.__PI_ENH_GET_HISTORY_STATE__?.();
-        if (state?.sessionId && state.sessionId !== sessionId) return Promise.resolve(false);
-        const hasMore = Boolean(state?.hasEarlierMessages || state?.hasLocalEarlier);
-        if (!hasMore) {
-          if (source !== "auto") showHistoryFeedback(binding, "end", "已到最早消息");
-          return Promise.resolve(false);
-        }
-        const sentinel = binding.sentinel || scroll.querySelector(".py-3.text-center");
-        if (typeof window.__PI_ENH_LOAD_EARLIER__ !== "function" && (!sentinel || typeof sentinel.click !== "function")) {
-          if (source !== "auto") showHistoryFeedback(binding, "error", "历史加载尚未就绪，请稍后下拉重试");
-          return Promise.resolve(false);
-        }
-        const pageKey = suppliedPageKey || getHistoryPageKey(state);
-        if (source === "auto") {
-          if (binding.pull || binding.blockAuto || Date.now() < binding.retryAfter || binding.autoPageKey === pageKey) return Promise.resolve(false);
-          if (binding.autoAttemptKey !== pageKey) { binding.autoAttemptKey = pageKey; binding.autoAttempts = 0; }
-          if (binding.autoAttempts >= 3) return Promise.resolve(false);
-          binding.autoAttempts++;
-        } else {
-          if (source !== "pull" && Date.now() - binding.lastGestureAt < 600) return Promise.resolve(false);
-          binding.lastGestureAt = Date.now();
-          binding.autoAttemptKey = pageKey;
-          binding.autoAttempts = 0;
-          binding.blockAuto = false;
-        }
-        binding.autoPageKey = pageKey;
-        binding.tailPinned = false;
-        cancelHistoryTailFrame(binding);
-        binding.pending = true;
-        showHistoryFeedback(binding, "loading", "正在加载更早消息…");
-        return Promise.resolve().then(() => {
-          if (binding !== historyScrollBinding || sessionId !== getCurrentSessionId()) return false;
-          const historyStep = typeof isMobileEnvironment === "function" && isMobileEnvironment() ? 50 : 80;
-          if (typeof window.__PI_ENH_LOAD_EARLIER__ === "function") {
-            return window.__PI_ENH_LOAD_EARLIER__(historyStep, `chat-${source}`);
-          }
-          if (sentinel && typeof sentinel.click === "function") {
-            sentinel.click();
-            return true;
-          }
-          return false;
-        }).then((loaded) => {
-          if (binding !== historyScrollBinding || binding.blockAuto) return loaded;
-          if (loaded === false && sentinel && typeof sentinel.click === "function" && (state?.hasLocalEarlier || sentinel.offsetParent !== null)) {
-            try { sentinel.click(); loaded = true; } catch {}
-          }
-          if (loaded === false && getHistoryPageKey(window.__PI_ENH_GET_HISTORY_STATE__?.()) === pageKey) {
-            binding.autoPageKey = null;
-            binding.retryAfter = Date.now() + 400;
-            if (binding.autoAttempts >= 3) {
-              binding.blockAuto = true;
-              showHistoryFeedback(binding, "error", "暂未能加载，请再次下拉重试");
-            } else {
-              showHistoryFeedback(binding, "waiting", "等待历史记录同步…");
-              binding.retryTimer = window.setTimeout?.(() => {
-                binding.retryTimer = null;
-                if (binding === historyScrollBinding) syncHistoryScrollStability();
-              }, 450) ?? null;
-            }
-          } else if (["loading", "waiting"].includes(binding.phase)) {
-            showHistoryFeedback(binding, "success", "已加载更早消息");
-          }
-          return loaded;
-        }).catch(() => {
-          if (binding === historyScrollBinding && binding.phase !== "error") {
-            binding.blockAuto = true;
-            showHistoryFeedback(binding, "error", "加载失败，请下拉重试");
-          }
-          return false;
-        }).finally(() => {
-          binding.pending = false;
-          if (binding === historyScrollBinding) syncHistoryScrollStability();
-        });
-      };
-      binding.maybeAutoLoad = () => {
-        const currentSid = getCurrentSessionId();
-        if (currentSid !== historyExpandSessionId || historyExpandGestureSeq <= historyExpandConsumedSeq) {
-          return false;
-        }
-        const sentinel = binding.sentinel || scroll.querySelector(".py-3.text-center");
-        const state = window.__PI_ENH_GET_HISTORY_STATE__?.();
-        const hasMore = Boolean(state?.hasEarlierMessages || state?.hasLocalEarlier);
-        if (binding.pull || binding.blockAuto || !sentinel || !hasMore || !isHistorySentinelVisible(scroll, sentinel)) return false;
-        historyExpandConsumedSeq = historyExpandGestureSeq;
-        binding.load("auto", getHistoryPageKey(state));
-        return true;
-      };
-      const loadFromVisibleGesture = () => {
-        cancelHistoryScrollRestore();
-        const sentinel = binding.sentinel || scroll.querySelector(".py-3.text-center");
-        if (sentinel && isHistorySentinelVisible(scroll, sentinel)) binding.load("gesture");
-      };
-      const resetPull = () => {
-        binding.pull = null;
-        scroll.style.removeProperty("--pi-history-pull");
-        scroll.classList.remove("pi-enh-history-pulling");
-      };
-      const findScrollableSubContainer = (target, root) => {
-        let el = target && typeof target === "object" ? (target.parentElement !== undefined ? target : target.parentElement) : null;
-        while (el && el !== root && el !== document.body && el !== document.documentElement) {
-          if (el.scrollHeight > el.clientHeight + 1) {
-            const style = window.getComputedStyle?.(el);
-            const oy = style?.overflowY;
-            if (oy === "auto" || oy === "scroll" || oy === "overlay") return el;
-          }
-          el = el.parentElement;
-        }
-        return null;
-      };
-      listen("touchstart", (event) => {
-        markHistoryTailGesture(binding);
-        cancelHistoryScrollRestore();
-        if (event.touches?.length !== 1 || scroll.scrollTop > 0 ||
-            event.target?.closest?.("input, textarea, button, a, select, pre, [contenteditable=true], [data-minimap-preview-box]")) return;
-        const subScroll = findScrollableSubContainer(event.target, scroll);
-        if (subScroll && subScroll.scrollTop > 1) return;
-        const touch = event.touches[0];
-        binding.pull = { x: touch.clientX, y: touch.clientY, distance: 0, subScroll };
-      });
-      listen("touchmove", (event) => {
-        const pull = binding.pull;
-        if (!pull) return;
-        if (event.touches?.length !== 1) { resetPull(); showHistoryFeedback(binding, binding.pending || binding.requests.size ? "loading" : "idle", "正在加载更早消息…"); return; }
-        const touch = event.touches[0], dy = touch.clientY - pull.y, dx = touch.clientX - pull.x;
-        if (pull.subScroll) {
-          if (dy > 0 && pull.subScroll.scrollTop > 1) {
-            resetPull();
-            return;
-          }
-          if (dy < 0 && pull.subScroll.scrollTop < pull.subScroll.scrollHeight - pull.subScroll.clientHeight - 1) {
-            resetPull();
-            return;
-          }
-        }
-        if (scroll.scrollTop > 0 || Math.abs(dx) > Math.abs(dy) || dy < 0) {
-          resetPull();
-          if (["pull", "armed"].includes(binding.phase)) showHistoryFeedback(binding, "idle");
-          return;
-        }
-        if (dy < 6) return;
-        if (event.cancelable) event.preventDefault();
-        pull.distance = Math.min(88, dy * 0.5);
-        scroll.style.setProperty("--pi-history-pull", `${pull.distance}px`);
-        scroll.classList.add("pi-enh-history-pulling");
-        if (binding.pending || binding.requests.size) {
-          showHistoryFeedback(binding, binding.phase === "slow" ? "slow" : "loading", binding.phase === "slow" ? "响应较慢，仍在加载…" : "正在加载更早消息…");
-        } else showHistoryFeedback(binding, pull.distance >= 36 ? "armed" : "pull", pull.distance >= 36 ? "松开加载更早消息" : "下拉加载更早消息");
-      }, false);
-      listen("touchend", () => {
-        const pull = binding.pull;
-        resetPull();
-        if (!pull) return;
-        if (binding.pending || binding.requests.size) return;
-        if (pull.distance >= 36) binding.load("pull");
-        else if (["pull", "armed"].includes(binding.phase)) showHistoryFeedback(binding, "idle");
-      });
-      listen("touchcancel", () => {
-        resetPull();
-        if (["pull", "armed"].includes(binding.phase)) showHistoryFeedback(binding, "idle");
-      });
-      listen("wheel", (event) => { markHistoryTailGesture(binding); cancelHistoryScrollRestore(); if (event.deltaY < 0) loadFromVisibleGesture(); });
-      listen("pointerdown", () => { markHistoryTailGesture(binding); cancelHistoryScrollRestore(); });
-      listen("pointermove", (event) => { if (event.buttons) { markHistoryTailGesture(binding); cancelHistoryScrollRestore(); } });
-      listen("pointerup", (event) => { if (event.pointerType !== "touch") loadFromVisibleGesture(); });
-      listen("keydown", (event) => {
-        if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) { markHistoryTailGesture(binding); cancelHistoryScrollRestore(); }
-        if (["ArrowUp", "PageUp", "Home"].includes(event.key)) loadFromVisibleGesture();
-      });
-      listen("scroll", () => { updateHistoryTailAttachment(binding); cancelHistoryScrollRestore(); binding.maybeAutoLoad(); });
-    }
-    const binding = historyScrollBinding;
-    refreshHistoryTailObservedContent(binding);
-    const sentinel = scroll.querySelector(".py-3.text-center");
-    const state = window.__PI_ENH_GET_HISTORY_STATE__?.();
-    for (const button of scroll.querySelectorAll?.(".pi-enh-history-load-earlier") || []) button.remove();
-    const hasMore = Boolean(state?.hasEarlierMessages || state?.hasLocalEarlier);
-    if (!sentinel || !hasMore) {
-      binding.observer?.disconnect?.();
-      binding.observer = null;
-      binding.sentinel?.removeAttribute?.("data-pi-enh-history-sentinel");
-      binding.sentinel?.removeAttribute?.("aria-busy");
-      binding.sentinel = null;
-      return;
-    }
-    if (binding.sentinel !== sentinel) {
-      binding.observer?.disconnect?.();
-      binding.sentinel?.removeAttribute?.("data-pi-enh-history-sentinel");
-      binding.sentinel = sentinel;
-      sentinel.setAttribute("data-pi-enh-history-sentinel", "true");
-      sentinel.style.cursor = "pointer";
-      sentinel.setAttribute("title", "轻点或下拉加载更早消息");
-      if (!sentinel.querySelector(".pi-enh-sentinel-badge")) {
-        sentinel.innerHTML = `<span class="pi-enh-sentinel-badge"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 5px; flex-shrink: 0; display: inline-block; vertical-align: -1.5px;"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>加载更早历史消息 (轻点或下拉加载)</span>`;
-      }
-      if (!sentinel.__piClickHandlerAttached) {
-        sentinel.__piClickHandlerAttached = true;
-        sentinel.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          markHistoryExpandUserGesture();
-          binding.load("gesture");
-        });
-      }
-      if (typeof window.IntersectionObserver === "function") {
-        binding.observer = new window.IntersectionObserver((entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) binding.maybeAutoLoad();
-        }, { root: scroll, threshold: 0 });
-        binding.observer.observe(sentinel);
-      }
-    }
-    if (!suppressAuto) binding.maybeAutoLoad();
-  }
-
+  // Native ChatWindow owns history pagination, scroll anchoring, and pull-to-load UI.
+  function beginHistoryPageRequest() { return null; }
+  function cleanupHistoryScrollStability() { historyAcceptedPage = null; }
+  function syncHistoryScrollStability() {}
   activeCleanups.push(cleanupHistoryScrollStability);
 
   // ==========================================
@@ -2507,7 +1054,7 @@
       return;
     }
 
-    const allSpans = document.querySelectorAll("span");
+    const allSpans = Array.from(document.querySelectorAll("span")).filter((el) => !isSyncTargetHardIgnored(el));
     for (const s of allSpans) {
       if ((s.textContent || "").trim() !== "compaction") continue;
       if (s.closest?.('[data-pi-native-compaction="true"]')) continue;
@@ -2871,6 +1418,7 @@
     return clean.replace(/^models?\//i, "").replace(/-/g, " ");
   }
 
+  /* @pi-chunk:secondary-ui:start */
   function resolveModelPricing(rawModel) {
     if (!rawModel || rawModel === "默认模型" || rawModel === "unknown") {
       return {
@@ -3331,6 +1879,7 @@
     };
   }
 
+  /* @pi-chunk:secondary-ui:end */
   function escapeHtml(str) {
     return String(str || "")
       .replace(/&/g, "&amp;")
@@ -3340,85 +1889,7 @@
       .replace(/'/g, "&#39;");
   }
 
-  function renderSubagentSavingsHtml(s) {
-    if (!s) return "";
-
-    if (!s.canEstimate) {
-      return `
-        <div class="pi-enh-subagent-savings-box">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-            <span style="font-size: 15px; font-weight: 600; color: var(--text-dim, #a1a1aa);">暂无法估算省钱</span>
-            <span style="font-size: 10px; color: var(--text-dim, #71717a); border: 1px solid rgba(255,255,255,0.12); border-radius: 3px; padding: 1px 4px;">参考估算受限</span>
-          </div>
-          <div style="font-size: 10.5px; color: var(--text-dim, #71717a); margin-top: 4px; line-height: 1.4;">
-            ${escapeHtml(s.estimateReason || "缺少模型参考定价或缓存写入计费标准")}
-          </div>
-        </div>
-      `;
-    }
-
-    let headlineAmountHtml = "";
-    let metaText = "";
-    const countTokensText = `${s.callCount || 0}次委派 · ${(s.totalTokens || 0).toLocaleString()} Tokens`;
-
-    if (s.diffType === "saved") {
-      const amountStr = s.isSubCent ? "<$0.01" : `$${s.savedCost.toFixed(2)}`;
-      headlineAmountHtml = `<span style="font-size: 20px; font-weight: 700; color: #22d3ee; font-variant-numeric: tabular-nums; line-height: 1.15;">委派省了 ${amountStr}</span><span style="font-size: 11px; font-weight: 600; color: #67e8f9; background: rgba(6,182,212,0.15); border: 1px solid rgba(6,182,212,0.3); border-radius: 4px; padding: 1px 6px; margin-left: 4px; vertical-align: middle;">整单少花 ${s.overallSavedRatio}%</span>`;
-      metaText = `子任务自身降本 ${s.savedRatio}% · ${countTokensText}`;
-    } else if (s.diffType === "extra") {
-      const extraCost = -s.savedCost;
-      const amountStr = s.isSubCent ? "<$0.01" : `$${extraCost.toFixed(2)}`;
-      headlineAmountHtml = `<span style="font-size: 20px; font-weight: 700; color: #fbbf24; font-variant-numeric: tabular-nums; line-height: 1.15;">委派多花 ${amountStr}</span><span style="font-size: 11px; font-weight: 600; color: #fde68a; background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.3); border-radius: 4px; padding: 1px 6px; margin-left: 4px; vertical-align: middle;">整单多花 ${s.overallSavedRatio}%</span>`;
-      metaText = `子任务自身多花 ${s.savedRatio}% · ${countTokensText}`;
-    } else {
-      headlineAmountHtml = `<span style="font-size: 18px; font-weight: 600; color: #e4e4e7; font-variant-numeric: tabular-nums; line-height: 1.15;">未产生价差</span>`;
-      metaText = `0.0% · ${countTokensText}`;
-    }
-
-    let subCostSourceHint = "子费用";
-    if (s.hasRecordedCost && s.hasEstimatedCost) {
-      subCostSourceHint = "子费用部分估算";
-    } else if (s.hasRecordedCost) {
-      subCostSourceHint = "子费用记录值";
-    } else if (s.hasEstimatedCost) {
-      subCostSourceHint = "子费用估算";
-    }
-    const actualCostLabel = `实际主+子 M+S(${subCostSourceHint})`;
-
-    const safeMainModel = escapeHtml(s.mainModelDisplayName || "主模型");
-    const fallbackHintHtml = s.hasFallbackMainModel
-      ? `<div style="font-size: 10px; color: #fbbf24; margin-top: 3px; line-height: 1.35;">* 委派未记录主模型，按回合主模型估价</div>`
-      : "";
-
-    return `
-      <div class="pi-enh-subagent-savings-box">
-        <div style="display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;">
-          ${headlineAmountHtml}
-          <span style="font-size: 10px; color: var(--text-dim, #a1a1aa); border: 1px solid rgba(255,255,255,0.14); border-radius: 3px; padding: 0 4px; vertical-align: middle;">参考估算</span>
-        </div>
-        <div style="font-size: 11.5px; color: #e4e4e7; margin-top: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-          <span>原本全部由 ${safeMainModel} 做 $${(s.allMainTotalCost || s.hypotheticalMainCost).toFixed(4)}</span>
-          <span style="color: var(--text-dim, #71717a);">→</span>
-          <span>${actualCostLabel} $${(s.actualTotalCost || s.actualCost).toFixed(4)}</span>
-        </div>
-        <div style="font-size: 11px; color: #cbd5e1; margin-top: 4px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
-          <span>主模型直接 M: $${(s.turnMainCost || 0).toFixed(4)}</span>
-          <span style="color: var(--text-dim, #71717a);">·</span>
-          <span>子 Agent 实际 S: $${(s.actualCost || 0).toFixed(4)}</span>
-          <span style="color: var(--text-dim, #71717a);">·</span>
-          <span>假设全主模型 M+H: $${(s.allMainTotalCost || s.hypotheticalMainCost).toFixed(4)}</span>
-        </div>
-        <div style="font-size: 11px; color: var(--text-dim, #a1a1aa); margin-top: 4px;">
-          ${metaText}
-        </div>
-        <div style="font-size: 10px; color: var(--text-dim, #71717a); margin-top: 6px; border-top: 1px dashed rgba(255,255,255,0.07); padding-top: 4px; line-height: 1.35;">
-          * 回合范围参考估算，按原本全部由高级模型运行重算，非实际账单节省保证
-          ${fallbackHintHtml}
-        </div>
-      </div>
-    `;
-  }
-
+  /* @pi-chunk:secondary-ui:start */
   function resolveTurnCostInfo(turnUsage, lastStepUsage, preferredModel = null) {
     if (!turnUsage) {
       return {
@@ -3633,6 +2104,7 @@
     }
   }
 
+  /* @pi-chunk:secondary-ui:end */
   const syncOperationErrors = new Map();
   const MAX_RECORDED_SYNC_ERRORS = 50;
   const SYNC_ERROR_THROTTLE_MS = 10000;
@@ -3683,6 +2155,7 @@
   // ==========================================
   // Pi Coding Agent 上游更新检查与轻量提示 (https://github.com/earendil-works/pi)
   // ==========================================
+  /* @pi-chunk:secondary-ui:start */
   const PI_AGENT_UPDATE_STORAGE_KEY = "pi_enh_agent_update_cache_v2";
   const PI_AGENT_UPDATE_CACHE_TTL = 6 * 3600 * 1000;
   const PI_AGENT_OFFICIAL_REPO = "https://github.com/earendil-works/pi";
@@ -3705,6 +2178,7 @@
     }
     return false;
   }
+  /* @pi-chunk:secondary-ui:end */
 
   const MARKDOWN_LIST_FIX_STYLE_ID = "pi-enh-markdown-list-fix-style";
   function ensureMarkdownListNumberFixStyle() {
@@ -3751,6 +2225,7 @@
   }
   ensureMarkdownListNumberFixStyle();
 
+  /* @pi-chunk:secondary-ui:start */
   function getPiAgentUpdateState() {
     if (!window.__PI_AGENT_UPDATE_STATE__) {
       const currentVer = (typeof window !== "undefined" && window.__PI_OFFICIAL_AGENT_VERSION__) || "0.99.1";
@@ -3899,6 +2374,7 @@
   }
 
   window.__PI_ENH_CHECK_AGENT_UPDATE__ = checkPiAgentUpdate;
+  /* @pi-chunk:secondary-ui:end */
 
   let lastFullDomSyncTime = performance.now();
 
@@ -3906,6 +2382,7 @@
   // ==========================================
   // 3.6 SVG Code Block Preview & Exclusive Media Playback (借鉴官方 v0.13.0)
   // ==========================================
+  /* @pi-chunk:secondary-ui:start */
   function setupExclusiveMediaPlayback() {
     if (typeof window === "undefined" || isDisposed || window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__) return;
     window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__ = true;
@@ -3927,6 +2404,7 @@
   if (typeof window !== "undefined") {
     setupExclusiveMediaPlayback();
   }
+  /* @pi-chunk:secondary-ui:end */
 
   const ALL_SYNC_STEPS = [
     { fn: syncWorkspacePickerHover, scope: "full" },
@@ -3935,7 +2413,6 @@
     { fn: syncAllModelSpeedBadges, scope: "chat-text" },
     { fn: syncAllTaskToolAutoCollapse, scope: "chat-text" },
     { fn: syncSubagentDispatchCards, scope: "full" },
-    { fn: syncHistoryScrollStability, scope: "chat-text" },
     { fn: syncCompactionCards, scope: "chat-text" },
     { fn: syncModelScopeWarnings, scope: "full" },
     { fn: hideQuickActionAnalysisCards, scope: "full" },
@@ -3948,7 +2425,6 @@
     { fn: syncMinimapEnhancements, scope: "chat-text" },
     { fn: syncSessionScrollTracking, scope: "chat-text" },
     { fn: syncLocalPathLauncher, scope: "full" },
-    { fn: reconcileUnreadSessions, scope: "full" },
     { fn: syncSessionBatchActions, scope: "full" },
     { fn: syncSessionItemCompact, scope: "full" },
     { fn: syncSessionColorEffects, scope: "full" },
@@ -3956,23 +2432,37 @@
     { fn: syncSessionSearchTagFilterBar, scope: "full" },
     { fn: highlightSearchResultsKeywords, scope: "full" },
     { fn: syncSearchResultsArchivedDecoration, scope: "full" },
-    { fn: syncComposerFilePaste, scope: "full" },
     { fn: syncComposerImageZoom, scope: "full" },
     { fn: syncRunningModelSwitch, scope: "full" },
-    { fn: syncComposerQueuePanel, scope: "full" },
     { fn: syncComposerToolButtons, scope: "full" },
     { fn: syncComposerMarkdownFormat, scope: "full" },
     { fn: syncComposerModes, scope: "full" },
     { fn: syncAtMentionPluginsFeature, scope: "full" },
-    { fn: syncComposerCleanPlaceholder, scope: "full" },
     { fn: syncImageDblClickPreview, scope: "full" },
     { fn: syncStreamingThinkingGuard, scope: "chat-text" },
     { fn: checkAndAutoRecoverAccessDenied, scope: "full" },
     { fn: () => typeof window.__PI_ENH_SCAN_NATIVE_NOTICES__ === "function" && window.__PI_ENH_SCAN_NATIVE_NOTICES__(document), scope: "full" }
   ];
 
+  function isSyncTargetHardIgnored(el) {
+    if (!el) return false;
+    if (typeof isHardIgnoredNativeReactElement === "function" && isHardIgnoredNativeReactElement(el)) {
+      return true;
+    }
+    return typeof el.closest === "function" && Boolean(el.closest(
+      '[data-swarm-panel], [data-checkpoint-modal], [data-checkpoint-modal-backdrop], ' +
+      '[data-durable-banner], [data-durable-status-banner], [data-durable-banner-kind], ' +
+      '[data-native-owner], [data-minimap-native-owner], ' +
+      '.slash-command-menu, [data-slash-menu], [data-pi-slash-menu], ' +
+      '.at-mention-menu, [data-pi-at-mention-plugin-menu="true"]'
+    ));
+  }
+
   function runAllSyncOperations(scopeOrOptions) {
     if (isDisposed) return;
+    if (scopeOrOptions && typeof scopeOrOptions === "object" && isSyncTargetHardIgnored(scopeOrOptions.target || scopeOrOptions.container)) {
+      return;
+    }
     const targetScope = (typeof scopeOrOptions === "string" ? scopeOrOptions : scopeOrOptions?.scope) === "chat-text"
       ? "chat-text"
       : "full";
@@ -4064,7 +2554,10 @@
     const isRunning = typeof isChatSessionRunning === "function" && isChatSessionRunning();
     const runningStateChanged = lastRecordedRunningState !== isRunning;
     if (lastRecordedRunningState && !isRunning) {
-      // 任务刚刚执行完成：立即主动拉取最新 metrics，秒级渲染耗时与总用量
+      // 任务刚刚执行完成：立即触发流式收尾收敛并主动拉取最新 metrics
+      if (typeof notifyChatStreamingEnded === "function") {
+        notifyChatStreamingEnded();
+      }
       scheduleCurrentSessionMetrics(50);
       scheduleCurrentSessionMetrics(300);
     }
@@ -4093,8 +2586,7 @@
     }
     const isForeground = typeof document === "undefined" || document.visibilityState !== "hidden";
     if (isForeground) {
-      const now = performance.now();
-      if (sessionChanged || runningStateChanged || (now - lastFullDomSyncTime >= 5000)) {
+      if (sessionChanged || runningStateChanged) {
         if (typeof scheduleDomSync === "function") {
           scheduleDomSync("full");
         }
@@ -4269,33 +2761,15 @@
   }
 
   function syncSessionVirtualScroll() {
-    if (typeof isDisposed !== "undefined" && isDisposed) {
-      cancelVirtualHistoryAnchor?.("disposed");
-      return;
-    }
+    if (typeof isDisposed !== "undefined" && isDisposed) return;
     const enabled = isPluginEnabled("session-virtual-scroll");
-    if (!enabled) {
-      cancelVirtualHistoryAnchor?.("virtual-scroll-disabled");
-    } else if (activeVirtualHistoryAnchor) {
-      const currentSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-      const currentScroll = typeof getChatScrollContainer === "function" ? getChatScrollContainer() : null;
-      if (!currentSid || currentSid !== activeVirtualHistoryAnchor.sessionId ||
-          !currentScroll || currentScroll !== activeVirtualHistoryAnchor.scroll ||
-          currentScroll.isConnected === false) {
-        cancelVirtualHistoryAnchor?.("session-or-container-changed");
-      }
-    }
     if (typeof document !== "undefined" && document.documentElement) {
-      if (enabled) {
-        document.documentElement.classList.add("pi-enh-virtual-scroll-active");
-      } else {
-        document.documentElement.classList.remove("pi-enh-virtual-scroll-active");
-      }
+      document.documentElement.classList.toggle("pi-enh-virtual-scroll-active", enabled);
     }
   }
   syncSessionVirtualScroll();
-  activeCleanups.push(() => cancelVirtualHistoryAnchor?.("module-cleanup"));
 
+  /* @pi-chunk:secondary-ui:start */
   // ==========================================
   // Directory Picker Modal Enhancement (选择目录弹窗悬停与新增文件夹)
   // ==========================================
@@ -4603,6 +3077,7 @@
   }
   syncWorkspacePickerHover();
 
+  /* @pi-chunk:secondary-ui:end */
   // Native ChatMinimap owns rendering, navigation gestures, history loading and styles.
   // Keep only the settings/state adapters consumed by the enhancement registry and HUD.
   minimapHistoryDisplayState = new Map();
@@ -4649,16 +3124,6 @@
       totalTurns,
       hasEarlierMessages: sameSession && (Boolean(nativeState?.hasEarlierMessages) || totalTurns > loadedTurns),
     };
-  }
-
-  function isMinimapPreviewOpen() {
-    try {
-      return typeof window.__PI_ENH_IS_MINIMAP_OPEN__ === "function"
-        ? Boolean(window.__PI_ENH_IS_MINIMAP_OPEN__())
-        : false;
-    } catch (e) {
-      return false;
-    }
   }
 
   function getNativeMinimapOpenRatio(clientY) {
@@ -4747,7 +3212,6 @@
     const scroll = getChatScrollContainer();
     return scroll?.dataset?.piNativeScrollOwner === sid && scroll.dataset.piNativeScrollRestoring === "true";
   }
-  function isScrollRestoreProtectedForSession(sid) { return isSessionScrollRestoring(sid); }
   function cancelActiveScrollRestore() {
     window.dispatchEvent(new Event("pi-chat-cancel-scroll-restore"));
   }
@@ -4826,6 +3290,7 @@
     addManagedListener(document, "click", handleSessionClickCapture, { capture: true, passive: true });
   }
 
+  /* @pi-chunk:secondary-ui:start */
   // ==========================================
   // 3.6. Code Block Scan Guard (代码块免扫描保护)
   // ==========================================
@@ -4836,6 +3301,9 @@
     spellcheck: "false",
   };
   codeBlockScanObserver = null;
+  const pendingCodeScanNodes = new Set();
+  let codeScanFlushTimerId = null;
+  let codeScanFlushFrameId = null;
 
   function protectCodeBlockElement(element) {
     if (!element || typeof element.setAttribute !== "function" || element.hasAttribute("data-pi-native-code-guard") || element.hasAttribute(CODE_SCAN_GUARD_MARKER)) return;
@@ -4848,11 +3316,46 @@
   }
 
   function protectCodeBlocksIn(root) {
-    if (!root || !isPluginEnabled("code-block-scan-guard")) return;
+    if (!root || root.nodeType !== 1 || !isPluginEnabled("code-block-scan-guard")) return;
+    if (root.hasAttribute?.("data-pi-native-code-guard") || root.closest?.("[data-pi-native-code-guard]")) return;
     const tagName = root.tagName?.toLowerCase();
     if (tagName === "pre" || tagName === "code") protectCodeBlockElement(root);
     if (typeof root.querySelectorAll === "function") {
-      for (const element of root.querySelectorAll("pre, code")) protectCodeBlockElement(element);
+      for (const element of root.querySelectorAll("pre:not([data-pi-native-code-guard]):not([data-pi-enh-code-scan-protected]), code:not([data-pi-native-code-guard]):not([data-pi-enh-code-scan-protected])")) {
+        if (isSyncTargetHardIgnored(element)) continue;
+        protectCodeBlockElement(element);
+      }
+    }
+  }
+
+  function flushPendingCodeBlockScans() {
+    codeScanFlushTimerId = null;
+    codeScanFlushFrameId = null;
+    if (isDisposed || !isPluginEnabled("code-block-scan-guard")) {
+      pendingCodeScanNodes.clear();
+      return;
+    }
+    for (const node of pendingCodeScanNodes) {
+      if (node && node.isConnected !== false) protectCodeBlocksIn(node);
+    }
+    pendingCodeScanNodes.clear();
+  }
+
+  function schedulePendingCodeBlockScan() {
+    if (codeScanFlushTimerId !== null || codeScanFlushFrameId !== null) return;
+    const streaming = typeof isChatStreamingActive === "function" && isChatStreamingActive();
+    const kickRaf = () => {
+      codeScanFlushTimerId = null;
+      if (typeof requestAnimationFrame === "function") {
+        codeScanFlushFrameId = requestAnimationFrame(flushPendingCodeBlockScans);
+      } else {
+        flushPendingCodeBlockScans();
+      }
+    };
+    if (streaming) {
+      codeScanFlushTimerId = setTimeout(kickRaf, 150);
+    } else {
+      kickRaf();
     }
   }
 
@@ -4876,16 +3379,33 @@
     if (codeBlockScanObserver || typeof MutationObserver !== "function") return;
     try {
       codeBlockScanObserver = new MutationObserver((records) => {
-        if (!isPluginEnabled("code-block-scan-guard")) return;
+        if (!isPluginEnabled("code-block-scan-guard") || isMutatingInternally) return;
+        let queued = false;
         for (const record of records || []) {
-          for (const node of record.addedNodes || []) protectCodeBlocksIn(node);
+          if (record.type !== "childList") continue;
+          for (const node of record.addedNodes || []) {
+            if (!node || node.nodeType !== 1) continue;
+            if (node.hasAttribute?.("data-pi-native-code-guard") || node.closest?.("[data-pi-native-code-guard]")) continue;
+            pendingCodeScanNodes.add(node);
+            queued = true;
+          }
         }
+        if (queued) schedulePendingCodeBlockScan();
       });
       codeBlockScanObserver.observe(scanRoot, { childList: true, subtree: true });
     } catch (e) {}
   }
 
   function stopCodeBlockScanGuard() {
+    if (codeScanFlushTimerId !== null) {
+      try { clearTimeout(codeScanFlushTimerId); } catch (e) {}
+      codeScanFlushTimerId = null;
+    }
+    if (codeScanFlushFrameId !== null && typeof cancelAnimationFrame === "function") {
+      try { cancelAnimationFrame(codeScanFlushFrameId); } catch (e) {}
+      codeScanFlushFrameId = null;
+    }
+    pendingCodeScanNodes.clear();
     if (codeBlockScanObserver) {
       codeBlockScanObserver.disconnect();
       codeBlockScanObserver = null;
@@ -5569,3 +4089,7 @@
       }
     }
   });
+
+
+
+  /* @pi-chunk:secondary-ui:end */

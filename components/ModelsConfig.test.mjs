@@ -251,3 +251,27 @@ test("bulk model selection helpers toggle, extend ranges, and remove entries tog
   assert.deepEqual(next.providers.stepfun.models.map((m) => m.id), ["a", "c"]);
   assert.deepEqual(slots.get("stepfun"), ["a", "c"]);
 });
+
+test("large provider and discovered model lists defer filtering and use O(1) selection lookups", () => {
+  const providerDetail = source.slice(
+    source.indexOf("function ProviderDetail"),
+    source.indexOf("// ── ThinkingLevelMap editor"),
+  );
+  assert.match(providerDetail, /const deferredDiscoveryQuery = useDeferredValue\(discoveryQuery\)/);
+  assert.match(providerDetail, /const selectedModelIdSet = useMemo\(\(\) => new Set\(selectedModelIds\)/);
+  assert.match(providerDetail, /selectedModelIdSet\.has\(model\.id\)/);
+  assert.doesNotMatch(providerDetail, /selectedModelIds\.includes\(/);
+
+  const picker = source.slice(
+    source.indexOf("function AddProviderPicker"),
+    source.indexOf("// ── Main component"),
+  );
+  assert.match(picker, /const deferredSearch = useDeferredValue\(search\)/);
+  assert.match(picker, /useMemo\(/);
+
+  const sidebar = source.slice(source.indexOf("<ConfigSidebar>"), source.indexOf("</ConfigSidebar>"));
+  assert.match(source, /const deferredProviders = useDeferredValue\(providers\)/);
+  assert.match(sidebar, /deferredProviders\.map\(\(\[pName, pData\]\)/);
+  // Client component must stay free of server-only SDK/catalog imports.
+  assert.doesNotMatch(source, /deferred-provider-models|@earendil-works\/pi-coding-agent/);
+});

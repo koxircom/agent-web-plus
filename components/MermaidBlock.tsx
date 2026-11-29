@@ -1,13 +1,22 @@
 "use client";
 
-import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import PrismAsyncLight from "react-syntax-highlighter/dist/esm/prism-async-light";
-import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
-import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
+import { lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
 import { NativeCodeScanGuardContext, useNativeCodeScanGuard } from "@/hooks/useNativeCodeScanGuard";
+
+const LazyCodeHighlighter = lazy(() => import("./LazyCodeHighlighter"));
+const PLAIN_TEXT_LANGUAGES = new Set(["", "text", "plaintext", "plain", "txt", "none"]);
+const NATIVE_CODE_PRE_STYLE: CSSProperties = {
+  margin: 0,
+  padding: "11px 13px",
+  fontSize: "calc(12.5px + var(--chat-font-size-offset, 0px))",
+  lineHeight: 1.62,
+  overflowX: "auto",
+  borderRadius: 0,
+  background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
+};
 
 interface MermaidBlockProps {
   code: string;
@@ -315,37 +324,29 @@ export function NativeCodePre(props: React.ComponentProps<"pre">) {
 export const CodeBody = memo(function CodeBody({ code, lang, isStreaming }: Pick<CodeBlockProps, "code" | "lang" | "isStreaming">) {
   const { isDark } = useTheme();
   const scanGuard = useNativeCodeScanGuard();
-  return <NativeCodeScanGuardContext.Provider value={scanGuard}>{isStreaming ? (
-        <NativeCodePre
-          style={{
-            margin: 0,
-            padding: "11px 13px",
-            fontSize: "calc(12.5px + var(--chat-font-size-offset, 0px))",
-            lineHeight: 1.62,
-            overflowX: "auto",
-            background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
-          }}
-        >
-          <code {...scanGuard} style={{ fontFamily: "var(--font-mono)" }}>{code}</code>
-        </NativeCodePre>
+  const normalizedLang = (lang ?? "").trim().toLowerCase();
+  const plainPre = (
+    <NativeCodePre style={NATIVE_CODE_PRE_STYLE}>
+      <code {...scanGuard} style={{ fontFamily: "var(--font-mono)" }}>{code}</code>
+    </NativeCodePre>
+  );
+  const renderPlain = Boolean(isStreaming) || PLAIN_TEXT_LANGUAGES.has(normalizedLang);
+
+  return (
+    <NativeCodeScanGuardContext.Provider value={scanGuard}>
+      {renderPlain ? (
+        plainPre
       ) : (
-        <PrismAsyncLight
-          PreTag={NativeCodePre}
-          language={lang || "text"}
-          style={isDark ? vscDarkPlus : vs}
-          showLineNumbers
-          lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal" }}
-          customStyle={{
-            margin: 0,
-            padding: "11px 13px",
-            fontSize: "calc(12.5px + var(--chat-font-size-offset, 0px))",
-            lineHeight: 1.62,
-            borderRadius: 0,
-            background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
-          }}
-          codeTagProps={{ ...scanGuard, style: { fontFamily: "var(--font-mono)" } }}
-        >
-          {code}
-        </PrismAsyncLight>
-      )}</NativeCodeScanGuardContext.Provider>;
+        <Suspense fallback={plainPre}>
+          <LazyCodeHighlighter
+            code={code}
+            lang={lang}
+            isDark={isDark}
+            preTag={NativeCodePre}
+            scanGuard={scanGuard}
+          />
+        </Suspense>
+      )}
+    </NativeCodeScanGuardContext.Provider>
+  );
 });

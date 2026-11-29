@@ -1107,9 +1107,6 @@
     } else if (id === "session-attention-desktop") {
       if (!enabled) disposeDesktopAttention();
       setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-    } else if (id === "ask-user-batch-prototype") {
-      if (!enabled) removeAskUserBatchPrototype();
-      else showAskUserBatchPrototype();
     } else if (id === "quick-action-buttons") {
       quickActionsDraftConfig = { ...quickActionsDraftConfig, enabled: Boolean(enabled) };
       quickActionsDraftGeneration += 1;
@@ -1292,6 +1289,7 @@
   const MODEL_SCOPE_WARNING_MARKER = "data-pi-enh-model-scope-warning";
   const MODEL_SCOPE_WARNING_ORIGINAL_DISPLAY = "data-pi-enh-model-scope-warning-display";
   const MODEL_SCOPE_WARNING_ICON_SELECTOR = ".pi-enh-model-scope-warning-icon";
+  /* @pi-chunk:secondary-ui:start */
   const MODEL_SCOPE_WARNING_TEXT_MARKERS = [
     "模型范围警告",
     "model scope warning",
@@ -1485,6 +1483,7 @@
     document.documentElement?.classList?.toggle("pi-enh-model-scope-warning-hidden", matchingCards.length > 0);
   }
 
+  /* @pi-chunk:secondary-ui:end */
   window.__PI_ENH_SYNC_MODEL_SCOPE_WARNINGS__ = syncModelScopeWarnings;
   window.__PI_ENH_PLUGINS__ = ENHANCEMENT_PLUGINS;
   window.__PI_ENH_MODULES__ = ENHANCEMENT_MODULES;
@@ -1793,6 +1792,10 @@
   const pendingModelMetadataQueue = [];
   let activeModelMetadataWorkers = 0;
 
+  function isDraftSessionModelId(sessionId) {
+    return typeof sessionId === "string" && sessionId.startsWith("new:");
+  }
+
   function loadPersistedSessionModelMetadata() {
     try {
       const raw = localStorage.getItem(SESSION_MODEL_STORAGE_KEY);
@@ -1800,7 +1803,7 @@
       const parsed = JSON.parse(raw);
       if (typeof parsed !== "object" || parsed === null) return;
       for (const [sId, item] of Object.entries(parsed)) {
-        if (!sId || !item || typeof item !== "object" || typeof item.modelId !== "string" || !item.modelId) continue;
+        if (!sId || isDraftSessionModelId(sId) || !item || typeof item !== "object" || typeof item.modelId !== "string" || !item.modelId) continue;
         const updatedAt = Number(item.updatedAt) || 0;
         sessionModelMetadata.set(sId, {
           provider: typeof item.provider === "string" ? item.provider : "",
@@ -1818,7 +1821,7 @@
     try {
       const validEntries = [];
       for (const [sId, meta] of sessionModelMetadata.entries()) {
-        if (!sId || !meta?.modelId) continue;
+        if (!sId || isDraftSessionModelId(sId) || !meta?.modelId) continue;
         validEntries.push({
           id: sId,
           provider: meta.provider || "",
@@ -1843,7 +1846,7 @@
   }
 
   function recordSessionModelMetadataFromPayload(sessionId, payload) {
-    if (!sessionId || typeof payload?.context?.model?.modelId !== "string" || !payload.context.model.modelId || !isPluginEnabled("session-model-label")) return;
+    if (!sessionId || isDraftSessionModelId(sessionId) || typeof payload?.context?.model?.modelId !== "string" || !payload.context.model.modelId || !isPluginEnabled("session-model-label")) return;
     const m = payload.context.model;
     const now = Date.now();
     sessionModelMetadata.set(sessionId, {
@@ -1919,7 +1922,7 @@
 
   // Model metadata remains owned by this cache/queue; React owns its row DOM.
   async function fetchSessionModelMetadata(sessionId) {
-    if (!sessionId || isSessionDeleted(sessionId) || sessionModelRequests.has(sessionId)) return;
+    if (!sessionId || isDraftSessionModelId(sessionId) || isSessionDeleted(sessionId) || sessionModelRequests.has(sessionId)) return;
     const revision = sessionModelRevisions.get(sessionId) || 0;
     const controller = new AbortController();
     sessionModelRequests.add(sessionId);
@@ -1968,7 +1971,7 @@
   }
 
   function enqueueSessionModelMetadata(sessionId) {
-    if (!sessionId || sessionModelRequests.has(sessionId)) return;
+    if (!sessionId || isDraftSessionModelId(sessionId) || sessionModelRequests.has(sessionId)) return;
     if (!pendingModelMetadataQueue.includes(sessionId)) pendingModelMetadataQueue.push(sessionId);
     pumpSessionModelMetadataQueue();
   }
@@ -1997,9 +2000,9 @@
   }
 
   const sessionModelStore = {
-    get: (id) => sessionModelMetadata.get(id) || null,
+    get: (id) => (!id || isDraftSessionModelId(id) ? null : sessionModelMetadata.get(id) || null),
     request: (id) => {
-      if (!id || isDisposed || isSessionDeleted(id) || !isPluginEnabled("session-model-label")) return;
+      if (!id || isDraftSessionModelId(id) || isDisposed || isSessionDeleted(id) || !isPluginEnabled("session-model-label")) return;
       // Codex detail reads can decompress a complete historical rollout. A
       // sidebar label must not start that work for every unopened session;
       // metadata observed while opening a session still populates the cache.
@@ -2496,18 +2499,25 @@
           ? `${getDurableStateBaseUrl()}/enhancement-state`
           : `${getDurableStateBaseUrl()}/enhancement-state?instance=${getDurableStateInstanceParam()}`;
         let res, data;
-        try {
-          const fetchRes = await fetchModelsConfigBounded(endpoint, {
-            method: "GET",
-            credentials: "include",
-            cache: "no-store",
-            readJson: true,
-          }, 15000);
-          res = fetchRes?.resp;
-          data = fetchRes?.json;
-        } catch (netErr) {
-          console.warn("[pi-enh] 独立状态服务读取离线或失败，保留本地缓存:", netErr?.message);
-          return;
+        const initial = isNative ? window.__PI_ENH_INITIAL_DURABLE_STATE__ : null;
+        if (isNative) delete window.__PI_ENH_INITIAL_DURABLE_STATE__;
+        if (!force && initial) {
+          data = await Promise.resolve(initial);
+          res = { ok: data?.ok === true };
+        } else {
+          try {
+            const fetchRes = await fetchModelsConfigBounded(endpoint, {
+              method: "GET",
+              credentials: "include",
+              cache: "no-store",
+              readJson: true,
+            }, 15000);
+            res = fetchRes?.resp;
+            data = fetchRes?.json;
+          } catch (netErr) {
+            console.warn("[pi-enh] 独立状态服务读取离线或失败，保留本地缓存:", netErr?.message);
+            return;
+          }
         }
 
         if (!res?.ok || !isValidDurablePostResponse({ ...data, acknowledgedOpIds: [] }, [])) {
@@ -3117,7 +3127,7 @@
   }
 
   function removeSessionColorEffects() {
-    for (const row of document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]")) {
+    for (const row of document.querySelectorAll("[data-pi-enh-session-color]")) {
       row.removeAttribute("data-pi-enh-session-color");
     }
   }
@@ -3130,7 +3140,6 @@
 
   function setSessionColor() { return false; }
   function clearSessionColor() { return false; }
-  function renderSessionColorMenuItems() { return ""; }
 
   window.__PI_ENH_SET_SESSION_COLOR__ = setSessionColor;
   window.__PI_ENH_CLEAR_SESSION_COLOR__ = clearSessionColor;
@@ -3648,18 +3657,6 @@
     return true;
   }
 
-  function countSessionTagUsage(tagId) {
-    if (!tagId) return 0;
-    const mappings = readSessionTagMappings();
-    let count = 0;
-    for (const sid of Object.keys(mappings)) {
-      if (Array.isArray(mappings[sid]) && mappings[sid].includes(tagId)) {
-        count += 1;
-      }
-    }
-    return count;
-  }
-
   // Existing tag-data ABI: notify the native list, never mutate its React nodes or coordinates.
   function syncSessionTags() {
     try { if (typeof invalidateSearchCache === "function") invalidateSearchCache(); } catch (_) {}
@@ -3684,6 +3681,7 @@
   let activeSessionTagsCleanup = null;
   let activeSessionTagsTriggerItem = null;
 
+  /* @pi-chunk:secondary-ui:start */
   function closeSessionTagsPopover(alsoCloseMenu = false) {
     if (activeSessionTagsCleanup) {
       activeSessionTagsCleanup();
@@ -4019,6 +4017,7 @@
 
   // Tags settings UI is natively owned by components/settings/TagsSettingsPanel.tsx.
 
+  /* @pi-chunk:secondary-ui:end */
   window.__PI_ENH_GET_SESSION_TAGS__ = getSessionTags;
   window.__PI_ENH_READ_SESSION_TAGS__ = readSessionTagsDefinitions;
   window.__PI_ENH_WRITE_SESSION_TAGS__ = writeSessionTagsDefinitions;
@@ -5029,20 +5028,6 @@
       : [];
   }
 
-  function hasPendingArchiveIntents() {
-    return !archiveStateCache || archiveStateCache.legacy.blocked || archiveStateCache.operations.length > 0;
-  }
-  async function readPendingArchiveState() {
-    const state = await readArchiveStateFresh();
-    if (state.invalid) return { invalid: true, sequence: 0, operations: new Map(), generation: null };
-    return {
-      invalid: Boolean(state.legacy.blocked),
-      sequence: state.sequence,
-      generation: state.generation,
-      operations: new Map(state.operations.map((operation) => [operation.sessionId, operation])),
-    };
-  }
-
   async function beginPendingArchiveIntents(specs, expectedGeneration) {
     const result = await mutateArchiveState((state) => {
       if (state.legacy.blocked) return { ok: false, error: "旧归档数据发生变化，需人工核对；未发送操作" };
@@ -5131,26 +5116,6 @@
     return applyPendingArchiveIntents(baseEntries);
   }
 
-  function readConfirmedArchiveBase() {
-    return archiveStateCache && !archiveStateCache.legacy.blocked
-      ? archiveStateCache.base
-      : null;
-  }
-
-  async function writeConfirmedArchiveBase(entries, revision, expectedGeneration) {
-    const normalized = entries.map(normalizeArchivedEntry);
-    if (normalized.some((entry) => !entry) || new Set(normalized.map((entry) => entry.id)).size !== normalized.length
-      || !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(expectedGeneration)) return false;
-    const result = await mutateArchiveState((state) => {
-      if (state.legacy.blocked || state.operations.length || state.generation !== expectedGeneration) {
-        return { ok: false, changed: false };
-      }
-      state.base = { entries: normalized, revision };
-      state.revision = revision;
-      return { ok: true, changed: true, value: true };
-    });
-    return Boolean(result?.ok && result.value);
-  }
   async function commitArchiveSnapshotAndBase(expectedGeneration, entries, baseEntries, revision, clearOperations = null) {
     const normalizedEntries = entries.map(normalizeArchivedEntry);
     const normalizedBase = baseEntries.map(normalizeArchivedEntry);
@@ -5274,23 +5239,6 @@
 
   window.__PI_ENH_GET_PENDING_ARCHIVE_INTENTS__ = getPendingArchiveIntents;
   window.__PI_ENH_HAS_PENDING_ARCHIVE_INTENT__ = hasPendingArchiveIntent;
-
-
-  // 版本号只用于同步排序；归档内容相同时不重复重写整个 models.json。
-  function archivedEntriesHaveSameContent(left, right) {
-    if (!Array.isArray(left) || !Array.isArray(right)) return false;
-    const canonical = (value) => {
-      if (Array.isArray(value)) return value.map(canonical);
-      if (value && typeof value === "object") {
-        const result = {};
-        for (const key of Object.keys(value).sort()) result[key] = canonical(value[key]);
-        return result;
-      }
-      return value;
-    };
-    return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
-  }
-
 
   function isValidArchiveRecord(record) {
     if (typeof record === "string") return Boolean(record) && record.length <= 512 && record.trim() === record;
@@ -5667,7 +5615,6 @@
   let hasPendingArchivedPush = false;
   let archivedPersistSeq = 0;
   let archivedPersistFailures = 0;
-  const MAX_ARCHIVED_PERSIST_FAILURES = 3;
 
   async function persistArchiveSnapshotConditionally(entriesToPersist) {
     if (isDisposed) return false;
@@ -7112,7 +7059,6 @@
   // ==========================================
   // 0.1.1 Search Results Grouping & Retention Management
   // ==========================================
-  const RETENTION_DAYS_STORAGE_KEY = "pi-enh-archive-retention-days";
   const DEFAULT_RETENTION_DAYS = 60;
 
   function getArchiveRetentionDays() {

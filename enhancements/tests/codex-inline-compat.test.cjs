@@ -16,14 +16,11 @@ test('Pi stop runtime checks exclude Codex sessions and active runtimes before r
  state={isStreaming:false};await ctx.prepare({sessionId:'pi-idle',urlStr:'/x'},'/x',{});assert.deepEqual(calls,['get_state','reload']);assert.equal(ctx.pendingStopRuntimePreparations.size,0);
 });
 
-test('empty-send continue excludes visible inline suggestions without disabling ordinary empty continue',()=>{
- const src=fs.readFileSync(path.join(modules,'05-composer-and-input-workflow.js'),'utf8');
- const fn=extract(src,'  function canUseEmptySendContinue(', '\n  function restoreEmptySendContinueButton(');
- const ctx={isPluginEnabled:()=>true,emptySendContinueComposing:false,hasExistingConversation:()=>true,isChatSessionRunning:()=>false,composerHasAnySendPayload:()=>false};
- vm.runInNewContext(fn+'\nthis.allowed=canUseEmptySendContinue;',ctx);
- const plain={hasAttribute:()=>false,getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
- assert.equal(ctx.allowed(plain),true);
- assert.equal(ctx.allowed({...plain,hasAttribute:n=>n==='data-pi-inline-suggestion'}),false);
- assert.equal(ctx.allowed({...plain,closest:()=>({querySelector:()=>({})})}),false);
- assert.match(src,/button\.hasAttribute\?\.\("data-pi-enh-quick-reply"\)[\s\S]{0,160}textarea\.hasAttribute\?\.\("data-pi-inline-suggestion"\)/);
+test('empty-send continue is owned natively by ChatInput and excludes inline suggestion composition without disabling ordinary empty continue',()=>{
+ const m05=fs.readFileSync(path.join(modules,'05-composer-and-input-workflow.js'),'utf8');
+ const chatInput=fs.readFileSync(path.resolve(__dirname,'../../components/ChatInput.tsx'),'utf8');
+ assert.doesNotMatch(m05,/function\s+canUseEmptySendContinue\s*\(/);
+ assert.match(chatInput,/const allowEmptyContinue = !displayedQuickReply && !compact && hasConversation && !isLoading && emptyContinueEnabled && !isStreaming && !suggestionComposing/);
+ assert.match(chatInput,/data-pi-inline-suggestion=\{visibleSuggestion \? suggestionKey : undefined\}/);
+ assert.match(chatInput,/event\?\.type === "click" && allowEmptyContinue && currentImageCount === 0 && readyFiles\.length === 0 \? "继续" : ""/);
 });

@@ -73,7 +73,8 @@ function hookHarness() {
     invalidatesSessionHistory: () => false, normalizeToolCalls: (value) => value,
     isSystemMessageEvent, isNestedToolExecutionEvent, CODEMODE_TOOL_NAME: "codemode",
     getToolExecutionProgress, completeActiveToolResult, markLatestAssistantRetryAttempt,
-    isPromptRejectedError: (error) => error.code === "rejected", AgentCommandError: class extends Error {}, bindUserMessageIdentity: noop,
+    isPromptRejectedError: (error) => error.code === "rejected", AgentCommandError: class extends Error {},
+    recordObservedPiUserEntry: async () => {}, reconcileObservedPromptSubmission: noop, isStreamingPromptDispatchingForSession: () => false,
     waitForPromptPreparation: (operation) => operation,
     maintainEventsConnected: noop, refreshPromptInbox: async () => {}, loadSession: async () => {},
     closeEvents: () => { state.closes++; },
@@ -189,8 +190,9 @@ test("only a definite rejection restores the original attachment snapshot", asyn
     scope.stopRequestedRef = ref(false);
     scope.setStopRequested = noop;
     scope.AgentCommandError = class extends Error {};
-    scope.sendAgentCommand = async (_sid, command) => {
+    scope.sendAgentCommand = async (_sid, command, options) => {
       assert.equal(command.message, wireText);
+      options?.onDispatch?.();
       throw Object.assign(new Error(outcome), { code: outcome });
     };
     await callback("handleSend", scope)(wireText, undefined, recovery);
@@ -205,14 +207,39 @@ test("a registered queued rejection restores its file snapshot without retrying 
   const recovery = { text: "original", files };
   for (const outcome of ["rejected", "ambiguous"]) {
     const { scope, state } = hookHarness();
+    const pendingRows = [];
+    const released = [];
+    scope.window = { location: { origin: "http://fixture.test" } };
+    scope.opts = {
+      chatInputRef: ref({
+        restoreIdentified: async (sid, identity, draft) => {
+          state.restores.push([sid, identity.operation, draft]);
+          return true;
+        },
+      }),
+    };
+    scope.getPendingPromptSubmissions = () => pendingRows;
+    scope.restoreRejectedIdentity = callback("restoreRejectedIdentity", scope);
+    scope.releasePromptSubmission = (...args) => released.push(args);
     scope.sendAgentCommand = async (_sid, command, options) => {
       assert.equal(command.message, "serialized original");
+      pendingRows.push({
+        sessionId: "session",
+        requestId: "request",
+        message: command.message,
+        composerRecovery: options.composerRecovery,
+      });
       options.onPromptRegistered({ sessionId: "session", requestId: "request" });
       throw Object.assign(new Error(outcome), { code: outcome });
     };
     await callback("sendStreamingPrompt", scope)("serialized original", "followUp", undefined, noop, recovery);
-    if (outcome === "rejected") assert.deepEqual(state.restores, [["original", undefined, "draft", files]]);
-    else assert.equal(state.restores.length, 0);
+    if (outcome === "rejected") {
+      assert.deepEqual(state.restores, [["session", "rejected-to-draft-v1", { value: "original", images: [], files }]]);
+      assert.deepEqual(released, [["request", "session", undefined]]);
+    } else {
+      assert.equal(state.restores.length, 0);
+      assert.equal(released.length, 0);
+    }
   }
 });
 
@@ -318,7 +345,7 @@ test("keeps the session event stream open through the idle grace window", async 
 
   assert.match(source, /const EVENT_STREAM_IDLE_GRACE_MS = 30_000/);
   assert.match(graceSource, /setTimeout\(\(\) => void checkServerIdle\(\), EVENT_STREAM_IDLE_GRACE_MS\)/);
-  assert.match(graceSource, /fetch\(`\/api\/agent\/\$\{encodeURIComponent\(sid\)\}`\)/);
+  assert.match(graceSource, /fetch\(`\/api\/agent\/\$\{encodeURIComponent\(sid\)\}`(?:,\s*\{[^}]*\})?\)/);
   assert.match(graceSource, /closeEvents\(\)/);
   assert.match(finishSource, /scheduleEventStreamClose\(sid\)/);
   assert.doesNotMatch(finishSource, /closeEvents\(\)/);
@@ -336,7 +363,7 @@ test("keeps the session event stream open through the idle grace window", async 
     const { scope, state } = hookHarness();
     const error = Object.assign(new Error(outcome), { code: outcome });
     if (outcome === "no-session") scope.session = null;
-    scope.sendAgentCommand = async () => { throw error; };
+    scope.sendAgentCommand = async (_sid, _command, options) => { if (outcome === "ambiguous") options?.onDispatch?.(); throw error; };
     await callback("handleSend", scope)("message");
     assert.equal(state.restores.length, outcome === "ambiguous" || outcome === "cancelled" ? 0 : 1, outcome);
     assert.equal(state.closes, outcome === "no-session" || outcome === "cancelled" ? 1 : 0, outcome);
@@ -462,7 +489,7 @@ test("session mount probes external appends with one immediate and bounded defer
   // Resident views paint immediately but still negotiate server freshness.
   assert.match(loadSessionSource, /buildSessionSyncUrl\(\{[^}]*force: options\?\.force/);
   assert.match(loadSessionSource, /d\.wrapperRebuilt[\s\S]*?eventConnectionRef\.current\?\.close\(\)[\s\S]*?maintain\(sid\)/);
-  assert.match(mountSource, /loadSession\(session\.id, !cached, true, \{ resident: true \}\)/);
+  assert.match(mountSource, /loadSession\(session\.id, !cached, true, \{ resident: true(?:,\s*signal: mountRead\.signal)? \}\)/);
   assert.match(source, /await loadSession\(sid\)/);
   assert.match(source, /if \(sid\) void loadSession\(sid, false, false, \{ force: true \}\)/);
   assert.match(source, /void loadSession\(sid, true, true, \{ force: true \}\)/);
@@ -579,7 +606,7 @@ test("stale fresh-session completion cannot replace the active composer", () => 
   assert.match(cwdChangeSource, /const currentFreshCwd = newSessionCwd \?\? activeCwd/);
   assert.match(
     cwdChangeSource,
-    /currentProject === newProject\s*&& \(selectedSession !== null \|\| currentFreshCwd === cwd\)/,
+    /\(?currentProject === newProject(?:\s*\|\|\s*sameCodexWorkspace)?\)?\s*&& \(selectedSession !== null \|\| currentFreshCwd === cwd\)/,
   );
   assert.match(cwdChangeSource, /if \(currentProject !== newProject\) \{[\s\S]*?setFileTabs\(\[\]\)/);
   assert.match(
@@ -614,10 +641,25 @@ test("streaming submissions cannot be stranded in an idle direct queue", async (
     for (const outcome of ["accepted", "rejected", "ambiguous", "no-session"]) {
       const { scope, state } = hookHarness();
       const order = [];
+      const pendingRows = [];
+      const released = [];
       const error = Object.assign(new Error(outcome), { code: outcome });
+      scope.window = { location: { origin: "http://fixture.test" } };
+      scope.opts = {
+        chatInputRef: ref({
+          restoreIdentified: async (sid, identity, draft) => {
+            state.restores.push([sid, identity.operation, draft]);
+            return true;
+          },
+        }),
+      };
+      scope.getPendingPromptSubmissions = () => pendingRows;
+      scope.restoreRejectedIdentity = callback("restoreRejectedIdentity", scope);
+      scope.releasePromptSubmission = (...args) => released.push(args);
       scope.maintainEventsConnected = () => { order.push("maintain"); };
       scope.sendAgentCommand = async (...args) => {
         args[2].onPromptIdentified({ sessionId: "session", requestId: "request" });
+        pendingRows.push({ sessionId: "session", requestId: "request", message: args[1].message, images });
         args[2].onPromptRegistered({ sessionId: "session", requestId: "request" });
         assert.equal(args[2].beforeDispatch, undefined, "SSE is not a submission prerequisite");
         order.push("prompt");
@@ -637,7 +679,8 @@ test("streaming submissions cannot be stranded in an idle direct queue", async (
         }]);
       }
       assert.deepEqual(state.restores, ["rejected"].includes(outcome)
-        ? [["queued", images, "draft"]] : [], outcome);
+        ? [["session", "rejected-to-draft-v1", { value: "queued", images }]] : [], outcome);
+      assert.deepEqual(released, ["rejected"].includes(outcome) ? [["request", "session", undefined]] : [], outcome);
       assert.deepEqual(registered, outcome !== "no-session" ? { sessionId: "session", requestId: "request", draftKey: "draft", durable: true } : undefined);
     }
   }
@@ -694,7 +737,7 @@ test("uses server pagination state instead of guessing from rendered rows", () =
   assert.match(source, /const \[hasEarlierMessages, setHasEarlierMessages\] = useState\(data\?\.context.hasMore \?\? false\)/);
   assert.match(source, /setHasEarlierMessages\(d\.context\.hasMore\)/);
   assert.match(source, /setHistoryCursor\(d\.context\.oldestEntryId\)/);
-  assert.match(loadContextSource, /setData\(\(prev\) => \{[\s\S]*messages: \[\.\.\.d\.context\.messages, \.\.\.prev\.context\.messages\]/);
+  assert.match(loadContextSource, /setData\(\(prev\) => \{[\s\S]*const page = before \? selectUnloadedHistoryPage\(d\.context, prev\.context\.entryIds \?\? \[\], before\) : d\.context;[\s\S]*messages: \[\.\.\.page\.messages, \.\.\.prev\.context\.messages\]/);
   assert.match(chatWindowSource, /const oldestId = historyCursor/);
   assert.doesNotMatch(chatWindowSource, /const oldestId = entryIds\[0\]/);
   assert.match(chatWindowSource, /if \(!hasEarlierMessages\) return/);
@@ -738,11 +781,14 @@ test("opens the selected session's event stream even when Strict Mode re-runs ef
     warmSource.indexOf("sessionHookMountedRef.current = true;")
       < warmSource.indexOf("maintainEventsConnected(sid);"),
   );
+  const mountStart = source.indexOf("// Load session on mount");
+  assert.ok(mountStart >= 0, "expected mount effect comment");
   const mountSource = source.slice(
-    source.indexOf("  useEffect(() => {\n    sessionHookMountedRef.current = true;"),
+    mountStart,
     source.indexOf("  const branchSwitchLocked = agentRunning || bashRunning || isCompacting;"),
   );
-  assert.match(mountSource, /return \(\) => \{\s*sessionHookMountedRef\.current = false;/);
+  assert.match(mountSource, /sessionHookMountedRef\.current = true;/);
+  assert.match(mountSource, /return \(\) => \{\s*(?:mountRead\.abort\(\);\s*)?sessionHookMountedRef\.current = false;/);
   assert.match(mountSource, /closeEvents\(\);\s*\};\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[\]\);/);
 });
 
@@ -827,7 +873,16 @@ test("reconnects active shell output to its streaming tool call", () => {
     assert.equal(map.get("other"), state.activeToolResults.get("other"));
   }
   assert.match(chatWindowSource, /const displayMessages =[\s\S]*?\[\.\.\.messages, streamState\.streamingMessage\]/);
-  assert.match(chatWindowSource, /message=\{msg\}\s*isStreaming=\{isStreaming\}\s*toolResults=\{toolResultsMap\}/);
+  const messageView = findNode(chatFile, (node) => ts.isJsxSelfClosingElement(node)
+    && node.tagName.getText(chatFile) === "MessageView"
+    && node.attributes.properties.some((prop) => ts.isJsxAttribute(prop) && prop.name.text === "message" && prop.initializer?.getText(chatFile) === "{msg}"));
+  const messageViewAttrs = new Map(
+    messageView.attributes.properties
+      .filter((prop) => ts.isJsxAttribute(prop))
+      .map((prop) => [prop.name.text, prop.initializer?.getText(chatFile)]),
+  );
+  assert.equal(messageViewAttrs.get("isStreaming"), "{isStreaming}");
+  assert.equal(messageViewAttrs.get("toolResults"), "{toolResultsMap}");
   assert.doesNotMatch(chatWindowSource, /<MessageView message=\{streamState\.streamingMessage as AgentMessage\}/);
 });
 
@@ -1206,7 +1261,7 @@ test("loadSession suppresses AbortError from polluting UI error and conducts bou
   assert.deepEqual(evaluate(historyFetch.arguments[1], hookFile, { deadline: { signal }, readDiagnostic }), { cache: "no-store", headers: readDiagnostic.headers, signal });
   assert.match(loadSessionSource, /const deadline = createSessionLoadDeadline\(options\?\.signal\)/);
   assert.match(loadSessionSource, /const stateDeadline = createSessionLoadDeadline\(options\?\.signal\)/);
-  assert.match(loadSessionSource, /const stateRes = await stateDeadline\.waitFor\(fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\/state`, \{ signal: stateDeadline\.signal \}\)\);/);
+  assert.match(loadSessionSource, /const stateRes = await stateDeadline\.waitFor\(fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\/state`, \{ signal: stateDeadline\.signal(?:,\s*cache: "no-store",\s*headers: NATIVE_STATE_HEADERS)? \}\)\);/);
   assert.match(loadSessionSource, /deadline\.dispose\(\)/);
   assert.match(loadSessionSource, /stateDeadline\.dispose\(\)/);
 
@@ -1316,23 +1371,43 @@ test("cancelled local history restoration releases its page guard after the rend
 
 
 test("receipt recovery clock survives changing UI callbacks without losing their latest owner", async () => {
-  const effect = findNode(hookFile,node=>ts.isCallExpression(node) && node.expression.getText(hookFile)==="useEffect"
-    && node.arguments[0]?.getText(hookFile).includes("const pending = unconfirmedSubmissions"));
-  const row={requestId:"r",sessionId:"s",status:"uncertain"};
-  const scope={unconfirmedSubmissions:[row],isPromptSubmissionDispatching:()=>false,confirmPendingSubmission:async()=>{},document:{visibilityState:"visible",addEventListener(){},removeEventListener(){}},window:{addEventListener(){},removeEventListener(){}},setInterval(fn,ms){assert.equal(ms,8000);scope.tick=fn;return 1;},clearInterval(){},};
-  let owner=0,reads=[];scope.confirmPendingSubmission=async()=>{reads.push(owner);};
+  const effect = findNode(hookFile, node => ts.isCallExpression(node) && node.expression.getText(hookFile) === "useEffect"
+    && node.arguments[0]?.getText(hookFile).includes("confirmUncertainSubmission(row)"));
+  const row = { requestId: "r", sessionId: "s", status: "uncertain", createdAt: 1 };
+  const scope = {
+    currentPromptSessionId: "s",
+    pendingCheckSignature: "r:uncertain",
+    getPendingPromptSubmissions: () => [row],
+    persistedDeliveriesRef: ref(new Map()),
+    sameRetainedOriginal: () => false,
+    deliveryObservationKey: (sessionId, requestId) => `${sessionId}:${requestId}`,
+    isPromptSubmissionDispatching: () => false,
+    confirmPendingSubmission: async () => {},
+    document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    setInterval(fn, ms) { assert.equal(ms, 8000); scope.tick = fn; return 1; },
+    clearInterval() {},
+  };
+  let owner = 0, reads = [];
+  scope.confirmPendingSubmission = async () => { reads.push(owner); };
   // Model React's event function: stable scheduling, current callback on dispatch.
-  scope.confirmUncertainSubmission=async row=>scope.confirmPendingSubmission(row);
-  const dependencies=()=>evaluate(effect.arguments[1],hookFile,scope);
-  const first=dependencies();
-  const cleanup=evaluate(effect.arguments[0],hookFile,scope)();
-  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(reads,[0]);
-  for(owner=1;owner<=30;owner++){
-    scope.confirmPendingSubmission=async()=>{reads.push(owner);};
-    assert.deepEqual(dependencies(),first,"ordinary UI callback changes must not restart immediate recovery");
+  scope.confirmUncertainSubmission = async (item) => scope.confirmPendingSubmission(item);
+  const dependencies = () => evaluate(effect.arguments[1], hookFile, scope);
+  const first = dependencies();
+  const cleanup = evaluate(effect.arguments[0], hookFile, scope)();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [0]);
+  for (owner = 1; owner <= 30; owner++) {
+    scope.confirmPendingSubmission = async () => { reads.push(owner); };
+    assert.deepEqual(dependencies(), first, "ordinary UI callback changes must not restart immediate recovery");
   }
-  scope.tick();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(reads,[0,31]);
-  cleanup();scope.tick();await new Promise(resolve=>setImmediate(resolve));assert.equal(reads.length,2);
+  scope.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [0, 31]);
+  cleanup();
+  scope.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 2);
 });
 
 

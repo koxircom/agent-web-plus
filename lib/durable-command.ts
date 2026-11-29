@@ -1,0 +1,965 @@
+import type {
+  ConsumeContinuationResult,
+  DurableRunRecord,
+  DurableSessionStatus,
+} from "./durable-run-journal.ts";
+import type {
+  AbortDurableTaskInput,
+  AbortDurableTaskResult,
+  DurableCapabilitiesCounts,
+  DurableCapabilitiesResponse,
+  DurableSeedEntry,
+  DurableWorkerTaskGraph,
+  PublicDurableWorkerStatus,
+  ReloadDurableCapabilitiesOptions,
+  ReloadDurableCapabilitiesResult,
+  ResumeDurableWorkerResult,
+  SubmitDurableTaskInput,
+  SubmitDurableTaskResult,
+} from "./durable-worker-client.ts";
+
+/**
+ * `/durable` slash command parser, execution option builder, and unified
+ * command dispatcher (v1.8.0: routes preferentially to the out-of-process
+ * `@earendil-works/pi-durable` Sidecar Worker with graceful `journal-rpc`
+ * fallback).
+ *
+ * Designed as an isomorphic, zero-FS-import module so both server RPC handlers
+ * and client composer helpers can share the exact same contract.
+ */
+
+export const DURABLE_COMMAND_NAME = "durable" as const;
+export const DEFAULT_DURABLE_MAX_RESTARTS = 3;
+export const DEFAULT_DURABLE_WINDOW_MS = 5 * 60 * 1_000;
+
+export type DurableBackendKind = "journal-rpc" | "pi-durable-worker";
+export type DurableStorageKind = "json-journal" | "sqlite-node" | "jsonl-node";
+
+export interface DurableCheckpointPolicy {
+  enabled: boolean;
+  trigger: "turn_end" | "tool_boundary" | "manual";
+}
+
+export interface DurableAutoResumePolicy {
+  enabled: boolean;
+  maxRestartsInWindow: number;
+  windowMs: number;
+  /** Blind replay of side-effecting tools is unconditionally prohibited. */
+  forbidUnsafeToolReplay: true;
+}
+
+export interface DurableWorkerReservation {
+  backend: DurableBackendKind;
+  storage: DurableStorageKind;
+  requestId?: string;
+  readOnlyProjection: boolean;
+  workerEndpoint?: string;
+}
+
+export interface DurableExecutionOptions {
+  mode: "durable";
+  checkpoint: DurableCheckpointPolicy;
+  journalEnabled: boolean;
+  autoResume: DurableAutoResumePolicy;
+  worker: DurableWorkerReservation;
+}
+
+export interface DurableExecutionOverrides {
+  checkpointEnabled?: boolean;
+  checkpointTrigger?: DurableCheckpointPolicy["trigger"];
+  journalEnabled?: boolean;
+  autoResumeEnabled?: boolean;
+  maxRestartsInWindow?: number;
+  windowMs?: number;
+  backend?: DurableBackendKind;
+  storage?: DurableStorageKind;
+  requestId?: string;
+  readOnlyProjection?: boolean;
+  workerEndpoint?: string;
+}
+
+export type ParsedDurableCommand =
+  | {
+      kind: "run";
+      raw: string;
+      task: string;
+      options: DurableExecutionOptions;
+    }
+  | {
+      kind: "status";
+      raw: string;
+      verbose: boolean;
+    }
+  | {
+      kind: "resume";
+      raw: string;
+      note?: string;
+    }
+  | {
+      kind: "cancel";
+      raw: string;
+      dismiss: boolean;
+      reason?: string;
+    }
+  | {
+      kind: "reload";
+      raw: string;
+    }
+  | {
+      kind: "help";
+      raw: string;
+      error?: string;
+    };
+
+export interface DurableCommandAdapter {
+  getStatus(sessionId: string): DurableSessionStatus;
+  resume(sessionId: string, options?: { note?: string }): ConsumeContinuationResult;
+  cancel(sessionId: string, options?: { dismiss?: boolean; reason?: string }): DurableRunRecord | null;
+}
+
+export interface DurableRunJournalLike {
+  inspectSession(sessionId: string): DurableSessionStatus;
+  consumeContinuation(sessionId: string, options?: { manual?: boolean; note?: string }): ConsumeContinuationResult;
+  cancelRun(sessionId: string, options?: { reason?: string }): DurableRunRecord | null;
+  dismissInterruptedRun(sessionId: string, options?: { reason?: string }): DurableRunRecord | null;
+}
+
+export interface DurableSidecarStatusSnapshot {
+  worker: PublicDurableWorkerStatus;
+  taskGraph?: Pick<DurableWorkerTaskGraph, "scheduling" | "activeRuns" | "resumedCount" | "tasks">;
+  capabilities?: DurableCapabilitiesResponse | null;
+}
+
+export interface DurableSidecarSubmissionReceipt {
+  backend: "pi-durable-worker";
+  deduplicated: boolean;
+  requestId: string;
+  conversationId: number;
+  submissionId: number;
+  taskId: number | null;
+  status: string;
+  baselineEntryId?: number;
+}
+
+export interface DurableSidecarCommandBridge {
+  getStatus(): Promise<PublicDurableWorkerStatus>;
+  getTaskGraph(sessionId?: string): Promise<DurableWorkerTaskGraph>;
+  submit(input: SubmitDurableTaskInput): Promise<SubmitDurableTaskResult>;
+  abort(input: AbortDurableTaskInput): Promise<AbortDurableTaskResult>;
+  resume(): Promise<ResumeDurableWorkerResult>;
+  getCapabilities?(cwd?: string): Promise<DurableCapabilitiesResponse | null>;
+  reloadCapabilities?(options?: ReloadDurableCapabilitiesOptions): Promise<ReloadDurableCapabilitiesResult>;
+}
+
+/**
+ * Bridges a `DurableRunJournal` instance into the `DurableCommandAdapter`
+ * interface used by `executeDurableSlashCommand()`.
+ */
+export function createJournalCommandAdapter(journal: DurableRunJournalLike): DurableCommandAdapter {
+  return {
+    getStatus(sessionId) {
+      return journal.inspectSession(sessionId);
+    },
+    resume(sessionId, options) {
+      return journal.consumeContinuation(sessionId, {
+        manual: true,
+        ...(options?.note ? { note: options.note } : {}),
+      });
+    },
+    cancel(sessionId, options) {
+      if (options?.dismiss) {
+        return journal.dismissInterruptedRun(sessionId, { reason: options.reason });
+      }
+      return journal.cancelRun(sessionId, { reason: options?.reason });
+    },
+  };
+}
+
+export type DurableCommandDispatchResult =
+  | { handled: false }
+  | {
+      handled: true;
+      action: "start_durable_run";
+      task: string;
+      promptMessage: string;
+      options: DurableExecutionOptions;
+      notice: string;
+      effectiveBackend?: DurableBackendKind;
+      fallbackUsed?: boolean;
+      fallbackReason?: string;
+      sidecarSubmission?: DurableSidecarSubmissionReceipt;
+    }
+  | {
+      handled: true;
+      action: "dispatch_resume";
+      continuePrompt: string;
+      continuationId: string;
+      restartChainCount: number;
+      record: DurableRunRecord;
+      options: DurableExecutionOptions;
+      notice: string;
+      sidecarResumed?: boolean;
+    }
+  | {
+      handled: true;
+      action: "respond";
+      subcommand: "status" | "resume" | "cancel" | "reload" | "help";
+      ok: boolean;
+      text: string;
+      status?: DurableSessionStatus;
+      sidecar?: DurableSidecarStatusSnapshot;
+      capabilities?: DurableCapabilitiesResponse | ReloadDurableCapabilitiesResult | null;
+      cancelledRecord?: DurableRunRecord | null;
+      workerAborted?: boolean;
+    };
+
+function parseEnvBackend(env: Record<string, string | undefined>): DurableBackendKind {
+  const raw = env.PI_WEB_DURABLE_BACKEND?.trim().toLowerCase();
+  if (raw === "journal-rpc" || raw === "journal" || raw === "disabled" || raw === "off") {
+    return "journal-rpc";
+  }
+  return "pi-durable-worker";
+}
+
+function parseEnvStorage(
+  env: Record<string, string | undefined>,
+  backend: DurableBackendKind,
+): DurableStorageKind {
+  const raw = env.PI_WEB_DURABLE_STORAGE?.trim().toLowerCase();
+  if (raw === "sqlite-node" || raw === "sqlite") return "sqlite-node";
+  if (raw === "jsonl-node" || raw === "jsonl") return "jsonl-node";
+  if (raw === "json-journal" || raw === "json") return "json-journal";
+  return backend === "pi-durable-worker" ? "sqlite-node" : "json-journal";
+}
+
+/**
+ * Resolves unified execution options for `/durable` runs.
+ * Defaults to v1.8.0's independent `pi-durable-worker` Sidecar (SQLite WAL),
+ * honoring `PI_WEB_DURABLE_BACKEND=journal-rpc` or `--backend=journal-rpc` to
+ * fall back to the v1.7.5 atomic journal track.
+ */
+export function resolveDurableExecutionOptions(
+  overrides: DurableExecutionOverrides = {},
+  env: Record<string, string | undefined> = typeof process !== "undefined" ? process.env : {},
+): DurableExecutionOptions {
+  const backend = overrides.backend ?? parseEnvBackend(env);
+  const storage = overrides.storage ?? parseEnvStorage(env, backend);
+  const workerEndpoint = overrides.workerEndpoint ?? (env.PI_WEB_DURABLE_WORKER_ENDPOINT?.trim() || undefined);
+  const maxRestartsInWindow = Math.max(
+    1,
+    Math.min(10, Math.floor(overrides.maxRestartsInWindow ?? DEFAULT_DURABLE_MAX_RESTARTS)),
+  );
+  const windowMs = Math.max(10_000, Math.floor(overrides.windowMs ?? DEFAULT_DURABLE_WINDOW_MS));
+
+  return {
+    mode: "durable",
+    checkpoint: {
+      enabled: overrides.checkpointEnabled ?? true,
+      trigger: overrides.checkpointTrigger ?? "turn_end",
+    },
+    journalEnabled: overrides.journalEnabled ?? true,
+    autoResume: {
+      enabled: overrides.autoResumeEnabled ?? true,
+      maxRestartsInWindow,
+      windowMs,
+      forbidUnsafeToolReplay: true,
+    },
+    worker: {
+      backend,
+      storage,
+      ...(overrides.requestId ? { requestId: overrides.requestId } : {}),
+      readOnlyProjection: overrides.readOnlyProjection ?? false,
+      ...(workerEndpoint ? { workerEndpoint } : {}),
+    },
+  };
+}
+
+export function isDurableCommandText(message: string): boolean {
+  const trimmed = message.trimStart();
+  if (!trimmed.startsWith(`/${DURABLE_COMMAND_NAME}`)) return false;
+  const next = trimmed[DURABLE_COMMAND_NAME.length + 1];
+  return next === undefined || /\s/.test(next);
+}
+
+interface ParsedOptionPrefix {
+  overrides: DurableExecutionOverrides;
+  rest: string;
+  error?: string;
+}
+
+function parseLeadingOptions(input: string): ParsedOptionPrefix {
+  const overrides: DurableExecutionOverrides = {};
+  let cursor = input.trimStart();
+
+  while (cursor.startsWith("--")) {
+    const match = /^(--[^\s]*)(?:\s+|$)/.exec(cursor);
+    if (!match) break;
+    const token = match[1];
+    const remaining = cursor.slice(match[0].length);
+
+    if (token === "--") {
+      cursor = remaining;
+      break;
+    }
+    if (token === "--no-checkpoint") {
+      overrides.checkpointEnabled = false;
+      cursor = remaining;
+      continue;
+    }
+    if (token === "--no-auto-resume") {
+      overrides.autoResumeEnabled = false;
+      cursor = remaining;
+      continue;
+    }
+    if (token.startsWith("--backend=")) {
+      const value = token.slice("--backend=".length).toLowerCase();
+      if (value === "journal-rpc" || value === "pi-durable-worker") {
+        overrides.backend = value;
+        cursor = remaining;
+        continue;
+      }
+      return { overrides, rest: remaining, error: `不支持的 durable 后端：${value}` };
+    }
+    if (token.startsWith("--storage=")) {
+      const value = token.slice("--storage=".length).toLowerCase();
+      if (value === "json-journal" || value === "sqlite-node" || value === "jsonl-node") {
+        overrides.storage = value;
+        cursor = remaining;
+        continue;
+      }
+      return { overrides, rest: remaining, error: `不支持的存储引擎：${value}` };
+    }
+    if (token.startsWith("--max-restarts=")) {
+      const parsed = Number.parseInt(token.slice("--max-restarts=".length), 10);
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 10) {
+        overrides.maxRestartsInWindow = parsed;
+        cursor = remaining;
+        continue;
+      }
+      return { overrides, rest: remaining, error: "--max-restarts 需为 1-10 的整数" };
+    }
+    // Unknown `--flag`: treat it as part of the user's task text.
+    break;
+  }
+
+  return { overrides, rest: cursor.trim() };
+}
+
+/**
+ * Parses `/durable <任务>`, `/durable status`, `/durable resume`, `/durable cancel`,
+ * `/durable dismiss`, and `/durable help`. Returns `null` for non-`/durable` text.
+ */
+export function parseDurableCommand(
+  message: string,
+  env?: Record<string, string | undefined>,
+): ParsedDurableCommand | null {
+  if (!isDurableCommandText(message)) return null;
+  const trimmed = message.trim();
+  const body = trimmed.slice(DURABLE_COMMAND_NAME.length + 1).trim();
+
+  if (!body) {
+    return { kind: "help", raw: message };
+  }
+
+  if (body === "help" || body === "--help" || body === "-h") {
+    return { kind: "help", raw: message };
+  }
+
+  if (body === "status" || body === "status --verbose" || body === "status -v") {
+    return {
+      kind: "status",
+      raw: message,
+      verbose: body !== "status",
+    };
+  }
+
+  if (body === "reload") {
+    return {
+      kind: "reload",
+      raw: message,
+    };
+  }
+
+  if (body === "resume" || /^resume\s+/.test(body)) {
+    const note = body.slice("resume".length).trim();
+    return {
+      kind: "resume",
+      raw: message,
+      ...(note ? { note } : {}),
+    };
+  }
+
+  if (body === "cancel" || /^cancel\s+/.test(body)) {
+    const tail = body.slice("cancel".length).trim();
+    const dismiss = tail === "--dismiss" || tail.startsWith("--dismiss ");
+    const reason = dismiss ? tail.slice("--dismiss".length).trim() : tail;
+    return {
+      kind: "cancel",
+      raw: message,
+      dismiss,
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  if (body === "dismiss" || /^dismiss\s+/.test(body)) {
+    const reason = body.slice("dismiss".length).trim();
+    return {
+      kind: "cancel",
+      raw: message,
+      dismiss: true,
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  const parsedOptions = parseLeadingOptions(body);
+  if (parsedOptions.error) {
+    return {
+      kind: "help",
+      raw: message,
+      error: parsedOptions.error,
+    };
+  }
+  if (!parsedOptions.rest) {
+    return {
+      kind: "help",
+      raw: message,
+      error: "请提供需要持久化执行的任务内容，例如：/durable 检查并修复全部单元测试",
+    };
+  }
+
+  return {
+    kind: "run",
+    raw: message,
+    task: parsedOptions.rest,
+    options: resolveDurableExecutionOptions(parsedOptions.overrides, env),
+  };
+}
+
+export function formatDurableHelpText(error?: string): string {
+  const lines: string[] = [];
+  if (error) {
+    lines.push(`参数错误：${error}`, "");
+  }
+  lines.push(
+    "持久化长任务命令 `/durable` 用法：",
+    "- `/durable <任务>`：优先路由至独立 Pi Durable Sidecar（SQLite WAL 持久化，不可用或配置 `PI_WEB_DURABLE_BACKEND=journal-rpc` 时自动回退至原子日志轨道）",
+    "- `/durable status [--verbose]`：同时汇报 Sidecar 存活状态、能力对齐摘要、SQLite 任务图与 Journal 中断/熔断记录",
+    "- `/durable reload`：热重载独立 Sidecar 的 MCP 配置并刷新规则文档与技能统计",
+    "- `/durable resume [补充说明]`：手动续跑最近一次中断任务（附带防副作用重复执行指令）",
+    "- `/durable cancel [--dismiss] [原因]`：取消或忽略中断任务，同时中止 Sidecar 活跃任务并阻止自动续跑",
+    "- 可选前置参数：`--no-checkpoint`、`--no-auto-resume`、`--max-restarts=<1-10>`、`--backend=pi-durable-worker|journal-rpc`",
+  );
+  return lines.join("\n");
+}
+
+function formatTransportLabel(transport: PublicDurableWorkerStatus["transport"]): string {
+  if (transport === "unix-socket") return "Unix Domain Socket";
+  if (transport === "loopback-http") return "本机回环 HTTP";
+  if (transport === "tcp-http") return "容器内网 HTTP";
+  return "未连接";
+}
+
+export function resolveCapabilitiesCounts(
+  capabilities?: DurableCapabilitiesResponse | ReloadDurableCapabilitiesResult | null,
+  worker?: PublicDurableWorkerStatus,
+): DurableCapabilitiesCounts | null {
+  if (capabilities?.capabilities) {
+    return capabilities.capabilities;
+  }
+  if (capabilities && ("contextFiles" in capabilities || "skills" in capabilities || "mcp" in capabilities)) {
+    const contextFilesCount = Array.isArray(capabilities.contextFiles) ? capabilities.contextFiles.length : 0;
+    const skillCount = Array.isArray(capabilities.skills) ? capabilities.skills.length : 0;
+    const mcpServersCount = typeof capabilities.mcp?.connectedServerCount === "number"
+      ? capabilities.mcp.connectedServerCount
+      : (typeof capabilities.mcp?.serverCount === "number" ? capabilities.mcp.serverCount : 0);
+    const mcpToolCount = typeof capabilities.mcp?.toolCount === "number" ? capabilities.mcp.toolCount : 0;
+    const ext = "extensions" in capabilities ? capabilities.extensions : undefined;
+    const extensionCount = typeof ext?.extensionCount === "number" ? ext.extensionCount : undefined;
+    const extensionToolCount = typeof ext?.toolCount === "number" ? ext.toolCount : undefined;
+    const mcpDeferred = typeof capabilities.mcp?.deferredToolCount === "number" ? capabilities.mcp.deferredToolCount : 0;
+    const extDeferred = typeof ext?.deferredToolCount === "number" ? ext.deferredToolCount : 0;
+    const hasDeferredMeta = typeof capabilities.mcp?.deferredToolCount === "number" || typeof ext?.deferredToolCount === "number";
+    const deferredSum = mcpDeferred + extDeferred;
+    const deferredToolCount = hasDeferredMeta ? deferredSum : undefined;
+    const toolSearchEnabled = hasDeferredMeta ? deferredSum > 0 : undefined;
+    return {
+      contextFilesCount,
+      skillCount,
+      mcpServersCount,
+      mcpToolCount,
+      ...(typeof extensionCount === "number" ? { extensionCount } : {}),
+      ...(typeof extensionToolCount === "number" ? { extensionToolCount } : {}),
+      ...(typeof deferredToolCount === "number" ? { deferredToolCount } : {}),
+      ...(typeof toolSearchEnabled === "boolean" ? { toolSearchEnabled } : {}),
+    };
+  }
+  if (worker?.capabilities) {
+    return worker.capabilities;
+  }
+  return null;
+}
+
+export function formatDurableCapabilitiesSummary(
+  counts: DurableCapabilitiesCounts | null | undefined,
+): string {
+  const c = counts ?? { contextFilesCount: 0, skillCount: 0, mcpServersCount: 0, mcpToolCount: 0 };
+  const base = `能力对齐：规则文档 ${c.contextFilesCount} 份 · 技能 ${c.skillCount} 个 · MCP 工具 ${c.mcpToolCount} 个`;
+  const parts = [base];
+  if (typeof c.extensionCount === "number" || typeof c.extensionToolCount === "number") {
+    parts.push(`扩展 ${c.extensionCount ?? 0} 个 (${c.extensionToolCount ?? 0} 工具)`);
+  }
+  if (typeof c.deferredToolCount === "number") {
+    parts.push(`按需延迟 ${c.deferredToolCount} 个${c.toolSearchEnabled ? " (tool_search 已启用)" : ""}`);
+  }
+  return parts.join(" · ");
+}
+
+export function formatDurableStatusText(
+  status: DurableSessionStatus,
+  verbose = false,
+  sidecar?: DurableSidecarStatusSnapshot,
+): string {
+  const lines: string[] = [
+    `持久化长任务状态（会话 ${status.sessionId}）：`,
+  ];
+
+  if (sidecar) {
+    const w = sidecar.worker;
+    if (!w.enabled) {
+      lines.push("- Sidecar 后端：已回退至 journal-rpc 轨道（已禁用独立 Sidecar）");
+    } else if (w.running && w.healthy) {
+      const modePart = w.external ? "，模式=独立侧车容器 (External)" : "";
+      lines.push(
+        `- Sidecar 后端：运行中（PID=${w.pid ?? "未知"}，存储=${w.storage}，通道=${formatTransportLabel(w.transport)}${modePart}，活跃任务=${w.activeRuns}，重启恢复=${w.resumedCount}）`,
+      );
+    } else {
+      lines.push(
+        `- Sidecar 后端：未运行（${w.reason ?? "按需自动拉起"}）`,
+      );
+    }
+
+    const capCounts = resolveCapabilitiesCounts(sidecar.capabilities, w);
+    if (w.running && w.healthy && capCounts) {
+      lines.push(`- ${formatDurableCapabilitiesSummary(capCounts)}`);
+      if (verbose && sidecar.capabilities) {
+        const ctxNames = (sidecar.capabilities.contextFiles ?? []).map((f) => f.name);
+        if (ctxNames.length > 0) {
+          lines.push(`  • 规则文档：${ctxNames.join("、")}`);
+        }
+        const skillNames = (sidecar.capabilities.skills ?? []).map((s) => s.name);
+        if (skillNames.length > 0) {
+          lines.push(`  • 已加载技能：${skillNames.join("、")}`);
+        }
+        const servers = sidecar.capabilities.mcp?.servers ?? [];
+        if (servers.length > 0) {
+          const serverDesc = servers.map((s) => {
+            const defNote = typeof s.deferredToolCount === "number" && s.deferredToolCount > 0 ? `, 延迟${s.deferredToolCount}` : "";
+            return `${s.name}(${s.status}, ${s.toolCount}工具${defNote})`;
+          }).join("，");
+          lines.push(`  • MCP 服务：${serverDesc}`);
+        }
+        const exts = sidecar.capabilities.extensions?.extensions ?? [];
+        if (exts.length > 0) {
+          const extDesc = exts.map((e) => `${e.name}(${e.status}, ${e.toolCount}工具)`).join("，");
+          lines.push(`  • 桥接扩展：${extDesc}`);
+        }
+      }
+    }
+
+    const sessionTasks = sidecar.taskGraph?.tasks ?? [];
+    if (sessionTasks.length > 0) {
+      lines.push(`- SQLite 任务图（当前会话活跃任务 ${sessionTasks.length} 项）：`);
+      for (const task of sessionTasks.slice(0, verbose ? 20 : 5)) {
+        const phasePart = task.phase ? `/${task.phase}` : "";
+        const abortPart = task.abortRequested ? "，正在中止" : "";
+        const blockedPart = task.blocked ? `，阻塞=${task.blocked}` : "";
+        lines.push(`  • task#${task.id} [${task.kind}] 状态=${task.status}${phasePart}${abortPart}${blockedPart}`);
+      }
+    } else if (w.running && w.healthy) {
+      lines.push("- SQLite 任务图：当前会话无挂起任务。");
+    }
+  }
+
+  lines.push(
+    `- 5 分钟窗口自动续跑计数：${status.recentContinuationCount}/${status.maxRestartChain}${status.circuitOpen ? "（已熔断）" : ""}`,
+  );
+
+  if (status.activeRun) {
+    lines.push(
+      `- 运行中任务：runId=${status.activeRun.runId}（模式=${status.activeRun.mode}，进行中工具=${status.activeRun.inFlightTools.length}）`,
+    );
+  }
+
+  if (status.interrupted) {
+    const item = status.interrupted;
+    lines.push(
+      `- 检测到中断任务：runId=${item.record.runId}（模式=${item.record.mode}，建议动作=${item.action}）`,
+      `- 状态说明：${item.reason}`,
+    );
+    if (item.safety.unsafeInFlightTools.length > 0) {
+      const names = item.safety.unsafeInFlightTools.map((tool) => tool.toolName).join(", ");
+      lines.push(`- 中断时未结算副作用工具（禁止盲目重放）：${names}`);
+    }
+    if (verbose && item.record.promptSummary) {
+      lines.push(`- 任务摘要：${item.record.promptSummary}`);
+    }
+  } else if (!status.activeRun) {
+    if (status.latestRun) {
+      lines.push(
+        `- 最近记录：runId=${status.latestRun.runId}（状态=${status.latestRun.status}，模式=${status.latestRun.mode}）`,
+      );
+    } else {
+      lines.push("- 当前无持久化长任务记录。");
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Unified synchronous server-side entry for `/durable` slash commands.
+ * Non-`/durable` messages return `{ handled: false }` without touching storage.
+ */
+export function executeDurableSlashCommand(
+  sessionId: string,
+  message: string,
+  adapter: DurableCommandAdapter,
+  options: {
+    requestId?: string;
+    env?: Record<string, string | undefined>;
+    sidecar?: DurableSidecarStatusSnapshot;
+  } = {},
+): DurableCommandDispatchResult {
+  const parsed = parseDurableCommand(message, options.env);
+  if (!parsed) return { handled: false };
+
+  switch (parsed.kind) {
+    case "help":
+      return {
+        handled: true,
+        action: "respond",
+        subcommand: "help",
+        ok: !parsed.error,
+        text: formatDurableHelpText(parsed.error),
+      };
+
+    case "status": {
+      const status = adapter.getStatus(sessionId);
+      return {
+        handled: true,
+        action: "respond",
+        subcommand: "status",
+        ok: true,
+        text: formatDurableStatusText(status, parsed.verbose, options.sidecar),
+        status,
+        ...(options.sidecar ? { sidecar: options.sidecar } : {}),
+      };
+    }
+
+    case "reload":
+      return {
+        handled: true,
+        action: "respond",
+        subcommand: "reload",
+        ok: false,
+        text: "当前仅独立 Sidecar 后端支持 `/durable reload` 热重载。",
+      };
+
+    case "cancel": {
+      const record = adapter.cancel(sessionId, {
+        dismiss: parsed.dismiss,
+        reason: parsed.reason,
+      });
+      if (!record) {
+        return {
+          handled: true,
+          action: "respond",
+          subcommand: "cancel",
+          ok: false,
+          text: "当前会话没有活跃或待恢复的持久化长任务可取消。",
+          cancelledRecord: null,
+        };
+      }
+      const verb = parsed.dismiss ? "已忽略" : "已取消";
+      return {
+        handled: true,
+        action: "respond",
+        subcommand: "cancel",
+        ok: true,
+        text: `${verb}持久化任务 ${record.runId}，后续重启不再自动续跑。`,
+        cancelledRecord: record,
+      };
+    }
+
+    case "resume": {
+      const resumed = adapter.resume(sessionId, { note: parsed.note });
+      if (!resumed.ok) {
+        return {
+          handled: true,
+          action: "respond",
+          subcommand: "resume",
+          ok: false,
+          text: `无法续跑：${resumed.reason}`,
+        };
+      }
+      const resolvedOptions = resolveDurableExecutionOptions(
+        { requestId: options.requestId ?? resumed.continuationId },
+        options.env,
+      );
+      return {
+        handled: true,
+        action: "dispatch_resume",
+        continuePrompt: resumed.continuePrompt,
+        continuationId: resumed.continuationId,
+        restartChainCount: resumed.restartChainCount,
+        record: resumed.record,
+        options: resolvedOptions,
+        notice: `正在续跑中断任务 ${resumed.record.runId}（已附带防重复执行指令，不会盲目重放副作用工具）。`,
+      };
+    }
+
+    case "run": {
+      const resolvedOptions: DurableExecutionOptions = {
+        ...parsed.options,
+        worker: {
+          ...parsed.options.worker,
+          ...(options.requestId ? { requestId: options.requestId } : {}),
+        },
+      };
+      const checkpointLabel = resolvedOptions.checkpoint.enabled ? "已开启自动 Checkpoint" : "已关闭自动 Checkpoint";
+      const resumeLabel = resolvedOptions.autoResume.enabled
+        ? `自动续跑上限 ${resolvedOptions.autoResume.maxRestartsInWindow} 次/5分钟`
+        : "已关闭自动续跑";
+      return {
+        handled: true,
+        action: "start_durable_run",
+        task: parsed.task,
+        promptMessage: parsed.task,
+        options: resolvedOptions,
+        effectiveBackend: resolvedOptions.worker.backend,
+        notice: `已进入持久化长任务模式（后端=${resolvedOptions.worker.backend}，${checkpointLabel}，${resumeLabel}）。`,
+      };
+    }
+  }
+}
+
+/**
+ * Enriches a synchronous `DurableCommandDispatchResult` with live Sidecar IPC
+ * routing (`pi-durable-worker` first, graceful fallback to `journal-rpc`).
+ */
+export async function enrichDurableDispatchWithSidecar(
+  sessionId: string,
+  dispatch: DurableCommandDispatchResult,
+  sidecar: DurableSidecarCommandBridge | null | undefined,
+  options: {
+    cwd?: string;
+    verbose?: boolean;
+    whenBusy?: "steer" | "followUp" | "reject";
+    model?: { provider: string; modelId: string };
+    thinkingLevel?: string;
+    instructions?: string;
+    seedEntries?: DurableSeedEntry[];
+    seedWatermarkId?: string;
+  } = {},
+): Promise<DurableCommandDispatchResult> {
+  if (!dispatch.handled || !sidecar) return dispatch;
+
+  if (dispatch.action === "respond" && dispatch.subcommand === "status" && dispatch.status) {
+    try {
+      const worker = await sidecar.getStatus();
+      const [taskGraph, capabilities] = worker.running && worker.healthy
+        ? await Promise.all([
+            sidecar.getTaskGraph(sessionId),
+            sidecar.getCapabilities ? sidecar.getCapabilities(options.cwd).catch(() => null) : Promise.resolve(null),
+          ])
+        : [undefined, null];
+      const snapshot: DurableSidecarStatusSnapshot = { worker, taskGraph, capabilities };
+      return {
+        ...dispatch,
+        sidecar: snapshot,
+        ...(capabilities ? { capabilities } : {}),
+        text: formatDurableStatusText(dispatch.status, Boolean(options.verbose), snapshot),
+      };
+    } catch {
+      return dispatch;
+    }
+  }
+
+  if (dispatch.action === "respond" && dispatch.subcommand === "reload") {
+    if (!sidecar.reloadCapabilities) {
+      return {
+        ...dispatch,
+        ok: false,
+        text: "当前 Sidecar 客户端未启用能力热重载接口。",
+      };
+    }
+    try {
+      const reloaded = await sidecar.reloadCapabilities({
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+      });
+      if (reloaded.ok) {
+        const counts = resolveCapabilitiesCounts(reloaded);
+        const summary = formatDurableCapabilitiesSummary(counts);
+        return {
+          ...dispatch,
+          ok: true,
+          capabilities: reloaded,
+          text: `已热重载 Sidecar 能力配置（${summary}）。`,
+        };
+      }
+      return {
+        ...dispatch,
+        ok: false,
+        capabilities: reloaded,
+        text: `热重载 Sidecar 能力配置失败：${reloaded.reason ?? "Sidecar 暂不可用"}`,
+      };
+    } catch {
+      return {
+        ...dispatch,
+        ok: false,
+        text: "热重载 Sidecar 能力配置失败：Sidecar 调用异常。",
+      };
+    }
+  }
+
+  if (dispatch.action === "respond" && dispatch.subcommand === "cancel") {
+    try {
+      const abortRes = await sidecar.abort({ sessionId });
+      if (abortRes.aborted) {
+        const text = dispatch.ok
+          ? `${dispatch.text}（已同步中止独立 Sidecar 任务）`
+          : "已中止当前会话在独立 Sidecar 中的活跃持久化任务。";
+        return {
+          ...dispatch,
+          ok: true,
+          workerAborted: true,
+          text,
+        };
+      }
+      return { ...dispatch, workerAborted: false };
+    } catch {
+      return { ...dispatch, workerAborted: false };
+    }
+  }
+
+  if (dispatch.action === "dispatch_resume") {
+    if (dispatch.options.worker.backend === "pi-durable-worker") {
+      try {
+        const wake = await sidecar.resume();
+        if (wake.ok) {
+          return {
+            ...dispatch,
+            sidecarResumed: true,
+            notice: `${dispatch.notice}（已同步唤醒独立 Sidecar 调度器）`,
+          };
+        }
+      } catch {
+        // Sidecar wake failure must not block journal continuation.
+      }
+    }
+    return dispatch;
+  }
+
+  if (dispatch.action === "start_durable_run") {
+    if (dispatch.options.worker.backend !== "pi-durable-worker") {
+      return {
+        ...dispatch,
+        effectiveBackend: "journal-rpc",
+        fallbackUsed: false,
+      };
+    }
+    try {
+      const submitted = await sidecar.submit({
+        sessionId,
+        prompt: dispatch.task,
+        cwd: options.cwd,
+        requestId: dispatch.options.worker.requestId,
+        whenBusy: options.whenBusy ?? "followUp",
+        model: options.model,
+        thinkingLevel: options.thinkingLevel,
+        ...(typeof options.instructions === "string" ? { instructions: options.instructions } : {}),
+        ...(Array.isArray(options.seedEntries) && options.seedEntries.length > 0
+          ? { seedEntries: options.seedEntries }
+          : {}),
+        ...(options.seedWatermarkId ? { seedWatermarkId: options.seedWatermarkId } : {}),
+      });
+      if (submitted.ok) {
+        const dedupSuffix = submitted.deduplicated ? "，幂等命中既有提交" : "";
+        return {
+          ...dispatch,
+          effectiveBackend: "pi-durable-worker",
+          fallbackUsed: false,
+          sidecarSubmission: {
+            backend: "pi-durable-worker",
+            deduplicated: submitted.deduplicated,
+            requestId: submitted.requestId,
+            conversationId: submitted.conversationId,
+            submissionId: submitted.submissionId,
+            taskId: submitted.taskId,
+            status: submitted.status,
+            ...(typeof submitted.baselineEntryId === "number"
+              ? { baselineEntryId: submitted.baselineEntryId }
+              : {}),
+          },
+          notice: `${dispatch.notice} 已同步持久化至独立 Sidecar SQLite WAL（submission=#${submitted.submissionId}${dedupSuffix}）。`,
+        };
+      }
+      return {
+        ...dispatch,
+        effectiveBackend: "journal-rpc",
+        fallbackUsed: true,
+        fallbackReason: submitted.reason,
+        notice: `独立 Sidecar 暂不可用（${submitted.reason}），已自动回退至 journal-rpc 持久化轨道继续执行。`,
+      };
+    } catch {
+      return {
+        ...dispatch,
+        effectiveBackend: "journal-rpc",
+        fallbackUsed: true,
+        fallbackReason: "Sidecar 调用异常",
+        notice: "独立 Sidecar 调用异常，已自动回退至 journal-rpc 持久化轨道继续执行。",
+      };
+    }
+  }
+
+  return dispatch;
+}
+
+/**
+ * Convenience async entry that parses, dispatches against Journal, and enriches
+ * with live Sidecar IPC routing in one call.
+ */
+export async function executeDurableSlashCommandWithSidecar(
+  sessionId: string,
+  message: string,
+  adapter: DurableCommandAdapter,
+  sidecar: DurableSidecarCommandBridge | null | undefined,
+  options: {
+    requestId?: string;
+    cwd?: string;
+    env?: Record<string, string | undefined>;
+    whenBusy?: "steer" | "followUp" | "reject";
+    model?: { provider: string; modelId: string };
+    thinkingLevel?: string;
+    instructions?: string;
+    seedEntries?: DurableSeedEntry[];
+    seedWatermarkId?: string;
+  } = {},
+): Promise<DurableCommandDispatchResult> {
+  const parsed = parseDurableCommand(message, options.env);
+  if (!parsed) return { handled: false };
+  const base = executeDurableSlashCommand(sessionId, message, adapter, {
+    requestId: options.requestId,
+    env: options.env,
+  });
+  return enrichDurableDispatchWithSidecar(sessionId, base, sidecar, {
+    cwd: options.cwd,
+    verbose: parsed.kind === "status" ? parsed.verbose : false,
+    whenBusy: options.whenBusy,
+    model: options.model,
+    thinkingLevel: options.thinkingLevel,
+    instructions: options.instructions,
+    seedEntries: options.seedEntries,
+    seedWatermarkId: options.seedWatermarkId,
+  });
+}

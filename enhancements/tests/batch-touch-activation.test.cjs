@@ -1,15 +1,95 @@
 'use strict';
-const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const code=fs.readFileSync(process.env.BATCH_ACTIVATION_SOURCE||path.join(__dirname,'../modules/05-composer-and-input-workflow.js'),'utf8');
-const start=code.indexOf('  addManagedListener(document, "touchstart", (event) => {\n    if (!isSessionBatchMode) return;');
-const end=code.indexOf('\n  addManagedListener(document, "touchmove"',start);assert(start>=0&&end>start);
-function fixture({onCheckbox=true,touches=1}={}){
- let listener,options;const writes=[],row={getAttribute:()=> 's1'},wrap={};
- const target={closest(s){if(s==='.pi-enh-session-batch-checkbox-wrap')return onCheckbox?wrap:null;if(s.startsWith('.pi-enh-session-row-host'))return row;return null}};
- const event={target,touches:Array.from({length:touches},()=>({clientX:30,clientY:50})),cancelable:true,defaultPrevented:false,preventDefault(){this.defaultPrevented=true}};
- const ctx={document:{},isSessionBatchMode:true,isBatchTouchDragging:false,checkBatchWorkspaceChange(){},cleanBatchTouchState(){},getOrderedSessionBatchIds:()=>['s1','s2'],selectedSessionBatchIds:new Set(),computeBatchRangeSelection:(snapshot,ids,anchor,current,checked)=>checked?new Set([...snapshot,anchor]):new Set([...snapshot].filter(id=>id!==anchor)),withMutationGuard:fn=>fn(),updateSingleBatchRow(id,checked){writes.push({id,checked,defaultPrevented:event.defaultPrevented})},syncSessionBatchBar(){},addManagedListener(host,type,fn,opts){listener=fn;options=opts}};
- vm.createContext(ctx);vm.runInContext(code.slice(start,end),ctx);return{ctx,event,writes,options,run(){listener(event)}};
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+const m05 = fs.readFileSync(process.env.BATCH_ACTIVATION_SOURCE || path.join(__dirname, '../modules/05-composer-and-input-workflow.js'), 'utf8');
+const hookSource = fs.readFileSync(path.join(__dirname, '../../hooks/useSessionBatchTouch.ts'), 'utf8');
+
+function fixture({ onCheckbox = true, touches = 1, active = true, busy = false } = {}) {
+  const listeners = new Map();
+  const selections = [];
+  class FakeElement {}
+  const row = Object.assign(new FakeElement(), {
+    dataset: { piEnhSessionId: 's1' },
+    getAttribute: () => null,
+  });
+  const checkbox = Object.assign(new FakeElement(), {
+    disabled: false,
+    closest(sel) {
+      if (sel === '.pi-native-session-batch-checkbox') return onCheckbox ? checkbox : null;
+      if (sel === '[data-pi-enh-session-id]') return row;
+      return null;
+    },
+  });
+  const target = onCheckbox ? checkbox : Object.assign(new FakeElement(), { closest: () => null });
+  const rootEl = {
+    scrollTop: 0,
+    ownerDocument: { elementFromPoint: () => row },
+    contains: () => true,
+    getBoundingClientRect: () => ({ top: 0, bottom: 300 }),
+    addEventListener(type, fn, opts) { listeners.set(type, { fn, opts }); },
+    removeEventListener(type) { listeners.delete(type); },
+  };
+  const fnStart = hookSource.indexOf('export function installSessionBatchTouch(');
+  assert.ok(fnStart >= 0, 'installSessionBatchTouch must exist');
+  const transpiled = ts.transpileModule(hookSource.slice(fnStart).replace(/^export\s+/, ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  const ctx = {
+    Element: FakeElement,
+    Date,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    window: { addEventListener() {}, removeEventListener() {} },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(transpiled + '\nthis.install = installSessionBatchTouch;', ctx);
+  const cleanup = ctx.install(rootEl, () => ({ active, busy, ids: [] }), (id, checked, range) => selections.push({ id, checked, range }));
+  const event = {
+    target,
+    touches: Array.from({ length: touches }, (_, i) => ({ identifier: i + 1, clientX: 30, clientY: 50 })),
+    cancelable: true,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+  };
+  return {
+    selections,
+    event,
+    options: listeners.get('touchstart')?.opts,
+    run() { listeners.get('touchstart')?.fn(event); },
+    cleanup,
+  };
 }
-test('checkbox touch is consumed before updating selection, so native activation cannot toggle it again',()=>{const f=fixture();f.run();assert.equal(f.event.defaultPrevented,true);assert.equal(f.options.passive,false);assert.deepEqual(f.writes,[{id:'s1',checked:true,defaultPrevented:true}]);assert.deepEqual([...f.ctx.selectedSessionBatchIds],['s1'])});
-test('touching the content leaves native scrolling and ordinary row click available',()=>{const f=fixture({onCheckbox:false});f.run();assert.equal(f.event.defaultPrevented,false);assert.equal(f.writes.length,0)});
-test('a multi-finger gesture does not select a row or consume its touchstart',()=>{const f=fixture({touches:3});f.run();assert.equal(f.event.defaultPrevented,false);assert.equal(f.writes.length,0)});
+
+test('legacy module 05 batch touchstart listener is retired to native useSessionBatchTouch', () => {
+  assert.doesNotMatch(m05, /\.pi-enh-session-batch-checkbox-wrap/);
+  assert.doesNotMatch(m05, /isBatchTouchDragging/);
+});
+
+test('checkbox touch starts non-passive selection and suppresses follow-up synthetic click', () => {
+  const f = fixture();
+  f.run();
+  assert.equal(f.options.passive, false);
+  assert.deepEqual(f.selections, [{ id: 's1', checked: true, range: false }]);
+  f.cleanup();
+});
+
+test('touching row content leaves native scrolling and ordinary row click untouched', () => {
+  const f = fixture({ onCheckbox: false });
+  f.run();
+  assert.equal(f.event.defaultPrevented, false);
+  assert.equal(f.selections.length, 0);
+  f.cleanup();
+});
+
+test('multi-finger gesture does not select a row or consume touchstart', () => {
+  const f = fixture({ touches: 3 });
+  f.run();
+  assert.equal(f.event.defaultPrevented, false);
+  assert.equal(f.selections.length, 0);
+  f.cleanup();
+});

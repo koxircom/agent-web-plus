@@ -2,16 +2,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const vm = require('node:vm');
-const source = fs.readFileSync(require('node:path').join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js'), 'utf8');
-const body = source.slice(source.indexOf('  function syncSessionOdooAddonsLayout()'), source.indexOf('  function syncSessionOdooAddons()'));
-test('empty engine/project result never resurrects bootstrap groups or requests render', () => {
-  let renders = 0, restored = 0;
-  const context = {latestKnownSessionGroups: [], window: {
-    __PI_ENH_EARLY_SESSION_GROUPS__: [{root:{id:'old-pi-session'}}],
-    __PI_ENH_GET_RAW_SESSIONS__: () => [{id:'codex:other-project'}],
-    __PI_ENH_RERENDER_SESSIONS__: () => renders++,
-  }, document:{querySelectorAll:()=>[]}, processSessionGroups:()=>restored++};
-  vm.runInNewContext(body+'\nfor(let i=0;i<20;i++)syncSessionOdooAddonsLayout();', context);
-  assert.equal(renders,0); assert.equal(restored,0);
+const path = require('node:path');
+
+const module02 = fs.readFileSync(path.join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js'), 'utf8');
+const sidebar = fs.readFileSync(path.join(__dirname, '../../components/SessionSidebar.tsx'), 'utf8');
+
+test('legacy syncSessionOdooAddonsLayout is retired and native SessionSidebar owns empty state and Odoo addons', () => {
+  assert.doesNotMatch(module02, /function\s+syncSessionOdooAddonsLayout\s*\(/);
+  assert.doesNotMatch(module02, /function\s+syncSessionOdooAddonsRow\s*\(/);
+  assert.doesNotMatch(module02, /function\s+removeSessionOdooAddonsAll\s*\(/);
+  assert.match(sidebar, /data-pi-native-session-odoo-addons="true"/);
 });

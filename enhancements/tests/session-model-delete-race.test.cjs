@@ -21,7 +21,7 @@ test('worker skips tombstoned sessions while still servicing healthy queued entr
 });
 test('new model metadata requests ignore tombstoned sessions and accept restored sessions',()=>{
  const deleted=new Set(['victim']),requested=[];
- const ctx={isDisposed:false,isPluginEnabled:()=>true,isSessionDeleted:id=>deleted.has(id),sessionModelMetadata:new Map(),enqueueSessionModelMetadata:id=>requested.push(id),Date};
+ const ctx={isDisposed:false,isDraftSessionModelId:id=>typeof id==='string'&&id.startsWith('new:'),isPluginEnabled:()=>true,isSessionDeleted:id=>deleted.has(id),sessionModelMetadata:new Map(),enqueueSessionModelMetadata:id=>requested.push(id),Date};
  vm.createContext(ctx);vm.runInContext(part('  const sessionModelStore =', '  if (typeof window !== "undefined") {')+'\nthis.store=sessionModelStore;',ctx);
  ctx.store.request('victim');deleted.delete('victim');ctx.store.request('victim');assert.deepEqual(requested,['victim']);
 });

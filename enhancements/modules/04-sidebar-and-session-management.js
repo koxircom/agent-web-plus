@@ -186,64 +186,8 @@
   }
 
   function markSessionAsRead(sessionId, explicit = false) {
-    // Legacy callers include navigation/focus, not proof that content was viewed.
-    // Native content-view guard owns automatic reads; manual menu uses toggle.
+    // Native content-view guard owns automatic reads; manual menu uses toggleSessionUnread.
     if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
-    if (!sessionId) return;
-    if (typeof isPluginEnabled === "function" && !isPluginEnabled("session-pin-archive")) return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible" && !explicit) return;
-
-    const watermarks = readSessionReadWatermarks();
-    const wm = watermarks[sessionId];
-    if (wm && wm.manualUnread && !explicit) {
-      return;
-    }
-
-    const wasUnread = Boolean(isSessionUnread(sessionId));
-    const watermarkChanged = Boolean(recordSessionReadWatermark(sessionId));
-    if (typeof markProjectCompletionRead === "function") {
-      markProjectCompletionRead(sessionId);
-    }
-
-    let markReadChanged = false;
-    if (wasUnread) {
-      const ids = readUnreadSessionIds();
-      if (ids.has(sessionId)) {
-        ids.delete(sessionId);
-        writeUnreadSessionIds(ids);
-        markReadChanged = true;
-      }
-      if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-        try {
-          window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, false);
-        } catch (e) {}
-      }
-      if (typeof projectStatusModel !== "undefined" && projectStatusModel.setUnread) {
-        try {
-          projectStatusModel.setUnread(Array.from(ids));
-        } catch (e) {}
-      }
-    }
-
-    const unreadChanged = wasUnread !== Boolean(isSessionUnread(sessionId)) || markReadChanged;
-    const shouldBroadcast = Boolean(explicit || watermarkChanged || unreadChanged);
-
-    if (shouldBroadcast) {
-      try {
-        const sMeta = getSessionMetaForWatermark(sessionId);
-        crossDeviceSyncChannel?.postMessage({
-          type: "session_read_status_updated",
-          sessionId,
-          unread: false,
-          meta: sMeta,
-          revision: Date.now(),
-        });
-      } catch (e) {}
-    }
-
-    if (markReadChanged && typeof persistReadWatermarksToServer === "function") {
-      void persistReadWatermarksToServer();
-    }
   }
   window.__PI_ENH_MARK_SESSION_AS_READ__ = markSessionAsRead;
 
@@ -276,273 +220,16 @@
       return targetState;
     }
 
-    const ids = readUnreadSessionIds();
-    if (targetState) {
-      ids.add(sessionId);
-      recordSessionManualUnread(sessionId);
-      if (typeof markProjectCompletionUnread === "function") {
-        markProjectCompletionUnread(sessionId);
-      }
-    } else {
-      ids.delete(sessionId);
-      recordSessionReadWatermark(sessionId);
-      if (typeof markProjectCompletionRead === "function") {
-        markProjectCompletionRead(sessionId);
-      }
-    }
-    writeUnreadSessionIds(ids);
-
-    // 1. 优先调用 React 原生状态桥接，实现零延迟即时重绘与指示器联动
-    if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-      try {
-        window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, targetState, true);
-      } catch (e) {}
-    }
-
-    // 2. 广播 storage 事件，通知其他 Tab 或监听模块
-    try {
-      window.dispatchEvent(new StorageEvent("storage", {
-        key: UNREAD_SESSION_STORAGE_KEY,
-        newValue: JSON.stringify(Array.from(ids)),
-      }));
-    } catch (e) {}
-
-    // 3. 广播跨 Tab 状态
-    try {
-      const sMeta = getSessionMetaForWatermark(sessionId);
-      crossDeviceSyncChannel?.postMessage({
-        type: "session_read_status_updated",
-        sessionId,
-        unread: Boolean(targetState),
-        meta: sMeta,
-        revision: Date.now(),
-      });
-    } catch (e) {}
-
-    // 4. 同步项目状态模型（如果有）
-    if (typeof projectStatusModel !== "undefined" && projectStatusModel.setUnread) {
-      try {
-        projectStatusModel.setUnread(Array.from(ids));
-        if (typeof syncProjectStatusIndicators === "function") {
-          syncProjectStatusIndicators();
-        }
-      } catch (e) {}
-    }
-
-    // 5. 若无原生桥接，触发轻量刷新
-    if (typeof window === "undefined" || typeof window.__PI_ENH_SET_UNREAD_SESSION__ !== "function") {
-      requestSessionListRefresh();
-    }
-
-    if (!targetState && typeof persistReadWatermarksToServer === "function") {
-      void persistReadWatermarksToServer();
-    }
-
     return targetState;
   }
   window.__PI_ENH_TOGGLE_SESSION_UNREAD__ = toggleSessionUnread;
 
   function reconcileUnreadSessions() {
     if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
-    if (typeof isPluginEnabled === "function" && !isPluginEnabled("session-pin-archive")) return;
-
-    const storedIds = readUnreadSessionIds();
-    const currentUnreadIds = new Set(storedIds);
-    const archivedIds = (typeof getArchivedSessionIds === "function")
-      ? new Set(getArchivedSessionIds())
-      : ((typeof readStoredArchivedEntries === "function")
-          ? new Set(readStoredArchivedEntries().map(e => (typeof e === "string" ? e : e?.id)).filter(Boolean))
-          : (typeof readStoredSessionIds === "function" && typeof ARCHIVED_SESSION_STORAGE_KEY !== "undefined"
-              ? readStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY)
-              : new Set()));
-
-    const isDeleted = (id) => {
-      if (typeof isSessionDeleted === "function" && isSessionDeleted(id)) return true;
-      if (typeof isSessionLocallyDeleted === "function" && isSessionLocallyDeleted(id)) return true;
-      return false;
-    };
-
-    const watermarks = readSessionReadWatermarks();
-    const currentActiveId = (typeof document !== "undefined" && document.visibilityState === "visible")
-      ? (typeof getSessionIdFromCurrentUrl === "function" ? getSessionIdFromCurrentUrl() : null)
-      : null;
-
-    let changed = false;
-    let watermarksChanged = false;
-
-    const statusEntriesMap = new Map();
-    if (typeof projectStatusModel !== "undefined" && typeof projectStatusModel.list === "function") {
-      try {
-        for (const item of projectStatusModel.list()) {
-          if (item?.id) statusEntriesMap.set(item.id, item);
-        }
-      } catch (e) {}
-    }
-
-    const candidateIds = new Set([...storedIds, ...Object.keys(watermarks)]);
-    if (currentActiveId) candidateIds.add(currentActiveId);
-
-    const inspectSession = (sessionId) => {
-      if (!sessionId) return;
-      const isUnread = currentUnreadIds.has(sessionId) ||
-        (typeof window !== "undefined" && typeof window.__PI_ENH_IS_SESSION_UNREAD__ === "function" && window.__PI_ENH_IS_SESSION_UNREAD__(sessionId));
-      const meta = getSessionMetaForWatermark(sessionId, statusEntriesMap.get(sessionId) || {});
-      const receipt = watermarks[sessionId];
-      const newer = receipt && !receipt.manualUnread && (meta.runId
-        ? meta.runId !== receipt.runId : meta.messageCount > (receipt.messageCount || 0));
-      // A native completion may arrive before its catalog update. Recover the unread
-      // when fresh metadata finally arrives, rather than swallowing that new answer.
-      if (!isUnread && newer && !meta.running && sessionId !== currentActiveId
-        && !archivedIds.has(sessionId) && !isDeleted(sessionId) && !meta.isSubagent) {
-        currentUnreadIds.add(sessionId);
-        window.__PI_ENH_SET_UNREAD_SESSION__?.(sessionId, true);
-        delete watermarks[sessionId];
-        watermarksChanged = changed = true;
-        return;
-      }
-      if (!isUnread) return;
-
-      // 1. 归档会话或已删除会话绝不留幽灵计数
-      if (archivedIds.has(sessionId) || isDeleted(sessionId)) {
-        currentUnreadIds.delete(sessionId);
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-          try { window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, false); } catch (e) {}
-        }
-        changed = true;
-        return;
-      }
-
-      // 2. 子代理条目不留未读计数
-      if (meta?.isSubagent) {
-        currentUnreadIds.delete(sessionId);
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-          try { window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, false); } catch (e) {}
-        }
-        changed = true;
-        return;
-      }
-
-      // 3. 当前有效前台会话标为已读（自动 reconcile 尊重 manualUnread）
-      if (currentActiveId && sessionId === currentActiveId) {
-        const wm = watermarks[sessionId];
-        if (wm?.manualUnread) {
-          return;
-        }
-        currentUnreadIds.delete(sessionId);
-        recordSessionReadWatermark(sessionId, meta);
-        if (typeof markProjectCompletionRead === "function") markProjectCompletionRead(sessionId);
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-          try { window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, false); } catch (e) {}
-        }
-        changed = true;
-        return;
-      }
-
-      // 4. 水位检查：同一 run 不因重放/epoch 变动复活；新真实轮次仍允许未读；manualUnread 保持有效
-      const wm = watermarks[sessionId];
-      if (wm && !wm.manualUnread) {
-        const hasValidMeta = Boolean(meta && (meta.runId || meta.messageCount));
-        if (!hasValidMeta) {
-          return;
-        }
-
-        const hasNewRun = Boolean(meta.runId && meta.runId !== wm.runId);
-        const legacyNewMessages = !meta.runId && meta.messageCount > (wm.messageCount || 0);
-        if (hasNewRun || legacyNewMessages) {
-          delete watermarks[sessionId];
-          watermarksChanged = true;
-        } else {
-          currentUnreadIds.delete(sessionId);
-          if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-            try { window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, false); } catch (e) {}
-          }
-          changed = true;
-        }
-      }
-    };
-
-    for (const id of candidateIds) inspectSession(id);
-
-    if (watermarksChanged) {
-      writeSessionReadWatermarks(watermarks);
-    }
-
-    if (changed) {
-      writeUnreadSessionIds(currentUnreadIds);
-      if (typeof projectStatusModel !== "undefined" && projectStatusModel.setUnread) {
-        try { projectStatusModel.setUnread(Array.from(currentUnreadIds)); } catch (e) {}
-      }
-    }
   }
-  function installStorageUnreadWatchdog() {
-    if (typeof window === "undefined") return;
-    const targetProto = (typeof Storage !== "undefined" && Storage.prototype) ? Storage.prototype : null;
-    const targetStorage = (typeof localStorage !== "undefined") ? localStorage : window.localStorage;
 
-    function filterUnreadValue(rawVal) {
-      if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return { value: rawVal, purgedIds: [] };
-      if (typeof rawVal !== "string") return { value: rawVal, purgedIds: [] };
-      try {
-        const parsed = JSON.parse(rawVal);
-        if (!Array.isArray(parsed) || parsed.length === 0) {
-          return { value: rawVal, purgedIds: [] };
-        }
-        const watermarks = (typeof readSessionReadWatermarks === "function") ? readSessionReadWatermarks() : {};
-        const purgedIds = [];
-        const filtered = parsed.filter((id) => {
-          if (typeof id !== "string") return false;
-          const wm = watermarks[id];
-          if (!wm || wm.manualUnread === true) return true;
-
-          const meta = (typeof getSessionMetaForWatermark === "function") ? getSessionMetaForWatermark(id) : null;
-          const hasNewRun = Boolean(meta?.runId && wm.runId && meta.runId !== wm.runId);
-          const legacyNewMessages = (!wm.runId || !meta?.runId) && (meta?.messageCount || 0) > (wm.messageCount || 0);
-          const hasNewActivity = hasNewRun || legacyNewMessages;
-
-          if (!hasNewActivity) {
-            purgedIds.push(id);
-            return false;
-          }
-          return true;
-        });
-
-        if (purgedIds.length > 0) {
-          return { value: JSON.stringify(filtered), purgedIds };
-        }
-      } catch (e) {}
-      return { value: rawVal, purgedIds: [] };
-    }
-
-    const wrapSetItem = (origSetItem) => {
-      return function (key, value) {
-        if (key === UNREAD_SESSION_STORAGE_KEY) {
-          const { value: nextVal, purgedIds } = filterUnreadValue(value);
-          value = nextVal;
-          if (purgedIds.length > 0 && typeof queueMicrotask === "function") {
-            queueMicrotask(() => {
-              for (const pid of purgedIds) {
-                try { window.__PI_ENH_SET_UNREAD_SESSION__?.(pid, false); } catch (e) {}
-              }
-            });
-          }
-        }
-        return origSetItem.call(this, key, value);
-      };
-    };
-
-    if (targetProto && !targetProto.__piEnhUnreadWatchdogInstalled) {
-      const origProtoSetItem = targetProto.setItem;
-      targetProto.setItem = wrapSetItem(origProtoSetItem);
-      targetProto.__piEnhUnreadWatchdogInstalled = true;
-    }
-    if (targetStorage && !targetStorage.__piEnhUnreadWatchdogInstalled) {
-      const origStorageSetItem = targetStorage.setItem.bind(targetStorage);
-      if (origStorageSetItem !== targetProto?.setItem) {
-        targetStorage.setItem = wrapSetItem(origStorageSetItem);
-        targetStorage.__piEnhUnreadWatchdogInstalled = true;
-      }
-    }
-  }
+  // Native sidebar owns unread persistence; avoid wrapping Storage.prototype.setItem with a no-op watchdog.
+  function installStorageUnreadWatchdog() {}
 
   installStorageUnreadWatchdog();
 
@@ -792,39 +479,6 @@
   window.__PI_ENH_RESTORE_SEARCH_RESULT__ = restoreSearchResult;
   activeCleanups.push(() => { delete window.__PI_ENH_RESTORE_SEARCH_RESULT__; });
 
-  async function restoreSessionDeleteLocalState(sessionId, snapshot) {
-    if (snapshot?.wasPinned) {
-      snapshot.pinnedIds.add(sessionId);
-      writeStoredSessionIds(PINNED_SESSION_STORAGE_KEY, snapshot.pinnedIds);
-    }
-    if (snapshot?.pinnedManifestBefore) {
-      window.__PI_ENH_PINNED_MANIFEST__ = snapshot.pinnedManifestBefore;
-    }
-    if (snapshot?.archivedEntry) {
-      try {
-        const readArchiveState = window.__PI_ENH_READ_ARCHIVE_STATE__;
-        if (typeof readArchiveState !== "function") throw new Error("归档状态存储不可用");
-        const state = await readArchiveState();
-        if (state.invalid || state.legacy?.blocked || state.operations?.length) throw new Error("归档状态待核对");
-        const currentEntries = state.snapshot.entries.slice();
-        if (!currentEntries.some((entry) => entry.id === sessionId)) {
-          const restoreIndex = Math.max(0, Math.min(snapshot.archivedIndex, currentEntries.length));
-          currentEntries.splice(restoreIndex, 0, snapshot.archivedEntry);
-          if (!await writeStoredArchivedEntries(currentEntries, state.generation)) {
-            throw new Error("归档状态已并发更新");
-          }
-        }
-      } catch (error) {
-        console.error("[pi-enh] 无法恢复本地归档元数据；保留双方状态:", error?.message || error);
-        return false;
-      }
-    }
-    if (snapshot?.archivedManifestBefore) {
-      window.__PI_ENH_ARCHIVED_MANIFEST__ = snapshot.archivedManifestBefore;
-    }
-    return true;
-  }
-
   function beginFastSessionDelete(sessionId) {
     if (!sessionId) return Promise.resolve(false);
 
@@ -1023,6 +677,7 @@
   }
 
 
+  /* @pi-chunk:secondary-ui:start */
   function isMobileSessionRenameDisabled(event) {
     if (event?.sourceCapabilities?.firesTouchEvents || event?.pointerType === "touch" || event?.pointerType === "pen") return true;
     const ua = navigator.userAgent || "";
@@ -1209,7 +864,9 @@
   }, { capture: true, passive: true });
   addManagedListener(window, "blur", closeMenu);
   function handleGlobalEscapeKey(e) {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if (e.key !== "Escape" && e.keyCode !== 27) return;
+    if (document.querySelector(".settings-dialog-backdrop")) return;
     if (document.querySelector('[data-pi-native-session-menu="true"]')) return;
 
     // 0. 最高优先级：关闭全屏大图预览 / 退出标注编辑 (全屏最高 z-index 模态层最优先响应，保障 MacBook 等环境)
@@ -1292,26 +949,6 @@
       if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
       closeAnnotationEditor();
       return;
-    }
-
-    // 1. 最高优先级：退出设置弹窗等模态对话框 (LIFO 顶层优先)
-    const settingsBackdrop = document.querySelector(".settings-dialog-backdrop, [role='dialog'].settings-dialog-backdrop");
-    if (settingsBackdrop) {
-      const closeBtn = settingsBackdrop.querySelector(".settings-dialog-close, button.config-close-button");
-      if (closeBtn) {
-        if (typeof e.preventDefault === "function") e.preventDefault();
-        if (typeof e.stopPropagation === "function") e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-        closeBtn.click();
-        return;
-      }
-      if (typeof settingsBackdrop.click === "function") {
-        if (typeof e.preventDefault === "function") e.preventDefault();
-        if (typeof e.stopPropagation === "function") e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-        settingsBackdrop.click();
-        return;
-      }
     }
 
     // 2. 次高优先级：关闭自定义右键菜单、引用工具条与耗时/消耗浮层
@@ -1420,6 +1057,7 @@
   }
   addManagedListener(document, "keydown", handleGlobalShortcuts, true);
 
+  /* @pi-chunk:secondary-ui:end */
   function closeNativeQuoteSelectionToolbar() {
     const close = window.__PI_WEB_CLOSE_NATIVE_QUOTE_SELECTION__;
     return typeof close === "function" ? Boolean(close()) : false;
@@ -1631,6 +1269,7 @@
     doFocus();
   }
 
+  /* @pi-chunk:secondary-ui:start */
   function removeAnnotationUi() {
     closeAnnotationEditor();
     closeAnnotationList();
@@ -1653,78 +1292,7 @@
     if (typeof document === "undefined" || document.getElementById(ANNOTATION_STYLE_ID)) return;
     const style = document.createElement("style");
     style.id = ANNOTATION_STYLE_ID;
-    style.textContent = `
-      .chat-composer-card .pi-enh-annotation-rail,
-      .pi-enh-cursor-composer .pi-enh-annotation-rail,
-      form .pi-enh-annotation-rail {
-        width: 100% !important;
-        max-width: 100% !important;
-        margin: 4px 0 6px 0 !important;
-        padding: 0 !important;
-        display: flex !important;
-        flex-direction: row !important;
-        align-items: center !important;
-        gap: 6px !important;
-        flex-shrink: 0 !important;
-        grid-column: 1 / -1 !important;
-      }
-      .chat-composer-card .pi-enh-annotation-badge,
-      .pi-enh-cursor-composer .pi-enh-annotation-badge,
-      form .pi-enh-annotation-badge {
-        margin: 0 !important;
-        display: inline-flex !important;
-        flex-direction: row !important;
-        align-items: center !important;
-        gap: 6px !important;
-        height: 28px !important;
-        min-height: 28px !important;
-        width: auto !important;
-        max-width: fit-content !important;
-        padding: 0 8px 0 10px !important;
-        border-radius: 8px !important;
-        font-size: 12px !important;
-        white-space: nowrap !important;
-        background: color-mix(in srgb, var(--accent, #3b82f6) 12%, var(--bg-panel, #27272a)) !important;
-        border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 35%, transparent) !important;
-        color: var(--text, #f4f4f5) !important;
-        box-sizing: border-box !important;
-        flex-shrink: 0 !important;
-      }
-      .chat-composer-card .pi-enh-annotation-badge-summary,
-      .pi-enh-cursor-composer .pi-enh-annotation-badge-summary,
-      form .pi-enh-annotation-badge-summary {
-        display: inline-flex !important;
-        flex-direction: row !important;
-        align-items: center !important;
-        gap: 6px !important;
-        white-space: nowrap !important;
-        height: 100% !important;
-        padding: 0 !important;
-      }
-      .chat-composer-card .pi-enh-annotation-badge-label,
-      .pi-enh-cursor-composer .pi-enh-annotation-badge-label,
-      form .pi-enh-annotation-badge-label {
-        white-space: nowrap !important;
-        font-size: 12px !important;
-        line-height: 28px !important;
-        display: inline-block !important;
-      }
-      .chat-composer-card .pi-enh-annotation-badge-remove,
-      .pi-enh-cursor-composer .pi-enh-annotation-badge-remove,
-      form .pi-enh-annotation-badge-remove {
-        display: inline-flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-        width: 18px !important;
-        height: 18px !important;
-        min-width: 18px !important;
-        border-radius: 50% !important;
-        margin-left: 4px !important;
-        cursor: pointer !important;
-        opacity: 0.8 !important;
-        flex-shrink: 0 !important;
-      }
-    `;
+    style.textContent = ".chat-composer-card .pi-enh-annotation-badge-label,.pi-enh-cursor-composer .pi-enh-annotation-badge-label,form .pi-enh-annotation-badge-label{white-space:nowrap!important;font-size:12px!important;line-height:28px!important;display:inline-block!important}";
     document.head.appendChild(style);
   }
 
@@ -2550,18 +2118,6 @@
     positionAnnotationList(panel, rect);
   }
 
-  function setComposerText(textarea, value) {
-    try {
-      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), "value")?.set ||
-        Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-      if (setter) setter.call(textarea, value);
-      else textarea.value = value;
-    } catch {
-      textarea.value = value;
-    }
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-  }
-
   function consumeAnnotationSnapshot(snapshot, sessionId) {
     if (getAnnotationSessionId() !== sessionId || !Array.isArray(snapshot) || !snapshot.length) return;
     const snapshotMap = new Map(snapshot.map((s) => [s.id, s]));
@@ -2581,6 +2137,7 @@
     syncAnnotationMarkers();
   }
 
+  /* @pi-chunk:secondary-ui:end */
   function prepareNativeComposerSubmission(kind, body) {
     if (!isPluginEnabled("quick-quote")) return null;
     const snapshot = listAnnotations();
@@ -2665,6 +2222,7 @@
     }
   });
 
+  /* @pi-chunk:secondary-ui:start */
   addManagedListener(document, "pointerdown", (event) => {
     if (!annotationEditor || !activeAnnotationSaveHandler) return;
     const target = event.target;
@@ -2680,6 +2238,7 @@
     addManagedListener(window.visualViewport, "resize", scheduleAnnotationReposition);
     addManagedListener(window.visualViewport, "scroll", scheduleAnnotationReposition);
   }
+  /* @pi-chunk:secondary-ui:end */
 
   // ==========================================
   // 2.6 Cross-project Session Status Indicator (跨项目会话状态提示)
@@ -3505,12 +3064,6 @@
     approvalSoundNotifier?.reconcile(requests);
   }
 
-  function resolveCurrentAskUserStatus() {
-    // DOM unmount/navigation is not a server response: keep the pending fact
-    // until the native owner returns an authoritative update or exact result.
-    void refreshProjectInteractions();
-  }
-
   function resolveAskUserToolResult(sessionId, toolCallId, broadcast = true) {
     if (!sessionId || !toolCallId) return false;
     const current = getEffectiveProjectStatusEntry(sessionId);
@@ -3878,286 +3431,7 @@
       syncProjectStatusIndicators();
     }
     if (event.key === SESSION_READ_WATERMARKS_STORAGE_KEY) {
-      if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
-      syncProjectStatusIndicators();
-    }
-    if (event.key === UNREAD_SESSION_STORAGE_KEY && !(NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) {
-      try {
-        const oldArr = event.oldValue ? JSON.parse(event.oldValue) : [];
-        const newArr = event.newValue ? JSON.parse(event.newValue) : [];
-        const oldSet = new Set(Array.isArray(oldArr) ? oldArr : []);
-        const newSet = new Set(Array.isArray(newArr) ? newArr : []);
-        const diffIds = new Set();
-        for (const id of oldSet) { if (!newSet.has(id)) diffIds.add(id); }
-        for (const id of newSet) { if (!oldSet.has(id)) diffIds.add(id); }
-
-        const liveUnreadIds = readUnreadSessionIds();
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-          for (const sId of diffIds) {
-            const shouldBeUnread = liveUnreadIds.has(sId);
-            const currentlyUnread = typeof window.__PI_ENH_IS_SESSION_UNREAD__ === "function"
-              ? window.__PI_ENH_IS_SESSION_UNREAD__(sId)
-              : null;
-            if (currentlyUnread !== null && currentlyUnread !== shouldBeUnread) {
-              window.__PI_ENH_SET_UNREAD_SESSION__(sId, shouldBeUnread);
-            }
-          }
-        }
-      } catch (e) {}
-      projectStatusModel.setUnread([...readUnreadSessionIds()]);
-      if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
-      persistProjectStatusState();
       syncProjectStatusIndicators();
     }
   });
 
-  // ==========================================
-  // 2.7 ask_user Batch Prototype (四题交互原型)
-  // ==========================================
-  const ASK_USER_BATCH_PROTOTYPE_QUESTIONS = [
-    {
-      question: "选择本次任务的实施节奏",
-      context: "四题原型：所有答案只在最终汇总页确认，不会提交给 Agent。",
-      options: [
-        { title: "稳妥分阶段实施", description: "先完成最小可验证改动，再逐步扩展。适合存在兼容性或线上风险的任务，回滚路径更清晰。" },
-        { title: "一次性集中实施", description: "把互相关联的改动合并为一个交付批次，减少往返沟通。适合边界清晰、验收目标稳定的功能。" },
-      ],
-    },
-    {
-      question: "优先查看哪类验收证据？",
-      context: "单选后自动进入下一题；可使用“上一题”回来修改。",
-      options: [
-        { title: "真实浏览器操作", description: "直接在 Pi Web 中点击、填写与提交，最接近实际体验；适合确认布局、动画、焦点和交互路径。" },
-        { title: "自动化回归结果", description: "可重复执行，适合覆盖状态切换、边界条件和未来改动后的回归保护。" },
-        { title: "两者都看", description: "先跑自动测试确认基础行为，再用真实页面验证视觉和最终交互。适合重要的用户可见功能。" },
-      ],
-    },
-    {
-      question: "选择本批次希望同时包含的能力",
-      context: "这是多选题：点击只会勾选，使用“确认本题”继续。",
-      multiple: true,
-      options: [
-        { title: "自动进入下一题", description: "单选点击后直接保存并切换，减少每题额外确认操作。" },
-        { title: "上一题修改答案", description: "最终提交前可返回任何已回答的问题，原选择会完整保留。" },
-        { title: "复杂选项详细备注", description: "桌面端右侧显示当前选项的背景、风险、适用条件与实施影响；窄屏自动移到选项下方。" },
-      ],
-    },
-    {
-      question: "最终提交前是否需要汇总确认页？",
-      context: "最后一题完成后会展示全部答案，并允许逐项返回修改。",
-      options: [
-        { title: "需要汇总确认", description: "在把所有答案交给 Agent 前集中核对，最适合涉及多个偏好或复杂方案的批量问题。" },
-        { title: "完成最后一题即提交", description: "交互更快，但失去最后一次整体复核机会。首版不建议采用。" },
-      ],
-    },
-  ];
-  let askUserBatchPrototypeState = null;
-
-  function removeAskUserBatchPrototype() {
-    for (const element of document.querySelectorAll(".pi-enh-ask-batch-prototype")) element.remove();
-  }
-
-  function createAskUserBatchPrototypeButton(text, className, attribute) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = className;
-    button.textContent = text;
-    if (attribute) button.setAttribute(attribute, "true");
-    return button;
-  }
-
-  function getAskUserBatchPrototypeState() {
-    if (!askUserBatchPrototypeState) {
-      askUserBatchPrototypeState = {
-        index: 0,
-        answers: Array.from({ length: ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length }, () => []),
-        previews: Array.from({ length: ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length }, () => 0),
-        dismissed: false,
-        summary: false,
-      };
-    }
-    return askUserBatchPrototypeState;
-  }
-
-  function dismissAskUserBatchPrototype() {
-    if (askUserBatchPrototypeState) askUserBatchPrototypeState.dismissed = true;
-    removeAskUserBatchPrototype();
-  }
-
-  function formatAskUserBatchPrototypeAnswer(answer) {
-    return answer.length > 0 ? answer.join("、") : "尚未回答";
-  }
-
-  function renderAskUserBatchPrototype() {
-    const state = getAskUserBatchPrototypeState();
-    removeAskUserBatchPrototype();
-    if (state.dismissed) return;
-
-    const root = document.createElement("section");
-    root.className = "pi-enh-ask-batch-prototype";
-    root.setAttribute("aria-label", "ask_user 四题批量原型");
-    root.setAttribute("data-pi-enh-ask-batch-index", String(state.summary ? ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length : state.index));
-    const header = document.createElement("div");
-    header.className = "pi-enh-ask-batch-header";
-    const heading = document.createElement("div");
-    const kicker = document.createElement("div");
-    kicker.className = "pi-enh-ask-batch-kicker";
-    kicker.textContent = state.summary ? "批量问答原型 · 汇总" : `批量问答原型 · ${state.index + 1} / ${ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length}`;
-    const title = document.createElement("h2");
-    title.className = "pi-enh-ask-batch-title";
-    title.textContent = state.summary ? "确认全部回答" : "需要你的选择";
-    heading.append(kicker, title);
-    const close = createAskUserBatchPrototypeButton("关闭演示", "pi-enh-ask-batch-dismiss");
-    close.addEventListener("click", dismissAskUserBatchPrototype);
-    header.append(heading, close);
-    root.appendChild(header);
-
-    if (state.summary) {
-      const summary = document.createElement("div");
-      summary.className = "pi-enh-ask-batch-summary";
-      ASK_USER_BATCH_PROTOTYPE_QUESTIONS.forEach((question, index) => {
-        const row = document.createElement("div");
-        row.className = "pi-enh-ask-batch-summary-row";
-        const text = document.createElement("div");
-        text.className = "pi-enh-ask-batch-summary-text";
-        const questionLabel = document.createElement("div");
-        questionLabel.className = "pi-enh-ask-batch-summary-question";
-        questionLabel.textContent = `${index + 1}. ${question.question}`;
-        const answer = document.createElement("div");
-        answer.className = "pi-enh-ask-batch-summary-answer";
-        answer.textContent = formatAskUserBatchPrototypeAnswer(state.answers[index]);
-        text.append(questionLabel, answer);
-        const edit = createAskUserBatchPrototypeButton("修改", "pi-enh-ask-batch-button");
-        edit.addEventListener("click", () => {
-          state.index = index;
-          state.summary = false;
-          renderAskUserBatchPrototype();
-        });
-        row.append(text, edit);
-        summary.appendChild(row);
-      });
-      const actions = document.createElement("div");
-      actions.className = "pi-enh-ask-batch-actions";
-      const previous = createAskUserBatchPrototypeButton("上一题", "pi-enh-ask-batch-button", "data-pi-enh-ask-batch-prev");
-      previous.addEventListener("click", () => {
-        state.index = ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length - 1;
-        state.summary = false;
-        renderAskUserBatchPrototype();
-      });
-      const submit = createAskUserBatchPrototypeButton("提交全部回答（演示）", "pi-enh-ask-batch-button pi-enh-ask-batch-button-primary");
-      submit.addEventListener("click", () => {
-        title.textContent = "原型已完成（未提交给 Agent）";
-        submit.disabled = true;
-      });
-      actions.append(previous, submit);
-      root.append(summary, actions);
-      document.body.appendChild(root);
-      return;
-    }
-
-    const progress = document.createElement("div");
-    progress.className = "pi-enh-ask-batch-progress";
-    ASK_USER_BATCH_PROTOTYPE_QUESTIONS.forEach((_, index) => {
-      const step = document.createElement("div");
-      step.className = `pi-enh-ask-batch-progress-step${index < state.index ? " is-complete" : ""}${index === state.index ? " is-current" : ""}`;
-      progress.appendChild(step);
-    });
-    root.appendChild(progress);
-
-    const question = ASK_USER_BATCH_PROTOTYPE_QUESTIONS[state.index];
-    const questionText = document.createElement("p");
-    questionText.className = "pi-enh-ask-batch-question";
-    questionText.textContent = question.question;
-    const context = document.createElement("p");
-    context.className = "pi-enh-ask-batch-context";
-    context.textContent = question.context;
-    root.append(questionText, context);
-
-    const layout = document.createElement("div");
-    layout.className = "pi-enh-ask-batch-layout";
-    const options = document.createElement("div");
-    options.className = "pi-enh-ask-batch-options";
-    const selectedAnswers = state.answers[state.index];
-    const previewIndex = state.previews[state.index] ?? 0;
-    question.options.forEach((option, optionIndex) => {
-      const selected = selectedAnswers.includes(option.title);
-      const optionButton = createAskUserBatchPrototypeButton("", `pi-enh-ask-batch-option${selected ? " is-selected" : ""}`, "data-pi-enh-ask-batch-option");
-      const badge = document.createElement("span");
-      badge.className = "pi-enh-ask-batch-option-index";
-      badge.textContent = question.multiple && selected ? "✓" : String(optionIndex + 1);
-      const label = document.createElement("span");
-      label.className = "pi-enh-ask-batch-option-label";
-      label.textContent = option.title;
-      optionButton.append(badge, label);
-      optionButton.addEventListener("mouseenter", () => {
-        state.previews[state.index] = optionIndex;
-        renderAskUserBatchPrototype();
-      });
-      optionButton.addEventListener("click", () => {
-        state.previews[state.index] = optionIndex;
-        if (question.multiple) {
-          state.answers[state.index] = selected
-            ? selectedAnswers.filter((answer) => answer !== option.title)
-            : [...selectedAnswers, option.title];
-        } else {
-          state.answers[state.index] = [option.title];
-          if (state.index === ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length - 1) state.summary = true;
-          else state.index += 1;
-        }
-        renderAskUserBatchPrototype();
-      });
-      options.appendChild(optionButton);
-    });
-    const detail = document.createElement("aside");
-    detail.className = "pi-enh-ask-batch-detail";
-    const detailLabel = document.createElement("div");
-    detailLabel.className = "pi-enh-ask-batch-detail-label";
-    detailLabel.textContent = "说明 / 备注";
-    const detailTitle = document.createElement("div");
-    detailTitle.className = "pi-enh-ask-batch-detail-title";
-    detailTitle.textContent = question.options[previewIndex]?.title || "选择一个选项";
-    const detailCopy = document.createElement("div");
-    detailCopy.className = "pi-enh-ask-batch-detail-copy";
-    detailCopy.textContent = question.options[previewIndex]?.description || "将鼠标移到选项上查看详细说明。";
-    detail.append(detailLabel, detailTitle, detailCopy);
-    layout.append(options, detail);
-    root.appendChild(layout);
-
-    const actions = document.createElement("div");
-    actions.className = "pi-enh-ask-batch-actions";
-    const previous = createAskUserBatchPrototypeButton("上一题", "pi-enh-ask-batch-button", "data-pi-enh-ask-batch-prev");
-    previous.disabled = state.index === 0;
-    previous.addEventListener("click", () => {
-      if (state.index === 0) return;
-      state.index -= 1;
-      renderAskUserBatchPrototype();
-    });
-    actions.appendChild(previous);
-    if (question.multiple) {
-      const next = createAskUserBatchPrototypeButton("确认本题", "pi-enh-ask-batch-button pi-enh-ask-batch-button-primary");
-      next.disabled = selectedAnswers.length === 0;
-      next.addEventListener("click", () => {
-        if (selectedAnswers.length === 0) return;
-        state.index += 1;
-        renderAskUserBatchPrototype();
-      });
-      actions.appendChild(next);
-    }
-    root.appendChild(actions);
-    document.body.appendChild(root);
-  }
-
-  function showAskUserBatchPrototype() {
-    if (!isPluginEnabled("ask-user-batch-prototype")) {
-      removeAskUserBatchPrototype();
-      return;
-    }
-    askUserBatchPrototypeState = {
-      index: 0,
-      answers: Array.from({ length: ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length }, () => []),
-      previews: Array.from({ length: ASK_USER_BATCH_PROTOTYPE_QUESTIONS.length }, () => 0),
-      dismissed: false,
-      summary: false,
-    };
-    renderAskUserBatchPrototype();
-  }

@@ -36,7 +36,7 @@ test('native tags retire DOM rendering, instant coordinate offsets and observer 
   for (const name of ['syncSessionTagsRow', 'removeSessionTagsRowAll', 'applyInstantVirtualListLayout']) {
     assert.equal(new RegExp('\\b' + name + '\\b').test(module02Content), false, name);
   }
-  assert.match(module02Content, /function syncSessionTags\(\)\s*\{\s*requestSessionListRefresh\(false, true\);\s*\}/);
+  assert.match(module02Content, /function syncSessionTags\(\)\s*\{[\s\S]*?window\.__PI_ENH_RERENDER_SESSIONS__\(\);[\s\S]*?requestSessionListRefresh\(false, true\);\s*\}/);
   assert.match(module02Content, /window\.__PI_ENH_GET_SESSION_TAGS__\s*=\s*getSessionTags;/);
   assert.equal(/hasSessionTagContentChange|\bsyncSessionTags\s*\(/.test(module07Content), false);
   assert.equal(/fn:\s*syncSessionTags/.test(module06Content), false);

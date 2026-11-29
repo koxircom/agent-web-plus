@@ -23,7 +23,6 @@
   sessionMemoryCache = new Map();
   const inFlightSessionDetailRequests = new Map();
   const dormantSessionEventSources = new Map();
-  let visiblePrewarmTimer = null;
   // Only native reloads owned by the reconciliation engine inherit this cancellation scope.
   const sessionHistoryReloadSignals = new Map();
   persistentSessionEpochs = new Map();
@@ -1355,6 +1354,7 @@
     return false;
   }
 
+  /* @pi-chunk:secondary-ui:start */
   // 仅认可逐文件扫描水位；全局 generatedAt 不是会话已入账证明。
   function isSessionIngested(sessionId, sessionMeta = knownSessionsMap.get(sessionId)) {
     if (!sessionId) return false;
@@ -1481,6 +1481,7 @@
     }
   }
 
+  /* @pi-chunk:secondary-ui:end */
   // ==========================================
   // 会话消息防回退守卫 (session-history-order-guard)
   // 解决慢速历史请求覆盖已到达的最新流式消息，以及并发请求乱序覆盖问题
@@ -2338,6 +2339,7 @@
   }
 
   let isSearchWarming = false;
+  /* @pi-chunk:secondary-ui:start */
   async function prewarmSessionSearchIndex() {
     if (knownSessionsMap.size > 0 || isSearchWarming) return;
     isSearchWarming = true;
@@ -2369,11 +2371,11 @@
     window.addEventListener("pointerdown", () => prewarmSessionSearchIndex(), { once: true, passive: true });
   }
 
+  /* @pi-chunk:secondary-ui:end */
   // ==========================================
   // 模型设置与配置极速内存秒开缓存 (Models Fast SWR Cache)
   // 解决模型标签页点击打开慢、网络往返等待与界面空白抖动问题
   // ==========================================
-  const MODELS_FAST_CACHE_TTL = 300000; // 5分钟有效缓存
   const modelsFastMemoryCache = new Map(); // cacheKey -> { data, headers, timestamp }
   const inFlightModelsFetches = new Map(); // cacheKey -> Promise
   const MODELS_STORAGE_PREFIX = "pi-enh-models-cache-v1:";
@@ -2581,6 +2583,7 @@
     window.__PI_ENH_INVALIDATE_MODELS_CACHE__ = invalidateModelsFastCache;
   }
 
+  /* @pi-chunk:secondary-ui:start */
   let activeSearchAbortController = null;
 
   async function handleEnhancedSessionSearch(input, init, requestUrl) {
@@ -2834,6 +2837,43 @@
 
   let activeSearchFocusedCard = null;
 
+  function renderSearchHighlight(rawText, regex) {
+    const text = String(rawText ?? "");
+    if (!text) return "";
+    const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
+    const matcher = new RegExp(regex.source, flags);
+    let out = "";
+    let lastIndex = 0;
+    let match;
+    while ((match = matcher.exec(text)) !== null) {
+      if (match[0].length === 0) {
+        matcher.lastIndex += 1;
+        continue;
+      }
+      if (match.index > lastIndex) {
+        out += escapeHtml(text.slice(lastIndex, match.index));
+      }
+      out += `<mark class="pi-enh-search-highlight">${escapeHtml(match[0])}</mark>`;
+      lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < text.length) {
+      out += escapeHtml(text.slice(lastIndex));
+    }
+    return out;
+  }
+
+  function searchHighlightMatches(element, expectedHtml) {
+    if (!element) return false;
+    if (!element.querySelector?.(".is-focused-mark")) {
+      return element.innerHTML === expectedHtml;
+    }
+    const clone = element.cloneNode(true);
+    for (const mark of clone.querySelectorAll(".is-focused-mark")) {
+      mark.classList.remove("is-focused-mark");
+    }
+    return clone.innerHTML === expectedHtml;
+  }
+
   function highlightSearchResultsKeywords() {
     const searchInput = getSessionSearchInput();
     const rawQuery = (searchInput?.value || "").trim();
@@ -2857,9 +2897,8 @@
         }
         regex.lastIndex = 0;
         if (regex.test(rawTitle)) {
-          regex.lastIndex = 0;
-          const nextTitleHtml = escapeHtml(rawTitle).replace(regex, `<mark class="pi-enh-search-highlight">$1</mark>`);
-          if (titleSpan.innerHTML !== nextTitleHtml) {
+          const nextTitleHtml = renderSearchHighlight(rawTitle, regex);
+          if (!searchHighlightMatches(titleSpan, nextTitleHtml)) {
             titleSpan.innerHTML = nextTitleHtml;
           }
         }
@@ -2874,9 +2913,8 @@
         }
         regex.lastIndex = 0;
         if (regex.test(rawSnippet)) {
-          regex.lastIndex = 0;
-          const nextSnippetHtml = escapeHtml(rawSnippet).replace(regex, `<mark class="pi-enh-search-highlight">$1</mark>`);
-          if (snippetSpan.innerHTML !== nextSnippetHtml) {
+          const nextSnippetHtml = renderSearchHighlight(rawSnippet, regex);
+          if (!searchHighlightMatches(snippetSpan, nextSnippetHtml)) {
             snippetSpan.innerHTML = nextSnippetHtml;
           }
         }
@@ -3069,25 +3107,78 @@
     }
   }
 
-  // 搜索框 0 延迟实时同步开闭监听器
+  // 搜索框 0 延迟实时同步开闭监听器（仅在原生 host 尚未挂载前生效，自动收拢至侧边栏并按 rAF 合并）
   let searchInputObserver = null;
+  let searchInputObservedTarget = null;
+  let searchInputSyncFrameId = null;
   function initSearchInputObserver() {
     if (searchInputObserver || typeof MutationObserver === "undefined" || document.querySelector("[data-pi-native-tag-filter-host]")) return;
-    const observer = new MutationObserver(() => {
-      syncSessionSearchTagFilterBar();
-      if (document.querySelector("[data-pi-native-tag-filter-host]")) {
-        observer.disconnect();
-        searchInputObserver = null;
+    const cancelPendingFrame = () => {
+      if (searchInputSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
+        try { cancelAnimationFrame(searchInputSyncFrameId); } catch (e) {}
+      }
+      searchInputSyncFrameId = null;
+    };
+    const observer = new MutationObserver((mutations) => {
+      if (isMutatingInternally) return;
+      if (searchInputObservedTarget === document.body || searchInputObservedTarget === document.documentElement) {
+        const sidebar = document.querySelector(".sidebar-container");
+        if (sidebar && sidebar !== searchInputObservedTarget) {
+          try {
+            observer.disconnect();
+            observer.observe(sidebar, { childList: true, subtree: true });
+            searchInputObservedTarget = sidebar;
+          } catch (e) {}
+        }
+      }
+      let hasElementChange = false;
+      for (let i = 0; i < (mutations ? mutations.length : 0); i++) {
+        const m = mutations[i];
+        if (m.type !== "childList") continue;
+        if ((m.addedNodes && m.addedNodes.length > 0) || (m.removedNodes && m.removedNodes.length > 0)) {
+          for (let j = 0; j < (m.addedNodes ? m.addedNodes.length : 0); j++) {
+            if (m.addedNodes[j].nodeType === 1) { hasElementChange = true; break; }
+          }
+          if (!hasElementChange) {
+            for (let j = 0; j < (m.removedNodes ? m.removedNodes.length : 0); j++) {
+              if (m.removedNodes[j].nodeType === 1) { hasElementChange = true; break; }
+            }
+          }
+        }
+        if (hasElementChange) break;
+      }
+      if (!hasElementChange) return;
+
+      const run = () => {
+        searchInputSyncFrameId = null;
+        if (isDisposed) return;
+        syncSessionSearchTagFilterBar();
+        if (document.querySelector("[data-pi-native-tag-filter-host]")) {
+          cancelPendingFrame();
+          observer.disconnect();
+          searchInputObserver = null;
+          searchInputObservedTarget = null;
+        }
+      };
+      if (typeof requestAnimationFrame === "function") {
+        if (searchInputSyncFrameId === null) {
+          searchInputSyncFrameId = requestAnimationFrame(run);
+        }
+      } else {
+        run();
       }
     });
 
     try {
       const target = document.querySelector(".sidebar-container") || document.body;
+      searchInputObservedTarget = target;
       observer.observe(target, { childList: true, subtree: true });
       searchInputObserver = observer;
       activeCleanups.push(() => {
+        cancelPendingFrame();
         observer.disconnect();
         searchInputObserver = null;
+        searchInputObservedTarget = null;
       });
     } catch (e) {}
   }
@@ -3108,6 +3199,7 @@
 
   initSearchInputObserver();
 
+  /* @pi-chunk:secondary-ui:end */
   // ==========================================
   // stop-fast-response (停止即时响应) 插件核心实现
   // ==========================================
@@ -4139,12 +4231,18 @@
     if (payload.error) {
       return null;
     }
+    const unwrapped = (payload.data && typeof payload.data === "object" && !Array.isArray(payload.data))
+      ? payload.data
+      : payload;
+    if (unwrapped.error) {
+      return null;
+    }
 
     // 1. 优先 nested state 明确布尔 isStreaming / isPromptRunning / isBashRunning 的 OR
     // /api/sessions/:id/state 接口规范：rpc?.isAlive() 返回 { running: true, state: await rpc.send(get_state) }
     // 此时顶层 running: true 仅代表 RPC 进程存活，不能作为任务正在运行的依据；
     // 当 state 内明确提供布尔字段时，全 false 表示 idle，即便外层 running: true
-    const stateObj = payload.state;
+    const stateObj = unwrapped.state;
     if (stateObj && typeof stateObj === "object" && !Array.isArray(stateObj)) {
       const isStreamingBool = typeof stateObj.isStreaming === "boolean";
       const isPromptBool = typeof stateObj.isPromptRunning === "boolean";
@@ -4162,22 +4260,22 @@
     }
 
     // 2. 支持 agent GET 顶层明确任务布尔状态字段 (isStreaming / isPromptRunning / isBashRunning / isCompacting)
-    const topStreamingBool = typeof payload.isStreaming === "boolean";
-    const topPromptBool = typeof payload.isPromptRunning === "boolean";
-    const topBashBool = typeof payload.isBashRunning === "boolean";
-    const topCompactingBool = typeof payload.isCompacting === "boolean";
+    const topStreamingBool = typeof unwrapped.isStreaming === "boolean";
+    const topPromptBool = typeof unwrapped.isPromptRunning === "boolean";
+    const topBashBool = typeof unwrapped.isBashRunning === "boolean";
+    const topCompactingBool = typeof unwrapped.isCompacting === "boolean";
     if (topStreamingBool || topPromptBool || topBashBool || topCompactingBool) {
       return Boolean(
-        (topStreamingBool && payload.isStreaming) ||
-        (topPromptBool && payload.isPromptRunning) ||
-        (topBashBool && payload.isBashRunning) ||
-        (topCompactingBool && payload.isCompacting)
+        (topStreamingBool && unwrapped.isStreaming) ||
+        (topPromptBool && unwrapped.isPromptRunning) ||
+        (topBashBool && unwrapped.isBashRunning) ||
+        (topCompactingBool && unwrapped.isCompacting)
       );
     }
 
     // 3. 只有外层 running: false 可作为未连/未运行证据；running: true 单独不当任务运行，字段缺失或 error 返回 null
-    if (typeof payload.running === "boolean") {
-      if (payload.running === false) {
+    if (typeof unwrapped.running === "boolean") {
+      if (unwrapped.running === false) {
         return false;
       }
       return null;
@@ -5606,6 +5704,7 @@
     }, { capture: true, passive: true });
   }
 
+  /* @pi-chunk:secondary-ui:start */
   // ==========================================
   // 跨端与多标签页会话秒级同步 (Cross-Device Session Sync)
   // ==========================================
@@ -5666,46 +5765,6 @@
           }
           if (data.type === "session_read_status_updated" && data.sessionId) {
             if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
-            const sid = data.sessionId;
-            if (!data.unread) {
-              recordSessionReadWatermark(sid, data.meta || null);
-              if (typeof markProjectCompletionRead === "function") {
-                markProjectCompletionRead(sid);
-              }
-              const ids = readUnreadSessionIds();
-              if (ids.has(sid)) {
-                ids.delete(sid);
-                writeUnreadSessionIds(ids);
-              }
-              if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-                try { window.__PI_ENH_SET_UNREAD_SESSION__(sid, false); } catch (e) {}
-              }
-              if (typeof projectStatusModel !== "undefined" && projectStatusModel.setUnread) {
-                try { projectStatusModel.setUnread(Array.from(ids)); } catch (e) {}
-              }
-              if (typeof syncProjectStatusIndicators === "function") {
-                syncProjectStatusIndicators();
-              }
-            } else {
-              recordSessionManualUnread(sid);
-              if (typeof markProjectCompletionUnread === "function") {
-                markProjectCompletionUnread(sid);
-              }
-              const ids = readUnreadSessionIds();
-              if (!ids.has(sid)) {
-                ids.add(sid);
-                writeUnreadSessionIds(ids);
-              }
-              if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-                try { window.__PI_ENH_SET_UNREAD_SESSION__(sid, true); } catch (e) {}
-              }
-              if (typeof projectStatusModel !== "undefined" && projectStatusModel.setUnread) {
-                try { projectStatusModel.setUnread(Array.from(ids)); } catch (e) {}
-              }
-              if (typeof syncProjectStatusIndicators === "function") {
-                syncProjectStatusIndicators();
-              }
-            }
             return;
           }
           if (data.sessionId) {
@@ -5838,3 +5897,7 @@
     syncCrossDeviceSessionSync(false);
   });
 
+
+
+
+  /* @pi-chunk:secondary-ui:end */

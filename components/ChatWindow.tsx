@@ -24,6 +24,7 @@ import {
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
@@ -34,21 +35,18 @@ import type { FileLinkTarget } from "@/lib/file-links";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
-import { SessionUploadRecords } from "./SessionUploadRecords";
 import { MarkdownBody } from "./MarkdownBody";
-import { ResizableInteraction } from "./ResizableInteraction";
-import { ChatInput, type ChatInputHandle } from "./ChatInput";
+import { ChatInput, type AttachedImage, type ChatInputHandle } from "./ChatInput";
 import { useHistoryImageAdder } from "@/hooks/useHistoryImageAdder";
 import { getInlineSuggestion } from "@/lib/inline-suggestion";
-import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
-import { ExtensionStatusBar } from "./ExtensionStatusBar";
-import { AnsiText } from "./AnsiText";
-import { AskUserSurface, AskUserTextPanel, ExtensionWaitingCount } from "./AskUserPanel";
 import { ChatScrollToBottom } from "./ChatScrollToBottom";
-import { NoticeShelf } from "./NoticeShelf";
-import { NewSessionBrandHeader } from "./NewSessionBrandHeader";
 import { useI18n } from "@/hooks/useI18n";
-import { useAgentSession, type AgentPhase } from "@/hooks/useAgentSession";
+import { useAgentSession, type AgentPhase, type BuiltinSlashCommandResult } from "@/hooks/useAgentSession";
+import { getSharedClientEventMux } from "@/lib/client-event-mux";
+import type { ComposerFileRecovery } from "@/lib/draft-store";
+import type { PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
+import { isBareSwarmCommandText, parseSwarmCommand } from "@/lib/swarm-command";
+import { SWARM_API_BASE, normalizeSwarmListResponse } from "./swarm-panel-state";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile, allowsAutomaticEditableFocus, focusEditable } from "@/hooks/useIsMobile";
 import { useChatColumnInset } from "@/hooks/useChatColumnInset";
@@ -69,6 +67,21 @@ import {
 } from "@/lib/chat-lazy-load";
 import { getHistoryLoadAction } from "@/lib/chat-history-pagination";
 import {
+  applyClampedScrollCompensation,
+  computeAsyncResizeScrollDelta,
+  computeScrollAnchorDelta,
+  computeVirtualWindow,
+  estimatePlanHeight,
+  recordMeasuredHeight,
+  selectVisibleScrollAnchor,
+  shouldUpdateVirtualViewport,
+  VIRTUAL_WINDOW_THRESHOLD,
+  type RowResizeSample,
+  type VirtualViewport,
+  type VirtualWindowItem,
+  type VisibleAnchorCandidate,
+} from "@/lib/chat-virtual-window";
+import {
   buildEnhancementHistoryState,
   createEarlierHistoryLoader,
   getEnhancementWindow,
@@ -79,6 +92,68 @@ import {
 } from "@/lib/enhancement-chat-bridge";
 import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
 import { computeUserTurnNumbers } from "@/lib/turn-number";
+
+// Split deferred/secondary chat panels out of the initial page chunk.
+const SessionUploadRecords = dynamic(() => import("./SessionUploadRecords").then((module) => module.SessionUploadRecords), {
+  ssr: false,
+});
+
+const ChatMinimap = dynamic(() => import("./ChatMinimap").then((module) => module.ChatMinimap), {
+  ssr: false,
+  loading: () => <div data-minimap-native-owner="true" hidden aria-hidden="true" />,
+});
+
+const AskUserSurface = dynamic(() => import("./AskUserPanel").then((module) => module.AskUserSurface), {
+  ssr: false,
+});
+
+const AskUserTextPanel = dynamic(() => import("./AskUserPanel").then((module) => module.AskUserTextPanel), {
+  ssr: false,
+});
+
+function useMessageRefs(count: number): React.RefObject<(HTMLDivElement | null)[]> {
+  const refs = useRef<(HTMLDivElement | null)[]>([]);
+  refs.current = Array(count).fill(null).map((_, i) => refs.current[i] ?? null);
+  return refs;
+}
+
+function ExtensionWaitingCount({ count }: { count: number }) {
+  const { t } = useI18n();
+  if (count <= 0) return null;
+  return <span role="status" style={{ color: "var(--text-dim)", fontSize: 11, flexShrink: 0, whiteSpace: "nowrap" }}>
+    {t("chat.extensionMoreWaiting", { count })}
+  </span>;
+}
+
+const NewSessionBrandHeader = dynamic(() => import("./NewSessionBrandHeader").then((module) => module.NewSessionBrandHeader), {
+  ssr: false,
+  loading: () => <div aria-hidden="true" style={{ minHeight: 84 }} />,
+});
+
+const NoticeShelf = dynamic(() => import("./NoticeShelf").then((module) => module.NoticeShelf), {
+  ssr: false,
+});
+
+const ResizableInteraction = dynamic(() => import("./ResizableInteraction").then((module) => module.ResizableInteraction), {
+  ssr: false,
+});
+
+const ExtensionStatusBar = dynamic(() => import("./ExtensionStatusBar").then((module) => module.ExtensionStatusBar), {
+  ssr: false,
+});
+
+const AnsiText = dynamic(() => import("./AnsiText").then((module) => module.AnsiText), {
+  ssr: false,
+});
+
+const splitRunsCache = new WeakMap<AssistantMessage, ReturnType<typeof splitAssistantDisplayRuns>>();
+function getCachedAssistantDisplayRuns(message: AssistantMessage): ReturnType<typeof splitAssistantDisplayRuns> {
+  const cached = splitRunsCache.get(message);
+  if (cached) return cached;
+  const computed = splitAssistantDisplayRuns(message);
+  splitRunsCache.set(message, computed);
+  return computed;
+}
 
 const COMPOSER_FILE_PASTE_PREFERENCES_EVENT = "pi:composer-file-paste-preferences-change";
 const ENHANCEMENT_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
@@ -149,6 +224,8 @@ interface Props {
   onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
+  onOpenCheckpoints?: (targetTurnId?: string | null) => void;
+  onOpenSwarm?: (swarmId?: string | null) => void;
   onAskInNewChat?: (prompt: string, sourceSessionId: string, sourceEntryId: string) => Promise<void>;
   quoteSelectionEnabled?: boolean;
   initialPrompt?: string;
@@ -307,7 +384,7 @@ export function ProcessDetailsGroup({ toolStates, streamingThinking = false, rev
   );
 }
 
-export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, modelsRefreshKey, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar }: Props) {
+export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, modelsRefreshKey, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar }: Props) {
   const { t } = useI18n();
   const localChatInputRef = useRef<ChatInputHandle | null>(null);
   const imageComposerRef = chatInputRef ?? localChatInputRef;
@@ -419,9 +496,43 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
   }, [completionNotificationsEnabled, onAgentEnd]);
 
   // 稳定化 onEditContent 引用，配合 React.memo 防止历史消息重渲染
+  const onOpenSwarmRef = useRef(onOpenSwarm);
+  onOpenSwarmRef.current = onOpenSwarm;
+
   const handleEditContent = useCallback((message: UserMessage) => {
     chatInputRef?.current?.replaceMessage(message);
   }, [chatInputRef]);
+
+  useEffect(() => {
+    const handleWindowSwarmOpen = (event: Event) => {
+      const detail = (event as CustomEvent<{ swarmId?: unknown }>).detail;
+      const swarmId = typeof detail?.swarmId === "string" && detail.swarmId.trim() ? detail.swarmId.trim() : null;
+      onOpenSwarmRef.current?.(swarmId);
+    };
+    window.addEventListener("pi-web:swarm-panel-open", handleWindowSwarmOpen);
+    let unsubMux: (() => void) | undefined;
+    const activeSid = session?.id;
+    if (activeSid && !isCodexSession) {
+      try {
+        unsubMux = getSharedClientEventMux().subscribe(`agent:${activeSid}`, {
+          onEvent(delivered) {
+            const data = delivered?.data;
+            if (!data || typeof data !== "object") return;
+            const record = data as { type?: unknown; swarmId?: unknown };
+            if (record.type !== "swarm_panel_open") return;
+            const swarmId = typeof record.swarmId === "string" && record.swarmId.trim() ? record.swarmId.trim() : null;
+            onOpenSwarmRef.current?.(swarmId);
+          },
+        });
+      } catch {
+        // Optional multiplex hook; direct send fallback still opens SwarmPanel.
+      }
+    }
+    return () => {
+      window.removeEventListener("pi-web:swarm-panel-open", handleWindowSwarmOpen);
+      unsubMux?.();
+    };
+  }, [isCodexSession, session?.id]);
 
   const initialScrollPositionRef = useRef(searchTarget ? null : initialScrollPosition ?? null);
   const [pendingScrollRestore, setPendingScrollRestore] = useState<Extract<ChatScrollPosition, { atBottom: false }> | null>(() => {
@@ -464,6 +575,88 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     onOpenSettings: isCodexSession ? undefined : onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
   });
+
+  const openSwarmForStartedCommand = useCallback(async (goal: string) => {
+    try {
+      const res = await fetch(SWARM_API_BASE, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const boards = normalizeSwarmListResponse(json);
+        const activeSid = sessionIdRef.current ?? session?.id ?? null;
+        const matched =
+          boards.find((b) => (!activeSid || b.parentSessionId === activeSid) && (b.goal === goal || b.title === goal))
+          ?? (activeSid ? boards.find((b) => b.parentSessionId === activeSid) : undefined)
+          ?? boards[0];
+        onOpenSwarmRef.current?.(matched?.id ?? null);
+        return;
+      }
+    } catch {
+      // Still open SwarmPanel even if the board list lookup fails.
+    }
+    onOpenSwarmRef.current?.(null);
+  }, [session?.id, sessionIdRef]);
+
+  const maybeOpenSwarmForMessage = useCallback((message: string, images?: AttachedImage[]) => {
+    if (images?.length) return;
+    const parsed = parseSwarmCommand(message);
+    if (parsed?.kind === "start") {
+      void openSwarmForStartedCommand(parsed.goal);
+    }
+  }, [openSwarmForStartedCommand]);
+
+  const handleComposerBuiltinCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
+    if (isBareSwarmCommandText(text)) {
+      onOpenSwarmRef.current?.(null);
+      return { handled: true };
+    }
+    if (isCodexSession || !handleBuiltinSlashCommand) {
+      return { handled: false };
+    }
+    return await handleBuiltinSlashCommand(text);
+  }, [handleBuiltinSlashCommand, isCodexSession]);
+
+  const handleComposerSend = useCallback(async (message: string, images?: AttachedImage[], recovery?: ComposerFileRecovery) => {
+    await handleSend(message, images, recovery);
+    maybeOpenSwarmForMessage(message, images);
+  }, [handleSend, maybeOpenSwarmForMessage]);
+
+  const handleComposerSteer = useCallback(async (
+    message: string,
+    images?: AttachedImage[],
+    onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
+  ) => {
+    const res = await handleSteer(message, images, onRegistered, recovery);
+    maybeOpenSwarmForMessage(message, images);
+    return res;
+  }, [handleSteer, maybeOpenSwarmForMessage]);
+
+  const handleComposerFollowUp = useCallback(async (
+    message: string,
+    images?: AttachedImage[],
+    onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
+  ) => {
+    const res = await handleFollowUp(message, images, onRegistered, recovery);
+    maybeOpenSwarmForMessage(message, images);
+    return res;
+  }, [handleFollowUp, maybeOpenSwarmForMessage]);
+
+  const handleComposerStreamingPrompt = useCallback(async (
+    message: string,
+    behavior: "steer" | "followUp",
+    images?: AttachedImage[],
+    onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
+  ) => {
+    const res = await handlePromptWithStreamingBehavior(message, behavior, images, onRegistered, recovery);
+    maybeOpenSwarmForMessage(message, images);
+    return res;
+  }, [handlePromptWithStreamingBehavior, maybeOpenSwarmForMessage]);
   // Freeze only when rendered CONTENT identity changes, not on an unrelated rerender.
   const renderedContentKey = renderedReadContentKey(session?.id ?? "", entryIds, messages);
   const renderedUnreadGeneration = useMemo(() => unreadGeneration(session?.id ?? ""), [session?.id, renderedContentKey]);
@@ -1534,6 +1727,233 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
   const columnEndInset = useChatColumnInset(scrollContainerRef, !loading && !error && !isEmptyNew, isMobile ? 0 : CHAT_MINIMAP_WIDTH);
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
 
+  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
+  const measuredSessionIdRef = useRef<string | null>(session?.id ?? null);
+  if (measuredSessionIdRef.current !== (session?.id ?? null)) {
+    measuredSessionIdRef.current = session?.id ?? null;
+    measuredHeightsRef.current.clear();
+  }
+  const [virtualViewport, setVirtualViewport] = useState<VirtualViewport>({
+    scrollTop: 0,
+    clientHeight: 800,
+    contentOffsetTop: 0,
+    initialized: false,
+  });
+  const virtualViewportRef = useRef<VirtualViewport>(virtualViewport);
+  virtualViewportRef.current = virtualViewport;
+  const virtualActiveRef = useRef(false);
+  const virtualAnchorRef = useRef<{ key: string; offsetFromViewportTop: number; scrollTopAtCapture: number } | null>(null);
+  const minimapNavUntilRef = useRef(0);
+  const selectionPinnedKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    measuredHeightsRef.current.clear();
+    virtualAnchorRef.current = null;
+    minimapNavUntilRef.current = 0;
+    selectionPinnedKeysRef.current.clear();
+    const initial: VirtualViewport = { scrollTop: 0, clientHeight: 800, contentOffsetTop: 0, initialized: false };
+    virtualViewportRef.current = initial;
+    setVirtualViewport(initial);
+  }, [session?.id]);
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || !isScrollAvailable) return;
+    let frame: number | null = null;
+    const readContentOffsetTop = () => {
+      const content = messageContentRef.current;
+      if (!content) return 0;
+      const firstRow = content.querySelector<HTMLElement>("[data-virtual-key], [data-virtual-spacer]");
+      if (!firstRow) return 0;
+      return Math.max(0, firstRow.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop);
+    };
+    const capturePinnedSelectionKeys = () => {
+      const next = new Set<string>();
+      const content = messageContentRef.current;
+      const selection = typeof window !== "undefined" ? window.getSelection() : null;
+      if (content && selection && !selection.isCollapsed) {
+        for (const node of [selection.anchorNode, selection.focusNode]) {
+          const el = node instanceof Element ? node : node?.parentElement;
+          const row = el?.closest<HTMLElement>("[data-virtual-key]");
+          if (row && content.contains(row) && row.dataset.virtualKey) {
+            next.add(row.dataset.virtualKey);
+          }
+        }
+      }
+      selectionPinnedKeysRef.current = next;
+    };
+    const captureVisibleAnchor = () => {
+      const content = messageContentRef.current;
+      if (
+        !content
+        || !virtualActiveRef.current
+        || prevScrollDistanceRef.current !== null
+        || pendingScrollRestoreRef.current
+        || Date.now() < minimapNavUntilRef.current
+        || isScrollAtTail(container.scrollTop, container.clientHeight, container.scrollHeight)
+      ) {
+        virtualAnchorRef.current = null;
+        return;
+      }
+      const containerTop = container.getBoundingClientRect().top;
+      const candidates: VisibleAnchorCandidate[] = [];
+      for (const child of Array.from(content.children)) {
+        if (!(child instanceof HTMLElement)) continue;
+        const key = child.dataset.virtualKey;
+        if (!key) continue;
+        const rect = child.getBoundingClientRect();
+        candidates.push({
+          key,
+          top: rect.top,
+          bottom: rect.bottom,
+          height: rect.height,
+          isPlaceholder: child.dataset.virtualPlaceholder === "true",
+        });
+      }
+      virtualAnchorRef.current = selectVisibleScrollAnchor(candidates, containerTop, container.scrollTop);
+    };
+    const syncViewport = () => {
+      frame = null;
+      if (scrollContainerRef.current !== container) return;
+      capturePinnedSelectionKeys();
+      const next: VirtualViewport = {
+        scrollTop: container.scrollTop,
+        clientHeight: container.clientHeight || 800,
+        contentOffsetTop: readContentOffsetTop(),
+        initialized: true,
+      };
+      const prev = virtualViewportRef.current;
+      if (!shouldUpdateVirtualViewport(prev, next, undefined, container.scrollHeight)) return;
+      captureVisibleAnchor();
+      virtualViewportRef.current = next;
+      setVirtualViewport(next);
+    };
+    const scheduleSync = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(syncViewport);
+    };
+    const onMinimapNav = () => {
+      minimapNavUntilRef.current = Date.now() + 800;
+      virtualAnchorRef.current = null;
+    };
+    const clearMinimapNav = () => {
+      minimapNavUntilRef.current = 0;
+    };
+    container.addEventListener("scroll", scheduleSync, { passive: true });
+    container.addEventListener("pi:minimap-navigation", onMinimapNav);
+    container.addEventListener("wheel", clearMinimapNav, { passive: true });
+    container.addEventListener("pointerdown", clearMinimapNav, { passive: true });
+    container.addEventListener("touchstart", clearMinimapNav, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleSync);
+    ro?.observe(container);
+    if (container.clientHeight > 0) scheduleSync();
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      container.removeEventListener("scroll", scheduleSync);
+      container.removeEventListener("pi:minimap-navigation", onMinimapNav);
+      container.removeEventListener("wheel", clearMinimapNav);
+      container.removeEventListener("pointerdown", clearMinimapNav);
+      container.removeEventListener("touchstart", clearMinimapNav);
+      ro?.disconnect();
+    };
+  }, [isScrollAvailable, scrollContainerRef, session?.id]);
+
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    const content = messageContentRef.current;
+    if (!container || !content) return;
+
+    const cache = measuredHeightsRef.current;
+    for (const child of Array.from(content.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const key = child.dataset.virtualKey;
+      if (!key || child.dataset.virtualPlaceholder === "true") continue;
+      const height = child.getBoundingClientRect().height;
+      if (height > 0) recordMeasuredHeight(cache, key, height);
+    }
+
+    const anchor = virtualAnchorRef.current;
+    virtualAnchorRef.current = null;
+    if (
+      anchor
+      && virtualActiveRef.current
+      && prevScrollDistanceRef.current === null
+      && !pendingScrollRestore
+      && !pendingSearchScroll
+      && Date.now() >= minimapNavUntilRef.current
+      && Math.abs(container.scrollTop - anchor.scrollTopAtCapture) < 2
+    ) {
+      const escapedKey = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(anchor.key)
+        : anchor.key.replace(/"/g, '\"');
+      const el = content.querySelector<HTMLElement>(`[data-virtual-key="${escapedKey}"]:not([data-virtual-placeholder="true"])`);
+      if (el) {
+        const nextOffset = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        const delta = computeScrollAnchorDelta(anchor.offsetFromViewportTop, nextOffset);
+        if (delta !== 0) {
+          container.scrollTop = Math.max(0, container.scrollTop + delta);
+        }
+      }
+    }
+
+    if (typeof ResizeObserver === "undefined") return;
+    const rowObserver = new ResizeObserver((entries) => {
+      const samples: RowResizeSample[] = [];
+      let totalRawDelta = 0;
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        const key = el.dataset.virtualKey;
+        if (!key || el.dataset.virtualPlaceholder === "true") continue;
+        const rect = el.getBoundingClientRect();
+        const height = rect.height;
+        if (height <= 0) continue;
+        const prevHeight = cache.get(key);
+        const nextHeight = Math.max(16, Math.round(height));
+        if (prevHeight !== undefined && prevHeight !== nextHeight) {
+          totalRawDelta += nextHeight - prevHeight;
+        }
+        samples.push({
+          key,
+          prevHeight,
+          nextHeight,
+          rectTop: rect.top,
+          rectBottom: rect.bottom,
+        });
+        recordMeasuredHeight(cache, key, height);
+      }
+      if (samples.length === 0 || scrollContainerRef.current !== container) return;
+      const preResizeScrollHeight = Math.max(container.clientHeight, container.scrollHeight - totalRawDelta);
+      const wasAtTail = isScrollAtTail(container.scrollTop, container.clientHeight, preResizeScrollHeight);
+      const delta = computeAsyncResizeScrollDelta(samples, {
+        viewportTop: container.getBoundingClientRect().top,
+        scrollTop: container.scrollTop,
+        atTail: wasAtTail,
+        suspended:
+          prevScrollDistanceRef.current !== null
+          || Boolean(pendingScrollRestore)
+          || Boolean(pendingSearchScroll)
+          || Date.now() < minimapNavUntilRef.current,
+      });
+      if (delta !== 0) {
+        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        const nextScrollTop = applyClampedScrollCompensation(container.scrollTop, delta, maxScrollTop);
+        if (Math.abs(nextScrollTop - container.scrollTop) >= 0.5) {
+          container.scrollTop = nextScrollTop;
+          virtualViewportRef.current = {
+            ...virtualViewportRef.current,
+            scrollTop: nextScrollTop,
+          };
+        }
+      }
+    });
+    for (const child of Array.from(content.children)) {
+      if (child instanceof HTMLElement && child.dataset.virtualKey && child.dataset.virtualPlaceholder !== "true") {
+        rowObserver.observe(child);
+      }
+    }
+    return () => rowObserver.disconnect();
+  }, [messages.length, pendingScrollRestore, pendingSearchScroll, scrollContainerRef, virtualViewport, visibleCount]);
+
   // 原生实现手机竖屏聊天左滑打开会话导航（不限边缘，正文可滑；enabled严格映射渲染分支，有缓存不解绑）
   useMobileHorizontalSwipe({
     containerRef: scrollContainerRef,
@@ -1703,11 +2123,11 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
             </div>
           </div>
       )}
-      onSend={handleSend}
+      onSend={handleComposerSend}
       onAbort={handleAbort}
-      onSteer={agentRunning ? handleSteer : undefined}
-      onFollowUp={agentRunning ? handleFollowUp : undefined}
-      onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
+      onSteer={agentRunning ? handleComposerSteer : undefined}
+      onFollowUp={agentRunning ? handleComposerFollowUp : undefined}
+      onPromptWithStreamingBehavior={agentRunning ? handleComposerStreamingPrompt : undefined}
       isStreaming={sessionBusy}
       isStopping={agentPhase?.kind === "stopping"}
       awaitingContinuation={agentPhase?.kind === "waiting_followup"}
@@ -1750,7 +2170,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
       slashCommands={isCodexSession ? [] : slashCommands}
       slashCommandsLoading={!isCodexSession && slashCommandsLoading}
       onLoadSlashCommands={!isCodexSession ? loadSlashCommands : undefined}
-      onBuiltinCommand={!isCodexSession ? handleBuiltinSlashCommand : undefined}
+      onBuiltinCommand={handleComposerBuiltinCommand}
       soundEnabled={soundEnabled}
       onSoundToggle={onSoundToggle}
       onAudioUnlock={unlockAudio}
@@ -2167,7 +2587,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                 }
 
                 const finalInTurn = finalAssistantIndices.has(idx);
-                const runs = splitAssistantDisplayRuns(message);
+                const runs = getCachedAssistantDisplayRuns(message);
                 runs.forEach((run, runIndex) => {
                   // This source-message/run identity remains stable as the live
                   // stream commits and as older source messages are prepended.
@@ -2253,6 +2673,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                     composerFilePasteEnabled={composerFilePasteEnabled}
                     onOpenFile={onOpenFile}
                     onOpenSession={onOpenSession}
+                    onOpenCheckpoints={!isCodexSession ? onOpenCheckpoints : undefined}
                     onAddHistoryImage={addHistoryImage}
                     entryId={entryIds[idx]}
                     searchBlock={entryIds[idx] === pendingSearchScroll?.entryId ? searchBlock : undefined}
@@ -2271,9 +2692,17 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                 );
                 const msgNotices = plan.withNotices !== false ? getTranscriptNotices(displayMessages[idx]) : [];
                 const noticeLines = msgNotices.length > 0 ? <TranscriptNoticeLines key={`${plan.keyPrefix}-notices-${messageKey}`} notices={msgNotices} /> : null;
-                if (!isVisible || currentRefIdx === undefined) return noticeLines ? <Fragment key={plan.key}>{view}{noticeLines}</Fragment> : view;
+                if (!isVisible || currentRefIdx === undefined) {
+                  if (!attachRef) return noticeLines ? <Fragment key={plan.key}>{view}{noticeLines}</Fragment> : view;
+                  return (
+                    <div key={plan.key} data-virtual-key={plan.key} data-entry-id={entryIds[idx]} style={{ display: "flow-root" }}>
+                      {view}
+                      {noticeLines}
+                    </div>
+                  );
+                }
                 return (
-                  <div key={plan.key} data-entry-id={entryIds[idx]} data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`} ref={attachRef ? attachVisibleRef(idx, currentRefIdx) : undefined}>
+                  <div key={plan.key} data-virtual-key={attachRef ? plan.key : undefined} data-entry-id={entryIds[idx]} data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`} style={attachRef ? { display: "flow-root" } : undefined} ref={attachRef ? attachVisibleRef(idx, currentRefIdx) : undefined}>
                     {view}
                     {noticeLines}
                   </div>
@@ -2299,6 +2728,109 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
               restoredVisibleCountRef.current = plans.length - startIndex;
               visibleStartIndexRef.current = startIndex;
               const hasMore = startIndex > 0 || hasEarlierMessages;
+              const virtualItems: VirtualWindowItem[] = visiblePlans.map((plan) => {
+                if (plan.kind === "process") {
+                  return { key: plan.key, estimatedHeight: estimatePlanHeight("process"), keepAnchorPlaceholder: false };
+                }
+                const msg = plan.messageOverride ?? displayMessages[plan.idx];
+                if (msg.role === "user") {
+                  const textLen = typeof msg.content === "string"
+                    ? msg.content.length
+                    : msg.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0);
+                  return { key: plan.key, estimatedHeight: estimatePlanHeight("user", textLen), keepAnchorPlaceholder: true };
+                }
+                if (msg.role === "assistant") {
+                  const textLen = msg.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : block.type === "thinking" ? Math.min(block.thinking.length, 400) : 120), 0);
+                  return { key: plan.key, estimatedHeight: estimatePlanHeight("assistant", textLen), keepAnchorPlaceholder: false };
+                }
+                return { key: plan.key, estimatedHeight: estimatePlanHeight("other"), keepAnchorPlaceholder: false };
+              });
+              const pinnedVirtualIndices: number[] = [];
+              if (anchorIndex >= startIndex) pinnedVirtualIndices.push(anchorIndex - startIndex);
+              const pinnedSearchEntryId = pendingSearchScroll?.entryId ?? searchTarget?.entryId ?? null;
+              const pinnedQuoteEntryId = quotedSelection?.sourceEntryId ?? null;
+              const pinnedSelectionKeys = selectionPinnedKeysRef.current;
+              for (let i = 0; i < visiblePlans.length; i += 1) {
+                const plan = visiblePlans[i];
+                if (plan.key === liveClockTarget || pinnedSelectionKeys.has(plan.key)) {
+                  pinnedVirtualIndices.push(i);
+                  continue;
+                }
+                if (plan.kind === "message") {
+                  const entryId = entryIds[plan.idx];
+                  if (
+                    plan.idx === lastUserIdx
+                    || (pinnedSearchEntryId !== null && entryId === pinnedSearchEntryId)
+                    || (pinnedQuoteEntryId !== null && entryId === pinnedQuoteEntryId)
+                  ) {
+                    pinnedVirtualIndices.push(i);
+                  }
+                } else if (
+                  plan.reveal
+                  || (pinnedSearchEntryId !== null && plan.parts.some((part) => entryIds[part.idx] === pinnedSearchEntryId))
+                  || (pinnedQuoteEntryId !== null && plan.parts.some((part) => entryIds[part.idx] === pinnedQuoteEntryId))
+                ) {
+                  pinnedVirtualIndices.push(i);
+                }
+              }
+              const virtualWindow = computeVirtualWindow(
+                virtualItems,
+                measuredHeightsRef.current,
+                virtualViewport,
+                {
+                  threshold: VIRTUAL_WINDOW_THRESHOLD,
+                  pinnedIndices: pinnedVirtualIndices,
+                  alignToTailWhenUninitialized: !pendingScrollRestore && !searchTarget,
+                },
+              );
+              virtualActiveRef.current = virtualWindow.active;
+              const renderPlan = (plan: RenderPlan): ReactNode => (
+                plan.kind === "message"
+                  ? renderMessage(plan)
+                  : (
+                    <div key={plan.key} data-virtual-key={plan.key} style={{ display: "flow-root" }} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
+                      <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} cost={sumCost(plan.parts.map((part) => part.messageOverride))} cacheMisses={summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => displayMessages[i]))} t={t}>
+                        {plan.parts.map((part) => renderMessage({
+                          kind: "message",
+                          key: `${part.keyPrefix}-${messageKeyFor(part.idx)}`,
+                          idx: part.idx,
+                          keyPrefix: part.keyPrefix,
+                          messageOverride: part.messageOverride,
+                          showTimestamp: false,
+                          toolCallsSettled: part.toolCallsSettled,
+                          withNotices: part.withNotices,
+                        }, false))}
+                      </ProcessDetailsGroup>
+                    </div>
+                  )
+              );
+              const renderPlaceholder = (index: number, height: number): ReactNode => {
+                const plan = visiblePlans[index];
+                if (!plan || plan.kind !== "message") {
+                  return (
+                    <div
+                      key={`virtual-placeholder-${index}`}
+                      data-virtual-spacer="true"
+                      style={{ height, overflowAnchor: "none" }}
+                      aria-hidden="true"
+                    />
+                  );
+                }
+                const currentRefIdx = visibleRefIndexByMessage.get(plan.idx);
+                const messageKey = messageKeyFor(plan.idx);
+                return (
+                  <div
+                    key={plan.key}
+                    data-virtual-key={plan.key}
+                    data-virtual-placeholder="true"
+                    data-entry-id={entryIds[plan.idx]}
+                    data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`}
+                    ref={currentRefIdx !== undefined ? attachVisibleRef(plan.idx, currentRefIdx) : undefined}
+                    style={{ height, overflowAnchor: "none" }}
+                    aria-hidden="true"
+                  />
+                );
+              };
               return (
                 <>
                   {hasMore && (
@@ -2321,24 +2853,23 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                     </button>
                   )}
                   {historyPageNotice && <p role="status" className="px-3 py-2 text-center text-xs text-text-muted">{historyPageNotice}</p>}
-                  {visiblePlans.map((plan) => plan.kind === "message"
-                    ? renderMessage(plan)
-                    : (
-                      <div key={plan.key} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
-                        <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} cost={sumCost(plan.parts.map((part) => part.messageOverride))} cacheMisses={summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => displayMessages[i]))} t={t}>
-                          {plan.parts.map((part) => renderMessage({
-                            kind: "message",
-                            key: `${part.keyPrefix}-${messageKeyFor(part.idx)}`,
-                            idx: part.idx,
-                            keyPrefix: part.keyPrefix,
-                            messageOverride: part.messageOverride,
-                            showTimestamp: false,
-                            toolCallsSettled: part.toolCallsSettled,
-                            withNotices: part.withNotices,
-                          }, false))}
-                        </ProcessDetailsGroup>
-                      </div>
-                    ))}
+                  {virtualWindow.segments.map((segment) => {
+                    if (segment.kind === "mounted") {
+                      return visiblePlans.slice(segment.startIndex, segment.endIndex).map(renderPlan);
+                    }
+                    if (segment.kind === "placeholder") {
+                      return renderPlaceholder(segment.index, segment.height);
+                    }
+                    return (
+                      <div
+                        key={segment.key}
+                        data-virtual-spacer="true"
+                        data-virtual-range={`${segment.startIndex}-${segment.endIndex}`}
+                        style={{ height: segment.height, overflowAnchor: "none" }}
+                        aria-hidden="true"
+                      />
+                    );
+                  })}
                   {nativeTaskTiming && !liveClockTarget && (
                     <div data-pi-native-live-timer-fallback="true">
                       <NativeLiveStopwatch key={nativeTaskTiming.taskId} timing={nativeTaskTiming} />

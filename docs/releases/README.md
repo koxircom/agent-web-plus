@@ -5,6 +5,13 @@
 
 | 版本 (Tag) | 发行名称 | 发布日期 | 详细说明 | 线上 Release 页面 |
 | :--- | :--- | :--- | :--- | :--- |
+| `v1.12.0` | v1.12.0 | 2026-11-30 | [v1.12.0说明](v1.12.0.md) | [GitHub Release](https://github.com/koxircom/agent-web-plus/releases/tag/v1.12.0) |
+| `v1.11.0` | v1.11.0 | 2026-11-29 | [v1.11.0说明](v1.11.0.md) | [合入 v1.12.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.12.0) |
+| `v1.10.0` | v1.10.0 | 2026-11-29 | [v1.10.0说明](v1.10.0.md) | [合入 v1.12.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.12.0) |
+| `v1.9.0` | v1.9.0 | 2026-11-29 | [v1.9.0说明](v1.9.0.md) | [合入 v1.12.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.12.0) |
+| `v1.8.0` | v1.8.0 | 2026-11-29 | [v1.8.0说明](v1.8.0.md) | [合入 v1.12.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.12.0) |
+| `v1.7.5` | v1.7.5 | 2026-11-29 | [v1.7.5说明](v1.7.5.md) | [合入 v1.12.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.12.0) |
+| `v1.7.4` | v1.7.4 | 2026-11-29 | [v1.7.4说明](v1.7.4.md) | [合入 v1.12.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.12.0) |
 | `v1.7.3` | v1.7.3 | 2026-11-28 | [v1.7.3说明](v1.7.3.md) | [GitHub Release](https://github.com/koxircom/agent-web-plus/releases/tag/v1.7.3) |
 | `v1.7.2` | v1.7.2 | 2026-11-28 | [v1.7.2说明](v1.7.2.md) | [合入 v1.7.3 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.7.3) |
 | `v1.7.1` | v1.7.1 | 2026-11-28 | [v1.7.1说明](v1.7.1.md) | [合入 v1.7.3 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.7.3) |

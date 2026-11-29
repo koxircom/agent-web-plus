@@ -1,0 +1,561 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import test from "node:test";
+import { createJiti } from "jiti";
+
+// Stub CSS imports when loading Next.js client components inside Node tests.
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) {
+      return { format: "module", source: "export default {};", shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const jiti = createJiti(import.meta.url, {
+  jsx: { runtime: "automatic" },
+  tsconfigPaths: true,
+});
+const React = await jiti.import("react");
+const { renderToStaticMarkup } = await jiti.import("react-dom/server");
+const { SwarmPanelView } = await jiti.import("./SwarmPanel.tsx");
+const { createSwarmTranslator } = await jiti.import("./swarm-messages.ts");
+const { createDefaultSwarmDraft, normalizeSwarmBoard, summarizeSwarmBoard } = await jiti.import("./swarm-panel-state.ts");
+
+const panelSource = await readFile(new URL("./SwarmPanel.tsx", import.meta.url), "utf8");
+const cssSource = await readFile(new URL("../app/swarm.css", import.meta.url), "utf8");
+
+const h = React.createElement;
+const NOW = Date.UTC(2026, 10, 29, 6, 10, 0);
+
+function sampleBoard() {
+  return normalizeSwarmBoard({
+    swarm: {
+      version: 1,
+      id: "sw-demo-1",
+      title: "协作看板联调",
+      goal: "并行交付接口引擎与前端看板并完成门禁验收",
+      isGitRepo: true,
+      baseBranch: "release/v1.8.0",
+      status: "running",
+      maxConcurrency: 4,
+      defaultIsolation: "worktree",
+      lastSeq: 4,
+      createdAt: NOW - 120_000,
+      updatedAt: NOW - 5_000,
+      lastCheckpointRef: "refs/awp/checkpoints/cp-001",
+      workers: [
+        {
+          id: "w-api",
+          name: "api-worker",
+          role: "后端编排",
+          task: "实现 /api/swarm 路由",
+          status: "done",
+          outcome: "passed",
+          needs: [],
+          onUpstreamFailure: "skip",
+          isolation: "worktree",
+          effectiveIsolation: "worktree",
+          worktreeBranch: "swarm/sw-demo-1/api-worker",
+          gateCommand: "npm run typecheck",
+          gateRepairs: 0,
+          gateResult: { status: "passed", passed: true, command: "npm run typecheck", exitCode: 0, attempt: 1, checkedAt: NOW - 30_000 },
+          summary: "已完成路由与单元测试",
+        },
+        {
+          id: "w-ui",
+          name: "ui-worker",
+          role: "前端看板",
+          task: "构建三端自适应协作看板",
+          status: "working",
+          outcome: "pending",
+          needs: ["api-worker"],
+          onUpstreamFailure: "skip",
+          isolation: "worktree",
+          effectiveIsolation: "worktree",
+          worktreeBranch: "swarm/sw-demo-1/ui-worker",
+          gateCommand: "npm run typecheck",
+          gateRepairs: 1,
+          gateResult: { status: "repairing", passed: false, command: "npm run typecheck", exitCode: 1, attempt: 1, errorSummary: "修复类型对齐中", checkedAt: NOW - 10_000 },
+        },
+        {
+          id: "w-qa",
+          name: "qa-worker",
+          role: "门禁验收",
+          task: "执行回归门禁",
+          status: "waiting",
+          outcome: "pending",
+          needs: ["api-worker", "ui-worker"],
+          onUpstreamFailure: "skip",
+          isolation: "shared",
+          effectiveIsolation: "shared",
+          gateCommand: "npm test",
+          gateRepairs: 0,
+        },
+        {
+          id: "w-blocked",
+          name: "doc-worker",
+          role: "文档整理",
+          task: "更新发布说明",
+          status: "blocked",
+          outcome: "blocked",
+          needs: ["ui-worker"],
+          onUpstreamFailure: "continue",
+          isolation: "shared",
+          gateRepairs: 0,
+        },
+        {
+          id: "w-failed",
+          name: "lint-worker",
+          role: "静态检查",
+          task: "校验代码风格",
+          status: "done",
+          outcome: "failed",
+          needs: [],
+          onUpstreamFailure: "skip",
+          isolation: "worktree",
+          gateCommand: "npm run lint",
+          gateRepairs: 1,
+          gateResult: { status: "failed", passed: false, command: "npm run lint", exitCode: 2, attempt: 2, errorSummary: "存在未清理的语法警告", checkedAt: NOW - 20_000 },
+        },
+      ],
+      messages: [
+        { seq: 1, from: "coordinator", mentions: ["all"], text: "@all 请按文件边界并行推进", kind: "brief", createdAt: NOW - 110_000 },
+        { seq: 2, from: "api-worker", mentions: ["ui-worker"], text: "@ui-worker 契约已锁定，可以开始联调", kind: "update", createdAt: NOW - 40_000 },
+        { seq: 3, from: "user", mentions: ["ui-worker"], text: "@ui-worker 注意保证按钮等高对齐", kind: "steer", createdAt: NOW - 15_000 },
+        { seq: 4, from: "lint-worker", mentions: ["all"], text: "@all 门禁检查发现 1 项待处理", kind: "gate", createdAt: NOW - 5_000 },
+      ],
+    },
+    diffs: [
+      {
+        workerId: "w-api",
+        workerName: "api-worker",
+        branch: "swarm/sw-demo-1/api-worker",
+        baseBranch: "release/v1.8.0",
+        isolation: "worktree",
+        hasChanges: true,
+        filesChanged: 2,
+        insertions: 145,
+        deletions: 12,
+        files: [
+          { path: "lib/swarm-types.ts", status: "A", additions: 95, deletions: 0 },
+          { path: "app/api/swarm/route.ts", status: "M", additions: 50, deletions: 12 },
+        ],
+        diffStatText: "2 files changed, 145 insertions(+), 12 deletions(-)",
+        merged: false,
+        cleanedUp: false,
+        canMerge: true,
+      },
+    ],
+  });
+}
+
+function baseProps(locale = "zh-CN", overrides = {}) {
+  const t = createSwarmTranslator(locale);
+  const board = sampleBoard();
+  const noop = () => {};
+  return {
+    boards: [summarizeSwarmBoard(board)],
+    selectedBoardId: board.id,
+    board,
+    loadingList: false,
+    loadingBoard: false,
+    refreshing: false,
+    syncIndicator: "live",
+    mode: "drawer",
+    createOpen: false,
+    createDraft: createDefaultSwarmDraft(t),
+    createError: null,
+    creating: false,
+    stopping: false,
+    steerWorkerName: null,
+    steerText: "",
+    steering: false,
+    messageTarget: "all",
+    messageText: "",
+    sendingMessage: false,
+    expandedDiffWorkers: new Set(["w-api"]),
+    confirmAction: null,
+    mergeBusy: false,
+    cleanupBusy: false,
+    feedback: null,
+    nowMs: NOW,
+    t,
+    onSelectBoard: noop,
+    onRefresh: noop,
+    onToggleCreate: noop,
+    onUpdateCreateDraft: noop,
+    onSubmitCreate: noop,
+    onStopSwarm: noop,
+    onClose: noop,
+    onOpenSteer: noop,
+    onCancelSteer: noop,
+    onSteerTextChange: noop,
+    onSubmitSteer: noop,
+    onPickMessageTarget: noop,
+    onMessageTextChange: noop,
+    onSubmitMessage: noop,
+    onToggleDiffWorker: noop,
+    onRequestConfirm: noop,
+    onConfirmMerge: noop,
+    onConfirmCleanup: noop,
+    onDismissFeedback: noop,
+    ...overrides,
+  };
+}
+
+function visibleText(html) {
+  return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+test("renders full zh-CN SwarmPanelView with all 4 sections, separated status/outcome, @mentions, and zero untranslated English labels", () => {
+  const html = renderToStaticMarkup(h(SwarmPanelView, baseProps("zh-CN")));
+  const text = visibleText(html);
+
+  // 1. Top control bar
+  for (const label of ["多代理协作", "协作看板联调", "实时同步", "新建协作", "刷新", "停止协作", "关闭"]) {
+    assert.ok(text.includes(label), `missing topbar Chinese label: ${label}`);
+  }
+
+  // 2. Fleet view: statuses, outcomes, DAG needs, worktree branch, gate states, steer button
+  for (const label of [
+    "成员舰队状态",
+    "运行中",
+    "等待中",
+    "已完成",
+    "已阻断",
+    "验收通过",
+    "验收失败",
+    "待验收",
+    "门禁通过",
+    "自动修复中",
+    "门禁失败",
+    "已自动修复 1 次",
+    "依赖: @api-worker",
+    "swarm/sw-demo-1/api-worker",
+    "中途纠偏",
+    "发消息",
+  ]) {
+    assert.ok(text.includes(label), `missing fleet label: ${label}`);
+  }
+
+  // Active worker card rendered before passed done worker card
+  assert.ok(
+    html.indexOf('data-swarm-worker="ui-worker"') < html.indexOf('data-swarm-worker="api-worker"'),
+    "working worker should sort ahead of passed done worker",
+  );
+
+  // 3. Shared message board timeline & @mention highlighting
+  assert.ok(text.includes("共享消息板"));
+  assert.ok(text.includes("#1") && text.includes("#4"));
+  assert.ok(text.includes("全体成员 (@all)"));
+  assert.match(html, /class="swarm-mention is-all">@all<\/span>/);
+  assert.match(html, /class="swarm-mention">@ui-worker<\/span>/);
+
+  // 4. Worktree Diff & Controlled Merge
+  assert.ok(text.includes("工作区变更摘要与合入"));
+  assert.ok(text.includes("lib/swarm-types.ts"));
+  assert.ok(text.includes("+145") && text.includes("-12"));
+  assert.ok(text.includes("收起变更"));
+  assert.ok(text.includes("快照并合并"));
+  assert.ok(text.includes("清理工作区"));
+
+  // Check zero untranslated English UI words leaked into zh-CN chrome
+  const strippedData = text
+    .replace(/swarm\/[\w/-]+/g, "")
+    .replace(/refs\/[\w/-]+/g, "")
+    .replace(/release\/[\w.-]+/g, "")
+    .replace(/(?:lib|app)\/[\w/.-]+/g, "")
+    .replace(/npm run (?:typecheck|lint)|npm test/g, "")
+    .replace(/2 files changed, 145 insertions\(\+\), 12 deletions\(-\)/g, "")
+    .replace(/@[\w-]+/g, "")
+    .replace(/\b(?:coordinator|api-worker|ui-worker|qa-worker|doc-worker|lint-worker|user)\b/g, "");
+
+  for (const leaked of ["Waiting", "Working", "Passed", "Failed", "Blocked", "Steer", "Refresh", "Merge", "Cleanup", "Close", "New Swarm", "Send"]) {
+    assert.ok(!strippedData.includes(leaked), `unexpected English UI leak in zh-CN: ${leaked}`);
+  }
+});
+
+test("renders inline steer form, create swarm form, and checkpoint merge confirmation dialog", () => {
+  const html = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        createOpen: true,
+        steerWorkerName: "ui-worker",
+        steerText: "请先对齐类型字段",
+        confirmAction: "merge",
+      }),
+    ),
+  );
+  const text = visibleText(html);
+
+  assert.match(html, /data-swarm-create-form="true"/);
+  assert.ok(text.includes("新建多代理协作任务"));
+  assert.ok(text.includes("最大并发数（1–6）"));
+  assert.ok(text.includes("创建并启动"));
+
+  assert.match(html, /data-swarm-steer-box="ui-worker"/);
+  assert.ok(text.includes("向 @ui-worker 发送中途纠偏指令"));
+  assert.ok(text.includes("发送纠偏"));
+
+  assert.match(html, /role="alertdialog"/);
+  assert.match(html, /data-swarm-confirm="merge"/);
+  assert.ok(text.includes("确认拍摄快照并合并变更？"));
+  assert.ok(text.includes("自动拍摄代码安全快照"));
+  assert.ok(text.includes("确认快照并合并"));
+});
+
+test("renders empty state, zh-TW, and en locales cleanly", () => {
+  const emptyHtml = renderToStaticMarkup(
+    h(SwarmPanelView, baseProps("zh-CN", { boards: [], selectedBoardId: null, board: null })),
+  );
+  assert.ok(visibleText(emptyHtml).includes("尚未发起多代理协作"));
+
+  const twHtml = renderToStaticMarkup(h(SwarmPanelView, baseProps("zh-TW")));
+  const twText = visibleText(twHtml);
+  assert.ok(twText.includes("多代理協作"));
+  assert.ok(twText.includes("快照並合併"));
+  assert.ok(twText.includes("中途糾偏"));
+
+  const enHtml = renderToStaticMarkup(h(SwarmPanelView, baseProps("en")));
+  const enText = visibleText(enHtml);
+  assert.ok(enText.includes("Agent Swarm"));
+  assert.ok(enText.includes("Checkpoint &amp; Merge") || enText.includes("Checkpoint & Merge"));
+  assert.ok(enText.includes("Gate passed"));
+});
+
+test("enforces lazy CSS import, theme tokens, responsive breakpoints, equal-height buttons, and zero standalone SSE", () => {
+  assert.match(panelSource, /import\s+["']\.\.\/app\/swarm\.css["']/);
+  assert.doesNotMatch(panelSource, /new\s+EventSource\b/);
+  assert.match(panelSource, /subscribeSwarmBoardChannel/);
+
+  // Theme tokens & pure black theme compatibility
+  for (const token of ["--bg", "--bg-panel", "--border", "--text", "--accent", '[data-theme="dark"]', '[data-theme="black"]']) {
+    assert.ok(cssSource.includes(token), `swarm.css missing theme token/selector: ${token}`);
+  }
+
+  // Equal-height sibling button rules
+  assert.match(cssSource, /\.swarm-btn\s*\{[\s\S]*?height:\s*30px;[\s\S]*?min-height:\s*30px;/);
+  assert.match(cssSource, /\.swarm-btn\.is-sm\s*\{[\s\S]*?height:\s*28px;[\s\S]*?min-height:\s*28px;/);
+
+  // Desktop drawer + tablet + mobile breakpoints with overflow-x guard
+  assert.match(cssSource, /@media\s*\(max-width:\s*1023px\)/);
+  assert.match(cssSource, /@media\s*\(max-width:\s*640px\)/);
+  assert.match(cssSource, /overflow-x:\s*hidden/);
+  assert.match(cssSource, /max-width:\s*100vw/);
+});
+
+test("renders neutral idle indicator when no board is selected, and wires blank-page session creation & bare /swarm opening", async () => {
+  const idleZhHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        boards: [],
+        selectedBoardId: null,
+        board: null,
+        syncIndicator: "idle",
+      }),
+    ),
+  );
+  const idleZhText = visibleText(idleZhHtml);
+  assert.ok(idleZhText.includes("待命"), "zh-CN empty panel should show 待命");
+  assert.ok(!idleZhText.includes("离线"), "zh-CN empty panel must not show 离线");
+  assert.match(idleZhHtml, /data-swarm-sync="idle"/);
+  assert.match(idleZhHtml, /class="swarm-sync-pill is-idle"/);
+
+  const idleTwHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-TW", {
+        boards: [],
+        selectedBoardId: null,
+        board: null,
+        syncIndicator: "idle",
+      }),
+    ),
+  );
+  assert.ok(visibleText(idleTwHtml).includes("待命"));
+
+  const idleEnHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("en", {
+        boards: [],
+        selectedBoardId: null,
+        board: null,
+        syncIndicator: "idle",
+      }),
+    ),
+  );
+  assert.ok(visibleText(idleEnHtml).includes("Idle"));
+
+  assert.match(cssSource, /\.swarm-sync-pill\.is-idle\s+\.swarm-sync-dot/);
+  assert.match(cssSource, /\.swarm-sync-pill\.is-offline\s+\.swarm-sync-dot/);
+  assert.match(panelSource, /useState<SwarmSyncIndicator>\("idle"\)/);
+  assert.match(panelSource, /setSyncIndicator\("idle"\)/);
+  assert.match(panelSource, /onEnsureSession\?: \(\) => Promise<string \| null>/);
+  assert.match(panelSource, /if \(!parentSessionId && onEnsureSession\)/);
+
+  const appShellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+  assert.match(appShellSource, /ensureActiveSessionForSwarm/);
+  assert.match(appShellSource, /onEnsureSession=\{ensureActiveSessionForSwarm\}/);
+  assert.match(appShellSource, /onOpenSwarm=\{openSwarmPanel\}/);
+
+  const chatWindowSource = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  assert.match(chatWindowSource, /isBareSwarmCommandText\(text\)/);
+  assert.match(chatWindowSource, /record\.type !== "swarm_panel_open"/);
+  assert.match(chatWindowSource, /openSwarmForStartedCommand/);
+});
+
+test("renders Chain selector, Role Preset selector, and waiting_decision prompt card across locales without English leaks in zh-CN", () => {
+  const createHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        createOpen: true,
+      }),
+    ),
+  );
+  const createText = visibleText(createHtml);
+  assert.match(createHtml, /data-swarm-chain-select="true"/);
+  assert.match(createHtml, /data-swarm-role-select="0"/);
+  assert.ok(createText.includes("流水线模板（Chain）"));
+  assert.ok(createText.includes("角色预设"));
+
+  const boardWithDecision = normalizeSwarmBoard({
+    swarm: {
+      version: 1,
+      id: "sw-dec-ui",
+      title: "拍板卡片测试",
+      goal: "验证待拍板请示卡片",
+      status: "running",
+      workers: [
+        {
+          id: "w-scout",
+          name: "scout",
+          role: "只读代码侦察",
+          task: "侦察鉴权逻辑",
+          status: "waiting_decision",
+          outcome: "pending",
+          needs: [],
+          isolation: "shared",
+          gateRepairs: 0,
+          pendingDecision: {
+            question: "是否启用严格模式校验？",
+            options: ["启用严格模式", "保持兼容模式"],
+            requestedAt: new Date(NOW - 5_000).toISOString(),
+          },
+        },
+      ],
+      messages: [],
+    },
+    diffs: [],
+  });
+
+  const zhHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        board: boardWithDecision,
+        selectedBoardId: boardWithDecision.id,
+      }),
+    ),
+  );
+  const zhText = visibleText(zhHtml);
+  assert.match(zhHtml, /data-swarm-decision-box="scout"/);
+  assert.match(zhHtml, /data-swarm-decision-option="启用严格模式"/);
+  assert.match(zhHtml, /data-swarm-action="resolve-decision"/);
+  assert.ok(zhText.includes("待拍板"));
+  assert.ok(zhText.includes("待拍板请示"));
+  assert.ok(zhText.includes("是否启用严格模式校验？"));
+  assert.ok(zhText.includes("提交决策"));
+
+  const enHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("en", {
+        board: boardWithDecision,
+        selectedBoardId: boardWithDecision.id,
+      }),
+    ),
+  );
+  const enText = visibleText(enHtml);
+  assert.ok(enText.includes("Needs decision"));
+  assert.ok(enText.includes("Decision requested"));
+  assert.ok(enText.includes("Resolve decision"));
+});
+
+test("renders Durable Sidecar toggle in create form and Chinese Durable/spawned badges on board and worker cards", () => {
+  const t = createSwarmTranslator("zh-CN");
+  const createHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        createOpen: true,
+        createDraft: { ...createDefaultSwarmDraft(t), executionBackend: "durable" },
+      }),
+    ),
+  );
+  assert.match(createHtml, /data-swarm-durable-toggle="true"/);
+  assert.ok(visibleText(createHtml).includes("持久侧车执行 (Durable)"));
+
+  const durableBoard = normalizeSwarmBoard({
+    swarm: {
+      version: 1,
+      id: "sw-dur-panel",
+      title: "持久侧车看板",
+      goal: "验证 Durable 徽标与派生标记",
+      status: "running",
+      executionBackend: "durable",
+      workers: [
+        {
+          id: "impl",
+          name: "impl",
+          role: "实现者",
+          task: "写代码",
+          status: "working",
+          outcome: "pending",
+          isolation: "worktree",
+          executionBackend: "durable",
+          durableConversationId: 7,
+          durableSessionId: "swarm:sw-dur-panel:impl",
+          gateRepairs: 0,
+        },
+        {
+          id: "helper",
+          name: "helper",
+          role: "辅助节点",
+          task: "补充单测",
+          status: "waiting",
+          outcome: "pending",
+          isolation: "shared",
+          spawnedByWorkerId: "impl",
+          gateRepairs: 0,
+        },
+      ],
+      messages: [],
+    },
+    diffs: [],
+  });
+
+  const boardHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        board: durableBoard,
+        selectedBoardId: durableBoard.id,
+      }),
+    ),
+  );
+  const boardText = visibleText(boardHtml);
+  assert.match(boardHtml, /data-swarm-board-backend="durable"/);
+  assert.match(boardHtml, /data-swarm-worker-backend="durable"/);
+  assert.match(boardHtml, /data-swarm-durable-conv="7"/);
+  assert.match(boardHtml, /data-swarm-spawned-by="impl"/);
+  assert.ok(boardText.includes("持久侧车"));
+  assert.ok(boardText.includes("侧车会话 #7"));
+  assert.ok(boardText.includes("派生自 @impl"));
+});

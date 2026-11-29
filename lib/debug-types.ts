@@ -152,6 +152,51 @@ export interface DebugMcpHost {
   problems: number;
 }
 
+export interface DebugRuntimeMemory {
+  rssBytes: number;
+  heapUsedBytes: number;
+  heapTotalBytes: number;
+  externalBytes: number;
+  arrayBuffersBytes: number;
+}
+
+export interface DebugRuntimeEventLoop {
+  active: boolean;
+  source: "perf_hooks" | "timer_fallback" | "none";
+  sampleCount: number;
+  p50Ms: number;
+  p95Ms: number;
+  maxMs: number;
+  jankCount: number;
+  jankThresholdMs: number;
+  lastJankAt: number | null;
+  lastJankMs: number | null;
+}
+
+export interface DebugRuntimeStorageCleanup {
+  enabled: boolean;
+  ttlMs: number;
+  intervalMs: number;
+  runs: number;
+  lastRunAt: number | null;
+  lastDurationMs: number | null;
+  lastScannedEntries: number;
+  lastRemovedEntries: number;
+  lastReclaimedBytes: number;
+  lastSkippedProtected: number;
+  totalRemovedEntries: number;
+  totalReclaimedBytes: number;
+  lastError: boolean;
+}
+
+/** Non-sensitive process telemetry: memory, event-loop lag/jank, and bounded temp cleanup counts. */
+export interface DebugRuntimeTelemetry {
+  sampledAt: number;
+  memory: DebugRuntimeMemory;
+  eventLoop: DebugRuntimeEventLoop;
+  storageCleanup: DebugRuntimeStorageCleanup;
+}
+
 export interface DebugSessionDetail {
   sessionId: string;
   wrapper: DebugWrapperSnapshot | null;
@@ -217,6 +262,8 @@ export interface DebugServerGlobal {
     exited: number;
     nextCleanupAt: number | null;
   };
+  /** Non-sensitive process memory, event-loop lag/jank, and temp cleanup counts. */
+  telemetry?: DebugRuntimeTelemetry;
 }
 
 export interface DebugSnapshotResponse {

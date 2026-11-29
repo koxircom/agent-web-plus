@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useId, useRef, type ButtonHTMLAttributes, type DragEvent } from "react";
+import { useState, useEffect, useCallback, useDeferredValue, useId, useMemo, useRef, type ButtonHTMLAttributes, type DragEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "@/lib/model-catalog";
 import type { DiscoveredModel } from "@/lib/model-discovery";
@@ -365,21 +365,47 @@ function ProviderDetail({ name, provider, onChange, onRename, onDelete, onAddMod
     }
   }, [discoveryState.phase, name, provider]);
 
-  const existingModelIds = new Set((provider.models ?? []).map((model) => model.id));
-  const discoveredModels = discoveryState.phase === "success" ? discoveryState.models : [];
-  const normalizedDiscoveryQuery = discoveryQuery.trim().toLocaleLowerCase();
-  const filteredDiscoveredModels = discoveredModels.filter((model) => !normalizedDiscoveryQuery
-    || model.id.toLocaleLowerCase().includes(normalizedDiscoveryQuery)
-    || model.name?.toLocaleLowerCase().includes(normalizedDiscoveryQuery));
-  const shownDiscoveredModels = filteredDiscoveredModels.slice(0, 300);
-  const selectableShownIds = shownDiscoveredModels
-    .filter((model) => !existingModelIds.has(model.id))
-    .map((model) => model.id);
-  const selectedCount = selectedModelIds.filter((id) => !existingModelIds.has(id)).length;
-  const allShownSelected = selectableShownIds.length > 0
-    && selectableShownIds.every((id) => selectedModelIds.includes(id));
-  const someShownSelected = !allShownSelected
-    && selectableShownIds.some((id) => selectedModelIds.includes(id));
+  const deferredDiscoveryQuery = useDeferredValue(discoveryQuery);
+  const isDiscoveryFiltering = discoveryQuery !== deferredDiscoveryQuery;
+  const existingModelIds = useMemo(
+    () => new Set((provider.models ?? []).map((model) => model.id)),
+    [provider.models],
+  );
+  const selectedModelIdSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
+  const discoveredModels = useMemo(
+    () => (discoveryState.phase === "success" ? discoveryState.models : []),
+    [discoveryState],
+  );
+  const normalizedDiscoveryQuery = deferredDiscoveryQuery.trim().toLocaleLowerCase();
+  const filteredDiscoveredModels = useMemo(
+    () => (!normalizedDiscoveryQuery
+      ? discoveredModels
+      : discoveredModels.filter((model) => model.id.toLocaleLowerCase().includes(normalizedDiscoveryQuery)
+        || model.name?.toLocaleLowerCase().includes(normalizedDiscoveryQuery))),
+    [discoveredModels, normalizedDiscoveryQuery],
+  );
+  const shownDiscoveredModels = useMemo(
+    () => filteredDiscoveredModels.slice(0, 300),
+    [filteredDiscoveredModels],
+  );
+  const selectableShownIds = useMemo(
+    () => shownDiscoveredModels
+      .filter((model) => !existingModelIds.has(model.id))
+      .map((model) => model.id),
+    [existingModelIds, shownDiscoveredModels],
+  );
+  const selectedCount = useMemo(
+    () => selectedModelIds.filter((id) => !existingModelIds.has(id)).length,
+    [existingModelIds, selectedModelIds],
+  );
+  const allShownSelected = useMemo(
+    () => selectableShownIds.length > 0 && selectableShownIds.every((id) => selectedModelIdSet.has(id)),
+    [selectableShownIds, selectedModelIdSet],
+  );
+  const someShownSelected = useMemo(
+    () => !allShownSelected && selectableShownIds.some((id) => selectedModelIdSet.has(id)),
+    [allShownSelected, selectableShownIds, selectedModelIdSet],
+  );
 
   useEffect(() => {
     if (selectShownRef.current) selectShownRef.current.indeterminate = someShownSelected;
@@ -490,7 +516,7 @@ function ProviderDetail({ name, provider, onChange, onRename, onDelete, onAddMod
               style={{ ...inputStyle, width: "100%", minWidth: 0 }}
             />
 
-            <div style={{ maxHeight: 220, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-panel)" }}>
+            <div aria-busy={isDiscoveryFiltering || undefined} style={{ maxHeight: 220, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-panel)", opacity: isDiscoveryFiltering ? 0.72 : 1 }}>
               <label
                 style={{
                   minHeight: 32, padding: "5px 9px", display: "flex", alignItems: "center", gap: 8,
@@ -513,7 +539,7 @@ function ProviderDetail({ name, provider, onChange, onRename, onDelete, onAddMod
                 <div style={{ padding: 12, color: "var(--text-dim)", fontSize: 11 }}>{t("models.discoveryNoMatches")}</div>
               ) : shownDiscoveredModels.map((model, index) => {
                 const alreadyAdded = existingModelIds.has(model.id);
-                const checked = selectedModelIds.includes(model.id);
+                const checked = selectedModelIdSet.has(model.id);
                 return (
                   <label
                     key={model.id}
@@ -1722,10 +1748,17 @@ function AddProviderPicker({
 
   useEffect(() => { setTimeout(() => inputRef.current?.focus(), 30); }, []);
 
-  const q = search.trim().toLowerCase();
+  const deferredSearch = useDeferredValue(search);
+  const q = deferredSearch.trim().toLowerCase();
 
-  const availableOAuth = oauthProviders.filter((p) => !p.loggedIn && (!q || p.name.toLowerCase().includes(q)));
-  const availableApiKey = apiKeyProviders.filter((p) => !p.configured && (!q || p.displayName.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)));
+  const availableOAuth = useMemo(
+    () => oauthProviders.filter((p) => !p.loggedIn && (!q || p.name.toLowerCase().includes(q))),
+    [oauthProviders, q],
+  );
+  const availableApiKey = useMemo(
+    () => apiKeyProviders.filter((p) => !p.configured && (!q || p.displayName.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))),
+    [apiKeyProviders, q],
+  );
   const showCustom = !q || "custom".includes(q) || "openai-compatible".includes(q) || "anthropic-compatible".includes(q);
 
   const totalCount = availableOAuth.length + availableApiKey.length + (showCustom ? 1 : 0);
@@ -2205,14 +2238,15 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     }
   }, [config, enabledModels, loadError]);
 
-  const providers = Object.entries(config.providers ?? {});
+  const providers = useMemo(() => Object.entries(config.providers ?? {}), [config.providers]);
+  const deferredProviders = useDeferredValue(providers);
   // `12/40` next to a provider makes a narrowed selector visible at a glance.
   const scopeBadge = (providerId: string) => {
     const label = providerBadgeLabel(enabledModels.view, providerId);
     return label ? <span className="models-sidebar-badge">{label}</span> : null;
   };
-  const activeOAuth = oauthProviders.filter((p) => p.loggedIn);
-  const activeApiKey = apiKeyProviders.filter((p) => p.configured);
+  const activeOAuth = useMemo(() => oauthProviders.filter((p) => p.loggedIn), [oauthProviders]);
+  const activeApiKey = useMemo(() => apiKeyProviders.filter((p) => p.configured), [apiKeyProviders]);
 
   // Resolve current detail
   const detailContent = (() => {
@@ -2318,7 +2352,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
               {/* Custom providers */}
               {loading ? (
                  <div style={{ padding: "10px 8px", fontSize: 12, color: "var(--text-muted)" }}>{t("i18n.loading")}</div>
-              ) : providers.map(([pName, pData]) => {
+              ) : deferredProviders.map(([pName, pData]) => {
                 const isProviderSelected = selection?.type === "provider" && selection.name === pName;
                 const models = pData.models ?? [];
                 const selecting = modelSelection?.providerName === pName;

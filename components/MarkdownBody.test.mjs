@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createJiti } from "jiti";
@@ -277,7 +278,7 @@ test("leaves commands, code blocks and non-HTTP schemes as code", () => {
 test("does not nest links when an inline-code URL is already a link label", () => {
   const html = renderMarkdown("[`http://example.com`](https://example.com/docs)");
   assert.equal((html.match(/<a\b/g) ?? []).length, 1);
-  assert.match(html, /href="https:\/\/example.com\/docs"/);
+  assert.match(html, /href="https:\/\/example\.com\/docs"/);
   assert.match(html, /<code class="markdown-inline-code"[^>]*>http:\/\/example.com<\/code>/);
 });
 
@@ -323,4 +324,35 @@ test("display math exposes data-math-source copy button and preserves bare file:
   assert.match(html, /markdown-math-copy/);
   assert.match(html, /href="app\.ts:42"/);
   assert.ok(markdownRehypePlugins.length > 0);
+});
+
+test("streaming splits prose and renders an unclosed code fence straight without losing content", () => {
+  const markdown = "Intro paragraph with **bold**.\n\n```typescript\nconst a = 1;\nconst b = 2;";
+  const html = renderMarkdown(markdown, { isStreaming: true });
+
+  assert.match(html, /<p>Intro paragraph with <strong>bold<\/strong>\.<\/p>/);
+  assert.match(html, /<span class="markdown-code-lang">typescript<\/span>/);
+  assert.match(html, /const a = 1;\nconst b = 2;/);
+});
+
+test("defers syntax highlighting for finished code fences beyond the task budget while keeping headers", async () => {
+  // Warm up LazyCodeHighlighter once before measuring the task highlight budget.
+  renderMarkdown("```ts\nconst warmup = 0;\n```");
+  await delay(60);
+  // Let any previous task budget timer reset cleanly.
+  await delay(10);
+  const firstCode = "const firstLine = 1;\n".repeat(70).trimEnd();   // ~1470 chars (within 2000 budget)
+  const secondCode = "const secondLine = 2;\n".repeat(70).trimEnd(); // ~1540 chars (exceeds remaining budget)
+  const markdown = `\`\`\`ts\n${firstCode}\n\`\`\`\n\n\`\`\`python\n${secondCode}\n\`\`\``;
+  const html = renderMarkdown(markdown);
+
+  assert.match(html, /<span class="markdown-code-lang">ts<\/span>/);
+  assert.match(html, /<span class="markdown-code-lang">python<\/span>/);
+  // First block fits in the 2000-char task budget and receives PrismAsyncLight line numbers.
+  // Second block exceeds the budget and renders as plain monospace <pre><code> until idle.
+  const blocks = html.split('<div class="markdown-code-block">').slice(1);
+  assert.equal(blocks.length, 2);
+  assert.match(blocks[0], /react-syntax-highlighter-line-number/);
+  assert.doesNotMatch(blocks[1], /react-syntax-highlighter-line-number/);
+  assert.match(blocks[1], /const secondLine = 2;/);
 });

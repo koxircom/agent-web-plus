@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { homedir, tmpdir } from "node:os";
 import test, { after, beforeEach } from "node:test";
 import { createJiti } from "jiti";
 import { NextRequest } from "next/server.js";
@@ -40,6 +41,8 @@ test("GET /api/health returns minimal public status without leaking internals", 
   assert.equal(typeof body.uptimeSeconds, "number");
   assert.equal("checks" in body, false);
   assert.equal("runtime" in body, false);
+  assert.equal("memory" in body, false);
+  assert.equal("eventLoop" in body, false);
 });
 
 test("GET /api/health?detail=1 requires authentication when password is enabled", async () => {
@@ -58,6 +61,19 @@ test("GET /api/health?detail=1 requires authentication when password is enabled"
   assert.equal(typeof cookieBody.runtime?.activeSessions, "number");
   assert.equal(typeof cookieBody.runtime?.activeTerminals, "number");
   assert.ok(cookieBody.runtime?.sdk && "pi-coding-agent" in cookieBody.runtime.sdk);
+  assert.equal(typeof cookieBody.runtime?.memory?.rssBytes, "number");
+  assert.equal(typeof cookieBody.runtime?.memory?.heapUsedBytes, "number");
+  assert.equal(typeof cookieBody.runtime?.memory?.heapTotalBytes, "number");
+  assert.equal(typeof cookieBody.runtime?.eventLoop?.p50Ms, "number");
+  assert.equal(typeof cookieBody.runtime?.eventLoop?.p95Ms, "number");
+  assert.equal(typeof cookieBody.runtime?.eventLoop?.maxMs, "number");
+  assert.equal(typeof cookieBody.runtime?.eventLoop?.jankCount, "number");
+  assert.equal(typeof cookieBody.runtime?.storageCleanup?.runs, "number");
+
+  const serialized = JSON.stringify(cookieBody);
+  assert.equal(serialized.includes(process.cwd()), false, "detail health must not expose cwd");
+  assert.equal(serialized.includes(homedir()), false, "detail health must not expose home dir");
+  assert.equal(serialized.includes(tmpdir()), false, "detail health must not expose tmp dir");
 
   const basic = `Basic ${Buffer.from("pi:secret", "utf8").toString("base64")}`;
   const basicRes = GET(makeRequest("/api/health?detail=1", { Authorization: basic }));
@@ -71,4 +87,6 @@ test("GET /api/health?detail=1 succeeds directly when password auth is disabled"
   assert.equal(body.ok, true);
   assert.equal(typeof body.checks?.dataDirWritable, "boolean");
   assert.equal(typeof body.runtime?.nodeVersion, "string");
+  assert.equal(typeof body.runtime?.memory?.rssBytes, "number");
+  assert.equal(typeof body.runtime?.eventLoop?.jankCount, "number");
 });

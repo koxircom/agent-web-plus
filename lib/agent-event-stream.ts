@@ -56,6 +56,65 @@ let lastBackpressureLogAt = 0;
 export const TOOL_UPDATE_COALESCE_MS = 150;
 
 /**
+ * How long high-frequency `message_update` `text_delta` / `thinking_delta`
+ * chunks wait to be string-concatenated per `(eventType, contentIndex)` key.
+ * Any non-matching delta or boundary event (`*_start`, `*_end`, `tool_execution_*`,
+ * `turn_end`, `agent_end`, etc.) flushes pending deltas immediately to preserve
+ * strict causal ordering.
+ */
+export const DELTA_COALESCE_MS = 50;
+const MAX_COALESCED_DELTA_CHUNKS = 512;
+const MAX_COALESCED_DELTA_CHARS = 64 * 1024;
+
+type CoalescibleDeltaType = "text_delta" | "thinking_delta";
+
+interface CoalescibleDeltaInfo {
+  key: string;
+  eventType: CoalescibleDeltaType;
+  hasContentIndex: boolean;
+  contentIndex: number | undefined;
+  delta: string;
+}
+
+interface PendingAssistantDelta {
+  key: string;
+  eventType: CoalescibleDeltaType;
+  hasContentIndex: boolean;
+  contentIndex: number | undefined;
+  delta: string;
+  chunks: number;
+}
+
+function extractCoalescibleDelta(event: AgentEventLike): CoalescibleDeltaInfo | null {
+  if (event.type !== "message_update") return null;
+  for (const key of Object.keys(event)) {
+    if (key !== "type" && key !== "assistantMessageEvent") return null;
+  }
+  const update = event.assistantMessageEvent;
+  if (typeof update !== "object" || update === null || Array.isArray(update)) return null;
+  const record = update as Record<string, unknown>;
+  const eventType = record.type;
+  if (eventType !== "text_delta" && eventType !== "thinking_delta") return null;
+  if (typeof record.delta !== "string") return null;
+  const hasContentIndex = Object.prototype.hasOwnProperty.call(record, "contentIndex");
+  const contentIndex = record.contentIndex;
+  if (hasContentIndex && (typeof contentIndex !== "number" || !Number.isFinite(contentIndex))) {
+    return null;
+  }
+  for (const key of Object.keys(record)) {
+    if (key !== "type" && key !== "contentIndex" && key !== "delta") return null;
+  }
+  const indexKey = hasContentIndex ? String(contentIndex) : "__none__";
+  return {
+    key: `${eventType}\u0000${indexKey}`,
+    eventType,
+    hasContentIndex,
+    contentIndex: hasContentIndex ? (contentIndex as number) : undefined,
+    delta: record.delta,
+  };
+}
+
+/**
  * Whether a later event repairs this one if it is dropped. A `*_delta` only
  * extends a block that its `*_end` replaces with the authoritative content, and
  * `tool_execution_update` carries the whole partial result, which the next update
@@ -247,6 +306,9 @@ export function createAgentEventStream(
       // Latest `tool_execution_update` per tool call id, waiting for the flush.
       const pendingToolUpdates = new Map<unknown, AgentEventLike>();
       let toolUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+      // Coalesced `text_delta` / `thinking_delta` buffer waiting for the 50ms flush window.
+      let pendingDelta: PendingAssistantDelta | null = null;
+      let deltaCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
 
       // "error": hard-terminate the response (SSE client sees a broken
       // stream and reconnects). Used on process shutdown: a plain close() is
@@ -263,6 +325,9 @@ export function createAgentEventStream(
         activeStreamClosers.delete(cleanup);
         if (heartbeat !== null) clearInterval(heartbeat);
         if (toolUpdateTimer !== null) clearTimeout(toolUpdateTimer);
+        if (deltaCoalesceTimer !== null) clearTimeout(deltaCoalesceTimer);
+        deltaCoalesceTimer = null;
+        pendingDelta = null;
         pendingToolUpdates.clear();
         unsubscribeInbox?.();
         unsubscribeInbox = null;
@@ -334,13 +399,64 @@ export function createAgentEventStream(
         }
         enqueueText(`data: ${JSON.stringify(data)}\n\n`, options);
       };
+      const flushPendingDelta = () => {
+        if (deltaCoalesceTimer !== null) {
+          clearTimeout(deltaCoalesceTimer);
+          deltaCoalesceTimer = null;
+        }
+        if (!pendingDelta) return;
+        const current = pendingDelta;
+        pendingDelta = null;
+        const assistantMessageEvent: Record<string, unknown> = {
+          type: current.eventType,
+          ...(current.hasContentIndex ? { contentIndex: current.contentIndex } : {}),
+          delta: current.delta,
+        };
+        encode({
+          type: "message_update",
+          assistantMessageEvent,
+        }, { droppable: true });
+      };
       const flushToolUpdates = () => {
         toolUpdateTimer = null;
+        flushPendingDelta();
         const updates = [...pendingToolUpdates.values()];
         pendingToolUpdates.clear();
         for (const update of updates) encode(update, { droppable: true });
       };
       const sendClientEvent = (clientEvent: AgentEventLike) => {
+        const coalescible = extractCoalescibleDelta(clientEvent);
+        if (coalescible) {
+          if (pendingDelta && pendingDelta.key !== coalescible.key) {
+            flushPendingDelta();
+          }
+          if (pendingDelta) {
+            pendingDelta.delta += coalescible.delta;
+            pendingDelta.chunks += 1;
+          } else {
+            pendingDelta = {
+              key: coalescible.key,
+              eventType: coalescible.eventType,
+              hasContentIndex: coalescible.hasContentIndex,
+              contentIndex: coalescible.contentIndex,
+              delta: coalescible.delta,
+              chunks: 1,
+            };
+            deltaCoalesceTimer = setTimeout(flushPendingDelta, DELTA_COALESCE_MS);
+          }
+          if (
+            pendingDelta.chunks >= MAX_COALESCED_DELTA_CHUNKS
+            || pendingDelta.delta.length >= MAX_COALESCED_DELTA_CHARS
+          ) {
+            flushPendingDelta();
+          }
+          return;
+        }
+
+        // Flush any buffered assistant delta before emitting any boundary or
+        // non-matching event so stream ordering stays strictly causal.
+        flushPendingDelta();
+
         if (clientEvent.type === "tool_execution_update") {
           pendingToolUpdates.set(clientEvent.toolCallId, clientEvent);
           toolUpdateTimer ??= setTimeout(flushToolUpdates, TOOL_UPDATE_COALESCE_MS);
@@ -359,7 +475,11 @@ export function createAgentEventStream(
       const forwardEvent = (event: AgentEventLike, snapshot: unknown) => {
         if (isEventIncludedInSnapshot(event, snapshot)) return;
         const clientEvent = toClientAgentEvent(event);
-        if (clientEvent) sendClientEvent(clientEvent);
+        if (clientEvent) {
+          sendClientEvent(clientEvent);
+        } else if (event.type === "turn_start" || event.type === "turn_end") {
+          flushPendingDelta();
+        }
       };
 
       // Inbox admission is independent of native runtime readiness. Every web
@@ -382,6 +502,7 @@ export function createAgentEventStream(
           let currentSnapshot: unknown = session.streamingMessage;
           const handleEvent = (event: AgentEventLike) => {
             if (event.type === "session_shutdown") {
+              flushPendingDelta();
               cleanup(true);
               return;
             }

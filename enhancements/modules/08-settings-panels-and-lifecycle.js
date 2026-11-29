@@ -4,6 +4,7 @@
 
   // Maintenance, Notifications, and Tags UIs are natively owned in React.
 
+  /* @pi-chunk:settings-panel:start */
   const SECTION_SHORTCUT_METADATA = {
     general: { id: "settings", label: "常规", aliasId: "general" },
     settings: { id: "settings", label: "常规", aliasId: "general" },
@@ -126,6 +127,7 @@
     }
   }
 
+  /* @pi-chunk:settings-panel:end */
   // ==========================================
   // 6.1 Settings Tab Shortcuts & Bottom Bar (设置选项卡双击快捷入口与跨设备同步)
   // ==========================================
@@ -306,6 +308,7 @@
   }
   window.__PI_ENH_SYNC_MANIFEST_SHORTCUTS__ = syncManifestQuickShortcuts;
 
+  /* @pi-chunk:settings-panel:start */
   const SHORTCUT_ICONS = {
     general: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9M14 17H5"></path><circle cx="7" cy="7" r="3"></circle><circle cx="17" cy="17" r="3"></circle></svg>`,
     settings: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9M14 17H5"></path><circle cx="7" cy="7" r="3"></circle><circle cx="17" cy="17" r="3"></circle></svg>`,
@@ -319,6 +322,7 @@
     tags: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>`
   };
 
+  /* @pi-chunk:settings-panel:end */
   function getStoredQuickShortcuts() {
     try {
       const raw = localStorage.getItem(SHORTCUTS_STORAGE_KEY);
@@ -431,24 +435,11 @@
   }
   window.__PI_ENH_TRIGGER_SHORTCUT__ = triggerShortcutNavigation;
 
-  function activateSettingsTab(nav, shortcutId) {
-    const targetSection = shortcutId === "settings" ? "general" : shortcutId;
-    if (typeof window !== "undefined") {
-      if (window.__PI_WEB_SETTINGS_NATIVE__ && typeof window.__PI_WEB_SETTINGS_NATIVE__.activateSection === "function") {
-        return window.__PI_WEB_SETTINGS_NATIVE__.activateSection(targetSection);
-      }
-      if (typeof window.__PI_ENH_OPEN_SETTINGS__ === "function") {
-        window.__PI_ENH_OPEN_SETTINGS__(targetSection);
-        return true;
-      }
-    }
-    return false;
-  }
-
   function removeBottomShortcutsBar() {
     window.__PI_WEB_SETTINGS_NATIVE__?.setSidebarShortcuts?.(null);
   }
 
+  /* @pi-chunk:settings-panel:start */
   isForceReloading = false;
   async function forceHardReloadApp() {
     if (isForceReloading) return false;
@@ -4276,263 +4267,11 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
   function renderEnhancementsPanel(panel, nav) {
     if (!panel) return;
     if (!panel.classList.contains("pi-enh-plugins-panel")) panel.classList.add("pi-enh-plugins-panel");
-    // Keep the v3 renderer as a one-release recovery surface while v4 modules
-    // migrate existing browser preferences. Normal users always get modules.
     if (!window.__PI_ENH_LEGACY_SETTINGS_RENDERER__) return renderEnhancementModulesPanel(panel, nav);
-
-    const enabledCount = ENHANCEMENT_PLUGINS.filter((p) => isPluginEnabled(p.id)).length;
-    const categories = [...new Set(ENHANCEMENT_PLUGINS.map((plugin) => plugin.category))];
-    const archivedSessionIds = [...readStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY)];
-    panel.innerHTML = `
-      <div class="settings-general-container pi-enh-plugins-shell">
-        <section class="pi-enh-plugins-toolbar" aria-label="增强插件管理工具栏">
-          <div class="pi-enh-plugins-heading-row">
-            <div class="pi-enh-plugins-title-wrap">
-              <h2 class="settings-general-title pi-enh-plugins-title">
-                <span>网页增强插件</span>
-                <span class="pi-enh-plugins-enabled-count" data-enabled-count>${enabledCount} / ${ENHANCEMENT_PLUGINS.length} 已启用</span>
-              </h2>
-              <p class="pi-enh-plugins-description">管理网页端交互、显示及保护增强特性。设置即时生效，并保存在当前浏览器。</p>
-            </div>
-            <div class="pi-enh-plugins-actions" aria-label="批量操作">
-              <button type="button" class="pi-enh-btn-sm pi-enh-btn-primary" data-action="hot-reload" title="无感重新加载最新前端补丁，无需刷新或重启后台">↻ 重新热载</button>
-              <button type="button" class="pi-enh-btn-sm pi-enh-btn-danger" data-action="force-hard-reload" title="穿透 HTTP 强缓存更新前端静态资源并强制刷新">⚡ 强制刷新</button>
-              <button type="button" class="pi-enh-btn-sm" data-action="enable-all" title="开启全部增强">全部开启</button>
-              <button type="button" class="pi-enh-btn-sm" data-action="disable-all" title="关闭全部增强">全部关闭</button>
-              <button type="button" class="pi-enh-btn-sm" data-action="reset-defaults" title="恢复默认开启状态">恢复默认</button>
-            </div>
-          </div>
-          <div class="pi-enh-plugins-filter-row" role="search">
-            <label class="pi-enh-plugin-search-wrap">
-              <svg class="pi-enh-plugin-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-              <input class="pi-enh-plugin-search" type="search" data-plugin-search aria-label="搜索增强插件" placeholder="搜索插件…" autocomplete="off">
-            </label>
-            <div class="pi-enh-category-filters" role="group" aria-label="按类别筛选">
-              <button type="button" class="pi-enh-category-btn" data-plugin-category="all" aria-pressed="${enhancementPanelFilter.category === "all" ? "true" : "false"}">全部</button>
-              ${categories.map((category) => `<button type="button" class="pi-enh-category-btn" data-plugin-category="${category}" aria-pressed="${enhancementPanelFilter.category === category ? "true" : "false"}">${category}</button>`).join("")}
-            </div>
-            <span class="pi-enh-plugin-result-count" data-plugin-count aria-live="polite">共 ${ENHANCEMENT_PLUGINS.length} 个</span>
-          </div>
-        </section>
-
-        <div class="pi-enh-plugins-list">
-          ${ENHANCEMENT_PLUGINS.map((plugin) => {
-            const enabled = isPluginEnabled(plugin.id);
-            return `
-              <div class="pi-enh-plugin-item" data-plugin-row="${plugin.id}" data-plugin-category-name="${plugin.category}" data-enabled="${enabled ? "true" : "false"}">
-                <div class="pi-enh-plugin-copy">
-                  <div class="pi-enh-plugin-name-row">
-                    <span class="pi-enh-plugin-name">${plugin.name}</span>
-                    <span class="pi-enh-plugin-category">${plugin.category}</span>
-                  </div>
-                  <div class="pi-enh-plugin-desc">${plugin.desc}</div>
-                  ${plugin.id === "session-memory-cache" ? `
-                    <div class="pi-enh-cache-settings-row" style="margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--text-muted, #a1a1aa);">
-                      <span>缓存上限：</span>
-                      <input type="range" data-session-cache-limit-range min="${typeof isMobileEnvironment === "function" && isMobileEnvironment() ? 5 : 15}" max="${typeof isMobileEnvironment === "function" && isMobileEnvironment() ? 30 : 100}" step="5" value="${getSessionMemoryCacheLimit()}" style="width: 110px; accent-color: var(--accent, #38bdf8); cursor: pointer;" aria-label="会话缓存容量滑块">
-                      <input type="number" data-session-cache-limit-input min="${typeof isMobileEnvironment === "function" && isMobileEnvironment() ? 5 : 15}" max="${typeof isMobileEnvironment === "function" && isMobileEnvironment() ? 30 : 100}" step="5" value="${getSessionMemoryCacheLimit()}" style="width: 48px; padding: 2px 4px; border-radius: 5px; background: var(--bg-hover, rgba(255,255,255,0.08)); border: 1px solid var(--border, #27272a); color: var(--text, #f4f4f5); font-size: 11.5px; text-align: center;" aria-label="会话缓存容量数值">
-                      <span>个会话</span>
-                      <span style="font-size: 11px; opacity: 0.65;">${typeof isMobileEnvironment === "function" && isMobileEnvironment() ? "(手机端默认15，推荐10~25)" : "(推荐 30~80)"}</span>
-                    </div>
-                    <div class="pi-enh-cache-toolbar" style="margin-top: 6px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted, #a1a1aa);">
-                      <span data-cache-count-label>内存 ${sessionMemoryCache.size}/${getSessionMemoryCacheLimit()} · 持久 ${Object.keys(persistentSessionManifest).length} 个会话</span>
-                      <button type="button" class="pi-enh-btn-sm" data-action="clear-session-cache" style="padding: 2px 8px; font-size: 11px;">🧹 清空缓存</button>
-                    </div>
-                  ` : ""}
-                  ${plugin.id === "minimap-full-nav" ? `
-                    <div class="pi-enh-plugin-number-settings" aria-label="会话导航轮数设置">
-                      <label class="pi-enh-plugin-number-setting">
-                        <span>初始显示</span>
-                        <input data-minimap-initial-turns min="1" max="50" step="1" value="${getMinimapHistorySettings().initialTurns}" type="number" inputmode="numeric" aria-label="会话导航初始显示轮数">
-                        <span>轮</span>
-                      </label>
-                      <label class="pi-enh-plugin-number-setting">
-                        <span>每次加载</span>
-                        <input data-minimap-step-turns min="1" max="50" step="1" value="${getMinimapHistorySettings().stepTurns}" type="number" inputmode="numeric" aria-label="会话导航每次加载轮数">
-                        <span>轮</span>
-                      </label>
-                    </div>
-                  ` : ""}
-                  ${plugin.id === "session-attention-sound" ? `<button type="button" class="config-btn" data-attention-sound-preview>试听审批提示音</button>` : ""}
-                  ${plugin.id === "session-attention-desktop" ? `
-                    <button type="button" class="config-btn" data-desktop-notification-permission style="margin-top:8px">${typeof Notification !== "undefined" && Notification.permission === "granted" ? "通知权限已允许" : "手动授权浏览器通知"}</button>
-                  ` : ""}
-                  ${plugin.id === "session-pin-archive" ? `
-                    <div style="margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--text-muted, #a1a1aa);">
-                      <span>归档保留期限：</span>
-                      <select data-archive-retention-select style="padding: 2px 8px; border-radius: 5px; background: var(--bg-hover, rgba(255,255,255,0.08)); border: 1px solid var(--border, #27272a); color: var(--text, #f4f4f5); font-size: 11.5px;">
-                        <option value="7">7 天后自动删除</option>
-                        <option value="30">30 天后自动删除</option>
-                        <option value="60">60 天后自动删除 (默认)</option>
-                        <option value="90">90 天后自动删除</option>
-                        <option value="180">180 天后自动删除</option>
-                        <option value="0">永不自动删除</option>
-                      </select>
-                      <span style="margin-left: 6px;">新任务唤醒：</span>
-                      <select data-archive-auto-restore-select style="padding: 2px 8px; border-radius: 5px; background: var(--bg-hover, rgba(255,255,255,0.08)); border: 1px solid var(--border, #27272a); color: var(--text, #f4f4f5); font-size: 11.5px;">
-                        <option value="1">自动唤醒（恢复至列表并置顶）</option>
-                        <option value="0">保持归档（不自动恢复）</option>
-                      </select>
-                    </div>
-                  ` : ""}
-                </div>
-                <button type="button" role="switch" aria-checked="${enabled ? "true" : "false"}" aria-label="${plugin.name}" title="${enabled ? "点击禁用" : "点击启用"}" class="config-switch" data-plugin-toggle="${plugin.id}">
-                  <span class="config-switch-knob" aria-hidden="true"></span>
-                </button>
-              </div>
-            `;
-          }).join("")}
-        </div>
-        <div class="pi-enh-plugin-empty" data-plugin-empty role="status" hidden>没有匹配的插件，请调整搜索词或分类。</div>
-      </div>
-    `;
-
-    const searchInput = panel.querySelector("[data-plugin-search]");
-    if (searchInput) {
-      searchInput.value = enhancementPanelFilter.query;
-      searchInput.addEventListener("input", () => {
-        enhancementPanelFilter.query = searchInput.value || "";
-        applyEnhancementPanelFilter(panel);
-      });
-    }
-    for (const categoryButton of panel.querySelectorAll("[data-plugin-category]")) {
-      categoryButton.addEventListener("click", () => {
-        enhancementPanelFilter.category = categoryButton.getAttribute("data-plugin-category") || "all";
-        applyEnhancementPanelFilter(panel);
-      });
-    }
-
-    // Bind action buttons
-    panel.querySelector('[data-action="hot-reload"]')?.addEventListener("click", () => {
-      if (typeof window.__PI_ENH_RELOAD__ === "function") {
-        if (typeof window.__PI_WEB_ENHANCEMENTS_CLEANUP__ === "function") {
-          try { window.__PI_WEB_ENHANCEMENTS_CLEANUP__(); } catch (e) {}
-        }
-        window.__PI_ENH_PENDING_TOAST__ = { message: "已成功热载最新补丁，会话零中断" };
-        window.__PI_ENH_RELOAD__();
-        addManagedTimeout(() => renderEnhancementsPanel(panel, nav), 200);
-      } else {
-        showToast("已处于最新热载状态");
-      }
-    });
-
-    panel.querySelector('[data-action="force-hard-reload"]')?.addEventListener("click", forceHardReloadApp);
-
-    panel.querySelector('[data-action="enable-all"]')?.addEventListener("click", () => {
-      for (const p of ENHANCEMENT_PLUGINS) setPluginEnabled(p.id, true);
-      renderEnhancementsPanel(panel, nav);
-      showToast("已开启所有增强插件");
-    });
-    panel.querySelector('[data-action="disable-all"]')?.addEventListener("click", () => {
-      for (const p of ENHANCEMENT_PLUGINS) setPluginEnabled(p.id, false);
-      renderEnhancementsPanel(panel, nav);
-      showToast("已关闭所有增强插件");
-    });
-    panel.querySelector('[data-action="reset-defaults"]')?.addEventListener("click", () => {
-      for (const p of ENHANCEMENT_PLUGINS) setPluginEnabled(p.id, p.defaultEnabled);
-      renderEnhancementsPanel(panel, nav);
-      showToast("已恢复默认增强设置");
-    });
-
-    panel.querySelector('[data-action="clear-session-cache"]')?.addEventListener("click", async () => {
-      await clearSessionCaches();
-      const label = panel.querySelector("[data-cache-count-label]");
-      if (label) label.textContent = `内存 0/${getSessionMemoryCacheLimit()} · 持久 0 个会话`;
-      showToast("已清空会话双层缓存");
-    });
-
-    const sessionCacheRange = panel.querySelector("[data-session-cache-limit-range]");
-    const sessionCacheInput = panel.querySelector("[data-session-cache-limit-input]");
-    if (sessionCacheRange && sessionCacheInput) {
-      sessionCacheRange.addEventListener("input", () => {
-        sessionCacheInput.value = sessionCacheRange.value;
-      });
-      const updateSessionCacheLimit = (val) => {
-        const nextLimit = setSessionMemoryCacheLimit(val);
-        sessionCacheRange.value = String(nextLimit);
-        sessionCacheInput.value = String(nextLimit);
-        const countLabel = panel.querySelector("[data-cache-count-label]");
-        if (countLabel) countLabel.textContent = `内存 ${sessionMemoryCache.size}/${nextLimit} · 持久 ${Object.keys(persistentSessionManifest).length} 个会话`;
-        showToast(`已设置会话缓存上限为 ${nextLimit} 个会话`);
-      };
-      sessionCacheRange.addEventListener("change", () => updateSessionCacheLimit(sessionCacheRange.value));
-      sessionCacheInput.addEventListener("change", () => updateSessionCacheLimit(sessionCacheInput.value));
-    }
-
-    for (const restoreButton of panel.querySelectorAll('[data-action="restore-archived-session"]')) {
-      restoreButton.addEventListener("click", async () => {
-        let sessionId = "";
-        try { sessionId = decodeURIComponent(restoreButton.getAttribute("data-session-id") || ""); } catch (e) {}
-        if (!sessionId) return;
-        restoreButton.disabled = true;
-        try {
-          const result = await restoreArchivedSession(sessionId);
-          if (result?.ok) showToast("已确认还原会话", sessionArchiveIcon);
-          else showToast(result?.error || "还原未确认；本地操作意图已保留", sessionArchiveIcon, 6500);
-        } catch (error) {
-          showToast(error?.message || "还原结果待确认；本地操作意图已保留", sessionArchiveIcon, 6500);
-        } finally {
-          requestSessionListRefresh(false, true);
-          if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-            try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (e) {}
-          }
-          renderEnhancementsPanel(panel, nav);
-        }
-      });
-    }
-
-    const retentionSelect = panel.querySelector("[data-archive-retention-select]");
-    if (retentionSelect) {
-      retentionSelect.value = String(getArchiveRetentionDays());
-      retentionSelect.addEventListener("change", () => {
-        const days = setArchiveRetentionDays(retentionSelect.value);
-        showToast(days > 0 ? `已设置归档满 ${days} 天自动删除` : "已设置为永不自动删除归档会话");
-        purgeExpiredArchives();
-      });
-    }
-
-    const minimapInitialInput = panel.querySelector("[data-minimap-initial-turns]");
-    if (minimapInitialInput) {
-      minimapInitialInput.addEventListener("change", () => {
-        const turns = setMinimapInitialTurns(minimapInitialInput.value);
-        minimapInitialInput.value = String(turns);
-        showToast(`会话导航初始显示 ${turns} 轮`);
-      });
-    }
-    const minimapStepInput = panel.querySelector("[data-minimap-step-turns]");
-    if (minimapStepInput) {
-      minimapStepInput.addEventListener("change", () => {
-        const turns = setMinimapStepTurns(minimapStepInput.value);
-        minimapStepInput.value = String(turns);
-        showToast(`会话导航每次加载 ${turns} 轮`);
-      });
-    }
-
-    panel.querySelector("[data-desktop-notification-permission]")?.addEventListener("click", () => { void requestDesktopAttentionPermission(); });
-
-    // Bind toggles
-    for (const toggle of panel.querySelectorAll("[data-plugin-toggle]")) {
-      toggle.addEventListener("click", () => {
-        const id = toggle.getAttribute("data-plugin-toggle");
-        const plugin = ENHANCEMENT_PLUGINS.find((p) => p.id === id);
-        const current = toggle.getAttribute("aria-checked") === "true";
-        const next = !current;
-        setPluginEnabled(id, next);
-        toggle.setAttribute("aria-checked", next ? "true" : "false");
-        toggle.setAttribute("title", next ? "点击禁用" : "点击启用");
-        const row = toggle.closest("[data-plugin-row]");
-        if (row) row.setAttribute("data-enabled", next ? "true" : "false");
-        showToast(`${next ? "已启用" : "已停用"}: ${plugin ? plugin.name : id}`);
-        const countBadge = panel.querySelector("[data-enabled-count]");
-        if (countBadge) {
-          const newCount = ENHANCEMENT_PLUGINS.filter((p) => isPluginEnabled(p.id)).length;
-          countBadge.textContent = `${newCount} / ${ENHANCEMENT_PLUGINS.length} 已启用`;
-        }
-      });
-    }
-    applyEnhancementPanelFilter(panel);
+    return renderEnhancementModulesPanel(panel, nav);
   }
 
+  /* @pi-chunk:settings-panel:end */
   // ==========================================
   // Silent ETag / Mtime Poller (静默热载探针)
   // ==========================================
@@ -4630,6 +4369,19 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
       if (sidebarObserver) {
         try { sidebarObserver.disconnect(); } catch (e) {}
         sidebarObserver = null;
+      }
+      sidebarObservedTarget = null;
+      if (sidebarSyncTimerId !== null) {
+        try { clearTimeout(sidebarSyncTimerId); } catch (e) {}
+        sidebarSyncTimerId = null;
+      }
+      if (sidebarSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
+        try { cancelAnimationFrame(sidebarSyncFrameId); } catch (e) {}
+        sidebarSyncFrameId = null;
+      }
+      if (streamingSettleTimerId !== null) {
+        try { clearTimeout(streamingSettleTimerId); } catch (e) {}
+        streamingSettleTimerId = null;
       }
       observedTarget = null;
       isMutatingInternally = false;
@@ -4768,6 +4520,7 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
       delete window.__PI_ENH_ADD_MANAGED_TIMEOUT__;
       delete window.__PI_ENH_WITH_MUTATION_GUARD__;
       delete window.__PI_ENH_SCHEDULE_DOM_SYNC__;
+      delete window.__PI_ENH_NOTIFY_STREAMING_ENDED__;
       delete window.__PI_ENH_HAS_DEFERRED_SYNC__;
       delete window.__PI_ENH_SCHEDULE_CURRENT_SESSION_METRICS__;
       delete window.__PI_ENH_METRICS_ABORT_CONTROLLER__;

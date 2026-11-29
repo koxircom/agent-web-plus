@@ -23,6 +23,15 @@ import { TRANSCRIPT_NOTICE_WARNING_COLOR, transcriptNoticeText } from "./Transcr
 import { stripAnsi } from "@/lib/ansi";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
+import {
+  DEFAULT_CHUNK_STEP_LINES,
+  DEFAULT_DIFF_CHUNK_STEP_ROWS,
+  formatCompactBytes,
+  sliceSplitDiffFiles,
+  sliceTextChunks,
+  summarizeSplitDiffFiles,
+  summarizeTextPayload,
+} from "@/lib/large-diff-chunks";
 import { applyPatchPreviewToFiles, getApplyPatchInputText, parseApplyPatchInput } from "@/lib/apply-patch";
 import { isApplyPatchToolName, isEditToolName } from "@/lib/tool-names";
 import { isToolCallExpanded, setToolCallExpanded } from "@/lib/tool-call-expansion";
@@ -220,6 +229,7 @@ interface Props {
   composerFilePasteEnabled?: boolean;
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
+  onOpenCheckpoints?: (targetTurnId?: string | null) => void;
   onAddHistoryImage?: AddHistoryImage;
   entryId?: string;
   searchBlock?: AssistantContentBlock;
@@ -307,13 +317,60 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, liveTaskTiming, turnDuration, turnUsage, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: Props) {
-  const withImageOwner = (node: ReactNode) => <NativeHistoryImageContext.Provider value={{ addImage: onAddHistoryImage }}>{node}</NativeHistoryImageContext.Provider>;
+function haveSameMessagePresentation(previous: AgentMessage, next: AgentMessage): boolean {
+  if (previous === next) return true;
+  if (previous.role !== next.role) return false;
+  if (previous.role === "assistant" && next.role === "assistant") {
+    if (
+      previous.timestamp !== next.timestamp
+      || previous.provider !== next.provider
+      || previous.model !== next.model
+      || previous.stopReason !== next.stopReason
+      || previous.errorMessage !== next.errorMessage
+      || previous.retryAttempt !== next.retryAttempt
+      || previous.usage !== next.usage
+    ) {
+      return false;
+    }
+    const prevBlocks = previous.content ?? [];
+    const nextBlocks = next.content ?? [];
+    if (prevBlocks.length !== nextBlocks.length) return false;
+    for (let i = 0; i < prevBlocks.length; i += 1) {
+      if (prevBlocks[i] !== nextBlocks[i]) return false;
+    }
+    const prevIndices = previous.displayBlockIndices;
+    const nextIndices = next.displayBlockIndices;
+    if (prevIndices !== nextIndices) {
+      if (!prevIndices || !nextIndices || prevIndices.length !== nextIndices.length) return false;
+      for (let i = 0; i < prevIndices.length; i += 1) {
+        if (prevIndices[i] !== nextIndices[i]) return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function haveSameWrittenFiles(previous: WrittenFile[] | undefined, next: WrittenFile[] | undefined): boolean {
+  if (previous === next) return true;
+  const prevLen = previous?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) return false;
+  if (prevLen === 0) return true;
+  for (let i = 0; i < prevLen; i += 1) {
+    if (previous![i]?.filePath !== next![i]?.filePath) return false;
+  }
+  return true;
+}
+
+export const MessageView = memo(function MessageView({ message, liveTaskTiming, turnDuration, turnUsage, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onOpenCheckpoints, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: Props) {
+  const imageOwnerContext = useMemo(() => ({ addImage: onAddHistoryImage }), [onAddHistoryImage]);
+  const withImageOwner = (node: ReactNode) => <NativeHistoryImageContext.Provider value={imageOwnerContext}>{node}</NativeHistoryImageContext.Provider>;
   if (message.role === "user") {
     return withImageOwner(<UserMessageView message={message as UserMessage} liveTaskTiming={liveTaskTiming} cwd={cwd} sessionId={sessionId} executionEngine={executionEngine} connectionId={connectionId} composerFilePasteEnabled={composerFilePasteEnabled ?? isEnhancementPluginEnabled("composer-file-paste")} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} onEditContent={onEditContent} turnNumber={turnNumber} />);
   }
   if (message.role === "assistant") {
-    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} liveTaskTiming={liveTaskTiming} turnDuration={turnDuration} turnUsage={turnUsage} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} showTimestamp={showTimestamp} compactProgress={compactProgress} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
+    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} liveTaskTiming={liveTaskTiming} turnDuration={turnDuration} turnUsage={turnUsage} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} onOpenCheckpoints={onOpenCheckpoints} showTimestamp={showTimestamp} compactProgress={compactProgress} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -331,7 +388,7 @@ export const MessageView = memo(function MessageView({ message, liveTaskTiming, 
   }
   return null;
 }, (prev, next) => {
-  return prev.message === next.message
+  return haveSameMessagePresentation(prev.message, next.message)
     && prev.turnDuration === next.turnDuration
     && prev.turnUsage === next.turnUsage
     && prev.liveTaskTiming?.taskId === next.liveTaskTiming?.taskId
@@ -347,6 +404,7 @@ export const MessageView = memo(function MessageView({ message, liveTaskTiming, 
     && prev.composerFilePasteEnabled === next.composerFilePasteEnabled
     && prev.onOpenFile === next.onOpenFile
     && prev.onOpenSession === next.onOpenSession
+    && prev.onOpenCheckpoints === next.onOpenCheckpoints
     && prev.onAddHistoryImage === next.onAddHistoryImage
     && prev.entryId === next.entryId
     && prev.searchBlock === next.searchBlock
@@ -357,7 +415,7 @@ export const MessageView = memo(function MessageView({ message, liveTaskTiming, 
     && prev.compactProgress === next.compactProgress
     && prev.showTimestamp === next.showTimestamp
     && prev.prevTimestamp === next.prevTimestamp
-    && prev.writtenFiles === next.writtenFiles
+    && haveSameWrittenFiles(prev.writtenFiles, next.writtenFiles)
     && prev.sessionId === next.sessionId
     && prev.turnNumber === next.turnNumber
     && prev.toolCallsSettled === next.toolCallsSettled;
@@ -392,7 +450,7 @@ function useMessageCopy() {
   return [copiedAttempt !== null, copyMessageText] as const;
 }
 
-function UserMessageView({ message, liveTaskTiming, cwd, sessionId, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, entryId, onFork, forking, onNavigate, onEditContent, turnNumber }: {
+const UserMessageView = memo(function UserMessageView({ message, liveTaskTiming, cwd, sessionId, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, entryId, onFork, forking, onNavigate, onEditContent, turnNumber }: {
   message: UserMessage;
   liveTaskTiming?: LiveTaskTiming | null;
   cwd?: string;
@@ -832,9 +890,9 @@ function UserMessageView({ message, liveTaskTiming, cwd, sessionId, executionEng
       )}
     </div>
   );
-}
+});
 
-function NativeModelSpeed({ message }: { message?: AssistantMessage }) {
+const NativeModelSpeed = memo(function NativeModelSpeed({ message }: { message?: AssistantMessage }) {
   const enabled = useSyncExternalStore(subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled);
   const metric = enabled && message ? completedModelSpeed(message) : null;
   const tps = metric?.tps ?? 0;
@@ -846,9 +904,9 @@ function NativeModelSpeed({ message }: { message?: AssistantMessage }) {
         style={{ padding: "1px 6px", borderRadius: 4, color: "#fff", fontSize: 11, fontWeight: 400, display: "inline-flex", alignItems: "center", cursor: "default", background: modelSpeedColor(tps) }}>{tps.toFixed(1)} t/s</span>}
     </span>
   );
-}
+});
 
-function AssistantMessageView({
+const AssistantMessageView = memo(function AssistantMessageView({
   message,
   liveTaskTiming,
   turnDuration,
@@ -860,6 +918,7 @@ function AssistantMessageView({
   cwd,
   onOpenFile,
   onOpenSession,
+  onOpenCheckpoints,
   showTimestamp,
   compactProgress = false,
   prevTimestamp,
@@ -880,6 +939,7 @@ function AssistantMessageView({
   cwd?: string;
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
+  onOpenCheckpoints?: (targetTurnId?: string | null) => void;
   showTimestamp?: boolean;
   compactProgress?: boolean;
   prevTimestamp?: number;
@@ -889,7 +949,7 @@ function AssistantMessageView({
   writtenFiles?: WrittenFile[];
   toolCallsSettled?: boolean;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const time = showTimestamp ? formatTime(message.timestamp) : null;
   const blockItems = useMemo(() => (message.content ?? [])
     .map((block, index) => ({ block, originalIndex: message.displayBlockIndices?.[index] ?? index }))
@@ -1104,9 +1164,28 @@ function AssistantMessageView({
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} searchTarget={block === searchBlock} toolResults={toolResults} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} toolCallsSettled={toolCallsSettled} />
-        ))}
+        {blockItems.map(({ block, originalIndex }) => {
+          const toolResult = block.type === "toolCall" ? toolResults?.get(block.toolCallId) : undefined;
+          const toolDuration = block.type === "toolCall" ? toolCallDurations?.get(block.toolCallId) : undefined;
+          return (
+            <BlockView
+              key={`${entryId ?? "stream"}-${originalIndex}`}
+              block={block}
+              searchTarget={block === searchBlock}
+              toolResult={toolResult}
+              isStreaming={isStreaming}
+              streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)}
+              toolDuration={toolDuration}
+              cwd={cwd}
+              onOpenFile={onOpenFile}
+              onOpenSession={onOpenSession}
+              sessionId={sessionId}
+              entryId={entryId}
+              blockIndex={originalIndex}
+              toolCallsSettled={toolCallsSettled}
+            />
+          );
+        })}
       </div>
 
       {providerError && (
@@ -1194,6 +1273,30 @@ function AssistantMessageView({
           </div>
         )}
         {!compactProgress && copyButton}
+        {!compactProgress && !isStreaming && onOpenCheckpoints && entryId && (
+          <button
+            type="button"
+            onClick={() => onOpenCheckpoints(entryId)}
+            title={locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
+            aria-label={locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
+            data-turn-checkpoint-btn="true"
+            style={{
+              display: "flex", alignItems: "center", gap: 4,
+              padding: "3px 8px", height: 22,
+              background: "none", border: "none", borderRadius: 5,
+              color: "var(--text-dim)", cursor: "pointer",
+              fontSize: 11, fontWeight: 400, whiteSpace: "nowrap",
+              transition: "color 0.12s",
+            }}
+            onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+            onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; }}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
+            </svg>
+            {locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
+          </button>
+        )}
         {/* React provides this empty host; the enhancement owns only its descendants. */}
         <div
           key={`assistant-message-metrics-host-${sessionId ?? ""}-${entryId ?? ""}`}
@@ -1224,9 +1327,9 @@ function AssistantMessageView({
       </div>
     </div>
   );
-}
+});
 
-function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex, toolCallsSettled }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsSettled?: boolean }) {
+const BlockView = memo(function BlockView({ block, searchTarget, toolResult, isStreaming, streamingDuration, toolDuration, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex, toolCallsSettled }: { block: AssistantContentBlock; searchTarget?: boolean; toolResult?: ToolResultMessage; isStreaming?: boolean; streamingDuration?: number; toolDuration?: number; cwd?: string; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsSettled?: boolean }) {
   if (block.type === "text") {
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} /></div>;
   }
@@ -1235,18 +1338,16 @@ function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDur
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
-    const result = toolResults?.get(tc.toolCallId);
-    const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} duration={duration} onOpenSession={onOpenSession} sessionId={sessionId} settled={toolCallsSettled} />;
+    return <ToolCallBlock block={tc} result={toolResult} duration={toolDuration} onOpenSession={onOpenSession} sessionId={sessionId} settled={toolCallsSettled} />;
   }
   return null;
-}
+});
 
-function TextBlock({ block, isStreaming, cwd, sessionId, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void }) {
+const TextBlock = memo(function TextBlock({ block, isStreaming, cwd, sessionId, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void }) {
   return <SafeMarkdownBody localPathActions sessionId={sessionId ?? null} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{stripAnsi(block.text)}</SafeMarkdownBody>;
-}
+});
 
-export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
+export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
   block: ThinkingContent;
   duration?: number;
   sessionId?: string;
@@ -1365,7 +1466,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
       )}
     </div>
   );
-}
+});
 
 function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
   if (!value || typeof value !== "object") return false;
@@ -1373,7 +1474,7 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
   return details.kind === "pi-web-subagent" && typeof details.sessionId === "string";
 }
 
-function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, sessionId, settled = false }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; onOpenSession?: (sessionId: string) => void; sessionId?: string; settled?: boolean }) {
+const ToolCallBlock = memo(function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, sessionId, settled = false }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; onOpenSession?: (sessionId: string) => void; sessionId?: string; settled?: boolean }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
   const ref = initialResult?.deferredResult;
@@ -1482,22 +1583,13 @@ function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, 
 
       {/* ── Expanded: input args (only when no richer view exists) ── */}
       {expanded && (isStreamingInput || !isEditTool) && !patchFiles && (
-        <NativeCodeScanPre
-          style={{
-            margin: 0,
-            padding: "8px 10px",
-            color: "var(--text-muted)",
-            fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
-            lineHeight: 1.5,
-            overflow: "auto",
-            background: "var(--bg-subtle)",
-            borderTop: isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)",
-            whiteSpace: "pre-wrap",
-            wordBreak: "break-all",
-          }}
-        >
-          {inputStr}
-        </NativeCodeScanPre>
+        <ChunkedPreBlock
+          text={inputStr ?? ""}
+          kindLabel="长参数"
+          borderTop={isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)"}
+          background="var(--bg-subtle)"
+          color="var(--text-muted)"
+        />
       )}
 
       {/* ── Result images — always visible, independent of the collapsed details ── */}
@@ -1539,13 +1631,150 @@ function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, 
       )}
     </div>
   );
-}
+});
+
+const LARGE_CHUNK_BTN_STYLE: React.CSSProperties = {
+  padding: "2px 8px",
+  borderRadius: 5,
+  border: "1px solid var(--border)",
+  background: "var(--bg)",
+  color: "var(--text)",
+  fontSize: 11,
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+};
+
+const ChunkedPreBlock = memo(function ChunkedPreBlock({
+  text,
+  kindLabel,
+  borderTop,
+  background,
+  color,
+  maxHeight,
+  isEmpty = false,
+  emptyLabel,
+}: {
+  text: string;
+  kindLabel: string;
+  borderTop: string;
+  background: string;
+  color: string;
+  maxHeight?: number;
+  isEmpty?: boolean;
+  emptyLabel?: string;
+}) {
+  const summary = useMemo(() => summarizeTextPayload(text), [text]);
+  const [visibleLines, setVisibleLines] = useState<number>(() => summary.initialVisibleLines);
+  const [summaryOnly, setSummaryOnly] = useState(false);
+
+  useEffect(() => {
+    setVisibleLines(summary.initialVisibleLines);
+    setSummaryOnly(false);
+  }, [text, summary.initialVisibleLines]);
+
+  const chunk = useMemo(
+    () => (summary.isLarge ? sliceTextChunks(summary.lines, visibleLines, DEFAULT_CHUNK_STEP_LINES) : null),
+    [summary, visibleLines],
+  );
+  const renderedText = isEmpty
+    ? (emptyLabel ?? "")
+    : (chunk ? chunk.visibleLines.join("\n") : text);
+
+  return (
+    <div style={{ borderTop, background }}>
+      {summary.isLarge && !isEmpty && (
+        <div
+          data-large-output-summary="true"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+            padding: "6px 10px",
+            background: "var(--bg-panel)",
+            borderBottom: "1px solid var(--border)",
+            fontSize: 11,
+            color: "var(--text-muted)",
+          }}
+        >
+          <span>
+            {kindLabel}已自动分块 · {summary.totalLines} 行 · {formatCompactBytes(summary.totalBytes)}
+            {summaryOnly ? "（已折叠为摘要）" : `（已显示 ${chunk?.shownCount ?? summary.totalLines}/${summary.totalLines} 行）`}
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setSummaryOnly((v) => !v)}>
+              {summaryOnly ? "展开预览" : "折叠摘要"}
+            </button>
+            {!summaryOnly && chunk?.truncated && (
+              <>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(chunk.nextVisibleCount)}>
+                  继续展开 {chunk.nextStepCount} 行
+                </button>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(summary.totalLines)}>
+                  展开全部
+                </button>
+              </>
+            )}
+          </span>
+        </div>
+      )}
+      {!summaryOnly && (
+        <NativeCodeScanPre
+          style={{
+            margin: 0,
+            padding: "8px 10px",
+            color,
+            fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
+            lineHeight: 1.5,
+            overflow: "auto",
+            maxHeight,
+            background,
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-all",
+            fontStyle: isEmpty ? "italic" : "normal",
+            opacity: isEmpty ? 0.6 : 1,
+          }}
+        >
+          {renderedText}
+        </NativeCodeScanPre>
+      )}
+      {!summaryOnly && chunk?.truncated && (
+        <div
+          data-large-output-more="true"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+            padding: "6px 10px",
+            background: "var(--bg-panel)",
+            borderTop: "1px solid var(--border)",
+            fontSize: 11,
+            color: "var(--text-muted)",
+          }}
+        >
+          <span>剩余 {chunk.remainingCount} 行未渲染，按需分块加载避免主线程卡顿</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(chunk.nextVisibleCount)}>
+              继续展开 {chunk.nextStepCount} 行
+            </button>
+            <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(summary.totalLines)}>
+              展开全部（{summary.totalLines} 行）
+            </button>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+});
 
 interface ResultDiff {
   text: string;
 }
 
-function PairedDiffResult({ diff }: {
+const PairedDiffResult = memo(function PairedDiffResult({ diff }: {
   diff: ResultDiff;
 }) {
   return (
@@ -1558,69 +1787,238 @@ function PairedDiffResult({ diff }: {
       <SplitPatchView text={diff.text} />
     </div>
   );
-}
+});
 
-function SplitPatchView({ text }: { text: string }) {
+const SplitPatchView = memo(function SplitPatchView({ text }: { text: string }) {
   const files = useMemo(() => parseUnifiedPatch(text), [text]);
   if (!files) return <PatchTextView text={text} />;
   return <SplitFilesView files={files} />;
-}
+});
 
-function SplitFilesView({ files }: { files: SplitDiffFile[] }) {
+const SplitFilesView = memo(function SplitFilesView({ files }: { files: SplitDiffFile[] }) {
   const { t } = useI18n();
+  const summary = useMemo(() => summarizeSplitDiffFiles(files), [files]);
+  const [visibleRowBudget, setVisibleRowBudget] = useState<number>(() => summary.initialVisibleRows);
+  const [summaryCollapsed, setSummaryCollapsed] = useState(false);
+  const [collapsedFiles, setCollapsedFiles] = useState<Set<number>>(() => new Set());
+
+  useEffect(() => {
+    setVisibleRowBudget(summary.initialVisibleRows);
+    setSummaryCollapsed(false);
+    setCollapsedFiles(new Set());
+  }, [files, summary.initialVisibleRows]);
+
   const showFileHeaders = files.length > 1;
+  const chunk = useMemo(
+    () => (summary.isLarge ? sliceSplitDiffFiles(files, visibleRowBudget, DEFAULT_DIFF_CHUNK_STEP_ROWS) : null),
+    [files, summary.isLarge, visibleRowBudget],
+  );
+
+  const toggleFileCollapsed = (fileIndex: number) => {
+    setCollapsedFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(fileIndex)) next.delete(fileIndex);
+      else next.add(fileIndex);
+      return next;
+    });
+  };
+
+  if (!summary.isLarge) {
+    return (
+      <div style={{ maxHeight: 560, overflowY: "auto", overflowX: "hidden", background: "var(--bg)" }}>
+        {files.map((file, fileIndex) => (
+          <div
+            key={fileIndex}
+            style={{
+              minWidth: 0,
+              borderTop: fileIndex === 0 ? "none" : "1px solid var(--border)",
+              fontFamily: "var(--font-mono)",
+              fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
+              lineHeight: 1.55,
+            }}
+          >
+            {showFileHeaders && (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+                  position: "sticky",
+                  top: 0,
+                  zIndex: 1,
+                  background: "var(--bg-panel)",
+                  borderBottom: "1px solid var(--border)",
+                }}
+              >
+                 <SplitDiffHeader title={file.oldPath || t("i18n.before")} side="left" />
+                 <SplitDiffHeader title={file.newPath || t("i18n.after")} side="right" />
+              </div>
+            )}
+
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
+              {file.rows.map((row, rowIndex) => {
+                if (row.type === "hunk") {
+                  return null;
+                }
+
+                return (
+                  <div key={rowIndex} style={{ display: "contents" }}>
+                    <SplitDiffCellView cell={row.left} side="left" />
+                    <SplitDiffCellView cell={row.right} side="right" />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   return (
-    <div style={{ maxHeight: 560, overflowY: "auto", overflowX: "hidden", background: "var(--bg)" }}>
-      {files.map((file, fileIndex) => (
-        <div
-          key={fileIndex}
-          style={{
-            minWidth: 0,
-            borderTop: fileIndex === 0 ? "none" : "1px solid var(--border)",
-            fontFamily: "var(--font-mono)",
-            fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
-            lineHeight: 1.55,
-          }}
-        >
-          {showFileHeaders && (
+    <div style={{ background: "var(--bg)" }}>
+      <div
+        data-large-diff-summary="true"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
+          padding: "6px 10px",
+          background: "var(--bg-panel)",
+          borderBottom: "1px solid var(--border)",
+          fontSize: 11,
+          color: "var(--text-muted)",
+        }}
+      >
+        <span>
+          大型变更已分块 · {summary.totalFiles} 个文件 · {summary.totalRows} 行（
+          <span style={{ color: "#22c55e" }}>+{summary.addedRows}</span>
+          {" / "}
+          <span style={{ color: "#f87171" }}>-{summary.removedRows}</span>
+          ）· {formatCompactBytes(summary.totalBytes)}
+          {summaryCollapsed ? " · 已折叠摘要" : ` · 已显示 ${chunk?.shownRows ?? 0}/${summary.totalRows} 行`}
+        </span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setSummaryCollapsed((v) => !v)}>
+            {summaryCollapsed ? "展开变更" : "折叠摘要"}
+          </button>
+          {!summaryCollapsed && chunk?.truncated && (
+            <>
+              <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleRowBudget(chunk.nextVisibleBudget)}>
+                继续展开 {chunk.nextStepRows} 行
+              </button>
+              <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleRowBudget(summary.totalRows)}>
+                展开全部
+              </button>
+            </>
+          )}
+        </span>
+      </div>
+
+      {!summaryCollapsed && chunk && (
+        <div style={{ maxHeight: 560, overflowY: "auto", overflowX: "hidden", background: "var(--bg)" }}>
+          {chunk.visibleFiles.map((vf) => {
+            const fileCollapsed = collapsedFiles.has(vf.fileIndex);
+            return (
+              <div
+                key={vf.fileIndex}
+                style={{
+                  minWidth: 0,
+                  borderTop: vf.fileIndex === 0 ? "none" : "1px solid var(--border)",
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
+                  lineHeight: 1.55,
+                }}
+              >
+                {showFileHeaders && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+                      position: "sticky",
+                      top: 0,
+                      zIndex: 1,
+                      background: "var(--bg-panel)",
+                      borderBottom: "1px solid var(--border)",
+                    }}
+                  >
+                    <SplitDiffHeader title={vf.file.oldPath || t("i18n.before")} side="left" />
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", minWidth: 0 }}>
+                      <SplitDiffHeader title={vf.file.newPath || t("i18n.after")} side="right" />
+                      <button
+                        type="button"
+                        onClick={() => toggleFileCollapsed(vf.fileIndex)}
+                        style={{
+                          marginRight: 8,
+                          padding: "1px 6px",
+                          borderRadius: 4,
+                          border: "1px solid var(--border)",
+                          background: "var(--bg)",
+                          color: "var(--text-dim)",
+                          fontSize: 10,
+                          cursor: "pointer",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {fileCollapsed ? `展开 (+${vf.addedRows}/-${vf.removedRows})` : "收起"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!fileCollapsed && (
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
+                    {vf.rows.map((row, rowIndex) => {
+                      if (row.type === "hunk") return null;
+                      return (
+                        <div key={rowIndex} style={{ display: "contents" }}>
+                          <SplitDiffCellView cell={row.left} side="left" />
+                          <SplitDiffCellView cell={row.right} side="right" />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {chunk.truncated && (
             <div
+              data-large-diff-more="true"
               style={{
-                display: "grid",
-                gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-                position: "sticky",
-                top: 0,
-                zIndex: 1,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 8,
+                padding: "8px 10px",
                 background: "var(--bg-panel)",
-                borderBottom: "1px solid var(--border)",
+                borderTop: "1px solid var(--border)",
+                fontSize: 11,
+                color: "var(--text-muted)",
               }}
             >
-               <SplitDiffHeader title={file.oldPath || t("i18n.before")} side="left" />
-               <SplitDiffHeader title={file.newPath || t("i18n.after")} side="right" />
+              <span>
+                还有 {chunk.remainingRows} 行变更{chunk.hiddenFileCount > 0 ? `（含后续 ${chunk.hiddenFileCount} 个文件）` : ""}未渲染
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleRowBudget(chunk.nextVisibleBudget)}>
+                  继续展开 {chunk.nextStepRows} 行
+                </button>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleRowBudget(summary.totalRows)}>
+                  展开全部（{summary.totalRows} 行）
+                </button>
+              </span>
             </div>
           )}
-
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
-            {file.rows.map((row, rowIndex) => {
-              if (row.type === "hunk") {
-                return null;
-              }
-
-              return (
-                <div key={rowIndex} style={{ display: "contents" }}>
-                  <SplitDiffCellView cell={row.left} side="left" />
-                  <SplitDiffCellView cell={row.right} side="right" />
-                </div>
-              );
-            })}
-          </div>
         </div>
-      ))}
+      )}
     </div>
   );
-}
+});
 
-function SplitDiffHeader({ title, side }: { title: string; side: "left" | "right" }) {
+const SplitDiffHeader = memo(function SplitDiffHeader({ title, side }: { title: string; side: "left" | "right" }) {
   return (
     <div
       title={title}
@@ -1636,9 +2034,9 @@ function SplitDiffHeader({ title, side }: { title: string; side: "left" | "right
       {title}
     </div>
   );
-}
+});
 
-function SplitDiffCellView({ cell, side }: { cell: SplitDiffCell; side: "left" | "right" }) {
+const SplitDiffCellView = memo(function SplitDiffCellView({ cell, side }: { cell: SplitDiffCell; side: "left" | "right" }) {
   const bg =
     cell.type === "added"
       ? "rgba(34,197,94,0.12)"
@@ -1701,14 +2099,70 @@ function SplitDiffCellView({ cell, side }: { cell: SplitDiffCell; side: "left" |
       </span>
     </div>
   );
-}
+});
 
-function PatchTextView({ text }: { text: string }) {
-  const lines = text.split(/\r?\n/);
+const PatchTextView = memo(function PatchTextView({ text }: { text: string }) {
+  const summary = useMemo(() => summarizeTextPayload(text, { isDiff: true }), [text]);
+  const [visibleLines, setVisibleLines] = useState<number>(() => summary.initialVisibleLines);
+  const [summaryCollapsed, setSummaryCollapsed] = useState(false);
+
+  useEffect(() => {
+    setVisibleLines(summary.initialVisibleLines);
+    setSummaryCollapsed(false);
+  }, [text, summary.initialVisibleLines]);
+
+  const chunk = useMemo(
+    () => (summary.isLarge ? sliceTextChunks(summary.lines, visibleLines, DEFAULT_CHUNK_STEP_LINES) : null),
+    [summary, visibleLines],
+  );
+  const lines = chunk ? chunk.visibleLines : summary.lines;
 
   return (
-    <div style={{ maxHeight: 520, overflowY: "auto", overflowX: "hidden", fontFamily: "var(--font-mono)", fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.55, minWidth: 0 }}>
-      {lines.map((line, i) => {
+    <div style={{ minWidth: 0 }}>
+      {summary.isLarge && (
+        <div
+          data-large-diff-summary="true"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+            padding: "6px 10px",
+            background: "var(--bg-panel)",
+            borderBottom: "1px solid var(--border)",
+            fontSize: 11,
+            color: "var(--text-muted)",
+          }}
+        >
+          <span>
+            大型补丁已分块 · {summary.totalLines} 行（
+            <span style={{ color: "#22c55e" }}>+{summary.addedLines}</span>
+            {" / "}
+            <span style={{ color: "#f87171" }}>-{summary.removedLines}</span>
+            ）· {formatCompactBytes(summary.totalBytes)}
+            {summaryCollapsed ? " · 已折叠摘要" : ` · 已显示 ${chunk?.shownCount ?? summary.totalLines}/${summary.totalLines} 行`}
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setSummaryCollapsed((v) => !v)}>
+              {summaryCollapsed ? "展开补丁" : "折叠摘要"}
+            </button>
+            {!summaryCollapsed && chunk?.truncated && (
+              <>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(chunk.nextVisibleCount)}>
+                  继续展开 {chunk.nextStepCount} 行
+                </button>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(summary.totalLines)}>
+                  展开全部
+                </button>
+              </>
+            )}
+          </span>
+        </div>
+      )}
+      {!summaryCollapsed && (
+        <div style={{ maxHeight: 520, overflowY: "auto", overflowX: "hidden", fontFamily: "var(--font-mono)", fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.55, minWidth: 0 }}>
+          {lines.map((line, i) => {
         const kind =
           line.startsWith("@@") ? "hunk" :
           line.startsWith("+") && !line.startsWith("+++") ? "added" :
@@ -1760,9 +2214,39 @@ function PatchTextView({ text }: { text: string }) {
           </div>
         );
       })}
+          {chunk?.truncated && (
+            <div
+              data-large-diff-more="true"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 8,
+                padding: "8px 10px",
+                background: "var(--bg-panel)",
+                borderTop: "1px solid var(--border)",
+                fontSize: 11,
+                fontFamily: "var(--font-sans, sans-serif)",
+                color: "var(--text-muted)",
+              }}
+            >
+              <span>还有 {chunk.remainingCount} 行补丁未渲染</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(chunk.nextVisibleCount)}>
+                  继续展开 {chunk.nextStepCount} 行
+                </button>
+                <button type="button" style={LARGE_CHUNK_BTN_STYLE} onClick={() => setVisibleLines(summary.totalLines)}>
+                  展开全部（{summary.totalLines} 行）
+                </button>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
-}
+});
 
 /**
  * Split diff rows for an apply_patch-style tool call.
@@ -1806,7 +2290,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function ResultImages({ images, isError }: { images: ImageContent[]; isError: boolean }) {
+const ResultImages = memo(function ResultImages({ images, isError }: { images: ImageContent[]; isError: boolean }) {
   return (
     <div
       style={{
@@ -1846,42 +2330,27 @@ function ResultImages({ images, isError }: { images: ImageContent[]; isError: bo
       })}
     </div>
   );
-}
+});
 
-function PairedResult({ text, isEmpty, isError }: {
+const PairedResult = memo(function PairedResult({ text, isEmpty, isError }: {
   text: string;
   isEmpty: boolean;
   isError: boolean;
 }) {
   const { t } = useI18n();
   return (
-    <div
-      style={{
-        borderTop: `1px solid ${isError ? "rgba(248,113,113,0.3)" : "rgba(34,197,94,0.15)"}`,
-        background: isError ? "rgba(248,113,113,0.04)" : "var(--bg-subtle)",
-      }}
-    >
-      <NativeCodeScanPre
-        style={{
-          margin: 0,
-          padding: "8px 10px",
-          color: isError ? "#f87171" : (isEmpty ? "var(--text-dim)" : "var(--text-muted)"),
-          fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
-          lineHeight: 1.5,
-          overflow: "auto",
-          maxHeight: 400,
-          background: "var(--bg)",
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-all",
-          fontStyle: isEmpty ? "italic" : "normal",
-          opacity: isEmpty ? 0.6 : 1,
-        }}
-      >
-        {isEmpty ? t("i18n.noOutput") : text}
-      </NativeCodeScanPre>
-    </div>
+    <ChunkedPreBlock
+      text={text}
+      kindLabel="工具输出"
+      borderTop={`1px solid ${isError ? "rgba(248,113,113,0.3)" : "rgba(34,197,94,0.15)"}`}
+      background={isError ? "rgba(248,113,113,0.04)" : "var(--bg)"}
+      color={isError ? "#f87171" : (isEmpty ? "var(--text-dim)" : "var(--text-muted)")}
+      maxHeight={400}
+      isEmpty={isEmpty}
+      emptyLabel={t("i18n.noOutput")}
+    />
   );
-}
+});
 
 const COMPACTION_AUTO_COLLAPSE_PLUGIN_ID = "compaction-auto-collapse";
 const COMPACTION_PREFERENCES_CHANGE_EVENT = "pi:compaction-preferences-change";
@@ -1921,7 +2390,7 @@ function getCompactionPreferenceServerSnapshot(): boolean {
 
 const useCompactionLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
-function CompactionMessageView({ message, cwd, sessionId }: { message: CustomMessage; cwd?: string; sessionId?: string | null }) {
+const CompactionMessageView = memo(function CompactionMessageView({ message, cwd, sessionId }: { message: CustomMessage; cwd?: string; sessionId?: string | null }) {
   const { t } = useI18n();
   const summary = getMessageText(message.content);
   const parsedSummary = useMemo(() => parseCompactionSummary(summary), [summary]);
@@ -2076,7 +2545,7 @@ function CompactionMessageView({ message, cwd, sessionId }: { message: CustomMes
       </div>
     </div>
   );
-}
+});
 
 function CompactionFileMetadata({ readFiles, modifiedFiles }: { readFiles: string[]; modifiedFiles: string[] }) {
   const { t } = useI18n();
@@ -2109,7 +2578,7 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
   );
 }
 
-function CustomMessageView({ message, cwd, sessionId, onOpenFile }: { message: CustomMessage; cwd?: string; sessionId?: string | null; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void }) {
+const CustomMessageView = memo(function CustomMessageView({ message, cwd, sessionId, onOpenFile }: { message: CustomMessage; cwd?: string; sessionId?: string | null; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void }) {
   const { t } = useI18n();
   const text = getMessageText(message.content);
   const mail = useMemo(() => message.customType === "pi-mail" ? parsePeerMailDisplay(text) : null, [message.customType, text]);
@@ -2288,7 +2757,7 @@ function CustomMessageView({ message, cwd, sessionId, onOpenFile }: { message: C
       </div>
     </div>
   );
-}
+});
 
 function getMessageText(content: CustomMessage["content"] | UserMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -2352,7 +2821,7 @@ function formatUsage(usage: {
   return parts.join(" · ");
 }
 
-function BashExecutionView({ message, sessionId }: { message: BashExecutionMessage; sessionId?: string }) {
+const BashExecutionView = memo(function BashExecutionView({ message, sessionId }: { message: BashExecutionMessage; sessionId?: string }) {
   const { t } = useI18n();
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
@@ -2436,4 +2905,4 @@ function BashExecutionView({ message, sessionId }: { message: BashExecutionMessa
       )}
     </div>
   );
-}
+});

@@ -4,6 +4,16 @@ import { windowsComposerFactory, preferWindowsComposerRuntime } from "./windows-
 import { linuxComposerFactory, preferLinuxComposerRuntime } from "./linux-composer-runtime";
 import { createTaskTiming, type TaskTiming } from "./task-timing";
 import { createLearningRecallExtension, reviewCompletedLearning } from "./learning-runtime";
+import { captureSessionCheckpointBestEffort } from "./git-checkpoint";
+import { getDurableRunJournal, type DurableRunMode } from "./durable-run-journal";
+import { createJournalCommandAdapter, enrichDurableDispatchWithSidecar, executeDurableSlashCommand, isDurableCommandText } from "./durable-command";
+import { collectUnseededEntries, DurableEventBridge, readLatestDurableSync, type DurableBridgeSessionManagerLike } from "./durable-event-bridge";
+import { getDurableWorkerClient, type DurableConversationStateResponse } from "./durable-worker-client";
+import { executeSwarmSlashCommand, isSwarmCommandText } from "./swarm-command";
+import { buildDefaultWorkersForGoal, getSwarmOrchestrator } from "./swarm-orchestrator";
+import { getBuiltinChainTemplate } from "./swarm-presets";
+import { collectStartupIssues, limitStartupNotices } from "./startup-issues";
+import { rememberProviderModels } from "./deferred-provider-models";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { clampModelThinkingLevel, type ModelThinkingLevel } from "./model-thinking-level";
@@ -32,7 +42,7 @@ import {
   createProjectCommandPowerShellExtension,
   preferUserShellExtensions,
 } from "./project-command-env";
-import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
+import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionManagerCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { computeSessionStats, FORK_PROVENANCE_TYPE, prepareForkProvenance } from "./session-stats";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { persistExplicitStartupPreferences } from "./startup-preferences";
@@ -77,6 +87,7 @@ import { createPiWebBuiltinExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";
+import { createToolSafetyPolicyExtension } from "./tool-safety-policy";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
 import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
 import {
@@ -99,6 +110,8 @@ import {
 } from "./queue-actions";
 
 import { findAskUserQuestion } from "./ask-user";
+import { cancelUsageLimitRecovery, recordUsageLimitFailure, recordUsageLimitRunSucceeded } from "./usage-limit-recovery";
+import { cancelIdleCompactionSession, forgetIdleCompactionSession, noteIdleCompactionActivity, type IdleCompactionSessionHandle } from "./idle-compaction";
 
 // ============================================================================
 // Types
@@ -330,6 +343,9 @@ export function resolveActiveToolNames(
 // Wraps AgentSession with the same interface the rest of the app expects
 // ============================================================================
 
+export const CHECKPOINT_REWIND_CUSTOM_TYPE = "awp-checkpoint-rewind" as const;
+export type RpcSession = AgentSessionWrapper;
+
 export class AgentSessionWrapper {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
   // closes on session_shutdown, and splicing an array mid-iteration made the
@@ -361,6 +377,9 @@ export class AgentSessionWrapper {
   private activePiRunEnded = false;
   private activePiRunSettled = false;
   private activePiRunStopReason: string | null = null;
+  private pendingDurableMode: DurableRunMode = "standard";
+  private durableBridge: DurableEventBridge | null = null;
+  private durableRunActive = false;
   private readonly pendingPiRunSettlements = new Map<string, { startedAt: number; state: PiSettledRunState; stopReason?: string }>();
   private promptAdmissionTail: Promise<void> = Promise.resolve();
   private promptAdmissionOwners = 0;
@@ -387,6 +406,9 @@ export class AgentSessionWrapper {
   private sessionShutdownEmitted = false;
   private forceShutdownOnIdle = false;
   private _alive = true;
+  private readonly checkpointAbortController = new AbortController();
+  private readonly pendingCheckpoints = new Set<Promise<unknown>>();
+  private readonly pendingCheckpointTimers = new Set<ReturnType<typeof setTimeout>>();
   private resolveDisposed: () => void = () => {};
   private readonly disposed = new Promise<void>((resolve) => { this.resolveDisposed = resolve; });
   // Set when shutdown() starts. The SDK session stays usable until destroy(),
@@ -401,6 +423,8 @@ export class AgentSessionWrapper {
   private lastEventAt: number | null = null;
   private lastCommandType: string | null = null;
   private lastCommandAt: number | null = null;
+  private lastActivityAt: number = Date.now();
+  private backgroundCompacting = false;
 
   private nextTurnSettings: NextTurnSettings = {};
   private nextTurnUserEntryId: string | null = null;
@@ -510,7 +534,290 @@ export class AgentSessionWrapper {
   }
 
   isRunning(): boolean {
-    return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning);
+    return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning || this.durableRunActive);
+  }
+
+  private getDurableModelAndThinking(): {
+    model?: { provider: string; modelId: string };
+    thinkingLevel?: string;
+  } {
+    const activeModel = this.nextTurnSettings.model
+      ?? (this.inner.model ? { provider: this.inner.model.provider, id: this.inner.model.id } : undefined);
+    const model = activeModel
+      ? { provider: activeModel.provider, modelId: activeModel.id }
+      : undefined;
+    const thinkingLevel =
+      this.nextTurnSettings.thinkingLevel
+      ?? this.inner.agent.state?.thinkingLevel
+      ?? undefined;
+    return { model, thinkingLevel };
+  }
+
+  getDurableDispatchContext(): {
+    cwd: string;
+    model?: { provider: string; modelId: string };
+    thinkingLevel?: string;
+    instructions?: string;
+    seedEntries: ReturnType<typeof collectUnseededEntries>["seedEntries"];
+    seedWatermarkId?: string;
+  } {
+    const { model, thinkingLevel } = this.getDurableModelAndThinking();
+    const instructions = this.exactSystemPrompt?.();
+    const manager = this.inner.sessionManager as unknown as DurableBridgeSessionManagerLike | undefined;
+    const { seedEntries, seedWatermarkId } = manager && typeof manager.getBranch === "function"
+      ? collectUnseededEntries(manager)
+      : { seedEntries: [] };
+    return {
+      cwd: this.cwd,
+      ...(model ? { model } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+      ...(instructions ? { instructions } : {}),
+      seedEntries,
+      ...(seedWatermarkId ? { seedWatermarkId } : {}),
+    };
+  }
+
+  private ensureDurableBridge(conversationId?: number): DurableEventBridge {
+    if (!this.durableBridge) {
+      const manager = this.inner.sessionManager as unknown as DurableBridgeSessionManagerLike;
+      this.durableBridge = new DurableEventBridge({
+        sessionId: this.sessionId,
+        sessionManager: manager,
+        emit: (event) => this.emit(event as AgentEvent),
+        onAgentMessageAppended: (message) => {
+          if (this.inner.agent?.state) {
+            this.inner.agent.state.messages = [
+              ...(this.inner.agent.state.messages ?? []),
+              message as never,
+            ];
+          }
+          if (this.inner.sessionFile) {
+            cacheSessionPath(this.inner.sessionId, this.inner.sessionFile);
+          }
+          invalidateSessionListCache();
+        },
+        onActiveStateChange: (active) => {
+          const wasRunning = this.durableRunActive;
+          this.durableRunActive = active;
+          this.resetIdleTimer();
+          if (wasRunning && !active && !this.suppressCompletionNotifications) {
+            try {
+              this.onAgentRunComplete?.(this.sessionId);
+            } catch (error) {
+              console.error("[pi-web] durable completion listener failed:", error instanceof Error ? error.message : error);
+            }
+          }
+        },
+        ...(conversationId && conversationId > 0 ? { conversationId } : {}),
+      });
+    } else if (conversationId && conversationId > 0 && this.durableBridge.getConversationId() !== conversationId) {
+      this.durableBridge.setLastSeededEntryId(this.durableBridge.getLastSeededEntryId(), conversationId);
+    }
+    return this.durableBridge;
+  }
+
+  private commitLocalSlashExchange(
+    userText: string,
+    replyText: string,
+    requestId?: string,
+    options?: { persistInTranscript?: boolean },
+  ): void {
+    const persistInTranscript = options?.persistInTranscript !== false;
+    const manager = this.inner.sessionManager as unknown as {
+      appendMessage?: (message: unknown) => string;
+    };
+    if (!persistInTranscript || typeof manager?.appendMessage !== "function") {
+      if (requestId) {
+        this.confirmPromptDelivery(requestId, { handled: true });
+      }
+      return;
+    }
+
+    const now = Date.now();
+    const userMessage = {
+      role: "user" as const,
+      content: userText,
+      timestamp: now,
+    };
+    const userEntryId = manager.appendMessage(userMessage);
+    if (this.inner.agent?.state) {
+      this.inner.agent.state.messages = [...(this.inner.agent.state.messages ?? []), userMessage];
+    }
+    this.emit({
+      type: "message_start",
+      message: userMessage,
+    });
+    const hasQueues =
+      typeof (this.inner as { getSteeringMessages?: unknown }).getSteeringMessages === "function"
+      && typeof (this.inner as { getFollowUpMessages?: unknown }).getFollowUpMessages === "function";
+    this.emit({
+      type: "message_end",
+      message: userMessage,
+      entryId: userEntryId,
+      ...(requestId ? { requestId } : {}),
+      ...(hasQueues ? { queuedMessages: this.clientQueuedMessages() } : {}),
+    });
+
+    const trimmedReply = typeof replyText === "string" ? replyText.trim() : "";
+    if (trimmedReply) {
+      const activeModel = this.inner.model as { api?: string; provider?: string; id?: string } | undefined;
+      const assistantMessage = {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: trimmedReply }],
+        api: activeModel?.api ?? "openai-completions",
+        provider: activeModel?.provider ?? "awp-command",
+        model: activeModel?.id ?? "system-command",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop" as const,
+        timestamp: now + 1,
+      };
+      const replyEntryId = manager.appendMessage(assistantMessage);
+      if (this.inner.agent?.state) {
+        this.inner.agent.state.messages = [...(this.inner.agent.state.messages ?? []), assistantMessage];
+      }
+      this.emit({
+        type: "message_start",
+        message: assistantMessage,
+      });
+      this.emit({
+        type: "message_end",
+        message: assistantMessage,
+        entryId: replyEntryId,
+      });
+    }
+
+    if (this.inner.sessionFile) {
+      cacheSessionPath(this.inner.sessionId, this.inner.sessionFile);
+    }
+    invalidateSessionListCache();
+    if (requestId) {
+      this.confirmPromptDelivery(
+        requestId,
+        this.inner.sessionFile && existsSync(this.inner.sessionFile)
+          ? { sessionFile: this.inner.sessionFile, entryId: userEntryId }
+          : { handled: true },
+      );
+    }
+  }
+
+  private appendUserMessageForSidecar(
+    promptText: string,
+    images: Array<{ type: "image"; data: string; mimeType: string }> | undefined,
+    requestId: string | undefined,
+    conversationId?: number,
+  ): string {
+    const userMessage = {
+      role: "user" as const,
+      content: images?.length
+        ? [...(promptText ? [{ type: "text" as const, text: promptText }] : []), ...images]
+        : promptText,
+      timestamp: Date.now(),
+    };
+    const manager = this.inner.sessionManager;
+    const userEntryId = manager.appendMessage(userMessage);
+    if (this.inner.agent?.state) {
+      this.inner.agent.state.messages = [...(this.inner.agent.state.messages ?? []), userMessage];
+    }
+    if (this.inner.sessionFile) {
+      cacheSessionPath(this.inner.sessionId, this.inner.sessionFile);
+    }
+    invalidateSessionListCache();
+    if (requestId && this.inner.sessionFile) {
+      this.confirmPromptDelivery(requestId, { sessionFile: this.inner.sessionFile, entryId: userEntryId });
+    }
+    const bridge = this.ensureDurableBridge(conversationId);
+    bridge.setLastSeededEntryId(userEntryId, conversationId);
+    this.emit({
+      type: "message_start",
+      message: userMessage,
+      ...(this.currentTaskTiming ? { taskTiming: this.currentTaskTiming } : {}),
+    });
+    this.emit({
+      type: "message_end",
+      message: userMessage,
+      entryId: userEntryId,
+      ...(requestId ? { requestId } : {}),
+      queuedMessages: this.clientQueuedMessages(),
+    });
+    return userEntryId;
+  }
+
+  async attachDurableSidecarRun(params: {
+    conversationId?: number;
+    baselineEntryId?: number;
+    prompt?: string;
+    images?: Array<{ type: "image"; data: string; mimeType: string }>;
+    requestId?: string;
+    skipUserAppend?: boolean;
+  }): Promise<void> {
+    const bridge = this.ensureDurableBridge(params.conversationId);
+    if (typeof params.baselineEntryId === "number" && params.baselineEntryId > 0) {
+      bridge.advanceMirroredBaseline(params.baselineEntryId, params.conversationId);
+    }
+    if (!params.skipUserAppend && typeof params.prompt === "string" && params.prompt.trim()) {
+      this.appendUserMessageForSidecar(
+        params.prompt,
+        params.images,
+        params.requestId,
+        params.conversationId,
+      );
+    }
+    const wasActive = this.durableRunActive;
+    this.durableRunActive = true;
+    this.lastActivityAt = Date.now();
+    this.resetIdleTimer();
+    const client = getDurableWorkerClient();
+    const attached = await bridge.attachStream(client);
+    if (!attached) {
+      const state = await client.getConversationState(
+        this.sessionId,
+        bridge.getLastMirroredEntryId(),
+      );
+      if (state) {
+        bridge.applyView(state);
+      } else if (!wasActive) {
+        this.durableRunActive = false;
+      }
+    }
+  }
+
+  async reconcileDurableStateOnStartup(
+    preloadedState?: DurableConversationStateResponse | null,
+  ): Promise<void> {
+    const manager = this.inner.sessionManager as unknown as DurableBridgeSessionManagerLike | undefined;
+    const sync = manager && typeof manager.getBranch === "function"
+      ? readLatestDurableSync(manager)
+      : null;
+    const client = getDurableWorkerClient();
+    if (!client.isEnabled()) return;
+
+    let state = preloadedState ?? null;
+    if (!state) {
+      if (sync) {
+        const status = await client.ensureRunning();
+        if (!status.running || !status.healthy) return;
+      } else {
+        const health = await client.probeHealth();
+        if (!health) return;
+      }
+      state = await client.getConversationState(this.sessionId, sync?.lastMirroredEntryId ?? 0);
+    }
+    if (!state || !state.exists) return;
+
+    const bridge = this.ensureDurableBridge(state.conversationId ?? undefined);
+    bridge.reconcileBackfill(state);
+    if (state.active) {
+      this.durableRunActive = true;
+      this.resetIdleTimer();
+      await bridge.attachStream(client, { afterEntryId: state.latestEntryId });
+    }
   }
 
   isAwaitingInput(): boolean {
@@ -531,6 +838,60 @@ export class AgentSessionWrapper {
   getMcpDebugSnapshot(): DebugMcpHost | null {
     if (!this.mcpHost || typeof this.mcpHost.debugSnapshot !== "function") return null;
     return this.mcpHost.debugSnapshot();
+  }
+
+  private abortBackgroundCompaction(): void {
+    if (!this.backgroundCompacting) return;
+    try { this.inner.abortCompaction?.(); } catch { /* ignore */ }
+  }
+
+  getIdleCompactionHandle(): IdleCompactionSessionHandle | null {
+    if (!this._alive) return null;
+    const getContextUsage = this.inner?.getContextUsage;
+    const compactFn = this.inner?.compact;
+    let hasPendingWork = false;
+    try { hasPendingWork = this.ownsPendingPromptWork(); } catch { hasPendingWork = true; }
+    let persisted = false;
+    try {
+      persisted = Boolean(this.sessionFile && existsSync(this.sessionFile))
+        && Boolean(this.inner?.sessionManager) && !this.hasUnpersistedSession();
+    } catch { persisted = false; }
+    return {
+      sessionId: this.sessionId,
+      alive: this.isAlive(),
+      running: this.isRunning(),
+      awaitingInput: this.isAwaitingInput(),
+      hasPendingWork,
+      chatOnly: this.chatOnly,
+      subagent: this.suppressCompletionNotifications,
+      persisted,
+      autoCompactionEnabled: this.inner.autoCompactionEnabled !== false,
+      lastActivityAt: this.lastActivityAt,
+      getContextUsage: () => {
+        if (typeof getContextUsage !== "function") return null;
+        try { return getContextUsage.call(this.inner) ?? null; } catch { return null; }
+      },
+      isStillIdle: () => {
+        try {
+          return this.isAlive() && !this.isRunning() && !this.isAwaitingInput() && !this.ownsPendingPromptWork();
+        } catch {
+          return false;
+        }
+      },
+      compact: async () => {
+        if (typeof compactFn !== "function") return;
+        this.backgroundCompacting = true;
+        try {
+          await compactFn.call(this.inner);
+        } finally {
+          this.backgroundCompacting = false;
+          invalidateSessionListCache();
+        }
+      },
+      abortCompaction: () => {
+        this.abortBackgroundCompaction();
+      },
+    };
   }
 
   getDebugSnapshot(): DebugWrapperSnapshot {
@@ -918,6 +1279,7 @@ export class AgentSessionWrapper {
         }
       }
       if (event.type === "agent_start") {
+        this.lastActivityAt = Date.now();
         if (!this.agentRunNeedsCompletion || !this.activePiRunId) {
           this.agentRunNeedsCompletion = true;
           this.activePiRunId = randomUUID();
@@ -934,10 +1296,25 @@ export class AgentSessionWrapper {
         this.activePiRunSettled = false;
         this.activePiRunStopReason = null;
         getProjectStatusLedger().begin(this.sessionId, this.activePiRunId);
+        const durableMode = this.pendingDurableMode;
+        this.pendingDurableMode = "standard";
+        try {
+          let durableTurnId: string | null = null;
+          try { durableTurnId = this.latestUserEntryId() ?? null; } catch { durableTurnId = null; }
+          getDurableRunJournal().beginRun({
+            runId: this.activePiRunId!,
+            sessionId: this.sessionId,
+            turnId: durableTurnId,
+            mode: durableMode,
+            startedAt: this.activePiRunStartedAt ?? Date.now(),
+          });
+        } catch { /* Durable run journal bookkeeping must never disrupt agent_start. */ }
       }
       if (event.type === "agent_end") {
+        const agentEndNow = Date.now();
+        this.lastActivityAt = agentEndNow;
         const messages = Array.isArray(event.messages) ? event.messages : this.inner.agent.state?.messages || [];
-        const last = messages.at(-1) as { role?: string; stopReason?: string } | undefined;
+        const last = messages.at(-1) as { role?: string; stopReason?: string; errorMessage?: unknown } | undefined;
         const hasAssistantStopReason = last?.role === "assistant" && typeof last.stopReason === "string";
         const stopReason = hasAssistantStopReason ? last.stopReason! : "error";
         this.activePiRunEnded = Boolean(this.activePiRunId && hasAssistantStopReason);
@@ -956,6 +1333,25 @@ export class AgentSessionWrapper {
         invalidateSessionListCache();
         // Every tool call of the run has finished; nothing is left to replay.
         this.activeToolEvents.clear();
+        try {
+          getDurableRunJournal().completeRun(this.sessionId, {
+            runId: this.activePiRunId ?? undefined,
+            stopReason,
+          });
+        } catch { /* Durable run journal bookkeeping must never disrupt agent_end. */ }
+        if (stopReason === "error" && last?.errorMessage) {
+          try {
+            recordUsageLimitFailure({
+              sessionId: this.sessionId,
+              sessionFile: this.sessionFile || null,
+              runId: this.activePiRunId ?? `agent-end-${agentEndNow}`,
+              error: last.errorMessage,
+              runCompletedAt: agentEndNow,
+            });
+          } catch { /* Usage-limit recovery bookkeeping must never disrupt agent_end. */ }
+        } else if (stopReason === "stop") {
+          try { recordUsageLimitRunSucceeded(this.sessionId); } catch { /* ignore */ }
+        }
       }
       this.trackActiveToolEvent(event);
       if (IDLE_RESET_EVENT_TYPES.has(event.type)) this.resetIdleTimer();
@@ -1009,12 +1405,29 @@ export class AgentSessionWrapper {
     if (typeof toolCallId !== "string" || isNestedToolExecutionEvent(event)) return;
     if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
       this.activeToolEvents.set(toolCallId, event);
+      if (event.type === "tool_execution_start") {
+        const toolName = typeof (event as { toolName?: unknown }).toolName === "string"
+          ? (event as { toolName?: string }).toolName!
+          : "unknown";
+        try {
+          getDurableRunJournal().recordToolStart(this.sessionId, {
+            toolCallId,
+            toolName,
+            runId: this.activePiRunId ?? undefined,
+          });
+        } catch { /* Durable run journal tool tracking must never disrupt events. */ }
+      }
     } else if (event.type === "tool_execution_end") {
       this.activeToolEvents.delete(toolCallId);
       const nestedPrefix = `${toolCallId}/`;
       for (const id of this.activeToolEvents.keys()) {
         if (id.startsWith(nestedPrefix)) this.activeToolEvents.delete(id);
       }
+      try {
+        getDurableRunJournal().recordToolEnd(this.sessionId, toolCallId, {
+          runId: this.activePiRunId ?? undefined,
+        });
+      } catch { /* Durable run journal tool tracking must never disrupt events. */ }
     }
   }
 
@@ -1059,6 +1472,39 @@ export class AgentSessionWrapper {
     if (!this.chatOnly) {
       try { reviewCompletedLearning(this.inner as unknown as AgentSession, this.cwd, this.latestUserEntryId() ?? "unknown"); }
       catch (error) { console.warn("[pi-web] 后台复盘未启动:", error instanceof Error ? error.message : "存储不可用"); }
+      try {
+        let userEntryId: string | undefined;
+        try { userEntryId = this.latestUserEntryId() ?? undefined; } catch { userEntryId = undefined; }
+        let leafEntryId: string | undefined;
+        try { leafEntryId = this.inner.sessionManager.getLeafId() ?? undefined; } catch { leafEntryId = undefined; }
+        const checkpointTurnId: string | undefined = runId ?? userEntryId;
+        if (this._alive && !this.checkpointAbortController.signal.aborted) {
+          const agentDirSnapshot =
+            process.env.PI_CODING_AGENT_DIR?.trim()
+            || process.env.PI_AGENT_DIR?.trim()
+            || undefined;
+          const summarySnapshot = stopReason === "aborted" ? "任务中断后自动快照" : "回合完成后自动快照";
+          const timer = setTimeout(() => {
+            this.pendingCheckpointTimers.delete(timer);
+            if (!this._alive || this.checkpointAbortController.signal.aborted) return;
+            const checkpointPromise = captureSessionCheckpointBestEffort({
+              cwd: this.cwd,
+              sessionId: this.sessionId,
+              turnId: checkpointTurnId,
+              leafEntryId,
+              userEntryId,
+              ...(agentDirSnapshot ? { agentDir: agentDirSnapshot } : {}),
+              signal: this.checkpointAbortController.signal,
+              summary: summarySnapshot,
+            }).finally(() => {
+              this.pendingCheckpoints.delete(checkpointPromise);
+            });
+            this.pendingCheckpoints.add(checkpointPromise);
+          }, 120);
+          timer.unref?.();
+          this.pendingCheckpointTimers.add(timer);
+        }
+      } catch { /* 后台快照触发失败不得影响回合完成通知 */ }
     }
     try {
       this.onAgentRunComplete?.(this.sessionId);
@@ -1196,6 +1642,69 @@ export class AgentSessionWrapper {
       );
     }
     return { cancelled: false };
+  }
+
+  getCurrentLeafEntryId(): string | null {
+    try {
+      const leafId = this.inner?.sessionManager?.getLeafId?.() ?? null;
+      if (!leafId) return null;
+      const entry = this.inner?.sessionManager?.getEntry?.(leafId) as
+        | { type?: string; customType?: string; parentId?: string | null; data?: { leafId?: unknown } }
+        | undefined;
+      if (entry?.type === "custom" && entry.customType === CHECKPOINT_REWIND_CUSTOM_TYPE) {
+        if (entry.data && entry.data.leafId === null) return null;
+        return typeof entry.data?.leafId === "string" && entry.data.leafId.trim()
+          ? entry.data.leafId.trim()
+          : (entry.parentId ?? null);
+      }
+      return leafId;
+    } catch {
+      return null;
+    }
+  }
+
+  async rewindToEntryForRollback(
+    targetEntryId: string,
+  ): Promise<{ cancelled: boolean; leafEntryId: string | null }> {
+    if (!this.isAlive()) {
+      throw new Error("会话已关闭，无法回退对话树");
+    }
+    if (this.isRunning()) {
+      throw new Error("会话正在运行中，无法回退对话树");
+    }
+    const normalizedTarget = typeof targetEntryId === "string" ? targetEntryId.trim() : "";
+    if (!normalizedTarget) {
+      throw new Error("目标对话节点 ID 无效");
+    }
+    const targetEntry = this.inner.sessionManager.getEntry(normalizedTarget);
+    if (!targetEntry) {
+      throw new Error(`未找到目标对话节点：${normalizedTarget}`);
+    }
+
+    const result = await this.navigateTreeKeepingToolSelection(normalizedTarget, {});
+    if (result.cancelled) {
+      return { cancelled: true, leafEntryId: this.getCurrentLeafEntryId() };
+    }
+
+    const sessionFile = this.sessionFile || this.inner.sessionManager.getSessionFile?.() || "";
+    const currentLeafAfterNav = this.inner.sessionManager.getLeafId() ?? null;
+    if (this.inner.sessionManager.isPersisted?.() && sessionFile) {
+      const diskTailId = readLatestSessionEntryId(sessionFile) ?? null;
+      if (diskTailId !== currentLeafAfterNav) {
+        this.inner.sessionManager.appendCustomEntry(CHECKPOINT_REWIND_CUSTOM_TYPE, {
+          version: 1,
+          targetEntryId: normalizedTarget,
+          leafId: currentLeafAfterNav,
+          rewoundAt: new Date().toISOString(),
+        });
+      }
+      cacheSessionPath(this.inner.sessionId, sessionFile);
+      invalidateSessionManagerCache(sessionFile);
+    }
+    invalidateSessionListCache();
+    this.lastActivityAt = Date.now();
+    this.resetIdleTimer();
+    return { cancelled: false, leafEntryId: this.getCurrentLeafEntryId() };
   }
 
   private emitUserMessageEnd(event: AgentEvent, requestId?: string): void {
@@ -1497,8 +2006,25 @@ export class AgentSessionWrapper {
     if (tracksMutation) this.activeMutatingCommands += 1;
 
     if (type !== "get_state") {
+      const commandNow = Date.now();
       this.lastCommandType = typeof type === "string" ? type : null;
-      this.lastCommandAt = Date.now();
+      this.lastCommandAt = commandNow;
+      this.lastActivityAt = commandNow;
+      if (
+        type === "prompt"
+        || type === "steer"
+        || type === "follow_up"
+        || type === "bash"
+        || type === "compact"
+        || type === "fork"
+        || type === "fork_branch"
+        || type === "clone"
+        || type === "navigate_tree"
+      ) {
+        try {
+          noteIdleCompactionActivity(this.sessionId, () => this.abortBackgroundCompaction());
+        } catch { /* ignore */ }
+      }
     }
     try {
       // Status reconciliation must not postpone forced cleanup after Stop.
@@ -1629,6 +2155,9 @@ export class AgentSessionWrapper {
       }
 
       case "prompt": {
+        if (command.internalAutoResume !== true) {
+          try { cancelUsageLimitRecovery(this.sessionId, "user_message"); } catch { /* ignore */ }
+        }
         // Serialize only admission. Once the preceding prompt has either
         // passed or failed preflight, the SDK can atomically decide whether
         // this submission starts a run or joins its streaming queue.
@@ -1651,7 +2180,237 @@ export class AgentSessionWrapper {
           }
           const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
           const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
-          const promptText = typeof command.message === "string" ? command.message : "";
+          let promptText = typeof command.message === "string" ? command.message : "";
+          if (isDurableCommandText(promptText)) {
+            const durableCtx = this.getDurableDispatchContext();
+            const baseDispatch = executeDurableSlashCommand(
+              this.sessionId,
+              promptText,
+              createJournalCommandAdapter(getDurableRunJournal()),
+              { requestId: typeof command.requestId === "string" ? command.requestId : undefined },
+            );
+            const durableDispatch = baseDispatch.handled
+              ? await enrichDurableDispatchWithSidecar(
+                  this.sessionId,
+                  baseDispatch,
+                  getDurableWorkerClient(),
+                  {
+                    cwd: durableCtx.cwd,
+                    verbose: /\s(?:--verbose|-v)\b/.test(promptText),
+                    whenBusy: streamingBehavior ?? "followUp",
+                    model: durableCtx.model,
+                    thinkingLevel: durableCtx.thinkingLevel,
+                    instructions: durableCtx.instructions,
+                    seedEntries: durableCtx.seedEntries,
+                    seedWatermarkId: durableCtx.seedWatermarkId,
+                  },
+                )
+              : baseDispatch;
+            if (durableDispatch.handled) {
+              if (durableDispatch.action === "respond") {
+                const requestId = typeof command.requestId === "string" && command.requestId.trim()
+                  ? command.requestId.trim()
+                  : undefined;
+                this.commitLocalSlashExchange(promptText, durableDispatch.text, requestId, {
+                  persistInTranscript: true,
+                });
+                this.emit({
+                  type: "extension_ui_request",
+                  id: randomUUID(),
+                  method: "notify",
+                  notifyType: durableDispatch.ok ? "info" : "warning",
+                  message: durableDispatch.text,
+                } as ExtensionUiRequest as AgentEvent);
+                this.emit({ type: "prompt_done" });
+                return { handled: true, durable: durableDispatch };
+              }
+              this.emit({
+                type: "extension_ui_request",
+                id: randomUUID(),
+                method: "notify",
+                notifyType: "info",
+                message: durableDispatch.notice,
+              } as ExtensionUiRequest as AgentEvent);
+              if (
+                durableDispatch.action === "start_durable_run"
+                && durableDispatch.effectiveBackend === "pi-durable-worker"
+                && !durableDispatch.fallbackUsed
+              ) {
+                this.pendingDurableMode = "standard";
+                await this.attachDurableSidecarRun({
+                  conversationId: durableDispatch.sidecarSubmission?.conversationId,
+                  baselineEntryId: durableDispatch.sidecarSubmission?.baselineEntryId,
+                  prompt: durableDispatch.promptMessage,
+                  images: promptImages,
+                  requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+                });
+                return { handled: true, durable: durableDispatch };
+              }
+              this.pendingDurableMode = "durable";
+              promptText = durableDispatch.action === "start_durable_run"
+                ? durableDispatch.promptMessage
+                : durableDispatch.continuePrompt;
+              command = { ...command, message: promptText };
+            }
+          }
+          if (isSwarmCommandText(promptText)) {
+            const orchestrator = getSwarmOrchestrator();
+            const isBareSwarm = promptText.trim() === "/swarm";
+            const swarmDispatch = await executeSwarmSlashCommand(
+              { sessionId: this.sessionId, cwd: this.cwd },
+              promptText,
+              {
+                async startSwarm(params) {
+                  const chain = params.chain?.trim() ? params.chain.trim() : undefined;
+                  const shouldAutoPlan =
+                    params.autoPlan === true
+                    || (
+                      params.autoPlan !== false
+                      && !chain
+                      && !params.workers?.length
+                      && !params.gateCommand
+                      && !params.gateExpect
+                    );
+                  const useBuiltWorkers =
+                    !shouldAutoPlan
+                    && (
+                      !chain
+                      || Boolean(params.workers?.length)
+                      || Boolean(params.gateCommand)
+                      || Boolean(params.gateExpect)
+                      || Boolean(getBuiltinChainTemplate(chain))
+                    );
+                  const workers = useBuiltWorkers
+                    ? buildDefaultWorkersForGoal(params.goal, {
+                        isolation: params.isolation,
+                        chain,
+                        gateCommand: params.gateCommand,
+                        gateExpect: params.gateExpect,
+                        workerNames: params.workers,
+                      })
+                    : undefined;
+                  const { swarm } = await orchestrator.createSwarm({
+                    goal: params.goal,
+                    parentSessionId: params.sessionId,
+                    cwd: params.cwd,
+                    maxConcurrency: params.maxConcurrency,
+                    isolation: params.isolation,
+                    ...(params.executionBackend ? { executionBackend: params.executionBackend } : {}),
+                    autoPlan: shouldAutoPlan,
+                    ...(chain ? { chain } : {}),
+                    ...(workers ? { workers } : {}),
+                    autoStart: true,
+                  });
+                  return swarm;
+                },
+                async getStatus(params) {
+                  const boards = orchestrator.store.listBoards({ parentSessionId: params.sessionId });
+                  const targetId = params.swarmId ?? boards[0]?.id;
+                  const board = targetId ? orchestrator.store.getBoard(targetId) : null;
+                  return { board, boards };
+                },
+                async stopSwarm(params) {
+                  const boards = orchestrator.store.listBoards({ parentSessionId: params.sessionId });
+                  const targetId =
+                    params.swarmId
+                    ?? boards.find((b) => b.status === "running")?.id
+                    ?? boards[0]?.id;
+                  if (!targetId) return { board: null, stoppedWorkers: [] };
+                  const res = await orchestrator.stopSwarm(targetId, params.reason);
+                  return { board: res.swarm, stoppedWorkers: res.stoppedWorkers };
+                },
+                async resumeSwarm(params) {
+                  const boards = orchestrator.store.listBoards({ parentSessionId: params.sessionId });
+                  const targetId =
+                    params.swarmId
+                    ?? boards.find((b) =>
+                      b.status === "interrupted"
+                      || b.status === "partial"
+                      || b.status === "failed"
+                      || b.status === "aborted"
+                    )?.id
+                    ?? boards[0]?.id;
+                  if (!targetId) return { board: null };
+                  const board = await orchestrator.resumeSwarm(targetId);
+                  return { board };
+                },
+                async steerWorker(params) {
+                  const boards = orchestrator.store.listBoards({ parentSessionId: params.sessionId });
+                  const targetId =
+                    params.swarmId
+                    ?? boards.find((b) => b.status === "running")?.id
+                    ?? boards[0]?.id;
+                  if (!targetId) throw new Error("当前会话暂无可纠偏的 Swarm 协作看板");
+                  const res = await orchestrator.steerWorker(targetId, params.worker, params.instruction, "user");
+                  return {
+                    board: res.swarm,
+                    worker: res.worker,
+                    message: res.message,
+                    deliveredToRuntime: res.deliveredToRuntime,
+                  };
+                },
+              },
+            );
+            if (swarmDispatch.handled) {
+              const requestId = typeof command.requestId === "string" && command.requestId.trim()
+                ? command.requestId.trim()
+                : undefined;
+              this.commitLocalSlashExchange(promptText, swarmDispatch.text, requestId, {
+                persistInTranscript: !isBareSwarm,
+              });
+              this.emit({
+                type: "extension_ui_request",
+                id: randomUUID(),
+                method: "notify",
+                notifyType: swarmDispatch.ok ? "info" : "warning",
+                message: swarmDispatch.text,
+              } as ExtensionUiRequest as AgentEvent);
+              if (isBareSwarm || ((swarmDispatch.subcommand === "start" || swarmDispatch.subcommand === "resume") && swarmDispatch.ok)) {
+                const swarmId = swarmDispatch.swarm?.id
+                  ?? orchestrator.store.listBoards({ parentSessionId: this.sessionId })[0]?.id
+                  ?? null;
+                this.emit({
+                  type: "swarm_panel_open",
+                  swarmId,
+                });
+              }
+              this.emit({ type: "prompt_done" });
+              return { handled: true, swarm: swarmDispatch };
+            }
+          }
+          if (this.durableRunActive && streamingBehavior) {
+            const durableCtx = this.getDurableDispatchContext();
+            const submitted = await getDurableWorkerClient().submit({
+              sessionId: this.sessionId,
+              prompt: promptText,
+              cwd: durableCtx.cwd,
+              requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+              whenBusy: streamingBehavior,
+              model: durableCtx.model,
+              thinkingLevel: durableCtx.thinkingLevel,
+              instructions: durableCtx.instructions,
+              seedEntries: durableCtx.seedEntries,
+              seedWatermarkId: durableCtx.seedWatermarkId,
+            });
+            if (submitted.ok) {
+              await this.attachDurableSidecarRun({
+                conversationId: submitted.conversationId,
+                baselineEntryId: submitted.baselineEntryId,
+                prompt: promptText,
+                images: promptImages,
+                requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+              });
+              return {
+                handled: true,
+                durable: {
+                  handled: true,
+                  effectiveBackend: "pi-durable-worker",
+                  fallbackUsed: false,
+                  sidecarSubmission: submitted,
+                },
+              };
+            }
+          }
           const isExtensionCommand = promptText.startsWith("/") && this.extensionCommandCandidates().some(
             candidate => candidate.name === promptText.slice(1).split(" ")[0],
           );
@@ -1807,6 +2566,15 @@ export class AgentSessionWrapper {
             // A preflight rejection is returned by the POST itself. Only an
             // unexpected failure after acceptance needs the asynchronous event.
             if (preflightAccepted) {
+              try {
+                recordUsageLimitFailure({
+                  sessionId: this.sessionId,
+                  sessionFile: this.sessionFile || null,
+                  runId: this.activePiRunId ?? requestId ?? `prompt-err-${Date.now()}`,
+                  error,
+                  runCompletedAt: Date.now(),
+                });
+              } catch { /* ignore */ }
               this.emit({
                 type: "prompt_error",
                 errorMessage: error instanceof Error ? error.message : String(error),
@@ -1843,10 +2611,19 @@ export class AgentSessionWrapper {
         this.abortCleanupPromise = abortCleanupOwner;
 
         // Stop cancels deferred lock work, but never releases a lock while a tool is still writing.
+        const wasDurableActive = this.durableRunActive;
+        let sidecarAbort: Promise<unknown> = Promise.resolve();
         try {
           cancelSessionWakeups(this.sessionId);
           cancelCollaborationWakeups(this.sessionId);
           cancelOdooLanWakeups(this.sessionId);
+          cancelUsageLimitRecovery(this.sessionId, "user_stop");
+          cancelIdleCompactionSession(this.sessionId);
+          getDurableRunJournal().markUserStopRequested(this.sessionId, {
+            runId: this.activePiRunId ?? undefined,
+            reason: "user_stop",
+          });
+          sidecarAbort = getDurableWorkerClient().abort({ sessionId: this.sessionId }).catch(() => {});
         } catch (error) {
           console.error("[pi-web] failed to cancel deferred lock work on Stop:", error instanceof Error ? error.message : error);
         }
@@ -1876,8 +2653,18 @@ export class AgentSessionWrapper {
         } catch (error) {
           sdkAbort = Promise.reject(error);
         }
-        void Promise.allSettled([mcpWait?.done ?? Promise.resolve(), sdkAbort])
+        void Promise.allSettled([mcpWait?.done ?? Promise.resolve(), sdkAbort, sidecarAbort])
           .then(([mcpResult, abortResult]) => {
+            if (wasDurableActive && this.durableRunActive) {
+              if (this.durableBridge?.isRunActive()) {
+                this.durableBridge.forceSettleOnStreamClose(true);
+              } else {
+                this.durableRunActive = false;
+                this.emit({ type: "agent_end", messages: [], willRetry: false });
+                this.emit({ type: "agent_settled", aborted: true });
+                this.emit({ type: "prompt_done" });
+              }
+            }
             if (mcpResult.status === "rejected") {
               console.error("[pi-web] MCP prompt wait cleanup failed after Stop:", mcpResult.reason instanceof Error ? mcpResult.reason.message : mcpResult.reason);
             }
@@ -1910,8 +2697,8 @@ export class AgentSessionWrapper {
         return {
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
-          isStreaming: this.inner.isStreaming,
-          isPromptRunning: this.pendingPromptCount > 0,
+          isStreaming: this.inner.isStreaming || this.durableRunActive,
+          isPromptRunning: this.pendingPromptCount > 0 || this.durableRunActive,
           isBashRunning: this.inner.isBashRunning,
           isCompacting: this.inner.isCompacting,
           taskTiming: this.getCurrentTaskTiming(),
@@ -2248,13 +3035,65 @@ export class AgentSessionWrapper {
       }
 
       case "steer": {
+        try { cancelUsageLimitRecovery(this.sessionId, "user_message"); } catch { /* ignore */ }
         const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
+        if (this.durableRunActive) {
+          const durableCtx = this.getDurableDispatchContext();
+          const submitted = await getDurableWorkerClient().submit({
+            sessionId: this.sessionId,
+            prompt: String(command.message ?? ""),
+            cwd: durableCtx.cwd,
+            requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+            whenBusy: "steer",
+            model: durableCtx.model,
+            thinkingLevel: durableCtx.thinkingLevel,
+            instructions: durableCtx.instructions,
+            seedEntries: durableCtx.seedEntries,
+            seedWatermarkId: durableCtx.seedWatermarkId,
+          });
+          if (submitted.ok) {
+            await this.attachDurableSidecarRun({
+              conversationId: submitted.conversationId,
+              baselineEntryId: submitted.baselineEntryId,
+              prompt: String(command.message ?? ""),
+              images: steerImages,
+              requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+            });
+            return null;
+          }
+        }
         await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
         return null;
       }
 
       case "follow_up": {
+        try { cancelUsageLimitRecovery(this.sessionId, "user_message"); } catch { /* ignore */ }
         const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
+        if (this.durableRunActive) {
+          const durableCtx = this.getDurableDispatchContext();
+          const submitted = await getDurableWorkerClient().submit({
+            sessionId: this.sessionId,
+            prompt: String(command.message ?? ""),
+            cwd: durableCtx.cwd,
+            requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+            whenBusy: "followUp",
+            model: durableCtx.model,
+            thinkingLevel: durableCtx.thinkingLevel,
+            instructions: durableCtx.instructions,
+            seedEntries: durableCtx.seedEntries,
+            seedWatermarkId: durableCtx.seedWatermarkId,
+          });
+          if (submitted.ok) {
+            await this.attachDurableSidecarRun({
+              conversationId: submitted.conversationId,
+              baselineEntryId: submitted.baselineEntryId,
+              prompt: String(command.message ?? ""),
+              images: followImages,
+              requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+            });
+            return null;
+          }
+        }
         await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
         return null;
       }
@@ -2442,6 +3281,9 @@ export class AgentSessionWrapper {
     if (!this._alive) return;
     this.deliveryCommitsSealed = true;
     this._alive = false;
+    this.checkpointAbortController.abort();
+    for (const t of this.pendingCheckpointTimers) clearTimeout(t);
+    this.pendingCheckpointTimers.clear();
     this.closingAt ??= Date.now();
     if (this.pendingDeliveryCommits.size) {
       retainSessionOwnerForDeliveryCommits(this.sessionId, this.waitForDeliveryCommits());
@@ -2451,6 +3293,7 @@ export class AgentSessionWrapper {
     this.activePromptRequestIds.clear();
     this.promptReceiptMessages = new WeakMap();
     this.queuedDeliveries.clear();
+    try { cancelIdleCompactionSession(this.sessionId); } catch { /* ignore */ }
     this.disposeMcpHost();
     // Tell attached SSE listeners to drop this instance so the browser
     // EventSource errors and reconnects instead of staying OPEN on a dead wrapper.
@@ -2459,6 +3302,9 @@ export class AgentSessionWrapper {
     this.idleDeadlineAt = null;
     if (this.inner.isBashRunning) this.inner.abortBash();
     this.unsubscribe?.();
+    this.durableBridge?.close();
+    this.durableBridge = null;
+    this.durableRunActive = false;
     for (const pending of this.pendingUiResponses.values()) pending.cancel();
     for (const id of Array.from(this.activeCustomUis.keys())) this.closeCustomUi(id, undefined);
     this.pendingUiResponses.clear();
@@ -2531,6 +3377,9 @@ export class AgentSessionWrapper {
     // extensions shut down starts a fresh wrapper instead of prompting this one.
     this.closing = true;
     this.closingAt ??= Date.now();
+    this.checkpointAbortController.abort();
+    for (const t of this.pendingCheckpointTimers) clearTimeout(t);
+    this.pendingCheckpointTimers.clear();
 
     this.shutdownPromise = (async () => {
       let extensionsSettled = false;
@@ -2558,6 +3407,12 @@ export class AgentSessionWrapper {
         } catch {
           // Never log payload-bearing errors from persistence.
           console.error("[pi-web] queue preservation before shutdown remains unconfirmed");
+        }
+        if (this.pendingCheckpoints.size > 0) {
+          await Promise.race([
+            Promise.allSettled([...this.pendingCheckpoints]),
+            new Promise((resolveWait) => setTimeout(resolveWait, 2000)),
+          ]);
         }
         this.destroy();
       }
@@ -3607,6 +4462,8 @@ export function forgetRpcProjectStatus(sessionId: string): void {
   try {
     cancelCollaborationWakeups(sessionId);
     cancelOdooLanWakeups(sessionId);
+    cancelUsageLimitRecovery(sessionId, "session_forgotten");
+    forgetIdleCompactionSession(sessionId);
   } catch {}
   getProjectStatusLedger().forget(sessionId);
 }
@@ -3853,6 +4710,7 @@ export async function startRpcSession(
               createLearningRecallExtension(sessionCwd),
               ...(builtins?.extensions ?? []),
               createReadOnlyMcpPolicyExtension(),
+              createToolSafetyPolicyExtension(),
               createCollaborationExtension({ agentDir }),
               createWorkgroupReportExtension({ agentDir }),
               createWorkgroupDispatchExtension({ agentDir }),
@@ -3879,6 +4737,17 @@ export async function startRpcSession(
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
+    try {
+      const startupIssues = collectStartupIssues({
+        diagnostics: services.diagnostics,
+        modelsJsonError: services.modelRuntime.getError(),
+        extensions: services.resourceLoader?.getExtensions?.(),
+      });
+      for (const issue of limitStartupNotices(startupIssues)) {
+        console.warn(`[pi-web] startup ${issue.type}: ${issue.message}`);
+      }
+    } catch { /* Startup issue logging must never block session startup. */ }
+    void rememberProviderModels(services.modelRuntime).catch(() => {});
     const scope = await resolveVisibleModels(
       services.modelRuntime,
       services.settingsManager.getEnabledModels(),
@@ -3968,6 +4837,20 @@ export async function startRpcSession(
     const realSessionId = inner.sessionId as string;
     recordStartRegisteredId(sessionId, realSessionId);
     registerRpcWrapper(wrapper);
+    try {
+      if (!subagentResources && !realSessionId.startsWith("__recreate__")) {
+        await wrapper.reconcileDurableStateOnStartup().catch(() => {});
+        if (!wrapper.isRunning()) {
+          const interrupted = getDurableRunJournal().detectInterruptedRuns({ sessionId: realSessionId })[0];
+          if (interrupted?.canAutoContinue) {
+            const resumed = getDurableRunJournal().consumeContinuation(realSessionId);
+            if (resumed.ok) {
+              void wrapper.send({ type: "prompt", message: resumed.continuePrompt, internalAutoResume: true }).catch(() => {});
+            }
+          }
+        }
+      }
+    } catch { /* Durable interrupted-run check must never block session startup. */ }
 
     return { session: wrapper, realSessionId };
   })().finally(() => {

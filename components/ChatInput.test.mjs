@@ -11,7 +11,10 @@ const jiti = createJiti(import.meta.url, {
 });
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-const { ChatInput, ModelErrorBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, draftImagesToAttachedImages, filterModelOptions, getTooManyImagesNotice, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, offersBuiltinSlashCommandWhileStreaming, replaceLinksWithMarkdown, shouldCompressImageFile, submitsSlashCommandOnEnter } = await jiti.import("./ChatInput.tsx");
+const { BUILTIN_SLASH_COMMANDS, ChatInput, ModelErrorBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, draftImagesToAttachedImages, filterModelOptions, getSlashDescription, getTooManyImagesNotice, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, offersBuiltinSlashCommandWhileStreaming, replaceLinksWithMarkdown, shouldCompressImageFile, slashMatchRank, submitsSlashCommandOnEnter } = await jiti.import("./ChatInput.tsx");
+const { zhCNLocale } = await jiti.import("@/lib/i18n/messages/zh-CN.ts");
+const { zhTWLocale } = await jiti.import("@/lib/i18n/messages/zh-TW.ts");
+const { enLocale } = await jiti.import("@/lib/i18n/messages/en.ts");
 const { isBareMcpCommand } = await jiti.import("@/lib/mcp-command.ts");
 const { ModelSelector } = await jiti.import("./ModelSelector.tsx");
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store.ts");
@@ -1719,4 +1722,50 @@ test("ChatInput paste consumes one clipboard file source without losing equal-me
   paste([a], []);
   assert.deepEqual(images, [a, a], "separate intentional paste events are not suppressed");
   assert.equal(prevented, 4);
+});
+
+test("registers /durable and /swarm built-in slash commands with trilingual copy and streaming support", () => {
+  const durable = BUILTIN_SLASH_COMMANDS.find((cmd) => cmd.name === "durable");
+  const swarm = BUILTIN_SLASH_COMMANDS.find((cmd) => cmd.name === "swarm");
+
+  assert.deepEqual(durable, {
+    name: "durable",
+    description: "chat.commandDurable",
+    source: "builtin",
+    availableWhileStreaming: true,
+  });
+  assert.deepEqual(swarm, {
+    name: "swarm",
+    description: "chat.commandSwarm",
+    source: "builtin",
+    availableWhileStreaming: true,
+  });
+
+  const zhCN = zhCNLocale.messages;
+  const zhTW = zhTWLocale.messages;
+  const en = enLocale.messages;
+  assert.equal(zhCN["chat.commandDurable"], "持久化长任务（独立进程断点续跑）：/durable <任务> | status | resume | cancel");
+  assert.equal(zhCN["chat.commandSwarm"], "多代理并行协作面板与调度：/swarm [目标] | status | stop | steer");
+  assert.ok(zhTW["chat.commandDurable"] && zhTW["chat.commandSwarm"]);
+  assert.ok(en["chat.commandDurable"] && en["chat.commandSwarm"]);
+
+  const tZh = (key) => zhCN[key] ?? key;
+  const durMatches = BUILTIN_SLASH_COMMANDS.filter((cmd) =>
+    cmd.name.toLowerCase().includes("dur") || getSlashDescription(cmd, tZh).toLowerCase().includes("dur"),
+  );
+  const swaMatches = BUILTIN_SLASH_COMMANDS.filter((cmd) =>
+    cmd.name.toLowerCase().includes("swa") || getSlashDescription(cmd, tZh).toLowerCase().includes("swa"),
+  );
+  assert.deepEqual(durMatches.map((c) => c.name), ["durable"]);
+  assert.deepEqual(swaMatches.map((c) => c.name), ["swarm"]);
+  assert.equal(slashMatchRank(durable, "dur", tZh), 1);
+  assert.equal(slashMatchRank(swarm, "swarm", tZh), 0);
+
+  // Prefix /dur and /swa complete to `/durable ` / `/swarm `, while exact `/swarm` submits directly (also while streaming)
+  assert.equal(submitsSlashCommandOnEnter("/dur", durable, false), false);
+  assert.equal(submitsSlashCommandOnEnter("/swa", swarm, false), false);
+  assert.equal(submitsSlashCommandOnEnter("/durable", durable, true), true);
+  assert.equal(submitsSlashCommandOnEnter("/swarm", swarm, true), true);
+  assert.equal(offersBuiltinSlashCommandWhileStreaming("/durable status"), true);
+  assert.equal(offersBuiltinSlashCommandWhileStreaming("/swarm"), true);
 });

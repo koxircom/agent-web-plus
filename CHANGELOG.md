@@ -3,6 +3,79 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.12.0] - 2026-11-30
+
+### Added
+- **Frontend lazy highlighting & zero idle polling (`components/LazyCodeHighlighter.tsx`, `components/DurableStatusBanner.tsx`, `scripts/bench-v112-perf.mjs`)**: Split `PrismAsyncLight`, `MermaidBlock`, and `SvgCodeBlock` out of initial bundle chunks; removed idle polling from `DurableStatusBanner` with Chinese status badges (`独立侧车`, `扩展 N 工具`, `按需延迟 M`); added `npm run bench:v112`.
+- **Prompt context cache, incremental snapshots & Swarm tool telemetry (`lib/durable-parity-bridge.mjs`, `lib/workspace-snapshot.ts`, `lib/swarm-orchestrator.ts`)**: Added bounded mtime+TTL LRU cache to `loadDurablePromptContext`, incremental `mtimeMs`/`size`/`knownBlobs` skipping to `captureWorkspaceSnapshot`, and throttled `toolSlots`/`nestedTools` progress updates in `runDurableWorker`.
+- **Interactive tool safety gate (`lib/tool-safety-policy.ts`, `app/api/tools/safety-policy/route.ts`, `lib/rpc-manager.ts`, `components/AppShell.tsx`)**: Added persisted/cached `auto` / `confirm_destructive` / `read_only` policies enforced via Pi SDK `tool_call` hooks (fail-closed without interactive UI) with top-bar quick toggle.
+- **Multi-file Git Review Center (`lib/git-hunk.ts`, `app/api/git/file-action/route.ts`, `components/FileExplorer.tsx`, `components/FileViewer.tsx`)**: Added `审阅全部`, per-file `暂存`/`取消暂存`/`放弃` (with confirm), and Diff toolbar `上一变更`/`下一变更` navigation.
+- **v1.12.0 Playwright E2E gate & CI wiring (`e2e/awp-v112-gate.mjs`, `docs/ci/ci.yml.example`)**: Added `npm run test:v112`, `npm run bench:v112`, and `npm run test:e2e:v112`.
+
+## [1.11.0] - 2026-11-29
+
+### Added
+- Custom headless Pi extension tool bridge (`lib/durable-extension-bridge.mjs`) and deferred MCP loading via `@earendil-works/pi-durable/tool-search` (`tool_search`).
+- Native Swarm worker collaboration tools (`swarm_read_board`, `swarm_post_message`, `swarm_spawn_worker`) and optional step-level Durable Sidecar execution backend (`/swarm --durable`, UI toggle).
+- Content-addressed lightweight workspace snapshots for non-Git directories (`lib/workspace-snapshot.ts`) integrated with atomic checkpoint rollback and undo.
+- Diff inline code review comments with agent prompt dispatch and Hunk-level Accept/Reject (`lib/git-hunk.ts`, `POST /api/git/hunk`, `components/FileViewer.tsx`).
+- Separate Docker Compose Sidecar container support (`PI_WEB_DURABLE_EXTERNAL=1`, container PID-1 lock recovery, `deployment/docker-compose.sidecar.example.yml`) for zero-interruption Web restarts.
+- Automated CI workflow (`docs/ci/ci.yml.example`) and Playwright `v1.11.0` E2E gate (`npm run test:e2e:v111`).
+
+## [1.10.0] - 2026-11-29
+
+### Added
+- **Durable Sidecar full capability parity (`lib/durable-parity-bridge.mjs`, `bin/awp-durable-worker.mjs`)**: Loaded global/project `AGENTS.md` / `CLAUDE.md` / `APPEND_SYSTEM.md`, Skills (`loadSkills` + `formatSkillsForPrompt`), and global/trusted-project MCP tools (HTTP/SSE + Stdio via `@earendil-works/pi-mcp` with fail-closed `replay: "unsafe"`) directly into the independent Sidecar registry, with `GET /capabilities`, `POST /reload-capabilities`, and `/durable status` / `/durable reload` summaries.
+- **Swarm read-only Auto-DAG decomposition & restart persistence/resume (`lib/swarm-planner.ts`, `lib/swarm-orchestrator.ts`, `app/api/swarm/plan/route.ts`, `components/SwarmPanel.tsx`)**: Added read-only workspace scout + LLM DAG planner (with validated DAG checks and heuristic fallback), `planning`/`interrupted` persistent states with startup recovery (`recoverInterruptedBoards()` in `instrumentation-node.ts`), checkpoint-preserving `resumeSwarm()` and `/swarm resume`, plus UI preview & one-click resume banner.
+- **Atomic Workspace + Conversation Tree checkpoint rollback & top-bar Terminal button (`lib/session-tree-rewind.ts`, `lib/git-checkpoint.ts`, `app/api/sessions/[id]/checkpoints/route.ts`, `components/CheckpointRollbackModal.tsx`, `components/AppShell.tsx`)**: Embedded sanitized `AWP-Leaf-Entry-Id` / `AWP-User-Entry-Id` trailers on checkpoints, added fail-safe atomic rollback + undo compensation (reverts files cleanly if conversation rewind fails), and added an explicit `[data-terminal-trigger="true"]` Terminal toggle button in the top bar.
+
+## [1.9.0] - 2026-11-29
+
+### Added
+- **Durable Sidecar full execution takeover (`bin/awp-durable-worker.mjs`, `lib/durable-event-bridge.ts`)**: Connected `ModelRuntime.create()` for real provider/credential loading and `POST /reload-models`, added session context seeding (`seedEntries`/`seedWatermarkId` -> `baselineEntryId`), `GET /conversations/state` and `GET /conversations/stream` SSE projection, idempotent `awp-durable-sync` JSONL mirroring, zero double-run takeover in `lib/rpc-manager.ts`, and automatic startup Sidecar wake in `instrumentation-node.ts`.
+- **Swarm role presets, reusable Chains & `need_decision` checkpoints (`lib/swarm-presets.ts`, `lib/swarm-presets-server.ts`, `lib/swarm-orchestrator.ts`)**: Added builtin role presets (`scout`, `researcher`, `worker`, `verifier`) merged with `lib/subagents.ts` profiles, builtin & `.pi/chains/*.chain.{md,json}` templates (`feature`, `audit`, `parallel-fix`, `/swarm --chain <name>`), `waiting_decision` pause/resume with `POST /api/swarm/[id]` (`action: "resolve_decision"`), plus `SwarmPanel` Chain/role selectors and decision cards.
+- **Slash UX & parent session continuity (`components/ChatInput.tsx`, `components/ChatWindow.tsx`, `components/AppShell.tsx`, `components/SwarmPanel.tsx`)**: Registered `/durable` and `/swarm` slash commands with trilingual descriptions, opened `SwarmPanel` directly on bare `/swarm` and `swarm_panel_open`, added `"idle"` sync indicator, blank-page session auto-creation, and dormant parent session auto-wake with model fallback.
+- **Unified multiplex real-time transport (`app/api/events/multiplex/route.ts`, `lib/client-event-mux.ts`)**: Added `terminal:<id>` channel hub with offset deduplication and batch-polling fallback, and migrated `hooks/useAgentSession.ts` and `components/TerminalPanel.tsx` onto `/api/events/multiplex` with `agent:<sessionId>` pending extension UI snapshot replay.
+
+### Changed
+- **Enhancement core slimming & React DOM isolation (`enhancements/build-pi-web-enhancements.cjs`, `enhancements/lazy-assets.js`, `enhancements/modules/01..08`)**: Split the monolithic enhancement bundle into a lightweight core (`<= 160 KB` gzip) plus SHA-256 SRI lazy chunks (`settings-panel`, `secondary-ui`), tightened `scripts/check-client-budget.cjs` `enhancementGzipBytes` limit from `600000` to `220000`, and excluded React-owned panels/modals/overlays from enhancement MutationObservers and DOM sync sweeps.
+
+## [1.8.0] - 2026-11-29
+
+### Added
+- **Independent Pi Durable Sidecar Worker (`bin/awp-durable-worker.mjs`)**: Added out-of-process durable runtime powered by `@earendil-works/pi-durable@1.7.0` + `openNodeSqliteStorage` (SQLite WAL), single-writer atomic PID locking, `0o600` Unix Domain Socket / loopback HTTP + Bearer IPC, `Harness.open` + `harness.resume()` crash recovery, `requestId` idempotent submissions, and graceful fallback to `journal-rpc` via `lib/durable-worker-client.ts` and `app/api/durable/route.ts`.
+- **Native `/swarm` multi-agent orchestration engine**: Added isomorphic contract types (`lib/swarm-types.ts`), atomic `0o600` board persistence & `globalThis` event bus (`lib/swarm-board-store.ts`), `/swarm` slash-command parser & dispatcher (`lib/swarm-command.ts`), DAG + Git Worktree isolation + objective Shell Gate (with max 1 auto-repair and separated `status`/`outcome`) + checkpoint-protected merge orchestrator (`lib/swarm-orchestrator.ts`), REST APIs (`app/api/swarm/route.ts`, `app/api/swarm/[id]/route.ts`), and `swarm:<id>` real-time multiplex SSE streaming.
+- **Lazy-loaded Swarm Collaboration Board (`components/SwarmPanel.tsx`)**: Added trilingual (`zh-CN`/`zh-TW`/`en`) responsive Swarm drawer (`components/swarm-panel-state.ts`, `components/swarm-messages.ts`, `app/swarm.css`) reusing `/api/events/multiplex?channels=swarm:<id>` with Fleet worker cards, inline mid-flight steering, `@mention` shared message board, and checkpoint-protected Worktree diff merge.
+- **Automatic Git Checkpoint one-click rollback UI & Durable status banner**: Added lazy-loaded `components/CheckpointRollbackModal.tsx` (turn targeting, two-step confirmation with `pre-rollback` safety backup, one-click undo rollback) and `components/DurableStatusBanner.tsx` (`components/checkpoint-messages.ts`, `app/checkpoint-ui.css`), wired with equal-height top-bar controls and per-turn quick rollback triggers while keeping initial client bundle overhead minimal.
+
+## [1.7.5] - 2026-11-29
+
+### Added
+- **Unified SSE event multiplexing & sequence replay**: Added bounded ring-buffer sequence replay (`lib/event-sequence-buffer.ts`, `maxItems=1000`, `maxBytes=8 MiB` with gap detection), `GET /api/events/multiplex` (`browser-title`, `running`, `agent:<sessionId>` over one stream with `Last-Event-ID`/`afterSeq`, unified heartbeats, 50ms delta coalescing, backpressure, and graceful shutdown), plus client multiplexer (`lib/client-event-mux.ts`) with cross-tab `BroadcastChannel` leader election and seamless fallback in `lib/browser-title-subscription.ts`.
+- **Large diff chunking & streaming stability**: Added `lib/large-diff-chunks.ts` and wired incremental chunked expansion + `React.memo` boundaries in `components/MessageView.tsx`, along with async resize scroll-anchor compensation in `lib/chat-virtual-window.ts` and `components/ChatWindow.tsx`.
+- **Upstream `pi-web v0.20.0` parity & DebugPanel telemetry UI**: Ported `lib/codemode-workers.ts`, `lib/startup-issues.ts`, `lib/deferred-provider-models.ts`, `lib/stream-token-rate.ts`, and `lib/agent-strip-lock.ts`; optimized `components/ModelsConfig.tsx` with `useDeferredValue` + O(1) selection lookup; added localized (`en`/`zh-CN`/`zh-TW`) server telemetry cards (Event Loop latency/jank, RSS/Heap memory, temp storage cleanup) to `components/DebugPanel.tsx`.
+- **`/durable` long-running journal foundation & architecture ADR**: Added atomic cross-restart run journal (`lib/durable-run-journal.ts`) with fail-closed tool replay safety and 3-in-5m continuation circuit breaker, `/durable` slash command parser (`lib/durable-command.ts`) wired into `lib/rpc-manager.ts`, and ADR `docs/adr/001-pi-durable-and-swarm-architecture.md`.
+
+### Changed
+- **Initial client bundle & enhancement layer slimming**: Converted non-initial panels, drawers, and dialogs in `components/AppShell.tsx` and `components/ChatWindow.tsx` to `next/dynamic(..., { ssr: false })`, reducing `initialNextGzipBytes` by >80 KB (`<= 650 KB` with >100 KB budget headroom), and completed round-2 dead-code removal across `enhancements/modules/01..08` (`enhancementGzipBytes < 275 KB`).
+
+### Fixed
+- **Historical test drift cleared to zero**: Resolved all historical drift failures across `hooks/useAgentSession.test.mjs`, `lib/rpc-manager.test.mjs`, `components/AppShell.mobile-toolbar.test.mjs`, and all 63 `enhancements/tests/*.test.cjs` suites (0 skips), while fixing 5 real regressions in `enhancements/modules/02..04` (native Settings Esc yield, initial durable state single-consume, `payload.data` running-state unwrap, search highlight entity escaping, and `new:` draft session-model guard).
+
+## [1.7.4] - 2026-11-29
+
+### Added
+- **Streaming Markdown incremental blocks & idle syntax highlighting**: Ported O(N) streaming block splitting (`lib/markdown-blocks.ts`), unclosed code-fence fast path, and 2,000-char budgeted reverse-order idle syntax highlighting (`lib/highlight-queue.ts`) into `components/MarkdownBody.tsx`.
+- **Idle incremental tail reads**: Ported serialized idle extension message tail-append (`lib/idle-message-read.ts`) into `hooks/useAgentSession.ts` while preserving Codex engine isolation, prompt delivery receipts, `!bash` ordering, and `/clone` leaf fidelity.
+- **Zero-dependency React chat virtual windowing**: Added `lib/chat-virtual-window.ts` integrated into `components/ChatWindow.tsx` to window transcripts above 40 expanded entries with height-preserving spacers, off-screen user anchors for `ChatMinimap`, and `useLayoutEffect` scroll-anchor compensation without inflating the client bundle budget.
+- **Server-side 50ms SSE delta coalescing**: Coalesced high-frequency `message_update` `text_delta` / `thinking_delta` chunks per `(eventType, contentIndex)` window in `lib/agent-event-stream.ts`, flushing immediately before any boundary event while preserving ordering and 512KB/16MB backpressure dropping.
+- **Event-loop jank telemetry & safe temp cleanup**: Added `lib/runtime-telemetry.ts` (`perf_hooks.monitorEventLoopDelay` with timer fallback, memory stats, and bounded 7-day TTL temp/cache cleaner protecting `.jsonl` and session data), wired into `instrumentation-node.ts`, auth-protected `GET /api/health?detail=1`, and `lib/debug-snapshot.ts` without exposing host paths.
+- **Unattended usage-limit auto-resume & idle pre-compaction**: Added `lib/usage-limit-recovery.ts` (429/usage-limit explicit reset window persistence, `commandId` idempotency, 3-attempt circuit breaker, 24h expiry, manual Stop/new prompt cancellation, `PI_WEB_AUTO_RESUME_LIMIT=0` toggle) and `lib/idle-compaction.ts` (low-peak background pre-compaction for idle persisted Pi sessions >=75% context with activity abort, cooldown, and `PI_WEB_IDLE_COMPACTION=0` toggle).
+- **Hidden Git checkpoints & reversible rollback**: Added `lib/git-checkpoint.ts` (temporary `GIT_INDEX_FILE` capture under `refs/awp/checkpoints/<session>/<seq>-<turn>` with zero `HEAD`/branch/index pollution, per-repo lock, retention cap, `PI_WEB_AUTO_CHECKPOINT=0` toggle, and `pre-rollback` backup) plus `GET/POST /api/sessions/[id]/checkpoints` and non-blocking turn-end capture in `lib/rpc-manager.ts`.
+
+### Changed
+- **Enhancements MutationObserver throttling & bundle slimming**: Added streaming-aware trailing-edge throttling (`rAF + >=120ms`), pure `characterData`/attribute filtering, end-of-stream convergence, and sidebar status-dot noise filtering in `enhancements/modules/07-kernel-scheduler-and-observers.js`; retired dead legacy DOM paths across modules 02-08, reducing the enhancement bundle by ~2,179 lines (~98.8 KB raw / ~17.2 KB minified gzip).
+
 ## [1.7.3] - 2026-11-28
 
 ### Added
