@@ -4,6 +4,7 @@ import { CodexRestoreAction } from "@/components/CodexRestoreAction";
 import { CodexReconcileAction } from "@/components/CodexReconcileAction";
 
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
+import { noteRunningPoll } from "@/lib/page-debug";
 
 import { useSessionBatchTouch } from "@/hooks/useSessionBatchTouch";
 import { useTouchContextMenu, type TouchMenuOrigin } from "@/hooks/useTouchContextMenu";
@@ -1302,6 +1303,9 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       const timeoutMs = executionEngine === "codex" ? 30000 : 8000;
       const diagnostic = beginConnectionAttempt({ operation: "status_poll", url: runningUrl, engine: executionEngine, timeoutMs });
       const startedAt = performance.now();
+      const pollStartedAt = Date.now();
+      let answeredAt: number | null = null;
+      let outcome: "ok" | "error" | "aborted" = "error";
       let responseStatus: number | undefined;
       let timedOut = false;
       const timeout = setTimeout(() => { timedOut = true; current.abort(); }, timeoutMs);
@@ -1313,6 +1317,8 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
           throw new Error(`Task status HTTP ${res.status}`);
         }
         const data = await res.json();
+        answeredAt = Date.now();
+        outcome = "ok";
         if (!Array.isArray(data.runningSessionIds) || data.runningSessionIds.some((id: unknown) => typeof id !== "string")) throw new SyntaxError("Invalid running status");
         if (stopped || controller !== current || current.signal.aborted) return;
         // A long request can finish after the freshness window has elapsed.
@@ -1327,13 +1333,16 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         else diagnostic.fail(new SyntaxError("Status snapshot rejected"), { status: responseStatus });
         if (data.sessionListVersion !== sessionListVersionRef.current && !sessionListLoadingRef.current) void loadSessions();
       } catch (error) {
-        diagnostic.fail(error, { status: responseStatus, timedOut, cancelled: stopped || controller !== current || current.signal.reason === "tab-hidden" });
+        const aborted = stopped || controller !== current || current.signal.reason === "tab-hidden";
+        if (aborted && !timedOut) outcome = "aborted";
+        diagnostic.fail(error, { status: responseStatus, timedOut, cancelled: aborted });
         if (!stopped && controller === current && current.signal.reason !== "tab-hidden") {
           // Discard stale task indicators immediately, but let the existing
           // visible freshness deadline distinguish one failed read from outage.
           invalidateSnapshot();
         }
       } finally {
+        noteRunningPoll(pollStartedAt, outcome, responseStatus ?? null, answeredAt);
         clearTimeout(timeout);
         if (controller === current) controller = null;
         if (refreshQueued && !stopped) { refreshQueued = false; clearTimer(); void poll(); }

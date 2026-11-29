@@ -1,11 +1,16 @@
+import { stripAnsi } from "./ansi.ts";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ThinkingContent, ToolCallContent } from "./types";
 
 interface DisplayOptions {
   isStreaming?: boolean;
 }
 
+const THINKING_PREVIEW_SOURCE_CHARS = 4_000;
+
+/** The thinking's first line, without stray terminal escapes. */
 export function getThinkingPreview(thinking: string): string {
-  return thinking.trimStart().match(/^[^\r\n]{0,240}/u)?.[0].trimEnd() ?? "";
+  const head = stripAnsi(thinking.trimStart().slice(0, THINKING_PREVIEW_SOURCE_CHARS)).trimStart();
+  return head.match(/^[^\r\n]{0,240}/u)?.[0].trimEnd() ?? "";
 }
 
 /** SDK custom-message display controls UI only; keep the original in model context. */
@@ -92,4 +97,15 @@ export function splitFinalAssistantBlocks(
 
 export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
   return blocks.filter((block): block is ToolCallContent => block.type === "toolCall").length;
+}
+
+/** The messages' summed `usage.cost.total`, as their usage lines show it; undefined when none costs anything. */
+export function sumCost(messages: readonly (AgentMessage | undefined)[]): number | undefined {
+  let total = 0;
+  for (const message of messages) {
+    if (!message || message.role !== "assistant") continue;
+    const cost = message.usage?.cost?.total;
+    if (typeof cost === "number" && Number.isFinite(cost) && cost > 0) total += cost;
+  }
+  return total > 0 ? total : undefined;
 }

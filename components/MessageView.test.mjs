@@ -710,3 +710,12 @@ test("quick-action analysis is hidden by custom type while ordinary matching tex
   assert.notEqual(compaction, "");
   assert.match(compaction, /Visible summary/);
 });
+
+test("assistant reply strips stray terminal escape sequences", () => {
+  const html = renderMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "\x1b[1mDone\x1b[0m: **ok**" }],
+  });
+  assert.doesNotMatch(html, /\x1b|\[1m|\[0m/);
+  assert.match(html, /Done:/);
+});

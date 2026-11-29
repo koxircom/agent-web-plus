@@ -1,5 +1,7 @@
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
+export const AGENT_EVENT_HEARTBEAT_MS = 15_000;
+
 export interface AgentEventLike {
   type: string;
   [key: string]: unknown;

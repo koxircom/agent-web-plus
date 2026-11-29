@@ -17,6 +17,7 @@ function harness({slowCatalog=false,connectionId='legacy',broadcast=false,initia
  let channel;class FakeChannel { constructor(){channel=this} postMessage(){} close(){} }
  const scope={...refs,window,document,BroadcastChannel:broadcast?FakeChannel:undefined,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail}},Event:class{constructor(type){this.type=type}},AbortController,RUNNING_SESSIONS_POLL_MS:2500,BACKGROUND_STATUS_POLL_MS:8000,executionEngine:'codex',connectionId,setTimeout,clearTimeout,
   beginConnectionAttempt:()=>({headers:{},success:()=>{},fail:()=>{}}),
+  noteRunningPoll:()=>{},
   setWaitingSessions:()=>{},
   setRunningStatusHealthy:v=>health.push(v),setRunningSessionIds:f=>{running=typeof f==='function'?f(running):f},loadSessions:()=>{catalogReads++;if(slowCatalog)return new Promise(()=>{});refs.sessionListVersionRef.current=version;refs.sidebarBridgeStateRef.current.allSessions=[{id:'one'}];return Promise.resolve()},
   fetch:async(url,{signal})=>{urls.push(url);reads++;if(mode==='hang')return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));const status=mode==='success'?200:mode==='auth'?401:503;return {ok:status===200,status,json:async()=>({runningSessionIds:serverRunning,sessionListVersion:version,statusSnapshot:{epoch:'epoch',revision:reads,executions:serverRunning.map(sessionId=>({sessionId,state:'running'}))}})}}};

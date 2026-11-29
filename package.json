@@ -1,6 +1,6 @@
 {
   "name": "@agegr/pi-web",
-  "version": "1.7.0",
+  "version": "1.7.3",
   "capabilities": {
     "nativeSettingsHost": true,
     "nativeSettingsLayout": true,
@@ -77,12 +77,18 @@
     "check:publication": "python3 scripts/check-publication.py --root .",
     "release:publish": "python3 scripts/publish-release.py",
     "qa:windows:verify": "node scripts/qa/windows-touch-deployment-gate.mjs",
-    "qa:windows:contract": "node scripts/qa/pi30141-touch-gate.contract.test.mjs"
+    "qa:windows:contract": "node scripts/qa/pi30141-touch-gate.contract.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "check:version": "node scripts/check-version-sync.cjs"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-codemode": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "@earendil-works/pi-telemetry": "1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
     "@jridgewell/trace-mapping": "0.3.31",
     "@xterm/addon-fit": "0.11.0",

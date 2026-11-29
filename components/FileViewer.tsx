@@ -2,7 +2,7 @@
 
 import { useFileWatch } from "@/lib/file-watch-client";
 
-import { useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
 import dynamic from "next/dynamic";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-async-light";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
@@ -21,20 +21,21 @@ import {
   isVideoPath,
 } from "@/lib/file-types";
 import { getFileApiUrl, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
-import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
+import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLineRange, type FileLinkTarget } from "@/lib/file-links";
 import { ExcelSheetPreview } from "./ExcelSheetPreview";
 import { parseFrontmatter } from "@/lib/frontmatter";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
 import { CodeBlock, MermaidBlock, NativeCodePre } from "./MermaidBlock";
 import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { FrontmatterCard } from "./FrontmatterCard";
-import { parseUnifiedPatch } from "@/lib/patch";
+import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffCellType, type SplitDiffRow } from "@/lib/patch";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { useI18n } from "@/hooks/useI18n";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { loadNativeReadonlyImageGallery } from "@/lib/image-capabilities";
 import {
   resolveInitialFileDisplayMode,
+  resolveInitialWrapLines,
   type FileViewerDisplayMode as DisplayMode,
   type FileViewerState,
 } from "@/lib/file-viewer-state";
@@ -49,7 +50,7 @@ interface Props {
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
   connectionId?: string | null;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
   /** Insert this file's relative path into the chat input (@ mention). */
   onAtMention?: (relativePath: string, isDir: boolean) => void;
@@ -57,6 +58,8 @@ interface Props {
   initialDisplayMode?: DisplayMode;
   /** PDF page to open on first render (`#page=N` from a markdown link). */
   initialPage?: number;
+  /** Source lines to show and mark on first render (`:42`, `:10-20` from a link). */
+  initialLines?: FileLineRange;
   initialState?: FileViewerState;
   onStateChange?: (state: FileViewerState) => void;
   watchEnabled?: boolean;
@@ -134,7 +137,34 @@ const FILE_LINE_NUMBER_STYLE: CSSProperties = {
 
 type SourceCodeRendererProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0] & {
   wrapLines: boolean;
+  targetLines?: FileLineRange;
 };
+
+function sourceLineClassName(lineNumber: number, targetLines: FileLineRange | undefined): string {
+  return targetLines && lineNumber >= targetLines.start && lineNumber <= targetLines.end
+    ? "file-source-line is-link-target"
+    : "file-source-line";
+}
+
+function scrollToSourceLines(content: HTMLElement, lines: FileLineRange): boolean {
+  const row = (line: number) => content.querySelector<HTMLElement>(`.file-source-line[data-line-number="${line}"]`);
+  const first = row(lines.start);
+  if (!first) return false;
+  content.querySelectorAll<HTMLElement>(".file-source-line.is-link-target").forEach((el) => {
+    el.classList.remove("is-link-target");
+  });
+  for (let line = lines.start; line <= lines.end; line += 1) {
+    row(line)?.classList.add("is-link-target");
+  }
+  const last = row(lines.end) ?? first;
+  const box = content.getBoundingClientRect();
+  const top = first.getBoundingClientRect().top - box.top + content.scrollTop;
+  const height = last.getBoundingClientRect().bottom - box.top + content.scrollTop - top;
+  const room = content.clientHeight;
+  content.scrollTop = Math.max(0, height <= room ? top - (room - height) / 2 : top - first.offsetHeight);
+  content.scrollLeft = 0;
+  return true;
+}
 
 interface SelectedLineRange {
   startLine: number;
@@ -208,7 +238,7 @@ function getSelectedSourceLineRange(root: HTMLElement, selection: Selection | nu
   return { startLine, endLine };
 }
 
-function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: SourceCodeRendererProps) {
+function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines, targetLines }: SourceCodeRendererProps) {
   return rows.map((row, lineIndex) => {
     const children = row.children ?? [];
     const firstChildClasses = children[0]?.properties?.className;
@@ -219,7 +249,7 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
 
     return (
       <span
-        className="file-source-line"
+        className={sourceLineClassName(lineIndex + 1, targetLines)}
         data-line-number={lineIndex + 1}
         key={`source-line-${lineIndex}`}
         style={{ display: "flex", minWidth: "100%" }}
@@ -331,10 +361,172 @@ function diffLines(patch: string): DiffLine[] {
   }));
 }
 
-function DiffView({ patch }: { patch: string }) {
-  const { t } = useI18n();
-  const diff = diffLines(patch);
+type DiffLayout = "split" | "stacked";
+const SPLIT_DIFF_MIN_WIDTH = 520;
 
+function useDiffLayout(box: HTMLElement | null): DiffLayout {
+  const [layout, setLayout] = useState<DiffLayout>("stacked");
+  useLayoutEffect(() => {
+    if (!box) return;
+    const update = () => setLayout(box.clientWidth >= SPLIT_DIFF_MIN_WIDTH ? "split" : "stacked");
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [box]);
+  return layout;
+}
+
+type DiffRow = Extract<SplitDiffRow, { type: "line" }>;
+
+function diffRows(patch: string): DiffRow[] {
+  const files = parseUnifiedPatch(patch);
+  if (!files) return [];
+  return files.flatMap((file) => file.rows.filter((row): row is DiffRow => row.type === "line"));
+}
+
+function diffChangeBackground(type: SplitDiffCellType): string {
+  return type === "added"
+    ? "rgba(0,200,80,0.12)"
+    : type === "removed"
+    ? "rgba(240,60,60,0.14)"
+    : type === "empty"
+    ? "var(--bg-subtle)"
+    : "transparent";
+}
+
+function diffChangeBorder(type: SplitDiffCellType): string {
+  return type === "added"
+    ? "3px solid #4ade80"
+    : type === "removed"
+    ? "3px solid #f87171"
+    : "3px solid transparent";
+}
+
+function collapseDiffItems<T>(items: T[], isChange: (item: T) => boolean): Array<{ hidden: true; count: number } | { hidden: false; items: T[] }> {
+  const CONTEXT = 3;
+  const visible = new Set<number>();
+  items.forEach((item, index) => {
+    if (!isChange(item)) return;
+    for (let j = Math.max(0, index - CONTEXT); j <= Math.min(items.length - 1, index + CONTEXT); j++) {
+      visible.add(j);
+    }
+  });
+  const segments: Array<{ hidden: true; count: number } | { hidden: false; items: T[] }> = [];
+  let i = 0;
+  while (i < items.length) {
+    if (visible.has(i)) {
+      const block: T[] = [];
+      while (i < items.length && visible.has(i)) {
+        block.push(items[i]);
+        i++;
+      }
+      segments.push({ hidden: false, items: block });
+    } else {
+      let count = 0;
+      while (i < items.length && !visible.has(i)) {
+        count++;
+        i++;
+      }
+      segments.push({ hidden: true, count });
+    }
+  }
+  return segments;
+}
+
+function SplitDiffView({ patch }: { patch: string }) {
+  const { t } = useI18n();
+  const rows = diffRows(patch);
+  const isChange = (row: DiffRow) => row.left.type !== "context" || row.right.type !== "context";
+  if (!rows.some(isChange)) {
+    return (
+      <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
+        {t("i18n.noChanges")}
+      </div>
+    );
+  }
+  const segments = collapseDiffItems(rows, isChange);
+  const cell = (cell: SplitDiffCell, side: "left" | "right", key: string) => (
+    <div
+      key={key}
+      className="file-diff-line"
+      style={{
+        display: "flex",
+        minWidth: 0,
+        background: diffChangeBackground(cell.type),
+        borderLeft: diffChangeBorder(cell.type),
+        borderRight: side === "left" ? "1px solid var(--border)" : undefined,
+      }}
+    >
+      <span style={FILE_LINE_NUMBER_STYLE}>{cell.lineNo ?? ""}</span>
+      <span
+        style={{
+          minWidth: 16,
+          padding: "0 6px",
+          color: cell.type === "added" ? "#4ade80" : cell.type === "removed" ? "#f87171" : "var(--text-dim)",
+          userSelect: "none",
+          flexShrink: 0,
+          fontWeight: 600,
+        }}
+      >
+        {cell.type === "added" ? "+" : cell.type === "removed" ? "-" : " "}
+      </span>
+      <span
+        className="file-diff-line-content"
+        style={{
+          flex: "1 1 auto",
+          minWidth: 0,
+          padding: "0 8px 0 0",
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+          color: "var(--text)",
+        }}
+      >
+        {cell.text || "\u00a0"}
+      </span>
+    </div>
+  );
+
+  return (
+    <div
+      className="file-diff-view is-split"
+      style={{
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+        ...FILE_CODE_STYLE,
+      }}
+    >
+      {segments.flatMap((seg, si) => seg.hidden
+        ? [(
+          <div
+            key={`gap-${si}`}
+            style={{
+              gridColumn: "1 / -1",
+              padding: "2px 16px",
+              color: "var(--text-dim)",
+              background: "var(--bg-panel)",
+              fontSize: 11,
+              borderTop: "1px solid var(--border)",
+              borderBottom: "1px solid var(--border)",
+            }}
+          >
+            ... {seg.count} unchanged lines ...
+          </div>
+        )]
+        : seg.items.flatMap((row, ri) => [
+          cell(row.left, "left", `${si}-${ri}-left`),
+          cell(row.right, "right", `${si}-${ri}-right`),
+        ]))}
+    </div>
+  );
+}
+
+function DiffView({ patch, wrapLines = false, layout = "stacked" }: { patch: string; wrapLines?: boolean; layout?: DiffLayout }) {
+  const { t } = useI18n();
+  if (layout === "split") {
+    return <SplitDiffView patch={patch} />;
+  }
+  const diff = diffRowsAndLines(patch);
   const hasChanges = diff.some((l) => l.type !== "unchanged");
   if (!hasChanges) {
     return (
@@ -344,48 +536,20 @@ function DiffView({ patch }: { patch: string }) {
     );
   }
 
-  // Render with context: show 3 lines around each change, collapse the rest
-  const CONTEXT = 3;
-  const changed = new Set(diff.flatMap((l, i) => (l.type !== "unchanged" ? [i] : [])));
-  const visible = new Set<number>();
-  for (const ci of changed) {
-    for (let j = Math.max(0, ci - CONTEXT); j <= Math.min(diff.length - 1, ci + CONTEXT); j++) {
-      visible.add(j);
-    }
-  }
-
-  const segments: Array<{ hidden: true; count: number } | { hidden: false; lines: DiffLine[] }> = [];
-  let i = 0;
-  while (i < diff.length) {
-    if (visible.has(i)) {
-      const block: DiffLine[] = [];
-      while (i < diff.length && visible.has(i)) {
-        block.push(diff[i]);
-        i++;
-      }
-      segments.push({ hidden: false, lines: block });
-    } else {
-      let count = 0;
-      while (i < diff.length && !visible.has(i)) {
-        count++;
-        i++;
-      }
-      segments.push({ hidden: true, count });
-    }
-  }
+  const segments = collapseDiffItems(diff, (l) => l.type !== "unchanged");
 
   return (
     <div
       className="file-diff-view"
       style={{
-        width: "max-content",
+        width: wrapLines ? "100%" : "max-content",
         minWidth: "100%",
         ...FILE_CODE_STYLE,
       }}
     >
       {segments.map((seg, si) => {
         if (seg.hidden) {
-          const result = (
+          return (
             <div
               key={si}
               style={{
@@ -400,9 +564,8 @@ function DiffView({ patch }: { patch: string }) {
               ... {seg.count} unchanged lines ...
             </div>
           );
-          return result;
         }
-        const lines = seg.lines.map((line, li) => {
+        const lines = seg.items.map((line, li) => {
           const bg =
             line.type === "added"
               ? "rgba(0,200,80,0.12)"
@@ -429,9 +592,7 @@ function DiffView({ patch }: { patch: string }) {
                   : "3px solid transparent",
               }}
             >
-              <span
-                style={FILE_LINE_NUMBER_STYLE}
-              >
+              <span style={FILE_LINE_NUMBER_STYLE}>
                 {line.type === "removed" ? line.oldLineNo : line.newLineNo}
               </span>
               <span
@@ -449,9 +610,11 @@ function DiffView({ patch }: { patch: string }) {
               <span
                 className="file-diff-line-content"
                 style={{
-                  flexShrink: 0,
+                  flexShrink: wrapLines ? 1 : 0,
+                  minWidth: 0,
                   padding: "0 8px 0 0",
-                  whiteSpace: "pre",
+                  whiteSpace: wrapLines ? "pre-wrap" : "pre",
+                  overflowWrap: wrapLines ? "anywhere" : "normal",
                   color: "var(--text)",
                 }}
               >
@@ -464,6 +627,10 @@ function DiffView({ patch }: { patch: string }) {
       })}
     </div>
   );
+}
+
+function diffRowsAndLines(patch: string): DiffLine[] {
+  return diffLines(patch);
 }
 
 function useIsPageVisible(): boolean {
@@ -1176,6 +1343,7 @@ export function FileViewer({
   initialDisplayMode,
   initialState,
   initialPage,
+  initialLines,
   onStateChange,
   watchEnabled = true,
 }: Props) {
@@ -1204,6 +1372,7 @@ export function FileViewer({
       gitRefreshKey={gitRefreshKey}
       initialDisplayMode={initialDisplayMode}
       initialState={initialState}
+      initialLines={initialLines}
       onStateChange={onStateChange}
       watchEnabled={watchEnabled}
     />
@@ -1222,6 +1391,7 @@ function TextFileViewer({
   gitRefreshKey,
   initialDisplayMode,
   initialState,
+  initialLines,
   onStateChange,
   watchEnabled = true,
 }: Props) {
@@ -1244,7 +1414,7 @@ function TextFileViewer({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestedInitialDisplayMode = resolveInitialFileDisplayMode(initialState, initialDisplayMode);
-  const initialWrapLines = initialState?.wrapLines ?? false;
+  const initialWrapLines = resolveInitialWrapLines(initialState, filePath);
   const initialScrollTop = initialState?.scrollTop ?? 0;
   const initialScrollLeft = initialState?.scrollLeft ?? 0;
   const [displayMode, setDisplayMode] = useState<DisplayMode>(requestedInitialDisplayMode);
@@ -1253,6 +1423,13 @@ function TextFileViewer({
   const contentRequestRef = useRef(0);
   const gitDiffRequestRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const [contentBox, setContentBox] = useState<HTMLDivElement | null>(null);
+  const attachContentBox = useCallback((element: HTMLDivElement | null) => {
+    contentRef.current = element;
+    setContentBox(element);
+  }, []);
+  const diffLayout = useDiffLayout(contentBox);
+  const [targetLines] = useState(initialLines);
   const autoDiffAppliedRef = useRef(false);
   const defaultPreviewEligibleRef = useRef(
     initialState === undefined && initialDisplayMode === undefined,
@@ -1506,7 +1683,7 @@ function TextFileViewer({
             },
           }}
           renderer={(rendererProps) => (
-            <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} />
+            <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} targetLines={targetLines} />
           )}
           wrapLongLines={wrapLines}
         >
@@ -1514,7 +1691,7 @@ function TextFileViewer({
         </SyntaxHighlighter>
       </NativeCodeScanGuardContext.Provider>
     ),
-    [isDark, language, scanGuard, viewerContent, wrapLines],
+    [isDark, language, scanGuard, targetLines, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
     () => useLightweightSource ? sourceLines.map((line, lineIndex) => (
@@ -1595,7 +1772,7 @@ function TextFileViewer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [displayMode, mentionLineRange, onMentionLines]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!scrollRestorePendingRef.current || loading) return;
     if (error && !isDeletedDiff) return;
     if (requestedInitialDisplayMode === "diff" && !gitDiffResolved) return;
@@ -1604,19 +1781,37 @@ function TextFileViewer({
     const content = contentRef.current;
     if (!content) return;
 
+    if (targetLines && effectiveDisplayMode === "source") {
+      if (scrollToSourceLines(content, targetLines)) {
+        scrollRestorePendingRef.current = false;
+        return;
+      }
+      if (data?.truncated) return;
+    }
+
     content.scrollTop = viewerStateRef.current.scrollTop;
     content.scrollLeft = viewerStateRef.current.scrollLeft;
     scrollRestorePendingRef.current = false;
   }, [
     data?.content,
+    data?.truncated,
     displayMode,
+    effectiveDisplayMode,
     error,
     gitDiffResolved,
     hasGitDiff,
     isDeletedDiff,
     loading,
     requestedInitialDisplayMode,
+    targetLines,
   ]);
+
+  const targetLineLoaded = !targetLines || !data?.truncated || sourceLines.length > targetLines.start;
+  useEffect(() => {
+    if (targetLineLoaded || error || !scrollRestorePendingRef.current || loadingMore || !data?.truncated) return;
+    setLoadingMore(true);
+    void fetchContent(filePath, data.nextOffset).finally(() => setLoadingMore(false));
+  }, [data, error, fetchContent, filePath, loadingMore, targetLineLoaded]);
 
   if (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data)) {
     return (
@@ -1753,7 +1948,7 @@ function TextFileViewer({
                 <MentionIcon />
               </button>
             )}
-            {effectiveDisplayMode === "source" && (
+            {(effectiveDisplayMode === "source" || (effectiveDisplayMode === "diff" && diffLayout === "stacked")) && (
               <>
                 <button
                   type="button"
@@ -1814,7 +2009,7 @@ function TextFileViewer({
 
       {/* Content area */}
       <div
-        ref={contentRef}
+        ref={attachContentBox}
         className="file-viewer-content"
         onScroll={(event) => {
           viewerStateRef.current.scrollTop = event.currentTarget.scrollTop;
@@ -1830,7 +2025,7 @@ function TextFileViewer({
             onShowSource={() => setShowExcelSource(true)}
           />
         ) : effectiveDisplayMode === "diff" && hasGitDiff ? (
-          <DiffView patch={gitDiff.patch!} />
+          <DiffView patch={gitDiff.patch!} wrapLines={wrapLines} layout={diffLayout} />
         ) : isHtml && effectiveDisplayMode === "preview" ? (
           <iframe srcDoc={content} sandbox="allow-scripts" title={t("i18n.htmlPreview")} style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }} />
         ) : isMarkdown && effectiveDisplayMode === "preview" ? (
@@ -1872,7 +2067,7 @@ function TextFileViewer({
                 a({ href, children, ...props }) {
                   delete props.node;
                   const linkedFile = onOpenFile
-                    ? resolveLocalFileHref(href, markdownDirectory, cwd ?? markdownDirectory)
+                    ? resolveLocalFileLink(href, markdownDirectory, cwd ?? markdownDirectory)
                     : null;
                   if (!linkedFile || !onOpenFile) {
                     return <a href={href} {...props}>{children}</a>;
@@ -1881,7 +2076,7 @@ function TextFileViewer({
                   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
                     if (!shouldOpenLocalFileInApp(event)) return;
                     event.preventDefault();
-                    onOpenFile(linkedFile, parsePdfPageFragment(href) ?? undefined);
+                    onOpenFile(linkedFile.path, linkedFile.target);
                   };
 
                   return <a href={href} {...props} onClick={handleClick}>{children}</a>;

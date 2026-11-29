@@ -1,0 +1,142 @@
+import { accessSync, constants, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { NextResponse, type NextRequest } from "next/server";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getRpcSessionDebugSnapshots } from "@/lib/rpc-manager";
+import { getTerminalStats } from "@/lib/terminal-manager";
+import {
+  isValidBasicAuthorization,
+  isValidWebSessionToken,
+  isWebPasswordEnabled,
+  PI_WEB_SESSION_COOKIE,
+} from "@/lib/web-auth";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+const SDK_PACKAGES = [
+  "pi-ai",
+  "pi-agent-core",
+  "pi-coding-agent",
+  "pi-tui",
+] as const;
+
+let cachedVersion: string | undefined;
+
+function readAppVersion(): string {
+  if (process.env.NEXT_PUBLIC_APP_VERSION) {
+    return process.env.NEXT_PUBLIC_APP_VERSION;
+  }
+  if (cachedVersion) return cachedVersion;
+  try {
+    const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as {
+      version?: string;
+    };
+    cachedVersion = typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    cachedVersion = "0.0.0";
+  }
+  return cachedVersion;
+}
+
+function readSdkVersions(): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const name of SDK_PACKAGES) {
+    try {
+      const pkgPath = join(process.cwd(), "node_modules", "@earendil-works", name, "package.json");
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+      result[name] = typeof pkg.version === "string" ? pkg.version : "unknown";
+    } catch {
+      result[name] = "unknown";
+    }
+  }
+  return result;
+}
+
+function isAuthorizedForDetail(request: NextRequest): boolean {
+  const password = process.env.PI_WEB_PASSWORD;
+  if (!isWebPasswordEnabled(password)) return true;
+
+  const sessionToken = request.cookies.get(PI_WEB_SESSION_COOKIE)?.value;
+  if (isValidWebSessionToken(sessionToken, password)) return true;
+
+  const authorization = request.headers.get("authorization");
+  if (authorization && /^Basic\s/i.test(authorization)) {
+    return isValidBasicAuthorization(authorization, password);
+  }
+  return false;
+}
+
+function checkDataDirWritable(): boolean {
+  try {
+    accessSync(getAgentDir(), constants.R_OK | constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Health probe for Docker, CI, and operators.
+ * - `GET /api/health` returns minimal public status with zero internal details.
+ * - `GET /api/health?detail=1` requires authentication when password protection
+ *   is enabled and reports writable storage + non-sensitive runtime counts.
+ */
+export function GET(request: NextRequest) {
+  const version = readAppVersion();
+  const uptimeSeconds = Math.floor(process.uptime());
+  const detail = request.nextUrl.searchParams.get("detail") === "1";
+
+  if (!detail) {
+    return NextResponse.json(
+      {
+        ok: true,
+        status: "ok",
+        version,
+        uptimeSeconds,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
+  }
+
+  if (!isAuthorizedForDetail(request)) {
+    return NextResponse.json(
+      { error: "Authentication required" },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const dataDirWritable = checkDataDirWritable();
+  let activeSessions = 0;
+  let activeTerminals = 0;
+  try {
+    activeSessions = getRpcSessionDebugSnapshots().length;
+  } catch {
+    activeSessions = 0;
+  }
+  try {
+    activeTerminals = getTerminalStats().count;
+  } catch {
+    activeTerminals = 0;
+  }
+
+  const ok = dataDirWritable;
+  return NextResponse.json(
+    {
+      ok,
+      status: ok ? "ok" : "degraded",
+      version,
+      uptimeSeconds,
+      checks: {
+        dataDirWritable,
+      },
+      runtime: {
+        nodeVersion: process.versions.node,
+        sdk: readSdkVersions(),
+        activeSessions,
+        activeTerminals,
+      },
+    },
+    { status: ok ? 200 : 503, headers: NO_STORE_HEADERS },
+  );
+}

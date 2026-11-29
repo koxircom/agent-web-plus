@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "edition": "koxir-standalone-1.7.0",
-  "version": "1.7.0",
+  "edition": "koxir-standalone-1.7.3",
+  "version": "1.7.3",
   "targetFile": "enhancements/pi-web-enhancements.js",
   "mirrorFile": "public/pi-web-enhancements.js",
   "totalLines": 37075,

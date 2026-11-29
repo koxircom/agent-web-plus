@@ -116,10 +116,10 @@ P(\lambda)=o_b+\lambda r_b
 });
 
 test("retains the static server renderer pipeline with sanitization before KaTeX", () => {
-  assert.equal(markdownRehypePlugins.length, 3);
+  assert.equal(markdownRehypePlugins.length, 6);
   assert.equal(markdownRehypePlugins[0].name, "rehypeRaw");
-  assert.equal(markdownRehypePlugins[1][0].name, "rehypeSanitize");
-  assert.equal(markdownRehypePlugins[2][0].name, "rehypeKatex");
+  assert.equal(markdownRehypePlugins[2][0].name, "rehypeSanitize");
+  assert.equal(markdownRehypePlugins[5][0].name, "rehypeKatex");
 });
 
 test("the server compatibility entrypoint still renders math synchronously", () => {
@@ -307,4 +307,20 @@ test("markdown keeps an explicit file URL owner and never attaches session data 
   assert.match(html, /sessionId=original#part/);
   assert.doesNotMatch(html, /sessionId=current-owner/);
   assert.match(html, /src="https:\/\/example\.com\/a\.png"/);
+});
+
+test("display math exposes data-math-source copy button and preserves bare file:line links", async () => {
+  const { markdownRehypePlugins } = await jiti.import("../lib/markdown.ts");
+  const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+  const { MarkdownBody } = await jiti.import("./MarkdownBody.tsx");
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(MarkdownBody, { cwd: "/repo", onOpenFile() {} }, "$$\n\\frac{a}{b} < c\n$$\n\n[app](app.ts:42)"),
+    ),
+  );
+  assert.match(html, /markdown-math-copy/);
+  assert.match(html, /href="app\.ts:42"/);
+  assert.ok(markdownRehypePlugins.length > 0);
 });

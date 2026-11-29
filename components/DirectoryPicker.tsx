@@ -145,6 +145,9 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
   const lifecycleRevision = useRef(0);
   const navigationRevision = useRef(0);
   const pathInputRevision = useRef(0);
+  const backdropPressRef = useRef(false);
+  const createBackdropPressRef = useRef(false);
+  const pathInputRef = useRef<HTMLInputElement>(null);
 
   const navigateTo = useCallback(async (directory?: string, inputRevision = pathInputRevision.current) => {
     const revision = ++navigationRevision.current;
@@ -179,6 +182,10 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
       navigationRevision.current += 1;
     };
   }, [initialPath, navigateTo]);
+
+  useEffect(() => {
+    if (loadError || error) pathInputRef.current?.focus();
+  }, [loadError, error]);
 
   const handlePathSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -232,10 +239,19 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
       role="dialog"
       aria-modal="true"
       aria-label={t("directoryPicker.selectDirectory")}
+      onPointerDown={(event) => {
+        backdropPressRef.current = event.target === event.currentTarget;
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
+        const pressedBackdrop = backdropPressRef.current;
+        backdropPressRef.current = false;
+        if (pressedBackdrop && event.target === event.currentTarget && !busy) onCancel();
+      }}
+      onPointerCancel={() => {
+        backdropPressRef.current = false;
       }}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape" && !busy) onCancel();
       }}
       style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.35)" }}
@@ -267,6 +283,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
             {t("directoryPicker.directoryPath")}
           </label>
           <input
+            ref={pathInputRef}
             className="directory-picker-path"
             id="directory-path"
             type="text"
@@ -365,11 +382,20 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
         {createOpen && (
           <div
             style={{ position: "absolute", inset: 0, zIndex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 12, background: "rgba(0,0,0,0.35)" }}
+            onPointerDown={(event) => {
+              createBackdropPressRef.current = event.target === event.currentTarget;
+            }}
             onClick={(event) => {
-              if (event.target === event.currentTarget) closeCreateDialog();
+              const pressedBackdrop = createBackdropPressRef.current;
+              createBackdropPressRef.current = false;
+              if (pressedBackdrop && event.target === event.currentTarget) closeCreateDialog();
+            }}
+            onPointerCancel={() => {
+              createBackdropPressRef.current = false;
             }}
             onKeyDown={(event) => {
               event.stopPropagation();
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape") closeCreateDialog();
             }}
           >

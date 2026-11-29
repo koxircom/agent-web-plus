@@ -1,4 +1,5 @@
 import type { NoticeRecovery } from "./notice-recovery";
+import type { TranscriptNotice } from "./transcript-notices";
 
 // Types mirrored from pi-mono coding-agent session-manager
 
@@ -77,6 +78,8 @@ export interface AssistantMessage {
   displayBlockIndices?: number[];
   /** Client-only marker for a failed provider attempt superseded by auto-retry. */
   retryAttempt?: boolean;
+  /** Derived server-side notices under pi `notices.*`. */
+  transcriptNotices?: TranscriptNotice[];
   role: "assistant";
   content: AssistantContentBlock[];
   model: string;
@@ -121,6 +124,7 @@ export interface BashExecutionMessage {
   cancelled?: boolean;
   truncated?: boolean;
   fullOutputPath?: string;
+  fullOutputError?: string;
   excludeFromContext?: boolean;
   timestamp?: number;
 }

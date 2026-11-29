@@ -18,6 +18,10 @@ import { useI18n } from "@/hooks/useI18n";
 import { isVideoPath } from "@/lib/file-types";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { isHiddenCustomMessage, getAssistantErrorMessage, getThinkingPreview, isAssistantTruncated, isEmptyThinkingBlock } from "@/lib/message-display";
+import { getTranscriptNotices } from "@/lib/transcript-notices";
+import { TRANSCRIPT_NOTICE_WARNING_COLOR, transcriptNoticeText } from "./TranscriptNotices";
+import { stripAnsi } from "@/lib/ansi";
+import type { FileLinkTarget } from "@/lib/file-links";
 import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
 import { applyPatchPreviewToFiles, getApplyPatchInputText, parseApplyPatchInput } from "@/lib/apply-patch";
 import { isApplyPatchToolName, isEditToolName } from "@/lib/tool-names";
@@ -214,7 +218,7 @@ interface Props {
   executionEngine?: "pi" | "codex";
   connectionId?: string | null;
   composerFilePasteEnabled?: boolean;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   onAddHistoryImage?: AddHistoryImage;
   entryId?: string;
@@ -396,7 +400,7 @@ function UserMessageView({ message, liveTaskTiming, cwd, sessionId, executionEng
   executionEngine?: "pi" | "codex";
   connectionId?: string | null;
   composerFilePasteEnabled: boolean;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   entryId?: string;
   onFork?: (entryId: string) => void;
   forking?: boolean;
@@ -874,7 +878,7 @@ function AssistantMessageView({
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   showTimestamp?: boolean;
   compactProgress?: boolean;
@@ -948,7 +952,7 @@ function AssistantMessageView({
     .map((b) => b.text)
     .join("\n");
 
-  const copyContent = () => copyMessageText(textContent);
+  const copyContent = () => copyMessageText(stripAnsi(textContent));
 
   useEffect(() => {
     if (!isStreaming) {
@@ -1222,7 +1226,7 @@ function AssistantMessageView({
   );
 }
 
-function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex, toolCallsSettled }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsSettled?: boolean }) {
+function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex, toolCallsSettled }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsSettled?: boolean }) {
   if (block.type === "text") {
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} /></div>;
   }
@@ -1238,8 +1242,8 @@ function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDur
   return null;
 }
 
-function TextBlock({ block, isStreaming, cwd, sessionId, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string, page?: number) => void }) {
-  return <SafeMarkdownBody localPathActions sessionId={sessionId ?? null} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</SafeMarkdownBody>;
+function TextBlock({ block, isStreaming, cwd, sessionId, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void }) {
+  return <SafeMarkdownBody localPathActions sessionId={sessionId ?? null} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{stripAnsi(block.text)}</SafeMarkdownBody>;
 }
 
 export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
@@ -1353,7 +1357,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
             overflowWrap: "anywhere",
           }}
         >
-           {loading ? t("i18n.loadingThinking") : error ?? (block.deferred ? content : block.thinking)}
+           {loading ? t("i18n.loadingThinking") : error ?? stripAnsi((block.deferred ? content : block.thinking) ?? "")}
         </div>
       )}
       {duration !== undefined && (
@@ -1933,6 +1937,7 @@ function CompactionMessageView({ message, cwd, sessionId }: { message: CustomMes
   const bodyId = `pi-native-compaction-body-${disclosureId}`;
   const expandedNow = !collapseEnabled || expanded;
   const disclosureLabel = `${t(expandedNow ? "i18n.collapse" : "i18n.expand")} ${t("i18n.conversationCompacted")}`;
+  const costNotice = getTranscriptNotices(message).find((notice) => notice.kind === "summary_cost" && notice.source === "compaction");
 
   useCompactionLayoutEffect(() => {
     if (collapseEnabled && !previousCollapseEnabled.current) {
@@ -2056,6 +2061,11 @@ function CompactionMessageView({ message, cwd, sessionId }: { message: CustomMes
           <div style={{ marginTop: 3, marginBottom: 10, color: "var(--text)", fontSize: "calc(14px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
              {t("i18n.compactionDescription")}
           </div>
+          {costNotice && (
+            <div style={{ marginBottom: 8, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
+              {transcriptNoticeText(t, costNotice)}
+            </div>
+          )}
           {parsedSummary.body ? (
             <MarkdownBody localPathActions sessionId={sessionId} cwd={cwd} className="markdown-compaction-message">{parsedSummary.body}</MarkdownBody>
           ) : (
@@ -2099,7 +2109,7 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
   );
 }
 
-function CustomMessageView({ message, cwd, sessionId, onOpenFile }: { message: CustomMessage; cwd?: string; sessionId?: string | null; onOpenFile?: (filePath: string, page?: number) => void }) {
+function CustomMessageView({ message, cwd, sessionId, onOpenFile }: { message: CustomMessage; cwd?: string; sessionId?: string | null; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void }) {
   const { t } = useI18n();
   const text = getMessageText(message.content);
   const mail = useMemo(() => message.customType === "pi-mail" ? parsePeerMailDisplay(text) : null, [message.customType, text]);
@@ -2343,6 +2353,7 @@ function formatUsage(usage: {
 }
 
 function BashExecutionView({ message, sessionId }: { message: BashExecutionMessage; sessionId?: string }) {
+  const { t } = useI18n();
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
   const [fullError, setFullError] = useState<string | null>(null);
@@ -2398,6 +2409,11 @@ function BashExecutionView({ message, sessionId }: { message: BashExecutionMessa
   return (
     <div style={{ margin: "6px 0" }}>
       <ToolCallBlock block={block} result={result} />
+      {message.truncated && !fullOutputUrl && message.fullOutputError && (
+        <div style={{ padding: "4px 10px", fontSize: 11, marginTop: -1, color: "var(--text-dim)" }}>
+          {t("chat.fullOutputNotSaved", { error: message.fullOutputError })}
+        </div>
+      )}
       {message.truncated && fullOutputUrl && (
         <div style={{ padding: "4px 10px", fontSize: 11, marginTop: -1 }}>
           {showFullButton && (

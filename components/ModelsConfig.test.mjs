@@ -24,7 +24,7 @@ test("uses shared sidebar sizing for providers and matching indented model rows"
 
   assert.match(sidebar, /<ConfigSidebarItem[\s\S]*?active=\{isSelected\}/);
   assert.match(sidebar, /<ConfigSidebarItem[\s\S]*?active=\{isProviderSelected\}/);
-  assert.match(sidebar, /className="models-sidebar-indented-item"/);
+  assert.match(sidebar, /className=\{`models-sidebar-indented-item/);
   assert.match(sidebar, /className="models-sidebar-indented-item models-sidebar-add-item"/);
   assert.match(cssSource, /\.models-sidebar-indented-item \{[\s\S]*?padding-left: 26px/);
 });
@@ -231,4 +231,23 @@ test("a blank id in a half-typed row is not a rename yet", () => {
 
 test("a provider added since the last save has no saved slots to compare", () => {
   assert.deepEqual(collectModelRenames(draft(["aaa"]), new Map(), new Map()), []);
+});
+
+test("bulk model selection helpers toggle, extend ranges, and remove entries together with saved slots", async () => {
+  const {
+    extendModelSelection,
+    modifierClickSelection,
+    removeModelEntries,
+    toggleModelSelection,
+  } = await jiti.import("./models-config-helpers.ts");
+  assert.deepEqual([...toggleModelSelection(new Set([1, 2]), 2)], [1]);
+  assert.deepEqual([...toggleModelSelection(new Set([1]), 3)].sort(), [1, 3]);
+  assert.deepEqual([...extendModelSelection(new Set(), 3, 1)].sort(), [1, 2, 3]);
+  assert.deepEqual([...modifierClickSelection(1, 3, true)].sort(), [1, 2, 3]);
+  assert.deepEqual([...modifierClickSelection(1, 3, false)].sort(), [1, 3]);
+
+  const slots = savedModelIds(draft(["a", "b", "c", "d"]));
+  const next = removeModelEntries(draft(["a", "b", "c", "d"]), slots, "stepfun", [1, 3]);
+  assert.deepEqual(next.providers.stepfun.models.map((m) => m.id), ["a", "c"]);
+  assert.deepEqual(slots.get("stepfun"), ["a", "c"]);
 });

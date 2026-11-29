@@ -2,6 +2,12 @@ import type { McpExposure, ResourceDiagnostic } from "@earendil-works/pi-coding-
 import type { McpImportNote } from "./mcp-import-core";
 import type { SubagentProfile } from "./subagents";
 
+export interface HttpProxySettingsResponse {
+  enabled: boolean;
+  displayAddress: string | null;
+  sources: { http: string; https: string };
+}
+
 export interface SubagentProfilesResponse {
   profiles: SubagentProfile[];
 }
@@ -43,6 +49,8 @@ export interface CodemodeModeSetting {
 export interface ToolSettingsResponse {
   isWindows: boolean;
   powerShellEnabled: boolean;
+  /** The built-in tools the global defaultTools starts sessions with; "bash" is the active shell. */
+  builtinTools: string[];
   /** "always" when the global defaultTools starts sessions with codemode active (ADR 0006). */
   codemode: McpCodemodePreference;
   /** The global `codemode.mode`. */

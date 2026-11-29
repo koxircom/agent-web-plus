@@ -27,7 +27,10 @@ import { createPortal } from "react-dom";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
-import { isHiddenCustomMessage, isMessageGroupAnchor } from "@/lib/message-display";
+import { isHiddenCustomMessage, isMessageGroupAnchor, sumCost } from "@/lib/message-display";
+import { getTranscriptNotices, summarizeCacheMisses, type CacheMissSummary } from "@/lib/transcript-notices";
+import { cacheMissSummaryText, TRANSCRIPT_NOTICE_WARNING_COLOR, TranscriptNoticeLines } from "./TranscriptNotices";
+import type { FileLinkTarget } from "@/lib/file-links";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
@@ -52,6 +55,7 @@ import { useChatColumnInset } from "@/hooks/useChatColumnInset";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
 import { useMobileHorizontalSwipe } from "@/hooks/useMobileHorizontalSwipe";
 import type { SessionStatsInfo } from "@/lib/pi-types";
+import type { DebugClientSession } from "@/lib/debug-types";
 import type { SettingsSection } from "@/lib/settings-navigation";
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
 import {
@@ -137,12 +141,13 @@ interface Props {
   sessionRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => void;
+  onDebugSnapshotReaderChange?: (reader: (() => DebugClientSession) | null) => void;
   onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
   onSessionStatsPanelOpen?: () => void;
   /** Opens Settings on a section: a bare `/mcp` that pi's built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
   onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   onAskInNewChat?: (prompt: string, sourceSessionId: string, sourceEntryId: string) => Promise<void>;
   quoteSelectionEnabled?: boolean;
@@ -243,13 +248,20 @@ export function ProcessDurationBadge({ timing }: { timing: ProcessSubagentTiming
   );
 }
 
-export function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, children, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
+function formatFoldedCost(cost: number | undefined): string | null {
+  if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) return null;
+  return `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`;
+}
+
+export function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, cost, cacheMisses, children, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; cost?: number; cacheMisses?: CacheMissSummary; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
     if (reveal) setExpanded(true);
   }, [reveal]);
   const label = getToolProcessSummaryLabel(toolStates, t, streamingThinking);
   const timing = getProcessSubagentTiming(toolStates);
+  const costLabel = formatFoldedCost(cost);
+  const cacheMissText = cacheMisses ? cacheMissSummaryText(t, cacheMisses) : null;
 
   return (
     <div data-pi-native-tool-summary="true" data-pi-enh-native-process="true" style={{ marginBottom: 12 }}>
@@ -282,6 +294,8 @@ export function ProcessDetailsGroup({ toolStates, streamingThinking = false, rev
             {label}
           </span>
           {timing?.hasSubagent && <ProcessDurationBadge timing={timing} />}
+          {costLabel && !expanded && !reveal && <span style={{ color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" }}>· {costLabel}</span>}
+          {cacheMissText && !expanded && !reveal && <span style={{ color: TRANSCRIPT_NOTICE_WARNING_COLOR }}>· {cacheMissText}</span>}
         </span>
       </button>
       {(expanded || reveal) && (
@@ -293,7 +307,7 @@ export function ProcessDetailsGroup({ toolStates, streamingThinking = false, rev
   );
 }
 
-export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, modelsRefreshKey, sessionRefreshKey, chatInputRef, onBranchDataChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar }: Props) {
+export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, modelsRefreshKey, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar }: Props) {
   const { t } = useI18n();
   const localChatInputRef = useRef<ChatInputHandle | null>(null);
   const imageComposerRef = chatInputRef ?? localChatInputRef;
@@ -445,6 +459,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked,
     modelsRefreshKey, sessionRefreshKey, chatInputRef,
     onBranchDataChange: isCodexSession ? undefined : onBranchDataChange,
+    onDebugSnapshotReaderChange,
     onSessionStatsPanelOpen,
     onOpenSettings: isCodexSession ? undefined : onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
@@ -2088,12 +2103,13 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                 durationTarget?: boolean;
                 writtenFilesTarget?: boolean;
                 toolCallsSettled?: boolean;
+                withNotices?: boolean;
               };
               type ProcessPlan = {
                 kind: "process";
                 key: string;
                 processKey: string;
-                parts: Array<{ idx: number; keyPrefix: string; messageOverride: AgentMessage; toolCallsSettled?: boolean }>;
+                parts: Array<{ idx: number; keyPrefix: string; messageOverride: AgentMessage; toolCallsSettled?: boolean; withNotices?: boolean }>;
                 toolStates: ToolProcessSummary;
                 streamingThinking: boolean;
                 refIndex?: number;
@@ -2165,6 +2181,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                       durationTarget: !runs.slice(runIndex + 1).some((later) => later.kind === "public"),
                       writtenFilesTarget: finalInTurn && idx < messages.length && runIndex === runs.length - 1,
                       toolCallsSettled: settled,
+                      withNotices: runIndex === runs.length - 1,
                     }));
                     return;
                   }
@@ -2194,7 +2211,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                     }
                     if (block.type === "thinking" && idx === messages.length && streamState.isStreaming) processPlan.streamingThinking = true;
                   }
-                  processPlan.parts.push({ idx, keyPrefix: `technical-${runIndex}`, messageOverride: run.message, toolCallsSettled: settled });
+                  processPlan.parts.push({ idx, keyPrefix: `technical-${runIndex}`, messageOverride: run.message, toolCallsSettled: settled, withNotices: runIndex === runs.length - 1 });
                 });
               }
               flushProcess();
@@ -2252,10 +2269,13 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                     toolCallsSettled={plan.toolCallsSettled}
                   />
                 );
-                if (!isVisible || currentRefIdx === undefined) return view;
+                const msgNotices = plan.withNotices !== false ? getTranscriptNotices(displayMessages[idx]) : [];
+                const noticeLines = msgNotices.length > 0 ? <TranscriptNoticeLines key={`${plan.keyPrefix}-notices-${messageKey}`} notices={msgNotices} /> : null;
+                if (!isVisible || currentRefIdx === undefined) return noticeLines ? <Fragment key={plan.key}>{view}{noticeLines}</Fragment> : view;
                 return (
                   <div key={plan.key} data-entry-id={entryIds[idx]} data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`} ref={attachRef ? attachVisibleRef(idx, currentRefIdx) : undefined}>
                     {view}
+                    {noticeLines}
                   </div>
                 );
               };
@@ -2305,7 +2325,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                     ? renderMessage(plan)
                     : (
                       <div key={plan.key} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
-                        <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} t={t}>
+                        <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} cost={sumCost(plan.parts.map((part) => part.messageOverride))} cacheMisses={summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => displayMessages[i]))} t={t}>
                           {plan.parts.map((part) => renderMessage({
                             kind: "message",
                             key: `${part.keyPrefix}-${messageKeyFor(part.idx)}`,
@@ -2314,6 +2334,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                             messageOverride: part.messageOverride,
                             showTimestamp: false,
                             toolCallsSettled: part.toolCallsSettled,
+                            withNotices: part.withNotices,
                           }, false))}
                         </ProcessDetailsGroup>
                       </div>

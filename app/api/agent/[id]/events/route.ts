@@ -1,6 +1,8 @@
 import { withConnectionDiagnostics } from "@/lib/connection-diagnostics-server";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { createAgentEventStream } from "@/lib/agent-event-stream";
+import { isValidLivenessHolder } from "@/lib/session-liveness";
+import { describeStreamClient } from "@/lib/stream-client";
 import { handleAgentEventBatchRequest } from "@/lib/native-event-batch";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
@@ -14,14 +16,17 @@ async function handleGet(
 ) {
   const { id } = await params;
   if (req.signal.aborted) return new Response(null, { status: 204 });
-  const isBatch = new URL(req.url).searchParams.get("format") === "batch";
+  const searchParams = new URL(req.url).searchParams;
+  const isBatch = searchParams.get("format") === "batch";
+  const holderParam = searchParams.get("holder");
+  const holder = isValidLivenessHolder(holderParam) ? holderParam : null;
 
   if (isCodexSessionId(id)) {
     const sessionPromise = import("@/lib/execution-engines/codex-engine").then(m => m.getCodexRuntime(id));
     if (isBatch) {
       return handleAgentEventBatchRequest(req, id, () => sessionPromise);
     }
-    return new Response(createAgentEventStream(req, id, sessionPromise), { headers: {
+    return new Response(createAgentEventStream(req, id, sessionPromise, { holder, ...describeStreamClient(req.headers) }), { headers: {
       "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform",
       "Connection": "keep-alive", "X-Accel-Buffering": "no",
     } });
@@ -45,7 +50,7 @@ async function handleGet(
     return handleAgentEventBatchRequest(req, id, () => sessionPromise);
   }
 
-  const stream = createAgentEventStream(req, id, sessionPromise);
+  const stream = createAgentEventStream(req, id, sessionPromise, { holder, ...describeStreamClient(req.headers) });
 
   return new Response(stream, {
     headers: {

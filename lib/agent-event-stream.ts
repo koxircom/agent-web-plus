@@ -1,9 +1,11 @@
 import { subscribePromptDeliveries } from "./prompt-delivery";
 import {
+  AGENT_EVENT_HEARTBEAT_MS,
   isEventIncludedInSnapshot,
   toClientAgentEvent,
   type AgentEventLike,
 } from "./agent-event-wire";
+import type { DebugEventStream } from "./debug-types";
 import { acquireSessionLivenessLease } from "./session-liveness";
 import type { TaskTiming } from "./task-timing";
 
@@ -18,7 +20,7 @@ export interface AgentEventStreamSession {
   onEvent(listener: (event: AgentEventLike) => void): () => void;
 }
 
-const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = AGENT_EVENT_HEARTBEAT_MS;
 
 /**
  * Backpressure for one SSE connection. The client is often a phone: when it
@@ -110,10 +112,51 @@ const activeStreamClosers: Set<StreamCloser> =
   ((globalThis as Record<symbol, Set<StreamCloser>>)[CLOSER_REGISTRY] ??= new Set<StreamCloser>());
 
 /** Close every live SSE stream (called on process shutdown signals). */
+const STREAM_INFO_REGISTRY: symbol = Symbol.for("pi-web.agentEventStreamInfos");
+interface AgentEventStreamInfo {
+  sessionId: string;
+  holder: string | null;
+  address: string | null;
+  client: string | null;
+  openedAt: number;
+  connectedAt: number | null;
+  lastWriteAt: number | null;
+  droppedEvents(): number;
+  queuedBytes(): number;
+}
+const streamInfos: Map<StreamCloser, AgentEventStreamInfo> =
+  ((globalThis as Record<symbol, Map<StreamCloser, AgentEventStreamInfo>>)[STREAM_INFO_REGISTRY] ??= new Map());
+
 export function closeAllAgentEventStreams(): void {
   for (const close of [...activeStreamClosers]) {
     try { close("error"); } catch { /* stream already closed */ }
   }
+}
+
+export function listAgentEventStreams(): (DebugEventStream & { sessionId: string })[] {
+  const listed: (DebugEventStream & { sessionId: string })[] = [];
+  for (const info of streamInfos.values()) {
+    try {
+      listed.push({
+        sessionId: info.sessionId,
+        holder: info.holder,
+        address: info.address,
+        client: info.client,
+        openedAt: info.openedAt,
+        connectedAt: info.connectedAt,
+        lastWriteAt: info.lastWriteAt,
+        droppedEvents: info.droppedEvents(),
+        queuedBytes: info.queuedBytes(),
+      });
+    } catch {
+      // Drop malformed records without breaking snapshot.
+    }
+  }
+  return listed;
+}
+
+export function countAgentEventStreams(): number {
+  return activeStreamClosers.size;
 }
 
 function errorMessage(error: unknown): string {
@@ -188,6 +231,7 @@ export function createAgentEventStream(
   req: Request,
   sessionId: string,
   sessionPromise: Promise<AgentEventStreamSession>,
+  meta: { holder?: string | null; address?: string | null; client?: string | null } = {},
 ): ReadableStream<Uint8Array> {
   let cancelStream: (closeController: boolean | "error") => void = () => {};
   let releaseLease: () => void = () => {};
@@ -215,6 +259,7 @@ export function createAgentEventStream(
         closed = true;
         releaseLease();
         releaseLease = () => {};
+        streamInfos.delete(cleanup);
         activeStreamClosers.delete(cleanup);
         if (heartbeat !== null) clearInterval(heartbeat);
         if (toolUpdateTimer !== null) clearTimeout(toolUpdateTimer);
@@ -230,12 +275,25 @@ export function createAgentEventStream(
           try { controller.close(); } catch { /* stream already closed */ }
         }
       };
+      let lastDesiredSize: number = STREAM_HIGH_WATER_MARK_BYTES;
+      let droppedEvents = 0;
+      const streamInfo: AgentEventStreamInfo = {
+        sessionId,
+        holder: meta.holder ?? null,
+        address: meta.address ?? null,
+        client: meta.client ?? null,
+        openedAt: Date.now(),
+        connectedAt: null,
+        lastWriteAt: null,
+        droppedEvents: () => droppedEvents,
+        queuedBytes: () => Math.max(0, STREAM_HIGH_WATER_MARK_BYTES - (controller.desiredSize ?? STREAM_HIGH_WATER_MARK_BYTES)),
+      };
       cancelStream = cleanup;
       releaseLease = acquireSessionLivenessLease(sessionId).release;
+      streamInfos.set(cleanup, streamInfo);
       activeStreamClosers.add(cleanup);
 
       const backlogLimitBytes = resolveBacklogLimitBytes();
-      let droppedEvents = 0;
       const enqueueText = (text: string, options?: { droppable?: boolean }) => {
         if (closed) return;
         const desiredSize = controller.desiredSize;
@@ -243,6 +301,7 @@ export function createAgentEventStream(
           cleanup(false);
           return;
         }
+        lastDesiredSize = desiredSize;
         const queuedBytes = STREAM_HIGH_WATER_MARK_BYTES - desiredSize;
         if (options?.droppable && queuedBytes > STREAM_HIGH_WATER_MARK_BYTES) {
           droppedEvents += 1;
@@ -259,11 +318,20 @@ export function createAgentEventStream(
         }
         try {
           controller.enqueue(encoder.encode(text));
+          streamInfo.lastWriteAt = Date.now();
         } catch {
           cleanup(false);
         }
       };
       const encode = (data: unknown, options?: { droppable?: boolean }) => {
+        if (
+          streamInfo.connectedAt === null
+          && data
+          && typeof data === "object"
+          && (data as { type?: unknown }).type === "connected"
+        ) {
+          streamInfo.connectedAt = Date.now();
+        }
         enqueueText(`data: ${JSON.stringify(data)}\n\n`, options);
       };
       const flushToolUpdates = () => {
@@ -379,5 +447,8 @@ export function createAgentEventStream(
     cancel() {
       cancelStream(false);
     },
+  }, {
+    highWaterMark: STREAM_HIGH_WATER_MARK_BYTES,
+    size: (chunk) => chunk.byteLength,
   });
 }

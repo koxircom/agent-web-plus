@@ -9,6 +9,7 @@ import {
   isApiRequestAllowed,
   isApiRequestHostAllowed,
 } from "@/lib/request-security";
+import { pageFramingHeaders } from "@/lib/frame-ancestors";
 import {
   isValidWebSessionToken,
   isValidBasicAuthorization,
@@ -26,9 +27,12 @@ function tooManyAttempts(retryAfterMs: number): NextResponse {
   });
 }
 
+function isApiPath(pathname: string): boolean {
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+
 function handleProxy(request: NextRequest) {
-  const isApiRequest = request.nextUrl.pathname === "/api"
-    || request.nextUrl.pathname.startsWith("/api/");
+  const isApiRequest = isApiPath(request.nextUrl.pathname);
   const isTrustedRequest = isApiRequest
     ? isApiRequestAllowed(request)
     : isApiRequestHostAllowed(request);
@@ -68,6 +72,7 @@ function handleProxy(request: NextRequest) {
       : NextResponse.next();
   }
   if (request.nextUrl.pathname === "/api/web-auth") return NextResponse.next();
+  if (request.nextUrl.pathname === "/api/health" && request.method === "GET") return NextResponse.next();
 
   if (!authenticated) {
     if (!isApiRequest) {
@@ -97,6 +102,9 @@ export function proxy(request: NextRequest) {
     // already rejected cookie. This never grants access or changes throttling.
     const expired = response.status === 401 && cookie && isValidWebSessionToken(cookie, process.env.PI_WEB_PASSWORD, 0);
     logConnectionRequestFailure(request, response.status, expired ? "authentication_expired" : undefined);
+  }
+  if (!isApiPath(request.nextUrl.pathname)) {
+    for (const [key, value] of pageFramingHeaders()) response.headers.set(key, value);
   }
   return response;
 }

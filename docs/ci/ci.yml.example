@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: Version sync check
+        run: npm run check:version
+      - name: SDK baseline check
+        run: node scripts/check-sdk-baseline.cjs
+      - name: Core smoke tests
+        run: >
+          node --experimental-strip-types --test
+          app/api/health/route.test.mjs
+          lib/web-auth.test.mjs
+          lib/web-auth-proxy.test.mjs
+          app/api/http-proxy/route.test.mjs
+          app/api/tools/settings/route.test.mjs
+          app/api/notices/route.test.mjs
+          app/api/agent/debug-route.integration.test.mjs
+          scripts/check-version-sync.test.cjs
+          scripts/check-sdk-baseline.test.cjs
+      - name: Publication scanner tests
+        run: python3 -m unittest discover -s scripts -p test_check_publication.py -v
+      - name: Production build and client budget check
+        run: npm run build

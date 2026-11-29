@@ -75,9 +75,14 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
   assert.equal(render(large, "source", false, false, true)[0].props.children[1].props.style.whiteSpace, "pre-wrap");
 });
 
-test("markdown preview links carry PDF page fragments", () => {
-  assert.match(source, /parsePdfPageFragment/);
-  assert.match(source, /onOpenFile\(linkedFile, parsePdfPageFragment\(href\) \?\? undefined\)/);
+test("markdown preview links carry PDF page and line targets", async () => {
+  assert.match(source, /resolveLocalFileLink/);
+  assert.match(source, /onOpenFile\(linkedFile\.path, linkedFile\.target\)/);
+  const { resolveLocalFileLink } = await import("../lib/file-links.ts");
+  assert.deepEqual(resolveLocalFileLink("report.pdf#page=3", "/repo"), {
+    path: "/repo/report.pdf",
+    target: { page: 3, lines: undefined },
+  });
 });
 
 test("Markdown mode controls have no redundant copy button", () => {

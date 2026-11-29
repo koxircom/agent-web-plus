@@ -17,6 +17,8 @@ import { ChatWindow } from "./ChatWindow";
 import { CHAT_SCROLL_STORAGE_KEY, MAX_SAVED_CHAT_POSITIONS, readChatScrollPositions, serializeChatScrollPositions, type ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { FileViewer } from "./FileViewer";
 import { TabBar, type Tab } from "./TabBar";
+import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
+import type { FileLinkTarget } from "@/lib/file-links";
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { EXPLORER_VISIBLE_STORAGE_KEY, loadExplorerVisible, saveExplorerVisible } from "@/lib/file-explorer-state";
 import { SettingsPanel } from "./SettingsPanel";
@@ -24,6 +26,10 @@ import { SettingsShortcuts, resolveSettingsShortcutFocus } from "./SettingsShort
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
 import { AgentSessionPanel } from "./AgentSessionPanel";
+import { DebugPanelBoundary } from "./DebugPanelBoundary";
+import { focusIfLost } from "@/lib/stacked-dialog";
+import { startPageVisibilityTracking } from "@/lib/page-debug";
+import type { DebugClientSession } from "@/lib/debug-types";
 import { CodexSubagentsPanel } from "./CodexSubagentsPanel";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { useTheme } from "@/hooks/useTheme";
@@ -94,6 +100,10 @@ function TerminalPanelLoading() {
 const TerminalPanel = dynamic(() => import("./TerminalPanel").then((module) => module.TerminalPanel), {
   ssr: false,
   loading: TerminalPanelLoading,
+});
+
+const DebugPanel = dynamic(() => import("./DebugPanel").then((module) => module.DebugPanel), {
+  ssr: false,
 });
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
@@ -457,6 +467,14 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     };
   }, []);
 
+  const debugSnapshotReaderRef = useRef<(() => DebugClientSession) | null>(null);
+  const handleDebugSnapshotReaderChange = useCallback((reader: (() => DebugClientSession) | null) => {
+    debugSnapshotReaderRef.current = reader;
+  }, []);
+  useEffect(() => {
+    startPageVisibilityTracking();
+  }, []);
+
   // Context usage — populated by ChatWindow, displayed in top bar
   const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
   const handleContextUsageChange = useCallback((usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => {
@@ -464,8 +482,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, []);
 
   // Single active panel — only one dropdown open at a time
-  const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "session" | "codex-subagents" | null>(null);
+  const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "session" | "codex-subagents" | "debug" | null>(null);
   const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const debugButtonRef = useRef<HTMLButtonElement | null>(null);
+  const closeDebugPanel = useCallback((restoreFocus: boolean) => {
+    setActiveTopPanel((panel) => panel === "debug" ? null : panel);
+    if (restoreFocus) requestAnimationFrame(() => focusIfLost(document, debugButtonRef.current));
+  }, []);
 
   useEffect(() => {
     if (!sessionHasBranches) {
@@ -484,7 +507,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, [rightPanelFullWidth]);
 
   const toggleTopPanel = useCallback((
-    panel: "agents" | "branches" | "session" | "codex-subagents",
+    panel: "agents" | "branches" | "session" | "codex-subagents" | "debug",
     keepMobileToolbarOpen = false,
   ) => {
     if (isMobile) setSidebarOpen(false);
@@ -695,13 +718,19 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const activeExecutionEngine = selectedSession ? (selectedSession.id.startsWith("codex:") ? "codex" : "pi") : executionEngine;
   useTabFavicon(executionEngineReady ? activeExecutionEngine : navigationEngine(initialNavigation) ?? activeExecutionEngine, activeCwd, selectedSession?.id ?? null);
   const piExecutionReady = executionEngineReady && activeExecutionEngine === "pi";
-  const panelTabs: Tab[] = [...fileTabs, ...(piExecutionReady ? terminalTabs.map((tab) => ({
+  const [panelTabOrder, setPanelTabOrder] = useState<string[]>([]);
+  const panelTabs: Tab[] = orderPanelTabs([...fileTabs, ...(piExecutionReady ? terminalTabs.map((tab) => ({
     id: tab.id,
     label: getFileName(tab.cwd) || tab.cwd,
     filePath: tab.cwd,
     kind: "terminal" as const,
     closing: Boolean(tab.closing),
-  })) : [])];
+  })) : [])], panelTabOrder);
+  const panelTabIds = panelTabs.map((tab) => tab.id).join("\n");
+  useEffect(() => {
+    const open = new Set(panelTabIds.split("\n"));
+    setPanelTabOrder((order) => order.every((id) => open.has(id)) ? order : order.filter((id) => open.has(id)));
+  }, [panelTabIds]);
   const executionEngineRef = useRef<"pi" | "codex">("pi");
   const codexCwdRef = useRef<string | null>(null);
   const codexProjectsRef = useRef<string[]>([]);
@@ -1043,7 +1072,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
-    setActiveTopPanel(null);
+    setActiveTopPanel((panel) => panel === "debug" ? panel : null);
     replaceSessionUrl(newSessionUrl(cwd, executionEngineRef.current) + (executionEngineRef.current === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""));
     if (currentProject !== newProject) {
       // File tabs are keyed by absolute path, so tabs opened in the previous
@@ -1080,7 +1109,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         setActiveFileTabId(null);
         setRightPanelOpen(false);
       }
-      setActiveTopPanel(null);
+      setActiveTopPanel((panel) => panel === "debug" ? panel : null);
     }
     activeProjectKeyRef.current = projectKey;
     // Re-clicking the already-open session must not remount the chat and
@@ -1143,7 +1172,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
-    setActiveTopPanel(null);
+    setActiveTopPanel((panel) => panel === "debug" ? panel : null);
     if (isMobileRef.current) setSidebarOpen(false);
     replaceSessionUrl(newSessionUrl(cwd, engine) + (engine === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""));
   }, [advanceNavigationIntent, invalidateWorkspaceRestore]);
@@ -1697,7 +1726,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       setBranchTree([]);
       setBranchActiveLeafId(null);
       setBranchSwitchLocked(false);
-      setActiveTopPanel(null);
+      setActiveTopPanel((panel) => panel === "debug" ? panel : null);
       if (sessionId.startsWith("codex:")) {
         const deletedConnectionId = codexSessionConnectionId(sessionId);
         const destination = cwd ? newSessionUrl(cwd, "codex") : "?engine=codex";
@@ -1714,7 +1743,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     options?: {
       sourceSessionId?: string | null;
       modeHint?: "diff";
-      page?: number;
+      page?: number | FileLinkTarget;
       executionEngine?: "pi" | "codex";
       connectionId?: string | null;
       cwd?: string;
@@ -1724,7 +1753,9 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     const sourceSessionId = options?.sourceSessionId;
     const connectionId = options?.connectionId;
     const modeHint = options?.modeHint;
-    const page = options?.page;
+    const targetObj = typeof options?.page === "object" && options.page !== null ? options.page : undefined;
+    const page = typeof options?.page === "number" ? options.page : targetObj?.page;
+    const lines = targetObj?.lines;
     const engine = resolveExecutionEngine(
       options?.executionEngine,
       activeExecutionEngine,
@@ -1738,6 +1769,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
       filePath,
       modeHint,
       page,
+      lines,
       sourceSessionId,
       executionEngine: engine,
       connectionId,
@@ -1767,7 +1799,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     return () => { if (target.__PI_WEB_NATIVE_PANELS__ === bridge) delete target.__PI_WEB_NATIVE_PANELS__; };
   }, [filePanelActivation, handleOpenFile, rightPanelOpen, selectedSession?.id, sidebarOpen]);
 
-  const handleOpenLinkedFile = useCallback((filePath: string, page?: number) => {
+  const handleOpenLinkedFile = useCallback((filePath: string, page?: number | FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), {
       sourceSessionId: selectedSession?.id ?? null,
       executionEngine: activeExecutionEngine,
@@ -2258,11 +2290,51 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
 
   const renderSessionStatsButton = (mobile: boolean) => {
     if (!showChat || activeExecutionEngine === "codex") return null;
-    return <SessionUsageSummary mobile={mobile} covered={mobile && mobileToolbarMoreOpen}
+    return <SessionUsageSummary mobile={mobile} covered={mobile && mobileToolbarMoreOpen} pushRight={false}
       active={activeTopPanel === "session"} locale={locale} onClick={() => toggleTopPanel("session")}
       usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
       contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
       cost={sessionStats?.cost??0}/>;
+  };
+
+  const renderDebugButton = (mobile: boolean) => {
+    if (!showChat) return null;
+    const open = activeTopPanel === "debug";
+    return (
+      <button
+        ref={debugButtonRef}
+        type="button"
+        onClick={() => toggleTopPanel("debug", mobile)}
+        title={translate("debug.title")}
+        aria-label={translate("debug.title")}
+        aria-pressed={open}
+        data-mobile-toolbar-action={mobile ? "debug" : undefined}
+        style={{
+          marginLeft: mobile ? 0 : "auto",
+          display: "flex", alignItems: "center", justifyContent: "center",
+          width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
+          background: open ? "var(--bg-selected)" : "none",
+          border: "none",
+          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
+          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          color: open ? "var(--text)" : "var(--text-muted)",
+          cursor: "pointer", flexShrink: 0,
+          transition: "color 0.1s, background 0.1s",
+        }}
+        onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+        onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 7a4 4 0 0 1 8 0v2H8V7Z" />
+          <path d="M6 12h12v3a6 6 0 0 1-12 0v-3Z" />
+          <path d="M12 12v9" />
+          <path d="M19 8l-3 2" /><path d="M5 8l3 2" />
+          <path d="M20 13h-2" /><path d="M4 13h2" />
+          <path d="M19 18l-2-1.5" /><path d="M5 18l2-1.5" />
+          <path d="m14 2-1.5 2" /><path d="m10 2 1.5 2" />
+        </svg>
+      </button>
+    );
   };
 
   const renderMainFileToggle = (mobile: boolean) => {
@@ -2277,9 +2349,9 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         aria-label={rightPanelOpen ? translate("files.hidePanel") : translate("files.showPanel")}
         data-mobile-toolbar-file={mobile ? "true" : undefined}
         style={{
-          marginLeft: !mobile && !sessionStats && !contextUsage ? "auto" : 0,
+          marginLeft: !mobile && !showChat ? "auto" : 0,
           display: mobile ? "flex" : "var(--desktop-file-toggle-display, flex)", alignItems: "center", justifyContent: "center",
-          width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
+          width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
           background: rightPanelOpen ? "var(--bg-selected)" : "none",
           border: "none", borderLeft: "1px solid var(--border)",
           color: rightPanelOpen ? "var(--text)" : "var(--text-muted)",
@@ -2517,6 +2589,8 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
                     alignItems: "stretch",
                     minWidth: 0,
                     overflowX: "auto",
+                    overflowY: "hidden",
+                    scrollbarWidth: "none",
                     background: "color-mix(in srgb, var(--bg-panel) 94%, var(--bg))",
                     boxShadow: "4px 0 18px rgba(0,0,0,0.12)",
                     backdropFilter: "blur(10px)",
@@ -2546,6 +2620,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
                     </svg>
                   </button>
                   {renderChatToolbarActions(true)}
+                  {renderDebugButton(true)}
                   {renderMainFileToggle(true)}
                 </div>
               )}
@@ -2555,6 +2630,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
             <>
               {renderProjectTrustWarning(false)}
               {renderChatToolbarActions(false)}
+              {renderDebugButton(false)}
               {renderSessionStatsButton(false)}
             </>
           )}
@@ -2601,6 +2677,16 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
                   isMobile={isMobile}
                   onClose={() => setActiveTopPanel(null)}
                 />
+              )}
+              {activeTopPanel === "debug" && (
+                <DebugPanelBoundary fallback={translate("debug.failed")}>
+                  <DebugPanel
+                    readerRef={debugSnapshotReaderRef}
+                    selectedSessionId={selectedSession?.id ?? null}
+                    sessions={sessionsWithSelection}
+                    onClose={closeDebugPanel}
+                  />
+                </DebugPanelBoundary>
               )}
               {activeTopPanel === "session" && activeExecutionEngine !== "codex" && (
                 <div className="session-info-popover" style={{
@@ -2850,6 +2936,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
               onBranchDataChange={piExecutionReady ? handleBranchDataChange : undefined}
+              onDebugSnapshotReaderChange={handleDebugSnapshotReaderChange}
               onSessionStatsChange={handleSessionStatsChange}
               onSessionStatsPanelOpen={openSessionStatsPanel}
               onOpenSettings={openSettingsSection}
@@ -2978,6 +3065,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               activeTabId={activeFileTabId ?? ""}
               onSelectTab={setActiveFileTabId}
               onCloseTab={handleCloseFileTab}
+              onReorderTab={(source, target, after) => setPanelTabOrder(movePanelTab(panelTabs.map((tab) => tab.id), source, target, after))}
             />
           </div>
           
@@ -3031,6 +3119,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
               gitRefreshKey={explorerRefreshKey}
               initialDisplayMode={activeFileTab.initialDisplayMode}
               initialPage={activeFileTab.page}
+              initialLines={activeFileTab.lines}
               initialState={activeFileTab.viewerState}
               watchEnabled={rightPanelOpen}
               onStateChange={(viewerState) => handleFileViewerStateChange(

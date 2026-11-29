@@ -37,7 +37,7 @@ function statusColor(status: SubagentSessionStatus): string {
   return "var(--text-dim)";
 }
 
-function StatusIcon({ status }: { status: SubagentSessionStatus }) {
+export function StatusIcon({ status }: { status: SubagentSessionStatus }) {
   if (status === "running" || status === "starting") {
     return (
       <svg className="animate-spin" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">

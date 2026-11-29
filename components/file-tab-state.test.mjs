@@ -120,3 +120,18 @@ test("opening a PDF without a page fragment clears a previous jump", () => {
   assert.equal(next.page, undefined);
   assert.equal(next.viewerRevision, 1);
 });
+
+test("line-number link opens source mode at target lines and drops lines after saving state", () => {
+  const [opened] = openFileTab([tabB], {
+    fileName: "b.ts",
+    filePath: "/repo/b.ts",
+    tabId: tabB.id,
+    lines: { start: 10, end: 20 },
+  });
+  assert.deepEqual(opened.lines, { start: 10, end: 20 });
+  assert.equal(opened.viewerState.displayMode, "source");
+  assert.equal(opened.viewerRevision, 1);
+
+  const saved = saveFileViewerState([opened], tabB.id, 1, { displayMode: "source", wrapLines: false, scrollTop: 300, scrollLeft: 0 });
+  assert.equal(saved[0].lines, undefined);
+});

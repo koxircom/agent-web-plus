@@ -5,6 +5,8 @@ import { selectQueueRetainedSubmissions } from "@/lib/prompt-observation";
 import { nativeThinkingSettingsReady } from "@/lib/native-thinking-readiness";
 import { takeMemoryComposerRecovery } from "@/lib/agent-client";
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
+import type { DebugClientLease, DebugClientSession, DebugEventConnectionSnapshot, DebugStreamCloseReason } from "@/lib/debug-types";
+import { peekPageId, trackEventSource } from "@/lib/page-debug";
 import { createAgentEventBatchSource } from "@/lib/native-event-batch-client";
 import { noticeRecoveryFromError, readNoticeRecovery, type NoticeRecovery } from "@/lib/notice-recovery";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
@@ -29,6 +31,7 @@ import {
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
 import { completeActiveToolResult } from "@/lib/tool-public-status";
 import { normalizeToolCalls } from "@/lib/normalize";
+import { withTranscriptNotices, type TranscriptNotice } from "@/lib/transcript-notices";
 import {
   checkExtensionUiState,
   deliverExtensionUiInput,
@@ -293,12 +296,15 @@ export interface UseAgentSessionOptions {
   sessionRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => void;
+  onDebugSnapshotReaderChange?: (reader: (() => DebugClientSession) | null) => void;
   onSessionStatsPanelOpen?: () => void;
   /** Opens Settings on a section; a bare `/mcp` the built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
   setToolPreset?: (preset: ToolPreset) => void;
   deferInitialScroll?: boolean;
 }
+
+export { peekPageId };
 
 export type ThinkingLevelOption = "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 type ConcreteThinkingLevel = Exclude<ThinkingLevelOption, "auto">;
@@ -469,7 +475,7 @@ function getResidentSessionData(sessionId: string): SessionData | null {
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked,
-    modelsRefreshKey, onBranchDataChange, onSessionStatsPanelOpen,
+    modelsRefreshKey, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
   } = opts;
   const executionEngine = resolveExecutionEngine(opts.executionEngine, "pi", session?.id);
@@ -566,6 +572,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const pendingSubmissions = useSyncExternalStore(subscribePendingPromptSubmissions, getPendingPromptSubmissions, getServerPendingPromptSubmissions);
 
   const eventConnectionRef = useRef<AgentEventConnection | null>(null);
+  const leaseDebugRef = useRef<Pick<DebugClientLease, "renewStartedAt" | "inFlightSince" | "requests" | "unanswered" | "errors" | "last">>({
+    renewStartedAt: null, inFlightSince: null, requests: 0, unanswered: 0, errors: 0, last: null,
+  });
+  const isCompactingRef = useRef(isCompacting);
+  const extensionUiCountRef = useRef(0);
+  const eventStreamGraceDueAtRef = useRef<number | null>(null);
   const eventStreamGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const eventStreamGraceGenerationRef = useRef(0);
   const eventStreamGraceActiveRef = useRef(false);
@@ -710,10 +722,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   activeLeafIdRef.current = activeLeafId;
   historyCursorRef.current = historyCursor;
   hasEarlierMessagesRef.current = hasEarlierMessages;
+  isCompactingRef.current = isCompacting;
+  extensionUiCountRef.current = extensionDialogs.length + extensionCustomUis.length;
 
   if (!eventConnectionRef.current) {
     eventConnectionRef.current = new AgentEventConnection({
-      createSource: (sid) => createAgentEventBatchSource(sid),
+      createSource: (sid) => trackEventSource("agent", createAgentEventBatchSource(sid), sid),
       onEvent: (event, sid) => {
         if (sessionIdRef.current === sid) handleAgentEventRef.current?.(event as AgentEvent);
       },
@@ -1630,8 +1644,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, []);
 
-  const closeEvents = useCallback(() => {
-    eventConnectionRef.current?.close();
+  const closeEvents = useCallback((reason?: DebugStreamCloseReason) => {
+    eventConnectionRef.current?.close(reason);
   }, []);
 
   const maintainEventsConnected = useCallback((sid: string) => {
@@ -1668,30 +1682,54 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const renewLease = async () => {
       if (disposed || renewing) return;
       renewing = true;
+      const lease = typeof leaseDebugRef !== "undefined" ? leaseDebugRef.current : null;
+      const startedAt = Date.now();
+      let httpStatus: number | null = null;
+      let outcome: "reply" | "unanswered" | "error" = "error";
+      let replySummary: DebugClientLease["last"] extends { reply: infer R } | null ? R : never = null;
+      if (lease) {
+        lease.inFlightSince = startedAt;
+        lease.requests += 1;
+      }
       try {
         const response = await fetch(`/api/agent/${encodeURIComponent(sid)}/lease`, {
           method: "POST",
           cache: "no-store",
         });
-        if (!response.ok || disposed) return;
-        const result = await response.json() as { renewed?: number };
+        httpStatus = response.status;
+        if (!response.ok) return;
+        const result = await response.json() as { renewed?: number; running?: boolean; awaitingInput?: boolean; subagentsActive?: boolean };
+        outcome = "reply";
+        replySummary = {
+          running: result.running === true,
+          awaitingInput: result.awaitingInput === true,
+          subagentsActive: result.subagentsActive === true,
+        };
+        if (disposed) return;
         if (
-          !disposed
-          && result.renewed === 0
+          result.renewed === 0
           && dataRef.current?.sessionId === sid
           && sessionIdRef.current === sid
           && sessionPropIdRef.current === sid
         ) {
-          closeEvents();
+          closeEvents("rebuilt");
           maintainEventsConnected(sid);
         }
-      } catch {
-        // Retry on the next interval; the SSE connection remains the primary path.
+      } catch (err) {
+        outcome = err instanceof TypeError ? "unanswered" : "error";
       } finally {
+        if (lease) {
+          const at = Date.now();
+          lease.inFlightSince = null;
+          if (outcome === "unanswered") lease.unanswered += 1;
+          else if (outcome === "error") lease.errors += 1;
+          lease.last = { at, durationMs: Math.max(0, at - startedAt), outcome, httpStatus, reply: replySummary };
+        }
         renewing = false;
       }
     };
 
+    leaseDebugRef.current.renewStartedAt = Date.now();
     const interval = setInterval(() => void renewLease(), SESSION_LEASE_RENEW_INTERVAL_MS);
     const onVisible = () => {
       if (document.visibilityState === "visible") void renewLease();
@@ -2676,7 +2714,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
           setMessages((prev) => reconcileDeliveredUserEntry(prev, delivered, ownsEcho ? pending : null));
         } else if (completed) {
-          const delivered = normalizeToolCalls(completed);
+          const notices = Array.isArray(event.transcriptNotices) ? event.transcriptNotices as TranscriptNotice[] : undefined;
+          const delivered = typeof withTranscriptNotices === "function" ? withTranscriptNotices(normalizeToolCalls(completed), notices) : normalizeToolCalls(completed);
           const run = assistantRunIdentityRef.current;
           if (delivered.role === "assistant" && typeof event.entryId === "string"
             && run && run.sessionId === sessionIdRef.current && run.runId === promptRunIdRef.current
@@ -4337,6 +4376,57 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const readDebugSnapshot = useCallback((): DebugClientSession => {
+    let connection: DebugEventConnectionSnapshot | null = null;
+    try {
+      connection = eventConnectionRef.current?.snapshot?.() ?? null;
+    } catch {
+      connection = null;
+    }
+    const sid = sessionIdRef.current;
+    const lease = leaseDebugRef.current;
+    return {
+      pageId: peekPageId(),
+      sessionId: sid,
+      selectedSessionId: sessionPropIdRef.current,
+      mounted: sessionHookMountedRef.current,
+      wantsStream: Boolean(
+        sessionHookMountedRef.current
+        && sid
+        && sessionIdRef.current === sid
+        && !pageHiddenRef.current
+        && (typeof document === "undefined" || document.visibilityState !== "hidden")
+        && (agentRunningRef.current || eventStreamGraceActiveRef.current || sessionPropIdRef.current === sid),
+      ),
+      connection,
+      released: { active: false, count: 0, lastAt: null },
+      reattached: { count: 0, lastAt: null, lastReason: null },
+      hiddenReleaseDueAt: null,
+      hiddenGraceMs: 0,
+      graceDueAt: eventStreamGraceDueAtRef.current,
+      run: {
+        agentRunning: agentRunningRef.current,
+        bashRunning: bashRunningRef.current,
+        compacting: isCompactingRef.current,
+        dialogs: extensionUiCountRef.current,
+      },
+      lease: {
+        renewIntervalMs: SESSION_LEASE_RENEW_INTERVAL_MS,
+        renewStartedAt: lease.renewStartedAt,
+        inFlightSince: lease.inFlightSince,
+        requests: lease.requests,
+        unanswered: lease.unanswered,
+        errors: lease.errors,
+        last: lease.last ? { ...lease.last, reply: lease.last.reply ? { ...lease.last.reply } : null } : null,
+      },
+    };
+  }, []);
+
+  useEffect(() => {
+    onDebugSnapshotReaderChange?.(readDebugSnapshot);
+    return () => onDebugSnapshotReaderChange?.(null);
+  }, [readDebugSnapshot, onDebugSnapshotReaderChange]);
 
   const branchSwitchLocked = agentRunning || bashRunning || isCompacting;
   useEffect(() => {

@@ -4005,3 +4005,150 @@ html.dark,
     margin-left: auto;
   }
 }
+
+/* Queue modes segmented radio buttons */
+.settings-send-mode-options {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.settings-send-mode-option {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.settings-send-mode-option + .settings-send-mode-option {
+  border-left: 1px solid var(--border);
+}
+
+.settings-send-mode-label {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  transition: background-color 0.12s, color 0.12s;
+  white-space: nowrap;
+}
+
+.settings-send-mode-option:has(input:checked) .settings-send-mode-label {
+  background: var(--bg-selected);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.settings-send-mode-option:has(input:focus-visible) .settings-send-mode-label {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.settings-send-mode-option:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* ModelsConfig bulk select & delete */
+.models-sidebar-select-button {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.models-sidebar-select-button:not(:disabled):hover,
+.models-sidebar-select-button:not(:disabled):focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.models-sidebar-select-button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.models-sidebar-selection-footer {
+  gap: 4px;
+  padding: 4px 6px 4px 16px;
+  flex-wrap: wrap;
+}
+
+.models-sidebar-selection-action {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.models-sidebar-selection-action.is-grow {
+  margin-right: auto;
+}
+
+.models-sidebar-selection-action.is-danger {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--border));
+  color: #f87171;
+}
+
+.models-sidebar-selection-action:not(:disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.models-sidebar-selection-action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.models-sidebar-indented-item.is-model-selected {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+}
+
+.settings-builtin-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+  font-family: var(--font-mono);
+}
+
+.settings-builtin-tools .settings-send-mode-option {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.settings-builtin-tools .settings-send-mode-option + .settings-send-mode-option {
+  border-left: 1px solid var(--border);
+}
+
+.settings-builtin-tools .settings-send-mode-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 10px;
+}
+
+.settings-chat-switch-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

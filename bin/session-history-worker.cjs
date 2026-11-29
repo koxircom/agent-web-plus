@@ -117,9 +117,19 @@ function normalizeToolCalls(msg) {
   return normalizeAssistantToolCalls(msg);
 }
 
+// lib/ansi.ts
+var ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g;
+var TUI_CURSOR_MARKER_RE = /\x1B_pi:c\x07/g;
+function stripAnsi(text) {
+  if (!text.includes("\x1B")) return text;
+  return text.replace(TUI_CURSOR_MARKER_RE, "").replace(ANSI_ESCAPE_RE, "");
+}
+
 // lib/message-display.ts
+var THINKING_PREVIEW_SOURCE_CHARS = 4e3;
 function getThinkingPreview(thinking) {
-  return thinking.trimStart().match(/^[^\r\n]{0,240}/u)?.[0].trimEnd() ?? "";
+  const head = stripAnsi(thinking.trimStart().slice(0, THINKING_PREVIEW_SOURCE_CHARS)).trimStart();
+  return head.match(/^[^\r\n]{0,240}/u)?.[0].trimEnd() ?? "";
 }
 
 // lib/tool-result-images.ts

@@ -38,6 +38,7 @@ import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trus
 import { persistExplicitStartupPreferences } from "./startup-preferences";
 import { notifySessionComplete } from "./web-push";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
+import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { cancelSessionWakeups } from "./lock-handoff-dispatcher";
 import { cancelCollaborationWakeups } from "./collaboration-runtime";
 import { createCollaborationExtension } from "./collaboration-extension";
@@ -77,6 +78,7 @@ import type { McpHost } from "./mcp-host";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
+import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
 import {
   appendClearedSessionToolSelection,
   appendSessionToolSelection,
@@ -170,7 +172,7 @@ type AgentSessionWrapperOptions = {
   onAgentRunComplete?: AgentRunCompleteListener;
   suppressCompletionNotifications?: boolean;
   /** Connects the session's MCP servers before a prompt starts a run, and lets go of them when it closes (lib/mcp-host.ts). */
-  mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose">;
+  mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
 };
 
 export const MCP_WAIT_STOPPED_MESSAGE = "Stopped while MCP servers were connecting; the message was not sent.";
@@ -203,7 +205,7 @@ export function resolveSessionIdleTimeoutMs(
   return DEFAULT_SESSION_IDLE_TIMEOUT_MS;
 }
 
-const SESSION_IDLE_TIMEOUT_MS = resolveSessionIdleTimeoutMs();
+export const SESSION_IDLE_TIMEOUT_MS = resolveSessionIdleTimeoutMs();
 
 const DEFAULT_SESSION_SHUTDOWN_DEADLINE_MS = 5_000;
 
@@ -369,7 +371,7 @@ export class AgentSessionWrapper {
   private readonly chatOnly: boolean;
   private readonly onAgentRunComplete?: AgentRunCompleteListener;
   private readonly suppressCompletionNotifications: boolean;
-  private readonly mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose">;
+  private readonly mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
   private mcpHostDisposed = false;
   // The MCP wait of the prompt being admitted; Stop ends it.
   private mcpPromptWait: { controller: AbortController; done: Promise<void> } | null = null;
@@ -390,6 +392,15 @@ export class AgentSessionWrapper {
   // Set when shutdown() starts. The SDK session stays usable until destroy(),
   // but lookups must treat the wrapper as gone from this point on.
   private closing = false;
+  private readonly createdAt = Date.now();
+  private startedAt: number | null = null;
+  private closingAt: number | null = null;
+  private idleDeadlineAt: number | null = null;
+  private idleLastResetAt: number | null = null;
+  private lastEventType: string | null = null;
+  private lastEventAt: number | null = null;
+  private lastCommandType: string | null = null;
+  private lastCommandAt: number | null = null;
 
   private nextTurnSettings: NextTurnSettings = {};
   private nextTurnUserEntryId: string | null = null;
@@ -500,6 +511,79 @@ export class AgentSessionWrapper {
 
   isRunning(): boolean {
     return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning);
+  }
+
+  isAwaitingInput(): boolean {
+    if (!this.isRunning()) return false;
+    for (const request of this.pendingUiRequests.values()) {
+      if (typeof request.method === "string" && ["select", "confirm", "input", "editor", "custom"].includes(request.method)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  renewIdleTimer(): void {
+    if (!this.isAlive()) return;
+    this.resetIdleTimer();
+  }
+
+  getMcpDebugSnapshot(): DebugMcpHost | null {
+    if (!this.mcpHost || typeof this.mcpHost.debugSnapshot !== "function") return null;
+    return this.mcpHost.debugSnapshot();
+  }
+
+  getDebugSnapshot(): DebugWrapperSnapshot {
+    const inner = this.inner;
+    const idleDeadlineAt = this.idleDeadlineAt;
+    return {
+      sessionId: this.sessionId,
+      state: this.isAlive() ? "alive" : "closing",
+      stale: false,
+      subagent: this.suppressCompletionNotifications,
+      chatOnly: this.chatOnly,
+      createdAt: this.createdAt,
+      startedAt: this.startedAt,
+      closingAt: this.closingAt,
+      extensions: this.extensionBindingError !== null
+        ? "failed"
+        : this.extensionsBound
+          ? "bound"
+          : this.extensionBindingPromise ? "binding" : "none",
+      run: {
+        running: this.isRunning(),
+        streaming: inner.isStreaming === true,
+        promptRunning: this.pendingPromptCount > 0,
+        pendingPrompts: Math.max(0, this.pendingPromptCount - 1),
+        bashRunning: inner.isBashRunning === true,
+        compacting: inner.isCompacting === true,
+        retrying: (inner as unknown as { isRetrying?: boolean }).isRetrying === true,
+        queuedMessages: typeof (inner as { pendingMessageCount?: unknown }).pendingMessageCount === "number"
+          ? (inner as { pendingMessageCount: number }).pendingMessageCount
+          : (typeof inner.getSteeringMessages === "function" ? inner.getSteeringMessages().length : 0)
+            + (typeof inner.getFollowUpMessages === "function" ? inner.getFollowUpMessages().length : 0),
+        waitingForMcp: this.mcpPromptWait !== null,
+        runningTools: this.activeToolEvents.size,
+        mutatingCommands: this.activeMutatingCommands,
+        replacement: this.sessionReplacement,
+      },
+      idle: {
+        timeoutMs: SESSION_IDLE_TIMEOUT_MS,
+        nextCheckAt: idleDeadlineAt,
+        lastResetAt: this.idleLastResetAt,
+        forcedByStop: this.forceShutdownOnIdle && idleDeadlineAt !== null,
+      },
+      awaitingInput: this.isAwaitingInput(),
+      pendingUiRequests: this.pendingUiRequests.size,
+      customUis: this.activeCustomUis.size,
+      eventListeners: this.listeners.size,
+      lastEvent: this.lastEventType !== null && this.lastEventAt !== null
+        ? { type: this.lastEventType, at: this.lastEventAt }
+        : null,
+      lastCommand: this.lastCommandType !== null && this.lastCommandAt !== null
+        ? { type: this.lastCommandType, at: this.lastCommandAt }
+        : null,
+    };
   }
 
   /**
@@ -769,7 +853,10 @@ export class AgentSessionWrapper {
   }
 
   start(): void {
+    this.startedAt ??= Date.now();
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
+      this.lastEventType = typeof event.type === "string" ? event.type : null;
+      this.lastEventAt = Date.now();
       if (event.type === "queue_update") {
         // The SDK publishes additions before inserting the raw object and
         // removals before awaiting message_start extensions. Project after its
@@ -879,7 +966,7 @@ export class AgentSessionWrapper {
       } else if (event.type === "message_end" && (event.message as { role?: string } | undefined)?.role === "user") {
         this.emitUserMessageEnd({ ...event, ...(deliveredRequestId ? { requestId: deliveredRequestId } : {}), queuedMessages: this.clientQueuedMessages() } as AgentEvent, deliveryToConfirm);
       } else {
-        this.emit(event);
+        this.emit(event.type === "message_end" ? this.withTranscriptNotices(event) : event);
       }
       if (event.type === "agent_settled") {
         this.activePiRunSettled = true;
@@ -896,6 +983,27 @@ export class AgentSessionWrapper {
    * top-level tool, and the parent's own update already reports them. A nested
    * end can still arrive after its parent's, and is ignored like the rest.
    */
+  private withTranscriptNotices(event: AgentEvent): AgentEvent {
+    const message = event.message as { role?: unknown } | undefined;
+    if (this.listeners.size === 0 || message?.role !== "assistant") return event;
+    try {
+      const manager = this.inner.sessionManager;
+      const settings = readNoticeSettings(manager.getCwd());
+      if (!settings.cacheMisses && !settings.reasoningDrops) return event;
+      const entries = manager.getEntries() as unknown as SessionEntry[];
+      const notices = shownNotices(collectLiveAssistantNotices(
+        entries,
+        manager.getBranch() as unknown as SessionEntry[],
+        message,
+        withSessionPrices(entries, this.inner.modelRuntime),
+      ), settings);
+      return notices.length > 0 ? { ...event, transcriptNotices: notices } : event;
+    } catch (error) {
+      console.warn("[pi-web] transcript notices failed:", error instanceof Error ? error.message : error);
+      return event;
+    }
+  }
+
   private trackActiveToolEvent(event: AgentEvent): void {
     const toolCallId = event.toolCallId;
     if (typeof toolCallId !== "string" || isNestedToolExecutionEvent(event)) return;
@@ -1174,10 +1282,19 @@ export class AgentSessionWrapper {
 
   private resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (!this._alive) return;
+    if (!this._alive) {
+      this.idleDeadlineAt = null;
+      return;
+    }
     // A resolved timeout of 0 disables idle shutdown entirely.
-    if (SESSION_IDLE_TIMEOUT_MS === 0) return;
+    if (SESSION_IDLE_TIMEOUT_MS === 0) {
+      this.idleDeadlineAt = null;
+      return;
+    }
     if (!this.isRunning()) this.forceShutdownOnIdle = false;
+    const now = Date.now();
+    this.idleLastResetAt = now;
+    this.idleDeadlineAt = now + SESSION_IDLE_TIMEOUT_MS;
     this.idleTimer = setTimeout(() => {
       if (!this.forceShutdownOnIdle && (this.isRunning() || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
@@ -1379,6 +1496,10 @@ export class AgentSessionWrapper {
     const tracksMutation = !allowedDuringReplacement;
     if (tracksMutation) this.activeMutatingCommands += 1;
 
+    if (type !== "get_state") {
+      this.lastCommandType = typeof type === "string" ? type : null;
+      this.lastCommandAt = Date.now();
+    }
     try {
       // Status reconciliation must not postpone forced cleanup after Stop.
       if (type !== "get_state") this.resetIdleTimer();
@@ -2321,6 +2442,7 @@ export class AgentSessionWrapper {
     if (!this._alive) return;
     this.deliveryCommitsSealed = true;
     this._alive = false;
+    this.closingAt ??= Date.now();
     if (this.pendingDeliveryCommits.size) {
       retainSessionOwnerForDeliveryCommits(this.sessionId, this.waitForDeliveryCommits());
     }
@@ -2334,6 +2456,7 @@ export class AgentSessionWrapper {
     // EventSource errors and reconnects instead of staying OPEN on a dead wrapper.
     this.emit({ type: "session_shutdown" });
     if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleDeadlineAt = null;
     if (this.inner.isBashRunning) this.inner.abortBash();
     this.unsubscribe?.();
     for (const pending of this.pendingUiResponses.values()) pending.cancel();
@@ -2407,6 +2530,7 @@ export class AgentSessionWrapper {
     // Closing starts before the first await, so a request that arrives while
     // extensions shut down starts a fresh wrapper instead of prompting this one.
     this.closing = true;
+    this.closingAt ??= Date.now();
 
     this.shutdownPromise = (async () => {
       let extensionsSettled = false;
@@ -3051,12 +3175,72 @@ export class AgentSessionWrapper {
 // Session registry
 // ============================================================================
 
+type SessionLifecycleEntry = DebugSessionLifecycle;
+
 declare global {
   var __piSessions: Map<string, AgentSessionWrapper> | undefined;
   var __piProjectStatusLedger: ProjectStatusLedger | undefined;
   var __piStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
+  var __piStartRegisteredIds: Map<string, string> | undefined;
+  var __piSessionLifecycles: Map<string, SessionLifecycleEntry> | undefined;
   var __piSessionOwnerDeliveryHandoffs: Map<string, Promise<void>> | undefined;
   var __piStartingSessionCwds: Map<string, number> | undefined;
+}
+
+const SESSION_LIFECYCLE_CAP = 500;
+
+function readSessionLifecycles(): Map<string, SessionLifecycleEntry> | undefined {
+  return globalThis.__piSessionLifecycles instanceof Map ? globalThis.__piSessionLifecycles : undefined;
+}
+
+function noteSessionStart(sessionId: string): void {
+  try {
+    if (!(globalThis.__piSessionLifecycles instanceof Map)) globalThis.__piSessionLifecycles = new Map();
+    const map = globalThis.__piSessionLifecycles;
+    const now = Date.now();
+    const existing = map.get(sessionId);
+    if (existing) {
+      map.delete(sessionId);
+      existing.starts += 1;
+      existing.lastStartedAt = now;
+      map.set(sessionId, existing);
+    } else {
+      if (map.size >= SESSION_LIFECYCLE_CAP) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+      }
+      map.set(sessionId, { starts: 1, firstStartedAt: now, lastStartedAt: now, lastClosedAt: null });
+    }
+  } catch {
+    // Lifecycle bookkeeping never fails session startup.
+  }
+}
+
+function noteSessionClose(sessionId: string): void {
+  try {
+    const existing = readSessionLifecycles()?.get(sessionId);
+    if (existing) existing.lastClosedAt = Date.now();
+  } catch {
+    // Lifecycle bookkeeping never fails teardown.
+  }
+}
+
+function recordStartRegisteredId(startKey: string, realSessionId: string): void {
+  try {
+    if (startKey === realSessionId) return;
+    if (!(globalThis.__piStartRegisteredIds instanceof Map)) globalThis.__piStartRegisteredIds = new Map();
+    globalThis.__piStartRegisteredIds.set(startKey, realSessionId);
+  } catch {
+    // Bookkeeping only.
+  }
+}
+
+function forgetStartRegisteredId(startKey: string): void {
+  try {
+    if (globalThis.__piStartRegisteredIds instanceof Map) globalThis.__piStartRegisteredIds.delete(startKey);
+  } catch {
+    // Bookkeeping only.
+  }
 }
 
 function getSessionOwnerDeliveryHandoffs(): Map<string, Promise<void>> {
@@ -3101,6 +3285,7 @@ function registerRpcWrapper(wrapper: AgentSessionWrapper): void {
   // next request registers a replacement under the same id. Finishing later,
   // the closing wrapper must not unregister that replacement.
   wrapper.onDestroy(() => {
+    noteSessionClose(sessionId);
     if (registry.get(sessionId) === wrapper) registry.delete(sessionId);
   });
   // A wrapper registered before a hot reload still unregisters by id alone.
@@ -3109,6 +3294,7 @@ function registerRpcWrapper(wrapper: AgentSessionWrapper): void {
     previous.onDestroy(() => {});
   }
   registry.set(sessionId, wrapper);
+  noteSessionStart(sessionId);
   wrapper.start();
   if (!wrapper.isChatOnly()) wrapper.beginExtensionBinding();
 }
@@ -3212,6 +3398,21 @@ function trackStartingSession(cwd: string): () => void {
     if (remaining > 0) startingCwds.set(key, remaining);
     else startingCwds.delete(key);
   };
+}
+
+/** Applies updated global steeringMode & followUpMode to live sessions. */
+export async function applyQueueModesToLiveSessions(): Promise<void> {
+  await Promise.all(Array.from(getRegistry().values(), async (wrapper) => {
+    if (!wrapper.isAlive()) return;
+    const { settingsManager, agent } = wrapper.inner;
+    try {
+      await settingsManager.reload();
+      agent.steeringMode = settingsManager.getSteeringMode();
+      agent.followUpMode = settingsManager.getFollowUpMode();
+    } catch {
+      // Unreadable settings keep this session's current modes until reload.
+    }
+  }));
 }
 
 export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
@@ -3765,16 +3966,119 @@ export async function startRpcSession(
       ...(builtins?.mcpHost ? { mcpHost: builtins.mcpHost } : {}),
     });
     const realSessionId = inner.sessionId as string;
+    recordStartRegisteredId(sessionId, realSessionId);
     registerRpcWrapper(wrapper);
 
     return { session: wrapper, realSessionId };
   })().finally(() => {
+    forgetStartRegisteredId(sessionId);
     locks.delete(sessionId);
     finishStartingSession();
   });
 
   locks.set(sessionId, starting);
   return starting;
+}
+
+export interface RpcSessionDebugEntry {
+  snapshot: DebugWrapperSnapshot;
+  sessionFile: string | null;
+  readMcp(): DebugMcpHost | null;
+}
+
+type MaybeStaleWrapper = Partial<Pick<AgentSessionWrapper, "isAlive" | "isRunning" | "getDebugSnapshot" | "getMcpDebugSnapshot">>;
+
+function staleWrapperSnapshot(sessionId: string, wrapper: MaybeStaleWrapper): DebugWrapperSnapshot {
+  let alive = false;
+  let running = false;
+  try { alive = typeof wrapper.isAlive === "function" && wrapper.isAlive() === true; } catch { /* closing */ }
+  try { running = typeof wrapper.isRunning === "function" && wrapper.isRunning() === true; } catch { /* idle */ }
+  return {
+    sessionId,
+    state: alive ? "alive" : "closing",
+    stale: true,
+    subagent: false,
+    chatOnly: false,
+    createdAt: null,
+    startedAt: null,
+    closingAt: null,
+    extensions: "none",
+    run: {
+      running,
+      streaming: false,
+      promptRunning: false,
+      pendingPrompts: 0,
+      bashRunning: false,
+      compacting: false,
+      retrying: false,
+      queuedMessages: 0,
+      waitingForMcp: false,
+      runningTools: 0,
+      mutatingCommands: 0,
+      replacement: null,
+    },
+    idle: { timeoutMs: SESSION_IDLE_TIMEOUT_MS, nextCheckAt: null, lastResetAt: null, forcedByStop: false },
+    awaitingInput: false,
+    pendingUiRequests: 0,
+    customUis: 0,
+    eventListeners: 0,
+    lastEvent: null,
+    lastCommand: null,
+  };
+}
+
+export function getRpcSessionDebugSnapshots(): RpcSessionDebugEntry[] {
+  const registry = globalThis.__piSessions;
+  if (!(registry instanceof Map)) return [];
+  const entries: RpcSessionDebugEntry[] = [];
+  for (const [key, session] of registry) {
+    const wrapper = session as MaybeStaleWrapper & { readonly sessionFile?: unknown };
+    let snapshot: DebugWrapperSnapshot;
+    try {
+      snapshot = typeof wrapper.getDebugSnapshot === "function"
+        ? wrapper.getDebugSnapshot()
+        : staleWrapperSnapshot(key, wrapper);
+    } catch {
+      snapshot = staleWrapperSnapshot(key, wrapper);
+    }
+    if (!snapshot.sessionId) snapshot = { ...snapshot, sessionId: key };
+    let sessionFile: string | null = null;
+    try { sessionFile = typeof wrapper.sessionFile === "string" && wrapper.sessionFile ? wrapper.sessionFile : null; } catch { /* ignore */ }
+    entries.push({
+      snapshot,
+      sessionFile,
+      readMcp: () => typeof wrapper.getMcpDebugSnapshot === "function" ? wrapper.getMcpDebugSnapshot() : null,
+    });
+  }
+  return entries;
+}
+
+export function getRpcSessionLifecycle(sessionId: string): DebugSessionLifecycle | null {
+  const lifecycle = readSessionLifecycles()?.get(sessionId);
+  if (!lifecycle || typeof lifecycle.starts !== "number") return null;
+  return {
+    starts: lifecycle.starts,
+    firstStartedAt: lifecycle.firstStartedAt,
+    lastStartedAt: lifecycle.lastStartedAt,
+    lastClosedAt: lifecycle.lastClosedAt ?? null,
+  };
+}
+
+export function getRpcStartingSessionIds(): string[] {
+  const locks = globalThis.__piStartLocks;
+  if (!(locks instanceof Map)) return [];
+  const sessions = globalThis.__piSessions;
+  const registered = globalThis.__piStartRegisteredIds;
+  const ids: string[] = [];
+  for (const key of locks.keys()) {
+    const registeredId = registered instanceof Map ? registered.get(key) : undefined;
+    const id = typeof registeredId === "string" && registeredId ? registeredId : key;
+    const wrapper = sessions instanceof Map ? sessions.get(id) as MaybeStaleWrapper | undefined : undefined;
+    let alive = false;
+    try { alive = typeof wrapper?.isAlive === "function" && wrapper.isAlive() === true; } catch { /* starting */ }
+    if (!alive) ids.push(key);
+  }
+  return ids;
 }
 
 /** Local in-memory metadata only. Never queries authority, resumes tasks or asserts idleness. */

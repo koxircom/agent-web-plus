@@ -42,6 +42,9 @@ import {
 } from "@/lib/thinking-expansion-preference";
 import { setupPushSubscription } from "@/lib/push-client";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
+import { HttpProxyForm } from "./HttpProxyForm";
+import { SETTINGS_BUILTIN_TOOLS } from "@/lib/tool-presets";
+import { NOTICE_SETTING_KEYS, type NoticeSettingKey, type NoticeSettings } from "@/lib/transcript-notices";
 import { SettingsGroup } from "./SettingsGroup";
 import {
   readInitialSettingsLayout,
@@ -252,6 +255,17 @@ const subscribeSettingsPreferences = (listener: () => void) =>
   settingsExtensionRegistry.subscribePreferences(listener);
 const readDashboardPreference = () => isSettingsPluginEnabled("general-settings-dashboard");
 
+type QueueMode = "one-at-a-time" | "all";
+type QueueModes = { steeringMode: QueueMode; followUpMode: QueueMode };
+const QUEUE_MODE_SETTINGS = [
+  ["steeringMode", "settings.steeringMode"],
+  ["followUpMode", "settings.followUpMode"],
+] as const;
+const QUEUE_MODES = [
+  ["one-at-a-time", "settings.queueModeOneAtATime"],
+  ["all", "settings.queueModeAll"],
+] as const;
+
 function GeneralSettings({
   explorerVisible,
   onExplorerVisibilityChange,
@@ -278,12 +292,20 @@ function GeneralSettings({
   const [shellSettings, setShellSettings] = useState<ToolSettingsResponse | null>(null);
   const [shellSaving, setShellSaving] = useState(false);
   const [shellError, setShellError] = useState<string | null>(null);
+  const [builtinToolsSaving, setBuiltinToolsSaving] = useState(false);
+  const [builtinToolsError, setBuiltinToolsError] = useState<string | null>(null);
+  const [notices, setNotices] = useState<NoticeSettings | null>(null);
+  const [noticeSaving, setNoticeSaving] = useState<NoticeSettingKey | null>(null);
+  const [noticesError, setNoticesError] = useState<string | null>(null);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [pushRegistering, setPushRegistering] = useState(false);
   const [pushStatus, setPushStatus] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
   const [webAuthEnabled, setWebAuthEnabled] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [queueModes, setQueueModes] = useState<QueueModes | null>(null);
+  const [queueModesSaving, setQueueModesSaving] = useState(false);
+  const [queueModesError, setQueueModesError] = useState<string | null>(null);
 
   useEffect(() => {
     setThinkingExpanded(isThinkingExpandedByDefault());
@@ -320,6 +342,96 @@ function GeneralSettings({
       });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/queue-modes")
+      .then(async (response) => {
+        const data = await response.json() as QueueModes & { error?: string };
+        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (!cancelled) setQueueModes({ steeringMode: data.steeringMode, followUpMode: data.followUpMode });
+      })
+      .catch((cause) => {
+        if (!cancelled) setQueueModesError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/notices")
+      .then(async (response) => {
+        const data = await response.json() as { notices?: NoticeSettings; error?: string };
+        if (!response.ok || !data.notices) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (!cancelled) setNotices(data.notices);
+      })
+      .catch((cause) => {
+        if (!cancelled) setNoticesError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const toggleNotice = async (key: NoticeSettingKey, shown: boolean) => {
+    setNoticeSaving(key);
+    setNoticesError(null);
+    try {
+      const response = await fetch("/api/notices", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, shown }),
+      });
+      const data = await response.json() as { notices?: NoticeSettings; error?: string };
+      if (!response.ok || !data.notices) throw new Error(data.error ?? `HTTP ${response.status}`);
+      setNotices(data.notices);
+      if (sessionId && !sessionId.startsWith("codex:")) onSessionReloaded();
+    } catch (cause) {
+      setNoticesError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setNoticeSaving(null);
+    }
+  };
+
+  const toggleBuiltinTool = async (name: string, enabled: boolean) => {
+    if (!shellSettings || !Array.isArray(shellSettings.builtinTools)) return;
+    setBuiltinToolsSaving(true);
+    setBuiltinToolsError(null);
+    try {
+      const builtinTools = enabled
+        ? [...shellSettings.builtinTools, name]
+        : shellSettings.builtinTools.filter((tool) => tool !== name);
+      const response = await fetch("/api/tools/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ builtinTools }),
+      });
+      const data = await response.json() as ToolSettingsResponse & { error?: string };
+      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+      setShellSettings(data);
+    } catch (cause) {
+      setBuiltinToolsError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBuiltinToolsSaving(false);
+    }
+  };
+
+  const chooseQueueMode = async (key: keyof QueueModes, mode: QueueMode) => {
+    setQueueModesSaving(true);
+    setQueueModesError(null);
+    try {
+      const response = await fetch("/api/queue-modes", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [key]: mode }),
+      });
+      const data = await response.json() as QueueModes & { error?: string };
+      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+      setQueueModes({ steeringMode: data.steeringMode, followUpMode: data.followUpMode });
+    } catch (cause) {
+      setQueueModesError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setQueueModesSaving(false);
+    }
+  };
 
   const togglePowerShell = async (enabled: boolean) => {
     setShellSaving(true);
@@ -552,6 +664,33 @@ function GeneralSettings({
               />
             </div>
           </div>
+
+          {QUEUE_MODE_SETTINGS.map(([key, heading]) => (
+            <div key={key} className="settings-row" role="radiogroup" aria-label={t(heading)}>
+              <div className="settings-row-info">
+                <span className="settings-row-label">{t(heading)}</span>
+              </div>
+              <div className="settings-row-control">
+                <div className="settings-send-mode-options">
+                  {QUEUE_MODES.map(([mode, label]) => (
+                    <label key={mode} className="settings-send-mode-option">
+                      <input
+                        type="radio"
+                        name={key}
+                        value={mode}
+                        checked={queueModes?.[key] === mode}
+                        disabled={queueModes === null || queueModesSaving}
+                        onChange={() => void chooseQueueMode(key, mode)}
+                        className="sr-only"
+                      />
+                      <span className="settings-send-mode-label">{t(label)}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ))}
+          {queueModesError && <p role="alert" className="settings-general-error">{queueModesError}</p>}
         </div>
       </SettingsGroup>
 
@@ -621,6 +760,68 @@ function GeneralSettings({
               </div>
             </div>
           )}
+        </div>
+      </SettingsGroup>
+
+      {/* 内置工具粒度开关 */}
+      {shellSettings && Array.isArray(shellSettings.builtinTools) && (
+        <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="builtin-tools">
+          <div className="settings-card-header">
+            <h3 className="settings-card-title">{t("settings.builtinTools")}</h3>
+            <p id="settings-builtin-tools-description" className="settings-general-description">{t("settings.builtinToolsDescription")}</p>
+          </div>
+          <div className="settings-card-body">
+            <div className="settings-send-mode-options settings-builtin-tools" role="group" aria-label={t("settings.builtinTools")} aria-describedby="settings-builtin-tools-description">
+              {SETTINGS_BUILTIN_TOOLS.map((name) => (
+                <label key={name} className="settings-send-mode-option">
+                  <input
+                    type="checkbox"
+                    checked={shellSettings.builtinTools.includes(name)}
+                    disabled={builtinToolsSaving}
+                    onChange={(event) => void toggleBuiltinTool(name, event.target.checked)}
+                    className="sr-only"
+                  />
+                  <span className="settings-send-mode-label">{name === "bash" && shellSettings.powerShellEnabled ? "powershell" : name}</span>
+                </label>
+              ))}
+            </div>
+            {builtinToolsError && <p role="alert" className="settings-general-error">{builtinToolsError}</p>}
+          </div>
+        </SettingsGroup>
+      )}
+
+      {/* Pi 1.6.1+ 通知分类分组开关 */}
+      <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="notices">
+        <div className="settings-card-header">
+          <h3 className="settings-card-title">{t("settings.notices")}</h3>
+          <p id="settings-notices-description" className="settings-general-description">{t("settings.noticesDescription")}</p>
+        </div>
+        <div className="settings-card-body">
+          {NOTICE_SETTING_KEYS.map((key) => (
+            <div key={key} className="settings-row is-switch-row">
+              <div className="settings-row-info">
+                <span className="settings-row-label">{t(`settings.notice.${key}`)}</span>
+              </div>
+              <div className="settings-row-control">
+                <ConfigSwitch
+                  checked={notices?.[key] === true}
+                  loading={(notices === null && !noticesError) || noticeSaving === key}
+                  disabled={noticeSaving !== null}
+                  label={t(`settings.notice.${key}`)}
+                  describedBy="settings-notices-description"
+                  onChange={(shown) => void toggleNotice(key, shown)}
+                />
+              </div>
+            </div>
+          ))}
+          {noticesError && <p role="alert" className="settings-general-error">{noticesError}</p>}
+        </div>
+      </SettingsGroup>
+
+      {/* 独立全局 HTTP 网络代理 */}
+      <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="http-proxy">
+        <div className="settings-card-body">
+          <HttpProxyForm label={t("settings.httpProxy")} />
         </div>
       </SettingsGroup>
 

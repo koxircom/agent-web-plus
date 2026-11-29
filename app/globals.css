@@ -565,26 +565,57 @@ html.dark .web-login-error {
 }
 
 .terminal-panel {
+  --terminal-bg: #111318;
+  --terminal-header-bg: #181b21;
+  --terminal-border: #2f3540;
+  --terminal-text: #9ca3af;
+  --terminal-button-border: #343a46;
+  --terminal-button-hover-bg: #242932;
+  --terminal-button-hover-text: #e5e7eb;
+  --terminal-error-bg: #321b1b;
+  --terminal-error-border: #5f2424;
+  --terminal-error-text: #fca5a5;
   display: grid;
   grid-template-rows: 38px auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
-  background: #111318;
+  background: var(--terminal-bg);
+}
+
+.terminal-panel[data-terminal-theme="light"] {
+  --terminal-bg: #fbfbfc;
+  --terminal-header-bg: #f3f4f6;
+  --terminal-border: #d8dee4;
+  --terminal-text: #57606a;
+  --terminal-button-border: #d0d7de;
+  --terminal-button-hover-bg: #eaeef2;
+  --terminal-button-hover-text: #24292f;
+  --terminal-error-bg: #ffebe9;
+  --terminal-error-border: #ff8182;
+  --terminal-error-text: #cf222e;
 }
 
 .terminal-panel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   min-width: 0;
   padding: 0 10px 0 13px;
-  border-bottom: 1px solid #2f3540;
-  background: #181b21;
-  color: #9ca3af;
+  border-bottom: 1px solid var(--terminal-border);
+  background: var(--terminal-header-bg);
+  color: var(--terminal-text);
   font-family: var(--font-mono);
   font-size: 11px;
+}
+
+.terminal-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .terminal-panel-path {
@@ -619,31 +650,31 @@ html.dark .web-login-error {
   height: 27px;
   flex-shrink: 0;
   padding: 0 8px;
-  border: 1px solid #343a46;
+  border: 1px solid var(--terminal-button-border);
   border-radius: 5px;
   background: transparent;
-  color: #9ca3af;
+  color: var(--terminal-text);
   cursor: pointer;
   font: inherit;
 }
 
 .terminal-panel-exit {
   padding: 7px 12px;
-  color: #9ca3af;
+  color: var(--terminal-text);
   font-family: var(--font-mono);
   font-size: 11px;
 }
 
 .terminal-panel-header button:hover {
-  background: #242932;
-  color: #e5e7eb;
+  background: var(--terminal-button-hover-bg);
+  color: var(--terminal-button-hover-text);
 }
 
 .terminal-panel-error {
   padding: 7px 12px;
-  border-bottom: 1px solid #5f2424;
-  background: #321b1b;
-  color: #fca5a5;
+  border-bottom: 1px solid var(--terminal-error-border);
+  background: var(--terminal-error-bg);
+  color: var(--terminal-error-text);
   font-family: var(--font-mono);
   font-size: 11px;
 }
@@ -2681,4 +2712,40 @@ input,
 .pi-native-session-cascade>[data-menu-panel]{position:relative!important;inset:auto!important;transform:none!important;width:100%!important;min-height:0;margin:0;box-sizing:border-box}
 .pi-native-session-cascade>[data-menu-panel=main]{max-height:45dvh!important;overflow:auto;grid-row:1}
 .pi-native-session-cascade>[data-menu-panel=tags]{max-height:100%!important;overflow:auto;grid-row:2}
+}
+
+/* Right-panel tab bar horizontal scroll + drag-reorder aesthetics */
+.tabbar-scroll {
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.tabbar-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Display math copy button */
+.markdown-math-display {
+  position: relative;
+  margin: 0.6em 0;
+}
+.markdown-math-display .katex-display {
+  margin: 0;
+}
+.markdown-math-copy {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.markdown-math-display:hover .markdown-math-copy,
+.markdown-math-display:focus-within .markdown-math-copy {
+  opacity: 1;
+}
+
+/* Line-number link highlight in FileViewer */
+.file-source-line.is-link-target {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }

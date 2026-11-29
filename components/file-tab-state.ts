@@ -1,3 +1,4 @@
+import type { FileLineRange } from "@/lib/file-links";
 import type { FileViewerState } from "@/lib/file-viewer-state";
 import type { Tab } from "./TabBar";
 
@@ -6,11 +7,21 @@ interface OpenFileTabInput {
   filePath: string;
   modeHint?: "diff";
   page?: number;
+  lines?: FileLineRange;
   sourceSessionId?: string | null;
   executionEngine?: "pi" | "codex";
   connectionId?: string | null;
   cwd?: string;
   tabId: string;
+}
+
+function lineLinkViewerState(previous?: FileViewerState): FileViewerState {
+  return {
+    displayMode: "source",
+    wrapLines: previous?.wrapLines,
+    scrollTop: 0,
+    scrollLeft: 0,
+  };
 }
 
 export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
@@ -26,9 +37,10 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
       cwd: input.cwd,
       initialDisplayMode: input.modeHint,
       page: input.page,
-      viewerState: input.modeHint ? {
+      lines: input.lines,
+      viewerState: input.lines ? lineLinkViewerState() : input.modeHint ? {
         displayMode: input.modeHint,
-        wrapLines: false,
+        wrapLines: undefined,
         scrollTop: 0,
         scrollLeft: 0,
       } : undefined,
@@ -46,7 +58,7 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
   );
   const sourceUnchanged = !sourceChanged && !engineChanged && !connectionChanged;
   const pageChanged = existing.page !== input.page;
-  if (sourceUnchanged && !input.modeHint && !pageChanged && !cwdChanged) return tabs;
+  if (sourceUnchanged && !input.modeHint && !pageChanged && !cwdChanged && !input.lines) return tabs;
 
   return tabs.map((tab) => {
     if (tab.id !== input.tabId) return tab;
@@ -76,10 +88,15 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
       next.initialDisplayMode = input.modeHint;
       next.viewerState = {
         displayMode: input.modeHint,
-        wrapLines: tab.viewerState?.wrapLines ?? false,
+        wrapLines: tab.viewerState?.wrapLines,
         scrollTop: 0,
         scrollLeft: 0,
       };
+      bumpRevision = true;
+    }
+    if (input.lines) {
+      next.lines = input.lines;
+      next.viewerState = lineLinkViewerState(tab.viewerState);
       bumpRevision = true;
     }
     if (bumpRevision) next.viewerRevision = (tab.viewerRevision ?? 0) + 1;
@@ -97,6 +114,8 @@ export function saveFileViewerState(
   if (index === -1 || (tabs[index].viewerRevision ?? 0) !== viewerRevision) return tabs;
 
   const next = [...tabs];
-  next[index] = { ...next[index], viewerState };
+  const tab: Tab = { ...next[index], viewerState };
+  delete tab.lines;
+  next[index] = tab;
   return next;
 }

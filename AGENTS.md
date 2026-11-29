@@ -29,6 +29,14 @@ Lint: `npm run lint`
 
 ---
 
+## 工程质量、三端 UI 对齐与版本递增红线
+
+- **同组按钮严格对齐**：新增或修改任何页面操作区时，同组并列按钮必须保持一致的高度、内边距、字号与圆角，采用统一的 Flex/Grid 基线对齐与间距；不得出现高低错位、换行挤压或相邻重叠。
+- **三端视口必检**：凡涉及前端组件、样式或响应式交互改动，均须通过真实浏览器在手机（`375x812`）、平板（`768x1024`）与桌面（`1440x900`）三种视口宽度下实测（可运行 `e2e/responsive-alignment.mjs`），确认零横向溢出（`scrollWidth <= innerWidth`）、零按钮错位与零文字重叠。
+- **版本递增同步门禁**：每次可交付迭代必须同步更新用户可见版本号（`package.json`、`enhancements/modules/manifest.json`、`CHANGELOG.md` 首个版本条目以及 `docs/releases/v<version>.md`），并通过 `npm run check:version`、`npm run typecheck` 及受影响模块的定向单测与 `npm run build` 门禁。
+
+---
+
 ## Pi / Codex 共享前端约定
 
 - Pi Agent 与 Codex 统一使用同一套原生前端组件和样式；布局、间距、菜单、队列、手势等公共交互必须同改同生效，不得按引擎复制界面或叠加单独的 CSS/DOM 补丁。

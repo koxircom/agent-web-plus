@@ -22,6 +22,8 @@ import { jsonResponse } from "@/lib/json-response";
 import { negotiateSessionSync, type SessionSyncScope } from "@/lib/session-sync-server";
 import { getSessionHistoryPool, HistoryAbortedError } from "@/lib/session-history-pool";
 import { buildSessionDetailSnapshot, type SessionDetailSnapshot } from "@/lib/session-detail-snapshot";
+import { attachTranscriptNotices, hasAnyNoticeSetting, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
+import type { SessionEntry } from "@/lib/types";
 import {
   GUARD_VERSION,
   ensureSessionWriteGuardInstalled,
@@ -260,11 +262,25 @@ async function handleGet(
         }
       }
 
+      const noticeCwd = header?.cwd ?? liveRpc?.inner.sessionManager.getCwd() ?? "";
+      const noticeEntries = noticeCwd && hasAnyNoticeSetting(noticeCwd)
+        ? (liveRpc
+            ? (liveRpc.inner.sessionManager.getEntries() as unknown as SessionEntry[])
+            : (actualFilePath ? (openSessionManager(actualFilePath).getEntries() as unknown as SessionEntry[]) : undefined))
+        : undefined;
+      const contextWithNotices = noticeEntries
+        ? attachTranscriptNotices(context, readSessionTranscriptNotices({
+            entries: noticeEntries,
+            cwd: noticeCwd,
+            leafId,
+            models: liveRpc?.inner.modelRuntime,
+          }))
+        : context;
       return {
         sessionId: id,
         observedPromptEntryIds: Object.fromEntries(Object.entries(getObservedPromptEntryIds(id)).filter(([, entryId]) =>
-          context.entryIds.some((id, index) => id === entryId && context.messages[index]?.role === "user"))),
-        promptEntryIds: Object.fromEntries(Object.entries(getPromptEntryIds(id)).filter(([, entryId]) => context.entryIds.includes(entryId))),
+          contextWithNotices.entryIds.some((id, index) => id === entryId && contextWithNotices.messages[index]?.role === "user"))),
+        promptEntryIds: Object.fromEntries(Object.entries(getPromptEntryIds(id)).filter(([, entryId]) => contextWithNotices.entryIds.includes(entryId))),
         filePath: actualFilePath,
         info,
         leafId,
@@ -272,7 +288,7 @@ async function handleGet(
         usageDeleteGuard: GUARD_VERSION,
         ...(summaryTree ? { treeFormat: "summary" as const } : {}),
         snapshotRevision,
-        context,
+        context: contextWithNotices,
         stats,
         totalActiveMs,
         ...(toolNames !== undefined ? { toolNames } : {}),

@@ -1,8 +1,10 @@
 "use client";
 
-import { createContext, lazy, Suspense, useContext, useMemo, type ComponentProps, type MouseEvent } from "react";
+import { createContext, lazy, Suspense, useContext, useMemo, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
-import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
+import { useI18n } from "@/hooks/useI18n";
+import { copyText } from "@/lib/clipboard";
+import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLinkTarget } from "@/lib/file-links";
 import { getFileApiUrl } from "@/lib/file-paths";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
 import { isCompleteSvgCode } from "@/lib/svg-code-preview";
@@ -24,7 +26,7 @@ interface MarkdownBodyProps {
   className?: string;
   isStreaming?: boolean;
   cwd?: string;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   localPathActions?: boolean;
   sessionId?: string | null;
 }
@@ -62,6 +64,25 @@ function MarkdownImage({
     <ImagePreview src={imageSrc} alt={alt ?? ""} className="markdown-image">
       {image}
     </ImagePreview>
+  );
+}
+
+function MathDisplay({ source, children }: { source: string; children: ReactNode }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void copyText(source).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }, () => {});
+  };
+  return (
+    <div className="markdown-math-display">
+      {children}
+      <button type="button" onClick={copy} className="markdown-code-action markdown-math-copy">
+        {copied ? t("i18n.copied") : t("i18n.copy")}
+      </button>
+    </div>
   );
 }
 
@@ -123,16 +144,16 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
       // `node` is react-markdown metadata, not a DOM attribute.
       const linkNode = localPathActions && props.node?.children?.some((child) => child.type === "element") ? props.node : null;
       delete props.node;
-      const filePath = onOpenFile ? resolveLocalFileHref(href, cwd) : null;
+      const fileLink = onOpenFile ? resolveLocalFileLink(href, cwd) : null;
       const openFile = onOpenFile;
-      const inApp = Boolean(filePath && openFile);
+      const inApp = Boolean(fileLink && openFile);
       const safeHref = !openFile && href && /^file:/i.test(href) ? "" : href;
       const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-        if (!filePath || !openFile || !shouldOpenLocalFileInApp(event)) return;
+        if (!fileLink || !openFile || !shouldOpenLocalFileInApp(event)) return;
         const target = event.currentTarget.getAttribute("target");
         if (target && target !== "_self") return;
         event.preventDefault();
-        openFile(filePath, parsePdfPageFragment(href) ?? undefined);
+        openFile(fileLink.path, fileLink.target);
       };
 
       return (
@@ -144,6 +165,11 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
     },
     img(props) {
       return <MarkdownImage cwd={cwd} sessionId={sessionId} {...props} />;
+    },
+    div({ node, children, ...props }) {
+      const source = node?.properties?.dataMathSource;
+      if (typeof source === "string") return <MathDisplay source={source}>{children}</MathDisplay>;
+      return <div {...props}>{children}</div>;
     },
     table({ children }) {
       return (

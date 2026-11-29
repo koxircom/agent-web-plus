@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { registerFileWatch } from "@/lib/file-watch-registry";
+import { pageStreamLabel, registerPageStream } from "@/lib/page-stream-registry";
 import fs from "fs";
 import path from "path";
 import {
@@ -617,9 +619,13 @@ export async function GET(
 
       const stream = new ReadableStream({
         start(controller) {
+          const releaseWatch = registerFileWatch();
+          const releasePage = registerPageStream(pageStreamLabel("file-watch", request));
           const cleanup = () => {
             if (closed) return;
             closed = true;
+            releaseWatch();
+            releasePage();
             if (pollTimer) {
               clearInterval(pollTimer);
               pollTimer = null;
