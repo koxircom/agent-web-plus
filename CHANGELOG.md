@@ -3,6 +3,11 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.14.2] - 2026-12-01
+
+### 修复与加固
+- **模型配置保存锁短暂竞争自适应重试（`app/api/models-config/route.ts`、`lib/models-config-authority.test.mjs`）**：为 `PUT /api/models-config` 增加仅针对 `LOCK_BUSY` 的有界异步退避重试（`20ms` 间隔、上限 `600ms`），在不放宽底层同步读写严格 `fail-closed` 契约的前提下，消除多请求或后台水印同步与状态锁短暂重叠触发的偶发 HTTP `503`。持续持锁或损坏锁仍保持保守 `503 + Retry-After: 1`。
+
 ## [1.14.1] - 2026-12-01
 
 ### 新增与修复
