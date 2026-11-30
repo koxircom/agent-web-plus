@@ -245,6 +245,7 @@ export function extractSessionSnapshotEvents(
     type: "connected",
     sessionId,
     isStreaming: session.isStreaming,
+    isRunning,
     taskTiming,
     taskTimingObservedAt: Date.now(),
     pendingExtensionUiIds: bufferedEvents

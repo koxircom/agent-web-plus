@@ -252,7 +252,7 @@ textarea.chat-input-textarea[data-pi-inline-suggestion]::placeholder {
   box-sizing: border-box;
   font: inherit;
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.4;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 999px;
@@ -430,6 +430,12 @@ textarea.chat-input-textarea[data-pi-inline-suggestion]::placeholder {
   border-radius: 999px;
   box-shadow: none;
   font-size: 12px;
+  line-height: 1.45;
+}
+.chat-composer-card .chat-composer-model-controls .model-selector > button > span,
+.chat-composer-card .chat-composer-model-controls .thinking-selector > button > span {
+  line-height: 1.45;
+  padding-block: 1px;
 }
 .chat-composer-card .chat-composer-model-controls button:hover,
 .chat-composer-card .chat-composer-model-controls button[aria-expanded="true"] {
@@ -526,6 +532,37 @@ textarea.chat-input-textarea[data-pi-inline-suggestion]::placeholder {
   line-height: 16px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   white-space: nowrap;
+}
+.chat-composer-card button.chat-composer-send.chat-composer-send--continue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  gap: 3px;
+  height: 24px;
+  width: auto;
+  min-width: 56px;
+  max-width: 84px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+.chat-composer-card button.chat-composer-send.chat-composer-send--continue > svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  display: block;
+}
+.chat-composer-card button.chat-composer-send.chat-composer-send--continue .chat-composer-send-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: auto;
+  line-height: 1;
+  margin: 0;
+  padding: 0;
 }
 
 .chat-composer-card button.chat-composer-send:focus-visible {
@@ -915,4 +952,9 @@ button[data-pi-native-stop-owner="true"][aria-busy="true"] {
   opacity: 0.72;
   filter: brightness(0.92);
   cursor: wait;
+}
+
+[data-pi-native-agent-status],
+[data-pi-native-message-column] > div[aria-hidden="true"]:last-child {
+  overflow-anchor: none;
 }

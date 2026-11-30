@@ -11,15 +11,22 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import hmac
 import json
+import math
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,6 +36,12 @@ DEFAULT_INSTANCE_ID = "synology:30141"
 DEFAULT_INSTANCE_LABEL = "群晖30141"
 PROTOCOL_VERSION = "odoo-addon-lan-v1"
 FRAME_LIMIT_BYTES = 1024 * 1024  # 1 MiB
+DEFAULT_LEASE_TTL_SEC = 900
+DEFAULT_HANDOFF_TTL_SEC = 600
+MIN_LEASE_TTL_SEC = 5
+MAX_LEASE_TTL_SEC = 14400
+DEFAULT_HTTP_HOST = "127.0.0.1"
+DEFAULT_HTTP_PORT = 19325
 DEFAULT_RESUME_TASK = "继续原会话中因Odoo插件锁等待暂停的原任务；先核对最新源码、原待办和授权边界，不新增发布、外发或权限操作。"
 
 
@@ -102,14 +115,65 @@ def load_lan_config(config_path: Optional[str] = None) -> Optional[Dict[str, Any
     if role not in ("authority", "client"):
         raise ValueError(f"Malformed Odoo LAN configuration: invalid role '{role}'")
 
-    if not data.get("authorityScript") or not isinstance(
-        data.get("authorityScript"), str
-    ):
+    transport = data.get("transport")
+    if transport is not None and transport not in ("ssh", "http", "shared-dir"):
         raise ValueError(
-            "Malformed Odoo LAN configuration: authorityScript string is required"
+            f"Malformed Odoo LAN configuration: invalid transport '{transport}'"
         )
 
-    if role == "client":
+    if transport != "http":
+        if not data.get("authorityScript") or not isinstance(
+            data.get("authorityScript"), str
+        ):
+            raise ValueError(
+                "Malformed Odoo LAN configuration: authorityScript string is required"
+            )
+    elif "authorityScript" in data and data["authorityScript"] is not None and not isinstance(data["authorityScript"], str):
+        raise ValueError(
+            "Malformed Odoo LAN configuration: authorityScript must be a string"
+        )
+
+    if transport == "http":
+        http_cfg = data.get("http")
+        if not isinstance(http_cfg, dict):
+            raise ValueError(
+                "Malformed Odoo LAN configuration: http transport requires 'http' object"
+            )
+        http_url = http_cfg.get("url")
+        if not isinstance(http_url, str) or not http_url.strip():
+            raise ValueError(
+                "Malformed Odoo LAN configuration: http.url non-empty string is required"
+            )
+        parsed_url = urllib.parse.urlparse(http_url.strip())
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            raise ValueError(
+                "Malformed Odoo LAN configuration: http.url must be a valid http:// or https:// URL"
+            )
+        if "token" in http_cfg and http_cfg["token"] is not None and (
+            not isinstance(http_cfg["token"], str) or not http_cfg["token"].strip()
+        ):
+            raise ValueError(
+                "Malformed Odoo LAN configuration: http.token must be a non-empty string"
+            )
+        if "tokenFile" in http_cfg and http_cfg["tokenFile"] is not None and (
+            not isinstance(http_cfg["tokenFile"], str) or not http_cfg["tokenFile"].strip()
+        ):
+            raise ValueError(
+                "Malformed Odoo LAN configuration: http.tokenFile must be a non-empty string"
+            )
+        if "pollIntervalMs" in http_cfg and http_cfg["pollIntervalMs"] is not None:
+            poll_ms = http_cfg["pollIntervalMs"]
+            if isinstance(poll_ms, bool) or not isinstance(poll_ms, (int, float)) or not math.isfinite(poll_ms) or poll_ms <= 0:
+                raise ValueError(
+                    "Malformed Odoo LAN configuration: http.pollIntervalMs must be a positive number"
+                )
+    elif transport == "shared-dir":
+        shared_root = data.get("sharedStateRoot")
+        if not isinstance(shared_root, str) or not shared_root.strip() or not os.path.isabs(shared_root.strip()):
+            raise ValueError(
+                "Malformed Odoo LAN configuration: shared-dir transport requires an absolute sharedStateRoot path"
+            )
+    elif role == "client":
         ssh = data.get("ssh")
         if (
             not isinstance(ssh, dict)
@@ -215,8 +279,60 @@ def resolve_host(cli_host: Optional[str] = None) -> str:
     return socket.gethostname()
 
 
+def _now_dt() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
 def _now_iso() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return _now_dt().isoformat()
+
+
+def _parse_iso_dt(value: Any) -> Optional[datetime.datetime]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(raw)
+    except Exception:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def _normalize_ttl_sec(
+    ttl_sec: Any = None,
+    lease_ttl_ms: Any = None,
+    default_ttl: int = DEFAULT_LEASE_TTL_SEC,
+) -> int:
+    if ttl_sec is not None:
+        if isinstance(ttl_sec, bool) or not isinstance(ttl_sec, (int, float)) or not math.isfinite(float(ttl_sec)) or float(ttl_sec) <= 0:
+            raise ValueError("ttl_sec must be a positive number")
+        val = int(math.ceil(float(ttl_sec)))
+        return max(MIN_LEASE_TTL_SEC, min(MAX_LEASE_TTL_SEC, val))
+    if lease_ttl_ms is not None:
+        if isinstance(lease_ttl_ms, bool) or not isinstance(lease_ttl_ms, (int, float)) or not math.isfinite(float(lease_ttl_ms)) or float(lease_ttl_ms) <= 0:
+            raise ValueError("leaseTtlMs must be a positive number")
+        val = int(math.ceil(float(lease_ttl_ms) / 1000.0))
+        return max(MIN_LEASE_TTL_SEC, min(MAX_LEASE_TTL_SEC, val))
+    return default_ttl
+
+
+def _is_record_expired(
+    record: Optional[Dict[str, Any]], now: Optional[datetime.datetime] = None
+) -> bool:
+    if not isinstance(record, dict):
+        return False
+    exp_raw = record.get("expires_at")
+    if not exp_raw:
+        return False
+    exp_dt = _parse_iso_dt(exp_raw)
+    if exp_dt is None:
+        return False
+    now_dt = now or _now_dt()
+    return now_dt >= exp_dt
 
 
 class AddonLockManager:
@@ -276,6 +392,7 @@ class AddonLockManager:
         self._current_mutation_marker = mark_dirty
 
         try:
+            self._last_reaped_count = self._reap_expired_locked()
             yield mark_dirty
             if mutated and dirty_marker.exists():
                 try:
@@ -480,6 +597,110 @@ class AddonLockManager:
         except Exception:
             pass
 
+    def _promote_next_waiter_locked(
+        self,
+        valid_res: str,
+        lock_dir: Path,
+        queue: List[Dict[str, Any]],
+        now: Optional[datetime.datetime] = None,
+    ) -> Dict[str, Any]:
+        next_item = queue.pop(0)
+        for i, q in enumerate(queue):
+            q["sequence"] = i + 1
+        self._write_queue(lock_dir, queue)
+
+        now_dt = now or _now_dt()
+        now_iso = now_dt.isoformat()
+        handoff_expires_iso = (
+            now_dt + datetime.timedelta(seconds=DEFAULT_HANDOFF_TTL_SEC)
+        ).isoformat()
+
+        new_handoff_id = f"h-{uuid.uuid4().hex[:12]}"
+        new_token = f"t-{uuid.uuid4().hex[:16]}"
+        new_generation = self._next_generation()
+        handoff_data: Dict[str, Any] = {
+            "resource": valid_res,
+            "handoff_id": new_handoff_id,
+            "token": new_token,
+            "generation": new_generation,
+            "session_id": next_item["session_id"],
+            "title": next_item.get("title", ""),
+            "host": next_item.get("host", ""),
+            "owner_pid": next_item.get("owner_pid", 0),
+            "instance_id": next_item.get("instance_id", DEFAULT_INSTANCE_ID),
+            "instance_label": next_item.get(
+                "instance_label", DEFAULT_INSTANCE_LABEL
+            ),
+            "resume_task": next_item.get("resume_task", ""),
+            "source_root": next_item.get("source_root", "/workspace/odoo"),
+            "created_at": now_iso,
+            "expires_at": handoff_expires_iso,
+            "auto_release_on_idle": bool(next_item.get("auto_release_on_idle", True)),
+        }
+        if next_item.get("ttl_sec") is not None:
+            handoff_data["ttl_sec"] = next_item["ttl_sec"]
+        self._write_handoff(lock_dir, handoff_data)
+        return handoff_data
+
+    def _reap_expired_locked(self) -> int:
+        """Reap expired held/handoff leases inside an active transaction and promote queued waiters."""
+        if not self.state_root.is_dir():
+            return 0
+        now_dt = _now_dt()
+        reaped = 0
+        for item in sorted(self.state_root.iterdir()):
+            if (
+                not item.is_dir()
+                or not item.name.endswith(".lock")
+                or item.name == ".txn.lock"
+            ):
+                continue
+            res_name = item.name[:-5]
+            valid_meta, meta = self._read_metadata(item)
+            valid_h, handoff = self._read_handoff(item)
+            try:
+                queue = self._read_queue(item)
+            except Exception:
+                # Fail-closed: never discard or mutate a corrupt queue
+                continue
+
+            if valid_meta and meta and _is_record_expired(meta, now_dt):
+                meta_file = self._metadata_path(item)
+                if meta_file.exists():
+                    self._mark_mutated()
+                    meta_file.unlink()
+                if queue:
+                    self._promote_next_waiter_locked(res_name, item, queue, now=now_dt)
+                else:
+                    self._clean_lock_dir(item)
+                reaped += 1
+            elif not valid_meta and valid_h and handoff and _is_record_expired(handoff, now_dt):
+                h_file = self._handoff_path(item)
+                if h_file.exists():
+                    self._mark_mutated()
+                    h_file.unlink()
+                if queue:
+                    self._promote_next_waiter_locked(res_name, item, queue, now=now_dt)
+                else:
+                    self._clean_lock_dir(item)
+                reaped += 1
+
+        if reaped > 0:
+            self._bump_revision()
+        return reaped
+
+    def reap_expired(self) -> int:
+        if not self.state_root.is_dir():
+            return 0
+        has_locks = any(
+            p.is_dir() and p.name.endswith(".lock") and p.name != ".txn.lock"
+            for p in self.state_root.iterdir()
+        )
+        if not has_locks:
+            return 0
+        with self._transaction():
+            return getattr(self, "_last_reaped_count", 0)
+
     def _check_hold_and_wait(
         self, requesting_res: str, session_id: str, instance_id: str
     ) -> None:
@@ -520,6 +741,9 @@ class AddonLockManager:
         instance_label: Optional[str] = None,
         resume_task: Optional[str] = None,
         reason: Optional[str] = None,
+        ttl_sec: Optional[int] = None,
+        lease_ttl_ms: Optional[int] = None,
+        auto_release_on_idle: bool = True,
     ) -> Tuple[str, str, Dict[str, Any]]:
         """Acquire lock atomically. Returns (status, message, data). status: 'acquired' | 'queued'."""
         valid_res = validate_resource_name(resource)
@@ -528,6 +752,9 @@ class AddonLockManager:
 
         inst_id = instance_id or self.instance_id
         inst_lbl = instance_label or self.instance_label
+        has_explicit_ttl = ttl_sec is not None or lease_ttl_ms is not None
+        resolved_ttl = _normalize_ttl_sec(ttl_sec, lease_ttl_ms, DEFAULT_LEASE_TTL_SEC)
+        auto_rel_flag = bool(auto_release_on_idle)
 
         with self._transaction():
             lock_dir = self._lock_dir(valid_res)
@@ -543,7 +770,24 @@ class AddonLockManager:
                 m_sid = meta.get("session_id")
                 m_iid = meta.get("instance_id") or DEFAULT_INSTANCE_ID
                 if m_sid == session_id and m_iid == inst_id:
-                    # 同 session 同 instance 幂等获取
+                    # 同 session 同 instance 幂等获取：同时续期心跳与租约
+                    now_dt = _now_dt()
+                    now_iso = now_dt.isoformat()
+                    effective_ttl = (
+                        resolved_ttl
+                        if has_explicit_ttl
+                        else _normalize_ttl_sec(meta.get("ttl_sec"), None, DEFAULT_LEASE_TTL_SEC)
+                    )
+                    if not meta.get("acquired_at"):
+                        meta["acquired_at"] = meta.get("created") or now_iso
+                    meta["last_heartbeat_at"] = now_iso
+                    meta["expires_at"] = (
+                        now_dt + datetime.timedelta(seconds=effective_ttl)
+                    ).isoformat()
+                    meta["ttl_sec"] = effective_ttl
+                    meta["auto_release_on_idle"] = auto_rel_flag if has_explicit_ttl or "auto_release_on_idle" not in meta else bool(auto_release_on_idle)
+                    self._write_metadata(lock_dir, meta)
+                    self._bump_revision()
                     return (
                         "acquired",
                         "Lock already acquired by current session (idempotent)",
@@ -582,6 +826,8 @@ class AddonLockManager:
                     "reason": str(reason or ""),
                     "source_root": str(source_root or "/workspace/odoo"),
                     "enqueued_at": _now_iso(),
+                    "auto_release_on_idle": auto_rel_flag,
+                    **({"ttl_sec": resolved_ttl} if has_explicit_ttl else {}),
                 }
                 queue.append(q_entry)
                 self._write_queue(lock_dir, queue)
@@ -632,6 +878,8 @@ class AddonLockManager:
                     "reason": str(reason or ""),
                     "source_root": str(source_root or "/workspace/odoo"),
                     "enqueued_at": _now_iso(),
+                    "auto_release_on_idle": auto_rel_flag,
+                    **({"ttl_sec": resolved_ttl} if has_explicit_ttl else {}),
                 }
                 queue.append(q_entry)
                 self._write_queue(lock_dir, queue)
@@ -663,13 +911,23 @@ class AddonLockManager:
                 resolved_pid = resolve_owner_pid(owner_pid)
                 resolved_host = resolve_host(host)
 
+                now_dt = _now_dt()
+                now_iso = now_dt.isoformat()
+                expires_iso = (
+                    now_dt + datetime.timedelta(seconds=resolved_ttl)
+                ).isoformat()
                 meta_data = {
                     "resource": valid_res,
                     "session_id": session_id,
                     "title": resolved_title,
                     "host": resolved_host,
                     "owner_pid": resolved_pid,
-                    "created": _now_iso(),
+                    "created": now_iso,
+                    "acquired_at": now_iso,
+                    "last_heartbeat_at": now_iso,
+                    "expires_at": expires_iso,
+                    "ttl_sec": resolved_ttl,
+                    "auto_release_on_idle": auto_rel_flag,
                     "source_root": str(source_root or "/workspace/odoo"),
                     "instance_id": inst_id,
                     "instance_label": inst_lbl,
@@ -786,32 +1044,7 @@ class AddonLockManager:
                 )
 
             if queue:
-                next_item = queue.pop(0)
-                for i, q in enumerate(queue):
-                    q["sequence"] = i + 1
-                self._write_queue(lock_dir, queue)
-
-                new_handoff_id = f"h-{uuid.uuid4().hex[:12]}"
-                new_token = f"t-{uuid.uuid4().hex[:16]}"
-                new_generation = self._next_generation()
-                handoff_data = {
-                    "resource": valid_res,
-                    "handoff_id": new_handoff_id,
-                    "token": new_token,
-                    "generation": new_generation,
-                    "session_id": next_item["session_id"],
-                    "title": next_item.get("title", ""),
-                    "host": next_item.get("host", ""),
-                    "owner_pid": next_item.get("owner_pid", 0),
-                    "instance_id": next_item.get("instance_id", DEFAULT_INSTANCE_ID),
-                    "instance_label": next_item.get(
-                        "instance_label", DEFAULT_INSTANCE_LABEL
-                    ),
-                    "resume_task": next_item.get("resume_task", ""),
-                    "source_root": next_item.get("source_root", "/workspace/odoo"),
-                    "created_at": _now_iso(),
-                }
-                self._write_handoff(lock_dir, handoff_data)
+                handoff_data = self._promote_next_waiter_locked(valid_res, lock_dir, queue)
 
                 # 删除旧 metadata.json
                 meta_file = self._metadata_path(lock_dir)
@@ -822,7 +1055,7 @@ class AddonLockManager:
                 self._bump_revision()
                 return (
                     True,
-                    f"Lock released and handoff scheduled for session '{next_item['session_id']}'",
+                    f"Lock released and handoff scheduled for session '{handoff_data['session_id']}'",
                     handoff_data,
                 )
             else:
@@ -899,13 +1132,21 @@ class AddonLockManager:
                 )
 
             # 转换为 held 状态
+            now_dt = _now_dt()
+            now_iso = now_dt.isoformat()
+            resolved_ttl = _normalize_ttl_sec(handoff.get("ttl_sec"), None, DEFAULT_LEASE_TTL_SEC)
             meta = {
                 "resource": valid_res,
                 "session_id": handoff["session_id"],
                 "title": handoff.get("title", ""),
                 "host": handoff.get("host", ""),
                 "owner_pid": handoff.get("owner_pid", 0),
-                "created": _now_iso(),
+                "created": now_iso,
+                "acquired_at": now_iso,
+                "last_heartbeat_at": now_iso,
+                "expires_at": (now_dt + datetime.timedelta(seconds=resolved_ttl)).isoformat(),
+                "ttl_sec": resolved_ttl,
+                "auto_release_on_idle": bool(handoff.get("auto_release_on_idle", True)),
                 "source_root": handoff.get("source_root", "/workspace/odoo"),
                 "instance_id": handoff["instance_id"],
                 "instance_label": handoff.get("instance_label", ""),
@@ -990,40 +1231,11 @@ class AddonLockManager:
                         h_file.unlink()
 
                     if queue:
-                        next_item = queue.pop(0)
-                        for i, q in enumerate(queue):
-                            q["sequence"] = i + 1
-                        self._write_queue(lock_dir, queue)
-
-                        new_handoff_id = f"h-{uuid.uuid4().hex[:12]}"
-                        new_token = f"t-{uuid.uuid4().hex[:16]}"
-                        new_generation = self._next_generation()
-                        next_handoff = {
-                            "resource": valid_res,
-                            "handoff_id": new_handoff_id,
-                            "token": new_token,
-                            "generation": new_generation,
-                            "session_id": next_item["session_id"],
-                            "title": next_item.get("title", ""),
-                            "host": next_item.get("host", ""),
-                            "owner_pid": next_item.get("owner_pid", 0),
-                            "instance_id": next_item.get(
-                                "instance_id", DEFAULT_INSTANCE_ID
-                            ),
-                            "instance_label": next_item.get(
-                                "instance_label", DEFAULT_INSTANCE_LABEL
-                            ),
-                            "resume_task": next_item.get("resume_task", ""),
-                            "source_root": next_item.get(
-                                "source_root", "/workspace/odoo"
-                            ),
-                            "created_at": _now_iso(),
-                        }
-                        self._write_handoff(lock_dir, next_handoff)
+                        next_handoff = self._promote_next_waiter_locked(valid_res, lock_dir, queue)
                         self._bump_revision()
                         return (
                             True,
-                            f"Cancelled handoff and scheduled next waiter '{next_item['session_id']}'",
+                            f"Cancelled handoff and scheduled next waiter '{next_handoff['session_id']}'",
                             next_handoff,
                         )
                     else:
@@ -1041,6 +1253,211 @@ class AddonLockManager:
                 )
 
             return False, "No matching queue or handoff found to cancel", None
+
+    def renew(
+        self,
+        resource: str,
+        session_id: str,
+        instance_id: Optional[str] = None,
+        token: Optional[str] = None,
+        generation: Optional[int] = None,
+        ttl_sec: Optional[int] = None,
+        lease_ttl_ms: Optional[int] = None,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Renew lease heartbeat and expiration for an actively held lock."""
+        valid_res = validate_resource_name(resource)
+        if not session_id or not str(session_id).strip():
+            raise ValueError("session_id is required to renew lock")
+
+        inst_id = instance_id or self.instance_id
+        has_explicit_ttl = ttl_sec is not None or lease_ttl_ms is not None
+        explicit_ttl = _normalize_ttl_sec(ttl_sec, lease_ttl_ms, DEFAULT_LEASE_TTL_SEC) if has_explicit_ttl else None
+
+        with self._transaction():
+            lock_dir = self._lock_dir(valid_res)
+            if not lock_dir.exists():
+                return False, "Refused: lock does not exist or has expired", None
+
+            valid_meta, meta = self._read_metadata(lock_dir)
+            if not valid_meta or not meta:
+                return False, "Refused: resource is not in held state", None
+
+            meta_sid = meta.get("session_id")
+            meta_iid = meta.get("instance_id") or DEFAULT_INSTANCE_ID
+            if inst_id != meta_iid:
+                return (
+                    False,
+                    f"Refused: lock belongs to instance '{meta_iid}', not '{inst_id}'",
+                    None,
+                )
+            if session_id != meta_sid:
+                return (
+                    False,
+                    f"Refused: lock is held by session '{meta_sid}'",
+                    None,
+                )
+
+            if token is not None:
+                tok_str = str(token).strip()
+                if not tok_str or tok_str != str(meta.get("token", "")).strip():
+                    return False, "Refused: token mismatch", None
+
+            if generation is not None:
+                try:
+                    gen_int = int(generation)
+                except (ValueError, TypeError):
+                    return False, "Refused: invalid generation format", None
+                if gen_int != int(meta.get("generation", 0)):
+                    return (
+                        False,
+                        f"Refused: generation mismatch (expected {meta.get('generation')}, got {gen_int})",
+                        None,
+                    )
+
+            now_dt = _now_dt()
+            now_iso = now_dt.isoformat()
+            effective_ttl = (
+                explicit_ttl
+                if explicit_ttl is not None
+                else _normalize_ttl_sec(meta.get("ttl_sec"), None, DEFAULT_LEASE_TTL_SEC)
+            )
+            if not meta.get("acquired_at"):
+                meta["acquired_at"] = meta.get("created") or now_iso
+            meta["last_heartbeat_at"] = now_iso
+            meta["expires_at"] = (
+                now_dt + datetime.timedelta(seconds=effective_ttl)
+            ).isoformat()
+            meta["ttl_sec"] = effective_ttl
+            if "auto_release_on_idle" not in meta:
+                meta["auto_release_on_idle"] = True
+
+            self._write_metadata(lock_dir, meta)
+            self._bump_revision()
+            return True, "Lock lease renewed", meta
+
+    def release_by_session(
+        self,
+        session_id: str,
+        instance_id: Optional[str] = None,
+        resource: Optional[str] = None,
+        only_if_auto_release: bool = False,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """Release held locks owned by (session_id, instance_id), optionally filtering by auto_release_on_idle."""
+        if not session_id or not str(session_id).strip():
+            raise ValueError("session_id is required for release_by_session")
+
+        target_res = validate_resource_name(resource) if resource else None
+        inst_id = instance_id or self.instance_id
+
+        with self._transaction():
+            released: List[str] = []
+            skipped: List[str] = []
+            handoffs: List[Dict[str, Any]] = []
+
+            if self.state_root.is_dir():
+                for item in sorted(self.state_root.iterdir()):
+                    if (
+                        not item.is_dir()
+                        or not item.name.endswith(".lock")
+                        or item.name == ".txn.lock"
+                    ):
+                        continue
+                    res_name = item.name[:-5]
+                    if target_res and res_name != target_res:
+                        continue
+                    valid_meta, meta = self._read_metadata(item)
+                    if not valid_meta or not meta:
+                        continue
+                    meta_sid = meta.get("session_id")
+                    meta_iid = meta.get("instance_id") or DEFAULT_INSTANCE_ID
+                    if meta_sid != session_id or meta_iid != inst_id:
+                        continue
+
+                    auto_rel = bool(meta.get("auto_release_on_idle", True))
+                    if only_if_auto_release and not auto_rel:
+                        skipped.append(res_name)
+                        continue
+
+                    try:
+                        queue = self._read_queue(item)
+                    except Exception:
+                        skipped.append(res_name)
+                        continue
+
+                    if queue:
+                        handoff_data = self._promote_next_waiter_locked(res_name, item, queue)
+                        meta_file = self._metadata_path(item)
+                        if meta_file.exists():
+                            self._mark_mutated()
+                            meta_file.unlink()
+                        handoffs.append(handoff_data)
+                    else:
+                        self._clean_lock_dir(item)
+
+                    released.append(res_name)
+
+            if released:
+                self._bump_revision()
+
+            return (
+                True,
+                f"Released {len(released)} lock(s) for session '{session_id}'",
+                {"released": released, "skipped": skipped, "handoffs": handoffs},
+            )
+
+    def force_release(
+        self,
+        resource: str,
+        actor: Optional[Dict[str, Any]] = None,
+        reason: Optional[str] = None,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Admin force release of a resource: clears held/handoff, bumps generation+revision, promotes next waiter."""
+        valid_res = validate_resource_name(resource)
+        audit_parts: List[str] = []
+        if reason and str(reason).strip():
+            audit_parts.append(str(reason).strip()[:500])
+        if isinstance(actor, dict):
+            a_name = actor.get("sessionName") or actor.get("sessionId")
+            if a_name and str(a_name).strip():
+                audit_parts.append(f"actor={str(a_name).strip()[:120]}")
+        audit_note = "; ".join(audit_parts) if audit_parts else "admin force release"
+
+        with self._transaction():
+            lock_dir = self._lock_dir(valid_res)
+            if not lock_dir.exists():
+                return True, f"Resource '{valid_res}' is already free ({audit_note})", None
+
+            try:
+                queue = self._read_queue(lock_dir)
+            except Exception as e:
+                return (
+                    False,
+                    f"Refused: lock queue is corrupt ({e}), fail-closed to prevent queue loss",
+                    None,
+                )
+
+            meta_file = self._metadata_path(lock_dir)
+            h_file = self._handoff_path(lock_dir)
+            if meta_file.exists():
+                self._mark_mutated()
+                meta_file.unlink()
+            if h_file.exists():
+                self._mark_mutated()
+                h_file.unlink()
+
+            if queue:
+                handoff_data = self._promote_next_waiter_locked(valid_res, lock_dir, queue)
+                self._bump_revision()
+                return (
+                    True,
+                    f"Force-released '{valid_res}' ({audit_note}) and scheduled handoff for '{handoff_data['session_id']}'",
+                    handoff_data,
+                )
+            else:
+                self._next_generation()
+                self._clean_lock_dir(lock_dir)
+                self._bump_revision()
+                return True, f"Force-released '{valid_res}' ({audit_note})", None
 
     def get_snapshot(self) -> Dict[str, Any]:
         """Produce full OdooLanSnapshot matching OdooLanSnapshot TypeScript interface under transaction protection."""
@@ -1090,7 +1507,7 @@ class AddonLockManager:
                             )
 
                         if valid_meta and meta:
-                            owner_dto = {
+                            owner_dto: Dict[str, Any] = {
                                 "sessionId": meta.get("session_id", ""),
                                 "sessionName": meta.get("title", ""),
                                 "ownerPid": meta.get("owner_pid", 0),
@@ -1107,6 +1524,14 @@ class AddonLockManager:
                                     or not meta.get("token")
                                 ),
                             }
+                            if meta.get("acquired_at") or meta.get("created"):
+                                owner_dto["acquiredAt"] = meta.get("acquired_at") or meta.get("created")
+                            if meta.get("expires_at"):
+                                owner_dto["expiresAt"] = meta.get("expires_at")
+                            if meta.get("last_heartbeat_at"):
+                                owner_dto["lastHeartbeatAt"] = meta.get("last_heartbeat_at")
+                            if "auto_release_on_idle" in meta:
+                                owner_dto["autoReleaseOnIdle"] = bool(meta.get("auto_release_on_idle"))
                             resources.append(
                                 {
                                     "resource": res_name,
@@ -1116,7 +1541,7 @@ class AddonLockManager:
                                 }
                             )
                         elif valid_h and handoff:
-                            handoff_dto = {
+                            handoff_dto: Dict[str, Any] = {
                                 "sessionId": handoff.get("session_id", ""),
                                 "sessionName": handoff.get("title", ""),
                                 "ownerPid": handoff.get("owner_pid", 0),
@@ -1133,6 +1558,10 @@ class AddonLockManager:
                                 "resumeTask": handoff.get("resume_task", ""),
                                 "createdAt": handoff.get("created_at", ""),
                             }
+                            if handoff.get("expires_at"):
+                                handoff_dto["expiresAt"] = handoff.get("expires_at")
+                            if "auto_release_on_idle" in handoff:
+                                handoff_dto["autoReleaseOnIdle"] = bool(handoff.get("auto_release_on_idle"))
                             resources.append(
                                 {
                                     "resource": res_name,
@@ -1175,6 +1604,12 @@ class AddonLockManager:
         self, resource: Optional[str] = None, current_session: Optional[str] = None
     ) -> Dict[str, Any]:
         """Check status of a single resource or all active locks (legacy CLI view)."""
+        with self._transaction():
+            return self._status_locked(resource=resource, current_session=current_session)
+
+    def _status_locked(
+        self, resource: Optional[str] = None, current_session: Optional[str] = None
+    ) -> Dict[str, Any]:
         if resource:
             valid_res = validate_resource_name(resource)
             lock_dir = self._lock_dir(valid_res)
@@ -1273,6 +1708,245 @@ class AddonLockManager:
         }
 
 
+def _sanitize_instance_override(value: Any, fallback: str) -> str:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned and len(cleaned) <= 128 and "\n" not in cleaned and "\r" not in cleaned:
+            return cleaned
+    return fallback
+
+
+def _dispatch_rpc_command(
+    manager: AddonLockManager,
+    cmd: Dict[str, Any],
+    allow_client_instance: bool = False,
+    header_instance_id: Optional[str] = None,
+    header_instance_label: Optional[str] = None,
+) -> Tuple[bool, Any, Optional[str]]:
+    """Shared RPC command dispatcher for stdio `serve` and HTTP `serve-http`.
+
+    Returns:
+        (ok, result_or_None, error_or_None)
+    """
+    action = cmd.get("action")
+    actor = cmd.get("actor") or {}
+    if not isinstance(actor, dict):
+        return False, None, "actor must be an object"
+
+    if allow_client_instance:
+        raw_iid = cmd.get("instanceId") or actor.get("instanceId") or header_instance_id
+        raw_lbl = cmd.get("instanceLabel") or actor.get("instanceLabel") or header_instance_label
+        inst_id = _sanitize_instance_override(raw_iid, manager.instance_id)
+        inst_lbl = _sanitize_instance_override(raw_lbl, manager.instance_label)
+    else:
+        inst_id = manager.instance_id
+        inst_lbl = manager.instance_label
+
+    sid = actor.get("sessionId")
+    sname = actor.get("sessionName")
+    pid = actor.get("ownerPid")
+    sroot = actor.get("sourceRoot")
+
+    if action == "status":
+        snap = manager.get_snapshot()
+        return True, snap, None
+    elif action == "acquire":
+        res = cmd.get("resource")
+        if not res:
+            raise ValueError("resource is required for acquire")
+        if not sid:
+            raise ValueError("actor.sessionId is required for acquire")
+        auto_rel_raw = cmd.get("autoReleaseOnIdle")
+        if auto_rel_raw is not None and not isinstance(auto_rel_raw, bool):
+            raise ValueError("autoReleaseOnIdle must be boolean")
+        auto_rel = True if auto_rel_raw is None else auto_rel_raw
+        ttl_sec = cmd.get("leaseTtlSec") if cmd.get("leaseTtlSec") is not None else cmd.get("ttlSec")
+        lease_ttl_ms = cmd.get("leaseTtlMs")
+
+        status_val, msg_val, data_val = manager.acquire(
+            resource=res,
+            session_id=sid,
+            title=sname,
+            owner_pid=pid,
+            source_root=sroot,
+            instance_id=inst_id,
+            instance_label=inst_lbl,
+            resume_task=cmd.get("resumeTask") or DEFAULT_RESUME_TASK,
+            reason=cmd.get("reason"),
+            ttl_sec=ttl_sec,
+            lease_ttl_ms=lease_ttl_ms,
+            auto_release_on_idle=auto_rel,
+        )
+        snap = manager.get_snapshot()
+        result_payload: Dict[str, Any] = {
+            "status": status_val,
+            "resource": res,
+            "snapshot": snap,
+        }
+        if status_val == "acquired":
+            result_payload["token"] = data_val.get("token")
+            result_payload["generation"] = data_val.get("generation")
+            result_payload["legacy"] = data_val.get("legacy", False)
+            if data_val.get("expires_at"):
+                result_payload["expiresAt"] = data_val.get("expires_at")
+            if data_val.get("last_heartbeat_at"):
+                result_payload["lastHeartbeatAt"] = data_val.get("last_heartbeat_at")
+        elif status_val == "queued":
+            result_payload["queueId"] = data_val.get("queue_id")
+            result_payload["position"] = data_val.get("sequence")
+        return True, result_payload, None
+    elif action == "release":
+        res = cmd.get("resource")
+        if not res:
+            raise ValueError("resource is required for release")
+        if not sid:
+            raise ValueError("actor.sessionId is required for release")
+        ok, msg_val, h_data = manager.release(
+            resource=res,
+            session_id=sid,
+            instance_id=inst_id,
+            token=cmd.get("token"),
+            generation=cmd.get("generation"),
+        )
+        if not ok:
+            return False, None, msg_val
+        snap = manager.get_snapshot()
+        return True, {
+            "status": "released",
+            "resource": res,
+            "snapshot": snap,
+        }, None
+    elif action == "ack":
+        res = cmd.get("resource")
+        if not res:
+            raise ValueError("resource is required for ack")
+        if not sid:
+            raise ValueError("actor.sessionId is required for ack")
+        hid = cmd.get("handoffId")
+        tok = cmd.get("token")
+        gen = cmd.get("generation")
+        ok, msg_val, m_data = manager.ack(
+            resource=res,
+            session_id=sid,
+            instance_id=inst_id,
+            handoff_id=hid,
+            token=tok,
+            generation=gen,
+        )
+        if not ok:
+            return False, None, msg_val
+        snap = manager.get_snapshot()
+        return True, {
+            "status": "acknowledged",
+            "resource": res,
+            "token": m_data.get("token") if m_data else tok,
+            "generation": m_data.get("generation") if m_data else gen,
+            "snapshot": snap,
+        }, None
+    elif action == "cancel":
+        res = cmd.get("resource")
+        if not res:
+            raise ValueError("resource is required for cancel")
+        if not sid:
+            raise ValueError("actor.sessionId is required for cancel")
+        qid = cmd.get("queueId")
+        hid = cmd.get("handoffId")
+        ok, msg_val, c_data = manager.cancel(
+            resource=res,
+            session_id=sid,
+            instance_id=inst_id,
+            queue_id=qid,
+            handoff_id=hid,
+        )
+        if not ok:
+            return False, None, msg_val
+        snap = manager.get_snapshot()
+        return True, {
+            "status": "cancelled",
+            "resource": res,
+            "queueId": qid or (c_data.get("queue_id") if c_data else None),
+            "snapshot": snap,
+        }, None
+    elif action == "renew":
+        res = cmd.get("resource")
+        if not res:
+            raise ValueError("resource is required for renew")
+        if not sid:
+            raise ValueError("actor.sessionId is required for renew")
+        ttl_sec = cmd.get("leaseTtlSec") if cmd.get("leaseTtlSec") is not None else cmd.get("ttlSec")
+        lease_ttl_ms = cmd.get("leaseTtlMs")
+        ok, msg_val, m_data = manager.renew(
+            resource=res,
+            session_id=sid,
+            instance_id=inst_id,
+            token=cmd.get("token"),
+            generation=cmd.get("generation"),
+            ttl_sec=ttl_sec,
+            lease_ttl_ms=lease_ttl_ms,
+        )
+        if not ok:
+            return False, None, msg_val
+        snap = manager.get_snapshot()
+        return True, {
+            "status": "renewed",
+            "resource": res,
+            "token": m_data.get("token") if m_data else cmd.get("token"),
+            "generation": m_data.get("generation") if m_data else cmd.get("generation"),
+            "expiresAt": m_data.get("expires_at") if m_data else None,
+            "lastHeartbeatAt": m_data.get("last_heartbeat_at") if m_data else None,
+            "snapshot": snap,
+        }, None
+    elif action == "release_by_session":
+        if not sid:
+            raise ValueError("actor.sessionId is required for release_by_session")
+        only_if_auto = cmd.get("onlyIfAutoRelease")
+        if only_if_auto is not None and not isinstance(only_if_auto, bool):
+            raise ValueError("onlyIfAutoRelease must be boolean")
+        ok, msg_val, info = manager.release_by_session(
+            session_id=sid,
+            instance_id=inst_id,
+            resource=cmd.get("resource"),
+            only_if_auto_release=bool(only_if_auto) if only_if_auto is not None else False,
+        )
+        if not ok:
+            return False, None, msg_val
+        snap = manager.get_snapshot()
+        return True, {
+            "status": "released",
+            "resource": cmd.get("resource"),
+            "released": info.get("released", []),
+            "snapshot": snap,
+        }, None
+    elif action == "force_release":
+        res = cmd.get("resource")
+        if not res:
+            raise ValueError("resource is required for force_release")
+        ok, msg_val, _h_data = manager.force_release(
+            resource=res,
+            actor=actor if actor else None,
+            reason=cmd.get("reason"),
+        )
+        if not ok:
+            return False, None, msg_val
+        snap = manager.get_snapshot()
+        return True, {
+            "status": "released",
+            "resource": res,
+            "forced": True,
+            "snapshot": snap,
+        }, None
+    elif action == "reap_expired":
+        reaped_count = manager.reap_expired()
+        snap = manager.get_snapshot()
+        return True, {
+            "status": "reaped",
+            "reaped": reaped_count,
+            "snapshot": snap,
+        }, None
+    else:
+        return False, None, f"Unknown action: '{action}'"
+
+
 def run_serve(manager: AddonLockManager) -> None:
     """Run persistent JSON-lines stdio server."""
     out_lock = threading.Lock()
@@ -1296,9 +1970,13 @@ def run_serve(manager: AddonLockManager) -> None:
 
     def monitor_thread() -> None:
         nonlocal last_rev
+        ticks = 0
         while not stop_event.is_set():
             time.sleep(0.15)
+            ticks += 1
             try:
+                if ticks % 4 == 0:
+                    manager.reap_expired()
                 curr_rev = manager._get_revision()
                 if curr_rev != last_rev:
                     last_rev = curr_rev
@@ -1335,165 +2013,226 @@ def run_serve(manager: AddonLockManager) -> None:
 
             req_id = msg.get("id")
             cmd = msg.get("command") or {}
-            action = cmd.get("action")
-
-            actor = cmd.get("actor") or {}
-            # Trusted startup instance overrides incoming payload
-            inst_id = manager.instance_id
-            inst_lbl = manager.instance_label
-
-            sid = actor.get("sessionId")
-            sname = actor.get("sessionName")
-            pid = actor.get("ownerPid")
-            sroot = actor.get("sourceRoot")
+            if not isinstance(cmd, dict):
+                send_line({"id": req_id, "ok": False, "error": "Invalid command object"})
+                continue
 
             try:
-                if action == "status":
-                    snap = manager.get_snapshot()
-                    send_line({"id": req_id, "ok": True, "result": snap})
-                elif action == "acquire":
-                    res = cmd.get("resource")
-                    if not res:
-                        raise ValueError("resource is required for acquire")
-                    if not sid:
-                        raise ValueError("actor.sessionId is required for acquire")
-                    status_val, msg_val, data_val = manager.acquire(
-                        resource=res,
-                        session_id=sid,
-                        title=sname,
-                        owner_pid=pid,
-                        source_root=sroot,
-                        instance_id=inst_id,
-                        instance_label=inst_lbl,
-                        resume_task=cmd.get("resumeTask") or DEFAULT_RESUME_TASK,
-                        reason=cmd.get("reason"),
-                    )
-                    snap = manager.get_snapshot()
+                ok, result_payload, err_msg = _dispatch_rpc_command(
+                    manager, cmd, allow_client_instance=False
+                )
+                if ok:
                     last_rev = manager._get_revision()
-                    result_payload: Dict[str, Any] = {
-                        "status": status_val,
-                        "resource": res,
-                        "snapshot": snap,
-                    }
-                    if status_val == "acquired":
-                        result_payload["token"] = data_val.get("token")
-                        result_payload["generation"] = data_val.get("generation")
-                        result_payload["legacy"] = data_val.get("legacy", False)
-                    elif status_val == "queued":
-                        result_payload["queueId"] = data_val.get("queue_id")
-                        result_payload["position"] = data_val.get("sequence")
                     send_line({"id": req_id, "ok": True, "result": result_payload})
-                elif action == "release":
-                    res = cmd.get("resource")
-                    if not res:
-                        raise ValueError("resource is required for release")
-                    if not sid:
-                        raise ValueError("actor.sessionId is required for release")
-                    ok, msg_val, h_data = manager.release(
-                        resource=res,
-                        session_id=sid,
-                        instance_id=inst_id,
-                        token=cmd.get("token"),
-                        generation=cmd.get("generation"),
-                    )
-                    if not ok:
-                        send_line({"id": req_id, "ok": False, "error": msg_val})
-                    else:
-                        snap = manager.get_snapshot()
-                        last_rev = manager._get_revision()
-                        send_line(
-                            {
-                                "id": req_id,
-                                "ok": True,
-                                "result": {
-                                    "status": "released",
-                                    "resource": res,
-                                    "snapshot": snap,
-                                },
-                            }
-                        )
-                elif action == "ack":
-                    res = cmd.get("resource")
-                    if not res:
-                        raise ValueError("resource is required for ack")
-                    if not sid:
-                        raise ValueError("actor.sessionId is required for ack")
-                    hid = cmd.get("handoffId")
-                    tok = cmd.get("token")
-                    gen = cmd.get("generation")
-                    ok, msg_val, m_data = manager.ack(
-                        resource=res,
-                        session_id=sid,
-                        instance_id=inst_id,
-                        handoff_id=hid,
-                        token=tok,
-                        generation=gen,
-                    )
-                    if not ok:
-                        send_line({"id": req_id, "ok": False, "error": msg_val})
-                    else:
-                        snap = manager.get_snapshot()
-                        last_rev = manager._get_revision()
-                        send_line(
-                            {
-                                "id": req_id,
-                                "ok": True,
-                                "result": {
-                                    "status": "acknowledged",
-                                    "resource": res,
-                                    "token": m_data.get("token") if m_data else tok,
-                                    "generation": m_data.get("generation")
-                                    if m_data
-                                    else gen,
-                                    "snapshot": snap,
-                                },
-                            }
-                        )
-                elif action == "cancel":
-                    res = cmd.get("resource")
-                    if not res:
-                        raise ValueError("resource is required for cancel")
-                    if not sid:
-                        raise ValueError("actor.sessionId is required for cancel")
-                    qid = cmd.get("queueId")
-                    hid = cmd.get("handoffId")
-                    ok, msg_val, c_data = manager.cancel(
-                        resource=res,
-                        session_id=sid,
-                        instance_id=inst_id,
-                        queue_id=qid,
-                        handoff_id=hid,
-                    )
-                    if not ok:
-                        send_line({"id": req_id, "ok": False, "error": msg_val})
-                    else:
-                        snap = manager.get_snapshot()
-                        last_rev = manager._get_revision()
-                        send_line(
-                            {
-                                "id": req_id,
-                                "ok": True,
-                                "result": {
-                                    "status": "cancelled",
-                                    "resource": res,
-                                    "queueId": qid
-                                    or (c_data.get("queue_id") if c_data else None),
-                                    "snapshot": snap,
-                                },
-                            }
-                        )
                 else:
-                    send_line(
-                        {
-                            "id": req_id,
-                            "ok": False,
-                            "error": f"Unknown action: '{action}'",
-                        }
-                    )
+                    send_line({"id": req_id, "ok": False, "error": err_msg})
             except Exception as e:
                 send_line({"id": req_id, "ok": False, "error": str(e)})
     finally:
         stop_event.set()
+
+
+def _resolve_http_server_token(
+    token: Optional[str] = None, token_file: Optional[str] = None
+) -> Optional[str]:
+    if token is not None and str(token).strip():
+        return str(token).strip()
+    if token_file is not None and str(token_file).strip():
+        tf = Path(str(token_file).strip()).resolve()
+        if not tf.is_file():
+            raise ValueError(f"HTTP auth token file does not exist: '{tf}'")
+        val = tf.read_text(encoding="utf-8").strip()
+        if not val:
+            raise ValueError(f"HTTP auth token file is empty: '{tf}'")
+        return val
+    return None
+
+
+def run_serve_http(
+    manager: AddonLockManager,
+    host: str = DEFAULT_HTTP_HOST,
+    port: int = DEFAULT_HTTP_PORT,
+    auth_token: Optional[str] = None,
+) -> None:
+    """Run stdlib HTTP authority server (no third-party dependencies)."""
+    stop_event = threading.Event()
+
+    class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    class AuthorityHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            # Suppress noisy default stderr access logs per request
+            return
+
+        def _send_json(self, status_code: int, payload: Any) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _check_auth(self) -> bool:
+            if not auth_token:
+                return True
+            auth_hdr = self.headers.get("Authorization") or ""
+            if not auth_hdr.startswith("Bearer "):
+                self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                return False
+            provided = auth_hdr[7:].strip()
+            if not provided or not hmac.compare_digest(
+                provided.encode("utf-8"), auth_token.encode("utf-8")
+            ):
+                self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                return False
+            return True
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/health":
+                self._send_json(
+                    200,
+                    {"ok": True, "protocol": PROTOCOL_VERSION},
+                )
+                return
+
+            if parsed.path == "/snapshot":
+                if not self._check_auth():
+                    return
+                try:
+                    snap = manager.get_snapshot()
+                    self._send_json(200, snap)
+                except Exception as e:
+                    self._send_json(500, {"ok": False, "error": str(e)})
+                return
+
+            self._send_json(404, {"ok": False, "error": "Not found"})
+
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/command":
+                self._send_json(404, {"ok": False, "error": "Not found"})
+                return
+
+            if not self._check_auth():
+                return
+
+            cl_hdr = self.headers.get("Content-Length")
+            if cl_hdr is None:
+                self._send_json(411, {"ok": False, "error": "Content-Length is required"})
+                return
+            try:
+                content_len = int(cl_hdr)
+            except (ValueError, TypeError):
+                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+                return
+            if content_len < 0:
+                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+                return
+            if content_len > FRAME_LIMIT_BYTES:
+                self._send_json(
+                    413, {"ok": False, "error": "Incoming frame exceeds 1MiB limit"}
+                )
+                return
+
+            raw_body = self.rfile.read(content_len)
+            if len(raw_body) > FRAME_LIMIT_BYTES:
+                self._send_json(
+                    413, {"ok": False, "error": "Incoming frame exceeds 1MiB limit"}
+                )
+                return
+
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": f"Invalid JSON body: {e}"})
+                return
+
+            if not isinstance(body, dict):
+                self._send_json(400, {"ok": False, "error": "Request body must be a JSON object"})
+                return
+
+            cmd = body if "action" in body else body.get("command")
+            if not isinstance(cmd, dict) or not cmd.get("action"):
+                self._send_json(400, {"ok": False, "error": "Command action is required"})
+                return
+
+            hdr_iid = self.headers.get("X-Odoo-Instance-Id")
+            hdr_lbl = self.headers.get("X-Odoo-Instance-Label")
+
+            try:
+                ok, result_payload, err_msg = _dispatch_rpc_command(
+                    manager,
+                    cmd,
+                    allow_client_instance=True,
+                    header_instance_id=hdr_iid,
+                    header_instance_label=hdr_lbl,
+                )
+                if ok:
+                    self._send_json(200, {"ok": True, "result": result_payload})
+                else:
+                    self._send_json(400, {"ok": False, "error": err_msg})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
+
+    server = ReusableThreadingHTTPServer((host, port), AuthorityHandler)
+    actual_host, actual_port = server.server_address[:2]
+
+    def reaper_loop() -> None:
+        while not stop_event.is_set():
+            time.sleep(0.5)
+            try:
+                manager.reap_expired()
+            except Exception:
+                pass
+
+    reaper = threading.Thread(target=reaper_loop, daemon=True)
+    reaper.start()
+
+    def _request_shutdown(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    prev_sigint = None
+    prev_sigterm = None
+    if threading.current_thread() is threading.main_thread():
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGINT, _request_shutdown)
+        signal.signal(signal.SIGTERM, _request_shutdown)
+
+    print(
+        json.dumps(
+            {
+                "event": "listening",
+                "host": actual_host,
+                "port": actual_port,
+                "stateRoot": str(manager.state_root),
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+
+    try:
+        server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        server.server_close()
+        if threading.current_thread() is threading.main_thread():
+            if prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1550,6 +2289,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_acquire.add_argument("--source-root", help="Odoo addon source root directory")
     p_acquire.add_argument("--resume-task", help="Resume task description on handoff")
     p_acquire.add_argument("--reason", help="Acquire or queue reason")
+    p_acquire.add_argument("--ttl-sec", type=int, default=None, help="Lease TTL in seconds (5..14400)")
+    p_acquire.add_argument(
+        "--no-auto-release-on-idle",
+        dest="auto_release_on_idle",
+        action="store_false",
+        default=True,
+        help="Disable automatic idle release after agent turn settles",
+    )
     p_acquire.add_argument("--json", action="store_true", help="Output in JSON format")
 
     # release
@@ -1594,6 +2341,64 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Override state root",
     )
+
+    # renew
+    p_renew = subparsers.add_parser("renew", help="Renew an active held lock lease")
+    p_renew.add_argument("resource", help="Resource or addon name")
+    p_renew.add_argument("--token", help="Lock token (optional)")
+    p_renew.add_argument("--generation", type=int, help="Lock generation (optional)")
+    p_renew.add_argument("--ttl-sec", type=int, default=None, help="New lease TTL in seconds (5..14400)")
+    p_renew.add_argument("--json", action="store_true", help="Output in JSON format")
+
+    # release-by-session
+    p_rel_sess = subparsers.add_parser(
+        "release-by-session",
+        aliases=["release_by_session"],
+        help="Release held locks owned by current session",
+    )
+    p_rel_sess.add_argument("resource", nargs="?", default=None, help="Optional specific resource")
+    p_rel_sess.add_argument(
+        "--only-if-auto-release",
+        action="store_true",
+        default=False,
+        help="Only release locks with autoReleaseOnIdle=true",
+    )
+    p_rel_sess.add_argument("--json", action="store_true", help="Output in JSON format")
+
+    # force-release
+    p_force = subparsers.add_parser(
+        "force-release",
+        aliases=["force_release"],
+        help="Admin force-release a resource and promote next queued waiter",
+    )
+    p_force.add_argument("resource", help="Resource or addon name")
+    p_force.add_argument("--reason", help="Audit reason for force release")
+    p_force.add_argument("--json", action="store_true", help="Output in JSON format")
+
+    # serve-http
+    p_serve_http = subparsers.add_parser("serve-http", help="Run stdlib HTTP authority server")
+    p_serve_http.add_argument("--host", default=DEFAULT_HTTP_HOST, help="Bind host (default 127.0.0.1)")
+    p_serve_http.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT, help="Bind port (default 19325, 0=ephemeral)")
+    p_serve_http.add_argument(
+        "--instance-id",
+        dest="instance_id",
+        default=argparse.SUPPRESS,
+        help="Override instance id",
+    )
+    p_serve_http.add_argument(
+        "--instance-label",
+        dest="instance_label",
+        default=argparse.SUPPRESS,
+        help="Override instance label",
+    )
+    p_serve_http.add_argument(
+        "--state-root",
+        dest="state_root",
+        default=argparse.SUPPRESS,
+        help="Override state root",
+    )
+    p_serve_http.add_argument("--token", default=None, help="Bearer auth token")
+    p_serve_http.add_argument("--token-file", default=None, help="File containing Bearer auth token")
 
     return parser
 
@@ -1926,6 +2731,169 @@ def run_client_cli_via_ssh(
     return 0
 
 
+def _build_cli_command_payload(
+    lan_config: Dict[str, Any], command: str, args: Any, session_id: Optional[str]
+) -> Dict[str, Any]:
+    norm_cmd = command.replace("-", "_")
+    cmd_payload: Dict[str, Any] = {
+        "action": norm_cmd,
+        "instanceId": lan_config.get("instanceId", DEFAULT_INSTANCE_ID),
+        "instanceLabel": lan_config.get("instanceLabel", DEFAULT_INSTANCE_LABEL),
+    }
+    if norm_cmd == "status":
+        if getattr(args, "resource", None):
+            cmd_payload["resource"] = args.resource
+    elif norm_cmd == "acquire":
+        cmd_payload["resource"] = args.resource
+        cmd_payload["actor"] = {
+            "sessionId": session_id,
+            "sessionName": resolve_session_title(session_id, getattr(args, "title", None)),
+            "ownerPid": resolve_owner_pid(getattr(args, "pid", None)),
+            "sourceRoot": getattr(args, "source_root", None) or "/workspace/odoo",
+        }
+        if getattr(args, "resume_task", None):
+            cmd_payload["resumeTask"] = args.resume_task
+        if getattr(args, "reason", None):
+            cmd_payload["reason"] = args.reason
+        if getattr(args, "ttl_sec", None) is not None:
+            cmd_payload["leaseTtlSec"] = args.ttl_sec
+        cmd_payload["autoReleaseOnIdle"] = bool(getattr(args, "auto_release_on_idle", True))
+    elif norm_cmd == "release":
+        cmd_payload["resource"] = args.resource
+        cmd_payload["actor"] = {"sessionId": session_id}
+        if getattr(args, "token", None):
+            cmd_payload["token"] = args.token
+        if getattr(args, "generation", None) is not None:
+            cmd_payload["generation"] = args.generation
+    elif norm_cmd == "ack":
+        cmd_payload["resource"] = args.resource
+        cmd_payload["actor"] = {"sessionId": session_id}
+        if getattr(args, "handoff_id", None):
+            cmd_payload["handoffId"] = args.handoff_id
+        if getattr(args, "token", None):
+            cmd_payload["token"] = args.token
+        if getattr(args, "generation", None) is not None:
+            cmd_payload["generation"] = args.generation
+    elif norm_cmd == "cancel":
+        cmd_payload["resource"] = args.resource
+        cmd_payload["actor"] = {"sessionId": session_id}
+        if getattr(args, "queue_id", None):
+            cmd_payload["queueId"] = args.queue_id
+        if getattr(args, "handoff_id", None):
+            cmd_payload["handoffId"] = args.handoff_id
+    elif norm_cmd == "renew":
+        cmd_payload["resource"] = args.resource
+        cmd_payload["actor"] = {"sessionId": session_id}
+        if getattr(args, "token", None):
+            cmd_payload["token"] = args.token
+        if getattr(args, "generation", None) is not None:
+            cmd_payload["generation"] = args.generation
+        if getattr(args, "ttl_sec", None) is not None:
+            cmd_payload["leaseTtlSec"] = args.ttl_sec
+    elif norm_cmd == "release_by_session":
+        cmd_payload["actor"] = {"sessionId": session_id}
+        if getattr(args, "resource", None):
+            cmd_payload["resource"] = args.resource
+        cmd_payload["onlyIfAutoRelease"] = bool(getattr(args, "only_if_auto_release", False))
+    elif norm_cmd == "force_release":
+        cmd_payload["resource"] = args.resource
+        if getattr(args, "reason", None):
+            cmd_payload["reason"] = args.reason
+    return cmd_payload
+
+
+def run_client_cli_via_http(
+    lan_config: Dict[str, Any], command: str, args: Any, session_id: Optional[str]
+) -> int:
+    """Execute a single CLI command over HTTP to the authoritative serve-http instance."""
+    http_cfg = lan_config.get("http") or {}
+    base_url = str(http_cfg.get("url", "")).rstrip("/")
+    token = http_cfg.get("token")
+    if not token and http_cfg.get("tokenFile"):
+        tf = Path(str(http_cfg["tokenFile"])).resolve()
+        if not tf.is_file():
+            err_msg = f"HTTP auth token file not found: '{tf}'"
+            if getattr(args, "json", False):
+                print(json.dumps({"success": False, "error": err_msg}, ensure_ascii=False))
+            else:
+                print(f"[error] {err_msg}", file=sys.stderr)
+            return 1
+        token = tf.read_text(encoding="utf-8").strip()
+
+    headers: Dict[str, str] = {"Content-Type": "application/json; charset=utf-8"}
+    if token:
+        headers["Authorization"] = f"Bearer {str(token).strip()}"
+
+    cmd_payload = _build_cli_command_payload(lan_config, command, args, session_id)
+    req_data = json.dumps(cmd_payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/command", data=req_data, headers=headers, method="POST"
+    )
+    # Bypass HTTP_PROXY for LAN/loopback HTTP calls
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    is_json = getattr(args, "json", False)
+
+    try:
+        with opener.open(req, timeout=10) as resp:
+            resp_obj = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw_err = e.read().decode("utf-8", errors="replace")
+        try:
+            err_json = json.loads(raw_err)
+            err_text = err_json.get("error") or raw_err
+        except Exception:
+            err_text = raw_err or str(e)
+        if is_json:
+            print(json.dumps({"success": False, "error": err_text}, ensure_ascii=False))
+        else:
+            print(f"[REFUSED] {err_text}", file=sys.stderr)
+        return 1
+    except Exception as e:
+        err_msg = f"Failed to contact HTTP authority: {e}"
+        if is_json:
+            print(json.dumps({"success": False, "error": err_msg}, ensure_ascii=False))
+        else:
+            print(f"[error] {err_msg}", file=sys.stderr)
+        return 1
+
+    if not resp_obj.get("ok"):
+        err_text = resp_obj.get("error", "Unknown command error")
+        if is_json:
+            print(json.dumps({"success": False, "error": err_text}, ensure_ascii=False))
+        else:
+            print(f"[REFUSED] {err_text}", file=sys.stderr)
+        return 1
+
+    result = resp_obj.get("result", {})
+    norm_cmd = command.replace("-", "_")
+    if norm_cmd == "acquire" and result.get("status") == "queued":
+        if is_json:
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "queued": True,
+                        "message": f"Contended: enqueued at position {result.get('position')}",
+                        "queue": result,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                f"[QUEUED] Contended: enqueued at position {result.get('position')} -> {args.resource}",
+                file=sys.stderr,
+            )
+        return 75
+
+    if is_json:
+        print(json.dumps({"success": True, "result": result}, ensure_ascii=False, indent=2))
+    else:
+        print(f"[OK] {norm_cmd} succeeded via HTTP authority")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1939,7 +2907,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # 2. 检查 LAN 启用时禁止 --state-root 或 ODOO_ADDON_LOCKS_DIR 旁路本地
     if lan_config and lan_config.get("enabled") is True:
-        if args.command != "serve":
+        if args.command not in ("serve", "serve-http"):
             if (
                 getattr(args, "state_root", None) is not None
                 or os.environ.get("ODOO_ADDON_LOCKS_DIR")
@@ -1961,18 +2929,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("[error] 原会话停止意图仍有效；请使用内置odoo_addon_lock重新申请并核验旧排队，本次未写锁。", file=sys.stderr)
             return 1
 
-    # 3. 如果启用 LAN 且当前 role 为 client，且不是 serve 命令，走 SSH CLI gateway
+    # 3. 如果启用 LAN 且当前不是 serve / serve-http 命令，按 transport 路由
+    transport = (lan_config.get("transport") if lan_config else None)
     if (
         lan_config
         and lan_config.get("enabled") is True
-        and lan_config.get("role") == "client"
+        and args.command not in ("serve", "serve-http")
     ):
-        if args.command != "serve":
+        if transport == "http":
+            return run_client_cli_via_http(lan_config, args.command, args, session_id)
+        elif transport != "shared-dir" and lan_config.get("role") == "client":
             return run_client_cli_via_ssh(lan_config, args.command, args, session_id)
 
-    # 4. 本地 Authority 模式 或 未配置/Disabled 模式
+    # 4. 本地 Authority / shared-dir 模式 或 未配置/Disabled 模式
     cfg_state_root = (
-        lan_config.get("stateRoot")
+        (lan_config.get("sharedStateRoot") if transport == "shared-dir" else lan_config.get("stateRoot"))
         if (lan_config and lan_config.get("enabled"))
         else None
     )
@@ -2002,6 +2973,23 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "serve":
         run_serve(manager)
+        return 0
+
+    elif args.command == "serve-http":
+        try:
+            http_token = _resolve_http_server_token(
+                getattr(args, "token", None),
+                getattr(args, "token_file", None),
+            )
+        except ValueError as e:
+            print(f"[error] {e}", file=sys.stderr)
+            return 1
+        run_serve_http(
+            manager,
+            host=getattr(args, "host", DEFAULT_HTTP_HOST),
+            port=getattr(args, "port", DEFAULT_HTTP_PORT),
+            auth_token=http_token,
+        )
         return 0
 
     elif args.command == "status":
@@ -2082,6 +3070,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 instance_label=instance_label,
                 resume_task=getattr(args, "resume_task", None) or DEFAULT_RESUME_TASK,
                 reason=getattr(args, "reason", None),
+                ttl_sec=getattr(args, "ttl_sec", None),
+                auto_release_on_idle=bool(getattr(args, "auto_release_on_idle", True)),
             )
             if status_val == "acquired":
                 if args.json:
@@ -2259,6 +3249,91 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(
                     json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
                 )
+            else:
+                print(f"[error] {e}", file=sys.stderr)
+            return 1
+
+    elif args.command == "renew":
+        if not session_id:
+            err_msg = "Cannot renew: session ID is required (--session or PI_SESSION_ID)"
+            if args.json:
+                print(json.dumps({"success": False, "error": err_msg}, ensure_ascii=False))
+            else:
+                print(f"[error] {err_msg}", file=sys.stderr)
+            return 1
+        try:
+            ok, msg, meta = manager.renew(
+                args.resource,
+                session_id=session_id,
+                instance_id=instance_id,
+                token=getattr(args, "token", None),
+                generation=getattr(args, "generation", None),
+                ttl_sec=getattr(args, "ttl_sec", None),
+            )
+            if args.json:
+                print(json.dumps({"success": ok, "message": msg, "metadata": meta}, ensure_ascii=False, indent=2))
+            else:
+                if ok:
+                    print(f"[OK] {msg} -> {args.resource}")
+                else:
+                    print(f"[REFUSED] {msg}", file=sys.stderr)
+            return 0 if ok else 1
+        except ValueError as e:
+            if args.json:
+                print(json.dumps({"success": False, "error": str(e)}, ensure_ascii=False))
+            else:
+                print(f"[error] {e}", file=sys.stderr)
+            return 1
+
+    elif args.command in ("release-by-session", "release_by_session"):
+        if not session_id:
+            err_msg = "Cannot release-by-session: session ID is required (--session or PI_SESSION_ID)"
+            if args.json:
+                print(json.dumps({"success": False, "error": err_msg}, ensure_ascii=False))
+            else:
+                print(f"[error] {err_msg}", file=sys.stderr)
+            return 1
+        try:
+            ok, msg, info = manager.release_by_session(
+                session_id=session_id,
+                instance_id=instance_id,
+                resource=getattr(args, "resource", None),
+                only_if_auto_release=bool(getattr(args, "only_if_auto_release", False)),
+            )
+            if args.json:
+                print(json.dumps({"success": ok, "message": msg, "result": info}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[OK] {msg}")
+            return 0 if ok else 1
+        except ValueError as e:
+            if args.json:
+                print(json.dumps({"success": False, "error": str(e)}, ensure_ascii=False))
+            else:
+                print(f"[error] {e}", file=sys.stderr)
+            return 1
+
+    elif args.command in ("force-release", "force_release"):
+        try:
+            actor_info = {"sessionId": session_id} if session_id else None
+            ok, msg, h_data = manager.force_release(
+                args.resource,
+                actor=actor_info,
+                reason=getattr(args, "reason", None),
+            )
+            if args.json:
+                out_payload: Dict[str, Any] = {"success": ok, "message": msg}
+                if h_data:
+                    out_payload["handoff"] = h_data
+                print(json.dumps(out_payload, ensure_ascii=False, indent=2))
+            else:
+                if ok:
+                    print(f"[OK] {msg}")
+                else:
+                    print(f"[REFUSED] {msg}", file=sys.stderr)
+            return 0 if ok else 1
+        except ValueError as e:
+            if args.json:
+                print(json.dumps({"success": False, "error": str(e)}, ensure_ascii=False))
             else:
                 print(f"[error] {e}", file=sys.stderr)
             return 1

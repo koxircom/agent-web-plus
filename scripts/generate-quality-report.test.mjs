@@ -29,7 +29,20 @@ test("generateQualityReport collects clean git SHA, ignores symlink node_modules
   const logsDir = path.join(base, "logs");
   const artifactPath = path.join(base, "awp-v1.13.0.tgz");
 
+  const savedGhEnv = {
+    GITHUB_SERVER_URL: process.env.GITHUB_SERVER_URL,
+    GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY,
+    GITHUB_RUN_ID: process.env.GITHUB_RUN_ID,
+  };
+  delete process.env.GITHUB_SERVER_URL;
+  delete process.env.GITHUB_REPOSITORY;
+  delete process.env.GITHUB_RUN_ID;
+
   t.after(async () => {
+    for (const [key, val] of Object.entries(savedGhEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
     await rm(base, { recursive: true, force: true });
   });
 

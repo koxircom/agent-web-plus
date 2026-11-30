@@ -1,10 +1,14 @@
 import type {
   OdooLanClient,
+  OdooLanResult,
   OdooLanSnapshot,
-  OdooLanResource,
 } from "./odoo-lan-types.ts";
 import { getOdooLanClient } from "./odoo-lan-client.ts";
 import { sanitizeSessionTitle } from "./collaboration-store.ts";
+import {
+  getOdooLanDispatcher,
+  getOdooLanSessionConsumers,
+} from "./odoo-lan-runtime.ts";
 
 export interface OdooWaitingSessionInfo {
   status: "waiting" | "handoff";
@@ -68,6 +72,50 @@ export async function resolveOdooLanClient(options?: {
   })();
 
   return clientSingletonPromise;
+}
+
+/**
+ * 管理员强制释放指定 Odoo LAN 资源锁，触发后续排队者交接并及时通知本地订阅端/dispatcher drain。
+ */
+export async function forceReleaseOdooLanResource(
+  resource: string,
+  reason?: string,
+): Promise<OdooLanResult | OdooLanSnapshot> {
+  const cleanedResource = typeof resource === "string" ? resource.trim() : "";
+  if (!cleanedResource) {
+    throw new Error("forceReleaseOdooLanResource 必须提供有效的 resource 名称");
+  }
+
+  const client = await resolveOdooLanClient();
+  if (!client || !client.isConfigured()) {
+    throw new Error("Odoo LAN 客户端未配置或不可用，无法执行强制释放");
+  }
+
+  const result = await client.request({
+    action: "force_release",
+    resource: cleanedResource,
+    reason: reason?.trim() || "管理员从协作面板强制释放",
+  });
+
+  const dispatcher = getOdooLanDispatcher();
+  if (dispatcher?.isAlive()) {
+    await dispatcher.triggerScan();
+  } else {
+    const snap =
+      result && typeof result === "object" && "snapshot" in result
+        ? result.snapshot
+        : client.getCachedSnapshot();
+    const target = snap?.resources?.find((r) => r.resource === cleanedResource);
+    if (
+      target?.status === "handoff" &&
+      target.handoff &&
+      target.handoff.instanceId === client.instanceId
+    ) {
+      getOdooLanSessionConsumers().get(target.handoff.sessionId)?.drain?.();
+    }
+  }
+
+  return result;
 }
 
 /**

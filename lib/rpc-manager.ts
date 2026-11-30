@@ -516,7 +516,7 @@ export class AgentSessionWrapper {
   }
 
   get isStreaming(): boolean {
-    return this.inner.isStreaming;
+    return this.inner.isStreaming || this.durableRunActive;
   }
 
   /**
@@ -537,7 +537,8 @@ export class AgentSessionWrapper {
   }
 
   isRunning(): boolean {
-    return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning || this.durableRunActive);
+    const retrying = (this.inner as unknown as { isRetrying?: boolean }).isRetrying === true;
+    return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning || this.durableRunActive || retrying);
   }
 
   private getDurableModelAndThinking(): {
@@ -2819,6 +2820,7 @@ export class AgentSessionWrapper {
           isPromptRunning: this.pendingPromptCount > 0 || this.durableRunActive,
           isBashRunning: this.inner.isBashRunning,
           isCompacting: this.inner.isCompacting,
+          isRetrying: (this.inner as unknown as { isRetrying?: boolean }).isRetrying === true,
           taskTiming: this.getCurrentTaskTiming(),
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
           autoRetryEnabled: this.inner.autoRetryEnabled,

@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.14.0] - 2026-11-30
+
+### 新增与改进
+- 通用协作锁 `resource_lock` 与 Odoo LAN 插件锁全面引入租约 TTL（默认 15 分钟）、活动回合 60s 自动心跳续租、闲置 120s 自动解锁与过期自动回收晋升排队会话（`lib/collaboration-store.ts`、`bin/odoo-addon-lock.py`）
+- `bin/odoo-addon-lock.py` 新增零依赖 `serve-http`（Bearer 鉴权）与 `shared-dir` 免 SSH 局域网协作通道，彻底消除容器重启丢失 `/root/.ssh` 导致的锁通道瘫痪
+- 新增 `POST /api/collaboration`（`reap_expired` / `force_release`）及 `设置 -> 协作接力` 面板两步内联安全强制释放、剩余租约时长与会话 `运行中 / 已空闲` 标记
+- `lib/worktree.ts` 与 `/api/worktrees` 新增 `gitAvailable` 与 `unavailableReason`（`git-not-installed` / `not-git-repo`）诊断，完善 Git Worktree 并行开发 + 短租约部署指南
+
 ## [1.13.1] - 2026-11-30
 
 ### Fixed & Hardened

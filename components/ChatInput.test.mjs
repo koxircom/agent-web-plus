@@ -1817,3 +1817,17 @@ test("handleKeyDown guards undo/redo against IME composition and delegates Ctrl+
   });
   assert.equal(undoCalls, 1, "Ctrl+Z outside composition triggers undo/redo handler");
 });
+
+test("continue pill centers icon and label and model selector preserves descender clearance", () => {
+  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const selector = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
+  const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
+
+  assert.match(input, /data-pi-continue-button=\{allowEmptyContinue \? "true" : undefined\}/);
+  assert.match(input, /chat-composer-send--continue/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*\{[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*>\s*svg\s*\{[^}]*width:\s*13px;[^}]*height:\s*13px;/);
+  assert.match(composerCss, /\.chat-composer-card \.chat-composer-model-controls \.model-selector > button,\s*\.chat-composer-card \.chat-composer-model-controls \.thinking-selector > button\s*\{[^}]*line-height:\s*1\.45;/);
+  assert.match(input, /lineHeight:\s*1\.45[^>]*>\{currentName\}</);
+  assert.match(selector, /lineHeight:\s*1\.45[^>]*>\{renderLabel\?\.\(currentName, value\?\.modelId\) \?\? currentName\}</);
+});

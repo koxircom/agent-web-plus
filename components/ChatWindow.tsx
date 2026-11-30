@@ -1909,7 +1909,9 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
         const nextOffset = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
         const delta = computeScrollAnchorDelta(anchor.offsetFromViewportTop, nextOffset);
         if (delta !== 0) {
-          container.scrollTop = Math.max(0, container.scrollTop + delta);
+          const nextTop = Math.max(0, container.scrollTop + delta);
+          container.dataset.piSyncScrollTop = String(Math.round(nextTop));
+          container.scrollTop = nextTop;
         }
       }
     }
@@ -1956,6 +1958,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
         const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
         const nextScrollTop = applyClampedScrollCompensation(container.scrollTop, delta, maxScrollTop);
         if (Math.abs(nextScrollTop - container.scrollTop) >= 0.5) {
+          container.dataset.piSyncScrollTop = String(Math.round(nextScrollTop));
           container.scrollTop = nextScrollTop;
           virtualViewportRef.current = {
             ...virtualViewportRef.current,
@@ -2719,8 +2722,11 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                     </div>
                   );
                 }
+                const rowStyle = attachRef
+                  ? (idx >= messages.length ? { display: "flow-root", overflowAnchor: "none" as const } : { display: "flow-root" })
+                  : (idx >= messages.length ? { overflowAnchor: "none" as const } : undefined);
                 return (
-                  <div key={plan.key} data-virtual-key={attachRef ? plan.key : undefined} data-entry-id={entryIds[idx]} data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`} style={attachRef ? { display: "flow-root" } : undefined} ref={attachRef ? attachVisibleRef(idx, currentRefIdx) : undefined}>
+                  <div key={plan.key} data-virtual-key={attachRef ? plan.key : undefined} data-entry-id={entryIds[idx]} data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`} style={rowStyle} ref={attachRef ? attachVisibleRef(idx, currentRefIdx) : undefined}>
                     {view}
                     {noticeLines}
                   </div>
@@ -2908,7 +2914,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
             {/* Keep one status row during streaming and tool execution; technical
                 deltas must not repeatedly add/remove space below the disclosure. */}
             {agentRunning && (
-              <div data-pi-native-agent-status="true" className="min-h-[36px] break-words py-2 text-[13px] text-text-muted">
+              <div data-pi-native-agent-status="true" style={{ overflowAnchor: "none" }} className="min-h-[36px] break-words py-2 text-[13px] text-text-muted">
                 <span className="animate-[pulse_1.5s_infinite]">{phaseLabel(agentPhase, t)}</span>
               </div>
             )}

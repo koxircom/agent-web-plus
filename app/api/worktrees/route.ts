@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
-import { addWorktree, findCurrentWorktreePath, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
+import { addWorktree, diagnoseWorktrees, findCurrentWorktreePath, removeWorktree, resolveProject } from "@/lib/worktree";
 import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
 import { projectIdentityKey } from "@/lib/project-identity";
 
@@ -36,17 +36,11 @@ export async function GET(req: Request) {
     if (denied) return denied;
 
     const project = await resolveProject(cwd);
-    let worktrees: Awaited<ReturnType<typeof listWorktrees>> = [];
-    let currentWorktreePath: string | null = null;
-    let isGit = true;
-    try {
-      // For a removed-worktree cwd (session of a deleted worktree), fall back
-      // to the inferred project root so the switcher still shows the project.
-      worktrees = await listWorktrees(existsSync(cwd) ? cwd : project.projectRoot);
-      currentWorktreePath = findCurrentWorktreePath(worktrees, cwd);
-    } catch {
-      isGit = false;
-    }
+    // For a removed-worktree cwd (session of a deleted worktree), fall back
+    // to the inferred project root so the switcher still shows the project.
+    const diagnosis = await diagnoseWorktrees(existsSync(cwd) ? cwd : project.projectRoot);
+    const worktrees = diagnosis.worktrees;
+    const currentWorktreePath = diagnosis.isGit ? findCurrentWorktreePath(worktrees, cwd) : null;
     // Every listed path is a git-verified worktree of this project; allow the
     // file explorer to browse them even before they have any session (the
     // in-memory allowlist from addWorktree does not survive server restarts).
@@ -54,7 +48,10 @@ export async function GET(req: Request) {
     return NextResponse.json({
       projectRoot: project.projectRoot,
       projectKey: projectIdentityKey(project.projectRoot),
-      isGit,
+      isGit: diagnosis.isGit,
+      gitAvailable: diagnosis.gitAvailable,
+      unavailableReason: diagnosis.unavailableReason,
+      unavailableMessage: diagnosis.unavailableMessage,
       isTopLevel: project.isTopLevel,
       currentWorktreePath,
       worktrees,

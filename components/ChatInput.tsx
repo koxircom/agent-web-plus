@@ -359,7 +359,7 @@ function LazyToolbarModelSelector({
             <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
           </svg>
         )}
-        <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{currentName}</span>
+        <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45 }}>{currentName}</span>
       </button>
     </div>
   );
@@ -4886,21 +4886,23 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               title={displayedQuickReply ? `${displayedQuickReply.mode === "fill" ? "填入" : "发送"}：${displayedQuickReply.message}` : tooManyImagesNotice ? `${tooManyImagesNotice.title} — ${tooManyImagesNotice.body}` : allowEmptyContinue ? "继续当前会话" : undefined}
               aria-label={displayedQuickReply?.label ?? (allowEmptyContinue ? "继续当前会话" : t("chat.send"))}
               data-pi-native-send-button="true"
-              className={isCodexActive ? "chat-composer-send pi-enh-cursor-send" : ""}
+              data-pi-continue-button={allowEmptyContinue ? "true" : undefined}
+              className={isCodexActive ? `chat-composer-send pi-enh-cursor-send${allowEmptyContinue ? " chat-composer-send--continue" : ""}` : ""}
               style={isCodexActive
                 ? (displayedQuickReply ? {
                     width: "auto", minWidth: 48, maxWidth: "min(260px, 55vw)", height: 28,
                     padding: "0 10px", borderRadius: 8, fontSize: 12,
                     whiteSpace: "nowrap", gap: 4, overflow: "hidden",
                   } : allowEmptyContinue ? {
-                    width: "auto", minWidth: 48, maxWidth: 72, height: 24,
-                    padding: "0 7px", borderRadius: 12, fontSize: 12,
-                    lineHeight: "16px", whiteSpace: "nowrap", gap: 4,
+                    width: "auto", minWidth: 56, maxWidth: 84, height: 24,
+                    padding: "0 10px 0 8px", borderRadius: 999, fontSize: 12,
+                    lineHeight: 1, whiteSpace: "nowrap", gap: 3,
+                    display: "inline-flex", alignItems: "center", justifyContent: "center",
                   } : undefined)
                 : {
                     flexShrink: 0,
                     alignSelf: "flex-end",
-                    display: "flex", alignItems: "center", gap: 6,
+                    display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
                     padding: allowEmptyContinue ? "7px 10px" : "7px 14px",
                     background: canSendMessage ? "var(--accent)" : "var(--bg-panel)",
                     border: "none",

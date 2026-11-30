@@ -8,9 +8,11 @@ import type {
   OdooLanConfig,
   OdooLanResult,
   OdooLanSnapshot,
+  OdooLanTransportMode,
 } from "./odoo-lan-types.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_HTTP_POLL_INTERVAL_MS = 2_000;
 const MAX_FRAME_BYTES = 1024 * 1024; // 1 MiB
 const ODOO_LAN_CLIENT_REGISTRY = Symbol.for("odoo-lan:client-registry");
 
@@ -20,6 +22,55 @@ export function getDefaultConfigPath(): string {
     process.env.PI_AGENT_DIR ||
     "/root/.pi/agent";
   return path.join(agentDir, "state/odoo-lan-config.json");
+}
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
+    return true;
+  }
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return true;
+  }
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return true;
+  }
+  const m172 = host.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function ensureDirectLanNoProxy(targetUrl: string): void {
+  try {
+    const parsed = new URL(targetUrl);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (!host || !isPrivateOrLoopbackHost(host)) return;
+    const hasProxy = Boolean(
+      process.env.HTTP_PROXY ||
+        process.env.HTTPS_PROXY ||
+        process.env.ALL_PROXY ||
+        process.env.http_proxy ||
+        process.env.https_proxy ||
+        process.env.all_proxy
+    );
+    if (!hasProxy) return;
+    for (const key of ["NO_PROXY", "no_proxy"] as const) {
+      const current = process.env[key] || "";
+      const entries = current
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!entries.includes(host)) {
+        entries.push(host);
+        process.env[key] = entries.join(",");
+      }
+    }
+  } catch {
+    // Ignore URL parse errors here; config validator handles URL validation.
+  }
 }
 
 function validateSnapshot(data: any): OdooLanSnapshot {
@@ -62,13 +113,59 @@ function validateSnapshot(data: any): OdooLanSnapshot {
     if (!Array.isArray(r.queue)) {
       throw new Error(`Invalid snapshot: resource '${r.resource}' queue must be an array`);
     }
-    const actor=(value:any)=>Boolean(value&&typeof value==='object'&&typeof value.sessionId==='string'&&value.sessionId&&typeof value.instanceId==='string'&&value.instanceId&&typeof value.instanceLabel==='string'&&typeof value.sessionName==='string');
-    const credentials=(value:any)=>Boolean(typeof value.token==='string'&&value.token&&Number.isSafeInteger(value.generation)&&value.generation>0);
-    if(r.status==='held'&&(!actor(r.owner)||(r.owner.legacy!==true&&!credentials(r.owner))))throw new Error('Invalid snapshot: uncertified owner');
-    if(r.status==='handoff'&&(!actor(r.handoff)||!credentials(r.handoff)||typeof r.handoff.handoffId!=='string'||!r.handoff.handoffId||typeof r.handoff.resumeTask!=='string'))throw new Error('Invalid snapshot: uncertified handoff');
-    for(const queue of r.queue)if(!actor(queue)||typeof queue.queueId!=='string'||!queue.queueId||!Number.isSafeInteger(queue.sequence)||queue.sequence<1||typeof queue.resumeTask!=='string')throw new Error('Invalid snapshot: corrupt queue entry');
+    const actor = (value: any) =>
+      Boolean(
+        value &&
+          typeof value === "object" &&
+          typeof value.sessionId === "string" &&
+          value.sessionId &&
+          typeof value.instanceId === "string" &&
+          value.instanceId &&
+          typeof value.instanceLabel === "string" &&
+          typeof value.sessionName === "string"
+      );
+    const credentials = (value: any) =>
+      Boolean(
+        typeof value.token === "string" &&
+          value.token &&
+          Number.isSafeInteger(value.generation) &&
+          value.generation > 0
+      );
+    if (
+      r.status === "held" &&
+      (!actor(r.owner) || (r.owner.legacy !== true && !credentials(r.owner)))
+    ) {
+      throw new Error("Invalid snapshot: uncertified owner");
+    }
+    if (
+      r.status === "handoff" &&
+      (!actor(r.handoff) ||
+        !credentials(r.handoff) ||
+        typeof r.handoff.handoffId !== "string" ||
+        !r.handoff.handoffId ||
+        typeof r.handoff.resumeTask !== "string")
+    ) {
+      throw new Error("Invalid snapshot: uncertified handoff");
+    }
+    for (const queue of r.queue) {
+      if (
+        !actor(queue) ||
+        typeof queue.queueId !== "string" ||
+        !queue.queueId ||
+        !Number.isSafeInteger(queue.sequence) ||
+        queue.sequence < 1 ||
+        typeof queue.resumeTask !== "string"
+      ) {
+        throw new Error("Invalid snapshot: corrupt queue entry");
+      }
+    }
   }
-  if(new Set(data.resources.map((resource:any)=>resource.resource)).size!==data.resources.length)throw new Error('Invalid snapshot: duplicate resource identity');
+  if (
+    new Set(data.resources.map((resource: any) => resource.resource)).size !==
+    data.resources.length
+  ) {
+    throw new Error("Invalid snapshot: duplicate resource identity");
+  }
   return data as OdooLanSnapshot;
 }
 
@@ -90,6 +187,9 @@ class OdooLanClientImpl implements OdooLanClient {
   private reqCounter = 0;
   private stderrBuffer = "";
   private isClosing = false;
+  private httpPollTimer: NodeJS.Timeout | undefined = undefined;
+  private httpPollInFlight = false;
+  private httpGen = 0;
 
   constructor(options?: { configFile?: string; timeoutMs?: number }) {
     this.configFile = options?.configFile || getDefaultConfigPath();
@@ -101,7 +201,7 @@ class OdooLanClientImpl implements OdooLanClient {
     try {
       raw = fs.readFileSync(this.configFile, "utf-8");
     } catch (err: any) {
-      if(err?.code==='ENOENT')return null;
+      if (err?.code === "ENOENT") return null;
       throw new Error(
         `Failed to read Odoo LAN configuration in ${this.configFile}: ${err?.message || err}`
       );
@@ -152,12 +252,98 @@ class OdooLanClientImpl implements OdooLanClient {
         `Malformed Odoo LAN configuration in ${this.configFile}: invalid role '${parsed.role}'`
       );
     }
-    if (!parsed.authorityScript || typeof parsed.authorityScript !== "string") {
+
+    const transport = parsed.transport;
+    if (
+      transport !== undefined &&
+      transport !== "ssh" &&
+      transport !== "http" &&
+      transport !== "shared-dir"
+    ) {
       throw new Error(
-        `Malformed Odoo LAN configuration in ${this.configFile}: authorityScript is required`
+        `Malformed Odoo LAN configuration in ${this.configFile}: invalid transport '${transport}'`
       );
     }
-    if (parsed.role === "client") {
+
+    if (transport !== "http") {
+      if (!parsed.authorityScript || typeof parsed.authorityScript !== "string") {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: authorityScript is required`
+        );
+      }
+    } else if (
+      parsed.authorityScript !== undefined &&
+      typeof parsed.authorityScript !== "string"
+    ) {
+      throw new Error(
+        `Malformed Odoo LAN configuration in ${this.configFile}: authorityScript must be a string`
+      );
+    }
+
+    if (transport === "http") {
+      const httpCfg = parsed.http;
+      if (!httpCfg || typeof httpCfg !== "object") {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: http transport requires 'http' config object`
+        );
+      }
+      if (!httpCfg.url || typeof httpCfg.url !== "string" || !httpCfg.url.trim()) {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: http.url non-empty string is required`
+        );
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(httpCfg.url.trim());
+      } catch {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: http.url is not a valid URL`
+        );
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: http.url must use http:// or https://`
+        );
+      }
+      if (
+        httpCfg.token !== undefined &&
+        (typeof httpCfg.token !== "string" || !httpCfg.token.trim())
+      ) {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: http.token must be a non-empty string`
+        );
+      }
+      if (
+        httpCfg.tokenFile !== undefined &&
+        (typeof httpCfg.tokenFile !== "string" || !httpCfg.tokenFile.trim())
+      ) {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: http.tokenFile must be a non-empty string`
+        );
+      }
+      if (
+        httpCfg.pollIntervalMs !== undefined &&
+        (typeof httpCfg.pollIntervalMs !== "number" ||
+          !Number.isFinite(httpCfg.pollIntervalMs) ||
+          httpCfg.pollIntervalMs <= 0)
+      ) {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: http.pollIntervalMs must be a positive number`
+        );
+      }
+    } else if (transport === "shared-dir") {
+      const sharedRoot = parsed.sharedStateRoot;
+      if (
+        !sharedRoot ||
+        typeof sharedRoot !== "string" ||
+        !sharedRoot.trim() ||
+        !path.isAbsolute(sharedRoot.trim())
+      ) {
+        throw new Error(
+          `Malformed Odoo LAN configuration in ${this.configFile}: shared-dir transport requires an absolute sharedStateRoot path`
+        );
+      }
+    } else if (parsed.role === "client") {
       const ssh = parsed.ssh;
       if (
         !ssh ||
@@ -179,6 +365,14 @@ class OdooLanClientImpl implements OdooLanClient {
     return parsed as OdooLanConfig;
   }
 
+  private resolveTransportMode(cfg: OdooLanConfig | null): OdooLanTransportMode {
+    if (!cfg || !cfg.enabled) return "unconfigured";
+    if (cfg.transport === "http") return "http";
+    if (cfg.transport === "shared-dir") return "shared-dir";
+    if (cfg.transport === "ssh") return "ssh";
+    return cfg.role === "client" ? "ssh" : "shared-dir";
+  }
+
   isConfigured(): boolean {
     const cfg = this.loadConfig();
     return cfg !== null && cfg.enabled === true;
@@ -194,14 +388,23 @@ class OdooLanClientImpl implements OdooLanClient {
     return cfg?.instanceLabel || "";
   }
 
+  get transportMode(): OdooLanTransportMode {
+    const cfg = this.loadConfig();
+    return this.resolveTransportMode(cfg);
+  }
+
   getCachedSnapshot(): OdooLanSnapshot | undefined {
     return this.cachedSnapshot;
   }
 
   subscribe(callback: () => void): () => void {
     this.subscribers.add(callback);
+    this.maybeStartHttpPolling();
     return () => {
       this.subscribers.delete(callback);
+      if (this.subscribers.size === 0) {
+        this.stopHttpPolling();
+      }
     };
   }
 
@@ -219,6 +422,233 @@ class OdooLanClientImpl implements OdooLanClient {
     if (this.cachedSnapshot !== undefined) {
       this.cachedSnapshot = undefined;
       this.notifySubscribers();
+    }
+  }
+
+  private maybeStartHttpPolling(): void {
+    if (this.httpPollTimer || this.subscribers.size === 0) return;
+    let cfg: OdooLanConfig | null = null;
+    try {
+      cfg = this.loadConfig();
+    } catch {
+      return;
+    }
+    if (this.resolveTransportMode(cfg) !== "http" || !cfg?.http) return;
+
+    this.isClosing = false;
+    const pollMs = Math.max(
+      200,
+      Math.min(30_000, cfg.http.pollIntervalMs ?? DEFAULT_HTTP_POLL_INTERVAL_MS)
+    );
+    const gen = this.httpGen;
+
+    this.httpPollTimer = setInterval(() => {
+      void this.httpPollTick(gen);
+    }, pollMs);
+    this.httpPollTimer.unref?.();
+  }
+
+  private stopHttpPolling(): void {
+    if (this.httpPollTimer) {
+      clearInterval(this.httpPollTimer);
+      this.httpPollTimer = undefined;
+    }
+  }
+
+  private async httpPollTick(gen: number): Promise<void> {
+    if (this.httpPollInFlight || this.isClosing || this.httpGen !== gen) return;
+    if (this.subscribers.size === 0) {
+      this.stopHttpPolling();
+      return;
+    }
+    this.httpPollInFlight = true;
+    try {
+      const cfg = this.loadConfig();
+      if (this.resolveTransportMode(cfg) !== "http" || !cfg) {
+        this.stopHttpPolling();
+        return;
+      }
+      const snap = await this.fetchHttpSnapshot(cfg);
+      if (this.isClosing || this.httpGen !== gen) return;
+      const prev = this.cachedSnapshot;
+      const changed =
+        prev === undefined ||
+        prev.revision !== snap.revision ||
+        prev.resources.length !== snap.resources.length;
+      this.cachedSnapshot = snap;
+      if (changed) {
+        this.notifySubscribers();
+      }
+    } catch {
+      if (!this.isClosing && this.httpGen === gen) {
+        this.invalidateSnapshotAndNotify();
+      }
+    } finally {
+      this.httpPollInFlight = false;
+    }
+  }
+
+  private resolveHttpToken(cfg: OdooLanConfig): string | undefined {
+    const httpCfg = cfg.http;
+    if (!httpCfg) return undefined;
+    if (httpCfg.token && httpCfg.token.trim()) {
+      return httpCfg.token.trim();
+    }
+    if (httpCfg.tokenFile && httpCfg.tokenFile.trim()) {
+      const tokenPath = path.resolve(httpCfg.tokenFile.trim());
+      let raw: string;
+      try {
+        raw = fs.readFileSync(tokenPath, "utf-8").trim();
+      } catch (err: any) {
+        throw new Error(
+          `Failed to read Odoo LAN HTTP tokenFile '${tokenPath}': ${err?.message || err}`
+        );
+      }
+      if (!raw) {
+        throw new Error(`Odoo LAN HTTP tokenFile '${tokenPath}' is empty`);
+      }
+      return raw;
+    }
+    return undefined;
+  }
+
+  private async fetchHttpSnapshot(cfg: OdooLanConfig): Promise<OdooLanSnapshot> {
+    const baseUrl = cfg.http!.url.trim().replace(/\/+$/, "");
+    const targetUrl = `${baseUrl}/snapshot`;
+    ensureDirectLanNoProxy(targetUrl);
+    const token = this.resolveHttpToken(cfg);
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    let resp: Response;
+    try {
+      resp = await fetch(targetUrl, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (err: any) {
+      this.invalidateSnapshotAndNotify();
+      throw new Error(
+        `Odoo LAN HTTP /snapshot failed: ${err?.message || String(err)}`
+      );
+    }
+
+    let json: any;
+    try {
+      json = await resp.json();
+    } catch (err: any) {
+      this.invalidateSnapshotAndNotify();
+      throw new Error(
+        `Odoo LAN HTTP /snapshot returned invalid JSON (status ${resp.status}): ${err?.message || err}`
+      );
+    }
+
+    if (!resp.ok) {
+      this.invalidateSnapshotAndNotify();
+      throw new Error(
+        json?.error || `Odoo LAN HTTP /snapshot failed with status ${resp.status}`
+      );
+    }
+
+    try {
+      return validateSnapshot(json);
+    } catch (err) {
+      this.invalidateSnapshotAndNotify();
+      throw err;
+    }
+  }
+
+  private async postHttpCommand(
+    cfg: OdooLanConfig,
+    command: OdooLanCommand
+  ): Promise<OdooLanResult | OdooLanSnapshot> {
+    if (command.action === "status") {
+      const snap = await this.fetchHttpSnapshot(cfg);
+      this.cachedSnapshot = snap;
+      this.notifySubscribers();
+      return snap;
+    }
+
+    const baseUrl = cfg.http!.url.trim().replace(/\/+$/, "");
+    const targetUrl = `${baseUrl}/command`;
+    ensureDirectLanNoProxy(targetUrl);
+    const token = this.resolveHttpToken(cfg);
+
+    const safeCommand: Record<string, any> = { ...command };
+    if (safeCommand.actor) {
+      const safeActor = { ...safeCommand.actor };
+      delete safeActor.instanceId;
+      delete safeActor.instanceLabel;
+      safeCommand.actor = safeActor;
+    }
+    safeCommand.instanceId = cfg.instanceId;
+    safeCommand.instanceLabel = cfg.instanceLabel;
+
+    const payload = JSON.stringify(safeCommand);
+    if (Buffer.byteLength(payload, "utf-8") > MAX_FRAME_BYTES) {
+      throw new Error("Odoo LAN HTTP request exceeds 1MiB frame limit");
+    }
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Odoo-Instance-Id": cfg.instanceId,
+      "X-Odoo-Instance-Label": encodeURIComponent(cfg.instanceLabel),
+    };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    let resp: Response;
+    try {
+      resp = await fetch(targetUrl, {
+        method: "POST",
+        headers,
+        body: payload,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (err: any) {
+      this.invalidateSnapshotAndNotify();
+      throw new Error(
+        `Odoo LAN HTTP command '${command.action}' failed: ${err?.message || String(err)}`
+      );
+    }
+
+    let parsed: any;
+    try {
+      parsed = await resp.json();
+    } catch (err: any) {
+      this.invalidateSnapshotAndNotify();
+      throw new Error(
+        `Odoo LAN HTTP command '${command.action}' returned invalid JSON (status ${resp.status}): ${err?.message || err}`
+      );
+    }
+
+    if (!resp.ok || !parsed?.ok) {
+      if (resp.status === 401 || resp.status >= 500) {
+        this.invalidateSnapshotAndNotify();
+      }
+      throw new Error(
+        parsed?.error ||
+          `Odoo LAN HTTP command '${command.action}' failed with status ${resp.status}`
+      );
+    }
+
+    const res = parsed.result;
+    try {
+      if (res?.snapshot) {
+        this.cachedSnapshot = validateSnapshot(res.snapshot);
+        this.notifySubscribers();
+      } else if (res?.protocol === "odoo-addon-lan-v1") {
+        this.cachedSnapshot = validateSnapshot(res);
+        this.notifySubscribers();
+      }
+      return res;
+    } catch {
+      this.invalidateSnapshotAndNotify();
+      throw new Error("Malformed snapshot in response from Odoo LAN authority");
     }
   }
 
@@ -298,19 +728,24 @@ class OdooLanClientImpl implements OdooLanClient {
 
     this.cachedConfig = config;
     const childGen = ++this.currentChildGen;
+    const mode = this.resolveTransportMode(config);
     let proc: ChildProcess;
 
-    if (config.role === "authority") {
+    if (mode === "shared-dir" || config.role === "authority") {
       const args = [
-        config.authorityScript,
+        config.authorityScript!,
         "serve",
         "--instance-id",
         config.instanceId,
         "--instance-label",
         config.instanceLabel,
       ];
-      if (config.stateRoot) {
-        args.push("--state-root", config.stateRoot);
+      const effectiveRoot =
+        config.transport === "shared-dir"
+          ? config.sharedStateRoot
+          : config.stateRoot;
+      if (effectiveRoot) {
+        args.push("--state-root", effectiveRoot);
       }
       proc = spawn("python3", args, {
         stdio: ["pipe", "pipe", "pipe"],
@@ -335,7 +770,7 @@ class OdooLanClientImpl implements OdooLanClient {
         "-i",
         ssh.container,
         "python3",
-        config.authorityScript,
+        config.authorityScript!,
         "serve",
         "--instance-id",
         config.instanceId,
@@ -439,6 +874,19 @@ class OdooLanClientImpl implements OdooLanClient {
     command: OdooLanCommand
   ): Promise<OdooLanResult | OdooLanSnapshot> {
     assertMaintenanceAllowsOdoo();
+    this.isClosing = false;
+
+    const config = this.loadConfig();
+    if (!config || !config.enabled) {
+      throw new Error("Odoo LAN client is not configured or disabled");
+    }
+    this.cachedConfig = config;
+
+    if (this.resolveTransportMode(config) === "http") {
+      this.maybeStartHttpPolling();
+      return this.postHttpCommand(config, command);
+    }
+
     const child = this.ensureChild();
     const childGen = this.currentChildGen;
     const reqId = `req-${++this.reqCounter}-${Date.now()}`;
@@ -494,6 +942,8 @@ class OdooLanClientImpl implements OdooLanClient {
 
   async close(): Promise<void> {
     this.isClosing = true;
+    this.httpGen++;
+    this.stopHttpPolling();
 
     if (this.child) {
       const proc = this.child;

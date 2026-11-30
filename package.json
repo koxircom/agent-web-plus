@@ -1,6 +1,6 @@
 {
   "name": "@agegr/pi-web",
-  "version": "1.13.1",
+  "version": "1.14.0",
   "capabilities": {
     "nativeSettingsHost": true,
     "nativeSettingsLayout": true,
@@ -95,7 +95,9 @@
     "test:e2e:v113": "node e2e/awp-v113-gate.mjs",
     "test:v113": "node --experimental-strip-types --test lib/durable-parity-bridge.test.mjs lib/durable-extension-bridge.test.mjs lib/durable-worker-client.test.mjs bin/awp-durable-worker.test.mjs lib/durable-command.test.mjs lib/durable-event-bridge.test.mjs lib/durable-rpc-integration.test.mjs lib/durable-run-journal.test.mjs app/api/durable/route.test.mjs lib/swarm-worker-tools.test.mjs lib/swarm-orchestrator.test.mjs lib/swarm-board-store.test.mjs lib/swarm-command.test.mjs lib/swarm-planner.test.mjs lib/swarm-presets.test.mjs app/api/swarm/route.test.mjs components/swarm-panel-state.test.mjs components/SwarmPanel.test.mjs lib/workspace-snapshot.test.mjs lib/git-checkpoint.test.mjs lib/session-tree-rewind.test.mjs app/api/sessions/[id]/checkpoints/route.test.mjs components/CheckpointRollbackModal.test.mjs lib/git-hunk.test.mjs app/api/git/hunk/route.test.mjs components/FileViewer.test.mjs components/FileViewer.state.test.mjs lib/prompt-durability.integration.test.mjs lib/prompt-stage-sdk.integration.test.mjs components/DurableStatusBanner.test.mjs components/LazyCodeHighlighter.test.mjs components/MermaidBlock.test.mjs components/MarkdownBody.test.mjs components/code-scan-native.test.mjs lib/tool-safety-policy.test.mjs app/api/tools/safety-policy/route.test.mjs app/api/git/file-action/route.test.mjs scripts/check-enhancements-freeze.test.mjs lib/i18n/registry.test.mjs components/NativeQuoteAnnotations.test.mjs lib/native-sidebar-watermarks.test.mjs lib/native-composer-enhancements.test.mjs hooks/useChatViewEnhancements.test.mjs tests/native-dom-boundaries.test.cjs lib/workspace-activity.test.mjs scripts/generate-quality-report.test.mjs scripts/publish-release.test.mjs",
     "test:stability": "node --experimental-strip-types --test lib/workspace-snapshot.test.mjs lib/workspace-activity.test.mjs lib/session-tree-rewind.test.mjs app/api/sessions/[id]/checkpoints/route.test.mjs lib/durable-run-journal.test.mjs lib/durable-worker-client.test.mjs lib/durable-command.test.mjs lib/durable-rpc-integration.test.mjs bin/awp-durable-worker.test.mjs lib/tool-safety-policy.test.mjs app/api/tools/safety-policy/route.test.mjs lib/swarm-board-store.test.mjs lib/swarm-orchestrator.test.mjs components/swarm-panel-state.test.mjs components/SwarmPanel.test.mjs scripts/generate-quality-report.test.mjs scripts/publish-release.test.mjs",
-    "qa:report": "node scripts/generate-quality-report.mjs"
+    "qa:report": "node scripts/generate-quality-report.mjs",
+    "test:e2e:v114": "node e2e/awp-v114-gate.mjs",
+    "test:v114": "node --experimental-strip-types --test lib/collaboration-store.test.mjs lib/collaboration-runtime.test.mjs lib/collaboration-extension.test.mjs lib/collaboration-controller.test.mjs lib/odoo-lan-client.test.mjs lib/odoo-lan-integration.test.mjs lib/odoo-lan-sdk.test.mjs lib/odoo-lan-cancellation.test.mjs app/api/collaboration/route.test.mjs components/CollaborationSettings.test.mjs lib/worktree.test.mjs components/SessionSidebar.worktree.test.mjs"
   },
   "dependencies": {
     "@earendil-works/chord": "1.7.0",

@@ -34,6 +34,16 @@ export interface WorktreeInfo {
   isMain: boolean;
 }
 
+export type WorktreeUnavailableReason = "git-not-installed" | "not-git-repo";
+
+export interface WorktreeDiagnosis {
+  isGit: boolean;
+  gitAvailable: boolean;
+  unavailableReason: WorktreeUnavailableReason | null;
+  unavailableMessage: string | null;
+  worktrees: WorktreeInfo[];
+}
+
 declare global {
   var __piProjectCache: Map<string, { info: ProjectInfo; expiresAt: number }> | undefined;
   var __piProjectRefresh: Map<string, Promise<void>> | undefined;
@@ -220,6 +230,54 @@ export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
   return worktrees;
 }
 
+export function isGitNotInstalledError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; errno?: unknown; message?: unknown };
+  if (err.code === "ENOENT" || err.errno === "ENOENT") return true;
+  return typeof err.message === "string" && /spawn\s+git\s+ENOENT/i.test(err.message);
+}
+
+export function classifyWorktreeError(error: unknown): {
+  gitAvailable: boolean;
+  unavailableReason: WorktreeUnavailableReason;
+  unavailableMessage: string;
+} {
+  if (isGitNotInstalledError(error)) {
+    return {
+      gitAvailable: false,
+      unavailableReason: "git-not-installed",
+      unavailableMessage: "系统未安装 Git（未找到 git 命令），无法读取或管理 Git Worktree。",
+    };
+  }
+  return {
+    gitAvailable: true,
+    unavailableReason: "not-git-repo",
+    unavailableMessage: "当前目录不是 Git 仓库，无法列出或管理 Git Worktree。",
+  };
+}
+
+export async function diagnoseWorktrees(cwd: string): Promise<WorktreeDiagnosis> {
+  try {
+    const worktrees = await listWorktrees(cwd);
+    return {
+      isGit: true,
+      gitAvailable: true,
+      unavailableReason: null,
+      unavailableMessage: null,
+      worktrees,
+    };
+  } catch (error) {
+    const classified = classifyWorktreeError(error);
+    return {
+      isGit: false,
+      gitAvailable: classified.gitAvailable,
+      unavailableReason: classified.unavailableReason,
+      unavailableMessage: classified.unavailableMessage,
+      worktrees: [],
+    };
+  }
+}
+
 function findWorktreeByPath(worktrees: readonly WorktreeInfo[], candidate: string): WorktreeInfo | undefined {
   return worktrees.find((worktree) => samePath(worktree.path, candidate));
 }
@@ -301,6 +359,9 @@ export async function removeWorktree(cwd: string, worktreePath: string, force = 
 }
 
 function extractGitError(error: unknown): string {
+  if (isGitNotInstalledError(error)) {
+    return "系统未安装 Git（未找到 git 命令），无法执行工作树操作。";
+  }
   const stderr = (error as { stderr?: string }).stderr;
   if (typeof stderr === "string" && stderr.trim()) return stderr.trim();
   return error instanceof Error ? error.message : String(error);

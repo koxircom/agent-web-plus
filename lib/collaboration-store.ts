@@ -15,6 +15,10 @@ export const MAX_RESUME_TASK_LENGTH = 1200;
 export const MAX_REASON_LENGTH = 500;
 export const MAX_CONSUMED_HANDOFFS = 1000;
 export const LABEL_REGEX = /^[a-zA-Z0-9_\-\.:]+$/;
+export const DEFAULT_LEASE_TTL_MS = 15 * 60 * 1000;
+export const DEFAULT_HANDOFF_TTL_MS = 10 * 60 * 1000;
+export const MIN_LEASE_TTL_MS = 5_000;
+export const MAX_LEASE_TTL_MS = 4 * 60 * 60 * 1000;
 
 export interface LockOwner {
   sessionId: string;
@@ -23,6 +27,9 @@ export interface LockOwner {
   generation: number;
   acquiredAt: string;
   ownerPid: number;
+  expiresAt?: string;
+  lastHeartbeatAt?: string;
+  autoReleaseOnIdle?: boolean;
 }
 
 export interface LockQueueEntry {
@@ -47,6 +54,7 @@ export interface LockHandoff {
   createdAt: string;
   ownerPid: number;
   resources: string[];
+  expiresAt?: string;
 }
 
 export interface LockResourceState {
@@ -78,6 +86,8 @@ export interface AcquireParams {
   cwd?: string;
   reason?: string;
   resumeTask?: string;
+  leaseTtlMs?: number;
+  autoReleaseOnIdle?: boolean;
 }
 
 export interface AcquireResult {
@@ -87,6 +97,8 @@ export interface AcquireResult {
   queueId?: string;
   position?: number;
   resources: string[];
+  expiresAt?: string;
+  autoReleaseOnIdle?: boolean;
 }
 
 export interface ReleaseParams {
@@ -101,6 +113,39 @@ export interface ReleaseResult {
   freedResources: string[];
   handoff?: LockHandoff;
   handoffs?: LockHandoff[];
+}
+
+export interface RenewParams {
+  sessionId: string;
+  token?: string;
+  generation?: number;
+  leaseTtlMs?: number;
+  resources?: string[];
+}
+
+export interface RenewResult {
+  status: "renewed";
+  resources: string[];
+  expiresAt: string;
+  lastHeartbeatAt: string;
+  generation: number;
+  token: string;
+}
+
+export interface ReleaseBySessionParams {
+  sessionId: string;
+  onlyIfAutoRelease?: boolean;
+  reason?: string;
+}
+
+export interface ForceReleaseParams {
+  resourceKey: string;
+  reason?: string;
+}
+
+export interface ReapExpiredResult {
+  reapedResources: string[];
+  handoffs: LockHandoff[];
 }
 
 export interface CancelParams {
@@ -127,11 +172,23 @@ export interface PublicResourceItem {
   label: string;
   status: "held" | "handoff";
   owner: { title: string };
+  acquiredAt?: string;
+  expiresAt?: string;
+  lastHeartbeatAt?: string;
+  remainingSeconds?: number;
+  autoReleaseOnIdle?: boolean;
+  ownerActive?: boolean;
+  expired?: boolean;
   queue: Array<{
     title: string;
     reason?: string;
     resumeTask?: string;
   }>;
+}
+
+export interface GetPublicStatusOptions {
+  isSessionActive?: (sessionId: string) => boolean;
+  nowMs?: number;
 }
 
 export interface CollaborationPublicStatus {
@@ -231,6 +288,30 @@ export function sanitizeSessionTitle(title?: string): string {
     return "未命名会话（标题尚未生成）";
   }
   return clean;
+}
+
+function normalizeLeaseTtlMs(leaseTtlMs: number | undefined, defaultTtlMs = DEFAULT_LEASE_TTL_MS): number {
+  if (leaseTtlMs === undefined) return defaultTtlMs;
+  if (typeof leaseTtlMs !== "number" || !Number.isFinite(leaseTtlMs) || leaseTtlMs <= 0) {
+    throw new Error("租约时长 (leaseTtlMs) 必须为大于 0 的有限数字");
+  }
+  return Math.min(MAX_LEASE_TTL_MS, Math.max(MIN_LEASE_TTL_MS, Math.round(leaseTtlMs)));
+}
+
+function normalizeProvidedGroupKeys(heldKeys: string[], providedResources: string[]): string[] {
+  const parsed = parseResourceKey(heldKeys[0]);
+  return Array.from(
+    new Set(
+      providedResources.map((lbl) => {
+        if (lbl.startsWith("proj:") || lbl.startsWith("inst:#")) return lbl;
+        return normalizeResourceKey(lbl, parsed.scope, parsed.cwd);
+      }),
+    ),
+  ).sort();
+}
+
+function groupsEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((k, i) => k === b[i]);
 }
 
 function getLinuxStartTicks(pid: number): string | null {
@@ -512,6 +593,79 @@ export class CollaborationStore {
     }
   }
 
+  private reapExpiredLeases(state: CollaborationStoreState, nowMs = Date.now()): ReapExpiredResult {
+    const expiredHeldGroups = new Set<string>();
+    const expiredHandoffIds = new Set<string>();
+
+    for (const r of Object.values(state.resources)) {
+      if (r.status === "held" && r.owner?.expiresAt) {
+        const expMs = Date.parse(r.owner.expiresAt);
+        if (Number.isFinite(expMs) && expMs <= nowMs) {
+          expiredHeldGroups.add(`${r.owner.sessionId}\0${r.owner.token}\0${r.owner.generation}`);
+        }
+      } else if (r.status === "handoff" && r.handoff?.expiresAt) {
+        const expMs = Date.parse(r.handoff.expiresAt);
+        if (Number.isFinite(expMs) && expMs <= nowMs) {
+          expiredHandoffIds.add(r.handoff.handoffId);
+        }
+      }
+    }
+
+    if (expiredHeldGroups.size === 0 && expiredHandoffIds.size === 0) {
+      return { reapedResources: [], handoffs: [] };
+    }
+
+    const reapedSet = new Set<string>();
+    for (const [key, r] of Object.entries(state.resources)) {
+      if (r.status === "held" && r.owner) {
+        const groupSig = `${r.owner.sessionId}\0${r.owner.token}\0${r.owner.generation}`;
+        if (expiredHeldGroups.has(groupSig)) {
+          delete r.status;
+          delete r.owner;
+          delete r.handoff;
+          reapedSet.add(key);
+        }
+      } else if (r.status === "handoff" && r.handoff && expiredHandoffIds.has(r.handoff.handoffId)) {
+        delete r.status;
+        delete r.handoff;
+        delete r.owner;
+        reapedSet.add(key);
+      }
+    }
+
+    const reapedResources = Array.from(reapedSet).sort();
+    if (reapedResources.length === 0) {
+      return { reapedResources: [], handoffs: [] };
+    }
+
+    state.generation += 1;
+    const handoffs = this.scheduleQueue(state, nowMs);
+    return { reapedResources, handoffs };
+  }
+
+  private prepareMutationState(nowMs = Date.now()): {
+    state: CollaborationStoreState;
+    reaped: ReapExpiredResult;
+  } {
+    const state = this.readState();
+    const reaped = this.reapExpiredLeases(state, nowMs);
+    if (reaped.reapedResources.length > 0) {
+      this.writeState(state);
+    }
+    return { state, reaped };
+  }
+
+  async reapExpired(nowMs?: number): Promise<ReapExpiredResult> {
+    return this.reapExpiredSync(nowMs);
+  }
+
+  reapExpiredSync(nowMs = Date.now()): ReapExpiredResult {
+    return this.withMutex(() => {
+      const { reaped } = this.prepareMutationState(nowMs);
+      return reaped;
+    });
+  }
+
   async acquire(params: AcquireParams): Promise<AcquireResult> {
     return this.acquireSync(params);
   }
@@ -538,13 +692,19 @@ export class CollaborationStore {
     if (params.reason !== undefined && typeof params.reason === "string" && params.reason.length > MAX_REASON_LENGTH) {
       throw new Error(`申请原因过长，最多允许 ${MAX_REASON_LENGTH} 字符`);
     }
+    if (params.autoReleaseOnIdle !== undefined && typeof params.autoReleaseOnIdle !== "boolean") {
+      throw new Error("autoReleaseOnIdle 必须为布尔值");
+    }
+    const leaseTtlMs = normalizeLeaseTtlMs(params.leaseTtlMs, DEFAULT_LEASE_TTL_MS);
+    const autoReleaseOnIdle = params.autoReleaseOnIdle ?? true;
 
     const scope = params.scope || "project";
     const normalizedKeys = params.resources.map((lbl) => normalizeResourceKey(lbl, scope, params.cwd));
     const uniqueKeys = Array.from(new Set(normalizedKeys)).sort();
 
     return this.withMutex(() => {
-      const state = this.readState();
+      const nowMs = Date.now();
+      const { state } = this.prepareMutationState(nowMs);
 
       // Find all resources currently held or in handoff for this session
       const heldKeys: string[] = [];
@@ -577,6 +737,8 @@ export class CollaborationStore {
               token,
               generation: gen,
               resources: uniqueKeys,
+              expiresAt: first.owner?.expiresAt,
+              autoReleaseOnIdle: first.owner?.autoReleaseOnIdle,
             };
           }
         }
@@ -627,6 +789,8 @@ export class CollaborationStore {
         // A waiter without resumeTask is intentionally manual. Its next
         // acquire accepts the durable grant instead of stranding the resource.
         const handoff = state.resources[handoffKeys[0]].handoff!;
+        const now = new Date(nowMs).toISOString();
+        const expiresAt = new Date(nowMs + leaseTtlMs).toISOString();
         for (const key of handoffKeys) {
           const resource = state.resources[key];
           resource.status = "held";
@@ -635,14 +799,24 @@ export class CollaborationStore {
             sessionName: params.sessionName,
             token: handoff.token,
             generation: handoff.generation,
-            acquiredAt: new Date().toISOString(),
+            acquiredAt: now,
             ownerPid: params.ownerPid,
+            expiresAt,
+            lastHeartbeatAt: now,
+            autoReleaseOnIdle,
           };
           delete resource.handoff;
         }
         state.consumedHandoffIds = [...state.consumedHandoffIds, handoff.handoffId].slice(-MAX_CONSUMED_HANDOFFS);
         this.writeState(state);
-        return { status: "acquired", token: handoff.token, generation: handoff.generation, resources: uniqueKeys };
+        return {
+          status: "acquired",
+          token: handoff.token,
+          generation: handoff.generation,
+          resources: uniqueKeys,
+          expiresAt,
+          autoReleaseOnIdle,
+        };
       }
 
       // Check conflict:
@@ -691,7 +865,7 @@ export class CollaborationStore {
           resources: uniqueKeys,
           reason: params.reason,
           resumeTask: params.resumeTask,
-          enqueuedAt: new Date().toISOString(),
+          enqueuedAt: new Date(nowMs).toISOString(),
           ownerPid: params.ownerPid,
         };
 
@@ -722,7 +896,8 @@ export class CollaborationStore {
       // No conflict: grant all resources atomically!
       const grantToken = crypto.randomUUID();
       state.generation += 1;
-      const now = new Date().toISOString();
+      const now = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + leaseTtlMs).toISOString();
 
       for (const key of uniqueKeys) {
         const parsed = parseResourceKey(key);
@@ -746,6 +921,9 @@ export class CollaborationStore {
           generation: state.generation,
           acquiredAt: now,
           ownerPid: params.ownerPid,
+          expiresAt,
+          lastHeartbeatAt: now,
+          autoReleaseOnIdle,
         };
         delete res.handoff;
         state.resources[key] = res;
@@ -757,6 +935,8 @@ export class CollaborationStore {
         token: grantToken,
         generation: state.generation,
         resources: uniqueKeys,
+        expiresAt,
+        autoReleaseOnIdle,
       };
     });
   }
@@ -777,7 +957,8 @@ export class CollaborationStore {
     }
 
     return this.withMutex(() => {
-      const state = this.readState();
+      const nowMs = Date.now();
+      const { state } = this.prepareMutationState(nowMs);
       const sessionId = params.sessionId.trim();
       const heldKeys: string[] = [];
 
@@ -793,28 +974,18 @@ export class CollaborationStore {
         throw new Error("无效的释放凭证或已过期的代际 (token/generation mismatch)");
       }
 
+      const sortedHeld = [...heldKeys].sort();
+
       // Strict validation if params.resources is provided: must match entire held group
       if (params.resources && Array.isArray(params.resources)) {
-        const scope = parseResourceKey(heldKeys[0]).scope;
-        const cwd = parseResourceKey(heldKeys[0]).cwd;
-        const providedKeys = params.resources.map((lbl) => {
-          if (lbl.startsWith("proj:") || lbl.startsWith("inst:#")) return lbl;
-          return normalizeResourceKey(lbl, scope, cwd);
-        });
-        const sortedHeld = [...heldKeys].sort();
-        const sortedProvided = Array.from(new Set(providedKeys)).sort();
-
-        const match =
-          sortedHeld.length === sortedProvided.length &&
-          sortedHeld.every((k, i) => k === sortedProvided[i]);
-
-        if (!match) {
+        const sortedProvided = normalizeProvidedGroupKeys(sortedHeld, params.resources);
+        if (!groupsEqual(sortedHeld, sortedProvided)) {
           throw new Error("释放资源列表与获授资源组不一致，严禁部分释放或跨组释放");
         }
       }
 
       // Release matching resources
-      for (const key of heldKeys) {
+      for (const key of sortedHeld) {
         const res = state.resources[key];
         if (res) {
           delete res.status;
@@ -824,14 +995,225 @@ export class CollaborationStore {
       }
 
       // Schedule all eligible waiting groups
-      const handoffs = this.scheduleQueue(state);
+      const handoffs = this.scheduleQueue(state, nowMs);
 
       this.writeState(state);
+      return {
+        status: "released",
+        freedResources: sortedHeld,
+        handoffs,
+        handoff: handoffs[0],
+      };
+    });
+  }
+
+  async renew(params: RenewParams): Promise<RenewResult> {
+    return this.renewSync(params);
+  }
+
+  renewSync(params: RenewParams): RenewResult {
+    if (!params.sessionId || typeof params.sessionId !== "string" || !params.sessionId.trim()) {
+      throw new Error("无效的会话标识 (sessionId)");
+    }
+    const sessionId = params.sessionId.trim();
+    const leaseTtlMs = normalizeLeaseTtlMs(params.leaseTtlMs, DEFAULT_LEASE_TTL_MS);
+
+    return this.withMutex(() => {
+      const nowMs = Date.now();
+      const { state } = this.prepareMutationState(nowMs);
+
+      const heldKeys: string[] = [];
+      for (const [k, r] of Object.entries(state.resources)) {
+        if (r.status === "held" && r.owner?.sessionId === sessionId) {
+          heldKeys.push(k);
+        }
+      }
+      heldKeys.sort();
+
+      if (heldKeys.length === 0) {
+        throw new Error("当前会话未持有有效协作锁或租约已过期 (renew failed)");
+      }
+
+      const owner = state.resources[heldKeys[0]]!.owner!;
+      if (params.token !== undefined && owner.token !== params.token) {
+        throw new Error("续租凭据校验失败 (token mismatch)");
+      }
+      if (params.generation !== undefined && owner.generation !== params.generation) {
+        throw new Error("续租代际校验失败 (generation mismatch)");
+      }
+      if (params.resources && Array.isArray(params.resources)) {
+        const sortedProvided = normalizeProvidedGroupKeys(heldKeys, params.resources);
+        if (!groupsEqual(heldKeys, sortedProvided)) {
+          throw new Error("续租资源列表与当前持有资源组不一致，严禁部分续租或跨组续租");
+        }
+      }
+
+      const lastHeartbeatAt = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + leaseTtlMs).toISOString();
+      for (const key of heldKeys) {
+        const res = state.resources[key];
+        if (res?.owner) {
+          res.owner.lastHeartbeatAt = lastHeartbeatAt;
+          res.owner.expiresAt = expiresAt;
+        }
+      }
+
+      this.writeState(state);
+      return {
+        status: "renewed",
+        resources: heldKeys,
+        expiresAt,
+        lastHeartbeatAt,
+        generation: owner.generation,
+        token: owner.token,
+      };
+    });
+  }
+
+  async releaseBySession(params: ReleaseBySessionParams): Promise<ReleaseResult & { releasedCount: number }> {
+    return this.releaseBySessionSync(params);
+  }
+
+  releaseBySessionSync(params: ReleaseBySessionParams): ReleaseResult & { releasedCount: number } {
+    if (!params.sessionId || typeof params.sessionId !== "string" || !params.sessionId.trim()) {
+      throw new Error("无效的会话标识 (sessionId)");
+    }
+    const sessionId = params.sessionId.trim();
+
+    return this.withMutex(() => {
+      const nowMs = Date.now();
+      const { state } = this.prepareMutationState(nowMs);
+
+      const heldKeys: string[] = [];
+      for (const [k, r] of Object.entries(state.resources)) {
+        if (r.status === "held" && r.owner?.sessionId === sessionId) {
+          heldKeys.push(k);
+        }
+      }
+      heldKeys.sort();
+
+      if (heldKeys.length === 0) {
+        return {
+          status: "released",
+          freedResources: [],
+          handoffs: [],
+          handoff: undefined,
+          releasedCount: 0,
+        };
+      }
+
+      const owner = state.resources[heldKeys[0]]!.owner!;
+      if (params.onlyIfAutoRelease && owner.autoReleaseOnIdle === false) {
+        return {
+          status: "released",
+          freedResources: [],
+          handoffs: [],
+          handoff: undefined,
+          releasedCount: 0,
+        };
+      }
+
+      for (const key of heldKeys) {
+        const res = state.resources[key];
+        if (res) {
+          delete res.status;
+          delete res.owner;
+          delete res.handoff;
+        }
+      }
+
+      const handoffs = this.scheduleQueue(state, nowMs);
+      this.writeState(state);
+
       return {
         status: "released",
         freedResources: heldKeys,
         handoffs,
         handoff: handoffs[0],
+        releasedCount: heldKeys.length,
+      };
+    });
+  }
+
+  async forceRelease(params: ForceReleaseParams): Promise<ReleaseResult & { previousOwnerTitle?: string }> {
+    return this.forceReleaseSync(params);
+  }
+
+  forceReleaseSync(params: ForceReleaseParams): ReleaseResult & { previousOwnerTitle?: string } {
+    if (!params.resourceKey || typeof params.resourceKey !== "string" || !params.resourceKey.trim()) {
+      throw new Error("强制释放必须提供有效的 resourceKey");
+    }
+    const resourceKey = params.resourceKey.trim();
+
+    return this.withMutex(() => {
+      const nowMs = Date.now();
+      const { state } = this.prepareMutationState(nowMs);
+
+      const target = state.resources[resourceKey];
+      if (!target || !target.status) {
+        return {
+          status: "released",
+          freedResources: [],
+          handoffs: [],
+          handoff: undefined,
+        };
+      }
+
+      let freedKeys: string[] = [];
+      let previousOwnerTitle: string | undefined;
+
+      if (target.status === "held" && target.owner) {
+        const { sessionId, token, generation, sessionName } = target.owner;
+        previousOwnerTitle = sanitizeSessionTitle(sessionName);
+        for (const [k, r] of Object.entries(state.resources)) {
+          if (
+            r.status === "held" &&
+            r.owner?.sessionId === sessionId &&
+            r.owner.token === token &&
+            r.owner.generation === generation
+          ) {
+            freedKeys.push(k);
+          }
+        }
+      } else if (target.status === "handoff" && target.handoff) {
+        const { handoffId, targetSessionName } = target.handoff;
+        previousOwnerTitle = sanitizeSessionTitle(targetSessionName);
+        for (const [k, r] of Object.entries(state.resources)) {
+          if (r.status === "handoff" && r.handoff?.handoffId === handoffId) {
+            freedKeys.push(k);
+          }
+        }
+      }
+
+      freedKeys = freedKeys.sort();
+      if (freedKeys.length === 0) {
+        return {
+          status: "released",
+          freedResources: [],
+          handoffs: [],
+          handoff: undefined,
+        };
+      }
+
+      for (const key of freedKeys) {
+        const res = state.resources[key];
+        if (res) {
+          delete res.status;
+          delete res.owner;
+          delete res.handoff;
+        }
+      }
+
+      state.generation += 1;
+      const handoffs = this.scheduleQueue(state, nowMs);
+      this.writeState(state);
+
+      return {
+        status: "released",
+        freedResources: freedKeys,
+        handoffs,
+        handoff: handoffs[0],
+        previousOwnerTitle,
       };
     });
   }
@@ -847,7 +1229,8 @@ export class CollaborationStore {
     const sessionId = params.sessionId.trim();
 
     return this.withMutex(() => {
-      const state = this.readState();
+      const nowMs = Date.now();
+      const { state } = this.prepareMutationState(nowMs);
       const cancelledQueueIds = new Set<string>();
 
       // 1. Remove queue entries matching sessionId
@@ -874,7 +1257,7 @@ export class CollaborationStore {
       // Reschedule whenever any queue entry or handoff is cancelled
       let rescheduledHandoffs: LockHandoff[] = [];
       if (cancelledCount > 0) {
-        rescheduledHandoffs = this.scheduleQueue(state);
+        rescheduledHandoffs = this.scheduleQueue(state, nowMs);
       }
 
       this.writeState(state);
@@ -898,7 +1281,8 @@ export class CollaborationStore {
     const sessionId = params.sessionId.trim();
 
     return this.withMutex(() => {
-      const state = this.readState();
+      const nowMs = Date.now();
+      const { state } = this.prepareMutationState(nowMs);
       const matchingKeys: string[] = [];
 
       for (const [k, r] of Object.entries(state.resources)) {
@@ -918,7 +1302,8 @@ export class CollaborationStore {
 
       const first = state.resources[matchingKeys[0]]!.handoff!;
       // CRITICAL: keep generation constant! Do NOT bump generation on ack!
-      const now = new Date().toISOString();
+      const now = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + DEFAULT_LEASE_TTL_MS).toISOString();
 
       for (const key of matchingKeys) {
         const res = state.resources[key]!;
@@ -930,6 +1315,9 @@ export class CollaborationStore {
           generation: first.generation, // Preserves the exact generation delivered in handoff!
           acquiredAt: now,
           ownerPid: first.ownerPid,
+          expiresAt,
+          lastHeartbeatAt: now,
+          autoReleaseOnIdle: true,
         };
         delete res.handoff;
       }
@@ -946,7 +1334,7 @@ export class CollaborationStore {
     });
   }
 
-  private scheduleQueue(state: CollaborationStoreState): LockHandoff[] {
+  private scheduleQueue(state: CollaborationStoreState, nowMs = Date.now()): LockHandoff[] {
     const entryMap = new Map<string, LockQueueEntry>();
     for (const res of Object.values(state.resources)) {
       if (!res.queue) continue;
@@ -996,7 +1384,8 @@ export class CollaborationStore {
       const handoffId = crypto.randomUUID();
       const newToken = crypto.randomUUID();
       state.generation += 1;
-      const now = new Date().toISOString();
+      const now = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + DEFAULT_HANDOFF_TTL_MS).toISOString();
 
       const handoff: LockHandoff = {
         handoffId,
@@ -1008,6 +1397,7 @@ export class CollaborationStore {
         createdAt: now,
         ownerPid: entry.ownerPid,
         resources: entry.resources,
+        expiresAt,
       };
 
       for (const key of entry.resources) {
@@ -1050,9 +1440,21 @@ export class CollaborationStore {
     return maxPos;
   }
 
-  getPublicStatus(instanceLabel: string): CollaborationPublicStatus {
+  getPublicStatus(instanceLabel: string, options?: GetPublicStatusOptions): CollaborationPublicStatus {
     const state = this.readState();
     const resources: PublicResourceItem[] = [];
+    const nowMs = options?.nowMs ?? Date.now();
+
+    const applyExpiryProjection = (item: PublicResourceItem, expiresAt?: string): void => {
+      if (expiresAt === undefined) return;
+      item.expiresAt = expiresAt;
+      const expMs = Date.parse(expiresAt);
+      if (Number.isFinite(expMs)) {
+        const remainingMs = expMs - nowMs;
+        item.expired = remainingMs <= 0;
+        item.remainingSeconds = remainingMs <= 0 ? 0 : Math.ceil(remainingMs / 1000);
+      }
+    };
 
     for (const [key, res] of Object.entries(state.resources)) {
       if (res.status === "held" || res.status === "handoff") {
@@ -1067,13 +1469,34 @@ export class CollaborationStore {
           resumeTask: q.resumeTask,
         }));
 
-        resources.push({
+        const item: PublicResourceItem = {
           key,
           label: res.label,
           status: res.status,
           owner: { title: ownerTitle },
           queue,
-        });
+        };
+
+        if (res.status === "held" && res.owner) {
+          item.acquiredAt = res.owner.acquiredAt;
+          applyExpiryProjection(item, res.owner.expiresAt);
+          if (res.owner.lastHeartbeatAt !== undefined) {
+            item.lastHeartbeatAt = res.owner.lastHeartbeatAt;
+          }
+          if (res.owner.autoReleaseOnIdle !== undefined) {
+            item.autoReleaseOnIdle = res.owner.autoReleaseOnIdle;
+          }
+          if (options?.isSessionActive) {
+            item.ownerActive = Boolean(options.isSessionActive(res.owner.sessionId));
+          }
+        } else if (res.status === "handoff" && res.handoff) {
+          applyExpiryProjection(item, res.handoff.expiresAt);
+          if (options?.isSessionActive) {
+            item.ownerActive = Boolean(options.isSessionActive(res.handoff.targetSessionId));
+          }
+        }
+
+        resources.push(item);
       }
     }
 
@@ -1145,6 +1568,11 @@ function validatePersistedState(value: unknown): asserts value is CollaborationS
     if ((lease.generation as number) > (state.generation as number)) invalid();
     text(r.status === "held" ? lease.sessionName : lease.targetSessionName, 120, true);
     date(r.status === "held" ? lease.acquiredAt : lease.createdAt);
+    if (lease.expiresAt !== undefined) date(lease.expiresAt);
+    if (r.status === "held") {
+      if (lease.lastHeartbeatAt !== undefined) date(lease.lastHeartbeatAt);
+      if (lease.autoReleaseOnIdle !== undefined && typeof lease.autoReleaseOnIdle !== "boolean") invalid();
+    }
     const identity = `${lease.token}:${lease.generation}`;
     if (leaseBySession.has(session as string) && leaseBySession.get(session as string) !== identity) invalid();
     leaseBySession.set(session as string, identity);
