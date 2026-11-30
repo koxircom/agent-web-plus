@@ -63,29 +63,307 @@ import {
 } from "@/lib/at-mention-plugins";
 import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { isBareMcpCommand, isBuiltinMcpCommand } from "@/lib/mcp-command";
+import dynamic from "next/dynamic";
 import { FolderIcon, getFileIcon } from "./FileIcons";
-import { ImagePreview } from "./ImagePreview";
 import { stripDimensionNotes } from "./MessageView";
 import { parseNativeQuickReply, validNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
+import {
+  ComposerUndoStack,
+  readComposerMaxRowsPreference,
+  registerNativeComposerEnhancementsBridge,
+} from "@/lib/native-composer-enhancements";
+import { composerModelLabel } from "@/lib/composer-model-label";
 import { getFileApiUrl } from "@/lib/file-paths";
 import { preloadImageCapabilities } from "@/lib/image-capabilities";
 import { useIsMobile, focusEditable } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import { VerticalResizeHandle } from "./VerticalResizeHandle";
-import { NativeComposerAddMenu } from "./NativeComposerAddMenu";
 import { rekeyComposerHeight, useComposerLayoutPreferences } from "@/hooks/useComposerLayoutPreferences";
 import type { ToolPreset } from "@/lib/tool-presets";
-import type { PendingPromptSubmission, PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
-import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
+import {
+  needsPromptRecovery,
+  type PendingPromptSubmission,
+  type PromptSubmissionPreviewIdentity,
+} from "@/lib/prompt-submissions";
+import type { ModelSelectorOption } from "./ModelSelector";
 import { ThinkingSelector } from "./ThinkingSelector";
-import { ComposerQueue, ComposerQueueIcon } from "./ComposerQueue";
-import { SavedPromptMenu } from "./SavedPromptMenu";
 import { WorkgroupHandoffReviews } from "./WorkgroupHandoffReviews";
 import type { RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import { isSuggestionDoubleTap, type InlineSuggestion, type SuggestionTap } from "@/lib/inline-suggestion";
 
-export { filterModelOptions } from "./ModelSelector";
+const LazyImagePreview = dynamic(
+  () => import("./ImagePreview").then((mod) => mod.ImagePreview),
+  { ssr: false },
+);
+
+function LazyAttachmentImagePreview({
+  src,
+  nativeOwner,
+  editContext,
+  galleryContext,
+  children,
+}: {
+  src: string;
+  nativeOwner?: boolean;
+  editContext?: unknown;
+  galleryContext?: unknown;
+  children: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const [activated, setActivated] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const pendingOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (!activated || !pendingOpenRef.current) return;
+    let rafId = 0;
+    let attempts = 0;
+    const tryOpen = () => {
+      const btn = hostRef.current?.querySelector<HTMLButtonElement>("button[data-pi-native-image-owner='true']");
+      if (btn) {
+        pendingOpenRef.current = false;
+        btn.click();
+        return;
+      }
+      if (++attempts < 20) rafId = requestAnimationFrame(tryOpen);
+    };
+    rafId = requestAnimationFrame(tryOpen);
+    return () => cancelAnimationFrame(rafId);
+  }, [activated]);
+
+  const prefetch = () => {
+    void import("./ImagePreview");
+  };
+
+  if (activated) {
+    return (
+      <div ref={hostRef} style={{ display: "contents" }}>
+        <LazyImagePreview src={src} nativeOwner={nativeOwner} editContext={editContext} galleryContext={galleryContext}>
+          {children}
+        </LazyImagePreview>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      style={{ display: "block", padding: 0, border: "none", background: "none", color: "inherit", cursor: "zoom-in" }}
+      data-pi-native-image-owner={nativeOwner ? "true" : undefined}
+      aria-label={t("chat.previewImage")}
+      onPointerEnter={prefetch}
+      onFocus={prefetch}
+      onClick={() => {
+        pendingOpenRef.current = true;
+        setActivated(true);
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+const LazyComposerQueue = dynamic(
+  () => import("./ComposerQueue").then((mod) => mod.ComposerQueue),
+  { ssr: false },
+);
+
+const LazySavedPromptMenu = dynamic(
+  () => import("./SavedPromptMenu").then((mod) => mod.SavedPromptMenu),
+  { ssr: false },
+);
+
+const LazyNativeComposerAddMenu = dynamic(
+  () => import("./NativeComposerAddMenu").then((mod) => mod.NativeComposerAddMenu),
+  { ssr: false },
+);
+
+const LazyModelSelector = dynamic(
+  () => import("./ModelSelector").then((mod) => mod.ModelSelector),
+  { ssr: false },
+);
+
+function ComposerQueueIcon({ kind }: { kind: "more" | "delete" | "promote" | "sort" | "edit" }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {kind === "more" ? (
+        <>
+          <circle cx="5" cy="12" r=".8" />
+          <circle cx="12" cy="12" r=".8" />
+          <circle cx="19" cy="12" r=".8" />
+        </>
+      ) : kind === "delete" ? (
+        <path d="M4 6h16M18 6l-1 14H7L6 6M9 6V3h6v3M10 10v6M14 10v6" />
+      ) : kind === "edit" ? (
+        <path d="m15 4 5 5M4 20l5-1L20 8a3.5 3.5 0 0 0-5-5L4 15Z" />
+      ) : kind === "sort" ? (
+        <path d="M4 4v14h15m-4-4 4 4-4 4M9 6h10M9 11h6" />
+      ) : (
+        <path d="M4 5v4a5 5 0 0 0 5 5h11m-5-5 5 5-5 5" />
+      )}
+    </svg>
+  );
+}
+
+interface ToolbarModelSelectorProps {
+  options: ModelSelectorOption[];
+  value?: { provider: string; modelId: string } | null;
+  onChange: (provider: string, modelId: string) => void;
+  loading?: boolean;
+  busy?: boolean;
+  isAutoSelection?: boolean;
+  title?: string;
+}
+
+
+function LazyToolbarModelSelector({
+  options,
+  value,
+  onChange,
+  loading = false,
+  busy = false,
+  isAutoSelection = false,
+  title,
+}: ToolbarModelSelectorProps) {
+  const { t } = useI18n();
+  const isMobile = useIsMobile();
+  const [activated, setActivated] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const pendingOpenRef = useRef(false);
+  const locked = busy;
+
+  const currentName = useMemo(() => {
+    if (value) {
+      const found = options.find((opt) => opt.modelId === value.modelId && opt.provider === value.provider);
+      return composerModelLabel(found?.name ?? value.modelId);
+    }
+    if (loading) return "加载模型…";
+    if (options.length > 0) return t("chat.selectModel");
+    return t("chat.noAvailableModels");
+  }, [value, options, loading, t]);
+
+  useEffect(() => {
+    if (!activated || !pendingOpenRef.current) return;
+    let rafId = 0;
+    let attempts = 0;
+    const tryOpen = () => {
+      const btn = hostRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+      if (btn) {
+        pendingOpenRef.current = false;
+        if (btn.getAttribute("aria-expanded") !== "true" && !btn.disabled) {
+          btn.click();
+        }
+        return;
+      }
+      if (++attempts < 20) {
+        rafId = requestAnimationFrame(tryOpen);
+      }
+    };
+    rafId = requestAnimationFrame(tryOpen);
+    return () => cancelAnimationFrame(rafId);
+  }, [activated]);
+
+  const prefetch = () => {
+    void import("./ModelSelector");
+  };
+
+  if (activated) {
+    return (
+      <div ref={hostRef} style={{ display: "contents" }}>
+        <LazyModelSelector
+          options={options}
+          loading={loading}
+          value={value}
+          onChange={onChange}
+          busy={busy}
+          title={title}
+          isAutoSelection={isAutoSelection}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-pi-native-model-selector="true"
+      className={`model-selector is-toolbar${locked ? " is-disabled" : ""}`}
+      style={{ position: "relative", width: isMobile ? "100%" : undefined, minWidth: 0, flex: isMobile ? "1 1 auto" : undefined }}
+    >
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={false}
+        aria-busy={busy || undefined}
+        disabled={locked}
+        title={busy ? t("chat.switchingModel") : title ?? (locked ? currentName : options.length > 0 ? t("chat.changeModel") : t("chat.noAvailableModels"))}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: isMobile ? "flex-start" : undefined,
+          gap: 6,
+          width: isMobile ? "100%" : undefined,
+          maxWidth: isMobile ? "100%" : 220,
+          height: "var(--model-selector-height, 32px)",
+          padding: isMobile ? "var(--model-selector-padding-block, 8px) 10px" : "var(--model-selector-padding-block, 8px) 12px",
+          paddingInlineStart: `var(--model-selector-padding-start, ${isMobile ? "10px" : "12px"})`,
+          overflow: "hidden",
+          border: "none",
+          borderRadius: 9,
+          background: "none",
+          color: "var(--text-muted)",
+          cursor: locked ? "not-allowed" : "pointer",
+          fontSize: 12,
+          opacity: locked ? 0.5 : 1,
+          transition: "background 0.12s, color 0.12s",
+        }}
+        onPointerEnter={prefetch}
+        onFocus={prefetch}
+        onClick={() => {
+          if (locked) return;
+          pendingOpenRef.current = true;
+          setActivated(true);
+        }}
+        onMouseEnter={(event) => {
+          prefetch();
+          if (locked) return;
+          event.currentTarget.style.background = "var(--bg-hover)";
+          event.currentTarget.style.color = "var(--text)";
+        }}
+        onMouseLeave={(event) => {
+          event.currentTarget.style.background = "none";
+          event.currentTarget.style.color = "var(--text-muted)";
+        }}
+      >
+        {busy ? (
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite", flexShrink: 0 }} aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          </svg>
+        ) : (
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+            <rect x="9" y="9" width="6" height="6" />
+            <line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" />
+            <line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" />
+            <line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" />
+            <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
+          </svg>
+        )}
+        <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{currentName}</span>
+      </button>
+    </div>
+  );
+}
 
 export interface AttachedImage {
   data: string;   // base64, no prefix
@@ -657,13 +935,15 @@ function NativeComposerModeControls({ onModeChange, goalHost = null, onGoalVisib
         aria-haspopup="menu"
         aria-expanded={addMenuOpen}
         title="添加附件或切换模式"
+        onPointerEnter={() => { void import("./NativeComposerAddMenu"); }}
+        onFocus={() => { void import("./NativeComposerAddMenu"); }}
         onClick={() => setAddMenuOpen(open => !open)}
       >
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
           <path d="M8 3v10M3 8h10" />
         </svg>
       </button>
-      {addMenuOpen && <NativeComposerAddMenu anchor={addButtonRef} mode={snapshot.mode} onClose={closeAddMenu} onFile={onOpenFile} onMode={selectAddMenuMode} />}
+      {addMenuOpen && <LazyNativeComposerAddMenu anchor={addButtonRef} mode={snapshot.mode} onClose={closeAddMenu} onFile={onOpenFile} onMode={selectAddMenuMode} />}
       {modeLabel && (
         <div className="chat-composer-mode-status" data-mode={snapshot.mode} data-pending={modePending || undefined}>
           <button
@@ -707,6 +987,9 @@ export function resizeChatInputTextarea(textarea: HTMLTextAreaElement): void {
   const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6;
   const configuredMaxRows = (() => {
     try {
+      if (typeof readComposerMaxRowsPreference === "function") {
+        return readComposerMaxRowsPreference();
+      }
       const fromEnh = typeof window !== "undefined" && typeof (window as any).__PI_ENH_GET_COMPOSER_MAX_ROWS__ === "function"
         ? (window as any).__PI_ENH_GET_COMPOSER_MAX_ROWS__()
         : undefined;
@@ -1262,6 +1545,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const documentPickerAccept = useMemo(() => getDocumentPickerAccept(), []);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
+  const undoStackRef = useRef<ComposerUndoStack | null>(null);
+  if (!undoStackRef.current) {
+    undoStackRef.current = new ComposerUndoStack(value);
+  }
+  const undoDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const slashCommandsRequestedRef = useRef(false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -1837,6 +2125,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const clearInput = useCallback((keepFiles: ChatDraftFile[] = []) => {
     valueRef.current = "";
     setValue("");
+    if (undoDebounceTimerRef.current) {
+      clearTimeout(undoDebounceTimerRef.current);
+      undoDebounceTimerRef.current = null;
+    }
+    undoStackRef.current?.reset("");
     setAtQuery(null);
     setHistoryMenuOpen(false);
     const activeDraftKey = draftKeyRef.current;
@@ -2411,8 +2704,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
       const enhancementWindow = typeof window !== "undefined" ? window as Window & {
         __PI_ENH_PREPARE_COMPOSER_SUBMISSION__?: (kind: "send" | "steer" | "followup", body: string) => { text: string; commit: () => void } | null;
+        __PI_ENH_PREPARE_ANNOTATION_SUBMISSION__?: (kind: "send" | "steer" | "followup", body: string) => { text: string; commit: () => void } | null;
       } : null;
-      const submission = enhancementWindow?.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__?.("send", msg) ?? null;
+      const submission = enhancementWindow?.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__?.("send", msg)
+        ?? enhancementWindow?.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__?.("send", msg)
+        ?? null;
       const readyFiles = files.filter((f) => f.status === "uploaded" || f.status === "ready");
       const appendFn = typeof appendFileAttachmentsToText === "function" ? appendFileAttachmentsToText : ((t: string) => t);
       const baseSubmittedText = (submission?.text ?? msg) || (event?.type === "click" && allowEmptyContinue && currentImageCount === 0 && readyFiles.length === 0 ? "继续" : "");
@@ -2867,8 +3163,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       || attachedImagesRef.current !== images || attachedFilesRef.current !== files || pendingImagesForOwner(draftKey) > 0) return;
     const enhancementWindow = typeof window !== "undefined" ? window as Window & {
       __PI_ENH_PREPARE_COMPOSER_SUBMISSION__?: (kind: "send" | "steer" | "followup", body: string) => { text: string; commit: () => void } | null;
+      __PI_ENH_PREPARE_ANNOTATION_SUBMISSION__?: (kind: "send" | "steer" | "followup", body: string) => { text: string; commit: () => void } | null;
     } : null;
-    const submission = enhancementWindow?.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__?.(mode, msg) ?? null;
+    const submission = enhancementWindow?.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__?.(mode, msg)
+      ?? enhancementWindow?.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__?.(mode, msg)
+      ?? null;
     const readyFiles = files.filter((f) => f.status === "uploaded" || f.status === "ready");
     const appendFn = typeof appendFileAttachmentsToText === "function" ? appendFileAttachmentsToText : ((t: string) => t);
     const baseSubmittedText = submission?.text ?? msg;
@@ -2964,6 +3263,96 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       : Math.max(0, slashActiveIndex - 1);
   }, [displayedSlashCommands.length, slashActiveIndex]);
 
+  const recordUndoSnapshot = useCallback((nextValue: string, selectionStart?: number, selectionEnd?: number, immediate = false) => {
+    const stack = undoStackRef.current;
+    if (!stack || isComposingRef.current) return;
+    const prev = stack.current().value;
+    const cursor = selectionStart ?? nextValue.length;
+    const cursorEnd = selectionEnd ?? cursor;
+    if (immediate || stack.shouldCommitImmediately(nextValue, prev)) {
+      if (undoDebounceTimerRef.current) {
+        clearTimeout(undoDebounceTimerRef.current);
+        undoDebounceTimerRef.current = null;
+      }
+      stack.push(nextValue, cursor, cursorEnd);
+      return;
+    }
+    if (undoDebounceTimerRef.current) clearTimeout(undoDebounceTimerRef.current);
+    const capturedOwner = draftKeyRef.current;
+    undoDebounceTimerRef.current = setTimeout(() => {
+      undoDebounceTimerRef.current = null;
+      if (draftKeyRef.current !== capturedOwner || isComposingRef.current) return;
+      const ta = textareaRef.current;
+      const currentVal = valueRef.current;
+      stack.push(
+        currentVal,
+        ta?.selectionStart ?? currentVal.length,
+        ta?.selectionEnd ?? currentVal.length,
+      );
+    }, 350);
+  }, []);
+
+  const handleUndoRedoShortcut = useCallback((e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
+    const key = e.key.toLowerCase();
+    if (key !== "z" && (key !== "y" || e.shiftKey)) return false;
+    const stack = undoStackRef.current;
+    if (!stack) return false;
+    if (undoDebounceTimerRef.current) {
+      clearTimeout(undoDebounceTimerRef.current);
+      undoDebounceTimerRef.current = null;
+      const ta = textareaRef.current;
+      stack.push(valueRef.current, ta?.selectionStart ?? valueRef.current.length, ta?.selectionEnd ?? valueRef.current.length);
+    }
+    const target = key === "y" || e.shiftKey ? stack.redo() : stack.undo();
+    if (!target) return false;
+    e.preventDefault();
+    const owner = draftKeyRef.current;
+    valueRef.current = target.value;
+    setValue(target.value);
+    setHistoryMenuOpen(false);
+    setAtQuery(null);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta || !ta.isConnected || draftKeyRef.current !== owner || valueRef.current !== target.value) return;
+      focusEditable(ta, { preventScroll: true });
+      try { ta.setSelectionRange(target.selectionStart, target.selectionEnd); } catch {}
+      resizeChatInputTextarea(ta);
+    });
+    return true;
+  }, []);
+
+  useEffect(() => {
+    undoStackRef.current?.reset(valueRef.current);
+    if (undoDebounceTimerRef.current) {
+      clearTimeout(undoDebounceTimerRef.current);
+      undoDebounceTimerRef.current = null;
+    }
+  }, [draftKey]);
+
+  useEffect(() => {
+    registerNativeComposerEnhancementsBridge();
+    const syncMaxRows = () => {
+      if (textareaRef.current) resizeChatInputTextarea(textareaRef.current);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== "pi-enh-settings-v1" && event.key !== "pi-enh-composer-max-rows") return;
+      syncMaxRows();
+    };
+    window.addEventListener("pi:composer-preferences-change", syncMaxRows);
+    window.addEventListener("pi-native-composer-preferences-change", syncMaxRows);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("pi:composer-preferences-change", syncMaxRows);
+      window.removeEventListener("pi-native-composer-preferences-change", syncMaxRows);
+      window.removeEventListener("storage", onStorage);
+      if (undoDebounceTimerRef.current) {
+        clearTimeout(undoDebounceTimerRef.current);
+        undoDebounceTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
       const nativeEvent = e.nativeEvent;
@@ -2995,6 +3384,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
       if (sendShortcut && (isComposing || recentlyComposed)) {
         if (recentlyComposed) e.preventDefault();
+        return;
+      }
+
+      if (!isComposing && typeof handleUndoRedoShortcut === "function" && handleUndoRedoShortcut(e)) {
         return;
       }
 
@@ -3146,7 +3539,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
     },
-    [hasFilesBlockingSend, isMobile, isStreaming, awaitingContinuation, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atPluginEnabled, atPluginMenuOpen, atPluginMatch, atPluginMatches, atPluginActiveIndex, applyAtPluginCompletion, setAtPluginMenuOpen, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, acceptInlineSuggestion, visibleSuggestion, suggestionKey, cancelSuggestionTouch]
+    [hasFilesBlockingSend, isMobile, isStreaming, awaitingContinuation, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atPluginEnabled, atPluginMenuOpen, atPluginMatch, atPluginMatches, atPluginActiveIndex, applyAtPluginCompletion, setAtPluginMenuOpen, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, acceptInlineSuggestion, visibleSuggestion, suggestionKey, cancelSuggestionTouch, handleUndoRedoShortcut]
   );
 
   useEffect(() => {
@@ -3161,7 +3554,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         } | null;
       };
       const state = readOptionalComposerBridge(enhancementWindow.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__);
-      setHasEnhancedSubmissionPayload(state?.hasAnnotations === true || state?.hasAttachments === true);
+      const nativeAnnotationsCount = (window as Window & { __PI_ENH_ANNOTATIONS__?: { list?: () => unknown[] } }).__PI_ENH_ANNOTATIONS__?.list?.()?.length ?? 0;
+      setHasEnhancedSubmissionPayload(state?.hasAnnotations === true || state?.hasAttachments === true || (state == null && nativeAnnotationsCount > 0));
       setNativeQuickReply(parseNativeQuickReply(state?.quickReply));
       setEmptyContinueEnabled(state?.emptyContinueEnabled === true);
     };
@@ -3239,11 +3633,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const owner = draftKeyRef.current;
       const nextValue = ta.value.slice(0, start) + insertion + ta.value.slice(end);
       e.preventDefault();
+      recordUndoSnapshot(ta.value, start, end, true);
       // The browser owns the undo transaction. Keep the controlled state in
       // sync even on browsers that cannot execute the native insert command.
       try { window.document.execCommand("insertText", false, insertion); } catch { /* controlled fallback below */ }
       valueRef.current = nextValue;
       setValue(nextValue);
+      recordUndoSnapshot(nextValue, start + insertion.length, start + insertion.length, true);
       setHistoryMenuOpen(false);
       updateAtQuery(nextValue, start + insertion.length);
       requestAnimationFrame(() => {
@@ -3280,7 +3676,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (markdown === null) return;
 
     insertText(markdown);
-  }, [compact, processImageFiles, processNativeFiles, updateAtQuery]);
+  }, [compact, processImageFiles, processNativeFiles, recordUndoSnapshot, updateAtQuery]);
 
   useEffect(() => {
     if (slashQuery === null) {
@@ -3366,6 +3762,30 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [atMenuOpen, atQuery]);
 
   // Build model options: prefer modelList (has provider info), fallback to modelNames
+  const focusComposerAfterControlChange = useCallback(() => {
+    if (isMobile) return;
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (ta && ta.isConnected) focusEditable(ta, { preventScroll: true });
+    });
+  }, [isMobile]);
+
+  const pendingThinkingFocusAtRef = useRef(0);
+
+  const handleToolbarModelChange = useCallback((provider: string, modelId: string) => {
+    onModelChange?.(provider, modelId);
+    focusComposerAfterControlChange();
+  }, [onModelChange, focusComposerAfterControlChange]);
+
+  useEffect(() => {
+    const interactedAt = pendingThinkingFocusAtRef.current;
+    if (!interactedAt) return;
+    pendingThinkingFocusAtRef.current = 0;
+    if (Date.now() - interactedAt < 15_000) {
+      focusComposerAfterControlChange();
+    }
+  }, [thinkingLevel, focusComposerAfterControlChange]);
+
   const modelOptions: ModelSelectorOption[] = (() => {
     if (modelList && modelList.length > 0) {
       return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name }));
@@ -3584,7 +4004,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           />
         </>
       )}
-      <ComposerQueue sessionId={draftKey ?? ""} executionEngine={executionEngine} queuedMessages={queuedMessages} syncStatus={queueSyncStatus} onRecallQueue={onRecallQueue} onRestoreRecall={onRestoreRecall} pending={queuedPreviewVisible ? queuedSubmissionPreview : null} retainedSubmissions={retainedSubmissions} deliveredRequestIds={deliveredRequestIds} goalVisible={isCodexActive && modesEnabled && goalVisible} onGoalHostChange={setGoalHost} />
+      {((queuedMessages?.steering?.length ?? 0) > 0 ||
+        (queuedMessages?.followUp?.length ?? 0) > 0 ||
+        (queuedPreviewVisible && queuedSubmissionPreview !== null) ||
+        retainedSubmissions.some(
+          (row) => row.sessionId === (draftKey ?? "") && Boolean(row.streamingBehavior) && row.status !== "recalled" && row.status !== "staged",
+        ) ||
+        (isCodexActive && modesEnabled && goalVisible)) && (
+        <LazyComposerQueue sessionId={draftKey ?? ""} executionEngine={executionEngine} queuedMessages={queuedMessages} syncStatus={queueSyncStatus} onRecallQueue={onRecallQueue} onRestoreRecall={onRestoreRecall} pending={queuedPreviewVisible ? queuedSubmissionPreview : null} retainedSubmissions={retainedSubmissions} deliveredRequestIds={deliveredRequestIds} goalVisible={isCodexActive && modesEnabled && goalVisible} onGoalHostChange={setGoalHost} />
+      )}
       <WorkgroupHandoffReviews sessionId={currentPromptSessionId} isStreaming={isStreaming} queueCount={queuedCount} />
       {extensionPanel}
       <div className={rootClassName} style={rootStyle} data-pi-native-composer-layout="true" data-pi-native-inline-suggestions={!compact ? "true" : undefined}
@@ -3708,7 +4136,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           >
             {attachedImages.map((img, i) => (
               <div key={i} style={{ position: "relative", flexShrink: 0 }}>
-                <ImagePreview
+                <LazyAttachmentImagePreview
                   key={img.previewUrl}
                   src={img.previewUrl}
                   nativeOwner={true}
@@ -3740,7 +4168,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     alt=""
                     style={{ width: isCodexActive ? 44 : 56, height: isCodexActive ? 44 : 56, objectFit: "cover", borderRadius: 6, border: "1px solid var(--border)", display: "block" }}
                   />
-                </ImagePreview>
+                </LazyAttachmentImagePreview>
                 <button
                   type="button"
                   onClick={() => removeImage(i)}
@@ -4349,10 +4777,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             aria-label={compact ? t("chat.quoteQuestion") : undefined}
             value={value}
             onChange={(e) => {
-              valueRef.current = e.target.value;
-              setValue(e.target.value);
+              const nextVal = e.target.value;
+              valueRef.current = nextVal;
+              setValue(nextVal);
+              recordUndoSnapshot(nextVal, e.target.selectionStart, e.target.selectionEnd);
               setHistoryMenuOpen(false);
-              updateAtQuery(e.target.value, e.target.selectionStart, e.target.selectionEnd);
+              updateAtQuery(nextVal, e.target.selectionStart, e.target.selectionEnd);
             }}
             onSelect={(e) => {
               const el = e.currentTarget;
@@ -4455,6 +4885,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               disabled={!canSendMessage}
               title={displayedQuickReply ? `${displayedQuickReply.mode === "fill" ? "填入" : "发送"}：${displayedQuickReply.message}` : tooManyImagesNotice ? `${tooManyImagesNotice.title} — ${tooManyImagesNotice.body}` : allowEmptyContinue ? "继续当前会话" : undefined}
               aria-label={displayedQuickReply?.label ?? (allowEmptyContinue ? "继续当前会话" : t("chat.send"))}
+              data-pi-native-send-button="true"
               className={isCodexActive ? "chat-composer-send pi-enh-cursor-send" : ""}
               style={isCodexActive
                 ? (displayedQuickReply ? {
@@ -4555,15 +4986,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
-            {onConfirmSavedPrompt && <SavedPromptMenu submissions={recoverableSubmissions} currentSessionId={currentPromptSessionId ?? draftKey} onConfirm={onConfirmSavedPrompt} />}
+            {onConfirmSavedPrompt && recoverableSubmissions.some(needsPromptRecovery) && <LazySavedPromptMenu submissions={recoverableSubmissions} currentSessionId={currentPromptSessionId ?? draftKey} onConfirm={onConfirmSavedPrompt} />}
             </div>
             {/* 经典模式下模型选择器留在左侧 */}
             {!isCodexActive && (modelsLoading || modelOptions.length > 0 || model || modelError) && onModelChange && (
-              <ModelSelector
+              <LazyToolbarModelSelector
                 options={modelOptions}
                 loading={modelsLoading}
                 value={model}
-                onChange={onModelChange}
+                onChange={handleToolbarModelChange}
                 // Running sessions save this selection for the next user message.
                 busy={modelSwitching}
                 title={isStreaming ? "为下一条消息选择模型，当前任务继续使用原模型" : undefined}
@@ -4590,11 +5021,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             <div className={isCodexActive ? "chat-composer-model-controls chat-composer-control-capsule" : undefined} style={!isCodexActive ? { display: "flex", alignItems: "center", gap: 2 } : undefined}>
             {/* Codex 模式下模型选择器位于 Row 3 倒数第 4 列 */}
             {isCodexActive && (modelsLoading || modelOptions.length > 0 || model || modelError) && onModelChange && (
-              <ModelSelector
+              <LazyToolbarModelSelector
                 options={modelOptions}
                 loading={modelsLoading}
                 value={model}
-                onChange={onModelChange}
+                onChange={handleToolbarModelChange}
                 // Running sessions save this selection for the next user message.
                 busy={modelSwitching}
                 title={isStreaming ? "为下一条消息选择模型，当前任务继续使用原模型" : undefined}
@@ -4603,19 +5034,25 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             )}
 
             {onThinkingLevelChange && (
-              <ThinkingSelector
-                disabled={false}
-                levels={THINKING_LEVELS.filter((level) => availableThinkingLevels ? level === "auto" || availableThinkingLevels.includes(level) : level !== "ultra")}
-                value={isAutoThinkingSelection ? "auto" : resolvedThinkingLevel ?? "auto"}
-                displayLabel={thinkingDisplayLabel}
-                levelMap={thinkingLevelMap}
-                descriptions={Object.fromEntries(THINKING_LEVELS.map((level) => [level, level === "auto" && executionEngine === "codex" ? t("chat.thinkingUseCodexDefault") : t(THINKING_LEVEL_DESC_KEYS[level])]))}
-                label={t("chat.changeReasoningLabel")}
-                title={isStreaming ? `为下一条消息设置思考深度：${thinkingDisplayLabel}` : t("chat.changeReasoning", { level: thinkingDisplayLabel })}
-                native={isCodexActive}
-                onChange={onThinkingLevelChange}
-                onSelect={onThinkingLevelSelect}
-              />
+              <span
+                style={{ display: "contents" }}
+                onPointerDownCapture={() => { pendingThinkingFocusAtRef.current = Date.now(); }}
+                onKeyDownCapture={() => { pendingThinkingFocusAtRef.current = Date.now(); }}
+              >
+                <ThinkingSelector
+                  disabled={false}
+                  levels={THINKING_LEVELS.filter((level) => availableThinkingLevels ? level === "auto" || availableThinkingLevels.includes(level) : level !== "ultra")}
+                  value={isAutoThinkingSelection ? "auto" : resolvedThinkingLevel ?? "auto"}
+                  displayLabel={thinkingDisplayLabel}
+                  levelMap={thinkingLevelMap}
+                  descriptions={Object.fromEntries(THINKING_LEVELS.map((level) => [level, level === "auto" && executionEngine === "codex" ? t("chat.thinkingUseCodexDefault") : t(THINKING_LEVEL_DESC_KEYS[level])]))}
+                  label={t("chat.changeReasoningLabel")}
+                  title={isStreaming ? `为下一条消息设置思考深度：${thinkingDisplayLabel}` : t("chat.changeReasoning", { level: thinkingDisplayLabel })}
+                  native={isCodexActive}
+                  onChange={onThinkingLevelChange}
+                  onSelect={onThinkingLevelSelect}
+                />
+              </span>
             )}
             </div>
 

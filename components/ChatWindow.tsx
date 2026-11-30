@@ -46,7 +46,8 @@ import { getSharedClientEventMux } from "@/lib/client-event-mux";
 import type { ComposerFileRecovery } from "@/lib/draft-store";
 import type { PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import { isBareSwarmCommandText, parseSwarmCommand } from "@/lib/swarm-command";
-import { SWARM_API_BASE, normalizeSwarmListResponse } from "./swarm-panel-state";
+import { SWARM_API_BASE, normalizeSwarmListResponse } from "@/lib/swarm-list-lite";
+import { useChatViewEnhancements } from "@/hooks/useChatViewEnhancements";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile, allowsAutomaticEditableFocus, focusEditable } from "@/hooks/useIsMobile";
 import { useChatColumnInset } from "@/hooks/useChatColumnInset";
@@ -143,6 +144,10 @@ const ExtensionStatusBar = dynamic(() => import("./ExtensionStatusBar").then((mo
 });
 
 const AnsiText = dynamic(() => import("./AnsiText").then((module) => module.AnsiText), {
+  ssr: false,
+});
+
+const NativeQuoteAnnotations = dynamic(() => import("./NativeQuoteAnnotations").then((module) => module.NativeQuoteAnnotations), {
   ssr: false,
 });
 
@@ -330,11 +335,11 @@ function formatFoldedCost(cost: number | undefined): string | null {
   return `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`;
 }
 
-export function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, cost, cacheMisses, children, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; cost?: number; cacheMisses?: CacheMissSummary; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
+export function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, autoCollapse = true, cost, cacheMisses, children, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; autoCollapse?: boolean; cost?: number; cacheMisses?: CacheMissSummary; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
-    if (reveal) setExpanded(true);
-  }, [reveal]);
+    if (reveal || !autoCollapse) setExpanded(true);
+  }, [reveal, autoCollapse]);
   const label = getToolProcessSummaryLabel(toolStates, t, streamingThinking);
   const timing = getProcessSubagentTiming(toolStates);
   const costLabel = formatFoldedCost(cost);
@@ -574,6 +579,10 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     onSessionStatsPanelOpen,
     onOpenSettings: isCodexSession ? undefined : onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
+  });
+
+  const chatViewEnhancements = useChatViewEnhancements({
+    isRunning: Boolean(agentRunning || streamState.isStreaming || sessionRunning || bashRunning),
   });
 
   const openSwarmForStartedCommand = useCallback(async (goal: string) => {
@@ -1723,6 +1732,15 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
 
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
   const isScrollAvailable = !isEmptyNew && (!loading || messages.length > 0) && !(error && messages.length === 0);
+  const [mountFallbackAnnotations, setMountFallbackAnnotations] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as Window & { __PI_ENH_ANNOTATIONS__?: unknown };
+    const hasExternalOwner = Boolean(win.__PI_ENH_ANNOTATIONS__ || document.getElementById("session-sidebar"));
+    if (!hasExternalOwner && (!isEmptyNew || Boolean(quotedSelection))) {
+      setMountFallbackAnnotations(true);
+    }
+  }, [isEmptyNew, quotedSelection]);
   const swipeEnabled = isMobile && !mobileNavigationOpen && isScrollAvailable;
   const columnEndInset = useChatColumnInset(scrollContainerRef, !loading && !error && !isEmptyNew, isMobile ? 0 : CHAT_MINIMAP_WIDTH);
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
@@ -2789,7 +2807,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                   ? renderMessage(plan)
                   : (
                     <div key={plan.key} data-virtual-key={plan.key} style={{ display: "flow-root" }} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
-                      <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} cost={sumCost(plan.parts.map((part) => part.messageOverride))} cacheMisses={summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => displayMessages[i]))} t={t}>
+                      <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} autoCollapse={chatViewEnhancements.taskToolAutoCollapseEnabled} cost={sumCost(plan.parts.map((part) => part.messageOverride))} cacheMisses={summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => displayMessages[i]))} t={t}>
                         {plan.parts.map((part) => renderMessage({
                           kind: "message",
                           key: `${part.keyPrefix}-${messageKeyFor(part.idx)}`,
@@ -3062,6 +3080,10 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
           </>}
         </div>,
         document.body,
+      )}
+
+      {mountFallbackAnnotations && (
+        <NativeQuoteAnnotations sessionId={session?.id ?? sessionIdRef.current ?? null} />
       )}
 
       <div className="chat-composer-footer relative shrink-0" key="chat-input-container"

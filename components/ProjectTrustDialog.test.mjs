@@ -17,6 +17,8 @@ const {
   MCP_LISTING_TIMEOUT_MS,
   projectTrustListingFrom,
 } = await jiti.import("./ProjectTrustDialog.tsx");
+const { loadLocalePlugin } = await jiti.import("@/lib/i18n/registry.ts");
+await loadLocalePlugin("en");
 const { enLocale } = await jiti.import("@/lib/i18n/messages/en.ts");
 const source = await readFile(new URL("./ProjectTrustDialog.tsx", import.meta.url), "utf8");
 const apiTypesSource = await readFile(new URL("../lib/api-types.ts", import.meta.url), "utf8");

@@ -4,6 +4,7 @@ import test from "node:test";
 
 const tabSettingsSource = await readFile(new URL("./BrowserTabSettings.tsx", import.meta.url), "utf8");
 const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+const sectionMetaSource = await readFile(new URL("./SettingsSectionMeta.tsx", import.meta.url), "utf8");
 const isolatedHostSource = await readFile(new URL("./IsolatedSettingsHost.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 const globalCssSource = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
@@ -53,7 +54,8 @@ test("Settings › MCP works without a project, and only project sections fall b
   assert.match(shortcutSource, /const disabled = settingsSectionRequiresProject\(id\) && !cwd;/);
   assert.doesNotMatch(shellSource, /section !== "models"/);
   // Its own glyph, not the Plugins fallback.
-  assert.match(panelSource, /if \(section === "mcp"\) return <svg \{\.\.\.common\}>/);
+  assert.match(sectionMetaSource, /if \(section === "mcp"\) return <svg \{\.\.\.common\}>/);
+  assert.doesNotMatch(shortcutSource, /from "\.\/SettingsPanel"/);
   for (const source of [enSource, zhSource]) assert.match(source, /"settings\.mcp": "MCP"/);
 });
 
@@ -213,14 +215,14 @@ test("labels agent profiles as sub-agents", () => {
 
 test("uses the child-session robot glyph for the sub-agents tab", () => {
   const robotGlyph = /<rect x="5" y="7" width="14" height="11" rx="2" \/>\s*<path d="M9 11h\.01M15 11h\.01M9 15h6M12 7V4M10 4h4" \/>/;
-  assert.match(panelSource, robotGlyph);
+  assert.match(sectionMetaSource, robotGlyph);
   assert.match(shellSource, robotGlyph);
-  assert.match(panelSource, /section === "agents"[\s\S]*?className="settings-section-icon is-agent"/);
+  assert.match(sectionMetaSource, /section === "agents"[\s\S]*?className="settings-section-icon is-agent"/);
   assert.match(cssSource, /\.settings-section-icon\.is-agent \{[\s\S]*?transform: scale\(1\.25\)/);
 });
 
 test("uses the compact controls glyph for General", () => {
-  assert.match(panelSource, /section === "general"[\s\S]*?<path d="M20 7h-9M14 17H5" \/>[\s\S]*?<circle cx="7" cy="7" r="3" \/>[\s\S]*?<circle cx="17" cy="17" r="3" \/>/);
+  assert.match(sectionMetaSource, /section === "general"[\s\S]*?<path d="M20 7h-9M14 17H5" \/>[\s\S]*?<circle cx="7" cy="7" r="3" \/>[\s\S]*?<circle cx="17" cy="17" r="3" \/>/);
 });
 
 test("keeps password authentication to one login field and one settings action", () => {
@@ -318,10 +320,10 @@ test("general styles enforce full main width, 276px themes, switch row sizing an
 test("collaboration relay settings tab is registered natively with lazy loading and requires no project", () => {
   assert.match(panelSource, /\{ id: "collaboration", label: t\("settings\.collaboration"\), requiresProject: false \}/);
   assert.match(zhSource, /"settings\.collaboration": "协作接力"/);
-  assert.match(panelSource, /const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)\.then\(\(module\) => module\.CollaborationSettings\);/);
+  assert.match(sectionMetaSource, /export const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)\.then\(\(module\) => module\.CollaborationSettings\);/);
   assert.match(panelSource, /const CollaborationSettings = dynamic\(loadCollaborationSettings, \{ loading: \(props\) => <SettingsSectionLoading section="collaboration"/);
   assert.match(panelSource, /\{sectionHost\("collaboration", <CollaborationSettings \/>\)\}/);
-  assert.match(panelSource, /if \(section === "collaboration"\) return <svg/);
+  assert.match(sectionMetaSource, /if \(section === "collaboration"\) return <svg/);
   assert.match(cssSource, /\.settings-collaboration-panel/);
   assert.match(cssSource, /\.settings-collaboration-card/);
 });

@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { settingsExtensionRegistry } from "@/lib/settings-extensions";
 import { getLastSettingsSection, settingsSectionRequiresProject, type SettingsSection } from "@/lib/settings-navigation";
-import { SettingsSectionIcon, preloadSettingsSection } from "./SettingsPanel";
+import { SettingsSectionIcon, preloadSettingsSection } from "./SettingsSectionMeta";
 
 const serverShortcuts = () => null;
 

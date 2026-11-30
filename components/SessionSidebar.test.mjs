@@ -38,15 +38,15 @@ test("keeps the open menu row mounted after focus leaves and the list scrolls aw
   assert.equal(new Set(retained).size, retained.length);
   assert.deepEqual(retained, [...retained].sort((a, b) => a - b));
   assert.match(source, /const \[openMenuSessionId, setOpenMenuSessionId\]/);
-  assert.match(source, /onMenuSessionChange\?\.\(session\.id, true\)/);
+  assert.match(source, /onMenuSessionChange\?\.\(session\.id, true/);
   assert.match(sessionItemSource, /onMenuSessionChange\?\.\(session\.id, false\)/);
-  assert.match(sessionItemSource, /menuPoint && openMenuSessionId === session\.id && <SessionRowMenu/);
+  assert.match(sessionItemSource, /menuPoint && openMenuSessionId === session\.id && \(!batch\.active \|\| executionEngine !== "codex"\) && <SessionRowMenu/);
   assert.match(source, /previousSelectedSessionIdForMenuRef/);
-  assert.match(source, /if \(!rowIsVisible\) setOpenMenuSessionId\(null\)/);
+  assert.match(source, /if \(!rowIsVisible && retainedBatchMenuSessionId !== openMenuSessionId\) \{\s*setOpenMenuSessionId\(null\)/);
 });
 
 test("unread bridge updates synchronous readback before scheduling React state", () => {
-  const bridgeStart = source.indexOf("setUnreadSession: (sessionId: string, isUnread: boolean) => {");
+  const bridgeStart = source.indexOf("setUnreadSession: (sessionId: string, isUnread: boolean, explicit = false) => {");
   const bridgeEnd = source.indexOf("isSessionUnread:", bridgeStart);
   const bridge = source.slice(bridgeStart, bridgeEnd);
   const refSync = bridge.indexOf("sidebarBridgeStateRef.current.unreadSessionIds = next;");
@@ -116,7 +116,7 @@ test("subagent completion stays silent and never becomes unread", () => {
     source,
     /completedWithNotifications = completedInBackground\.filter\([\s\S]*?!previousSuppressedCompletionSessionIdsRef\.current\.has\(id\)[\s\S]*?!knownSubagentIds\.has\(id\)/,
   );
-  assert.match(source, /completedWithNotifications\.forEach\(\(id\) => next\.add\(id\)\)/);
+  assert.match(source, /unreadCompletions\.forEach\(\(id\) => next\.add\(id\)\)/);
   assert.match(source, /if \(completedWithNotifications\.length > 0\) \{\s*onBackgroundTaskDone\?\.\(\)/);
   assert.match(
     source,
@@ -166,9 +166,9 @@ test("native React owns touch and desktop row menus without an injected menu eve
 });
 
 test("lifecycle refreshes bypass the cache while cross-window polling reuses it", () => {
-  assert.match(source, /function sessionListUrl\(summary: boolean, force: boolean, engine: "pi" \| "codex"\)/);
-  assert.ok(source.includes("if (summary) return `/api/sessions?engine=${engine}&summary=1`"));
-  assert.ok(source.includes("if (force) return `/api/sessions?engine=${engine}&force=1`"));
+  assert.match(source, /function sessionListUrl\(summary: boolean, force: boolean, engine: "pi" \| "codex", connectionId\?: string \| null\)/);
+  assert.ok(source.includes("summary ? `/api/sessions?engine=${engine}&summary=1`"));
+  assert.ok(source.includes("force ? `/api/sessions?engine=${engine}&force=1`"));
   assert.match(source, /cache: "no-store"/);
   // First paint uses the cheap summary listing, then hydrates after a delay.
   assert.match(source, /loadSessions\(true, false, true\)/);
@@ -186,7 +186,7 @@ test("does not expose disk-backed actions for transient sessions", () => {
 test("Odoo addon session rows keep batch checkboxes beside the content flow", () => {
   const rowLayout = enhancementStyles.match(/\.pi-enh-session-row-host\[data-pi-enh-has-odoo-addons="true"\]\s*\{([^}]*)\}/)?.[1] ?? "";
   const addonLayout = enhancementStyles.match(/^[ \t]*\.pi-enh-session-odoo-addons[ \t]*\{([^}]*)\}/m)?.[1] ?? "";
-  const mainContent = sessionItemSource.match(/<div style=\{\{ flex: 1, minWidth: 0 \}\}>([\s\S]*?)\{menuPoint && openMenuSessionId === session\.id && <SessionRowMenu/)?.[1] ?? "";
+  const mainContent = sessionItemSource.match(/<div style=\{\{ flex: 1, minWidth: 0 \}\}>([\s\S]*?)\{menuPoint && openMenuSessionId === session\.id && \(!batch\.active \|\| executionEngine !== "codex"\) && <SessionRowMenu/)?.[1] ?? "";
 
   assert.equal(rowLayout, "", "no legacy Odoo row override may compete with native flex layout");
   assert.match(sessionItemSource, /data-pi-native-session-odoo-addons="true"/);
@@ -213,7 +213,34 @@ test("removes disabled worktree placeholder guide while preserving interactive s
   assert.doesNotMatch(source, /sidebar\.gitRepoRootOnly/);
   assert.match(source, /const showWorktreeSwitcher = Boolean\(/);
   assert.match(source, /const \[worktreeState, setWorktreeState\] = useState<WorktreeState \| null>\(null\);/);
-  assert.match(source, /fetch\(`\/api\/worktrees\?cwd=\$\{encodeURIComponent\(selectedCwd\)\}&engine=\$\{executionEngine\}`\)/);
+  assert.match(source, /fetch\(`\/api\/worktrees\?cwd=\$\{encodeURIComponent\(selectedCwd\)\}&engine=\$\{executionEngine\}/);
   assert.match(source, /!sessionSearchOpen && showWorktreeSwitcher && \(\(\) => \{/);
 });
 
+test("lazy-loads non-initial sidebar panels and native quote annotations with ssr disabled", async () => {
+  const rowMenuSrc = await readFile(new URL("./SessionRowMenu.tsx", import.meta.url), "utf8");
+  for (const mod of ["./FileExplorer", "./DirectoryPicker", "./SessionSearch", "./SessionRowMenu", "@/components/CodexRestoreAction", "@/components/CodexReconcileAction", "./NativeQuoteAnnotations"]) {
+    assert.match(source, new RegExp("dynamic\\([\\s\\S]*?import\\(\"" + mod.replace(/\./g, "\\.").replace(/\//g, "\\/") + "\"\\)[\\s\\S]*?\\{ ssr: false \\}"));
+  }
+  assert.match(source, /\(sessionSearchOpen \|\| hasActiveSearchTagFilter\) && <SessionSearchTagFilter/);
+  assert.match(source, /<NativeQuoteAnnotations sessionId=\{selectedSessionId\} \/>/);
+  assert.match(rowMenuSrc, /dynamic\([\s\S]*?import\("@\/components\/CodexRestoreAction"\)[\s\S]*?\{ ssr: false \}/);
+  assert.match(rowMenuSrc, /dynamic\([\s\S]*?import\("@\/components\/CodexReconcileAction"\)[\s\S]*?\{ ssr: false \}/);
+});
+
+test("owns dblclick inline rename with mobile touch guard, Ctrl/Cmd+Z restore, and empty-submit guard", () => {
+  assert.match(source, /function isMobileSessionRenameDisabled/);
+  assert.match(sessionItemSource, /isMobileSessionRenameDisabled\(/);
+  assert.match(sessionItemSource, /onDoubleClick=\{/);
+  assert.match(sessionItemSource, /if \(renameValue !== title\)/);
+  assert.match(sessionItemSource, /if \(!renameValue\.trim\(\)\) \{\s*cancelRename\(\);\s*return;\s*\}/);
+});
+
+test("integrates native-sidebar-watermarks sync and bridge in SessionSidebar", () => {
+  assert.match(source, /from "@\/lib\/native-sidebar-watermarks"/);
+  assert.match(source, /registerNativeWatermarksBridge\(\)/);
+  assert.match(source, /recordSessionReadWatermark\(/);
+  assert.match(source, /recordSessionManualUnread\(/);
+  assert.match(source, /persistReadWatermarksToServer\(\)/);
+  assert.match(source, /syncManifestReadWatermarks\(\)/);
+});

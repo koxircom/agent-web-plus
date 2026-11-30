@@ -11,6 +11,7 @@ import {
   isLockOwnerProcessAlive,
   parseWorkerCliArgs,
   startDurableWorker,
+  createAwpToolSafetyPolicyExtension,
 } from "./awp-durable-worker.mjs";
 import { createDurableWorkerClient } from "../lib/durable-worker-client.ts";
 
@@ -895,4 +896,312 @@ test("Real Sidecar executes deferred MCP via tool_search and bridges <agentDir>/
     await new Promise((r) => setTimeout(r, 60));
   }
   assert.ok(state2, "Expected custom TypeScript extension tool ext_double to execute in Sidecar");
+});
+
+
+test("[synthetic] acquireWorkerLock cleans stale reclaim-lock dir via TTL rename, enforces assertOwnership WORKER_LOCK_LOST, and blocks late release", async (t) => {
+  const dir = makeTempDir(t, "awp-lock-synth-");
+  const lockFile = path.join(dir, "worker.lock");
+  const runtimeFile = path.join(dir, "worker-runtime.json");
+  const reclaimDir = `${lockFile}.reclaim-lock`;
+
+  // Pre-seed stale dead lock (epoch 2) + stale reclaim-lock directory older than TTL
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: 999998, instanceId: "dead-inst-2", epoch: 2, startedAt: Date.now() - 20_000 }), "utf8");
+  fs.mkdirSync(reclaimDir, { recursive: true });
+  fs.writeFileSync(path.join(reclaimDir, "owner.json"), JSON.stringify({ pid: 999997, instanceId: "crashed-reclaimer", token: "stale" }), "utf8");
+  const past = new Date(Date.now() - 30_000);
+  fs.utimesSync(reclaimDir, past, past);
+
+  const lock1 = await acquireWorkerLock(lockFile, "inst-epoch-3", {
+    selfPid: 50001,
+    runtimeFile,
+    reclaimMutexTtlMs: 500,
+    isProcessAliveFn: () => false,
+    probeHealthFn: async () => ({ alive: false, instanceId: null }),
+  });
+  assert.equal(lock1.epoch, 3);
+  lock1.assertOwnership();
+  assert.equal(fs.existsSync(reclaimDir), false, "reclaim-lock dir must be released");
+
+  // Simulate takeover by a new epoch 4 owner while lock1 is dead
+  const lock2 = await acquireWorkerLock(lockFile, "inst-epoch-4", {
+    selfPid: 50002,
+    runtimeFile,
+    isProcessAliveFn: (pid) => pid !== 50001,
+    probeHealthFn: async () => ({ alive: false, instanceId: null }),
+  });
+  assert.equal(lock2.epoch, 4);
+  lock2.assertOwnership();
+
+  // Old owner assertOwnership() must throw WORKER_LOCK_LOST
+  assert.throws(() => lock1.assertOwnership(), (err) => err?.code === "WORKER_LOCK_LOST");
+
+  // Old owner late release() must NOT delete lock2's lock file
+  lock1.release();
+  assert.equal(fs.existsSync(lockFile), true, "late release from old owner must not remove new owner lock");
+  lock2.assertOwnership();
+
+  lock2.release();
+  assert.equal(fs.existsSync(lockFile), false);
+});
+
+test("[real-subprocess] two independent Node child processes race behind a barrier to reclaim a dead lock, reject active preemption, and guard late release", async (t) => {
+  const dir = makeTempDir(t, "awp-lock-race-");
+  const lockFile = path.join(dir, "worker.lock");
+  const runtimeFile = path.join(dir, "worker-runtime.json");
+  const barrierFile = path.join(dir, "barrier.go");
+  const stateFile = path.join(dir, "protected-state.json");
+  const workerModuleUrl = new URL("./awp-durable-worker.mjs", import.meta.url).href;
+
+  // Seed a dead lock at epoch 4
+  fs.writeFileSync(
+    lockFile,
+    JSON.stringify({ pid: 999999, instanceId: "dead-owner-4", epoch: 4, startedAt: Date.now() - 10_000 }),
+    "utf8",
+  );
+
+  // Child runner script: waits at barrier, acquires lock, verifies ownership, writes protected state, and stays alive until killed
+  const childScriptPath = path.join(dir, "awp-durable-worker-contender.mjs");
+  fs.writeFileSync(
+    childScriptPath,
+    `
+import fs from "node:fs";
+import { acquireWorkerLock } from ${JSON.stringify(workerModuleUrl)};
+
+const [lockFile, runtimeFile, barrierFile, stateFile, instanceId, holdMsStr] = process.argv.slice(2);
+const holdMs = Number(holdMsStr || "5000");
+
+while (!fs.existsSync(barrierFile)) {
+  await new Promise((r) => setTimeout(r, 5));
+}
+
+try {
+  const lock = await acquireWorkerLock(lockFile, instanceId, { runtimeFile });
+  lock.assertOwnership();
+  fs.writeFileSync(stateFile, JSON.stringify({ owner: instanceId, pid: process.pid, epoch: lock.epoch }) + "\\n", "utf8");
+  process.send?.({ outcome: "won", instanceId, pid: process.pid, epoch: lock.epoch });
+  const timer = setTimeout(() => {
+    lock.release();
+    process.exit(0);
+  }, holdMs);
+  process.on("message", (msg) => {
+    if (msg === "late_release_only") {
+      try {
+        lock.assertOwnership();
+        process.send?.({ lateAssert: "unexpected_ok" });
+      } catch (err) {
+        process.send?.({ lateAssert: err?.code || "err" });
+      }
+      lock.release();
+      clearTimeout(timer);
+      process.exit(0);
+    }
+  });
+} catch (err) {
+  process.send?.({ outcome: "rejected", instanceId, pid: process.pid, code: err?.code || null, message: err?.message });
+  process.exit(0);
+}
+`,
+    "utf8",
+  );
+
+  const spawnContender = (instanceId, holdMs = 8_000) =>
+    new Promise((resolveSpawn) => {
+      const child = spawn(process.execPath, [childScriptPath, lockFile, runtimeFile, barrierFile, stateFile, instanceId, String(holdMs)], {
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      });
+      let stderrText = "";
+      child.stderr?.on("data", (chunk) => { stderrText += chunk.toString("utf8"); });
+      t.after(() => {
+        try { child.kill("SIGKILL"); } catch {}
+      });
+      child.once("message", (msg) => resolveSpawn({ child, msg, stderrText }));
+      child.once("exit", (code) => resolveSpawn({ child, msg: { outcome: "exit", code, stderrText } }));
+    });
+
+  // 1. Launch two independent child processes behind the barrier simultaneously
+  const pA = spawnContender("race-child-A", 10_000);
+  const pB = spawnContender("race-child-B", 10_000);
+  await new Promise((r) => setTimeout(r, 120));
+  fs.writeFileSync(barrierFile, "GO\n", "utf8");
+
+  const [resA, resB] = await Promise.all([pA, pB]);
+  const results = [resA, resB];
+  const winners = results.filter((r) => r.msg?.outcome === "won");
+  const losers = results.filter((r) => r.msg?.outcome === "rejected");
+
+  assert.equal(winners.length, 1, `Expected exactly 1 winner, got ${JSON.stringify(results.map((r) => r.msg))}`);
+  assert.equal(losers.length, 1, `Expected exactly 1 loser, got ${JSON.stringify(results.map((r) => r.msg))}`);
+  assert.equal(winners[0].msg.epoch, 5);
+  assert.equal(losers[0].msg.code, "WORKER_LOCK_HELD");
+
+  const writtenState = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  assert.equal(writtenState.owner, winners[0].msg.instanceId);
+  assert.equal(writtenState.epoch, 5);
+
+  // 2. While active winner is alive, a 3rd child process MUST NOT preempt it
+  const resC = await spawnContender("active-challenger-C", 1_000);
+  assert.equal(resC.msg?.outcome, "rejected");
+  assert.equal(resC.msg?.code, "WORKER_LOCK_HELD");
+
+  // 3. Simulate winner crash (SIGKILL without release) -> 4th child safely takes over at epoch 6
+  const winnerChild = winners[0].child;
+  winnerChild.kill("SIGKILL");
+  await new Promise((r) => winnerChild.once("exit", r));
+
+  const resD = await spawnContender("takeover-child-D", 5_000);
+  assert.equal(resD.msg?.outcome, "won");
+  assert.equal(resD.msg?.epoch, 6);
+  const lockAfterTakeover = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+  assert.equal(lockAfterTakeover.instanceId, "takeover-child-D");
+  assert.equal(lockAfterTakeover.epoch, 6);
+
+  // 4. Verify stale old owner assertOwnership() throws WORKER_LOCK_LOST and late release() never removes epoch 8 lock
+  resD.child.kill("SIGKILL");
+  await new Promise((r) => resD.child.once("exit", r));
+
+  const staleReleaseScript = path.join(dir, "awp-durable-worker-late-probe.mjs");
+  fs.writeFileSync(
+    staleReleaseScript,
+    `
+import fs from "node:fs";
+import { acquireWorkerLock } from ${JSON.stringify(workerModuleUrl)};
+const [lockFile, runtimeFile, stateFile] = process.argv.slice(2);
+const hOld = await acquireWorkerLock(lockFile, "old-holder-7", { runtimeFile });
+hOld.assertOwnership();
+fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid + 100, instanceId: "new-holder-8", epoch: 8, startedAt: Date.now() }) + "\\n", "utf8");
+let blockedCode = null;
+try {
+  hOld.assertOwnership();
+} catch (err) {
+  blockedCode = err?.code || null;
+}
+hOld.release();
+const stillExists = fs.existsSync(lockFile);
+const cur = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+fs.writeFileSync(stateFile, JSON.stringify({ blockedCode, stillExists, cur }) + "\\n", "utf8");
+`,
+    "utf8",
+  );
+  const lateProbe = spawn(process.execPath, [staleReleaseScript, lockFile, runtimeFile, stateFile], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let lateStderr = "";
+  lateProbe.stderr?.on("data", (c) => { lateStderr += c.toString("utf8"); });
+  await new Promise((r, rej) => {
+    lateProbe.once("exit", (code) => (code === 0 ? r() : rej(new Error(`lateProbe exited ${code}: ${lateStderr}`))));
+  });
+  const lateResult = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  assert.equal(lateResult.blockedCode, "WORKER_LOCK_LOST");
+  assert.equal(lateResult.stillExists, true);
+  assert.equal(lateResult.cur.instanceId, "new-holder-8");
+  assert.equal(lateResult.cur.epoch, 8);
+});
+
+test("T4 Durable Worker integration: real Harness ToolTask blocks write and bash sort -o in read_only mode (never creates files) while allowing read", async (t) => {
+  const { BACKGROUND_CONTEXT } = await import("@earendil-works/chord/context");
+  const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai/providers/faux");
+  const { builtinModels } = await import("@earendil-works/pi-ai/providers/all");
+  const { Harness, ToolResultEntry, createRegistry } = await import("@earendil-works/pi-durable");
+  const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
+  const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
+  const { CodingTools } = await import("@earendil-works/pi-durable/tools");
+  const { setToolSafetyMode } = await import("../lib/tool-safety-policy.ts");
+
+  const dataDir = makeTempDir(t, "awp-wk-t4-");
+  const workspaceDir = makeTempDir(t, "awp-ws-t4-");
+  const existingFile = path.join(workspaceDir, "input.txt");
+  const blockedWriteFile = path.join(workspaceDir, "should-not-exist-write.txt");
+  const blockedConvWriteFile = path.join(workspaceDir, "should-not-exist-conv-ro.txt");
+  const blockedSortOutFile = path.join(workspaceDir, "should-not-exist-sort.txt");
+  fs.writeFileSync(existingFile, "zeta\nalpha\n", "utf8");
+
+  setToolSafetyMode("read_only", dataDir);
+  const readOnlyConversationIds = new Set();
+
+  const faux = fauxProvider({
+    provider: "faux-t4",
+    models: [{ id: "faux-t4-model", name: "Faux T4 Model" }],
+  });
+  faux.appendResponses([
+    fauxAssistantMessage([
+      { type: "toolCall", id: "tc-read", name: "read", arguments: { path: existingFile } },
+      { type: "toolCall", id: "tc-write", name: "write", arguments: { path: blockedWriteFile, content: "pwned" } },
+      { type: "toolCall", id: "tc-sort", name: "bash", arguments: { command: `sort -o ${blockedSortOutFile} ${existingFile}` } },
+    ], { stopReason: "toolUse" }),
+    fauxAssistantMessage("completed-checks"),
+    fauxAssistantMessage([
+      { type: "toolCall", id: "tc-conv-write", name: "write", arguments: { path: blockedConvWriteFile, content: "conv-pwned" } },
+    ], { stopReason: "toolUse" }),
+    fauxAssistantMessage("completed-conv-ro-check"),
+  ]);
+
+  const models = builtinModels();
+  models.setProvider(faux.provider);
+
+  const safetyExt = createAwpToolSafetyPolicyExtension({ agentDir: dataDir, readOnlyConversationIds });
+  const registry = createRegistry();
+  registry.install(CodingTools);
+  registry.install(safetyExt);
+
+  const storage = await openNodeSqliteStorage(path.join(dataDir, "t4.sqlite"));
+  const harness = await Harness.open(
+    storage,
+    {
+      models,
+      registry,
+      env: ({ cwd }) => (cwd ? new NodeExecutionEnv({ cwd }) : undefined),
+    },
+    BACKGROUND_CONTEXT,
+  );
+  t.after(async () => {
+    await harness.close(BACKGROUND_CONTEXT).catch(() => {});
+    await storage.close().catch(() => {});
+  });
+
+  const conv = await harness.createConversation({ ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT);
+  await conv.configure(
+    {
+      cwd: workspaceDir,
+      model: { provider: "faux-t4", modelId: "faux-t4-model" },
+      extensions: { add: [CodingTools, safetyExt] },
+    },
+    BACKGROUND_CONTEXT,
+  );
+  const sub1 = await conv.submit({ type: "input", content: "verify read_only enforcement", requestId: "t4-real-1" }, BACKGROUND_CONTEXT);
+  harness.resume();
+  await sub1.wait(BACKGROUND_CONTEXT);
+  await conv.waitForIdle(BACKGROUND_CONTEXT);
+
+  assert.equal(fs.existsSync(blockedWriteFile), false, "write tool must be blocked before creating file on disk");
+  assert.equal(fs.existsSync(blockedSortOutFile), false, "bash sort -o must be blocked before creating output file");
+
+  // Also verify per-conversation readOnlyConversationIds enforces read_only even when global policy becomes auto
+  setToolSafetyMode("auto", dataDir);
+  readOnlyConversationIds.add(conv.id);
+  const sub2 = await conv.submit({ type: "input", content: "verify per-conv readOnly", requestId: "t4-real-2" }, BACKGROUND_CONTEXT);
+  await sub2.wait(BACKGROUND_CONTEXT);
+  await conv.waitForIdle(BACKGROUND_CONTEXT);
+  assert.equal(fs.existsSync(blockedConvWriteFile), false, "per-conversation readOnly must still block write even when global mode is auto");
+
+  const entries = [];
+  let cursor;
+  do {
+    const page = await conv.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
+    entries.push(...page.items);
+    cursor = page.next;
+  } while (cursor !== undefined);
+
+  const flatToolResults = entries
+    .map((item) => item?.entry ?? item)
+    .filter((entry) => entry?.kind === ToolResultEntry.kind)
+    .flatMap((entry) => (Array.isArray(entry?.model) ? entry.model : [entry]))
+    .filter((m) => m && typeof m === "object");
+
+  assert.ok(flatToolResults.length >= 4, `expected >= 4 tool result records, got ${flatToolResults.length}`);
+  const byCallId = new Map(flatToolResults.map((r) => [r.toolCallId, r]));
+  assert.equal(byCallId.get("tc-read")?.isError, false, "read tool must still succeed");
+  assert.equal(byCallId.get("tc-write")?.isError, true, "write tool result must record block error");
+  assert.equal(byCallId.get("tc-sort")?.isError, true, "sort -o bash result must record block error");
+  assert.equal(byCallId.get("tc-conv-write")?.isError, true, "per-conv readOnly write must record block error");
 });

@@ -19,6 +19,7 @@ export async function buildNativeInputBundle() {
     platform: "browser",
     loader: {
       ".css": "empty",
+      ".module.css": "empty",
       ".woff2": "empty",
       ".woff": "empty",
       ".ttf": "empty",

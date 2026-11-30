@@ -23,11 +23,35 @@ import {
   type SwarmChainTemplate,
   type SwarmRolePreset,
 } from "@/lib/swarm-presets";
+import {
+  SWARM_API_BASE,
+  SWARM_MAX_CONCURRENCY,
+  SWARM_MIN_CONCURRENCY,
+  clampConcurrency,
+  normalizeSwarmListResponse,
+  toEpochMs,
+  type SwarmBoardStatus,
+  type SwarmBoardSummary,
+  type SwarmExecutionBackend,
+  type SwarmIsolationMode,
+  type SwarmPlanMode,
+} from "@/lib/swarm-list-lite";
+
+export {
+  SWARM_API_BASE,
+  SWARM_MAX_CONCURRENCY,
+  SWARM_MIN_CONCURRENCY,
+  clampConcurrency,
+  normalizeSwarmListResponse,
+  toEpochMs,
+  type SwarmBoardStatus,
+  type SwarmBoardSummary,
+  type SwarmExecutionBackend,
+  type SwarmIsolationMode,
+  type SwarmPlanMode,
+};
 
 export const SWARM_CHANNEL_PREFIX = "swarm:";
-export const SWARM_API_BASE = "/api/swarm";
-export const SWARM_MIN_CONCURRENCY = 1;
-export const SWARM_MAX_CONCURRENCY = 6;
 export const DEFAULT_SWARM_POLL_INTERVAL_MS = 3_000;
 export const DEFAULT_SWARM_FALLBACK_AFTER_ERRORS = 2;
 
@@ -43,14 +67,34 @@ export type SwarmWorkerStatus =
 
 export type SwarmWorkerOutcome =
   | "pending"
+  | "unverified"
   | "passed"
   | "failed"
   | "blocked"
   | "skipped";
 
+export type SwarmVerificationState =
+  | "pending"
+  | "unverified"
+  | "verified"
+  | "stale"
+  | "failed";
+
+export type SwarmVerificationEvidence =
+  | "objective_gate"
+  | "model_review"
+  | "none";
+
+export interface SwarmWorkerArtifact {
+  baseSha?: string;
+  headSha: string;
+  changedFiles: string[];
+  commitCount: number;
+  worktreeBranch?: string;
+  capturedAt: string;
+}
+
 export type SwarmUpstreamFailurePolicy = "skip" | "continue";
-export type SwarmIsolationMode = "worktree" | "shared";
-export type SwarmExecutionBackend = "subagent" | "durable";
 
 export type SwarmGateStatus =
   | "idle"
@@ -103,6 +147,10 @@ export interface SwarmWorker {
   maxGateRepairs?: number;
   gateRepairing?: boolean;
   gateResult?: SwarmGateResult | null;
+  artifact?: SwarmWorkerArtifact | null;
+  verificationState?: SwarmVerificationState;
+  verificationEvidence?: SwarmVerificationEvidence;
+  verifiedArtifactShas?: Record<string, string>;
   subagentSessionId?: string;
   executionBackend?: SwarmExecutionBackend;
   durableConversationId?: number;
@@ -166,22 +214,6 @@ export interface SwarmWorktreeDiffSummary {
   error?: string;
 }
 
-export type SwarmBoardStatus =
-  | "idle"
-  | "pending"
-  | "planning"
-  | "running"
-  | "interrupted"
-  | "done"
-  | "completed"
-  | "partial"
-  | "partial_failed"
-  | "failed"
-  | "aborted"
-  | "stopped";
-
-export type SwarmPlanMode = "auto" | "chain" | "manual";
-
 export interface SwarmBoard {
   id: string;
   title: string;
@@ -208,34 +240,6 @@ export interface SwarmBoard {
   messages: SwarmMessage[];
   diffSummaries: SwarmWorktreeDiffSummary[];
   lastCheckpointRef?: string | null;
-}
-
-export interface SwarmBoardSummary {
-  id: string;
-  title: string;
-  goal: string;
-  parentSessionId?: string | null;
-  workspaceLabel?: string;
-  isGitRepo: boolean;
-  baseBranch?: string;
-  status: SwarmBoardStatus;
-  planMode?: SwarmPlanMode;
-  interruptedAt?: string;
-  interruptedReason?: string;
-  resumedAt?: string;
-  resumeCount?: number;
-  maxConcurrency: number;
-  defaultIsolation: SwarmIsolationMode;
-  executionBackend?: SwarmExecutionBackend;
-  workerCount: number;
-  activeWorkers: number;
-  completedWorkers: number;
-  failedWorkers: number;
-  messageCount: number;
-  lastSeq: number;
-  createdAt: string | number;
-  updatedAt: string | number;
-  completedAt?: string | number | null;
 }
 
 export type SwarmTransportMode = "multiplex" | "polling" | "closed";
@@ -321,7 +325,9 @@ export interface SwarmBoardStats {
   aborted: number;
   skipped: number;
   outcomePassed: number;
+  outcomeUnverified: number;
   outcomeFailed: number;
+  verificationStale: number;
   totalFiles: number;
   totalInsertions: number;
   totalDeletions: number;
@@ -345,10 +351,25 @@ const VALID_WORKER_STATUSES = new Set<SwarmWorkerStatus>([
 
 const VALID_WORKER_OUTCOMES = new Set<SwarmWorkerOutcome>([
   "pending",
+  "unverified",
   "passed",
   "failed",
   "blocked",
   "skipped",
+]);
+
+const VALID_VERIFICATION_STATES = new Set<SwarmVerificationState>([
+  "pending",
+  "unverified",
+  "verified",
+  "stale",
+  "failed",
+]);
+
+const VALID_VERIFICATION_EVIDENCE = new Set<SwarmVerificationEvidence>([
+  "objective_gate",
+  "model_review",
+  "none",
 ]);
 
 const VALID_MESSAGE_KINDS = new Set<SwarmMessageKind>([
@@ -407,11 +428,6 @@ function asTimestamp(value: unknown, fallback: string | number = ""): string | n
 
 export function swarmMuxChannel(swarmId: string): string {
   return `${SWARM_CHANNEL_PREFIX}${swarmId.trim()}`;
-}
-
-export function clampConcurrency(value: number): number {
-  if (!Number.isFinite(value)) return 2;
-  return Math.max(SWARM_MIN_CONCURRENCY, Math.min(SWARM_MAX_CONCURRENCY, Math.round(value)));
 }
 
 export function extractMentionsFromText(text: string): string[] {
@@ -592,6 +608,45 @@ export function normalizeSwarmWorker(raw: unknown, index = 0): SwarmWorker | nul
     asString(raw.gateStatus).toLowerCase() === "repairing" ||
     gateResult?.status === "repairing";
 
+  const rawVerificationState = asString(raw.verificationState).toLowerCase() as SwarmVerificationState;
+  const verificationState = VALID_VERIFICATION_STATES.has(rawVerificationState)
+    ? rawVerificationState
+    : undefined;
+
+  const rawEvidence = asString(raw.verificationEvidence).toLowerCase() as SwarmVerificationEvidence;
+  const verificationEvidence = VALID_VERIFICATION_EVIDENCE.has(rawEvidence)
+    ? rawEvidence
+    : undefined;
+
+  let artifact: SwarmWorkerArtifact | undefined;
+  if (isRecord(raw.artifact) && asString(raw.artifact.headSha).trim()) {
+    artifact = {
+      ...(asString(raw.artifact.baseSha).trim() ? { baseSha: asString(raw.artifact.baseSha).trim() } : {}),
+      headSha: asString(raw.artifact.headSha).trim(),
+      changedFiles: Array.isArray(raw.artifact.changedFiles)
+        ? raw.artifact.changedFiles.filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+        : [],
+      commitCount: asNonNegativeInt(raw.artifact.commitCount, 0),
+      ...(asString(raw.artifact.worktreeBranch).trim()
+        ? { worktreeBranch: asString(raw.artifact.worktreeBranch).trim() }
+        : {}),
+      capturedAt: asString(raw.artifact.capturedAt),
+    };
+  }
+
+  let verifiedArtifactShas: Record<string, string> | undefined;
+  if (isRecord(raw.verifiedArtifactShas)) {
+    const cleanShas: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.verifiedArtifactShas)) {
+      if (typeof v === "string" && k.trim() && v.trim()) {
+        cleanShas[k.trim()] = v.trim();
+      }
+    }
+    if (Object.keys(cleanShas).length > 0) {
+      verifiedArtifactShas = cleanShas;
+    }
+  }
+
   return {
     id,
     name,
@@ -614,6 +669,10 @@ export function normalizeSwarmWorker(raw: unknown, index = 0): SwarmWorker | nul
       : {}),
     ...(gateRepairing ? { gateRepairing: true } : {}),
     gateResult,
+    ...(artifact ? { artifact } : {}),
+    ...(verificationState ? { verificationState } : {}),
+    ...(verificationEvidence ? { verificationEvidence } : {}),
+    ...(verifiedArtifactShas ? { verifiedArtifactShas } : {}),
     ...(asString(raw.subagentSessionId) ? { subagentSessionId: asString(raw.subagentSessionId) } : {}),
     ...(raw.executionBackend === "durable" || raw.executionBackend === "subagent"
       ? { executionBackend: raw.executionBackend }
@@ -656,6 +715,96 @@ export function normalizeSwarmWorker(raw: unknown, index = 0): SwarmWorker | nul
         : {}),
     ...(raw.updatedAt !== undefined ? { updatedAt: asTimestamp(raw.updatedAt) || null } : {}),
   };
+}
+
+export function deriveWorkerVerificationState(worker: SwarmWorker): SwarmVerificationState {
+  if (
+    worker.verificationState === "verified"
+    && worker.verifiedArtifactShas
+    && worker.artifact?.headSha
+    && worker.verifiedArtifactShas[worker.id]
+    && worker.verifiedArtifactShas[worker.id] !== worker.artifact.headSha
+  ) {
+    return "stale";
+  }
+  if (worker.verificationState) {
+    return worker.verificationState;
+  }
+  if (worker.outcome === "passed") return "verified";
+  if (worker.outcome === "unverified") return "unverified";
+  if (worker.outcome === "failed") return "failed";
+  return "pending";
+}
+
+export type SwarmUiLocale = "zh-CN" | "zh-TW" | "en";
+
+export function detectSwarmUiLocale(t: Translate): SwarmUiLocale {
+  const passedText = t("swarm.outcome.passed");
+  if (passedText === "驗收通過") return "zh-TW";
+  if (passedText === "Passed") return "en";
+  return "zh-CN";
+}
+
+export function workerVerificationLabel(
+  state: SwarmVerificationState,
+  locale: SwarmUiLocale = "zh-CN",
+): string {
+  if (locale === "zh-TW") {
+    switch (state) {
+      case "verified":
+        return "已客觀驗證";
+      case "unverified":
+        return "未設定門禁（待驗證）";
+      case "stale":
+        return "驗證已過期";
+      case "failed":
+        return "客觀驗證失敗";
+      case "pending":
+      default:
+        return "待驗證";
+    }
+  }
+  if (locale === "en") {
+    switch (state) {
+      case "verified":
+        return "Verified";
+      case "unverified":
+        return "Unverified (no gate)";
+      case "stale":
+        return "Verification stale";
+      case "failed":
+        return "Verification failed";
+      case "pending":
+      default:
+        return "Pending verification";
+    }
+  }
+  switch (state) {
+    case "verified":
+      return "已客观验证";
+    case "unverified":
+      return "未配置门禁（待验证）";
+    case "stale":
+      return "验证已过期";
+    case "failed":
+      return "客观验证失败";
+    case "pending":
+    default:
+      return "待验证";
+  }
+}
+
+export function workerOutcomeLabel(
+  outcome: SwarmWorkerOutcome,
+  locale: SwarmUiLocale,
+  t: Translate,
+): string {
+  if (outcome === "unverified") {
+    if (locale === "zh-TW") return "未設定門禁（待驗證）";
+    if (locale === "en") return "Unverified";
+    return "未配置门禁（待验证）";
+  }
+  return t(`swarm.outcome.${outcome}`);
 }
 
 export function deriveWorkerGateDisplayState(worker: SwarmWorker): SwarmGateStatus {
@@ -898,95 +1047,6 @@ export function summarizeSwarmBoard(board: SwarmBoard): SwarmBoardSummary {
   };
 }
 
-export function normalizeSwarmListResponse(raw: unknown): SwarmBoardSummary[] {
-  const list = Array.isArray(raw)
-    ? raw
-    : isRecord(raw) && Array.isArray(raw.swarms)
-      ? raw.swarms
-      : isRecord(raw) && Array.isArray(raw.boards)
-        ? raw.boards
-        : isRecord(raw) && Array.isArray(raw.items)
-          ? raw.items
-          : [];
-
-  const summaries: SwarmBoardSummary[] = [];
-  for (const item of list) {
-    if (!isRecord(item)) continue;
-    const id = asString(item.id).trim();
-    if (!id) continue;
-    if (Array.isArray(item.workers)) {
-      const normalized = normalizeSwarmBoard(item);
-      if (normalized) {
-        summaries.push(summarizeSwarmBoard(normalized));
-        continue;
-      }
-    }
-    const goal = asString(item.goal || item.prompt || item.description).trim();
-    const title = asString(item.title || item.name).trim() || goal.slice(0, 48) || id;
-    const rawStatus = asString(item.status, "idle").toLowerCase();
-    const status: SwarmBoardStatus = VALID_BOARD_STATUSES.has(rawStatus as SwarmBoardStatus)
-      ? (rawStatus as SwarmBoardStatus)
-      : "idle";
-    summaries.push({
-      id,
-      title,
-      goal,
-      ...(item.parentSessionId !== undefined ? { parentSessionId: asString(item.parentSessionId) || null } : {}),
-      ...(asString(item.workspaceLabel) ? { workspaceLabel: asString(item.workspaceLabel) } : {}),
-      isGitRepo: typeof item.isGitRepo === "boolean" ? item.isGitRepo : true,
-      ...(asString(item.baseBranch) ? { baseBranch: asString(item.baseBranch) } : {}),
-      status,
-      ...(item.planMode === "auto" || item.planMode === "chain" || item.planMode === "manual"
-        ? { planMode: item.planMode }
-        : {}),
-      ...(asString(item.interruptedAt) ? { interruptedAt: asString(item.interruptedAt) } : {}),
-      ...(asString(item.interruptedReason) ? { interruptedReason: asString(item.interruptedReason) } : {}),
-      ...(asString(item.resumedAt) ? { resumedAt: asString(item.resumedAt) } : {}),
-      ...(typeof item.resumeCount === "number" && Number.isFinite(item.resumeCount)
-        ? { resumeCount: Math.max(0, Math.floor(item.resumeCount)) }
-        : {}),
-      maxConcurrency: clampConcurrency(
-        typeof item.maxConcurrency === "number"
-          ? item.maxConcurrency
-          : typeof item.concurrency === "number"
-            ? item.concurrency
-            : 2,
-      ),
-      defaultIsolation:
-        item.defaultIsolation === "shared" || item.isolation === "shared"
-          ? "shared"
-          : "worktree",
-      ...(item.executionBackend === "durable" || item.executionBackend === "subagent"
-        ? { executionBackend: item.executionBackend }
-        : {}),
-      workerCount: asNonNegativeInt(item.workerCount, 0),
-      activeWorkers: asNonNegativeInt(item.activeWorkers ?? item.workingCount, 0),
-      completedWorkers: asNonNegativeInt(item.completedWorkers ?? item.doneCount, 0),
-      failedWorkers: asNonNegativeInt(item.failedWorkers ?? item.failedCount, 0),
-      messageCount: asNonNegativeInt(item.messageCount, 0),
-      lastSeq: asNonNegativeInt(item.lastSeq, 0),
-      createdAt: asTimestamp(item.createdAt, ""),
-      updatedAt: asTimestamp(item.updatedAt ?? item.createdAt, ""),
-      ...(item.completedAt !== undefined ? { completedAt: asTimestamp(item.completedAt) || null } : {}),
-    });
-  }
-
-  return summaries.sort((a, b) => toEpochMs(b.updatedAt) - toEpochMs(a.updatedAt));
-}
-
-export function toEpochMs(value: string | number | null | undefined): number {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value < 1_000_000_000_000 ? value * 1000 : value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const num = Number(value);
-    if (Number.isFinite(num)) return num < 1_000_000_000_000 ? num * 1000 : num;
-    const parsed = Date.parse(value);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return 0;
-}
-
 /**
  * Deduplicates swarm messages by `#seq` (falling back to composite key when `seq === 0`)
  * and returns them strictly sorted in ascending `#seq` order.
@@ -1044,7 +1104,7 @@ export function sortSwarmWorkers(workers: readonly SwarmWorker[]): SwarmWorker[]
     let count = 0;
     for (const dep of worker.needs) {
       const upstream = byName.get(dep);
-      if (!upstream || (upstream.status !== "done" && upstream.outcome !== "passed")) {
+      if (!upstream || (upstream.status !== "done" && upstream.outcome !== "passed" && upstream.outcome !== "unverified")) {
         count += 1;
       }
     }
@@ -1055,6 +1115,7 @@ export function sortSwarmWorkers(workers: readonly SwarmWorker[]): SwarmWorker[]
     if (worker.gateRepairing || worker.gateResult?.status === "repairing") return WORKER_STATUS_RANK.working;
     if (worker.status === "done" && worker.outcome === "failed") return WORKER_STATUS_RANK.failed;
     if (worker.status === "done" && worker.outcome === "blocked") return WORKER_STATUS_RANK.blocked;
+    if (deriveWorkerVerificationState(worker) === "stale") return WORKER_STATUS_RANK.blocked;
     return WORKER_STATUS_RANK[worker.status] ?? 9;
   };
 
@@ -1250,7 +1311,9 @@ export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
   let aborted = 0;
   let skipped = 0;
   let outcomePassed = 0;
+  let outcomeUnverified = 0;
   let outcomeFailed = 0;
+  let verificationStale = 0;
   let hasWorktrees = false;
 
   for (const w of board.workers) {
@@ -1262,8 +1325,11 @@ export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
     else if (w.status === "aborted") aborted += 1;
     else if (w.status === "skipped") skipped += 1;
 
-    if (w.outcome === "passed") outcomePassed += 1;
+    const vState = deriveWorkerVerificationState(w);
+    if (w.outcome === "passed" && vState !== "stale") outcomePassed += 1;
+    if (w.outcome === "unverified") outcomeUnverified += 1;
     if (w.outcome === "failed") outcomeFailed += 1;
+    if (vState === "stale") verificationStale += 1;
     if (w.effectiveIsolation === "worktree" || w.isolation === "worktree" || Boolean(w.worktreeBranch)) {
       hasWorktrees = true;
     }
@@ -1302,7 +1368,9 @@ export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
     aborted,
     skipped,
     outcomePassed,
+    outcomeUnverified,
     outcomeFailed,
+    verificationStale,
     totalFiles,
     totalInsertions,
     totalDeletions,
@@ -1338,9 +1406,25 @@ export function workerOutcomeTone(outcome: SwarmWorkerOutcome): SwarmTone {
       return "ok";
     case "failed":
       return "error";
+    case "unverified":
     case "blocked":
       return "warning";
     case "skipped":
+    case "pending":
+    default:
+      return "muted";
+  }
+}
+
+export function verificationStateTone(state: SwarmVerificationState): SwarmTone {
+  switch (state) {
+    case "verified":
+      return "ok";
+    case "failed":
+      return "error";
+    case "unverified":
+    case "stale":
+      return "warning";
     case "pending":
     default:
       return "muted";

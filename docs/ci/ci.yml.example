@@ -50,8 +50,14 @@ jobs:
       - name: Publication security check
         run: npm run check:publication
 
-      - name: Unit tests
-        run: npm run test:v112
+      - name: Check enhancements freeze
+        run: npm run check:enhancements-freeze
+
+      - name: Run Python QA and release gate tests
+        run: python3 -m unittest discover -s scripts -v && python3 scripts/qa/test_runner.py
+
+      - name: Run v1.13.0 unit tests
+        run: npm run test:v113
 
   build-and-release-gate:
     name: Production Build & Release Gate
@@ -75,17 +81,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
       - name: Build production bundle (runs prebuild + postbuild client budget gate)
         run: npm run build
 
-      - name: Benchmark v1.12 performance
-        run: npm run bench:v112
+      - name: Bench v1.13
+        run: npm run bench:v113
 
       - name: Release QA gate
         run: npm run qa:release
 
   playwright-e2e:
-    name: Playwright E2E Gate (v1.10, v1.11 & v1.12)
+    name: Playwright E2E Gate (v1.10 - v1.13)
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -120,6 +129,9 @@ jobs:
 
       - name: Run v1.12.0 E2E Gate
         run: npm run test:e2e:v112
+
+      - name: Run v1.13.0 E2E Gate
+        run: npm run test:e2e:v113
 
       - name: Upload Playwright failure diagnostics
         if: failure()

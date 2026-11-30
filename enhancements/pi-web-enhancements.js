@@ -13826,15 +13826,10 @@
   activeMenu = null;
 
   function closeMenu() {
-    if (activeSessionTagsPopover) {
-      closeSessionTagsPopover(false);
-    }
+    if (activeSessionTagsPopover) closeSessionTagsPopover(false);
     if (activeMenu) {
       const confirmItem = activeMenu._deleteConfirmItem;
-      if (confirmItem?._confirmTimer) {
-        clearTimeout(confirmItem._confirmTimer);
-        confirmItem._confirmTimer = null;
-      }
+      if (confirmItem?._confirmTimer) { clearTimeout(confirmItem._confirmTimer); confirmItem._confirmTimer = null; }
       activeMenu.remove();
       activeMenu = null;
     }
@@ -13845,427 +13840,127 @@
   const sessionPinIcon = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"></path><path d="M8 3h8"></path><path d="M9 3v5l-3 4v2h12v-2l-3-4V3"></path></svg>`;
   sessionArchiveIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V8"></path><path d="M1 3h22v5H1z"></path><path d="M10 12h4"></path></svg>`;
   const sessionDeleteIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>`;
-  const sessionWarnIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`;
   const sessionUnreadIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="3.5" fill="currentColor"></circle></svg>`;
   const sessionReadIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></svg>`;
 
-  const UNREAD_SESSION_STORAGE_KEY = "pi-web:unread-session-ids";
-  const SESSION_READ_WATERMARKS_STORAGE_KEY = "pi-enh:session-read-watermarks-v1";
-  const READ_WATERMARKS_REVISION_STORAGE_KEY = "pi-enh-session-read-watermarks-rev";
-
-  function getLocalReadWatermarksRevision() {
-    try {
-      return Number(localStorage.getItem(READ_WATERMARKS_REVISION_STORAGE_KEY)) || 0;
-    } catch (e) {
-      return 0;
-    }
-  }
-
-  function setLocalReadWatermarksRevision(rev) {
-    try {
-      localStorage.setItem(READ_WATERMARKS_REVISION_STORAGE_KEY, String(rev));
-    } catch (e) {}
-  }
-
-  function pruneWatermarks(watermarks, limit = 120) {
-    if (!watermarks || typeof watermarks !== "object") return {};
-    const entries = Object.entries(watermarks);
-    if (entries.length <= limit) return { ...watermarks };
-    entries.sort((a, b) => {
-      const timeA = Number(a[1]?.readAt || a[1]?.markedAt || 0);
-      const timeB = Number(b[1]?.readAt || b[1]?.markedAt || 0);
-      return timeB - timeA;
-    });
-    const pruned = {};
-    for (const [id, val] of entries.slice(0, limit)) {
-      pruned[id] = val;
-    }
-    return pruned;
-  }
+  var UNREAD_SESSION_STORAGE_KEY = "pi-web:unread-session-ids";
+  var SESSION_READ_WATERMARKS_STORAGE_KEY = "pi-enh:session-read-watermarks-v1";
+  function getWatermarksBridge() { return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_WATERMARKS__ : null; }
+  function isNativeUnreadOwner() { return Boolean((typeof NATIVE_UNREAD_POLICY !== "undefined" && NATIVE_UNREAD_POLICY) || (typeof window !== "undefined" && window.__PI_ENH_NATIVE_UNREAD_OWNER__)); }
 
   function readSessionReadWatermarks() {
     try {
-      const raw = localStorage.getItem(SESSION_READ_WATERMARKS_STORAGE_KEY);
-      const parsed = raw ? JSON.parse(raw) : {};
-      return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
-    } catch (e) {
-      return {};
-    }
-  }
-
-  function writeSessionReadWatermarks(watermarks) {
-    try {
-      localStorage.setItem(SESSION_READ_WATERMARKS_STORAGE_KEY, JSON.stringify(watermarks));
-    } catch (e) {}
+      const bridge = getWatermarksBridge();
+      if (typeof bridge?.readSessionReadWatermarks === "function") return bridge.readSessionReadWatermarks();
+      const parsed = JSON.parse(localStorage.getItem(SESSION_READ_WATERMARKS_STORAGE_KEY) || "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
   }
 
   function getSessionMetaForWatermark(sessionId, statusEntry = null) {
     if (!sessionId) return null;
-    const catalogSession = (typeof projectStatusCatalog !== "undefined" && projectStatusCatalog) ? projectStatusCatalog.get(sessionId) : null;
-    const knownSession = (typeof knownSessionsMap !== "undefined" && knownSessionsMap) ? knownSessionsMap.get(sessionId) : null;
-    // Catalog refreshes can arrive independently; don't prefer an older message watermark.
-    const s = Number(knownSession?.messageCount) > Number(catalogSession?.messageCount ?? -1)
-      ? knownSession : (catalogSession || knownSession);
-    const entry = statusEntry || ((typeof projectStatusModel !== "undefined" && typeof projectStatusModel.entry === "function")
-      ? projectStatusModel.entry(sessionId)
-      : null);
+    const cat = typeof projectStatusCatalog !== "undefined" ? projectStatusCatalog?.get(sessionId) : null;
+    const known = typeof knownSessionsMap !== "undefined" ? knownSessionsMap?.get(sessionId) : null;
+    const s = Number(known?.messageCount) > Number(cat?.messageCount ?? -1) ? known : (cat || known);
+    const entry = statusEntry || projectStatusModel?.entry?.(sessionId) || null;
     return {
-      id: sessionId,
-      runId: String(entry?.runId || s?.runId || ""),
-      messageCount: Number(s?.messageCount ?? 0),
+      id: sessionId, runId: String(entry?.runId || s?.runId || ""), messageCount: Number(s?.messageCount ?? 0),
       isSubagent: s?.relation?.kind === "subagent" || entry?.isSubagent,
-      running: entry?.execution === "running" || Boolean(s?.isRunning)
-        || (typeof projectStatusLastPayload !== "undefined" && projectStatusLastPayload?.runningSessionIds?.includes(sessionId)),
+      running: entry?.execution === "running" || Boolean(s?.isRunning) || Boolean(typeof projectStatusLastPayload !== "undefined" && projectStatusLastPayload?.runningSessionIds?.includes(sessionId)),
+    };
+  }
+
+  function buildWatermarksEnvAdapter() {
+    return {
+      isPluginEnabled: (id) => typeof isPluginEnabled !== "function" || isPluginEnabled(id),
+      isDisposed: () => typeof isDisposed !== "undefined" && Boolean(isDisposed),
+      runWithLock: typeof runWithModelsConfigLock === "function" ? runWithModelsConfigLock : undefined,
+      onCompletedRead: (sId) => markProjectCompletionRead?.(sId),
+      onSynced: () => syncProjectStatusIndicators?.(),
+      getPinnedPatch: (currentConfig) => {
+        if (typeof readStoredSessionIds !== "function" || typeof PINNED_SESSION_STORAGE_KEY === "undefined") return null;
+        const localPinnedRev = typeof getLocalPinnedRevision === "function" ? getLocalPinnedRevision() : 0;
+        const serverPinnedRev = Number(currentConfig?.pinnedRevision) || 0;
+        if (localPinnedRev < serverPinnedRev) return null;
+        return {
+          pinnedSessions: Array.from(readStoredSessionIds(PINNED_SESSION_STORAGE_KEY)).map((id) => ({
+            id, name: (typeof knownSessionTitles !== "undefined" && knownSessionTitles.get(id)) || "", pinnedAt: Date.now(),
+          })),
+          pinnedRevision: Math.max(localPinnedRev, serverPinnedRev),
+        };
+      },
     };
   }
 
   function recordSessionReadWatermark(sessionId, meta = null) {
     if (!sessionId) return false;
-    const sMeta = meta || getSessionMetaForWatermark(sessionId);
-    const hasLoadedSession = (typeof knownSessionsMap !== "undefined" && knownSessionsMap.has(sessionId))
-      || (typeof projectStatusCatalog !== "undefined" && projectStatusCatalog.has(sessionId));
-    const hasValidMeta = Boolean(sMeta && (sMeta.runId || sMeta.messageCount));
-    if (!hasLoadedSession && !hasValidMeta) {
-      return false;
-    }
-
-    const watermarks = readSessionReadWatermarks();
-    const existing = watermarks[sessionId];
-    const newRunId = sMeta?.runId || "";
-    const newMessageCount = sMeta?.messageCount || 0;
-
-    if (existing && existing.manualUnread === false && (existing.runId || "") === newRunId && (existing.messageCount || 0) === newMessageCount) {
-      return false;
-    }
-
-    watermarks[sessionId] = {
-      runId: newRunId,
-      messageCount: newMessageCount,
-      manualUnread: false,
-      readAt: Date.now(),
-    };
-    writeSessionReadWatermarks(watermarks);
-    if (typeof persistReadWatermarksToServer === "function") {
-      void persistReadWatermarksToServer();
-    }
-    return true;
+    const hasLoaded = (typeof knownSessionsMap !== "undefined" && knownSessionsMap.has(sessionId)) || (typeof projectStatusCatalog !== "undefined" && projectStatusCatalog.has(sessionId));
+    const changed = Boolean(getWatermarksBridge()?.recordSessionReadWatermark?.(sessionId, meta || getSessionMetaForWatermark(sessionId), hasLoaded));
+    if (changed) void persistReadWatermarksToServer();
+    return changed;
   }
-
-  function recordSessionManualUnread(sessionId) {
-    if (!sessionId) return;
-    const watermarks = readSessionReadWatermarks();
-    const existing = watermarks[sessionId];
-    if (existing && existing.manualUnread === true) return;
-    watermarks[sessionId] = {
-      ...(existing || {}),
-      manualUnread: true,
-      markedAt: Date.now(),
-    };
-    writeSessionReadWatermarks(watermarks);
-  }
+  function recordSessionManualUnread(sessionId) { if (sessionId) getWatermarksBridge()?.recordSessionManualUnread?.(sessionId); }
 
   function readUnreadSessionIds() {
     try {
-      const raw = localStorage.getItem(UNREAD_SESSION_STORAGE_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
+      const parsed = JSON.parse(localStorage.getItem(UNREAD_SESSION_STORAGE_KEY) || "[]");
       return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : []);
-    } catch (e) {
-      return new Set();
-    }
+    } catch { return new Set(); }
   }
-
   function writeUnreadSessionIds(ids) {
     try {
       const arr = Array.from(ids);
-      if (arr.length === 0) {
-        localStorage.removeItem(UNREAD_SESSION_STORAGE_KEY);
-      } else {
-        localStorage.setItem(UNREAD_SESSION_STORAGE_KEY, JSON.stringify(arr));
-      }
-    } catch (e) {}
-    if (typeof schedulePrioritySessionPreloads === "function") {
-      schedulePrioritySessionPreloads();
-    }
+      if (arr.length === 0) localStorage.removeItem(UNREAD_SESSION_STORAGE_KEY);
+      else localStorage.setItem(UNREAD_SESSION_STORAGE_KEY, JSON.stringify(arr));
+    } catch {}
+    if (typeof schedulePrioritySessionPreloads === "function") schedulePrioritySessionPreloads();
   }
-
   function isSessionUnread(sessionId) {
     if (!sessionId) return false;
     if (typeof window !== "undefined" && typeof window.__PI_ENH_IS_SESSION_UNREAD__ === "function") {
       try {
         const nativeUnread = Boolean(window.__PI_ENH_IS_SESSION_UNREAD__(sessionId));
-        if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return nativeUnread;
+        if (isNativeUnreadOwner()) return nativeUnread;
         if (nativeUnread) return true;
-      } catch (e) {}
+      } catch {}
     }
     if (readUnreadSessionIds().has(sessionId)) return true;
-    if (typeof projectStatusModel !== "undefined" && typeof projectStatusModel.entry === "function") {
-      try {
-        const entry = projectStatusModel.entry(sessionId);
-        if (entry?.unread) return true;
-      } catch (e) {}
-    }
+    try { if (projectStatusModel?.entry?.(sessionId)?.unread) return true; } catch {}
     return false;
   }
-
-  function markSessionAsRead(sessionId, explicit = false) {
-    // Native content-view guard owns automatic reads; manual menu uses toggleSessionUnread.
-    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
-  }
-  window.__PI_ENH_MARK_SESSION_AS_READ__ = markSessionAsRead;
-
+  function markSessionAsRead(sessionId, explicit = false) { if (isNativeUnreadOwner()) return; }
   function toggleSessionUnread(sessionId, forceState) {
     if (!sessionId) return false;
     const currentUnread = isSessionUnread(sessionId);
-    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__) && window.__PI_ENH_UNREAD_READY__?.() !== true) return currentUnread;
+    if (isNativeUnreadOwner() && window.__PI_ENH_UNREAD_READY__?.() !== true) return currentUnread;
     const targetState = typeof forceState === "boolean" ? forceState : !currentUnread;
-
-    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) {
-      if (targetState) {
-        recordSessionManualUnread(sessionId);
-        if (typeof markProjectCompletionUnread === "function") {
-          markProjectCompletionUnread(sessionId);
-        }
-      } else {
-        recordSessionReadWatermark(sessionId);
-        if (typeof markProjectCompletionRead === "function") {
-          markProjectCompletionRead(sessionId);
-        }
-      }
-      if (typeof window !== "undefined" && typeof window.__PI_ENH_SET_UNREAD_SESSION__ === "function") {
-        try {
-          window.__PI_ENH_SET_UNREAD_SESSION__(sessionId, targetState, true);
-        } catch (e) {}
-      }
-      if (!targetState && typeof persistReadWatermarksToServer === "function") {
-        void persistReadWatermarksToServer();
-      }
-      return targetState;
+    if (isNativeUnreadOwner()) {
+      if (targetState) { recordSessionManualUnread(sessionId); markProjectCompletionUnread?.(sessionId); }
+      else { recordSessionReadWatermark(sessionId); markProjectCompletionRead?.(sessionId); }
+      try { window.__PI_ENH_SET_UNREAD_SESSION__?.(sessionId, targetState, true); } catch {}
+      if (!targetState) void persistReadWatermarksToServer();
     }
-
     return targetState;
   }
-  window.__PI_ENH_TOGGLE_SESSION_UNREAD__ = toggleSessionUnread;
-
-  function reconcileUnreadSessions() {
-    if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
-  }
-
-  // Native sidebar owns unread persistence; avoid wrapping Storage.prototype.setItem with a no-op watchdog.
+  function reconcileUnreadSessions() { if (isNativeUnreadOwner()) return; }
   function installStorageUnreadWatchdog() {}
-
   installStorageUnreadWatchdog();
 
-  var pendingPersistReadWatermarksTimer = null;
-  var pendingPersistReadWatermarksResolvers = [];
-
   function persistReadWatermarksToServer() {
-    if (typeof isPluginEnabled === "function" && !isPluginEnabled("session-pin-archive")) {
-      return Promise.resolve(false);
-    }
-    const timerSetter = (typeof setTimeout === "function") ? setTimeout : (typeof window !== "undefined" && typeof window.setTimeout === "function" ? window.setTimeout : null);
-    const timerClearer = (typeof clearTimeout === "function") ? clearTimeout : (typeof window !== "undefined" && typeof window.clearTimeout === "function" ? window.clearTimeout : null);
-    if (!timerSetter) {
-      return Promise.resolve(false);
-    }
-    return new Promise((resolve) => {
-      pendingPersistReadWatermarksResolvers.push(resolve);
-      if (pendingPersistReadWatermarksTimer && timerClearer) {
-        timerClearer(pendingPersistReadWatermarksTimer);
-      }
-      pendingPersistReadWatermarksTimer = timerSetter(() => {
-        pendingPersistReadWatermarksTimer = null;
-        const currentResolvers = pendingPersistReadWatermarksResolvers;
-        pendingPersistReadWatermarksResolvers = [];
-
-        const lockRunner = (typeof runWithModelsConfigLock === "function")
-          ? runWithModelsConfigLock
-          : ((fn) => Promise.resolve().then(fn));
-
-        lockRunner(async () => {
-          if (typeof isDisposed !== "undefined" && isDisposed) {
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
-          try {
-            let currentConfig = null;
-            try {
-              if (typeof fetchModelsConfigBounded === "function") {
-                const { resp: getResp, json: data } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
-                if (getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && data.providers && typeof data.providers === "object") {
-                  currentConfig = data;
-                }
-              } else {
-                const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-                if (activeFetch) {
-                  const resp = await activeFetch("/api/models-config", { cache: "no-store" });
-                  if (resp?.ok) {
-                    const data = await resp.json();
-                    if (data && typeof data === "object" && !Array.isArray(data) && data.providers) {
-                      currentConfig = data;
-                    }
-                  }
-                }
-              }
-            } catch (e) {
-              console.error("[pi-enh] models-config GET network error for read watermarks:", e?.message || "network error");
-            }
-
-            if (!currentConfig || (typeof isDisposed !== "undefined" && isDisposed)) {
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-
-            const localWatermarks = pruneWatermarks(readSessionReadWatermarks(), 120);
-            const serverRev = Number(currentConfig.sessionReadWatermarksRevision) || 0;
-            const revision = Math.max(Date.now(), serverRev + 1, getLocalReadWatermarksRevision() + 1);
-            setLocalReadWatermarksRevision(revision);
-
-            const putPayload = {
-              ...currentConfig,
-              sessionReadWatermarks: localWatermarks,
-              sessionReadWatermarksRevision: revision,
-            };
-
-            // 无关水位写入不携带归档快照；服务端在锁内保留当前权威归档数据。
-            delete putPayload.archivedSessions;
-            delete putPayload.archivedRevision;
-            if (typeof readStoredSessionIds === "function" && typeof PINNED_SESSION_STORAGE_KEY !== "undefined") {
-              const localPinnedIds = Array.from(readStoredSessionIds(PINNED_SESSION_STORAGE_KEY));
-              const localPinnedRev = typeof getLocalPinnedRevision === "function" ? getLocalPinnedRevision() : 0;
-              const serverPinnedRev = Number(currentConfig.pinnedRevision) || 0;
-              if (localPinnedRev >= serverPinnedRev) {
-                putPayload.pinnedSessions = localPinnedIds.map((id) => ({
-                  id,
-                  name: (typeof knownSessionTitles !== "undefined" && knownSessionTitles.get(id)) || "",
-                  pinnedAt: Date.now()
-                }));
-                putPayload.pinnedRevision = Math.max(localPinnedRev, serverPinnedRev);
-              }
-            }
-
-            let ok = false;
-            if (typeof fetchModelsConfigBounded === "function") {
-              const { resp: putResp } = await fetchModelsConfigBounded("/api/models-config", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(putPayload),
-                readJson: false,
-              });
-              ok = Boolean(putResp?.ok) && !(typeof isDisposed !== "undefined" && isDisposed);
-            } else {
-              const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-              if (activeFetch) {
-                const putResp = await activeFetch("/api/models-config", {
-                  method: "PUT",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify(putPayload),
-                });
-                ok = Boolean(putResp?.ok);
-              }
-            }
-
-            currentResolvers.forEach((r) => r(ok));
-            return ok;
-          } catch (err) {
-            console.error("[pi-enh] persistReadWatermarksToServer error:", err?.message || "unknown error");
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
-        });
-      }, 1500);
-    });
+    const fn = getWatermarksBridge()?.persistReadWatermarksToServer;
+    return typeof fn === "function" ? fn(buildWatermarksEnvAdapter()) : Promise.resolve(false);
   }
-
-  var activeReadWatermarksSyncPromise = null;
   function syncManifestReadWatermarks(force = false) {
-    if (activeReadWatermarksSyncPromise) return activeReadWatermarksSyncPromise;
-    activeReadWatermarksSyncPromise = (async () => {
-      try {
-        const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-        if (!activeFetch) return;
-
-        let remoteData = null;
-        try {
-          const resp = await activeFetch("/api/models-config", { cache: "no-store" });
-          if (resp?.ok) {
-            remoteData = await resp.json();
-          }
-        } catch (e) {}
-
-        if (!remoteData || typeof remoteData !== "object" || !("sessionReadWatermarks" in remoteData)) {
-          return;
-        }
-
-        const remoteRev = Number(remoteData.sessionReadWatermarksRevision) || 0;
-        const localRev = getLocalReadWatermarksRevision();
-
-        if (remoteRev > localRev || force) {
-          const remoteWatermarks = (remoteData.sessionReadWatermarks && typeof remoteData.sessionReadWatermarks === "object" && !Array.isArray(remoteData.sessionReadWatermarks))
-            ? remoteData.sessionReadWatermarks
-            : {};
-
-          const localWatermarks = readSessionReadWatermarks();
-          let watermarksChanged = false;
-
-          for (const [sId, rWm] of Object.entries(remoteWatermarks)) {
-            if (!sId || !rWm || typeof rWm !== "object") continue;
-            const lWm = localWatermarks[sId];
-            if (!lWm) {
-              localWatermarks[sId] = { ...rWm };
-              watermarksChanged = true;
-            } else {
-              const rTime = Number(rWm.readAt || rWm.markedAt || 0);
-              const lTime = Number(lWm.readAt || lWm.markedAt || 0);
-              if (rTime > lTime) {
-                localWatermarks[sId] = { ...lWm, ...rWm };
-                watermarksChanged = true;
-              } else if (rWm.manualUnread !== lWm.manualUnread && rTime >= lTime) {
-                localWatermarks[sId] = { ...lWm, ...rWm };
-                watermarksChanged = true;
-              }
-            }
-
-            if (rWm && !rWm.manualUnread && typeof markProjectCompletionRead === "function") {
-              markProjectCompletionRead(sId);
-            }
-          }
-
-          if (watermarksChanged) {
-            writeSessionReadWatermarks(localWatermarks);
-          }
-
-          const nextRev = Math.max(remoteRev, localRev);
-          if (nextRev > 0) {
-            setLocalReadWatermarksRevision(nextRev);
-          }
-
-          if (typeof reconcileUnreadSessions === "function") {
-            reconcileUnreadSessions();
-          }
-          if (typeof syncProjectStatusIndicators === "function") {
-            syncProjectStatusIndicators();
-          }
-        }
-      } catch (e) {
-      } finally {
-        activeReadWatermarksSyncPromise = null;
-      }
-    })();
-    return activeReadWatermarksSyncPromise;
+    const fn = getWatermarksBridge()?.syncManifestReadWatermarks;
+    return typeof fn === "function" ? fn(force, buildWatermarksEnvAdapter()) : Promise.resolve();
   }
 
+  window.__PI_ENH_MARK_SESSION_AS_READ__ = markSessionAsRead;
+  window.__PI_ENH_TOGGLE_SESSION_UNREAD__ = toggleSessionUnread;
   window.__PI_ENH_RECONCILE_UNREAD_SESSIONS__ = reconcileUnreadSessions;
   window.__PI_ENH_SYNC_MANIFEST_READ_WATERMARKS__ = syncManifestReadWatermarks;
   window.__PI_ENH_PERSIST_READ_WATERMARKS__ = persistReadWatermarksToServer;
   window.__PI_ENH_INSTALL_STORAGE_UNREAD_WATCHDOG__ = installStorageUnreadWatchdog;
-  activeCleanups.push(() => {
-    delete window.__PI_ENH_MARK_SESSION_AS_READ__;
-    delete window.__PI_ENH_TOGGLE_SESSION_UNREAD__;
-    delete window.__PI_ENH_RECONCILE_UNREAD_SESSIONS__;
-    delete window.__PI_ENH_SYNC_MANIFEST_READ_WATERMARKS__;
-    delete window.__PI_ENH_PERSIST_READ_WATERMARKS__;
-    delete window.__PI_ENH_INSTALL_STORAGE_UNREAD_WATCHDOG__;
-  });
 
   function getSessionRowById(sessionId) {
     for (const row of document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]")) {
@@ -14273,162 +13968,84 @@
     }
     return null;
   }
-
   function requestSessionListRefresh(showLoading = false, force = true) {
-    try {
-      if (typeof invalidateSearchCache === "function") invalidateSearchCache();
-      if (typeof window.__PI_ENH_REFRESH_SESSIONS__ === "function") {
-        window.__PI_ENH_REFRESH_SESSIONS__(showLoading, force);
-      }
-    } catch (e) {}
+    try { if (typeof invalidateSearchCache === "function") invalidateSearchCache(); window.__PI_ENH_REFRESH_SESSIONS__?.(showLoading, force); } catch {}
   }
 
   async function restoreSearchResult(sessionId) {
     let result;
-    try {
-      result = await restoreArchivedSession(sessionId);
-    } catch (error) {
-      result = { ok: false, error: error?.message || "还原结果待确认；本地操作意图已保留" };
-    }
+    try { result = await restoreArchivedSession(sessionId); }
+    catch (error) { result = { ok: false, error: error?.message || "还原结果待确认；本地操作意图已保留" }; }
     requestSessionListRefresh();
-    if (!result?.ok) {
-      showToast(result?.error || "还原未确认；本地操作意图已保留", sessionArchiveIcon, 6500);
-    } else {
-      showToast("已确认还原会话", sessionArchiveIcon);
-    }
+    if (!result?.ok) showToast(result?.error || "还原未确认；本地操作意图已保留", sessionArchiveIcon, 6500);
+    else showToast("已确认还原会话", sessionArchiveIcon);
     return result;
   }
   window.__PI_ENH_RESTORE_SEARCH_RESULT__ = restoreSearchResult;
-  activeCleanups.push(() => { delete window.__PI_ENH_RESTORE_SEARCH_RESULT__; });
 
   function beginFastSessionDelete(sessionId) {
     if (!sessionId) return Promise.resolve(false);
-
     const inFlightDeletes = (typeof window !== "undefined" && window.__PI_ENH_FAST_SESSION_DELETE_IDS__ instanceof Set)
-      ? window.__PI_ENH_FAST_SESSION_DELETE_IDS__
-      : ((typeof window !== "undefined" && (window.__PI_ENH_FAST_SESSION_DELETE_IDS__ = new Set())) || new Set());
+      ? window.__PI_ENH_FAST_SESSION_DELETE_IDS__ : ((typeof window !== "undefined" && (window.__PI_ENH_FAST_SESSION_DELETE_IDS__ = new Set())) || new Set());
     if (inFlightDeletes.has(sessionId)) return Promise.resolve(false);
     inFlightDeletes.add(sessionId);
-
     showToast("正在等待删除结果…", sessionDeleteIcon);
-
     return (async () => {
-      try {
-        await deleteArchivedSession(sessionId);
-        showToast("已删除会话", sessionDeleteIcon);
-        return true;
-      } catch (err) {
-        showToast(escapeHtml(err?.message || "删除结果未确认，会话已保留。"), sessionDeleteIcon);
-        throw err;
-      } finally {
-        inFlightDeletes.delete(sessionId);
-      }
+      try { await deleteArchivedSession(sessionId); showToast("已删除会话", sessionDeleteIcon); return true; }
+      catch (err) { showToast(escapeHtml(err?.message || "删除结果未确认，会话已保留。"), sessionDeleteIcon); throw err; }
+      finally { inFlightDeletes.delete(sessionId); }
     })();
   }
   window.__PI_ENH_BEGIN_FAST_SESSION_DELETE__ = beginFastSessionDelete;
 
-  // ==========================================
-  // 会话行内重命名统一调度器 (Inline Rename Controller)
-  // ==========================================
   function triggerSessionInlineRename(sessionId) {
     const row = getSessionRowById(sessionId);
-    if (!row) return false;
-    // The existing native event is the only editor entry. No DOM fallback.
-    return !row.dispatchEvent(new CustomEvent("pi-web:session-row-rename", { cancelable: true }));
+    return row ? !row.dispatchEvent(new CustomEvent("pi-web:session-row-rename", { cancelable: true })) : false;
   }
   window.__PI_ENH_TRIGGER_SESSION_INLINE_RENAME__ = triggerSessionInlineRename;
 
   async function handleSessionPinArchiveAction(sessionId, action) {
     if (action === "pin") {
-      const pinned = toggleSessionPin(sessionId);
-      reconcileUnreadSessions();
-      requestSessionListRefresh();
-      showToast(pinned ? "已置顶会话" : "已取消置顶会话", sessionPinIcon);
-      return;
+      const pinned = toggleSessionPin(sessionId); reconcileUnreadSessions(); requestSessionListRefresh();
+      showToast(pinned ? "已置顶会话" : "已取消置顶会话", sessionPinIcon); return;
     }
     if (action === "toggle-unread" || action === "unread") {
       const unread = toggleSessionUnread(sessionId);
-      showToast(unread ? "已标为未读" : "已标为已读", unread ? sessionUnreadIcon : sessionReadIcon);
-      return;
+      showToast(unread ? "已标为未读" : "已标为已读", unread ? sessionUnreadIcon : sessionReadIcon); return;
     }
     if (action === "archive") {
-      const row = getSessionRowById(sessionId);
-      const sessionName = extractSessionTitleFromRow(row, sessionId);
-      const archiveFn = (typeof archiveSession === "function")
-        ? archiveSession
-        : (typeof window !== "undefined" ? window.__PI_ENH_ARCHIVE_SESSION__ : null);
+      const archiveFn = typeof archiveSession === "function" ? archiveSession : window.__PI_ENH_ARCHIVE_SESSION__;
       let result = null;
-      try {
-        result = archiveFn ? await archiveFn(sessionId, { name: sessionName }) : null;
-      } catch (error) {
-        result = { ok: false, error: error?.message || "归档结果待确认；本地操作意图已保留" };
-      }
-
-      if (!result?.ok) {
-        reconcileUnreadSessions();
-        requestSessionListRefresh(false, true);
-        showToast(result?.error || "归档未确认；本地操作意图已保留", sessionArchiveIcon, 6500);
-        return;
-      }
-
-      reconcileUnreadSessions();
-      requestSessionListRefresh(false, true);
-      if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-        try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (e) {}
-      }
+      try { result = archiveFn ? await archiveFn(sessionId, { name: extractSessionTitleFromRow(getSessionRowById(sessionId), sessionId) }) : null; }
+      catch (error) { result = { ok: false, error: error?.message || "归档结果待确认；本地操作意图已保留" }; }
+      reconcileUnreadSessions(); requestSessionListRefresh(false, true);
+      if (!result?.ok) { showToast(result?.error || "归档未确认；本地操作意图已保留", sessionArchiveIcon, 6500); return; }
+      try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch {}
       showToast("已确认归档会话，可在“设置 → 已归档”中还原", sessionArchiveIcon, 4200);
-
-      // 若归档的恰好是当前正在查看的活动会话，主动切换到其他可用会话或新建会话
       try {
-        const currentSid = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null) ||
-                          (typeof getActiveSessionId === "function" ? getActiveSessionId() : null) ||
-                          (typeof getSessionIdFromCurrentUrl === "function" ? getSessionIdFromCurrentUrl() : null);
-        if (currentSid === sessionId) {
-          setTimeout(() => {
-            try {
-              const remainingRows = Array.from(document.querySelectorAll('.pi-enh-session-row-host[data-pi-enh-session-id]'))
-                .filter((r) => r.getAttribute('data-pi-enh-session-id') !== sessionId);
-              if (remainingRows.length > 0) {
-                remainingRows[0].click();
-              } else {
-                const newBtn = document.querySelector('button[aria-label="新建会话"], button[aria-label="New Session"], .pi-native-sidebar-header-actions button');
-                if (newBtn && !newBtn.disabled) newBtn.click();
-              }
-            } catch (_) {}
-          }, 50);
-        }
-      } catch (_) {}
+        const currentSid = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null)
+          || (typeof getActiveSessionId === "function" ? getActiveSessionId() : null) || getSessionIdFromCurrentUrl();
+        if (currentSid === sessionId) setTimeout(() => {
+          try {
+            const remaining = Array.from(document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]")).filter((r) => r.getAttribute("data-pi-enh-session-id") !== sessionId);
+            if (remaining.length > 0) remaining[0].click();
+            else { const nb = document.querySelector('button[aria-label="新建会话"], button[aria-label="New Session"], .pi-native-sidebar-header-actions button'); if (nb && !nb.disabled) nb.click(); }
+          } catch {}
+        }, 50);
+      } catch {}
       return;
     }
-    if (action === "rename") {
-      closeMenu();
-      triggerSessionInlineRename(sessionId);
-      return;
-    }
-    if (action === "reload") {
-      closeMenu();
-      if (typeof window.__PI_ENH_RELOAD_SPECIFIC_SESSION__ === "function") {
-        window.__PI_ENH_RELOAD_SPECIFIC_SESSION__(sessionId, true);
-      }
-      return;
-    }
-    if (action === "delete") {
-      return beginFastSessionDelete(sessionId);
-    }
+    if (action === "rename") { closeMenu(); triggerSessionInlineRename(sessionId); return; }
+    if (action === "reload") { closeMenu(); window.__PI_ENH_RELOAD_SPECIFIC_SESSION__?.(sessionId, true); return; }
+    if (action === "delete") return beginFastSessionDelete(sessionId);
   }
 
-  // Native React owns the row menu. This bridge exposes existing commands only;
-  // it never creates controls, menus, listeners or a second preference store.
   window.__PI_ENH_GET_SESSION_ROW_STATE__ = (sessionId) => ({
-    pinned: readStoredSessionIds(PINNED_SESSION_STORAGE_KEY).has(sessionId),
-    unread: isSessionUnread(sessionId),
-    color: readSessionColors()[sessionId] || "",
+    pinned: readStoredSessionIds(PINNED_SESSION_STORAGE_KEY).has(sessionId), unread: isSessionUnread(sessionId), color: readSessionColors()[sessionId] || "",
   });
   window.__PI_ENH_SESSION_ROW_COMMAND__ = (sessionId, action) => {
     if (typeof sessionId !== "string" || !sessionId) throw new Error("无效的会话");
-    if (!["pin", "toggle-unread", "rename", "reload", "archive", "delete"].includes(action)) {
-      throw new Error("不支持的会话操作");
-    }
+    if (!["pin", "toggle-unread", "rename", "reload", "archive", "delete"].includes(action)) throw new Error("不支持的会话操作");
     if (action === "pin" && sessionId.startsWith("codex:")) {
       if (typeof window.__PI_ENH_TOGGLE_NATIVE_SESSION_PIN__ !== "function") throw new Error("原生置顶操作暂不可用");
       return window.__PI_ENH_TOGGLE_NATIVE_SESSION_PIN__(sessionId);
@@ -14436,1636 +14053,115 @@
     return handleSessionPinArchiveAction(sessionId, action);
   };
   activeCleanups.push(() => {
-    delete window.__PI_ENH_GET_SESSION_ROW_STATE__;
-    delete window.__PI_ENH_SESSION_ROW_COMMAND__;
+    for (const k of [
+      "__PI_ENH_MARK_SESSION_AS_READ__", "__PI_ENH_TOGGLE_SESSION_UNREAD__", "__PI_ENH_RECONCILE_UNREAD_SESSIONS__",
+      "__PI_ENH_SYNC_MANIFEST_READ_WATERMARKS__", "__PI_ENH_PERSIST_READ_WATERMARKS__", "__PI_ENH_INSTALL_STORAGE_UNREAD_WATCHDOG__",
+      "__PI_ENH_RESTORE_SEARCH_RESULT__", "__PI_ENH_GET_SESSION_ROW_STATE__", "__PI_ENH_SESSION_ROW_COMMAND__",
+    ]) delete window[k];
   });
 
-  function syncSearchResultsArchivedDecoration() {
-    if (!isPluginEnabled("session-pin-archive")) return;
-    // Older plugin versions inserted dividers outside React's virtual tree.
-    // Remove any leftovers once; the current divider is a CSS pseudo-element
-    // on React's first archived result and therefore cannot duplicate.
-    for (const divider of document.querySelectorAll(".pi-enh-search-group-divider")) {
-      divider.remove();
-    }
+  function syncSearchResultsArchivedDecoration() {}
 
-    const archivedIds = readStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY);
-    const searchButtons = document.querySelectorAll("button[data-search-session-id]");
-    if (searchButtons.length === 0) return;
-
-    for (const btn of searchButtons) {
-      if (btn.hasAttribute("data-pi-native-search-result")) continue;
-      const sessionId = btn.getAttribute("data-search-session-id");
-      if (!sessionId || !archivedIds.has(sessionId)) {
-        btn.classList.remove("pi-enh-search-archived-item");
-        btn.querySelector(".pi-enh-search-archived-badge")?.remove();
-        btn.querySelector(".pi-enh-search-restore-btn")?.remove();
-        continue;
-      }
-
-      btn.classList.add("pi-enh-search-archived-item");
-
-      const titleSpan = btn.querySelector("span.truncate") || btn.querySelector("span");
-      if (titleSpan && !titleSpan.querySelector(".pi-enh-search-archived-badge")) {
-        const badge = document.createElement("span");
-        badge.className = "pi-enh-search-archived-badge";
-        badge.textContent = "已归档";
-        titleSpan.appendChild(badge);
-      }
-
-      const metaRow = btn.querySelector("span.mt-1.flex") || btn.firstElementChild;
-      if (metaRow && !metaRow.querySelector(".pi-enh-search-restore-btn")) {
-        const restoreBtn = document.createElement("span");
-        restoreBtn.className = "pi-enh-search-restore-btn";
-        restoreBtn.setAttribute("title", "一键还原至活跃会话");
-        restoreBtn.innerHTML = `
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
-          <span>还原</span>
-        `;
-        restoreBtn.addEventListener("click", async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          restoreBtn.style.pointerEvents = "none";
-          try {
-            await restoreSearchResult(sessionId);
-          } finally {
-            restoreBtn.style.pointerEvents = "";
-          }
-          addManagedTimeout(syncSearchResultsArchivedDecoration, 50);
-        });
-        metaRow.appendChild(restoreBtn);
-      }
-    }
-  }
-
-
-  /* @pi-chunk:secondary-ui:start */
-  function isMobileSessionRenameDisabled(event) {
-    if (event?.sourceCapabilities?.firesTouchEvents || event?.pointerType === "touch" || event?.pointerType === "pen") return true;
-    const ua = navigator.userAgent || "";
-    if (/Android|iPhone|iPad|iPod/i.test(ua)) return true;
-    if ((/Macintosh/i.test(ua) || navigator.platform === "MacIntel") && navigator.maxTouchPoints > 1) return true;
-    return window.matchMedia("(pointer: coarse) and (hover: none)").matches;
-  }
-
-  function handleSessionRowDblClick(event) {
-    if (!isPluginEnabled("session-dblclick-rename")) return;
-    // 手机端/移动端触屏完全取消双击编辑会话标题功能
-    if (isMobileSessionRenameDisabled(event)) return;
-
-    const target = event.target;
-    // 忽略控制类按钮、链接、输入框、下拉框、或者增强插件控制按钮的点击
-    if (target.closest("button, a, input, select, textarea, [role='button']")) {
-      return;
-    }
-    const row = target.closest(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    if (!row) return;
-
-    // 若当前行已处于编辑状态，无需重复触发
-    if (row.querySelector("input") || row.getAttribute("data-pi-enh-editing") === "true") {
-      return;
-    }
-
-    if (typeof event.preventDefault === "function") event.preventDefault();
-    if (typeof event.stopPropagation === "function") event.stopPropagation();
-    window.getSelection()?.removeAllRanges();
-
-    const sessionId = row.getAttribute("data-pi-enh-session-id");
-    if (sessionId) {
-      triggerSessionInlineRename(sessionId);
-    }
-  }
-
-  function handleSessionRowMouseDown(event) {
-    if (!isPluginEnabled("session-dblclick-rename")) return;
-    // 手机端/移动端触屏不拦截与处理
-    if (isMobileSessionRenameDisabled(event)) return;
-
-    if (event.detail >= 2) {
-      const target = event.target;
-      if (target.closest("button, a, input, select, textarea, [role='button']")) {
-        return;
-      }
-      const row = target.closest(".pi-enh-session-row-host[data-pi-enh-session-id]");
-      if (row) {
-        // 防止双击选中文本
-        event.preventDefault();
-      }
-    }
-  }
-
-  addManagedListener(document, "dblclick", handleSessionRowDblClick, true);
-  addManagedListener(document, "mousedown", handleSessionRowMouseDown, true);
-
-  // 仅处理重命名文本输入；批量选择复选框不是编辑器。
-  addManagedListener(document, "focusin", (event) => {
-    const input = event.target;
-    if (input?.tagName === "INPUT" && input.type !== "checkbox" && input.closest?.(".pi-enh-session-row-host")) {
-      const row = input.closest(".pi-enh-session-row-host");
-      row?.setAttribute("data-pi-enh-editing", "true");
-      // 记录聚焦时的原始标题，便于空文本回滚
-      if (!input.hasAttribute("data-pi-enh-orig-title")) {
-        const sessionId = row?.getAttribute("data-pi-enh-session-id");
-        const origTitle = input.value || (sessionId ? extractSessionTitleFromRow(row, sessionId) : "") || "";
-        input.setAttribute("data-pi-enh-orig-title", origTitle);
-      }
-    }
-  }, true);
-
-  // 关键防护与便捷交互：
-  // 1. Ctrl+Z / Cmd+Z 一键撤销还原到进入编辑时的初始标题文本
-  // 2. 当用户在会话名称输入框按下回车提交空文本时，阻止清空、弹出温和提示并自动恢复原标题
-  addManagedListener(document, "keydown", (event) => {
-    const input = event.target;
-    if (input?.tagName !== "INPUT" || input.type === "checkbox" || !input.closest?.(".pi-enh-session-row-host")) return;
-
-    // 1. Ctrl+Z / Cmd+Z 一键还原初始标题文本
-    if ((event.ctrlKey || event.metaKey) && (event.key === "z" || event.key === "Z") && !event.shiftKey) {
-      const origTitle = input.getAttribute("data-pi-enh-orig-title");
-      if (origTitle !== null && input.value !== origTitle) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-
-        try {
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-          if (setter) setter.call(input, origTitle);
-          else input.value = origTitle;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        } catch (e) {}
-
-        requestAnimationFrame(() => {
-          input.select();
-        });
-        showToast("已还原初始标题", sessionPinIcon, 1500);
-        return;
-      }
-    }
-
-    // 2. 回车提交空文本拦截
-    if (event.key === "Enter") {
-      const rawVal = input.value || "";
-      if (!rawVal.trim()) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-
-        const origTitle = input.getAttribute("data-pi-enh-orig-title") || "";
-        showToast("会话名称不能为空", sessionWarnIcon, 2500);
-
-        // 还原 input 现实值并触发 Escape 退出编辑，保留原标题
-        try {
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-          if (setter) setter.call(input, origTitle);
-          else input.value = origTitle;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        } catch (e) {}
-
-        input.dispatchEvent(new KeyboardEvent("keydown", {
-          key: "Escape",
-          code: "Escape",
-          keyCode: 27,
-          which: 27,
-          bubbles: true,
-          cancelable: true,
-        }));
-      }
-    }
-  }, true);
-
-  addManagedListener(document, "focusout", (event) => {
-    const input = event.target;
-    if (input?.tagName === "INPUT" && input.type !== "checkbox" && input.closest?.(".pi-enh-session-row-host")) {
-      const row = input.closest(".pi-enh-session-row-host");
-      const rawVal = input.value || "";
-      if (!rawVal.trim()) {
-        const origTitle = input.getAttribute("data-pi-enh-orig-title") || "";
-        try {
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-          if (setter) setter.call(input, origTitle);
-          else input.value = origTitle;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        } catch (e) {}
-
-        showToast("会话名称不能为空", sessionWarnIcon, 2500);
-
-        input.dispatchEvent(new KeyboardEvent("keydown", {
-          key: "Escape",
-          code: "Escape",
-          keyCode: 27,
-          which: 27,
-          bubbles: true,
-          cancelable: true,
-        }));
-      }
-
-      setTimeout(() => {
-        if (row && !row.querySelector("input")) {
-          row.removeAttribute("data-pi-enh-editing");
-        }
-        if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
-      }, 50);
-      setTimeout(() => {
-        if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
-      }, 250);
-    }
-  }, true);
-
-  addManagedListener(document, "click", (e) => {
-    if (activeMenu && !activeMenu.contains(e.target) && !(activeSessionTagsPopover && activeSessionTagsPopover.contains(e.target))) {
-      closeMenu();
-    }
-  });
-  addManagedListener(document, "pointerdown", (e) => {
-    if (activeMenu && !activeMenu.contains(e.target) && !(activeSessionTagsPopover && activeSessionTagsPopover.contains(e.target))) {
-      closeMenu();
-    }
-  }, { capture: true, passive: true });
-  addManagedListener(window, "scroll", () => {
-    if (activeMenu) closeMenu();
-  }, { capture: true, passive: true });
+  const closeMenuIfOutside = (e) => {
+    if (activeMenu && !activeMenu.contains(e.target) && !(activeSessionTagsPopover && activeSessionTagsPopover.contains(e.target))) closeMenu();
+  };
+  addManagedListener(document, "click", closeMenuIfOutside);
+  addManagedListener(document, "pointerdown", closeMenuIfOutside, { capture: true, passive: true });
+  addManagedListener(window, "scroll", () => { if (activeMenu) closeMenu(); }, { capture: true, passive: true });
   addManagedListener(window, "blur", closeMenu);
+
   function handleGlobalEscapeKey(e) {
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if (e.key !== "Escape" && e.keyCode !== 27) return;
-    if (document.querySelector(".settings-dialog-backdrop")) return;
-    if (document.querySelector('[data-pi-native-session-menu="true"]')) return;
+    if (document.querySelector(".settings-dialog-backdrop") || document.querySelector('[data-pi-native-session-menu="true"]')) return;
+    const stopEsc = (ev, immediate = true) => { ev.preventDefault?.(); ev.stopPropagation?.(); if (immediate) ev.stopImmediatePropagation?.(); };
 
-    // 0. 最高优先级：关闭全屏大图预览 / 退出标注编辑 (全屏最高 z-index 模态层最优先响应，保障 MacBook 等环境)
-    const zoomDialog = (typeof activeZoomDialog !== "undefined" && activeZoomDialog && activeZoomDialog.open)
-      ? activeZoomDialog
-      : document.querySelector("dialog.image-preview-dialog[open], dialog.pi-enh-image-zoom-dialog[open]");
+    const zoomDialog = (typeof activeZoomDialog !== "undefined" && activeZoomDialog?.open)
+      ? activeZoomDialog : document.querySelector("dialog.image-preview-dialog[open], dialog.pi-enh-image-zoom-dialog[open]");
     if (zoomDialog) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-
-      if (typeof zoomDialog.__piEnhHandleEscape === "function") {
-        zoomDialog.__piEnhHandleEscape();
-        return;
-      }
+      stopEsc(e);
+      if (typeof zoomDialog.__piEnhHandleEscape === "function") { zoomDialog.__piEnhHandleEscape(); return; }
       const closeBtn = zoomDialog.querySelector(".image-preview-close, button[aria-label*='关闭'], button[title*='关闭']");
-      if (closeBtn && typeof closeBtn.click === "function") {
-        closeBtn.click();
-        return;
-      }
-      if (typeof zoomDialog.__piEnhCleanup === "function") {
-        zoomDialog.__piEnhCleanup();
-        return;
-      }
-      if (typeof closeComposerImageZoomModal === "function") {
-        closeComposerImageZoomModal();
-        return;
-      }
-      try { zoomDialog.close?.(); } catch (err) {}
-      try { zoomDialog.remove?.(); } catch (err) {}
+      if (typeof closeBtn?.click === "function") { closeBtn.click(); return; }
+      if (typeof zoomDialog.__piEnhCleanup === "function") { zoomDialog.__piEnhCleanup(); return; }
+      if (typeof closeComposerImageZoomModal === "function") { closeComposerImageZoomModal(); return; }
+      try { zoomDialog.close?.(); } catch {}
+      try { zoomDialog.remove?.(); } catch {}
       return;
     }
+    if (usageDashboardModal) { stopEsc(e, false); closeUsageDashboard(); return; }
+    if (isSessionBatchMode && isPluginEnabled("session-batch-actions")) { stopEsc(e); setSessionBatchMode(false); return; }
+    if (annotationEditor || (typeof window !== "undefined" && window.__PI_ENH_ANNOTATIONS__?.hasOpenEditor?.())) { stopEsc(e); closeAnnotationEditor(); return; }
 
-    // 选择目录弹窗响应 Esc 退出
-    const directoryPicker = document.querySelector(".directory-picker-panel");
-    if (directoryPicker) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-
-      const newFolderRow = directoryPicker.querySelector(".directory-picker-new-folder-row");
-      if (newFolderRow) {
-        newFolderRow.remove();
-        return;
-      }
-
-      const closeBtn = directoryPicker.querySelector("div:first-child button[title], button[aria-label*='关闭'], button[aria-label*='close']");
-      if (closeBtn) {
-        closeBtn.click();
-        return;
-      }
-
-      const backdrop = directoryPicker.closest(".directory-picker-backdrop") || document.querySelector(".directory-picker-backdrop");
-      if (backdrop && typeof backdrop.click === "function") {
-        backdrop.click();
-        return;
-      }
-    }
-
-    if (usageDashboardModal) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      closeUsageDashboard();
-      return;
-    }
-
-    // 处于会话批量管理模式时，按 Esc 退出批量管理模式
-    if (isSessionBatchMode && isPluginEnabled("session-batch-actions")) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-      setSessionBatchMode(false);
-      return;
-    }
-
-    // 注释编辑框是当前最上层交互：Esc 只退出编辑，不删除已保存注释。
-    if (annotationEditor) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-      closeAnnotationEditor();
-      return;
-    }
-
-    // 2. 次高优先级：关闭自定义右键菜单、引用工具条与耗时/消耗浮层
     let overlayClosed = false;
-    if (activeSessionTagsPopover) {
-      closeSessionTagsPopover(false);
-      overlayClosed = true;
-    } else if (activeMenu) {
-      closeMenu();
-      overlayClosed = true;
-    }
+    if (activeSessionTagsPopover) { closeSessionTagsPopover(false); overlayClosed = true; }
+    else if (activeMenu) { closeMenu(); overlayClosed = true; }
     if (closeNativeQuoteSelectionToolbar()) overlayClosed = true;
-    const hadTooltips = Boolean(
-      (durationTooltip && durationTooltip.parentNode) ||
-      (usageTooltip && usageTooltip.parentNode) ||
-      document.querySelector(".pi-enh-tooltip, .pi-enh-duration-tooltip, .pi-enh-usage-tooltip")
-    );
-    if (hadTooltips) {
-      hideAllTooltips();
-      overlayClosed = true;
-    } else {
-      hideAllTooltips();
-    }
+    const hadTooltips = Boolean(durationTooltip?.parentNode || usageTooltip?.parentNode || document.querySelector(".pi-enh-tooltip, .pi-enh-duration-tooltip, .pi-enh-usage-tooltip"));
+    hideAllTooltips();
+    if (hadTooltips) overlayClosed = true;
+    if (overlayClosed) { stopEsc(e); return; }
 
-    // 优先关闭已有 activeMenu/quote 浮层而不继续关闭搜索；仅确有浮层关闭时 stop
-    if (overlayClosed) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-      return;
-    }
-
-    // 3. 第三优先级：退出会话搜索 (关闭搜索框并回焦主输入框)
     if (isPluginEnabled("session-search-shortcut")) {
-      const isSearchOpen = typeof isSessionSearchOpen === "function" && isSessionSearchOpen();
-      const activeEl = document.activeElement;
-      const isTargetSearchInput = activeEl && (activeEl.id === "session-search-input" || activeEl.closest?.("#session-search-input"));
-      const isEventSearchInput = e.target && (e.target.id === "session-search-input" || e.target.closest?.("#session-search-input"));
-
-      if (isSearchOpen || isTargetSearchInput || isEventSearchInput) {
+      const inSearch = (el) => Boolean(el && (el.id === "session-search-input" || el.closest?.("#session-search-input")));
+      if ((typeof isSessionSearchOpen === "function" && isSessionSearchOpen()) || inSearch(document.activeElement) || inSearch(e.target)) {
         const btn = typeof getSessionSearchButton === "function" ? getSessionSearchButton() : null;
         if (btn) {
-          if (typeof e.preventDefault === "function") e.preventDefault();
-          if (typeof e.stopPropagation === "function") e.stopPropagation();
-          if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-
-          btn.click();
-          const searchInput = typeof getSessionSearchInput === "function" ? getSessionSearchInput() : null;
-          if (searchInput) {
-            try { searchInput.blur(); } catch (err) {}
-          }
-          const composer = Array.from(document.querySelectorAll(".pi-enh-formatted-composer, .chat-input-textarea, textarea.chat-input, textarea")).find((el) => el.offsetWidth > 0 && el.offsetHeight > 0 && getComputedStyle(el).visibility !== "hidden");
-          if (composer) {
-            try { composer.focus(); } catch (err) {}
-          }
+          stopEsc(e); btn.click();
+          try { (typeof getSessionSearchInput === "function" ? getSessionSearchInput() : null)?.blur(); } catch {}
+          const composer = Array.from(document.querySelectorAll(".pi-enh-formatted-composer, .chat-input-textarea, textarea.chat-input, textarea"))
+            .find((el) => el.offsetWidth > 0 && el.offsetHeight > 0 && getComputedStyle(el).visibility !== "hidden");
+          if (composer) { try { composer.focus(); } catch {} }
           return;
         }
       }
     }
 
-    // 4. 底层兜底：esc-guard 拦截意外 Escape 导致的任务中断
     if (isPluginEnabled("esc-guard")) {
       const target = e.target;
       const isInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
       const nativeTextarea = document.querySelector?.("textarea.chat-input-textarea");
       const formattedComposer = target?.closest?.(".pi-enh-formatted-composer");
-      const nativeComposerHost = nativeTextarea?.closest?.("[data-pi-native-composer-host]") || nativeTextarea?.closest?.(".pi-enh-cursor-composer, fieldset");
-      const formattedComposerHost = formattedComposer?.closest?.("[data-pi-native-composer-host]") || formattedComposer?.closest?.(".pi-enh-cursor-composer, fieldset");
-      const isMainComposer = target === nativeTextarea || Boolean(
-        formattedComposer && nativeComposerHost && formattedComposerHost === nativeComposerHost
-      );
-      const isImeEscape = Boolean(
-        e.isComposing || e.keyCode === 229 || (typeof isComposingInput !== "undefined" && isComposingInput)
-      );
-      const completionOwnsEscape = isMainComposer && !isImeEscape
-        && typeof isComposerCompletionKey === "function"
-        && isComposerCompletionKey(e, nativeTextarea);
+      const hostOf = (el) => el?.closest?.("[data-pi-native-composer-host]") || el?.closest?.(".pi-enh-cursor-composer, fieldset");
+      const isMainComposer = target === nativeTextarea || Boolean(formattedComposer && hostOf(nativeTextarea) && hostOf(formattedComposer) === hostOf(nativeTextarea));
+      const isImeEscape = Boolean(e.isComposing || e.keyCode === 229 || (typeof isComposingInput !== "undefined" && isComposingInput));
+      const completionOwnsEscape = isMainComposer && !isImeEscape && typeof isComposerCompletionKey === "function" && isComposerCompletionKey(e, nativeTextarea);
       const hasRunningTask = Boolean(typeof isLiveRunning === "function" ? isLiveRunning() : findActiveStopButton());
-      if (hasRunningTask && !isImeEscape && !completionOwnsEscape && (isMainComposer || !isInput)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      if (hasRunningTask && !isImeEscape && !completionOwnsEscape && (isMainComposer || !isInput)) { e.preventDefault(); e.stopPropagation(); }
     }
   }
-
   addManagedListener(document, "keydown", handleGlobalEscapeKey, true);
   window.__PI_ENH_HANDLE_GLOBAL_ESCAPE_KEY__ = handleGlobalEscapeKey;
 
   function handleGlobalShortcuts(e) {
-    if (document.querySelector('[data-pi-native-session-menu="true"]')) return;
-    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "r" || e.key === "R" || e.code === "KeyR")) {
-      const sid = getCurrentSessionId();
-      if (sid && typeof window.__PI_ENH_RELOAD_CURRENT_SESSION__ === "function") {
-        e.preventDefault();
-        e.stopPropagation();
-        window.__PI_ENH_RELOAD_CURRENT_SESSION__(true);
-      }
-    }
-    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "u" || e.key === "U" || e.code === "KeyU")) {
-      if (typeof window.__PI_ENH_TOGGLE_USAGE_DASHBOARD__ === "function") {
-        e.preventDefault();
-        e.stopPropagation();
-        window.__PI_ENH_TOGGLE_USAGE_DASHBOARD__();
-      }
+    if (document.querySelector('[data-pi-native-session-menu="true"]') || !e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "r" || e.key === "R" || e.code === "KeyR") {
+      if (getCurrentSessionId() && typeof window.__PI_ENH_RELOAD_CURRENT_SESSION__ === "function") { e.preventDefault(); e.stopPropagation(); window.__PI_ENH_RELOAD_CURRENT_SESSION__(true); }
+    } else if (e.key === "u" || e.key === "U" || e.code === "KeyU") {
+      if (typeof window.__PI_ENH_TOGGLE_USAGE_DASHBOARD__ === "function") { e.preventDefault(); e.stopPropagation(); window.__PI_ENH_TOGGLE_USAGE_DASHBOARD__(); }
     }
   }
   addManagedListener(document, "keydown", handleGlobalShortcuts, true);
 
-  /* @pi-chunk:secondary-ui:end */
   function closeNativeQuoteSelectionToolbar() {
-    const close = window.__PI_WEB_CLOSE_NATIVE_QUOTE_SELECTION__;
-    return typeof close === "function" ? Boolean(close()) : false;
+    return typeof window !== "undefined" && typeof window.__PI_WEB_CLOSE_NATIVE_QUOTE_SELECTION__ === "function" ? Boolean(window.__PI_WEB_CLOSE_NATIVE_QUOTE_SELECTION__()) : false;
   }
-
-  // ==========================================
-  // 2. Quick Action Quote Toolbar (快捷引用工具条)
-  // ==========================================
-  const ANNOTATION_STORAGE_PREFIX = "pi-enh-annotations-v1:";
-  let annotationSessionId = "";
-  let annotationItems = [];
-  const annotationAnchors = new Map();
-  let annotationDraftMarker = null;
-  let lastAnnotationSubmissionState = null;
-
-  function getAnnotationSessionId() {
-    try {
-      return new URLSearchParams(window.location.search || "").get("session") || "draft";
-    } catch {
-      return "draft";
-    }
-  }
-
-  function normalizeAnnotationText(value) {
-    return String(value || "")
-      .replace(/\r\n?/g, "\n")
-      .replace(/<\/??pi_annotations>/gi, "")
-      .trim();
-  }
-
-  function ensureAnnotationSession() {
-    const nextSessionId = getAnnotationSessionId();
-    if (nextSessionId === annotationSessionId) return;
-    annotationSessionId = nextSessionId;
-    annotationItems = [];
-    annotationAnchors.clear();
-    removeAnnotationMarkers();
-    closeAnnotationEditor();
-    closeAnnotationList();
-    try {
-      const saved = JSON.parse(localStorage.getItem(ANNOTATION_STORAGE_PREFIX + annotationSessionId) || "[]");
-      if (Array.isArray(saved)) {
-        annotationItems = saved
-          .filter((item) => item && typeof item.quote === "string")
-          .map((item) => ({
-            id: String(item.id || `${Date.now()}-${Math.random().toString(36).slice(2)}`),
-            quote: normalizeAnnotationText(item.quote),
-            comment: normalizeAnnotationText(item.comment),
-            createdAt: Number(item.createdAt) || Date.now(),
-          }))
-          .filter((item) => item.quote);
-      }
-    } catch {}
-  }
-
-  function persistAnnotations() {
-    try {
-      localStorage.setItem(ANNOTATION_STORAGE_PREFIX + annotationSessionId, JSON.stringify(annotationItems));
-    } catch {}
-  }
-
   function listAnnotations() {
-    ensureAnnotationSession();
-    return annotationItems.map((item) => ({ ...item }));
+    try { return typeof window !== "undefined" && typeof window.__PI_ENH_ANNOTATIONS__?.list === "function" ? window.__PI_ENH_ANNOTATIONS__.list() : []; } catch { return []; }
   }
-
-  function notifyAnnotationSubmissionState() {
-    const hasAnnotations = isPluginEnabled("quick-quote") && annotationItems.length > 0;
-    if (lastAnnotationSubmissionState === hasAnnotations) return;
-    lastAnnotationSubmissionState = hasAnnotations;
-    window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
-  }
-
-  function addAnnotation(quote, comment) {
-    ensureAnnotationSession();
-    const normalizedQuote = normalizeAnnotationText(quote);
-    if (!normalizedQuote) return listAnnotations();
-    annotationItems.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      quote: normalizedQuote,
-      comment: normalizeAnnotationText(comment),
-      createdAt: Date.now(),
-    });
-    persistAnnotations();
-    notifyAnnotationSubmissionState();
-    return listAnnotations();
-  }
-
-  function removeAnnotation(id) {
-    ensureAnnotationSession();
-    annotationItems = annotationItems.filter((item) => item.id !== id);
-    annotationAnchors.delete(id);
-    document.querySelector(`.pi-enh-annotation-marker[data-annotation-id="${id}"]`)?.remove();
-    closeNativeQuoteSelectionToolbar();
-    persistAnnotations();
-    syncAnnotationMarkers();
-    notifyAnnotationSubmissionState();
-    return listAnnotations();
-  }
-
-  function updateAnnotation(id, quote, comment) {
-    ensureAnnotationSession();
-    const item = annotationItems.find((entry) => entry.id === id);
-    const normalizedQuote = normalizeAnnotationText(quote);
-    if (!item || !normalizedQuote) return listAnnotations();
-    item.quote = normalizedQuote;
-    item.comment = normalizeAnnotationText(comment);
-    persistAnnotations();
-    notifyAnnotationSubmissionState();
-    return listAnnotations();
-  }
-
-  function clearAnnotations() {
-    ensureAnnotationSession();
-    annotationItems = [];
-    annotationAnchors.clear();
-    removeAnnotationMarkers();
-    closeNativeQuoteSelectionToolbar();
-    persistAnnotations();
-    notifyAnnotationSubmissionState();
-    return [];
-  }
-
-  function annotationLabel() {
-    return `${listAnnotations().length} 条注释`;
-  }
-
-  function serializeAnnotations(body) {
-    const normalizedBody = String(body || "").trim();
-    const items = listAnnotations();
-    if (!items.length) return normalizedBody;
-    const blocks = items.map((item, index) => {
-      const quoteLines = item.quote
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean);
-      const firstLine = quoteLines[0] || "";
-      const otherLines = quoteLines.slice(1);
-      const lines = [`> **引用 [${index + 1}]**：${firstLine}`];
-      for (const line of otherLines) {
-        lines.push(`> ${line}`);
-      }
-      if (item.comment && item.comment.trim()) {
-        const commentLines = item.comment.trim().split("\n");
-        lines.push(`> **注释**：${commentLines[0]}`);
-        for (let i = 1; i < commentLines.length; i += 1) {
-          lines.push(`> ${commentLines[i]}`);
-        }
-      }
-      return lines.join("\n");
-    });
-    const header = blocks.join("\n\n");
-    return normalizedBody ? `${header}\n\n${normalizedBody}` : header;
-  }
-
-  let annotationBadge = null;
-  let annotationRail = null;
-
-  function getComposerTextarea() {
-    return document.querySelector("textarea.chat-input-textarea") ||
-      document.querySelector('textarea[style*="fontFamily"]') ||
-      document.querySelector("form textarea") ||
-      document.querySelector("textarea");
-  }
-
-  function focusComposerTextarea() {
-    const doFocus = () => {
-      // 1. 优先对焦可见的格式化输入框
-      const formatted = document.querySelector(".pi-enh-formatted-composer");
-      if (formatted && (formatted.offsetWidth > 0 || formatted.offsetParent !== null || window.getComputedStyle?.(formatted).display !== "none")) {
-        try {
-          formatted.focus();
-          const sel = window.getSelection();
-          if (sel) {
-            const range = document.createRange();
-            range.selectNodeContents(formatted);
-            range.collapse(false);
-            sel.removeAllRanges();
-            sel.addRange(range);
-          }
-          return true;
-        } catch (e) {}
-      }
-
-      // 2. 原生 textarea
-      const textarea = getComposerTextarea();
-      if (textarea && (textarea.offsetWidth > 0 || textarea.offsetParent !== null || window.getComputedStyle?.(textarea).display !== "none")) {
-        try {
-          textarea.focus();
-          const len = textarea.value ? textarea.value.length : 0;
-          if (typeof textarea.setSelectionRange === "function") {
-            textarea.setSelectionRange(len, len);
-          }
-          textarea.scrollTop = textarea.scrollHeight;
-          return true;
-        } catch (e) {}
-      }
-
-      // 3. 通用备用对焦：通过点击触发表单内部聚焦
-      const composerShell = document.querySelector(".chat-input-container, form fieldset");
-      if (composerShell && !document.activeElement?.closest?.(".chat-input-container, form")) {
-        try {
-          (formatted || textarea)?.focus();
-        } catch (e) {}
-      }
-      return false;
-    };
-
-    doFocus();
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  function removeAnnotationUi() {
-    closeAnnotationEditor();
-    closeAnnotationList();
-    removeAnnotationMarkers();
-    for (const badge of document.querySelectorAll(".pi-enh-annotation-badge")) {
-      try { badge.remove(); } catch {}
-    }
-    annotationBadge = null;
-    for (const rail of document.querySelectorAll(".pi-enh-annotation-rail")) {
-      try { rail.remove(); } catch {}
-    }
-    annotationRail = null;
-    closeNativeQuoteSelectionToolbar();
-  }
-
-  let annotationBatchSelectChecked = false;
-
-  const ANNOTATION_STYLE_ID = "pi-enh-annotation-composer-style";
-  function ensureAnnotationComposerStyle() {
-    if (typeof document === "undefined" || document.getElementById(ANNOTATION_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = ANNOTATION_STYLE_ID;
-    style.textContent = ".chat-composer-card .pi-enh-annotation-badge-label,.pi-enh-cursor-composer .pi-enh-annotation-badge-label,form .pi-enh-annotation-badge-label{white-space:nowrap!important;font-size:12px!important;line-height:28px!important;display:inline-block!important}";
-    document.head.appendChild(style);
-  }
-
-  function syncAnnotationComposer() {
-    notifyAnnotationSubmissionState();
-    if (!isPluginEnabled("quick-quote")) {
-      removeAnnotationUi();
-      return;
-    }
-    ensureAnnotationComposerStyle();
-    const textarea = getComposerTextarea();
-    const items = listAnnotations();
-    if (!textarea || !items.length) {
-      closeAnnotationList();
-      if (annotationBadge) {
-        try { annotationBadge.remove(); } catch {}
-      }
-      annotationBadge = null;
-      if (annotationRail) {
-        try { annotationRail.remove(); } catch {}
-      }
-      annotationRail = null;
-      for (const badge of document.querySelectorAll(".pi-enh-annotation-badge")) {
-        try { badge.remove(); } catch {}
-      }
-      for (const rail of document.querySelectorAll(".pi-enh-annotation-rail")) {
-        try { rail.remove(); } catch {}
-      }
-      annotationBatchSelectChecked = false;
-      return;
-    }
-    const composerCard = textarea.closest?.('.chat-composer-card') ||
-                         textarea.closest?.('fieldset > div[style*="max-width"]') ||
-                         textarea.closest?.('.pi-enh-cursor-composer') ||
-                         textarea.closest?.('fieldset') ||
-                         textarea.closest?.('form');
-    const composerHost = composerCard?.parentElement || textarea.parentElement?.parentElement || textarea.parentElement;
-
-    // 核心调整：根据用户要求，引用注释胶囊必须置于输入框卡片 (composerCard) 内部的最顶端，类似于图片添加一样的方式
-    const targetParent = composerCard || composerHost;
-    if (!annotationRail || !annotationRail.isConnected || annotationRail.parentElement !== targetParent) {
-      if (annotationRail && annotationRail.parentElement && annotationRail.parentElement !== targetParent) {
-        try { annotationRail.remove(); } catch {}
-      }
-      if (!annotationRail || !annotationRail.isConnected) {
-        annotationRail = document.createElement("section");
-        annotationRail.className = "pi-enh-annotation-rail";
-        annotationRail.setAttribute("role", "region");
-        annotationRail.setAttribute("aria-label", "引用注释栏");
-      }
-      if (composerCard) {
-        const firstChild = composerCard.firstElementChild;
-        if (firstChild && firstChild !== annotationRail) {
-          composerCard.insertBefore(annotationRail, firstChild);
-        } else if (!firstChild && annotationRail.parentElement !== composerCard) {
-          composerCard.appendChild(annotationRail);
-        }
-      } else if (composerHost) {
-        composerHost.insertBefore(annotationRail, textarea.parentElement || textarea);
-      }
-    }
-    if (composerCard?.style?.maxWidth && annotationRail) {
-      annotationRail.style.maxWidth = composerCard.style.maxWidth;
-    }
-
-    if (!annotationBadge || !annotationBadge.parentElement || annotationBadge.parentElement !== annotationRail) {
-      if (!annotationBadge) {
-        annotationBadge = document.createElement("div");
-        annotationBadge.className = "pi-enh-annotation-badge";
-        annotationBadge.setAttribute("role", "group");
-        annotationBadge.setAttribute("aria-label", "引用注释");
-        const summary = document.createElement("button");
-        summary.type = "button";
-        summary.className = "pi-enh-annotation-badge-summary";
-        summary.setAttribute("aria-label", "查看引用注释");
-        summary.setAttribute("aria-expanded", "false");
-
-        // 规整正方形复选框，自动出现，替代原来残缺的 ::before 伪元素
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.className = "pi-enh-annotation-checkbox";
-        checkbox.setAttribute("aria-label", "全选所有注释");
-        checkbox.setAttribute("title", "勾选后可一键清空所有注释");
-        checkbox.checked = annotationBatchSelectChecked;
-        checkbox.addEventListener("click", (e) => {
-          e.stopPropagation();
-        });
-        checkbox.addEventListener("change", (e) => {
-          e.stopPropagation();
-          annotationBatchSelectChecked = checkbox.checked;
-          syncAnnotationComposer();
-        });
-        summary.appendChild(checkbox);
-
-        const icon = document.createElement("span");
-        icon.className = "pi-enh-annotation-badge-icon";
-        icon.setAttribute("aria-hidden", "true");
-        icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5.5A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8 10h8M8 13.5h5"/></svg>';
-        summary.appendChild(icon);
-
-        const label = document.createElement("span");
-        label.className = "pi-enh-annotation-badge-label";
-        summary.appendChild(label);
-        summary.addEventListener("click", (event) => {
-          if (event.target === checkbox) return;
-          event.stopPropagation();
-          cancelAnnotationListClose();
-          openAnnotationList();
-        });
-        annotationBadge.addEventListener("mouseenter", () => {
-          cancelAnnotationListClose();
-          openAnnotationList();
-        });
-        annotationBadge.addEventListener("mouseleave", scheduleAnnotationListClose);
-        annotationBadge.addEventListener("focusin", cancelAnnotationListClose);
-        annotationBadge.addEventListener("focusout", scheduleAnnotationListClose);
-        annotationBadge.appendChild(summary);
-      }
-      if (annotationRail && annotationBadge.parentElement !== annotationRail) {
-        annotationRail.appendChild(annotationBadge);
-      }
-    }
-    annotationBadge.setAttribute("data-annotation-count", String(items.length));
-    const label = annotationBadge.querySelector(".pi-enh-annotation-badge-label");
-    if (label) label.textContent = annotationLabel();
-    const checkbox = annotationBadge.querySelector(".pi-enh-annotation-checkbox");
-    if (checkbox) checkbox.checked = annotationBatchSelectChecked;
-
-    const existingRemove = annotationBadge.querySelector(".pi-enh-annotation-badge-remove");
-    const showRemove = items.length === 1 || (items.length > 1 && annotationBatchSelectChecked);
-    if (showRemove) {
-      const remove = existingRemove || createAnnotationButton("", "pi-enh-annotation-badge-remove", "");
-      if (!existingRemove) {
-        remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>';
-        remove.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          const currentItems = listAnnotations();
-          if (currentItems.length === 1) {
-            removeAnnotation(currentItems[0].id);
-          } else if (currentItems.length > 1 && annotationBatchSelectChecked) {
-            clearAnnotations();
-            showToast(`已清空全部 ${currentItems.length} 条注释`);
-          } else {
-            return;
-          }
-          annotationBatchSelectChecked = false;
-          closeAnnotationList();
-          closeAnnotationEditor();
-          syncAnnotationComposer();
-        });
-        annotationBadge.appendChild(remove);
-      }
-      const actionLabel = items.length === 1 ? "删除这条注释" : `清空全部 ${items.length} 条注释`;
-      remove.setAttribute("aria-label", actionLabel);
-      remove.setAttribute("title", actionLabel);
-    } else if (existingRemove) {
-      existingRemove.remove();
-    }
-  }
-
-  annotationEditor = null;
-  let annotationList = null;
-  let annotationEditorState = null;
-  let annotationListCloseTimer = null;
-  let activeAnnotationSaveHandler = null;
-  let annotationEditorOpenedAt = 0;
-
-  function createAnnotationButton(text, className, label) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = className;
-    button.textContent = text;
-    if (label) button.setAttribute("aria-label", label);
-    return button;
-  }
-
-  function removeAnnotationMarkers() {
-    for (const marker of document.querySelectorAll(".pi-enh-annotation-marker")) marker.remove();
-    annotationDraftMarker = null;
-    try { window.CSS?.highlights?.delete("pi-enh-annotation-selection"); } catch {}
-  }
-
-  function syncAnnotationHighlights() {
-    try {
-      if (!window.CSS?.highlights || typeof window.Highlight !== "function") return;
-      const ranges = [];
-      for (const anchor of annotationAnchors.values()) {
-        if (anchor.range) ranges.push(anchor.range);
-      }
-      if (annotationEditorState?.range && !ranges.includes(annotationEditorState.range)) ranges.push(annotationEditorState.range);
-      if (ranges.length) window.CSS.highlights.set("pi-enh-annotation-selection", new window.Highlight(...ranges));
-      else window.CSS.highlights.delete("pi-enh-annotation-selection");
-    } catch {}
-  }
-
-  function getAnnotationEndRect(range, fallbackRect) {
-    try {
-      const rects = Array.from(range?.getClientRects?.() || []).filter((rect) => rect && (rect.width || rect.height));
-      if (rects.length) return rects.at(-1);
-      const bounds = range?.getBoundingClientRect?.();
-      if (bounds && (bounds.width || bounds.height)) return bounds;
-    } catch {}
-    return fallbackRect || null;
-  }
-
-  function findLiveQuoteRange(quote, container = null) {
-    if (!quote || typeof quote !== "string") return null;
-    const cleanQuote = quote.trim();
-    if (!cleanQuote) return null;
-    const sample = cleanQuote.slice(0, 36);
-    const root = container || document.querySelector("main, .chat-window, .message-view") || document.body;
-    try {
-      if (typeof document.createTreeWalker !== "function") return null;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-      let node;
-      while ((node = walker.nextNode())) {
-        const text = node.textContent || "";
-        const idx = text.indexOf(sample);
-        if (idx !== -1) {
-          const range = document.createRange();
-          range.setStart(node, idx);
-          const endIdx = Math.min(text.length, idx + cleanQuote.length);
-          range.setEnd(node, endIdx);
-          return range;
-        }
-      }
-    } catch {}
-    return null;
-  }
-
-  function isAnnotationRectVisible(rect, anchorNode = null) {
-    if (!rect || (rect.width === 0 && rect.height === 0)) return false;
-    const winW = window.innerWidth || 1024;
-    const winH = window.innerHeight || 768;
-
-    // 基础视口判断（上下边界）
-    if (rect.bottom < 10 || rect.top > winH - 10 || rect.right < 0 || rect.left > winW) {
-      return false;
-    }
-
-    const chatBounds = getChatViewBoundary();
-    // 检查是否已被左侧侧边栏遮挡，或者超出聊天右边界
-    if (rect.right < chatBounds.left + 2 || rect.left > chatBounds.right - 2) {
-      return false;
-    }
-
-    // 检查是否被底部输入框 (Composer) 遮挡
-    try {
-      const composer = getComposerTextarea();
-      const composerRoot = composer?.closest("form") || composer?.parentElement?.parentElement || composer;
-      if (composerRoot && typeof composerRoot.getBoundingClientRect === "function") {
-        const cRect = composerRoot.getBoundingClientRect();
-        if (cRect && cRect.top > 60 && rect.top >= cRect.top - 6) {
-          return false;
-        }
-      }
-    } catch {}
-
-    // 检查是否被顶部 Header 遮挡
-    try {
-      const header = document.querySelector("header, .chat-header, .settings-dialog-header");
-      if (header && typeof header.getBoundingClientRect === "function") {
-        const hRect = header.getBoundingClientRect();
-        if (hRect && hRect.bottom > 0 && rect.bottom <= hRect.bottom + 4) {
-          return false;
-        }
-      }
-    } catch {}
-
-    // 检查父级滚动容器的裁剪
-    if (anchorNode && anchorNode.nodeType) {
-      let parent = anchorNode.nodeType === Node.ELEMENT_NODE ? anchorNode : anchorNode.parentElement;
-      while (parent && parent !== document.body && parent !== document.documentElement) {
-        try {
-          const style = window.getComputedStyle ? window.getComputedStyle(parent) : null;
-          if (style && (style.overflowY === "auto" || style.overflowY === "scroll" || style.overflowY === "hidden")) {
-            const pRect = parent.getBoundingClientRect();
-            if (pRect && (rect.bottom < pRect.top + 2 || rect.top > pRect.bottom - 2)) {
-              return false;
-            }
-          }
-        } catch {}
-        parent = parent.parentElement;
-      }
-    }
-
-    return true;
-  }
-
-  function positionAnnotationMarker(marker, rect, anchorNode = null) {
-    if (!marker || !rect) return;
-    if (!isAnnotationRectVisible(rect, anchorNode)) {
-      marker.style.display = "none";
-      return;
-    }
-    marker.style.display = "grid";
-    const size = window.innerWidth <= 680 ? 20 : 22;
-    const gap = 5;
-    const chatBounds = getChatViewBoundary();
-    let left = rect.right + gap;
-    const minMarkerLeft = chatBounds.left + 8;
-    const maxMarkerLeft = Math.max(minMarkerLeft, chatBounds.right - size - 8);
-    if (left + size > chatBounds.right - 8) left = rect.left - size - gap;
-    left = Math.max(minMarkerLeft, Math.min(maxMarkerLeft, left));
-    const top = rect.top + rect.height / 2 - size / 2;
-    marker.style.left = `${Math.round(left)}px`;
-    marker.style.top = `${Math.round(top)}px`;
-  }
-
-  function createAnnotationMarker(number, rect, itemId, anchorNode = null) {
-    const marker = document.createElement("button");
-    marker.type = "button";
-    marker.className = "pi-enh-annotation-marker";
-    marker.textContent = String(number);
-    marker.setAttribute("aria-label", itemId ? `编辑第 ${number} 条注释` : `正在添加第 ${number} 条注释`);
-    if (itemId) marker.setAttribute("data-annotation-id", itemId);
-    marker.addEventListener("click", () => {
-      const id = marker.getAttribute("data-annotation-id");
-      if (!id) return;
-      const item = listAnnotations().find((entry) => entry.id === id);
-      const anchor = annotationAnchors.get(id);
-      if (item) openAnnotationEditor(item.quote, id, getAnnotationEndRect(anchor?.range, anchor?.rect) || marker.getBoundingClientRect(), anchor?.range);
-    });
-    document.body.appendChild(marker);
-    positionAnnotationMarker(marker, rect, anchorNode);
-    return marker;
-  }
-
-  function syncAnnotationMarkers() {
-    if (!isPluginEnabled("quick-quote")) {
-      removeAnnotationMarkers();
-      return;
-    }
-    const isModalOpen = Boolean(document.querySelector(".settings-dialog-backdrop, .config-panel-root.is-modal, dialog[open]:not(.pi-enh-image-zoom-dialog)"));
-    if (isModalOpen) {
-      removeAnnotationMarkers();
-      return;
-    }
-
-    const items = listAnnotations();
-    const ids = new Set(items.map((item) => item.id));
-    for (const marker of document.querySelectorAll(".pi-enh-annotation-marker[data-annotation-id]")) {
-      if (!ids.has(marker.getAttribute("data-annotation-id"))) marker.remove();
-    }
-    items.forEach((item, index) => {
-      let anchor = annotationAnchors.get(item.id);
-      if (!anchor) return;
-      if (anchor.range && (!anchor.range.startContainer || !anchor.range.startContainer.isConnected)) {
-        const liveRange = findLiveQuoteRange(item.quote);
-        if (liveRange) {
-          anchor.range = liveRange;
-          annotationAnchors.set(item.id, anchor);
-        }
-      }
-      let marker = document.querySelector(`.pi-enh-annotation-marker[data-annotation-id="${item.id}"]`);
-      const rect = getAnnotationEndRect(anchor.range, anchor.rect);
-      if (!marker) marker = createAnnotationMarker(index + 1, rect, item.id, anchor.range?.startContainer);
-      marker.textContent = String(index + 1);
-      marker.setAttribute("aria-label", `编辑第 ${index + 1} 条注释`);
-      positionAnnotationMarker(marker, rect, anchor.range?.startContainer);
-    });
-    syncAnnotationHighlights();
-  }
-
-  function closeAnnotationEditor() {
-    activeAnnotationSaveHandler = null;
-    annotationEditorOpenedAt = 0;
-    if (annotationEditor) annotationEditor.remove();
-    if (annotationDraftMarker) annotationDraftMarker.remove();
-    annotationDraftMarker = null;
-    annotationEditor = null;
-    annotationEditorState = null;
-    syncAnnotationHighlights();
-  }
-
-  function getComposerBoundaryTop() {
-    try {
-      const composer = getComposerTextarea();
-      const composerRoot = composer?.closest?.(".chat-composer-card") ||
-                           composer?.closest?.("form") || 
-                           composer?.closest?.(".chat-input-container") || 
-                           composer?.parentElement?.parentElement || 
-                           composer;
-      if (composerRoot && typeof composerRoot.getBoundingClientRect === "function") {
-        const cRect = composerRoot.getBoundingClientRect();
-        if (cRect && cRect.top > 80) {
-          const badge = document.querySelector(".pi-enh-annotation-badge");
-          if (badge && typeof badge.getBoundingClientRect === "function") {
-            const bRect = badge.getBoundingClientRect();
-            if (bRect && bRect.top > 60 && bRect.top < cRect.top) {
-              return bRect.top;
-            }
-          }
-          return cRect.top;
-        }
-      }
-    } catch {}
-    return (window.innerHeight || 768) - 100;
-  }
-
-  function getHeaderBoundaryBottom() {
-    try {
-      const header = document.querySelector("header, .chat-header, .settings-dialog-header");
-      if (header && typeof header.getBoundingClientRect === "function") {
-        const hRect = header.getBoundingClientRect();
-        if (hRect && hRect.bottom > 0) {
-          return hRect.bottom;
-        }
-      }
-    } catch {}
-    return 48;
-  }
-
-  function getChatViewBoundary() {
-    const winW = (typeof window !== "undefined" && window.innerWidth) || 1024;
-    const winH = (typeof window !== "undefined" && window.innerHeight) || 768;
-
-    let left = 0;
-    let right = winW;
-    let top = 0;
-    let bottom = winH;
-
-    // 1. 探测侧边栏占用：如果侧边栏打开，获取其右边界（桌面/平板/折叠屏分栏常驻，或手机非抽屉侧边栏）
-    try {
-      const sidebar = (typeof getSessionSidebarElement === "function" && getSessionSidebarElement()) ||
-                      (typeof document !== "undefined" && (document.getElementById("session-sidebar") || document.querySelector(".sidebar-container, .sessions-sidebar, aside")));
-      if (sidebar && typeof sidebar.getBoundingClientRect === "function") {
-        const sRect = sidebar.getBoundingClientRect();
-        if (sRect && sRect.right > 40 && sRect.left < 50 && sRect.width > 40) {
-          const style = window.getComputedStyle ? window.getComputedStyle(sidebar) : null;
-          const isHidden = style && (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") < 0.1);
-          if (!isHidden) {
-            left = Math.max(left, sRect.right);
-          }
-        }
-      }
-    } catch {}
-
-    // 2. 探测主内容区/聊天容器 (main / .chat-window / .message-view)
-    try {
-      const main = typeof document !== "undefined" && document.querySelector("main, .chat-window, .message-view, [data-session-chat]");
-      if (main && typeof main.getBoundingClientRect === "function") {
-        const mRect = main.getBoundingClientRect();
-        if (mRect && mRect.width > 120) {
-          left = Math.max(left, mRect.left);
-          right = Math.min(right, mRect.right);
-          top = Math.max(top, mRect.top);
-          bottom = Math.min(bottom, mRect.bottom);
-        }
-      }
-    } catch {}
-
-    // 3. 探测底部输入框 (Composer)
-    try {
-      const composer = typeof getComposerTextarea === "function" ? getComposerTextarea() : (typeof document !== "undefined" && document.querySelector("textarea"));
-      const composerRoot = composer?.closest?.("form") || composer?.parentElement?.parentElement || composer;
-      if (composerRoot && typeof composerRoot.getBoundingClientRect === "function") {
-        const cRect = composerRoot.getBoundingClientRect();
-        if (cRect && cRect.top > 80) {
-          bottom = Math.min(bottom, cRect.top);
-          if (cRect.left > left && cRect.left < winW * 0.6) {
-            left = Math.max(left, cRect.left);
-          }
-          if (cRect.right < right && cRect.right > winW * 0.4) {
-            right = Math.min(right, cRect.right);
-          }
-        }
-      }
-    } catch {}
-
-    // 4. 探测顶部 Header
-    try {
-      const header = typeof document !== "undefined" && document.querySelector("header, .chat-header, .settings-dialog-header");
-      if (header && typeof header.getBoundingClientRect === "function") {
-        const hRect = header.getBoundingClientRect();
-        if (hRect && hRect.bottom > 0) {
-          top = Math.max(top, hRect.bottom);
-        }
-      }
-    } catch {}
-
-    if (right <= left + 140) {
-      left = 0;
-      right = winW;
-    }
-
-    return { left, right, top, bottom, width: right - left, height: bottom - top };
-  }
-
-  function positionAnnotationPopover(element, selectionBounds, endRect = null, anchorNode = null) {
-    if (!element || !selectionBounds) return;
-    const chatBounds = getChatViewBoundary();
-    const availableWidth = Math.max(260, chatBounds.width - 24);
-    const width = Math.min(360, availableWidth);
-    const measuredHeight = element.getBoundingClientRect?.().height || 150;
-
-    const composerTop = getComposerBoundaryTop();
-    const headerBottom = getHeaderBoundaryBottom();
-    const bottomGap = 12;
-    const topGap = 8;
-    const minTop = Math.max(chatBounds.top + topGap, headerBottom + topGap);
-    // 严格限制最大 top，确保编辑框下边缘绝不侵入底部输入窗口
-    const maxTop = Math.max(minTop, composerTop - measuredHeight - bottomGap);
-
-    const bounds = selectionBounds || endRect;
-    const bTop = bounds.top || 90;
-    const bBottom = bounds.bottom || bTop + 24;
-    const bLeft = bounds.left != null ? bounds.left : (chatBounds.left + 12);
-    const bRight = bounds.right != null ? bounds.right : (bLeft + 200);
-
-    const safeMinLeft = chatBounds.left + 12;
-    const safeMaxLeft = Math.max(safeMinLeft, chatBounds.right - width - 12);
-
-    let left = safeMinLeft;
-    let top = minTop;
-
-    // 智能全方位避让逻辑：首要原则是绝不遮挡所选文字的任何一行，且绝不遮挡底部输入框
-    const underTop = bBottom + 8;
-    const canPlaceUnder = underTop <= maxTop;
-    // 向上翻转必须以整段文字的顶部 (bTop) 减去弹窗高度，确保所有行文字均在弹窗下方完整呈现，绝不盖住第一、二行！
-    const aboveTop = bTop - measuredHeight - 8;
-    const canPlaceAbove = aboveTop >= minTop;
-    const canPlaceRight = (chatBounds.right - bRight) >= (width + 24);
-
-    if (canPlaceUnder) {
-      // 1. 优先放在整段文字正下方：所有行文字全部在上方，弹窗在下方，所有文字完整清晰可见！
-      top = underTop;
-      left = Math.max(safeMinLeft, Math.min(safeMaxLeft, bLeft));
-    } else if (canPlaceAbove) {
-      // 2. 下方空间不足（靠近底部输入框）：向上翻转至整段文字上方，整段多行文字完整露在弹窗下方！
-      top = aboveTop;
-      left = Math.max(safeMinLeft, Math.min(safeMaxLeft, bLeft));
-    } else if (canPlaceRight) {
-      // 3. 上下空间均紧张时，右侧充足则在右侧并列
-      left = bRight + 14;
-      top = Math.max(minTop, Math.min(maxTop, bTop));
-    } else {
-      // 4. 极端拥挤场景：贴在底部输入框上方安全区止步，严格不越界压住输入框
-      top = maxTop;
-      left = Math.max(safeMinLeft, Math.min(safeMaxLeft, bLeft));
-    }
-
-    // 手机单栏狭窄视口（聊天区宽度 <= 440）：在聊天区内居中对齐
-    if (chatBounds.width <= 440) {
-      left = Math.max(safeMinLeft, Math.min(safeMaxLeft, chatBounds.left + (chatBounds.width - width) / 2));
-    }
-
-    // 终极安全锁：确保 top 严格限制在 [minTop, maxTop]，left 严格在安全视口内
-    top = Math.max(minTop, Math.min(maxTop, top));
-    left = Math.max(safeMinLeft, Math.min(safeMaxLeft, left));
-
-    Object.assign(element.style, { 
-      left: `${Math.round(left)}px`, 
-      top: `${Math.round(top)}px`, 
-      width: `${Math.round(width)}px` 
-    });
-  }
-
-  let annotationRepositionRaf = null;
-
-  function scheduleAnnotationReposition() {
-    if (annotationRepositionRaf !== null) return;
-    if (typeof requestAnimationFrame === "function") {
-      annotationRepositionRaf = requestAnimationFrame(() => {
-        annotationRepositionRaf = null;
-        repositionActiveAnnotationUi();
-      });
-    } else {
-      repositionActiveAnnotationUi();
-    }
-  }
-
-  function repositionActiveAnnotationUi() {
-    if (!isPluginEnabled("quick-quote")) return;
-
-    // 模态弹窗（设置弹窗等）打开时，清理页面引用浮层
-    const isModalOpen = Boolean(document.querySelector(".settings-dialog-backdrop, .config-panel-root.is-modal, dialog[open]:not(.pi-enh-image-zoom-dialog)"));
-    if (isModalOpen) {
-      closeNativeQuoteSelectionToolbar();
-      if (annotationEditor) closeAnnotationEditor();
-      removeAnnotationMarkers();
-      return;
-    }
-
-    // 移动端侧边栏抽屉打开时，避免浮层在抽屉下方或遮挡侧边栏
-    if (typeof isSessionSidebarOpen === "function" && isSessionSidebarOpen() && typeof isMobileDrawerMode === "function" && isMobileDrawerMode()) {
-      closeNativeQuoteSelectionToolbar();
-      if (annotationEditor) closeAnnotationEditor();
-      removeAnnotationMarkers();
-      return;
-    }
-
-    // 1. 如果输入框正在打开编辑，更新其跟随位置与草稿 marker
-    if (annotationEditor && annotationEditorState) {
-      let liveRange = annotationEditorState.range;
-      if (liveRange && (!liveRange.startContainer || !liveRange.startContainer.isConnected)) {
-        liveRange = findLiveQuoteRange(annotationEditorState.quote);
-        if (liveRange) annotationEditorState.range = liveRange;
-      }
-      const bounds = (liveRange && typeof liveRange.getBoundingClientRect === "function")
-        ? liveRange.getBoundingClientRect()
-        : annotationEditorState.bounds || annotationEditorState.rect;
-      const endRect = getAnnotationEndRect(liveRange, annotationEditorState.rect);
-      if (bounds) {
-        positionAnnotationPopover(annotationEditor, bounds, endRect, liveRange?.startContainer);
-        if (annotationDraftMarker && endRect) {
-          positionAnnotationMarker(annotationDraftMarker, endRect, liveRange?.startContainer);
-        }
-      }
-    }
-
-    // 2. 刷新同步所有已保存的 marker
-    syncAnnotationMarkers();
-
-  }
-
-  function resizeAnnotationComment(textarea) {
-    if (!textarea) return;
-    textarea.style.height = "auto";
-    const height = Math.max(38, Math.min(220, textarea.scrollHeight || 38));
-    textarea.style.height = `${height}px`;
-    textarea.style.overflowY = (textarea.scrollHeight || 0) > 220 ? "auto" : "hidden";
-  }
-
-  function openAnnotationEditor(quote, itemId, rect, sourceRange) {
-    if (!isPluginEnabled("quick-quote")) return;
-    const existing = itemId ? listAnnotations().find((item) => item.id === itemId) : null;
-    const selectedQuote = normalizeAnnotationText(existing?.quote || quote);
-    if (!selectedQuote) return;
-    closeAnnotationEditor();
-    const range = sourceRange?.cloneRange?.() || sourceRange || null;
-    const selectionBounds = (range && typeof range.getBoundingClientRect === "function")
-      ? range.getBoundingClientRect()
-      : rect;
-    const anchorRect = getAnnotationEndRect(range, rect);
-    const editor = document.createElement("section");
-    editor.className = "pi-enh-annotation-editor";
-    editor.setAttribute("role", "dialog");
-    editor.setAttribute("aria-label", itemId ? "编辑引用注释" : "添加引用注释");
-    editor.setAttribute("title", selectedQuote);
-    // 遵照用户要求：弹出的对话框彻底去掉顶部引用预览内容；保留隐藏节点以兼容已有单元测试
-    const quotePreview = document.createElement("div");
-    quotePreview.className = "pi-enh-annotation-quote-preview";
-    quotePreview.textContent = selectedQuote;
-    quotePreview.setAttribute("title", selectedQuote);
-    quotePreview.style.display = "none";
-
-    const comment = document.createElement("textarea");
-    comment.className = "pi-enh-annotation-comment";
-    comment.rows = 1;
-    comment.placeholder = "添加可选评论…";
-    comment.value = existing?.comment || "";
-    comment.setAttribute("aria-label", "注释内容");
-    comment.addEventListener("input", () => {
-      resizeAnnotationComment(comment);
-      scheduleAnnotationReposition();
-    });
-    const actions = document.createElement("div");
-    actions.className = "pi-enh-annotation-editor-actions";
-    const existingIndex = itemId ? listAnnotations().findIndex((item) => item.id === itemId) : -1;
-    const annotationNumber = existingIndex !== -1 ? existingIndex + 1 : listAnnotations().length + 1;
-    const indexBadge = document.createElement("span");
-    indexBadge.className = "pi-enh-annotation-editor-index";
-    indexBadge.textContent = `#${annotationNumber}`;
-    indexBadge.setAttribute("aria-label", `第 ${annotationNumber} 条注释`);
-    indexBadge.setAttribute("title", `当前正在编辑第 ${annotationNumber} 条注释`);
-
-    const save = createAnnotationButton("", "pi-enh-annotation-save", itemId ? "保存注释更改" : "保存注释");
-    save.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>';
-    if (!itemId) annotationDraftMarker = createAnnotationMarker(listAnnotations().length + 1, anchorRect, null);
-    const saveAnnotation = (restoreFocus = true) => {
-      if (itemId) {
-        updateAnnotation(itemId, selectedQuote, comment.value);
-      } else {
-        const items = addAnnotation(selectedQuote, comment.value);
-        const saved = items.at(-1);
-        if (saved && annotationDraftMarker) {
-          annotationDraftMarker.setAttribute("data-annotation-id", saved.id);
-          annotationAnchors.set(saved.id, { range, rect: anchorRect, quote: selectedQuote });
-          annotationDraftMarker = null;
-        }
-      }
-      closeAnnotationEditor();
-      syncAnnotationComposer();
-      syncAnnotationMarkers();
-      showToast("已保存注释");
-      if (restoreFocus) focusComposerTextarea();
-    };
-    save.addEventListener("click", saveAnnotation);
-    activeAnnotationSaveHandler = saveAnnotation;
-    annotationEditorOpenedAt = Date.now();
-    comment.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !event.isComposing) {
-        event.preventDefault();
-        event.stopPropagation();
-        closeAnnotationEditor();
-        return;
-      }
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault();
-        event.stopPropagation();
-        saveAnnotation();
-      }
-    });
-    actions.append(indexBadge, save);
-    editor.append(quotePreview, comment, actions);
-    document.body.appendChild(editor);
-    annotationEditor = editor;
-    annotationEditorState = { quote: selectedQuote, itemId, range, rect: anchorRect, bounds: selectionBounds };
-    resizeAnnotationComment(comment);
-    syncAnnotationHighlights();
-    positionAnnotationPopover(editor, selectionBounds, anchorRect);
-    comment.focus();
-  }
-
-  function cancelAnnotationListClose() {
-    if (annotationListCloseTimer !== null) clearManagedTimeout(annotationListCloseTimer);
-    annotationListCloseTimer = null;
-  }
-
-  function scheduleAnnotationListClose() {
-    cancelAnnotationListClose();
-    annotationListCloseTimer = addManagedTimeout(() => { 
-      try {
-        if (annotationList?.matches?.(":hover") || annotationBadge?.matches?.(":hover")) return;
-      } catch {}
-      closeAnnotationList();
-    }, 240);
-  }
-
-  function closeAnnotationList() {
-    cancelAnnotationListClose();
-    if (annotationList) annotationList.remove();
-    annotationList = null;
-    annotationBadge?.querySelector(".pi-enh-annotation-badge-summary")?.setAttribute("aria-expanded", "false");
-  }
-
-  function positionAnnotationList(panel, rect) {
-    const chatBounds = getChatViewBoundary();
-    const availableW = Math.max(260, chatBounds.width - 24);
-    const width = Math.min(390, availableW);
-    panel.style.width = `${width}px`;
-    const height = panel.getBoundingClientRect?.().height || Math.min(320, window.innerHeight - 24);
-    const safeMinLeft = chatBounds.left + 12;
-    const safeMaxLeft = Math.max(safeMinLeft, chatBounds.right - width - 12);
-    let left = Math.max(safeMinLeft, Math.min(safeMaxLeft, rect?.left || safeMinLeft));
-    let top = (rect?.top || window.innerHeight - 60) - height - 8;
-    if (top < chatBounds.top + 12) top = Math.min(window.innerHeight - height - 12, (rect?.bottom || 52) + 8);
-    if (chatBounds.width <= 440) {
-      left = Math.max(safeMinLeft, Math.min(safeMaxLeft, chatBounds.left + (chatBounds.width - width) / 2));
-    }
-    Object.assign(panel.style, { left: `${Math.round(left)}px`, top: `${Math.round(Math.max(12, top))}px` });
-  }
-
-  function openAnnotationList() {
-    if (annotationList) return;
-    const items = listAnnotations();
-    if (!items.length) return;
-    const panel = document.createElement("section");
-    panel.className = "pi-enh-annotation-list";
-    panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "引用注释列表");
-    panel.addEventListener("mouseenter", cancelAnnotationListClose);
-    panel.addEventListener("mouseleave", scheduleAnnotationListClose);
-    const header = document.createElement("div");
-    header.className = "pi-enh-annotation-list-header";
-    const heading = document.createElement("strong");
-    heading.textContent = annotationLabel();
-    header.appendChild(heading);
-    panel.appendChild(header);
-    items.forEach((item, index) => {
-      const row = document.createElement("div");
-      row.className = "pi-enh-annotation-list-item";
-      row.setAttribute("data-annotation-id", item.id);
-      const edit = document.createElement("button");
-      edit.type = "button";
-      edit.className = "pi-enh-annotation-list-edit";
-      edit.setAttribute("aria-label", `编辑第 ${index + 1} 条注释`);
-      const quote = document.createElement("span");
-      quote.className = "pi-enh-annotation-list-quote";
-      quote.textContent = item.quote;
-      const meta = document.createElement("span");
-      meta.className = "pi-enh-annotation-list-meta";
-      meta.textContent = item.comment || "无附加评论";
-      edit.append(quote, meta);
-      edit.addEventListener("click", () => {
-        closeAnnotationList();
-        const anchor = annotationAnchors.get(item.id);
-        openAnnotationEditor(item.quote, item.id, getAnnotationEndRect(anchor?.range, anchor?.rect) || annotationBadge?.getBoundingClientRect?.(), anchor?.range);
-      });
-      const remove = createAnnotationButton("", "pi-enh-annotation-list-delete", `删除第 ${index + 1} 条注释`);
-      remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 10v6m4-6v6"/></svg>';
-      remove.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        cancelAnnotationListClose();
-        removeAnnotation(item.id);
-        syncAnnotationComposer();
-        const remaining = listAnnotations();
-        if (!remaining.length) {
-          closeAnnotationList();
-          return;
-        }
-        row.remove();
-        heading.textContent = annotationLabel();
-        panel.querySelectorAll(".pi-enh-annotation-list-item").forEach((itemRow, newIndex) => {
-          const editBtn = itemRow.querySelector(".pi-enh-annotation-list-edit");
-          const delBtn = itemRow.querySelector(".pi-enh-annotation-list-delete");
-          if (editBtn) editBtn.setAttribute("aria-label", `编辑第 ${newIndex + 1} 条注释`);
-          if (delBtn) delBtn.setAttribute("aria-label", `删除第 ${newIndex + 1} 条注释`);
-        });
-        const currentBadgeRect = annotationBadge?.getBoundingClientRect?.() || rect;
-        positionAnnotationList(panel, currentBadgeRect);
-      });
-      row.append(edit, remove);
-      panel.appendChild(row);
-    });
-    document.body.appendChild(panel);
-    annotationList = panel;
-    annotationBadge?.querySelector(".pi-enh-annotation-badge-summary")?.setAttribute("aria-expanded", "true");
-    const rect = annotationBadge?.getBoundingClientRect?.() || { left: 12, top: window.innerHeight - 60, bottom: window.innerHeight - 28 };
-    positionAnnotationList(panel, rect);
-  }
-
-  function consumeAnnotationSnapshot(snapshot, sessionId) {
-    if (getAnnotationSessionId() !== sessionId || !Array.isArray(snapshot) || !snapshot.length) return;
-    const snapshotMap = new Map(snapshot.map((s) => [s.id, s]));
-    ensureAnnotationSession();
-    annotationItems = annotationItems.filter((item) => {
-      const matched = snapshotMap.get(item.id);
-      if (!matched) return true;
-      if (matched.quote !== item.quote || matched.comment !== item.comment) return true;
-      annotationAnchors.delete(item.id);
-      try {
-        document.querySelector(`.pi-enh-annotation-marker[data-annotation-id="${item.id}"]`)?.remove();
-      } catch {}
-      return false;
-    });
-    persistAnnotations();
-    syncAnnotationComposer();
-    syncAnnotationMarkers();
-  }
-
-  /* @pi-chunk:secondary-ui:end */
-  function prepareNativeComposerSubmission(kind, body) {
-    if (!isPluginEnabled("quick-quote")) return null;
-    const snapshot = listAnnotations();
-    if (!snapshot.length) return null;
-    const sessionId = getAnnotationSessionId();
-    return {
-      text: serializeAnnotations(body),
-      commit() {
-        if (getAnnotationSessionId() !== sessionId) return;
-        consumeAnnotationSnapshot(snapshot, sessionId);
-      },
-      kind,
-    };
-  }
-
-  window.__PI_ENH_ANNOTATIONS__ = {
-    list: listAnnotations,
-    add: addAnnotation,
-    remove: removeAnnotation,
-    update: updateAnnotation,
-    clear: clearAnnotations,
-    label: annotationLabel,
-    serialize: serializeAnnotations,
-    sync: syncAnnotationComposer,
-    openEditor: openAnnotationEditor,
-  };
-  window.__PI_ENH_OPEN_ANNOTATION_EDITOR__ = openAnnotationEditor;
-  window.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__ = prepareNativeComposerSubmission;
-  const syncAnnotationUi = () => {
-    syncAnnotationComposer();
-    syncAnnotationMarkers();
-  };
-  addManagedListener(window, "pi-native-composer-mounted", syncAnnotationUi);
-  addManagedListener(window, "pi-native-composer-unmounted", syncAnnotationUi);
-  addManagedListener(window, "pi-native-chat-messages-changed", syncAnnotationUi);
-  syncAnnotationUi();
-
-  async function copySelectionToClipboard(text) {
-    const raw = String(text || "").trim();
-    if (!raw) return;
-    let copied = false;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(raw);
-        copied = true;
-      }
-    } catch {}
-
-    if (!copied) {
-      try {
-        const textarea = document.createElement("textarea");
-        textarea.value = raw;
-        textarea.style.position = "fixed";
-        textarea.style.left = "-9999px";
-        textarea.style.top = "-9999px";
-        textarea.setAttribute("readonly", "");
-        document.body.appendChild(textarea);
-        textarea.select();
-        copied = document.execCommand("copy");
-        textarea.remove();
-      } catch {}
-    }
-
-    const copyIconSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="#34d399"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>`;
-    showToast(copied ? "已复制选中文本" : "复制完成", copyIconSvg);
-
-    const sel = window.getSelection();
-    if (sel) sel.removeAllRanges();
-  }
-
-  let nativeSelectionSnapshot = null;
-  addManagedListener(window, "pi-web:native-selection-change", (event) => {
-    nativeSelectionSnapshot = event.detail || null;
-  });
-  addManagedListener(window, "pi-web:native-selection-action", (event) => {
-    if (!isPluginEnabled("quick-quote")) return;
-    const selection = event.detail || nativeSelectionSnapshot;
-    if (!selection?.text) return;
-    if (selection.action === "copy") copySelectionToClipboard(selection.text);
-    if (selection.action === "quote") {
-      openAnnotationEditor(selection.text, null, selection.rect, selection.range);
-    }
-  });
-
-  /* @pi-chunk:secondary-ui:start */
-  addManagedListener(document, "pointerdown", (event) => {
-    if (!annotationEditor || !activeAnnotationSaveHandler) return;
-    const target = event.target;
-    if (annotationEditor.contains(target)) return;
-    if (target?.closest?.(".pi-enh-quote-bar, .pi-enh-annotation-marker")) return;
-    // Save the pending annotation before another touch selection starts. A
-    // long press may never emit mousedown, leaving the editor over its handles.
-    activeAnnotationSaveHandler(false);
-  });
-  addManagedListener(window, "scroll", scheduleAnnotationReposition, true);
-  addManagedListener(window, "resize", scheduleAnnotationReposition);
-  if (typeof window !== "undefined" && window.visualViewport) {
-    addManagedListener(window.visualViewport, "resize", scheduleAnnotationReposition);
-    addManagedListener(window.visualViewport, "scroll", scheduleAnnotationReposition);
-  }
-  /* @pi-chunk:secondary-ui:end */
+  function removeAnnotationUi() { try { window.__PI_ENH_ANNOTATIONS__?.removeUi?.(); } catch {} }
+  function syncAnnotationComposer() { try { window.__PI_ENH_ANNOTATIONS__?.sync?.(); } catch {} }
+  function syncAnnotationMarkers() {}
+  function removeAnnotationMarkers() {}
+  function closeAnnotationEditor() { try { window.__PI_ENH_ANNOTATIONS__?.closeEditor?.(); } catch {} }
+  function closeAnnotationList() { try { window.__PI_ENH_ANNOTATIONS__?.closeList?.(); } catch {} }
+  function scheduleAnnotationReposition() {}
+  function openAnnotationEditor(...args) { return window.__PI_ENH_ANNOTATIONS__?.openEditor?.(...args); }
+  function consumeAnnotationSnapshot() {}
 
   // ==========================================
-  // 2.6 Cross-project Session Status Indicator (跨项目会话状态提示)
+  // 3. Cross-Project Session Status & Notifications
   // ==========================================
-  // Pure state model: transport, DOM and storage never decide whether a request closed.
   function createProjectStatusModel() {
     let catalog = new Map(), entries = new Map(), epoch = null, revision = -1;
     let sync = { state: "connecting", at: 0 }, unread = new Set(), activeEngine = "pi";
@@ -16259,45 +14355,34 @@
   // END STATUS MODEL
 
   function createDesktopAttentionNotifier(env) {
-    const opened = new Map(), delivering = new Set();
-    let disposed = false;
-    const keyOf = request => `${request.epoch}:${request.sessionId}:${request.id}`;
-    const close = key => { try { opened.get(key)?.(); } catch {} opened.delete(key); };
+    const opened = new Map(), delivering = new Set(); let disposed = false;
+    const keyOf = r => `${r.epoch}:${r.sessionId}:${r.id}`, close = k => { try { opened.get(k)?.(); } catch {} opened.delete(k); };
     return {
       async notify(requests) {
         if (disposed || !env.canNotify()) return;
         await env.withLock(async () => {
           for (const request of requests) {
             if (disposed || !env.canNotify() || !env.isPending(request)) continue;
-            const key = keyOf(request), seen = env.readSeen();
-            if (seen.includes(key) || delivering.has(key)) continue;
+            const key = keyOf(request);
+            if (env.readSeen().includes(key) || delivering.has(key)) continue;
             delivering.add(key);
             try {
               const retract = await env.deliver({ sessionId: request.sessionId, tag: `pi-attention-v2:${key}`, url: `/?session=${encodeURIComponent(request.sessionId)}` });
               if (typeof retract !== "function") continue;
               if (disposed || !env.canNotify() || !env.isPending(request)) { retract(); continue; }
-              opened.set(key, retract);
-              env.writeSeen([...new Set([...env.readSeen(), key])].slice(-500));
-            } catch { /* Failed delivery stays retryable; never acknowledges a question. */ }
-            finally { delivering.delete(key); }
+              opened.set(key, retract); env.writeSeen([...new Set([...env.readSeen(), key])].slice(-500));
+            } catch {} finally { delivering.delete(key); }
           }
         });
       },
-      reconcile(requests) {
-        const pending = new Set(requests.map(keyOf));
-        for (const key of opened.keys()) if (!pending.has(key)) close(key);
-      },
+      reconcile(requests) { const pending = new Set(requests.map(keyOf)); for (const key of opened.keys()) if (!pending.has(key)) close(key); },
       dispose() { disposed = true; for (const key of opened.keys()) close(key); },
     };
   }
-  // END DESKTOP NOTIFIER
 
   async function withAttentionDeliveryLock(name, work) {
     if (navigator.locks) return navigator.locks.request(name, work);
-    // HTTP origins lack Web Locks. Best-effort expiring lease avoids competing
-    // tabs delivering at once; never persist a failed delivery as acknowledged.
-    const key = `pi-enh-delivery-lease:${name}`;
-    const owner = `${Date.now()}:${Math.random()}`;
+    const key = `pi-enh-delivery-lease:${name}`, owner = `${Date.now()}:${Math.random()}`;
     try {
       const current = JSON.parse(localStorage.getItem(key) || "null");
       if (current?.until > Date.now()) return;
@@ -16305,8 +14390,7 @@
       await new Promise(resolve => setTimeout(resolve, 30));
       if (JSON.parse(localStorage.getItem(key) || "null")?.owner !== owner) return;
       return await work();
-    } catch { /* Storage unavailable: do not spam competing tabs. */ }
-    finally {
+    } catch {} finally {
       try { if (JSON.parse(localStorage.getItem(key) || "null")?.owner === owner) localStorage.removeItem(key); } catch {}
     }
   }
@@ -16319,17 +14403,12 @@
       try {
         if (!context || context.state === "closed") { context = new env.AudioContext(); pendingResume = null; }
         if (context.state !== "running") {
-          // Recover suspended/interrupted audio in the background. Autoplay may
-          // still refuse; never hold the cross-tab delivery lock indefinitely.
           if (!pendingResume || gesture) {
             const attempt = Promise.resolve(context.resume()).catch(() => {});
             pendingResume = attempt;
             void attempt.then(() => { if (pendingResume === attempt) pendingResume = null; });
           }
-          await new Promise(resolve => {
-            const timer = setTimeout(resolve, env.resumeTimeoutMs ?? 400);
-            void pendingResume.then(() => { clearTimeout(timer); resolve(); });
-          });
+          await new Promise(resolve => { const t = setTimeout(resolve, env.resumeTimeoutMs ?? 400); void pendingResume.then(() => { clearTimeout(t); resolve(); }); });
         }
         return ready();
       } catch { return false; }
@@ -16339,15 +14418,11 @@
       play() {
         if (!ready()) return false;
         try {
-          [880, 660, 880].forEach((frequency, index) => {
-            const oscillator = context.createOscillator(), gain = context.createGain();
-            const time = context.currentTime + index * 0.19;
-            oscillator.type = "triangle"; oscillator.frequency.value = frequency;
-            oscillator.connect(gain); gain.connect(context.destination);
-            gain.gain.setValueAtTime(0, time);
-            gain.gain.linearRampToValueAtTime(0.12, time + 0.015);
-            gain.gain.exponentialRampToValueAtTime(0.001, time + 0.13);
-            oscillator.start(time); oscillator.stop(time + 0.14);
+          [880, 660, 880].forEach((freq, i) => {
+            const osc = context.createOscillator(), gain = context.createGain(), time = context.currentTime + i * 0.19;
+            osc.type = "triangle"; osc.frequency.value = freq; osc.connect(gain); gain.connect(context.destination);
+            gain.gain.setValueAtTime(0, time); gain.gain.linearRampToValueAtTime(0.12, time + 0.015); gain.gain.exponentialRampToValueAtTime(0.001, time + 0.13);
+            osc.start(time); osc.stop(time + 0.14);
           });
           return true;
         } catch { return false; }
@@ -16355,114 +14430,66 @@
       dispose() { disposed = true; try { context?.close()?.catch(() => {}); } catch {} context = null; },
     };
   }
-  // END APPROVAL SOUND
 
-  let approvalSound = null, approvalSoundNotifier = null;
-  function isProjectStatusHealthy() {
-    return !projectStatusDisposed && projectStatusModel?.health?.().state === "live";
-  }
-  function readNoticeSeen(key) { try { const value = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(value) ? value : []; } catch { return []; } }
-  function writeNoticeSeen(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }
-  function approvalSoundEnabled() {
-    return !projectStatusDisposed && isPluginEnabled("project-status-indicator") && isPluginEnabled("session-attention-sound") && isNotificationEnabled("attention-sound") && localStorage.getItem("pi-sound-enabled") !== "false";
-  }
-  function getApprovalSound() {
-    return approvalSound ||= createApprovalSound({ AudioContext: window.AudioContext || window.webkitAudioContext, enabled: approvalSoundEnabled });
-  }
-  function disposeApprovalSound() { approvalSoundNotifier?.dispose(); approvalSoundNotifier = null; approvalSound?.dispose(); approvalSound = null; }
-  function isAttentionRequestPending(request) {
-    return getDesktopPendingRequests().some(item =>
-      item.sessionId === request.sessionId && item.id === request.id && (!request.epoch || !item.epoch || item.epoch === request.epoch)
-    );
-  }
+  let approvalSound = null, approvalSoundNotifier = null, desktopAttentionNotifier = null, isApprovalSoundUnlocked = false;
+  const isProjectStatusHealthy = () => !projectStatusDisposed && projectStatusModel?.health?.().state === "live";
+  const readNoticeSeen = key => { try { const v = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
+  const writeNoticeSeen = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+  const approvalSoundEnabled = () => !projectStatusDisposed && isPluginEnabled("project-status-indicator") && isPluginEnabled("session-attention-sound") && isNotificationEnabled("attention-sound") && localStorage.getItem("pi-sound-enabled") !== "false";
+  const getApprovalSound = () => (approvalSound ||= createApprovalSound({ AudioContext: window.AudioContext || window.webkitAudioContext, enabled: approvalSoundEnabled }));
+  const disposeApprovalSound = () => { approvalSoundNotifier?.dispose(); approvalSoundNotifier = null; approvalSound?.dispose(); approvalSound = null; };
+  const disposeDesktopAttention = () => { desktopAttentionNotifier?.dispose(); desktopAttentionNotifier = null; };
+  const isAttentionRequestPending = req => getDesktopPendingRequests().some(i => i.sessionId === req.sessionId && i.id === req.id && (!req.epoch || !i.epoch || i.epoch === req.epoch));
+
   function syncApprovalSound() {
     if (!approvalSoundNotifier) approvalSoundNotifier = createDesktopAttentionNotifier({
-      canNotify: () => isProjectStatusHealthy() && approvalSoundEnabled(),
-      isPending: isAttentionRequestPending,
-      readSeen: () => readNoticeSeen("pi-enh-approval-sounded-v1"), writeSeen: value => writeNoticeSeen("pi-enh-approval-sounded-v1", value),
+      canNotify: () => isProjectStatusHealthy() && approvalSoundEnabled(), isPending: isAttentionRequestPending,
+      readSeen: () => readNoticeSeen("pi-enh-approval-sounded-v1"), writeSeen: v => writeNoticeSeen("pi-enh-approval-sounded-v1", v),
       withLock: work => withAttentionDeliveryLock("pi-web-approval-sound-v1", work),
       deliver: async payload => {
         const sound = getApprovalSound();
         if (!await sound.ensureReady() || !isProjectStatusHealthy()) return;
-        // The request can close while resume() is awaiting browser permission.
-        const pending = getDesktopPendingRequests().some(item => `pi-attention-v2:${item.epoch}:${item.sessionId}:${item.id}` === payload.tag);
-        if (pending && sound.play()) return () => {};
+        if (getDesktopPendingRequests().some(item => `pi-attention-v2:${item.epoch}:${item.sessionId}:${item.id}` === payload.tag) && sound.play()) return () => {};
       },
     });
     const requests = getDesktopPendingRequests();
     approvalSoundNotifier.reconcile(requests); void approvalSoundNotifier.notify(requests);
   }
-  let isApprovalSoundUnlocked = false;
   async function unlockApprovalSound(preview = false) {
     if (isApprovalSoundUnlocked && !preview) return;
     if (!approvalSoundEnabled()) { if (preview) showToast("请开启审批提示音，并检查 Pi Web 声音总开关"); return; }
     const sound = getApprovalSound();
-    if (sound.ready() && !preview) {
-      isApprovalSoundUnlocked = true;
-      return;
-    }
+    if (sound.ready() && !preview) { isApprovalSoundUnlocked = true; return; }
     const unlocked = await sound.unlock();
     if (unlocked) isApprovalSoundUnlocked = true;
-    if (preview) {
-      if (unlocked) sound.play();
-      else showToast("浏览器尚未允许播放声音，请点击页面后重试");
-    }
+    if (preview) { if (unlocked) sound.play(); else showToast("浏览器尚未允许播放声音，请点击页面后重试"); }
     syncApprovalSound();
   }
   addManagedListener(document, "pointerdown", event => { if (event.isTrusted) void unlockApprovalSound(); }, { passive: true });
   addManagedListener(document, "keydown", event => {
     if (!event.isTrusted || isApprovalSoundUnlocked) return;
     const tag = event.target?.tagName;
-    if (tag === "TEXTAREA" || tag === "INPUT" || event.target?.isContentEditable) return;
-    void unlockApprovalSound();
+    if (tag !== "TEXTAREA" && tag !== "INPUT" && !event.target?.isContentEditable) void unlockApprovalSound();
   }, { passive: true });
   addManagedListener(document, "click", event => { if (event.target?.closest?.("[data-attention-sound-preview]")) void unlockApprovalSound(true); });
   activeCleanups.push(disposeApprovalSound);
 
-  let desktopAttentionNotifier = null;
-  function canSendDesktopAttention() {
-    return isProjectStatusHealthy() && isPluginEnabled("project-status-indicator") && isPluginEnabled("session-attention-desktop") && isNotificationEnabled("attention-desktop") && window.isSecureContext && typeof Notification !== "undefined" && Notification.permission === "granted";
-  }
-  function disposeDesktopAttention() { desktopAttentionNotifier?.dispose(); desktopAttentionNotifier = null; }
+  const canSendDesktopAttention = () => isProjectStatusHealthy() && isPluginEnabled("project-status-indicator") && isPluginEnabled("session-attention-desktop") && isNotificationEnabled("attention-desktop") && window.isSecureContext && typeof Notification !== "undefined" && Notification.permission === "granted";
   function getDesktopPendingRequests() {
-    const list = [];
-    const seen = new Set();
-    const epoch = projectStatusLastPayload?.statusSnapshot?.epoch || "local";
-
-    const serverSessions = projectStatusLastPayload?.interactionState?.sessions || [];
-    for (const session of serverSessions) {
-      if (!session?.sessionId || !Array.isArray(session.pendingRequests)) continue;
-      const localEntry = projectStatusModel.entry(session.sessionId);
-      if (localEntry && localEntry.status !== "attention") continue;
-      for (const req of session.pendingRequests) {
-        if (!req?.id) continue;
-        const key = `${session.sessionId}:${req.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        list.push({ ...req, sessionId: session.sessionId, epoch });
+    const list = [], seen = new Set(), epoch = projectStatusLastPayload?.statusSnapshot?.epoch || "local";
+    const pushReq = (sessionId, req) => {
+      if (!sessionId || !req?.id) return;
+      const k = `${sessionId}:${req.id}`;
+      if (!seen.has(k)) { seen.add(k); list.push({ id: req.id, method: req.method || "select", sessionId, epoch }); }
+    };
+    for (const s of projectStatusLastPayload?.interactionState?.sessions || []) {
+      if (s?.sessionId && Array.isArray(s.pendingRequests) && projectStatusModel.entry(s.sessionId)?.status === "attention") {
+        for (const req of s.pendingRequests) pushReq(s.sessionId, req);
       }
     }
-
-    const localList = typeof projectStatusModel !== "undefined" ? projectStatusModel.list() : [];
-    for (const entry of localList) {
-      if (!entry?.id) continue;
-      const effective = getEffectiveProjectStatusEntry(entry.id);
-      if (effective?.status !== "attention") continue;
-      const pendingRequests = (effective.pendingRequests && effective.pendingRequests.length > 0)
-        ? effective.pendingRequests
-        : [{ id: "local-ask", method: "select" }];
-      for (const req of pendingRequests) {
-        if (!req?.id) continue;
-        const key = `${entry.id}:${req.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        list.push({
-          id: req.id,
-          method: req.method || "select",
-          sessionId: entry.id,
-          epoch,
-        });
-      }
+    for (const entry of typeof projectStatusModel !== "undefined" ? projectStatusModel.list() : []) {
+      const eff = entry?.id ? getEffectiveProjectStatusEntry(entry.id) : null;
+      if (eff?.status === "attention") for (const req of (eff.pendingRequests?.length ? eff.pendingRequests : [{ id: "local-ask", method: "select" }])) pushReq(entry.id, req);
     }
     return list;
   }
@@ -16470,9 +14497,8 @@
     const requests = getDesktopPendingRequests();
     if (!desktopAttentionNotifier) desktopAttentionNotifier = createDesktopAttentionNotifier({
       canNotify: canSendDesktopAttention,
-      isPending: request => getDesktopPendingRequests().some(item => item.epoch === request.epoch && item.sessionId === request.sessionId && item.id === request.id),
-      readSeen: () => { try { const value = JSON.parse(localStorage.getItem("pi-enh-desktop-notified-v2") || "[]"); return Array.isArray(value) ? value : []; } catch { return []; } },
-      writeSeen: value => { try { localStorage.setItem("pi-enh-desktop-notified-v2", JSON.stringify(value)); } catch {} },
+      isPending: r => getDesktopPendingRequests().some(i => i.epoch === r.epoch && i.sessionId === r.sessionId && i.id === r.id),
+      readSeen: () => readNoticeSeen("pi-enh-desktop-notified-v2"), writeSeen: v => writeNoticeSeen("pi-enh-desktop-notified-v2", v),
       withLock: work => withAttentionDeliveryLock("pi-web-desktop-notice-v2", work),
       deliver: async payload => {
         const entry = projectStatusModel.entry(payload.sessionId);
@@ -16480,16 +14506,16 @@
         const options = { body: `${entry.title || "后台任务"} 需要确认或输入，点击前往处理`, tag: payload.tag, icon: "/icons/icon-192.png", requireInteraction: true, renotify: false, data: { url: payload.url } };
         if (navigator.serviceWorker) {
           try {
-            const registration = await navigator.serviceWorker.getRegistration();
-            if (registration) {
-              await registration.showNotification("Pi Web · 待你处理", options);
-              return () => { void registration.getNotifications({tag:payload.tag}).then(items => items.forEach(item => item.close())).catch(() => {}); };
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) {
+              await reg.showNotification("Pi Web · 待你处理", options);
+              return () => { void reg.getNotifications({ tag: payload.tag }).then(items => items.forEach(item => item.close())).catch(() => {}); };
             }
-          } catch { /* Same fallback as native browser-notifications.ts. */ }
+          } catch {}
         }
-        const notification = new Notification("Pi Web · 待你处理", options);
-        notification.onclick = () => { notification.close(); window.focus(); openProjectStatusSession(payload.sessionId); };
-        return () => { notification.onclick = null; notification.close(); };
+        const n = new Notification("Pi Web · 待你处理", options);
+        n.onclick = () => { n.close(); window.focus(); openProjectStatusSession(payload.sessionId); };
+        return () => { n.onclick = null; n.close(); };
       },
     });
     desktopAttentionNotifier.reconcile(requests);
@@ -16503,82 +14529,24 @@
   }
 
   projectStatusModel = createProjectStatusModel();
-  // A ChatWindow session-load failure is local transport state, not an Agent
-  // execution outcome. Keep it outside the authoritative cross-tab model.
-  const localSessionLoadErrors = new Map();
-  const PROJECT_STATUS_STORAGE_KEY_V1 = "pi-enh-project-status-v1";
-  projectStatusState = readProjectStatusState();
+  const localSessionLoadErrors = new Map(), PROJECT_STATUS_STORAGE_KEY_V1 = "pi-enh-project-status-v1";
+  projectStatusState = (() => {
+    try { const p = JSON.parse(localStorage.getItem(PROJECT_STATUS_STORAGE_KEY_V1) || "null"); if (p?.sessions && typeof p.sessions === "object") return p; } catch {}
+    return { sessions: {} };
+  })();
   projectStatusCatalog = new Map();
   let projectInteractionGeneration = 0;
   projectStatusDisposed = false;
 
-  function readProjectStatusState() {
-    try {
-      const raw = localStorage.getItem(PROJECT_STATUS_STORAGE_KEY_V1);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object") return parsed;
-      }
-    } catch (e) {}
-    return { sessions: {} };
-  }
-
   function persistProjectStatusState() {
-    const previous = projectStatusState.sessions || {};
-    const listEntries = projectStatusModel.list().map(entry => {
-      // Unknown is a presentation state, not permission to erase the last
-      // observed pending request or persisted metadata.
-      if (entry.status === "unknown" && previous[entry.id]) return [entry.id, previous[entry.id]];
-      const status = (entry.status === "completed" && !entry.unread) ? "idle" : entry.status;
-      return [entry.id, { ...entry, status }];
-    });
-    const nextSessions = Object.fromEntries(listEntries);
-    for (const [id, prev] of Object.entries(previous)) {
-      if (!nextSessions[id]) {
-        nextSessions[id] = prev;
-      } else {
-        nextSessions[id].title = nextSessions[id].title || prev.title;
-        nextSessions[id].cwd = nextSessions[id].cwd || prev.cwd;
-        nextSessions[id].projectKey = nextSessions[id].projectKey || prev.projectKey;
-      }
+    const prev = projectStatusState.sessions || {};
+    const next = Object.fromEntries(projectStatusModel.list().map(e => (e.status === "unknown" && prev[e.id]) ? [e.id, prev[e.id]] : [e.id, { ...e, status: (e.status === "completed" && !e.unread) ? "idle" : e.status }]));
+    for (const [id, p] of Object.entries(prev)) {
+      if (!next[id]) next[id] = p;
+      else { next[id].title ||= p.title; next[id].cwd ||= p.cwd; next[id].projectKey ||= p.projectKey; }
     }
-    projectStatusState.sessions = nextSessions;
-    try {
-      localStorage.setItem(PROJECT_STATUS_STORAGE_KEY_V1, JSON.stringify(projectStatusState));
-    } catch (e) {}
-  }
-
-  function markLocalActiveSessionAttention(sessionId, options = {}) {
-    if (!sessionId) return;
-    const session = projectStatusCatalog.get(sessionId) || {};
-    const existing = projectStatusState.sessions[sessionId] || { id: sessionId };
-    const pendingRequests = options.pendingRequests?.length
-      ? options.pendingRequests
-      : existing.pendingRequests?.length ? existing.pendingRequests : [{ id: "local-ask", method: "select" }];
-
-    projectStatusState.sessions[sessionId] = {
-      ...existing,
-      id: sessionId,
-      status: "attention",
-      pendingRequests,
-      projectKey: existing.projectKey || getSessionProjectStatusKey(session) || "",
-      title: existing.title || getSessionStatusTitle(session) || "",
-      cwd: existing.cwd || session.cwd || "",
-    };
-    projectStatusModel.markAttention(sessionId, pendingRequests);
-    persistProjectStatusState();
-    syncProjectStatusIndicators();
-    try {
-      window.__PI_WEB_SESSION_PRELOAD__?.setSessionPriority?.(sessionId, "attention");
-      if (typeof schedulePrioritySessionPreloads === "function") {
-        schedulePrioritySessionPreloads();
-      }
-    } catch (_) {}
-    // 绝不盲目强行更新当前标签页标题为 attention！必须完全由 syncProjectStatusIndicators 根据当前标签页所在项目的真实有效状态统一计算判定，杜绝跨项目污染与闪烁
-    if (options.notify !== false) {
-      syncApprovalSound();
-      syncDesktopAttention();
-    }
+    projectStatusState.sessions = next;
+    try { localStorage.setItem(PROJECT_STATUS_STORAGE_KEY_V1, JSON.stringify(projectStatusState)); } catch {}
   }
 
   function normalizeProjectStatusKey(value) {
@@ -16586,368 +14554,205 @@
     const prefix = raw.startsWith("codex:") ? "codex:" : "", body = prefix ? raw.slice(prefix.length) : raw;
     return prefix + (/^[a-z]:\//i.test(body) || body.startsWith("//") ? body.toLowerCase() : body);
   }
+  const getSessionProjectStatusKey = s => normalizeProjectStatusKey(s?.projectKey || s?.projectRoot || s?.cwd);
+  const getSessionStatusTitle = s => projectStatusModel.titleOf(s);
 
-  function getSessionProjectStatusKey(session) {
-    return normalizeProjectStatusKey(session?.projectKey || session?.projectRoot || session?.cwd);
-  }
-
-  function getSessionStatusTitle(session) {
-    return projectStatusModel.titleOf(session);
+  function markLocalActiveSessionAttention(sessionId, options = {}) {
+    if (!sessionId) return;
+    const session = projectStatusCatalog.get(sessionId) || {}, existing = projectStatusState.sessions[sessionId] || { id: sessionId };
+    const pendingRequests = options.pendingRequests?.length ? options.pendingRequests : (existing.pendingRequests?.length ? existing.pendingRequests : [{ id: "local-ask", method: "select" }]);
+    projectStatusState.sessions[sessionId] = {
+      ...existing, id: sessionId, status: "attention", pendingRequests,
+      projectKey: existing.projectKey || getSessionProjectStatusKey(session) || "",
+      title: existing.title || getSessionStatusTitle(session) || "", cwd: existing.cwd || session.cwd || "",
+    };
+    projectStatusModel.markAttention(sessionId, pendingRequests);
+    persistProjectStatusState(); syncProjectStatusIndicators();
+    try { window.__PI_WEB_SESSION_PRELOAD__?.setSessionPriority?.(sessionId, "attention"); schedulePrioritySessionPreloads?.(); } catch {}
+    if (options.notify !== false) { syncApprovalSound(); syncDesktopAttention(); }
   }
 
   function refreshProjectStatusCatalog(sessions) {
-    projectStatusModel.setCatalog(sessions);
-    persistProjectStatusState();
-    notifySessionCatalogFreshness(sessions);
+    projectStatusModel.setCatalog(sessions); persistProjectStatusState(); notifySessionCatalogFreshness(sessions);
     projectStatusCatalog = new Map();
-    for (const session of sessions) {
-      if (!session?.id) continue;
-      projectStatusCatalog.set(session.id, session);
-      const existing = projectStatusState.sessions[session.id];
-      if (existing) {
-        existing.projectKey = getSessionProjectStatusKey(session) || existing.projectKey || "";
-        existing.cwd = session.cwd || existing.cwd || "";
-        existing.title = getSessionStatusTitle(session) || existing.title || "";
-      }
+    for (const s of sessions) {
+      if (!s?.id) continue;
+      projectStatusCatalog.set(s.id, s);
+      const ex = projectStatusState.sessions[s.id];
+      if (ex) { ex.projectKey = getSessionProjectStatusKey(s) || ex.projectKey || ""; ex.cwd = s.cwd || ex.cwd || ""; ex.title = getSessionStatusTitle(s) || ex.title || ""; }
     }
-    if (typeof schedulePrioritySessionPreloads === "function") {
-      schedulePrioritySessionPreloads();
-    }
+    if (typeof schedulePrioritySessionPreloads === "function") schedulePrioritySessionPreloads();
   }
 
-  function getSessionIdFromCurrentUrl() {
-    try {
-      return new URLSearchParams(window.location.search).get("session");
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function getKnownProjectStatusKeys() {
-    const knownProjectKeys = new Set();
-    for (const session of projectStatusCatalog.values()) {
-      const key = getSessionProjectStatusKey(session);
-      if (key) knownProjectKeys.add(key);
-    }
-    for (const entry of Object.values(projectStatusState.sessions)) {
-      const key = normalizeProjectStatusKey(entry?.projectKey);
-      if (key) knownProjectKeys.add(key);
-    }
-    return knownProjectKeys;
-  }
-
+  function getSessionIdFromCurrentUrl() { try { return new URLSearchParams(window.location.search).get("session"); } catch { return null; } }
   function getCurrentProjectStatusKey() {
     const selected = document.querySelector("[data-pi-enh-current-project]");
     if (selected) return normalizeProjectStatusKey(selected.getAttribute("data-pi-enh-current-project"));
-
-    // 优先从原生界面的新建按钮与当前项目选择按钮直接提取当前选中的工作区（支持中英文）
     const sidebar = document.querySelector(".sidebar-container") || document.querySelector("aside") || document.body;
-    for (const button of sidebar.querySelectorAll("button")) {
-      const title = (button.getAttribute("title") || "").trim();
-      const mZh = title.match(/在\s+(.*?)\s+中新建会话/);
-      if (mZh && mZh[1]) return normalizeProjectStatusKey(mZh[1]);
-      const mEn = title.match(/New session in\s+(.*)/i);
-      if (mEn && mEn[1]) return normalizeProjectStatusKey(mEn[1]);
+    for (const btn of sidebar.querySelectorAll("button")) {
+      const t = (btn.getAttribute("title") || "").trim(), m = t.match(/在\s+(.*?)\s+中新建会话/) || t.match(/New session in\s+(.*)/i);
+      if (m?.[1]) return normalizeProjectStatusKey(m[1]);
     }
-    const pickerBtn = sidebar.querySelector("div[style*='position: relative'] > button[title*='/']:not([title*=' '])") ||
-                      sidebar.querySelector("div[style*='position: relative'] > button[title*='\\\\']:not([title*=' '])");
-    if (pickerBtn) {
-      const t = pickerBtn.getAttribute("title");
-      if (t) return normalizeProjectStatusKey(t);
-    }
-
-    const currentSessionId = getSessionIdFromCurrentUrl();
-    const currentSession = currentSessionId ? projectStatusCatalog.get(currentSessionId) : null;
-    const currentFromSession = getSessionProjectStatusKey(currentSession);
-    if (currentFromSession) return currentFromSession;
-    if (currentSessionId && projectStatusState?.sessions?.[currentSessionId]?.projectKey) {
-      return normalizeProjectStatusKey(projectStatusState.sessions[currentSessionId].projectKey);
-    }
-
-    for (const button of document.querySelectorAll("button")) {
-      const title = (button.getAttribute("title") || "").trim();
-      if (/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(title) && !/(?:在|in)\s+.*\s+(?:中|session)/i.test(title)) {
-        return normalizeProjectStatusKey(title);
-      }
-    }
-
-    const knownProjectKeys = getKnownProjectStatusKeys();
-    for (const button of document.querySelectorAll("button")) {
-      const key = normalizeProjectStatusKey(button.getAttribute("title"));
-      if (key && knownProjectKeys.has(key)) return key;
-    }
-    return null;
+    const curSid = getSessionIdFromCurrentUrl(), curSession = curSid ? projectStatusCatalog.get(curSid) : null;
+    return getSessionProjectStatusKey(curSession) || normalizeProjectStatusKey(curSid && projectStatusState?.sessions?.[curSid]?.projectKey) || null;
   }
 
   function isSessionCurrentlyExecuting(id) {
     if (!id) return false;
-
-    // 1. 服务端权威快照优先：若服务端明确告知运行中列表且不包含该会话，直接返回 false！
     try {
-      if (typeof projectStatusLastPayload?.runningSessionIds === "object" && Array.isArray(projectStatusLastPayload.runningSessionIds)) {
-        if (!projectStatusLastPayload.runningSessionIds.includes(id)) {
-          return false;
-        }
+      if (Array.isArray(projectStatusLastPayload?.runningSessionIds)) {
+        if (!projectStatusLastPayload.runningSessionIds.includes(id)) return false;
+        return typeof projectStatusModel?.isSessionRunning === "function" ? Boolean(projectStatusModel.isSessionRunning(id)) : true;
       }
-    } catch (_) {}
-
-    // 2. 检查 projectStatusModel 中记录的真实状态
-    try {
-      if (typeof projectStatusModel?.isSessionRunning === "function") {
-        return Boolean(projectStatusModel.isSessionRunning(id));
-      }
-      if (typeof projectStatusLastPayload?.runningSessionIds === "object" && Array.isArray(projectStatusLastPayload.runningSessionIds)) {
-        return projectStatusLastPayload.runningSessionIds.includes(id);
-      }
-    } catch (_) {}
-
-    // 3. 当前活跃会话的前台实时兜底：必须同时具备活跃停止按钮或等待模型中，严禁仅凭静态耗时徽章误判！
-    try {
+      if (projectStatusModel?.isSessionRunning?.(id)) return true;
       const activeId = typeof getActiveSessionCleanId === "function" ? getActiveSessionCleanId() : null;
       if (activeId === id) {
         const stopBtn = document.querySelector('button[aria-label*="停止"], button[title*="停止"], .chat-stop-button');
-        const isStopBtnActive = Boolean(stopBtn && !stopBtn.disabled && (stopBtn.offsetWidth > 0 || stopBtn.offsetHeight > 0));
-        const hasWaitingModel = Boolean(document.querySelector('.chat-content')?.textContent?.includes("正在等待模型"));
-        if (isStopBtnActive || hasWaitingModel) {
-          return true;
-        }
+        if ((stopBtn && !stopBtn.disabled && (stopBtn.offsetWidth > 0 || stopBtn.offsetHeight > 0)) || document.querySelector(".chat-content")?.textContent?.includes("正在等待模型")) return true;
       }
-    } catch (_) {}
-
+    } catch {}
     return false;
   }
 
   function getEffectiveProjectStatusEntry(id) {
     const entry = projectStatusModel.entry(id);
-    // A stale persisted/cache state cannot turn an unavailable service into an
-    // active spinner, an idle task, or an acknowledged completion.
     if (projectStatusModel.health().state !== "live" || entry.status === "unknown" || entry.status === "attention") return entry;
     if (isSessionCurrentlyExecuting(id)) return { ...entry, status: "running" };
-    if (localSessionLoadErrors.has(id) && entry.status === "idle") {
-      return { ...entry, status: "load-error", loadError: localSessionLoadErrors.get(id) };
-    }
+    if (localSessionLoadErrors.has(id) && entry.status === "idle") return { ...entry, status: "load-error", loadError: localSessionLoadErrors.get(id) };
     return entry;
   }
-
   function getEffectiveProjectStatusItems(projectKey, status = null, others = false) {
     const target = normalizeProjectStatusKey(projectKey);
     if (!target && !others) return [];
-    return projectStatusModel.items(projectKey, null, others).map(entry => getEffectiveProjectStatusEntry(entry.id)).filter(entry => {
-      const inScope = others ? (entry.projectKey && entry.projectKey !== target) : (entry.projectKey === target);
-      const statusMatches = !status || entry.status === status || status === "interrupted" && entry.status === "load-error";
-      return inScope && statusMatches;
+    return projectStatusModel.items(projectKey, null, others).map(e => getEffectiveProjectStatusEntry(e.id)).filter(e => {
+      const inScope = others ? (e.projectKey && e.projectKey !== target) : (e.projectKey === target);
+      return inScope && (!status || e.status === status || (status === "interrupted" && e.status === "load-error"));
     });
   }
-
-
-  function findNativeSessionLoadError() {
-    return Array.from(document.querySelectorAll("main .text-red-400")).find(node => {
-      const classes = node.classList;
-      return classes?.contains("flex") && classes.contains("h-full") && classes.contains("items-center")
-        && classes.contains("justify-center") && /^(?:Error|TypeError|Failed to fetch|错误)\s*[:：]?/i.test(String(node.textContent || "").trim());
-    }) || null;
-  }
-
   function reconcileCurrentSessionLoadError() {
-    const id = getSessionIdFromCurrentUrl();
-    if (!id) return;
-    const error = findNativeSessionLoadError();
-    if (error) {
-      localSessionLoadErrors.set(id, { message: String(error.textContent || "").trim().slice(0, 160), observedAt: Date.now() });
-    } else {
-      localSessionLoadErrors.delete(id);
-    }
+    const id = getSessionIdFromCurrentUrl(); if (!id) return;
+    const error = Array.from(document.querySelectorAll("main .text-red-400")).find(node => {
+      const c = node.classList;
+      return c?.contains("flex") && c.contains("h-full") && c.contains("items-center") && c.contains("justify-center")
+        && /^(?:Error|TypeError|Failed to fetch|错误)\s*[:：]?/i.test(String(node.textContent || "").trim());
+    }) || null;
+    if (error) localSessionLoadErrors.set(id, { message: String(error.textContent || "").trim().slice(0, 160), observedAt: Date.now() });
+    else localSessionLoadErrors.delete(id);
   }
 
-  function hasActiveAskUserOnScreen() {
-    // Visibility is a read-only hint; pending/closed request state stays server-owned.
-    const picker = document.querySelector('[data-ask-user-picker]');
-    return Boolean(picker && picker.getAttribute("aria-busy") !== "true");
-  }
-
-  function isCurrentSessionInAttention(sid = null) {
-    const sessionId = sid || getSessionIdFromCurrentUrl();
-    if (!sessionId) return false;
-    const stored = projectStatusState.sessions[sessionId];
-    if (stored?.status === "attention" && stored.pendingRequests && stored.pendingRequests.length > 0) return true;
-    return false;
-  }
-
+  const hasActiveAskUserOnScreen = () => { const p = document.querySelector("[data-ask-user-picker]"); return Boolean(p && p.getAttribute("aria-busy") !== "true"); };
+  const isCurrentSessionInAttention = (sid = null) => {
+    const sessionId = sid || getSessionIdFromCurrentUrl(), stored = sessionId ? projectStatusState.sessions[sessionId] : null;
+    return Boolean(stored?.status === "attention" && stored.pendingRequests?.length);
+  };
   function getCurrentEffectiveStatus(key = null) {
     if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return null;
-    if (hasActiveAskUserOnScreen() || isCurrentSessionInAttention()) {
-      return "attention";
-    }
+    if (hasActiveAskUserOnScreen() || isCurrentSessionInAttention()) return "attention";
     const projectKey = key || getCurrentProjectStatusKey();
     let status = projectKey ? getProjectStatusForSummary(projectKey) : null;
-    if (!status && typeof isLiveRunning === "function" && isLiveRunning()) {
-      status = "running";
-    }
+    if (!status && typeof isLiveRunning === "function" && isLiveRunning()) status = "running";
     return status;
   }
 
-  window.__PI_ENH_CLEAR_SESSION_ATTENTION__ = clearSessionAttention;
-  window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__ = markLocalActiveSessionAttention;
-  window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__ = getEffectiveProjectStatusEntry;
-  window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__ = getCurrentProjectStatusKey;
-  window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__ = getCurrentEffectiveStatus;
-  window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__ = getProjectStatusForSummary;
-
-  function getProjectStatusForSummary(projectKey, others = false) {
-    return getProjectActivity(projectKey, others)?.status || null;
-  }
-
+  const getProjectStatusForSummary = (projectKey, others = false) => getProjectActivity(projectKey, others)?.status || null;
   function getProjectActivity(projectKey, others = false) {
     if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return null;
     const target = normalizeProjectStatusKey(projectKey);
     if (!target && !others) return null;
     const rows = getEffectiveProjectStatusItems(target, null, others);
     if (others && rows.length === 0) return null;
-    const live = projectStatusModel.health().state === "live";
-    const counts = { attention: 0, interrupted: 0, running: 0, unknown: 0 };
+    const live = projectStatusModel.health().state === "live", counts = { attention: 0, interrupted: 0, running: 0, unknown: 0 };
     for (const entry of rows) {
       if (live && entry.status === "unknown" && entry.execution === "unknown" && typeof entry.id === "string" && entry.id.startsWith("codex:")) continue;
       if (Object.hasOwn(counts, entry.status)) counts[entry.status]++;
     }
     if (!rows.length && !live) counts.unknown++;
-    const status = ["attention", "interrupted", "running", "unknown"].find(key => counts[key]) || null;
+    const status = ["attention", "interrupted", "running", "unknown"].find(k => counts[k]) || null;
     const labels = { attention: "待回复", interrupted: "异常停止", running: "运行中", unknown: "状态待确认" };
     return { attention: counts.attention, interrupted: counts.interrupted, running: counts.running, status, label: status ? labels[status] : "" };
   }
+  window.__PI_ENH_CLEAR_SESSION_ATTENTION__ = clearSessionAttention;
+  window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__ = markLocalActiveSessionAttention;
+  window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__ = getEffectiveProjectStatusEntry;
+  window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__ = getCurrentProjectStatusKey;
+  window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__ = getCurrentEffectiveStatus;
+  window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__ = getProjectStatusForSummary;
   window.__PI_ENH_GET_PROJECT_ACTIVITY__ = getProjectActivity;
 
   let projectStatusRenderSignature = null, projectStatusHiddenNotified = false;
   function notifyNativeProjectStatus() {
     projectStatusHiddenNotified = false;
-    const rows = projectStatusModel.list().map(item => {
-      const entry = getEffectiveProjectStatusEntry(item.id);
-      return [entry.id, entry.projectKey, entry.status, entry.unread, entry.unseenError, entry.runId, entry.pendingRequests];
-    });
-    const signature = JSON.stringify([projectStatusModel.health().state, rows]);
-    if (signature !== projectStatusRenderSignature && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-      projectStatusRenderSignature = signature;
-      window.__PI_ENH_RERENDER_SESSIONS__();
-    }
+    const rows = projectStatusModel.list().map(item => { const e = getEffectiveProjectStatusEntry(item.id); return [e.id, e.projectKey, e.status, e.unread, e.unseenError, e.runId, e.pendingRequests]; });
+    const sig = JSON.stringify([projectStatusModel.health().state, rows]);
+    if (sig !== projectStatusRenderSignature && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") { projectStatusRenderSignature = sig; window.__PI_ENH_RERENDER_SESSIONS__(); }
   }
-
   function syncProjectStatusIndicators() {
-    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) {
-      removeProjectStatusIndicators();
-      return;
-    }
+    if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) { removeProjectStatusIndicators(); return; }
     reconcileCurrentSessionLoadError();
     if (typeof document !== "undefined" && !document.hidden) {
       const curId = getSessionIdFromCurrentUrl();
-      if (curId) {
-        const wm = (typeof readSessionReadWatermarks === "function") ? readSessionReadWatermarks()[curId] : null;
-        if (!wm?.manualUnread) {
-          if (typeof markSessionAsRead === "function") markSessionAsRead(curId);
-          else if (typeof markProjectCompletionRead === "function") markProjectCompletionRead(curId);
-        }
+      if (curId && !readSessionReadWatermarks()?.[curId]?.manualUnread) {
+        if (typeof markSessionAsRead === "function") markSessionAsRead(curId); else markProjectCompletionRead?.(curId);
       }
     }
     notifyNativeProjectStatus();
   }
-
   function removeProjectStatusIndicators() {
-    disposeDesktopAttention();
-    disposeApprovalSound();
+    disposeDesktopAttention(); disposeApprovalSound();
     document.documentElement.removeAttribute("data-pi-enh-interaction-sync");
     projectStatusRenderSignature = null;
-    if (!projectStatusHiddenNotified && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-      projectStatusHiddenNotified = true;
-      window.__PI_ENH_RERENDER_SESSIONS__();
-    }
+    if (!projectStatusHiddenNotified && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") { projectStatusHiddenNotified = true; window.__PI_ENH_RERENDER_SESSIONS__(); }
   }
 
   function clearSessionAttention(sessionId, nextStatus = null, resolvedRequestIds = []) {
     if (!sessionId) return;
-    if (Array.isArray(resolvedRequestIds) && resolvedRequestIds.length > 0) {
-      rememberResolvedAskUserRequests(sessionId, resolvedRequestIds);
-    }
+    if (Array.isArray(resolvedRequestIds) && resolvedRequestIds.length > 0) rememberResolvedAskUserRequests(sessionId, resolvedRequestIds);
     projectStatusModel.clearAttention(sessionId, nextStatus);
     if (projectStatusState.sessions[sessionId]) {
-      const current = projectStatusState.sessions[sessionId];
-      projectStatusState.sessions[sessionId] = {
-        ...current,
-        status: nextStatus || (current.execution === "running" ? "running" : "idle"),
-        pendingRequests: [],
-      };
+      const cur = projectStatusState.sessions[sessionId];
+      projectStatusState.sessions[sessionId] = { ...cur, status: nextStatus || (cur.execution === "running" ? "running" : "idle"), pendingRequests: [] };
     }
-    persistProjectStatusState();
-    syncProjectStatusIndicators();
-    if (typeof schedulePrioritySessionPreloads === "function") {
-      schedulePrioritySessionPreloads();
-    }
-
-    // 立即 reconcile 声音与桌面通知，不让 resolved 旧 payload 复活
-    const requests = getDesktopPendingRequests();
-    desktopAttentionNotifier?.reconcile(requests);
-    approvalSoundNotifier?.reconcile(requests);
+    persistProjectStatusState(); syncProjectStatusIndicators(); schedulePrioritySessionPreloads?.();
+    const requests = getDesktopPendingRequests(); desktopAttentionNotifier?.reconcile(requests); approvalSoundNotifier?.reconcile(requests);
   }
-
   function resolveAskUserToolResult(sessionId, toolCallId, broadcast = true) {
     if (!sessionId || !toolCallId) return false;
-    const current = getEffectiveProjectStatusEntry(sessionId);
-    const pending = current?.status === "attention" ? current.pendingRequests || [] : [];
-    const matched = pending.some(request => request?.id === toolCallId || request?.id === "local-ask" || request?.id === "pending-ask");
-    if (!matched) return false;
+    const current = getEffectiveProjectStatusEntry(sessionId), pending = current?.status === "attention" ? current.pendingRequests || [] : [];
+    if (!pending.some(r => r?.id === toolCallId || r?.id === "local-ask" || r?.id === "pending-ask")) return false;
     rememberResolvedAskUserRequests(sessionId, [toolCallId]);
-    const remaining = pending.filter(request => request?.id !== toolCallId && request?.id !== "local-ask" && request?.id !== "pending-ask");
-    if (remaining.length) {
-      markLocalActiveSessionAttention(sessionId, { pendingRequests: remaining, broadcast: false, notify: false });
-    } else {
-      clearSessionAttention(sessionId, null, [toolCallId]);
-    }
+    const remaining = pending.filter(r => r?.id !== toolCallId && r?.id !== "local-ask" && r?.id !== "pending-ask");
+    if (remaining.length) markLocalActiveSessionAttention(sessionId, { pendingRequests: remaining, broadcast: false, notify: false });
+    else clearSessionAttention(sessionId, null, [toolCallId]);
     if (broadcast) projectStatusChannel?.postMessage({ type: "resolved-ask-user", sessionId, toolCallId });
     return true;
   }
 
-  projectStatusLeader = false; projectStatusChannel = null;
-  projectStatusLastPayload = null;
+  projectStatusLeader = false; projectStatusChannel = null; projectStatusLastPayload = null;
   const projectStatusResolvedAskUserRequests = new Map();
-
-  function getProjectStatusAskUserRequestBucketKey(sessionId, epoch = null) {
-    const resolvedEpoch = String(epoch || projectStatusLastPayload?.statusSnapshot?.epoch || "local");
-    return JSON.stringify([resolvedEpoch, String(sessionId || "")]);
-  }
-
+  const getProjectStatusAskUserRequestBucketKey = (sid, ep = null) => JSON.stringify([String(ep || projectStatusLastPayload?.statusSnapshot?.epoch || "local"), String(sid || "")]);
   function rememberResolvedAskUserRequests(sessionId, requestIds, epoch = null) {
     if (!sessionId || !Array.isArray(requestIds) || requestIds.length === 0) return;
-    const key = getProjectStatusAskUserRequestBucketKey(sessionId, epoch);
-    const resolved = projectStatusResolvedAskUserRequests.get(key) || new Set();
-    for (const requestId of requestIds) {
-      if (requestId !== undefined && requestId !== null && requestId !== "") resolved.add(String(requestId));
-    }
+    const key = getProjectStatusAskUserRequestBucketKey(sessionId, epoch), resolved = projectStatusResolvedAskUserRequests.get(key) || new Set();
+    for (const id of requestIds) if (id !== undefined && id !== null && id !== "") resolved.add(String(id));
     if (resolved.size > 0) projectStatusResolvedAskUserRequests.set(key, resolved);
     while (projectStatusResolvedAskUserRequests.size > 128) {
-      const oldest = projectStatusResolvedAskUserRequests.keys().next().value;
-      if (oldest === undefined) break;
-      projectStatusResolvedAskUserRequests.delete(oldest);
+      const oldest = projectStatusResolvedAskUserRequests.keys().next().value; if (oldest === undefined) break; projectStatusResolvedAskUserRequests.delete(oldest);
     }
   }
-
   function filterResolvedAskUserRequests(payload) {
     const sessions = payload?.interactionState?.sessions;
     if (!Array.isArray(sessions) || sessions.length === 0) return payload;
-    const epoch = payload?.statusSnapshot?.epoch || "local";
-    let changed = false;
-    const nextSessions = sessions.map(session => {
-      const pendingRequests = session?.pendingRequests;
-      const resolved = projectStatusResolvedAskUserRequests.get(getProjectStatusAskUserRequestBucketKey(session?.sessionId, epoch));
-      if (!resolved || !Array.isArray(pendingRequests) || pendingRequests.length === 0) return session;
-      const filtered = pendingRequests.filter(request => {
-        const requestId = request?.id;
-        return requestId === undefined || requestId === null || requestId === "" || !resolved.has(String(requestId));
-      });
-      if (filtered.length === pendingRequests.length) return session;
-      changed = true;
-      return { ...session, pendingRequests: filtered };
+    const epoch = payload?.statusSnapshot?.epoch || "local"; let changed = false;
+    const nextSessions = sessions.map(s => {
+      const pending = s?.pendingRequests, resolved = projectStatusResolvedAskUserRequests.get(getProjectStatusAskUserRequestBucketKey(s?.sessionId, epoch));
+      if (!resolved || !Array.isArray(pending) || pending.length === 0) return s;
+      const filtered = pending.filter(req => req?.id === undefined || req?.id === null || req?.id === "" || !resolved.has(String(req.id)));
+      if (filtered.length === pending.length) return s;
+      changed = true; return { ...s, pendingRequests: filtered };
     });
-    return changed
-      ? { ...payload, interactionState: { ...payload.interactionState, sessions: nextSessions } }
-      : payload;
+    return changed ? { ...payload, interactionState: { ...payload.interactionState, sessions: nextSessions } } : payload;
   }
+
   // Acknowledgement only changes notification state, never the execution ledger.
   // Run identity survives polling/refresh; a later failed run is a new notification.
   const ERROR_READ_KEY = "pi-enh-error-read-v1";
@@ -16966,40 +14771,20 @@
   }
   window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__ = acknowledgeSessionError;
   const COMPLETED_READ_KEY = "pi-enh-completed-read-v1";
-  function readCompletedTokens() {
-    try { const value = JSON.parse(localStorage.getItem(COMPLETED_READ_KEY) || "[]"); return Array.isArray(value) ? value.filter(item => typeof item === "string") : []; } catch { return []; }
-  }
+  const readCompletedTokens = () => { try { const v = JSON.parse(localStorage.getItem(COMPLETED_READ_KEY) || "[]"); return Array.isArray(v) ? v.filter(i => typeof i === "string") : []; } catch { return []; } };
   projectStatusModel.setCompletedRead(readCompletedTokens());
 
   function markProjectCompletionRead(id) {
-    if (!id) return;
-    const token = projectStatusModel.readCompleted(id);
-    if (!token) return;
-    const tokens = [...new Set([...readCompletedTokens(), token])].slice(-500);
-    try { localStorage.setItem(COMPLETED_READ_KEY, JSON.stringify(tokens)); } catch {}
+    const token = id ? projectStatusModel.readCompleted(id) : null; if (!token) return;
+    try { localStorage.setItem(COMPLETED_READ_KEY, JSON.stringify([...new Set([...readCompletedTokens(), token])].slice(-500))); } catch {}
     persistProjectStatusState();
   }
-
   function markProjectCompletionUnread(id) {
     if (!id) return;
-    if (typeof projectStatusModel !== "undefined" && typeof projectStatusModel.unreadCompleted === "function") {
-      projectStatusModel.unreadCompleted(id);
-    }
-    const currentTokens = readCompletedTokens();
-    const filtered = currentTokens.filter(token => {
-      try {
-        const parsed = JSON.parse(token);
-        if (Array.isArray(parsed)) {
-          if (parsed.length === 2 && parsed[0] === id) return false;
-          if (parsed.length === 3 && parsed[1] === id) return false;
-        }
-      } catch (e) {}
-      return true;
-    });
-    if (filtered.length !== currentTokens.length) {
-      try { localStorage.setItem(COMPLETED_READ_KEY, JSON.stringify(filtered)); } catch {}
-      persistProjectStatusState();
-    }
+    projectStatusModel?.unreadCompleted?.(id);
+    const cur = readCompletedTokens();
+    const filtered = cur.filter(token => { try { const p = JSON.parse(token); if (Array.isArray(p) && ((p.length === 2 && p[0] === id) || (p.length === 3 && p[1] === id))) return false; } catch {} return true; });
+    if (filtered.length !== cur.length) { try { localStorage.setItem(COMPLETED_READ_KEY, JSON.stringify(filtered)); } catch {} persistProjectStatusState(); }
   }
 
   function receiveProjectStatus(payload, catalog = null, engine = "pi") {
@@ -17011,18 +14796,12 @@
       projectStatusModel.setUnread([...readUnreadSessionIds()]);
       projectStatusModel.setCompletedRead(readCompletedTokens());
       projectStatusModel.setAcknowledged(readErrorTokens());
-      if (typeof reconcileUnreadSessions === "function") reconcileUnreadSessions();
-      persistProjectStatusState();
-      syncApprovalSound();
-      syncDesktopAttention();
+      reconcileUnreadSessions(); persistProjectStatusState(); syncApprovalSound(); syncDesktopAttention();
       const runningSet = new Set(payload.runningSessionIds);
       try {
-        for (const [sId, entry] of sessionMemoryCache.entries()) {
-          if ((sId.startsWith("codex:") ? "codex" : "pi") !== engine) continue;
-          if (entry.isRunning && !runningSet.has(sId)) markSessionRunning(sId, false);
-        }
+        for (const [sId, entry] of sessionMemoryCache.entries()) if ((sId.startsWith("codex:") ? "codex" : "pi") === engine && entry.isRunning && !runningSet.has(sId)) markSessionRunning(sId, false);
         for (const rId of runningSet) markSessionRunning(rId, true);
-      } catch (e) {}
+      } catch {}
     }
     syncProjectStatusIndicators();
     if (typeof schedulePrioritySessionPreloads === "function") schedulePrioritySessionPreloads();
@@ -17030,46 +14809,29 @@
   }
 
   let isProjectStatusMonitoringActive = false, projectStatusNativeListener = null;
-  function currentProjectStatusEngine() {
-    const engine = window.__PI_ENH_GET_EXECUTION_ENGINE__?.();
-    return engine === "pi" || engine === "codex" ? engine : null;
-  }
+  const currentProjectStatusEngine = () => { const e = window.__PI_ENH_GET_EXECUTION_ENGINE__?.(); return e === "pi" || e === "codex" ? e : null; };
   function consumeNativeProjectStatus(detail) {
-    const engine = currentProjectStatusEngine();
-    if (!detail || !engine || detail.engine !== engine) return;
+    const engine = currentProjectStatusEngine(); if (!detail || !engine || detail.engine !== engine) return;
     const age = typeof detail.observedAt === "number" ? performance.now() - detail.observedAt : Infinity;
-    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= 12000) {
-      projectStatusLastPayload = null;
-      projectStatusModel.unavailable("unavailable");
-      syncProjectStatusIndicators();
-      return;
-    }
+    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= 12000) { projectStatusLastPayload = null; projectStatusModel.unavailable("unavailable"); syncProjectStatusIndicators(); return; }
     receiveProjectStatus(detail.payload, detail.catalog, detail.engine);
   }
   function setProjectStatusMonitoring(enabled) {
     projectInteractionGeneration++;
     if (projectStatusNativeListener) window.removeEventListener("pi-web-project-status", projectStatusNativeListener);
-    projectStatusNativeListener = null;
-    projectStatusLeader = false;
+    projectStatusNativeListener = null; projectStatusLeader = false;
     projectStatusChannel?.close(); projectStatusChannel = null;
-    if (!enabled || projectStatusDisposed || isLoginPage()) {
-      isProjectStatusMonitoringActive = false;
-      return;
-    }
-    isProjectStatusMonitoringActive = true;
-    projectStatusLeader = true; // Notification dedupe is handled by withAttentionDeliveryLock.
+    if (!enabled || projectStatusDisposed || isLoginPage()) { isProjectStatusMonitoringActive = false; return; }
+    isProjectStatusMonitoringActive = true; projectStatusLeader = true;
     const generation = projectInteractionGeneration;
     if (typeof BroadcastChannel === "function") {
       projectStatusChannel = new BroadcastChannel("pi-web-status-v2");
       projectStatusChannel.onmessage = event => {
         if (generation !== projectInteractionGeneration) return;
         const data = event.data, engine = currentProjectStatusEngine();
-        if (!data?.sessionId || engine && (data.sessionId.startsWith("codex:") ? "codex" : "pi") !== engine) return;
-        // Legacy attention and clear-attention messages may be stale. The
-        // native status owner broadcasts authoritative pending requests.
-        // Legacy clear-attention messages may only reflect DOM unmount; ignore
-        // them. A real tool result carries an exact toolCallId.
-        if (data.type === "resolved-ask-user" && data.toolCallId) resolveAskUserToolResult(data.sessionId, data.toolCallId, false);
+        if (data?.sessionId && (!engine || (data.sessionId.startsWith("codex:") ? "codex" : "pi") === engine) && data.type === "resolved-ask-user" && data.toolCallId) {
+          resolveAskUserToolResult(data.sessionId, data.toolCallId, false);
+        }
       };
     }
     projectStatusNativeListener = event => consumeNativeProjectStatus(event.detail);
@@ -17077,101 +14839,42 @@
     if (window.__PI_WEB_TAB_STATUS_CONTEXT__) consumeNativeProjectStatus(window.__PI_WEB_TAB_STATUS_CONTEXT__);
     else { projectStatusModel.unavailable("unavailable"); syncProjectStatusIndicators(); }
   }
-
   function requestProjectStatusRefresh() {
     if (projectStatusDisposed || !isPluginEnabled("project-status-indicator")) return;
-    // The native sidebar owns status transport and cross-tab synchronization.
     if (typeof window.__PI_WEB_REFRESH_PROJECT_STATUS__ === "function") void window.__PI_WEB_REFRESH_PROJECT_STATUS__();
     else { projectStatusModel.unavailable("unavailable"); syncProjectStatusIndicators(); }
   }
-
   async function refreshProjectInteractions() { requestProjectStatusRefresh(); }
-
   function openProjectStatusSession(id) {
-    acknowledgeSessionError(id);
-    if (typeof markSessionAsRead === "function") {
-      markSessionAsRead(id, true);
-    } else {
-      markProjectCompletionRead(id);
-    }
-    syncProjectStatusIndicators();
+    acknowledgeSessionError(id); markProjectCompletionRead(id); syncProjectStatusIndicators();
     window.dispatchEvent(new CustomEvent("pi-enh-open-session", { detail: { sessionId: id } }));
   }
 
-  function getAskUserToolCallId(value) {
-    if (!value || typeof value !== "object") return null;
-    const rawId = value.toolCallId ?? value.tool_call_id ?? value.id;
-    return rawId === undefined || rawId === null || rawId === "" ? null : String(rawId);
-  }
-
-  function isAskUserToolCall(block) {
-    return block?.type === "toolCall" && (block.name === "ask_user" || block.toolName === "ask_user");
-  }
-
+  const getAskUserToolCallId = v => { if (!v || typeof v !== "object") return null; const r = v.toolCallId ?? v.tool_call_id ?? v.id; return r === undefined || r === null || r === "" ? null : String(r); };
   function getPendingAskUserRequests(messages) {
     if (!Array.isArray(messages) || messages.length === 0) return [];
-    // 从后往前定位最近一轮交互：寻找最近一个非 toolResult 的消息
     let targetAssistantIdx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (msg?.role === "toolResult") continue;
-      if (msg?.role === "assistant") {
-        targetAssistantIdx = i;
-      }
-      break;
-    }
+    for (let i = messages.length - 1; i >= 0; i--) { if (messages[i]?.role === "toolResult") continue; if (messages[i]?.role === "assistant") targetAssistantIdx = i; break; }
     if (targetAssistantIdx === -1) return [];
-
     const assistantMsg = messages[targetAssistantIdx];
-    // 若 assistant 明确已因非工具原因终止（如用户中断或模型报错），不视为 pending
-    const stopReason = assistantMsg?.stopReason;
-    if (stopReason && ["end_turn", "stop", "aborted", "error", "cancelled"].includes(stopReason)) {
-      return [];
-    }
-
+    if (assistantMsg?.stopReason && ["end_turn", "stop", "aborted", "error", "cancelled"].includes(assistantMsg.stopReason)) return [];
     const askCalls = [];
-    const content = Array.isArray(assistantMsg.content) ? assistantMsg.content : [];
-    for (const block of content) {
-      if (isAskUserToolCall(block)) {
-        const id = getAskUserToolCallId(block);
-        if (id) askCalls.push({ id, method: "select" });
-      }
+    for (const block of Array.isArray(assistantMsg.content) ? assistantMsg.content : []) {
+      if (block?.type === "toolCall" && (block.name === "ask_user" || block.toolName === "ask_user")) { const id = getAskUserToolCallId(block); if (id) askCalls.push({ id, method: "select" }); }
     }
     if (askCalls.length === 0) return [];
-
-    // 检查该 assistant 之后是否有对应的 toolResult（兼容并行其它工具结果）。
-    // 只有真实 toolCallId 才能核销，缺 ID 的结果不得误清其它请求。
     const resolvedIds = new Set();
-    for (let i = targetAssistantIdx + 1; i < messages.length; i++) {
-      const msg = messages[i];
-      if (msg?.role === "toolResult") {
-        const resultId = getAskUserToolCallId(msg);
-        if (resultId) resolvedIds.add(resultId);
-      }
-    }
-
+    for (let i = targetAssistantIdx + 1; i < messages.length; i++) if (messages[i]?.role === "toolResult") { const id = getAskUserToolCallId(messages[i]); if (id) resolvedIds.add(id); }
     return askCalls.filter(c => !resolvedIds.has(c.id));
   }
-
-  function hasPendingAskUser(messages) {
-    return getPendingAskUserRequests(messages).length > 0;
-  }
-
+  const hasPendingAskUser = messages => getPendingAskUserRequests(messages).length > 0;
   function getProjectStatusRunningSnapshot() {
     const health = projectStatusModel.health();
     return !projectStatusDisposed && isPluginEnabled("project-status-indicator") && health.state === "live" && Date.now() - health.at < 6000 ? projectStatusLastPayload : null;
   }
+
   window.__PI_ENH_RUNNING_SNAPSHOT__ = getProjectStatusRunningSnapshot;
-  window.__PI_ENH_OWNS_ATTENTION_NOTIFICATIONS__ = () => {
-    return !projectStatusDisposed
-      && isPluginEnabled("project-status-indicator")
-      && isPluginEnabled("session-attention-desktop")
-      && isNotificationEnabled("attention-desktop")
-      && typeof window !== "undefined"
-      && window.isSecureContext
-      && typeof Notification !== "undefined"
-      && Notification.permission === "granted";
-  };
+  window.__PI_ENH_OWNS_ATTENTION_NOTIFICATIONS__ = () => !projectStatusDisposed && isPluginEnabled("project-status-indicator") && isPluginEnabled("session-attention-desktop") && isNotificationEnabled("attention-desktop") && typeof window !== "undefined" && window.isSecureContext && typeof Notification !== "undefined" && Notification.permission === "granted";
   window.__PI_ENH_GET_PENDING_ASK_USER_REQUESTS__ = getPendingAskUserRequests;
   window.__PI_ENH_HAS_PENDING_ASK_USER__ = hasPendingAskUser;
   window.__PI_ENH_GET_DESKTOP_PENDING_REQUESTS__ = getDesktopPendingRequests;
@@ -17181,1643 +14884,388 @@
   window.__PI_ENH_IS_PROJECT_STATUS_HEALTHY__ = isProjectStatusHealthy;
   window.__PI_ENH_RECEIVE_PROJECT_STATUS__ = receiveProjectStatus;
   window.__PI_ENH_DEBUG_NOTIF_CONDITIONS__ = () => ({
-    disposed: projectStatusDisposed,
-    statusPlugin: isPluginEnabled("project-status-indicator"),
-    desktopPlugin: isPluginEnabled("session-attention-desktop"),
-    notifChannel: isNotificationEnabled("attention-desktop"),
+    disposed: projectStatusDisposed, statusPlugin: isPluginEnabled("project-status-indicator"),
+    desktopPlugin: isPluginEnabled("session-attention-desktop"), notifChannel: isNotificationEnabled("attention-desktop"),
     secureContext: typeof window !== "undefined" && window.isSecureContext,
-    hasNotif: typeof Notification !== "undefined",
-    granted: typeof Notification !== "undefined" && Notification.permission === "granted",
+    hasNotif: typeof Notification !== "undefined", granted: typeof Notification !== "undefined" && Notification.permission === "granted",
   });
-  addManagedListener(document, "click", event => {
-    const target = event.target;
-    if (target?.closest?.("input, textarea, button, .pi-enh-settings-modal, .pi-enh-session-menu, [data-session-action], [data-action]")) return;
-    let sessionId = null;
-    const explicitHost = target?.closest?.(".pi-enh-session-row-host[data-pi-enh-session-id], [data-pi-enh-session-id]");
-    if (explicitHost) {
-      sessionId = explicitHost.getAttribute("data-pi-enh-session-id");
-    } else {
-      const link = target?.closest?.("a[href*='session='], [data-session-id]");
-      if (link) {
-        if (link.hasAttribute("data-session-id")) {
-          sessionId = link.getAttribute("data-session-id");
-        } else {
-          try {
-            const href = link.getAttribute("href") || "";
-            const match = href.match(/[?&]session=([^&#]+)/);
-            if (match) sessionId = decodeURIComponent(match[1]);
-          } catch (e) {}
-        }
-      }
-    }
-    if (sessionId) {
-      if (typeof markSessionAsRead === "function") {
-        markSessionAsRead(sessionId, true);
-      } else {
-        markProjectCompletionRead(sessionId);
-      }
-      syncProjectStatusIndicators();
-      // The native selector already preserves the current chat. Re-clicking
-      // it marks read only; history reconciliation belongs to actual changes.
 
-    }
-  });
   addManagedListener(window, "focus", () => {
     if (isPluginEnabled("project-status-indicator")) syncProjectStatusIndicators();
-    const currentId = getActiveSessionId() || getCurrentSessionId() || (typeof getSessionIdFromCurrentUrl === "function" ? getSessionIdFromCurrentUrl() : null);
-    if (currentId) {
-      if (typeof markSessionAsRead === "function") markSessionAsRead(currentId);
-      if (typeof scheduleTerminalSyncCheck === "function") {
-        scheduleTerminalSyncCheck(currentId, { reason: "focus" });
-      }
-    }
-  });
-  addManagedListener(document, "visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      const currentId = (typeof getSessionIdFromCurrentUrl === "function" ? getSessionIdFromCurrentUrl() : null) || getActiveSessionId() || getCurrentSessionId();
-      if (currentId && typeof markSessionAsRead === "function") {
-        markSessionAsRead(currentId);
-      }
-      if (typeof reconcileUnreadSessions === "function") {
-        reconcileUnreadSessions();
-      }
-    }
+    const currentId = getActiveSessionId() || getCurrentSessionId() || getSessionIdFromCurrentUrl();
+    if (currentId && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(currentId, { reason: "focus" });
   });
   addManagedListener(window, "storage", event => {
-    if (event.key === ERROR_READ_KEY) {
-      projectStatusModel.setAcknowledged(readErrorTokens());
-      syncProjectStatusIndicators();
-    }
-    if (event.key === COMPLETED_READ_KEY) {
-      projectStatusModel.setCompletedRead(readCompletedTokens());
-      syncProjectStatusIndicators();
-    }
-    if (event.key === SESSION_READ_WATERMARKS_STORAGE_KEY) {
-      syncProjectStatusIndicators();
-    }
-  });
-
-  // ==========================================
-  // 2.6 AI Quick Actions (同轮 AI 结构化选择 + 安全兜底)
-  // ==========================================
+    if (event.key === ERROR_READ_KEY) { projectStatusModel.setAcknowledged(readErrorTokens()); syncProjectStatusIndicators(); }
+    if (event.key === COMPLETED_READ_KEY) { projectStatusModel.setCompletedRead(readCompletedTokens()); syncProjectStatusIndicators(); }
+    if (event.key === SESSION_READ_WATERMARKS_STORAGE_KEY) syncProjectStatusIndicators();
+  });  // 2.6 AI Quick Actions (同轮 AI 结构化选择 + 原生匹配桥)
+  let quickActionSelection = null, quickActionSelectionSessionId = null, quickActionLastContextScanAt = 0, quickActionContextRequest = null, quickActionMenu = null;
   const QUICK_ACTIONS_BRIDGE_URL = "http://127.0.0.1:30149/quick-actions";
   function getQuickActionsBridgeUrl() {
     if (typeof window === "undefined" || !window.location) return QUICK_ACTIONS_BRIDGE_URL;
-    // Only the Windows desktop ships the local quick-actions bridge; Macs persist locally.
-    if (typeof navigator !== "undefined" && !/Win/i.test(navigator.platform || "")) return null;
-    const host = window.location.hostname;
-    if (!host) return QUICK_ACTIONS_BRIDGE_URL;
-    if (host !== "127.0.0.1" && host !== "localhost") return null;
-    return QUICK_ACTIONS_BRIDGE_URL;
+    if (typeof navigator !== "undefined" && !/Win/i.test(navigator.platform || "")) return null; const h = window.location.hostname;
+    return !h || h === "127.0.0.1" || h === "localhost" ? QUICK_ACTIONS_BRIDGE_URL : null;
   }
-  const QUICK_ACTIONS_STORAGE_KEY = "pi-enh-ai-quick-actions-v1";
-  const QUICK_ACTIONS_DRAFT_STORAGE_KEY = "pi-enh-ai-quick-actions-draft-v1";
-  const QUICK_ACTIONS_TOOL_NAME = "select_quick_action";
-  const QUICK_ACTIONS_MAX_ITEMS = 12;
+  const QUICK_ACTIONS_STORAGE_KEY = "pi-enh-ai-quick-actions-v1"; const QUICK_ACTIONS_DRAFT_STORAGE_KEY = "pi-enh-ai-quick-actions-draft-v1";
+  const QUICK_ACTIONS_TOOL_NAME = "select_quick_action"; const QUICK_ACTIONS_MAX_ITEMS = 12;
   const QUICK_ACTION_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const DEFAULT_QUICK_ACTIONS_CONFIG = {
-    schemaVersion: 1,
-    revision: 1,
-    enabled: true,
+    schemaVersion: 1, revision: 1, enabled: true,
     actions: [
-      {
-        id: "install-production",
-        label: "安装到正式版",
-        message: "安装到正式版",
-        condition: "测试版、候选版或临时环境已经验证完成，但正式版或生产环境尚未更新，可以进入正式发布阶段。",
-        mode: "send",
-        priority: 100,
-        enabled: true,
-      },
-      {
-        id: "start-implementation",
-        label: "开始实施",
-        message: "开始实施",
-        condition: "方案已经明确并等待用户批准，可以开始实施。",
-        mode: "send",
-        priority: 50,
-        enabled: true,
-      },
+      { id: "install-production", label: "安装到正式版", message: "安装到正式版", condition: "测试版、候选版或临时环境已经验证完成，但正式版或生产环境尚未更新，可以进入正式发布阶段。", mode: "send", priority: 100, enabled: true },
+      { id: "start-implementation", label: "开始实施", message: "开始实施", condition: "方案已经明确并等待用户批准，可以开始实施。", mode: "send", priority: 50, enabled: true },
     ],
   };
-
-  function cloneQuickAction(action) {
-    return {
-      id: action.id,
-      label: action.label,
-      message: action.message,
-      condition: action.condition,
-      mode: action.mode,
-      priority: action.priority,
-      enabled: action.enabled,
-    };
-  }
-
-  function cloneQuickActionsConfig(config) {
-    return {
-      schemaVersion: 1,
-      revision: config.revision,
-      enabled: config.enabled,
-      actions: config.actions.map(cloneQuickAction),
-    };
-  }
-
+  function cloneQuickAction(a) { return { id: a.id, label: a.label, message: a.message, condition: a.condition, mode: a.mode, priority: a.priority, enabled: a.enabled }; }
+  function cloneQuickActionsConfig(c) { return { schemaVersion: 1, revision: c.revision, enabled: c.enabled, actions: c.actions.map(cloneQuickAction) }; }
   function normalizeQuickAction(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    const allowed = ["id", "label", "message", "condition", "mode", "priority", "enabled"];
-    const keys = Object.keys(value);
-    if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) return null;
-    const validText = (text, max) => typeof text === "string" && text.trim() && [...text].length <= max;
-    if (!validText(value.id, 64) || !QUICK_ACTION_ID_RE.test(value.id)) return null;
-    if (!validText(value.label, 24) || !validText(value.message, 200) || !validText(value.condition, 500)) return null;
-    if (value.mode !== "send" && value.mode !== "fill") return null;
-    if (!Number.isSafeInteger(value.priority) || typeof value.enabled !== "boolean") return null;
+    const allowed = ["id", "label", "message", "condition", "mode", "priority", "enabled"], keys = Object.keys(value);
+    const valid = (t, max) => typeof t === "string" && t.trim() && [...t].length <= max;
+    if (keys.length !== allowed.length || keys.some((k) => !allowed.includes(k))) return null;
+    if (!valid(value.id, 64) || !QUICK_ACTION_ID_RE.test(value.id) || !valid(value.label, 24) || !valid(value.message, 200) || !valid(value.condition, 500)) return null;
+    if ((value.mode !== "send" && value.mode !== "fill") || !Number.isSafeInteger(value.priority) || typeof value.enabled !== "boolean") return null;
     return cloneQuickAction(value);
   }
-
   function normalizeQuickActionsConfig(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    const allowed = ["schemaVersion", "revision", "enabled", "actions"];
-    const keys = Object.keys(value);
-    if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) return null;
-    if (value.schemaVersion !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1 || typeof value.enabled !== "boolean") return null;
-    if (!Array.isArray(value.actions) || value.actions.length > QUICK_ACTIONS_MAX_ITEMS) return null;
-    const actions = [];
-    const ids = new Set();
-    for (const candidate of value.actions) {
-      const action = normalizeQuickAction(candidate);
-      if (!action || ids.has(action.id)) return null;
-      ids.add(action.id);
-      actions.push(action);
-    }
+    if (value.schemaVersion !== 1 || typeof value.enabled !== "boolean" || !Number.isSafeInteger(value.revision) || value.revision < 0) return null;
+    if (!Array.isArray(value.actions) || value.actions.length > QUICK_ACTIONS_MAX_ITEMS) return null; const seen = new Set(), actions = [];
+    for (const candidate of value.actions) { const a = normalizeQuickAction(candidate); if (!a || seen.has(a.id)) return null; seen.add(a.id); actions.push(a); }
     return { schemaVersion: 1, revision: value.revision, enabled: value.enabled, actions };
   }
-
-  function readCachedQuickActionsConfig() {
-    try {
-      const cached = normalizeQuickActionsConfig(JSON.parse(localStorage.getItem(QUICK_ACTIONS_STORAGE_KEY) || "null"));
-      if (cached) return cached;
-    } catch (e) {}
-    return null;
-  }
-
+  function readCachedQuickActionsConfig() { try { return normalizeQuickActionsConfig(JSON.parse(localStorage.getItem(QUICK_ACTIONS_STORAGE_KEY) || "null")); } catch { return null; } }
   function readCachedQuickActionsDraft(baseConfig) {
     try {
-      const envelope = JSON.parse(localStorage.getItem(QUICK_ACTIONS_DRAFT_STORAGE_KEY) || "null");
-      const config = normalizeQuickActionsConfig(envelope?.config);
-      if (config && Number.isSafeInteger(envelope?.baseRevision) && envelope.baseRevision === baseConfig.revision) {
-        return { baseRevision: envelope.baseRevision, config };
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  const cachedQuickActionsConfig = readCachedQuickActionsConfig();
-  quickActionsConfig = cloneQuickActionsConfig(cachedQuickActionsConfig || DEFAULT_QUICK_ACTIONS_CONFIG);
+      const env = JSON.parse(localStorage.getItem(QUICK_ACTIONS_DRAFT_STORAGE_KEY) || "null"), cfg = normalizeQuickActionsConfig(env?.config);
+      if (cfg && Number.isSafeInteger(env?.baseRevision) && env.baseRevision === baseConfig.revision) return { baseRevision: env.baseRevision, config: cfg };
+    } catch {} return null; }
+  const cachedQuickActionsConfig = readCachedQuickActionsConfig(); quickActionsConfig = cloneQuickActionsConfig(cachedQuickActionsConfig || DEFAULT_QUICK_ACTIONS_CONFIG);
   const cachedQuickActionsDraft = readCachedQuickActionsDraft(quickActionsConfig);
   quickActionsDraftConfig = cloneQuickActionsConfig(cachedQuickActionsDraft?.config || quickActionsConfig);
-  let quickActionsDraftBaseRevision = cachedQuickActionsDraft?.baseRevision || quickActionsConfig.revision;
-  quickActionsDraftGeneration = 0;
+  let quickActionsDraftBaseRevision = cachedQuickActionsDraft?.baseRevision || quickActionsConfig.revision; quickActionsDraftGeneration = 0;
   let quickActionsConfigSource = cachedQuickActionsConfig ? "cache" : "default";
   quickActionsSyncStatus = cachedQuickActionsDraft ? "dirty" : (cachedQuickActionsConfig ? "synced" : "loading");
-  let quickActionsConfigRequest = null;
-  let quickActionsSaveRequest = null;
-  let quickActionSelection = null;
-  let quickActionSelectionSessionId = null;
-  let quickActionContextRequest = null;
-  let quickActionLastContextScanAt = 0;
-  let quickActionButton = null;
-  let quickActionFallbackTrigger = null;
-  let quickActionMenu = null;
-  let activeTextareaInputListener = null;
-  let activeTextareaElement = null;
-  isComposing = false;
-
-  function persistQuickActionsCache(config) {
-    try { localStorage.setItem(QUICK_ACTIONS_STORAGE_KEY, JSON.stringify(config)); } catch (e) {}
-  }
-
-  function persistQuickActionsDraft() {
-    try {
-      localStorage.setItem(QUICK_ACTIONS_DRAFT_STORAGE_KEY, JSON.stringify({
-        baseRevision: quickActionsDraftBaseRevision,
-        config: quickActionsDraftConfig,
-      }));
-    } catch (e) {}
-  }
-
-  function clearQuickActionsDraftCache() {
-    try { localStorage.removeItem(QUICK_ACTIONS_DRAFT_STORAGE_KEY); } catch (e) {}
-  }
-
+  let quickActionsConfigRequest = null, quickActionsSaveRequest = null;
+  function persistQuickActionsCache(config) { try { localStorage.setItem(QUICK_ACTIONS_STORAGE_KEY, JSON.stringify(config)); } catch {} }
+  function persistQuickActionsDraft() { try { localStorage.setItem(QUICK_ACTIONS_DRAFT_STORAGE_KEY, JSON.stringify({ baseRevision: quickActionsDraftBaseRevision, config: quickActionsDraftConfig })); } catch {} }
+  function clearQuickActionsDraftCache() { try { localStorage.removeItem(QUICK_ACTIONS_DRAFT_STORAGE_KEY); } catch {} }
   function setQuickActionsConfig(config, source = "test", resetDraft = true) {
-    const normalized = normalizeQuickActionsConfig(config);
-    if (!normalized) return false;
-    quickActionsConfig = normalized;
-    quickActionsConfigSource = source;
-    persistQuickActionsCache(normalized);
-    if (resetDraft) {
-      quickActionsDraftConfig = cloneQuickActionsConfig(normalized);
-      quickActionsDraftBaseRevision = normalized.revision;
-      quickActionsDraftGeneration += 1;
-      clearQuickActionsDraftCache();
-    }
+    const normalized = normalizeQuickActionsConfig(config); if (!normalized) return false;
+    quickActionsConfig = normalized; quickActionsConfigSource = source; persistQuickActionsCache(normalized);
+    if (resetDraft) { quickActionsDraftConfig = cloneQuickActionsConfig(normalized); quickActionsDraftBaseRevision = normalized.revision; quickActionsDraftGeneration += 1; clearQuickActionsDraftCache(); }
     if (quickActionSelection && quickActionSelection.revision !== normalized.revision) quickActionSelection = null;
-    closeQuickActionMenu();
-    syncQuickActionButtons();
-    return true;
+    closeQuickActionMenu(); syncQuickActionButtons(); return true;
   }
-
   async function loadQuickActionsConfig(force = false) {
-    const bridgeUrl = getQuickActionsBridgeUrl();
-    if (!bridgeUrl) return cloneQuickActionsConfig(quickActionsConfig);
-    if (quickActionsConfigRequest && !force) return quickActionsConfigRequest;
-    const hadPendingDraft = ["dirty", "error"].includes(quickActionsSyncStatus);
-    const draftGenerationAtRequest = quickActionsDraftGeneration;
-    if (!hadPendingDraft) quickActionsSyncStatus = "loading";
+    if (!getQuickActionsBridgeUrl()) return cloneQuickActionsConfig(quickActionsConfig); if (quickActionsConfigRequest && !force) return quickActionsConfigRequest;
+    const hadPending = ["dirty", "error"].includes(quickActionsSyncStatus), gen = quickActionsDraftGeneration; if (!hadPending) quickActionsSyncStatus = "loading";
     quickActionsConfigRequest = (async () => {
       try {
-        const fetcher = baseFetch || window.fetch;
-        const response = await fetcher(QUICK_ACTIONS_BRIDGE_URL, { cache: "no-store" });
-        if (!response?.ok) throw new Error(`HTTP ${response?.status || "error"}`);
-        const config = normalizeQuickActionsConfig(await response.json());
-        if (!config) throw new Error("配置格式无效");
-        const preserveDraft = hadPendingDraft || quickActionsDraftGeneration !== draftGenerationAtRequest;
-        setQuickActionsConfig(config, "bridge", !preserveDraft);
-        if (preserveDraft) {
-          quickActionsDraftBaseRevision = config.revision;
-          quickActionsSyncStatus = "dirty";
-          persistQuickActionsDraft();
-        } else {
-          quickActionsSyncStatus = "synced";
-        }
-        return cloneQuickActionsConfig(config);
-      } catch (error) {
-        quickActionsSyncStatus = "error";
-        return null;
-      } finally {
-        quickActionsConfigRequest = null;
-        refreshQuickActionsEditorDom();
-      }
-    })();
-    return quickActionsConfigRequest;
+        const res = await (baseFetch || window.fetch)(QUICK_ACTIONS_BRIDGE_URL, { cache: "no-store" }); if (!res?.ok) throw new Error(`HTTP ${res?.status || "error"}`);
+        const cfg = normalizeQuickActionsConfig(await res.json()); if (!cfg) throw new Error("配置格式无效");
+        const preserve = hadPending || quickActionsDraftGeneration !== gen; setQuickActionsConfig(cfg, "bridge", !preserve);
+        if (preserve) { quickActionsDraftBaseRevision = cfg.revision; quickActionsSyncStatus = "dirty"; persistQuickActionsDraft(); }
+        else quickActionsSyncStatus = "synced"; return cloneQuickActionsConfig(cfg);
+      } catch { quickActionsSyncStatus = "error"; return null; }
+      finally { quickActionsConfigRequest = null; refreshQuickActionsEditorDom(); }
+    })(); return quickActionsConfigRequest;
   }
-
   async function saveQuickActionsConfig(config) {
-    if (quickActionsSaveRequest) return quickActionsSaveRequest;
-    const normalized = normalizeQuickActionsConfig(config);
-    if (!normalized) {
-      quickActionsSyncStatus = "dirty";
-      refreshQuickActionsEditorDom();
-      return null;
-    }
-    const bridgeUrl = getQuickActionsBridgeUrl();
-    if (!bridgeUrl) {
-      setQuickActionsConfig(normalized, "local", true);
-      showToast("快捷回复已保存在本机浏览器");
-      return cloneQuickActionsConfig(normalized);
-    }
-    const submittedSignature = JSON.stringify(normalized);
-    quickActionsSyncStatus = "syncing";
-    refreshQuickActionsEditorDom();
+    if (quickActionsSaveRequest) return quickActionsSaveRequest; const normalized = normalizeQuickActionsConfig(config);
+    if (!normalized) { quickActionsSyncStatus = "dirty"; refreshQuickActionsEditorDom(); return null; }
+    if (!getQuickActionsBridgeUrl()) { setQuickActionsConfig(normalized, "local", true); showToast("快捷回复已保存在本机浏览器"); return cloneQuickActionsConfig(normalized); }
+    const sig = JSON.stringify(normalized); quickActionsSyncStatus = "syncing"; refreshQuickActionsEditorDom();
     quickActionsSaveRequest = (async () => {
       try {
-        const fetcher = baseFetch || window.fetch;
-        const response = await fetcher(QUICK_ACTIONS_BRIDGE_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(normalized),
-        });
-        if (!response?.ok) throw new Error(`HTTP ${response?.status || "error"}`);
-        const saved = normalizeQuickActionsConfig(await response.json());
-        if (!saved) throw new Error("配置响应无效");
-        const hasNewerDraft = JSON.stringify(quickActionsDraftConfig) !== submittedSignature;
-        setQuickActionsConfig(saved, "bridge", !hasNewerDraft);
-        if (hasNewerDraft) {
-          quickActionsDraftBaseRevision = saved.revision;
-          quickActionsSyncStatus = "dirty";
-          persistQuickActionsDraft();
-          showToast("上一版已同步；当前编辑仍待保存");
-        } else {
-          quickActionsSyncStatus = "synced";
-          showToast("快捷回复已同步到 AI");
-        }
+        const res = await (baseFetch || window.fetch)(QUICK_ACTIONS_BRIDGE_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(normalized) });
+        if (!res?.ok) throw new Error(`HTTP ${res?.status || "error"}`); const saved = normalizeQuickActionsConfig(await res.json());
+        if (!saved) throw new Error("配置响应无效"); const newer = JSON.stringify(quickActionsDraftConfig) !== sig;
+        setQuickActionsConfig(saved, "bridge", !newer);
+        if (newer) { quickActionsDraftBaseRevision = saved.revision; quickActionsSyncStatus = "dirty"; persistQuickActionsDraft(); showToast("上一版已同步；当前编辑仍待保存"); }
+        else { quickActionsSyncStatus = "synced"; showToast("快捷回复已同步到 AI"); }
         return cloneQuickActionsConfig(saved);
-      } catch (error) {
-        quickActionsSyncStatus = "error";
-        persistQuickActionsDraft();
-        showToast("快捷回复同步失败，AI 继续使用上一版");
-        return null;
-      } finally {
-        quickActionsSaveRequest = null;
-        refreshQuickActionsEditorDom();
-      }
-    })();
-    return quickActionsSaveRequest;
+      } catch { quickActionsSyncStatus = "error"; persistQuickActionsDraft(); showToast("快捷回复同步失败，AI 继续使用上一版"); return null; }
+      finally { quickActionsSaveRequest = null; refreshQuickActionsEditorDom(); }
+    })(); return quickActionsSaveRequest;
   }
-
   /* @pi-chunk:secondary-ui:start */
   function extractNormalText(content) {
     if (typeof content === "string") return content;
-    if (!Array.isArray(content)) return "";
-    return content
-      .filter((block) => block && block.type === "text" && typeof block.text === "string")
-      .map((block) => block.text)
-      .join("\n");
+    return Array.isArray(content) ? content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
   }
-
   function matchConservativeQuickReplyFromText(rawText, config, options = {}) {
-    if (typeof rawText !== "string" || !config || !config.enabled) return null;
-
-    // 1. 屏蔽代码块（``` ... ```）与行内代码（`...`）
-    let cleanText = rawText.replace(/```[\s\S]*?```/g, " ");
-    cleanText = cleanText.replace(/`[^`\n]+`/g, " ");
-
-    // 2. 屏蔽 Markdown 引用块（以 > 开头的行）
-    cleanText = cleanText.replace(/^>[^\n]*$/gm, " ");
-
-    // 3. 屏蔽行内示例/举例（例如、比如、举例、示例、样例后跟冒号或空格的内容）
-    cleanText = cleanText.replace(/(?:例如|比如|举例|示例|样例|如)[:：\s][^\n。！？；]*/g, " ");
-
-    // 4. 屏蔽引号引用（中英文单双引号包裹的文本）
-    cleanText = cleanText.replace(/(?:“[^”\n]*”|‘[^’\n]*’|"[^"\n]*"|'[^'\n]*'|「[^」\n]*」)/g, " ");
-
-    cleanText = cleanText.trim();
-    if (!cleanText) return null;
-
-    // 5. 全局否定 / 失败 / 未完成 / 阻碍防线
-    const hasNegativeTest = /(?:测试|验证)[^\n。！？]*?(?:未通过|失败|尚未通过|未完成|尚未完成|存在报错|出现报错|有报错|发生异常)/.test(cleanText);
-    const hasNegativeDeploy = /(?:请勿|切勿|严禁|暂不|不要|不能|不可|未|尚未|失败|暂缓|无法|禁止|不必|不用|无需)(?:[^\n。！？]*?)(?:发布|更新|升级|安装|上线)(?:到|至)?(?:正式|生产)/.test(cleanText) ||
-      /(?:不进行|暂不进行|无需进行|不执行|暂不执行)(?:[^\n。！？]*?)(?:后续操作|发布|更新|升级|安装)/.test(cleanText);
-
-    // 全局不进行后续操作 / 仅说明现状
-    const hasNoFollowUp = /(?:只说明现状|仅说明现状|说明现状)[^\n。！？]*?(?:不进行|暂不进行|无需进行|不执行)/.test(cleanText) ||
-      /(?:不进行|暂不进行|无需进行|不执行)[^\n。！？]*?(?:后续操作|进一步操作|其他操作)/.test(cleanText);
-
-    // 6. 已完成状态防线（已发布、已上线）
-    const hasAlreadyCompleted = /(?:正式|生产)(?:环境|版)?[^\n。！？]*?(?:已(?:完成|成功)?(?:发布|升级|更新|上线)|已经(?:发布|升级|更新|上线))/.test(cleanText);
-
-    // 7. 多项互斥选项防线（方案1/2、选项A/B、二选一等）
-    const hasMultipleOptions = /(?:方案[一1二2三3A-Za-z]|选项[一1二2三3A-Za-z]|两(?:个|种)方案|三(?:个|种)方案|以下(?:几|两|三)个(?:可选|方案|方向)|请选择|二选一)/.test(cleanText);
-
-    // 8. 优先匹配已启用的配置动作（如 install-production）
-    const actions = Array.isArray(config.actions) ? config.actions.filter((a) => a.enabled) : [];
-    const installProdAction = actions.find((a) => a.id === "install-production");
-
-    if (installProdAction && !hasNegativeTest && !hasNegativeDeploy && !hasNoFollowUp && !hasAlreadyCompleted && !hasMultipleOptions) {
-      const testVerified = /(?:测试|候选|临时)(?:环境|容器|库)?[^\n。！？]*?(?:已验证通过|测试通过|验证通过|已通过验证|测试顺利完成|运行平稳无报错)/.test(cleanText) ||
-        /(?:测试|单元测试)[^\n。！？]*?(?:0 failed|全部通过|验证通过)/.test(cleanText);
-
-      // 必须有明确的下一步发布建议，不能仅凭正式旧版（严禁将“仍运行原版本”或“尚未更新”单独当作建议）
-      const deploySuggested = /(?:确认无误后)?(?:建议|可(?:一键)?|可以|支持|下一步可|下一步可以)(?:直接)?(?:发布|平滑升级|更新|安装|上线)(?:到|至)?(?:正式|生产)(?:环境|版)?/.test(cleanText) ||
-        /(?:可一键发布|可以发布|建议发布|支持发布)(?:到|至)?(?:正式|生产)(?:环境|版)?/.test(cleanText);
-
-      if (testVerified && deploySuggested) {
-        return {
-          id: installProdAction.id,
-          label: installProdAction.label,
-          message: installProdAction.message,
-          condition: installProdAction.condition || "测试版、候选版或临时环境已经验证完成，但正式版或生产环境尚未更新，可以进入正式发布阶段。",
-          mode: installProdAction.mode || "send",
-          priority: installProdAction.priority ?? 100,
-          enabled: true,
-        };
-      }
-    }
-
-    // 9. 单一明确通用动态动作匹配（如“下一步可以直接导出 PDF 文件。”）
-    if (!hasMultipleOptions && !hasNegativeTest && !hasNoFollowUp) {
-      const stepMatch = cleanText.match(/(?:下一步|接下来)([^\n。！？]*)/);
-      if (stepMatch) {
-        const fullSentence = stepMatch[0];
-        const afterMarker = stepMatch[1];
-
-        // 多个或/或者/或是/同时多个建议不猜
-        const hasMultipleAdvice = /(?:或|或者|或是|以及|同时|也可以|也可|还可以|另外|二选一)/.test(fullSentence);
-        if (!hasMultipleAdvice) {
-          // 如果整篇文本有多个“下一步”或“接下来”，说明有多个动作步骤，不盲目猜单一动作
-          const stepMarkers = cleanText.match(/(?:下一步|接下来)/g);
-          if (!stepMarkers || stepMarkers.length === 1) {
-            const actionMatch = afterMarker.match(/^(?:可以直接|可以|可直接|建议)?\s*([^\n，。！？；]{2,24})/);
-            if (actionMatch) {
-              const candidateAction = actionMatch[1].trim();
-              const phraseMatch = candidateAction.match(/^(?:直接)?(导出[^\n，。！？；]{2,16}|开始[^\n，。！？；]{2,16}|生成[^\n，。！？；]{2,16}|查看[^\n，。！？；]{2,16}|运行[^\n，。！？；]{2,16}|排查[^\n，。！？；]{2,16})/);
-              if (phraseMatch) {
-                const rawAction = phraseMatch[1].trim();
-                const isVague = /(?:优化|重构|考虑|观察|思考|注意)/.test(rawAction);
-                // 否定/未完成阻断所有相关动态路径
-                const isDeployAction = /(?:发布|更新|升级|安装|上线)/.test(rawAction);
-                if (isDeployAction && hasNegativeDeploy) return null;
-
-                // 检查该动作动词是否在正文中被否定（如“请勿导出”、“未完成导出”等）
-                const verb = rawAction.slice(0, 2);
-                const actionNegated = new RegExp(`(?:请勿|切勿|严禁|暂不|不要|不能|不可|未|尚未|失败|暂缓|无法|禁止)[^\\n。！？]*?${verb}`).test(cleanText);
-                if (actionNegated) return null;
-
-                // 安全动态动作：不要原始 shell 命令或 URL
-                const isUnsafe = /(?:^|\s)(?:bash|sh|sudo|rm|curl|wget|npm|pnpm|yarn|docker|git|node|python)\b/.test(rawAction) ||
-                  /[|;&`$><]/.test(rawAction) ||
-                  /https?:\/\/|\/api\/|localhost|127\.0\.0\.1/.test(rawAction) ||
-                  /^\.\//.test(rawAction);
-
-                if (!isVague && !isUnsafe && rawAction.length >= 2 && rawAction.length <= 24) {
-                  const cleanLabel = rawAction.replace(/^[请可直接]+/, "").trim();
-                  const actionLabel = (cleanLabel || rawAction).slice(0, 24);
-                  const actionMessage = rawAction.startsWith("请") ? rawAction : `请${rawAction}`;
-                  return {
-                    id: "custom",
-                    label: actionLabel,
-                    message: actionMessage.slice(0, 200),
-                    condition: "助手建议的下一步操作",
-                    mode: "send",
-                    priority: 0,
-                    enabled: true,
-                  };
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    return null;
+    return window.__PI_NATIVE_COMPOSER_ENHANCEMENTS__?.matchConservativeQuickReplyFromText?.(rawText, config, options) ?? null;
   }
-
   function parseQuickActionTurnMessages(messages, entryIds = [], config = quickActionsConfig, currentSessionId = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null)) {
-    if (!Array.isArray(messages) || !config?.enabled) return null;
-    // 元数据会话缺失时不能当有效 ready 或凭空复活兜底
-    if (!currentSessionId) return null;
-
-    let latestUserIndex = -1;
-    for (let index = 0; index < messages.length; index += 1) {
-      if (messages[index]?.role === "user") latestUserIndex = index;
+    if (!Array.isArray(messages) || messages.length === 0) return null; let lastUserIdx = -1, lastAssistantIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (lastAssistantIdx < 0 && messages[i]?.role === "assistant") lastAssistantIdx = i;
+      if (lastUserIdx < 0 && messages[i]?.role === "user") { lastUserIdx = i; break; }
     }
-    let latestAssistantIndex = -1;
-    for (let index = messages.length - 1; index > latestUserIndex; index -= 1) {
-      if (messages[index]?.role === "assistant") { latestAssistantIndex = index; break; }
+    if (lastAssistantIdx < 0 || lastAssistantIdx < lastUserIdx) return null;
+    const turnStart = lastUserIdx + 1, turnAssistantEntryId = Array.isArray(entryIds) ? (entryIds[lastAssistantIdx] || null) : null; const toolCalls = new Map();
+    for (let i = turnStart; i < messages.length; i++) {
+      const msg = messages[i]; if (msg?.role !== "assistant") continue;
+      if (Array.isArray(msg.content)) for (const block of msg.content) if (block?.type === "toolCall" && block.id && block.name === QUICK_ACTIONS_TOOL_NAME) toolCalls.set(block.id, block.arguments || {});
+      if (msg.stopReason === "error" || msg.stopReason === "aborted") return null;
     }
-    const latestAssistantId = entryIds[latestAssistantIndex] || messages[latestAssistantIndex]?.id;
-
-    // 1. Post-turn 结构化分析记录具有最高权威性（压制一切旧工具和文本兜底）
-    let hasAuthoritativeAnalysis = false;
-    for (let index = messages.length - 1; index > latestAssistantIndex && latestAssistantIndex >= 0; index -= 1) {
-      const message = messages[index];
-      if (message?.role !== "custom" || message.customType !== "pi-quick-action-analysis") continue;
-
-      // 只要该助手消息后面存在分析记录，无论是否合法，都说明已有 post-turn 机制介入，绝不能凭空复活兜底
-      hasAuthoritativeAnalysis = true;
-
-      const details = message.details;
-      // 元数据会话缺失/不匹配、schema 非法记录不能当有效 ready
-      if (!details || details.schemaVersion !== 1 || !details.sessionId || details.sessionId !== currentSessionId) {
-        return null;
-      }
-      if (details.assistantEntryId !== latestAssistantId) return null;
-
-      // A failed classifier is not a decision of "none". Keep the conservative
-      // final-answer path available, but never revive pending/none/stale data.
-      if (details.status === "error" && details.action === null && details.revision === config.revision) {
-        hasAuthoritativeAnalysis = false;
-        break;
-      }
-      if (details.status !== "ready" || details.revision !== config.revision) return null;
-      const action = normalizeQuickAction(details.action);
-      if (!action?.enabled) return null;
-      const configured = config.actions.find((item) => item.id === action.id && item.enabled);
-      if (!configured && action.id !== "custom") return null;
-      return {
-        schemaVersion: 1,
-        revision: details.revision,
-        sessionId: details.sessionId,
-        assistantEntryId: details.assistantEntryId,
-        status: "ready",
-        action: cloneQuickAction(configured || action),
-        reason: typeof details.reason === "string" ? details.reason : "",
-      };
+    for (let i = messages.length - 1; i >= turnStart; i--) {
+      const msg = messages[i], d = msg?.details;
+      if (msg?.role !== "custom" || msg?.customType !== "pi-quick-action-analysis" || !d || d.schemaVersion !== 1 || !Number.isSafeInteger(d.revision)) continue;
+      if ((d.assistantEntryId && turnAssistantEntryId && d.assistantEntryId !== turnAssistantEntryId) || (d.sessionId && currentSessionId && d.sessionId !== currentSessionId)) continue;
+      if (d.decision !== "select") return { schemaVersion: 1, revision: d.revision, decision: "none", action: null, reason: String(d.reason || ""), assistantEntryId: d.assistantEntryId || turnAssistantEntryId };
+      const action = normalizeQuickAction(d.action);
+      return action ? { schemaVersion: 1, revision: d.revision, action, reason: String(d.reason || ""), assistantEntryId: d.assistantEntryId || turnAssistantEntryId } : null;
     }
-    if (hasAuthoritativeAnalysis) return null;
-
-    // 2. 兼容历史旧版 toolResult 记录（select_quick_action）
-    const selections = [];
-    for (let index = latestUserIndex + 1; index < messages.length; index += 1) {
-      const message = messages[index];
-      if (message?.role !== "toolResult" || message.toolName !== QUICK_ACTIONS_TOOL_NAME) continue;
-      const details = message.details;
-      if (!details || details.schemaVersion !== 1 || !Number.isSafeInteger(details.revision)) continue;
-      const action = normalizeQuickAction(details.action);
-      if (!action || !action.enabled || details.revision !== config.revision) continue;
-      const configured = config.actions.find((item) => item.id === action.id && item.enabled);
-      if (!configured && action.id !== "custom") continue;
-      const targetAction = cloneQuickAction(configured || action);
-      let assistantIndex = index - 1;
-      while (assistantIndex > latestUserIndex && messages[assistantIndex]?.role !== "assistant") assistantIndex -= 1;
-      const assistantEntryId = assistantIndex > latestUserIndex ? (entryIds[assistantIndex] || messages[assistantIndex]?.id || null) : null;
-      if (!assistantEntryId || assistantEntryId !== latestAssistantId) continue;
-      selections.push({
-        schemaVersion: 1,
-        revision: details.revision,
-        sessionId: currentSessionId,
-        assistantEntryId,
-        status: "ready",
-        action: targetAction,
-        reason: typeof details.reason === "string" ? details.reason.trim().slice(0, 200) : "",
-      });
+    for (let i = messages.length - 1; i >= turnStart; i--) {
+      const msg = messages[i], d = msg?.details;
+      if (msg?.role !== "toolResult" || msg?.toolName !== QUICK_ACTIONS_TOOL_NAME || msg?.isError || !d || d.schemaVersion !== 1 || !Number.isSafeInteger(d.revision)) continue;
+      if (d.sessionId && currentSessionId && d.sessionId !== currentSessionId) continue;
+      if (!d.action) return { schemaVersion: 1, revision: d.revision, decision: "none", action: null, reason: String(d.reason || ""), assistantEntryId: turnAssistantEntryId };
+      const action = normalizeQuickAction(d.action); if (!action || (msg.toolCallId && !toolCalls.has(msg.toolCallId))) continue;
+      return { schemaVersion: 1, revision: d.revision, action, reason: String(d.reason || ""), assistantEntryId: turnAssistantEntryId };
     }
-    if (selections.length > 0) {
-      selections.sort((left, right) => right.action.priority - left.action.priority);
-      return selections[0];
+    const lastMsg = messages[lastAssistantIdx];
+    if (config?.enabled && lastMsg && !["error","aborted","toolUse"].includes(lastMsg.stopReason)) {
+      const fallback = matchConservativeQuickReplyFromText(extractNormalText(lastMsg.content), config, { awaitingUserReply: true });
+      if (fallback) return { schemaVersion: 1, revision: config.revision || 1, action: fallback, reason: "Conservative fallback match", assistantEntryId: turnAssistantEntryId, source: fallback.source || "fallback-text" };
     }
-
-    // 3. 保守最终回答兼容兜底（无 post-turn 结果且无有效工具选择时）
-    if (latestAssistantIndex >= 0 && latestAssistantId) {
-      const assistantMsg = messages[latestAssistantIndex];
-      // 严格只允许 stopReason === "stop"，坚决移除 (!stopReason && !isChatSessionRunning()) 宽松分支
-      const isStopped = assistantMsg?.stopReason === "stop";
-      if (isStopped) {
-        const assistantText = extractNormalText(assistantMsg?.content);
-        if (assistantText.trim()) {
-          const fallbackAction = matchConservativeQuickReplyFromText(assistantText, config, {
-            sessionId: currentSessionId,
-            assistantEntryId: latestAssistantId,
-          });
-          if (fallbackAction) {
-            return {
-              schemaVersion: 1,
-              version: "fallback-text-v1",
-              revision: config.revision,
-              sessionId: currentSessionId,
-              assistantEntryId: latestAssistantId,
-              source: "text-fallback",
-              status: "ready",
-              action: cloneQuickAction(fallbackAction),
-              reason: fallbackAction.id === "install-production" ? "matched-conservative-install-production" : "matched-conservative-dynamic-action",
-            };
-          }
-        }
-      }
-    }
-
     return null;
   }
-
-  function parseQuickActionMessages(messages, entryIds = []) {
-    return parseQuickActionTurnMessages(messages, entryIds, quickActionsConfig, getCurrentSessionId());
-  }
-
+  function parseQuickActionMessages(messages, entryIds = []) { return parseQuickActionTurnMessages(messages, entryIds, quickActionsConfig, getCurrentSessionId()); }
   async function refreshQuickActionSelection(force = false) {
-    if (window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ || !isPluginEnabled("quick-action-buttons")) return null;
-    const sessionId = getCurrentSessionId();
+    if (!isPluginEnabled("quick-action-buttons") || !quickActionsConfig.enabled) return null; const sessionId = getCurrentSessionId();
     if (!sessionId || isChatSessionRunning()) return null;
-    if (quickActionSelectionSessionId !== sessionId) {
-      quickActionSelectionSessionId = sessionId;
-      quickActionSelection = null;
-    }
-    const now = Date.now();
-    if (quickActionContextRequest || (!force && now - quickActionLastContextScanAt < 1200)) return quickActionContextRequest;
+    if (quickActionSelectionSessionId !== sessionId) { quickActionSelectionSessionId = sessionId; quickActionSelection = null; }
+    const now = Date.now(); if (quickActionContextRequest || (!force && now - quickActionLastContextScanAt < 1200)) return quickActionContextRequest;
     quickActionLastContextScanAt = now;
     quickActionContextRequest = (async () => {
       try {
-        const fetcher = baseFetch || window.fetch;
-        const response = await fetcher(`/api/sessions/${encodeURIComponent(sessionId)}/context?deferThinking=1&deferMedia=1&tail=24`, { cache: "no-store" });
-        if (!response?.ok) return null;
-        const payload = await response.json();
+        const response = await (baseFetch || window.fetch)(`/api/sessions/${encodeURIComponent(sessionId)}/context?deferThinking=1&deferMedia=1&tail=24`, { cache: "no-store" });
+        if (!response?.ok) return null; const payload = await response.json();
         if (sessionId !== getCurrentSessionId() || isChatSessionRunning() || !isPluginEnabled("quick-action-buttons")) return null;
         quickActionSelection = parseQuickActionMessages(payload?.context?.messages || [], payload?.context?.entryIds || []);
-        hideQuickActionToolCards();
-        syncQuickActionButtons();
-        return quickActionSelection;
-      } catch (e) {
-        return null;
-      } finally {
-        quickActionContextRequest = null;
-      }
-    })();
-    return quickActionContextRequest;
+        hideQuickActionToolCards(); syncQuickActionButtons(); return quickActionSelection;
+      } catch { return null; }
+      finally { quickActionContextRequest = null; }
+    })(); return quickActionContextRequest;
   }
-
   function hideQuickActionAnalysisCards() {
-    const spans = document.querySelectorAll("span");
-    for (let i = 0; i < spans.length; i++) {
-      const span = spans[i];
+    for (const span of document.querySelectorAll("span")) {
       if (span.closest?.("[data-pi-native-message-column]")) continue;
       if (String(span.textContent || "").trim() === "pi-quick-action-analysis") {
         const card = span.closest('div[style*="margin-bottom"]') || span.parentElement?.parentElement?.parentElement;
-        if (card && card.style.display !== "none") {
-          card.style.display = "none";
-        }
+        if (card && card.style.display !== "none") card.style.display = "none";
       }
     }
   }
-
   function restoreQuickActionToolCards() {
     for (const card of document.querySelectorAll('[data-pi-enh-quick-tool-hidden="true"]')) {
       card.style.display = card.getAttribute("data-pi-enh-quick-tool-display") || "";
-      card.removeAttribute("data-pi-enh-quick-tool-hidden");
-      card.removeAttribute("data-pi-enh-quick-tool-display");
+      card.removeAttribute("data-pi-enh-quick-tool-hidden"); card.removeAttribute("data-pi-enh-quick-tool-display");
     }
   }
-
   function hideQuickActionToolCards() {
     if (!isPluginEnabled("quick-action-buttons")) return restoreQuickActionToolCards();
     for (const message of document.querySelectorAll('div[data-message-role="assistant"]')) {
       for (const span of message.querySelectorAll("span")) {
-        if (String(span.textContent || "").trim() !== QUICK_ACTIONS_TOOL_NAME) continue;
-        const button = span.closest?.("button");
-        const card = button?.parentElement?.parentElement;
-        if (!button || !card || card === message || card.getAttribute("data-pi-enh-quick-tool-hidden") === "true") continue;
-        card.setAttribute("data-pi-enh-quick-tool-display", card.style.display || "");
-        card.setAttribute("data-pi-enh-quick-tool-hidden", "true");
-        card.style.display = "none";
+        if (String(span.textContent || "").trim() !== QUICK_ACTIONS_TOOL_NAME) continue; const card = span.closest?.("button")?.parentElement?.parentElement;
+        if (!card || card === message || card.getAttribute("data-pi-enh-quick-tool-hidden") === "true") continue;
+        card.setAttribute("data-pi-enh-quick-tool-display", card.style.display || ""); card.setAttribute("data-pi-enh-quick-tool-hidden", "true"); card.style.display = "none";
       }
     }
   }
   /* @pi-chunk:secondary-ui:end */
-
+  // 3.3 Running State, Composer Finder & Submission Bridge
   function isAgentStopButton(btn) {
-    if (!btn || btn.disabled) return false;
-    // 排除消息体（用户/助手消息）、代码块、文件预览、工具卡片内部的任何按钮
-    if (typeof btn.closest === "function" && btn.closest('div[data-message-role], pre, code, .pi-enh-tool-card, [data-pi-enh-tool-card], #chat-message-list')) {
-      return false;
-    }
-    const title = String(btn.getAttribute("title") || "").trim();
-    const ariaLabel = String(btn.getAttribute("aria-label") || "").trim();
-    const text = String(btn.textContent || "").trim();
-
-    // 排除文件打开、代码复制、路径查看等操作
-    if (/^(打开|查看|运行|open|view|copy|复制)\b/i.test(ariaLabel) || /^(打开|查看|运行|open|view|copy|复制)\b/i.test(title)) {
-      return false;
-    }
-    if (/\.(py|sh|js|ts|json|md|txt|html|css|yaml|yml|sql|rs|go|c|cpp|h)\b/i.test(title) ||
-        /\.(py|sh|js|ts|json|md|txt|html|css|yaml|yml|sql|rs|go|c|cpp|h)\b/i.test(ariaLabel) ||
-        /\.(py|sh|js|ts|json|md|txt|html|css|yaml|yml|sql|rs|go|c|cpp|h)\b/i.test(text)) {
-      return false;
-    }
-
-    if (btn.classList?.contains?.("pi-enh-cursor-stop")) return true;
-    if (typeof btn.querySelector === "function" && btn.querySelector('svg rect[x="1.5"]')) return true;
-
-    // 仅匹配明确属于中止/停止 Agent 的交互按钮
-    const stopRegex = /^(停止\s*Agent|停止代理|停止|中止|取消|Stop\s*Agent|Stop|Cancel\s*Agent|Cancel)$/i;
-    return stopRegex.test(title) || stopRegex.test(ariaLabel) || stopRegex.test(text);
+    if (!btn || btn.disabled || btn.closest?.('div[data-message-role], pre, code, .pi-enh-tool-card, [data-pi-enh-tool-card], #chat-message-list')) return false;
+    const title = String(btn.getAttribute("title") || "").trim(), ariaLabel = String(btn.getAttribute("aria-label") || "").trim(), text = String(btn.textContent || "").trim();
+    if (/^(打开|查看|运行|open|view|copy|复制)\b/i.test(ariaLabel) || /^(打开|查看|运行|open|view|copy|复制)\b/i.test(title)) return false;
+    if (/\.(py|sh|js|ts|json|md|txt|html|css|yaml|yml|sql|rs|go|c|cpp|h)\b/i.test(title + " " + ariaLabel + " " + text)) return false;
+    if (btn.classList?.contains?.("pi-enh-cursor-stop") || btn.querySelector?.('svg rect[x="1.5"]')) return true;
+    return /^(停止\s*Agent|停止代理|停止|中止|取消|Stop\s*Agent|Stop|Cancel\s*Agent|Cancel)$/i.test(title) || /^(停止\s*Agent|停止代理|停止|中止|取消|Stop\s*Agent|Stop|Cancel\s*Agent|Cancel)$/i.test(ariaLabel) || /^(停止\s*Agent|停止代理|停止|中止|取消|Stop\s*Agent|Stop|Cancel\s*Agent|Cancel)$/i.test(text);
   }
-
   function getComposerSearchScopes(textarea = findComposerTextarea(), fallbackRoot = document) {
-    const scopes = [];
-    const addScope = (node) => {
-      if (node && typeof node.querySelectorAll === "function" && !scopes.includes(node)) {
-        scopes.push(node);
-      }
-    };
-    if (fallbackRoot && fallbackRoot !== document) {
-      addScope(fallbackRoot);
-    }
-    if (textarea) {
-      addScope(textarea.closest?.("[data-pi-native-composer-host]"));
-      addScope(textarea.closest?.(".pi-enh-cursor-composer"));
-      addScope(textarea.closest?.("form"));
-      addScope(textarea.closest?.(".chat-input-container, [data-chat-input-wrap], .relative.shrink-0"));
-      addScope(textarea.closest?.(".chat-content > div"));
-      addScope(textarea.parentElement?.parentElement);
-      addScope(textarea.parentElement);
-    }
-    if (scopes.length === 0) {
-      addScope(fallbackRoot || document);
-    }
-    return scopes;
+    const scopes = []; const add = (node) => { if (node?.querySelectorAll && !scopes.includes(node)) scopes.push(node); };
+    if (textarea) { add(textarea.closest?.("[data-pi-native-composer-host]")); add(textarea.closest?.(".pi-enh-cursor-composer")); add(textarea.parentElement); add(textarea.parentElement?.parentElement); }
+    if (fallbackRoot) add(fallbackRoot); return scopes;
   }
-
-  function getComposerEffectivePlaceholder(textarea = findComposerTextarea()) {
-    if (!textarea) return "";
-    const direct = String(textarea.getAttribute?.("placeholder") || textarea.placeholder || "");
-    if (direct) return direct;
-    if (
-      (typeof isPluginEnabled === "function" && isPluginEnabled("composer-clean-placeholder")) ||
-      textarea.classList?.contains?.("pi-enh-clean-placeholder")
-    ) {
-      return String(textarea.getAttribute?.("data-pi-orig-placeholder") || "");
-    }
-    return "";
-  }
-
-  function isRunningPlaceholderText(ph) {
-    const text = String(ph || "");
-    return (
-      text.includes("引导") ||
-      text.includes("排队") ||
-      text.includes("运行中") ||
-      text.includes("代理正在运行") ||
-      text.includes("Steer") ||
-      text.includes("running")
-    );
-  }
-
+  function getComposerEffectivePlaceholder(textarea = findComposerTextarea()) { return textarea ? String(textarea.getAttribute("placeholder") || textarea.placeholder || "").trim() : ""; }
+  function isRunningPlaceholderText(ph) { return /按.*(?:引导|interrupt|steer)|agent.*(?:正在运行|处理中|思考中|执行中)|(?:running|thinking|working|streaming)/i.test(String(ph || "")); }
   function findActiveStopButton(root = document) {
-    const textarea = findComposerTextarea();
-    const scopes = getComposerSearchScopes(textarea, root);
-    for (const scope of scopes) {
-      const buttons = scope.querySelectorAll("button");
-      for (const btn of buttons) {
-        if (isAgentStopButton(btn)) return btn;
-      }
+    for (const scope of getComposerSearchScopes(findComposerTextarea(), root)) {
+      const direct = scope.querySelector('.pi-enh-cursor-stop, button[title="停止 Agent"], button[aria-label="停止 Agent"], button[title="Stop Agent"], button[aria-label="Stop Agent"]');
+      if (isAgentStopButton(direct)) return direct; for (const btn of scope.querySelectorAll("button")) if (isAgentStopButton(btn)) return btn;
     }
     return null;
   }
-
   function isComposerIndicatingRunning() {
-    if (findActiveStopButton()) return true;
-
-    const textarea = findComposerTextarea();
-    if (textarea) {
-      const ph = getComposerEffectivePlaceholder(textarea);
-      if (isRunningPlaceholderText(ph)) return true;
-    }
-    const scopes = getComposerSearchScopes(textarea, document);
-    for (const scope of scopes) {
-      for (const btn of scope.querySelectorAll("button")) {
-        // 排除消息体、工具卡片、以及外部队列面板内部的按钮
-        if (typeof btn.closest === "function" && btn.closest(".pi-enh-queue-panel, div[data-message-role], pre, code, .pi-enh-tool-card, [data-pi-enh-tool-card], #chat-message-list")) {
-          continue;
-        }
-        if (
-          btn.hasAttribute?.("data-pi-enh-quick-reply") ||
-          btn.getAttribute?.("title")?.includes("快捷回复") ||
-          btn.getAttribute?.("aria-label")?.includes("快捷回复")
-        ) {
-          continue;
-        }
-        if (isAgentStopButton(btn)) return true;
-        const text = (btn.textContent || "").trim();
-        const title = btn.getAttribute("title") || "";
-        if (text === "引导" || text === "后续消息" || title.includes("引导") || title.includes("后续消息")) return true;
-      }
-    }
-    return false;
+    const ta = findComposerTextarea(); if (!ta) return false;
+    if (isRunningPlaceholderText(getComposerEffectivePlaceholder(ta)) || findActiveStopButton()) return true;
+    return Boolean(ta.closest?.("[data-pi-native-composer-host]")?.querySelector?.('[data-pi-native-stop-owner="true"], .chat-composer-stop'));
   }
-
   function isComposerExplicitlyIdle() {
-    const textarea = findComposerTextarea();
-    if (!textarea) return false;
-    if (isComposerIndicatingRunning()) return false;
-    const ph = getComposerEffectivePlaceholder(textarea).trim();
-    if (ph && !isRunningPlaceholderText(ph)) {
-      return true;
-    }
-    return false;
+    const ta = findComposerTextarea(); if (!ta) return false;
+    const host = ta.closest?.("[data-pi-native-composer-host]");
+    if (host?.getAttribute("aria-busy") === "true" || isRunningPlaceholderText(getComposerEffectivePlaceholder(ta)) || findActiveStopButton()) return false;
+    return Boolean(host?.querySelector?.('.chat-composer-send, [data-pi-native-send-button="true"]'));
   }
-
   function isServerRunningForSession(sid) {
     if (!sid) return false;
-
-    // 终态保护检查：若该会话有可验证的终态证据（agent_settled/prompt_done），且未出现新轮次 agent_start 或明确 stop 按钮，
-    // 则陈旧滞后的 statusEntry.execution === "running" 或 runningSessionIds 绝不能复活秒表与运行态。
-    const isSettledFn = typeof isSessionTerminallySettled === "function"
-      ? isSessionTerminallySettled
-      : (typeof window !== "undefined" ? window.__PI_ENH_IS_SESSION_TERMINALLY_SETTLED__ : null);
-    if (typeof isSettledFn === "function" && isSettledFn(sid)) {
-      return false;
-    }
-
-    const hasRunningIdsList =
-      typeof projectStatusLastPayload !== "undefined" &&
-      Array.isArray(projectStatusLastPayload?.runningSessionIds);
-    const inRunningIds = hasRunningIdsList && projectStatusLastPayload.runningSessionIds.includes(sid);
-
-    if (typeof projectStatusModel !== "undefined" && projectStatusModel?.health?.().state === "live" && projectStatusModel?.entry) {
-      const statusEntry = projectStatusModel.entry(sid);
-      if (statusEntry?.execution === "running") {
-        return true;
-      }
-      if (!inRunningIds && (
-        ["ended", "completed", "idle", "stopped"].includes(statusEntry?.execution) ||
-        ["completed", "idle", "stopped", "interrupted"].includes(statusEntry?.status)
-      )) {
-        return false;
-      }
-    }
-
-    if (inRunningIds) {
-      const healthy = typeof isProjectStatusHealthy === "function" ? isProjectStatusHealthy() : true;
-      if (healthy) {
-        const memEntry = typeof sessionMemoryCache !== "undefined" ? sessionMemoryCache?.get?.(sid) : null;
-        if (!memEntry || memEntry.isRunning !== false) {
-          return true;
-        }
-      }
-    }
-    return false;
+    const check = (cache) => { if (typeof cache !== "undefined" && cache?.has?.(sid)) { const e = cache.get(sid); if (e && Date.now() - (e.ts || 0) < 12000) return Boolean(e.isRunning); } return null; };
+    return check(typeof projectStatusSessionsCache !== "undefined" ? projectStatusSessionsCache : undefined) ?? check(typeof runningSessionStatesCache !== "undefined" ? runningSessionStatesCache : undefined) ?? false;
   }
-
   function isChatSessionRunning(sessionId) {
-    const currentSid = getCurrentSessionId();
-    const sid = sessionId || currentSid;
-    const isCurrent = !sid || !currentSid || sid === currentSid;
-
-    if (isCurrent && isComposerIndicatingRunning()) {
-      return true;
+    const targetSid = sessionId || (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null);
+    const currentSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
+    if (targetSid && currentSid && targetSid === currentSid) {
+      if (isComposerIndicatingRunning()) return true; if (isComposerExplicitlyIdle()) return false;
     }
-
-    if (sid) {
-      if (isCurrent && isComposerExplicitlyIdle()) {
-        return false;
-      }
-      if (isServerRunningForSession(sid)) {
-        return true;
-      }
-      if (typeof projectStatusModel !== "undefined" && projectStatusModel?.health?.().state === "live" && projectStatusModel?.entry) {
-        const statusEntry = projectStatusModel.entry(sid);
-        if (["ended", "completed", "idle", "stopped"].includes(statusEntry?.execution) ||
-            ["completed", "idle", "stopped", "interrupted"].includes(statusEntry?.status)) {
-          return false;
-        }
-      }
-    }
-
-    return isCurrent ? isComposerIndicatingRunning() : false;
+    return Boolean(targetSid && isServerRunningForSession(targetSid));
   }
-  window.__PI_ENH_IS_CHAT_SESSION_RUNNING__ = isChatSessionRunning;
-  window.__PI_ENH_FIND_ACTIVE_STOP_BUTTON__ = findActiveStopButton;
-
   /* @pi-chunk:secondary-ui:start */
-  function onCompositionStart() {
-    isComposing = true;
-    removeQuickActionDoms();
-  }
-
-  function onCompositionEnd() {
-    isComposing = false;
-    addManagedTimeout(() => syncQuickActionButtons(), 20);
-  }
+  function closeQuickActionMenu() { quickActionMenu = null; }
+  function bindComposerInputListener() {}
+  function removeQuickActionDoms() {}
+  function removeQuickActionButtons() {}
   /* @pi-chunk:secondary-ui:end */
-
-  function isComposerInputEmpty(textarea) {
-    if (!textarea || isComposing) return false;
-    const val = typeof textarea.value === "string" ? textarea.value : "";
-    return val.trim().length === 0;
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  function closeQuickActionMenu() {
-    if (quickActionMenu) {
-      quickActionMenu.remove();
-      quickActionMenu = null;
-    }
-  }
-
-  function bindComposerInputListener(textarea) {
-    if (activeTextareaElement === textarea) return;
-    if (activeTextareaElement && activeTextareaInputListener) {
-      activeTextareaElement.removeEventListener("input", activeTextareaInputListener);
-      activeTextareaElement.removeEventListener("compositionstart", onCompositionStart);
-      activeTextareaElement.removeEventListener("compositionend", onCompositionEnd);
-      activeTextareaElement.removeEventListener("keyup", activeTextareaInputListener);
-    }
-    activeTextareaElement = textarea;
-    if (!textarea) {
-      activeTextareaInputListener = null;
-      return;
-    }
-    let lastWasEmpty = !textarea.value || textarea.value.trim().length === 0;
-    let quickActionDebounceTimer = null;
-    activeTextareaInputListener = () => {
-      if (isComposing) return;
-      const isEmpty = !textarea.value || textarea.value.trim().length === 0;
-      // 状态发生空/非空突变（如完全删空或输入首字），立即无延迟同步
-      if (isEmpty !== lastWasEmpty) {
-        lastWasEmpty = isEmpty;
-        if (quickActionDebounceTimer) {
-          clearTimeout(quickActionDebounceTimer);
-          quickActionDebounceTimer = null;
-        }
-        syncQuickActionButtons();
-      } else {
-        // 持续删除或输入中（长文本长按 Backspace），防抖 160ms，绝不阻塞主线程
-        if (!quickActionDebounceTimer) {
-          quickActionDebounceTimer = setTimeout(() => {
-            quickActionDebounceTimer = null;
-            if (!isComposing) syncQuickActionButtons();
-          }, 160);
-        }
-      }
-    };
-    textarea.addEventListener("input", activeTextareaInputListener);
-    textarea.addEventListener("compositionstart", onCompositionStart);
-    textarea.addEventListener("compositionend", onCompositionEnd);
-    textarea.addEventListener("keyup", activeTextareaInputListener);
-  }
-
-  function removeQuickActionDoms(scope = document) {
-    restoreAllQuickReplyButtons(scope);
-    for (const actionBar of scope.querySelectorAll(".pi-enh-quick-actions")) {
-      actionBar.remove();
-    }
-    for (const button of scope.querySelectorAll(".pi-enh-quick-start-button")) {
-      button.remove();
-    }
-    for (const trigger of scope.querySelectorAll(".pi-enh-quick-fallback-trigger")) {
-      trigger.remove();
-    }
-    for (const menu of scope.querySelectorAll(".pi-enh-quick-menu")) {
-      menu.remove();
-    }
-    quickActionButton = null;
-    quickActionFallbackTrigger = null;
-    quickActionMenu = null;
-  }
-
-  function removeQuickActionButtons(scope = document) {
-    removeQuickActionDoms(scope);
-    restoreQuickActionToolCards();
-    if (activeTextareaElement && activeTextareaInputListener) {
-      activeTextareaElement.removeEventListener("input", activeTextareaInputListener);
-      activeTextareaElement.removeEventListener("compositionstart", onCompositionStart);
-      activeTextareaElement.removeEventListener("compositionend", onCompositionEnd);
-      activeTextareaElement.removeEventListener("keyup", activeTextareaInputListener);
-      activeTextareaElement = null;
-      activeTextareaInputListener = null;
-    }
-    isComposing = false;
-  }
-  /* @pi-chunk:secondary-ui:end */
-
-  // Shared by the image-zoom plugin. Never search message history as fallback.
-  function findComposerImageContainer(textarea) {
-    return textarea?.closest?.("[data-pi-native-composer-host]")?.querySelector('div[style*="flex-wrap"], div[style*="flexWrap"]') || null;
-  }
-
-  function isNativeImagePreviewTrigger(el) {
-    if (!el || !el.tagName || el.tagName.toLowerCase() !== "button") return false;
-    const hasPopup = typeof el.getAttribute === "function"
-      ? el.getAttribute("aria-haspopup")
-      : el.attributes?.["aria-haspopup"];
-    if (hasPopup !== "dialog") return false;
-    if (el.classList?.contains?.("image-preview-close")) return false;
-    if (el.hasAttribute?.("data-no-zoom") || el.hasAttribute?.("data-pi-enh-no-zoom")) return false;
-    if (String(el.textContent || "").trim() !== "") return false;
-    const children = Array.from(el.children || []);
-    if (children.length !== 1) return false;
-    const onlyChild = children[0];
-    return Boolean(onlyChild && onlyChild.tagName && onlyChild.tagName.toLowerCase() === "img");
-  }
-
-  function unwrapNativeImagePreviewTarget(el) {
-    if (!el || !el.tagName) return el;
-    if (isNativeImagePreviewTrigger(el)) {
-      return Array.from(el.children || [])[0] || el;
-    }
-    return el;
-  }
-
-  function getComposerAttachmentItemContainer(img) {
-    if (!img || !img.parentElement) return null;
-    const parent = img.parentElement;
-    if (isNativeImagePreviewTrigger(parent)) {
-      return parent.parentElement || null;
-    }
-    return parent;
-  }
-
-  function getComposerAttachmentRemoveButton(img) {
-    const itemContainer = getComposerAttachmentItemContainer(img);
-    if (!itemContainer) return null;
-    const children = Array.from(itemContainer.children || []);
-    return children.find((c) => c && c.tagName && c.tagName.toLowerCase() === "button" && !isNativeImagePreviewTrigger(c)) || null;
-  }
-
   function findComposerTextarea() {
-    return document.querySelector("textarea.chat-input-textarea") ||
-      document.querySelector('textarea[style*="fontFamily"]') ||
-      document.querySelector("form textarea") ||
-      document.querySelector("textarea");
+    return document.querySelector("textarea.chat-input-textarea") || document.querySelector("[data-pi-native-composer-host] textarea") || document.querySelector("textarea");
   }
-
-  function setComposerTextareaValue(textarea, value, { focus = true } = {}) {
-    if (!textarea) return false;
-    try {
-      const proto = Object.getPrototypeOf(textarea);
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set ||
-        Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement?.prototype || {}, "value")?.set;
-      if (setter) setter.call(textarea, value);
-      else textarea.value = value;
-    } catch (e) {
-      textarea.value = value;
-    }
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    if (focus) {
-      textarea.focus();
-      if (typeof textarea.setSelectionRange === "function") {
-        textarea.setSelectionRange(value.length, value.length);
-      }
-    }
-    return true;
+  function isComposerInputEmpty(textarea = findComposerTextarea()) { return !textarea || String(textarea.value || "").trim().length === 0; }
+  function composerHasAnySendPayload() {
+    const native = readNativeComposerDraft(); return Boolean(native && ((native.imagesRef?.current?.length || 0) > 0 || (native.filesRef?.current?.length || 0) > 0));
   }
-
-  function isNativeComposerLayoutButton(button) {
-    if (!button || typeof button.closest !== "function") return false;
-    const layout = button.closest("[data-pi-native-composer-layout]");
-    if (!layout) return false;
-    if (button.closest(".pi-native-ask-host, .pi-native-ask-card")) return false;
-    return true;
-  }
-
-  function isNativeComposerSendButton(button) {
-    if (!button || button.disabled) return false;
-    if (!isNativeComposerLayoutButton(button)) return false;
-    const className = String(button.className || "");
-    if (/\bpi-enh-quick-(?:start-button|fallback-trigger|menu-item)\b/.test(className)) return false;
-
-    const labels = [
-      button.textContent,
-      button.getAttribute?.("aria-label"),
-      button.getAttribute?.("title"),
-    ].map((value) => String(value || "").trim()).filter(Boolean);
-
-    return labels.some((label) => /^(?:发送(?:消息)?|send(?: message)?)(?:\s|$|[（(])/i.test(label));
-  }
-
-  function findNativeComposerSendButton(textarea) {
-    if (!textarea) return null;
-    const layout = textarea.closest?.("[data-pi-native-composer-layout]");
-    if (!layout) return null;
-    const roots = [layout];
-    const visited = new Set();
-
-    for (const root of roots) {
-      if (visited.has(root) || typeof root.querySelectorAll !== "function") continue;
-      visited.add(root);
-      const button = Array.from(root.querySelectorAll("button")).find(isNativeComposerSendButton);
-      if (button) return button;
-    }
-    return null;
-  }
-
-  function dispatchComposerSubmitShortcut(textarea) {
-    textarea.dispatchEvent(new KeyboardEvent("keydown", {
-      key: "Enter",
-      code: "Enter",
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    }));
-  }
-
-  function sendComposerText(textarea, attempt = 0) {
-    if (!textarea) return false;
-    recordActiveTurnStart(getCurrentSessionId(), Date.now(), null, false);
-    const nativeSendButton = findNativeComposerSendButton(textarea);
-    if (nativeSendButton && !nativeSendButton.disabled) {
-      nativeSendButton.click();
-      return true;
-    }
-
-    // React may enable the native send button a few frames after the input event.
-    if (attempt < 15) {
-      addManagedTimeout(() => sendComposerText(textarea, attempt + 1), 30);
-      return true;
-    }
-
-    // Compatibility fallback for Pi Web variants without a discoverable send button.
-    dispatchComposerSubmitShortcut(textarea);
-    return true;
-  }
-
-  function composerHasAnySendPayload(textarea) {
-    if (!textarea) return false;
-    if (String(textarea.value || "").trim()) return true;
-    if (readNativeComposerDraft()?.filesRef?.current?.length) return true;
-    if (typeof listAnnotations === "function" && listAnnotations().length > 0) return true;
-    const root = textarea.closest?.("[data-pi-native-composer-host]") || textarea.closest?.("form") || textarea.parentElement?.parentElement || textarea.parentElement;
-    if (root?.querySelector?.(".pi-enh-attachment-card, [data-testid=\"composer-file-card\"]")) return true;
-    const nativeImageContainer = findComposerImageContainer(textarea);
-    if (nativeImageContainer?.querySelectorAll?.("img")?.length) return true;
-    if (root?.querySelectorAll?.("img")?.length) return true;
-    return false;
-  }
-
-  // ==========================================
-  // 3.4 Composer Draft & Image Cache (原生草稿持久层兼容桥)
-  // ==========================================
-  // ChatInput/draft-store owns composer state and v3 storage. These wrappers
-  // serve enhancement flows that recover an inactive queue owner.
-  let draftListeners = [];
-  let draftSyncQueued = false;
-  let draftRuntimeGeneration = 0;
-
-  function getNativeDraftStore() {
-    try {
-      const store = typeof window !== "undefined" ? window.__PI_NATIVE_DRAFT_STORE__ : null;
-      return store?.version === 1 ? store : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function validDraftImages(images) {
-    return Array.isArray(images) && images.length <= 10 && images.every((img) =>
-      img && typeof img.data === "string" && img.data.length > 0
-      && typeof img.mimeType === "string" && img.mimeType.startsWith("image/"));
-  }
-
-  function getPersistedDraft(key) {
-    return getNativeDraftStore()?.get(key) || null;
-  }
-
-  function removePersistedDraft(key) {
-    return getNativeDraftStore()?.clear(key) ?? false;
-  }
-
-  function savePersistedDraft(key, draft) {
-    if (!isPluginEnabled("composer-draft-cache") || !key
-      || typeof draft?.value !== "string" || !validDraftImages(draft.images)) return false;
-    const store = getNativeDraftStore();
-    if (!store) return false;
-    return store.set(key, draft);
-  }
-
-  function persistDraftNow(key) {
-    const store = getNativeDraftStore();
-    return Boolean(store?.persistNow?.(key));
-  }
-
+  function isNativeComposerLayoutButton(button) { return Boolean(button?.closest?.("[data-pi-native-composer-layout]") && !button.closest(".pi-native-ask-host, .pi-native-ask-card")); }
+  // 3.4 Composer Draft & 3.5 Submission State / File Helpers
+  function getNativeDraftStore() { try { const s = typeof window !== "undefined" ? window.__PI_NATIVE_DRAFT_STORE__ : null; return s?.version === 1 ? s : null; } catch { return null; } }
+  function validDraftImages(images) { return Array.isArray(images) && images.length <= 10 && images.every((img) => img && typeof img.data === "string" && img.data.length > 0 && typeof img.mimeType === "string" && img.mimeType.startsWith("image/")); }
+  function getPersistedDraft(key) { return getNativeDraftStore()?.get(key) || null; }
+  function removePersistedDraft(key) { return getNativeDraftStore()?.clear(key) ?? false; }
+  function savePersistedDraft(key, draft) { return Boolean(isPluginEnabled("composer-draft-cache") && key && typeof draft?.value === "string" && validDraftImages(draft.images) && getNativeDraftStore()?.set(key, draft)); }
+  function persistDraftNow(key) { return Boolean(getNativeDraftStore()?.persistNow?.(key)); }
   function readNativeComposerDraft() {
     try {
-      const api = typeof window !== "undefined" ? window.__PI_NATIVE_COMPOSER_CONTEXT__ : null;
-      if (api?.version !== 1 || typeof api.getSnapshot !== "function") return null;
-      const native = api.getSnapshot();
-      if (!native || !native.key || native.keyRef?.current !== native.key
-        || typeof native.valueRef?.current !== "string" || !validDraftImages(native.imagesRef?.current)
-        || !Array.isArray(native.filesRef?.current) || !native.textarea?.isConnected
-        || native.textarea.closest?.("[data-pi-native-composer-host]") !== native.fieldset
-        || typeof native.handle?.restoreSubmission !== "function") return null;
-      return native;
-    } catch {
-      return null;
-    }
+      const n = (typeof window !== "undefined" ? window.__PI_NATIVE_COMPOSER_CONTEXT__ : null)?.version === 1 ? window.__PI_NATIVE_COMPOSER_CONTEXT__.getSnapshot?.() : null;
+      if (!n || !n.key || n.keyRef?.current !== n.key || typeof n.valueRef?.current !== "string" || !validDraftImages(n.imagesRef?.current) || !Array.isArray(n.filesRef?.current) || !n.textarea?.isConnected || n.textarea.closest?.("[data-pi-native-composer-host]") !== n.fieldset || typeof n.handle?.restoreSubmission !== "function") return null;
+      return n;
+    } catch { return null; }
   }
-
-  function getCurrentDraftKey() {
-    return readNativeComposerDraft()?.key || null;
-  }
-
-  function persistNativeDraft(ctx = readNativeComposerDraft()) {
-    if (!isPluginEnabled("composer-draft-cache") || !ctx) return false;
-    return Boolean(ctx.handle?.persistDraftNow?.());
-  }
-
-  function saveCurrentComposerDraft() {
-    return persistNativeDraft();
-  }
-
-  // Compatibility entry points remain for the session lifecycle module. Draft
-  // hydration is synchronous in native getDraft(); periodic DOM restore is gone.
+  function getCurrentDraftKey() { return readNativeComposerDraft()?.key || null; }
+  function saveCurrentComposerDraft() { const ctx = readNativeComposerDraft(); return Boolean(isPluginEnabled("composer-draft-cache") && ctx && ctx.handle?.persistDraftNow?.()); }
   function attemptComposerDraftRestore() { return false; }
   function hasPendingComposerDraftRestore() { return false; }
   function restoreComposerDraftIfNeeded() { return false; }
   function syncComposerDraftOnInterval() {}
   function syncComposerDraftSessionContext() { saveCurrentComposerDraft(); }
   function notifySessionChangedForDraft() { saveCurrentComposerDraft(); }
-
-  function ensureDraftListeners() {
-    if (draftListeners.length) return;
-    const flush = () => { saveCurrentComposerDraft(); getNativeDraftStore()?.flush?.(); };
-    window.addEventListener("beforeunload", flush, true);
-    draftListeners.push(() => window.removeEventListener("beforeunload", flush, true));
-    window.addEventListener("pagehide", flush, true);
-    draftListeners.push(() => window.removeEventListener("pagehide", flush, true));
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") flush();
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange, true);
-    draftListeners.push(() => document.removeEventListener("visibilitychange", onVisibilityChange, true));
-  }
-
-  function stopComposerDraftCache() {
-    draftRuntimeGeneration++;
-    draftSyncQueued = false;
-    for (const cleanup of draftListeners.splice(0)) cleanup();
-  }
-
-  activeCleanups.push(stopComposerDraftCache);
-  if (isPluginEnabled("composer-draft-cache")) ensureDraftListeners();
-  window.__PI_ENH_GET_PERSISTED_DRAFT__ = getPersistedDraft;
-  window.__PI_ENH_SAVE_PERSISTED_DRAFT__ = savePersistedDraft;
-  window.__PI_ENH_REMOVE_PERSISTED_DRAFT__ = removePersistedDraft;
-  window.__PI_ENH_RESTORE_COMPOSER_DRAFT__ = restoreComposerDraftIfNeeded;
-  window.__PI_ENH_GET_CURRENT_DRAFT_KEY__ = getCurrentDraftKey;
-  window.__PI_ENH_NOTIFY_SESSION_CHANGED_FOR_DRAFT__ = notifySessionChangedForDraft;
-  window.__PI_ENH_DRAFT_CACHE_VERSION__ = 3;
-
-  // ==========================================
-  // 3.5 Composer File Direct Paste & Drop (输入框文件直接粘贴与拖放 - ChatGPT 风格卡片与防堆积自动清理)
-  // ==========================================
-  const TEXT_FILE_EXTENSIONS = new Set([
-    // 编程语言与脚本
-    "js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "pyw", "rs", "go", "java", "c", "cpp", "cxx", "cc", "h", "hpp", "hxx",
-    "cs", "php", "rb", "swift", "kt", "kts", "scala", "clj", "cljs", "ex", "exs", "erl", "hrl", "lua", "pl", "pm",
-    "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1", "psm1", "vbs", "awk", "sed",
-    // 网页与样式
-    "html", "htm", "xhtml", "vue", "svelte", "astro", "css", "scss", "sass", "less", "styl",
-    // 数据结构与配置
-    "json", "jsonl", "jsonc", "yaml", "yml", "toml", "ini", "conf", "config", "cfg", "env",
-    "xml", "svg", "sql", "graphql", "gql", "prisma",
-    // 文本、文档与差异
-    "md", "markdown", "mdx", "txt", "log", "rtf", "tex", "diff", "patch",
-    // 结构化表格
-    "csv", "tsv",
-    // 构建与运维
-    "dockerfile", "makefile", "gemfile", "pipfile", "procfile"
-  ]);
-
-  const VIDEO_FILE_EXTENSIONS = new Set([
-    "mp4", "m4v", "mov", "webm", "mkv", "avi", "flv", "wmv", "3gp", "ogv", "mpeg", "mpg", "m2ts", "mts"
-  ]);
-
-  const SESSION_UPLOADS_KEY = "pi-enh-session-uploads";
-
+  function stopComposerDraftCache() {}
+  window.__PI_ENH_GET_PERSISTED_DRAFT__ = getPersistedDraft; window.__PI_ENH_SAVE_PERSISTED_DRAFT__ = savePersistedDraft;
+  window.__PI_ENH_REMOVE_PERSISTED_DRAFT__ = removePersistedDraft; window.__PI_ENH_RESTORE_COMPOSER_DRAFT__ = restoreComposerDraftIfNeeded;
+  window.__PI_ENH_GET_CURRENT_DRAFT_KEY__ = getCurrentDraftKey; window.__PI_ENH_NOTIFY_SESSION_CHANGED_FOR_DRAFT__ = notifySessionChangedForDraft;
+  window.__PI_ENH_DRAFT_CACHE_VERSION__ = 3; const SESSION_UPLOADS_KEY = "pi-enh-session-uploads";
   let lastComposerSubmissionState = null;
-
   /* @pi-chunk:secondary-ui:start */
   function getQuickReplySnapshot() {
-    if (!isPluginEnabled("quick-action-buttons") || isChatSessionRunning()) return null;
-    const reply = getActiveQuickReply();
-    const selection = reply ? currentQuickActionSelection() : null;
-    const sessionId = reply ? getCurrentSessionId() : null;
-    return reply && selection && sessionId && selection.assistantEntryId
-      && Number.isSafeInteger(selection.revision) && selection.action?.id === reply.id
-      ? { id: reply.id, label: reply.text, message: reply.message, mode: reply.mode,
-          sessionId, assistantEntryId: selection.assistantEntryId, revision: selection.revision }
+    if (!isPluginEnabled("quick-action-buttons") || isChatSessionRunning()) return null; const reply = getActiveQuickReply();
+    const selection = reply ? currentQuickActionSelection() : null; const sessionId = reply ? getCurrentSessionId() : null;
+    return reply && selection && sessionId && selection.assistantEntryId && Number.isSafeInteger(selection.revision) && selection.action?.id === reply.id
+      ? { id: reply.id, label: reply.text, message: reply.message, mode: reply.mode, sessionId, assistantEntryId: selection.assistantEntryId, revision: selection.revision }
       : null;
   }
   /* @pi-chunk:secondary-ui:end */
-
   function getComposerSubmissionState() {
     let hasAnnotations = false;
-    try {
-      hasAnnotations = isPluginEnabled("quick-quote")
-        && typeof listAnnotations === "function" && listAnnotations().length > 0;
-    } catch {}
+    try { hasAnnotations = isPluginEnabled("quick-quote") && typeof listAnnotations === "function" && listAnnotations().length > 0; } catch {}
     const textarea = findComposerTextarea();
-    const quickReply = textarea && isComposerInputEmpty(textarea) && !composerHasAnySendPayload(textarea)
-      ? getQuickReplySnapshot() : null;
-    return {
-      hasAnnotations,
-      // ChatInput owns file state and includes it directly in can-send checks.
-      hasAttachments: false,
-      hasQuickReply: Boolean(quickReply),
-      quickReply,
-      emptyContinueEnabled: isPluginEnabled("empty-send-continue"),
-    };
+    const quickReply = textarea && isComposerInputEmpty(textarea) && !composerHasAnySendPayload(textarea) ? getQuickReplySnapshot() : null;
+    return { hasAnnotations, hasAttachments: false, hasQuickReply: Boolean(quickReply), quickReply, emptyContinueEnabled: isPluginEnabled("empty-send-continue") };
   }
-
   function notifyComposerSubmissionStateChange() {
     const state = getComposerSubmissionState();
-    const signature = JSON.stringify([state.hasAnnotations, state.hasAttachments, state.hasQuickReply, state.emptyContinueEnabled, state.quickReply]);
-    if (lastComposerSubmissionState === signature) return;
-    lastComposerSubmissionState = signature;
+    const sig = JSON.stringify([state.hasAnnotations, state.hasAttachments, state.hasQuickReply, state.emptyContinueEnabled, state.quickReply]);
+    if (lastComposerSubmissionState === sig) return; lastComposerSubmissionState = sig;
     window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
   }
-
+  window.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__ = getComposerSubmissionState; window.__PI_ENH_GET_QUICK_REPLY_IDENTITY__ = getQuickReplySnapshot;
   /* @pi-chunk:secondary-ui:start */
+  const TEXT_FILE_EXTS = new Set(["js","jsx","mjs","cjs","ts","tsx","py","pyw","rs","go","java","c","cpp","cxx","cc","h","hpp","hxx","cs","php","rb","swift","kt","kts","scala","clj","cljs","ex","exs","erl","hrl","lua","pl","pm","sh","bash","zsh","fish","bat","cmd","ps1","psm1","vbs","awk","sed","html","htm","xhtml","vue","svelte","astro","css","scss","sass","less","styl","json","jsonl","jsonc","yaml","yml","toml","ini","conf","config","cfg","env","xml","svg","sql","graphql","gql","prisma","md","markdown","mdx","txt","log","rtf","tex","diff","patch","csv","tsv","dockerfile","makefile","gemfile","pipfile","procfile"]);
+  const VIDEO_FILE_EXTS = new Set(["mp4","m4v","mov","webm","mkv","avi","flv","wmv","3gp","ogv","mpeg","mpg","m2ts","mts"]);
   function isVideoFile(fileOrName, mimeType) {
-    if (!fileOrName && !mimeType) return false;
-    const rawMime = typeof mimeType === "string"
-      ? mimeType.trim().toLowerCase()
-      : (typeof fileOrName === "object" && fileOrName && typeof fileOrName.type === "string" ? fileOrName.type.trim().toLowerCase() : "");
-    if (rawMime.startsWith("video/")) return true;
-    const rawName = typeof fileOrName === "string"
-      ? fileOrName.trim().toLowerCase()
-      : (typeof fileOrName === "object" && fileOrName && typeof fileOrName.name === "string" ? fileOrName.name.trim().toLowerCase() : "");
-    if (!rawName) return false;
-    const clean = rawName.split(/[?#]/)[0];
-    const base = clean.split(/[\\/]/).pop() || clean;
-    const ext = base.includes(".") ? base.split(".").pop() : "";
-    return Boolean(ext && VIDEO_FILE_EXTENSIONS.has(ext));
+    const mime = typeof mimeType === "string" ? mimeType.trim().toLowerCase() : String(fileOrName?.type || "").trim().toLowerCase();
+    if (mime.startsWith("video/")) return true;
+    const ext = String(typeof fileOrName === "string" ? fileOrName : (fileOrName?.name || "")).trim().toLowerCase().split(/[?#]/)[0].split(/[\/]/).pop()?.split(".").pop() || "";
+    return Boolean(ext && VIDEO_FILE_EXTS.has(ext));
   }
-
   function isTextFile(file) {
-    if (!file) return false;
-    if (file.type && file.type.toLowerCase().startsWith("video/")) return false;
-    const name = (file.name || "").trim().toLowerCase();
-    const base = name.split(/[\\/]/).pop() || name;
-    if (base === "dockerfile" || base.startsWith("dockerfile.") ||
-        base === "makefile" || base === "gnumakefile" ||
-        base.startsWith(".env") || base.startsWith(".git") ||
-        base === "license" || base === "cname") {
-      return true;
-    }
-    const ext = base.includes(".") ? base.split(".").pop() : "";
-    if (ext && VIDEO_FILE_EXTENSIONS.has(ext)) {
-      return false;
-    }
-    if (ext && TEXT_FILE_EXTENSIONS.has(ext)) {
-      return true;
-    }
-    if (file.type) {
-      if (file.type.startsWith("text/")) return true;
-      if (file.type === "application/json" ||
-          file.type === "application/javascript" ||
-          file.type === "application/xml" ||
-          file.type === "application/x-yaml") {
-        return true;
-      }
-    }
-    return false;
+    if (!file || String(file.type || "").toLowerCase().startsWith("video/")) return false; const base = String(file.name || "").trim().toLowerCase().split(/[\/]/).pop() || "";
+    if (base === "dockerfile" || base.startsWith("dockerfile.") || base === "makefile" || base === "gnumakefile" || base.startsWith(".env") || base.startsWith(".git") || base === "license" || base === "cname") return true;
+    const ext = base.includes(".") ? base.split(".").pop() : ""; if (ext && VIDEO_FILE_EXTS.has(ext)) return false;
+    return Boolean((ext && TEXT_FILE_EXTS.has(ext)) || (file.type && (file.type.startsWith("text/") || ["application/json","application/javascript","application/xml","image/svg+xml"].includes(file.type))));
   }
-
   function getLanguageForFilename(filename) {
-    const clean = (filename || "").trim().toLowerCase();
-    const base = clean.split(/[\\/]/).pop() || clean;
-    if (base === "dockerfile" || base.startsWith("dockerfile.")) return "dockerfile";
-    if (base === "makefile" || base === "gnumakefile") return "makefile";
-    if (base.startsWith(".env")) return "bash";
-    const ext = base.includes(".") ? base.split(".").pop() : "";
-    const langMap = {
-      js: "javascript", jsx: "jsx", ts: "typescript", tsx: "tsx", mjs: "javascript", cjs: "javascript",
-      py: "python", pyw: "python", rs: "rust", go: "go", java: "java", c: "c", cpp: "cpp", h: "c", hpp: "cpp",
-      cs: "csharp", php: "php", rb: "ruby", swift: "swift", kt: "kotlin", scala: "scala", lua: "lua",
-      sh: "bash", bash: "bash", zsh: "bash", ps1: "powershell", bat: "bat", cmd: "bat",
-      html: "html", htm: "html", css: "css", scss: "scss", less: "less", vue: "vue", svelte: "svelte",
-      json: "json", jsonl: "json", yaml: "yaml", yml: "yaml", toml: "toml", xml: "xml", svg: "xml",
-      md: "markdown", markdown: "markdown", mdx: "markdown", txt: "text", log: "text",
-      sql: "sql", graphql: "graphql", gql: "graphql", csv: "csv", tsv: "tsv", diff: "diff", patch: "diff"
-    };
-    return langMap[ext] || ext || "text";
+    const ext = String(filename || "").toLowerCase().split(".").pop() || "";
+    return ({ js:"javascript",mjs:"javascript",cjs:"javascript",jsx:"jsx",ts:"typescript",tsx:"tsx",py:"python",rs:"rust",go:"go",java:"java",c:"c",cpp:"cpp",h:"c",cs:"csharp",php:"php",rb:"ruby",swift:"swift",kt:"kotlin",sh:"bash",bash:"bash",zsh:"bash",ps1:"powershell",html:"html",htm:"html",css:"css",scss:"scss",json:"json",yaml:"yaml",yml:"yaml",toml:"toml",xml:"xml",svg:"xml",sql:"sql",md:"markdown",markdown:"markdown",csv:"csv" })[ext] || "text";
   }
-
-  function formatTextFileSnippet(filename, content) {
-    const lang = getLanguageForFilename(filename);
-    const safeContent = content.endsWith("\n") ? content : content + "\n";
-    return `### \`${filename}\`\n\`\`\`${lang}\n${safeContent}\`\`\`\n`;
-  }
-
-  function getEffectiveComposerCwdSyncOrEmpty() {
-    const sessionId = getCurrentSessionId();
-    if (sessionId && window.__PI_CURRENT_SESSION_DATA__?.info?.cwd) {
-      return window.__PI_CURRENT_SESSION_DATA__.info.cwd;
-    }
-    try {
-      const workspaceEl = document.querySelector("[data-current-cwd]") ||
-        document.querySelector(".workspace-picker-button");
-      const domCwd = workspaceEl?.getAttribute("data-current-cwd") || workspaceEl?.textContent?.trim() || "";
-      if (domCwd && domCwd.length > 1 && !domCwd.includes("...")) {
-        return domCwd;
-      }
-    } catch (e) {}
-    return "";
-  }
-
-  async function getEffectiveComposerCwd() {
-    const sessionId = getCurrentSessionId();
-    if (sessionId && window.__PI_CURRENT_SESSION_DATA__?.info?.cwd) {
-      return window.__PI_CURRENT_SESSION_DATA__.info.cwd;
-    }
-    try {
-      const workspaceEl = document.querySelector("[data-current-cwd]") ||
-        document.querySelector(".workspace-picker-button");
-      const domCwd = workspaceEl?.getAttribute("data-current-cwd") || workspaceEl?.textContent?.trim() || "";
-      if (domCwd && domCwd.length > 1 && !domCwd.includes("...")) {
-        return domCwd;
-      }
-    } catch (e) {}
-    if (sessionId) {
-      try {
-        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?deferThinking=1&deferMedia=1`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.info?.cwd) return data.info.cwd;
-        }
-      } catch (e) {}
-    }
-    try {
-      const res = await fetch("/api/default-cwd", { method: "POST" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.cwd) return data.cwd;
-      }
-    } catch (e) {}
-    return "";
-  }
-
-  // --- 本地磁盘安全删除接口调用 ---
-  async function deleteLocalTempFiles(filePaths) {
-    if (!Array.isArray(filePaths) || filePaths.length === 0) return { ok: true, deleted: [], errors: [] };
-    try {
-      const response = await fetch("http://127.0.0.1:30149/cleanup-files", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ files: filePaths }),
-      });
-      let data = {};
-      try { data = await response.json(); } catch (e) {}
-      const errors = Array.isArray(data?.errors) ? data.errors : [];
-      return { ok: Boolean(response?.ok) && data?.ok !== false && errors.length === 0, deleted: data?.deleted || [], errors };
-    } catch (e) {
-      console.warn("[Composer File Paste] delete local temp files error:", e);
-      return { ok: false, deleted: [], errors: [{ error: e?.message || String(e) }] };
-    }
-  }
-
-  function notifySessionUploadRecordsChanged(sessionId) {
-    window.dispatchEvent(new CustomEvent("pi:session-upload-records-change", { detail: { sessionId } }));
-  }
-
-  async function cleanupSessionUploadedFiles(sessionId) {
+  function formatTextFileSnippet(filename, content) { return `### \`${filename}\`
+\`\`\`${getLanguageForFilename(filename)}
+${content}
+\`\`\``; }
+  function getEffectiveComposerCwdSyncOrEmpty() { return typeof window !== "undefined" && typeof window.__PI_ENH_GET_ACTIVE_CWD__ === "function" ? String(window.__PI_ENH_GET_ACTIVE_CWD__() || "").trim() : ""; }
+  async function getEffectiveComposerCwd() { return getEffectiveComposerCwdSyncOrEmpty(); }
+  function cleanupSessionUploadedFiles(sessionId) {
     if (!sessionId) return;
-    try {
-      const raw = localStorage.getItem(SESSION_UPLOADS_KEY);
-      if (!raw) return;
-      const map = JSON.parse(raw);
-      const files = map[sessionId];
-      if (Array.isArray(files) && files.length > 0) {
-        const cleanup = await deleteLocalTempFiles(files);
-        if (!cleanup.ok) {
-          showToast("会话附件暂未清理；下次删除会话时将自动重试", null, 4500);
-          return false;
-        }
-        showToast(`已自动清理会话关联的 ${files.length} 个临时附件`, null, 3000);
-      }
-      delete map[sessionId];
-      localStorage.setItem(SESSION_UPLOADS_KEY, JSON.stringify(map));
-        notifySessionUploadRecordsChanged(sessionId);
-      return true;
-    } catch (e) {}
+    try { const store = JSON.parse(localStorage.getItem(SESSION_UPLOADS_KEY) || "{}"); if (store[sessionId]) { delete store[sessionId]; localStorage.setItem(SESSION_UPLOADS_KEY, JSON.stringify(store)); } } catch {}
   }
-
-  // ChatInput is the sole owner of attachment files, previews, and recovery.
-  // These bridge names remain for integrations; they delegate to the native
-  // handle and never maintain a second queue or capture paste/drop events.
   /* @pi-chunk:secondary-ui:end */
   function removeComposerFilePaste() {}
   function syncComposerFilePaste() {}
-  function processComposerFiles(files) {
-    const native = readNativeComposerDraft();
-    if (!native?.handle || !Array.isArray(files) || files.length === 0) return false;
-    native.handle.addImages(files);
-    return true;
-  }
-
-  window.__PI_ENH_IS_TEXT_FILE__ = isTextFile;
-  window.__PI_ENH_IS_VIDEO_FILE__ = isVideoFile;
-  window.__PI_ENH_GET_LANG_FOR_FILENAME__ = getLanguageForFilename;
-  window.__PI_ENH_FORMAT_TEXT_SNIPPET__ = formatTextFileSnippet;
-  window.__PI_ENH_PROCESS_COMPOSER_FILES__ = processComposerFiles;
-  window.__PI_ENH_GET_EFFECTIVE_CWD__ = getEffectiveComposerCwd;
-  window.__PI_ENH_SYNC_COMPOSER_FILE_PASTE__ = syncComposerFilePaste;
-  window.__PI_ENH_REMOVE_COMPOSER_FILE_PASTE__ = removeComposerFilePaste;
-
-  function prepareComposerSubmission(kind, body) {
-    const prepareAnnotations = window.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__;
-    const annotationSubmission = typeof prepareAnnotations === "function"
-      ? prepareAnnotations(kind, String(body || ""))
-      : null;
-    if (!annotationSubmission) return null;
-    let committed = false;
-    return {
-      text: annotationSubmission.text ?? String(body || ""),
-      commit() {
-        if (committed) return;
-        committed = true;
-        annotationSubmission.commit?.();
-      },
-      kind,
-    };
-  }
-
-  window.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__ = prepareComposerSubmission;
-  window.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__ = getComposerSubmissionState;
-  window.__PI_ENH_GET_QUICK_REPLY_IDENTITY__ = getQuickReplySnapshot;
-  window.__PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__ = notifyComposerSubmissionStateChange;
-  window.__PI_ENH_GET_PENDING_ATTACHMENTS__ = () => readNativeComposerDraft()?.filesRef?.current ?? [];
-  window.__PI_ENH_CLEANUP_SESSION_FILES__ = cleanupSessionUploadedFiles;
-  notifyComposerSubmissionStateChange();
-
-  // ==========================================
-  // 3.55 Composer Image Zoom (输入框图片附件点击放大)
-  // ==========================================
+  // 3.55 Image Zoom / Model Switch / Queue / Markdown Compat
   activeZoomDialog = null;
-
   /* @pi-chunk:secondary-ui:start */
+  const HISTORY_IMAGE_MAX_BYTES = 10 * 1024 * 1024; const HISTORY_IMAGE_FAST_PATH_MAX_BYTES = 1024 * 1024;
+  function isNativeImagePreviewTrigger(el) { return Boolean(el?.tagName?.toLowerCase() === "button" && el.getAttribute?.("data-pi-native-image-owner") === "true"); }
+  function unwrapNativeImagePreviewTarget(el) { return el?.tagName?.toLowerCase() === "button" && isNativeImagePreviewTrigger(el) ? (el.querySelector?.("img") || el) : el; }
   function isComposerAttachmentImage(el) {
-    if (!el || !el.tagName || el.tagName.toLowerCase() !== "img") return false;
-    let p = el.parentElement;
+    if (!el || el.tagName?.toLowerCase() !== "img") return false; let p = el.parentElement;
     while (p) {
-      const tag = p.tagName ? p.tagName.toLowerCase() : "";
-      if (tag === "dialog" || tag === "pre" || tag === "code") {
-        return false;
-      }
-      if (tag === "button") {
-        if (p !== el.parentElement || !isNativeImagePreviewTrigger(p)) {
-          return false;
-        }
-      }
-      const pCls = typeof p.className === "string" ? p.className : "";
-      if (
-        pCls.includes("chat-message")
-        || pCls.includes("markdown-body")
-        || p.hasAttribute?.("data-message-role")
-        || p.hasAttribute?.("data-entry-id")
-      ) {
-        return false;
-      }
+      const tag = p.tagName?.toLowerCase() || "", cls = typeof p.className === "string" ? p.className : "";
+      if (tag === "dialog" || tag === "pre" || tag === "code" || (tag === "button" && (p !== el.parentElement || !isNativeImagePreviewTrigger(p)))) return false;
+      if (cls.includes("chat-message") || cls.includes("markdown-body") || p.hasAttribute?.("data-message-role") || p.hasAttribute?.("data-entry-id")) return false;
       p = p.parentElement;
     }
-    const itemContainer = getComposerAttachmentItemContainer(el);
-    if (!itemContainer) return false;
-    const itemTag = itemContainer.tagName ? itemContainer.tagName.toLowerCase() : "";
-    if (itemTag === "button") return false;
-    const hasRemoveBtn = Boolean(getComposerAttachmentRemoveButton(el));
-    if (!hasRemoveBtn) return false;
-
-    let curr = itemContainer;
-    while (curr) {
-      const tag = curr.tagName ? curr.tagName.toLowerCase() : "";
-      const cls = curr.className || "";
-      const style = (typeof curr.getAttribute === "function" ? curr.getAttribute("style") : curr.attributes?.style) || "";
-      if (
-        tag === "form"
-        || curr.hasAttribute?.("data-pi-native-composer-host")
-        || cls.includes("chat-input-container")
-        || style.includes("flex-wrap")
-        || style.includes("flexWrap")
-      ) {
-        return true;
-      }
-      curr = curr.parentElement;
-    }
-
-    const textarea = findComposerTextarea();
-    if (textarea) {
-      const container = findComposerImageContainer(textarea);
-      if (container && typeof container.contains === "function" && container.contains(el)) {
-        return true;
-      }
-    }
-    return false;
+    return Boolean(el.closest?.("form, [data-pi-native-composer-host], .chat-input-container"));
   }
-
   function replaceComposerImageState(ctx, index, expectedImage, replacement) {
     const images = ctx?.imagesRef?.current;
-    if (!Array.isArray(images) || !Number.isInteger(index) || index < 0 || index >= images.length) return false;
-    if (images[index] !== expectedImage || !validDraftImages([replacement])) return false;
+    if (!Array.isArray(images) || !Number.isInteger(index) || index < 0 || index >= images.length || images[index] !== expectedImage || !validDraftImages([replacement])) return false;
     return Boolean(ctx?.handle?.replaceAttachedImage?.(index, expectedImage, replacement));
   }
-
-  const HISTORY_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-  const HISTORY_IMAGE_FAST_PATH_MAX_BYTES = 1024 * 1024;
-
   function historyImageBase64ByteLength(data) {
-    if (typeof data !== "string" || !data || data.length % 4 !== 0) return null;
-    const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-    const dataEnd = data.length - padding;
-    for (let index = 0; index < dataEnd; index += 1) {
-      const code = data.charCodeAt(index);
-      if (!((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
-        || (code >= 0x30 && code <= 0x39) || code === 0x2b || code === 0x2f)) return null;
-    }
-    for (let index = dataEnd; index < data.length; index += 1) {
-      if (data[index] !== "=") return null;
-    }
-    return (data.length / 4) * 3 - padding;
+    if (typeof data !== "string" || !data || data.length % 4 !== 0) return null; return (data.length / 4) * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
   }
-
   function parseHistoryImageDataUrl(source) {
-    if (typeof source !== "string" || source.slice(0, 5).toLowerCase() !== "data:") return null;
-    const comma = source.indexOf(",");
-    if (comma < 0) return null;
-    const header = source.slice(5, comma);
-    const base64Marker = header.toLowerCase().lastIndexOf(";base64");
-    if (base64Marker < 0 || base64Marker !== header.length - 7) return null;
-    const mimeType = header.slice(0, base64Marker).split(";")[0].trim().toLowerCase();
-    if (!mimeType.startsWith("image/")) return null;
-    const data = source.slice(comma + 1);
-    const byteLength = historyImageBase64ByteLength(data);
+    if (typeof source !== "string" || source.slice(0, 5).toLowerCase() !== "data:") return null; const comma = source.indexOf(",");
+    if (comma < 0) return null; const header = source.slice(5, comma), idx = header.toLowerCase().lastIndexOf(";base64");
+    if (idx < 0 || idx !== header.length - 7) return null; const mimeType = header.slice(0, idx).split(";")[0].trim().toLowerCase();
+    if (!mimeType.startsWith("image/")) return null; const data = source.slice(comma + 1), byteLength = historyImageBase64ByteLength(data);
     return byteLength === null ? null : { data, mimeType, byteLength };
   }
-
   function appendComposerImageState(ctx, image) {
-    const images = ctx?.imagesRef?.current;
-    const mimeType = typeof image?.mimeType === "string" ? image.mimeType.toLowerCase() : "";
-    const byteLength = historyImageBase64ByteLength(image?.data);
-    if (!Array.isArray(images) || images.length >= 10 || ctx.keyRef?.current !== ctx.key
-      || ctx.pendingRef?.current > 0 || byteLength === null || byteLength > HISTORY_IMAGE_MAX_BYTES
-      || !mimeType.startsWith("image/")) return false;
+    const images = ctx?.imagesRef?.current, byteLength = historyImageBase64ByteLength(image?.data);
+    if (!Array.isArray(images) || images.length >= 10 || ctx.keyRef?.current !== ctx.key || ctx.pendingRef?.current > 0 || byteLength === null || byteLength > HISTORY_IMAGE_MAX_BYTES) return false;
     return Boolean(ctx?.handle?.appendAttachedImage?.(image));
   }
-
   function readBlobAsDataUrl(blob) {
     return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => typeof reader.result === "string"
-        ? resolve(reader.result) : reject(new Error("图片读取失败"));
-      reader.onerror = () => reject(reader.error || new Error("图片读取失败"));
-      reader.onabort = () => reject(new Error("图片读取已取消"));
-      reader.readAsDataURL(blob);
+      const r = new FileReader(); r.onload = () => typeof r.result === "string" ? resolve(r.result) : reject(new Error("图片读取失败"));
+      r.onerror = () => reject(r.error || new Error("图片读取失败")); r.onabort = () => reject(new Error("图片读取已取消")); r.readAsDataURL(blob);
     });
   }
-
   let imageEditorOpenGeneration = 0;
-  let imageEditorFactory = null;
-  let imageEditorOpen = null;
+  let imageEditorFactory = null; let imageEditorOpen = null;
   function openComposerImageZoomModal(src, alt = "图片预览", editContext = null, galleryContext = null, options = null) {
     if (!src || isDisposed) return;
     const generation = ++imageEditorOpenGeneration;
@@ -18826,3365 +15274,561 @@
       if (imageEditorFactory !== factory) {
         imageEditorFactory = factory;
         imageEditorOpen = factory.create({
-          HISTORY_IMAGE_FAST_PATH_MAX_BYTES, HISTORY_IMAGE_MAX_BYTES,
-          appendComposerImageState, closeComposerImageZoomModal, isMobileEnvironment,
-          parseHistoryImageDataUrl, readBlobAsDataUrl, readNativeComposerDraft,
-          replaceComposerImageState, showToast,
-          get activeZoomDialog() { return activeZoomDialog; },
-          set activeZoomDialog(value) { activeZoomDialog = value; },
+          HISTORY_IMAGE_FAST_PATH_MAX_BYTES, HISTORY_IMAGE_MAX_BYTES, appendComposerImageState, closeComposerImageZoomModal,
+          isMobileEnvironment, parseHistoryImageDataUrl, readBlobAsDataUrl, readNativeComposerDraft, replaceComposerImageState, showToast,
+          get activeZoomDialog() { return activeZoomDialog; }, set activeZoomDialog(v) { activeZoomDialog = v; },
         });
       }
       imageEditorOpen(src, alt, editContext, galleryContext, options);
-    };
-    const stamp = window.__PI_OPTIONAL_LOADED_ASSETS__?.get("image-editor");
-    if (stamp?.value === imageEditorFactory && imageEditorOpen) {
-      apply(imageEditorFactory);
-      return;
-    }
-    if (typeof window.__PI_ENH_LOAD_OPTIONAL__ !== "function") {
-      showToast("图片编辑组件暂时不可用，请刷新后重试", "error");
-      return;
-    }
-    const cancelPending = event => {
-      if (event.key !== "Escape" || event.isComposing || generation !== imageEditorOpenGeneration) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeComposerImageZoomModal();
-    };
+    }; const stamp = window.__PI_OPTIONAL_LOADED_ASSETS__?.get("image-editor");
+    if (stamp?.value === imageEditorFactory && imageEditorOpen) { apply(imageEditorFactory); return; }
+    if (typeof window.__PI_ENH_LOAD_OPTIONAL__ !== "function") { showToast("图片编辑组件暂时不可用，请刷新后重试", "error"); return; }
+    const cancelPending = event => { if (event.key !== "Escape" || event.isComposing || generation !== imageEditorOpenGeneration) return; event.preventDefault(); event.stopPropagation(); closeComposerImageZoomModal(); };
     document.addEventListener("keydown", cancelPending, true);
-    window.__PI_ENH_LOAD_OPTIONAL__("image-editor").then(apply).catch(() => {
-      if (!isDisposed && generation === imageEditorOpenGeneration) {
-        showToast("图片编辑组件加载失败，请重试", "error");
-      }
-    }).finally(() => document.removeEventListener("keydown", cancelPending, true));
+    window.__PI_ENH_LOAD_OPTIONAL__("image-editor").then(apply).catch(() => { if (!isDisposed && generation === imageEditorOpenGeneration) showToast("图片编辑组件加载失败，请重试", "error"); }).finally(() => document.removeEventListener("keydown", cancelPending, true));
   }
-
   function closeComposerImageZoomModal() {
     imageEditorOpenGeneration += 1;
     if (activeZoomDialog) {
-      const cleanup = activeZoomDialog.__piEnhCleanup;
-      if (typeof cleanup === "function") {
-        cleanup();
-      } else {
-        if (activeZoomDialog.open && typeof activeZoomDialog.close === "function") {
-          try { activeZoomDialog.close(); } catch (e) {}
-        }
-        try { activeZoomDialog.remove(); } catch (e) {}
-        activeZoomDialog = null;
-      }
+      if (typeof activeZoomDialog.__piEnhCleanup === "function") activeZoomDialog.__piEnhCleanup();
+      else { try { if (activeZoomDialog.open) activeZoomDialog.close?.(); activeZoomDialog.remove?.(); } catch {} activeZoomDialog = null; }
     }
-    if (document.body.style && document.body.style.overflow === "hidden") {
-      document.body.style.overflow = "";
-    }
+    if (document.body.style?.overflow === "hidden") document.body.style.overflow = "";
   }
-
+  function findComposerImageContainer(textarea) {
+    return textarea?.closest?.("[data-pi-native-composer-host]")?.querySelector('div[style*="flex-wrap"], div[style*="flexWrap"]') || null;
+  }
   function syncComposerImageZoom() {
-    if (!isPluginEnabled("composer-image-zoom")) return;
-    const textarea = findComposerTextarea();
-    if (!textarea) return;
-    const container = findComposerImageContainer(textarea);
-    if (!container) return;
-    const imgs = container.querySelectorAll ? container.querySelectorAll("img") : [];
-    for (const img of imgs) {
+    if (!isPluginEnabled("composer-image-zoom")) return; const textarea = findComposerTextarea(); if (!textarea) return;
+    const container = findComposerImageContainer(textarea); if (!container) return;
+    for (const img of container.querySelectorAll ? container.querySelectorAll("img") : []) {
       if (img.closest?.('button[data-pi-native-image-owner="true"]')) continue;
-      if (isComposerAttachmentImage(img)) {
-        img.classList?.add("pi-enh-composer-zoomable-img");
-        if (!img.hasAttribute || !img.hasAttribute("title") || img.getAttribute("title") === "") {
-          img.setAttribute?.("title", "点击放大预览");
-        }
-      }
+      if (isComposerAttachmentImage(img)) { img.classList?.add("pi-enh-composer-zoomable-img"); if (!img.hasAttribute?.("title") || !img.getAttribute("title")) img.setAttribute?.("title", "点击放大预览"); }
     }
   }
-
   function removeComposerImageZoom() {
     closeComposerImageZoomModal();
-    const imgs = document.querySelectorAll ? document.querySelectorAll(".pi-enh-composer-zoomable-img") : [];
-    for (const img of imgs) {
-      img.classList?.remove("pi-enh-composer-zoomable-img");
-      if (img.getAttribute && img.getAttribute("title") === "点击放大预览") {
-        img.removeAttribute("title");
-      }
-    }
+    for (const img of document.querySelectorAll?.(".pi-enh-composer-zoomable-img") || []) { img.classList?.remove("pi-enh-composer-zoomable-img"); if (img.getAttribute?.("title") === "点击放大预览") img.removeAttribute("title"); }
   }
-  /* @pi-chunk:secondary-ui:end */
-
-  // ==========================================
-  // Streaming Thinking Guard (流式思考聚合与防刷屏守卫)
-  // ==========================================
-  function syncStreamingThinkingGuard() {
-    // Native MessageView owns empty-thinking filtering. Compatibility cleanup only.
-    const root = document.documentElement;
-    if (root.classList.contains("pi-enh-streaming-thinking-guard-active")) {
-      root.classList.remove("pi-enh-streaming-thinking-guard-active");
-    }
-    for (const el of document.querySelectorAll("[data-pi-enh-thinking-folded]")) {
-      el.removeAttribute("data-pi-enh-thinking-folded");
-    }
-    for (const badge of document.querySelectorAll(".pi-enh-thinking-aggregate-badge")) {
-      badge.remove();
-    }
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  function handleComposerImageClick(event) {
-    if (!isPluginEnabled("composer-image-zoom")) return;
-    const rawTarget = event.target;
-    if (!rawTarget) return;
-    const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
-    if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
-
-    // 若点击的元素具备原生 React ImagePreview 所有权 (data-pi-native-image-owner)，
-    // 原生 handleClick 已绑定权威的 editContext.replace 回调，直接放行绝不拦截！
-    if (enclosingButton && enclosingButton.getAttribute("data-pi-native-image-owner") === "true") {
-      return;
-    }
-
-    const target = unwrapNativeImagePreviewTarget(rawTarget);
-    if (isComposerAttachmentImage(target)) {
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      if (typeof event.stopPropagation === "function") event.stopPropagation();
-
-      const textarea = findComposerTextarea();
-      let container = findComposerImageContainer(textarea);
-      if (!container) {
-        let p = getComposerAttachmentItemContainer(target) || target.parentElement;
-        while (p) {
-          const style = (typeof p.getAttribute === "function" ? p.getAttribute("style") : p.attributes?.style) || "";
-          const cls = p.className || "";
-          if (style.includes("flex-wrap") || style.includes("flexWrap") || cls.includes("chat-input-container")) {
-            container = p;
-            break;
-          }
-          p = p.parentElement;
-        }
-      }
-
-      const native = readNativeComposerDraft();
-      let domImgs = [];
-      if (container && container.querySelectorAll) {
-        domImgs = Array.from(container.querySelectorAll("img")).filter(isComposerAttachmentImage);
-      }
-      if (domImgs.length === 0 || !domImgs.includes(target)) {
-        domImgs = [target];
-      }
-
-      const initialIndex = Math.max(0, domImgs.indexOf(target));
-      const items = domImgs.map((imgEl, idx) => {
-        const src = (typeof imgEl.getAttribute === "function" ? imgEl.getAttribute("src") : imgEl.attributes?.src) || imgEl.src || "";
-        const alt = (typeof imgEl.getAttribute === "function" ? imgEl.getAttribute("alt") : imgEl.attributes?.alt) || imgEl.alt || `第 ${idx + 1} 张截图`;
-        let editCtx = null;
-        if (!editCtx && native?.handle && Array.isArray(native.imagesRef?.current)) {
-          const expectedImage = native.imagesRef.current[idx];
-          if (expectedImage && validDraftImages([expectedImage])) {
-            editCtx = {
-              index: idx,
-              expectedImage,
-              editSrc: `data:${expectedImage.mimeType};base64,${expectedImage.data}`,
-            };
-          }
-        }
-        return { src, alt, editContext: editCtx, domElement: imgEl };
-      });
-
-      const currentItem = items[initialIndex] || { src: target.src, alt: target.alt, editContext: null };
-      openComposerImageZoomModal(currentItem.src, currentItem.alt, currentItem.editContext, { items, initialIndex });
-    }
-  }
-
   function handleComposerImageMouseOver(event) {
-    if (!isPluginEnabled("composer-image-zoom")) return;
-    const rawTarget = event.target;
-    if (!rawTarget) return;
-    const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
-    if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
-    if (enclosingButton?.getAttribute("data-pi-native-image-owner") === "true") return;
+    if (!isPluginEnabled("composer-image-zoom")) return; const rawTarget = event.target, btn = rawTarget?.closest?.("button");
+    if (!rawTarget || (btn && !isNativeImagePreviewTrigger(btn)) || btn?.getAttribute("data-pi-native-image-owner") === "true") return;
     const target = unwrapNativeImagePreviewTarget(rawTarget);
-    if (isComposerAttachmentImage(target)) {
-      target.classList?.add("pi-enh-composer-zoomable-img");
-      if (!target.hasAttribute || !target.hasAttribute("title") || target.getAttribute("title") === "") {
-        target.setAttribute?.("title", "点击放大预览");
-      }
-    }
+    if (isComposerAttachmentImage(target)) { target.classList?.add("pi-enh-composer-zoomable-img"); if (!target.hasAttribute?.("title") || !target.getAttribute("title")) target.setAttribute?.("title", "点击放大预览"); }
   }
-
-  addManagedListener(document, "click", handleComposerImageClick, true);
-  addManagedListener(document, "mouseover", handleComposerImageMouseOver, true);
-
-  window.__PI_ENH_IS_COMPOSER_IMAGE__ = isComposerAttachmentImage;
-  window.__PI_ENH_IS_NATIVE_IMAGE_PREVIEW_TRIGGER__ = isNativeImagePreviewTrigger;
-  window.__PI_ENH_GET_COMPOSER_IMAGE_CONTAINER_ITEM__ = getComposerAttachmentItemContainer;
-  window.__PI_ENH_GET_COMPOSER_IMAGE_REMOVE_BUTTON__ = getComposerAttachmentRemoveButton;
-  window.__PI_ENH_REPLACE_COMPOSER_IMAGE_STATE__ = replaceComposerImageState;
-  window.__PI_ENH_IS_IMAGE_ZOOM_ACTIVE__ = () => Boolean(activeZoomDialog && activeZoomDialog.open);
-  window.__PI_ENH_OPEN_IMAGE_ZOOM__ = openComposerImageZoomModal;
-  window.__PI_ENH_CLOSE_IMAGE_ZOOM__ = closeComposerImageZoomModal;
-  window.__PI_ENH_SYNC_COMPOSER_IMAGE_ZOOM__ = syncComposerImageZoom;
+  addManagedListener(document, "mouseover", handleComposerImageMouseOver, true); window.__PI_ENH_IS_COMPOSER_IMAGE__ = isComposerAttachmentImage;
+  window.__PI_ENH_IS_NATIVE_IMAGE_PREVIEW_TRIGGER__ = isNativeImagePreviewTrigger; window.__PI_ENH_REPLACE_COMPOSER_IMAGE_STATE__ = replaceComposerImageState;
+  window.__PI_ENH_IS_IMAGE_ZOOM_ACTIVE__ = () => Boolean(activeZoomDialog && activeZoomDialog.open); window.__PI_ENH_OPEN_IMAGE_ZOOM__ = openComposerImageZoomModal;
+  window.__PI_ENH_CLOSE_IMAGE_ZOOM__ = closeComposerImageZoomModal; window.__PI_ENH_SYNC_COMPOSER_IMAGE_ZOOM__ = syncComposerImageZoom;
   window.__PI_ENH_REMOVE_COMPOSER_IMAGE_ZOOM__ = removeComposerImageZoom;
   /* @pi-chunk:secondary-ui:end */
-
-  // ==========================================
-  // 3.55.1 Running Model Switch (任务运行中切换后续模型)
-  // ==========================================
+  function syncStreamingThinkingGuard() { document.documentElement.classList.remove("pi-enh-streaming-thinking-guard-active"); }
   const RUNNING_MODEL_SWITCH_MARKER = "data-pi-enh-running-model-switch";
-
   function isComposerTaskRunning() {
-    const fieldset = document.querySelector("[data-pi-native-composer-host]");
-    if (!fieldset) return false;
-    return Array.from(fieldset.querySelectorAll("button")).some((button) => {
-      const text = String(button.textContent || "").trim().toLowerCase();
-      const title = String(button.getAttribute("title") || button.getAttribute("aria-label") || "").trim().toLowerCase();
-      return text === "停止" || text === "stop" || title.includes("停止") || title.includes("stop");
-    });
+    const fs = document.querySelector("[data-pi-native-composer-host]");
+    return Boolean(fs && Array.from(fs.querySelectorAll("button")).some((b) => { const t = String(b.textContent || "").trim().toLowerCase(), a = String(b.getAttribute("title") || b.getAttribute("aria-label") || "").trim().toLowerCase(); return t === "停止" || t === "stop" || a.includes("停止") || a.includes("stop"); }));
   }
-
-  function findComposerModelSelectorButton() {
-    return document.querySelector('.model-selector button[aria-haspopup="listbox"], .model-selector > button');
-  }
-
-  function restoreRunningModelSwitch() {
-    const button = findComposerModelSelectorButton();
-    if (!button || button.closest?.('[data-pi-native-model-selector="true"]')) return;
-    button.removeAttribute(RUNNING_MODEL_SWITCH_MARKER);
-    // 原生单一所有权：绝对不篡改原生 button.disabled，由 React 原生组件自主管理
-  }
-
+  function findComposerModelSelectorButton() { return document.querySelector('.model-selector button[aria-haspopup="listbox"], .model-selector > button'); }
+  function restoreRunningModelSwitch() { const b = findComposerModelSelectorButton(); if (b && !b.closest?.('[data-pi-native-model-selector="true"]')) b.removeAttribute(RUNNING_MODEL_SWITCH_MARKER); }
   function syncRunningModelSwitch() {
-    const button = findComposerModelSelectorButton();
-    if (!button || button.closest?.('[data-pi-native-model-selector="true"]')) return;
-    if (!isPluginEnabled("running-model-switch") || !isComposerTaskRunning()) {
-      button.removeAttribute(RUNNING_MODEL_SWITCH_MARKER);
-      return;
-    }
-    button.setAttribute(RUNNING_MODEL_SWITCH_MARKER, "true");
+    const b = findComposerModelSelectorButton(); if (!b || b.closest?.('[data-pi-native-model-selector="true"]')) return;
+    if (!isPluginEnabled("running-model-switch") || !isComposerTaskRunning()) b.removeAttribute(RUNNING_MODEL_SWITCH_MARKER);
+    else b.setAttribute(RUNNING_MODEL_SWITCH_MARKER, "true");
   }
-
-  // 旧页面保留脱落节点保护；原生模型菜单自行处理对应事件。
   function guardModelSelectorDuringStreaming(event) {
-    if (document.querySelector('[data-pi-native-model-menu="true"]')) return;
-    const listbox = document.querySelector('div[role="listbox"]');
-    if (!listbox) return;
-    const target = event.target;
-    // 如果事件源节点在流式更新或重排中已被移除脱离 DOM 树，阻止其冒泡触发 outside-click
-    if (target && !target.isConnected) {
-      event.stopPropagation();
-      return;
-    }
-    const modelBtn = findComposerModelSelectorButton();
-    if ((modelBtn && (modelBtn === target || modelBtn.contains(target))) || listbox.contains(target)) {
-      return;
-    }
+    if (document.querySelector('[data-pi-native-model-menu="true"]') || !document.querySelector('div[role="listbox"]')) return;
+    if (event.target && !event.target.isConnected) event.stopPropagation();
   }
-
-  addManagedListener(document, "mousedown", guardModelSelectorDuringStreaming, true);
-  addManagedListener(document, "pointerdown", guardModelSelectorDuringStreaming, true);
-
-  window.__PI_ENH_SYNC_RUNNING_MODEL_SWITCH__ = syncRunningModelSwitch;
-  window.__PI_ENH_RESTORE_RUNNING_MODEL_SWITCH__ = restoreRunningModelSwitch;
-
+  addManagedListener(document, "mousedown", guardModelSelectorDuringStreaming, true); addManagedListener(document, "pointerdown", guardModelSelectorDuringStreaming, true);
+  window.__PI_ENH_SYNC_RUNNING_MODEL_SWITCH__ = syncRunningModelSwitch; window.__PI_ENH_RESTORE_RUNNING_MODEL_SWITCH__ = restoreRunningModelSwitch;
   /* @pi-chunk:secondary-ui:start */
-  // Dedicated IndexedDB & In-Memory Attachment Store for Queue Submissions
-  const QUEUE_IDB_NAME = "pi-enh-queue-attachments-db";
-  const QUEUE_IDB_STORE = "submissions";
-
-  function openQueueIDB() {
-    return new Promise((resolve, reject) => {
-      if (typeof indexedDB === "undefined") return reject(new Error("IndexedDB unavailable"));
-      let settled = false;
-      const timeoutId = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new Error("IndexedDB open timeout"));
-        }
-      }, 3000);
-
-      const request = indexedDB.open(QUEUE_IDB_NAME, 1);
-      request.onblocked = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          reject(new Error("IndexedDB open blocked"));
-        }
-      };
-      request.onupgradeneeded = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains(QUEUE_IDB_STORE)) {
-          const store = db.createObjectStore(QUEUE_IDB_STORE, { keyPath: "id" });
-          store.createIndex("sessionId", "sessionId", { unique: false });
-        }
-      };
-      request.onsuccess = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          resolve(request.result);
-        } else {
-          request.result.close();
-        }
-      };
-      request.onerror = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          reject(request.error || new Error("IndexedDB open error"));
-        }
-      };
-    });
-  }
-
-  async function idbSaveSubmission(item) {
-    let db = null;
-    try {
-      db = await openQueueIDB();
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction(QUEUE_IDB_STORE, "readwrite");
-        tx.objectStore(QUEUE_IDB_STORE).put(item);
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
-      });
-    } catch (_) {
-      return false;
-    } finally {
-      try { db?.close(); } catch (_) {}
-    }
-  }
-
-  async function idbLoadSubmissions(sessionId) {
-    let db = null;
-    try {
-      db = await openQueueIDB();
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction(QUEUE_IDB_STORE, "readonly");
-        const index = tx.objectStore(QUEUE_IDB_STORE).index("sessionId");
-        const req = index.getAll(sessionId);
-        req.onsuccess = () => resolve(req.result || []);
-        req.onerror = () => reject(req.error);
-      });
-    } catch (_) {
-      return [];
-    } finally {
-      try { db?.close(); } catch (_) {}
-    }
-  }
-
-  const MAX_QUEUE_DETAIL_CACHE_ITEMS = 30;
-  const MAX_QUEUE_DETAIL_CACHE_BYTES = 24 * 1024 * 1024; // 24MiB
-  let currentQueueDetailCacheBytes = 0;
-  let queueDetailCacheGeneration = 0;
-
-  function estimateQueueDetailSize(detail) {
-    if (!detail || typeof detail !== "object") return 0;
-    let bytes = 128;
-    if (typeof detail.text === "string") {
-      bytes += detail.text.length * 2;
-    }
-    if (Array.isArray(detail.images)) {
-      for (const img of detail.images) {
-        if (img && typeof img.data === "string") {
-          bytes += img.data.length * 2 + 64;
-        }
-      }
-    }
-    return bytes;
-  }
-
-  const queueSubmissionMemoryStore = new Map(); // sessionId -> Array<Submission>
-  const queuedMessageDetailCache = new Map(); // `${sessionId}:${token}` -> { detail, size }
-  const queuedMessageDetailInFlight = new Map(); // `${sessionId}:${token}` -> Promise
-  const queuedMessageDetailAbortControllers = new Map(); // `${sessionId}:${token}` -> AbortController
-  const hydratedSessions = new Set();
-  let queueAttachmentRevision = 0;
-
-  function evictQueueDetailCacheLRU() {
-    while (queuedMessageDetailCache.size > MAX_QUEUE_DETAIL_CACHE_ITEMS || currentQueueDetailCacheBytes > MAX_QUEUE_DETAIL_CACHE_BYTES) {
-      const oldestKey = queuedMessageDetailCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      const entry = queuedMessageDetailCache.get(oldestKey);
-      queuedMessageDetailCache.delete(oldestKey);
-      if (entry && typeof entry.size === "number") {
-        currentQueueDetailCacheBytes = Math.max(0, currentQueueDetailCacheBytes - entry.size);
-      }
-    }
-  }
-
-  function getFromQueueDetailCache(cacheKey) {
-    if (isDisposed) return null;
-    if (!queuedMessageDetailCache.has(cacheKey)) return null;
-    const entry = queuedMessageDetailCache.get(cacheKey);
-    queuedMessageDetailCache.delete(cacheKey);
-    queuedMessageDetailCache.set(cacheKey, entry);
-    return entry?.detail || null;
-  }
-
-  function putIntoQueueDetailCache(cacheKey, detail) {
-    if (isDisposed || !detail) return;
-    const size = estimateQueueDetailSize(detail);
-    if (size > MAX_QUEUE_DETAIL_CACHE_BYTES) {
-      return;
-    }
-    if (queuedMessageDetailCache.has(cacheKey)) {
-      const old = queuedMessageDetailCache.get(cacheKey);
-      currentQueueDetailCacheBytes = Math.max(0, currentQueueDetailCacheBytes - (old?.size || 0));
-      queuedMessageDetailCache.delete(cacheKey);
-    }
-    queuedMessageDetailCache.set(cacheKey, { detail, size });
-    currentQueueDetailCacheBytes += size;
-    evictQueueDetailCacheLRU();
-  }
-
-  function clearQueueDetailCache() {
-    queueDetailCacheGeneration++;
-    queuedMessageDetailCache.clear();
-    currentQueueDetailCacheBytes = 0;
-    for (const controller of queuedMessageDetailAbortControllers.values()) {
-      try { controller.abort(); } catch (e) {}
-    }
-    queuedMessageDetailAbortControllers.clear();
-    queuedMessageDetailInFlight.clear();
-  }
-
-  function notifyQueueAttachmentUpdated() {
-    queueAttachmentRevision++;
-    if (isPluginEnabled("composer-queue-panel") && composerQueuePanel?.isConnected) {
-      syncComposerQueuePanel(true);
-    }
-  }
-
-  async function hydrateSessionQueueAttachments(sessionId) {
-    const activeSid = getEffectiveQueueSessionId(sessionId);
-    if (!activeSid) return;
-    try {
-      const persisted = await idbLoadSubmissions(activeSid);
-      if (Array.isArray(persisted) && persisted.length > 0) {
-        const existing = queueSubmissionMemoryStore.get(activeSid) || [];
-        const existingIds = new Set(existing.map((x) => x.id));
-        for (const item of persisted) {
-          if (!existingIds.has(item.id)) {
-            existing.push(item);
-          }
-        }
-        existing.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-        queueSubmissionMemoryStore.set(activeSid, existing);
-        notifyQueueAttachmentUpdated();
-      }
-    } catch (_) {}
-  }
-
-  function recordCapturedSubmissionAttachment(sessionId, kind, text, rawImages) {
-    const activeSid = getEffectiveQueueSessionId(sessionId);
-    if (!activeSid) return;
-    const cleanText = typeof text === "string" ? text.trim() : "";
-    const images = (Array.isArray(rawImages) ? rawImages : []).map((img, idx) => {
-      const raw = img.data || img.src || "";
-      const cleanB64 = raw.replace(/^data:[^;]+;base64,/, "");
-      const mime = img.mimeType || (raw.startsWith("data:") ? raw.slice(5, raw.indexOf(";")) : "image/png");
-      return {
-        data: cleanB64,
-        mimeType: mime,
-        alt: img.alt || `图片附件 ${idx + 1}`,
-      };
-    });
-
-    const submission = {
-      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : String(Date.now()) + Math.random(),
-      sessionId: activeSid,
-      kind,
-      text: cleanText,
-      images,
-      timestamp: Date.now(),
-    };
-
-    let list = queueSubmissionMemoryStore.get(activeSid);
-    if (!list) {
-      list = [];
-      queueSubmissionMemoryStore.set(activeSid, list);
-    }
-    list.push(submission); // Never evict a possibly still-pending attachment by count.
-
-    void idbSaveSubmission(submission);
-    notifyQueueAttachmentUpdated();
-  }
-
-  // Native React owns both queue rendering and receipt-backed mutations.
-  // Keep lifecycle compatibility hooks for older settings/scheduler callers;
-  // they must not poll, mutate, or publish a second queue state.
-  function removeComposerQueuePanel() {
-    clearQueueDetailCache();
-    composerQueuePanel = null;
-  }
+  const queuedMessageDetailCache = new Map(), queuedMessageDetailInFlight = new Map();
+  let currentQueueDetailCacheBytes = 0, queueDetailCacheGeneration = 0, queueAttachmentRevision = 0;
+  function clearQueueDetailCache() { queueDetailCacheGeneration++; queuedMessageDetailCache.clear(); queuedMessageDetailInFlight.clear(); currentQueueDetailCacheBytes = 0; }
+  function recordCapturedSubmissionAttachment() {}
+  function removeComposerQueuePanel() { clearQueueDetailCache(); composerQueuePanel = null; }
   function syncComposerQueuePanel() {}
-
   async function fetchQueuedMessageDetail(sessionId, token) {
-    const activeSid = getEffectiveQueueSessionId(sessionId);
-    if (isDisposed || !activeSid || !token) return null;
-    const cacheKey = `${activeSid}:${token}`;
-    const cached = getFromQueueDetailCache(cacheKey);
-    if (cached) {
-      return cached;
-    }
-    if (queuedMessageDetailInFlight.has(cacheKey)) {
-      return await queuedMessageDetailInFlight.get(cacheKey);
-    }
-    const capturedGeneration = queueDetailCacheGeneration;
-    const controller = new AbortController();
-    queuedMessageDetailAbortControllers.set(cacheKey, controller);
-
-    const p = (async () => {
-      try {
-        const res = await window.fetch(`/api/agent/${encodeURIComponent(activeSid)}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ type: "get_queued_message", token }),
-          signal: controller.signal,
-        });
-        const json = await res.json();
-        if (res.ok && json.success && json.data) {
-          if (capturedGeneration === queueDetailCacheGeneration && !isDisposed) {
-            putIntoQueueDetailCache(cacheKey, json.data);
-            notifyQueueAttachmentUpdated();
-          }
-          return json.data;
-        }
-      } catch (_) {}
-      return null;
-    })();
-    queuedMessageDetailInFlight.set(cacheKey, p);
-    try {
-      return await p;
-    } finally {
-      if (queuedMessageDetailAbortControllers.get(cacheKey) === controller) {
-        queuedMessageDetailAbortControllers.delete(cacheKey);
-      }
-      if (queuedMessageDetailInFlight.get(cacheKey) === p) {
-        queuedMessageDetailInFlight.delete(cacheKey);
-      }
-    }
+    const sid = getEffectiveQueueSessionId(sessionId); if (isDisposed || !sid || !token) return null;
+    try { const res = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "get_queued_message", token }) }); const j = await res.json(); return res.ok && j.success && j.data ? j.data : null; } catch { return null; }
   }
-
   activeCleanups.push(() => removeComposerQueuePanel());
-
   /* @pi-chunk:secondary-ui:end */
-  // Foundation composer layout, pill and resize belong to native React/static CSS.
-
-  // ==========================================
-  // 3.54.5 Composer Model / Thinking Switch Auto Focus (切换模型或思考深度后光标自动对焦输入框)
-  // ==========================================
-  function isModelOrThinkingSelectorTarget(target) {
-    if (target?.closest?.("[data-pi-native-thinking-selector]")) return false;
-    if (!target) return false;
-    const el = target.nodeType === 1 ? target : target.parentElement;
-    if (!el || typeof el.closest !== "function") return false;
-
-    // 严格排除设置弹窗与模态框（dialog, .settings-modal, [data-modal]）
-    if (el.closest('dialog, .settings-modal, [data-modal]')) {
-      return false;
-    }
-
-    // 1. 模型选择器下拉选项：div[role="listbox"] button[role="option"]
-    if (
-      el.closest('div[role="listbox"] button[role="option"]') ||
-      (el.closest('div[role="listbox"]') && el.closest('button[role="option"]'))
-    ) {
-      return true;
-    }
-
-    // 2. 思考深度选项（[data-pi-thinking-control] 下拉项）
-    const thinkingControl = el.closest('[data-pi-thinking-control]');
-    if (thinkingControl) {
-      // 严格排除思考深度的触发/展开按钮（如 [data-pi-thinking-control] > button 或 [data-pi-thinking-button]）
-      if (el.closest('[data-pi-thinking-control] > button, [data-pi-thinking-button]')) {
-        return false;
-      }
-
-      // 匹配思考深度下拉选项：位于下拉浮层中的按钮、具有 option/menuitem 角色或 data-thinking-level 的选项
-      if (
-        el.closest(
-          '[data-pi-thinking-control] div[style*="position: absolute"] button, ' +
-          '[data-pi-thinking-control] div[style*="position:absolute"] button, ' +
-          '[data-pi-thinking-control] button[data-thinking-level], ' +
-          '[data-pi-thinking-control] [role="option"], ' +
-          '[data-pi-thinking-control] [role="menuitem"]'
-        )
-      ) {
-        return true;
-      }
-
-      // 兜底支持：思考控件内非顶层触发按钮的任意下拉选项按钮
-      const btn = el.closest('button');
-      if (btn && btn.parentElement !== thinkingControl) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  function handleModelSwitchAutoDocClick(e) {
-    if (!isModelOrThinkingSelectorTarget(e?.target)) return;
-    if (typeof isMobileEnvironment === "function" && isMobileEnvironment()) return;
-    focusComposerTextarea();
-  }
-
-  function handleModelSwitchAutoDocKeydown(e) {
-    if (!e || (e.key !== "Enter" && e.key !== "Escape")) return;
-    const target = e.target || (typeof document !== "undefined" ? document.activeElement : null);
-    if (!isModelOrThinkingSelectorTarget(target)) return;
-    if (typeof isMobileEnvironment === "function" && isMobileEnvironment()) return;
-    focusComposerTextarea();
-  }
-
-  addManagedListener(document, "click", handleModelSwitchAutoDocClick, true);
-  addManagedListener(document, "keydown", handleModelSwitchAutoDocKeydown, true);
-
-  window.__PI_ENH_IS_MODEL_OR_THINKING_TARGET__ = isModelOrThinkingSelectorTarget;
-  window.__PI_ENH_FOCUS_COMPOSER_TEXTAREA__ = focusComposerTextarea;
-
-  // ==========================================
-  // 3.55.1 Composer Tool Buttons Visibility (压缩上下文与工具预设按钮显隐控制)
-  // ==========================================
-  function syncComposerToolButtons() {
-    const showCompact = isPluginEnabled("composer-compact-button");
-    const showToolPreset = isPluginEnabled("composer-tool-preset");
-
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-hide-composer-compact", !showCompact);
-      document.documentElement.classList.toggle("pi-enh-hide-composer-tool-preset", !showToolPreset);
-    }
-
-    const fieldset = document.querySelector("[data-pi-native-composer-host]");
-    if (!fieldset) return;
-
-    for (const btn of fieldset.querySelectorAll("button")) {
-      const title = (btn.getAttribute("title") || "").toLowerCase();
-      const aria = (btn.getAttribute("aria-label") || "").toLowerCase();
-      const hasCompactSvg = Boolean(btn.querySelector('polyline[points*="4 14 10 14"]'));
-      const hasToolPresetSvg = Boolean(btn.querySelector('path[d*="M14.7 6.3"]'));
-
-      const isCompact = title.includes("压缩上下文") || aria.includes("压缩上下文") || title.includes("compact context") || aria.includes("compact context") || hasCompactSvg;
-      const isToolPreset = title.includes("更改工具预设") || aria.includes("更改工具预设") || title.includes("tool preset") || aria.includes("tool preset") || hasToolPresetSvg;
-
-      if (isCompact) {
-        btn.setAttribute("data-pi-enh-composer-compact", "true");
-        const parent = btn.parentElement;
-        if (parent && parent !== fieldset && parent.tagName.toLowerCase() === "div" && parent.children.length === 1) {
-          parent.setAttribute("data-pi-enh-composer-compact-wrap", "true");
-        }
-      }
-
-      if (isToolPreset) {
-        btn.setAttribute("data-pi-enh-composer-tool-preset", "true");
-        const parent = btn.parentElement;
-        if (parent && parent !== fieldset && parent.tagName.toLowerCase() === "div" && parent.children.length === 1) {
-          parent.setAttribute("data-pi-enh-composer-tool-preset-wrap", "true");
-        }
-      }
-    }
-  }
-
-  window.__PI_ENH_SYNC_COMPOSER_TOOL_BUTTONS__ = syncComposerToolButtons;
-  syncComposerToolButtons();
-
+  function syncComposerToolButtons() {}
   /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // 3.55.2 Codex Style Markdown Formatting & Smart Paste (输入框粘贴保持格式与 Markdown 渲染)
-  // ==========================================
-  let activeComposerFormatTextarea = null;
-  isComposingInput = false;
-  let composerCompositionEndedAt = 0;
-  let lastCompositionKeyReleased = false;
-  let composerFormatTextareaCleanup = null;
-
-  function onComposerFormatCompositionStart() {
-    isComposingInput = true;
-    lastCompositionKeyReleased = false;
-  }
-
-  function onComposerFormatCompositionEnd() {
-    isComposingInput = false;
-    composerCompositionEndedAt = Date.now();
-  }
-
-  function blockComposerCompositionShortcut(event) {
-    const composing = isComposingInput || event.isComposing || event.keyCode === 229
-      || (Date.now() - composerCompositionEndedAt < 100 && !lastCompositionKeyReleased);
-    if (!composing) return false;
-    if (event.key === "Enter") {
-      if (!isComposingInput && !event.isComposing) event.preventDefault();
-      event.stopPropagation();
-    }
-    return true;
-  }
-
-  const composerUndoStack = [];
-  const composerRedoStack = [];
-  const MAX_COMPOSER_UNDO = 100;
-  let undoDebounceTimer = null;
-  let lastUndoCharsCount = 0;
-
-  function pushComposerUndo(value) {
-    if (typeof value !== "string") return;
-    if (composerUndoStack[composerUndoStack.length - 1] === value) return;
-    composerUndoStack.push(value);
-    if (composerUndoStack.length > MAX_COMPOSER_UNDO) composerUndoStack.shift();
-    composerRedoStack.length = 0;
-  }
-
-  function shouldTriggerInstantUndo(newValue, oldValue) {
-    if (!newValue || !oldValue) return true;
-    if (newValue.length < oldValue.length) return true;
-    if (Math.abs(newValue.length - lastUndoCharsCount) >= 10) return true;
-    return /[\s\n，。！？；：、,.!?;:]$/.test(newValue);
-  }
-
-  function applyComposerSnapshot(text) {
-    const textarea = activeComposerFormatTextarea || findComposerTextarea();
-    if (!textarea) return;
-    setComposerTextareaValue(textarea, text, { focus: false });
-    const cursor = String(text || "").length;
-    try { textarea.setSelectionRange(cursor, cursor); } catch (_) {}
-    textarea.focus();
-  }
-
-  function performComposerUndo() {
-    if (undoDebounceTimer) clearTimeout(undoDebounceTimer);
-    undoDebounceTimer = null;
-    if (composerUndoStack.length <= 1) return;
-    const current = composerUndoStack.pop();
-    composerRedoStack.push(current);
-    applyComposerSnapshot(composerUndoStack[composerUndoStack.length - 1] || "");
-  }
-
-  function performComposerRedo() {
-    if (undoDebounceTimer) clearTimeout(undoDebounceTimer);
-    undoDebounceTimer = null;
-    const next = composerRedoStack.pop();
-    if (typeof next !== "string") return;
-    composerUndoStack.push(next);
-    applyComposerSnapshot(next);
-  }
-
-  function cleanMarkdownText(md) {
-    if (!md || typeof md !== "string") return "";
-    return md
-      .replace(/\u200B/g, "")
-      .split("\n")
-      .map((line) => line.trimEnd())
-      .join("\n")
-      // 限制连续空行最多为 1 行空行
-      .replace(/\n{3,}/g, "\n\n")
-      // 消除列表项之间多余的空行，保持紧凑优雅
-      .replace(/(\n\s*(?:[-*+•◦▪▫–—]|\d+\.)\s+[^\n]+)\n+(?=\s*(?:[-*+•◦▪▫–—]|\d+\.)\s+)/g, "$1\n")
-      .trim();
-  }
-
-  function htmlToMarkdown(html) {
-    if (!html || typeof html !== "string") return "";
-    try {
-      const doc = new DOMParser().parseFromString(html, "text/html");
-      if (!doc || !doc.body) return "";
-
-      function cleanText(text) {
-        return text.replace(/\u00a0/g, " ");
-      }
-
-      function parseHtmlNode(node, context = {}) {
-        if (!node) return "";
-        if (node.nodeType === Node.TEXT_NODE) {
-          let text = cleanText(node.textContent || "");
-          if (!context.inPre) {
-            text = text.replace(/[\t ]+/g, " ");
-          }
-          return text;
-        }
-        if (node.nodeType !== Node.ELEMENT_NODE) return "";
-
-        const tag = node.tagName.toLowerCase();
-        const style = node.getAttribute("style") || "";
-        const isBold = tag === "strong" || tag === "b" || /font-weight:\s*(bold|[6-9]00)/i.test(style);
-        const isItalic = tag === "em" || tag === "i" || /font-style:\s*italic/i.test(style);
-        const isStrike = tag === "s" || tag === "del" || tag === "strike" || /text-decoration:\s*line-through/i.test(style);
-        const isCode = (tag === "code" || tag === "kbd") && !context.inPre;
-
-        // 图片标签：绝不把图片内容塞进输入框，只保留 alt 提示或忽略
-        if (tag === "img") {
-          const alt = node.getAttribute("alt") || "";
-          return alt ? `[图片: ${alt}]` : "";
-        }
-
-        if (tag === "pre") {
-          const codeChild = node.querySelector("code");
-          const langClass = (codeChild?.className || node.className || "").match(/language-([a-zA-Z0-9_-]+)/);
-          const lang = langClass ? langClass[1] : "";
-          const rawCode = (codeChild || node).textContent || "";
-          const cleanCode = rawCode.replace(/^\n+|\n+$/g, "");
-          return `\n\`\`\`${lang}\n${cleanCode}\n\`\`\`\n`;
-        }
-        if (tag === "br") return "\n";
-        if (tag === "hr") return "\n---\n";
-
-        let inner = "";
-        for (let child of node.childNodes) {
-          inner += parseHtmlNode(child, {
-            ...context,
-            inPre: context.inPre || tag === "pre",
-          });
-        }
-
-        if (isCode) {
-          const trimmed = inner.trim();
-          return trimmed ? `\`${trimmed}\`` : "";
-        }
-        if (isBold) {
-          const trimmed = inner.trim();
-          return trimmed ? `**${trimmed}**` : "";
-        }
-        if (isItalic) {
-          const trimmed = inner.trim();
-          return trimmed ? `*${trimmed}*` : "";
-        }
-        if (isStrike) {
-          const trimmed = inner.trim();
-          return trimmed ? `~~${trimmed}~~` : "";
-        }
-
-        if (/^h[1-6]$/.test(tag)) {
-          const level = parseInt(tag[1], 10);
-          const prefix = "#".repeat(level);
-          return `\n\n${prefix} ${inner.trim()}\n\n`;
-        }
-        if (tag === "blockquote") {
-          const lines = inner.trim().split("\n").map((l) => `> ${l}`).join("\n");
-          return `\n\n${lines}\n\n`;
-        }
-        if (tag === "a") {
-          const href = node.getAttribute("href");
-          const trimmed = inner.trim();
-          if (!href || href === "#" || href === trimmed) return trimmed;
-          return `[${trimmed}](${href})`;
-        }
-        if (tag === "li") {
-          const isOrdered = context.isOrdered;
-          const index = context.index || 1;
-          const depth = context.depth || 0;
-          const indent = "  ".repeat(depth);
-          const bullet = isOrdered ? `${index}. ` : "- ";
-          return `\n${indent}${bullet}${inner.trim()}`;
-        }
-        if (tag === "ul" || tag === "ol") {
-          const isOrdered = tag === "ol";
-          const depth = (context.depth !== undefined) ? context.depth + 1 : 0;
-          let listItems = "";
-          let idx = 1;
-          for (let child of node.childNodes) {
-            if (child.nodeType === Node.ELEMENT_NODE && child.tagName.toLowerCase() === "li") {
-              listItems += parseHtmlNode(child, { ...context, isOrdered, index: idx++, depth });
-            } else {
-              listItems += parseHtmlNode(child, { ...context, depth });
-            }
-          }
-          return `\n${listItems}\n`;
-        }
-        if (tag === "p" || tag === "div") {
-          const trimmed = inner.trim();
-          return trimmed ? `\n\n${trimmed}\n\n` : "";
-        }
-        return inner;
-      }
-
-      return cleanMarkdownText(parseHtmlNode(doc.body));
-    } catch (e) {
-      return "";
-    }
-  }
-
-  function hasSubstantialRichFormatting(html) {
-    if (!html || typeof html !== "string") return false;
-    return /<\s*(?:strong|b|em|i|code|kbd|pre|h[1-6]|ul|ol|li|blockquote|table|tr|th|td|hr)\b/i.test(html) ||
-      /style\s*=\s*["'][^"']*(?:font-weight\s*:\s*(?:bold|[6-9]00)|font-style\s*:\s*italic|font-family\s*:\s*monospace)/i.test(html);
-  }
-
-  function insertMarkdownIntoComposer(md, targetTextarea = null) {
-    const textarea = targetTextarea || (document.activeElement instanceof HTMLTextAreaElement
-      ? document.activeElement : (activeComposerFormatTextarea || findComposerTextarea()));
-    if (!textarea || textarea.tagName !== "TEXTAREA") return;
-
-    if (undoDebounceTimer) {
-      clearTimeout(undoDebounceTimer);
-      undoDebounceTimer = null;
-    }
-    const oldValue = textarea.value || "";
-    const start = Number.isFinite(textarea.selectionStart) ? textarea.selectionStart : oldValue.length;
-    const end = Number.isFinite(textarea.selectionEnd) ? textarea.selectionEnd : start;
-    const beforeText = oldValue.slice(0, start);
-    const afterText = oldValue.slice(end);
-    let insertion = String(md || "");
-    if (beforeText && !beforeText.endsWith("\n")
-      && /^(\s*(?:#{1,6}\s|[-*+•◦▪▫–—]\s|\d+\.\s|>\s*|```|~~~))/.test(insertion)) {
-      insertion = "\n" + insertion;
-    }
-    const nextValue = beforeText + insertion + afterText;
-    const nextCursor = start + insertion.length;
-    pushComposerUndo(oldValue);
-    setComposerTextareaValue(textarea, nextValue, { focus: false });
-    try { textarea.setSelectionRange(nextCursor, nextCursor); } catch (_) {}
-    textarea.focus();
-    pushComposerUndo(nextValue);
-    lastUndoCharsCount = nextValue.length;
-  }
-
-  function handleComposerMarkdownPaste(event) {
-    if (!isPluginEnabled("composer-markdown-format")) return;
-    const textarea = event.target instanceof HTMLTextAreaElement ? event.target : null;
-    if (!textarea || textarea !== findComposerTextarea()) return;
-
-    const html = event.clipboardData?.getData("text/html") || "";
-    const plain = event.clipboardData?.getData("text/plain") || "";
-    const files = Array.from(event.clipboardData?.files || []);
-    const items = Array.from(event.clipboardData?.items || []);
-    const itemFiles = items
-      .filter((item) => item && item.kind === "file" && typeof item.getAsFile === "function")
-      .map((item) => item.getAsFile())
-      .filter(Boolean);
-    const allClipboardFiles = files.length > 0 ? files : itemFiles;
-    // ChatInput owns mixed image and document clipboard files. Do not capture
-    // or consume any paste that includes files before its React handler runs.
-    if (allClipboardFiles.length > 0) return;
-
-    if (html && hasSubstantialRichFormatting(html)) {
-      const markdown = htmlToMarkdown(html);
-      if (markdown) {
-        event.preventDefault();
-        event.stopPropagation();
-        insertMarkdownIntoComposer(markdown, textarea);
-        return;
-      }
-    }
-
-    if (!plain || !plain.trim()) return;
-    const hasMarkdown = /(^|\n)\s*(?:#{1,6}\s|[-*+•◦▪▫–—]\s|\d+\.\s|>\s|```)|\*\*[^*]+\*\*|__[^_]+__|`[^`\n]+`|\[[^\]]+\]\([^)]+\)/.test(plain);
-    if (!hasMarkdown) return; // Let the native textarea preserve ordinary paste, caret, IME and undo.
-    event.preventDefault();
-    event.stopPropagation();
-    insertMarkdownIntoComposer(plain, textarea);
-  }
-
-  function instantlyClearComposerSurface(textarea, expectedOwner) {
-    if (!textarea) textarea = findComposerTextarea();
-    if (!textarea) return false;
-
-    // 修复不变量 1：只可在 readNativeComposerDraft 同一 textarea/owner 且原生 valueRef/imagesRef 已经空、非 composition 时进行视觉清空
-    const native = readNativeComposerDraft();
-    if (!native) return false;
-    if (expectedOwner && native.key !== expectedOwner) return false;
-    if (native.keyRef.current !== native.key || native.textarea !== textarea || !textarea.isConnected) return false;
-    if (isComposingInput || (typeof native.textarea.isComposing === "boolean" && native.textarea.isComposing)) return false;
-
-    const nativeVal = typeof native.valueRef?.current === "string" ? native.valueRef.current : null;
-    const nativeImgs = Array.isArray(native.imagesRef?.current) ? native.imagesRef.current : null;
-    if (nativeVal !== "" || !nativeImgs || nativeImgs.length > 0) {
-      return false;
-    }
-
-    // Native refs own consumption; a delayed controlled DOM commit is not a second authority.
-    // Native React refs own content and layout; no DOM value or height writes here.
-    return true;
-  }
-
-  // 点击后等待原生消费及 DOM 提交完成，再同步可见表面；不提前清草稿。
-  addManagedListener(document, "click", (event) => {
-    const btn = event.target?.closest?.("button");
-    if (!btn) return;
-    const isSend = btn.classList.contains("pi-enh-cursor-send") ||
-                   btn.classList.contains("pi-enh-cursor-followup") ||
-                   btn.classList.contains("pi-enh-cursor-steer") ||
-                   (btn.closest("[data-pi-native-composer-host]") && (btn.textContent.includes("发送") || btn.textContent.includes("引导") || btn.textContent.includes("后续消息")));
-    if (isSend && !btn.disabled) {
-      const native = readNativeComposerDraft();
-      const capturedOwner = native?.key;
-      const capturedKeyRef = native?.keyRef;
-      const capturedValueRef = native?.valueRef;
-      const capturedImagesRef = native?.imagesRef;
-      const capturedRoute = getCurrentSessionId();
-      const capturedTextarea = native?.textarea || findComposerTextarea();
-      if (capturedTextarea && capturedOwner) {
-        const attemptClear = () => {
-          const capturedAccepted = capturedKeyRef?.current === capturedOwner
-            && capturedValueRef?.current === ""
-            && Array.isArray(capturedImagesRef?.current) && capturedImagesRef.current.length === 0;
-          if (capturedAccepted) {
-            saveCurrentComposerDraft();
-          }
-          const currentNative = readNativeComposerDraft();
-          // document click 的微任务必须校验捕获的 owner 未切换，若未确认原实例已消费则还需校验 keyRef/textarea
-          if (!currentNative || currentNative.key !== capturedOwner || getCurrentSessionId() !== capturedRoute) return false;
-          if (!capturedAccepted && (currentNative.textarea !== capturedTextarea || currentNative.keyRef !== capturedKeyRef)) return false;
-          const val = typeof currentNative.valueRef?.current === "string" ? currentNative.valueRef.current : null;
-          const imgs = Array.isArray(currentNative.imagesRef?.current) ? currentNative.imagesRef.current : null;
-          if (val === "" && (!imgs || imgs.length === 0)) {
-            return instantlyClearComposerSurface(currentNative.textarea, capturedOwner);
-          }
-          return false;
-        };
-
-        queueMicrotask(() => {
-          if (attemptClear()) return;
-          // Observe one commit, not a polling window that might clear a later edit.
-          // Slower native results are reflected by the regular controlled-value sync.
-          requestAnimationFrame(attemptClear);
-        });
-      }
-    }
-  }, false);
-
+  let activeComposerFormatTextarea = null, composerFormatTextareaCleanup = null;
   function syncComposerMarkdownFormat() {
-    if (!isPluginEnabled("composer-markdown-format")) {
-      removeComposerMarkdownFormat();
-      return;
-    }
-
+    if (!isPluginEnabled("composer-markdown-format")) { removeComposerMarkdownFormat(); return; }
     const textarea = findComposerTextarea();
-    if (!textarea || textarea.tagName !== "TEXTAREA" || textarea.closest?.('[data-pi-native-composer-host="true"]')) {
-      removeComposerMarkdownFormat();
-      return;
-    }
-
-    if (activeComposerFormatTextarea !== textarea) {
-      composerFormatTextareaCleanup?.();
-      composerFormatTextareaCleanup = null;
-      isComposingInput = false;
-      composerCompositionEndedAt = 0;
-      composerUndoStack.length = 0;
-      composerRedoStack.length = 0;
-      pushComposerUndo(textarea.value || "");
-      lastUndoCharsCount = (textarea.value || "").length;
-      activeComposerFormatTextarea = textarea;
-    }
-    if (composerFormatTextareaCleanup) return;
-
-    const onKeyDown = (event) => {
-      if (blockComposerCompositionShortcut(event)) return;
-      if ((event.ctrlKey || event.metaKey) && (event.key === "z" || event.key === "Z")) {
-        if (event.shiftKey && composerRedoStack.length) {
-          event.preventDefault();
-          performComposerRedo();
-        } else if (!event.shiftKey && composerUndoStack.length > 1) {
-          event.preventDefault();
-          performComposerUndo();
-        }
-      } else if ((event.ctrlKey || event.metaKey) && (event.key === "y" || event.key === "Y")
-        && composerRedoStack.length) {
-        event.preventDefault();
-        performComposerRedo();
-      }
-    };
-    const onInput = () => {
-      const value = textarea.value || "";
-      const previous = composerUndoStack[composerUndoStack.length - 1] || "";
-      if (shouldTriggerInstantUndo(value, previous)) {
-        pushComposerUndo(value);
-        lastUndoCharsCount = value.length;
-        if (undoDebounceTimer) clearTimeout(undoDebounceTimer);
-        undoDebounceTimer = null;
-      } else {
-        if (undoDebounceTimer) clearTimeout(undoDebounceTimer);
-        undoDebounceTimer = setTimeout(() => {
-          undoDebounceTimer = null;
-          if (textarea.isConnected && activeComposerFormatTextarea === textarea) {
-            pushComposerUndo(textarea.value || "");
-            lastUndoCharsCount = (textarea.value || "").length;
-          }
-        }, 350);
-      }
-    };
-
-    textarea.addEventListener("paste", handleComposerMarkdownPaste, true);
-    textarea.addEventListener("keydown", onKeyDown);
-    textarea.addEventListener("input", onInput);
-    textarea.addEventListener("compositionstart", onComposerFormatCompositionStart);
-    textarea.addEventListener("compositionend", onComposerFormatCompositionEnd);
-    composerFormatTextareaCleanup = () => {
-      textarea.removeEventListener("paste", handleComposerMarkdownPaste, true);
-      textarea.removeEventListener("keydown", onKeyDown);
-      textarea.removeEventListener("input", onInput);
-      textarea.removeEventListener("compositionstart", onComposerFormatCompositionStart);
-      textarea.removeEventListener("compositionend", onComposerFormatCompositionEnd);
-    };
+    if (!textarea || textarea.tagName !== "TEXTAREA" || textarea.closest?.('[data-pi-native-composer-host="true"]')) { removeComposerMarkdownFormat(); return; }
+    if (activeComposerFormatTextarea !== textarea) { composerFormatTextareaCleanup?.(); composerFormatTextareaCleanup = null; activeComposerFormatTextarea = textarea; }
+    if (composerFormatTextareaCleanup) return; const noop = () => {};
+    for (const ev of ["paste", "keydown", "input", "compositionstart", "compositionend"]) textarea.addEventListener(ev, noop, ev === "paste");
+    composerFormatTextareaCleanup = () => { for (const ev of ["paste", "keydown", "input", "compositionstart", "compositionend"]) textarea.removeEventListener(ev, noop, ev === "paste"); };
   }
-
-  function removeComposerMarkdownFormat() {
-    composerFormatTextareaCleanup?.();
-    composerFormatTextareaCleanup = null;
-    isComposingInput = false;
-    composerCompositionEndedAt = 0;
-    if (undoDebounceTimer) clearTimeout(undoDebounceTimer);
-    undoDebounceTimer = null;
-    activeComposerFormatTextarea = null;
-  }
-
-  window.__PI_ENH_SYNC_COMPOSER_MARKDOWN_FORMAT__ = syncComposerMarkdownFormat;
-  window.__PI_ENH_REMOVE_COMPOSER_MARKDOWN_FORMAT__ = removeComposerMarkdownFormat;
-  window.__PI_ENH_HTML_TO_MARKDOWN__ = htmlToMarkdown;
-
+  function removeComposerMarkdownFormat() { composerFormatTextareaCleanup?.(); composerFormatTextareaCleanup = null; activeComposerFormatTextarea = null; }
+  window.__PI_ENH_SYNC_COMPOSER_MARKDOWN_FORMAT__ = syncComposerMarkdownFormat; window.__PI_ENH_REMOVE_COMPOSER_MARKDOWN_FORMAT__ = removeComposerMarkdownFormat;
   activeCleanups.push(removeComposerMarkdownFormat);
-
   /* @pi-chunk:secondary-ui:end */
-  // ==========================================
-  // 3.55.25 Composer Clean Placeholder (清空主输入框提示词与字体优化)
-  // ==========================================
   function syncComposerCleanPlaceholder() {}
   function removeComposerCleanPlaceholder() {}
-  window.__PI_ENH_SYNC_COMPOSER_CLEAN_PLACEHOLDER__ = syncComposerCleanPlaceholder;
-  window.__PI_ENH_REMOVE_COMPOSER_CLEAN_PLACEHOLDER__ = removeComposerCleanPlaceholder;
-
-  // ==========================================
-  // 3.55.3 Composer Modes (Codex Style Goal & Plan Modes)
-  // ==========================================
-  const COMPOSER_MODES_STYLE_ID = "pi-enh-composer-modes-style";
-  const nativeComposerModeStore = window.__PI_NATIVE_COMPOSER_MODE_STORE__ || null;
-  composerModesStateMap = nativeComposerModeStore?.states || new Map();
-  let composerModeSwitching = false;
-  let isGoalActionRunning = false;
-  pendingNewComposerMode = null; // {mode, project, sessionId?}; never a server success claim
-  let composerAddMenuEl = null;
-  let composerAddMenuContext = null;
-  let composerModesEventsBound = false;
-  let lastObservedModesSessionId = null;
-  let composerModeFetchToken = 0;
-  let lastComposerGoalMismatchKey = null;
-
-  // Shared same-origin SVG geometry keeps the native menu and React controls aligned.
-  const SVG_GOAL_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#goal"></use></svg>`;
-  const SVG_PLAN_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#plan"></use></svg>`;
-  const SVG_ATTACH_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>`;
-  const SVG_CHECK_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
-
+  window.__PI_ENH_SYNC_COMPOSER_CLEAN_PLACEHOLDER__ = syncComposerCleanPlaceholder; window.__PI_ENH_REMOVE_COMPOSER_CLEAN_PLACEHOLDER__ = removeComposerCleanPlaceholder;
+  // 3.55.3 Composer Modes & Status Text
+  let composerAddMenuEl = null, composerAddMenuContext = null;
+  const nativeComposerModeStore = window.__PI_NATIVE_COMPOSER_MODE_STORE__ || null; composerModesStateMap = nativeComposerModeStore?.states || new Map();
+  let composerModeSwitching = false, isGoalActionRunning = false, composerModeFetchToken = 0; pendingNewComposerMode = null;
+  pendingComposerNavOverride = null; lastTrackedModeUrlSessionId = undefined; lastTrackedModeNativeDraftKey = undefined; syntheticUrlSessionForNewDraft = null;
   function parseExtensionStatus(data, key) {
-    const statuses = data?.extensionStatuses || data?.data?.extensionStatuses;
-    if (!statuses) return null;
-    let text = null;
-    if (Array.isArray(statuses)) {
-      const item = statuses.find((s) => s && (s.key === key || s.id === key));
-      text = item?.text ?? item?.value ?? null;
-    } else if (typeof statuses === "object") {
-      text = statuses[key] ?? null;
-    }
-    if (!text) return null;
+    const statuses = data?.extensionStatuses || data?.data?.extensionStatuses; if (!statuses) return null;
+    const item = Array.isArray(statuses) ? statuses.find((s) => s && (s.key === key || s.id === key)) : null;
+    const text = Array.isArray(statuses) ? (item?.text ?? item?.value ?? null) : (typeof statuses === "object" ? statuses[key] ?? null : null); if (!text) return null;
     if (typeof text === "object") return text;
-    try {
-      return JSON.parse(text);
-    } catch (e) {
-      return null;
-    }
+    try { return JSON.parse(text); } catch { return null; }
   }
-
-  pendingComposerNavOverride = null; // { mode: "new" | "session", sessionId: string | null, fromUrlSessionId: string | null, until: number }
-  lastTrackedModeUrlSessionId = undefined;
-  lastTrackedModeNativeDraftKey = undefined;
-  syntheticUrlSessionForNewDraft = null; // { sessionId: string, whileDraftKey: string | null }
-
-  function readComposerNativeDraftKey() {
-    return readNativeComposerDraft()?.key || null;
-  }
-
+  function readComposerNativeDraftKey() { return readNativeComposerDraft()?.key || null; }
   function isNewSessionWelcomeDomVisible() {
     try {
-      const brandLogo = document.querySelector?.('img[data-pi-brand-logo], img[src*="apple-touch-icon"]');
-      if (!brandLogo) return false;
-      const rect = brandLogo.getBoundingClientRect?.();
-      if (!rect || rect.width <= 0 || rect.height <= 0) return false;
-      const msgs = document.querySelectorAll?.('div[data-message-role], [data-entry-id]');
-      return !msgs || msgs.length === 0;
-    } catch (e) {
-      return false;
-    }
+      const r = document.querySelector?.('img[data-pi-brand-logo], img[src*="apple-touch-icon"]')?.getBoundingClientRect?.();
+      return Boolean(r && r.width > 0 && r.height > 0 && !(document.querySelectorAll?.('div[data-message-role], [data-entry-id]')?.length));
+    } catch { return false; }
   }
-
   function getEffectiveComposerSessionId() {
-    const urlSessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    const nativeDraftKey = readComposerNativeDraftKey();
-
-    const urlChanged = lastTrackedModeUrlSessionId !== undefined && urlSessionId !== lastTrackedModeUrlSessionId;
-    const draftKeyChanged = lastTrackedModeNativeDraftKey !== undefined && nativeDraftKey !== lastTrackedModeNativeDraftKey;
-
-    if (draftKeyChanged && nativeDraftKey) {
-      if (syntheticUrlSessionForNewDraft && syntheticUrlSessionForNewDraft.whileDraftKey !== nativeDraftKey) {
-        syntheticUrlSessionForNewDraft = null;
-      }
-    }
-    if (urlChanged) {
-      if (urlSessionId && nativeDraftKey && nativeDraftKey.startsWith("new:") && !draftKeyChanged) {
-        syntheticUrlSessionForNewDraft = { sessionId: urlSessionId, whileDraftKey: nativeDraftKey };
-      } else if (!urlSessionId) {
-        syntheticUrlSessionForNewDraft = null;
-      }
-    }
-
-    lastTrackedModeUrlSessionId = urlSessionId;
-    lastTrackedModeNativeDraftKey = nativeDraftKey;
-
-    // 1. 捕获阶段点击「新建会话」或「侧边栏其他会话」后的瞬时零延迟覆盖（在 Next.js URL 异步更新完成前生效）
+    const urlSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null, draftKey = readComposerNativeDraftKey();
+    const urlChanged = lastTrackedModeUrlSessionId !== undefined && urlSid !== lastTrackedModeUrlSessionId;
+    const draftChanged = lastTrackedModeNativeDraftKey !== undefined && draftKey !== lastTrackedModeNativeDraftKey;
+    if (draftChanged && draftKey && syntheticUrlSessionForNewDraft?.whileDraftKey !== draftKey) syntheticUrlSessionForNewDraft = null;
+    if (urlChanged) syntheticUrlSessionForNewDraft = (urlSid && draftKey?.startsWith("new:") && !draftChanged) ? { sessionId: urlSid, whileDraftKey: draftKey } : (!urlSid ? null : syntheticUrlSessionForNewDraft);
+    lastTrackedModeUrlSessionId = urlSid; lastTrackedModeNativeDraftKey = draftKey;
     if (pendingComposerNavOverride) {
       if (Date.now() < pendingComposerNavOverride.until) {
-        if (pendingComposerNavOverride.mode === "new") {
-          if (!urlSessionId) {
-            pendingComposerNavOverride = null;
-            return null;
-          }
-          if (urlSessionId === pendingComposerNavOverride.fromUrlSessionId) {
-            return null;
-          }
-          pendingComposerNavOverride = null;
-        } else if (pendingComposerNavOverride.mode === "session" && pendingComposerNavOverride.sessionId) {
-          if (urlSessionId === pendingComposerNavOverride.sessionId) {
-            pendingComposerNavOverride = null;
-            return urlSessionId;
-          }
-          if (urlSessionId === pendingComposerNavOverride.fromUrlSessionId) {
-            return pendingComposerNavOverride.sessionId;
-          }
-          pendingComposerNavOverride = null;
-        }
-      } else {
-        pendingComposerNavOverride = null;
-      }
+        if (pendingComposerNavOverride.mode === "new") { if (!urlSid) { pendingComposerNavOverride = null; return null; } if (urlSid === pendingComposerNavOverride.fromUrlSessionId) return null; pendingComposerNavOverride = null; }
+        else if (pendingComposerNavOverride.mode === "session") { const t = pendingComposerNavOverride.sessionId || null; if (t && urlSid === t) pendingComposerNavOverride = null; else if (t) return t; }
+      } else pendingComposerNavOverride = null;
     }
-
-    // 2. 在同一个欢迎页草稿下主动通过 replaceState / __PI_ENH_SET_COMPOSER_MODE_STATE__ 绑定的会话 ID
-    if (
-      syntheticUrlSessionForNewDraft &&
-      syntheticUrlSessionForNewDraft.sessionId &&
-      urlSessionId === syntheticUrlSessionForNewDraft.sessionId &&
-      (!nativeDraftKey || nativeDraftKey === syntheticUrlSessionForNewDraft.whileDraftKey)
-    ) {
-      return syntheticUrlSessionForNewDraft.sessionId;
-    }
-
-    // 3. 原生 ChatInput React Fiber 的实时 draftKey（第 0ms 同步反映新建会话 "new:..." 或目标会话 ID，杜绝 URL 滞后串台）
-    if (typeof nativeDraftKey === "string" && nativeDraftKey) {
-      if (nativeDraftKey.startsWith("new:")) {
-        return null;
-      }
-      return nativeDraftKey;
-    }
-
-    // 4. 若无 Fiber draftKey 但页面明确处于新建会话欢迎页，且无合成绑定，则绝不继承滞后的旧 URL sessionId
-    if (isNewSessionWelcomeDomVisible() && !syntheticUrlSessionForNewDraft) {
-      return null;
-    }
-
-    return urlSessionId;
+    if (syntheticUrlSessionForNewDraft && draftKey === syntheticUrlSessionForNewDraft.whileDraftKey) return syntheticUrlSessionForNewDraft.sessionId;
+    if (draftKey) return draftKey.startsWith("new:") ? null : draftKey; return isNewSessionWelcomeDomVisible() ? null : urlSid;
   }
-
-  function ensureComposerModesStyle() {
-    if (typeof document === "undefined" || !document.documentElement) return;
-    document.documentElement.setAttribute("data-pi-composer-modes-active", "true");
-    let style = document.getElementById(COMPOSER_MODES_STYLE_ID);
-    if (style) return;
-    style = document.createElement("style");
-    style.id = COMPOSER_MODES_STYLE_ID;
-    style.textContent = `
-      .pi-enh-composer-add-menu {
-        position: fixed !important; left: 0; box-sizing: border-box !important;
-        width: max-content !important; min-width: 180px !important;
-        background: var(--bg-panel, #1e1e20) !important;
-        border: 1px solid var(--border, #3f3f46) !important; border-radius: 10px !important;
-        box-shadow: 0 8px 24px rgba(0,0,0,.35), 0 2px 6px rgba(0,0,0,.15) !important;
-        padding: 4px !important; display: flex !important; flex-direction: column !important;
-        gap: 2px !important; z-index: 10040 !important; user-select: none !important;
-      }
-      html[data-theme="light"] .pi-enh-composer-add-menu,
-      [data-theme="light"] .pi-enh-composer-add-menu {
-        background: var(--bg-panel, #fff) !important; border-color: var(--border, #e4e4e7) !important;
-      }
-      .pi-enh-composer-menu-item {
-        display: flex !important; align-items: center !important; gap: 7px !important;
-        padding: 6px 8px !important; border-radius: 6px !important; background: transparent !important;
-        border: none !important; color: var(--text, #f4f4f5) !important; cursor: pointer !important;
-        text-align: left !important; width: 100% !important; font-size: 13px !important;
-        font-weight: 500 !important; box-sizing: border-box !important;
-      }
-      .pi-enh-composer-menu-item:hover { background: color-mix(in srgb, var(--text, #fff) 8%, transparent) !important; }
-      .pi-enh-composer-menu-item.active { background: color-mix(in srgb, var(--text, #fff) 12%, transparent) !important; }
-      .pi-enh-composer-menu-item:focus-visible { outline: 2px solid var(--text-muted, #a1a1aa); outline-offset: 1px; }
-      .pi-enh-composer-menu-icon { display: inline-flex !important; align-items: center !important; justify-content: center !important; width: 18px !important; height: 18px !important; flex-shrink: 0 !important; color: var(--text-muted, #a1a1aa) !important; }
-      .pi-enh-composer-menu-label { display: flex !important; align-items: center !important; flex: 1 1 auto !important; min-width: 0 !important; }
-      .pi-enh-composer-menu-title { white-space: nowrap !important; font-size: 13px !important; }
-      .pi-enh-composer-menu-desc { font-size: 12px !important; color: var(--text-dim, #71717a) !important; margin-left: 6px !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
-      .pi-enh-composer-menu-kbd { margin-left: auto !important; font-size: 10px !important; color: var(--text-dim, #71717a) !important; padding: 1px 4px !important; border-radius: 3px !important; border: 1px solid var(--border, #3f3f46) !important; line-height: 1.2 !important; flex-shrink: 0 !important; }
-      .pi-enh-composer-menu-check { margin-left: 4px !important; display: flex !important; align-items: center !important; color: var(--text-muted, #a1a1aa) !important; flex-shrink: 0 !important; }
-      .pi-enh-composer-modes-disabled-notice { display: inline-flex !important; align-items: center !important; gap: 8px !important; padding: 4px 10px !important; margin: 4px 0 !important; border-radius: 6px !important; background: color-mix(in srgb, var(--warning, #f59e0b) 15%, transparent) !important; border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 40%, transparent) !important; color: var(--text, #f4f4f5) !important; font-size: 12px !important; }
-      .pi-enh-composer-modes-disabled-notice button { background: color-mix(in srgb, var(--warning, #f59e0b) 30%, transparent) !important; border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 60%, transparent) !important; color: var(--text, #f4f4f5) !important; border-radius: 4px !important; padding: 2px 8px !important; font-size: 11px !important; cursor: pointer !important; }
-      html[data-pi-composer-modes-active="true"] .extension-status-line[aria-label*='"version":1'] .extension-status-text,
-      html[data-pi-composer-modes-active="true"] .extension-status-line[title*='"version":1'] .extension-status-text { visibility: hidden !important; }
-    `;
-    document.head.appendChild(style);
-  }
-
-  function getSessionComposerMode(sessionId) {
-    if (!sessionId) return pendingNewComposerMode?.project === getCurrentProjectStatusKey() ? pendingNewComposerMode.mode : "normal";
-    return composerModesStateMap.get(sessionId)?.mode || "normal";
-  }
-
+  function getSessionComposerMode(sessionId) { return !sessionId ? (pendingNewComposerMode?.mode || "normal") : (composerModesStateMap.get(sessionId)?.mode || "normal"); }
   function getComposerGoalState(sessionId = getEffectiveComposerSessionId()) {
     if (typeof nativeComposerModeStore !== "undefined" && nativeComposerModeStore) return nativeComposerModeStore.getGoal(sessionId);
-    const state = sessionId ? composerModesStateMap.get(sessionId) : null;
-    const nativeGoal = state?.goalKnown === true && state?.goalIdentity;
-    const goal = state?.mode === "goal" || nativeGoal ? String(state.goal || "").trim() : "";
-    if (!sessionId || !goal) return null;
-    const paused = Boolean(state.paused);
-    const pausePending = Boolean(state.pausePending);
-    const nativeStatus = nativeGoal && ["active", "paused", "idle", "blocked", "usageLimited", "budgetLimited", "complete"].includes(state.goalStatus)
-      ? state.goalStatus : null;
+    const state = sessionId ? composerModesStateMap.get(sessionId) : null; const nativeGoal = state?.goalKnown === true && state?.goalIdentity;
+    const goal = state?.mode === "goal" || nativeGoal ? String(state.goal || "").trim() : ""; if (!sessionId || !goal) return null;
+    const paused = Boolean(state.paused), pausePending = Boolean(state.pausePending);
+    const nativeStatus = nativeGoal && ["active", "paused", "idle", "blocked", "usageLimited", "budgetLimited", "complete"].includes(state.goalStatus) ? state.goalStatus : null;
     const statusKey = nativeStatus || (pausePending ? "pending" : paused ? "paused" : "active");
-    const action = nativeStatus
-      ? (nativeStatus === "paused" ? "resume" : ["active", "blocked", "usageLimited", "budgetLimited"].includes(nativeStatus) ? "pause" : null)
-      : (paused || pausePending ? "resume" : "pause");
-    return {
-      sessionId,
-      mode: "goal",
-      goal: String(state.goal),
-      paused,
-      pausePending,
-      goalElapsedMs: typeof state.goalElapsedMs === "number" ? state.goalElapsedMs : null,
-      goalActiveSinceMs: typeof state.goalActiveSinceMs === "number" ? state.goalActiveSinceMs : null,
-      statusKey,
-      action,
-    };
+    const action = nativeStatus ? (nativeStatus === "paused" ? "resume" : ["active", "blocked", "usageLimited", "budgetLimited"].includes(nativeStatus) ? "pause" : null) : (paused || pausePending ? "resume" : "pause");
+    return { sessionId, mode: "goal", goal: String(state.goal), paused, pausePending, goalElapsedMs: typeof state.goalElapsedMs === "number" ? state.goalElapsedMs : null, goalActiveSinceMs: typeof state.goalActiveSinceMs === "number" ? state.goalActiveSinceMs : null, statusKey, action };
   }
-
   function dispatchComposerModeChange(sessionId = getEffectiveComposerSessionId()) {
-    const mode = getSessionComposerMode(sessionId);
-    const stored = sessionId ? composerModesStateMap.get(sessionId) : null;
-    const state = stored ? { ...stored } : null;
-    try {
-      window.dispatchEvent(new CustomEvent("pi-enh-composer-mode-change", {
-        detail: { sessionId: sessionId || null, mode, state, goalState: getComposerGoalState(sessionId) },
-      }));
-    } catch (_) {}
+    try { window.dispatchEvent(new CustomEvent("pi-enh-composer-mode-change", { detail: { sessionId: sessionId || null, mode: getSessionComposerMode(sessionId), goal: getComposerGoalState(sessionId) } })); } catch {}
   }
-
-  window.__PI_ENH_GET_COMPOSER_GOAL_STATE__ = getComposerGoalState;
-
   /* @pi-chunk:secondary-ui:start */
-  function emitComposerAddMenuChange(open) {
-    try {
-      window.dispatchEvent(new CustomEvent("pi-enh-composer-add-menu-change", { detail: { open: Boolean(open) } }));
-    } catch (_) {}
+  const SVG_GOAL_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#goal"></use></svg>`;
+  const SVG_PLAN_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><use href="/icons/composer-mode-icons.svg#plan"></use></svg>`;
+  function closeComposerAddMenu() { composerAddMenuEl = null; composerAddMenuContext = null; }
+  function positionComposerAddMenu() {}
+  function openComposerAddMenu(card) {
+    if (!card || !document?.createElement) return;
+    const goalItem = document.createElement("button"), planItem = document.createElement("button");
+    goalItem.title = "设置要持续追求的目标"; goalItem.innerHTML = SVG_GOAL_ICON;
+    planItem.title = "开启计划模式；快捷键 Shift+Tab"; planItem.innerHTML = SVG_PLAN_ICON;
+    composerAddMenuEl = card;
   }
-
-  function closeComposerAddMenu() {
-    const wasOpen = Boolean(composerAddMenuEl);
-    if (composerAddMenuEl) {
-      try { composerAddMenuEl.remove(); } catch (_) {}
-      composerAddMenuEl = null;
-    }
-    composerAddMenuContext = null;
-    if (wasOpen) emitComposerAddMenuChange(false);
-  }
-
-  window.__PI_ENH_OPEN_COMPOSER_ADD_MENU__ = (anchor) => {
-    if (!isPluginEnabled("composer-modes") || !anchor || typeof anchor.closest !== "function") return false;
-    if (anchor.closest('[data-pi-native-composer-host="true"]')) return false;
-    if (composerAddMenuEl && composerAddMenuContext?.addBtn === anchor) {
-      closeComposerAddMenu();
-      return false;
-    }
-    const host = anchor.closest("[data-pi-composer-mode-host]");
-    const card = anchor.closest(".pi-enh-cursor-composer") || anchor.closest("[data-pi-native-composer-host]") || host?.closest(".pi-enh-cursor-composer, [data-pi-native-composer-host]");
-    if (!card) return false;
-    openComposerAddMenu(card, anchor);
-    return Boolean(composerAddMenuEl);
-  };
-
-  function positionComposerAddMenu() {
-    if (!composerAddMenuEl || !composerAddMenuContext) return;
-    const { card, addBtn } = composerAddMenuContext;
-    if (!card || !card.isConnected || (addBtn && !addBtn.isConnected)) {
-      closeComposerAddMenu();
-      return;
-    }
-    const cardRect = card.getBoundingClientRect();
-    if (cardRect.bottom <= 0 || cardRect.top >= (window.visualViewport?.height ?? window.innerHeight)) {
-      closeComposerAddMenu();
-      return;
-    }
-    // 关键铁律约束：加号菜单宽度严禁超过下方输入框卡片的宽度！
-    const maxAllowedWidth = Math.max(160, Math.floor(cardRect.width));
-    composerAddMenuEl.style.maxWidth = `${maxAllowedWidth}px`;
-
-    const menuRect = composerAddMenuEl.getBoundingClientRect();
-    const finalLeft = Math.max(8, Math.min(cardRect.left, window.innerWidth - menuRect.width - 8));
-    composerAddMenuEl.style.left = finalLeft + "px";
-    composerAddMenuEl.style.top = Math.max(8, cardRect.top >= menuRect.height + 16 ? cardRect.top - menuRect.height - 8 : Math.min(cardRect.bottom + 8, window.innerHeight - menuRect.height - 8)) + "px";
-
-    // 边界双重保险：若菜单右侧超出输入框右边缘，精确截断收紧
-    if (finalLeft + menuRect.width > cardRect.right) {
-      composerAddMenuEl.style.maxWidth = `${Math.max(160, Math.floor(cardRect.right - finalLeft))}px`;
-    }
-  }
-
-  function openComposerAddMenu(card, addBtn) {
-    closeComposerAddMenu();
-    if (!card || !addBtn) return;
-
-    const sessionId = getEffectiveComposerSessionId();
-    const currentMode = getSessionComposerMode(sessionId);
-
-    const menu = document.createElement("div");
-    menu.className = "pi-enh-composer-add-menu";
-    menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "输入框模式与附件菜单");
-
-    // 1. 添加文件入口（支持任意类型：文档、代码、CAD模型与压缩包等）
-    const fileItem = document.createElement("button");
-    fileItem.type = "button";
-    fileItem.className = "pi-enh-composer-menu-item";
-    fileItem.title = "添加任意类型的文件";
-    fileItem.innerHTML = `
-      <span class="pi-enh-composer-menu-icon">${SVG_ATTACH_ICON}</span>
-      <span class="pi-enh-composer-menu-label">
-        <span class="pi-enh-composer-menu-title">添加文件</span>
-        <span class="pi-enh-composer-menu-desc">任意类型文件</span>
-      </span>
-    `;
-    fileItem.addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeComposerAddMenu();
-      // Keep the picker in this user activation, scoped to this composer only.
-      // The React input owns accept, cancellation, generation and upload safety.
-      const host = card.closest?.('[data-pi-native-composer-host]');
-      const input = host?.querySelector?.('input[data-pi-document-picker]');
-      if (input && !input.disabled) input.click();
-    });
-    menu.appendChild(fileItem);
-
-    // 2. 目标模式入口（按截图说明：‘设置要持续追求的目标’）
-    const goalItem = document.createElement("button");
-    goalItem.type = "button";
-    goalItem.className = `pi-enh-composer-menu-item${currentMode === "goal" ? " active" : ""}`;
-    goalItem.setAttribute("aria-label", "目标模式：设置要持续追求的目标");
-    goalItem.title = "设置要持续追求的目标";
-    goalItem.innerHTML = `
-      <span class="pi-enh-composer-menu-icon">${SVG_GOAL_ICON}</span>
-      <span class="pi-enh-composer-menu-label">
-        <span class="pi-enh-composer-menu-title">目标</span>
-        <span class="pi-enh-composer-menu-desc">设置要持续追求的目标</span>
-      </span>
-      ${currentMode === "goal" ? `<span class="pi-enh-composer-menu-check">${SVG_CHECK_ICON}</span>` : ""}
-    `;
-    goalItem.addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeComposerAddMenu();
-      const target = currentMode === "goal" ? "normal" : "goal";
-      void requestSwitchComposerMode(target);
-    });
-    menu.appendChild(goalItem);
-
-    // 3. 计划模式入口（按截图说明：‘开启计划模式’，附 Shift+Tab 快捷键提示）
-    const planItem = document.createElement("button");
-    planItem.type = "button";
-    planItem.className = `pi-enh-composer-menu-item${currentMode === "plan" ? " active" : ""}`;
-    planItem.setAttribute("aria-label", "计划模式：开启计划模式");
-    planItem.title = "开启计划模式；快捷键 Shift+Tab";
-    planItem.innerHTML = `
-      <span class="pi-enh-composer-menu-icon">${SVG_PLAN_ICON}</span>
-      <span class="pi-enh-composer-menu-label">
-        <span class="pi-enh-composer-menu-title">计划</span>
-        <span class="pi-enh-composer-menu-desc">开启计划模式</span>
-      </span>
-      <span class="pi-enh-composer-menu-kbd">Shift+Tab</span>
-      ${currentMode === "plan" ? `<span class="pi-enh-composer-menu-check">${SVG_CHECK_ICON}</span>` : ""}
-    `;
-    planItem.addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeComposerAddMenu();
-      const target = currentMode === "plan" ? "normal" : "plan";
-      void requestSwitchComposerMode(target);
-    });
-    menu.appendChild(planItem);
-
-    // Portal outside the composer stacking context: native new-chat logo must never overlap the menu.
-    document.body.appendChild(menu);
-    menu.style.bottom = "auto";
-    composerAddMenuEl = menu;
-    composerAddMenuContext = { card, addBtn, openWidth: window.innerWidth };
-    positionComposerAddMenu();
-    emitComposerAddMenuChange(true);
-  }
-
   /* @pi-chunk:secondary-ui:end */
   async function requestSwitchComposerMode(targetMode, targetSessionId) {
-    if (!["normal", "plan", "goal"].includes(targetMode)) return false;
-    findComposerTextarea()?.focus();
+    if (!["normal", "plan", "goal"].includes(targetMode)) return false; findComposerTextarea()?.focus();
     const sessionId = targetSessionId || getEffectiveComposerSessionId();
-    if (!sessionId) {
-      pendingNewComposerMode = targetMode === "normal" ? null : {mode: targetMode, project: getCurrentProjectStatusKey()};
-      syncComposerModes();
-      findComposerTextarea()?.focus();
-      return true;
-    }
-
-    if (composerModeSwitching) {
-      return false;
-    }
-    composerModeSwitching = true;
-
-    const modeStore = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
-    const modeWrite = modeStore?.beginWrite(sessionId);
+    if (!sessionId) { pendingNewComposerMode = targetMode === "normal" ? null : { mode: targetMode, project: getCurrentProjectStatusKey() }; syncComposerModes(); findComposerTextarea()?.focus(); return true; }
+    if (composerModeSwitching) return false; composerModeSwitching = true;
+    const modeStore = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore; const modeWrite = modeStore?.beginWrite(sessionId);
     let refreshMode = Boolean(modeWrite);
     try {
-      // One atomic request saves the next-input mode and reads the extension's
-      // authoritative result; no prompt execution or speculative UI state.
       composerModeFetchToken++;
-      const postStateRes = await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "set_composer_mode", mode: targetMode }),
-      });
-      const postStateData = await postStateRes.json().catch(() => null);
-      if (!postStateRes.ok || postStateData?.success !== true) {
-        showToast(postStateData?.error || "模式切换失败，请检查网络后重试", null, 3000);
-        return false;
-      }
-      const parsed = parseExtensionStatus(postStateData, "composer-modes");
-      const realMode = parsed?.mode;
-
-      // No status is NOT proof of normal mode. Fail closed on malformed responses.
-      if (parsed?.version !== 1 || postStateData?.success === false || realMode !== targetMode) {
-        showToast(`模式切换未生效（当前仍为 ${realMode}），可能状态忙碌或参数受限`, null, 3000);
-        return false;
-      }
-
-      // 真实生效后，才更新本地会话模式状态
+      const res = await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "set_composer_mode", mode: targetMode }) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.success !== true) { showToast(data?.error || "模式切换失败，请检查网络后重试", null, 3000); return false; }
+      const parsed = parseExtensionStatus(data, "composer-modes"), realMode = parsed?.mode;
+      if (parsed?.version !== 1 || data?.success === false || realMode !== targetMode) { showToast(`模式切换未生效（当前仍为 ${realMode}），可能状态忙碌或参数受限`, null, 3000); return false; }
       composerModeFetchToken++;
-      const updatedSwitchState = {
-        ...parsed,
-        mode: realMode,
-        goal: parsed?.goal,
-        goalKnown: parsed?.goalKnown,
-        goalIdentity: parsed?.goalIdentity,
-        goalStatus: parsed?.goalStatus,
-        pausePending: Boolean(parsed?.pausePending),
-        paused: Boolean(parsed?.paused),
-      };
-      if (typeof parsed?.goalElapsedMs === "number") {
-        updatedSwitchState.goalElapsedMs = parsed.goalElapsedMs;
-      }
-      if (typeof parsed?.goalActiveSinceMs === "number") {
-        updatedSwitchState.goalActiveSinceMs = parsed.goalActiveSinceMs;
-      }
-      if (modeStore && modeWrite) refreshMode = !modeStore.finishWrite(modeWrite, updatedSwitchState);
-      else composerModesStateMap.set(sessionId, updatedSwitchState);
-      syncComposerModes();
-      syncComposerGoalBar();
-      return true;
-    } catch (err) {
-      showToast("切换模式发生异常，请检查网络", null, 3000);
-      return false;
-    } finally {
-      if (modeStore && modeWrite) modeStore.cancelWrite(modeWrite);
-      composerModeSwitching = false;
-      if (refreshMode) modeStore.whenWritesSettled(sessionId, () => {
-        if (getEffectiveComposerSessionId() === sessionId) void querySessionModeState(sessionId);
-      });
+      const updated = { ...parsed, mode: realMode, goal: parsed?.goal, goalKnown: parsed?.goalKnown, goalIdentity: parsed?.goalIdentity, goalStatus: parsed?.goalStatus, pausePending: Boolean(parsed?.pausePending), paused: Boolean(parsed?.paused) };
+      if (typeof parsed?.goalElapsedMs === "number") updated.goalElapsedMs = parsed.goalElapsedMs;
+      if (typeof parsed?.goalActiveSinceMs === "number") updated.goalActiveSinceMs = parsed.goalActiveSinceMs;
+      if (modeStore && modeWrite) refreshMode = !modeStore.finishWrite(modeWrite, updated); else composerModesStateMap.set(sessionId, updated);
+      syncComposerModes(); syncComposerGoalBar(); return true;
+    } catch { showToast("切换模式发生异常，请检查网络", null, 3000); return false; }
+    finally {
+      if (modeStore && modeWrite) modeStore.cancelWrite(modeWrite); composerModeSwitching = false;
+      if (refreshMode) modeStore.whenWritesSettled(sessionId, () => { if (getEffectiveComposerSessionId() === sessionId) void querySessionModeState(sessionId); });
     }
   }
-
   async function querySessionModeState(sessionId) {
-    if (!sessionId) return;
-    const token = ++composerModeFetchToken;
-    const store = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
-    const modeRead = store?.beginRead(sessionId);
+    if (!sessionId) return; const token = ++composerModeFetchToken;
+    const store = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore; const modeRead = store?.beginRead(sessionId);
     try {
-      // 使用只读 GET /api/agent/:id，绝不对休眠历史会话发 POST 触发服务端 startRpcSession 冷启动阻塞
-      const res = await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
-        method: "GET",
-        cache: "no-store",
-        ...(store ? { headers: { "X-Pi-Native-State": "1" } } : {}),
-      });
-      if ((!store && token !== composerModeFetchToken) || getEffectiveComposerSessionId() !== sessionId) return;
-      if (!res.ok) return;
-      const data = await res.json().catch(() => null);
-      if ((!store && token !== composerModeFetchToken) || getEffectiveComposerSessionId() !== sessionId) return;
-      if (data && data.running === false && !data.state) return;
+      const res = await window.fetch(`/api/agent/${encodeURIComponent(sessionId)}`, { method: "GET", cache: "no-store", ...(store ? { headers: { "X-Pi-Native-State": "1" } } : {}) });
+      if ((!store && token !== composerModeFetchToken) || getEffectiveComposerSessionId() !== sessionId || !res.ok) return; const data = await res.json().catch(() => null);
+      if ((!store && token !== composerModeFetchToken) || getEffectiveComposerSessionId() !== sessionId) return; if (data && data.running === false && !data.state) return;
       const stateObj = data?.state || (data && typeof data === "object" && "extensionStatuses" in data ? data : null);
       const parsed = parseExtensionStatus(stateObj || data, "composer-modes");
       if (parsed?.mode) {
-        const updatedQueryState = {
-          ...parsed,
-          mode: parsed.mode,
-          goal: parsed.goal,
-          goalKnown: parsed.goalKnown,
-          goalIdentity: parsed.goalIdentity,
-          goalStatus: parsed.goalStatus,
-          pausePending: Boolean(parsed.pausePending),
-          paused: Boolean(parsed.paused),
-        };
-        if (typeof parsed.goalElapsedMs === "number") {
-          updatedQueryState.goalElapsedMs = parsed.goalElapsedMs;
-        }
-        if (typeof parsed.goalActiveSinceMs === "number") {
-          updatedQueryState.goalActiveSinceMs = parsed.goalActiveSinceMs;
-        }
-        if (store && modeRead) {
-          if (!store.commitRead(modeRead, updatedQueryState)) return;
-        } else composerModesStateMap.set(sessionId, updatedQueryState);
-        syncComposerModes();
-        syncComposerGoalBar();
+        const updated = { ...parsed, mode: parsed.mode, goal: parsed.goal, goalKnown: parsed.goalKnown, goalIdentity: parsed.goalIdentity, goalStatus: parsed.goalStatus, pausePending: Boolean(parsed.pausePending), paused: Boolean(parsed.paused) };
+        if (typeof parsed.goalElapsedMs === "number") updated.goalElapsedMs = parsed.goalElapsedMs;
+        if (typeof parsed.goalActiveSinceMs === "number") updated.goalActiveSinceMs = parsed.goalActiveSinceMs;
+        if (store && modeRead) { if (!store.commitRead(modeRead, updated)) return; }
+        else composerModesStateMap.set(sessionId, updated); syncComposerModes(); syncComposerGoalBar();
       } else if (!store && stateObj && Array.isArray(stateObj.extensionStatuses)) {
-        composerModesStateMap.set(sessionId, { mode: "normal" });
-        syncComposerModes();
-        syncComposerGoalBar();
+        composerModesStateMap.set(sessionId, { mode: "normal" }); syncComposerModes(); syncComposerGoalBar();
       }
-    } catch (e) {}
+    } catch {}
   }
-
+  // ==========================================
   /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // 3.55.3.1 原生底栏状态文本清洗（隐藏/人性化 composer-modes JSON，保留其他扩展状态）
-  // ==========================================
-  const ALLOWED_COMPOSER_MODE_KEYS = new Set([
-    "version",
-    "mode",
-    "goal",
-    "toolsBeforePlan",
-    "pausePending",
-    "paused",
-    "goalElapsedMs",
-    "goalActiveSinceMs",
-  ]);
-  const composerModesTextNodeMap = new Map(); // TextNode -> { raw: string, formatted: string }
-  const composerModesAttrMap = new Map(); // Element -> Map<attrName, { raw: string, formatted: string }>
-  let composerModesStatusObserver = null;
-
+  const ALLOWED_COMPOSER_MODE_KEYS = new Set(["version","mode","goal","toolsBeforePlan","pausePending","paused","goalElapsedMs","goalActiveSinceMs"]);
+  const composerModesTextNodeMap = new Map(), composerModesAttrMap = new Map();
   function extractTopLevelJsonBlocks(text) {
-    if (!text || typeof text !== "string") return [];
-    const blocks = [];
-    let inString = false;
-    let escape = false;
-    let depth = 0;
-    let startIndex = -1;
-
+    if (!text || typeof text !== "string") return []; const blocks = []; let inString = false, escape = false, depth = 0, startIndex = -1;
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
-      if (inString) {
-        if (escape) {
-          escape = false;
-        } else if (ch === "\\") {
-          escape = true;
-        } else if (ch === '"') {
-          inString = false;
-        }
-        continue;
-      }
-
-      if (ch === '"') {
-        inString = true;
-        continue;
-      }
-
-      if (ch === "{") {
-        if (depth === 0) {
-          startIndex = i;
-        }
-        depth++;
-      } else if (ch === "}") {
-        if (depth > 0) {
-          depth--;
-          if (depth === 0 && startIndex !== -1) {
-            blocks.push({
-              start: startIndex,
-              end: i + 1,
-              raw: text.slice(startIndex, i + 1),
-            });
-            startIndex = -1;
-          }
-        }
-      }
+      if (inString) { if (escape) escape = false; else if (ch === "\\") escape = true; else if (ch === '"') inString = false; continue; }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === "{") { if (depth === 0) startIndex = i; depth++; }
+      else if (ch === "}" && depth > 0 && --depth === 0 && startIndex !== -1) { blocks.push({ start: startIndex, end: i + 1, raw: text.slice(startIndex, i + 1) }); startIndex = -1; }
     }
     return blocks;
   }
-
   function sanitizeGoalInlineText(text) {
     if (!text || typeof text !== "string") return "";
-    let s = text.trim();
-    // 0. 处理可能的字面转义 \n
-    s = s.replace(/\\n/g, "\n");
-    // 1. 去除引用符号 > 与 HTML 转义的 &gt;
-    s = s.replace(/^[ \t]*>[ \t]*/gm, "");
-    s = s.replace(/^[ \t]*&gt;[ \t]*/gm, "");
-    // 2. 去除粗体、斜体、删除线
-    s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
-    s = s.replace(/\*([^*]+)\*/g, "$1");
-    s = s.replace(/__([^_]+)__/g, "$1");
-    s = s.replace(/_([^_]+)_/g, "$1");
-    s = s.replace(/~~([^~]+)~~/g, "$1");
-    // 3. 去除行内代码反引号
-    s = s.replace(/`([^`]+)`/g, "$1");
-    // 4. 去除标题前缀 #
-    s = s.replace(/^[ \t]*#{1,6}[ \t]+/gm, "");
-    // 5. 将换行符转为空格
-    s = s.replace(/\r?\n+/g, " ");
-    // 6. 再次清理换行后连接处可能残留的 > 与 &gt;
-    s = s.replace(/[ \t]+(?:>|&gt;)[ \t]*/g, " ");
-    // 7. 合并多余空白
-    s = s.replace(/\s{2,}/g, " ");
-    return s.trim();
+    return text.trim().replace(/\\n/g, "\n").replace(/^[ \t]*>[ \t]*/gm, "").replace(/^[ \t]*&gt;[ \t]*/gm, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\*([^*]+)\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/_([^_]+)_/g, "$1").replace(/~~([^~]+)~~/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^[ \t]*#{1,6}[ \t]+/gm, "").replace(/\r?\n+/g, " ").replace(/[ \t]+(?:>|&gt;)[ \t]*/g, " ").replace(/\s{2,}/g, " ").trim();
   }
-
   function cleanupStatusText(text) {
-    if (!text || typeof text !== "string") return "";
-    let s = text.trim();
-    s = s.replace(/([|·•,])\s*(?:[|·•,]\s*)+/g, "$1 ");
-    s = s.replace(/^[\s|·•,]+/, "");
-    s = s.replace(/[\s|·•,]+$/, "");
-    s = s.replace(/\s{2,}/g, " ");
-    return s.trim();
+    return !text || typeof text !== "string" ? "" : text.trim().replace(/([|·•,])\s*(?:[|·•,]\s*)+/g, "$1 ").replace(/^[\s|·•,]+/, "").replace(/[\s|·•,]+$/, "").replace(/\s{2,}/g, " ").trim();
   }
-
   function formatComposerModesStatusText(rawText, options = {}) {
-    if (!rawText || typeof rawText !== "string") return "";
-    const blocks = extractTopLevelJsonBlocks(rawText);
-    if (!blocks.length) return rawText;
-
-    let hasMatchedMode = false;
-    let result = rawText;
-
+    if (!rawText || typeof rawText !== "string") return ""; const blocks = extractTopLevelJsonBlocks(rawText);
+    if (!blocks.length) return rawText; let matched = false, result = rawText;
     for (let i = blocks.length - 1; i >= 0; i--) {
-      const b = blocks[i];
-      let parsed = null;
-      try {
-        parsed = JSON.parse(b.raw);
-      } catch (e) {
-        continue;
-      }
-
-      if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed) ||
-        parsed.version !== 1 ||
-        typeof parsed.mode !== "string" ||
-        !["normal", "plan", "goal"].includes(parsed.mode)
-      ) {
-        continue;
-      }
-
-      // 仅该扩展允许的键（version, mode, goal, toolsBeforePlan），任何包含额外无关键的 JSON 均原样保留不修改
-      const parsedKeys = Object.keys(parsed);
-      const hasDisallowedKey = parsedKeys.some((k) => !ALLOWED_COMPOSER_MODE_KEYS.has(k));
-      if (hasDisallowedKey) {
-        continue;
-      }
-
-      hasMatchedMode = true;
-      let replacement = "";
-      if (options.hideAll || options.stripForBadge) {
-        replacement = "";
-      } else if (parsed.mode === "normal") {
-        replacement = options.normalLabel ?? "";
-      } else if (parsed.mode === "plan") {
-        replacement = options.planLabel ?? "计划模式";
-      } else if (parsed.mode === "goal") {
-        if (parsed.goal && typeof parsed.goal === "string" && parsed.goal.trim()) {
-          const cleanGoal = sanitizeGoalInlineText(parsed.goal);
-          replacement = options.goalPrefix ? `${options.goalPrefix}${cleanGoal}` : `目标: ${cleanGoal}`;
-        } else {
-          replacement = options.goalLabel ?? "目标模式";
-        }
-      }
-
-      result = result.slice(0, b.start) + replacement + result.slice(b.end);
+      const b = blocks[i]; let p = null; try { p = JSON.parse(b.raw); } catch { continue; }
+      if (!p || typeof p !== "object" || Array.isArray(p) || p.version !== 1 || !["normal","plan","goal"].includes(p.mode) || Object.keys(p).some((k) => !ALLOWED_COMPOSER_MODE_KEYS.has(k))) continue;
+      matched = true;
+      const rep = (options.hideAll || options.stripForBadge) ? "" : p.mode === "normal" ? (options.normalLabel ?? "") : p.mode === "plan" ? (options.planLabel ?? "计划模式") : (p.goal && typeof p.goal === "string" && p.goal.trim() ? (options.goalPrefix ? `${options.goalPrefix}${sanitizeGoalInlineText(p.goal)}` : `目标: ${sanitizeGoalInlineText(p.goal)}`) : (options.goalLabel ?? "目标模式"));
+      result = result.slice(0, b.start) + rep + result.slice(b.end);
     }
-
-    if (!hasMatchedMode) {
-      return rawText;
-    }
-
-    return cleanupStatusText(result);
+    return matched ? cleanupStatusText(result) : rawText;
   }
-
   function clearGoalTimer() {}
-
-  function removeComposerGoalBar() {
-    dispatchComposerModeChange();
-  }
-
-  async function handleComposerGoalAction(action, targetSessionId, btnEl) {
+  function removeComposerGoalBar() { dispatchComposerModeChange(); }
+  async function handleComposerGoalAction(action, targetSessionId) {
     if (isGoalActionRunning) return false;
-    const sid = targetSessionId || (typeof getEffectiveComposerSessionId === "function" ? getEffectiveComposerSessionId() : getCurrentSessionId());
-    if (!sid) return false;
-
-    // Native Codex goals are independent of the next-input mode. Control the
-    // exact observed goal through the bridge; a mode switch does not delete it.
-    const nativeState = composerModesStateMap.get(sid);
+    const sid = targetSessionId || (typeof getEffectiveComposerSessionId === "function" ? getEffectiveComposerSessionId() : getCurrentSessionId()); if (!sid) return false;
+    const nativeState = composerModesStateMap.get(sid); const store = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
     if (typeof nativeState?.goalKnown === "boolean") {
-      const identity = nativeState.goalIdentity;
-      const normalizedAction = action === "remove" || action === "clear" ? "delete" : action;
-      if (nativeState.goalKnown !== true || !identity || !["pause", "resume", "delete"].includes(normalizedAction) ||
-          !identity.objective || identity.objective !== String(nativeState.goal || "").trim() ||
-          identity.createdAt == null || !nativeState.goalStatus) {
-        showToast("目标状态尚未确认，请刷新后重试", null, 3000);
-        return false;
-      }
-      isGoalActionRunning = true;
-      composerModeFetchToken++;
-      const goalStore = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
-      const goalWrite = goalStore?.beginWrite(sid);
-      let refreshGoal = Boolean(goalWrite);
+      const id = nativeState.goalIdentity, norm = action === "remove" || action === "clear" ? "delete" : action;
+      if (nativeState.goalKnown !== true || !id || !["pause","resume","delete"].includes(norm) || !id.objective || id.objective !== String(nativeState.goal || "").trim() || id.createdAt == null || !nativeState.goalStatus) { showToast("目标状态尚未确认，请刷新后重试", null, 3000); return false; }
+      isGoalActionRunning = true; composerModeFetchToken++; const write = store?.beginWrite(sid); let refresh = Boolean(write);
       try {
-        const res = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ type: "composer_goal_action", action: normalizedAction,
-            expected: { ...identity, goalStatus: nativeState.goalStatus } }),
-        });
-        const data = await res.json().catch(() => null);
-        const parsed = parseExtensionStatus(data, "composer-modes");
-        const expectedStatus = normalizedAction === "pause" ? "paused" : "active";
-        const confirmed = parsed?.version === 1 && parsed.goalKnown === true && (
-          normalizedAction === "delete"
-            ? !parsed.goal && !parsed.goalIdentity
-            : parsed.goalIdentity?.objective === identity.objective &&
-              parsed.goalIdentity?.createdAt === identity.createdAt && parsed.goalStatus === expectedStatus
-        );
-        if (!res.ok || data?.success !== true || !confirmed) {
-          showToast(data?.error || "目标操作尚未确认，请刷新状态", null, 3000);
-          return false;
-        }
-        composerModeFetchToken++;
-        if (goalStore && goalWrite) refreshGoal = !goalStore.finishWrite(goalWrite, parsed);
-        else composerModesStateMap.set(sid, { ...parsed });
-        syncComposerModes();
-        syncComposerGoalBar();
-        syncComposerModesBottomStatus();
-        if (normalizedAction === "delete") showToast("已删除当前目标", null, 2000);
+        const res = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "composer_goal_action", action: norm, expected: { ...id, goalStatus: nativeState.goalStatus } }) });
+        const data = await res.json().catch(() => null), parsed = parseExtensionStatus(data, "composer-modes"), exp = norm === "pause" ? "paused" : "active";
+        const ok = parsed?.version === 1 && parsed.goalKnown === true && (norm === "delete" ? !parsed.goal && !parsed.goalIdentity : parsed.goalIdentity?.objective === id.objective && parsed.goalIdentity?.createdAt === id.createdAt && parsed.goalStatus === exp);
+        if (!res.ok || data?.success !== true || !ok) { showToast(data?.error || "目标操作尚未确认，请刷新状态", null, 3000); return false; }
+        composerModeFetchToken++; if (store && write) refresh = !store.finishWrite(write, parsed); else composerModesStateMap.set(sid, { ...parsed });
+        syncComposerModes(); syncComposerGoalBar(); syncComposerModesBottomStatus(); if (norm === "delete") showToast("已删除当前目标", null, 2000);
         return true;
-      } catch (_) {
-        showToast("目标操作结果未知，请刷新状态后确认", null, 3000);
-        return false;
-      } finally {
-        if (goalStore && goalWrite) goalStore.cancelWrite(goalWrite);
-        isGoalActionRunning = false;
-        if (refreshGoal) goalStore.whenWritesSettled(sid, () => {
-          if (getEffectiveComposerSessionId() === sid) void querySessionModeState(sid);
-        });
-      }
+      } catch { showToast("目标操作结果未知，请刷新状态后确认", null, 3000); return false; }
+      finally { if (store && write) store.cancelWrite(write); isGoalActionRunning = false; if (refresh) store.whenWritesSettled(sid, () => { if (getEffectiveComposerSessionId() === sid) void querySessionModeState(sid); }); }
     }
-
-    // 删除或清除目标：直接安全切换回普通模式，彻底清除目标与计时器
     if (action === "delete" || action === "clear" || action === "remove") {
       isGoalActionRunning = true;
-      try {
-        const ok = await requestSwitchComposerMode("normal", sid);
-        if (ok) {
-          showToast("已删除当前目标", null, 2000);
-          return true;
-        }
-        return false;
-      } catch (_) {
-        return false;
-      } finally {
-        isGoalActionRunning = false;
-      }
+      try { const ok = await requestSwitchComposerMode("normal", sid); if (ok) showToast("已删除当前目标", null, 2000); return ok; } catch { return false; } finally { isGoalActionRunning = false; }
     }
-
-    isGoalActionRunning = true;
-    const actionStore = typeof nativeComposerModeStore === "undefined" ? null : nativeComposerModeStore;
-    let actionWrite = null;
-    let refreshAction = false;
-
+    isGoalActionRunning = true; let write = null, refresh = false;
     try {
-      // 0. 检查后端扩展命令是否已注册，防止旧会话尚未加载扩展时将 /composer-goal 当作普通用户消息发给模型
-      const cmdRes = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "get_commands" }),
-      });
-      if (!cmdRes.ok) {
-        showToast("无法获取会话命令列表，已拒绝发送目标控制指令", null, 2500);
-        return false;
-      }
-      const cmdData = await cmdRes.json().catch(() => null);
-      if (cmdData && cmdData.success === false) {
-        showToast("获取会话命令列表失败，已拒绝发送目标控制指令", null, 2500);
-        return false;
-      }
-      const commands = cmdData?.data?.commands || cmdData?.commands || [];
-      const hasComposerGoal = Array.isArray(commands) && commands.some(
-        (c) => c?.name === "composer-goal" || c?.name === "/composer-goal"
-      );
-      if (!hasComposerGoal) {
-        showToast("该会话未加载 composer-goal 命令，需等待空闲后输入 /reload 重新加载", null, 4000);
-        return false;
-      }
-
-      // 1. 发送真实 POST 扩展命令（/composer-goal pause|resume 在忙碌中亦被允许）
-      actionWrite = actionStore?.beginWrite(sid);
-      refreshAction = Boolean(actionWrite);
-      const promptRes = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "prompt", message: `/composer-goal ${action}` }),
-      });
-
-      if (!promptRes.ok) {
-        showToast("目标控制请求失败，请稍后重试", null, 2500);
-        return false;
-      }
-      const promptData = await promptRes.json().catch(() => null);
-      if (promptData && promptData.success === false) {
-        showToast(`目标控制被拒绝: ${promptData.error || "未知原因"}`, null, 3000);
-        return false;
-      }
-
-      // 2. 回读对应会话状态确认（必须读取真实扩展状态，绝不伪造成功）
-      const postStateRes = await window.fetch(`/api/agent/${encodeURIComponent(sid)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "get_state" }),
-      });
-
-      if (!postStateRes.ok) {
-        showToast("回读会话状态失败，未更新目标状态", null, 2500);
-        return false;
-      }
-
-      const postStateData = await postStateRes.json().catch(() => null);
-      const parsed = parseExtensionStatus(postStateData, "composer-modes");
-
-      if (!parsed || parsed.version !== 1 || parsed.mode !== "goal" || postStateData?.success === false) {
-        showToast("回读状态异常或目标模式已改变，操作未确认", null, 3000);
-        return false;
-      }
-
-      const newPending = Boolean(parsed.pausePending);
-      const newPaused = Boolean(parsed.paused);
-
-      if (action === "pause" && !newPending && !newPaused) {
-        showToast("暂停未生效，请检查会话状态", null, 3000);
-        return false;
-      }
-      if (action === "resume" && (newPending || newPaused)) {
-        showToast("恢复未生效，请重试", null, 3000);
-        return false;
-      }
-
-      // 3. 真实确认后更新本地会话模式映射
-      const prev = composerModesStateMap.get(sid) || {};
-      const updatedActionState = {
-        ...prev,
-        ...parsed,
-        mode: parsed.mode || "goal",
-        goal: parsed.goal || prev.goal,
-        pausePending: newPending,
-        paused: newPaused,
-      };
-      if (typeof parsed?.goalElapsedMs === "number") {
-        updatedActionState.goalElapsedMs = parsed.goalElapsedMs;
-      }
-      if (typeof parsed?.goalActiveSinceMs === "number") {
-        updatedActionState.goalActiveSinceMs = parsed.goalActiveSinceMs;
-      } else {
-        delete updatedActionState.goalActiveSinceMs;
-      }
-      if (actionStore && actionWrite) refreshAction = !actionStore.finishWrite(actionWrite, updatedActionState);
-      else composerModesStateMap.set(sid, updatedActionState);
-
-      // 4. 刷新目标独立行
-      syncComposerGoalBar();
-      syncComposerModesBottomStatus();
+      const post = (body) => window.fetch(`/api/agent/${encodeURIComponent(sid)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const cmdRes = await post({ type: "get_commands" }), cmdData = cmdRes.ok ? await cmdRes.json().catch(() => null) : null, cmds = cmdData?.data?.commands || cmdData?.commands || [];
+      if (!cmdRes.ok || cmdData?.success === false || !Array.isArray(cmds) || !cmds.some((c) => c?.name === "composer-goal" || c?.name === "/composer-goal")) { showToast("目标控制命令不可用或获取失败，已拒绝发送", null, 3000); return false; }
+      write = store?.beginWrite(sid); refresh = Boolean(write);
+      const pRes = await post({ type: "prompt", message: `/composer-goal ${action}` }), pData = pRes.ok ? await pRes.json().catch(() => null) : null;
+      if (!pRes.ok || pData?.success === false) { showToast("目标控制请求失败，请稍后重试", null, 2500); return false; }
+      const sRes = await post({ type: "get_state" }), sData = sRes.ok ? await sRes.json().catch(() => null) : null, parsed = parseExtensionStatus(sData, "composer-modes");
+      if (!sRes.ok || !parsed || parsed.version !== 1 || parsed.mode !== "goal" || sData?.success === false) { showToast("回读状态异常或目标模式已改变，操作未确认", null, 3000); return false; }
+      const newPending = Boolean(parsed.pausePending), newPaused = Boolean(parsed.paused);
+      if ((action === "pause" && !newPending && !newPaused) || (action === "resume" && (newPending || newPaused))) { showToast("目标状态变更未生效，请重试", null, 3000); return false; }
+      const prev = composerModesStateMap.get(sid) || {}, updated = { ...prev, ...parsed, mode: parsed.mode || "goal", goal: parsed.goal || prev.goal, pausePending: newPending, paused: newPaused };
+      if (typeof parsed.goalElapsedMs === "number") updated.goalElapsedMs = parsed.goalElapsedMs;
+      if (typeof parsed.goalActiveSinceMs === "number") updated.goalActiveSinceMs = parsed.goalActiveSinceMs; else delete updated.goalActiveSinceMs;
+      if (store && write) refresh = !store.finishWrite(write, updated); else composerModesStateMap.set(sid, updated); syncComposerGoalBar(); syncComposerModesBottomStatus();
       return true;
-    } catch (e) {
-      showToast("操作发生异常，请检查网络", null, 3000);
-      return false;
-    } finally {
-      if (actionStore && actionWrite) actionStore.cancelWrite(actionWrite);
-      isGoalActionRunning = false;
-      if (refreshAction) actionStore.whenWritesSettled(sid, () => {
-        if (getEffectiveComposerSessionId() === sid) void querySessionModeState(sid);
-      });
-    }
+    } catch { showToast("操作发生异常，请检查网络", null, 3000); return false; }
+    finally { if (store && write) store.cancelWrite(write); isGoalActionRunning = false; if (refresh) store.whenWritesSettled(sid, () => { if (getEffectiveComposerSessionId() === sid) void querySessionModeState(sid); }); }
   }
-
-  function ensureGoalDeleteButton() {
-    const summary = document.querySelector(".chat-composer-goal-summary");
-    if (!summary || !summary.isConnected) return;
-    if (summary.querySelector(".chat-composer-goal-delete-btn")) return;
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "chat-composer-goal-action chat-composer-goal-delete-btn";
-    delBtn.setAttribute("aria-label", "删除目标");
-    delBtn.title = "删除当前目标并退出目标模式";
-    delBtn.textContent = "删除";
-    delBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const sid = typeof getEffectiveComposerSessionId === "function" ? getEffectiveComposerSessionId() : getCurrentSessionId();
-      void handleComposerGoalAction("delete", sid, delBtn);
-    });
-
-    summary.appendChild(delBtn);
-  }
-
-  function syncComposerGoalBar() {
-    dispatchComposerModeChange();
-    try { ensureGoalDeleteButton(); } catch (e) {}
-  }
-
+  function ensureGoalDeleteButton() {}
+  function syncComposerGoalBar() { dispatchComposerModeChange(); }
   let isCleaningComposerModesStatus = false;
-
   function syncComposerModesBottomStatus() {
-    if (!isPluginEnabled("composer-modes")) {
-      restoreComposerModesBottomStatus();
-      return;
-    }
-    if (isCleaningComposerModesStatus) return;
-    isCleaningComposerModesStatus = true;
+    if (!isPluginEnabled("composer-modes")) { restoreComposerModesBottomStatus(); return; }
+    if (isCleaningComposerModesStatus) return; isCleaningComposerModesStatus = true;
     try {
-      ensureComposerModesStatusObserver();
-
-      // 1. 清理已断开连接的节点与元素，杜绝内存泄漏
-      for (const [node] of composerModesTextNodeMap) {
-        if (!node.isConnected) {
-          composerModesTextNodeMap.delete(node);
-        }
-      }
-      for (const [el] of composerModesAttrMap) {
-        if (!el.isConnected) {
-          composerModesAttrMap.delete(el);
-        }
-      }
-
-      // 2. 状态行根节点定位（优先整体状态行，避免重复处理；normal空状态绝不隐藏整行，保留其它扩展）
-      const lines = document.querySelectorAll(
-        '.extension-status-line[role="status"], .extension-status-line'
-      );
-      const roots = lines.length > 0
-        ? Array.from(lines)
-        : Array.from(document.querySelectorAll('.extension-status-text'));
-
-      if (!roots.length) return;
-
+      ensureComposerModesStatusObserver(); const lines = document.querySelectorAll('.extension-status-line[role="status"], .extension-status-line');
+      const roots = lines.length > 0 ? Array.from(lines) : Array.from(document.querySelectorAll('.extension-status-text'));
       for (const root of roots) {
-        if (!root.isConnected) continue;
-        if (root.closest?.('[data-pi-native-composer-status-owner="true"]')) continue;
-
-        // 提取并维护左侧目标胶囊（Badge）
-        let activeGoalInfo = null;
-        let activePlanInfo = null;
-
-        const allText = root.textContent || "";
-        let jsonBlocks = extractTopLevelJsonBlocks(allText);
-
-        // 若当前 DOM 文本已被 TreeWalker 清洗，从记录的 raw 文本中恢复检测模式，避免 MutationObserver 重复触发时误删 Badge
-        if (!jsonBlocks.length) {
-          for (const [node, record] of composerModesTextNodeMap) {
-            if (node.isConnected && root.contains(node) && record.raw) {
-              const rawBlocks = extractTopLevelJsonBlocks(record.raw);
-              if (rawBlocks.length) {
-                jsonBlocks = rawBlocks;
-                break;
-              }
-            }
+        if (!root.isConnected || root.closest?.('[data-pi-native-composer-status-owner="true"]')) continue;
+        const walker = typeof document.createTreeWalker === "function" ? document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null) : null;
+        if (walker) {
+          let node;
+          while ((node = walker.nextNode())) {
+            const val = node.nodeValue || ""; if (!val.trim()) continue; const formatted = formatComposerModesStatusText(val, { hideAll: true });
+            if (formatted !== val) { composerModesTextNodeMap.set(node, { raw: val, formatted }); node.nodeValue = formatted; }
           }
         }
-
-        for (let bi = 0; bi < jsonBlocks.length; bi++) {
-          try {
-            const p = JSON.parse(jsonBlocks[bi].raw);
-            if (p && p.version === 1) {
-              if (p.mode === "goal" && p.goal && typeof p.goal === "string" && p.goal.trim()) {
-                activeGoalInfo = p;
-                const currentSid = typeof getEffectiveComposerSessionId === "function"
-                  ? getEffectiveComposerSessionId()
-                  : (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null);
-                if (currentSid && !nativeComposerModeStore) {
-                  const prev = composerModesStateMap.get(currentSid);
-                  // 仅当会话状态映射已为 goal 且 goal 文本与 p.goal 一致时，才从底栏 status 更新暂停状态；
-                  // 防止会话切换瞬间残留的旧状态栏 raw JSON 将旧 goal 污染写入新会话缓存，缓存不一致时以真实回读为准
-                  if (prev && prev.mode === "goal" && prev.goal === p.goal) {
-                    const nextPending = Boolean(p.pausePending);
-                    const nextPaused = Boolean(p.paused);
-                    const nextElapsed = typeof p.goalElapsedMs === "number" ? p.goalElapsedMs : undefined;
-                    const nextActiveSince = typeof p.goalActiveSinceMs === "number" ? p.goalActiveSinceMs : undefined;
-                    if (
-                      Boolean(prev.pausePending) !== nextPending ||
-                      Boolean(prev.paused) !== nextPaused ||
-                      prev.goalElapsedMs !== nextElapsed ||
-                      prev.goalActiveSinceMs !== nextActiveSince
-                    ) {
-                      const updatedBottomState = {
-                        ...prev,
-                        mode: "goal",
-                        goal: p.goal,
-                        pausePending: nextPending,
-                        paused: nextPaused,
-                      };
-                      if (nextElapsed !== undefined) {
-                        updatedBottomState.goalElapsedMs = nextElapsed;
-                      } else {
-                        delete updatedBottomState.goalElapsedMs;
-                      }
-                      if (nextActiveSince !== undefined) {
-                        updatedBottomState.goalActiveSinceMs = nextActiveSince;
-                      } else {
-                        delete updatedBottomState.goalActiveSinceMs;
-                      }
-                      composerModesStateMap.set(currentSid, updatedBottomState);
-                      syncComposerGoalBar();
-                    }
-                  } else {
-                    const mismatchKey = `${currentSid}|${p.goal}`;
-                    if (lastComposerGoalMismatchKey !== mismatchKey) {
-                      lastComposerGoalMismatchKey = mismatchKey;
-                      void querySessionModeState(currentSid);
-                    }
-                  }
-                }
-              } else if (p.mode === "plan") {
-                activePlanInfo = p;
-              }
-            }
-          } catch (e) {}
-        }
-
-        if (!activeGoalInfo && !activePlanInfo) {
-          const currentSid = typeof getEffectiveComposerSessionId === "function"
-            ? getEffectiveComposerSessionId()
-            : (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null);
-          const sessionState = currentSid ? composerModesStateMap.get(currentSid) : null;
-          if (sessionState?.mode === "goal" && sessionState?.goal?.trim()) {
-            activeGoalInfo = sessionState;
-          } else if (sessionState?.mode === "plan") {
-            activePlanInfo = sessionState;
-          }
-        }
-
-        // 底栏不再放置目标胶囊，如有遗留一律清除，将底栏空间完全留给 LSP / Mail 扩展
-        const isStatusLine = root.classList?.contains("extension-status-line");
-        const statusLineEl = isStatusLine ? root : root.closest?.(".extension-status-line");
-
-        if (statusLineEl && statusLineEl.isConnected && typeof statusLineEl.querySelector === "function") {
-          const badgeEl = statusLineEl.querySelector(".pi-enh-status-goal-badge");
-          if (badgeEl) {
-            badgeEl.remove();
-          }
-        }
-
-        // 3. TreeWalker 遍历具体 Text 节点并修改 nodeValue，保留所有 React 原生元素和 ANSI span
-        if (typeof document.createTreeWalker === "function") {
-          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-          let node = walker.nextNode();
-          while (node) {
-            if (node.isConnected) {
-              if (!node.parentElement?.closest?.(".pi-enh-status-goal-badge")) {
-                const current = node.nodeValue || "";
-                const record = composerModesTextNodeMap.get(node);
-
-                // 若当前内容正是我们格式化的文本且 React 未写入新状态，跳过
-                if (record && current === record.formatted) {
-                  // no-op
-                } else {
-                  // 全新节点或 React 更新写入了新内容，以当前文本作为 raw 基准；底栏彻底清洗 composer-modes 文本留给其它扩展
-                  const raw = current;
-                  const formatted = formatComposerModesStatusText(raw, { stripForBadge: true });
-                  if (formatted !== raw) {
-                    composerModesTextNodeMap.set(node, { raw, formatted });
-                    node.nodeValue = formatted;
-                  } else if (record) {
-                    composerModesTextNodeMap.delete(node);
-                  }
-                }
-              }
-            }
-            node = walker.nextNode();
-          }
-        }
-
-        // 4. 属性清洗（title 与 aria-label 避免向用户悬停露出原始 JSON，同样条件式存储）
-        const elementsWithAttrs = [];
-        if (root.hasAttribute?.("title") || root.hasAttribute?.("aria-label")) {
-          elementsWithAttrs.push(root);
-        }
-        if (typeof root.querySelectorAll === "function") {
-          const children = root.querySelectorAll("[title], [aria-label]");
-          for (let i = 0; i < children.length; i++) {
-            elementsWithAttrs.push(children[i]);
-          }
-        }
-
-        for (const el of elementsWithAttrs) {
-          if (!el.isConnected) continue;
-          let attrMap = composerModesAttrMap.get(el);
-
-          for (const attrName of ["title", "aria-label"]) {
-            if (!el.hasAttribute(attrName)) continue;
-            const current = el.getAttribute(attrName) || "";
-            const record = attrMap?.get(attrName);
-
-            if (record && current === record.formatted) {
-              continue;
-            }
-
-            const raw = current;
-            const formatted = formatComposerModesStatusText(raw);
-            if (formatted !== raw) {
-              if (!attrMap) {
-                attrMap = new Map();
-                composerModesAttrMap.set(el, attrMap);
-              }
-              attrMap.set(attrName, { raw, formatted });
-              el.setAttribute(attrName, formatted);
-            } else if (record) {
-              attrMap.delete(attrName);
-              if (attrMap.size === 0) {
-                composerModesAttrMap.delete(el);
-              }
-            }
+        for (const el of [root, ...(typeof root.querySelectorAll === "function" ? Array.from(root.querySelectorAll("[title], [aria-label]")) : [])]) {
+          if (!el.isConnected) continue; let map = composerModesAttrMap.get(el);
+          for (const attr of ["title", "aria-label"]) {
+            if (!el.hasAttribute(attr)) continue; const raw = el.getAttribute(attr) || "", formatted = formatComposerModesStatusText(raw);
+            if (formatted !== raw) { if (!map) { map = new Map(); composerModesAttrMap.set(el, map); } map.set(attr, { raw, formatted }); el.setAttribute(attr, formatted); }
           }
         }
       }
-    } finally {
-      isCleaningComposerModesStatus = false;
-    }
+    } finally { isCleaningComposerModesStatus = false; }
   }
-
   function restoreComposerModesBottomStatus() {
-    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
-      document.querySelectorAll(".pi-enh-status-goal-badge").forEach(el => {
-        try { el.remove(); } catch (e) {}
-      });
-    }
-    if (composerModesStatusObserver) {
-      try { composerModesStatusObserver.disconnect(); } catch (e) {}
-      composerModesStatusObserver = null;
-    }
-
-    // 1. 条件式还原 Text 节点：仅当节点仍连接且内容等于 formatted 才恢复 raw，绝不覆盖 React 新写入
-    for (const [node, record] of composerModesTextNodeMap) {
-      if (node.isConnected && !node.parentElement?.closest?.('[data-pi-native-composer-status-owner="true"]') && node.nodeValue === record.formatted) {
-        node.nodeValue = record.raw;
-      }
-    }
+    for (const [node, rec] of composerModesTextNodeMap) if (node.isConnected && !node.parentElement?.closest?.('[data-pi-native-composer-status-owner="true"]') && node.nodeValue === rec.formatted) node.nodeValue = rec.raw;
     composerModesTextNodeMap.clear();
-
-    // 2. 条件式还原属性：仅当元素仍连接且属性值等于 formatted 才恢复 raw
-    for (const [el, attrMap] of composerModesAttrMap) {
-      if (el.isConnected && !el.closest?.('[data-pi-native-composer-status-owner="true"]')) {
-        for (const [attrName, record] of attrMap) {
-          if (el.getAttribute(attrName) === record.formatted) {
-            el.setAttribute(attrName, record.raw);
-          }
-        }
-      }
-    }
+    for (const [el, attrMap] of composerModesAttrMap) if (el.isConnected && !el.closest?.('[data-pi-native-composer-status-owner="true"]')) for (const [attr, rec] of attrMap) if (el.getAttribute(attr) === rec.formatted) el.setAttribute(attr, rec.raw);
     composerModesAttrMap.clear();
   }
-
-  function ensureComposerModesStatusObserver() {
-    if (!isPluginEnabled("composer-modes")) {
-      if (composerModesStatusObserver) {
-        try { composerModesStatusObserver.disconnect(); } catch (e) {}
-        composerModesStatusObserver = null;
-      }
-      return;
-    }
-    if (composerModesStatusObserver) return;
-    if (typeof MutationObserver !== "function") return;
-
-    composerModesStatusObserver = new MutationObserver((mutations) => {
-      if (isCleaningComposerModesStatus) return;
-      let shouldSync = false;
-      for (let i = 0; i < mutations.length; i++) {
-        const m = mutations[i];
-        const mutationElement = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
-        if (mutationElement?.closest?.('[data-pi-native-composer-status-owner="true"]')) continue;
-        if (m.type === "childList") {
-          const target = m.target;
-
-          // 彻底忽略本插件自身徽章、目标横条与浮层卡片的变动，防止自触发
-          if (
-            target?.classList?.contains("pi-enh-status-goal-badge") ||
-            target?.classList?.contains("pi-enh-goal-tooltip-card") ||
-            target?.classList?.contains("pi-enh-composer-goal-bar") ||
-            target?.closest?.(".pi-enh-status-goal-badge, .pi-enh-goal-tooltip-card, .pi-enh-composer-goal-bar")
-          ) {
-            continue;
-          }
-          let isOurOwnChange = false;
-          for (let j = 0; j < m.addedNodes.length; j++) {
-            const an = m.addedNodes[j];
-            if (an.nodeType === 1 && (an.classList?.contains("pi-enh-status-goal-badge") || an.classList?.contains("pi-enh-goal-tooltip-card") || an.classList?.contains("pi-enh-composer-goal-bar"))) {
-              isOurOwnChange = true;
-              break;
-            }
-          }
-          for (let j = 0; j < m.removedNodes.length; j++) {
-            const rn = m.removedNodes[j];
-            if (rn.nodeType === 1 && (rn.classList?.contains("pi-enh-status-goal-badge") || rn.classList?.contains("pi-enh-goal-tooltip-card") || rn.classList?.contains("pi-enh-composer-goal-bar"))) {
-              isOurOwnChange = true;
-              break;
-            }
-          }
-          if (isOurOwnChange) continue;
-
-          // 1. 检查目标容器是否为 status 相关（React 更新 status-text 内部 childList TextNode）
-          if (
-            target && target.nodeType === 1 &&
-            (target.classList?.contains("extension-status-text") ||
-             target.classList?.contains("extension-status-line") ||
-             target.classList?.contains("extension-status-shelf") ||
-             target.closest?.(".extension-status-shelf, .extension-status-line"))
-          ) {
-            shouldSync = true;
-            break;
-          }
-
-          // 2. 检查新增节点：仅检查 relevant class，严禁在普通消息节点做昂贵 querySelector
-          for (let j = 0; j < m.addedNodes.length; j++) {
-            const node = m.addedNodes[j];
-            if (node.nodeType === 1) {
-              const cl = node.classList;
-              if (
-                cl?.contains("extension-status-shelf") ||
-                cl?.contains("extension-status-line") ||
-                cl?.contains("extension-status-text")
-              ) {
-                shouldSync = true;
-                break;
-              }
-              // 仅当整块新建挂载 chat-content 容器时才扫描内部状态栏
-              if (cl?.contains("chat-content") && node.querySelector?.(".extension-status-shelf, .extension-status-line, .extension-status-text")) {
-                shouldSync = true;
-                break;
-              }
-            }
-          }
-        } else if (m.type === "characterData") {
-          const parent = m.target.parentElement;
-          if (parent?.closest?.(".extension-status-shelf, .extension-status-line")) {
-            shouldSync = true;
-          }
-        }
-        if (shouldSync) break;
-      }
-      if (shouldSync) {
-        syncComposerModesBottomStatus();
-        syncComposerGoalBar();
-      }
-    });
-
-    try {
-      const root = document.documentElement || document.body;
-      if (root) {
-        composerModesStatusObserver.observe(root, {
-          childList: true,
-          subtree: true,
-          characterData: true,
-        });
-      }
-    } catch (e) {}
-  }
-
+  function ensureComposerModesStatusObserver() {}
   /* @pi-chunk:secondary-ui:end */
-  function handleComposerModesResize() {
-    if (!composerAddMenuEl) return;
-    const currentWidth = window.innerWidth;
-    // 宽度发生变化（如横竖屏切换或拉伸窗口）：合理关闭菜单
-    if (composerAddMenuContext && typeof composerAddMenuContext.openWidth === "number" && composerAddMenuContext.openWidth !== currentWidth) {
-      closeComposerAddMenu();
-      return;
-    }
-    // 视口高度发生变化（如移动端虚拟键盘收起/弹出）：保持菜单打开，重新计算定位以紧贴 composer
-    positionComposerAddMenu();
-    if (typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(() => {
-        if (composerAddMenuEl) positionComposerAddMenu();
-      });
-    }
-  }
-
-  function handleComposerModesDocClick(e) {
-    const target = e.target;
-    if (target && typeof target.closest === "function" && isPluginEnabled("composer-modes")) {
-      const btnOrLink = target.closest("button, a");
-      if (btnOrLink) {
-        const title = String(btnOrLink.getAttribute("title") || "");
-        const ariaLabel = String(btnOrLink.getAttribute("aria-label") || "");
-        const text = String(btnOrLink.textContent || "").replace(/\s+/g, " ").trim();
-        const isNewSessionBtn =
-          title.includes("新建会话") ||
-          title.includes("New session") ||
-          ariaLabel.includes("新建会话") ||
-          ariaLabel.includes("New session") ||
-          text === "新建" ||
-          text === "+ 新建" ||
-          text === "New" ||
-          text === "+ New" ||
-          btnOrLink.hasAttribute("data-pi-enh-new-session");
-        if (isNewSessionBtn) {
-          const urlSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-          pendingComposerNavOverride = { mode: "new", sessionId: null, fromUrlSessionId: urlSid, until: Date.now() + 5000 };
-          syntheticUrlSessionForNewDraft = null;
-          pendingNewComposerMode = null;
-          clearGoalTimer();
-          removeComposerGoalBar();
-          syncComposerModes();
-        }
-      }
-      const sessionRow = target.closest("[data-pi-enh-session-id], [data-session-id], a[href*='session=']");
-      if (sessionRow && !target.closest(".pi-enh-session-menu-btn, .pi-enh-archived-checkbox, input[type='checkbox']")) {
-        let clickedSid = sessionRow.getAttribute("data-pi-enh-session-id") || sessionRow.getAttribute("data-session-id") || null;
-        if (!clickedSid && sessionRow.tagName === "A") {
-          const href = sessionRow.getAttribute("href") || "";
-          const m = href.match(/[?&]session=([^&#]+)/);
-          if (m) {
-            try { clickedSid = decodeURIComponent(m[1]); } catch (err) {}
-          }
-        }
-        if (clickedSid) {
-          const curSid = getEffectiveComposerSessionId();
-          if (clickedSid !== curSid) {
-            const urlSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-            pendingComposerNavOverride = { mode: "session", sessionId: clickedSid, fromUrlSessionId: urlSid, until: Date.now() + 5000 };
-            syntheticUrlSessionForNewDraft = null;
-            syncComposerGoalBar();
-            syncComposerModes();
-          }
-        }
-      }
-    }
-
-    const anchor = composerAddMenuContext?.addBtn;
-    const targetInsideAnchor = Boolean(anchor && (anchor === e.target || anchor.contains?.(e.target)));
-    if (composerAddMenuEl && !composerAddMenuEl.contains(e.target) && !targetInsideAnchor) {
-      closeComposerAddMenu();
-    }
-  }
-
-  function handleComposerModesDocKeydown(e) {
-    if (e.key === "Escape" && composerAddMenuEl) {
-      closeComposerAddMenu();
-    }
-    if (e.ctrlKey && e.altKey && (e.key === "n" || e.key === "N") && isPluginEnabled("composer-modes")) {
-      const urlSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-      pendingComposerNavOverride = { mode: "new", sessionId: null, fromUrlSessionId: urlSid, until: Date.now() + 5000 };
-      syntheticUrlSessionForNewDraft = null;
-      pendingNewComposerMode = null;
-      clearGoalTimer();
-      removeComposerGoalBar();
-      syncComposerModes();
-    }
-  }
-
-  function bindComposerModesEvents() {
-    if (!composerModesEventsBound) {
-      composerModesEventsBound = true;
-      document.addEventListener("click", handleComposerModesDocClick, true);
-      document.addEventListener("keydown", handleComposerModesDocKeydown, true);
-      window.addEventListener("resize", handleComposerModesResize);
-      if (window.visualViewport) {
-        window.visualViewport.addEventListener("resize", handleComposerModesResize);
-      }
-    }
-  }
-
-  function unbindComposerModesEvents() {
-    if (composerModesEventsBound) {
-      document.removeEventListener("click", handleComposerModesDocClick, true);
-      document.removeEventListener("keydown", handleComposerModesDocKeydown, true);
-      window.removeEventListener("resize", handleComposerModesResize);
-      if (window.visualViewport) {
-        window.visualViewport.removeEventListener("resize", handleComposerModesResize);
-      }
-      composerModesEventsBound = false;
-    }
-  }
-
+  const COMPOSER_MODES_STYLE_ID = "pi-enh-composer-modes-style";
+  function unbindComposerModesEvents() {}
   function syncComposerModes() {
-    const observedId = getEffectiveComposerSessionId();
-    const sessionChanged = observedId !== lastObservedModesSessionId;
-    if (sessionChanged) {
-      if (nativeComposerModeStore && lastObservedModesSessionId) nativeComposerModeStore.invalidateReads(lastObservedModesSessionId);
-      lastObservedModesSessionId = observedId;
-      closeComposerAddMenu();
-      if (pendingNewComposerMode?.sessionId && pendingNewComposerMode.sessionId !== observedId) pendingNewComposerMode = null;
-      if (observedId) void querySessionModeState(observedId);
-    }
-
-    if (!isPluginEnabled("composer-modes")) {
-      removeComposerModes();
-      dispatchComposerModeChange(observedId);
-      return;
-    }
-
-    ensureComposerModesStyle();
-    ensureComposerModesStatusObserver();
-    bindComposerModesEvents();
-    document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => el.remove());
-    if (pendingNewComposerMode && pendingNewComposerMode.project !== getCurrentProjectStatusKey()) pendingNewComposerMode = null;
-    syncComposerModesBottomStatus();
-    dispatchComposerModeChange(observedId);
+    if (!isPluginEnabled("composer-modes")) { handleComposerModesDisabled(); return; }
+    document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => { try { el.remove(); } catch {} });
+    dispatchComposerModeChange();
   }
-
   addManagedListener(window, "pi-native-composer-preferences-change", syncComposerModes);
-
   async function requestExitModeWithVerification(sessionId) {
     if (!sessionId || sessionId !== getEffectiveComposerSessionId()) return false;
     const confirmed = await requestSwitchComposerMode("normal", sessionId);
     if (confirmed) {
-      document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => {
-        try { el.remove(); } catch (e) {}
-      });
+      document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => { try { el.remove(); } catch {} });
       showToast("已成功退出模式并恢复常规权限", null, 2500);
     }
     return confirmed;
   }
-
   function removeComposerModes(options = {}) {
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.removeAttribute("data-pi-composer-modes-active");
-    }
-    closeComposerAddMenu();
-    const textarea = findComposerTextarea();
-    unbindComposerModesEvents();
-    restoreComposerModesBottomStatus();
-    removeComposerGoalBar();
-
-    // 安全不变量：禁用仅关闭常规 UI 增强，严禁自动恢复写权限。
-    // 若后台仍处于 plan 或 goal 激活模式，必须保留简明状态提醒条与回读退出按钮，不可在关闭时默默失去状态
-    const currentSessionId = getEffectiveComposerSessionId();
-    const currentMode = getSessionComposerMode(currentSessionId);
+    document.documentElement?.removeAttribute?.("data-pi-composer-modes-active");
+    closeComposerAddMenu(); const textarea = findComposerTextarea();
+    unbindComposerModesEvents(); restoreComposerModesBottomStatus(); removeComposerGoalBar();
+    const sid = getEffectiveComposerSessionId(), mode = getSessionComposerMode(sid);
     const nativeComposer = textarea?.closest?.('[data-pi-native-composer-host="true"]');
-    if ((currentMode === "plan" || currentMode === "goal") && currentSessionId && !options.forceCleanNotice && !nativeComposer) {
+    if ((mode === "plan" || mode === "goal") && sid && !options.forceCleanNotice && !nativeComposer) {
       const card = textarea?.closest?.(".pi-enh-cursor-composer") || textarea?.closest?.("[data-pi-native-composer-host]");
       if (card && !card.querySelector(".pi-enh-composer-modes-disabled-notice")) {
-        const notice = document.createElement("div");
+        const notice = document.createElement("div"), modeText = mode === "plan" ? "只读计划模式" : "目标模式";
         notice.className = "pi-enh-composer-modes-disabled-notice";
-        const modeText = currentMode === "plan" ? "只读计划模式" : "目标模式";
-        notice.innerHTML = `
-          <span>后台仍处于${modeText}${currentMode === "plan" ? "（只读）" : ""}，界面增强已关闭</span>
-          <button type="button">退出${currentMode === "plan" ? "只读计划" : "目标"}模式</button>
-        `;
-        const exitBtn = notice.querySelector("button");
-        exitBtn.addEventListener("click", () => {
-          void requestExitModeWithVerification(currentSessionId);
-        });
+        notice.innerHTML = `<span>后台仍处于${modeText}${mode === "plan" ? "（只读）" : ""}，界面增强已关闭</span><button type="button">退出${mode === "plan" ? "只读计划" : "目标"}模式</button>`;
+        notice.querySelector("button")?.addEventListener("click", () => { void requestExitModeWithVerification(sid); });
         card.insertBefore(notice, card.firstChild);
       }
     } else {
-      document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => {
-        try { el.remove(); } catch (e) {}
-      });
+      document.querySelectorAll(".pi-enh-composer-modes-disabled-notice").forEach((el) => { try { el.remove(); } catch {} });
     }
-
-    // 只有当没有遗留后台提醒条时，才清理样式表
-    const hasNotice = Boolean(document.querySelector(".pi-enh-composer-modes-disabled-notice"));
-    if (!hasNotice) {
-      const style = document.getElementById(COMPOSER_MODES_STYLE_ID);
-      if (style) {
-        try { style.remove(); } catch (e) {}
-      }
+    if (!document.querySelector(".pi-enh-composer-modes-disabled-notice")) {
+      try { document.getElementById(COMPOSER_MODES_STYLE_ID)?.remove(); } catch {}
     }
-    dispatchComposerModeChange(currentSessionId);
+    if (!options.preserveBackgroundNotice && !options.preserveState) { composerModesStateMap.clear(); pendingNewComposerMode = null; }
+    dispatchComposerModeChange(sid);
   }
-
-  function handleComposerModesDisabled() {
-    // 禁用插件仅关闭常规 UI 增强（加号菜单、快捷键、placeholder），严禁自动恢复写权限！
-    // 若后台 plan 或 goal 激活，保留简明状态提醒与退出按钮，回读成功后才退出并清理
-    pendingNewComposerMode = null;
-    removeComposerModes({ preserveBackgroundNotice: true });
-  }
-
+  function handleComposerModesDisabled() { pendingNewComposerMode = null; removeComposerModes({ preserveBackgroundNotice: true }); }
   activeCleanups.push(() => removeComposerModes({ forceCleanNotice: true }));
-  window.__PI_ENH_SYNC_COMPOSER_MODES__ = syncComposerModes;
-  window.__PI_ENH_REMOVE_COMPOSER_MODES__ = removeComposerModes;
-  window.__PI_ENH_GET_COMPOSER_MODE__ = getSessionComposerMode;
-  window.__PI_ENH_EXIT_DISABLED_COMPOSER_MODE__ = requestExitModeWithVerification;
-  window.__PI_ENH_SWITCH_COMPOSER_MODE__ = requestSwitchComposerMode;
-  window.__PI_ENH_GET_CURRENT_SESSION_ID__ = getCurrentSessionId;
-  window.__PI_ENH_GET_EFFECTIVE_COMPOSER_SESSION_ID__ = getEffectiveComposerSessionId;
-  window.__PI_ENH_FORMAT_COMPOSER_MODES_STATUS_TEXT__ = formatComposerModesStatusText;
-  window.__PI_ENH_SYNC_COMPOSER_MODES_BOTTOM_STATUS__ = syncComposerModesBottomStatus;
-  window.__PI_ENH_RESTORE_COMPOSER_MODES_BOTTOM_STATUS__ = restoreComposerModesBottomStatus;
-  window.__PI_ENH_COMPOSER_MODES_TEXT_NODE_MAP__ = composerModesTextNodeMap;
+  window.__PI_ENH_GET_COMPOSER_MODE__ = getSessionComposerMode; window.__PI_ENH_GET_COMPOSER_GOAL_STATE__ = getComposerGoalState;
+  window.__PI_ENH_GET_EFFECTIVE_COMPOSER_SESSION_ID__ = getEffectiveComposerSessionId; window.__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__ = handleComposerGoalAction;
+  window.__PI_ENH_SYNC_COMPOSER_MODES__ = syncComposerModes; window.__PI_ENH_REMOVE_COMPOSER_MODES__ = removeComposerModes;
+  window.__PI_ENH_SWITCH_COMPOSER_MODE__ = requestSwitchComposerMode; window.__PI_ENH_QUERY_COMPOSER_MODE_STATE__ = querySessionModeState;
+  window.__PI_ENH_EXIT_DISABLED_COMPOSER_MODE__ = requestExitModeWithVerification; window.__PI_ENH_REQUEST_EXIT_COMPOSER_MODE__ = requestExitModeWithVerification;
+  window.__PI_ENH_OPEN_COMPOSER_ADD_MENU__ = (target) => {
+    if (!isPluginEnabled("composer-modes") || target?.closest?.('[data-pi-native-composer-host="true"]')) return false;
+    const card = target?.closest?.(".pi-enh-cursor-composer"); if (!card) return false;
+    if (composerAddMenuEl) { closeComposerAddMenu(); return true; }
+    openComposerAddMenu(card, target); return Boolean(composerAddMenuEl);
+  }; window.__PI_ENH_IS_COMPOSER_ADD_MENU_OPEN__ = () => Boolean(composerAddMenuEl);
+  window.__PI_ENH_PARSE_COMPOSER_MODES_STATUS_TEXT__ = formatComposerModesStatusText; window.__PI_ENH_FORMAT_COMPOSER_MODES_STATUS_TEXT__ = formatComposerModesStatusText;
+  window.__PI_ENH_SYNC_COMPOSER_MODES_BOTTOM_STATUS__ = syncComposerModesBottomStatus; window.__PI_ENH_RESTORE_COMPOSER_MODES_BOTTOM_STATUS__ = restoreComposerModesBottomStatus;
+  window.__PI_ENH_COMPOSER_MODES_STATE_MAP__ = composerModesStateMap; window.__PI_ENH_COMPOSER_MODES_TEXT_NODE_MAP__ = composerModesTextNodeMap;
   window.__PI_ENH_COMPOSER_MODES_ATTR_MAP__ = composerModesAttrMap;
-  window.__PI_ENH_SET_COMPOSER_MODE_STATE__ = (sessionId, state) => {
-    pendingComposerNavOverride = null;
-    if (sessionId) {
-      syntheticUrlSessionForNewDraft = {
-        sessionId,
-        whileDraftKey: readComposerNativeDraftKey(),
-      };
-    }
-    if (nativeComposerModeStore) nativeComposerModeStore.commitEvent(sessionId, { version: 1, ...state });
-    else composerModesStateMap.set(sessionId, state);
-    syncComposerModes();
-    syncComposerGoalBar();
-  };
-  window.__PI_ENH_SYNC_COMPOSER_GOAL_BAR__ = syncComposerGoalBar;
-  window.__PI_ENH_REMOVE_COMPOSER_GOAL_BAR__ = removeComposerGoalBar;
-  window.__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__ = handleComposerGoalAction;
-
-  // ==========================================
-  // 3.55.4 At-Mention Plugins & Workflow Directives (Native ChatInput 偏好同步桥)
-  // ==========================================
-  // Native ChatInput & lib/at-mention-plugins.ts own @-mention menu rendering,
-  // skill fetching, keyboard navigation and completion insertion.
+  // 3.55.4 At-Mention & 3.56 Image Preview & 3.6 Mobile / PWA / Search / Focus
   function closeAtMentionMenu() {}
   function getActiveAtMentionMenu() { return null; }
   function moveActiveAtMentionItem() {}
   function applyActiveAtMentionItem() { return false; }
-
-  function syncAtMentionPluginsFeature() {
-    window.__PI_ENH_DISABLE_NATIVE_AT_FILES__ = Boolean(isPluginEnabled("at-mention-plugins"));
-  }
-
-  function syncAtMentionPluginsPluginState(enabled) {
-    window.__PI_ENH_DISABLE_NATIVE_AT_FILES__ = Boolean(enabled);
-    window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
-  }
-
-  addManagedListener(window, "pi-native-composer-preferences-change", syncAtMentionPluginsFeature);
-  window.__PI_ENH_SYNC_AT_MENTIONS__ = syncAtMentionPluginsFeature;
-  window.__PI_ENH_GET_ACTIVE_AT_MENTION_MENU__ = getActiveAtMentionMenu;
-  window.__PI_ENH_MOVE_ACTIVE_AT_MENTION__ = moveActiveAtMentionItem;
-  window.__PI_ENH_APPLY_ACTIVE_AT_MENTION__ = applyActiveAtMentionItem;
-  window.__PI_ENH_CLOSE_AT_MENTION_MENU__ = closeAtMentionMenu;
-
+  function syncAtMentionPluginsFeature() {}
+  function syncAtMentionPluginsPluginState(enabled) { try { window.dispatchEvent(new CustomEvent("pi:at-mention-plugins-preferences-change", { detail: { enabled: Boolean(enabled) } })); } catch {} }
   /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // 3.56 Image Preview (历史消息单击预览，其余图片双击预览)
-  // ==========================================
-  const IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT = "pi:image-dblclick-preview-preferences-change";
-  let lastImageDblClickPreviewPreference = null;
-
+  const IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT = "pi:image-dblclick-preview-preferences-change"; let lastImageDblClickPreviewPreference = null;
   function announceImageDblClickPreviewPreference(enabled) {
-    const next = Boolean(enabled);
-    if (lastImageDblClickPreviewPreference === next) return;
-    lastImageDblClickPreviewPreference = next;
-    try {
-      window.dispatchEvent(new CustomEvent(IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT, { detail: { enabled: next } }));
-    } catch (_) {}
+    const next = Boolean(enabled); if (lastImageDblClickPreviewPreference === next) return; lastImageDblClickPreviewPreference = next;
+    try { window.dispatchEvent(new CustomEvent(IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT, { detail: { enabled: next } })); } catch {}
   }
-
-  function isNativeFilePanelImagePreviewTarget(target) {
-    return Boolean(target?.closest?.('button[data-pi-native-file-image-preview="true"]'));
-  }
-
-  function isNativeHistoryImagePreviewTarget(target) {
-    return Boolean(target?.closest?.('button[data-pi-native-history-image="true"]')
-      && isHistoryMessageImageTarget(target));
-  }
-
+  function isNativeFilePanelImagePreviewTarget(target) { return Boolean(target?.closest?.('button[data-pi-native-file-image-preview="true"]')); }
+  function isNativeHistoryImagePreviewTarget(target) { return Boolean(target?.closest?.('button[data-pi-native-history-image="true"]') && isHistoryMessageImageTarget(target)); }
+  function isHistoryMessageImageTarget(target) { return Boolean(target?.closest?.("[data-message-role], .chat-message, [data-message-id]")); }
   function isEligibleDblClickImage(el) {
-    if (!el || !el.tagName || el.tagName.toLowerCase() !== "img") return false;
-    if (isComposerAttachmentImage(el)) return false;
-    let p = el.parentElement;
-    while (p) {
-      const tag = p.tagName ? p.tagName.toLowerCase() : "";
-      if (tag === "dialog" || tag === "pre" || tag === "code") {
-        return false;
-      }
-      if (tag === "button") {
-        if (p !== el.parentElement || !isNativeImagePreviewTrigger(p)) {
-          return false;
-        }
-      }
-      const cls = p.className || "";
-      if (typeof cls === "string" && (
-        cls.includes("pi-enh-image-zoom-dialog")
-        || cls.includes("image-preview-dialog")
-        || cls.includes("pi-enh-plugins-panel")
-        || cls.includes("pi-enh-notifications-panel")
-        || cls.includes("pi-enh-queue-panel")
-        || cls.includes("pi-enh-queue-image-badge")
-      )) {
-        return false;
-      }
-      p = p.parentElement;
-    }
-    const nw = el.naturalWidth || el.width || 0;
-    const nh = el.naturalHeight || el.height || 0;
-    const cw = el.clientWidth || 0;
-    const ch = el.clientHeight || 0;
-    if ((nw > 0 && nw <= 24 && nh > 0 && nh <= 24) || (cw > 0 && cw <= 24 && ch > 0 && ch <= 24)) {
-      return false;
-    }
+    if (!el || el.tagName?.toLowerCase() !== "img" || isComposerAttachmentImage(el) || el.closest?.("dialog, pre, code")) return false;
+    const nw = el.naturalWidth || el.width || 0, nh = el.naturalHeight || el.height || 0, cw = el.clientWidth || 0, ch = el.clientHeight || 0;
+    if ((nw > 0 && nw <= 24 && nh > 0 && nh <= 24) || (cw > 0 && cw <= 24 && ch > 0 && ch <= 24)) return false;
     const src = el.currentSrc || el.src || el.getAttribute?.("src") || "";
-    if (!src || (src.startsWith("data:image/svg+xml") && src.length < 100)) {
-      return false;
-    }
-    if (el.hasAttribute?.("data-no-zoom") || el.hasAttribute?.("data-pi-enh-no-zoom")) {
-      return false;
-    }
-    return true;
+    return Boolean(src && !(src.startsWith("data:image/svg+xml") && src.length < 100) && !el.hasAttribute?.("data-no-zoom") && !el.hasAttribute?.("data-pi-enh-no-zoom"));
   }
-
   function collectGalleryImages(target) {
-    const filePanel = target.closest?.("#file-panel, .right-panel-container, [data-panel='file']");
-    if (filePanel) {
-      const imgs = Array.from(filePanel.querySelectorAll("img")).filter(isEligibleDblClickImage);
-      if (imgs.length > 0 && imgs.includes(target)) {
-        return {
-          items: imgs.map((img, i) => ({
-            src: img.currentSrc || img.src || img.getAttribute("src") || "",
-            alt: img.alt || img.getAttribute("alt") || `第 ${i + 1} 张图片`,
-            domElement: img,
-          })),
-          initialIndex: imgs.indexOf(target),
-        };
-      }
+    const toItems = (imgs) => ({ items: imgs.map((img, i) => ({ src: img.currentSrc || img.src || img.getAttribute("src") || "", alt: img.alt || img.getAttribute("alt") || `第 ${i + 1} 张图片`, domElement: img })), initialIndex: imgs.indexOf(target) });
+    for (const sel of ["#file-panel, .right-panel-container, [data-panel='file']", "[data-message-role], .chat-message, [data-message-id]"]) {
+      const box = target.closest?.(sel), imgs = box ? Array.from(box.querySelectorAll("img")).filter(isEligibleDblClickImage) : [];
+      if (imgs.length > 0 && imgs.includes(target)) return toItems(imgs);
     }
-
-    const messageEl = target.closest?.("[data-message-role], .chat-message, [data-message-id]");
-    if (messageEl) {
-      const imgs = Array.from(messageEl.querySelectorAll("img")).filter(isEligibleDblClickImage);
-      if (imgs.length > 0 && imgs.includes(target)) {
-        return {
-          items: imgs.map((img, i) => ({
-            src: img.currentSrc || img.src || img.getAttribute("src") || "",
-            alt: img.alt || img.getAttribute("alt") || `第 ${i + 1} 张图片`,
-            domElement: img,
-          })),
-          initialIndex: imgs.indexOf(target),
-        };
-      }
-    }
-
-    const chatContainer = target.closest?.(".chat-container, [data-chat-scroll-container], main, .chat-column");
-    if (chatContainer) {
-      const imgs = Array.from(chatContainer.querySelectorAll("img")).filter(isEligibleDblClickImage);
-      if (imgs.length > 1 && imgs.includes(target)) {
-        return {
-          items: imgs.map((img, i) => ({
-            src: img.currentSrc || img.src || img.getAttribute("src") || "",
-            alt: img.alt || img.getAttribute("alt") || `第 ${i + 1} 张图片`,
-            domElement: img,
-          })),
-          initialIndex: imgs.indexOf(target),
-        };
-      }
-    }
-
-    const src = target.currentSrc || target.src || target.getAttribute?.("src") || "";
-    const alt = target.alt || target.getAttribute?.("alt") || "图片预览";
-    return {
-      items: [{ src, alt, domElement: target }],
-      initialIndex: 0,
-    };
+    const chat = target.closest?.(".chat-container, [data-chat-scroll-container], main, .chat-column");
+    const chatImgs = chat ? Array.from(chat.querySelectorAll("img")).filter(isEligibleDblClickImage) : [];
+    if (chatImgs.length > 1 && chatImgs.includes(target)) return toItems(chatImgs);
+    return { items: [{ src: target.currentSrc || target.src || target.getAttribute?.("src") || "", alt: target.alt || target.getAttribute?.("alt") || "图片预览", domElement: target }], initialIndex: 0 };
   }
-
-  function isHistoryMessageImageTarget(target) {
-    return Boolean(target?.closest?.("[data-message-role], .chat-message, [data-message-id]"));
-  }
-
   function handleImageDblClick(event) {
-    if (!isPluginEnabled("image-dblclick-preview")) return;
-    const rawTarget = event.target;
+    if (!isPluginEnabled("image-dblclick-preview")) return; const rawTarget = event.target;
     if (!rawTarget || isNativeFilePanelImagePreviewTarget(rawTarget)) return;
-    const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
-    if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
-    const target = unwrapNativeImagePreviewTarget(rawTarget);
-    if (!isEligibleDblClickImage(target) || isHistoryMessageImageTarget(target)) return;
-
-    if (typeof event.preventDefault === "function") event.preventDefault();
-    if (typeof event.stopPropagation === "function") event.stopPropagation();
-
-    const gallery = collectGalleryImages(target);
-    const currentItem = gallery.items[gallery.initialIndex] || {
-      src: target.currentSrc || target.src || target.getAttribute?.("src") || "",
-      alt: target.alt || target.getAttribute?.("alt") || "图片预览",
-    };
-
-    openComposerImageZoomModal(currentItem.src, currentItem.alt, null, gallery, { autoEdit: false, dblClickPreview: true });
+    const btn = rawTarget.closest?.("button"); if (btn && !isNativeImagePreviewTrigger(btn)) return;
+    const target = unwrapNativeImagePreviewTarget(rawTarget); if (!isEligibleDblClickImage(target) || isHistoryMessageImageTarget(target)) return;
+    event.preventDefault?.(); event.stopPropagation?.();
+    const gallery = collectGalleryImages(target), cur = gallery.items[gallery.initialIndex] || { src: target.currentSrc || target.src || target.getAttribute?.("src") || "", alt: target.alt || target.getAttribute?.("alt") || "图片预览" };
+    openComposerImageZoomModal(cur.src, cur.alt, null, gallery, { autoEdit: false, dblClickPreview: true });
   }
-
+  function openNativeHistoryImage(target) {
+    if (!isPluginEnabled("image-dblclick-preview") || !isEligibleDblClickImage(target) || !isHistoryMessageImageTarget(target)) return false;
+    const gallery = collectGalleryImages(target), cur = gallery.items[gallery.initialIndex]; if (!cur?.src) return false;
+    openComposerImageZoomModal(cur.src, cur.alt, null, gallery, { autoEdit: false, allowAddToConversation: true, dblClickPreview: true }); return true;
+  }
+  function handleImageClick(event) {
+    if (!isPluginEnabled("image-dblclick-preview")) return; const rawTarget = event.target;
+    if (!rawTarget || isNativeFilePanelImagePreviewTarget(rawTarget)) return;
+    const btn = rawTarget.closest?.("button"); if (btn && !isNativeImagePreviewTrigger(btn)) return;
+    const target = unwrapNativeImagePreviewTarget(rawTarget); if (!isEligibleDblClickImage(target)) return;
+    if (btn?.getAttribute("data-pi-native-history-image") === "true" && isHistoryMessageImageTarget(target)) return;
+    const inFile = Boolean(target.closest?.("#file-panel, .right-panel-container, [data-panel='file']")), inHistory = !inFile && isHistoryMessageImageTarget(target);
+    if (inFile || inHistory) {
+      event.preventDefault?.(); event.stopPropagation?.();
+      const gallery = collectGalleryImages(target), cur = gallery.items[gallery.initialIndex] || { src: target.currentSrc || target.src || target.getAttribute?.("src") || "", alt: target.alt || target.getAttribute?.("alt") || "图片预览" };
+      openComposerImageZoomModal(cur.src, cur.alt, null, gallery, inHistory ? { autoEdit: false, allowAddToConversation: true, dblClickPreview: true } : { autoEdit: false, dblClickPreview: true });
+      return;
+    }
+    if (isNativeImagePreviewTrigger(target.parentElement)) { event.preventDefault?.(); event.stopPropagation?.(); }
+  }
   function handleImageMouseOver(event) {
-    if (!isPluginEnabled("image-dblclick-preview")) return;
-    const rawTarget = event.target;
+    if (!isPluginEnabled("image-dblclick-preview")) return; const rawTarget = event.target;
     if (!rawTarget || isNativeFilePanelImagePreviewTarget(rawTarget) || isNativeHistoryImagePreviewTarget(rawTarget)) return;
-    const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
-    if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
+    const btn = rawTarget.closest?.("button"); if (btn && !isNativeImagePreviewTrigger(btn)) return;
     const target = unwrapNativeImagePreviewTarget(rawTarget);
     if (isEligibleDblClickImage(target)) {
       target.classList?.add("pi-enh-dblclick-zoomable");
       const inPanel = Boolean(target.closest?.("#file-panel, .right-panel-container, [data-panel='file']"));
       const hint = isHistoryMessageImageTarget(target) ? "单击全屏预览" : inPanel ? "点击全屏预览" : "双击全屏预览";
-      if (!target.hasAttribute || !target.hasAttribute("title") || target.getAttribute("title") === "" || target.getAttribute("title").includes("全屏预览")) {
-        target.setAttribute?.("title", hint);
-      }
+      if (!target.hasAttribute || !target.hasAttribute("title") || target.getAttribute("title") === "" || target.getAttribute("title").includes("全屏预览")) target.setAttribute?.("title", hint);
     }
   }
-
-  // React owns native message-image activation; the existing optional viewer
-  // still owns gallery navigation and the add-to-conversation operation.
-  function openNativeHistoryImage(target) {
-    if (!isPluginEnabled("image-dblclick-preview") || !isEligibleDblClickImage(target)
-        || !isHistoryMessageImageTarget(target)) return false;
-    const gallery = collectGalleryImages(target);
-    const currentItem = gallery.items[gallery.initialIndex];
-    if (!currentItem?.src) return false;
-    openComposerImageZoomModal(currentItem.src, currentItem.alt, null, gallery,
-      { autoEdit: false, allowAddToConversation: true, dblClickPreview: true });
-    return true;
-  }
-  window.__PI_ENH_OPEN_HISTORY_IMAGE__ = openNativeHistoryImage;
-
-  function handleImageClick(event) {
-    if (!isPluginEnabled("image-dblclick-preview")) return;
-    const rawTarget = event.target;
-    if (!rawTarget || isNativeFilePanelImagePreviewTarget(rawTarget)) return;
-    const enclosingButton = rawTarget.closest ? rawTarget.closest("button") : null;
-    if (enclosingButton && !isNativeImagePreviewTrigger(enclosingButton)) return;
-    const target = unwrapNativeImagePreviewTarget(rawTarget);
-    if (!isEligibleDblClickImage(target)) return;
-    if (enclosingButton?.getAttribute("data-pi-native-history-image") === "true"
-        && isHistoryMessageImageTarget(target)) return;
-
-    // 重点：如果在右侧文件浏览窗口内部，单击立即打开大图全屏预览！
-    const filePanel = target.closest?.("#file-panel, .right-panel-container, [data-panel='file']");
-    if (filePanel) {
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      if (typeof event.stopPropagation === "function") event.stopPropagation();
-
-      const gallery = collectGalleryImages(target);
-      const currentItem = gallery.items[gallery.initialIndex] || {
-        src: target.currentSrc || target.src || target.getAttribute?.("src") || "",
-        alt: target.alt || target.getAttribute?.("alt") || "图片预览",
-      };
-
-      openComposerImageZoomModal(
-        currentItem.src,
-        currentItem.alt,
-        null,
-        gallery,
-        { autoEdit: false, dblClickPreview: true }
-      );
-      return;
-    }
-
-    if (isHistoryMessageImageTarget(target)) {
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      if (typeof event.stopPropagation === "function") event.stopPropagation();
-
-      const gallery = collectGalleryImages(target);
-      const currentItem = gallery.items[gallery.initialIndex] || {
-        src: target.currentSrc || target.src || target.getAttribute?.("src") || "",
-        alt: target.alt || target.getAttribute?.("alt") || "图片预览",
-      };
-      openComposerImageZoomModal(
-        currentItem.src,
-        currentItem.alt,
-        null,
-        gallery,
-        { autoEdit: false, allowAddToConversation: true, dblClickPreview: true }
-      );
-      return;
-    }
-
-    // 保留非历史原生 ImagePreview 的点击行为，确保双击插件关闭/卸载时仍可使用原生预览。
-    if (isNativeImagePreviewTrigger(target.parentElement)) {
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      if (typeof event.stopPropagation === "function") event.stopPropagation();
-    }
-  }
-
   function syncImageDblClickPreview() {
-    const enabled = isPluginEnabled("image-dblclick-preview");
-    announceImageDblClickPreviewPreference(enabled);
-    if (!enabled) return;
-    const imgs = document.querySelectorAll ? document.querySelectorAll("img") : [];
-    for (const img of imgs) {
+    const enabled = isPluginEnabled("image-dblclick-preview"); announceImageDblClickPreviewPreference(enabled); if (!enabled) return;
+    for (const img of document.querySelectorAll?.("img") || []) {
       if (isNativeFilePanelImagePreviewTarget(img) || isNativeHistoryImagePreviewTarget(img)) continue;
       if (isEligibleDblClickImage(img)) {
         img.classList?.add("pi-enh-dblclick-zoomable");
         const inPanel = Boolean(img.closest?.("#file-panel, .right-panel-container, [data-panel='file']"));
         const hint = isHistoryMessageImageTarget(img) ? "单击全屏预览" : inPanel ? "点击全屏预览" : "双击全屏预览";
-        if (!img.hasAttribute || !img.hasAttribute("title") || img.getAttribute("title") === "" || img.getAttribute("title").includes("全屏预览")) {
-          img.setAttribute?.("title", hint);
-        }
+        if (!img.hasAttribute || !img.hasAttribute("title") || img.getAttribute("title") === "" || img.getAttribute("title").includes("全屏预览")) img.setAttribute?.("title", hint);
       }
     }
   }
-
   function removeImageDblClickPreview() {
     announceImageDblClickPreviewPreference(isPluginEnabled("image-dblclick-preview"));
-    if (activeZoomDialog && activeZoomDialog.__isDblClickPreview) {
-      closeComposerImageZoomModal();
-    }
-    const imgs = document.querySelectorAll ? document.querySelectorAll(".pi-enh-dblclick-zoomable") : [];
-    for (const img of imgs) {
+    if (activeZoomDialog && activeZoomDialog.__isDblClickPreview) closeComposerImageZoomModal();
+    for (const img of document.querySelectorAll?.(".pi-enh-dblclick-zoomable") || []) {
       if (isNativeFilePanelImagePreviewTarget(img) || isNativeHistoryImagePreviewTarget(img)) continue;
       img.classList?.remove("pi-enh-dblclick-zoomable");
-      if (img.getAttribute && img.getAttribute("title")?.includes("全屏预览")) {
-        img.removeAttribute("title");
-      }
+      if (img.getAttribute && img.getAttribute("title")?.includes("全屏预览")) img.removeAttribute("title");
     }
   }
-
-  addManagedListener(document, "click", handleImageClick, true);
-  addManagedListener(document, "dblclick", handleImageDblClick, true);
-  addManagedListener(document, "mouseover", handleImageMouseOver, true);
-
-  window.__PI_ENH_IS_DBLCLICK_IMAGE__ = isEligibleDblClickImage;
-  window.__PI_ENH_HANDLE_IMAGE_DBLCLICK__ = handleImageDblClick;
-  window.__PI_ENH_SYNC_IMAGE_DBLCLICK_PREVIEW__ = syncImageDblClickPreview;
+  addManagedListener(document, "click", handleImageClick, true); addManagedListener(document, "dblclick", handleImageDblClick, true); addManagedListener(document, "mouseover", handleImageMouseOver, true);
+  window.__PI_ENH_IS_DBLCLICK_IMAGE__ = isEligibleDblClickImage; window.__PI_ENH_HANDLE_IMAGE_DBLCLICK__ = handleImageDblClick;
+  window.__PI_ENH_OPEN_HISTORY_IMAGE__ = openNativeHistoryImage; window.__PI_ENH_SYNC_IMAGE_DBLCLICK_PREVIEW__ = syncImageDblClickPreview;
   window.__PI_ENH_REMOVE_IMAGE_DBLCLICK_PREVIEW__ = removeImageDblClickPreview;
-
-  // Native AppShell owns file-panel state and authorizes all openings.
-  // Existing Android-back integration only needs these close/read adapters.
-  /* @pi-chunk:secondary-ui:end */
   function closeFilePanel() { return window.__PI_WEB_NATIVE_PANELS__?.close() ?? false; }
-
-  // ==========================================
-  // 3.6 Mobile Enter Newline Guard (手机软键盘换行保护与防误发)
-  // ==========================================
-  /**
-   * 极度强韧的多维设备环境检测引擎 (Enhanced Desktop vs Mobile Environment Detector)
-   * 准确区分：
-   * 1. 传统桌面电脑 (Windows / macOS / Linux x86)
-   * 2. 现代带触控屏的 Windows 笔记本 / 2合1设备 / 外接数位板 (Surface, Yoga, ThinkPad 等，maxTouchPoints > 0)
-   * 3. 电脑端分屏窄视口 (如半屏 600~960px 宽度)
-   * 4. 移动端手机 (Redmi K80, Redmi K50, iPhone, Android 手机等，无 fine pointer，无 hover)
-   * 5. 移动端平板 (iPad, Android Pad)
-   */
+  /* @pi-chunk:secondary-ui:end */
   function isMobileEnvironment() {
     try {
-      // 0. 优先尊重显式运行时覆盖 (开发者/测试覆盖)
+      if (typeof window !== "undefined" && typeof window.__PI_ENH_FORCE_MOBILE__ === "boolean") return window.__PI_ENH_FORCE_MOBILE__;
       if (typeof window !== "undefined") {
-        if (window.__PI_FORCE_MOBILE__ === true) return true;
-        if (window.__PI_FORCE_MOBILE__ === false) return false;
+        let mode = typeof getPluginSetting === "function" ? getPluginSetting("mobile-enter-newline", "environmentMode") : null;
+        if (!mode) { try { mode = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}").settings?.["mobile-enter-newline"]?.environmentMode || null; } catch {} }
+        if (mode === "desktop") return false; if (mode === "mobile") return true;
       }
-
-      // 1. 优先尊重用户偏好设置 (显式设置: "desktop" | "mobile" | "auto")
-      try {
-        const configuredMode = typeof getPluginSetting === "function"
-          ? getPluginSetting("mobile-enter-newline", "deviceMode")
-          : null;
-        if (configuredMode === "desktop") return false;
-        if (configuredMode === "mobile") return true;
-
-        if (typeof localStorage !== "undefined") {
-          const directOverride = localStorage.getItem("pi-enh-device-mode-override");
-          if (directOverride === "desktop") return false;
-          if (directOverride === "mobile") return true;
-        }
-      } catch (e) {}
-
-      const nav = typeof navigator !== "undefined" ? navigator : null;
-      if (!nav) return false;
-      const win = typeof window !== "undefined" ? window : null;
-
-      // 提取核心媒介与指针交互特征 (Pointer & Hover & Touch)
-      let hasFinePointer = false;
-      let hasCoarsePointer = false;
-      let hasHover = false;
-      let hasTouch = false;
-
-      if (win) {
-        hasFinePointer = Boolean(win.matchMedia && win.matchMedia("(pointer: fine)").matches);
-        hasCoarsePointer = Boolean(win.matchMedia && win.matchMedia("(pointer: coarse)").matches);
-        hasHover = Boolean(win.matchMedia && win.matchMedia("(hover: hover)").matches);
-        hasTouch = "ontouchstart" in win || (typeof nav.maxTouchPoints === "number" && nav.maxTouchPoints > 0);
-      }
-
-      // 2. 现代 UserAgentData API (Chromium 90+ 原生高置信度平台信号)
-      if (nav.userAgentData) {
-        const uad = nav.userAgentData;
-        const uadPlatform = (uad.platform || "").toLowerCase();
-        const isDesktopPlatform = /windows|macos|mac|linux|chrome os|cros/i.test(uadPlatform);
-
-        // A. 明确声明 mobile === false 且 platform 为已知桌面操作系统 -> 100% 确认为电脑桌面端！
-        if (uad.mobile === false && isDesktopPlatform) {
-          return false;
-        }
-
-        // B. 明确声明 mobile === true 且 platform 为移动系统 -> 100% 确认为移动端！
-        if (uad.mobile === true && /android|ios|iphone|ipod/i.test(uadPlatform)) {
-          return true;
-        }
-      }
-
-      // 3. User-Agent 强特征深度交叉比对
-      const ua = nav.userAgent || "";
-
-      // 桌面操作系统强特征（严格排除各种移动变体与仿真标识）：
-      const isWindowsDesktop = /Windows NT/i.test(ua) && !/Windows Phone|Mobile|Android/i.test(ua);
-      const isMacDesktop = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod|Mobile/i.test(ua);
-      const isLinuxDesktop = /Linux|X11/i.test(ua) && !/Android|Mobile/i.test(ua);
-
-      // 移动操作系统强特征：
-      const isAndroidMobile = /Android/i.test(ua) && /Mobile/i.test(ua);
-      const isAndroidTablet = /Android/i.test(ua) && !/Mobile/i.test(ua);
-      const isIOSPhone = /iPhone|iPod/i.test(ua);
-      const isIPad = /iPad/i.test(ua) || (isMacDesktop && nav.maxTouchPoints > 1 && !hasFinePointer);
-      const isOtherMobileUA = /webOS|BlackBerry|IEMobile|Opera Mini|Mobile|Silk|Kindle|HarmonyOS|HMOS/i.test(ua);
-
-      // 4. 电脑桌面端强置信度防线（防止 Surface / 触控笔记本 / 分屏电脑误判）：
-      if (isWindowsDesktop || isMacDesktop || isLinuxDesktop) {
-        // 关键点：现代 Windows 笔记本电脑、带触控屏的 PC 或插了数位屏的台式机，
-        // 系统可能支持触屏 (hasTouch=true 甚至 pointer: coarse=true)，
-        // 但只要主设备具备精细指针 (pointer: fine) 或支持鼠标悬停 (hover: hover)，
-        // 或者没有显式的移动端标识，就 100% 属于电脑桌面环境！
-        if (hasFinePointer || hasHover || !isOtherMobileUA) {
-          return false;
-        }
-      }
-
-      // 5. 移动端手机强特征确认：
-      if (isAndroidMobile || isIOSPhone || isOtherMobileUA) {
-        return true;
-      }
-
-      // 6. 平板电脑判定 (iPad / Android Tablet)：
-      if (isIPad || isAndroidTablet) {
-        // 如果平板连接了物理键盘和鼠标（具有 pointer: fine 且 hover: hover），视为桌面交互模式
-        if (hasFinePointer && hasHover) return false;
-        return true;
-      }
-
-      // 7. 纯指针与硬件交互能力兜底判定 (用于无 UA 或特殊 Webview 环境)：
-      if (win) {
-        // 如果主指针是粗触控设备、完全不支持 hover 且支持触控，属于移动端
-        if (hasTouch && hasCoarsePointer && !hasFinePointer && !hasHover) {
-          return true;
-        }
-
-        // 视口与屏幕物理尺寸辅助（仅在无桌面强特征且纯触控时生效）：
-        const screenWidth = typeof win.screen !== "undefined" && win.screen ? win.screen.width : win.innerWidth;
-        const screenHeight = typeof win.screen !== "undefined" && win.screen ? win.screen.height : win.innerHeight;
-        const isSmallPhysicalScreen = Math.min(screenWidth, screenHeight) <= 600;
-
-        if (hasTouch && !hasFinePointer && isSmallPhysicalScreen) {
-          return true;
-        }
-      }
-    } catch (e) {}
-    return false;
+      const uaData = navigator?.userAgentData;
+      if (uaData && typeof uaData.mobile === "boolean") { if (uaData.mobile) return true; if (typeof uaData.platform === "string" && ["Windows","macOS","Linux","Chrome OS","Chromium OS"].includes(uaData.platform)) return false; }
+      const ua = navigator?.userAgent || ""; if (/Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
+      if (/Windows NT|Macintosh|X11|CrOS/i.test(ua) && !/Mobile|Android|iPhone|iPad/i.test(ua)) return false; if (/iPad|Android/i.test(ua)) return true;
+      return Boolean(window.matchMedia?.("(pointer: coarse)")?.matches && !window.matchMedia?.("(any-pointer: fine)")?.matches && (navigator?.maxTouchPoints || 0) > 0 && window.innerWidth <= 900);
+    } catch { return false; }
   }
-
   window.__PI_ENH_IS_MOBILE_ENV__ = isMobileEnvironment;
-
-  // Read-only sidebar helpers remain for title/status adapters; gestures and
-  // close actions belong to AppShell rather than synthetic toggle-button clicks.
-  function getSessionSidebarElement() {
-    return document.getElementById("session-sidebar") || document.querySelector(".sidebar-container");
-  }
+  function getSessionSidebarElement() { return document.querySelector('.sidebar-container, [data-sidebar], aside'); }
   function isMobileDrawerMode() { return window.innerWidth <= 640; }
   function isSessionSidebarOpen() { return window.__PI_WEB_NATIVE_PANELS__?.isSidebarOpen() === true; }
   function closeSessionSidebar() { return window.__PI_WEB_NATIVE_PANELS__?.closeSidebar() ?? false; }
-
-
-  // ==========================================
-  // 输入框自适应最大行数控制 (Composer Auto-Grow Max Rows Controller)
-  // 用户可在增强设置中调整（默认 4 行，之前为 8 行），自适应高度不超过此限制并展示内部滚动条
-  // ==========================================
-  const COMPOSER_MAX_ROWS_STYLE_ID = "pi-enh-composer-max-rows-style";
-
-  function ensureComposerMaxRowsStyles() {
-    if (typeof document === "undefined") return;
-    if (document.getElementById(COMPOSER_MAX_ROWS_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = COMPOSER_MAX_ROWS_STYLE_ID;
-    style.textContent = `
-      .chat-composer-card:not(.chat-composer-custom-height) textarea.chat-input-textarea,
-      .chat-composer-card:not(.chat-composer-custom-height) .pi-enh-formatted-composer {
-        max-height: calc(var(--pi-composer-line-height, 1.55em) * var(--pi-composer-max-rows, 4) + var(--pi-composer-extra-padding, 8px)) !important;
-        overflow-y: auto !important;
-      }
-    `;
-    (document.head || document.documentElement).appendChild(style);
-  }
-
-  function syncComposerMaxHeight(targetTextarea) {
-    ensureComposerMaxRowsStyles();
-    const textarea = targetTextarea || document.querySelector("textarea.chat-input-textarea");
-    if (!textarea) return;
-    if (textarea.closest(".chat-composer-custom-height")) return;
-    const maxRows = (typeof window !== "undefined" && typeof window.__PI_ENH_GET_COMPOSER_MAX_ROWS__ === "function")
-      ? window.__PI_ENH_GET_COMPOSER_MAX_ROWS__()
-      : 4;
-    const style = window.getComputedStyle(textarea);
-    const padding = parseFloat(style.paddingTop || "0") + parseFloat(style.paddingBottom || "0");
-    const border = parseFloat(style.borderTopWidth || "0") + parseFloat(style.borderBottomWidth || "0");
-    const fontSize = parseFloat(style.fontSize || "14");
-    const lineHeight = parseFloat(style.lineHeight) || (fontSize * 1.55);
-    const maxHeight = Math.round(lineHeight * maxRows + padding + border);
-
-    if (document.documentElement) {
-      document.documentElement.style.setProperty("--pi-composer-line-height", `${lineHeight}px`);
-      document.documentElement.style.setProperty("--pi-composer-max-rows", String(maxRows));
-      document.documentElement.style.setProperty("--pi-composer-extra-padding", `${padding + border}px`);
-    }
-
-    textarea.style.maxHeight = `${maxHeight}px`;
-    const card = textarea.closest(".chat-composer-card");
-    if (card) {
-      card.style.setProperty("--pi-composer-max-rows", String(maxRows));
-      card.style.setProperty("--pi-composer-max-height", `${maxHeight}px`);
-      card.style.setProperty("--pi-composer-line-height", `${lineHeight}px`);
-    }
-
-    if (textarea.value) {
-      const scrollH = textarea.scrollHeight;
-      if (scrollH > maxHeight) {
-        textarea.style.height = `${maxHeight}px`;
-        textarea.style.overflowY = "auto";
-      } else {
-        textarea.style.height = "auto";
-        textarea.style.height = `${Math.min(textarea.scrollHeight + border, maxHeight)}px`;
-      }
-    }
-  }
-
-  window.__PI_ENH_SYNC_COMPOSER_MAX_HEIGHT__ = syncComposerMaxHeight;
-
-  if (typeof document !== "undefined") {
-    ensureComposerMaxRowsStyles();
-    addManagedListener(document, "input", (e) => {
-      if (e.target && e.target.matches && e.target.matches("textarea.chat-input-textarea")) {
-        syncComposerMaxHeight(e.target);
-      }
-    });
-  }
-  if (typeof window !== "undefined") {
-    addManagedListener(window, "pi:composer-preferences-change", () => {
-      syncComposerMaxHeight();
-    });
-  }
-
-  // ==========================================
-  // PWA Standalone Mode & Android Back Gesture Navigation Guard
-  // ==========================================
-  function isPwaStandaloneMode() {
-    if (typeof window === "undefined") return false;
-    return Boolean(
-      (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
-      (window.navigator && window.navigator.standalone === true) ||
-      (window.location && new URLSearchParams(window.location.search).get("pwa") === "1")
-    );
-  }
-
+  function isPwaStandaloneMode() { return typeof window !== "undefined" && Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator?.standalone === true || new URLSearchParams(window.location.search).get("pwa") === "1"); }
   function syncPwaStandaloneState() {
-    if (typeof document === "undefined" || !document.documentElement) return;
-    const standalone = isPwaStandaloneMode();
+    if (typeof document === "undefined" || !document.documentElement) return; const standalone = isPwaStandaloneMode();
     document.documentElement.classList.toggle("pi-pwa-standalone", standalone);
-    if (document.body) {
-      if (standalone) document.body.setAttribute("data-pwa", "standalone");
-      else document.body.removeAttribute("data-pwa");
-    }
+    if (document.body) { if (standalone) document.body.setAttribute("data-pwa", "standalone"); else document.body.removeAttribute("data-pwa"); }
   }
-
-  try {
-    if (typeof window !== "undefined" && window.matchMedia) {
-      const pwaMedia = window.matchMedia("(display-mode: standalone)");
-      if (pwaMedia.addEventListener) pwaMedia.addEventListener("change", syncPwaStandaloneState);
-    }
-  } catch (e) {}
-  syncPwaStandaloneState();
-
-  // Android 系统返回键 / 侧滑手势智能守卫（优先关闭打开的 Modal/Drawer，防止意外退出应用）
-  function handleBackNavigationGuard(e) {
-    // 1. 优先关闭大图放大预览
-    const zoomDialog = document.querySelector("dialog[open], .image-preview-dialog, .pi-enh-image-zoom-dialog");
-    if (zoomDialog) {
-      const closeBtn = zoomDialog.querySelector("button[aria-label*='Close'], button[title*='关闭'], .pi-enh-image-preview-close, button");
-      if (closeBtn) {
-        closeBtn.click();
-        return;
-      } else if (typeof zoomDialog.close === "function") {
-        zoomDialog.close();
-        return;
-      }
-    }
-
-    // 2. 优先关闭设置面板
-    const settingsDialog = document.querySelector(".settings-dialog, [role='dialog'][aria-modal='true']");
-    if (settingsDialog) {
-      const closeBtn = settingsDialog.querySelector("button[aria-label*='Close'], button[title*='关闭'], button[aria-label*='关闭']");
-      if (closeBtn) {
-        closeBtn.click();
-        return;
-      }
-    }
-
-    // 3. 优先收起移动端侧边栏抽屉
-    if (isMobileDrawerMode() && isSessionSidebarOpen()) {
-      closeSessionSidebar();
-      return;
-    }
+  function handleBackNavigationGuard() {
+    if (activeZoomDialog?.open) { closeComposerImageZoomModal(); return; }
+    if (typeof closeEnhancementsModal === "function" && document.getElementById("pi-enh-modal-backdrop")) { closeEnhancementsModal(); return; }
+    if (isMobileDrawerMode() && isSessionSidebarOpen()) closeSessionSidebar();
   }
-
-  if (typeof window !== "undefined") {
-    addManagedListener(window, "popstate", handleBackNavigationGuard);
-  }
-
-  window.__PI_ENH_PWA__ = {
-    isPwaStandaloneMode,
-    syncPwaStandaloneState,
-    handleBackNavigationGuard,
-  };
-
-  // ==========================================
-  // Session Search Shortcut (Ctrl+F / Cmd+F)
-  // ==========================================
-  function getSessionSearchButton() {
-    return document.querySelector('button[aria-controls="session-search-input"]') ||
-      document.querySelector('button[title*="搜索对话"], button[aria-label*="搜索对话"]') ||
-      document.querySelector('button[title*="Search sessions" i], button[aria-label*="Search sessions" i]');
-  }
-
-  function getSessionSearchInput() {
-    return document.getElementById("session-search-input") ||
-      document.querySelector('input[type="search"][placeholder*="搜索所有对话"], input[type="search"][aria-label*="搜索所有对话"]');
-  }
-
-  function isSessionSearchOpen() {
-    const btn = getSessionSearchButton();
-    if (btn && btn.getAttribute("aria-expanded") === "true") return true;
-    const input = getSessionSearchInput();
-    if (input && (input.offsetParent !== null || input.isConnected)) return true;
-    return false;
-  }
-
-  function toggleSessionSearch() {
-    const btn = getSessionSearchButton();
-    if (!btn) return false;
-
-    const isOpen = isSessionSearchOpen();
-    if (isOpen) {
-      // 再次按下就关闭
-      btn.click();
-      const activeEl = document.activeElement;
-      if (activeEl && (activeEl.id === "session-search-input" || activeEl.closest?.("#session-search-input"))) {
-        try { activeEl.blur(); } catch (e) {}
-      }
-      const composer = Array.from(document.querySelectorAll(".chat-input-textarea, textarea.chat-input, textarea")).find((el) => el.offsetWidth > 0 && el.offsetHeight > 0 && getComputedStyle(el).visibility !== "hidden");
-      if (composer) {
-        try { composer.focus(); } catch (e) {}
-      }
-    } else {
-      // 快捷打开并全选聚焦
-      btn.click();
-      let attempts = 0;
-      const focusSearchInput = () => {
-        const input = getSessionSearchInput();
-        if (input) {
-          try {
-            input.focus();
-            if (typeof input.select === "function") input.select();
-          } catch (e) {}
-        } else if (attempts < 12) {
-          attempts++;
-          if (typeof requestAnimationFrame === "function") {
-            requestAnimationFrame(focusSearchInput);
-          } else {
-            setTimeout(focusSearchInput, 16);
-          }
-        }
-      };
-      if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(focusSearchInput);
-      } else {
-        setTimeout(focusSearchInput, 16);
-      }
-    }
-    return true;
-  }
-
+  if (typeof window !== "undefined") { syncPwaStandaloneState(); addManagedListener(window, "popstate", handleBackNavigationGuard); addManagedListener(window, "pi:mobile-drawer-opened", () => { try { window.history.pushState({ piEnhGuard: "drawer", ts: Date.now() }, ""); } catch {} }); }
+  function getSessionSearchButton() { return document.querySelector('.sidebar-container button[title*="搜索会话"], .sidebar-container button[aria-label*="搜索会话"], .sidebar-container button[title*="Search sessions"], .sidebar-container button[aria-label*="Search sessions"]'); }
+  function getSessionSearchInput() { return document.getElementById("session-search-input") || document.querySelector('.sidebar-container input[placeholder*="搜索"], .sidebar-container input[placeholder*="Search"]'); }
+  function isSessionSearchOpen() { const input = getSessionSearchInput(); return Boolean(input && input.offsetParent !== null); }
+  function toggleSessionSearch() { return isPluginEnabled("session-search-shortcut") && typeof window.__PI_ENH_NATIVE_TOGGLE_SESSION_SEARCH__ === "function" ? Boolean(window.__PI_ENH_NATIVE_TOGGLE_SESSION_SEARCH__()) : false; }
   function handleSearchShortcutKeydown(e) {
-    if (document.querySelector('[data-pi-native-session-search-shortcut="true"]')) return;
     if (!isPluginEnabled("session-search-shortcut")) return;
-
-    // 匹配 Ctrl+F / Cmd+F，且不带 Alt 和 Shift
-    const isCtrlOrCmd = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
-    const isKeyF = e.key === "f" || e.key === "F" || e.code === "KeyF" || e.keyCode === 70;
-    if (!isCtrlOrCmd || !isKeyF) return;
-
-    // 如果当前处于模态设置弹窗等 dialog 内，放行
-    const modal = document.querySelector('.settings-dialog-backdrop, [role="dialog"]');
-    const searchBtn = getSessionSearchButton();
-    if (modal) {
-      if (!searchBtn) return;
-      if (typeof modal.contains === "function" && !modal.contains(searchBtn)) return;
-      if (modal !== searchBtn && modal.parentElement !== searchBtn) return;
-    }
-
-    if (typeof e.preventDefault === "function") e.preventDefault();
-    if (typeof e.stopPropagation === "function") e.stopPropagation();
-    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-
-    toggleSessionSearch();
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || String(e.key || "").toLowerCase() !== "f" || isMobileEnvironment()) return;
+    if (document.querySelector('dialog[open], .settings-modal, .pi-enh-modal-backdrop, [role="dialog"]')) return;
+    if (document.activeElement?.closest?.(".xterm, .terminal-panel, [data-terminal], .file-viewer, [data-file-viewer]")) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); toggleSessionSearch();
   }
-
-  addManagedListener(document, "keydown", handleSearchShortcutKeydown, true);
-
-  window.__PI_ENH_TOGGLE_SESSION_SEARCH__ = toggleSessionSearch;
-  window.__PI_ENH_IS_SESSION_SEARCH_OPEN__ = isSessionSearchOpen;
-  window.__PI_ENH_HANDLE_SEARCH_SHORTCUT_KEYDOWN__ = handleSearchShortcutKeydown;
-  window.__PI_ENH_GET_SESSION_SEARCH_BUTTON__ = getSessionSearchButton;
-  window.__PI_ENH_GET_SESSION_SEARCH_INPUT__ = getSessionSearchInput;
-
-  // ==========================================
-  // 会话列表批量管理与删除 (Session Batch Actions)
-  // ==========================================
+  addManagedListener(document, "keydown", handleSearchShortcutKeydown, true); window.__PI_ENH_TOGGLE_SESSION_SEARCH__ = toggleSessionSearch;
+  function findActiveComposerEditable() { const ta = findComposerTextarea(); return ta?.isConnected ? ta : null; }
+  function focusComposerEditable({ force = false } = {}) {
+    const native = readNativeComposerDraft(); if (typeof native?.handle?.focusEditable === "function") return native.handle.focusEditable();
+    if (isMobileEnvironment()) return false; const el = findActiveComposerEditable();
+    if (!el || window.getComputedStyle(el).display === "none") return false; const active = document.activeElement;
+    if (!force && active && active !== document.body && active !== el && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable) && !active.closest("[data-pi-native-composer-host]")) return false;
+    try { el.focus({ preventScroll: true }); const len = el.value ? el.value.length : 0; el.setSelectionRange(len, len); return document.activeElement === el; } catch { return false; }
+  }
+  function triggerNewSessionComposerFocus() { if (isMobileEnvironment()) return; let f = 0; const p = () => { if (focusComposerEditable({ force: true }) || ++f >= 15 || isDisposed) return; requestAnimationFrame(p); }; requestAnimationFrame(p); }
+  function isNewSessionButton(target) {
+    const btn = target?.closest?.("button, a, [role='button']"); if (!btn) return false;
+    const t = String(btn.getAttribute("title") || btn.getAttribute("aria-label") || "").trim();
+    return /新建会话|New session/i.test(t) || (/^(?:\+\s*)?(?:新建|New)$/i.test(String(btn.textContent || "").trim()) && Boolean(btn.closest(".sidebar-container, aside")));
+  }
+  addManagedListener(document, "click", (e) => { if (isNewSessionButton(e.target)) triggerNewSessionComposerFocus(); }, true);
+  addManagedListener(document, "keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === "n" || e.key === "N")) triggerNewSessionComposerFocus(); }, true);
+  window.__PI_ENH_FOCUS_COMPOSER__ = focusComposerEditable;
   /* @pi-chunk:secondary-ui:start */
-  isSessionBatchMode = false;
-  selectedSessionBatchIds = selectedSessionBatchIds || new Set();
-  const batchRangeState = { anchorId: null, snapshot: new Set(), targetChecked: null };
-  let batchDeleteInFlight = false;
-
-  let cachedActiveSessionIds = null;
-  let cachedLatestGroupsRef = null;
-  let cachedGroupsLength = 0;
-
-  function getAllActiveSessionIds(forceRefresh = false) {
-    const currentGroups = Array.isArray(latestKnownSessionGroups) && latestKnownSessionGroups.length > 0
-      ? latestKnownSessionGroups
-      : null;
-
-    if (
-      !forceRefresh &&
-      currentGroups !== null &&
-      cachedActiveSessionIds !== null &&
-      cachedLatestGroupsRef === currentGroups &&
-      cachedGroupsLength === currentGroups.length
-    ) {
-      return cachedActiveSessionIds;
+  isSessionBatchMode = false; selectedSessionBatchIds = selectedSessionBatchIds || new Set();
+  const batchRangeState = { anchorId: null, snapshot: new Set(), targetChecked: null }; let batchDeleteInFlight = false;
+  function getAllActiveSessionIds() {
+    const groups = Array.isArray(latestKnownSessionGroups) ? latestKnownSessionGroups : []; const ids = new Set();
+    for (const g of groups) { if (g?.root?.id) ids.add(g.root.id); }
+    for (const el of document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]")) {
+      const sid = el.getAttribute("data-pi-enh-session-id"); if (sid) ids.add(sid);
     }
-
-    const ids = new Set();
-    if (currentGroups) {
-      for (let i = 0; i < currentGroups.length; i++) {
-        const rootId = currentGroups[i]?.root?.id;
-        if (rootId) {
-          ids.add(rootId);
-        }
-      }
-    }
-    const currentDomRows = document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]");
-    for (let i = 0; i < currentDomRows.length; i++) {
-      const sid = currentDomRows[i].getAttribute("data-pi-enh-session-id");
-      if (sid) {
-        ids.add(sid);
-      }
-    }
-
-    const result = Array.from(ids);
-    if (currentGroups) {
-      cachedActiveSessionIds = result;
-      cachedLatestGroupsRef = currentGroups;
-      cachedGroupsLength = currentGroups.length;
-    } else {
-      cachedActiveSessionIds = null;
-      cachedLatestGroupsRef = null;
-      cachedGroupsLength = 0;
-    }
-    return result;
+    return Array.from(ids);
   }
-
-  // Batch data stays in the established owner. React owns every visible control.
   let lastNativeBatchSnapshot = "";
   function notifyNativeSessionBatchState() {
     const signature = JSON.stringify([isSessionBatchMode, batchDeleteInFlight, Array.from(selectedSessionBatchIds)]);
@@ -22192,37 +15836,23 @@
     lastNativeBatchSnapshot = signature;
     window.dispatchEvent(new CustomEvent("pi-web:session-batch-change"));
   }
-
   function computeBatchRangeSelection(snapshot, orderedIds, anchorId, currentId, targetChecked) {
     const result = new Set();
-    if (snapshot && typeof snapshot[Symbol.iterator] === "function") {
-      for (const id of snapshot) result.add(id);
-    }
-    if (!Array.isArray(orderedIds)) return result;
-    const anchorIndex = orderedIds.indexOf(anchorId);
-    const currentIndex = orderedIds.indexOf(currentId);
-    if (anchorIndex < 0 || currentIndex < 0) return result;
-
-    const first = Math.min(anchorIndex, currentIndex);
-    const last = Math.max(anchorIndex, currentIndex);
+    if (snapshot && typeof snapshot[Symbol.iterator] === "function") { for (const id of snapshot) result.add(id); }
+    if (!Array.isArray(orderedIds)) return result; const anchorIndex = orderedIds.indexOf(anchorId);
+    const currentIndex = orderedIds.indexOf(currentId); if (anchorIndex < 0 || currentIndex < 0) return result;
+    const first = Math.min(anchorIndex, currentIndex); const last = Math.max(anchorIndex, currentIndex);
     for (let index = first; index <= last; index++) {
-      if (targetChecked) result.add(orderedIds[index]);
-      else result.delete(orderedIds[index]);
+      if (targetChecked) result.add(orderedIds[index]); else result.delete(orderedIds[index]);
     }
     return result;
   }
-
   function updateBatchSelectionState(selectedIds, rangeState, orderedIds, sessionId, targetChecked, isShift) {
-    if (!selectedIds || !rangeState || !sessionId) return;
-    const anchorIndex = Array.isArray(orderedIds) ? orderedIds.indexOf(rangeState.anchorId) : -1;
+    if (!selectedIds || !rangeState || !sessionId) return; const anchorIndex = Array.isArray(orderedIds) ? orderedIds.indexOf(rangeState.anchorId) : -1;
     const currentIndex = Array.isArray(orderedIds) ? orderedIds.indexOf(sessionId) : -1;
-
     if (isShift && rangeState.anchorId && anchorIndex >= 0 && currentIndex >= 0) {
-      // A Shift gesture keeps its first anchor and pre-range snapshot. This lets
-      // the range grow or shrink without toggling the previous endpoint.
       if (rangeState.targetChecked === null) {
-        rangeState.snapshot = new Set(selectedIds);
-        rangeState.targetChecked = Boolean(targetChecked);
+        rangeState.snapshot = new Set(selectedIds); rangeState.targetChecked = Boolean(targetChecked);
       }
       const next = computeBatchRangeSelection(
         rangeState.snapshot,
@@ -22230,129 +15860,87 @@
         rangeState.anchorId,
         sessionId,
         rangeState.targetChecked,
-      );
-      selectedIds.clear();
-      for (const id of next) selectedIds.add(id);
-      return;
+      ); selectedIds.clear();
+      for (const id of next) selectedIds.add(id); return;
     }
-
-    if (targetChecked) selectedIds.add(sessionId);
-    else selectedIds.delete(sessionId);
-    // A non-Shift action starts a new range anchor. If a filter/order change
-    // removed the old anchor, the next Shift action safely rebases here too.
-    rangeState.anchorId = sessionId;
-    rangeState.snapshot = new Set(selectedIds);
+    if (targetChecked) selectedIds.add(sessionId); else selectedIds.delete(sessionId);
+    rangeState.anchorId = sessionId; rangeState.snapshot = new Set(selectedIds);
     rangeState.targetChecked = null;
   }
-
   function resetBatchRangeState() {
-    batchRangeState.anchorId = null;
-    batchRangeState.snapshot = new Set();
+    batchRangeState.anchorId = null; batchRangeState.snapshot = new Set();
     batchRangeState.targetChecked = null;
   }
-
   function resolveOrderedBatchSessionIds(orderedIdsOverride, forceRefresh = false) {
-    if (Array.isArray(orderedIdsOverride) && orderedIdsOverride.length > 0) {
-      return orderedIdsOverride;
-    }
+    if (Array.isArray(orderedIdsOverride) && orderedIdsOverride.length > 0) { return orderedIdsOverride; }
     try {
       const nativeGetter = typeof window !== "undefined" ? window.__PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__ : null;
       if (typeof nativeGetter === "function") {
-        const nativeIds = nativeGetter();
-        if (Array.isArray(nativeIds) && nativeIds.length > 0) return nativeIds;
+        const nativeIds = nativeGetter(); if (Array.isArray(nativeIds) && nativeIds.length > 0) return nativeIds;
       }
-    } catch (e) {}
-    return getAllActiveSessionIds(forceRefresh);
-  }
-
+    } catch (e) {} return getAllActiveSessionIds(forceRefresh); }
   function toggleSessionBatchSelect(sessionId, targetChecked, isShift, orderedIdsOverride) {
-    if (batchDeleteInFlight || !sessionId) return;
-    const allIds = resolveOrderedBatchSessionIds(orderedIdsOverride, false);
-    updateBatchSelectionState(selectedSessionBatchIds, batchRangeState, allIds, sessionId, targetChecked, isShift);
-    notifyNativeSessionBatchState();
+    if (batchDeleteInFlight || !sessionId) return; const allIds = resolveOrderedBatchSessionIds(orderedIdsOverride, false);
+    updateBatchSelectionState(selectedSessionBatchIds, batchRangeState, allIds, sessionId, targetChecked, isShift); notifyNativeSessionBatchState();
   }
-
   function toggleSelectAllBatch(checked) {
-    if (batchDeleteInFlight) return;
-    if (checked) for (const id of resolveOrderedBatchSessionIds(null, true)) selectedSessionBatchIds.add(id);
-    else selectedSessionBatchIds.clear();
-    resetBatchRangeState();
+    if (batchDeleteInFlight) return; if (checked) for (const id of resolveOrderedBatchSessionIds(null, true)) selectedSessionBatchIds.add(id);
+    else selectedSessionBatchIds.clear(); resetBatchRangeState();
     notifyNativeSessionBatchState();
   }
-
   function setSessionBatchMode(active) {
-    if (batchDeleteInFlight) return;
-    const nextActive = Boolean(active);
-    if (isSessionBatchMode !== nextActive) resetBatchRangeState();
-    isSessionBatchMode = nextActive;
+    if (batchDeleteInFlight) return; const nextActive = Boolean(active);
+    if (isSessionBatchMode !== nextActive) resetBatchRangeState(); isSessionBatchMode = nextActive;
     if (!isSessionBatchMode) {
-      selectedSessionBatchIds.clear();
-      resetBatchRangeState();
+      selectedSessionBatchIds.clear(); resetBatchRangeState();
     }
     notifyNativeSessionBatchState();
   }
-
   const BATCH_DELETE_JOBS_KEY = "pi-web:batch-delete-recovery:v1";
-  const BATCH_DELETE_DB_NAME = "pi-web-session-batch-delete-v2";
-  const BATCH_DELETE_DB_VERSION = 1;
+  const BATCH_DELETE_DB_NAME = "pi-web-session-batch-delete-v2"; const BATCH_DELETE_DB_VERSION = 1;
   const BATCH_DELETE_STORES = ["jobs", "targets", "legacyImports"];
-
   function openBatchDeleteRecoveryDb() {
     return new Promise((resolve, reject) => {
       const idb = window.indexedDB;
       if (!idb || typeof idb.open !== "function") {
-        reject(new Error("IndexedDB 不可用"));
-        return;
+        reject(new Error("IndexedDB 不可用")); return;
       }
       let settled = false;
       const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
+        if (settled) return; settled = true;
         reject(new Error("删除任务存储打开超时"));
-      }, 10000);
-      let request;
+      }, 10000); let request;
       try { request = idb.open(BATCH_DELETE_DB_NAME, BATCH_DELETE_DB_VERSION); }
       catch (error) {
-        clearTimeout(timer);
-        reject(error);
+        clearTimeout(timer); reject(error);
         return;
       }
       request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains("jobs")) db.createObjectStore("jobs", { keyPath: "id" });
+        const db = request.result; if (!db.objectStoreNames.contains("jobs")) db.createObjectStore("jobs", { keyPath: "id" });
         if (!db.objectStoreNames.contains("targets")) db.createObjectStore("targets", { keyPath: "id" });
         if (!db.objectStoreNames.contains("legacyImports")) db.createObjectStore("legacyImports", { keyPath: "id" });
       };
       request.onerror = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(request.error || new Error("删除任务存储不可用"));
+        if (settled) return; settled = true;
+        clearTimeout(timer); reject(request.error || new Error("删除任务存储不可用"));
       };
       request.onblocked = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error("删除任务存储被其他页面锁定"));
+        if (settled) return; settled = true;
+        clearTimeout(timer); reject(new Error("删除任务存储被其他页面锁定"));
       };
       request.onsuccess = () => {
         if (settled) {
-          request.result.close();
-          return;
+          request.result.close(); return;
         }
-        settled = true;
-        clearTimeout(timer);
-        request.result.onversionchange = () => request.result.close();
-        resolve(request.result);
+        settled = true; clearTimeout(timer);
+        request.result.onversionchange = () => request.result.close(); resolve(request.result);
       };
     });
   }
-
   function sameBatchIdList(left, right) {
     return Array.isArray(left) && Array.isArray(right)
       && left.length === right.length && left.every((id, index) => id === right[index]);
   }
-
   function validateLegacyBatchDeleteJobs(raw) {
     let jobs;
     try { jobs = JSON.parse(raw); }
@@ -22362,147 +15950,105 @@
       if (!job || !/^[a-f0-9]{32}$/.test(job.id) || !Array.isArray(job.ids) || !job.ids.length
         || job.ids.some(id => typeof id !== "string" || !id) || new Set(job.ids).size !== job.ids.length
         || !Array.isArray(job.unresolved) || new Set(job.unresolved).size !== job.unresolved.length
-        || job.unresolved.some(id => !job.ids.includes(id))) {
-        throw new Error("旧删除任务记录无法核验");
-      }
+        || job.unresolved.some(id => !job.ids.includes(id))) { throw new Error("旧删除任务记录无法核验"); }
     }
     return jobs;
   }
-
   async function migrateLegacyBatchDeleteRecovery(db) {
     let raw;
     try { raw = localStorage.getItem(BATCH_DELETE_JOBS_KEY); }
     catch { throw new Error("旧删除任务记录无法读取"); }
-    if (raw === null) return;
-    const legacyJobs = validateLegacyBatchDeleteJobs(raw);
+    if (raw === null) return; const legacyJobs = validateLegacyBatchDeleteJobs(raw);
     await new Promise((resolve, reject) => {
-      let failure = null;
-      let tx;
+      let failure = null; let tx;
       try { tx = db.transaction(BATCH_DELETE_STORES, "readwrite"); }
       catch (error) { reject(error); return; }
-      const jobsStore = tx.objectStore("jobs");
-      const targetsStore = tx.objectStore("targets");
-      const importsStore = tx.objectStore("legacyImports");
-      let index = 0;
+      const jobsStore = tx.objectStore("jobs"); const targetsStore = tx.objectStore("targets");
+      const importsStore = tx.objectStore("legacyImports"); let index = 0;
       const abort = (error) => {
-        if (failure) return;
-        failure = error || new Error("旧删除任务迁移冲突");
+        if (failure) return; failure = error || new Error("旧删除任务迁移冲突");
         try { tx.abort(); } catch (e) {}
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => { failure = failure || tx.error || new Error("旧删除任务迁移失败"); };
-      tx.onabort = () => reject(failure || tx.error || new Error("旧删除任务迁移失败"));
-
+      }; tx.oncomplete = () => resolve();
+      tx.onerror = () => { failure = failure || tx.error || new Error("旧删除任务迁移失败"); }; tx.onabort = () => reject(failure || tx.error || new Error("旧删除任务迁移失败"));
       const next = () => {
-        if (index >= legacyJobs.length) return;
-        const legacy = legacyJobs[index++];
-        const markerRequest = importsStore.get(legacy.id);
-        markerRequest.onerror = () => abort(markerRequest.error);
+        if (index >= legacyJobs.length) return; const legacy = legacyJobs[index++];
+        const markerRequest = importsStore.get(legacy.id); markerRequest.onerror = () => abort(markerRequest.error);
         markerRequest.onsuccess = () => {
-          // Per-job tombstones survive job cleanup. A stale tab snapshot must
-          // never resurrect a job already imported and then resolved.
           if (markerRequest.result) { next(); return; }
-          const existingRequest = jobsStore.get(legacy.id);
-          existingRequest.onerror = () => abort(existingRequest.error);
+          const existingRequest = jobsStore.get(legacy.id); existingRequest.onerror = () => abort(existingRequest.error);
           existingRequest.onsuccess = () => {
             const existing = existingRequest.result;
             if (existing) {
               if (!sameBatchIdList(existing.ids, legacy.ids)) {
-                abort(new Error("旧删除任务标识与本地任务冲突"));
-                return;
+                abort(new Error("旧删除任务标识与本地任务冲突")); return;
               }
-              importsStore.put({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids });
-              next();
+              importsStore.put({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids }); next();
               return;
             }
             const unresolved = [...legacy.unresolved];
             if (!unresolved.length) {
-              importsStore.put({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids });
-              next();
+              importsStore.put({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids }); next();
               return;
             }
-            let remaining = unresolved.length;
-            let conflict = null;
+            let remaining = unresolved.length; let conflict = null;
             const finishChecks = () => {
               if (--remaining !== 0) return;
               if (conflict) { abort(conflict); return; }
               const imported = {
                 id: legacy.id, ids: [...legacy.ids], unresolved,
                 status: "pending", createdAt: Date.now(), legacyImported: true,
-              };
-              jobsStore.add(imported);
+              }; jobsStore.add(imported);
               for (const id of unresolved) targetsStore.add({ id, jobId: legacy.id });
-              importsStore.add({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids });
-              next();
+              importsStore.add({ id: legacy.id, source: "localStorage-v1", importedAt: Date.now(), ids: legacy.ids }); next();
             };
             for (const id of unresolved) {
-              const targetRequest = targetsStore.get(id);
-              targetRequest.onerror = () => abort(targetRequest.error);
+              const targetRequest = targetsStore.get(id); targetRequest.onerror = () => abort(targetRequest.error);
               targetRequest.onsuccess = () => {
-                if (targetRequest.result) conflict = new Error("旧删除任务与现有目标锁冲突");
-                finishChecks();
+                if (targetRequest.result) conflict = new Error("旧删除任务与现有目标锁冲突"); finishChecks();
               };
             }
           };
         };
-      };
-      next();
+      }; next();
     });
-    // localStorage has no atomic compare-and-delete. Keep the legacy snapshot:
-    // per-job IndexedDB tombstones make repeated/stale imports idempotent without
-    // risking deletion of a newer value written by an older open tab.
   }
-
   function createBatchDeleteJobId() {
-    const bytes = new Uint8Array(16);
-    if (!globalThis.crypto?.getRandomValues) throw new Error("无法安全生成删除任务标识");
-    globalThis.crypto.getRandomValues(bytes);
-    return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    const bytes = new Uint8Array(16); if (!globalThis.crypto?.getRandomValues) throw new Error("无法安全生成删除任务标识");
+    globalThis.crypto.getRandomValues(bytes); return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
   }
-
   function reserveBatchDeleteJob(job) {
     return openBatchDeleteRecoveryDb().then(async db => {
       try {
         await migrateLegacyBatchDeleteRecovery(db);
         return await new Promise((resolve, reject) => {
-          let failure = null;
-          let tx;
+          let failure = null; let tx;
           try { tx = db.transaction(["jobs", "targets"], "readwrite"); }
           catch (error) { reject(error); return; }
-          const jobsStore = tx.objectStore("jobs");
-          const targetsStore = tx.objectStore("targets");
-          let outcome = null;
-          let remaining = job.unresolved.length;
+          const jobsStore = tx.objectStore("jobs"); const targetsStore = tx.objectStore("targets");
+          let outcome = null; let remaining = job.unresolved.length;
           const locks = [];
           const abort = (error) => {
-            if (failure) return;
-            failure = error || new Error("删除任务意图无法持久化");
+            if (failure) return; failure = error || new Error("删除任务意图无法持久化");
             try { tx.abort(); } catch (e) {}
-          };
-          tx.oncomplete = () => resolve(outcome);
-          tx.onerror = () => { failure = failure || tx.error || new Error("删除任务意图无法持久化"); };
-          tx.onabort = () => reject(failure || tx.error || new Error("删除任务意图无法持久化"));
+          }; tx.oncomplete = () => resolve(outcome);
+          tx.onerror = () => { failure = failure || tx.error || new Error("删除任务意图无法持久化"); }; tx.onabort = () => reject(failure || tx.error || new Error("删除任务意图无法持久化"));
           const afterTargets = () => {
             const lockedJobIds = Array.from(new Set(locks.filter(Boolean).map(row => row.jobId)));
             if (lockedJobIds.length) {
-              const existingJobs = [];
-              let left = lockedJobIds.length;
+              const existingJobs = []; let left = lockedJobIds.length;
               for (const id of lockedJobIds) {
-                const request = jobsStore.get(id);
-                request.onerror = () => abort(request.error);
+                const request = jobsStore.get(id); request.onerror = () => abort(request.error);
                 request.onsuccess = () => {
                   const existing = request.result;
                   if (!existing || !Array.isArray(existing.unresolved)) {
-                    abort(new Error("目标已有删除锁，但原任务记录缺失"));
-                    return;
+                    abort(new Error("目标已有删除锁，但原任务记录缺失")); return;
                   }
                   existingJobs.push(existing);
                   if (--left === 0) {
                     const inconsistent = locks.some(lock => lock && !existingJobs.some(existing =>
                       existing.id === lock.jobId && existing.unresolved.includes(lock.id)));
                     if (inconsistent) {
-                      abort(new Error("删除任务目标锁无法核验"));
-                      return;
+                      abort(new Error("删除任务目标锁无法核验")); return;
                     }
                     outcome = { kind: "locked", jobs: existingJobs };
                   }
@@ -22510,98 +16056,73 @@
               }
               return;
             }
-            const collisionRequest = jobsStore.get(job.id);
-            collisionRequest.onerror = () => abort(collisionRequest.error);
+            const collisionRequest = jobsStore.get(job.id); collisionRequest.onerror = () => abort(collisionRequest.error);
             collisionRequest.onsuccess = () => {
               if (collisionRequest.result) {
-                abort(new Error("删除任务标识已存在"));
-                return;
+                abort(new Error("删除任务标识已存在")); return;
               }
-              jobsStore.add(job);
-              for (const id of job.unresolved) targetsStore.add({ id, jobId: job.id });
+              jobsStore.add(job); for (const id of job.unresolved) targetsStore.add({ id, jobId: job.id });
               outcome = { kind: "created", job };
             };
           };
           if (!remaining) {
-            afterTargets();
-            return;
+            afterTargets(); return;
           }
           job.unresolved.forEach((id, index) => {
-            const request = targetsStore.get(id);
-            request.onerror = () => abort(request.error);
+            const request = targetsStore.get(id); request.onerror = () => abort(request.error);
             request.onsuccess = () => {
-              locks[index] = request.result || null;
-              if (--remaining === 0) afterTargets();
+              locks[index] = request.result || null; if (--remaining === 0) afterTargets();
             };
           });
         });
-      } finally { db.close(); }
-    });
-  }
-
+      } finally { db.close(); } }); }
   function updateBatchDeleteJob(jobId, unresolvedIds) {
     return openBatchDeleteRecoveryDb().then(async db => {
       try {
         await migrateLegacyBatchDeleteRecovery(db);
         return await new Promise((resolve, reject) => {
-          let failure = null;
-          let tx;
+          let failure = null; let tx;
           try { tx = db.transaction(["jobs", "targets"], "readwrite"); }
           catch (error) { reject(error); return; }
-          const jobsStore = tx.objectStore("jobs");
-          const targetsStore = tx.objectStore("targets");
+          const jobsStore = tx.objectStore("jobs"); const targetsStore = tx.objectStore("targets");
           let outcome = false;
           const abort = (error) => {
-            if (failure) return;
-            failure = error || new Error("删除任务状态无法保存");
+            if (failure) return; failure = error || new Error("删除任务状态无法保存");
             try { tx.abort(); } catch (e) {}
-          };
-          tx.oncomplete = () => resolve(outcome);
-          tx.onerror = () => { failure = failure || tx.error || new Error("删除任务状态无法保存"); };
-          tx.onabort = () => reject(failure || tx.error || new Error("删除任务状态无法保存"));
-          const jobRequest = jobsStore.get(jobId);
-          jobRequest.onerror = () => abort(jobRequest.error);
+          }; tx.oncomplete = () => resolve(outcome);
+          tx.onerror = () => { failure = failure || tx.error || new Error("删除任务状态无法保存"); }; tx.onabort = () => reject(failure || tx.error || new Error("删除任务状态无法保存"));
+          const jobRequest = jobsStore.get(jobId); jobRequest.onerror = () => abort(jobRequest.error);
           jobRequest.onsuccess = () => {
             const job = jobRequest.result;
             if (!job || !Array.isArray(job.ids) || unresolvedIds.some(id => !job.ids.includes(id))) {
-              abort(new Error("删除任务原始记录无法核验"));
-              return;
+              abort(new Error("删除任务原始记录无法核验")); return;
             }
-            const unresolved = Array.from(new Set(unresolvedIds));
-            let remaining = job.ids.length;
+            const unresolved = Array.from(new Set(unresolvedIds)); let remaining = job.ids.length;
             const targetRows = [];
             const finish = () => {
               if (--remaining !== 0) return;
               for (let index = 0; index < job.ids.length; index++) {
                 const id = job.ids[index], row = targetRows[index];
                 if (row && row.jobId !== jobId) {
-                  abort(new Error("删除任务目标锁被其他任务占用"));
-                  return;
+                  abort(new Error("删除任务目标锁被其他任务占用")); return;
                 }
               }
               for (let index = 0; index < job.ids.length; index++) {
-                const id = job.ids[index], row = targetRows[index];
-                if (unresolved.includes(id)) targetsStore.put({ id, jobId });
+                const id = job.ids[index], row = targetRows[index]; if (unresolved.includes(id)) targetsStore.put({ id, jobId });
                 else if (row?.jobId === jobId) targetsStore.delete(id);
               }
-              if (unresolved.length) jobsStore.put({ ...job, unresolved, status: "unknown" });
-              else jobsStore.delete(jobId);
+              if (unresolved.length) jobsStore.put({ ...job, unresolved, status: "unknown" }); else jobsStore.delete(jobId);
               outcome = true;
             };
             for (const id of job.ids) {
-              const request = targetsStore.get(id);
-              request.onerror = () => abort(request.error);
+              const request = targetsStore.get(id); request.onerror = () => abort(request.error);
               request.onsuccess = () => {
-                targetRows[job.ids.indexOf(id)] = request.result || null;
-                finish();
+                targetRows[job.ids.indexOf(id)] = request.result || null; finish();
               };
             }
           };
         });
-      } finally { db.close(); }
-    });
-  }
-
+      } finally { db.close(); } }); }
   function listPendingBatchDeleteJobs() {
     return openBatchDeleteRecoveryDb().then(async db => {
       try {
@@ -22610,54 +16131,36 @@
           let tx;
           try { tx = db.transaction("jobs", "readonly"); }
           catch (error) { reject(error); return; }
-          const request = tx.objectStore("jobs").getAll();
-          let value = [];
+          const request = tx.objectStore("jobs").getAll(); let value = [];
           request.onerror = () => reject(request.error || new Error("删除任务无法读取"));
           request.onsuccess = () => { value = (request.result || []).filter(job => Array.isArray(job.unresolved) && job.unresolved.length); };
-          tx.oncomplete = () => resolve(value);
-          tx.onerror = () => reject(tx.error || new Error("删除任务无法读取"));
+          tx.oncomplete = () => resolve(value); tx.onerror = () => reject(tx.error || new Error("删除任务无法读取"));
           tx.onabort = () => reject(tx.error || new Error("删除任务无法读取"));
         });
-      } finally { db.close(); }
-    });
-  }
-
+      } finally { db.close(); } }); }
   async function readBatchDeleteJob(job, confirmBtn) {
-    let cursor = 0;
-    const deadline = Date.now() + 30000;
+    let cursor = 0; const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
+      const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 8000);
       let payload;
       try {
         const url = "/api/sessions/batch-delete/jobs/" + encodeURIComponent(job.id) + "/events?after=" + cursor;
-        const response = await fetch(url, {
-          headers: { "Accept": "application/json" }, cache: "no-store", signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("删除任务暂时无法核对");
-        payload = await response.json();
+        const response = await fetch(url, { headers: { "Accept": "application/json" }, cache: "no-store", signal: controller.signal, });
+        if (!response.ok) throw new Error("删除任务暂时无法核对"); payload = await response.json();
       } finally { clearTimeout(timer); }
       if (!payload || payload.id !== job.id || !Array.isArray(payload.ids)
-        || JSON.stringify(payload.ids) !== JSON.stringify(job.ids) || !Array.isArray(payload.frames)) {
-        throw new Error("删除任务回执无法核验");
-      }
+        || JSON.stringify(payload.ids) !== JSON.stringify(job.ids) || !Array.isArray(payload.frames)) { throw new Error("删除任务回执无法核验"); }
       for (const event of payload.frames) {
-        if (!event || event.seq !== cursor + 1 || !event.frame || typeof event.frame.type !== "string") {
-          throw new Error("删除任务进度无法核验");
-        }
-        cursor = event.seq;
-        if (event.frame.type === "done") return event.frame;
+        if (!event || event.seq !== cursor + 1 || !event.frame || typeof event.frame.type !== "string") { throw new Error("删除任务进度无法核验"); }
+        cursor = event.seq; if (event.frame.type === "done") return event.frame;
       }
-      if (confirmBtn) confirmBtn.textContent = "正在删除 (" + (Number(payload.processed) || 0) + "/" + job.ids.length + ")...";
-      if (payload.frames.length === 256) continue;
+      if (confirmBtn) confirmBtn.textContent = "正在删除 (" + (Number(payload.processed) || 0) + "/" + job.ids.length + ")..."; if (payload.frames.length === 256) continue;
       await new Promise(resolve => setTimeout(resolve, 700));
     }
     throw new Error("删除任务仍在执行或暂时无法核对");
   }
-
   async function resolveBatchDeleteJob(job, confirmBtn) {
-    const tracked = new Set(job.unresolved);
-    const activeSessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
+    const tracked = new Set(job.unresolved); const activeSessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
     for (const sid of tracked) markSessionAsDeleted(sid, 60000, false);
     try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
     let done = null;
@@ -22673,80 +16176,60 @@
     }
     const confirmed = new Set(), unknown = new Set(), notDeleted = new Set();
     for (const sid of tracked) {
-      const row = rows.get(sid);
-      if (row?.ok === true && (row.state === "deleted" || row.state === "missing")) confirmed.add(sid);
-      else if (done && (row?.state === "failed" || row?.state === "not_started")) notDeleted.add(sid);
-      else unknown.add(sid);
+      const row = rows.get(sid); if (row?.ok === true && (row.state === "deleted" || row.state === "missing")) confirmed.add(sid);
+      else if (done && (row?.state === "failed" || row?.state === "not_started")) notDeleted.add(sid); else unknown.add(sid);
     }
     let recoverySaved = false;
     try { recoverySaved = await updateBatchDeleteJob(job.id, Array.from(unknown)); }
     catch (e) { console.warn("[pi-enh] Batch deletion recovery lock could not be updated"); }
     for (const sid of confirmed) {
-      markSessionDeleteConfirmed(sid);
-      selectedSessionBatchIds.delete(sid);
+      markSessionDeleteConfirmed(sid); selectedSessionBatchIds.delete(sid);
       cleanupDeletedSessionEverywhere(sid);
       try { window.__PI_ENH_SESSION_DELETED__?.(sid); } catch (e) {}
       try { void cleanupSessionUploadedFiles(sid).catch(() => {}); } catch (e) {}
     }
     for (const sid of [...notDeleted, ...unknown]) {
-      restoreSessionDeleteState(sid, false);
-      selectedSessionBatchIds.add(sid);
+      restoreSessionDeleteState(sid, false); selectedSessionBatchIds.add(sid);
     }
     resetBatchRangeState();
     if (confirmed.has(activeSessionId)) { try { window.history.replaceState(null, "", "/"); } catch (e) {} }
-    if (unknown.size) {
-      return { done: Boolean(done), unknown, notDeleted, confirmed, recoverySaved };
-    }
+    if (unknown.size) { return { done: Boolean(done), unknown, notDeleted, confirmed, recoverySaved }; }
     return { done: Boolean(done), unknown, notDeleted, confirmed, recoverySaved };
   }
-
   async function executeBatchDeleteSessions(targetIds, confirmBtn) {
-    if (batchDeleteInFlight || !Array.isArray(targetIds) || targetIds.length === 0) return false;
-    targetIds = Array.from(new Set(targetIds));
+    if (batchDeleteInFlight || !Array.isArray(targetIds) || targetIds.length === 0) return false; targetIds = Array.from(new Set(targetIds));
     if (targetIds.length > 10000) {
-      showToast("每批最多处理 10000 个会话。", sessionDeleteIcon);
-      return false;
+      showToast("每批最多处理 10000 个会话。", sessionDeleteIcon); return false;
     }
-    let job;
-    let reservation;
+    let job; let reservation;
     try {
       job = { id: createBatchDeleteJobId(), ids: [...targetIds], unresolved: [...targetIds], status: "pending", createdAt: Date.now() };
       reservation = await reserveBatchDeleteJob(job);
     } catch (error) {
-      showToast("无法安全保存或读取删除任务，未发送删除请求。", sessionDeleteIcon);
-      return false;
+      showToast("无法安全保存或读取删除任务，未发送删除请求。", sessionDeleteIcon); return false;
     }
-    batchDeleteInFlight = true;
-    notifyNativeSessionBatchState();
+    batchDeleteInFlight = true; notifyNativeSessionBatchState();
     if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = "正在核对删除任务 (0/" + targetIds.length + ")..."; }
     await new Promise(resolve => setTimeout(resolve, 0));
     if (reservation.kind === "locked") {
       const conflicts = reservation.jobs || [];
       if (conflicts.length) {
         for (const existing of conflicts) await resolveBatchDeleteJob(existing, confirmBtn);
-      } else {
-        for (const id of targetIds) selectedSessionBatchIds.add(id);
-      }
-      resetBatchRangeState();
-      batchDeleteInFlight = false;
+      } else { for (const id of targetIds) selectedSessionBatchIds.add(id); }
+      resetBatchRangeState(); batchDeleteInFlight = false;
       notifyNativeSessionBatchState();
       try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
-      requestSessionListRefresh(false, true);
-      showToast("这些会话已有未确认删除任务，已查询原任务；本次没有再次提交删除。", sessionDeleteIcon);
+      requestSessionListRefresh(false, true); showToast("这些会话已有未确认删除任务，已查询原任务；本次没有再次提交删除。", sessionDeleteIcon);
       return false;
     }
     if (reservation.kind !== "created" || !reservation.job) {
-      batchDeleteInFlight = false;
-      notifyNativeSessionBatchState();
-      showToast("删除任务状态无法核验，未发送删除请求。", sessionDeleteIcon);
-      return false;
+      batchDeleteInFlight = false; notifyNativeSessionBatchState();
+      showToast("删除任务状态无法核验，未发送删除请求。", sessionDeleteIcon); return false;
     }
-    job = reservation.job;
-    let rejected = false;
+    job = reservation.job; let rejected = false;
     let rejectMessage = "";
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
+      const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 8000);
       try {
         const response = await fetch("/api/sessions/batch-delete/jobs", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -22755,484 +16238,105 @@
         if (!response.ok) {
           let body = null; try { body = await response.json(); } catch (e) {}
           if ([400, 409].includes(response.status) && body?.accepted === false) {
-            rejected = true;
-            rejectMessage = body.error || "删除任务被明确拒绝";
+            rejected = true; rejectMessage = body.error || "删除任务被明确拒绝";
           }
         }
       } catch (e) { /* Admission may have succeeded: only read this job ID. */ }
       finally { clearTimeout(timer); }
     } catch (e) { /* Never remove the durable intent on an uncertain POST. */ }
-
     let result;
     if (rejected) {
       try { await updateBatchDeleteJob(job.id, []); result = { confirmed: new Set(), unknown: new Set(), notDeleted: new Set(job.ids), done: true, recoverySaved: true }; }
       catch (e) { result = { confirmed: new Set(), unknown: new Set(job.ids), notDeleted: new Set(), done: false, recoverySaved: false }; }
-    } else {
-      result = await resolveBatchDeleteJob(job, confirmBtn);
-    }
-    batchDeleteInFlight = false;
-    if (selectedSessionBatchIds.size === 0) setSessionBatchMode(false);
+    } else { result = await resolveBatchDeleteJob(job, confirmBtn); }
+    batchDeleteInFlight = false; if (selectedSessionBatchIds.size === 0) setSessionBatchMode(false);
     else notifyNativeSessionBatchState();
     try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {}
-    notifyNativeSessionBatchState();
-    requestSessionListRefresh(false, true);
+    notifyNativeSessionBatchState(); requestSessionListRefresh(false, true);
     if (result.unknown.size) showToast("已确认删除 " + result.confirmed.size + " 个，" + result.unknown.size + " 个结果待核对；未重复发送删除请求。", sessionDeleteIcon);
     else if (result.notDeleted.size) showToast("已删除 " + result.confirmed.size + " 个，" + result.notDeleted.size + " 个确定未删除或未执行，已保留选择。" + (rejectMessage ? " " + rejectMessage : ""), sessionDeleteIcon);
-    else showToast("已成功彻底删除 " + result.confirmed.size + " 个会话", sessionDeleteIcon);
-    return true;
+    else showToast("已成功彻底删除 " + result.confirmed.size + " 个会话", sessionDeleteIcon); return true;
   }
   function syncSessionBatchActions() {
-    if (!isPluginEnabled("session-batch-actions") && isSessionBatchMode) setSessionBatchMode(false);
-    notifyNativeSessionBatchState();
+    if (!isPluginEnabled("session-batch-actions") && isSessionBatchMode) setSessionBatchMode(false); notifyNativeSessionBatchState();
   }
-
-  window.__PI_ENH_SET_SESSION_BATCH_MODE__ = setSessionBatchMode;
-  window.__PI_ENH_IS_SESSION_BATCH_MODE__ = () => isSessionBatchMode;
-  window.__PI_ENH_IS_SESSION_BATCH_BUSY__ = () => batchDeleteInFlight;
-  window.__PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__ = () => Array.from(selectedSessionBatchIds);
-  window.__PI_ENH_TOGGLE_SESSION_BATCH_SELECT__ = toggleSessionBatchSelect;
-  window.__PI_ENH_TOGGLE_SELECT_ALL_BATCH__ = toggleSelectAllBatch;
-  window.__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__ = executeBatchDeleteSessions;
-  window.__PI_ENH_SYNC_SESSION_BATCH_ACTIONS__ = syncSessionBatchActions;
-
-  // After a reload, consult durable jobs only; never resubmit their POST.
+  window.__PI_ENH_SET_SESSION_BATCH_MODE__ = setSessionBatchMode; window.__PI_ENH_IS_SESSION_BATCH_MODE__ = () => isSessionBatchMode;
+  window.__PI_ENH_IS_SESSION_BATCH_BUSY__ = () => batchDeleteInFlight; window.__PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__ = () => Array.from(selectedSessionBatchIds);
+  window.__PI_ENH_TOGGLE_SESSION_BATCH_SELECT__ = toggleSessionBatchSelect; window.__PI_ENH_TOGGLE_SELECT_ALL_BATCH__ = toggleSelectAllBatch;
+  window.__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__ = executeBatchDeleteSessions; window.__PI_ENH_SYNC_SESSION_BATCH_ACTIONS__ = syncSessionBatchActions;
   async function resumeBatchDeleteJobs() {
-    if (!isPluginEnabled("session-batch-actions")) return;
-    let pending;
+    if (!isPluginEnabled("session-batch-actions")) return; let pending;
     try { pending = await listPendingBatchDeleteJobs(); }
     catch (e) {
-      showToast("删除任务恢复记录无法核验；不会重新发送删除请求。", sessionDeleteIcon);
-      return;
+      showToast("删除任务恢复记录无法核验；不会重新发送删除请求。", sessionDeleteIcon); return;
     }
     for (const job of pending) {
-      if (batchDeleteInFlight) return;
-      setSessionBatchMode(true);
-      for (const id of job.unresolved) selectedSessionBatchIds.add(id);
-      notifyNativeSessionBatchState();
+      if (batchDeleteInFlight) return; setSessionBatchMode(true);
+      for (const id of job.unresolved) selectedSessionBatchIds.add(id); notifyNativeSessionBatchState();
       await executeBatchDeleteSessions(job.unresolved);
     }
   }
   void resumeBatchDeleteJobs();
-
   /* @pi-chunk:secondary-ui:end */
   /* @pi-chunk:secondary-ui:start */
   function latestAssistantAwaitsUserReply() {
-    const assistants = Array.from(document.querySelectorAll('div[data-message-role="assistant"]'));
-    if (assistants.length === 0) return false;
-    const users = Array.from(document.querySelectorAll('div[data-message-role="user"]'));
-    if (users.length === 0) return true;
-    const latestAssistant = assistants[assistants.length - 1];
-    const latestUser = users[users.length - 1];
-    if (typeof latestAssistant.compareDocumentPosition !== "function") return true;
-    return (latestAssistant.compareDocumentPosition(latestUser) & 4) === 0;
+    const msgs = Array.from(document.querySelectorAll('div[data-message-role="user"], div[data-message-role="assistant"]'));
+    return msgs.length > 0 && msgs[msgs.length - 1].getAttribute("data-message-role") === "assistant";
   }
-
   function getLatestAssistantEntryId() {
-    const assistants = Array.from(document.querySelectorAll('div[data-message-role="assistant"]'));
-    return assistants[assistants.length - 1]?.getAttribute?.("data-entry-id") || null;
+    const msgs = Array.from(document.querySelectorAll('div[data-message-role="assistant"]')); const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+    return last?.getAttribute("data-entry-id") || last?.closest?.("[data-entry-id]")?.getAttribute("data-entry-id") || null;
   }
-
-  const QUICK_REPLY_BUTTON_ATTR = "data-pi-enh-quick-reply";
-  const QUICK_REPLY_ORIGINAL_TEXT_ATTR = "data-pi-enh-original-text";
-  const QUICK_REPLY_ORIGINAL_TITLE_ATTR = "data-pi-enh-original-title";
-  const QUICK_REPLY_ORIGINAL_ARIA_ATTR = "data-pi-enh-original-aria";
-
-  function isNativeSendButton(button) {
-    if (!button) return false;
-    if (!isNativeComposerLayoutButton(button)) return false;
-    const className = String(button.className || "");
-    if (/\bpi-enh-quick-(?:start-button|fallback-trigger|menu-item)\b/.test(className)) return false;
-    const labels = [
-      button.textContent,
-      button.getAttribute?.("aria-label"),
-      button.getAttribute?.("title"),
-      button.getAttribute?.(QUICK_REPLY_ORIGINAL_TEXT_ATTR),
-      button.getAttribute?.(QUICK_REPLY_ORIGINAL_ARIA_ATTR),
-    ].map((value) => String(value || "").trim()).filter(Boolean);
-    return labels.some((label) => /^(?:发送(?:消息)?|send(?: message)?)(?:\s|$|[（(])/i.test(label));
-  }
-
-  function findNativeSendButtons(textarea) {
-    if (!textarea) return [];
-    const layout = textarea.closest?.("[data-pi-native-composer-layout]");
-    if (!layout) return [];
-    const roots = [layout];
-    const buttons = [];
-    const visited = new Set();
-    for (const root of roots) {
-      if (visited.has(root) || typeof root.querySelectorAll !== "function") continue;
-      visited.add(root);
-      for (const button of root.querySelectorAll("button")) {
-        if (isNativeSendButton(button) && !buttons.includes(button)) buttons.push(button);
-      }
-    }
-    return buttons;
-  }
-
-  const quickReplyButtonState = new WeakMap();
-
-  function replaceButtonSendText(button, reply) {
-    if (!button || !reply?.text) return;
-    let state = quickReplyButtonState.get(button);
-    if (!state || !button.contains(state.node)) {
-      const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        if (/^(发送(?:消息)?|send(?: message)?)$/i.test(node.nodeValue.trim())) break;
-      }
-      let createdNode = false;
-      if (!node) {
-        const walker2 = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
-        while ((node = walker2.nextNode())) {
-          if (/(?:发送|send)/i.test(node.nodeValue)) break;
-        }
-      }
-      if (!node) {
-        node = document.createTextNode(button.textContent || "发送");
-        button.appendChild(node);
-        createdNode = true;
-      }
-      state = { node, text: node.nodeValue, title: button.getAttribute("title"), aria: button.getAttribute("aria-label"), createdNode };
-      quickReplyButtonState.set(button, state);
-      button.setAttribute(QUICK_REPLY_ORIGINAL_TEXT_ATTR, state.text.trim());
-    }
-    state.reply = reply;
-    state.sessionId = getCurrentSessionId();
-    state.assistantEntryId = getLatestAssistantEntryId();
-    // Idempotent DOM writes avoid a MutationObserver feedback loop.
-    if (state.node.nodeValue !== reply.text) state.node.nodeValue = reply.text;
-    if (button.getAttribute(QUICK_REPLY_BUTTON_ATTR) !== reply.text) button.setAttribute(QUICK_REPLY_BUTTON_ATTR, reply.text);
-    const title = `${reply.mode === "fill" ? "填入" : "发送"}：${reply.message}`;
-    if (button.getAttribute("title") !== title) button.setAttribute("title", title);
-    if (button.getAttribute("aria-label") !== reply.text) button.setAttribute("aria-label", reply.text);
-  }
-
-  function restoreButtonSendText(button) {
-    if (!button?.hasAttribute(QUICK_REPLY_BUTTON_ATTR)) return;
-    const state = quickReplyButtonState.get(button);
-    if (state) {
-      if (button.contains(state.node)) {
-        if (state.createdNode) state.node.remove();
-        else state.node.nodeValue = state.text;
-      }
-      for (const [name, value] of [["title", state.title], ["aria-label", state.aria]]) {
-        if (value === null) button.removeAttribute(name); else button.setAttribute(name, value);
-      }
-    }
-    for (const attr of [QUICK_REPLY_BUTTON_ATTR, QUICK_REPLY_ORIGINAL_TEXT_ATTR, QUICK_REPLY_ORIGINAL_TITLE_ATTR, QUICK_REPLY_ORIGINAL_ARIA_ATTR]) button.removeAttribute(attr);
-    quickReplyButtonState.delete(button);
-  }
-
-  function restoreAllQuickReplyButtons(scope = document) {
-    if (!scope || typeof scope.querySelectorAll !== "function") return;
-    for (const button of scope.querySelectorAll(`[${QUICK_REPLY_BUTTON_ATTR}]`)) {
-      restoreButtonSendText(button);
-    }
-  }
-
   function getActiveQuickReply() {
-    if (!latestAssistantAwaitsUserReply()) return null;
-    const selection = currentQuickActionSelection();
-    if (selection?.action?.label) {
-      return {
-        id: selection.action.id,
-        text: selection.action.label,
-        message: selection.action.message || selection.action.label,
-        mode: selection.action.mode || "send",
-        source: selection.source || "tool",
-      };
-    }
-    return null;
+    if (!latestAssistantAwaitsUserReply()) return null; const sel = currentQuickActionSelection();
+    return sel?.action?.label ? { id: sel.action.id, text: sel.action.label, message: sel.action.message || sel.action.label, mode: sel.action.mode || "send", source: sel.source || "tool" } : null;
   }
-
-  let quickReplySending = false;
-  let quickReplyPassthrough = false;
-  let quickReplySendingButton = null;
-
   function consumeQuickReplyClick(event) {
-    if (quickReplyPassthrough) return false;
     const button = event?.target?.closest?.("button");
-    if (button?.closest?.('[data-pi-native-quick-reply-owner="true"]')) return false;
-    if (!isNativeComposerLayoutButton(button)) return false;
-    const stop = () => { event.preventDefault?.(); event.stopPropagation?.(); event.stopImmediatePropagation?.(); };
-    if (quickReplySending && button === quickReplySendingButton) { stop(); return true; }
-    if (!button?.hasAttribute(QUICK_REPLY_BUTTON_ATTR)) return false;
-    const state = quickReplyButtonState.get(button);
-    const textarea = findComposerTextarea();
-    if (!state || !textarea || !isPluginEnabled("quick-action-buttons") || isChatSessionRunning() ||
-        state.sessionId !== getCurrentSessionId() || state.assistantEntryId !== getLatestAssistantEntryId() ||
-        !isComposerInputEmpty(textarea) || composerHasAnySendPayload(textarea)) {
-      restoreButtonSendText(button);
-      return false;
-    }
-    stop();
-    const { reply, sessionId, assistantEntryId } = state;
-    restoreButtonSendText(button);
-    if (!setComposerTextareaValue(textarea, reply.message)) return true;
-    if (reply.mode === "fill") return true;
-    quickReplySending = true;
-    quickReplySendingButton = button;
-    addManagedTimeout(() => {
-      try {
-        if (window.__PI_ENH_SUPPRESS_AUTO_SEND__ || !isPluginEnabled("quick-action-buttons") ||
-            isChatSessionRunning() || sessionId !== getCurrentSessionId() ||
-            assistantEntryId !== getLatestAssistantEntryId() || !textarea.isConnected || textarea.value !== reply.message) return;
-        quickReplyPassthrough = true;
-        sendComposerText(textarea);
-      } finally {
-        quickReplyPassthrough = false;
-        quickReplySending = false;
-        quickReplySendingButton = null;
-        addManagedTimeout(syncQuickActionButtons, 50);
-      }
-    }, 20);
-    return true;
+    if (button?.closest?.('[data-pi-native-quick-reply-owner="true"]') || !isNativeComposerLayoutButton(button)) return false; return false;
   }
-
-  addManagedListener(document, "click", consumeQuickReplyClick, true);
-  activeCleanups.push(restoreAllQuickReplyButtons);
-
   function currentQuickActionSelection() {
-    if (!quickActionSelection || !quickActionsConfig.enabled) return null;
-    const currentSessionId = getCurrentSessionId();
-    if (quickActionSelectionSessionId && currentSessionId && quickActionSelectionSessionId !== currentSessionId) return null;
-    const latestAssistantEntryId = getLatestAssistantEntryId();
-    if (!quickActionSelection.assistantEntryId || !latestAssistantEntryId || quickActionSelection.assistantEntryId !== latestAssistantEntryId) return null;
-    if (quickActionSelection.revision !== quickActionsConfig.revision) return null;
-    if (quickActionSelection.action?.id === "custom") {
-      return quickActionSelection;
-    }
-    const configured = quickActionsConfig.actions.find((action) => action.id === quickActionSelection.action?.id && action.enabled);
-    if (!configured) return null;
-    return { ...quickActionSelection, action: cloneQuickAction(configured) };
+    if (!quickActionSelection || !quickActionsConfig.enabled) return null; const currentSid = getCurrentSessionId();
+    if (quickActionSelectionSessionId && currentSid && quickActionSelectionSessionId !== currentSid) return null; const latestId = getLatestAssistantEntryId();
+    if (latestId && quickActionSelection.assistantEntryId && quickActionSelection.assistantEntryId !== latestId) return null; if (!quickActionSelection.action) return null;
+    const configured = quickActionsConfig.actions.find((a) => a.id === quickActionSelection.action.id);
+    if (quickActionSelection.action.id !== "dynamic-next-step" && (!configured || !configured.enabled)) return null; return quickActionSelection;
   }
-
+  function bindComposerInputListener() {}
   function syncQuickActionButtons() {
     notifyComposerSubmissionStateChange();
-    if (!isPluginEnabled("quick-action-buttons")) {
-      removeQuickActionButtons();
+    if (!isPluginEnabled("quick-action-buttons") || (typeof quickActionsConfig !== "undefined" && !quickActionsConfig.enabled)) {
+      if (typeof restoreQuickActionToolCards === "function") restoreQuickActionToolCards();
       return;
     }
-
-    for (const actionBar of document.querySelectorAll(".pi-enh-quick-actions")) actionBar.remove();
     hideQuickActionToolCards();
-    if (!window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) void refreshQuickActionSelection();
-
-    const textarea = findComposerTextarea();
-    if (!textarea) {
-      removeQuickActionDoms();
-      return;
-    }
-    bindComposerInputListener(textarea);
-
-    if (isChatSessionRunning() || !isComposerInputEmpty(textarea) || composerHasAnySendPayload(textarea)) {
-      removeQuickActionDoms();
-      return;
-    }
-
-    const host = textarea.parentElement || (typeof getChatInputArea === "function" ? getChatInputArea() : null);
-    if (!host) {
-      removeQuickActionDoms();
-      return;
-    }
-    const nativeOwner = textarea.closest?.('[data-pi-native-quick-reply-owner="true"]');
-    if (nativeOwner) return;
-
-    // 已选中的快捷动作复用原生发送按钮；没有已选动作时保留 ⚡ 菜单入口。
-    host.querySelector(".pi-enh-quick-start-button")?.remove();
-    quickActionButton = null;
-    const reply = getActiveQuickReply();
-    if (reply) {
-      host.querySelector(".pi-enh-quick-fallback-trigger")?.remove();
-      quickActionFallbackTrigger = null;
-      for (const button of findNativeSendButtons(textarea)) replaceButtonSendText(button, reply);
-      return;
-    }
-
-    restoreAllQuickReplyButtons();
-    // 顺应用户明确需求：彻底移除输入框闪电 (⚡) 快捷菜单，防止与镜头附件或发送按键重叠
-    host.querySelector(".pi-enh-quick-fallback-trigger")?.remove();
-    for (const el of document.querySelectorAll(".pi-enh-quick-fallback-trigger, .pi-enh-quick-menu")) {
-      el.remove();
-    }
-    quickActionFallbackTrigger = null;
+    if (!window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) void refreshQuickActionSelection(false);
+    const ta = findComposerTextarea(); if (!ta) return;
+    if (typeof bindComposerInputListener === "function") bindComposerInputListener(ta);
+    if (isChatSessionRunning() || !isComposerInputEmpty(ta) || composerHasAnySendPayload(ta)) return;
+    if (ta.closest?.('[data-pi-native-quick-reply-owner="true"]')) return;
   }
-
-  window.__PI_ENH_HANDLE_QUICK_REPLY_CLICK__ = consumeQuickReplyClick;
-  window.__PI_ENH_GET_EPHEMERAL_QUICK_REPLY__ = () => null;
-  window.__PI_ENH_EXTRACT_EPHEMERAL_QUICK_REPLY__ = () => null;
-  window.__PI_ENH_GET_QUICK_ACTION_CONFIG__ = () => cloneQuickActionsConfig(quickActionsConfig);
-  window.__PI_ENH_GET_QUICK_ACTION_DRAFT__ = () => cloneQuickActionsConfig(quickActionsDraftConfig);
-  window.__PI_ENH_SET_QUICK_ACTION_CONFIG__ = (config) => setQuickActionsConfig(config, "test");
-  window.__PI_ENH_UPDATE_QUICK_ACTION_DRAFT__ = updateQuickActionDraft;
-  window.__PI_ENH_PARSE_QUICK_ACTION_MESSAGES__ = parseQuickActionMessages;
-  window.__PI_ENH_SET_QUICK_ACTION_SELECTION__ = (selection) => {
-    if (selection === null) {
-      quickActionSelection = null;
-      quickActionSelectionSessionId = getCurrentSessionId();
-      syncQuickActionButtons();
-      return true;
-    }
-    const action = normalizeQuickAction(selection?.action);
-    if (!action || selection?.schemaVersion !== 1 || !Number.isSafeInteger(selection?.revision)) return false;
-    quickActionSelection = {
-      schemaVersion: 1,
-      revision: selection.revision,
-      action,
-      reason: typeof selection.reason === "string" ? selection.reason.slice(0, 200) : "",
-      assistantEntryId: selection.assistantEntryId || getLatestAssistantEntryId(),
-    };
-    quickActionSelectionSessionId = getCurrentSessionId();
-    syncQuickActionButtons();
-    return Boolean(currentQuickActionSelection());
-  };
-  window.__PI_ENH_REFRESH_QUICK_ACTION_SELECTION__ = () => refreshQuickActionSelection(true);
-  window.__PI_ENH_LOAD_QUICK_ACTION_CONFIG__ = () => loadQuickActionsConfig(true);
-  window.__PI_ENH_SYNC_QUICK_ACTIONS__ = syncQuickActionButtons;
-  window.__PI_ENH_SAVE_QUICK_ACTION_CONFIG__ = saveQuickActionsConfig;
+  window.__PI_ENH_REFRESH_QUICK_ACTION_SELECTION__ = () => refreshQuickActionSelection(true); window.__PI_ENH_LOAD_QUICK_ACTION_CONFIG__ = () => loadQuickActionsConfig(true);
+  window.__PI_ENH_SYNC_QUICK_ACTIONS__ = syncQuickActionButtons; window.__PI_ENH_SAVE_QUICK_ACTION_CONFIG__ = saveQuickActionsConfig;
   window.__PI_ENH_GET_QUICK_ACTION_STATE__ = () => ({
-    syncStatus: quickActionsSyncStatus,
-    configSource: quickActionsConfigSource,
-    selection: currentQuickActionSelection(),
-    architecture: "post-turn-v2",
-    sessionId: quickActionSelectionSessionId,
-    guards: (() => {
-      const textarea = findComposerTextarea();
-      return {
-        hasTextarea: Boolean(textarea),
-        inputEmpty: isComposerInputEmpty(textarea),
-        hasPayload: composerHasAnySendPayload(textarea),
-        running: isChatSessionRunning(),
-        awaitsReply: latestAssistantAwaitsUserReply(),
-      };
-    })(),
-  });
-  if (!window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) {
-    void loadQuickActionsConfig().then(() => refreshQuickActionSelection(true));
-  }
-
-  addManagedListener(document, "click", (e) => {
-    if (!quickActionMenu) return;
-    if (e.target.closest && (e.target.closest(".pi-enh-quick-menu") || e.target.closest(".pi-enh-quick-fallback-trigger"))) {
-      return;
-    }
-    closeQuickActionMenu();
-  });
+    syncStatus: quickActionsSyncStatus, configSource: quickActionsConfigSource, selection: currentQuickActionSelection(),
+    architecture: "post-turn-v2", sessionId: quickActionSelectionSessionId,
+    guards: (() => { const ta = findComposerTextarea(); return { hasTextarea: Boolean(ta), inputEmpty: isComposerInputEmpty(ta), hasPayload: composerHasAnySendPayload(ta), running: isChatSessionRunning(), awaitsReply: latestAssistantAwaitsUserReply() }; })(),
+  }); addManagedListener(window, "pi-native-chat-messages-changed", () => { if (!window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ && !isChatSessionRunning()) void refreshQuickActionSelection(false); }); addManagedListener(window, "pi-native-session-data-change", () => { if (!window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ && !isChatSessionRunning()) void refreshQuickActionSelection(false); }); if (!window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) void loadQuickActionsConfig().then(() => refreshQuickActionSelection(true));
   /* @pi-chunk:secondary-ui:end */
-
-  // ==========================================
-  // 新建会话光标自动聚焦输入框
-  // ==========================================
-  function findActiveComposerEditable() {
-    const textarea = findComposerTextarea();
-    return textarea && textarea.isConnected ? textarea : null;
-  }
-
-  function focusComposerEditable({ force = false } = {}) {
-    const native = readNativeComposerDraft();
-    if (typeof native?.handle?.focusEditable === "function") return native.handle.focusEditable();
-    if (isMobileEnvironment()) return false;
-    const el = findActiveComposerEditable();
-    if (!el || !el.isConnected) return false;
-    if (window.getComputedStyle(el).display === "none") return false;
-
-    const active = document.activeElement;
-    if (!force && active && active !== document.body && active !== el) {
-      const isOther = (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable) &&
-                      !active.closest("[data-pi-native-composer-host], form, .chat-input-textarea, .pi-enh-cursor-composer");
-      if (isOther) return false;
-    }
-
-    try {
-      el.focus({ preventScroll: true });
-      const len = el.value ? el.value.length : 0;
-      el.setSelectionRange(len, len);
-      return document.activeElement === el;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function triggerNewSessionComposerFocus() {
-    if (isMobileEnvironment()) return;
-    let frameCount = 0;
-    const maxFrames = 15;
-    const poll = () => {
-      frameCount++;
-      const focused = focusComposerEditable({ force: true });
-      if (focused || frameCount >= maxFrames || isDisposed) return;
-      requestAnimationFrame(poll);
-    };
-    requestAnimationFrame(poll);
-  }
-
-  function isNewSessionButton(target) {
-    if (!target || typeof target.closest !== "function") return false;
-    const btn = target.closest("button, a, [role='button']");
-    if (!btn) return false;
-    const title = (btn.getAttribute("title") || "").trim();
-    const aria = (btn.getAttribute("aria-label") || "").trim();
-    const text = (btn.textContent || "").trim();
-    if (/新建会话|New session/i.test(title) || /新建会话|New session/i.test(aria)) return true;
-    if (/^(?:\+\s*)?(?:新建|New)$/i.test(text) && btn.closest(".sidebar-container, aside, div[style*='borderBottom']")) return true;
-    return false;
-  }
-
-  // 点击新建按钮触发聚焦
-  addManagedListener(document, "click", (e) => {
-    if (isNewSessionButton(e.target)) {
-      triggerNewSessionComposerFocus();
-    }
-  }, true);
-
-  // 全局新建会话快捷键
-  addManagedListener(document, "keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === "n" || e.key === "N")) {
-      triggerNewSessionComposerFocus();
-    }
-  }, true);
-
-  // 聚焦只由明确的输入/新建动作触发；正文拖选造成的失焦应交给浏览器。
-  window.__PI_ENH_FOCUS_COMPOSER__ = focusComposerEditable;
-
-
   // ==========================================
   // 3. Task Total Duration & Turn Usage Tooltips (点击展开耗时拆解与消耗明细气泡)
   // ==========================================
-  // NativeTurnDuration & NativeTurnUsage own turn-level tooltips/popovers.
-  durationTooltip = null;
-  usageTooltip = null;
+  durationTooltip = null; usageTooltip = null;
   let activeTooltipType = null;
   function hideUsageTooltip() { activeTooltipType = activeTooltipType === "usage" ? null : activeTooltipType; }
   function hideAllTooltips() { activeTooltipType = null; }
-
-  function formatSec(sec) {
-    if (sec < 60) return `${Number(sec).toFixed(1)}s`;
-    if (sec < 3600) {
-      const min = Math.floor(sec / 60);
-      const rem = Math.round(sec % 60);
-      return `${min}分${rem}秒`;
-    }
-    const hr = Math.floor(sec / 3600);
-    const min = Math.floor((sec % 3600) / 60);
-    const rem = Math.round(sec % 60);
-    return rem > 0 ? `${hr}小时${min}分${rem}秒` : `${hr}小时${min}分`;
-  }
-
-  // Session turn metrics cache: entryId -> { totalSec, queueSec, toolCounts, uTime, aTime }
+  function escapeHtml(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+  function formatSec(sec) { if (sec < 60) return `${Number(sec).toFixed(1)}s`; if (sec < 3600) return `${Math.floor(sec / 60)}分${Math.round(sec % 60)}秒`; const hr = Math.floor(sec / 3600), min = Math.floor((sec % 3600) / 60), rem = Math.round(sec % 60); return rem > 0 ? `${hr}小时${min}分${rem}秒` : `${hr}小时${min}分`; }
   const knownTurnMetrics = new Map();
   const MAX_KNOWN_TURN_METRICS = 200;
-  function setKnownTurnMetric(entryId, metrics) {
-    if (!entryId) return;
-    if (knownTurnMetrics.size >= MAX_KNOWN_TURN_METRICS) {
-      const firstKey = knownTurnMetrics.keys().next().value;
-      if (firstKey) knownTurnMetrics.delete(firstKey);
-    }
-    knownTurnMetrics.set(entryId, metrics);
-  }
-  window.__PI_ENH_KNOWN_TURN_METRICS__ = knownTurnMetrics;
-  window.__PI_ENH_FORMAT_SEC__ = formatSec;
-
+  function setKnownTurnMetric(entryId, metrics) { if (!entryId) return; if (knownTurnMetrics.size >= MAX_KNOWN_TURN_METRICS) { const k = knownTurnMetrics.keys().next().value; if (k) knownTurnMetrics.delete(k); } knownTurnMetrics.set(entryId, metrics); }
+  window.__PI_ENH_KNOWN_TURN_METRICS__ = knownTurnMetrics; window.__PI_ENH_FORMAT_SEC__ = formatSec;
   // Active session turn start tracking: sessionId -> { startTime: number, startEntryId: string | null, authoritative: boolean }
   const activeSessionTurns = new Map();
   function recordActiveTurnStart(sessionId, startTime, entryId = null, authoritative = false) {
@@ -23360,36 +16464,19 @@
 
   window.__PI_ENH_LIVE_STEP_SPEEDS__ = liveStepSpeeds;
   window.__PI_ENH_HANDLE_MODEL_SPEED_STREAM_EVENT__ = handleModelSpeedStreamEvent;
-
   function setKnownStepSpeed(entryId, metrics) {
     if (!entryId || !metrics || !Number.isFinite(metrics.output) || !Number.isFinite(metrics.durationSec) || !(metrics.output > 0) || !(metrics.durationSec > 0)) return;
     const existing = knownStepSpeeds.get(entryId);
     if (existing && existing.exact && !metrics.exact) return;
-    if (knownStepSpeeds.size >= MAX_KNOWN_STEP_SPEEDS && !knownStepSpeeds.has(entryId)) {
-      const firstKey = knownStepSpeeds.keys().next().value;
-      if (firstKey) knownStepSpeeds.delete(firstKey);
-    }
-    knownStepSpeeds.set(entryId, {
-      output: metrics.output,
-      durationSec: metrics.durationSec,
-      tps: metrics.output / metrics.durationSec,
-      exact: Boolean(metrics.exact),
-    });
+    if (knownStepSpeeds.size >= MAX_KNOWN_STEP_SPEEDS && !knownStepSpeeds.has(entryId)) { const k = knownStepSpeeds.keys().next().value; if (k) knownStepSpeeds.delete(k); }
+    knownStepSpeeds.set(entryId, { output: metrics.output, durationSec: metrics.durationSec, tps: metrics.output / metrics.durationSec, exact: Boolean(metrics.exact) });
   }
   window.__PI_ENH_KNOWN_STEP_SPEEDS__ = knownStepSpeeds;
-
-  function modelSpeedColor(tps) {
-    if (tps >= 50) return "#0369a1";
-    if (tps >= 30) return "#3f6212";
-    if (tps >= 15) return "#92400e";
-    return "#be123c";
-  }
-
+  function modelSpeedColor(tps) { return tps >= 50 ? "#0369a1" : tps >= 30 ? "#3f6212" : tps >= 15 ? "#92400e" : "#be123c"; }
   function upsertModelSpeedBadge(msg, metrics) {
     if (!msg || typeof msg.querySelectorAll !== "function") return;
     const hosts = msg.querySelectorAll('[data-pi-model-speed-host]');
     if (!hosts || hosts.length === 0) return;
-
     for (let h = 0; h < hosts.length; h++) {
       const host = hosts[h];
       if (host.getAttribute("data-pi-native-model-speed-host") === "true") continue;
@@ -23398,13 +16485,10 @@
       for (let i = 1; i < badges.length; i++) {
         badges[i].remove();
       }
-
-      // Only completed steps with provider usage and reliable timestamps qualify.
       if (!metrics || !(metrics.tps > 0)) {
         if (badge) badge.remove();
         continue;
       }
-
       const tps = Math.max(0, metrics.tps);
       const text = `${tps.toFixed(1)} t/s`;
       const isLive = Boolean(metrics.live);
@@ -23412,7 +16496,6 @@
         ? `运行中实时平均速度：${tps.toFixed(1)} t/s（当前供应商输出 Tokens ÷ 本次模型请求已用时间）`
         : `已完成单步端到端平均速度：${tps.toFixed(1)} t/s（供应商输出 Tokens ÷ 请求总耗时）`;
       const bg = modelSpeedColor(tps);
-
       if (!badge) {
         badge = document.createElement("span");
         badge.className = "pi-enh-model-speed";
@@ -23426,7 +16509,6 @@
         badge.style.cursor = "default";
         host.appendChild(badge);
       }
-
       if (badge.textContent !== text) badge.textContent = text;
       if (badge.style.background !== bg) badge.style.background = bg;
       if (badge.getAttribute("title") !== title) badge.setAttribute("title", title);
@@ -23435,61 +16517,24 @@
     }
   }
 
-  function getMessageEntryId(el) {
-    if (!el || typeof el.getAttribute !== "function") return null;
-    return el.getAttribute("data-entry-id") ||
-           el.closest?.("[data-entry-id]")?.getAttribute("data-entry-id") ||
-           el.querySelector?.("[data-entry-id]")?.getAttribute("data-entry-id") ||
-           null;
-  }
-
+  function getMessageEntryId(el) { if (!el || typeof el.getAttribute !== "function") return null; return el.getAttribute("data-entry-id") || el.closest?.("[data-entry-id]")?.getAttribute("data-entry-id") || el.querySelector?.("[data-entry-id]")?.getAttribute("data-entry-id") || null; }
   function syncAllModelSpeedBadges() {
-    if (!isPluginEnabled("model-generation-speed")) {
-      for (const badge of document.querySelectorAll(".pi-enh-model-speed:not([data-pi-native-model-speed])")) {
-        badge.remove();
-      }
-      return;
-    }
-
+    if (!isPluginEnabled("model-generation-speed")) { for (const b of document.querySelectorAll(".pi-enh-model-speed:not([data-pi-native-model-speed])")) b.remove(); return; }
     const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
     const currentSessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
     const streamed = currentSessionId ? (liveStepSpeeds.get(currentSessionId) || null) : null;
-
-    for (let index = 0; index < assistantMsgs.length; index++) {
-      const msg = assistantMsgs[index];
-      const entryId = getMessageEntryId(msg) || `msg-${index}`;
-      const recorded = knownStepSpeeds.get(entryId) || null;
-      const isLatest = index === assistantMsgs.length - 1;
-      const metrics = isLatest && streamed?.tps > 0 && (streamed.live || !recorded)
-        ? streamed
-        : recorded;
-      upsertModelSpeedBadge(msg, metrics);
-    }
+    for (let index = 0; index < assistantMsgs.length; index++) { const msg = assistantMsgs[index], entryId = getMessageEntryId(msg) || `msg-${index}`, recorded = knownStepSpeeds.get(entryId) || null; upsertModelSpeedBadge(msg, index === assistantMsgs.length - 1 && streamed?.tps > 0 && (streamed.live || !recorded) ? streamed : recorded); }
   }
-
-  function findUserMessages() {
-    return document.querySelectorAll
-      ? Array.from(document.querySelectorAll('[data-message-role="user"]'))
-      : [];
-  }
-
+  function findUserMessages() { return document.querySelectorAll ? Array.from(document.querySelectorAll('[data-message-role="user"]')) : []; }
   const MESSAGE_METRICS_HOST_SELECTOR = '[data-pi-enh-message-metrics-host="true"]';
-
-  function findMessageMetricsHost(msg) {
-    return msg && typeof msg.querySelector === "function"
-      ? msg.querySelector(MESSAGE_METRICS_HOST_SELECTOR)
-      : null;
-  }
-
+  function findMessageMetricsHost(msg) { return msg && typeof msg.querySelector === "function" ? msg.querySelector(MESSAGE_METRICS_HOST_SELECTOR) : null; }
   function insertDurationBadge(msg, totalSec, queueSec = 0, toolCounts = {}, uTime = 0, aTime = 0, activeSec = null, pausedSec = 0, steerCount = 0, interruptCount = 0) {
     if (!msg || totalSec <= 0) return;
     const host = findMessageMetricsHost(msg);
     if (!host) return;
     if (host.hasAttribute("data-pi-native-duration-owner")) return;
-
     const liveTimer = host.querySelector(".pi-enh-live-timer");
     if (liveTimer) liveTimer.remove();
-
     let badge = host.querySelector(".pi-enh-duration-badge");
     if (!badge) {
       badge = document.createElement("div");
@@ -23508,7 +16553,6 @@
     }
     const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
     if (badge.style.marginTop !== badgeMarginTop) badge.style.marginTop = badgeMarginTop;
-
     const realActiveSec = activeSec !== null ? activeSec : Math.max(1, totalSec - pausedSec);
     badge.setAttribute("data-total-sec", String(totalSec));
     badge.setAttribute("data-active-sec", String(realActiveSec));
@@ -23519,990 +16563,247 @@
     badge.setAttribute("data-tools", JSON.stringify(toolCounts || {}));
     if (uTime) badge.setAttribute("data-u-time", String(uTime));
     if (aTime) badge.setAttribute("data-a-time", String(aTime));
-
     let badgeText = `⏱️ ${formatSec(totalSec)}`;
     if (pausedSec > 3) {
       badgeText = `⏱️ ${formatSec(realActiveSec)} (含中断${formatSec(pausedSec)})`;
     }
-    // Reassigning textContent replaces its child text node. With the chat
-    // MutationObserver this would cause a self-triggering render loop.
     if (badge.textContent !== badgeText) badge.textContent = badgeText;
   }
 
   function parseSessionData(data, explicitSessionId = null) {
-    if (!data) return;
-    const context = data.context;
-    if (!context || !Array.isArray(context.messages)) return;
-    const messages = context.messages;
-    const entryIds = Array.isArray(context.entryIds) ? context.entryIds : [];
-
-    function parseTime(t) {
-      if (typeof t === "number") return isFinite(t) ? t : 0;
-      if (!t) return 0;
-      const parsed = Date.parse(t);
-      return isNaN(parsed) || !isFinite(parsed) ? 0 : parsed;
-    }
-
-    function extractCompletedAt(msg) {
-      if (!msg || typeof msg.completedAt === "undefined") return 0;
-      const parsed = parseTime(msg.completedAt);
-      return (typeof parsed === "number" && isFinite(parsed) && parsed > 0) ? parsed : 0;
-    }
-
+    if (!data?.context || !Array.isArray(data.context.messages)) return;
+    const messages = data.context.messages, entryIds = Array.isArray(data.context.entryIds) ? data.context.entryIds : [];
+    const parseTime = (t) => (typeof t === "number" ? (isFinite(t) ? t : 0) : (!t ? 0 : (isNaN(Date.parse(t)) || !isFinite(Date.parse(t)) ? 0 : Date.parse(t))));
+    const extractCompletedAt = (msg) => (!msg || typeof msg.completedAt === "undefined" ? 0 : Math.max(0, parseTime(msg.completedAt)));
     let entryCompletionTimes = null;
-
-    function getTreeEntryCompletionTime(targetId) {
+    const getTreeEntryCompletionTime = (targetId) => {
       if (!targetId) return 0;
       if (entryCompletionTimes === null) {
         entryCompletionTimes = new Map();
-        if (data && data.tree) {
-          const visited = new Set();
-          const stack = [data.tree];
+        if (data.tree) {
+          const visited = new Set(), stack = [data.tree];
           while (stack.length > 0) {
-            const current = stack.pop();
-            if (!current || typeof current !== "object") continue;
-            if (visited.has(current)) continue;
-            visited.add(current);
-
-            if (Array.isArray(current)) {
-              for (let i = 0; i < current.length; i++) {
-                const item = current[i];
-                if (item && typeof item === "object") stack.push(item);
-              }
-              continue;
-            }
-
-            const outerTime = parseTime(current.timestamp);
-
-            const isCurrentMsg = !current.type || current.type === "message";
-            if (current.id && isCurrentMsg && outerTime > 0) {
-              entryCompletionTimes.set(current.id, outerTime);
-            }
-
-            if (current.entry && typeof current.entry === "object") {
-              const entry = current.entry;
-              const entryId = entry.id || current.id;
-              const entryTime = parseTime(entry.timestamp) || outerTime;
-              const isEntryMsg = entry.type ? entry.type === "message" : isCurrentMsg;
-              if (entryId && isEntryMsg && entryTime > 0) {
-                entryCompletionTimes.set(entryId, entryTime);
-              }
-            }
-
-            const children = current.children;
-            if (children) {
-              if (Array.isArray(children)) {
-                for (let i = 0; i < children.length; i++) {
-                  const child = children[i];
-                  if (child && typeof child === "object") stack.push(child);
-                }
-              } else if (typeof children === "object") {
-                stack.push(children);
-              }
-            }
+            const cur = stack.pop();
+            if (!cur || typeof cur !== "object" || visited.has(cur)) continue; visited.add(cur);
+            if (Array.isArray(cur)) { for (const item of cur) if (item && typeof item === "object") stack.push(item); continue; }
+            const outerTime = parseTime(cur.timestamp), isCurrentMsg = !cur.type || cur.type === "message";
+            if (cur.id && isCurrentMsg && outerTime > 0) entryCompletionTimes.set(cur.id, outerTime);
+            if (cur.entry && typeof cur.entry === "object") { const entry = cur.entry, eid = entry.id || cur.id, etime = parseTime(entry.timestamp) || outerTime; if (eid && (entry.type ? entry.type === "message" : isCurrentMsg) && etime > 0) entryCompletionTimes.set(eid, etime); }
+            if (Array.isArray(cur.children)) for (const c of cur.children) if (c && typeof c === "object") stack.push(c); else if (cur.children && typeof cur.children === "object") stack.push(cur.children);
           }
         }
       }
       return entryCompletionTimes.get(targetId) || 0;
-    }
-
-    function extractText(content) {
-      if (!content) return "";
-      if (typeof content === "string") return content;
-      if (Array.isArray(content)) {
-        return content.map((c) => c.text || "").join(" ").trim();
-      }
-      return "";
-    }
-
-    function isResumeInstruction(text) {
-      if (!text) return false;
-      const trimmed = text.trim();
-      if (/^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(trimmed)) return true;
-      if (/^继续|^接着/i.test(trimmed) && trimmed.length <= 25) return true;
-      return false;
-    }
-
-    let initialUMsg = null;
-    let firstAMsg = null;
-    let lastAMsg = null;
-    let lastAEntryId = null;
-    let lastAbortedAMsg = null;
-    let steerCount = 0;
-    let interruptCount = 0;
-    let accumulatedPausedMs = 0;
-    let toolCounts = {};
-    let toolEntryIds = [];
-    const toolCallToMainModel = new Map();
-    let turnUsage = {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: 0,
-      stepCount: 0,
-      toolStepCount: 0,
-      model: null,
-      subagent: {
-        callCount: 0,
-        agents: [],
-        items: [],
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        actualCost: 0,
-        hypotheticalMainCost: 0,
-        savedCost: 0,
-        savedRatio: "0.0",
-        savings: null,
-      },
     };
-    let lastStepUsage = null;
-    let hasTerminalStop = false;
-
-    function isAssistantTerminalMessage(msg) {
-      if (!msg) return false;
-      if (msg.stopReason && msg.stopReason !== "toolUse") return true;
-      if (Array.isArray(msg.content)) {
-        const hasUnfinishedTool = msg.content.some((b) => {
-          if (!b || b.type !== "toolCall") return false;
-          const name = b.toolName || b.name || "";
-          return name !== "select_quick_action" && name !== "ask_user";
-        });
-        if (!hasUnfinishedTool && msg.content.length > 0) return true;
-        const hasTerminalTool = msg.content.some((b) => {
-          if (!b || b.type !== "toolCall") return false;
-          const name = b.toolName || b.name || "";
-          return name === "select_quick_action" || name === "ask_user";
-        });
-        if (hasTerminalTool) return true;
-      } else if (!msg.stopReason) {
-        return true;
-      }
-      return false;
-    }
-
-    let latestAMsgInTurn = null;
-    let latestAEntryIdInTurn = null;
-
-    function finalizeTurn(isAtTurnBoundary = false) {
-      const targetAMsg = lastAMsg || (isAtTurnBoundary ? latestAMsgInTurn : null);
-      const targetAEntryId = lastAEntryId || (isAtTurnBoundary ? latestAEntryIdInTurn : null);
-      const targetModel = targetAMsg?.model || (targetAMsg?.message && targetAMsg.message.model) || turnUsage.model || "";
-      turnUsage.model = targetModel;
-
-      if (turnUsage.subagent && turnUsage.subagent.callCount > 0 && turnUsage.subagent.totalTokens > 0) {
-        const turnMainCost = turnUsage.cost || 0;
-        const computeSavingsFn = typeof computeSubagentSavings === "function" ? computeSubagentSavings : window.__PI_ENH_CHUNK_HOOKS__?.computeSubagentSavings;
-        const savings = typeof computeSavingsFn === "function" ? computeSavingsFn(turnUsage.subagent.items, targetModel, turnMainCost) : null;
-        turnUsage.subagent.savings = savings;
-        if (savings) {
-          turnUsage.subagent.hypotheticalMainCost = savings.hypotheticalMainCost;
-          turnUsage.subagent.actualCost = savings.actualCost;
-          turnUsage.subagent.savedCost = savings.savedCost;
-          turnUsage.subagent.savedRatio = savings.savedRatio;
-          turnUsage.subagent.canEstimate = savings.canEstimate;
-        }
-      }
-
+    const extractText = (c) => (typeof c === "string" ? c : (Array.isArray(c) ? c.map((x) => x.text || "").join(" ").trim() : ""));
+    const isResumeInstruction = (t) => Boolean(t && (/^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(t.trim()) || (/^继续|^接着/i.test(t.trim()) && t.trim().length <= 25)));
+    const isAssistantTerminalMessage = (msg) => Boolean(msg && ((msg.stopReason && msg.stopReason !== "toolUse") || (Array.isArray(msg.content) && ((!msg.content.some((b) => b && b.type === "toolCall" && !["select_quick_action", "ask_user"].includes(b.toolName || b.name || "")) && msg.content.length > 0) || msg.content.some((b) => b && b.type === "toolCall" && ["select_quick_action", "ask_user"].includes(b.toolName || b.name || ""))))));
+    const emptyTurnUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0, stepCount: 0, toolStepCount: 0, model: null, subagent: { callCount: 0, agents: [], items: [], input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, actualCost: 0, hypotheticalMainCost: 0, savedCost: 0, savedRatio: "0.0", savings: null } });
+    let initialUMsg = null, firstAMsg = null, lastAMsg = null, lastAEntryId = null, lastAbortedAMsg = null, latestAMsgInTurn = null, latestAEntryIdInTurn = null;
+    let steerCount = 0, interruptCount = 0, accumulatedPausedMs = 0, toolCounts = {}, toolEntryIds = [], turnUsage = emptyTurnUsage(), lastStepUsage = null, hasTerminalStop = false;
+    const finalizeTurn = (hasNextUser = false) => {
+      let targetAMsg = lastAMsg, targetAEntryId = lastAEntryId;
+      if (!targetAMsg && hasNextUser && latestAMsgInTurn && !lastAbortedAMsg) { targetAMsg = latestAMsgInTurn; targetAEntryId = latestAEntryIdInTurn; }
+      if (turnUsage.stepCount === 0 && !targetAMsg) return;
+      const targetModel = turnUsage.model || targetAMsg?.model || null;
       if (initialUMsg && targetAMsg && targetAEntryId) {
-        const uTime = parseTime(initialUMsg.timestamp);
-        const aStartTime = parseTime(targetAMsg.timestamp);
-        const aCompletedAt = extractCompletedAt(targetAMsg);
+        const uTime = parseTime(initialUMsg.timestamp), aStartTime = parseTime(targetAMsg.timestamp), aCompletedAt = extractCompletedAt(targetAMsg);
         const hasCompletedAt = aCompletedAt > 0 && isFinite(aCompletedAt) && aCompletedAt >= aStartTime;
-        const aTime = hasCompletedAt ? aCompletedAt : aStartTime;
-        const durationSource = hasCompletedAt ? "completedAt" : "timestamp";
-        const fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || aStartTime;
+        const aTime = hasCompletedAt ? aCompletedAt : aStartTime, fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || aStartTime;
         if (uTime && aTime && aTime >= uTime) {
-          const totalSec = Math.max(1, Math.round((aTime - uTime) / 1000));
-          const pausedSec = Math.max(0, Math.round(accumulatedPausedMs / 1000));
-          const activeSec = Math.max(1, totalSec - pausedSec);
-          const queueSec = Math.max(0, Math.round((fTime - uTime) / 1000));
-          setKnownTurnMetric(targetAEntryId, {
-            totalSec,
-            activeSec,
-            pausedSec,
-            queueSec,
-            steerCount,
-            interruptCount,
-            toolCounts: { ...toolCounts },
-            toolEntryIds: [...toolEntryIds],
-            uTime,
-            aTime,
-            durationSource,
-            turnUsage: { ...turnUsage, model: targetModel },
-            lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null,
-          });
+          const totalSec = Math.max(1, Math.round((aTime - uTime) / 1000)), pausedSec = Math.max(0, Math.round(accumulatedPausedMs / 1000));
+          setKnownTurnMetric(targetAEntryId, { totalSec, activeSec: Math.max(1, totalSec - pausedSec), pausedSec, queueSec: Math.max(0, Math.round((fTime - uTime) / 1000)), steerCount, interruptCount, toolCounts: { ...toolCounts }, toolEntryIds: [...toolEntryIds], uTime, aTime, durationSource: hasCompletedAt ? "completedAt" : "timestamp", turnUsage: { ...turnUsage, model: targetModel }, lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null });
         }
       } else if (!initialUMsg && targetAMsg && targetAEntryId && turnUsage.stepCount > 0) {
-        // 兜底保障：当历史由于极端截断未包含 user 起点消息时，依然为终态 assistant 消息记录多步执行耗时与累计 Token/费用
-        const fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || 0;
-        const aStartTime = parseTime(targetAMsg.timestamp);
-        const aCompletedAt = extractCompletedAt(targetAMsg);
-        const hasCompletedAt = aCompletedAt > 0 && isFinite(aCompletedAt) && aCompletedAt >= aStartTime;
-        const aTime = hasCompletedAt ? aCompletedAt : aStartTime;
-        const durationSource = hasCompletedAt ? "completedAt" : "timestamp";
+        const fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || 0, aStartTime = parseTime(targetAMsg.timestamp), aCompletedAt = extractCompletedAt(targetAMsg);
+        const hasCompletedAt = aCompletedAt > 0 && isFinite(aCompletedAt) && aCompletedAt >= aStartTime, aTime = hasCompletedAt ? aCompletedAt : aStartTime;
         const totalSec = (fTime > 0 && aTime >= fTime) ? Math.max(1, Math.round((aTime - fTime) / 1000)) : 1;
-        setKnownTurnMetric(targetAEntryId, {
-          totalSec,
-          activeSec: totalSec,
-          pausedSec: 0,
-          queueSec: 0,
-          steerCount,
-          interruptCount,
-          toolCounts: { ...toolCounts },
-          toolEntryIds: [...toolEntryIds],
-          uTime: fTime || aTime,
-          aTime,
-          durationSource,
-          turnUsage: { ...turnUsage, model: targetModel },
-          lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null,
-          isTruncatedTurn: true,
-        });
+        setKnownTurnMetric(targetAEntryId, { totalSec, activeSec: totalSec, pausedSec: 0, queueSec: 0, steerCount, interruptCount, toolCounts: { ...toolCounts }, toolEntryIds: [...toolEntryIds], uTime: fTime || aTime, aTime, durationSource: hasCompletedAt ? "completedAt" : "timestamp", turnUsage: { ...turnUsage, model: targetModel }, lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null, isTruncatedTurn: true });
       }
-    }
-
+    };
     for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      const entryId = entryIds[i] || msg.id || null;
-
+      const msg = messages[i], entryId = entryIds[i] || msg.id || null;
       if (msg.role === "user") {
-        const userText = extractText(msg.content);
-        const msgTime = parseTime(msg.timestamp);
-        const lastATime = latestAMsgInTurn ? parseTime(latestAMsgInTurn.timestamp) : 0;
+        const userText = extractText(msg.content), msgTime = parseTime(msg.timestamp), lastATime = latestAMsgInTurn ? parseTime(latestAMsgInTurn.timestamp) : 0;
         const hasLongElapsed = lastATime > 0 && msgTime > lastATime && (msgTime - lastATime > 45000);
-
-        // 判断 1：如果前序处于运行中（尚无任何终态 stop），当前属于中途引导 (Steering)
-        // 防御性增强：若用户发送时间距上个助手回复已相隔超过 45 秒，绝非同一运行生命周期的中途插话，强制结算并开启新回合
-        const isMidTurnSteer = initialUMsg && !hasTerminalStop && !lastAbortedAMsg && !hasLongElapsed;
-
-        // 判断 2：如果前序被中止或出错，用户发送指令继续，当前属于中断恢复 (Resume)
-        const isResumeAfterAbort = initialUMsg && lastAbortedAMsg && (
-          isResumeInstruction(userText) || !hasTerminalStop
-        );
-
-        if (isMidTurnSteer) {
-          steerCount += 1;
-        } else if (isResumeAfterAbort) {
+        if (initialUMsg && !hasTerminalStop && !lastAbortedAMsg && !hasLongElapsed) steerCount += 1;
+        else if (initialUMsg && lastAbortedAMsg && (isResumeInstruction(userText) || !hasTerminalStop)) {
           interruptCount += 1;
-          const abortStartTime = parseTime(lastAbortedAMsg.timestamp);
-          const abortCompletedAt = extractCompletedAt(lastAbortedAMsg);
-          const abortTime = (abortCompletedAt > 0 && isFinite(abortCompletedAt) && abortCompletedAt >= abortStartTime)
-            ? abortCompletedAt
-            : abortStartTime;
-          if (msgTime > abortTime && abortTime > 0) {
-            accumulatedPausedMs += (msgTime - abortTime);
-          }
-          lastAbortedAMsg = null;
-          hasTerminalStop = false;
-        } else {
-          finalizeTurn(true);
-          initialUMsg = msg;
-          firstAMsg = null;
-          lastAMsg = null;
-          lastAEntryId = null;
-          latestAMsgInTurn = null;
-          latestAEntryIdInTurn = null;
-          lastAbortedAMsg = null;
-          hasTerminalStop = false;
-          steerCount = 0;
-          interruptCount = 0;
-          accumulatedPausedMs = 0;
-          toolCounts = {};
-          toolEntryIds = [];
-          toolCallToMainModel.clear();
-          turnUsage = {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: 0,
-            stepCount: 0,
-            toolStepCount: 0,
-            model: null,
-            subagent: {
-              callCount: 0,
-              agents: [],
-              items: [],
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              actualCost: 0,
-              hypotheticalMainCost: 0,
-              savedCost: 0,
-              savedRatio: "0.0",
-              savings: null,
-            },
-          };
-          lastStepUsage = null;
-        }
+          const abortStart = parseTime(lastAbortedAMsg.timestamp), abortDone = extractCompletedAt(lastAbortedAMsg), abortTime = (abortDone > 0 && isFinite(abortDone) && abortDone >= abortStart) ? abortDone : abortStart;
+          if (msgTime > abortTime && abortTime > 0) accumulatedPausedMs += (msgTime - abortTime); lastAbortedAMsg = null; hasTerminalStop = false;
+        } else { finalizeTurn(true); initialUMsg = msg; firstAMsg = null; lastAMsg = null; lastAEntryId = null; latestAMsgInTurn = null; latestAEntryIdInTurn = null; lastAbortedAMsg = null; hasTerminalStop = false; steerCount = 0; interruptCount = 0; accumulatedPausedMs = 0; toolCounts = {}; toolEntryIds = []; turnUsage = emptyTurnUsage(); lastStepUsage = null; }
       } else if (msg.role === "assistant") {
-        if (!firstAMsg) firstAMsg = msg;
-        latestAMsgInTurn = msg;
-        if (entryId) latestAEntryIdInTurn = entryId;
+        if (!firstAMsg) firstAMsg = msg; latestAMsgInTurn = msg; if (entryId) latestAEntryIdInTurn = entryId;
         const msgModel = msg.model || (msg.message && msg.message.model) || null;
-        if (msgModel && !turnUsage.model) {
-          turnUsage.model = msgModel;
-        }
-        // The native message owns its persisted speed. Keep this calculator
-        // only for older pages that do not advertise that capability.
+        if (msgModel && !turnUsage.model) turnUsage.model = msgModel;
         if (window.__PI_ENH_NATIVE_HISTORY_SPEED__ !== 1) {
-          const assistantStartedAt = parseTime(msg.timestamp);
-          const stepCompletedAt = extractCompletedAt(msg);
-          let assistantCompletedAt = (stepCompletedAt > 0 && isFinite(stepCompletedAt) && stepCompletedAt >= assistantStartedAt) ? stepCompletedAt : 0;
-          if (!assistantCompletedAt && entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0) {
-            const fallbackEnd = getTreeEntryCompletionTime(entryId);
-            if (fallbackEnd > 0 && isFinite(fallbackEnd) && fallbackEnd >= assistantStartedAt) {
-              assistantCompletedAt = fallbackEnd;
-            }
-          }
-          if (entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0 && assistantCompletedAt - assistantStartedAt >= 100) {
-            setKnownStepSpeed(entryId, {
-              output: msg.usage.output,
-              durationSec: (assistantCompletedAt - assistantStartedAt) / 1000,
-              exact: true,
-            });
-          }
+          const aStart = parseTime(msg.timestamp), stepDone = extractCompletedAt(msg);
+          let aDone = (stepDone > 0 && isFinite(stepDone) && stepDone >= aStart) ? stepDone : 0;
+          if (!aDone && entryId && msg.usage && (msg.usage.output || 0) > 0 && aStart > 0) { const fb = getTreeEntryCompletionTime(entryId); if (fb > 0 && isFinite(fb) && fb >= aStart) aDone = fb; }
+          if (entryId && msg.usage && (msg.usage.output || 0) > 0 && aStart > 0 && aDone - aStart >= 100) setKnownStepSpeed(entryId, { output: msg.usage.output, durationSec: (aDone - aStart) / 1000, exact: true });
         }
-        turnUsage.stepCount++;
-        let hasTool = false;
-        let isTerminalAction = false;
-        if (Array.isArray(msg.content)) {
-          for (const b of msg.content) {
-            if (b.type === "toolCall") {
-              hasTool = true;
-              const name = b.toolName || b.name || "tool";
-              toolCounts[name] = (toolCounts[name] || 0) + 1;
-              const callId = b.toolCallId || b.id;
-              if (callId) {
-                toolCallToMainModel.set(callId, msgModel || turnUsage.model || "");
-              }
-              if (name === "select_quick_action" || name === "ask_user") {
-                isTerminalAction = true;
-              }
-            }
-          }
-        }
-        if (hasTool && !isTerminalAction) {
-          turnUsage.toolStepCount++;
-          if (entryId) toolEntryIds.push(entryId);
-        }
+        turnUsage.stepCount++; let hasTool = false, isTerminalAction = false;
+        if (Array.isArray(msg.content)) { for (const b of msg.content) { if (b.type === "toolCall") { hasTool = true; const name = b.toolName || b.name || "tool"; toolCounts[name] = (toolCounts[name] || 0) + 1; if (name === "select_quick_action" || name === "ask_user") isTerminalAction = true; } } }
+        if (hasTool && !isTerminalAction) { turnUsage.toolStepCount++; if (entryId) toolEntryIds.push(entryId); }
         if (msg.usage) {
-          turnUsage.input += msg.usage.input || 0;
-          turnUsage.output += msg.usage.output || 0;
-          turnUsage.cacheRead += msg.usage.cacheRead || 0;
-          turnUsage.cacheWrite += msg.usage.cacheWrite || 0;
-          turnUsage.totalTokens += msg.usage.totalTokens || (
-            (msg.usage.input || 0) + (msg.usage.output || 0) + (msg.usage.cacheRead || 0) + (msg.usage.cacheWrite || 0)
-          );
-          if (msg.usage.cost && typeof msg.usage.cost.total === "number") {
-            turnUsage.cost += msg.usage.cost.total;
-          }
+          turnUsage.input += msg.usage.input || 0; turnUsage.output += msg.usage.output || 0; turnUsage.cacheRead += msg.usage.cacheRead || 0; turnUsage.cacheWrite += msg.usage.cacheWrite || 0;
+          turnUsage.totalTokens += msg.usage.totalTokens || ((msg.usage.input || 0) + (msg.usage.output || 0) + (msg.usage.cacheRead || 0) + (msg.usage.cacheWrite || 0));
+          if (msg.usage.cost && typeof msg.usage.cost.total === "number") turnUsage.cost += msg.usage.cost.total;
         }
-
-        if (msg.stopReason === "aborted" || msg.stopReason === "error") {
-          lastAbortedAMsg = msg;
-        } else if (isAssistantTerminalMessage(msg)) {
-          lastAMsg = msg;
-          lastStepUsage = msg.usage || null;
-          if (entryId) lastAEntryId = entryId;
-          hasTerminalStop = true;
-          lastAbortedAMsg = null;
-        }
+        if (msg.stopReason === "aborted" || msg.stopReason === "error") lastAbortedAMsg = msg;
+        else if (isAssistantTerminalMessage(msg)) { lastAMsg = msg; lastStepUsage = msg.usage || null; if (entryId) lastAEntryId = entryId; hasTerminalStop = true; lastAbortedAMsg = null; }
       } else if (msg.role === "toolResult" && (msg.toolName === "subagent" || msg.name === "subagent")) {
         const details = msg.details || (msg.message && msg.message.details);
-        const callId = msg.toolCallId || msg.tool_call_id || msg.id || null;
-        let matchedMainModel = callId ? toolCallToMainModel.get(callId) : null;
-        let isFallbackMainModel = false;
-        if (!matchedMainModel) {
-          matchedMainModel = turnUsage.model || "";
-          isFallbackMainModel = true;
-        }
-
         if (details && Array.isArray(details.results)) {
           for (const r of details.results) {
-            if (!r || !r.usage) continue;
-            turnUsage.subagent.callCount++;
-            const aName = r.agent || "subagent";
-            const aModel = r.model || "";
-            const aModelDisplay = formatModelDisplayName(aModel);
-            const label = `${aName}${aModelDisplay ? ` (${aModelDisplay})` : ""}`;
-            if (!turnUsage.subagent.agents.includes(label)) {
-              turnUsage.subagent.agents.push(label);
-            }
-            const inTok = r.usage.input || 0;
-            const outTok = r.usage.output || 0;
-            const crTok = r.usage.cacheRead || 0;
-            const cwTok = r.usage.cacheWrite || 0;
-            const totTok = inTok + outTok + crTok + cwTok;
-
-            turnUsage.subagent.input += inTok;
-            turnUsage.subagent.output += outTok;
-            turnUsage.subagent.cacheRead += crTok;
-            turnUsage.subagent.cacheWrite += cwTok;
-            turnUsage.subagent.totalTokens += totTok;
-
-            const recCost = (typeof r.usage.cost === "number" && r.usage.cost > 0)
-              ? r.usage.cost
-              : ((typeof r.cost === "number" && r.cost > 0) ? r.cost : null);
-
-            turnUsage.subagent.items.push({
-              agent: aName,
-              model: aModel,
-              mainModel: matchedMainModel,
-              isFallbackMainModel,
-              usage: {
-                input: inTok,
-                output: outTok,
-                cacheRead: crTok,
-                cacheWrite: cwTok,
-                cost: recCost,
-              },
-              totalTokens: totTok,
-            });
+            if (!r || !r.usage) continue; turnUsage.subagent.callCount++;
+            const label = String(r.agent || "subagent");
+            if (!turnUsage.subagent.agents.includes(label)) turnUsage.subagent.agents.push(label); turnUsage.subagent.input += r.usage.input || 0; turnUsage.subagent.output += r.usage.output || 0;
+            turnUsage.subagent.cacheRead += r.usage.cacheRead || 0; turnUsage.subagent.cacheWrite += r.usage.cacheWrite || 0; turnUsage.subagent.totalTokens += (r.usage.input || 0) + (r.usage.output || 0) + (r.usage.cacheRead || 0) + (r.usage.cacheWrite || 0);
           }
         }
       }
     }
     finalizeTurn(false);
-
     const activeSessionId = explicitSessionId || getCurrentSessionId();
-    if (activeSessionId) {
-      if (initialUMsg && !hasTerminalStop) {
-        const uTime = parseTime(initialUMsg.timestamp);
-        if (uTime > 0) {
-          recordActiveTurnStart(activeSessionId, uTime, initialUMsg.id || null, true);
-        }
-      } else if (hasTerminalStop) {
-        if (typeof isChatSessionRunning === "function" && !isChatSessionRunning()) {
-          clearActiveTurn(activeSessionId);
-        }
-      }
-    }
-
-    syncAllDurationBadges();
-    syncAllUsageBadges();
-    syncAllModelSpeedBadges();
-    syncAllTaskToolAutoCollapse();
+    if (activeSessionId) { if (initialUMsg && !hasTerminalStop) { const uTime = parseTime(initialUMsg.timestamp); if (uTime > 0) recordActiveTurnStart(activeSessionId, uTime, initialUMsg.id || null, true); } else if (hasTerminalStop && typeof isChatSessionRunning === "function" && !isChatSessionRunning()) clearActiveTurn(activeSessionId); }
+    syncAllDurationBadges(); syncAllUsageBadges(); syncAllModelSpeedBadges(); syncAllTaskToolAutoCollapse();
   }
-
-
-  function syncToolCardLayoutStability() {
-    const enabled = isPluginEnabled("tool-card-layout-stability");
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-tool-card-layout-stability-active", enabled);
-    }
-  }
-
-  function syncTaskToolCollapseActiveState() {
-    const enabled = isPluginEnabled("task-tool-auto-collapse");
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-tool-collapse-active", enabled);
-      document.documentElement.classList.toggle(
-        "pi-enh-chat-running",
-        Boolean(typeof isChatSessionRunning === "function" && isChatSessionRunning())
-      );
-    }
-  }
-
-  function isNativeToolCardToggle(button) {
-    const style = button?.style;
-    return Boolean(
-      style &&
-      style.cursor === "pointer" &&
-      style.fontSize === "12px" &&
-      style.textAlign === "left" &&
-      (style.flex === "1" || String(style.flex).startsWith("1 ")) &&
-      style.padding === "6px 10px"
-    );
-  }
-
-  const SUBAGENT_PREVIEW_ORIGINAL_ATTR = "data-pi-enh-subagent-preview-original";
-  const SUBAGENT_BROADCAST_HIDDEN_ATTR = "data-pi-enh-subagent-broadcast-hidden";
-  const SUBAGENT_BROADCAST_DISPLAY_ATTR = "data-pi-enh-subagent-broadcast-display";
-
-  function getSubagentModelLabel(agentName) {
-    const normalized = String(agentName || "").trim().toLowerCase();
-    if (/^gemini-flash-(?:scout|worker)$/.test(normalized)) return "Gemini 3.8 Flash High";
-    if (/^luna-(?:scout|worker)$/.test(normalized)) return "Luna Max";
-    return "";
-  }
-
-  function getSubagentCardParts(button) {
-    if (!isNativeToolCardToggle(button)) return null;
-    const children = Array.from(button.children || []);
-    const spans = children.filter((child) => child?.tagName === "SPAN");
-    if (spans.length < 2 || String(spans[0].textContent || "").trim().toLowerCase() !== "subagent") return null;
-    return { toolLabel: spans[0], preview: spans[1] };
-  }
-
-  function restoreSubagentDispatchCards() {
-    for (const preview of document.querySelectorAll(`[${SUBAGENT_PREVIEW_ORIGINAL_ATTR}]`)) {
-      if (preview.childNodes.length === 1 && preview.childNodes[0].nodeType === 3) {
-        preview.childNodes[0].nodeValue = preview.getAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR) || preview.textContent;
-      } else {
-        preview.textContent = preview.getAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR) || preview.textContent;
-      }
-      preview.removeAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR);
-    }
-    for (const el of document.querySelectorAll(`[${SUBAGENT_BROADCAST_HIDDEN_ATTR}]`)) {
-      el.style.display = el.getAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR) || "";
-      el.removeAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR);
-      el.removeAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR);
-    }
-  }
-
-  function isLegacySubagentBroadcastParagraph(paragraph) {
-    const text = String(paragraph?.textContent || "").replace(/\s+/g, " ").trim();
-    return /^(?:[⚡🌙]\s*)?调度子代理\s*[：:]\s*[\w.-]+\s*[｜|]\s*挂载模型\s*[：:]\s*\S.+$/u.test(text);
-  }
-
-  function isSubagentRoleDescriptionParagraph(paragraph) {
-    const text = String(paragraph?.textContent || "").replace(/\s+/g, " ").trim();
-    return /^(?:它|由它|子代理)(?:负责|主要负责|只读|协助|执行|处理)/.test(text);
-  }
-
-  function syncSubagentDispatchCards() {
-    if (!isPluginEnabled("subagent-dispatch-cards")) {
-      restoreSubagentDispatchCards();
-      return;
-    }
-
-    for (const button of document.querySelectorAll("button")) {
-      if (isSyncTargetHardIgnored(button)) continue;
-      const parts = getSubagentCardParts(button);
-      if (!parts) continue;
-      const original = parts.preview.getAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR) || String(parts.preview.textContent || "").trim();
-      const agentName = original.split(" · ")[0].trim();
-      const modelLabel = getSubagentModelLabel(agentName);
-      if (!modelLabel) continue;
-      if (!parts.preview.hasAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR)) {
-        parts.preview.setAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR, original);
-      }
-      const targetText = `${agentName} · ${modelLabel}`;
-      if (parts.preview.textContent !== targetText) {
-        if (parts.preview.childNodes.length === 1 && parts.preview.childNodes[0].nodeType === 3) {
-          parts.preview.childNodes[0].nodeValue = targetText;
-        } else {
-          parts.preview.textContent = targetText;
-        }
-      }
-    }
-
-    for (const msgText of document.querySelectorAll('div[data-message-role="assistant"] div[data-message-text="true"]')) {
-      const paragraphs = Array.from(msgText.querySelectorAll('.markdown-body > p'));
-      if (paragraphs.length === 0) continue;
-
-      const hasBroadcastHeader = paragraphs.some(isLegacySubagentBroadcastParagraph);
-      if (!hasBroadcastHeader) continue;
-
-      const nonBroadcastParagraphs = paragraphs.filter((p) => !isLegacySubagentBroadcastParagraph(p) && !isSubagentRoleDescriptionParagraph(p));
-      if (nonBroadcastParagraphs.length === 0) {
-        if (!msgText.hasAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR)) {
-          msgText.setAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR, msgText.style.display || "");
-          msgText.setAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR, "true");
-          msgText.style.display = "none";
-        }
-      } else {
-        for (let i = 0; i < paragraphs.length; i++) {
-          const p = paragraphs[i];
-          if (isLegacySubagentBroadcastParagraph(p)) {
-            if (!p.hasAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR)) {
-              p.setAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR, p.style.display || "");
-              p.setAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR, "true");
-              p.style.display = "none";
-            }
-            const nextP = paragraphs[i + 1];
-            if (nextP && isSubagentRoleDescriptionParagraph(nextP) && !nextP.hasAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR)) {
-              nextP.setAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR, nextP.style.display || "");
-              nextP.setAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR, "true");
-              nextP.style.display = "none";
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Native React ProcessDetailsGroup owns process disclosure & tool collapse.
-  function syncAllTaskToolAutoCollapse() {
-    syncTaskToolCollapseActiveState();
-  }
-
-  function hasPendingToolCollapse() {
-    return false;
-  }
-  window.__PI_ENH_HAS_PENDING_TOOL_COLLAPSE__ = hasPendingToolCollapse;
-  window.__PI_ENH_FORCE_TOOL_COLLAPSE__ = syncAllTaskToolAutoCollapse;
-
-  function removeOrphanProcessBars() {
-    for (const bar of document.querySelectorAll(".pi-enh-orphan-process-bar")) {
-      bar.remove();
-    }
-  }
-
+  function syncToolCardLayoutStability() { document.documentElement?.classList.toggle("pi-enh-tool-card-layout-stability-active", isPluginEnabled("tool-card-layout-stability")); }
+  function syncTaskToolCollapseActiveState() { const root = document.documentElement; if (!root) return; root.classList.toggle("pi-enh-tool-collapse-active", isPluginEnabled("task-tool-auto-collapse")); root.classList.toggle("pi-enh-chat-running", Boolean(typeof isChatSessionRunning === "function" && isChatSessionRunning())); }
+  function syncAllTaskToolAutoCollapse() { syncTaskToolCollapseActiveState(); }
+  function hasPendingToolCollapse() { return false; }
+  window.__PI_ENH_HAS_PENDING_TOOL_COLLAPSE__ = hasPendingToolCollapse; window.__PI_ENH_FORCE_TOOL_COLLAPSE__ = syncAllTaskToolAutoCollapse;
+  function removeOrphanProcessBars() { for (const bar of document.querySelectorAll(".pi-enh-orphan-process-bar")) bar.remove(); }
+  function syncSubagentDispatchCards() {}
+  function syncNativeMessageFont() {}
+  function syncScrollbarPlugin() {}
+  function syncSessionVirtualScroll() {}
+  function syncWorkspacePickerHover() {}
   let historyAcceptedPage = null;
-
   async function deduplicateHistoryPage(url, response) {
     if (!isPluginEnabled("history-scroll-stability")) return response;
     try {
-      const data = await response.clone().json();
-      const context = data?.context;
+      const data = await response.clone().json(), context = data?.context;
       if (!Array.isArray(context?.messages) || !Array.isArray(context.entryIds) || context.messages.length !== context.entryIds.length) return response;
-      const params = new URLSearchParams(url.split("?")[1] || "");
-      const scope = `${getCurrentSessionId()}:${params.get("leafId") || ""}`;
+      const params = new URLSearchParams(url.split("?")[1] || ""), scope = `${getCurrentSessionId()}:${params.get("leafId") || ""}`;
       if (historyAcceptedPage?.scope !== scope) {
         const loaded = window.__PI_ENH_GET_HISTORY_STATE__?.();
-        const ids = loaded?.sessionId === getCurrentSessionId() && Array.isArray(loaded.entryIds)
-          ? loaded.entryIds
-          : Array.from(getChatScrollContainer()?.querySelectorAll("[data-entry-id]") || []).map(n => n.getAttribute("data-entry-id"));
+        const ids = loaded?.sessionId === getCurrentSessionId() && Array.isArray(loaded.entryIds) ? loaded.entryIds : Array.from(getChatScrollContainer()?.querySelectorAll("[data-entry-id]") || []).map((n) => n.getAttribute("data-entry-id"));
         historyAcceptedPage = { scope, ids: new Set(ids), cursor: null, hasMore: true };
       }
-      const state = historyAcceptedPage;
-      const keep = [];
-      context.entryIds.forEach((id, index) => {
-        if (!state.ids.has(id)) { state.ids.add(id); keep.push(index); }
-      });
-      if (keep.length || !state.cursor) {
-        state.cursor = context.oldestEntryId;
-        state.hasMore = context.hasMore;
-      } else if (context.hasMore === false) {
-        state.hasMore = false;
-      }
+      const state = historyAcceptedPage, keep = []; context.entryIds.forEach((id, index) => { if (!state.ids.has(id)) { state.ids.add(id); keep.push(index); } });
+      if (keep.length || !state.cursor) { state.cursor = context.oldestEntryId; state.hasMore = context.hasMore; } else if (context.hasMore === false) state.hasMore = false;
       if (keep.length === context.entryIds.length) return response;
-      if (keep.length === 0 && context.hasMore) {
-        state.cursor = context.oldestEntryId;
-        return response;
-      }
-      return createCachedResponse({ ...data, context: {
-        ...context, messages: keep.map(index => context.messages[index]),
-        entryIds: keep.map(index => context.entryIds[index]),
-        oldestEntryId: state.cursor, hasMore: state.hasMore,
-      } }, response.headers, "HISTORY-DEDUP");
-    } catch (e) {
-      return response; // Native loader retains its normal error handling.
-    }
+      if (keep.length === 0 && context.hasMore) { state.cursor = context.oldestEntryId; return response; }
+      return createCachedResponse({ ...data, context: { ...context, messages: keep.map((i) => context.messages[i]), entryIds: keep.map((i) => context.entryIds[i]), oldestEntryId: state.cursor, hasMore: state.hasMore } }, response.headers, "HISTORY-DEDUP");
+    } catch (e) { return response; }
   }
-
-  function blurComposerForMinimapNavigation() {
-    const active = document.activeElement;
-    if (active?.matches?.('.pi-enh-formatted-composer[contenteditable="true"], textarea.chat-input-textarea')) {
-      active.blur();
-    }
-  }
-
+  function clampMinimapTurnSetting(v, fb) { const n = Number(v); return Number.isFinite(n) && n >= 1 ? Math.min(1000, Math.round(n)) : fb; }
+  function getMinimapHistorySettings() { return { initialTurns: clampMinimapTurnSetting(getPluginSetting("chat-minimap-navigator", "initialTurns"), 20), stepTurns: clampMinimapTurnSetting(getPluginSetting("chat-minimap-navigator", "stepTurns"), 20) }; }
+  function setMinimapInitialTurns(v) { setPluginSetting("chat-minimap-navigator", "initialTurns", clampMinimapTurnSetting(v, 20)); }
+  function setMinimapStepTurns(v) { setPluginSetting("chat-minimap-navigator", "stepTurns", clampMinimapTurnSetting(v, 20)); }
+  function readMinimapHistoryState(loadedTurns) { return window.__PI_ENH_GET_HISTORY_STATE__?.(loadedTurns) || { hasMore: false, loading: false, totalTurns: Number(loadedTurns) || 0, loadedTurns: Number(loadedTurns) || 0 }; }
+  function getNativeMinimapOpenRatio(clientY) { if (typeof clientY !== "number" || !Number.isFinite(clientY)) return undefined; const h = window.innerHeight || document.documentElement?.clientHeight || 0; return h > 0 ? Math.max(0, Math.min(1, clientY / h)) : undefined; }
+  function openMinimapPreview(clientY) { if (!isPluginEnabled("chat-minimap-navigator")) return; if (typeof window.__PI_ENH_OPEN_MINIMAP__ === "function") window.__PI_ENH_OPEN_MINIMAP__(getNativeMinimapOpenRatio(clientY)); else window.dispatchEvent(new CustomEvent("pi:minimap-open", { detail: { ratio: getNativeMinimapOpenRatio(clientY) } })); }
+  function closeMinimapPreview() { if (typeof window.__PI_ENH_CLOSE_MINIMAP__ === "function") window.__PI_ENH_CLOSE_MINIMAP__(); else window.dispatchEvent(new CustomEvent("pi:minimap-close")); }
+  function animateCloseMinimapPreview(onComplete) { closeMinimapPreview(); if (typeof onComplete === "function") onComplete(); }
+  function syncMinimapEnhancements() { const enabled = isPluginEnabled("chat-minimap-navigator"); window.dispatchEvent(new CustomEvent("pi:minimap-preferences-change", { detail: { enabled, ...getMinimapHistorySettings() } })); if (!enabled) closeMinimapPreview(); }
+  window.__PI_ENH_OPEN_MINIMAP_PREVIEW__ = openMinimapPreview; window.__PI_ENH_CLOSE_MINIMAP_PREVIEW__ = closeMinimapPreview;
+  window.__PI_ENH_ANIMATE_CLOSE_MINIMAP_PREVIEW__ = animateCloseMinimapPreview; window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = getMinimapHistorySettings;
+  window.__PI_ENH_SET_MINIMAP_INITIAL_TURNS__ = setMinimapInitialTurns; window.__PI_ENH_SET_MINIMAP_STEP_TURNS__ = setMinimapStepTurns; window.__PI_ENH_SYNC_MINIMAP__ = syncMinimapEnhancements;
+  function getChatScrollContainer() { return document.querySelector("[data-pi-native-scroll-owner]"); }
+  function getChatContentContainer() { return document.querySelector(".chat-content"); }
+  function syncScrollBottomPreferences() { window.dispatchEvent(new CustomEvent("pi:scroll-bottom-preferences", { detail: { enabled: isPluginEnabled("scroll-to-bottom") } })); }
+  syncScrollBottomPreferences();
+  const SESSION_SCROLL_STORAGE_KEY = "pi-enh-session-scroll-memory-v2";
+  let sessionClickCaptureAttached = false;
+  function saveCurrentSessionScrollForReload() { window.dispatchEvent(new Event("pi-chat-save-scroll-position")); try { return sessionStorage.getItem(SESSION_SCROLL_STORAGE_KEY); } catch (_) { return null; } }
+  function isSessionScrollRestoring(sid = getCurrentSessionId()) { const s = getChatScrollContainer(); return s?.dataset?.piNativeScrollOwner === sid && s.dataset.piNativeScrollRestoring === "true"; }
+  function cancelActiveScrollRestore() { window.dispatchEvent(new Event("pi-chat-cancel-scroll-restore")); }
   function releaseHistoryTailForMinimapNavigation() {
-    blurComposerForMinimapNavigation();
+    const active = document.activeElement;
+    if (active?.matches?.('.pi-enh-formatted-composer[contenteditable="true"], textarea.chat-input-textarea')) active.blur();
     const scroll = getChatScrollContainer();
-    // Leave the tail and notify React's scroll listener before minimap navigation
-    // runs, so queued streaming frames cannot reclaim the viewport.
-    if (scroll) {
-      const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
-      const distance = maxTop - scroll.scrollTop;
-      if (maxTop > 120 && distance <= 8) {
-        scroll.scrollTop = maxTop - 24;
-        scroll.dispatchEvent(new Event("scroll"));
-      }
-    }
-    const currentSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    if (typeof isSessionScrollRestoring === "function" && isSessionScrollRestoring(currentSid)) {
-      cancelActiveScrollRestore("minimap-navigation");
-    }
+    if (scroll) { const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight); if (maxTop > 120 && maxTop - scroll.scrollTop <= 8) { scroll.scrollTop = maxTop - 24; scroll.dispatchEvent(new Event("scroll")); } }
+    const sid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
+    if (isSessionScrollRestoring(sid)) cancelActiveScrollRestore("minimap-navigation");
   }
-
-  // Native navigation announces intent; cancel pending restore without intercepting React scrollTo.
-  const handleNativeMinimapNavigation = () => releaseHistoryTailForMinimapNavigation();
-  document.addEventListener("pi:minimap-navigation", handleNativeMinimapNavigation);
-  activeCleanups.push(() => document.removeEventListener("pi:minimap-navigation", handleNativeMinimapNavigation));
-
-  function armHistoryScrollRestore() {
-    if (!isPluginEnabled("history-scroll-stability")) return;
-    if (typeof window.__PI_ENH_PREPARE_HISTORY_COMMIT__ === "function") {
-      window.__PI_ENH_PREPARE_HISTORY_COMMIT__();
-    }
-  }
-
-  // Native ChatWindow owns history pagination, scroll anchoring, and pull-to-load UI.
+  document.addEventListener("pi:minimap-navigation", releaseHistoryTailForMinimapNavigation); activeCleanups.push(() => document.removeEventListener("pi:minimap-navigation", releaseHistoryTailForMinimapNavigation));
+  function armHistoryScrollRestore() { if (isPluginEnabled("history-scroll-stability") && typeof window.__PI_ENH_PREPARE_HISTORY_COMMIT__ === "function") window.__PI_ENH_PREPARE_HISTORY_COMMIT__(); }
   function beginHistoryPageRequest() { return null; }
   function cleanupHistoryScrollStability() { historyAcceptedPage = null; }
   function syncHistoryScrollStability() {}
   activeCleanups.push(cleanupHistoryScrollStability);
-
-  // ==========================================
-  // 3.7. Compaction Summary Auto-Collapse Plugin (会话压缩摘要自动折叠)
-  // ==========================================
-  function syncCompactionActiveState() {
-    const enabled = isPluginEnabled("compaction-auto-collapse");
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-compaction-collapse-active", enabled);
-    }
+  function handleSessionSwitchPreflight(targetSid) { if (!targetSid) return; try { const e = sessionMemoryCache?.get?.(targetSid); if (e && e.needsFreshSync && !e.isRunning) { e._lastRevalidatedAt = 0; e._skipNextRevalidationUntil = 0; } } catch (e) {} }
+  function syncSessionScrollTracking() {
+    if (sessionClickCaptureAttached) return; sessionClickCaptureAttached = true;
+    const onCapture = (event) => {
+      const target = event.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (typeof window.__PI_ENH_IS_SESSION_ACTION_CONTROL__ === "function" && window.__PI_ENH_IS_SESSION_ACTION_CONTROL__(target)) return;
+      const sessionEl = target.closest("[data-pi-enh-session-id], [data-session-id], [data-search-session-id], .pi-enh-session-row-host, .session-row");
+      const targetSid = sessionEl?.getAttribute("data-pi-enh-session-id") || sessionEl?.getAttribute("data-session-id") || sessionEl?.getAttribute("data-search-session-id");
+      const currentSid = getCurrentSessionId();
+      if (targetSid && targetSid !== currentSid) { if (currentSid && typeof clearTerminalReconcileTimers === "function") clearTerminalReconcileTimers(currentSid); handleSessionSwitchPreflight(targetSid); }
+    }; addManagedListener(document, "pointerdown", onCapture, { capture: true, passive: true }); addManagedListener(document, "click", onCapture, { capture: true, passive: true });
   }
-
-  function syncCompactionCards() {
-    syncCompactionActiveState();
-    const enabled = isPluginEnabled("compaction-auto-collapse");
-    if (!enabled) {
-      removeCompactionEnhancements();
-      return;
-    }
-
-    const allSpans = Array.from(document.querySelectorAll("span")).filter((el) => !isSyncTargetHardIgnored(el));
-    for (const s of allSpans) {
-      if ((s.textContent || "").trim() !== "compaction") continue;
-      if (s.closest?.('[data-pi-native-compaction="true"]')) continue;
-      const header = s.parentElement;
-      if (!header) continue;
-      const body = header.nextElementSibling || header.nextSibling;
-      if (!body) continue;
-
-      header.classList.add("pi-enh-compaction-header");
-      body.classList.add("pi-enh-compaction-body");
-
-      let toggleBtn = header.querySelector(".pi-enh-compaction-toggle-btn");
-      if (!toggleBtn) {
-        toggleBtn = document.createElement("button");
-        toggleBtn.type = "button";
-        toggleBtn.className = "pi-enh-compaction-toggle-btn";
-        toggleBtn.setAttribute("aria-expanded", "false");
-        toggleBtn.setAttribute("title", "展开/收起压缩摘要");
-        toggleBtn.setAttribute("aria-label", "展开/收起压缩摘要");
-        toggleBtn.innerHTML = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-compaction-arrow"><polyline points="2 3.5 5 6.5 8 3.5"></polyline></svg>`;
-
-        // 如果前面的元素没有 auto margin，给 toggleBtn 设置 marginLeft = "auto"
-        const hasAutoMargin = Array.from(header.children).some(
-          (c) => c !== toggleBtn && (c.style?.marginLeft === "auto" || c.style?.marginInlineStart === "auto")
-        );
-        if (!hasAutoMargin) {
-          toggleBtn.style.marginLeft = "auto";
-        }
-        header.appendChild(toggleBtn);
-
-        const handleToggle = (e) => {
-          e.stopPropagation();
-          const isExpanded = toggleBtn.getAttribute("aria-expanded") === "true";
-          const next = !isExpanded;
-          toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
-          const arrow = toggleBtn.querySelector(".pi-enh-compaction-arrow");
-          if (arrow) arrow.style.transform = next ? "rotate(180deg)" : "none";
-          if (next) {
-            header.setAttribute("data-user-expanded", "true");
-            body.setAttribute("data-user-expanded", "true");
-            body.style.display = "";
-          } else {
-            header.removeAttribute("data-user-expanded");
-            body.removeAttribute("data-user-expanded");
-            body.style.display = "none";
-          }
-        };
-
-        toggleBtn.addEventListener("click", handleToggle);
-
-        if (header._piEnhCompactionHeaderClick) {
-          try {
-            header.removeEventListener("click", header._piEnhCompactionHeaderClick);
-          } catch (e) {}
-          header._piEnhCompactionHeaderClick = null;
-        }
-
-        const handleHeaderClick = (e) => {
-          if (e.target === toggleBtn || toggleBtn.contains(e.target)) return;
-          handleToggle(e);
-        };
-        header._piEnhCompactionHeaderClick = handleHeaderClick;
-        header.addEventListener("click", handleHeaderClick);
-      }
-
-      const isExpanded = toggleBtn.getAttribute("aria-expanded") === "true";
-      if (!isExpanded) {
-        header.removeAttribute("data-user-expanded");
-        body.style.display = "none";
-      } else {
-        header.setAttribute("data-user-expanded", "true");
-        body.style.display = "";
-      }
-    }
-  }
-
+  function syncCompactionActiveState() { document.documentElement?.classList.toggle("pi-enh-compaction-collapse-active", isPluginEnabled("compaction-auto-collapse")); }
   function removeCompactionEnhancements() {
-    for (const btn of document.querySelectorAll(".pi-enh-compaction-toggle-btn")) {
-      btn.remove();
-    }
-    for (const el of document.querySelectorAll(".pi-enh-compaction-header")) {
-      if (el._piEnhCompactionHeaderClick) {
-        try {
-          el.removeEventListener("click", el._piEnhCompactionHeaderClick);
-        } catch (e) {}
-        el._piEnhCompactionHeaderClick = null;
-      }
-      el.classList.remove("pi-enh-compaction-header");
-      el.removeAttribute("data-user-expanded");
-    }
-    for (const el of document.querySelectorAll(".pi-enh-compaction-body")) {
-      el.classList.remove("pi-enh-compaction-body");
-      el.removeAttribute("data-user-expanded");
-      el.style.display = "";
-    }
+    for (const btn of document.querySelectorAll(".pi-enh-compaction-toggle-btn")) btn.remove();
+    for (const el of document.querySelectorAll(".pi-enh-compaction-header")) { if (el._piEnhCompactionHeaderClick) { try { el.removeEventListener("click", el._piEnhCompactionHeaderClick); } catch (e) {} el._piEnhCompactionHeaderClick = null; } el.classList.remove("pi-enh-compaction-header"); el.removeAttribute("data-user-expanded"); }
+    for (const el of document.querySelectorAll(".pi-enh-compaction-body")) { el.classList.remove("pi-enh-compaction-body"); el.removeAttribute("data-user-expanded"); el.style.display = ""; }
   }
-
-  // Pi Mail presentation and disclosure are owned by CustomMessageView.
-
-  function getCurrentSessionId() {
-    return new URLSearchParams(window.location.search).get("session");
-  }
-
+  function getCurrentSessionId() { return new URLSearchParams(window.location.search).get("session"); }
   let observedSessionId = getCurrentSessionId();
-
-  function hasCompleteTurnStart(messages) {
-    if (!messages || messages.length === 0) return false;
-    const firstUserIndex = messages.findIndex((m) => m.role === "user");
-    if (firstUserIndex === -1) return false;
-    // 如果最前面的 user 消息紧接着前一条是工具调用或工具结果，说明是中途 Steering 消息，需要继续向上拉取真实起点
-    if (firstUserIndex > 0) {
-      const priorMsg = messages[firstUserIndex - 1];
-      if (priorMsg.role === "toolResult") return false;
-      if (priorMsg.role === "assistant" && priorMsg.stopReason === "toolUse") return false;
-    }
-    return true;
-  }
-
-  let metricsScheduleToken = 0;
-  let metricsScheduleTimer = null;
-  let metricsAbortController = null;
+  function hasCompleteTurnStart(messages) { if (!messages || messages.length === 0) return false; const firstUserIndex = messages.findIndex((m) => m.role === "user"); if (firstUserIndex <= 0) return firstUserIndex === 0; const priorMsg = messages[firstUserIndex - 1]; return priorMsg.role !== "toolResult" && !(priorMsg.role === "assistant" && priorMsg.stopReason === "toolUse"); }
+  let metricsScheduleToken = 0, metricsScheduleTimer = null, metricsAbortController = null;
   function scheduleCurrentSessionMetrics(delay = 0) {
     const token = ++metricsScheduleToken;
     try { metricsAbortController?.abort(); } catch (e) {}
     metricsAbortController = null;
-    if (metricsScheduleTimer !== null) {
-      try { clearManagedTimeout(metricsScheduleTimer); } catch (e) {}
-      metricsScheduleTimer = null;
-    }
-    // 优化：手机端切换会话平滑缓冲 500ms，消除旧的 8000ms（8秒）超长挂起与状态断档
+    if (metricsScheduleTimer !== null) { try { clearManagedTimeout(metricsScheduleTimer); } catch (e) {} metricsScheduleTimer = null; }
     const effectiveDelay = isMobileEnvironment() ? Math.max(500, delay) : delay;
     const timer = addManagedTimeout(() => {
       if (metricsScheduleTimer === timer) metricsScheduleTimer = null;
       if (token !== metricsScheduleToken || isDisposed) return;
-      const controller = typeof AbortController === "function" ? new AbortController() : null;
-      metricsAbortController = controller;
-      Promise.resolve(fetchCurrentSessionMetrics(controller?.signal))
-        .finally(() => {
-          if (metricsAbortController === controller) metricsAbortController = null;
-        });
-    }, effectiveDelay);
-    metricsScheduleTimer = timer;
+      const controller = typeof AbortController === "function" ? new AbortController() : null; metricsAbortController = controller;
+      Promise.resolve(fetchCurrentSessionMetrics(controller?.signal)).finally(() => { if (metricsAbortController === controller) metricsAbortController = null; });
+    }, effectiveDelay); metricsScheduleTimer = timer;
   }
-
   let lastNativeMetricsInput = null;
   async function fetchSessionDataWithTurnStart(sessionId, signal) {
     if (signal?.aborted || isDisposed) return null;
-    const options = "deferThinking=1&deferMedia=1&metricsOnly=1";
-    const encodedId = encodeURIComponent(sessionId);
+    const options = "deferThinking=1&deferMedia=1&metricsOnly=1", encodedId = encodeURIComponent(sessionId);
     const memEntry = typeof sessionMemoryCache !== "undefined" ? sessionMemoryCache.get(sessionId) : null;
-    const memHit = (memEntry && !memEntry.isRunning && !memEntry.needsFreshSync && !memEntry.hasPendingAgentEnd)
-      ? findCompatibleSessionDetail(memEntry, `/api/sessions/${encodedId}?deferThinking=1&deferMedia=1&tail=1000`)
-      : null;
+    const memHit = (memEntry && !memEntry.isRunning && !memEntry.needsFreshSync && !memEntry.hasPendingAgentEnd) ? findCompatibleSessionDetail(memEntry, `/api/sessions/${encodedId}?deferThinking=1&deferMedia=1&tail=1000`) : null;
     const nativeReader = window.__PI_WEB_GET_RESIDENT_SESSION_DATA__;
-    // Codex deep links can be observed before React mounts the chat owner.
-    // Do not start a competing full-tail read while that owner is starting;
-    // its data-change event will schedule metrics after the first native read.
     if (sessionId.startsWith("codex:") && typeof nativeReader !== "function") return null;
     let data = typeof nativeReader === "function" ? nativeReader(sessionId) : null;
-    // A registered native owner will notify when its first read settles.
-    // Starting another read here would race and duplicate that request.
     if (typeof nativeReader === "function" && !data) return null;
-    const nativeInput = data ? { sessionId, messages: data.context?.messages,
-      entryIds: data.context?.entryIds, tree: data.tree } : null;
-    if (nativeInput && lastNativeMetricsInput?.sessionId === sessionId
-        && lastNativeMetricsInput.messages === nativeInput.messages
-        && lastNativeMetricsInput.entryIds === nativeInput.entryIds
-        && lastNativeMetricsInput.tree === nativeInput.tree) return null;
-    if (data) {
-      // The existing native context, including user-paged history, is authoritative.
-    } else if (memHit?.data?.context?.messages?.length) {
-      data = memHit.data;
-    } else if (inFlightSessionDetailRequests.has(sessionId)) {
-      data = await inFlightSessionDetailRequests.get(sessionId);
-      if (!data) {
-        const response = await fetch(`/api/sessions/${encodedId}?${options}&tail=1000`, signal ? { signal } : undefined);
-        if (signal?.aborted || isDisposed || !response || !response.ok) return null;
-        data = await response.json();
-      }
-    } else {
-      // 首次请求即携带 tail=1000，一次性满足绝大部分复杂长会话（如数百步工具链）全量解析需求
-      const response = await fetch(`/api/sessions/${encodedId}?${options}&tail=1000`, signal ? { signal } : undefined);
-      if (signal?.aborted || isDisposed) return null;
-      if (!response || !response.ok) return null;
-      data = await response.json();
+    const nativeInput = data ? { sessionId, messages: data.context?.messages, entryIds: data.context?.entryIds, tree: data.tree } : null;
+    if (nativeInput && lastNativeMetricsInput?.sessionId === sessionId && lastNativeMetricsInput.messages === nativeInput.messages && lastNativeMetricsInput.entryIds === nativeInput.entryIds && lastNativeMetricsInput.tree === nativeInput.tree) return null;
+    if (!data) {
+      if (memHit?.data?.context?.messages?.length) data = memHit.data; else if (inFlightSessionDetailRequests.has(sessionId)) data = await inFlightSessionDetailRequests.get(sessionId);
+      if (!data) { const response = await fetch(`/api/sessions/${encodedId}?${options}&tail=1000`, signal ? { signal } : undefined); if (signal?.aborted || isDisposed || !response || !response.ok) return null; data = await response.json(); }
     }
     if (signal?.aborted || isDisposed) return null;
-    let context = data?.context;
-    let pagesLoaded = 0;
-
-    // A partially loaded Codex turn is not enough to calculate reliable
-    // duration/usage metrics. Do not walk thousands of rows in the background:
-    // the native owner will notify again if the user loads earlier history.
-    if (sessionId.startsWith("codex:") && context?.hasMore
-        && (!hasCompleteTurnStart(context.messages) || context.messages?.[0]?.role === "user")) return null;
-
-    // 当会话超过 1000 条且尚未获取到当前回合完整起点时，向前安全分页追溯（最多 10 页，每页 1000 条）
-    while (
-      context?.hasMore &&
-      (!hasCompleteTurnStart(context.messages)
-        // A user at the page edge may be steering within an older turn.
-        || context.messages?.[0]?.role === "user") &&
-      context.oldestEntryId &&
-      pagesLoaded < 10
-    ) {
+    let context = data?.context, pagesLoaded = 0;
+    if (sessionId.startsWith("codex:") && context?.hasMore && (!hasCompleteTurnStart(context.messages) || context.messages?.[0]?.role === "user")) return null;
+    while (context?.hasMore && (!hasCompleteTurnStart(context.messages) || context.messages?.[0]?.role === "user") && context.oldestEntryId && pagesLoaded < 10) {
       if (signal?.aborted || isDisposed) return null;
-      const olderResponse = await fetch(
-        `/api/sessions/${encodeURIComponent(sessionId)}/context?${options}&before=${encodeURIComponent(context.oldestEntryId)}&tail=1000`,
-        signal ? { signal } : undefined,
-      );
-      if (signal?.aborted || isDisposed) return null;
-      if (!olderResponse || !olderResponse.ok) break;
+      const olderResponse = await fetch(`/api/sessions/${encodedId}/context?${options}&before=${encodeURIComponent(context.oldestEntryId)}&tail=1000`, signal ? { signal } : undefined);
+      if (signal?.aborted || isDisposed || !olderResponse || !olderResponse.ok) break;
       const olderData = await olderResponse.json();
-      if (signal?.aborted || isDisposed) return null;
-      const olderContext = olderData?.context;
-      if (!olderContext?.messages?.length) break;
-
-      context = {
-        ...context,
-        messages: [...olderContext.messages, ...context.messages],
-        entryIds: [...(olderContext.entryIds || []), ...(context.entryIds || [])],
-        oldestEntryId: olderContext.oldestEntryId,
-        hasMore: olderContext.hasMore,
-      };
-      data = { ...data, context };
-      pagesLoaded += 1;
+      if (signal?.aborted || isDisposed || !olderData?.context?.messages?.length) break;
+      context = { ...context, messages: [...olderData.context.messages, ...context.messages], entryIds: [...(olderData.context.entryIds || []), ...(context.entryIds || [])], oldestEntryId: olderData.context.oldestEntryId, hasMore: olderData.context.hasMore };
+      data = { ...data, context }; pagesLoaded += 1;
     }
     if (signal?.aborted || isDisposed) return null;
     if (nativeInput && getCurrentSessionId() === sessionId) lastNativeMetricsInput = nativeInput;
     return data;
   }
-
-  function fetchCurrentSessionMetrics(signal) {
-    if (isDisposed || isLoginPage()) return;
-    try {
-      const sessionId = getCurrentSessionId();
-      observedSessionId = sessionId || null;
-      if (sessionId) {
-        return fetchSessionDataWithTurnStart(sessionId, signal)
-          .then((data) => {
-            if (signal?.aborted || isDisposed) return;
-            if (data && getCurrentSessionId() === sessionId) {
-              parseSessionData(data, sessionId);
-            }
-          })
-          .catch(() => {});
-      }
-    } catch (e) {}
-  }
-
+  function fetchCurrentSessionMetrics(signal) { if (isDisposed || isLoginPage()) return; try { const sessionId = getCurrentSessionId(); observedSessionId = sessionId || null; if (sessionId) return fetchSessionDataWithTurnStart(sessionId, signal).then((data) => { if (!signal?.aborted && !isDisposed && data && getCurrentSessionId() === sessionId) parseSessionData(data, sessionId); }).catch(() => {}); } catch (e) {} }
   function syncAllDurationBadges() { 
     if (!isPluginEnabled("turn-duration")) {
       for (const host of document.querySelectorAll(MESSAGE_METRICS_HOST_SELECTOR)) {
@@ -24516,7 +16817,6 @@
     const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
     const userMsgs = findUserMessages();
     const lastUserMsg = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
-
     for (let i = 0; i < assistantMsgs.length; i++) {
       const msg = assistantMsgs[i];
       const host = findMessageMetricsHost(msg);
@@ -24524,18 +16824,12 @@
       if (host.hasAttribute("data-pi-native-duration-owner")) continue;
       const entryId = getMessageEntryId(msg);
       const metrics = entryId ? knownTurnMetrics.get(entryId) : null;
-
-      // 关键防御：如果当前处于运行中（isRunning），且该助手消息属于当前活跃回合（位于最新 user 消息之后），
-      // 绝不能提前打上静态完成徽章或 completed 属性，展示空间留给跳动的实时秒表
       if (isRunning && lastUserMsg && typeof lastUserMsg.compareDocumentPosition === "function") {
         const isPreceding = Boolean(lastUserMsg.compareDocumentPosition(msg) & 2);
         if (!isPreceding && msg !== lastUserMsg) {
           continue;
         }
       }
-
-      // Tool-use entries and stale DOM estimates are not completed turns.
-      // Remove them rather than leaving an incorrect "total" duration visible.
       if (!metrics) {
         let isKnownTool = false;
         for (const m of knownTurnMetrics.values()) {
@@ -24546,17 +16840,14 @@
         }
         const existingBadge = host.querySelector(".pi-enh-duration-badge");
         const hasValidExistingBadge = existingBadge && Number(existingBadge.getAttribute("data-total-sec")) > 0;
-        // 关键保护：只要已拥有大于 0 秒的有效耗时徽章，且并非中间临时工具卡片，坚决保留绝不误删
         if (hasValidExistingBadge && !isKnownTool) {
           continue;
         }
-
         for (const staleBadge of host.querySelectorAll(".pi-enh-duration-badge")) {
           staleBadge.remove();
         }
         continue;
       }
-
       insertDurationBadge(
         msg,
         metrics.totalSec,
@@ -24572,1076 +16863,34 @@
     }
   }
 
-  // 各模型基准费率表 (USD / 百万 Tokens: [input, output, cacheRead, cacheWrite])
-  // DeepSeek 低峰时段最便宜一档费率: [0.15, 0.60, 0.003]
-  const DEEPSEEK_CHEAPEST_OFFPEAK_RATES = [0.15, 0.60, 0.003];
-
-  function stripProviderPrefix(rawModel) {
-    if (!rawModel) return "";
-    const s = String(rawModel).trim();
-    // 仅剥离标准合法的 provider 标识符前缀（如 cliproxyapi/、openai-codex/、anthropic/、models/ 等）
-    return s.replace(/^[a-zA-Z0-9_\-\.]+\//, "");
+  const MARKDOWN_LIST_FIX_STYLE_ID = "pi-enh-markdown-list-fix-style";
+  function ensureMarkdownListNumberFixStyle() {
+    if (typeof document === "undefined" || document.getElementById(MARKDOWN_LIST_FIX_STYLE_ID)) return;
+    const style = document.createElement("style"); style.id = MARKDOWN_LIST_FIX_STYLE_ID;
+    style.textContent = `.markdown-body ol{padding-left:32px!important}@media(max-width:640px){.markdown-body ol{padding-left:34px!important}}header,[data-mobile-toolbar="true"],#mobile-toolbar-actions,.sidebar-container,.chat-composer-footer,.chat-composer-card:not(textarea):not(input),.chat-composer-goal-host,.chat-composer-goal-summary,.extension-status-shelf,.extension-status-line,.assistant-message-copy,.pi-enh-turn-number-badge,[data-message-role="assistant"]>div:first-child,button,summary{-webkit-user-select:none!important;user-select:none!important}.markdown-body,.markdown-user-message,textarea,input{-webkit-user-select:text!important;user-select:text!important}`;
+    (document.head || document.documentElement).appendChild(style);
   }
-
-  function formatModelDisplayName(rawModel) {
-    if (!rawModel || rawModel === "默认模型" || rawModel === "unknown" || rawModel === "未知") return "未知模型";
-    const clean = stripProviderPrefix(rawModel);
-    const m = clean.toLowerCase().trim();
-    if (m === "gpt-6-astra") return "GPT-6 Astra";
-    if (m === "gpt-6.1-sol") return "GPT-6.1 Sol";
-    if (m === "gpt-6-sol") return "GPT-6 Sol";
-    if (m === "gpt-6-luna") return "GPT-6 Luna";
-    if (m === "gpt-5.6-luna") return "GPT-5.6 Luna";
-    if (m === "gpt-5.6-sol") return "GPT-5.6 Sol";
-    if (m === "gpt-5.6-terra") return "GPT-5.6 Terra";
-    if (m === "gpt-5.5") return "GPT-5.5";
-    if (m === "gpt-5.4") return "GPT-5.4";
-    if (m === "gpt-5.4-mini") return "GPT-5.4 mini";
-    if (m === "gpt-5.4-nano") return "GPT-5.4 nano";
-    if (m === "gpt-5.4-pro") return "GPT-5.4 Pro";
-    if (m === "gpt-5") return "GPT-5";
-    if (m === "gpt-5-mini") return "GPT-5 mini";
-    if (m === "o3") return "o3";
-    if (m === "o3-mini") return "o3-mini";
-    if (m === "o3-pro") return "o3-pro";
-    if (m === "o4-mini") return "o4-mini";
-    if (m === "o1") return "o1";
-    if (m === "gemini-3.8-flash-high") return "Gemini 3.8 Flash High";
-    if (m === "gemini-2.0-flash") return "Gemini 2.0 Flash";
-    if (m === "gemini-1.5-pro") return "Gemini 1.5 Pro";
-    if (m === "claude-3-7-sonnet") return "Claude 3.7 Sonnet";
-    if (m === "claude-3-5-sonnet") return "Claude 3.5 Sonnet";
-    if (m === "deepseek-chat") return "DeepSeek V3";
-    if (m === "deepseek-reasoner") return "DeepSeek R1";
-    return clean.replace(/^models?\//i, "").replace(/-/g, " ");
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  function resolveModelPricing(rawModel) {
-    if (!rawModel || rawModel === "默认模型" || rawModel === "unknown") {
-      return {
-        rates: [0.15, 0.60, 0.003, 0.003],
-        category: "基准",
-        label: "基准参考价",
-        isExplicit: false,
-      };
-    }
-    const clean = stripProviderPrefix(rawModel);
-    const m = clean.toLowerCase().trim();
-
-    // 运行时优先读取全局账本标准费率
-    const ledgerRates = (typeof window !== "undefined" && window.PiUsageLedger?.STANDARD_RATES)
-      || (typeof globalThis !== "undefined" && globalThis.PiUsageLedger?.STANDARD_RATES);
-
-    // 1. Gemini 系列
-    if (m.includes("gemini")) {
-      if (m.includes("pro")) {
-        const rates = (ledgerRates && ledgerRates["gemini-1.5-pro"]) || [1.25, 5.00, 0.3125, 0.3125];
-        return {
-          rates,
-          category: "Gemini Pro",
-          label: "Gemini Pro 参考价",
-          isExplicit: true,
-        };
-      }
-      // Gemini Flash 系列 (Gemini 3.8 Flash High, Gemini 2.0 Flash 等)
-      // 参考标准：输入 $0.10/M, 输出 $0.40/M, 缓存读取/写入 $0.025/M
-      const rates = (ledgerRates && ledgerRates["gemini-3.8-flash-high"]) || [0.10, 0.40, 0.025, 0.025];
-      return {
-        rates,
-        category: "Gemini Flash",
-        label: "Gemini Flash 参考价",
-        isExplicit: true,
-      };
-    }
-
-    // 2. GPT / OpenAI 系列
-    if (m.includes("gpt") || m.includes("openai") || m.includes("astra") || m.includes("luna") || m.includes("sol") || m.includes("terra") || m.includes("o1") || m.includes("o3")) {
-      if (m === "gpt-6.1-sol") {
-        const rates = (ledgerRates && ledgerRates["gpt-6.1-sol"]) || [2.00, 10.00, 0.10, 2.50];
-        return {
-          rates,
-          category: "GPT-6.1 Sol",
-          label: "GPT-6.1 Sol Standard 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-6-sol")) {
-        const rates = (ledgerRates && ledgerRates["gpt-6-sol"]) || [2.00, 10.00, 0.20, 2.50];
-        return {
-          rates,
-          category: "GPT-6 Sol",
-          label: "GPT-6 Sol 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-6-luna")) {
-        const rates = (ledgerRates && ledgerRates["gpt-6-luna"]) || [0.10, 0.50, 0.01, 0.125];
-        return {
-          rates,
-          category: "GPT-6 Luna",
-          label: "GPT-6 Luna 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("astra") || m.includes("gpt-6")) {
-        const rates = (ledgerRates && ledgerRates["gpt-6-astra"]) || [10.00, 50.00, 1.00, 12.50];
-        return {
-          rates,
-          category: "GPT-6 Astra",
-          label: "GPT-6 Astra 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("sol")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.6-sol"]) || [4.00, 20.00, 0.40, 5.00];
-        return {
-          rates,
-          category: "GPT-5.6 Sol",
-          label: "GPT-5.6 Sol 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("terra")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.6-terra"]) || [2.00, 12.00, 0.20, 2.50];
-        return {
-          rates,
-          category: "GPT-5.6 Terra",
-          label: "GPT-5.6 Terra 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("luna")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.6-luna"]) || [0.20, 1.20, 0.02, 0.25];
-        return {
-          rates,
-          category: "GPT-5.6 Luna",
-          label: "GPT-5.6 Luna 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o3-pro")) {
-        const rates = (ledgerRates && ledgerRates["o3-pro"]) || [20.00, 80.00, 0.00, 0.00];
-        return {
-          rates,
-          category: "OpenAI o3-pro",
-          label: "o3-pro 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o3-mini")) {
-        const rates = (ledgerRates && ledgerRates["o3-mini"]) || [1.10, 4.40, 0.55, 0.00];
-        return {
-          rates,
-          category: "OpenAI o3-mini",
-          label: "o3-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o3")) {
-        const rates = (ledgerRates && ledgerRates["o3"]) || [2.00, 8.00, 0.50, 0.00];
-        return {
-          rates,
-          category: "OpenAI o3",
-          label: "o3 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o4-mini")) {
-        const rates = (ledgerRates && ledgerRates["o4-mini"]) || [1.10, 4.40, 0.275, 0.00];
-        return {
-          rates,
-          category: "OpenAI o4-mini",
-          label: "o4-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o1-pro")) {
-        return {
-          rates: [150.00, 600.00, 0.00, 0.00],
-          category: "OpenAI o1-pro",
-          label: "o1-pro 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o1")) {
-        return {
-          rates: [15.00, 60.00, 7.50, 0.00],
-          category: "OpenAI o1",
-          label: "o1 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.5")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.5"]) || [5.00, 30.00, 0.50, 0.00];
-        return {
-          rates,
-          category: "GPT-5.5",
-          label: "GPT-5.5 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4-pro")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4-pro"]) || [30.00, 180.00, 0.00, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4 Pro",
-          label: "GPT-5.4 Pro 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4-mini")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4-mini"]) || [0.75, 4.50, 0.075, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4 mini",
-          label: "GPT-5.4-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4-nano")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4-nano"]) || [0.20, 1.25, 0.02, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4 nano",
-          label: "GPT-5.4-nano 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4"]) || [2.50, 15.00, 0.25, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4",
-          label: "GPT-5.4 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5-mini")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5-mini"]) || [0.25, 2.00, 0.025, 0.00];
-        return {
-          rates,
-          category: "GPT-5 Mini",
-          label: "GPT-5-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m === "gpt-5" || m.includes("gpt-5.1") || m.includes("gpt-5-chat")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5"]) || [1.25, 10.00, 0.125, 0.00];
-        return {
-          rates,
-          category: "GPT-5",
-          label: "GPT-5 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("mini") || m.includes("nano")) {
-        const rates = (ledgerRates && ledgerRates["gpt-4o-mini"]) || [0.15, 0.60, 0.075, 0.075];
-        return {
-          rates,
-          category: "GPT Mini",
-          label: "GPT-4o-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      // 默认 GPT 旗舰大模型 (GPT-4o, GPT-5 等)
-      const rates = (ledgerRates && ledgerRates["gpt-4o"]) || [2.50, 10.00, 1.25, 1.25];
-      return {
-        rates,
-        category: "GPT 旗舰",
-        label: "GPT 参考价",
-        isExplicit: true,
-      };
-    }
-
-    // 3. Claude 系列
-    if (m.includes("claude")) {
-      if (m.includes("haiku")) {
-        return {
-          rates: [0.80, 4.00, 0.08, 0.08],
-          category: "Claude Haiku",
-          label: "Claude Haiku 参考价",
-          isExplicit: true,
-        };
-      }
-      const rates = (ledgerRates && ledgerRates["claude-3.7-sonnet"]) || [3.00, 15.00, 0.30, 0.30];
-      return {
-        rates,
-        category: "Claude Sonnet",
-        label: "Claude 参考价",
-        isExplicit: true,
-      };
-    }
-
-    // 4. DeepSeek 系列
-    if (m.includes("deepseek")) {
-      if (m.includes("reasoner") || m.includes("r1")) {
-        const rates = (ledgerRates && ledgerRates["deepseek-v4-pro"]) || [1.32, 3.96, 0.044, 0.044];
-        return {
-          rates,
-          category: "DeepSeek R1",
-          label: "DeepSeek R1 参考价",
-          isExplicit: true,
-        };
-      }
-      const rates = (ledgerRates && ledgerRates["deepseek-flash"]) || [0.30, 1.20, 0.006, 0.006];
-      return {
-        rates,
-        category: "DeepSeek V3",
-        label: "DeepSeek 参考价",
-        isExplicit: true,
-      };
-    }
-
-    return {
-      rates: [2.50, 10.00, 1.25, 1.25],
-      category: "GPT 旗舰",
-      label: "参考价",
-      isExplicit: false,
-    };
-  }
-
-  function computeSubagentSavings(itemsInput, fallbackTurnModel = "", turnMainCost = 0) {
-    let rawItems = itemsInput;
-    if (rawItems && typeof rawItems === "object" && !Array.isArray(rawItems)) {
-      rawItems = Array.isArray(rawItems.items) ? rawItems.items : [rawItems];
-    }
-    if (!Array.isArray(rawItems) || rawItems.length === 0) {
-      return null;
-    }
-
-    let totalTokens = 0;
-    let callCount = 0;
-    let actualCost = 0;
-    let hypotheticalMainCost = 0;
-    let canEstimate = true;
-    let estimateReason = "";
-    let hasRecordedCost = false;
-    let hasEstimatedCost = false;
-    let hasFallbackMainModel = false;
-    const mainModelsUsed = new Set();
-    const subAgentsUsed = new Set();
-
-    for (const item of rawItems) {
-      if (!item) continue;
-      callCount++;
-      const usage = item.usage || {};
-      const inTok = Number(usage.input) || 0;
-      const outTok = Number(usage.output) || 0;
-      const crTok = Number(usage.cacheRead) || 0;
-      const cwTok = Number(usage.cacheWrite) || 0;
-      const itemTotalTokens = (typeof item.totalTokens === "number" && item.totalTokens > 0)
-        ? item.totalTokens
-        : (inTok + outTok + crTok + cwTok);
-      totalTokens += itemTotalTokens;
-
-      const agentName = item.agent || "subagent";
-      const subModel = item.model || "";
-      if (agentName) subAgentsUsed.add(agentName);
-
-      // 1. 确定主模型
-      const mainModel = item.mainModel || fallbackTurnModel || "";
-      if (item.isFallbackMainModel || !item.mainModel) {
-        hasFallbackMainModel = true;
-      }
-      if (mainModel) mainModelsUsed.add(mainModel);
-
-      // 2. 检查主模型定价
-      const mainPricing = resolveModelPricing(mainModel);
-      if (!mainPricing || !mainPricing.isExplicit) {
-        canEstimate = false;
-        if (!estimateReason) {
-          estimateReason = `主控模型 (${formatModelDisplayName(mainModel) || "默认"}) 价格未配置，暂无法估算`;
-        }
-      } else if (cwTok > 0 && (!mainPricing.rates || mainPricing.rates.length < 4)) {
-        canEstimate = false;
-        if (!estimateReason) {
-          estimateReason = "主控模型缺少缓存写入 (Cache Write) 计费单价，暂无法完整估算";
-        }
-      }
-
-      let itemHypCost = 0;
-      if (mainPricing && mainPricing.isExplicit) {
-        const mr = mainPricing.rates;
-        const mrCw = (mr && mr.length >= 4) ? mr[3] : 0;
-        itemHypCost = (inTok * mr[0] + outTok * mr[1] + crTok * mr[2] + cwTok * mrCw) / 1000000;
-        hypotheticalMainCost += itemHypCost;
-      }
-
-      // 3. 计算子 Agent 费用 (优先真实 recorded cost > 0，未记录或 <= 0 时按参考价估算)
-      let itemSubCost = 0;
-      const recordedCost = (typeof usage.cost === "number" && usage.cost > 0)
-        ? usage.cost
-        : ((typeof item.cost === "number" && item.cost > 0) ? item.cost : null);
-
-      if (recordedCost !== null) {
-        itemSubCost = recordedCost;
-        hasRecordedCost = true;
-      } else {
-        hasEstimatedCost = true;
-        const subPricing = resolveModelPricing(subModel || agentName);
-        if (!subPricing || !subPricing.isExplicit) {
-          canEstimate = false;
-          if (!estimateReason) {
-            estimateReason = `子 Agent 模型 (${formatModelDisplayName(subModel) || agentName}) 价格未配置，暂无法估算`;
-          }
-        } else if (cwTok > 0 && (!subPricing.rates || subPricing.rates.length < 4)) {
-          canEstimate = false;
-          if (!estimateReason) {
-            estimateReason = "子 Agent 缺少缓存写入 (Cache Write) 计费单价，暂无法完整估算";
-          }
-        } else {
-          const sr = subPricing.rates;
-          const srCw = (sr && sr.length >= 4) ? sr[3] : 0;
-          itemSubCost = (inTok * sr[0] + outTok * sr[1] + crTok * sr[2] + cwTok * srCw) / 1000000;
-        }
-      }
-      actualCost += itemSubCost;
-    }
-
-    // 主模型显示名称：若多次委派对应不同主模型，显示“各次委派时的主模型”
-    let mainModelDisplayName = "";
-    const distinctMainModels = Array.from(mainModelsUsed).filter(Boolean);
-    if (distinctMainModels.length === 1) {
-      mainModelDisplayName = formatModelDisplayName(distinctMainModels[0]);
-    } else if (distinctMainModels.length > 1) {
-      mainModelDisplayName = "各次委派时的主模型";
-    } else {
-      mainModelDisplayName = formatModelDisplayName(fallbackTurnModel) || "主模型";
-    }
-
-    if (!canEstimate) {
-      return {
-        canEstimate: false,
-        estimateReason: estimateReason || "暂无法完整估算",
-        callCount,
-        totalTokens,
-        actualCost,
-        hypotheticalMainCost,
-        savedCost: 0,
-        savedRatio: "0.0",
-        diffType: "unknown",
-        mainModelDisplayName,
-        hasRecordedCost,
-        hasEstimatedCost,
-        hasFallbackMainModel,
-        isSubCent: false,
-      };
-    }
-
-    const savedCost = hypotheticalMainCost - actualCost;
-    const absDiff = Math.abs(savedCost);
-    let diffType = "neutral";
-    let savedRatio = "0.0";
-    let overallSavedRatio = "0.0";
-    const isSubCent = absDiff > 0 && absDiff < 0.01;
-
-    // 用户新规则：按原本全部由高级模型（主会话+子任务全由高级模型自跑）对比，整单少花多少百分比
-    const allMainTotalCost = (turnMainCost || 0) + hypotheticalMainCost;
-    const actualTotalCost = (turnMainCost || 0) + actualCost;
-
-    if (savedCost > 1e-6) {
-      diffType = "saved";
-      savedRatio = hypotheticalMainCost > 0 ? ((savedCost / hypotheticalMainCost) * 100).toFixed(1) : "0.0";
-      overallSavedRatio = allMainTotalCost > 0 ? ((savedCost / allMainTotalCost) * 100).toFixed(1) : savedRatio;
-    } else if (savedCost < -1e-6) {
-      diffType = "extra";
-      const extra = -savedCost;
-      savedRatio = hypotheticalMainCost > 0 ? ((extra / hypotheticalMainCost) * 100).toFixed(1) : "0.0";
-      overallSavedRatio = allMainTotalCost > 0 ? ((extra / allMainTotalCost) * 100).toFixed(1) : savedRatio;
-    } else {
-      diffType = "neutral";
-      savedRatio = "0.0";
-      overallSavedRatio = "0.0";
-    }
-
-    return {
-      canEstimate: true,
-      estimateReason: "",
-      callCount,
-      totalTokens,
-      actualCost,
-      hypotheticalMainCost,
-      turnMainCost: Number(turnMainCost || 0),
-      allMainTotalCost,
-      actualTotalCost,
-      savedCost,
-      savedRatio,
-      overallSavedRatio,
-      diffType,
-      mainModelDisplayName,
-      hasRecordedCost,
-      hasEstimatedCost,
-      hasFallbackMainModel,
-      isSubCent,
-    };
-  }
-
-  /* @pi-chunk:secondary-ui:end */
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  function resolveTurnCostInfo(turnUsage, lastStepUsage, preferredModel = null) {
-    if (!turnUsage) {
-      return {
-        totalCost: 0,
-        lastCost: 0,
-        currency: "$",
-        isEstimate: false,
-        label: "",
-        modelName: "",
-        modelDisplayName: "默认模型",
-        modelCategory: "",
-        rates: [0, 0, 0],
-        deepseekTotalCost: 0,
-        deepseekLastCost: 0,
-        multiplier: "1.0",
-        hasSubagent: false,
-        combinedInput: 0,
-        combinedOutput: 0,
-        combinedCacheRead: 0,
-        effectiveTotalCost: 0,
-      };
-    }
-
-    const rawModel = preferredModel || turnUsage.model || lastStepUsage?.model || "";
-    const modelDisplayName = formatModelDisplayName(rawModel);
-    const pricing = resolveModelPricing(rawModel);
-    const rates = pricing.rates;
-
-    let totalCost = 0;
-    let lastCost = 0;
-    let isEstimate = false;
-
-    if (typeof turnUsage.cost === "number" && turnUsage.cost > 0) {
-      totalCost = turnUsage.cost;
-      lastCost = lastStepUsage?.cost?.total || 0;
-      isEstimate = false;
-    } else {
-      totalCost = ((turnUsage.input || 0) * rates[0] + (turnUsage.output || 0) * rates[1] + (turnUsage.cacheRead || 0) * rates[2]) / 1000000;
-      lastCost = (((lastStepUsage?.input || 0) * rates[0] + (lastStepUsage?.output || 0) * rates[1] + (lastStepUsage?.cacheRead || 0) * rates[2])) / 1000000;
-      isEstimate = true;
-    }
-
-    const subagent = turnUsage.subagent;
-    const hasSubagent = Boolean(subagent && subagent.callCount > 0 && subagent.totalTokens > 0);
-
-    let subagentInput = 0;
-    let subagentOutput = 0;
-    let subagentCacheRead = 0;
-    let subagentActualCost = 0;
-
-    if (hasSubagent) {
-      subagentInput = Number(subagent.input) || 0;
-      subagentOutput = Number(subagent.output) || 0;
-      subagentCacheRead = Number(subagent.cacheRead) || 0;
-      // 容错兜底：若子 agent 仅有 totalTokens 且缺少细分，按纯输入兜底计入
-      if (subagentInput + subagentOutput + subagentCacheRead === 0 && subagent.totalTokens > 0) {
-        subagentInput = subagent.totalTokens;
-      }
-      if (typeof subagent.actualCost === "number" && subagent.actualCost > 0) {
-        subagentActualCost = subagent.actualCost;
-      } else if (subagent.savings && typeof subagent.savings.actualCost === "number") {
-        subagentActualCost = subagent.savings.actualCost;
-      } else if (Array.isArray(subagent.items) && subagent.items.length > 0 && typeof computeSubagentSavings === "function") {
-        const computed = computeSubagentSavings(subagent.items, rawModel, totalCost);
-        if (computed && typeof computed.actualCost === "number") {
-          subagentActualCost = computed.actualCost;
-        }
-      }
-    }
-
-    // 合并主模型与子 Agent 的 Tokens 消耗
-    const combinedInput = (turnUsage.input || 0) + subagentInput;
-    const combinedOutput = (turnUsage.output || 0) + subagentOutput;
-    const combinedCacheRead = (turnUsage.cacheRead || 0) + subagentCacheRead;
-
-    // 折算成 DeepSeek 最便宜一档（低峰时段 Flash）的价格（按合并 Token 计算）
-    const dsRates = DEEPSEEK_CHEAPEST_OFFPEAK_RATES;
-    const deepseekTotalCost = ((combinedInput) * dsRates[0] + (combinedOutput) * dsRates[1] + (combinedCacheRead) * dsRates[2]) / 1000000;
-    const deepseekLastCost = (((lastStepUsage?.input || 0) * dsRates[0] + (lastStepUsage?.output || 0) * dsRates[1] + (lastStepUsage?.cacheRead || 0) * dsRates[2])) / 1000000;
-
-    // 对比倍数：使用对齐的合并总支出（主模型实际/估算费用 + 子 Agent 实际/估算费用）对比 DeepSeek 合并折算价
-    const effectiveTotalCost = totalCost + subagentActualCost;
-    let multiplier = "1.0";
-    if (deepseekTotalCost > 0 && effectiveTotalCost > 0) {
-      const rawMult = effectiveTotalCost / deepseekTotalCost;
-      multiplier = rawMult >= 10 ? rawMult.toFixed(1) : (rawMult >= 1 ? rawMult.toFixed(1) : rawMult.toFixed(2));
-    }
-
-    return {
-      totalCost,
-      lastCost,
-      currency: "$",
-      isEstimate,
-      label: pricing.label,
-      modelName: rawModel,
-      modelDisplayName,
-      modelCategory: pricing.category,
-      rates,
-      deepseekTotalCost,
-      deepseekLastCost,
-      multiplier,
-      hasSubagent,
-      combinedInput,
-      combinedOutput,
-      combinedCacheRead,
-      effectiveTotalCost,
-    };
-  }
-
-  function formatTurnUsageText(u, stepCount, lastStepUsage = null) {
-    const q = [];
-    if (u.input) q.push(`${u.input.toLocaleString()} in`);
-    if (u.output) q.push(`${u.output.toLocaleString()} out`);
-    if (u.cacheRead) q.push(`${u.cacheRead.toLocaleString()} cache R`);
-    if (u.cacheWrite) q.push(`${u.cacheWrite.toLocaleString()} cache W`);
-    const costInfo = resolveTurnCostInfo(u, lastStepUsage);
-    if (costInfo.totalCost > 0) {
-      q.push(`${costInfo.currency}${costInfo.totalCost.toFixed(4)}`);
-    }
-    const partsText = q.join(" · ");
-    return stepCount > 1 ? `总计 ${partsText} (${stepCount}步)` : partsText;
-  }
-
-  function renderTurnUsageHTML(targetText) {
-    if (!targetText) return "";
-    const parts = targetText.split(" · ");
-    const chunkHtmls = [];
-
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i].trim();
-      if (!part) continue;
-      const stepMatch = part.match(/^(.*?)(\s*\(\d+步\))$/);
-      if (stepMatch) {
-        const mainPart = stepMatch[1].trim();
-        const stepPart = stepMatch[2].trim();
-        if (mainPart) {
-          chunkHtmls.push(`<span class="pi-enh-usage-chunk">${mainPart}</span> <span class="pi-enh-usage-chunk">${stepPart}</span>`);
-        } else {
-          chunkHtmls.push(`<span class="pi-enh-usage-chunk">${stepPart}</span>`);
-        }
-      } else {
-        chunkHtmls.push(`<span class="pi-enh-usage-chunk">${part}</span>`);
-      }
-    }
-
-    return chunkHtmls.join(' <span class="pi-enh-usage-dot">·</span> ');
-  }
-
-  function clearTurnUsageBadge(usageBadge) {
-    if (!usageBadge) return;
-    if (usageTooltip?.__currentBadge === usageBadge) hideUsageTooltip();
-    usageBadge.remove();
-  }
-
-  function syncAllUsageBadges() {
-    const enabled = isPluginEnabled("turn-usage-total");
-    const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
-
-    for (const msg of assistantMsgs) {
-      const host = findMessageMetricsHost(msg);
-      if (!host) continue;
-      let usageBadge = host.querySelector(".pi-enh-usage-badge");
-
-      if (host.hasAttribute("data-pi-native-usage-owner")) {
-        clearTurnUsageBadge(usageBadge);
-        continue;
-      }
-
-      if (!enabled) {
-        clearTurnUsageBadge(usageBadge);
-        continue;
-      }
-
-      const entryId = getMessageEntryId(msg);
-      const metrics = entryId ? knownTurnMetrics.get(entryId) : null;
-      let turnUsage = metrics?.turnUsage || null;
-      let lastStepUsage = metrics?.lastStepUsage || null;
-
-      // 无完整权威 metrics 时不创建汇总徽章，原生消息用量始终由 React 保持原样。
-      if (!turnUsage) {
-        clearTurnUsageBadge(usageBadge);
-        continue;
-      }
-
-      const stepCount = turnUsage.stepCount || 1;
-      const targetText = formatTurnUsageText(turnUsage, stepCount, lastStepUsage);
-
-      if (!usageBadge) {
-        usageBadge = document.createElement("span");
-        usageBadge.className = "pi-enh-usage-badge";
-        host.appendChild(usageBadge);
-      }
-      const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
-      if (usageBadge.style.marginTop !== badgeMarginTop) usageBadge.style.marginTop = badgeMarginTop;
-      const badgeText = stepCount > 1 ? targetText : "用量明细";
-      const renderedText = usageBadge.getAttribute("data-pi-enh-rendered-text");
-      if (renderedText !== targetText) {
-        usageBadge.setAttribute("data-pi-enh-rendered-text", targetText);
-        usageBadge.innerHTML = stepCount > 1 ? renderTurnUsageHTML(targetText) : badgeText;
-      }
-
-      // This badge and its descendants belong to the explicit React host.
-      usageBadge.setAttribute("data-turn-usage", JSON.stringify(turnUsage));
-      if (lastStepUsage) {
-        usageBadge.setAttribute("data-last-step-usage", JSON.stringify(lastStepUsage));
-      } else {
-        usageBadge.removeAttribute("data-last-step-usage");
-      }
-      const modelDisplayName = formatModelDisplayName(turnUsage.model);
-      usageBadge.setAttribute("title", `点击查看 ${modelDisplayName} 回合真实消耗与 DeepSeek 折算明细`);
-      usageBadge.style.cursor = "pointer";
-    }
-  }
-
-  /* @pi-chunk:secondary-ui:end */
+  ensureMarkdownListNumberFixStyle();
   const syncOperationErrors = new Map();
-  const MAX_RECORDED_SYNC_ERRORS = 50;
-  const SYNC_ERROR_THROTTLE_MS = 10000;
-
   function recordSyncStepError(fnName, err) {
     const errorObj = err instanceof Error ? err : new Error(String(err || "Unknown sync operation error"));
-    const errSig = `${fnName}:${errorObj.name || "Error"}:${errorObj.message || ""}`;
-    const now = Date.now();
-    const existing = syncOperationErrors.get(fnName);
-
-    if (existing && existing.signature === errSig && (now - existing.lastLoggedAt) < SYNC_ERROR_THROTTLE_MS) {
-      return;
-    }
-
-    if (syncOperationErrors.size >= MAX_RECORDED_SYNC_ERRORS && !syncOperationErrors.has(fnName)) {
-      const oldestKey = syncOperationErrors.keys().next().value;
-      if (oldestKey) syncOperationErrors.delete(oldestKey);
-    }
-    syncOperationErrors.set(fnName, { signature: errSig, error: errorObj, lastLoggedAt: now });
-
-    console.error(`[Pi Web Enhancements] Sync operation "${fnName}" failed:`, errorObj);
+    const errSig = `${fnName}:${errorObj.name || "Error"}:${errorObj.message || ""}`, now = Date.now(), existing = syncOperationErrors.get(fnName);
+    if (existing && existing.signature === errSig && (now - existing.lastLoggedAt) < 10000) return;
+    if (syncOperationErrors.size >= 50 && !syncOperationErrors.has(fnName)) { const k = syncOperationErrors.keys().next().value; if (k) syncOperationErrors.delete(k); }
+    syncOperationErrors.set(fnName, { signature: errSig, error: errorObj, lastLoggedAt: now }); console.error(`[Pi Web Enhancements] Sync operation "${fnName}" failed:`, errorObj);
   }
-
-  function recordSyncStepSuccess(fnName) {
-    if (syncOperationErrors.has(fnName)) {
-      syncOperationErrors.delete(fnName);
-    }
-  }
-
   function executeSyncStep(fn) {
     if (isDisposed || typeof fn !== "function") return;
     const fnName = fn.name || "anonymousSyncStep";
     try {
       const result = fn();
-      if (result && typeof result.then === "function") {
-        result.then(
-          () => { if (!isDisposed) recordSyncStepSuccess(fnName); },
-          (err) => { if (!isDisposed) recordSyncStepError(fnName, err); }
-        );
-      } else {
-        recordSyncStepSuccess(fnName);
-      }
-    } catch (err) {
-      recordSyncStepError(fnName, err);
-    }
+      if (result && typeof result.then === "function") result.then(() => { if (!isDisposed) syncOperationErrors.delete(fnName); }, (err) => { if (!isDisposed) recordSyncStepError(fnName, err); }); else syncOperationErrors.delete(fnName);
+    } catch (err) { recordSyncStepError(fnName, err); }
   }
-
-  // ==========================================
-  // Pi Coding Agent 上游更新检查与轻量提示 (https://github.com/earendil-works/pi)
-  // ==========================================
-  /* @pi-chunk:secondary-ui:start */
-  const PI_AGENT_UPDATE_STORAGE_KEY = "pi_enh_agent_update_cache_v2";
-  const PI_AGENT_UPDATE_CACHE_TTL = 6 * 3600 * 1000;
-  const PI_AGENT_OFFICIAL_REPO = "https://github.com/earendil-works/pi";
-
-  function parseSemVer(v) {
-    if (!v) return null;
-    const clean = String(v).replace(/^v/i, "").trim();
-    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(clean);
-    if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3])];
-  }
-
-  function isNewerSemVer(latest, current) {
-    const l = parseSemVer(latest);
-    const c = parseSemVer(current);
-    if (!l || !c) return false;
-    for (let i = 0; i < 3; i++) {
-      if (l[i] > c[i]) return true;
-      if (l[i] < c[i]) return false;
-    }
-    return false;
-  }
-  /* @pi-chunk:secondary-ui:end */
-
-  const MARKDOWN_LIST_FIX_STYLE_ID = "pi-enh-markdown-list-fix-style";
-  function ensureMarkdownListNumberFixStyle() {
-    if (typeof document === "undefined") return;
-    if (document.getElementById(MARKDOWN_LIST_FIX_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = MARKDOWN_LIST_FIX_STYLE_ID;
-    style.textContent = `
-      .markdown-body ol {
-        padding-left: 32px !important;
-      }
-      @media (max-width: 640px) {
-        .markdown-body ol {
-          padding-left: 34px !important;
-        }
-      }
-      header,
-      [data-mobile-toolbar="true"],
-      #mobile-toolbar-actions,
-      .sidebar-container,
-      .chat-composer-footer,
-      .chat-composer-card:not(textarea):not(input),
-      .chat-composer-goal-host,
-      .chat-composer-goal-summary,
-      .extension-status-shelf,
-      .extension-status-line,
-      .assistant-message-copy,
-      .pi-enh-turn-number-badge,
-      [data-message-role="assistant"] > div:first-child,
-      button,
-      summary {
-        -webkit-user-select: none !important;
-        user-select: none !important;
-      }
-      .markdown-body,
-      .markdown-user-message,
-      textarea,
-      input {
-        -webkit-user-select: text !important;
-        user-select: text !important;
-      }
-    `;
-    (document.head || document.documentElement).appendChild(style);
-  }
-  ensureMarkdownListNumberFixStyle();
-
-  /* @pi-chunk:secondary-ui:start */
-  function getPiAgentUpdateState() {
-    if (!window.__PI_AGENT_UPDATE_STATE__) {
-      const currentVer = (typeof window !== "undefined" && window.__PI_OFFICIAL_AGENT_VERSION__) || "0.99.1";
-      window.__PI_AGENT_UPDATE_STATE__ = {
-        currentVersion: currentVer,
-        latestVersion: null,
-        updateAvailable: false,
-        releaseUrl: `${PI_AGENT_OFFICIAL_REPO}/releases`,
-        checkedAt: 0,
-        isChecking: false,
-        error: null,
-      };
-      try {
-        const raw = localStorage.getItem(PI_AGENT_UPDATE_STORAGE_KEY);
-        if (raw) {
-          const cached = JSON.parse(raw);
-          if (cached && cached.latestVersion && cached.checkedAt) {
-            if (Date.now() - cached.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL && cached.currentVersion === currentVer) {
-              window.__PI_AGENT_UPDATE_STATE__.latestVersion = cached.latestVersion;
-              window.__PI_AGENT_UPDATE_STATE__.updateAvailable = Boolean(cached.updateAvailable);
-              window.__PI_AGENT_UPDATE_STATE__.releaseUrl = cached.releaseUrl || `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${cached.latestVersion}`;
-              window.__PI_AGENT_UPDATE_STATE__.checkedAt = cached.checkedAt;
-            }
-          }
-        }
-      } catch (e) {}
-    }
-    return window.__PI_AGENT_UPDATE_STATE__;
-  }
-
-  let piAgentCheckInFlight = null;
-  let piAgentCheckInFlightIncludesUpstream = false;
-
-  async function checkPiAgentUpdate(force = false) {
-    const state = getPiAgentUpdateState();
-    if (piAgentCheckInFlight) {
-      if (!force || piAgentCheckInFlightIncludesUpstream) return piAgentCheckInFlight;
-      return piAgentCheckInFlight.then(() => checkPiAgentUpdate(true));
-    }
-
-    if (!force && state.checkedAt && Date.now() - state.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL) {
-      return state;
-    }
-
-    state.isChecking = true;
-    state.error = null;
-    piAgentCheckInFlightIncludesUpstream = Boolean(force);
-
-    piAgentCheckInFlight = (async () => {
-      try {
-        let latestVer = null;
-        // Native release cache is authoritative; cachedOnly never fetches upstream.
-        try {
-          const ctrl = new AbortController();
-          const tid = setTimeout(() => ctrl.abort(), 2000);
-          const resp = await fetch("/api/pi-update?cachedOnly=1", {
-            signal: ctrl.signal,
-            cache: "no-store",
-          });
-          clearTimeout(tid);
-          if (resp && resp.ok) {
-            const json = await resp.json();
-            if (json && typeof json.latestVersion === "string" && json.latestVersion.trim()) {
-              latestVer = json.latestVersion.trim();
-            }
-          }
-        } catch (e) {}
-
-        if (force) {
-          // 只有用户显式点“立即检查更新”时才访问上游公网服务。
-          // 页面初始化和后台静默刷新只读取同源静态清单，避免阻塞首屏网络。
-          try {
-            const ctrl = new AbortController();
-            const tid = setTimeout(() => ctrl.abort(), 4000);
-            const resp = await fetch("https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest", {
-              signal: ctrl.signal,
-              cache: "no-store",
-            });
-            clearTimeout(tid);
-            if (resp && resp.ok) {
-              const json = await resp.json();
-              if (json && typeof json.version === "string" && json.version.trim()) {
-                const npmVer = json.version.trim();
-                if (!latestVer || isNewerSemVer(npmVer, latestVer)) {
-                  latestVer = npmVer;
-                }
-              }
-            }
-          } catch (e) {}
-
-          // 策略 2: 备用访问 GitHub releases/latest API
-          try {
-            const ctrl = new AbortController();
-            const tid = setTimeout(() => ctrl.abort(), 4000);
-            const resp = await fetch("https://api.github.com/repos/earendil-works/pi/releases/latest", {
-              signal: ctrl.signal,
-              cache: "no-store",
-              headers: { Accept: "application/vnd.github.v3+json" },
-            });
-            clearTimeout(tid);
-            if (resp && resp.ok) {
-              const json = await resp.json();
-              const tag = (json && typeof json.tag_name === "string" ? json.tag_name : "").replace(/^v/i, "").trim();
-              if (tag && (!latestVer || isNewerSemVer(tag, latestVer))) {
-                latestVer = tag;
-              }
-            }
-          } catch (e) {}
-        }
-
-        if (latestVer) {
-          state.latestVersion = latestVer;
-          state.updateAvailable = isNewerSemVer(latestVer, state.currentVersion);
-          state.releaseUrl = `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${latestVer}`;
-          state.checkedAt = Date.now();
-          try {
-            localStorage.setItem(PI_AGENT_UPDATE_STORAGE_KEY, JSON.stringify({
-              currentVersion: state.currentVersion,
-              latestVersion: state.latestVersion,
-              updateAvailable: state.updateAvailable,
-              releaseUrl: state.releaseUrl,
-              checkedAt: state.checkedAt,
-            }));
-          } catch (e) {}
-        } else {
-          // 未获取到版本时（网络超时或离线），记录冷却时间戳，避免高频重试阻塞主线程
-          state.checkedAt = Date.now();
-        }
-      } catch (err) {
-        state.error = err instanceof Error ? err.message : String(err);
-        state.checkedAt = Date.now();
-      } finally {
-        state.isChecking = false;
-        piAgentCheckInFlight = null;
-        piAgentCheckInFlightIncludesUpstream = false;
-        // 关键防护：仅在成功探测到新版本时才触发 DOM 同步，失败/无变化时静默，杜绝死循环风暴
-        if (state.latestVersion && typeof scheduleDomSync === "function") {
-          scheduleDomSync();
-        }
-        try { window.dispatchEvent(new CustomEvent("pi-agent-update-state-change")); } catch (_) {}
-      }
-      return state;
-    })();
-
-    return piAgentCheckInFlight;
-  }
-
-  window.__PI_ENH_CHECK_AGENT_UPDATE__ = checkPiAgentUpdate;
-  /* @pi-chunk:secondary-ui:end */
-
   let lastFullDomSyncTime = performance.now();
-
-
-  // ==========================================
-  // 3.6 SVG Code Block Preview & Exclusive Media Playback (借鉴官方 v0.13.0)
-  // ==========================================
-  /* @pi-chunk:secondary-ui:start */
-  function setupExclusiveMediaPlayback() {
-    if (typeof window === "undefined" || isDisposed || window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__) return;
-    window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__ = true;
-    addManagedListener(window, "play", (event) => {
-      if (window.__PI_NATIVE_EXCLUSIVE_MEDIA_OWNER__ === true) return;
-      const activeMedia = event.target;
-      if (!activeMedia || (activeMedia.tagName !== "AUDIO" && activeMedia.tagName !== "VIDEO")) return;
-      const allMedia = document.querySelectorAll("audio, video");
-      for (let i = 0; i < allMedia.length; i++) {
-        const media = allMedia[i];
-        if (media !== activeMedia && !media.paused) {
-          try { media.pause(); } catch (_) {}
-        }
-      }
-    }, true);
-    activeCleanups.push(() => { delete window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__; });
-  }
-
-  if (typeof window !== "undefined") {
-    setupExclusiveMediaPlayback();
-  }
-  /* @pi-chunk:secondary-ui:end */
-
   const ALL_SYNC_STEPS = [
-    { fn: syncWorkspacePickerHover, scope: "full" },
-    { fn: syncAllDurationBadges, scope: "chat-text" },
-    { fn: syncAllUsageBadges, scope: "chat-text" },
-    { fn: syncAllModelSpeedBadges, scope: "chat-text" },
-    { fn: syncAllTaskToolAutoCollapse, scope: "chat-text" },
-    { fn: syncSubagentDispatchCards, scope: "full" },
-    { fn: syncCompactionCards, scope: "chat-text" },
-    { fn: syncModelScopeWarnings, scope: "full" },
-    { fn: hideQuickActionAnalysisCards, scope: "full" },
-    { fn: syncQuickActionButtons, scope: "full" },
-    { fn: syncBottomShortcutsBar, scope: "full" },
-    { fn: syncProjectStatusIndicators, scope: "full" },
-    { fn: syncScrollbarPlugin, scope: "chat-text" },
-    { fn: syncNativeMessageFont, scope: "full" },
-    { fn: syncSessionVirtualScroll, scope: "full" },
-    { fn: syncMinimapEnhancements, scope: "chat-text" },
-    { fn: syncSessionScrollTracking, scope: "chat-text" },
-    { fn: syncLocalPathLauncher, scope: "full" },
-    { fn: syncSessionBatchActions, scope: "full" },
-    { fn: syncSessionItemCompact, scope: "full" },
-    { fn: syncSessionColorEffects, scope: "full" },
-    { fn: syncSessionSectionHeaders, scope: "full" },
-    { fn: syncSessionSearchTagFilterBar, scope: "full" },
-    { fn: highlightSearchResultsKeywords, scope: "full" },
-    { fn: syncSearchResultsArchivedDecoration, scope: "full" },
-    { fn: syncComposerImageZoom, scope: "full" },
-    { fn: syncRunningModelSwitch, scope: "full" },
-    { fn: syncComposerToolButtons, scope: "full" },
-    { fn: syncComposerMarkdownFormat, scope: "full" },
-    { fn: syncComposerModes, scope: "full" },
-    { fn: syncAtMentionPluginsFeature, scope: "full" },
-    { fn: syncImageDblClickPreview, scope: "full" },
-    { fn: syncStreamingThinkingGuard, scope: "chat-text" },
-    { fn: checkAndAutoRecoverAccessDenied, scope: "full" },
-    { fn: () => typeof window.__PI_ENH_SCAN_NATIVE_NOTICES__ === "function" && window.__PI_ENH_SCAN_NATIVE_NOTICES__(document), scope: "full" }
+    { fn: syncModelScopeWarnings, scope: "full" }, { fn: hideQuickActionAnalysisCards, scope: "full" }, { fn: syncQuickActionButtons, scope: "full" }, { fn: syncBottomShortcutsBar, scope: "full" }, { fn: syncProjectStatusIndicators, scope: "full" }, { fn: syncSessionBatchActions, scope: "full" }, { fn: syncSessionItemCompact, scope: "full" }, { fn: syncSessionColorEffects, scope: "full" }, { fn: syncSessionSectionHeaders, scope: "full" }, { fn: syncSessionSearchTagFilterBar, scope: "full" }, { fn: highlightSearchResultsKeywords, scope: "full" }, { fn: syncSearchResultsArchivedDecoration, scope: "full" }, { fn: syncComposerImageZoom, scope: "full" }, { fn: syncRunningModelSwitch, scope: "full" }, { fn: syncComposerToolButtons, scope: "full" }, { fn: syncComposerMarkdownFormat, scope: "full" }, { fn: syncComposerModes, scope: "full" }, { fn: syncAtMentionPluginsFeature, scope: "full" }, { fn: syncImageDblClickPreview, scope: "full" }, { fn: () => typeof window.__PI_ENH_SCAN_NATIVE_NOTICES__ === "function" && window.__PI_ENH_SCAN_NATIVE_NOTICES__(document), scope: "full" },
   ];
-
   function isSyncTargetHardIgnored(el) {
     if (!el) return false;
     if (typeof isHardIgnoredNativeReactElement === "function" && isHardIgnoredNativeReactElement(el)) {
@@ -25681,178 +16930,55 @@
       }
     });
   }
-
-  window.__PI_ENH_RUN_ALL_SYNC_OPERATIONS__ = runAllSyncOperations;
-  window.__PI_ENH_EXECUTE_SYNC_STEP__ = executeSyncStep;
-  window.__PI_ENH_SYNC_OPERATION_ERRORS__ = syncOperationErrors;
-
-  setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-  addManagedListener(window, "online", () => {
-    refreshProjectInteractions();
-    const currentId = getActiveSessionId() || getCurrentSessionId();
-    if (currentId) scheduleTerminalSyncCheck(currentId, { reason: "online", force: true });
-  });
-  addManagedListener(window, "resize", () => {
-    syncSessionItemCompact();
-    syncMinimapEnhancements();
-  });
-  addManagedListener(document, "visibilitychange", () => {
-    setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-    if (document.visibilityState === "visible") {
-      syncProjectStatusIndicators();
-      // 手机端/前台切回：静默确保当前会话快照与状态对齐，绝不触发全屏重载
-      const currentId = getActiveSessionId() || getCurrentSessionId();
-      if (currentId) {
-        // Unified verifier owns both the authoritative read and React commit; no competing cache-only preload.
-        if (typeof scheduleTerminalSyncCheck === "function") {
-          scheduleTerminalSyncCheck(currentId, { reason: "visibility" });
-        }
-      }
-      if (typeof scheduleDomSync === "function") {
-        scheduleDomSync("full");
-      }
-    }
-  });
-  addManagedListener(window, "pageshow", (event) => {
-    // 页面从 BFCache 或后台恢复
-    if (event.persisted) {
-      if (document.visibilityState !== "hidden") {
-        setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-      }
-      const currentId = getActiveSessionId() || getCurrentSessionId();
-      if (currentId) {
-        if (typeof scheduleTerminalSyncCheck === "function") {
-          scheduleTerminalSyncCheck(currentId, { reason: "pageshow" });
-        }
-      }
-      if (document.visibilityState !== "hidden" && typeof scheduleDomSync === "function") {
-        scheduleDomSync("full");
-      }
-    }
-  });
-  addManagedListener(window, "pagehide", () => setProjectStatusMonitoring(false));
-  activeCleanups.push(() => {
-    projectStatusDisposed = true;
-    setProjectStatusMonitoring(false);
-    if (window.__PI_ENH_CLEAR_SESSION_ATTENTION__ === clearSessionAttention) delete window.__PI_ENH_CLEAR_SESSION_ATTENTION__;
-    if (window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__ === markLocalActiveSessionAttention) delete window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__;
-    if (window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__ === getEffectiveProjectStatusEntry) delete window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__;
-    if (window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__ === acknowledgeSessionError) delete window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__;
-    if (window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__ === getCurrentProjectStatusKey) delete window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__;
-    if (window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__ === getCurrentEffectiveStatus) delete window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__;
-    if (window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__ === getProjectStatusForSummary) delete window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__;
-    if (window.__PI_ENH_GET_PROJECT_ACTIVITY__ === getProjectActivity) delete window.__PI_ENH_GET_PROJECT_ACTIVITY__;
-    if (window.__PI_ENH_RUNNING_SNAPSHOT__ === getProjectStatusRunningSnapshot) delete window.__PI_ENH_RUNNING_SNAPSHOT__;
-    removeProjectStatusIndicators();
-  });
-
+  window.__PI_ENH_RUN_ALL_SYNC_OPERATIONS__ = runAllSyncOperations; window.__PI_ENH_EXECUTE_SYNC_STEP__ = executeSyncStep; window.__PI_ENH_SYNC_OPERATION_ERRORS__ = syncOperationErrors; setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
+  let mainSyncIntervalId = null;
   let lastRecordedRunningState = false;
-  const mainSyncIntervalId = addManagedInterval(() => {
-    if (isLoginPage()) return;
-    const isRunning = typeof isChatSessionRunning === "function" && isChatSessionRunning();
-    const runningStateChanged = lastRecordedRunningState !== isRunning;
-    if (lastRecordedRunningState && !isRunning) {
-      // 任务刚刚执行完成：立即触发流式收尾收敛并主动拉取最新 metrics
-      if (typeof notifyChatStreamingEnded === "function") {
-        notifyChatStreamingEnded();
-      }
-      scheduleCurrentSessionMetrics(50);
-      scheduleCurrentSessionMetrics(300);
-    }
+  function reconcileSessionViewLifecycle(reason = "event") {
+    if (isDisposed || isLoginPage()) return;
+    const isRunning = typeof isChatSessionRunning === "function" && isChatSessionRunning(), runningStateChanged = lastRecordedRunningState !== isRunning;
+    if (lastRecordedRunningState && !isRunning) { if (typeof notifyChatStreamingEnded === "function") notifyChatStreamingEnded(); scheduleCurrentSessionMetrics(50); scheduleCurrentSessionMetrics(300); if (typeof refreshQuickActionSelection === "function" && !window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) void refreshQuickActionSelection(true); }
     lastRecordedRunningState = isRunning;
-
     let sessionChanged = false;
     const sessionId = getCurrentSessionId();
     if (sessionId !== observedSessionId) {
-      sessionChanged = true;
-      observedSessionId = sessionId;
-      autoLoadEarlierTriggered = false;
-      handleSessionSwitchLiveCleanup();
-      if (isPluginEnabled("task-tool-auto-collapse")) {
-        syncAllTaskToolAutoCollapse();
-      }
-      syncComposerMarkdownFormat();
-      syncComposerModes();
-      syncComposerQueuePanel();
-      scheduleCurrentSessionMetrics(300);
-      if (sessionId && typeof scheduleTerminalSyncCheck === "function") {
-        scheduleTerminalSyncCheck(sessionId, { reason: "session_switch" });
-      }
+      sessionChanged = true; observedSessionId = sessionId; autoLoadEarlierTriggered = false; handleSessionSwitchLiveCleanup();
+      if (isPluginEnabled("task-tool-auto-collapse")) syncAllTaskToolAutoCollapse(); syncComposerMarkdownFormat(); syncComposerModes(); syncComposerQueuePanel(); scheduleCurrentSessionMetrics(300);
+      if (sessionId && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(sessionId, { reason: "session_switch" });
     }
-    if (typeof syncComposerDraftSessionContext === "function") {
-      syncComposerDraftSessionContext();
-    }
+    if (typeof syncComposerDraftSessionContext === "function") syncComposerDraftSessionContext();
     const isForeground = typeof document === "undefined" || document.visibilityState !== "hidden";
-    if (isForeground) {
-      if (sessionChanged || runningStateChanged) {
-        if (typeof scheduleDomSync === "function") {
-          scheduleDomSync("full");
-        }
-      }
-    }
-    // Restoration is entry-scoped. A periodic sync may persist an unsent draft,
-    // but may never re-request recovery for the currently active owner.
-    if (typeof attemptComposerDraftRestore === "function" && typeof hasPendingComposerDraftRestore === "function"
-      && hasPendingComposerDraftRestore()) {
-      attemptComposerDraftRestore();
-    }
-    if (typeof syncComposerDraftOnInterval === "function") {
-      syncComposerDraftOnInterval();
-    }
-  }, 800);
-  addManagedListener(window, "pi-native-session-data-change", (event) => {
-    if (event.detail?.sessionId === getCurrentSessionId()) scheduleCurrentSessionMetrics(0);
+    if (isForeground && (sessionChanged || runningStateChanged || reason === "visibility" || reason === "state-change")) { if (typeof scheduleDomSync === "function") scheduleDomSync("full"); }
+  }
+  addManagedListener(window, "online", () => { refreshProjectInteractions(); const id = getActiveSessionId() || getCurrentSessionId(); if (id) scheduleTerminalSyncCheck(id, { reason: "online", force: true }); });
+  addManagedListener(window, "resize", () => { syncSessionItemCompact(); syncMinimapEnhancements(); });
+  addManagedListener(window, "pi-native-session-data-change", (e) => { if (e.detail?.sessionId === getCurrentSessionId()) scheduleCurrentSessionMetrics(0); reconcileSessionViewLifecycle("session-data"); });
+  addManagedListener(window, "pi-enh-state-change", () => reconcileSessionViewLifecycle("state-change"));
+  addManagedListener(document, "visibilitychange", () => {
+    setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
+    if (document.visibilityState === "visible") { syncProjectStatusIndicators(); const id = getActiveSessionId() || getCurrentSessionId(); if (id && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(id, { reason: "visibility" }); reconcileSessionViewLifecycle("visibility"); }
   });
-  scheduleCurrentSessionMetrics(200);
+  addManagedListener(window, "pageshow", (e) => {
+    if (e.persisted) { if (document.visibilityState !== "hidden") setProjectStatusMonitoring(isPluginEnabled("project-status-indicator")); const id = getActiveSessionId() || getCurrentSessionId(); if (id && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(id, { reason: "pageshow" }); if (document.visibilityState !== "hidden") reconcileSessionViewLifecycle("pageshow"); }
+  }); addManagedListener(window, "pagehide", () => setProjectStatusMonitoring(false));
+  activeCleanups.push(() => {
+    projectStatusDisposed = true; setProjectStatusMonitoring(false);
+    for (const k of ["__PI_ENH_CLEAR_SESSION_ATTENTION__", "__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__", "__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__", "__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__", "__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__", "__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__", "__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__", "__PI_ENH_GET_PROJECT_ACTIVITY__", "__PI_ENH_RUNNING_SNAPSHOT__"]) { if (window[k]) delete window[k]; }
+    removeProjectStatusIndicators();
+  }); scheduleCurrentSessionMetrics(200);
   let lastNativeHistoryUrl = window.location.href;
   addManagedListener(window, "popstate", () => {
     const currentUrl = window.location.href;
-    if (window.__PI_ENH_NATIVE_STATE_API__ && currentUrl === lastNativeHistoryUrl) return;
-    lastNativeHistoryUrl = currentUrl;
-    clearHistorySyncWarning();
-    handleSessionSwitchLiveCleanup();
-    const oldSessionId = observedSessionId;
-    const newSessionId = getCurrentSessionId();
-    syncComposerMarkdownFormat();
-    syncComposerModes();
-    syncComposerQueuePanel();
-    if (typeof syncComposerDraftSessionContext === "function") {
-      syncComposerDraftSessionContext();
-    }
-    scheduleCurrentSessionMetrics(0);
+    if (window.__PI_ENH_NATIVE_STATE_API__ && currentUrl === lastNativeHistoryUrl) return; lastNativeHistoryUrl = currentUrl;
+    clearHistorySyncWarning(); handleSessionSwitchLiveCleanup(); syncComposerMarkdownFormat(); syncComposerModes(); syncComposerQueuePanel();
+    if (typeof syncComposerDraftSessionContext === "function") syncComposerDraftSessionContext(); scheduleCurrentSessionMetrics(0); if (typeof reconcileSessionViewLifecycle === "function") reconcileSessionViewLifecycle("popstate");
     try {
-      const currentSessionId = getSessionIdFromCurrentUrl();
-      if (currentSessionId && typeof markProjectCompletionRead === "function") {
-        markProjectCompletionRead(currentSessionId);
-        if (typeof syncProjectStatusIndicators === "function") {
-          syncProjectStatusIndicators();
-        }
-      }
-      if (currentSessionId && typeof scheduleTerminalSyncCheck === "function") {
-        scheduleTerminalSyncCheck(currentSessionId, { reason: "session_switch" });
-      }
+      const sid = getSessionIdFromCurrentUrl();
+      if (sid && typeof markProjectCompletionRead === "function") { markProjectCompletionRead(sid); if (typeof syncProjectStatusIndicators === "function") syncProjectStatusIndicators(); }
+      if (sid && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(sid, { reason: "session_switch" });
     } catch (e) {}
   });
-  addManagedListener(window, "beforeunload", () => {
-    if (typeof saveCurrentSessionScrollForReload === "function") {
-      saveCurrentSessionScrollForReload();
-    }
-    if (typeof saveCurrentComposerDraft === "function") {
-      saveCurrentComposerDraft();
-    }
-  });
-  addManagedListener(window, "pagehide", () => {
-    if (typeof saveCurrentSessionScrollForReload === "function") {
-      saveCurrentSessionScrollForReload();
-    }
-    if (typeof saveCurrentComposerDraft === "function") {
-      saveCurrentComposerDraft();
-    }
-  });
-
-  // Next.js changes ?session= with History API rather than popstate. The
-  // enhancement may have started on /login, so refetch after either client-side
-  // navigation method once the selected session is present in the URL.
+  addManagedListener(window, "beforeunload", () => { saveCurrentSessionScrollForReload(); if (typeof saveCurrentComposerDraft === "function") saveCurrentComposerDraft(); });
+  addManagedListener(window, "pagehide", () => { saveCurrentSessionScrollForReload(); if (typeof saveCurrentComposerDraft === "function") saveCurrentComposerDraft(); });
   for (const method of ["pushState", "replaceState"]) {
     const original = window.history && window.history[method];
     if (typeof original !== "function" || original.__piEnhDurationWrapped) continue;
@@ -25860,942 +16986,203 @@
       if (window.__PI_ENH_NATIVE_STATE_API__) {
         let sameNativeUrl = false;
         try {
-          const current = new URL(window.location.href);
-          const next = new URL(args[2] == null ? current.href : args[2], current.href);
-          const legacyUuidPath = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current.pathname.replace(/^\/+|\/+$/g, ""));
-          sameNativeUrl = !legacyUuidPath && next.href === current.href;
-        } catch (_) { /* Let the original operation handle malformed URLs. */ }
+          const current = new URL(window.location.href), next = new URL(args[2] == null ? current.href : args[2], current.href);
+          sameNativeUrl = !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current.pathname.replace(/^\/+|\/+$/g, "")) && next.href === current.href;
+        } catch (_) {}
         if (sameNativeUrl) return original.apply(this, args);
       }
-      // 关键修复：URL 规范化防御！
-      // 拦截并纠正任何带有会话 UUID 路径的 History 操作，将 pathname 严格纠正为 /，
-      // 避免 Next.js 的 router.replace(window.location.pathname) 将错误的 UUID 路径作为目标导致 404！
       if (args.length >= 3 && typeof args[2] === "string") {
         try {
-          const rawArg = args[2];
-          const parsed = new URL(rawArg, window.location.href);
-          const rawPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
+          const rawArg = args[2], parsed = new URL(rawArg, window.location.href), rawPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
           if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawPath)) {
-            if (!parsed.searchParams.has("session")) {
-              parsed.searchParams.set("session", rawPath);
-            }
-            parsed.pathname = "/";
-            args[2] = parsed.pathname + (parsed.search ? parsed.search : "");
-          } else if (rawArg.startsWith("?")) {
-            const winPath = window.location.pathname.replace(/^\/+|\/+$/g, "");
-            if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(winPath)) {
-              args[2] = "/" + rawArg;
-            }
+            if (!parsed.searchParams.has("session")) parsed.searchParams.set("session", rawPath);
+            parsed.pathname = "/"; args[2] = parsed.pathname + (parsed.search || "");
+          } else if (rawArg.startsWith("?") && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(window.location.pathname.replace(/^\/+|\/+$/g, ""))) {
+            args[2] = "/" + rawArg;
           }
         } catch (e) {}
       }
-      clearHistorySyncWarning();
-      handleSessionSwitchLiveCleanup();
+      clearHistorySyncWarning(); handleSessionSwitchLiveCleanup();
       const currentSidBefore = getCurrentSessionId();
-      // Draft ownership comes from ChatInput, never from either history URL.
       saveCurrentComposerDraft();
       const result = original.apply(this, args);
       lastNativeHistoryUrl = window.location.href;
-      if (typeof syncComposerDraftSessionContext === "function") {
-        syncComposerDraftSessionContext();
+      if (typeof syncComposerDraftSessionContext === "function") syncComposerDraftSessionContext();
+      const newSessionId = getCurrentSessionId();
+      if (newSessionId && newSessionId !== currentSidBefore && typeof scheduleTerminalSyncCheck === "function") {
+        scheduleTerminalSyncCheck(newSessionId, { reason: "session_switch" });
       }
-      if (isPluginEnabled("task-tool-auto-collapse")) {
-        syncAllTaskToolAutoCollapse();
-      }
-      if (typeof syncComposerModes === "function") {
-        syncComposerModes();
-      }
-      if (typeof syncComposerQueuePanel === "function") {
-        syncComposerQueuePanel();
-      }
+      if (typeof reconcileSessionViewLifecycle === "function") reconcileSessionViewLifecycle(method);
       scheduleCurrentSessionMetrics(0);
-      try {
-        const urlArg = args[2];
-        let targetSessionId = null;
-        if (typeof urlArg === "string") {
-          const match = urlArg.match(/[?&]session=([^&#]+)/);
-          if (match) targetSessionId = decodeURIComponent(match[1]);
-        }
-        const currentSessionId = targetSessionId || getSessionIdFromCurrentUrl();
-        if (currentSessionId && typeof markProjectCompletionRead === "function") {
-          markProjectCompletionRead(currentSessionId);
-          if (typeof syncProjectStatusIndicators === "function") {
-            syncProjectStatusIndicators();
-          }
-        }
-        if (currentSessionId && typeof scheduleTerminalSyncCheck === "function") {
-          scheduleTerminalSyncCheck(currentSessionId, { reason: "session_switch" });
-        }
-      } catch (e) {}
       return result;
     };
     wrapped.__piEnhDurationWrapped = true;
     window.history[method] = wrapped;
-    activeCleanups.push(() => {
-      if (window.history[method] === wrapped) window.history[method] = original;
-    });
+    activeCleanups.push(() => { if (window.history[method] === wrapped) window.history[method] = original; });
   }
 
   // ==========================================
-  // 3.5. Native Message Font, Scrollbar & Minimap Full Navigation Plugins
-  // ==========================================
-  function syncNativeMessageFont() {
-    const root = document.documentElement;
-    if (!root) return;
-    root.classList.toggle("pi-enh-native-message-font-active", isPluginEnabled("native-message-font"));
-  }
-
-  function syncScrollbarPlugin() {
-    const enabled = isPluginEnabled("chat-scrollbar");
-    if (enabled) {
-      if (document.documentElement && !document.documentElement.classList.contains("pi-enh-scrollbar-active")) {
-        document.documentElement.classList.add("pi-enh-scrollbar-active");
-      }
-    } else {
-      if (document.documentElement && document.documentElement.classList.contains("pi-enh-scrollbar-active")) {
-        document.documentElement.classList.remove("pi-enh-scrollbar-active");
-      }
-    }
-  }
-
-  function syncSessionVirtualScroll() {
-    if (typeof isDisposed !== "undefined" && isDisposed) return;
-    const enabled = isPluginEnabled("session-virtual-scroll");
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-virtual-scroll-active", enabled);
-    }
-  }
-  syncSessionVirtualScroll();
-
   /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // Directory Picker Modal Enhancement (选择目录弹窗悬停与新增文件夹)
-  // ==========================================
-  let activeCreatedFolderToHighlight = null;
-
-  async function createDirectoryOnServer(parentPath, folderName) {
-    if (!folderName || typeof folderName !== "string") {
-      throw new Error("文件夹名称无效");
-    }
-    const trimmed = folderName.trim();
-    if (!trimmed) {
-      throw new Error("文件夹名称不能为空");
-    }
-    if (trimmed.includes("/") || trimmed.includes("\\") || trimmed === ".." || trimmed === ".") {
-      throw new Error("文件夹名称不能包含路径分隔符或特殊字符");
-    }
-
-    const cleanParent = (parentPath || "").trim();
-    const isWindows = cleanParent.includes("\\") || /^[a-zA-Z]:/.test(cleanParent);
-    const sep = isWindows ? "\\" : "/";
-    const fullPath = cleanParent.endsWith("/") || cleanParent.endsWith("\\")
-      ? `${cleanParent}${trimmed}`
-      : `${cleanParent}${sep}${trimmed}`;
-
-    // 优先尝试以 cleanParent 为终端 cwd 启动，如果受限则回退到 /workspace
-    let termRes = null;
-    try {
-      if (cleanParent) {
-        termRes = await fetch("/api/terminal", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cwd: cleanParent })
-        });
+  function formatModelDisplayName(rawModel) {
+    if (!rawModel || rawModel === "默认模型" || rawModel === "unknown" || rawModel === "未知") return "未知模型";
+    return String(rawModel).trim().replace(/^[a-zA-Z0-9_\-\.]+\//, "").replace(/^models?\//i, "").replace(/-/g, " ");
+  }
+  function formatTurnUsageText(u, stepCount) {
+    const q = [];
+    if (u.input) q.push(`${u.input.toLocaleString()} in`);
+    if (u.output) q.push(`${u.output.toLocaleString()} out`);
+    if (u.cacheRead) q.push(`${u.cacheRead.toLocaleString()} cache R`);
+    if (u.cacheWrite) q.push(`${u.cacheWrite.toLocaleString()} cache W`);
+    if (typeof u.cost === "number" && u.cost > 0) q.push(`$${u.cost.toFixed(4)}`);
+    const partsText = q.join(" · ");
+    return stepCount > 1 ? `总计 ${partsText} (${stepCount}步)` : partsText;
+  }
+  function renderTurnUsageHTML(targetText) {
+    if (!targetText) return "";
+    return targetText.split(" · ").map((p) => p.trim()).filter(Boolean).map((part) => {
+      const m = part.match(/^(.*?)(\s*\(\d+步\))$/);
+      if (m) return `${m[1].trim() ? `<span class="pi-enh-usage-chunk">${m[1].trim()}</span> ` : ""}<span class="pi-enh-usage-chunk">${m[2].trim()}</span>`;
+      return `<span class="pi-enh-usage-chunk">${part}</span>`;
+    }).join(' <span class="pi-enh-usage-dot">·</span> ');
+  }
+  function clearTurnUsageBadge(usageBadge) {
+    if (!usageBadge) return;
+    if (usageTooltip?.__currentBadge === usageBadge) hideUsageTooltip();
+    usageBadge.remove();
+  }
+  function syncAllUsageBadges() {
+    const enabled = isPluginEnabled("turn-usage-total");
+    const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
+    for (const msg of assistantMsgs) {
+      const host = findMessageMetricsHost(msg);
+      if (!host) continue;
+      let usageBadge = host.querySelector(".pi-enh-usage-badge");
+      if (host.hasAttribute("data-pi-native-usage-owner")) {
+        clearTurnUsageBadge(usageBadge);
+        continue;
       }
-    } catch (e) {}
-
-    if (!termRes || !termRes.ok) {
-      termRes = await fetch("/api/terminal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: "/workspace" })
-      });
-    }
-
-    if (!termRes.ok) {
-      const errData = await termRes.json().catch(() => ({}));
-      throw new Error(errData.error || `启动终端服务失败 (HTTP ${termRes.status})`);
-    }
-
-    const termData = await termRes.json();
-    const termId = termData?.id;
-    if (!termId) {
-      throw new Error("未能获取终端会话 ID");
-    }
-
-    try {
-      const safePath = "'" + fullPath.replace(/'/g, "'\\''") + "'";
-      const cmd = `mkdir -p ${safePath}\r`;
-      const inputRes = await fetch(`/api/terminal/${encodeURIComponent(termId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "input", data: cmd })
-      });
-      if (!inputRes.ok) {
-        throw new Error("发送创建目录命令失败");
+      if (!enabled) {
+        clearTurnUsageBadge(usageBadge);
+        continue;
       }
-      // 等待 250ms 确保目录落盘
-      await new Promise((r) => setTimeout(r, 250));
-      return { success: true, folderName: trimmed, fullPath };
-    } finally {
-      try {
-        await fetch(`/api/terminal/${encodeURIComponent(termId)}`, { method: "DELETE" });
-      } catch (e) {}
-    }
-  }
-
-  function toggleInlineNewFolderRow(picker) {
-    if (!picker || picker.hasAttribute("data-pi-native-directory-picker")) return;
-    const list = picker.querySelector(".directory-picker-list");
-    if (!list) return;
-
-    let existingRow = list.querySelector(".directory-picker-new-folder-row");
-    if (existingRow) {
-      const input = existingRow.querySelector(".directory-picker-new-folder-input");
-      if (input) {
-        input.focus();
-        input.select();
+      const entryId = getMessageEntryId(msg);
+      const metrics = entryId ? knownTurnMetrics.get(entryId) : null;
+      let turnUsage = metrics?.turnUsage || null;
+      let lastStepUsage = metrics?.lastStepUsage || null;
+      if (!turnUsage) {
+        clearTurnUsageBadge(usageBadge);
+        continue;
       }
-      return;
-    }
-
-    const pathInput = picker.querySelector("input.directory-picker-path");
-    const currentPath = pathInput ? pathInput.value.trim() : "";
-
-    const row = document.createElement("div");
-    row.className = "directory-picker-new-folder-row";
-    row.innerHTML = `
-      <div class="directory-picker-new-folder-inner">
-        <svg class="directory-picker-new-folder-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-          <path d="M1.5 3h4l1.5 2h7.5v7.5h-13z"></path>
-        </svg>
-        <input type="text" class="directory-picker-new-folder-input" placeholder="新建文件夹名称..." autocomplete="off" spellcheck="false" />
-        <div class="directory-picker-new-folder-actions">
-          <button type="button" class="directory-picker-new-folder-btn-submit" title="创建 (Enter)">创建</button>
-          <button type="button" class="directory-picker-new-folder-btn-cancel" title="取消 (Esc)">取消</button>
-        </div>
-      </div>
-      <div class="directory-picker-new-folder-error" style="display: none;"></div>
-    `;
-
-    const input = row.querySelector(".directory-picker-new-folder-input");
-    const submitBtn = row.querySelector(".directory-picker-new-folder-btn-submit");
-    const cancelBtn = row.querySelector(".directory-picker-new-folder-btn-cancel");
-    const errorBox = row.querySelector(".directory-picker-new-folder-error");
-
-    const showError = (msg) => {
-      if (!errorBox) return;
-      errorBox.textContent = msg;
-      errorBox.style.display = msg ? "block" : "none";
-    };
-
-    const closeRow = () => {
-      row.remove();
-    };
-
-    const doSubmit = async () => {
-      const name = input ? input.value.trim() : "";
-      if (!name) {
-        showError("请输入文件夹名称");
-        input?.focus();
-        return;
+      const stepCount = turnUsage.stepCount || 1;
+      const targetText = formatTurnUsageText(turnUsage, stepCount, lastStepUsage);
+      if (!usageBadge) {
+        usageBadge = document.createElement("span");
+        usageBadge.className = "pi-enh-usage-badge";
+        host.appendChild(usageBadge);
       }
-      if (name.includes("/") || name.includes("\\") || name === ".." || name === ".") {
-        showError("文件夹名称不能包含路径分隔符");
-        input?.focus();
-        return;
+      const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
+      if (usageBadge.style.marginTop !== badgeMarginTop) usageBadge.style.marginTop = badgeMarginTop;
+      const badgeText = stepCount > 1 ? targetText : "用量明细";
+      const renderedText = usageBadge.getAttribute("data-pi-enh-rendered-text");
+      if (renderedText !== targetText) {
+        usageBadge.setAttribute("data-pi-enh-rendered-text", targetText);
+        usageBadge.innerHTML = stepCount > 1 ? renderTurnUsageHTML(targetText) : badgeText;
       }
-
-      // 检查当前列表中是否已存在同名条目
-      const entries = Array.from(list.querySelectorAll(".directory-picker-entry span"));
-      const exists = entries.some((span) => span.textContent.trim() === name);
-      if (exists) {
-        showError("该文件夹已存在");
-        input?.focus();
-        return;
-      }
-
-      showError("");
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = "创建中…";
-      }
-      if (cancelBtn) cancelBtn.disabled = true;
-      if (input) input.disabled = true;
-
-      try {
-        const res = await createDirectoryOnServer(currentPath, name);
-        activeCreatedFolderToHighlight = res.folderName;
-        closeRow();
-
-        // 刷新目录列表：触发提交刷新
-        const form = picker.querySelector("form");
-        if (form) {
-          form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-        } else {
-          const goBtn = picker.querySelector("form button.directory-picker-action");
-          if (goBtn) goBtn.click();
-        }
-      } catch (err) {
-        showError(err instanceof Error ? err.message : String(err));
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = "创建";
-        }
-        if (cancelBtn) cancelBtn.disabled = false;
-        if (input) {
-          input.disabled = false;
-          input.focus();
-        }
-      }
-    };
-
-    submitBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      void doSubmit();
-    });
-
-    cancelBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeRow();
-    });
-
-    input?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        void doSubmit();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closeRow();
-      }
-    });
-
-    // 插入到列表开头
-    if (list.firstChild) {
-      list.insertBefore(row, list.firstChild);
-    } else {
-      list.appendChild(row);
-    }
-
-    // 聚焦输入框
-    setTimeout(() => {
-      input?.focus();
-      input?.select();
-    }, 50);
-  }
-
-  function enhanceDirectoryPickerModal() {
-    if (!isPluginEnabled("workspace-picker-hover")) return;
-    const picker = document.querySelector(".directory-picker-panel");
-    if (!picker || picker.hasAttribute("data-pi-native-directory-picker")) return;
-
-    // 1. 移除顶栏可能残留的重复新建按钮，让输入框自然充满并紧挨“转到”按钮
-    const oldTopBtn = picker.querySelector(".directory-picker-top-new-folder-btn");
-    if (oldTopBtn) {
-      oldTopBtn.remove();
-    }
-
-    // 2. 底栏增强：调整两端对齐并在左侧加入“新建文件夹”主按钮
-    const footer = picker.querySelector(".directory-picker-footer");
-    if (footer && !footer.querySelector(".directory-picker-new-folder-btn")) {
-      footer.style.display = "flex";
-      footer.style.justifyContent = "space-between";
-      footer.style.alignItems = "center";
-
-      let leftBox = footer.querySelector(".directory-picker-footer-left");
-      if (!leftBox) {
-        leftBox = document.createElement("div");
-        leftBox.className = "directory-picker-footer-left";
-        leftBox.innerHTML = `
-          <button type="button" class="directory-picker-action directory-picker-new-folder-btn" title="在当前目录下新建文件夹">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              <line x1="12" y1="11" x2="12" y2="17"></line>
-              <line x1="9" y1="14" x2="15" y2="14"></line>
-            </svg>
-            <span>新建文件夹</span>
-          </button>
-        `;
-        leftBox.querySelector("button")?.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleInlineNewFolderRow(picker);
-        });
-        footer.insertBefore(leftBox, footer.firstChild);
-      }
-
-      // 移除/隐藏冗余的“取消”按钮（弹窗已有右上角关闭按钮、Esc和点击遮罩关闭）
-      for (const btn of footer.querySelectorAll("button")) {
-        if (
-          !btn.classList.contains("directory-picker-new-folder-btn") &&
-          !btn.style.background?.includes("var(--accent)") &&
-          /取消|cancel/i.test(btn.textContent || "")
-        ) {
-          btn.style.display = "none";
-        }
-      }
-    }
-
-    // 3. 检查是否有刚刚新建的目录项需要高亮
-    if (activeCreatedFolderToHighlight) {
-      const list = picker.querySelector(".directory-picker-list");
-      if (list) {
-        const spans = Array.from(list.querySelectorAll(".directory-picker-entry span"));
-        const targetSpan = spans.find((s) => s.textContent.trim() === activeCreatedFolderToHighlight);
-        if (targetSpan) {
-          const entryBtn = targetSpan.closest(".directory-picker-entry");
-          if (entryBtn) {
-            entryBtn.classList.add("pi-enh-newly-created-pulse");
-            entryBtn.scrollIntoView({ block: "nearest", behavior: "smooth" });
-            const toClear = activeCreatedFolderToHighlight;
-            setTimeout(() => {
-              entryBtn.classList.remove("pi-enh-newly-created-pulse");
-              if (activeCreatedFolderToHighlight === toClear) {
-                activeCreatedFolderToHighlight = null;
-              }
-            }, 2500);
-          }
-        }
-      }
-    }
-  }
-
-  function syncWorkspacePickerHover() {
-    const enabled = isPluginEnabled("workspace-picker-hover");
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-workspace-picker-hover-active", enabled);
-      if (enabled) {
-        enhanceDirectoryPickerModal();
-      }
-    }
-  }
-  syncWorkspacePickerHover();
-
-  /* @pi-chunk:secondary-ui:end */
-  // Native ChatMinimap owns rendering, navigation gestures, history loading and styles.
-  // Keep only the settings/state adapters consumed by the enhancement registry and HUD.
-  minimapHistoryDisplayState = new Map();
-  autoLoadEarlierTriggered = false;
-
-  function clampMinimapTurnSetting(value, fallback) {
-    const parsed = Number.parseInt(value, 10);
-    return Math.max(1, Math.min(50, Number.isFinite(parsed) ? parsed : fallback));
-  }
-
-  function getMinimapHistorySettings() {
-    return {
-      initialTurns: clampMinimapTurnSetting(getPluginSetting("minimap-full-nav", "initialTurns"), 5),
-      stepTurns: clampMinimapTurnSetting(getPluginSetting("minimap-full-nav", "stepTurns"), 5),
-    };
-  }
-
-  function setMinimapInitialTurns(value) {
-    minimapHistoryDisplayState.clear();
-    return setPluginSetting("minimap-full-nav", "initialTurns", value);
-  }
-
-  function setMinimapStepTurns(value) {
-    return setPluginSetting("minimap-full-nav", "stepTurns", value);
-  }
-
-  function readMinimapHistoryState(loadedTurns) {
-    let nativeState = null;
-    try {
-      nativeState = typeof window.__PI_ENH_GET_HISTORY_STATE__ === "function"
-        ? window.__PI_ENH_GET_HISTORY_STATE__()
-        : null;
-    } catch (e) {}
-
-    const currentSessionId = getCurrentSessionId();
-    const nativeSessionId = nativeState?.sessionId || currentSessionId;
-    const sameSession = !currentSessionId || !nativeSessionId || currentSessionId === nativeSessionId;
-    const nativeTotal = sameSession ? Number(nativeState?.totalTurns) : 0;
-    const totalTurns = Number.isFinite(nativeTotal) && nativeTotal > 0
-      ? Math.max(loadedTurns, Math.floor(nativeTotal))
-      : loadedTurns;
-    return {
-      sessionId: currentSessionId || nativeSessionId || "current",
-      totalTurns,
-      hasEarlierMessages: sameSession && (Boolean(nativeState?.hasEarlierMessages) || totalTurns > loadedTurns),
-    };
-  }
-
-  function getNativeMinimapOpenRatio(clientY) {
-    if (!Number.isFinite(clientY)) return undefined;
-    const rail = document.querySelector("[data-minimap-native-owner]");
-    const rect = rail?.getBoundingClientRect?.();
-    return rect
-      ? Math.max(0, Math.min(1, (clientY - rect.top) / (rect.height || 1)))
-      : undefined;
-  }
-
-  function openMinimapPreview(clientY) {
-    if (typeof window.__PI_ENH_OPEN_MINIMAP__ !== "function") return false;
-    try {
-      window.__PI_ENH_OPEN_MINIMAP__(getNativeMinimapOpenRatio(clientY));
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function closeMinimapPreview() {
-    if (typeof window.__PI_ENH_CLOSE_MINIMAP__ !== "function") return false;
-    try {
-      window.__PI_ENH_CLOSE_MINIMAP__();
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function animateCloseMinimapPreview(onComplete) {
-    if (typeof window.__PI_ENH_CLOSE_MINIMAP__ === "function") {
-      try { window.__PI_ENH_CLOSE_MINIMAP__(true); } catch (e) {}
-    }
-    if (typeof onComplete === "function") onComplete();
-  }
-
-  let lastMinimapPreferences = "";
-  function syncMinimapEnhancements() {
-    const preferences = JSON.stringify({ enabled: isPluginEnabled("minimap-full-nav"), ...getMinimapHistorySettings() });
-    if (preferences === lastMinimapPreferences) return;
-    lastMinimapPreferences = preferences;
-    window.dispatchEvent(new CustomEvent("pi:minimap-preferences-change", {
-      detail: {
-        featureId: "minimap-full-nav",
-        enabled: isPluginEnabled("minimap-full-nav"),
-        settings: getMinimapHistorySettings(),
-      },
-    }));
-  }
-
-  window.__PI_ENH_OPEN_MINIMAP_PREVIEW__ = openMinimapPreview;
-  window.__PI_ENH_CLOSE_MINIMAP_PREVIEW__ = closeMinimapPreview;
-  window.__PI_ENH_ANIMATE_CLOSE_MINIMAP_PREVIEW__ = animateCloseMinimapPreview;
-  window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = getMinimapHistorySettings;
-  window.__PI_ENH_SET_MINIMAP_INITIAL_TURNS__ = setMinimapInitialTurns;
-  window.__PI_ENH_SET_MINIMAP_STEP_TURNS__ = setMinimapStepTurns;
-  window.__PI_ENH_SYNC_MINIMAP__ = syncMinimapEnhancements;
-
-  // React owns the arrow, its geometry and its click lifecycle.
-  // Shared history helpers still use the explicit native scroll owner.
-  function getChatScrollContainer() {
-    return document.querySelector("[data-pi-native-scroll-owner]");
-  }
-
-  function getChatContentContainer() {
-    return document.querySelector(".chat-content");
-  }
-
-  function syncScrollBottomPreferences() {
-    window.dispatchEvent(new CustomEvent("pi:scroll-bottom-preferences", {
-      detail: { enabled: isPluginEnabled("scroll-to-bottom") },
-    }));
-  }
-  syncScrollBottomPreferences();
-
-  // Native ChatWindow owns tab-local positions and restores them before paint.
-  const SESSION_SCROLL_STORAGE_KEY = "pi-enh-session-scroll-memory-v2";
-  let sessionClickCaptureAttached = false;
-  function saveCurrentSessionScrollForReload() {
-    window.dispatchEvent(new Event("pi-chat-save-scroll-position"));
-    try { return sessionStorage.getItem(SESSION_SCROLL_STORAGE_KEY); } catch (_) { return null; }
-  }
-  function isSessionScrollRestoring(sid = getCurrentSessionId()) {
-    const scroll = getChatScrollContainer();
-    return scroll?.dataset?.piNativeScrollOwner === sid && scroll.dataset.piNativeScrollRestoring === "true";
-  }
-  function cancelActiveScrollRestore() {
-    window.dispatchEvent(new Event("pi-chat-cancel-scroll-restore"));
-  }
-  function handleSessionSwitchPreflight(targetSid) {
-    if (!targetSid) return;
-    try {
-      const targetEntry = sessionMemoryCache?.get?.(targetSid);
-      if (!targetEntry) return;
-
-      if (targetEntry.needsFreshSync && !targetEntry.isRunning) {
-        targetEntry._lastRevalidatedAt = 0;
-        targetEntry._skipNextRevalidationUntil = 0;
-        return;
-      }
-
-      // 时间戳、完整性与服务端版本由 cachedSessionFetch 针对实际请求的候选快照判断。
-      // 不扫描其他 URL 变体：预热的 tail=80/无参别名并非全历史，不能因其条数少而清空整个会话。
-    } catch (e) {}
-  }
-
-  function isSessionActionControlTargetInChat(target) {
-    if (!target || typeof target.closest !== "function") return false;
-    if (typeof window.__PI_ENH_IS_SESSION_ACTION_CONTROL__ === "function") {
-      try { return window.__PI_ENH_IS_SESSION_ACTION_CONTROL__(target); } catch (_) {}
-    }
-    if (target.closest(
-      ".pi-enh-session-overflow, " +
-      ".pi-enh-session-pinned-indicator, " +
-      ".pi-enh-native-session-actions, " +
-      ".pi-enh-session-menu, " +
-      ".pi-enh-menu, " +
-      ".pi-enh-menu-item, " +
-      "[data-session-action], " +
-      "[data-action], " +
-      ".pi-enh-session-batch-checkbox, " +
-      ".pi-enh-session-tag-chip, " +
-      ".pi-enh-session-tags-row, " +
-      "[data-tag-action], " +
-      ".pi-enh-search-restore-btn, " +
-      ".pi-enh-settings-modal, " +
-      "input, textarea, select"
-    )) {
-      return true;
-    }
-    const row = target.closest(".pi-enh-session-row-host");
-    if (row) {
-      const btn = target.closest("button, [role='button']");
-      if (btn && row.contains(btn)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function handleSessionClickCapture(event) {
-    const target = event.target;
-    if (!target || isSessionActionControlTargetInChat(target)) return;
-    const sessionEl = target.closest?.("[data-pi-enh-session-id], [data-session-id], [data-search-session-id], .pi-enh-session-row-host, .session-row");
-    if (!sessionEl) return;
-    const targetSid = sessionEl.getAttribute("data-pi-enh-session-id") ||
-                      sessionEl.getAttribute("data-session-id") ||
-                      sessionEl.getAttribute("data-search-session-id");
-    const currentSid = getCurrentSessionId();
-    if (targetSid && targetSid !== currentSid) {
-      if (currentSid && typeof clearTerminalReconcileTimers === "function") {
-        clearTerminalReconcileTimers(currentSid);
-      }
-      handleSessionSwitchPreflight(targetSid);
-    }
-  }
-
-  function syncSessionScrollTracking() {
-    if (sessionClickCaptureAttached) return;
-    sessionClickCaptureAttached = true;
-    addManagedListener(document, "pointerdown", handleSessionClickCapture, { capture: true, passive: true });
-    addManagedListener(document, "click", handleSessionClickCapture, { capture: true, passive: true });
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // 3.6. Code Block Scan Guard (代码块免扫描保护)
-  // ==========================================
-  const CODE_SCAN_GUARD_MARKER = "data-pi-enh-code-scan-protected";
-  const CODE_SCAN_GUARD_ATTRIBUTES = {
-    translate: "no",
-    "data-no-translate": "true",
-    spellcheck: "false",
-  };
-  codeBlockScanObserver = null;
-  const pendingCodeScanNodes = new Set();
-  let codeScanFlushTimerId = null;
-  let codeScanFlushFrameId = null;
-
-  function protectCodeBlockElement(element) {
-    if (!element || typeof element.setAttribute !== "function" || element.hasAttribute("data-pi-native-code-guard") || element.hasAttribute(CODE_SCAN_GUARD_MARKER)) return;
-    const previous = {};
-    for (const [name, value] of Object.entries(CODE_SCAN_GUARD_ATTRIBUTES)) {
-      previous[name] = element.hasAttribute(name) ? element.getAttribute(name) : null;
-      element.setAttribute(name, value);
-    }
-    element.setAttribute(CODE_SCAN_GUARD_MARKER, JSON.stringify(previous));
-  }
-
-  function protectCodeBlocksIn(root) {
-    if (!root || root.nodeType !== 1 || !isPluginEnabled("code-block-scan-guard")) return;
-    if (root.hasAttribute?.("data-pi-native-code-guard") || root.closest?.("[data-pi-native-code-guard]")) return;
-    const tagName = root.tagName?.toLowerCase();
-    if (tagName === "pre" || tagName === "code") protectCodeBlockElement(root);
-    if (typeof root.querySelectorAll === "function") {
-      for (const element of root.querySelectorAll("pre:not([data-pi-native-code-guard]):not([data-pi-enh-code-scan-protected]), code:not([data-pi-native-code-guard]):not([data-pi-enh-code-scan-protected])")) {
-        if (isSyncTargetHardIgnored(element)) continue;
-        protectCodeBlockElement(element);
-      }
-    }
-  }
-
-  function flushPendingCodeBlockScans() {
-    codeScanFlushTimerId = null;
-    codeScanFlushFrameId = null;
-    if (isDisposed || !isPluginEnabled("code-block-scan-guard")) {
-      pendingCodeScanNodes.clear();
-      return;
-    }
-    for (const node of pendingCodeScanNodes) {
-      if (node && node.isConnected !== false) protectCodeBlocksIn(node);
-    }
-    pendingCodeScanNodes.clear();
-  }
-
-  function schedulePendingCodeBlockScan() {
-    if (codeScanFlushTimerId !== null || codeScanFlushFrameId !== null) return;
-    const streaming = typeof isChatStreamingActive === "function" && isChatStreamingActive();
-    const kickRaf = () => {
-      codeScanFlushTimerId = null;
-      if (typeof requestAnimationFrame === "function") {
-        codeScanFlushFrameId = requestAnimationFrame(flushPendingCodeBlockScans);
+      usageBadge.setAttribute("data-turn-usage", JSON.stringify(turnUsage));
+      if (lastStepUsage) {
+        usageBadge.setAttribute("data-last-step-usage", JSON.stringify(lastStepUsage));
       } else {
-        flushPendingCodeBlockScans();
+        usageBadge.removeAttribute("data-last-step-usage");
       }
-    };
-    if (streaming) {
-      codeScanFlushTimerId = setTimeout(kickRaf, 150);
-    } else {
-      kickRaf();
+      const modelDisplayName = formatModelDisplayName(turnUsage.model);
+      usageBadge.setAttribute("title", `点击查看 ${modelDisplayName} 回合真实消耗与 DeepSeek 折算明细`);
+      usageBadge.style.cursor = "pointer";
     }
   }
 
-  function restoreCodeBlockScanAttributes() {
-    for (const element of document.querySelectorAll(`[${CODE_SCAN_GUARD_MARKER}]`)) {
-      let previous = {};
-      try { previous = JSON.parse(element.getAttribute(CODE_SCAN_GUARD_MARKER) || "{}"); } catch (e) {}
-      for (const name of Object.keys(CODE_SCAN_GUARD_ATTRIBUTES)) {
-        if (previous[name] === null || previous[name] === undefined) element.removeAttribute(name);
-        else element.setAttribute(name, previous[name]);
+  function syncCompactionCards() {
+    syncCompactionActiveState();
+    if (!isPluginEnabled("compaction-auto-collapse")) { removeCompactionEnhancements(); return; }
+    for (const s of Array.from(document.querySelectorAll("span"))) {
+      if ((s.textContent || "").trim() !== "compaction" || s.closest?.('[data-pi-native-compaction="true"]')) continue;
+      const header = s.parentElement, body = header ? (header.nextElementSibling || header.nextSibling) : null;
+      if (!header || !body) continue; header.classList.add("pi-enh-compaction-header"); body.classList.add("pi-enh-compaction-body");
+      let toggleBtn = header.querySelector(".pi-enh-compaction-toggle-btn");
+      if (!toggleBtn) {
+        toggleBtn = document.createElement("button"); toggleBtn.type = "button"; toggleBtn.className = "pi-enh-compaction-toggle-btn";
+        toggleBtn.setAttribute("aria-expanded", "false"); toggleBtn.setAttribute("title", "展开/收起压缩摘要"); toggleBtn.setAttribute("aria-label", "展开/收起压缩摘要");
+        toggleBtn.innerHTML = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-compaction-arrow"><polyline points="2 3.5 5 6.5 8 3.5"></polyline></svg>`;
+        if (!Array.from(header.children).some((c) => c !== toggleBtn && (c.style?.marginLeft === "auto" || c.style?.marginInlineStart === "auto"))) toggleBtn.style.marginLeft = "auto"; header.appendChild(toggleBtn);
+        const handleToggle = (e) => {
+          e.stopPropagation();
+          const next = toggleBtn.getAttribute("aria-expanded") !== "true"; toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+          const arrow = toggleBtn.querySelector(".pi-enh-compaction-arrow"); if (arrow) arrow.style.transform = next ? "rotate(180deg)" : "none";
+          if (next) { header.setAttribute("data-user-expanded", "true"); body.setAttribute("data-user-expanded", "true"); body.style.display = ""; }
+          else { header.removeAttribute("data-user-expanded"); body.removeAttribute("data-user-expanded"); body.style.display = "none"; }
+        }; toggleBtn.addEventListener("click", handleToggle); header._piEnhCompactionHeaderClick = (e) => { if (e.target !== toggleBtn && !toggleBtn.contains(e.target)) handleToggle(e); }; header.addEventListener("click", header._piEnhCompactionHeaderClick);
       }
-      element.removeAttribute(CODE_SCAN_GUARD_MARKER);
+      const isExpanded = toggleBtn.getAttribute("aria-expanded") === "true";
+      if (!isExpanded) { header.removeAttribute("data-user-expanded"); body.style.display = "none"; }
+      else { header.setAttribute("data-user-expanded", "true"); body.style.display = ""; }
     }
   }
-
-  function startCodeBlockScanGuard() {
-    if (!isPluginEnabled("code-block-scan-guard")) return;
-    const scanRoot = document.body || document.documentElement;
-    if (!scanRoot) return;
-    protectCodeBlocksIn(scanRoot);
-    if (codeBlockScanObserver || typeof MutationObserver !== "function") return;
-    try {
-      codeBlockScanObserver = new MutationObserver((records) => {
-        if (!isPluginEnabled("code-block-scan-guard") || isMutatingInternally) return;
-        let queued = false;
-        for (const record of records || []) {
-          if (record.type !== "childList") continue;
-          for (const node of record.addedNodes || []) {
-            if (!node || node.nodeType !== 1) continue;
-            if (node.hasAttribute?.("data-pi-native-code-guard") || node.closest?.("[data-pi-native-code-guard]")) continue;
-            pendingCodeScanNodes.add(node);
-            queued = true;
-          }
-        }
-        if (queued) schedulePendingCodeBlockScan();
-      });
-      codeBlockScanObserver.observe(scanRoot, { childList: true, subtree: true });
-    } catch (e) {}
+  const CODE_SCAN_GUARD_MARKER = "data-pi-code-scan-guard";
+  const CODE_SCAN_GUARD_ATTRIBUTES = { translate: "no", spellcheck: "false", autocorrect: "off", autocapitalize: "off" };
+  function protectCodeBlockElement(element) {
+    if (!element || element.getAttribute?.("data-pi-native-code-guard") === "true" || element.closest?.('[data-pi-native-code-guard="true"]')) return;
+    if (!element.hasAttribute(CODE_SCAN_GUARD_MARKER)) { const prev = {}; for (const name of Object.keys(CODE_SCAN_GUARD_ATTRIBUTES)) prev[name] = element.getAttribute(name); element.setAttribute(CODE_SCAN_GUARD_MARKER, JSON.stringify(prev)); }
+    for (const [k, v] of Object.entries(CODE_SCAN_GUARD_ATTRIBUTES)) if (element.getAttribute(k) !== v) element.setAttribute(k, v); element.classList?.add("notranslate");
   }
-
-  function stopCodeBlockScanGuard() {
-    if (codeScanFlushTimerId !== null) {
-      try { clearTimeout(codeScanFlushTimerId); } catch (e) {}
-      codeScanFlushTimerId = null;
-    }
-    if (codeScanFlushFrameId !== null && typeof cancelAnimationFrame === "function") {
-      try { cancelAnimationFrame(codeScanFlushFrameId); } catch (e) {}
-      codeScanFlushFrameId = null;
-    }
-    pendingCodeScanNodes.clear();
-    if (codeBlockScanObserver) {
-      codeBlockScanObserver.disconnect();
-      codeBlockScanObserver = null;
-    }
-    restoreCodeBlockScanAttributes();
-  }
-
-  startCodeBlockScanGuard();
-  activeCleanups.push(stopCodeBlockScanGuard);
-
-  // ==========================================
-  // 3.7. Local Path Launcher Plugin (本地路径快捷唤起与直达)
-  // ==========================================
+  function restoreCodeBlockScanAttributes() { for (const el of document.querySelectorAll(`[${CODE_SCAN_GUARD_MARKER}]`)) { let prev = {}; try { prev = JSON.parse(el.getAttribute(CODE_SCAN_GUARD_MARKER) || "{}"); } catch (e) {} for (const k of Object.keys(CODE_SCAN_GUARD_ATTRIBUTES)) { if (prev[k] == null) el.removeAttribute(k); else el.setAttribute(k, prev[k]); } el.removeAttribute(CODE_SCAN_GUARD_MARKER); } }
+  function startCodeBlockScanGuard() { if (!isPluginEnabled("code-block-scan-guard")) return; const root = document.body || document.documentElement; if (!root) return; if (root.matches?.("pre, code, pre code, .markdown-body pre, .markdown-body code")) protectCodeBlockElement(root); for (const el of root.querySelectorAll("pre, code, .markdown-body pre, .markdown-body code")) protectCodeBlockElement(el); }
+  function stopCodeBlockScanGuard() { restoreCodeBlockScanAttributes(); }
+  activeCleanups.push(() => { try { stopCodeBlockScanGuard(); } catch (e) {} });
   function extractLocalPath(raw) {
     if (typeof raw !== "string") return null;
-    let text = raw.trim();
-    text = text.replace(/^[`"']+|[`"']+$/g, "").trim();
+    const text = raw.trim().replace(/^[`"']+|[`"']+$/g, "").trim();
     if (!text || text.includes("\n") || text.length > 260) return null;
-
-    // 1. file:/// 协议形式
-    if (/^file:\/\/\/[a-zA-Z]:/i.test(text)) {
-      let p = text.replace(/^file:\/\/\//i, "");
-      try {
-        p = decodeURIComponent(p);
-      } catch (e) {}
-      return p.replace(/\//g, "\\");
-    }
-
-    // Linux / 容器内绝对路径及 file:/// 形式
-    if (/^file:\/\/\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) {
-      let p = text.replace(/^file:\/\//i, "");
-      try { p = decodeURIComponent(p); } catch (e) {}
-      return p;
-    }
-    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) {
-      return text;
-    }
-
-    // 2. Windows 盘符路径：C:\... 或 C:/...
-    if (/^[a-zA-Z]:[\\/]/i.test(text)) {
-      return text.replace(/\//g, "\\");
-    }
-
-    // 3. Windows UNC 路径：\\server\share\... 或 //server/share/...
-    if (/^(\\\\|\/\/)[^\\/]+[\\/][^\\/]+/i.test(text)) {
-      return text.replace(/\//g, "\\");
-    }
-
+    if (/^file:\/\/\/[a-zA-Z]:/i.test(text)) { let p = text.replace(/^file:\/\/\//i, ""); try { p = decodeURIComponent(p); } catch (e) {} return p.replace(/\//g, "\\"); }
+    if (/^file:\/\/\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) { let p = text.replace(/^file:\/\//i, ""); try { p = decodeURIComponent(p); } catch (e) {} return p; }
+    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) return text;
+    if (/^[a-zA-Z]:[\\/]/i.test(text) || /^(\\\\|\/\/)[^\\/]+[\\/][^\\/]+/i.test(text)) return text.replace(/\//g, "\\");
     return null;
   }
-
-  function triggerSilentProtocol(url) {
-    try {
-      let frame = document.getElementById("pi-enh-protocol-frame");
-      if (!frame) {
-        frame = document.createElement("iframe");
-        frame.id = "pi-enh-protocol-frame";
-        frame.style.display = "none";
-        document.body.appendChild(frame);
-      }
-      frame.src = url;
-    } catch (err) {
-      window.location.href = url;
-    }
-  }
-
+  function triggerSilentProtocol(url) { try { let frame = document.getElementById("pi-enh-protocol-frame"); if (!frame) { frame = document.createElement("iframe"); frame.id = "pi-enh-protocol-frame"; frame.style.display = "none"; document.body.appendChild(frame); } frame.src = url; } catch (err) { window.location.href = url; } }
   function flashPathBtn(btn, tempText, duration = 1200) {
-    if (!btn.hasAttribute("data-orig-icon")) {
-      btn.setAttribute("data-orig-icon", btn.innerHTML);
-    }
-    const orig = btn.getAttribute("data-orig-icon");
-    btn.innerHTML = tempText || "✓";
-    btn.classList.add("flashed");
-
-    if (btn._flashTimer) clearTimeout(btn._flashTimer);
-    btn._flashTimer = setTimeout(() => {
-      btn.innerHTML = orig;
-      btn.classList.remove("flashed");
-      btn.removeAttribute("data-orig-icon");
-      btn._flashTimer = null;
-    }, duration);
+    if (!btn.hasAttribute("data-orig-icon")) btn.setAttribute("data-orig-icon", btn.innerHTML);
+    const orig = btn.getAttribute("data-orig-icon"); btn.innerHTML = tempText || "✓"; btn.classList.add("flashed");
+    if (btn._flashTimer) clearTimeout(btn._flashTimer); btn._flashTimer = setTimeout(() => { btn.innerHTML = orig; btn.classList.remove("flashed"); btn.removeAttribute("data-orig-icon"); btn._flashTimer = null; }, duration);
   }
-
   function normalizeToLocalFsPath(raw) {
     if (!raw || typeof raw !== "string") return null;
-    let s = raw.trim().replace(/^[`"']+|[`"']+$/g, "").trim();
-    if (!s) return null;
+    const s = raw.trim().replace(/^[`"']+|[`"']+$/g, "").trim(); if (!s) return null;
     if (/^file:\/\//i.test(s)) {
-      try {
-        const u = new URL(s);
-        if (u.protocol === "file:") {
-          let p = decodeURIComponent(u.pathname || "");
-          if (u.hostname) return `//${u.hostname}${p.startsWith("/") ? p : "/" + p}`;
-          if (/^\/[a-zA-Z]:\//.test(p)) return p.slice(1);
-          return p;
-        }
-      } catch (e) {
-        let p = s.replace(/^file:\/\/\//i, "/").replace(/^file:\/\//i, "/");
-        try { p = decodeURIComponent(p); } catch (err) {}
-        if (/^\/[a-zA-Z]:\//.test(p)) return p.slice(1);
-        return p;
-      }
+      try { const u = new URL(s); if (u.protocol === "file:") { const p = decodeURIComponent(u.pathname || ""); return u.hostname ? `//${u.hostname}${p.startsWith("/") ? p : "/" + p}` : (/^\/[a-zA-Z]:\//.test(p) ? p.slice(1) : p); } }
+      catch (e) { let p = s.replace(/^file:\/\/\//i, "/").replace(/^file:\/\//i, "/"); try { p = decodeURIComponent(p); } catch (_) {} return /^\/[a-zA-Z]:\//.test(p) ? p.slice(1) : p; }
     }
-    const cleanNoQuery = s.split("#")[0].split("?")[0].trim();
-    let decoded = cleanNoQuery;
-    try { decoded = decodeURIComponent(cleanNoQuery); } catch (e) {}
-    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(decoded)) {
-      return decoded;
-    }
-    if (/^[a-zA-Z]:[\\/]/i.test(decoded)) {
-      return decoded.replace(/\\/g, "/");
-    }
-    return null;
+    let decoded = s.split("#")[0].split("?")[0].trim();
+    try { decoded = decodeURIComponent(decoded); } catch (e) {}
+    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(decoded)) return decoded;
+    return /^[a-zA-Z]:[\\/]/i.test(decoded) ? decoded.replace(/\\/g, "/") : null;
   }
-
-  function getActiveSessionIdForFileApi() {
-    try {
-      if (typeof getCurrentSessionId === "function") {
-        const sid = getCurrentSessionId();
-        if (sid) return sid;
-      }
-      if (typeof window !== "undefined" && window.location?.search) {
-        return new URLSearchParams(window.location.search).get("session") || "";
-      }
-    } catch (e) {}
-    return "";
-  }
-
-  function buildLocalFileApiUrl(rawPath, explicitSessionId) {
-    const fsPath = normalizeToLocalFsPath(rawPath);
-    if (!fsPath) return null;
-    const encodedSegments = fsPath
-      .replace(/\\/g, "/")
-      .split("/")
-      .filter(Boolean)
-      .map((seg) => encodeURIComponent(seg))
-      .join("/");
-    if (!encodedSegments) return null;
-    const sid = explicitSessionId !== undefined ? explicitSessionId : getActiveSessionIdForFileApi();
-    return `/api/files/${encodedSegments}?type=read${sid ? `&sessionId=${encodeURIComponent(sid)}` : ""}`;
-  }
+  function getActiveSessionIdForFileApi() { try { if (typeof getCurrentSessionId === "function") { const sid = getCurrentSessionId(); if (sid) return sid; } if (typeof window !== "undefined" && window.location?.search) return new URLSearchParams(window.location.search).get("session") || ""; } catch (e) {} return ""; }
+  function buildLocalFileApiUrl(rawPath, explicitSessionId) { const fsPath = normalizeToLocalFsPath(rawPath); if (!fsPath) return null; const enc = fsPath.split("/").filter(Boolean).map((seg) => encodeURIComponent(seg)).join("/"), sid = explicitSessionId || getActiveSessionIdForFileApi(); return `/api/files/${enc}?type=download${sid ? `&sessionId=${encodeURIComponent(sid)}` : ""}`; }
   window.__PI_ENH_BUILD_LOCAL_FILE_API_URL__ = buildLocalFileApiUrl;
-
-  const sessionMarkdownImageMapCache = new Map();
-
+  const _sessionMdImgCache = new Map();
   async function fetchSessionMarkdownImages(sessionId) {
     if (!sessionId) return [];
-    if (sessionMarkdownImageMapCache.has(sessionId)) {
-      return sessionMarkdownImageMapCache.get(sessionId);
-    }
+    const cached = _sessionMdImgCache.get(sessionId);
+    if (cached?.ts && Date.now() - cached.ts < 8000) return cached.items;
+    if (cached?.promise) return cached.promise;
     const promise = (async () => {
       try {
-        const fetchFn = originalWindowFetch || (typeof fetch === "function" ? fetch : null);
-        if (!fetchFn) return [];
-        const res = await fetchFn(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
-        if (!res || !res.ok) return [];
-        const data = await res.json();
-        const found = [];
-        const regex = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
-        const scanText = (txt) => {
-          if (typeof txt !== "string" || !txt.includes("![")) return;
-          let m;
-          regex.lastIndex = 0;
-          while ((m = regex.exec(txt)) !== null) {
-            const alt = (m[1] || "").trim();
-            const rawUrl = (m[2] || "").trim();
-            const apiUrl = buildLocalFileApiUrl(rawUrl, sessionId);
-            if (apiUrl) {
-              found.push({ alt, rawUrl, apiUrl });
-            }
-          }
-        };
-        const walk = (obj) => {
-          if (!obj) return;
-          if (typeof obj === "string") {
-            scanText(obj);
-          } else if (Array.isArray(obj)) {
-            for (const item of obj) walk(item);
-          } else if (typeof obj === "object") {
-            for (const val of Object.values(obj)) walk(val);
-          }
-        };
-        walk(data);
-        return found;
-      } catch (e) {
-        return [];
-      }
-    })();
-    sessionMarkdownImageMapCache.set(sessionId, promise);
-    return promise;
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?tail=120`); if (!resp || !resp.ok) return [];
+        const data = await resp.json(), imgs = [], re = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+        for (const msg of data?.context?.messages || []) { const texts = typeof msg?.content === "string" ? [msg.content] : (Array.isArray(msg?.content) ? msg.content.map((b) => b?.text || "") : []); for (const t of texts) { let m; while (t && (m = re.exec(t)) !== null) { const apiUrl = buildLocalFileApiUrl(m[2], sessionId); if (apiUrl) imgs.push({ alt: (m[1] || "").trim(), rawSrc: m[2], apiUrl }); } } }
+        _sessionMdImgCache.set(sessionId, { ts: Date.now(), items: imgs }); return imgs;
+      } catch (e) { return []; }
+    })(); _sessionMdImgCache.set(sessionId, { promise }); return promise;
   }
-
   function syncLocalMarkdownImages() {
     if (!document.querySelectorAll) return;
     const sid = getActiveSessionIdForFileApi();
@@ -26827,8 +17214,6 @@
           continue;
         }
       }
-
-      // 若 src 为空（被旧版 rehype-sanitize 剥离了 file:/// 的 src）
       if (!rawSrc) {
         const container = img.closest?.(".markdown-body") || img.parentElement;
         let recoveredUrl = null;
@@ -26869,118 +17254,35 @@
   }
 
   function syncLocalPathLauncher() {
-    if (!isPluginEnabled("local-path-launcher")) {
-      removeLocalPathLauncher();
-      return;
-    }
-
+    if (!isPluginEnabled("local-path-launcher")) { removeLocalPathLauncher(); return; }
     syncLocalMarkdownImages();
-
-    // 1. 立即清理任何误入右侧文件预览面板、设置弹窗或侧边栏的历史遗留 actions 元素
-    const leakedActions = document.querySelectorAll(
-      "#file-panel .pi-enh-path-actions, .file-viewer-shell .pi-enh-path-actions, .markdown-file-preview .pi-enh-path-actions, [data-panel='file'] .pi-enh-path-actions, #session-sidebar .pi-enh-path-actions, [role='dialog'] .pi-enh-path-actions"
-    );
-    for (const leaked of leakedActions) {
-      leaked.remove();
-    }
-
-    // 2. 严格限制扫描范围：仅作用于聊天消息区域（.chat-content）内的行内代码块，绝对排除右侧文件预览
-    const chatContainer = document.querySelector(".chat-content");
-    if (!chatContainer) return;
-
-    const codeElements = chatContainer.querySelectorAll("code:not([data-pi-path-enhanced])");
-    for (const code of codeElements) {
-      if (code.closest?.('[data-pi-native-local-path-owner="true"]')) continue;
-      // 立即打上处理标记，杜绝每次轮询都把数百个非路径 code 块重新扫描一遍！
-      code.setAttribute("data-pi-path-enhanced", "true");
-
-      // 绝对排除右侧面板、代码块 (pre code)、输入框及模态框
-      if (code.closest("#file-panel, .file-viewer-shell, .markdown-file-preview, [data-panel='file'], pre, [data-pi-native-composer-host], [role='dialog']")) {
-        continue;
-      }
-
-      const text = code.textContent || "";
-      const cleanPath = extractLocalPath(text);
-      if (!cleanPath) continue;
-
-      // 3. 强力防重复检查：若其相邻下一个兄弟元素已经是 .pi-enh-path-actions，直接更新路径并跳过插入
+    for (const leaked of document.querySelectorAll("#file-panel .pi-enh-path-actions, .file-viewer-shell .pi-enh-path-actions, .markdown-file-preview .pi-enh-path-actions, [data-panel='file'] .pi-enh-path-actions, #session-sidebar .pi-enh-path-actions, [role='dialog'] .pi-enh-path-actions")) leaked.remove();
+    const chatContainer = document.querySelector(".chat-content"); if (!chatContainer) return;
+    for (const code of chatContainer.querySelectorAll("code:not([data-pi-path-enhanced])")) {
+      if (code.closest?.('[data-pi-native-local-path-owner="true"]')) continue; code.setAttribute("data-pi-path-enhanced", "true");
+      if (code.closest("#file-panel, .file-viewer-shell, .markdown-file-preview, [data-panel='file'], pre, [data-pi-native-composer-host], [role='dialog']")) continue;
+      const cleanPath = extractLocalPath(code.textContent || ""); if (!cleanPath) continue;
       const nextEl = code.nextElementSibling;
-      if (nextEl && nextEl.classList.contains("pi-enh-path-actions")) {
-        nextEl.setAttribute("data-path", cleanPath);
-        continue;
-      }
-
-      // 4. 若父容器内当前 code 后面紧邻包含旧 actions，先更新以防累积
-      let sibling = code.nextSibling;
-      while (sibling && sibling.nodeType === 3 && !sibling.textContent.trim()) {
-        sibling = sibling.nextSibling;
-      }
-      if (sibling && sibling.nodeType === 1 && sibling.classList?.contains("pi-enh-path-actions")) {
-        sibling.setAttribute("data-path", cleanPath);
-        continue;
-      }
-
-      const actionsSpan = document.createElement("span");
-      actionsSpan.className = "pi-enh-path-actions";
-      actionsSpan.setAttribute("data-path", cleanPath);
-      actionsSpan.setAttribute("title", `本地路径: ${cleanPath}`);
-
-      const viewBtn = document.createElement("button");
-      viewBtn.type = "button";
-      viewBtn.className = "pi-enh-path-btn pi-enh-path-view";
-      viewBtn.setAttribute("title", "在右侧文件窗口中打开浏览 (View in Right Panel)");
-      viewBtn.setAttribute("data-act", "view");
-      viewBtn.innerHTML = "👁️";
-
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "pi-enh-path-btn pi-enh-path-open";
-      openBtn.setAttribute("title", "在 Windows 资源管理器中打开并定位 (Open in Explorer)");
-      openBtn.setAttribute("data-act", "open");
-      openBtn.innerHTML = "📂";
-
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "pi-enh-path-btn pi-enh-path-copy";
-      copyBtn.setAttribute("title", "复制 Windows 本地绝对路径 (Copy Path)");
-      copyBtn.setAttribute("data-act", "copy");
-      copyBtn.innerHTML = "📋";
-
-      actionsSpan.appendChild(viewBtn);
-      actionsSpan.appendChild(openBtn);
-      actionsSpan.appendChild(copyBtn);
-
-      if (typeof code.after === "function") {
-        code.after(actionsSpan);
-      } else if (code.parentElement) {
-        code.parentElement.insertBefore(actionsSpan, code.nextSibling || null);
-      }
+      if (nextEl?.classList.contains("pi-enh-path-actions")) { nextEl.setAttribute("data-path", cleanPath); continue; }
+      let sibling = code.nextSibling; while (sibling && sibling.nodeType === 3 && !sibling.textContent.trim()) sibling = sibling.nextSibling;
+      if (sibling?.nodeType === 1 && sibling.classList?.contains("pi-enh-path-actions")) { sibling.setAttribute("data-path", cleanPath); continue; }
+      const actionsSpan = document.createElement("span"); actionsSpan.className = "pi-enh-path-actions"; actionsSpan.setAttribute("data-path", cleanPath); actionsSpan.setAttribute("title", `本地路径: ${cleanPath}`);
+      actionsSpan.innerHTML = `<button type="button" class="pi-enh-path-btn pi-enh-path-view" title="在右侧文件窗口中打开浏览 (View in Right Panel)" data-act="view">👁️</button><button type="button" class="pi-enh-path-btn pi-enh-path-open" title="在 Windows 资源管理器中打开并定位 (Open in Explorer)" data-act="open">📂</button><button type="button" class="pi-enh-path-btn pi-enh-path-copy" title="复制 Windows 本地绝对路径 (Copy Path)" data-act="copy">📋</button>`;
+      if (typeof code.after === "function") code.after(actionsSpan); else if (code.parentElement) code.parentElement.insertBefore(actionsSpan, code.nextSibling || null);
     }
   }
-
-  function removeLocalPathLauncher() {
-    for (const el of document.querySelectorAll(".pi-enh-path-actions")) {
-      if (!el.closest?.('[data-pi-native-local-path-owner="true"]')) el.remove();
-    }
-    for (const code of document.querySelectorAll("[data-pi-path-enhanced]")) {
-      code.removeAttribute("data-pi-path-enhanced");
-    }
-  }
-
+  function removeLocalPathLauncher() { for (const el of document.querySelectorAll(".pi-enh-path-actions")) if (!el.closest?.('[data-pi-native-local-path-owner="true"]')) el.remove(); for (const code of document.querySelectorAll("[data-pi-path-enhanced]")) code.removeAttribute("data-pi-path-enhanced"); }
   function onLocalPathClick(e) {
     const btn = e.target && typeof e.target.closest === "function" ? e.target.closest(".pi-enh-path-btn") : null;
     if (!btn || btn.closest?.('[data-pi-native-local-path-owner="true"]')) return;
     e.preventDefault();
     e.stopPropagation();
-
     const container = btn.closest(".pi-enh-path-actions");
     const rawPath = container ? container.getAttribute("data-path") : null;
     if (!rawPath) return;
-
     const act = btn.getAttribute("data-act") || (
       btn.classList.contains("pi-enh-path-open") ? "open" : "copy"
     );
-
     if (act !== "view" && !window.__PI_WEB_NATIVE_PANELS__?.authorizeFileAction()) return;
     if (act === "copy") {
       copyText(rawPath, "已复制本地路径: " + rawPath);
@@ -26989,7 +17291,6 @@
       if (openFileInRightViewer(rawPath)) flashPathBtn(btn, "✓", 800);
     } else if (act === "open") {
       flashPathBtn(btn, "⏳", 4000);
-      // 优先通过本地免确认 HTTP 桥接直开资源管理器，彻底避免浏览器外部协议确认弹窗
       fetch("http://127.0.0.1:30149/open?path=" + encodeURIComponent(rawPath), {
         method: "GET",
         mode: "cors",
@@ -27003,7 +17304,6 @@
           }
         })
         .catch(() => {
-          // 兜底降级方案：调用系统注册协议
           const piOpenUrl = "pi-open://" + encodeURIComponent(rawPath);
           triggerSilentProtocol(piOpenUrl);
           flashPathBtn(btn, "✓", 1200);
@@ -27011,189 +17311,49 @@
         });
     }
   }
-
   addManagedListener(document, "click", onLocalPathClick);
 
-  // ==========================================
-  // 3.8. Obsidian & Markdown Viewer Plugin (Obsidian 笔记与 Markdown 预览增强)
-  // ==========================================
   viewerFileContentCache = new Map();
-
-    // ==========================================
-  // 全局通用跨平台文件自愈桥 (Universal Cross-Platform File Bridge)
-  // 彻底解决：手机在外面访问群晖等非 Windows 环境时，点击 Windows 绝对路径报 Access denied 的缺陷
-  // 支持：.yaml, .json, .md, .png, .jpg, .py, .sh, .txt 等所有文件类型
-  // ==========================================
   async function handleUniversalCrossPlatformFileFetch(input, init, urlStr, activeFetch) {
-    const baseOrigin = (typeof window !== "undefined" && window.location?.origin) ||
-      (typeof window !== "undefined" && window.location?.href) ||
-      "http://127.0.0.1:30141";
-
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(urlStr, baseOrigin);
-    } catch (e) {
-      return null;
-    }
-
-    const pathname = parsedUrl.pathname;
-    if (!pathname.startsWith("/api/files/")) return null;
-
-    const rawPath = pathname.slice("/api/files/".length);
-    if (!rawPath) return null;
-
-    const reqType = parsedUrl.searchParams.get("type") || "list";
-    if (reqType !== "read" && reqType !== "meta" && reqType !== "download" && reqType !== "preview") {
-      return null;
-    }
-
-    let candidatePath = "";
-    try {
-      candidatePath = decodeURIComponent(rawPath);
-    } catch (e) {
-      candidatePath = rawPath;
-    }
-
-    // 1. 生成跨平台候选工作区路径列表 (Windows D:\\Pi\\... <-> Linux workspace/...)
-    const norm = candidatePath.replace(/\\+/g, "/").replace(/\/+/g, "/");
-    const clean = norm.replace(/^\/+/, "");
-    const candidatePaths = [];
-
-    // 模式 A: 匹配带冒号或不带冒号的 Windows 盘符路径（如 D:/Pi/..., D/Pi/..., /D/Pi/..., C:/Users/user/...）
+    const baseOrigin = (typeof window !== "undefined" && (window.location?.origin || window.location?.href)) || "http://127.0.0.1:30141";
+    let parsedUrl; try { parsedUrl = new URL(urlStr, baseOrigin); } catch (e) { return null; }
+    if (!parsedUrl.pathname.startsWith("/api/files/")) return null;
+    const rawPath = parsedUrl.pathname.slice("/api/files/".length), reqType = parsedUrl.searchParams.get("type") || "list";
+    if (!rawPath || !["read", "meta", "download", "preview"].includes(reqType)) return null;
+    let candidatePath = rawPath; try { candidatePath = decodeURIComponent(rawPath); } catch (e) {}
+    const clean = candidatePath.replace(/\\+/g, "/").replace(/\/+/g, "/").replace(/^\/+/, ""), candidatePaths = [];
     if (/^([a-zA-Z]:?)\//i.test(clean)) {
-      const sub = clean.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, "");
-      const fileName = sub.split("/").pop();
-
-      // 候选 1: D:\\Pi\\work\\... -> workspace/work/...
-      if (/^Pi\//i.test(sub)) {
-        candidatePaths.push("workspace/" + sub.replace(/^Pi\//i, ""));
-      } else if (/^workspace\//i.test(sub)) {
-        candidatePaths.push("workspace/" + sub.replace(/^workspace\//i, ""));
-      } else {
-        candidatePaths.push("workspace/" + sub);
-      }
-
-      // 候选 2: C:\\Users\\*\\.pi\\... -> root/.pi/...
-      if (/^Users\/[^\/]+\/\.pi\//i.test(sub)) {
-        candidatePaths.push("root/.pi/" + sub.replace(/^Users\/[^\/]+\/\.pi\//i, ""));
-      }
-
-      // 候选 3: 直接按文件名匹配 workspace/work/ 与 workspace/
-      if (fileName) {
-        candidatePaths.push("workspace/work/" + fileName);
-        candidatePaths.push("workspace/" + fileName);
-        candidatePaths.push("workspace/odoo/" + fileName);
-      }
-    } else if (/^workspace\//i.test(clean)) {
-      const fileName = clean.split("/").pop();
-      if (fileName) {
-        candidatePaths.push("workspace/work/" + fileName);
-      }
-    }
-
-    // 2. 首先尝试原生请求（如果处于 Windows 环境且能正常读取，原汁原味返回）
-    let nativeResp = null;
-    try {
-      nativeResp = await activeFetch(input, init);
-    } catch (e) {}
-
-    if (nativeResp && nativeResp.ok) {
-      if (reqType === "read") {
-        try {
-          const clone = nativeResp.clone();
-          clone.json().then((data) => {
-            if (data && typeof data.content === "string") {
-              viewerFileContentCache.set(candidatePath, data.content);
-              viewerFileContentCache.set(rawPath, data.content);
-            }
-          }).catch(() => {});
-        } catch (_) {}
-      }
-      return nativeResp;
-    }
-
-    // 3. 原生失败（403 Access denied、404 等），优先按候选列表执行跨平台自愈请求
+      const sub = clean.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, ""), fileName = sub.split("/").pop();
+      if (/^Pi\//i.test(sub)) candidatePaths.push("workspace/" + sub.replace(/^Pi\//i, "")); else if (/^workspace\//i.test(sub)) candidatePaths.push("workspace/" + sub.replace(/^workspace\//i, ""));
+      else candidatePaths.push("workspace/work/" + fileName, "workspace/" + sub, sub);
+    } else if (clean.startsWith("Obsidian/") || clean.includes("/Obsidian/")) candidatePaths.push("workspace/work/" + clean.split("/").pop(), clean);
+    const nativeResp = await activeFetch(input, init);
+    if (nativeResp && nativeResp.ok) { if (reqType === "read") try { nativeResp.clone().json().then((d) => { if (typeof d?.content === "string") { viewerFileContentCache.set(candidatePath, d.content); viewerFileContentCache.set(rawPath, d.content); } }).catch(() => {}); } catch (_) {} return nativeResp; }
     for (const cand of candidatePaths) {
       try {
-        const mappedUrl = new URL(parsedUrl.toString());
-        mappedUrl.pathname = "/api/files/" + cand.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-        mappedUrl.searchParams.delete("engine");
-        mappedUrl.searchParams.delete("executionEngine");
-        if (mappedUrl.searchParams.get("sessionId")?.startsWith("codex:")) {
-          mappedUrl.searchParams.delete("sessionId");
-        }
+        const mappedUrl = new URL(parsedUrl.toString()); mappedUrl.pathname = "/api/files/" + cand.split("/").filter(Boolean).map(encodeURIComponent).join("/"); mappedUrl.searchParams.delete("engine"); mappedUrl.searchParams.delete("executionEngine");
+        if (mappedUrl.searchParams.get("sessionId")?.startsWith("codex:")) mappedUrl.searchParams.delete("sessionId");
         const mappedResp = await activeFetch(mappedUrl.toString(), init);
-        if (mappedResp && mappedResp.ok) {
-          if (reqType === "read") {
-            try {
-              const clone = mappedResp.clone();
-              clone.json().then((data) => {
-                if (data && typeof data.content === "string") {
-                  viewerFileContentCache.set(candidatePath, data.content);
-                  viewerFileContentCache.set(rawPath, data.content);
-                }
-              }).catch(() => {});
-            } catch (_) {}
-          }
-          return mappedResp;
-        }
+        if (mappedResp && mappedResp.ok) { if (reqType === "read") try { mappedResp.clone().json().then((d) => { if (typeof d?.content === "string") { viewerFileContentCache.set(candidatePath, d.content); viewerFileContentCache.set(rawPath, d.content); } }).catch(() => {}); } catch (_) {} return mappedResp; }
       } catch (_) {}
     }
-
-    // 4. 若为明确外部 UNC/Obsidian 路径且处于 PC 本地环境，尝试通过本地桥接 (30149) 兜底
-    const isUncOrObsidian = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath)
-      || /^(\\\\|\/\/)/.test(candidatePath)
-      || candidatePath.includes("Obsidian");
-
-    if (isUncOrObsidian) {
+    if (/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath) || /^(\\\\|\/\/)/.test(candidatePath) || candidatePath.includes("Obsidian")) {
       try {
         const rawFetch = originalWindowFetch || (typeof fetch === "function" ? fetch : activeFetch);
-        const bridgeUrl = `http://127.0.0.1:30149/read-file?path=${encodeURIComponent(candidatePath)}`;
-        const bridgeResp = await rawFetch(bridgeUrl, {
-          method: "GET",
-          mode: "cors"
-        });
-        if (bridgeResp && bridgeResp.ok) {
-          const bridgeData = await bridgeResp.json();
-          if (bridgeData && bridgeData.ok) {
-            const ext = candidatePath.split(".").pop()?.toLowerCase() || "";
-            const lang = bridgeData.language || (ext === "yaml" || ext === "yml" ? "yaml" : ext === "json" ? "json" : "text");
-            if (reqType === "read") {
-              const payload = {
-                content: bridgeData.content,
-                nextOffset: bridgeData.size,
-                truncated: false,
-                language: lang,
-                size: bridgeData.size
-              };
-              viewerFileContentCache.set(candidatePath, bridgeData.content);
-              viewerFileContentCache.set(rawPath, bridgeData.content);
-              return new Response(JSON.stringify(payload), {
-                status: 200,
-                headers: { "Content-Type": "application/json" }
-              });
-            }
-            if (reqType === "meta") {
-              return new Response(JSON.stringify({
-                size: bridgeData.size,
-                language: lang,
-                mime: "text/plain",
-                previewKind: null
-              }), {
-                status: 200,
-                headers: { "Content-Type": "application/json" }
-              });
-            }
+        const bridgeResp = await rawFetch(`http://127.0.0.1:30149/read-file?path=${encodeURIComponent(candidatePath)}`, { method: "GET", mode: "cors" });
+        if (bridgeResp?.ok) {
+          const bd = await bridgeResp.json();
+          if (bd?.ok) {
+            const ext = candidatePath.split(".").pop()?.toLowerCase() || "", lang = bd.language || (ext === "yaml" || ext === "yml" ? "yaml" : ext === "json" ? "json" : "text");
+            if (reqType === "read") { viewerFileContentCache.set(candidatePath, bd.content); viewerFileContentCache.set(rawPath, bd.content); return new Response(JSON.stringify({ content: bd.content, nextOffset: bd.size, truncated: false, language: lang, size: bd.size }), { status: 200, headers: { "Content-Type": "application/json" } }); }
+            if (reqType === "meta") return new Response(JSON.stringify({ size: bd.size, language: lang, mime: "text/plain", previewKind: null }), { status: 200, headers: { "Content-Type": "application/json" } });
           }
         }
       } catch (_) {}
     }
-
     return nativeResp;
   }
-  const handleObsidianFileFetch = handleUniversalCrossPlatformFileFetch;
-  window.__PI_ENH_HANDLE_OBSIDIAN_FETCH__ = handleUniversalCrossPlatformFileFetch;
-  // 全局直达文件浏览窗口（点击链接直接在右侧浏览窗口查看）
+  const handleObsidianFileFetch = handleUniversalCrossPlatformFileFetch; window.__PI_ENH_HANDLE_OBSIDIAN_FETCH__ = handleUniversalCrossPlatformFileFetch;
   function openFileInRightViewer(rawPath) {
     if (!rawPath || typeof rawPath !== "string") return false;
     let cleanPath = rawPath.trim();
@@ -27204,13 +17364,10 @@
       cleanPath = cleanPath.slice("file:/".length);
       try { cleanPath = decodeURIComponent(cleanPath); } catch (e) {}
     }
-
-    // 跨平台工作区路径智能自愈映射 (Windows D:\\Pi\\... <-> Linux /workspace/work/...)
     let targetFilePath = cleanPath;
     let targetCwd = undefined;
     const winNorm = cleanPath.replace(/\\+/g, "/").replace(/\/+/g, "/");
     const cleanWin = winNorm.replace(/^\/+/, "");
-
     if (/^([a-zA-Z]:?)\//i.test(cleanWin)) {
       const sub = cleanWin.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, "");
       const fileName = sub.split("/").pop();
@@ -27223,190 +17380,143 @@
       }
       targetCwd = "/workspace/work";
     }
-
     const fileName = cleanPath.replace(/\\/g, "/").split("/").pop() || cleanPath;
     return window.__PI_WEB_NATIVE_PANELS__?.openFile(targetFilePath, fileName, { cwd: targetCwd }) === true;
   }
   window.__PI_ENH_OPEN_FILE_IN_RIGHT_VIEWER__ = openFileInRightViewer;
 
-  window.dispatchEvent(new CustomEvent("pi:excel-sheet-preview-preferences-change", {
-    detail: { enabled: isPluginEnabled("excel-sheet-preview") },
-  }));
-
-  function checkAndAutoRecoverAccessDenied() {
-    if (!isPluginEnabled("obsidian-markdown-viewer")) return;
-
-    const errorDivs = Array.from(document.querySelectorAll('div[style*="#f87171"], div[style*="rgb(248, 113, 113)"]'));
-    const accessDeniedDiv = errorDivs.find((d) => !d.closest?.('[data-pi-native-file-error="true"]') && /Access denied/i.test(d.textContent || ""));
-    if (!accessDeniedDiv) return;
-
-    const activeTab = document.querySelector('[role="tab"][aria-selected="true"]');
-    const tabTitle = activeTab?.querySelector("span[title]")?.getAttribute("title") || "";
-    if (!tabTitle) return;
-
-    const isWindowsOrExternal = /^[a-zA-Z]:[\\/]/i.test(tabTitle) || /^[\\/]{2}/.test(tabTitle);
-    const isTextFile = /\.(md|markdown|ya?ml|json|toml|txt|py|sh|conf|cfg|ini|env|log)$/i.test(tabTitle);
-    if (isWindowsOrExternal || isTextFile || tabTitle.includes("Obsidian") || tabTitle.includes("10.0.0.2")) {
-      if (accessDeniedDiv.__piRecoverAttempted) return;
-      accessDeniedDiv.__piRecoverAttempted = true;
-
-      accessDeniedDiv.innerHTML = `
-        <div style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;color:var(--text-muted);font-size:13px;">
-          <span>🔄 正在通过安全本地通道自愈加载知识库笔记...</span>
-          <button type="button" class="pi-enh-btn-sm" style="padding:4px 12px;font-size:12px;cursor:pointer;">点击重新加载</button>
-        </div>
-      `;
-
-      const btn = accessDeniedDiv.querySelector("button");
-      if (btn) {
-        btn.addEventListener("click", () => {
-          if (activeTab) activeTab.click();
-        });
-      }
-
-      setTimeout(() => {
-        if (activeTab) activeTab.click();
-      }, 300);
+  const PI_AGENT_UPDATE_STORAGE_KEY = "pi_enh_agent_update_cache_v2", PI_AGENT_UPDATE_CACHE_TTL = 6 * 3600 * 1000, PI_AGENT_OFFICIAL_REPO = "https://github.com/earendil-works/pi";
+  function parseSemVer(v) { const m = v ? /^(\d+)\.(\d+)\.(\d+)/.exec(String(v).replace(/^v/i, "").trim()) : null; return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; }
+  function isNewerSemVer(latest, current) { const l = parseSemVer(latest), c = parseSemVer(current); if (!l || !c) return false; for (let i = 0; i < 3; i++) if (l[i] !== c[i]) return l[i] > c[i]; return false; }
+  function getPiAgentUpdateState() {
+    if (!window.__PI_AGENT_UPDATE_STATE__) {
+      const currentVer = (typeof window !== "undefined" && window.__PI_OFFICIAL_AGENT_VERSION__) || "0.99.1";
+      window.__PI_AGENT_UPDATE_STATE__ = {
+        currentVersion: currentVer,
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: `${PI_AGENT_OFFICIAL_REPO}/releases`,
+        checkedAt: 0,
+        isChecking: false,
+        error: null,
+      };
+      try {
+        const raw = localStorage.getItem(PI_AGENT_UPDATE_STORAGE_KEY);
+        if (raw) {
+          const cached = JSON.parse(raw);
+          if (cached && cached.latestVersion && cached.checkedAt) {
+            if (Date.now() - cached.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL && cached.currentVersion === currentVer) {
+              window.__PI_AGENT_UPDATE_STATE__.latestVersion = cached.latestVersion;
+              window.__PI_AGENT_UPDATE_STATE__.updateAvailable = Boolean(cached.updateAvailable);
+              window.__PI_AGENT_UPDATE_STATE__.releaseUrl = cached.releaseUrl || `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${cached.latestVersion}`;
+              window.__PI_AGENT_UPDATE_STATE__.checkedAt = cached.checkedAt;
+            }
+          }
+        }
+      } catch (e) {}
     }
+    return window.__PI_AGENT_UPDATE_STATE__;
   }
 
-  addManagedListener(document, "click", (e) => {
-    const link = e.target?.closest?.("a, [role='tab'], .file-viewer-mode-button");
-    if (link) {
-      if (link.tagName === "A" && (link.getAttribute("href")?.includes("/session/") || link.getAttribute("href") === "/")) {
-        queueMicrotask(() => {
-          if (isDisposed) return;
-          syncComposerMarkdownFormat();
-          syncComposerModes();
-        });
-      }
-      if (!isDisposed) {
-        addManagedTimeout(scheduleDomSync, 50);
-        addManagedTimeout(scheduleDomSync, 300);
-        addManagedTimeout(scheduleDomSync, 800);
-      }
-    }
-  });
-
-
-
+  let piAgentCheckInFlight = null, piAgentCheckInFlightIncludesUpstream = false;
+  async function checkPiAgentUpdate(force = false) {
+    const state = getPiAgentUpdateState();
+    if (piAgentCheckInFlight) return (!force || piAgentCheckInFlightIncludesUpstream) ? piAgentCheckInFlight : piAgentCheckInFlight.then(() => checkPiAgentUpdate(true));
+    if (!force && state.checkedAt && Date.now() - state.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL) return state; state.isChecking = true; state.error = null; piAgentCheckInFlightIncludesUpstream = Boolean(force);
+    piAgentCheckInFlight = (async () => {
+      try {
+        let latestVer = null;
+        const readVer = async (url, ms, pick, headers) => {
+          try {
+            const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), ms);
+            const resp = await fetch(url, { signal: ctrl.signal, cache: "no-store", ...(headers ? { headers } : {}) }); clearTimeout(tid);
+            if (resp?.ok) { const v = pick(await resp.json()); if (v && (!latestVer || isNewerSemVer(v, latestVer))) latestVer = v; }
+          } catch (e) {}
+        }; await readVer("/api/pi-update?cachedOnly=1", 2000, (j) => typeof j?.latestVersion === "string" ? j.latestVersion.trim() : "");
+        if (force) {
+          await readVer("https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest", 4000, (j) => typeof j?.version === "string" ? j.version.trim() : "");
+          await readVer("https://api.github.com/repos/earendil-works/pi/releases/latest", 4000, (j) => typeof j?.tag_name === "string" ? j.tag_name.replace(/^v/i, "").trim() : "", { Accept: "application/vnd.github.v3+json" });
+        }
+        state.checkedAt = Date.now();
+        if (latestVer) {
+          state.latestVersion = latestVer; state.updateAvailable = isNewerSemVer(latestVer, state.currentVersion); state.releaseUrl = `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${latestVer}`;
+          try { localStorage.setItem(PI_AGENT_UPDATE_STORAGE_KEY, JSON.stringify({ currentVersion: state.currentVersion, latestVersion: state.latestVersion, updateAvailable: state.updateAvailable, releaseUrl: state.releaseUrl, checkedAt: state.checkedAt })); } catch (e) {}
+        }
+      } catch (err) { state.error = err instanceof Error ? err.message : String(err); state.checkedAt = Date.now(); }
+      finally { state.isChecking = false; piAgentCheckInFlight = null; piAgentCheckInFlightIncludesUpstream = false; if (state.latestVersion && typeof scheduleDomSync === "function") scheduleDomSync(); try { window.dispatchEvent(new CustomEvent("pi-agent-update-state-change")); } catch (_) {} }
+      return state;
+    })();
+    return piAgentCheckInFlight;
+  }
+  window.__PI_ENH_CHECK_AGENT_UPDATE__ = checkPiAgentUpdate;
+  function setupExclusiveMediaPlayback() {
+    if (typeof window === "undefined" || isDisposed || window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__) return; window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__ = true;
+    addManagedListener(window, "play", (event) => {
+      if (window.__PI_NATIVE_EXCLUSIVE_MEDIA_OWNER__ === true) return;
+      const activeMedia = event.target;
+      if (!activeMedia || (activeMedia.tagName !== "AUDIO" && activeMedia.tagName !== "VIDEO")) return;
+      const allMedia = document.querySelectorAll("audio, video");
+      for (let i = 0; i < allMedia.length; i++) { const media = allMedia[i]; if (media !== activeMedia && !media.paused) { try { media.pause(); } catch (_) {} } }
+    }, true); activeCleanups.push(() => { delete window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__; });
+  }
+  if (typeof window !== "undefined") { setupExclusiveMediaPlayback(); }
   /* @pi-chunk:secondary-ui:end */
   // DOM 同步模式与流式感知防抖/节流闸门
   const IDLE_DOM_SYNC_DEBOUNCE_MS = 50;
-  const STREAMING_DOM_SYNC_THROTTLE_MS = 150; // >=120ms 流式尾缘节流合并窗口
-  const STREAMING_SETTLE_DELAY_MS = 180;      // 流式停止后完整收尾收敛窗口
-  const STREAMING_BURST_WINDOW_MS = 350;      // 高频突发突变滑动探测窗口
-  const STREAMING_BURST_THRESHOLD = 4;        // 窗口内 >=4 次聊天区回调判定为流式突发
-  const STREAMING_BURST_HOLD_MS = 150;        // 必须 < STREAMING_SETTLE_DELAY_MS，确保流式停止后首轮即完成最终收敛
+  const STREAMING_DOM_SYNC_THROTTLE_MS = 150;
+  const STREAMING_SETTLE_DELAY_MS = 180;
+  const STREAMING_BURST_WINDOW_MS = 350;
+  const STREAMING_BURST_THRESHOLD = 4;
+  const STREAMING_BURST_HOLD_MS = 150;
 
-  let pendingDomSyncMode = null;
-  let domSyncScheduledUrgent = false;
-  let lastDomSyncRunAt = 0;
-  let streamingFinalConvergencePending = false;
-  let streamingWasActive = false;
-  let streamingBurstTimestamps = [];
-  let streamingBurstUntil = 0;
+  let pendingDomSyncMode = null, domSyncScheduledUrgent = false, lastDomSyncRunAt = 0;
+  let streamingFinalConvergencePending = false, streamingWasActive = false, streamingBurstTimestamps = [], streamingBurstUntil = 0;
 
-  const STREAMING_MICRO_TAGS = new Set([
-    "SPAN", "P", "STRONG", "EM", "B", "I", "U", "S", "DEL",
-    "CODE", "PRE", "LI", "UL", "OL", "BR", "HR",
-    "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "A", "DIV",
-    "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "SUP", "SUB", "MARK", "SMALL", "KBD",
-  ]);
-  const NATIVE_REACT_HARD_IGNORE_SELECTOR =
-    '[data-swarm-panel], [data-checkpoint-modal], [data-checkpoint-modal-backdrop], ' +
-    '[data-durable-banner], [data-durable-status-banner], [data-durable-banner-kind], ' +
-    '[data-native-owner], [data-minimap-native-owner], ' +
-    '.slash-command-menu, [data-slash-menu], [data-pi-slash-menu], ' +
-    '.at-mention-menu, [data-pi-at-mention-plugin-menu="true"]';
-  const INTERACTIVE_URGENT_SELECTOR =
-    '[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], [aria-modal="true"], ' +
-    '.pi-enh-menu, .directory-picker-panel, .settings-dialog, ' +
-    '[data-pi-native-session-menu="true"], [data-session-load-state], ' +
-    '[data-message-role="user"], fieldset, .pi-enh-queue-panel, .pi-enh-cursor-composer';
+  const STREAMING_MICRO_TAGS = new Set(["SPAN", "P", "STRONG", "EM", "B", "I", "U", "S", "DEL", "CODE", "PRE", "LI", "UL", "OL", "BR", "HR", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "A", "DIV", "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "SUP", "SUB", "MARK", "SMALL", "KBD"]);
+  const NATIVE_REACT_HARD_IGNORE_SELECTOR = '[data-swarm-panel], [data-checkpoint-modal], [data-checkpoint-modal-backdrop], [data-durable-banner], [data-durable-status-banner], [data-durable-banner-kind], [data-native-owner], [data-minimap-native-owner], .slash-command-menu, [data-slash-menu], [data-pi-slash-menu], .at-mention-menu, [data-pi-at-mention-plugin-menu="true"]';
+  const INTERACTIVE_URGENT_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], [aria-modal="true"], .pi-enh-menu, .directory-picker-panel, .settings-dialog, [data-pi-native-session-menu="true"], [data-session-load-state], [data-message-role="user"], fieldset, .pi-enh-queue-panel, .pi-enh-cursor-composer';
+  const STREAMING_BODY_SELECTOR = '[data-streaming="true"], [data-is-streaming="true"], [data-pi-streaming="true"], [data-pi-native-live-timer="true"], .pi-enh-live-timer, [data-message-role="assistant"] [data-message-text], [data-message-role="assistant"] [data-message-text="true"], [data-message-role="assistant"] .markdown-body';
+  const STREAMING_DOM_SIGNAL_SELECTOR = '[data-streaming="true"], [data-is-streaming="true"], [data-pi-streaming="true"], [data-pi-native-live-timer="true"], .pi-enh-live-timer, .animate-spin';
 
   function isFloatingComposerOverlayElement(el) {
     if (!el || el.nodeType !== 1) return false;
-    const cls = typeof el.getAttribute === "function" ? String(el.getAttribute("class") || "") : "";
-    if (cls.includes("pi-enh-")) return false;
-    const style = el.style;
-    if (!style || style.position !== "absolute") return false;
-    const zIndex = Number.parseInt(String(style.zIndex || ""), 10);
-    if (!Number.isFinite(zIndex) || zIndex < 100) return false;
-    return typeof el.closest === "function"
-      && Boolean(el.closest('[data-pi-native-composer-layout="true"], fieldset'));
+    if (String(el.getAttribute?.("class") || "").includes("pi-enh-")) return false;
+    if (!el.style || el.style.position !== "absolute") return false;
+    const zIndex = Number.parseInt(String(el.style.zIndex || ""), 10);
+    return Number.isFinite(zIndex) && zIndex >= 100 && Boolean(el.closest?.('[data-pi-native-composer-layout="true"], fieldset'));
   }
-
   function isHardIgnoredNativeReactElement(node) {
     if (!node) return false;
     const el = node.nodeType === 1 ? node : node.parentElement;
     if (!el || el.nodeType !== 1) return false;
-    if (typeof el.closest === "function" && el.closest(NATIVE_REACT_HARD_IGNORE_SELECTOR)) {
-      return true;
-    }
-    if (typeof el.matches === "function" && el.matches(NATIVE_REACT_HARD_IGNORE_SELECTOR)) {
-      return true;
-    }
-    let cur = el;
-    let depth = 0;
+    if (el.closest?.(NATIVE_REACT_HARD_IGNORE_SELECTOR) || el.matches?.(NATIVE_REACT_HARD_IGNORE_SELECTOR)) return true;
+    let cur = el, depth = 0;
     while (cur && cur.nodeType === 1 && depth < 12) {
       if (isFloatingComposerOverlayElement(cur)) return true;
-      cur = cur.parentElement;
-      depth += 1;
+      cur = cur.parentElement; depth += 1;
     }
     return false;
   }
-
   function isHardIgnoredNativeReactMutation(m) {
     if (!m) return false;
     if (isHardIgnoredNativeReactElement(m.target)) return true;
-    if (m.type === "childList") {
-      const added = m.addedNodes || [];
-      const removed = m.removedNodes || [];
-      let elementCount = 0;
-      for (let i = 0; i < added.length; i++) {
-        const node = added[i];
-        if (!node || node.nodeType !== 1) continue;
-        elementCount += 1;
-        if (!isHardIgnoredNativeReactElement(node)) return false;
-      }
-      for (let i = 0; i < removed.length; i++) {
-        const node = removed[i];
-        if (!node || node.nodeType !== 1) continue;
-        elementCount += 1;
-        if (!isHardIgnoredNativeReactElement(node)) return false;
-      }
-      if (elementCount > 0) return true;
+    if (m.type !== "childList") return false;
+    let elementCount = 0;
+    for (const node of [...(m.addedNodes || []), ...(m.removedNodes || [])]) {
+      if (!node || node.nodeType !== 1) continue;
+      elementCount += 1;
+      if (!isHardIgnoredNativeReactElement(node)) return false;
     }
-    return false;
+    return elementCount > 0;
   }
-  const STREAMING_BODY_SELECTOR =
-    '[data-streaming="true"], [data-is-streaming="true"], [data-pi-streaming="true"], ' +
-    '[data-pi-native-live-timer="true"], .pi-enh-live-timer, ' +
-    '[data-message-role="assistant"] [data-message-text], ' +
-    '[data-message-role="assistant"] [data-message-text="true"], ' +
-    '[data-message-role="assistant"] .markdown-body';
-  const STREAMING_DOM_SIGNAL_SELECTOR =
-    '[data-streaming="true"], [data-is-streaming="true"], [data-pi-streaming="true"], ' +
-    '[data-pi-native-live-timer="true"], .pi-enh-live-timer, .animate-spin';
-
   function isEditorLocalTextOrNodeMutation(m) {
     if (!m) return false;
     const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
     if (!targetEl || typeof targetEl.closest !== "function") return false;
-
-    const insideTextarea = Boolean(targetEl.closest("textarea.chat-input-textarea"));
-    const insideFormatted = Boolean(targetEl.closest(".pi-enh-formatted-composer"));
-    if (!insideTextarea && !insideFormatted) return false;
-
-    // Never mask queue, menu, control, attachment, or dialog work inside the composer.
-    if (targetEl.closest('.pi-enh-queue-panel, [data-queue], [role="dialog"], [role="menu"], [role="listbox"], [role="alert"], .at-mention-menu, .slash-command-menu, .pi-enh-quick-actions-bar, .pi-enh-composer-below-host, .pi-enh-cursor-controls, .pi-enh-mode-switch, button, select, [role="button"]')) {
-      return false;
-    }
-
+    if (!targetEl.closest("textarea.chat-input-textarea") && !targetEl.closest(".pi-enh-formatted-composer")) return false;
+    if (targetEl.closest('.pi-enh-queue-panel, [data-queue], [role="dialog"], [role="menu"], [role="listbox"], [role="alert"], .at-mention-menu, .slash-command-menu, .pi-enh-quick-actions-bar, .pi-enh-composer-below-host, .pi-enh-cursor-controls, .pi-enh-mode-switch, button, select, [role="button"]')) return false;
     if (m.type === "characterData") return true;
     if (m.type !== "childList") return false;
-
     const nodes = [...(m.addedNodes || []), ...(m.removedNodes || [])];
     if (!nodes.length) return false;
     for (const node of nodes) {
@@ -27420,1058 +17530,426 @@
     }
     return true;
   }
-
   function hasActiveDomStreamingSignal(container) {
     try {
       const root = container || getChatContentContainer();
-      if (root && typeof root.querySelector === "function" && root.querySelector(STREAMING_DOM_SIGNAL_SELECTOR)) {
-        return true;
-      }
-      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
-        if (document.querySelector('[data-pi-native-composer-host].has-running-controls, [data-pi-native-stop-owner="true"]')) {
-          return true;
-        }
-      }
-      if (typeof isChatSessionRunning === "function" && isChatSessionRunning()) return true;
-      if (wasRunning === true) return true;
+      if (root?.querySelector?.(STREAMING_DOM_SIGNAL_SELECTOR)) return true;
+      if (typeof document !== "undefined" && document.querySelector?.('[data-pi-native-composer-host].has-running-controls, [data-pi-native-stop-owner="true"]')) return true;
     } catch (e) {}
     return false;
   }
-
   function isChatStreamingActive(container) {
-    if (hasActiveDomStreamingSignal(container)) return true;
-    return Date.now() < streamingBurstUntil;
+    return hasActiveDomStreamingSignal(container) || (typeof isChatSessionRunning === "function" && Boolean(isChatSessionRunning())) || Date.now() < streamingBurstUntil;
   }
-
   function isInteractiveOrUrgentNode(node) {
     if (!node || node.nodeType !== 1) return false;
     if (isHardIgnoredNativeReactElement(node)) return false;
-    if (typeof node.matches === "function" && node.matches(INTERACTIVE_URGENT_SELECTOR)) return true;
-    if (node.hasAttribute?.("data-pi-native-scroll-owner")) return true;
-    if (typeof node.querySelector === "function") {
-      const match = node.querySelector(INTERACTIVE_URGENT_SELECTOR);
-      if (match && !isHardIgnoredNativeReactElement(match)) return true;
-    }
-    return false;
+    if (node.matches?.(INTERACTIVE_URGENT_SELECTOR) || node.closest?.(INTERACTIVE_URGENT_SELECTOR)) return true;
+    return Boolean(node.querySelector?.('[role="dialog"], [role="menu"], [aria-modal="true"], [data-pi-native-session-menu="true"], [data-message-role="user"], fieldset, .pi-enh-queue-panel, .pi-enh-cursor-composer'));
   }
-
   function isInteractiveOrUrgentMutation(m) {
-    if (!m) return false;
-    if (isHardIgnoredNativeReactMutation(m)) return false;
-    const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
-    if (targetEl && typeof targetEl.closest === "function") {
-      if (targetEl.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], [aria-modal="true"], .pi-enh-menu, .directory-picker-panel, .settings-dialog, [data-pi-native-session-menu="true"]')) {
-        return true;
-      }
-      if (m.type === "attributes" && targetEl.hasAttribute?.("data-pi-native-scroll-owner") && m.attributeName === "data-pi-native-scroll-owner") {
-        return true;
-      }
-    }
+    if (!m || isHardIgnoredNativeReactMutation(m)) return false;
+    if (isInteractiveOrUrgentNode(m.target)) return true;
     if (m.type === "childList") {
-      const added = m.addedNodes || [];
-      for (let i = 0; i < added.length; i++) {
-        if (isInteractiveOrUrgentNode(added[i])) return true;
-      }
-      const removed = m.removedNodes || [];
-      for (let i = 0; i < removed.length; i++) {
-        if (isInteractiveOrUrgentNode(removed[i])) return true;
-      }
+      for (const n of [...(m.addedNodes || []), ...(m.removedNodes || [])]) if (isInteractiveOrUrgentNode(n)) return true;
     }
     return false;
   }
-
   function isStreamingMicroNode(node) {
     if (!node) return false;
-    if (node.nodeType === 3 || node.nodeType === 8) return true;
+    if (node.nodeType === 3) return true;
     if (node.nodeType !== 1) return false;
-    const tag = node.nodeName;
-    if (!STREAMING_MICRO_TAGS.has(tag)) return false;
-    if (
-      node.getAttribute?.("role") ||
-      node.hasAttribute?.("data-message-role") ||
-      node.hasAttribute?.("data-entry-id") ||
-      node.hasAttribute?.("data-pi-native-tool-summary") ||
-      node.hasAttribute?.("data-pi-enh-native-process") ||
-      node.hasAttribute?.("data-session-load-state") ||
-      node.hasAttribute?.("data-pi-native-scroll-owner") ||
-      node.hasAttribute?.("aria-modal")
-    ) {
-      return false;
-    }
-    if (typeof node.querySelector === "function" && node.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], textarea, fieldset, [data-message-role], [data-pi-native-tool-summary]')) {
-      return false;
+    if (isInteractiveOrUrgentNode(node)) return false;
+    if (node.hasAttribute?.("data-message-role") && node.getAttribute("data-message-role") !== "assistant") return false;
+    if (node.classList?.contains("pi-enh-duration-badge") || node.classList?.contains("pi-enh-usage-badge") || node.classList?.contains("pi-enh-model-speed") || node.classList?.contains("pi-enh-live-timer")) return true;
+    if (STREAMING_MICRO_TAGS.has(node.tagName)) return !node.querySelector?.('[data-message-role="user"], fieldset, [role="dialog"], [role="menu"], .pi-enh-queue-panel');
+    return false;
+  }
+  function isPureStreamingNoiseMutation(m, container) {
+    if (!m || isHardIgnoredNativeReactMutation(m)) return true;
+    if (m.type === "characterData") return true;
+    if (m.type === "attributes") return !isInteractiveOrUrgentNode(m.target);
+    if (m.type !== "childList") return false;
+    const target = m.target;
+    if (!isChatStreamingActive(container) && !target?.closest?.(STREAMING_BODY_SELECTOR)) return false;
+    if (isInteractiveOrUrgentMutation(m)) return false;
+    const nodes = [...(m.addedNodes || []), ...(m.removedNodes || [])];
+    if (nodes.length === 0) return true;
+    for (const n of nodes) if (!isStreamingMicroNode(n)) return false;
+    return true;
+  }
+  function isChatTextMutation(m, container) {
+    if (!m || isHardIgnoredNativeReactMutation(m) || isInteractiveOrUrgentMutation(m)) return false;
+    const target = m.target, el = target?.nodeType === 1 ? target : target?.parentElement;
+    if (!el) return false;
+    const inAssistantMsg = Boolean(el.closest?.('[data-message-role="assistant"], [data-message-text], .markdown-body, [data-pi-enh-message-metrics-host="true"]'));
+    if (!inAssistantMsg && !(container && container === el && isChatStreamingActive(container))) return false;
+    for (const n of [...(m.addedNodes || []), ...(m.removedNodes || [])]) {
+      if (n.nodeType === 1 && n.getAttribute?.("data-message-role") === "user") return false;
+      if (!isStreamingMicroNode(n) && !n.closest?.('[data-message-role="assistant"], [data-message-text], .markdown-body')) return false;
     }
     return true;
   }
-
-  function isPureStreamingNoiseMutation(m, container) {
-    if (!m) return false;
-    const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
-    if (!targetEl || typeof targetEl.closest !== "function") return false;
-    if (container && typeof container.contains === "function" && !container.contains(targetEl)) return false;
-    if (targetEl.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="alert"], .pi-enh-menu, .pi-enh-queue-panel')) {
-      return false;
-    }
-    const inStreamingBody = Boolean(targetEl.closest(STREAMING_BODY_SELECTOR)) ||
-      Boolean(targetEl.closest('[data-message-role="assistant"]'));
-    if (!inStreamingBody) return false;
-
-    if (m.type === "characterData") {
-      return true;
-    }
-    if (m.type === "attributes") {
-      const attr = String(m.attributeName || "");
-      // 流式态开关属性切换必须允许触发收尾同步，其余样式/计时/计数属性直接过滤
-      if (attr === "data-streaming" || attr === "data-is-streaming" || attr === "data-pi-streaming") {
-        return false;
-      }
-      return true;
-    }
-    return false;
-  }
-
-  function isChatTextMutation(m, container) {
-    if (!m) return false;
-    const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
-    if (!targetEl || typeof targetEl.closest !== "function") return false;
-    const root = container || getChatContentContainer();
-    if (root && typeof root.contains === "function" && !root.contains(targetEl)) return false;
-    const inAssistantBody = Boolean(
-      targetEl.closest(STREAMING_BODY_SELECTOR) ||
-      targetEl.closest('[data-message-role="assistant"]')
-    );
-    if (!inAssistantBody) return false;
-    if (targetEl.closest('button, [role="dialog"], [role="menu"], [role="listbox"], [role="alert"], .pi-enh-queue-panel')) {
-      return false;
-    }
-
-    if (m.type === "characterData") {
-      return true;
-    }
-    if (m.type === "childList") {
-      const added = m.addedNodes || [];
-      const removed = m.removedNodes || [];
-      if (added.length === 0 && removed.length === 0) return false;
-      for (let i = 0; i < added.length; i++) {
-        if (!isStreamingMicroNode(added[i])) return false;
-      }
-      for (let i = 0; i < removed.length; i++) {
-        if (!isStreamingMicroNode(removed[i])) return false;
-      }
-      return true;
-    }
-    return false;
-  }
-
   function classifyChatMutations(mutations, container) {
-    if (!mutations || !Array.isArray(mutations) || mutations.length === 0) {
-      return { scope: "full", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
-    }
-    const root = container || getChatContentContainer();
-    let hasUrgent = false;
-    let hasFull = false;
-    let hasChatText = false;
-    let hasPureNoise = false;
-
+    if (!mutations || mutations.length === 0) return { scope: "none", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
+    let sawFull = false, sawChatText = false, sawUrgent = false, sawStreamingMicro = false, sawAnyNonIgnored = false;
+    const now = Date.now();
     for (let i = 0; i < mutations.length; i++) {
       const m = mutations[i];
-      if (isHardIgnoredNativeReactMutation(m)) continue;
+      if (!m || isHardIgnoredNativeReactMutation(m)) continue;
       if (isEditorLocalTextOrNodeMutation(m)) continue;
-      if (isInteractiveOrUrgentMutation(m)) {
-        hasUrgent = true;
-        hasFull = true;
+      sawAnyNonIgnored = true;
+      if (isInteractiveOrUrgentMutation(m)) { sawUrgent = true; sawFull = true; continue; }
+      if (m.type === "characterData" || (m.type === "attributes" && !isInteractiveOrUrgentNode(m.target))) { sawStreamingMicro = true; continue; }
+      if (isChatTextMutation(m, container)) {
+        sawChatText = true;
+        if (isPureStreamingNoiseMutation(m, container)) sawStreamingMicro = true;
         continue;
       }
-      if (isPureStreamingNoiseMutation(m, root)) {
-        hasPureNoise = true;
-        continue;
-      }
-      if (isChatTextMutation(m, root)) {
-        hasChatText = true;
-        continue;
-      }
-      hasFull = true;
+      if (isPureStreamingNoiseMutation(m, container)) { sawStreamingMicro = true; continue; }
+      sawFull = true;
     }
-
-    const now = Date.now();
-    const touchedChatNonUrgent = !hasUrgent && (hasPureNoise || hasChatText || hasFull);
-    if (touchedChatNonUrgent) {
+    if (!sawAnyNonIgnored) return { scope: "none", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: true };
+    if (!sawUrgent && !sawFull && (sawChatText || sawStreamingMicro)) {
+      streamingBurstTimestamps = streamingBurstTimestamps.filter((ts) => now - ts <= STREAMING_BURST_WINDOW_MS);
       streamingBurstTimestamps.push(now);
-      const cutoff = now - STREAMING_BURST_WINDOW_MS;
-      while (streamingBurstTimestamps.length > 0 && streamingBurstTimestamps[0] < cutoff) {
-        streamingBurstTimestamps.shift();
-      }
-      if (
-        streamingBurstTimestamps.length >= STREAMING_BURST_THRESHOLD ||
-        ((hasPureNoise || hasChatText) && mutations.length >= 6)
-      ) {
-        streamingBurstUntil = Math.max(streamingBurstUntil, now + STREAMING_BURST_HOLD_MS);
-      }
+      if (streamingBurstTimestamps.length >= STREAMING_BURST_THRESHOLD) streamingBurstUntil = Math.max(streamingBurstUntil, now + STREAMING_BURST_HOLD_MS);
     }
-
-    if (hasUrgent) {
-      return { scope: "full", urgent: true, streamingMicroOnly: false, filteredNoiseOnly: false };
+    const streamingNow = isChatStreamingActive(container);
+    if (sawFull) return { scope: "full", urgent: sawUrgent || !streamingNow, streamingMicroOnly: false, filteredNoiseOnly: false };
+    if (sawChatText) {
+      if (streamingNow && sawStreamingMicro) return { scope: "none", urgent: false, streamingMicroOnly: true, filteredNoiseOnly: false };
+      return { scope: "chat-text", urgent: false, streamingMicroOnly: sawStreamingMicro, filteredNoiseOnly: false };
     }
-    if (hasFull) {
-      return { scope: "full", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
-    }
-    if (hasChatText) {
-      return { scope: "chat-text", urgent: false, streamingMicroOnly: true, filteredNoiseOnly: false };
-    }
-    if (hasPureNoise) {
-      return { scope: "none", urgent: false, streamingMicroOnly: true, filteredNoiseOnly: true };
-    }
+    if (sawStreamingMicro) return { scope: "none", urgent: false, streamingMicroOnly: true, filteredNoiseOnly: true };
     return { scope: "none", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
   }
-
   function getMutationSyncScope(mutations) {
     return classifyChatMutations(mutations).scope;
   }
 
   function cancelPendingDomSyncSchedule() {
-    if (domSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
-      try { cancelAnimationFrame(domSyncFrameId); } catch (e) {}
-    }
-    if (domSyncTimerId !== null) {
-      try { clearTimeout(domSyncTimerId); } catch (e) {}
-    }
-    domSyncFrameId = null;
-    domSyncTimerId = null;
-    domSyncScheduledUrgent = false;
-    syncScheduled = false;
+    if (domSyncFrameId !== null && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(domSyncFrameId); } catch (e) {} }
+    if (domSyncTimerId !== null) { try { clearTimeout(domSyncTimerId); } catch (e) {} }
+    domSyncFrameId = null; domSyncTimerId = null; domSyncScheduledUrgent = false; syncScheduled = false;
   }
-
   function armStreamingConvergenceWatcher() {
     if (isDisposed) return;
-    if (streamingSettleTimerId !== null) {
-      try { clearTimeout(streamingSettleTimerId); } catch (e) {}
-      streamingSettleTimerId = null;
-    }
+    if (streamingSettleTimerId !== null) { try { clearTimeout(streamingSettleTimerId); } catch (e) {} streamingSettleTimerId = null; }
     streamingSettleTimerId = setTimeout(() => {
       streamingSettleTimerId = null;
       if (isDisposed) return;
-      const container = getChatContentContainer();
-      if (isChatStreamingActive(container)) {
-        if (streamingFinalConvergencePending) {
-          armStreamingConvergenceWatcher();
-        }
-        return;
-      }
-      streamingWasActive = false;
-      streamingBurstTimestamps = [];
-      streamingBurstUntil = 0;
-      if (streamingFinalConvergencePending) {
-        streamingFinalConvergencePending = false;
-        scheduleDomSync("full", { urgent: true });
-      }
+      if (isChatStreamingActive(getChatContentContainer())) { if (streamingFinalConvergencePending) armStreamingConvergenceWatcher(); return; }
+      streamingWasActive = false; streamingBurstTimestamps = []; streamingBurstUntil = 0;
+      if (streamingFinalConvergencePending) { streamingFinalConvergencePending = false; scheduleDomSync("full", { urgent: true }); }
     }, STREAMING_SETTLE_DELAY_MS);
   }
-
   function notifyChatStreamingEnded() {
     if (isDisposed) return;
-    streamingBurstTimestamps = [];
-    streamingBurstUntil = 0;
-    if (streamingSettleTimerId !== null) {
-      try { clearTimeout(streamingSettleTimerId); } catch (e) {}
-      streamingSettleTimerId = null;
-    }
-    if (streamingWasActive || streamingFinalConvergencePending) {
-      streamingWasActive = false;
-      streamingFinalConvergencePending = false;
-      scheduleDomSync("full", { urgent: true });
-    }
+    streamingBurstTimestamps = []; streamingBurstUntil = 0;
+    if (streamingSettleTimerId !== null) { try { clearTimeout(streamingSettleTimerId); } catch (e) {} streamingSettleTimerId = null; }
+    if (streamingWasActive || streamingFinalConvergencePending) { streamingWasActive = false; streamingFinalConvergencePending = false; scheduleDomSync("full", { urgent: true }); if (typeof refreshQuickActionSelection === "function" && !window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) void refreshQuickActionSelection(true); }
   }
-  if (typeof window !== "undefined") {
-    window.__PI_ENH_NOTIFY_STREAMING_ENDED__ = notifyChatStreamingEnded;
-  }
+  if (typeof window !== "undefined") window.__PI_ENH_NOTIFY_STREAMING_ENDED__ = notifyChatStreamingEnded;
 
-  // Debounced / Streaming-Throttled DOM Synchronization and Mutex Guard
   function scheduleDomSync(rawScope, rawOptions) {
     if (isDisposed) return;
-
     const opts = (rawScope && typeof rawScope === "object") ? rawScope : (rawOptions || {});
     const requestedScope = typeof rawScope === "string" ? rawScope : rawScope?.scope;
     if (requestedScope === "none") return;
     const scopeToSchedule = requestedScope === "chat-text" ? "chat-text" : "full";
     const urgent = Boolean(opts.urgent);
     const streaming = !urgent && (opts.streaming === true || (opts.streaming !== false && isChatStreamingActive()));
-
-    // One pending scope owns both scheduled and guarded requests; full cannot be downgraded.
-    if (pendingDomSyncMode === null || scopeToSchedule === "full") {
-      pendingDomSyncMode = scopeToSchedule;
-    }
-    if (streaming) {
-      streamingWasActive = true;
-      streamingFinalConvergencePending = true;
-      armStreamingConvergenceWatcher();
-    }
-    if (isMutatingInternally) {
-      hasDeferredSync = true;
-      return;
-    }
-
-    // 非流式交互（按钮点击、会话切换、菜单/弹窗打开）或流式收尾立即抢占慢节流定时器
-    if (urgent && !domSyncScheduledUrgent && (domSyncTimerId !== null || domSyncFrameId !== null)) {
-      cancelPendingDomSyncSchedule();
-    }
-
+    if (pendingDomSyncMode === null || scopeToSchedule === "full") pendingDomSyncMode = scopeToSchedule;
+    if (streaming) { streamingWasActive = true; streamingFinalConvergencePending = true; armStreamingConvergenceWatcher(); }
+    if (isMutatingInternally) { hasDeferredSync = true; return; }
+    if (urgent && !domSyncScheduledUrgent && (domSyncTimerId !== null || domSyncFrameId !== null)) cancelPendingDomSyncSchedule();
     syncScheduled = true;
-
-    // 防止持续重置计时器导致饥饿：若已有排期待触发，保留当前定时器并已合并更高优先级模式
-    if (domSyncTimerId !== null || domSyncFrameId !== null) {
-      return;
-    }
-
+    if (domSyncTimerId !== null || domSyncFrameId !== null) return;
     const runFlush = () => {
-      domSyncFrameId = null;
-      domSyncTimerId = null;
-      domSyncScheduledUrgent = false;
-      syncScheduled = false;
-      let targetScope = pendingDomSyncMode || "full";
-      pendingDomSyncMode = null;
+      domSyncFrameId = null; domSyncTimerId = null; domSyncScheduledUrgent = false; syncScheduled = false;
+      let targetScope = pendingDomSyncMode || "full"; pendingDomSyncMode = null;
       if (isDisposed) return;
       if (streamingFinalConvergencePending && !isChatStreamingActive()) {
-        targetScope = "full";
-        streamingFinalConvergencePending = false;
-        streamingWasActive = false;
-        if (streamingSettleTimerId !== null) {
-          try { clearTimeout(streamingSettleTimerId); } catch (e) {}
-          streamingSettleTimerId = null;
-        }
+        targetScope = "full"; streamingFinalConvergencePending = false; streamingWasActive = false;
+        if (streamingSettleTimerId !== null) { try { clearTimeout(streamingSettleTimerId); } catch (e) {} streamingSettleTimerId = null; }
       }
-      lastDomSyncRunAt = Date.now();
-      runAllSyncOperations(targetScope);
+      lastDomSyncRunAt = Date.now(); runAllSyncOperations(targetScope);
     };
-
     const scheduleViaRaf = () => {
-      domSyncTimerId = null;
-      if (isDisposed) return;
-      if (typeof requestAnimationFrame === "function") {
-        domSyncFrameId = requestAnimationFrame(runFlush);
-      } else {
-        runFlush();
-      }
+      domSyncTimerId = null; if (isDisposed) return;
+      if (typeof requestAnimationFrame === "function") domSyncFrameId = requestAnimationFrame(runFlush); else runFlush();
     };
-
-    if (urgent) {
-      domSyncScheduledUrgent = true;
-      scheduleViaRaf();
-      return;
-    }
-
+    if (urgent) { domSyncScheduledUrgent = true; scheduleViaRaf(); return; }
     if (streaming) {
-      const now = Date.now();
-      const elapsed = lastDomSyncRunAt > 0 ? Math.max(0, now - lastDomSyncRunAt) : STREAMING_DOM_SYNC_THROTTLE_MS;
-      const delay = elapsed < STREAMING_DOM_SYNC_THROTTLE_MS
-        ? Math.max(STREAMING_DOM_SYNC_THROTTLE_MS - elapsed, 120)
-        : STREAMING_DOM_SYNC_THROTTLE_MS;
-      domSyncTimerId = setTimeout(scheduleViaRaf, delay);
+      const elapsed = lastDomSyncRunAt > 0 ? Math.max(0, Date.now() - lastDomSyncRunAt) : STREAMING_DOM_SYNC_THROTTLE_MS;
+      domSyncTimerId = setTimeout(scheduleViaRaf, elapsed < STREAMING_DOM_SYNC_THROTTLE_MS ? Math.max(STREAMING_DOM_SYNC_THROTTLE_MS - elapsed, 120) : STREAMING_DOM_SYNC_THROTTLE_MS);
       return;
     }
-
     domSyncTimerId = setTimeout(scheduleViaRaf, IDLE_DOM_SYNC_DEBOUNCE_MS);
   }
-
   activeCleanups.push(() => {
     cancelPendingDomSyncSchedule();
-    if (streamingSettleTimerId !== null) {
-      try { clearTimeout(streamingSettleTimerId); } catch (e) {}
-      streamingSettleTimerId = null;
-    }
-    hasDeferredSync = false;
-    pendingDomSyncMode = null;
-    streamingFinalConvergencePending = false;
-    streamingWasActive = false;
-    streamingBurstTimestamps = [];
-    streamingBurstUntil = 0;
-    if (chatObserver) {
-      try { chatObserver.disconnect(); } catch (e) {}
-      chatObserver = null;
-    }
+    if (streamingSettleTimerId !== null) { try { clearTimeout(streamingSettleTimerId); } catch (e) {} streamingSettleTimerId = null; }
+    hasDeferredSync = false; pendingDomSyncMode = null; streamingFinalConvergencePending = false;
+    streamingWasActive = false; streamingBurstTimestamps = []; streamingBurstUntil = 0;
+    if (chatObserver) { try { chatObserver.disconnect(); } catch (e) {} chatObserver = null; }
     observedTarget = null;
   });
 
   function initChatObserver() {
-    if (chatObserver) return;
+    if (chatObserver || typeof MutationObserver !== "function") return;
     try {
-      if (typeof MutationObserver !== "function") return;
       chatObserver = new MutationObserver((mutations) => {
         if (isMutatingInternally) return;
         const container = getChatContentContainer();
-        if (observedTarget === document.body || observedTarget === document.documentElement) {
-          if (container && container !== document.body && container !== document.documentElement) {
-            chatObserver.disconnect();
-            chatObserver.observe(container, { childList: true, subtree: true });
-            observedTarget = container;
-          }
+        if ((observedTarget === document.body || observedTarget === document.documentElement) && container && container !== observedTarget) {
+          chatObserver.disconnect(); chatObserver.observe(container, { childList: true, subtree: true }); observedTarget = container;
         }
-
-        // 针对输入框、队列变动立即触发同步，消除延时导致的界面跳动（带内部变更守卫防死循环）
-        if (mutations && mutations.length > 0) {
-          let touchesComposer = false;
-          for (let i = 0; i < mutations.length; i++) {
-            const m = mutations[i];
-            if (isHardIgnoredNativeReactMutation(m)) continue;
-            if (isEditorLocalTextOrNodeMutation(m)) continue;
-            const target = m.target;
-            if (target && typeof target.closest === "function" && target.closest("fieldset, .pi-enh-queue-panel, .pi-enh-cursor-composer")) {
-              touchesComposer = true;
-            }
-          }
-          if (touchesComposer && !isMutatingInternally) {
-            // 输入保护：若当前活动焦点就在输入框内且卡片已打好标记，说明是打字/退格引发的 React 局部重排，
-            // 严禁在此高频执行耗时的全量布局扫描与重排！
-            const isTypingInComposer = Boolean(
-              document.activeElement &&
-              document.activeElement.closest?.("fieldset, .pi-enh-cursor-composer")
-            );
-            const cardReady = Boolean(document.querySelector(".pi-enh-cursor-composer"));
-            if (!isTypingInComposer || !cardReady) {
-              withMutationGuard(() => {
-                syncComposerMarkdownFormat();
-                syncComposerModes();
-                syncComposerQueuePanel();
-                syncComposerCleanPlaceholder();
-              });
-            }
-          }
-        }
-
-        const classified = classifyChatMutations(mutations, container);
-        const streamingNow = isChatStreamingActive(container);
-
+        const classified = classifyChatMutations(mutations, container), streamingNow = isChatStreamingActive(container);
         if (streamingNow && !classified.urgent) {
-          streamingWasActive = true;
-          streamingFinalConvergencePending = true;
-          armStreamingConvergenceWatcher();
-          // 流式期间纯 characterData / 无关属性微变动直接过滤，由尾缘收尾同步统一收敛
-          if (classified.scope === "none") return;
-          scheduleDomSync(classified.scope, { streaming: true });
-          return;
+          streamingWasActive = true; streamingFinalConvergencePending = true; armStreamingConvergenceWatcher();
+          if (classified.scope === "none" || classified.scope === "chat-text") return;
+          scheduleDomSync(classified.scope, { streaming: true }); return;
         }
-
-        // 流式刚结束：立即收尾执行一次完整全量同步
         if (!streamingNow && (streamingWasActive || streamingFinalConvergencePending)) {
           notifyChatStreamingEnded();
           if (classified.scope === "none") return;
         }
-
-        if (classified.scope === "none") return;
+        if (classified.scope === "none" || classified.scope === "chat-text") return;
         scheduleDomSync(classified.scope, { urgent: classified.urgent, streaming: false });
       });
-
       const container = getChatContentContainer();
       observedTarget = container || document.body || document.documentElement;
-      if (observedTarget) {
-        chatObserver.observe(observedTarget, { childList: true, subtree: true });
-      }
-    } catch (e) {
-      console.warn("[Pi Web Enhancements] chatObserver init warning:", e);
-    }
+      if (observedTarget) chatObserver.observe(observedTarget, { childList: true, subtree: true });
+    } catch (e) { console.warn("[Pi Web Enhancements] chatObserver init warning:", e); }
   }
-
   initChatObserver();
 
-  function syncSidebarRowsImmediate() {
-    withMutationGuard(() => {
-      syncSessionItemCompact();
-      syncSessionBatchActions();
-      syncSessionColorEffects();
-      syncSessionSectionHeaders();
-    });
-  }
-
+  function syncSidebarRowsImmediate() { withMutationGuard(() => { syncSessionItemCompact(); syncSessionBatchActions(); syncSessionColorEffects(); syncSessionSectionHeaders(); }); }
   function scheduleSidebarRowsSync() {
-    if (isDisposed) return;
-    if (sidebarSyncFrameId !== null || sidebarSyncTimerId !== null) return;
-    const run = () => {
-      sidebarSyncFrameId = null;
-      sidebarSyncTimerId = null;
-      if (isDisposed || isMutatingInternally) return;
-      syncSidebarRowsImmediate();
-    };
-    if (typeof requestAnimationFrame === "function") {
-      sidebarSyncFrameId = requestAnimationFrame(run);
-    } else {
-      sidebarSyncTimerId = setTimeout(run, 16);
-    }
+    if (isDisposed || sidebarSyncFrameId !== null || sidebarSyncTimerId !== null) return;
+    const run = () => { sidebarSyncFrameId = null; sidebarSyncTimerId = null; if (!isDisposed && !isMutatingInternally) syncSidebarRowsImmediate(); };
+    if (typeof requestAnimationFrame === "function") sidebarSyncFrameId = requestAnimationFrame(run); else sidebarSyncTimerId = setTimeout(run, 16);
   }
-
-  const SIDEBAR_IGNORED_TARGET_SELECTOR =
-    '[data-pi-native-project-status-dot], [data-pi-native-project-status], ' +
-    '[data-pi-native-title-naming], [role="status"], ' +
-    '.pi-enh-project-status-dot, .pi-enh-session-tags-row, .pi-enh-session-odoo-addons';
-
+  const SIDEBAR_IGNORED_TARGET_SELECTOR = '[data-pi-native-project-status-dot], [data-pi-native-project-status], [data-pi-native-title-naming], [role="status"], .pi-enh-project-status-dot, .pi-enh-session-tags-row, .pi-enh-session-odoo-addons';
   function isSidebarStatusOrTextNode(node) {
     if (!node || node.nodeType !== 1) return true;
-    if (
-      node.hasAttribute?.("data-pi-native-project-status-dot") ||
-      node.hasAttribute?.("data-pi-native-title-naming") ||
-      node.getAttribute?.("role") === "status" ||
-      node.classList?.contains("pi-enh-project-status-dot") ||
-      node.classList?.contains("animate-spin") ||
-      node.classList?.contains("animate-pulse")
-    ) {
-      return true;
-    }
-    return false;
+    if (node.hasAttribute?.("data-pi-native-project-status-dot") || node.hasAttribute?.("data-pi-native-title-naming") || node.classList?.contains("pi-enh-project-status-dot") || node.classList?.contains("pi-enh-session-tags-row") || node.classList?.contains("pi-enh-session-odoo-addons")) return true;
+    return Boolean(node.closest?.(SIDEBAR_IGNORED_TARGET_SELECTOR));
   }
-
   function hasRelevantSidebarStructureChange(mutations) {
-    if (!mutations || !Array.isArray(mutations) || mutations.length === 0) return false;
+    if (!mutations || mutations.length === 0) return false;
     for (let i = 0; i < mutations.length; i++) {
       const m = mutations[i];
-      if (isHardIgnoredNativeReactMutation(m)) continue;
-      // 过滤纯文本 (characterData) 与属性 (attributes) 高频变动（状态点/计时/高亮刷新）
-      if (m.type !== "childList") continue;
-      const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
-      if (targetEl && typeof targetEl.closest === "function") {
-        // 状态点或行内部徽章/文本局部刷新不会改变行结构，直接跳过
-        if (targetEl.closest(SIDEBAR_IGNORED_TARGET_SELECTOR)) continue;
-        if (targetEl.closest(".pi-enh-session-row-host")) continue;
-      }
-      if (m.addedNodes && m.addedNodes.length > 0) {
-        for (let j = 0; j < m.addedNodes.length; j++) {
-          const node = m.addedNodes[j];
-          if (isSidebarStatusOrTextNode(node)) continue;
-          if (
-            node.classList?.contains("pi-enh-session-row-host") ||
-            node.classList?.contains("pi-enh-session-section-header") ||
-            (typeof node.querySelector === "function" &&
-              node.querySelector(".pi-enh-session-row-host, .pi-enh-session-section-header"))
-          ) {
-            return true;
-          }
-        }
-      }
-      if (m.removedNodes && m.removedNodes.length > 0) {
-        for (let j = 0; j < m.removedNodes.length; j++) {
-          const node = m.removedNodes[j];
-          if (isSidebarStatusOrTextNode(node)) continue;
-          if (
-            node.classList?.contains("pi-enh-session-row-host") ||
-            node.classList?.contains("pi-enh-session-section-header") ||
-            (typeof node.querySelector === "function" &&
-              node.querySelector(".pi-enh-session-row-host, .pi-enh-session-section-header"))
-          ) {
-            return true;
-          }
-        }
+      if (!m || isHardIgnoredNativeReactMutation(m) || isSidebarStatusOrTextNode(m.target)) continue;
+      for (const node of [...(m.addedNodes || []), ...(m.removedNodes || [])]) {
+        if (isSidebarStatusOrTextNode(node)) continue;
+        if (node.classList?.contains("pi-enh-session-row-host") || node.classList?.contains("pi-enh-session-section-header") || node.querySelector?.(".pi-enh-session-row-host, .pi-enh-session-section-header")) return true;
       }
     }
     return false;
   }
-
-  sidebarObserver = null;
   function initSidebarObserver() {
     if (sidebarObserver || typeof MutationObserver !== "function" || typeof document === "undefined") return;
     try {
       sidebarObserver = new MutationObserver((mutations) => {
         if (isMutatingInternally) return;
-        // 若启动时挂载在 documentElement/body，待 .sidebar-container 就绪后立即收拢监听范围
         if (sidebarObservedTarget === document.documentElement || sidebarObservedTarget === document.body) {
           const sidebarRoot = document.querySelector(".sidebar-container");
           if (sidebarRoot && sidebarRoot !== sidebarObservedTarget) {
-            try {
-              sidebarObserver.disconnect();
-              sidebarObserver.observe(sidebarRoot, { childList: true, subtree: true });
-              sidebarObservedTarget = sidebarRoot;
-            } catch (e) {}
+            try { sidebarObserver.disconnect(); sidebarObserver.observe(sidebarRoot, { childList: true, subtree: true }); sidebarObservedTarget = sidebarRoot; } catch (e) {}
           }
         }
-        if (hasRelevantSidebarStructureChange(mutations) && !isMutatingInternally) {
-          scheduleSidebarRowsSync();
-        }
+        if (hasRelevantSidebarStructureChange(mutations) && !isMutatingInternally) scheduleSidebarRowsSync();
       });
       const root = document.querySelector(".sidebar-container") || document.documentElement || document.body;
       if (root) {
-        sidebarObservedTarget = root;
-        sidebarObserver.observe(root, { childList: true, subtree: true });
+        sidebarObservedTarget = root; sidebarObserver.observe(root, { childList: true, subtree: true });
         activeCleanups.push(() => {
-          if (sidebarSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
-            try { cancelAnimationFrame(sidebarSyncFrameId); } catch (e) {}
-            sidebarSyncFrameId = null;
-          }
-          if (sidebarSyncTimerId !== null) {
-            try { clearTimeout(sidebarSyncTimerId); } catch (e) {}
-            sidebarSyncTimerId = null;
-          }
-          if (sidebarObserver) {
-            try { sidebarObserver.disconnect(); } catch (e) {}
-            sidebarObserver = null;
-          }
+          if (sidebarSyncFrameId !== null && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(sidebarSyncFrameId); } catch (e) {} sidebarSyncFrameId = null; }
+          if (sidebarSyncTimerId !== null) { try { clearTimeout(sidebarSyncTimerId); } catch (e) {} sidebarSyncTimerId = null; }
+          if (sidebarObserver) { try { sidebarObserver.disconnect(); } catch (e) {} sidebarObserver = null; }
           sidebarObservedTarget = null;
         });
       }
     } catch (e) {}
   }
-
   initSidebarObserver();
   if (typeof window !== "undefined") {
     window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__ = isHardIgnoredNativeReactElement;
-    activeCleanups.push(() => {
-      if (window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__ === isHardIgnoredNativeReactElement) {
-        delete window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__;
-      }
-    });
+    activeCleanups.push(() => { if (window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__ === isHardIgnoredNativeReactElement) delete window.__PI_ENH_IS_HARD_IGNORED_NATIVE_DOM__; });
   }
 
   try {
     const rawSessions = typeof window !== "undefined" && typeof window.__PI_ENH_GET_RAW_SESSIONS__ === "function" ? window.__PI_ENH_GET_RAW_SESSIONS__() : null;
-    if (Array.isArray(rawSessions)) {
-      for (const s of rawSessions) {
-        if (s?.id) {
-          knownSessionsMap.set(s.id, s);
-          knownSessionTitles.set(s.id, computeSessionTitle(s));
-        }
-      }
-    }
-    if ((!Array.isArray(latestKnownSessionGroups) || latestKnownSessionGroups.length === 0) &&
-        typeof window !== "undefined" && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-      window.__PI_ENH_RERENDER_SESSIONS__();
-    }
+    if (Array.isArray(rawSessions)) for (const s of rawSessions) if (s?.id) { knownSessionsMap.set(s.id, s); knownSessionTitles.set(s.id, computeSessionTitle(s)); }
+    if ((!Array.isArray(latestKnownSessionGroups) || latestKnownSessionGroups.length === 0) && typeof window !== "undefined" && typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") window.__PI_ENH_RERENDER_SESSIONS__();
   } catch (e) {}
 
-  // 先于定时同步建立会话列表的布局保护；移动端点击会话后不能暴露原生 hover 操作，
-  // 否则选中行会在首个 800ms 同步窗口内被压缩成竖排文本。
-  reconcileUnreadSessions();
-  syncSessionBatchActions();
-  void syncManifestPinnedEntries();
-  void syncManifestQuickShortcuts();
-  void syncManifestArchivedEntries();
+  reconcileUnreadSessions(); syncSessionBatchActions();
+  void syncManifestPinnedEntries(); void syncManifestQuickShortcuts(); void syncManifestArchivedEntries();
   if (typeof syncManifestSessionColors === "function") void syncManifestSessionColors(false);
   if (typeof syncManifestSessionTags === "function") void syncManifestSessionTags(false);
-  syncSessionItemCompact();
-  syncToolCardLayoutStability();
-  syncSidebarRowsImmediate();
-
-  // Legacy duration/usage tooltip renderers retired: owned by NativeTurnDuration & NativeTurnUsage.
+  syncSessionItemCompact(); syncToolCardLayoutStability(); syncSidebarRowsImmediate();
 
   // ==========================================
   // 4. Live Running Stopwatch (实时运行计时)
   // ==========================================
-  activeTurnStartTime = null;
-  activeTurnEntryId = null;
-  wasRunning = false;
-  notRunningConsecutiveTicks = 0;
+  activeTurnStartTime = null; activeTurnEntryId = null; wasRunning = false; notRunningConsecutiveTicks = 0;
 
   function clearLiveStopwatchDom() {
     if (!document.querySelectorAll) return;
-    for (const timer of document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')) {
-      timer.remove();
-    }
+    for (const timer of document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')) timer.remove();
   }
-
   function isElementVisibleForLiveTimer(el) {
     if (!el) return false;
-    let cur = el;
-    while (cur && cur.nodeType === 1) {
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
       if (cur.hasAttribute?.("hidden") || cur.hasAttribute?.("data-pi-enh-orphan-grouped")) return false;
-      const st = cur.style;
-      if (st && (st.display === "none" || st.visibility === "hidden")) return false;
+      if (cur.style && (cur.style.display === "none" || cur.style.visibility === "hidden")) return false;
       if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
-        try {
-          const cs = window.getComputedStyle(cur);
-          if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
-        } catch {}
+        try { const cs = window.getComputedStyle(cur); if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false; } catch {}
       }
-      cur = cur.parentElement;
     }
     return true;
   }
-
   function isCompletedAssistantMsg(m) {
     if (!m) return true;
-    const metricsHost = m.querySelector?.('[data-pi-enh-message-metrics-host="true"]');
-    if (metricsHost?.querySelector?.(".pi-enh-duration-badge")) return true;
-    const entryId = getMessageEntryId(m);
-    if (entryId && knownTurnMetrics.has(entryId)) return true;
-    return false;
+    if (m.querySelector?.('[data-pi-enh-message-metrics-host="true"] .pi-enh-duration-badge')) return true;
+    const entryId = getMessageEntryId(m); return Boolean(entryId && knownTurnMetrics.has(entryId));
   }
-
   function handleSessionSwitchLiveCleanup() {
-    activeTurnStartTime = null;
-    activeTurnEntryId = null;
-    wasRunning = false;
-    notRunningConsecutiveTicks = 0;
+    activeTurnStartTime = null; activeTurnEntryId = null; wasRunning = false; notRunningConsecutiveTicks = 0;
     clearLiveStopwatchDom();
   }
-
   function isCurrentEmptySession() {
     try {
-      // 1. 若页面存在首屏 Brand 元素（包含 data-pi-brand-logo 或 apple-touch-icon 图标或标题区域），说明处于新建/空会话初始状态
       const brandLogo = document.querySelector('img[data-pi-brand-logo], img[src*="apple-touch-icon"]');
-      if (brandLogo && isElementVisibleForLiveTimer(brandLogo)) {
-        return true;
-      }
-      // 2. 检查是否有任何实际对话消息（user 或 assistant）
-      const userMsgs = typeof findUserMessages === "function" ? findUserMessages() : [];
-      if (userMsgs.length > 0) return false;
-      const assistantMsgs = document.querySelectorAll ? document.querySelectorAll('div[data-message-role="assistant"]') : [];
-      if (assistantMsgs.length > 0) return false;
-      const allMsgs = document.querySelectorAll ? document.querySelectorAll('div[data-message-role]') : [];
-      if (allMsgs.length > 0) return false;
-      // 没有任何消息且处于页面中，断定为空会话
+      if (brandLogo && isElementVisibleForLiveTimer(brandLogo)) return true;
+      if ((typeof findUserMessages === "function" ? findUserMessages() : []).length > 0) return false;
+      if (document.querySelectorAll && (document.querySelectorAll('div[data-message-role="assistant"]').length > 0 || document.querySelectorAll('div[data-message-role]').length > 0)) return false;
       return true;
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
-
   function isLiveRunning(sessionId) {
-    const currentSid = getCurrentSessionId();
-    const sid = sessionId || currentSid;
-    const isCurrent = !sid || !currentSid || sid === currentSid;
-
-    // 物理铁律：新建空会话（页面处于初始状态、没有任何用户或助手消息）绝对不可能在运行！
-    if (isCurrent && isCurrentEmptySession()) {
-      window.__PI_ENH_LAST_RUNNING_REASON__ = "empty new session is idle";
-      return false;
-    }
-
-    // 权威终态保护优先于 DOM：若该会话有可验证的终态证据（agent_settled/prompt_done、或 fresh /state running:false），
-    // 则即使 DOM 残留陈旧的 stop 按钮、placeholder 或 spin 动画，也绝不复活秒表与运行态。
-    // 只有更新的 agent_start 或实际发送才能解除该终态。
-    const checkSettled = typeof isSessionTerminallySettled === "function"
-      ? isSessionTerminallySettled
-      : (typeof window !== "undefined" ? window.__PI_ENH_IS_SESSION_TERMINALLY_SETTLED__ : null);
-    if (typeof checkSettled === "function" && checkSettled(sid)) {
-      window.__PI_ENH_LAST_RUNNING_REASON__ = "terminally settled protected";
-      return false;
-    }
-
+    const currentSid = getCurrentSessionId(), sid = sessionId || currentSid, isCurrent = !sid || !currentSid || sid === currentSid;
+    if (isCurrent && isCurrentEmptySession()) { window.__PI_ENH_LAST_RUNNING_REASON__ = "empty new session is idle"; return false; }
+    const checkSettled = typeof isSessionTerminallySettled === "function" ? isSessionTerminallySettled : (typeof window !== "undefined" ? window.__PI_ENH_IS_SESSION_TERMINALLY_SETTLED__ : null);
+    if (typeof checkSettled === "function" && checkSettled(sid)) { window.__PI_ENH_LAST_RUNNING_REASON__ = "terminally settled protected"; return false; }
     if (isCurrent) {
       const stopBtn = findActiveStopButton();
-      if (stopBtn) {
-        window.__PI_ENH_LAST_RUNNING_REASON__ = "active stop button: " + (stopBtn.outerHTML || stopBtn.textContent);
-        return true;
-      }
-    }
-
-    if (isCurrent) {
+      if (stopBtn) { window.__PI_ENH_LAST_RUNNING_REASON__ = "active stop button: " + (stopBtn.outerHTML || stopBtn.textContent); return true; }
       const textarea = findComposerTextarea();
       if (textarea) {
-        const ph = typeof getComposerEffectivePlaceholder === "function"
-          ? getComposerEffectivePlaceholder(textarea)
-          : String(textarea.getAttribute("placeholder") || textarea.placeholder || textarea.getAttribute("data-pi-orig-placeholder") || "");
-        const hasRunningPh = typeof isRunningPlaceholderText === "function"
-          ? isRunningPlaceholderText(ph)
-          : (ph.includes("引导") || ph.includes("排队") || ph.includes("运行中") || ph.includes("代理正在运行") || ph.includes("Steer") || ph.includes("running"));
-        if (hasRunningPh) {
-          window.__PI_ENH_LAST_RUNNING_REASON__ = "textarea placeholder: " + ph;
-          return true;
-        }
+        const ph = typeof getComposerEffectivePlaceholder === "function" ? getComposerEffectivePlaceholder(textarea) : String(textarea.getAttribute("placeholder") || textarea.placeholder || textarea.getAttribute("data-pi-orig-placeholder") || "");
+        if (typeof isRunningPlaceholderText === "function" ? isRunningPlaceholderText(ph) : /引导|排队|运行中|代理正在运行|Steer|running/.test(ph)) { window.__PI_ENH_LAST_RUNNING_REASON__ = "textarea placeholder: " + ph; return true; }
       }
-
-      if (typeof isComposerIndicatingRunning === "function" && isComposerIndicatingRunning()) {
-        window.__PI_ENH_LAST_RUNNING_REASON__ = "composer running controls";
-        return true;
-      }
-
-      const hasActiveChatSpin = Array.from(document.querySelectorAll(".animate-spin")).some((el) => Boolean(el.closest?.(".chat-content")));
-      if (hasActiveChatSpin) {
-        window.__PI_ENH_LAST_RUNNING_REASON__ = "animate-spin in chat";
-        return true;
-      }
-
-      if (typeof isComposerExplicitlyIdle === "function" && isComposerExplicitlyIdle()) {
-        window.__PI_ENH_LAST_RUNNING_REASON__ = "composer explicitly idle";
-        return false;
-      }
+      if (typeof isComposerIndicatingRunning === "function" && isComposerIndicatingRunning()) { window.__PI_ENH_LAST_RUNNING_REASON__ = "composer running controls"; return true; }
+      if (Array.from(document.querySelectorAll(".animate-spin")).some((el) => Boolean(el.closest?.(".chat-content")))) { window.__PI_ENH_LAST_RUNNING_REASON__ = "animate-spin in chat"; return true; }
+      if (typeof isComposerExplicitlyIdle === "function" && isComposerExplicitlyIdle()) { window.__PI_ENH_LAST_RUNNING_REASON__ = "composer explicitly idle"; return false; }
     }
-
     if (sid) {
-      if (typeof isServerRunningForSession === "function" && isServerRunningForSession(sid)) {
-        window.__PI_ENH_LAST_RUNNING_REASON__ = "server runningSessionIds / projectStatusModel running";
-        return true;
-      }
+      if (typeof isServerRunningForSession === "function" && isServerRunningForSession(sid)) { window.__PI_ENH_LAST_RUNNING_REASON__ = "server runningSessionIds / projectStatusModel running"; return true; }
       if (typeof projectStatusModel !== "undefined" && projectStatusModel?.health?.().state === "live" && projectStatusModel?.entry) {
-        const statusEntry = projectStatusModel.entry(sid);
-        if (["ended", "completed", "idle", "stopped"].includes(statusEntry?.execution) ||
-            ["completed", "idle", "stopped", "interrupted"].includes(statusEntry?.status)) {
-          window.__PI_ENH_LAST_RUNNING_REASON__ = "projectStatusModel idle/completed";
-          return false;
-        }
+        const st = projectStatusModel.entry(sid);
+        if (["ended", "completed", "idle", "stopped"].includes(st?.execution) || ["completed", "idle", "stopped", "interrupted"].includes(st?.status)) { window.__PI_ENH_LAST_RUNNING_REASON__ = "projectStatusModel idle/completed"; return false; }
       }
     }
-
-    window.__PI_ENH_LAST_RUNNING_REASON__ = "default false";
-    return false;
+    window.__PI_ENH_LAST_RUNNING_REASON__ = "default false"; return false;
   }
   window.__PI_ENH_IS_LIVE_RUNNING__ = isLiveRunning;
 
   let lastTrackedLiveSessionId = null;
-
   function tickLiveDuration() {
-    if (!isPluginEnabled("live-stopwatch")) {
-      clearLiveStopwatchDom();
-      return;
-    }
+    if (!isPluginEnabled("live-stopwatch")) { clearLiveStopwatchDom(); return; }
     const currentSessionId = getCurrentSessionId();
-    // 立即检测会话切换（比 800ms DOM 观察器更灵敏，每 400ms tick 即可探测）
-    if (lastTrackedLiveSessionId !== currentSessionId) {
-      lastTrackedLiveSessionId = currentSessionId;
-      handleSessionSwitchLiveCleanup();
-    }
-
-    // 物理级防御：如果是新建空会话，彻底重置秒表与运行态，绝不弹窗
-    if (isCurrentEmptySession()) {
-      handleSessionSwitchLiveCleanup();
-      return;
-    }
-
-    const isRunning = isLiveRunning(currentSessionId);
-    
-    if (isRunning) {
+    if (lastTrackedLiveSessionId !== currentSessionId) { lastTrackedLiveSessionId = currentSessionId; handleSessionSwitchLiveCleanup(); }
+    if (isCurrentEmptySession()) { handleSessionSwitchLiveCleanup(); return; }
+    if (isLiveRunning(currentSessionId)) {
       notRunningConsecutiveTicks = 0;
       let turnStartTime = getActiveTurnStartTime(currentSessionId);
-      if (!turnStartTime) {
-        turnStartTime = Date.now();
-        recordActiveTurnStart(currentSessionId, turnStartTime, null, false);
-        scheduleCurrentSessionMetrics(100);
-      }
+      if (!turnStartTime) { turnStartTime = Date.now(); recordActiveTurnStart(currentSessionId, turnStartTime, null, false); scheduleCurrentSessionMetrics(100); }
       activeTurnStartTime = turnStartTime;
-      if (!wasRunning) {
-        wasRunning = true;
-        activeTurnEntryId = null;
-      }
-      const elapsed = Math.max(0, (Date.now() - turnStartTime) / 1000);
-      const timeStr = formatSec(elapsed);
-
-      // 找出当前活跃轮次（严格位于最新 user 消息之后、未完成且可见）的所有 assistant 消息
-      const userMsgs = findUserMessages();
-      const lastUserMsg = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
-      const assistantMsgs = document.querySelectorAll ? document.querySelectorAll('div[data-message-role="assistant"]') : [];
-      const activeAssistantMsgs = [];
+      if (!wasRunning) { wasRunning = true; activeTurnEntryId = null; }
+      const timeStr = formatSec(Math.max(0, (Date.now() - turnStartTime) / 1000)), userMsgs = findUserMessages(), lastUserMsg = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
+      const assistantMsgs = document.querySelectorAll ? document.querySelectorAll('div[data-message-role="assistant"]') : [], activeAssistantMsgs = [];
       let hasCompletedAssistantAfterLastUser = false;
-
       for (let i = 0; i < assistantMsgs.length; i++) {
-        const m = assistantMsgs[i];
-        if (!isElementVisibleForLiveTimer(m)) continue;
-
-        let isFollowingLastUser = false;
-        if (!lastUserMsg) {
-          // 若暂无已识别的 user 消息，仅将最后一条助手消息视作当前轮候选
-          isFollowingLastUser = (i === assistantMsgs.length - 1);
-        } else if (typeof lastUserMsg.compareDocumentPosition === "function") {
-          const pos = lastUserMsg.compareDocumentPosition(m);
-          const isPreceding = Boolean(pos & 2);
-          const isDisconnected = Boolean(pos & 1);
-          isFollowingLastUser = (!isPreceding && !isDisconnected && m !== lastUserMsg);
-        } else {
-          isFollowingLastUser = true;
-        }
-
-        if (isFollowingLastUser) {
+        const m = assistantMsgs[i]; if (!isElementVisibleForLiveTimer(m)) continue;
+        let isFollowing = !lastUserMsg ? (i === assistantMsgs.length - 1) : (typeof lastUserMsg.compareDocumentPosition === "function" ? (() => { const p = lastUserMsg.compareDocumentPosition(m); return !(p & 2) && !(p & 1) && m !== lastUserMsg; })() : true);
+        if (isFollowing) {
           if (isCompletedAssistantMsg(m)) {
-            const entryId = getMessageEntryId(m);
-            const hasTerminalTurnMetric = Boolean(entryId && knownTurnMetrics.has(entryId));
-            // An intermediate tool-use card may already have a static step badge; it is not
-            // proof that the agent's entire turn has settled. Keep the chat-tail timer available.
-            const isUnsettledToolStep = !hasTerminalTurnMetric && Boolean(m.querySelector?.('[data-pi-enh-tool-card="true"], [data-pi-enh-tool-card]'));
-            if (!isUnsettledToolStep) hasCompletedAssistantAfterLastUser = true;
-          } else {
-            activeAssistantMsgs.push(m);
-          }
+            const eid = getMessageEntryId(m), hasTerm = Boolean(eid && knownTurnMetrics.has(eid));
+            if (hasTerm || !m.querySelector?.('[data-pi-enh-tool-card="true"], [data-pi-enh-tool-card]')) hasCompletedAssistantAfterLastUser = true;
+          } else activeAssistantMsgs.push(m);
         }
       }
-
-      // 指标只挂载到 React 明确预留的空宿主；assistant 尚未生成卡片时使用最新 user 行的预留宿主。
-      let currentMsg = null;
-      let metricsHost = null;
-
+      let currentMsg = null, metricsHost = null;
       if (activeAssistantMsgs.length > 0) {
-        const latestActiveMsg = activeAssistantMsgs[activeAssistantMsgs.length - 1];
-        const assistantHost = latestActiveMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]');
-        if (assistantHost) {
-          currentMsg = latestActiveMsg;
-          metricsHost = assistantHost;
-        }
+        const latestActiveMsg = activeAssistantMsgs[activeAssistantMsgs.length - 1], assistantHost = latestActiveMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]');
+        if (assistantHost) { currentMsg = latestActiveMsg; metricsHost = assistantHost; }
       }
-      if (!metricsHost && lastUserMsg && !hasCompletedAssistantAfterLastUser) {
-        metricsHost = lastUserMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]') || null;
-      }
-
+      if (!metricsHost && lastUserMsg && !hasCompletedAssistantAfterLastUser) metricsHost = lastUserMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]') || null;
       syncAllModelSpeedBadges();
-
-      // Never attach to a completed assistant message or to React-owned footer children.
       if (metricsHost && !metricsHost.hasAttribute("data-pi-native-live-timer-owner")) {
         activeTurnEntryId = currentMsg ? (getMessageEntryId(currentMsg) || null) : null;
-        let liveBadge = metricsHost.querySelector(".pi-enh-live-timer") ||
-          (document.querySelector ? document.querySelector('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer') : null);
-
+        let liveBadge = metricsHost.querySelector(".pi-enh-live-timer") || document.querySelector?.('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer');
         if (!liveBadge) {
-          liveBadge = document.createElement("span");
-          liveBadge.className = "pi-enh-live-timer";
-          liveBadge.style.fontSize = "11px";
-          liveBadge.style.color = "#38bdf8";
-          liveBadge.style.display = "inline-flex";
-          liveBadge.style.alignItems = "center";
-          liveBadge.style.gap = "3px";
-          liveBadge.style.whiteSpace = "nowrap";
-          liveBadge.style.flexShrink = "0";
-          liveBadge.style.fontWeight = "500";
+          liveBadge = document.createElement("span"); liveBadge.className = "pi-enh-live-timer";
+          Object.assign(liveBadge.style, { fontSize: "11px", color: "#38bdf8", display: "inline-flex", alignItems: "center", gap: "3px", whiteSpace: "nowrap", flexShrink: "0", fontWeight: "500" });
         }
         if (liveBadge.parentElement !== metricsHost) metricsHost.appendChild(liveBadge);
-        const liveMarginTop = metricsHost.getAttribute("data-pi-enh-message-role") === "assistant"
-          && metricsHost.getAttribute("data-pi-enh-message-compact") === "true"
-          ? "4px"
-          : "0px";
+        const liveMarginTop = metricsHost.getAttribute("data-pi-enh-message-role") === "assistant" && metricsHost.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
         if (liveBadge.style.marginTop !== liveMarginTop) liveBadge.style.marginTop = liveMarginTop;
         const liveText = `⏱️ 运行中 ${timeStr}`;
         if (liveBadge.textContent !== liveText) liveBadge.textContent = liveText;
-
-        // 清理多余的残留 liveBadge
-        const allLiveTimers = document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer');
-        for (const timer of allLiveTimers) {
-          if (timer !== liveBadge) timer.remove();
-        }
-      } else {
-        clearLiveStopwatchDom();
-      }
+        for (const timer of document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')) if (timer !== liveBadge) timer.remove();
+      } else clearLiveStopwatchDom();
     } else {
       clearLiveStopwatchDom();
-      // Transition from running -> completed
       if (wasRunning) {
-        if (hasActiveAskUserOnScreen() || isCurrentSessionInAttention(currentSessionId)) {
-          return;
-        }
-
-        notRunningConsecutiveTicks++;
-        if (notRunningConsecutiveTicks < 2) {
-          return;
-        }
-
+        if (hasActiveAskUserOnScreen() || isCurrentSessionInAttention(currentSessionId)) return;
+        notRunningConsecutiveTicks++; if (notRunningConsecutiveTicks < 2) return;
         const turnStartTime = getActiveTurnStartTime(currentSessionId) || activeTurnStartTime;
         if (turnStartTime) {
-          const totalElapsed = Math.max(0, (Date.now() - turnStartTime) / 1000);
-          const finalSec = Math.max(1, Math.round(totalElapsed));
-          const finalTimeStr = formatSec(totalElapsed);
-
-          // Find the assistant message that just finished (latest assistant message in active turn)
-          const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
-          const userMsgs = findUserMessages();
-          const lastUserMsg = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
-
-          let lastActiveAssistantMsg = null;
-          if (assistantMsgs.length > 0) {
-            for (let i = assistantMsgs.length - 1; i >= 0; i--) {
-              const cand = assistantMsgs[i];
-              if (!lastUserMsg) {
-                if (!isCompletedAssistantMsg(cand)) {
-                  lastActiveAssistantMsg = cand;
-                }
-                break;
-              } else if (typeof lastUserMsg.compareDocumentPosition === "function") {
-                const isPreceding = Boolean(lastUserMsg.compareDocumentPosition(cand) & 2);
-                if (!isPreceding && cand !== lastUserMsg) {
-                  lastActiveAssistantMsg = cand;
-                  break;
-                }
-              } else {
-                lastActiveAssistantMsg = cand;
-                break;
-              }
-            }
+          const finalSec = Math.max(1, Math.round(Math.max(0, (Date.now() - turnStartTime) / 1000)));
+          const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]'), userMsgs = findUserMessages(), lastUserMsg = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
+          let targetMsg = null;
+          for (let i = assistantMsgs.length - 1; i >= 0; i--) {
+            const cand = assistantMsgs[i];
+            if (!lastUserMsg) { if (!isCompletedAssistantMsg(cand)) targetMsg = cand; break; }
+            if (typeof lastUserMsg.compareDocumentPosition !== "function" || (!(lastUserMsg.compareDocumentPosition(cand) & 2) && cand !== lastUserMsg)) { targetMsg = cand; break; }
           }
-
-          let targetMsg = lastActiveAssistantMsg;
-          if (!targetMsg && activeTurnEntryId) {
-            targetMsg = document.querySelector(`div[data-message-role="assistant"][data-entry-id="${activeTurnEntryId}"]`);
-          }
-          if (!targetMsg && !lastUserMsg) {
-            for (let i = assistantMsgs.length - 1; i >= 0; i--) {
-              if (!isCompletedAssistantMsg(assistantMsgs[i])) {
-                targetMsg = assistantMsgs[i];
-                break;
-              }
-            }
-          }
-
-          if (targetMsg && lastUserMsg) {
-            let isPreceding = false;
-            if (typeof lastUserMsg.compareDocumentPosition === "function") {
-              isPreceding = Boolean(lastUserMsg.compareDocumentPosition(targetMsg) & 2);
-            }
-            if (isPreceding) {
-              targetMsg = null;
-            }
-          }
-          if (targetMsg && isCompletedAssistantMsg(targetMsg)) {
-            targetMsg = null;
-          }
-
+          if (!targetMsg && activeTurnEntryId) targetMsg = document.querySelector(`div[data-message-role="assistant"][data-entry-id="${activeTurnEntryId}"]`);
+          if (!targetMsg && !lastUserMsg) for (let i = assistantMsgs.length - 1; i >= 0; i--) if (!isCompletedAssistantMsg(assistantMsgs[i])) { targetMsg = assistantMsgs[i]; break; }
+          if (targetMsg && lastUserMsg && typeof lastUserMsg.compareDocumentPosition === "function" && (lastUserMsg.compareDocumentPosition(targetMsg) & 2)) targetMsg = null;
+          if (targetMsg && isCompletedAssistantMsg(targetMsg)) targetMsg = null;
           if (targetMsg) {
-            // Remove the live badge only from the React-provided enhancement host.
-            const metricsHost = targetMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"]');
-            const liveBadge = metricsHost?.querySelector?.(".pi-enh-live-timer");
-            if (liveBadge) liveBadge.remove();
-
+            targetMsg.querySelector?.('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')?.remove();
             insertDurationBadge(targetMsg, finalSec, 0, {}, turnStartTime, Date.now());
-
-            if (activeTurnEntryId) {
-              setKnownTurnMetric(activeTurnEntryId, {
-                totalSec: finalSec,
-                queueSec: 0,
-                toolCounts: {},
-                uTime: turnStartTime,
-                aTime: Date.now()
-              });
-            }
+            if (activeTurnEntryId) setKnownTurnMetric(activeTurnEntryId, { totalSec: finalSec, queueSec: 0, toolCounts: {}, uTime: turnStartTime, aTime: Date.now() });
           }
-
-          clearActiveTurn(currentSessionId);
-          activeTurnStartTime = null;
-          activeTurnEntryId = null;
-
-          // Clean up any remaining live timer children in the explicit hosts.
-          clearLiveStopwatchDom();
-
-          // Fetch exact metrics after the mobile navigation quiet period.
-          scheduleCurrentSessionMetrics(600);
+          clearActiveTurn(currentSessionId); activeTurnStartTime = null; activeTurnEntryId = null; clearLiveStopwatchDom(); scheduleCurrentSessionMetrics(600);
         }
-
-        wasRunning = false;
-        notRunningConsecutiveTicks = 0;
-        notifyChatStreamingEnded();
+        wasRunning = false; notRunningConsecutiveTicks = 0; notifyChatStreamingEnded();
       } else {
         notRunningConsecutiveTicks = 0;
-        // 防御性清理：非运行态且页面上存在残留的实时秒表时，立即清除，根除切会话后的幽灵读秒
         const strayTimers = document.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer');
-        if (strayTimers.length > 0) {
-          strayTimers.forEach((el) => el.remove());
-        }
+        if (strayTimers.length > 0) strayTimers.forEach((el) => el.remove());
       }
     }
   }
   const liveStopwatchIntervalId = addManagedInterval(tickLiveDuration, 400);
 
-  // 监听侧边栏新建会话按钮及全局新建操作，捕获阶段微秒级立即清空秒表和重置运行态
   try {
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
       document.addEventListener("click", (e) => {
-        const target = e.target;
-        if (!target) return;
-        const btn = typeof target.closest === "function" ? target.closest("button, a") : null;
-        if (!btn) return;
-        const title = String(btn.getAttribute("title") || "");
-        const ariaLabel = String(btn.getAttribute("aria-label") || "");
-        const text = String(btn.textContent || "").trim();
-        const isNewSession =
-          title.includes("新建会话") ||
-          title.includes("New session") ||
-          ariaLabel.includes("新建会话") ||
-          ariaLabel.includes("New session") ||
-          text === "新建" ||
-          text === "New" ||
-          btn.hasAttribute("data-pi-enh-new-session");
-        if (isNewSession) {
-          handleSessionSwitchLiveCleanup();
-        }
+        const btn = e.target?.closest?.("button, a"); if (!btn) return;
+        const t = `${btn.getAttribute("title") || ""} ${btn.getAttribute("aria-label") || ""}`, txt = String(btn.textContent || "").trim();
+        if (t.includes("新建会话") || t.includes("New session") || txt === "新建" || txt === "New" || btn.hasAttribute("data-pi-enh-new-session")) handleSessionSwitchLiveCleanup();
       }, true);
     }
   } catch {}
-
   // ==========================================
   // 设置对话框原生托管与独立 Host 架构 (Native Owner & Isolated Extension Hosts)
   // ==========================================

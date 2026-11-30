@@ -8,6 +8,7 @@ const { formatSessionTitle, formatTimestamp } = await jiti.import("./Collaborati
 
 const componentSource = await readFile(new URL("./CollaborationSettings.tsx", import.meta.url), "utf8");
 const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+const sectionMetaSource = await readFile(new URL("./SettingsSectionMeta.tsx", import.meta.url), "utf8");
 const navSource = await readFile(new URL("../lib/settings-navigation.ts", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 
@@ -44,7 +45,7 @@ test("collaboration settings tab is native, requires no project and lazy-loads",
 
   // 2. 在 SettingsPanel.tsx 中注册
   assert.match(panelSource, /\{ id: "collaboration", label: (?:t\("settings\.collaboration"\)|"协作接力"), requiresProject: false \}/);
-  assert.match(panelSource, /const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)/);
+  assert.match(sectionMetaSource, /export const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)/);
   assert.match(panelSource, /const CollaborationSettings = dynamic\(loadCollaborationSettings/);
   assert.match(panelSource, /\{sectionHost\("collaboration", <CollaborationSettings \/>\)\}/);
 
@@ -52,7 +53,7 @@ test("collaboration settings tab is native, requires no project and lazy-loads",
   assert.match(panelSource, /"execution-engine", "collaboration", "enhancements"/);
 
   // 4. 原生图标定义
-  assert.match(panelSource, /if \(section === "collaboration"\) return <svg/);
+  assert.match(sectionMetaSource, /if \(section === "collaboration"\) return <svg/);
 });
 
 test("collaboration settings component strictly adheres to contract: read-only, no polling, abortable", () => {

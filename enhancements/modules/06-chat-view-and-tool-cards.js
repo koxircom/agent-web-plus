@@ -1,40 +1,16 @@
   // ==========================================
   // 3. Task Total Duration & Turn Usage Tooltips (点击展开耗时拆解与消耗明细气泡)
   // ==========================================
-  // NativeTurnDuration & NativeTurnUsage own turn-level tooltips/popovers.
-  durationTooltip = null;
-  usageTooltip = null;
+  durationTooltip = null; usageTooltip = null;
   let activeTooltipType = null;
   function hideUsageTooltip() { activeTooltipType = activeTooltipType === "usage" ? null : activeTooltipType; }
   function hideAllTooltips() { activeTooltipType = null; }
-
-  function formatSec(sec) {
-    if (sec < 60) return `${Number(sec).toFixed(1)}s`;
-    if (sec < 3600) {
-      const min = Math.floor(sec / 60);
-      const rem = Math.round(sec % 60);
-      return `${min}分${rem}秒`;
-    }
-    const hr = Math.floor(sec / 3600);
-    const min = Math.floor((sec % 3600) / 60);
-    const rem = Math.round(sec % 60);
-    return rem > 0 ? `${hr}小时${min}分${rem}秒` : `${hr}小时${min}分`;
-  }
-
-  // Session turn metrics cache: entryId -> { totalSec, queueSec, toolCounts, uTime, aTime }
+  function escapeHtml(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+  function formatSec(sec) { if (sec < 60) return `${Number(sec).toFixed(1)}s`; if (sec < 3600) return `${Math.floor(sec / 60)}分${Math.round(sec % 60)}秒`; const hr = Math.floor(sec / 3600), min = Math.floor((sec % 3600) / 60), rem = Math.round(sec % 60); return rem > 0 ? `${hr}小时${min}分${rem}秒` : `${hr}小时${min}分`; }
   const knownTurnMetrics = new Map();
   const MAX_KNOWN_TURN_METRICS = 200;
-  function setKnownTurnMetric(entryId, metrics) {
-    if (!entryId) return;
-    if (knownTurnMetrics.size >= MAX_KNOWN_TURN_METRICS) {
-      const firstKey = knownTurnMetrics.keys().next().value;
-      if (firstKey) knownTurnMetrics.delete(firstKey);
-    }
-    knownTurnMetrics.set(entryId, metrics);
-  }
-  window.__PI_ENH_KNOWN_TURN_METRICS__ = knownTurnMetrics;
-  window.__PI_ENH_FORMAT_SEC__ = formatSec;
-
+  function setKnownTurnMetric(entryId, metrics) { if (!entryId) return; if (knownTurnMetrics.size >= MAX_KNOWN_TURN_METRICS) { const k = knownTurnMetrics.keys().next().value; if (k) knownTurnMetrics.delete(k); } knownTurnMetrics.set(entryId, metrics); }
+  window.__PI_ENH_KNOWN_TURN_METRICS__ = knownTurnMetrics; window.__PI_ENH_FORMAT_SEC__ = formatSec;
   // Active session turn start tracking: sessionId -> { startTime: number, startEntryId: string | null, authoritative: boolean }
   const activeSessionTurns = new Map();
   function recordActiveTurnStart(sessionId, startTime, entryId = null, authoritative = false) {
@@ -162,36 +138,19 @@
 
   window.__PI_ENH_LIVE_STEP_SPEEDS__ = liveStepSpeeds;
   window.__PI_ENH_HANDLE_MODEL_SPEED_STREAM_EVENT__ = handleModelSpeedStreamEvent;
-
   function setKnownStepSpeed(entryId, metrics) {
     if (!entryId || !metrics || !Number.isFinite(metrics.output) || !Number.isFinite(metrics.durationSec) || !(metrics.output > 0) || !(metrics.durationSec > 0)) return;
     const existing = knownStepSpeeds.get(entryId);
     if (existing && existing.exact && !metrics.exact) return;
-    if (knownStepSpeeds.size >= MAX_KNOWN_STEP_SPEEDS && !knownStepSpeeds.has(entryId)) {
-      const firstKey = knownStepSpeeds.keys().next().value;
-      if (firstKey) knownStepSpeeds.delete(firstKey);
-    }
-    knownStepSpeeds.set(entryId, {
-      output: metrics.output,
-      durationSec: metrics.durationSec,
-      tps: metrics.output / metrics.durationSec,
-      exact: Boolean(metrics.exact),
-    });
+    if (knownStepSpeeds.size >= MAX_KNOWN_STEP_SPEEDS && !knownStepSpeeds.has(entryId)) { const k = knownStepSpeeds.keys().next().value; if (k) knownStepSpeeds.delete(k); }
+    knownStepSpeeds.set(entryId, { output: metrics.output, durationSec: metrics.durationSec, tps: metrics.output / metrics.durationSec, exact: Boolean(metrics.exact) });
   }
   window.__PI_ENH_KNOWN_STEP_SPEEDS__ = knownStepSpeeds;
-
-  function modelSpeedColor(tps) {
-    if (tps >= 50) return "#0369a1";
-    if (tps >= 30) return "#3f6212";
-    if (tps >= 15) return "#92400e";
-    return "#be123c";
-  }
-
+  function modelSpeedColor(tps) { return tps >= 50 ? "#0369a1" : tps >= 30 ? "#3f6212" : tps >= 15 ? "#92400e" : "#be123c"; }
   function upsertModelSpeedBadge(msg, metrics) {
     if (!msg || typeof msg.querySelectorAll !== "function") return;
     const hosts = msg.querySelectorAll('[data-pi-model-speed-host]');
     if (!hosts || hosts.length === 0) return;
-
     for (let h = 0; h < hosts.length; h++) {
       const host = hosts[h];
       if (host.getAttribute("data-pi-native-model-speed-host") === "true") continue;
@@ -200,13 +159,10 @@
       for (let i = 1; i < badges.length; i++) {
         badges[i].remove();
       }
-
-      // Only completed steps with provider usage and reliable timestamps qualify.
       if (!metrics || !(metrics.tps > 0)) {
         if (badge) badge.remove();
         continue;
       }
-
       const tps = Math.max(0, metrics.tps);
       const text = `${tps.toFixed(1)} t/s`;
       const isLive = Boolean(metrics.live);
@@ -214,7 +170,6 @@
         ? `运行中实时平均速度：${tps.toFixed(1)} t/s（当前供应商输出 Tokens ÷ 本次模型请求已用时间）`
         : `已完成单步端到端平均速度：${tps.toFixed(1)} t/s（供应商输出 Tokens ÷ 请求总耗时）`;
       const bg = modelSpeedColor(tps);
-
       if (!badge) {
         badge = document.createElement("span");
         badge.className = "pi-enh-model-speed";
@@ -228,7 +183,6 @@
         badge.style.cursor = "default";
         host.appendChild(badge);
       }
-
       if (badge.textContent !== text) badge.textContent = text;
       if (badge.style.background !== bg) badge.style.background = bg;
       if (badge.getAttribute("title") !== title) badge.setAttribute("title", title);
@@ -237,61 +191,24 @@
     }
   }
 
-  function getMessageEntryId(el) {
-    if (!el || typeof el.getAttribute !== "function") return null;
-    return el.getAttribute("data-entry-id") ||
-           el.closest?.("[data-entry-id]")?.getAttribute("data-entry-id") ||
-           el.querySelector?.("[data-entry-id]")?.getAttribute("data-entry-id") ||
-           null;
-  }
-
+  function getMessageEntryId(el) { if (!el || typeof el.getAttribute !== "function") return null; return el.getAttribute("data-entry-id") || el.closest?.("[data-entry-id]")?.getAttribute("data-entry-id") || el.querySelector?.("[data-entry-id]")?.getAttribute("data-entry-id") || null; }
   function syncAllModelSpeedBadges() {
-    if (!isPluginEnabled("model-generation-speed")) {
-      for (const badge of document.querySelectorAll(".pi-enh-model-speed:not([data-pi-native-model-speed])")) {
-        badge.remove();
-      }
-      return;
-    }
-
+    if (!isPluginEnabled("model-generation-speed")) { for (const b of document.querySelectorAll(".pi-enh-model-speed:not([data-pi-native-model-speed])")) b.remove(); return; }
     const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
     const currentSessionId = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
     const streamed = currentSessionId ? (liveStepSpeeds.get(currentSessionId) || null) : null;
-
-    for (let index = 0; index < assistantMsgs.length; index++) {
-      const msg = assistantMsgs[index];
-      const entryId = getMessageEntryId(msg) || `msg-${index}`;
-      const recorded = knownStepSpeeds.get(entryId) || null;
-      const isLatest = index === assistantMsgs.length - 1;
-      const metrics = isLatest && streamed?.tps > 0 && (streamed.live || !recorded)
-        ? streamed
-        : recorded;
-      upsertModelSpeedBadge(msg, metrics);
-    }
+    for (let index = 0; index < assistantMsgs.length; index++) { const msg = assistantMsgs[index], entryId = getMessageEntryId(msg) || `msg-${index}`, recorded = knownStepSpeeds.get(entryId) || null; upsertModelSpeedBadge(msg, index === assistantMsgs.length - 1 && streamed?.tps > 0 && (streamed.live || !recorded) ? streamed : recorded); }
   }
-
-  function findUserMessages() {
-    return document.querySelectorAll
-      ? Array.from(document.querySelectorAll('[data-message-role="user"]'))
-      : [];
-  }
-
+  function findUserMessages() { return document.querySelectorAll ? Array.from(document.querySelectorAll('[data-message-role="user"]')) : []; }
   const MESSAGE_METRICS_HOST_SELECTOR = '[data-pi-enh-message-metrics-host="true"]';
-
-  function findMessageMetricsHost(msg) {
-    return msg && typeof msg.querySelector === "function"
-      ? msg.querySelector(MESSAGE_METRICS_HOST_SELECTOR)
-      : null;
-  }
-
+  function findMessageMetricsHost(msg) { return msg && typeof msg.querySelector === "function" ? msg.querySelector(MESSAGE_METRICS_HOST_SELECTOR) : null; }
   function insertDurationBadge(msg, totalSec, queueSec = 0, toolCounts = {}, uTime = 0, aTime = 0, activeSec = null, pausedSec = 0, steerCount = 0, interruptCount = 0) {
     if (!msg || totalSec <= 0) return;
     const host = findMessageMetricsHost(msg);
     if (!host) return;
     if (host.hasAttribute("data-pi-native-duration-owner")) return;
-
     const liveTimer = host.querySelector(".pi-enh-live-timer");
     if (liveTimer) liveTimer.remove();
-
     let badge = host.querySelector(".pi-enh-duration-badge");
     if (!badge) {
       badge = document.createElement("div");
@@ -310,7 +227,6 @@
     }
     const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
     if (badge.style.marginTop !== badgeMarginTop) badge.style.marginTop = badgeMarginTop;
-
     const realActiveSec = activeSec !== null ? activeSec : Math.max(1, totalSec - pausedSec);
     badge.setAttribute("data-total-sec", String(totalSec));
     badge.setAttribute("data-active-sec", String(realActiveSec));
@@ -321,990 +237,247 @@
     badge.setAttribute("data-tools", JSON.stringify(toolCounts || {}));
     if (uTime) badge.setAttribute("data-u-time", String(uTime));
     if (aTime) badge.setAttribute("data-a-time", String(aTime));
-
     let badgeText = `⏱️ ${formatSec(totalSec)}`;
     if (pausedSec > 3) {
       badgeText = `⏱️ ${formatSec(realActiveSec)} (含中断${formatSec(pausedSec)})`;
     }
-    // Reassigning textContent replaces its child text node. With the chat
-    // MutationObserver this would cause a self-triggering render loop.
     if (badge.textContent !== badgeText) badge.textContent = badgeText;
   }
 
   function parseSessionData(data, explicitSessionId = null) {
-    if (!data) return;
-    const context = data.context;
-    if (!context || !Array.isArray(context.messages)) return;
-    const messages = context.messages;
-    const entryIds = Array.isArray(context.entryIds) ? context.entryIds : [];
-
-    function parseTime(t) {
-      if (typeof t === "number") return isFinite(t) ? t : 0;
-      if (!t) return 0;
-      const parsed = Date.parse(t);
-      return isNaN(parsed) || !isFinite(parsed) ? 0 : parsed;
-    }
-
-    function extractCompletedAt(msg) {
-      if (!msg || typeof msg.completedAt === "undefined") return 0;
-      const parsed = parseTime(msg.completedAt);
-      return (typeof parsed === "number" && isFinite(parsed) && parsed > 0) ? parsed : 0;
-    }
-
+    if (!data?.context || !Array.isArray(data.context.messages)) return;
+    const messages = data.context.messages, entryIds = Array.isArray(data.context.entryIds) ? data.context.entryIds : [];
+    const parseTime = (t) => (typeof t === "number" ? (isFinite(t) ? t : 0) : (!t ? 0 : (isNaN(Date.parse(t)) || !isFinite(Date.parse(t)) ? 0 : Date.parse(t))));
+    const extractCompletedAt = (msg) => (!msg || typeof msg.completedAt === "undefined" ? 0 : Math.max(0, parseTime(msg.completedAt)));
     let entryCompletionTimes = null;
-
-    function getTreeEntryCompletionTime(targetId) {
+    const getTreeEntryCompletionTime = (targetId) => {
       if (!targetId) return 0;
       if (entryCompletionTimes === null) {
         entryCompletionTimes = new Map();
-        if (data && data.tree) {
-          const visited = new Set();
-          const stack = [data.tree];
+        if (data.tree) {
+          const visited = new Set(), stack = [data.tree];
           while (stack.length > 0) {
-            const current = stack.pop();
-            if (!current || typeof current !== "object") continue;
-            if (visited.has(current)) continue;
-            visited.add(current);
-
-            if (Array.isArray(current)) {
-              for (let i = 0; i < current.length; i++) {
-                const item = current[i];
-                if (item && typeof item === "object") stack.push(item);
-              }
-              continue;
-            }
-
-            const outerTime = parseTime(current.timestamp);
-
-            const isCurrentMsg = !current.type || current.type === "message";
-            if (current.id && isCurrentMsg && outerTime > 0) {
-              entryCompletionTimes.set(current.id, outerTime);
-            }
-
-            if (current.entry && typeof current.entry === "object") {
-              const entry = current.entry;
-              const entryId = entry.id || current.id;
-              const entryTime = parseTime(entry.timestamp) || outerTime;
-              const isEntryMsg = entry.type ? entry.type === "message" : isCurrentMsg;
-              if (entryId && isEntryMsg && entryTime > 0) {
-                entryCompletionTimes.set(entryId, entryTime);
-              }
-            }
-
-            const children = current.children;
-            if (children) {
-              if (Array.isArray(children)) {
-                for (let i = 0; i < children.length; i++) {
-                  const child = children[i];
-                  if (child && typeof child === "object") stack.push(child);
-                }
-              } else if (typeof children === "object") {
-                stack.push(children);
-              }
-            }
+            const cur = stack.pop();
+            if (!cur || typeof cur !== "object" || visited.has(cur)) continue; visited.add(cur);
+            if (Array.isArray(cur)) { for (const item of cur) if (item && typeof item === "object") stack.push(item); continue; }
+            const outerTime = parseTime(cur.timestamp), isCurrentMsg = !cur.type || cur.type === "message";
+            if (cur.id && isCurrentMsg && outerTime > 0) entryCompletionTimes.set(cur.id, outerTime);
+            if (cur.entry && typeof cur.entry === "object") { const entry = cur.entry, eid = entry.id || cur.id, etime = parseTime(entry.timestamp) || outerTime; if (eid && (entry.type ? entry.type === "message" : isCurrentMsg) && etime > 0) entryCompletionTimes.set(eid, etime); }
+            if (Array.isArray(cur.children)) for (const c of cur.children) if (c && typeof c === "object") stack.push(c); else if (cur.children && typeof cur.children === "object") stack.push(cur.children);
           }
         }
       }
       return entryCompletionTimes.get(targetId) || 0;
-    }
-
-    function extractText(content) {
-      if (!content) return "";
-      if (typeof content === "string") return content;
-      if (Array.isArray(content)) {
-        return content.map((c) => c.text || "").join(" ").trim();
-      }
-      return "";
-    }
-
-    function isResumeInstruction(text) {
-      if (!text) return false;
-      const trimmed = text.trim();
-      if (/^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(trimmed)) return true;
-      if (/^继续|^接着/i.test(trimmed) && trimmed.length <= 25) return true;
-      return false;
-    }
-
-    let initialUMsg = null;
-    let firstAMsg = null;
-    let lastAMsg = null;
-    let lastAEntryId = null;
-    let lastAbortedAMsg = null;
-    let steerCount = 0;
-    let interruptCount = 0;
-    let accumulatedPausedMs = 0;
-    let toolCounts = {};
-    let toolEntryIds = [];
-    const toolCallToMainModel = new Map();
-    let turnUsage = {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: 0,
-      stepCount: 0,
-      toolStepCount: 0,
-      model: null,
-      subagent: {
-        callCount: 0,
-        agents: [],
-        items: [],
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        actualCost: 0,
-        hypotheticalMainCost: 0,
-        savedCost: 0,
-        savedRatio: "0.0",
-        savings: null,
-      },
     };
-    let lastStepUsage = null;
-    let hasTerminalStop = false;
-
-    function isAssistantTerminalMessage(msg) {
-      if (!msg) return false;
-      if (msg.stopReason && msg.stopReason !== "toolUse") return true;
-      if (Array.isArray(msg.content)) {
-        const hasUnfinishedTool = msg.content.some((b) => {
-          if (!b || b.type !== "toolCall") return false;
-          const name = b.toolName || b.name || "";
-          return name !== "select_quick_action" && name !== "ask_user";
-        });
-        if (!hasUnfinishedTool && msg.content.length > 0) return true;
-        const hasTerminalTool = msg.content.some((b) => {
-          if (!b || b.type !== "toolCall") return false;
-          const name = b.toolName || b.name || "";
-          return name === "select_quick_action" || name === "ask_user";
-        });
-        if (hasTerminalTool) return true;
-      } else if (!msg.stopReason) {
-        return true;
-      }
-      return false;
-    }
-
-    let latestAMsgInTurn = null;
-    let latestAEntryIdInTurn = null;
-
-    function finalizeTurn(isAtTurnBoundary = false) {
-      const targetAMsg = lastAMsg || (isAtTurnBoundary ? latestAMsgInTurn : null);
-      const targetAEntryId = lastAEntryId || (isAtTurnBoundary ? latestAEntryIdInTurn : null);
-      const targetModel = targetAMsg?.model || (targetAMsg?.message && targetAMsg.message.model) || turnUsage.model || "";
-      turnUsage.model = targetModel;
-
-      if (turnUsage.subagent && turnUsage.subagent.callCount > 0 && turnUsage.subagent.totalTokens > 0) {
-        const turnMainCost = turnUsage.cost || 0;
-        const computeSavingsFn = typeof computeSubagentSavings === "function" ? computeSubagentSavings : window.__PI_ENH_CHUNK_HOOKS__?.computeSubagentSavings;
-        const savings = typeof computeSavingsFn === "function" ? computeSavingsFn(turnUsage.subagent.items, targetModel, turnMainCost) : null;
-        turnUsage.subagent.savings = savings;
-        if (savings) {
-          turnUsage.subagent.hypotheticalMainCost = savings.hypotheticalMainCost;
-          turnUsage.subagent.actualCost = savings.actualCost;
-          turnUsage.subagent.savedCost = savings.savedCost;
-          turnUsage.subagent.savedRatio = savings.savedRatio;
-          turnUsage.subagent.canEstimate = savings.canEstimate;
-        }
-      }
-
+    const extractText = (c) => (typeof c === "string" ? c : (Array.isArray(c) ? c.map((x) => x.text || "").join(" ").trim() : ""));
+    const isResumeInstruction = (t) => Boolean(t && (/^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(t.trim()) || (/^继续|^接着/i.test(t.trim()) && t.trim().length <= 25)));
+    const isAssistantTerminalMessage = (msg) => Boolean(msg && ((msg.stopReason && msg.stopReason !== "toolUse") || (Array.isArray(msg.content) && ((!msg.content.some((b) => b && b.type === "toolCall" && !["select_quick_action", "ask_user"].includes(b.toolName || b.name || "")) && msg.content.length > 0) || msg.content.some((b) => b && b.type === "toolCall" && ["select_quick_action", "ask_user"].includes(b.toolName || b.name || ""))))));
+    const emptyTurnUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0, stepCount: 0, toolStepCount: 0, model: null, subagent: { callCount: 0, agents: [], items: [], input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, actualCost: 0, hypotheticalMainCost: 0, savedCost: 0, savedRatio: "0.0", savings: null } });
+    let initialUMsg = null, firstAMsg = null, lastAMsg = null, lastAEntryId = null, lastAbortedAMsg = null, latestAMsgInTurn = null, latestAEntryIdInTurn = null;
+    let steerCount = 0, interruptCount = 0, accumulatedPausedMs = 0, toolCounts = {}, toolEntryIds = [], turnUsage = emptyTurnUsage(), lastStepUsage = null, hasTerminalStop = false;
+    const finalizeTurn = (hasNextUser = false) => {
+      let targetAMsg = lastAMsg, targetAEntryId = lastAEntryId;
+      if (!targetAMsg && hasNextUser && latestAMsgInTurn && !lastAbortedAMsg) { targetAMsg = latestAMsgInTurn; targetAEntryId = latestAEntryIdInTurn; }
+      if (turnUsage.stepCount === 0 && !targetAMsg) return;
+      const targetModel = turnUsage.model || targetAMsg?.model || null;
       if (initialUMsg && targetAMsg && targetAEntryId) {
-        const uTime = parseTime(initialUMsg.timestamp);
-        const aStartTime = parseTime(targetAMsg.timestamp);
-        const aCompletedAt = extractCompletedAt(targetAMsg);
+        const uTime = parseTime(initialUMsg.timestamp), aStartTime = parseTime(targetAMsg.timestamp), aCompletedAt = extractCompletedAt(targetAMsg);
         const hasCompletedAt = aCompletedAt > 0 && isFinite(aCompletedAt) && aCompletedAt >= aStartTime;
-        const aTime = hasCompletedAt ? aCompletedAt : aStartTime;
-        const durationSource = hasCompletedAt ? "completedAt" : "timestamp";
-        const fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || aStartTime;
+        const aTime = hasCompletedAt ? aCompletedAt : aStartTime, fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || aStartTime;
         if (uTime && aTime && aTime >= uTime) {
-          const totalSec = Math.max(1, Math.round((aTime - uTime) / 1000));
-          const pausedSec = Math.max(0, Math.round(accumulatedPausedMs / 1000));
-          const activeSec = Math.max(1, totalSec - pausedSec);
-          const queueSec = Math.max(0, Math.round((fTime - uTime) / 1000));
-          setKnownTurnMetric(targetAEntryId, {
-            totalSec,
-            activeSec,
-            pausedSec,
-            queueSec,
-            steerCount,
-            interruptCount,
-            toolCounts: { ...toolCounts },
-            toolEntryIds: [...toolEntryIds],
-            uTime,
-            aTime,
-            durationSource,
-            turnUsage: { ...turnUsage, model: targetModel },
-            lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null,
-          });
+          const totalSec = Math.max(1, Math.round((aTime - uTime) / 1000)), pausedSec = Math.max(0, Math.round(accumulatedPausedMs / 1000));
+          setKnownTurnMetric(targetAEntryId, { totalSec, activeSec: Math.max(1, totalSec - pausedSec), pausedSec, queueSec: Math.max(0, Math.round((fTime - uTime) / 1000)), steerCount, interruptCount, toolCounts: { ...toolCounts }, toolEntryIds: [...toolEntryIds], uTime, aTime, durationSource: hasCompletedAt ? "completedAt" : "timestamp", turnUsage: { ...turnUsage, model: targetModel }, lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null });
         }
       } else if (!initialUMsg && targetAMsg && targetAEntryId && turnUsage.stepCount > 0) {
-        // 兜底保障：当历史由于极端截断未包含 user 起点消息时，依然为终态 assistant 消息记录多步执行耗时与累计 Token/费用
-        const fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || 0;
-        const aStartTime = parseTime(targetAMsg.timestamp);
-        const aCompletedAt = extractCompletedAt(targetAMsg);
-        const hasCompletedAt = aCompletedAt > 0 && isFinite(aCompletedAt) && aCompletedAt >= aStartTime;
-        const aTime = hasCompletedAt ? aCompletedAt : aStartTime;
-        const durationSource = hasCompletedAt ? "completedAt" : "timestamp";
+        const fTime = (firstAMsg && parseTime(firstAMsg.timestamp)) || 0, aStartTime = parseTime(targetAMsg.timestamp), aCompletedAt = extractCompletedAt(targetAMsg);
+        const hasCompletedAt = aCompletedAt > 0 && isFinite(aCompletedAt) && aCompletedAt >= aStartTime, aTime = hasCompletedAt ? aCompletedAt : aStartTime;
         const totalSec = (fTime > 0 && aTime >= fTime) ? Math.max(1, Math.round((aTime - fTime) / 1000)) : 1;
-        setKnownTurnMetric(targetAEntryId, {
-          totalSec,
-          activeSec: totalSec,
-          pausedSec: 0,
-          queueSec: 0,
-          steerCount,
-          interruptCount,
-          toolCounts: { ...toolCounts },
-          toolEntryIds: [...toolEntryIds],
-          uTime: fTime || aTime,
-          aTime,
-          durationSource,
-          turnUsage: { ...turnUsage, model: targetModel },
-          lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null,
-          isTruncatedTurn: true,
-        });
+        setKnownTurnMetric(targetAEntryId, { totalSec, activeSec: totalSec, pausedSec: 0, queueSec: 0, steerCount, interruptCount, toolCounts: { ...toolCounts }, toolEntryIds: [...toolEntryIds], uTime: fTime || aTime, aTime, durationSource: hasCompletedAt ? "completedAt" : "timestamp", turnUsage: { ...turnUsage, model: targetModel }, lastStepUsage: (targetAMsg.usage || lastStepUsage) ? { ...(targetAMsg.usage || lastStepUsage), model: targetAMsg?.model || targetModel } : null, isTruncatedTurn: true });
       }
-    }
-
+    };
     for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      const entryId = entryIds[i] || msg.id || null;
-
+      const msg = messages[i], entryId = entryIds[i] || msg.id || null;
       if (msg.role === "user") {
-        const userText = extractText(msg.content);
-        const msgTime = parseTime(msg.timestamp);
-        const lastATime = latestAMsgInTurn ? parseTime(latestAMsgInTurn.timestamp) : 0;
+        const userText = extractText(msg.content), msgTime = parseTime(msg.timestamp), lastATime = latestAMsgInTurn ? parseTime(latestAMsgInTurn.timestamp) : 0;
         const hasLongElapsed = lastATime > 0 && msgTime > lastATime && (msgTime - lastATime > 45000);
-
-        // 判断 1：如果前序处于运行中（尚无任何终态 stop），当前属于中途引导 (Steering)
-        // 防御性增强：若用户发送时间距上个助手回复已相隔超过 45 秒，绝非同一运行生命周期的中途插话，强制结算并开启新回合
-        const isMidTurnSteer = initialUMsg && !hasTerminalStop && !lastAbortedAMsg && !hasLongElapsed;
-
-        // 判断 2：如果前序被中止或出错，用户发送指令继续，当前属于中断恢复 (Resume)
-        const isResumeAfterAbort = initialUMsg && lastAbortedAMsg && (
-          isResumeInstruction(userText) || !hasTerminalStop
-        );
-
-        if (isMidTurnSteer) {
-          steerCount += 1;
-        } else if (isResumeAfterAbort) {
+        if (initialUMsg && !hasTerminalStop && !lastAbortedAMsg && !hasLongElapsed) steerCount += 1;
+        else if (initialUMsg && lastAbortedAMsg && (isResumeInstruction(userText) || !hasTerminalStop)) {
           interruptCount += 1;
-          const abortStartTime = parseTime(lastAbortedAMsg.timestamp);
-          const abortCompletedAt = extractCompletedAt(lastAbortedAMsg);
-          const abortTime = (abortCompletedAt > 0 && isFinite(abortCompletedAt) && abortCompletedAt >= abortStartTime)
-            ? abortCompletedAt
-            : abortStartTime;
-          if (msgTime > abortTime && abortTime > 0) {
-            accumulatedPausedMs += (msgTime - abortTime);
-          }
-          lastAbortedAMsg = null;
-          hasTerminalStop = false;
-        } else {
-          finalizeTurn(true);
-          initialUMsg = msg;
-          firstAMsg = null;
-          lastAMsg = null;
-          lastAEntryId = null;
-          latestAMsgInTurn = null;
-          latestAEntryIdInTurn = null;
-          lastAbortedAMsg = null;
-          hasTerminalStop = false;
-          steerCount = 0;
-          interruptCount = 0;
-          accumulatedPausedMs = 0;
-          toolCounts = {};
-          toolEntryIds = [];
-          toolCallToMainModel.clear();
-          turnUsage = {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: 0,
-            stepCount: 0,
-            toolStepCount: 0,
-            model: null,
-            subagent: {
-              callCount: 0,
-              agents: [],
-              items: [],
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              actualCost: 0,
-              hypotheticalMainCost: 0,
-              savedCost: 0,
-              savedRatio: "0.0",
-              savings: null,
-            },
-          };
-          lastStepUsage = null;
-        }
+          const abortStart = parseTime(lastAbortedAMsg.timestamp), abortDone = extractCompletedAt(lastAbortedAMsg), abortTime = (abortDone > 0 && isFinite(abortDone) && abortDone >= abortStart) ? abortDone : abortStart;
+          if (msgTime > abortTime && abortTime > 0) accumulatedPausedMs += (msgTime - abortTime); lastAbortedAMsg = null; hasTerminalStop = false;
+        } else { finalizeTurn(true); initialUMsg = msg; firstAMsg = null; lastAMsg = null; lastAEntryId = null; latestAMsgInTurn = null; latestAEntryIdInTurn = null; lastAbortedAMsg = null; hasTerminalStop = false; steerCount = 0; interruptCount = 0; accumulatedPausedMs = 0; toolCounts = {}; toolEntryIds = []; turnUsage = emptyTurnUsage(); lastStepUsage = null; }
       } else if (msg.role === "assistant") {
-        if (!firstAMsg) firstAMsg = msg;
-        latestAMsgInTurn = msg;
-        if (entryId) latestAEntryIdInTurn = entryId;
+        if (!firstAMsg) firstAMsg = msg; latestAMsgInTurn = msg; if (entryId) latestAEntryIdInTurn = entryId;
         const msgModel = msg.model || (msg.message && msg.message.model) || null;
-        if (msgModel && !turnUsage.model) {
-          turnUsage.model = msgModel;
-        }
-        // The native message owns its persisted speed. Keep this calculator
-        // only for older pages that do not advertise that capability.
+        if (msgModel && !turnUsage.model) turnUsage.model = msgModel;
         if (window.__PI_ENH_NATIVE_HISTORY_SPEED__ !== 1) {
-          const assistantStartedAt = parseTime(msg.timestamp);
-          const stepCompletedAt = extractCompletedAt(msg);
-          let assistantCompletedAt = (stepCompletedAt > 0 && isFinite(stepCompletedAt) && stepCompletedAt >= assistantStartedAt) ? stepCompletedAt : 0;
-          if (!assistantCompletedAt && entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0) {
-            const fallbackEnd = getTreeEntryCompletionTime(entryId);
-            if (fallbackEnd > 0 && isFinite(fallbackEnd) && fallbackEnd >= assistantStartedAt) {
-              assistantCompletedAt = fallbackEnd;
-            }
-          }
-          if (entryId && msg.usage && (msg.usage.output || 0) > 0 && assistantStartedAt > 0 && assistantCompletedAt - assistantStartedAt >= 100) {
-            setKnownStepSpeed(entryId, {
-              output: msg.usage.output,
-              durationSec: (assistantCompletedAt - assistantStartedAt) / 1000,
-              exact: true,
-            });
-          }
+          const aStart = parseTime(msg.timestamp), stepDone = extractCompletedAt(msg);
+          let aDone = (stepDone > 0 && isFinite(stepDone) && stepDone >= aStart) ? stepDone : 0;
+          if (!aDone && entryId && msg.usage && (msg.usage.output || 0) > 0 && aStart > 0) { const fb = getTreeEntryCompletionTime(entryId); if (fb > 0 && isFinite(fb) && fb >= aStart) aDone = fb; }
+          if (entryId && msg.usage && (msg.usage.output || 0) > 0 && aStart > 0 && aDone - aStart >= 100) setKnownStepSpeed(entryId, { output: msg.usage.output, durationSec: (aDone - aStart) / 1000, exact: true });
         }
-        turnUsage.stepCount++;
-        let hasTool = false;
-        let isTerminalAction = false;
-        if (Array.isArray(msg.content)) {
-          for (const b of msg.content) {
-            if (b.type === "toolCall") {
-              hasTool = true;
-              const name = b.toolName || b.name || "tool";
-              toolCounts[name] = (toolCounts[name] || 0) + 1;
-              const callId = b.toolCallId || b.id;
-              if (callId) {
-                toolCallToMainModel.set(callId, msgModel || turnUsage.model || "");
-              }
-              if (name === "select_quick_action" || name === "ask_user") {
-                isTerminalAction = true;
-              }
-            }
-          }
-        }
-        if (hasTool && !isTerminalAction) {
-          turnUsage.toolStepCount++;
-          if (entryId) toolEntryIds.push(entryId);
-        }
+        turnUsage.stepCount++; let hasTool = false, isTerminalAction = false;
+        if (Array.isArray(msg.content)) { for (const b of msg.content) { if (b.type === "toolCall") { hasTool = true; const name = b.toolName || b.name || "tool"; toolCounts[name] = (toolCounts[name] || 0) + 1; if (name === "select_quick_action" || name === "ask_user") isTerminalAction = true; } } }
+        if (hasTool && !isTerminalAction) { turnUsage.toolStepCount++; if (entryId) toolEntryIds.push(entryId); }
         if (msg.usage) {
-          turnUsage.input += msg.usage.input || 0;
-          turnUsage.output += msg.usage.output || 0;
-          turnUsage.cacheRead += msg.usage.cacheRead || 0;
-          turnUsage.cacheWrite += msg.usage.cacheWrite || 0;
-          turnUsage.totalTokens += msg.usage.totalTokens || (
-            (msg.usage.input || 0) + (msg.usage.output || 0) + (msg.usage.cacheRead || 0) + (msg.usage.cacheWrite || 0)
-          );
-          if (msg.usage.cost && typeof msg.usage.cost.total === "number") {
-            turnUsage.cost += msg.usage.cost.total;
-          }
+          turnUsage.input += msg.usage.input || 0; turnUsage.output += msg.usage.output || 0; turnUsage.cacheRead += msg.usage.cacheRead || 0; turnUsage.cacheWrite += msg.usage.cacheWrite || 0;
+          turnUsage.totalTokens += msg.usage.totalTokens || ((msg.usage.input || 0) + (msg.usage.output || 0) + (msg.usage.cacheRead || 0) + (msg.usage.cacheWrite || 0));
+          if (msg.usage.cost && typeof msg.usage.cost.total === "number") turnUsage.cost += msg.usage.cost.total;
         }
-
-        if (msg.stopReason === "aborted" || msg.stopReason === "error") {
-          lastAbortedAMsg = msg;
-        } else if (isAssistantTerminalMessage(msg)) {
-          lastAMsg = msg;
-          lastStepUsage = msg.usage || null;
-          if (entryId) lastAEntryId = entryId;
-          hasTerminalStop = true;
-          lastAbortedAMsg = null;
-        }
+        if (msg.stopReason === "aborted" || msg.stopReason === "error") lastAbortedAMsg = msg;
+        else if (isAssistantTerminalMessage(msg)) { lastAMsg = msg; lastStepUsage = msg.usage || null; if (entryId) lastAEntryId = entryId; hasTerminalStop = true; lastAbortedAMsg = null; }
       } else if (msg.role === "toolResult" && (msg.toolName === "subagent" || msg.name === "subagent")) {
         const details = msg.details || (msg.message && msg.message.details);
-        const callId = msg.toolCallId || msg.tool_call_id || msg.id || null;
-        let matchedMainModel = callId ? toolCallToMainModel.get(callId) : null;
-        let isFallbackMainModel = false;
-        if (!matchedMainModel) {
-          matchedMainModel = turnUsage.model || "";
-          isFallbackMainModel = true;
-        }
-
         if (details && Array.isArray(details.results)) {
           for (const r of details.results) {
-            if (!r || !r.usage) continue;
-            turnUsage.subagent.callCount++;
-            const aName = r.agent || "subagent";
-            const aModel = r.model || "";
-            const aModelDisplay = formatModelDisplayName(aModel);
-            const label = `${aName}${aModelDisplay ? ` (${aModelDisplay})` : ""}`;
-            if (!turnUsage.subagent.agents.includes(label)) {
-              turnUsage.subagent.agents.push(label);
-            }
-            const inTok = r.usage.input || 0;
-            const outTok = r.usage.output || 0;
-            const crTok = r.usage.cacheRead || 0;
-            const cwTok = r.usage.cacheWrite || 0;
-            const totTok = inTok + outTok + crTok + cwTok;
-
-            turnUsage.subagent.input += inTok;
-            turnUsage.subagent.output += outTok;
-            turnUsage.subagent.cacheRead += crTok;
-            turnUsage.subagent.cacheWrite += cwTok;
-            turnUsage.subagent.totalTokens += totTok;
-
-            const recCost = (typeof r.usage.cost === "number" && r.usage.cost > 0)
-              ? r.usage.cost
-              : ((typeof r.cost === "number" && r.cost > 0) ? r.cost : null);
-
-            turnUsage.subagent.items.push({
-              agent: aName,
-              model: aModel,
-              mainModel: matchedMainModel,
-              isFallbackMainModel,
-              usage: {
-                input: inTok,
-                output: outTok,
-                cacheRead: crTok,
-                cacheWrite: cwTok,
-                cost: recCost,
-              },
-              totalTokens: totTok,
-            });
+            if (!r || !r.usage) continue; turnUsage.subagent.callCount++;
+            const label = String(r.agent || "subagent");
+            if (!turnUsage.subagent.agents.includes(label)) turnUsage.subagent.agents.push(label); turnUsage.subagent.input += r.usage.input || 0; turnUsage.subagent.output += r.usage.output || 0;
+            turnUsage.subagent.cacheRead += r.usage.cacheRead || 0; turnUsage.subagent.cacheWrite += r.usage.cacheWrite || 0; turnUsage.subagent.totalTokens += (r.usage.input || 0) + (r.usage.output || 0) + (r.usage.cacheRead || 0) + (r.usage.cacheWrite || 0);
           }
         }
       }
     }
     finalizeTurn(false);
-
     const activeSessionId = explicitSessionId || getCurrentSessionId();
-    if (activeSessionId) {
-      if (initialUMsg && !hasTerminalStop) {
-        const uTime = parseTime(initialUMsg.timestamp);
-        if (uTime > 0) {
-          recordActiveTurnStart(activeSessionId, uTime, initialUMsg.id || null, true);
-        }
-      } else if (hasTerminalStop) {
-        if (typeof isChatSessionRunning === "function" && !isChatSessionRunning()) {
-          clearActiveTurn(activeSessionId);
-        }
-      }
-    }
-
-    syncAllDurationBadges();
-    syncAllUsageBadges();
-    syncAllModelSpeedBadges();
-    syncAllTaskToolAutoCollapse();
+    if (activeSessionId) { if (initialUMsg && !hasTerminalStop) { const uTime = parseTime(initialUMsg.timestamp); if (uTime > 0) recordActiveTurnStart(activeSessionId, uTime, initialUMsg.id || null, true); } else if (hasTerminalStop && typeof isChatSessionRunning === "function" && !isChatSessionRunning()) clearActiveTurn(activeSessionId); }
+    syncAllDurationBadges(); syncAllUsageBadges(); syncAllModelSpeedBadges(); syncAllTaskToolAutoCollapse();
   }
-
-
-  function syncToolCardLayoutStability() {
-    const enabled = isPluginEnabled("tool-card-layout-stability");
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-tool-card-layout-stability-active", enabled);
-    }
-  }
-
-  function syncTaskToolCollapseActiveState() {
-    const enabled = isPluginEnabled("task-tool-auto-collapse");
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-tool-collapse-active", enabled);
-      document.documentElement.classList.toggle(
-        "pi-enh-chat-running",
-        Boolean(typeof isChatSessionRunning === "function" && isChatSessionRunning())
-      );
-    }
-  }
-
-  function isNativeToolCardToggle(button) {
-    const style = button?.style;
-    return Boolean(
-      style &&
-      style.cursor === "pointer" &&
-      style.fontSize === "12px" &&
-      style.textAlign === "left" &&
-      (style.flex === "1" || String(style.flex).startsWith("1 ")) &&
-      style.padding === "6px 10px"
-    );
-  }
-
-  const SUBAGENT_PREVIEW_ORIGINAL_ATTR = "data-pi-enh-subagent-preview-original";
-  const SUBAGENT_BROADCAST_HIDDEN_ATTR = "data-pi-enh-subagent-broadcast-hidden";
-  const SUBAGENT_BROADCAST_DISPLAY_ATTR = "data-pi-enh-subagent-broadcast-display";
-
-  function getSubagentModelLabel(agentName) {
-    const normalized = String(agentName || "").trim().toLowerCase();
-    if (/^gemini-flash-(?:scout|worker)$/.test(normalized)) return "Gemini 3.8 Flash High";
-    if (/^luna-(?:scout|worker)$/.test(normalized)) return "Luna Max";
-    return "";
-  }
-
-  function getSubagentCardParts(button) {
-    if (!isNativeToolCardToggle(button)) return null;
-    const children = Array.from(button.children || []);
-    const spans = children.filter((child) => child?.tagName === "SPAN");
-    if (spans.length < 2 || String(spans[0].textContent || "").trim().toLowerCase() !== "subagent") return null;
-    return { toolLabel: spans[0], preview: spans[1] };
-  }
-
-  function restoreSubagentDispatchCards() {
-    for (const preview of document.querySelectorAll(`[${SUBAGENT_PREVIEW_ORIGINAL_ATTR}]`)) {
-      if (preview.childNodes.length === 1 && preview.childNodes[0].nodeType === 3) {
-        preview.childNodes[0].nodeValue = preview.getAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR) || preview.textContent;
-      } else {
-        preview.textContent = preview.getAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR) || preview.textContent;
-      }
-      preview.removeAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR);
-    }
-    for (const el of document.querySelectorAll(`[${SUBAGENT_BROADCAST_HIDDEN_ATTR}]`)) {
-      el.style.display = el.getAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR) || "";
-      el.removeAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR);
-      el.removeAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR);
-    }
-  }
-
-  function isLegacySubagentBroadcastParagraph(paragraph) {
-    const text = String(paragraph?.textContent || "").replace(/\s+/g, " ").trim();
-    return /^(?:[⚡🌙]\s*)?调度子代理\s*[：:]\s*[\w.-]+\s*[｜|]\s*挂载模型\s*[：:]\s*\S.+$/u.test(text);
-  }
-
-  function isSubagentRoleDescriptionParagraph(paragraph) {
-    const text = String(paragraph?.textContent || "").replace(/\s+/g, " ").trim();
-    return /^(?:它|由它|子代理)(?:负责|主要负责|只读|协助|执行|处理)/.test(text);
-  }
-
-  function syncSubagentDispatchCards() {
-    if (!isPluginEnabled("subagent-dispatch-cards")) {
-      restoreSubagentDispatchCards();
-      return;
-    }
-
-    for (const button of document.querySelectorAll("button")) {
-      if (isSyncTargetHardIgnored(button)) continue;
-      const parts = getSubagentCardParts(button);
-      if (!parts) continue;
-      const original = parts.preview.getAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR) || String(parts.preview.textContent || "").trim();
-      const agentName = original.split(" · ")[0].trim();
-      const modelLabel = getSubagentModelLabel(agentName);
-      if (!modelLabel) continue;
-      if (!parts.preview.hasAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR)) {
-        parts.preview.setAttribute(SUBAGENT_PREVIEW_ORIGINAL_ATTR, original);
-      }
-      const targetText = `${agentName} · ${modelLabel}`;
-      if (parts.preview.textContent !== targetText) {
-        if (parts.preview.childNodes.length === 1 && parts.preview.childNodes[0].nodeType === 3) {
-          parts.preview.childNodes[0].nodeValue = targetText;
-        } else {
-          parts.preview.textContent = targetText;
-        }
-      }
-    }
-
-    for (const msgText of document.querySelectorAll('div[data-message-role="assistant"] div[data-message-text="true"]')) {
-      const paragraphs = Array.from(msgText.querySelectorAll('.markdown-body > p'));
-      if (paragraphs.length === 0) continue;
-
-      const hasBroadcastHeader = paragraphs.some(isLegacySubagentBroadcastParagraph);
-      if (!hasBroadcastHeader) continue;
-
-      const nonBroadcastParagraphs = paragraphs.filter((p) => !isLegacySubagentBroadcastParagraph(p) && !isSubagentRoleDescriptionParagraph(p));
-      if (nonBroadcastParagraphs.length === 0) {
-        if (!msgText.hasAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR)) {
-          msgText.setAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR, msgText.style.display || "");
-          msgText.setAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR, "true");
-          msgText.style.display = "none";
-        }
-      } else {
-        for (let i = 0; i < paragraphs.length; i++) {
-          const p = paragraphs[i];
-          if (isLegacySubagentBroadcastParagraph(p)) {
-            if (!p.hasAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR)) {
-              p.setAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR, p.style.display || "");
-              p.setAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR, "true");
-              p.style.display = "none";
-            }
-            const nextP = paragraphs[i + 1];
-            if (nextP && isSubagentRoleDescriptionParagraph(nextP) && !nextP.hasAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR)) {
-              nextP.setAttribute(SUBAGENT_BROADCAST_DISPLAY_ATTR, nextP.style.display || "");
-              nextP.setAttribute(SUBAGENT_BROADCAST_HIDDEN_ATTR, "true");
-              nextP.style.display = "none";
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Native React ProcessDetailsGroup owns process disclosure & tool collapse.
-  function syncAllTaskToolAutoCollapse() {
-    syncTaskToolCollapseActiveState();
-  }
-
-  function hasPendingToolCollapse() {
-    return false;
-  }
-  window.__PI_ENH_HAS_PENDING_TOOL_COLLAPSE__ = hasPendingToolCollapse;
-  window.__PI_ENH_FORCE_TOOL_COLLAPSE__ = syncAllTaskToolAutoCollapse;
-
-  function removeOrphanProcessBars() {
-    for (const bar of document.querySelectorAll(".pi-enh-orphan-process-bar")) {
-      bar.remove();
-    }
-  }
-
+  function syncToolCardLayoutStability() { document.documentElement?.classList.toggle("pi-enh-tool-card-layout-stability-active", isPluginEnabled("tool-card-layout-stability")); }
+  function syncTaskToolCollapseActiveState() { const root = document.documentElement; if (!root) return; root.classList.toggle("pi-enh-tool-collapse-active", isPluginEnabled("task-tool-auto-collapse")); root.classList.toggle("pi-enh-chat-running", Boolean(typeof isChatSessionRunning === "function" && isChatSessionRunning())); }
+  function syncAllTaskToolAutoCollapse() { syncTaskToolCollapseActiveState(); }
+  function hasPendingToolCollapse() { return false; }
+  window.__PI_ENH_HAS_PENDING_TOOL_COLLAPSE__ = hasPendingToolCollapse; window.__PI_ENH_FORCE_TOOL_COLLAPSE__ = syncAllTaskToolAutoCollapse;
+  function removeOrphanProcessBars() { for (const bar of document.querySelectorAll(".pi-enh-orphan-process-bar")) bar.remove(); }
+  function syncSubagentDispatchCards() {}
+  function syncNativeMessageFont() {}
+  function syncScrollbarPlugin() {}
+  function syncSessionVirtualScroll() {}
+  function syncWorkspacePickerHover() {}
   let historyAcceptedPage = null;
-
   async function deduplicateHistoryPage(url, response) {
     if (!isPluginEnabled("history-scroll-stability")) return response;
     try {
-      const data = await response.clone().json();
-      const context = data?.context;
+      const data = await response.clone().json(), context = data?.context;
       if (!Array.isArray(context?.messages) || !Array.isArray(context.entryIds) || context.messages.length !== context.entryIds.length) return response;
-      const params = new URLSearchParams(url.split("?")[1] || "");
-      const scope = `${getCurrentSessionId()}:${params.get("leafId") || ""}`;
+      const params = new URLSearchParams(url.split("?")[1] || ""), scope = `${getCurrentSessionId()}:${params.get("leafId") || ""}`;
       if (historyAcceptedPage?.scope !== scope) {
         const loaded = window.__PI_ENH_GET_HISTORY_STATE__?.();
-        const ids = loaded?.sessionId === getCurrentSessionId() && Array.isArray(loaded.entryIds)
-          ? loaded.entryIds
-          : Array.from(getChatScrollContainer()?.querySelectorAll("[data-entry-id]") || []).map(n => n.getAttribute("data-entry-id"));
+        const ids = loaded?.sessionId === getCurrentSessionId() && Array.isArray(loaded.entryIds) ? loaded.entryIds : Array.from(getChatScrollContainer()?.querySelectorAll("[data-entry-id]") || []).map((n) => n.getAttribute("data-entry-id"));
         historyAcceptedPage = { scope, ids: new Set(ids), cursor: null, hasMore: true };
       }
-      const state = historyAcceptedPage;
-      const keep = [];
-      context.entryIds.forEach((id, index) => {
-        if (!state.ids.has(id)) { state.ids.add(id); keep.push(index); }
-      });
-      if (keep.length || !state.cursor) {
-        state.cursor = context.oldestEntryId;
-        state.hasMore = context.hasMore;
-      } else if (context.hasMore === false) {
-        state.hasMore = false;
-      }
+      const state = historyAcceptedPage, keep = []; context.entryIds.forEach((id, index) => { if (!state.ids.has(id)) { state.ids.add(id); keep.push(index); } });
+      if (keep.length || !state.cursor) { state.cursor = context.oldestEntryId; state.hasMore = context.hasMore; } else if (context.hasMore === false) state.hasMore = false;
       if (keep.length === context.entryIds.length) return response;
-      if (keep.length === 0 && context.hasMore) {
-        state.cursor = context.oldestEntryId;
-        return response;
-      }
-      return createCachedResponse({ ...data, context: {
-        ...context, messages: keep.map(index => context.messages[index]),
-        entryIds: keep.map(index => context.entryIds[index]),
-        oldestEntryId: state.cursor, hasMore: state.hasMore,
-      } }, response.headers, "HISTORY-DEDUP");
-    } catch (e) {
-      return response; // Native loader retains its normal error handling.
-    }
+      if (keep.length === 0 && context.hasMore) { state.cursor = context.oldestEntryId; return response; }
+      return createCachedResponse({ ...data, context: { ...context, messages: keep.map((i) => context.messages[i]), entryIds: keep.map((i) => context.entryIds[i]), oldestEntryId: state.cursor, hasMore: state.hasMore } }, response.headers, "HISTORY-DEDUP");
+    } catch (e) { return response; }
   }
-
-  function blurComposerForMinimapNavigation() {
-    const active = document.activeElement;
-    if (active?.matches?.('.pi-enh-formatted-composer[contenteditable="true"], textarea.chat-input-textarea')) {
-      active.blur();
-    }
-  }
-
+  function clampMinimapTurnSetting(v, fb) { const n = Number(v); return Number.isFinite(n) && n >= 1 ? Math.min(1000, Math.round(n)) : fb; }
+  function getMinimapHistorySettings() { return { initialTurns: clampMinimapTurnSetting(getPluginSetting("chat-minimap-navigator", "initialTurns"), 20), stepTurns: clampMinimapTurnSetting(getPluginSetting("chat-minimap-navigator", "stepTurns"), 20) }; }
+  function setMinimapInitialTurns(v) { setPluginSetting("chat-minimap-navigator", "initialTurns", clampMinimapTurnSetting(v, 20)); }
+  function setMinimapStepTurns(v) { setPluginSetting("chat-minimap-navigator", "stepTurns", clampMinimapTurnSetting(v, 20)); }
+  function readMinimapHistoryState(loadedTurns) { return window.__PI_ENH_GET_HISTORY_STATE__?.(loadedTurns) || { hasMore: false, loading: false, totalTurns: Number(loadedTurns) || 0, loadedTurns: Number(loadedTurns) || 0 }; }
+  function getNativeMinimapOpenRatio(clientY) { if (typeof clientY !== "number" || !Number.isFinite(clientY)) return undefined; const h = window.innerHeight || document.documentElement?.clientHeight || 0; return h > 0 ? Math.max(0, Math.min(1, clientY / h)) : undefined; }
+  function openMinimapPreview(clientY) { if (!isPluginEnabled("chat-minimap-navigator")) return; if (typeof window.__PI_ENH_OPEN_MINIMAP__ === "function") window.__PI_ENH_OPEN_MINIMAP__(getNativeMinimapOpenRatio(clientY)); else window.dispatchEvent(new CustomEvent("pi:minimap-open", { detail: { ratio: getNativeMinimapOpenRatio(clientY) } })); }
+  function closeMinimapPreview() { if (typeof window.__PI_ENH_CLOSE_MINIMAP__ === "function") window.__PI_ENH_CLOSE_MINIMAP__(); else window.dispatchEvent(new CustomEvent("pi:minimap-close")); }
+  function animateCloseMinimapPreview(onComplete) { closeMinimapPreview(); if (typeof onComplete === "function") onComplete(); }
+  function syncMinimapEnhancements() { const enabled = isPluginEnabled("chat-minimap-navigator"); window.dispatchEvent(new CustomEvent("pi:minimap-preferences-change", { detail: { enabled, ...getMinimapHistorySettings() } })); if (!enabled) closeMinimapPreview(); }
+  window.__PI_ENH_OPEN_MINIMAP_PREVIEW__ = openMinimapPreview; window.__PI_ENH_CLOSE_MINIMAP_PREVIEW__ = closeMinimapPreview;
+  window.__PI_ENH_ANIMATE_CLOSE_MINIMAP_PREVIEW__ = animateCloseMinimapPreview; window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = getMinimapHistorySettings;
+  window.__PI_ENH_SET_MINIMAP_INITIAL_TURNS__ = setMinimapInitialTurns; window.__PI_ENH_SET_MINIMAP_STEP_TURNS__ = setMinimapStepTurns; window.__PI_ENH_SYNC_MINIMAP__ = syncMinimapEnhancements;
+  function getChatScrollContainer() { return document.querySelector("[data-pi-native-scroll-owner]"); }
+  function getChatContentContainer() { return document.querySelector(".chat-content"); }
+  function syncScrollBottomPreferences() { window.dispatchEvent(new CustomEvent("pi:scroll-bottom-preferences", { detail: { enabled: isPluginEnabled("scroll-to-bottom") } })); }
+  syncScrollBottomPreferences();
+  const SESSION_SCROLL_STORAGE_KEY = "pi-enh-session-scroll-memory-v2";
+  let sessionClickCaptureAttached = false;
+  function saveCurrentSessionScrollForReload() { window.dispatchEvent(new Event("pi-chat-save-scroll-position")); try { return sessionStorage.getItem(SESSION_SCROLL_STORAGE_KEY); } catch (_) { return null; } }
+  function isSessionScrollRestoring(sid = getCurrentSessionId()) { const s = getChatScrollContainer(); return s?.dataset?.piNativeScrollOwner === sid && s.dataset.piNativeScrollRestoring === "true"; }
+  function cancelActiveScrollRestore() { window.dispatchEvent(new Event("pi-chat-cancel-scroll-restore")); }
   function releaseHistoryTailForMinimapNavigation() {
-    blurComposerForMinimapNavigation();
+    const active = document.activeElement;
+    if (active?.matches?.('.pi-enh-formatted-composer[contenteditable="true"], textarea.chat-input-textarea')) active.blur();
     const scroll = getChatScrollContainer();
-    // Leave the tail and notify React's scroll listener before minimap navigation
-    // runs, so queued streaming frames cannot reclaim the viewport.
-    if (scroll) {
-      const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
-      const distance = maxTop - scroll.scrollTop;
-      if (maxTop > 120 && distance <= 8) {
-        scroll.scrollTop = maxTop - 24;
-        scroll.dispatchEvent(new Event("scroll"));
-      }
-    }
-    const currentSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    if (typeof isSessionScrollRestoring === "function" && isSessionScrollRestoring(currentSid)) {
-      cancelActiveScrollRestore("minimap-navigation");
-    }
+    if (scroll) { const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight); if (maxTop > 120 && maxTop - scroll.scrollTop <= 8) { scroll.scrollTop = maxTop - 24; scroll.dispatchEvent(new Event("scroll")); } }
+    const sid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
+    if (isSessionScrollRestoring(sid)) cancelActiveScrollRestore("minimap-navigation");
   }
-
-  // Native navigation announces intent; cancel pending restore without intercepting React scrollTo.
-  const handleNativeMinimapNavigation = () => releaseHistoryTailForMinimapNavigation();
-  document.addEventListener("pi:minimap-navigation", handleNativeMinimapNavigation);
-  activeCleanups.push(() => document.removeEventListener("pi:minimap-navigation", handleNativeMinimapNavigation));
-
-  function armHistoryScrollRestore() {
-    if (!isPluginEnabled("history-scroll-stability")) return;
-    if (typeof window.__PI_ENH_PREPARE_HISTORY_COMMIT__ === "function") {
-      window.__PI_ENH_PREPARE_HISTORY_COMMIT__();
-    }
-  }
-
-  // Native ChatWindow owns history pagination, scroll anchoring, and pull-to-load UI.
+  document.addEventListener("pi:minimap-navigation", releaseHistoryTailForMinimapNavigation); activeCleanups.push(() => document.removeEventListener("pi:minimap-navigation", releaseHistoryTailForMinimapNavigation));
+  function armHistoryScrollRestore() { if (isPluginEnabled("history-scroll-stability") && typeof window.__PI_ENH_PREPARE_HISTORY_COMMIT__ === "function") window.__PI_ENH_PREPARE_HISTORY_COMMIT__(); }
   function beginHistoryPageRequest() { return null; }
   function cleanupHistoryScrollStability() { historyAcceptedPage = null; }
   function syncHistoryScrollStability() {}
   activeCleanups.push(cleanupHistoryScrollStability);
-
-  // ==========================================
-  // 3.7. Compaction Summary Auto-Collapse Plugin (会话压缩摘要自动折叠)
-  // ==========================================
-  function syncCompactionActiveState() {
-    const enabled = isPluginEnabled("compaction-auto-collapse");
-    if (document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-compaction-collapse-active", enabled);
-    }
+  function handleSessionSwitchPreflight(targetSid) { if (!targetSid) return; try { const e = sessionMemoryCache?.get?.(targetSid); if (e && e.needsFreshSync && !e.isRunning) { e._lastRevalidatedAt = 0; e._skipNextRevalidationUntil = 0; } } catch (e) {} }
+  function syncSessionScrollTracking() {
+    if (sessionClickCaptureAttached) return; sessionClickCaptureAttached = true;
+    const onCapture = (event) => {
+      const target = event.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (typeof window.__PI_ENH_IS_SESSION_ACTION_CONTROL__ === "function" && window.__PI_ENH_IS_SESSION_ACTION_CONTROL__(target)) return;
+      const sessionEl = target.closest("[data-pi-enh-session-id], [data-session-id], [data-search-session-id], .pi-enh-session-row-host, .session-row");
+      const targetSid = sessionEl?.getAttribute("data-pi-enh-session-id") || sessionEl?.getAttribute("data-session-id") || sessionEl?.getAttribute("data-search-session-id");
+      const currentSid = getCurrentSessionId();
+      if (targetSid && targetSid !== currentSid) { if (currentSid && typeof clearTerminalReconcileTimers === "function") clearTerminalReconcileTimers(currentSid); handleSessionSwitchPreflight(targetSid); }
+    }; addManagedListener(document, "pointerdown", onCapture, { capture: true, passive: true }); addManagedListener(document, "click", onCapture, { capture: true, passive: true });
   }
-
-  function syncCompactionCards() {
-    syncCompactionActiveState();
-    const enabled = isPluginEnabled("compaction-auto-collapse");
-    if (!enabled) {
-      removeCompactionEnhancements();
-      return;
-    }
-
-    const allSpans = Array.from(document.querySelectorAll("span")).filter((el) => !isSyncTargetHardIgnored(el));
-    for (const s of allSpans) {
-      if ((s.textContent || "").trim() !== "compaction") continue;
-      if (s.closest?.('[data-pi-native-compaction="true"]')) continue;
-      const header = s.parentElement;
-      if (!header) continue;
-      const body = header.nextElementSibling || header.nextSibling;
-      if (!body) continue;
-
-      header.classList.add("pi-enh-compaction-header");
-      body.classList.add("pi-enh-compaction-body");
-
-      let toggleBtn = header.querySelector(".pi-enh-compaction-toggle-btn");
-      if (!toggleBtn) {
-        toggleBtn = document.createElement("button");
-        toggleBtn.type = "button";
-        toggleBtn.className = "pi-enh-compaction-toggle-btn";
-        toggleBtn.setAttribute("aria-expanded", "false");
-        toggleBtn.setAttribute("title", "展开/收起压缩摘要");
-        toggleBtn.setAttribute("aria-label", "展开/收起压缩摘要");
-        toggleBtn.innerHTML = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-compaction-arrow"><polyline points="2 3.5 5 6.5 8 3.5"></polyline></svg>`;
-
-        // 如果前面的元素没有 auto margin，给 toggleBtn 设置 marginLeft = "auto"
-        const hasAutoMargin = Array.from(header.children).some(
-          (c) => c !== toggleBtn && (c.style?.marginLeft === "auto" || c.style?.marginInlineStart === "auto")
-        );
-        if (!hasAutoMargin) {
-          toggleBtn.style.marginLeft = "auto";
-        }
-        header.appendChild(toggleBtn);
-
-        const handleToggle = (e) => {
-          e.stopPropagation();
-          const isExpanded = toggleBtn.getAttribute("aria-expanded") === "true";
-          const next = !isExpanded;
-          toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
-          const arrow = toggleBtn.querySelector(".pi-enh-compaction-arrow");
-          if (arrow) arrow.style.transform = next ? "rotate(180deg)" : "none";
-          if (next) {
-            header.setAttribute("data-user-expanded", "true");
-            body.setAttribute("data-user-expanded", "true");
-            body.style.display = "";
-          } else {
-            header.removeAttribute("data-user-expanded");
-            body.removeAttribute("data-user-expanded");
-            body.style.display = "none";
-          }
-        };
-
-        toggleBtn.addEventListener("click", handleToggle);
-
-        if (header._piEnhCompactionHeaderClick) {
-          try {
-            header.removeEventListener("click", header._piEnhCompactionHeaderClick);
-          } catch (e) {}
-          header._piEnhCompactionHeaderClick = null;
-        }
-
-        const handleHeaderClick = (e) => {
-          if (e.target === toggleBtn || toggleBtn.contains(e.target)) return;
-          handleToggle(e);
-        };
-        header._piEnhCompactionHeaderClick = handleHeaderClick;
-        header.addEventListener("click", handleHeaderClick);
-      }
-
-      const isExpanded = toggleBtn.getAttribute("aria-expanded") === "true";
-      if (!isExpanded) {
-        header.removeAttribute("data-user-expanded");
-        body.style.display = "none";
-      } else {
-        header.setAttribute("data-user-expanded", "true");
-        body.style.display = "";
-      }
-    }
-  }
-
+  function syncCompactionActiveState() { document.documentElement?.classList.toggle("pi-enh-compaction-collapse-active", isPluginEnabled("compaction-auto-collapse")); }
   function removeCompactionEnhancements() {
-    for (const btn of document.querySelectorAll(".pi-enh-compaction-toggle-btn")) {
-      btn.remove();
-    }
-    for (const el of document.querySelectorAll(".pi-enh-compaction-header")) {
-      if (el._piEnhCompactionHeaderClick) {
-        try {
-          el.removeEventListener("click", el._piEnhCompactionHeaderClick);
-        } catch (e) {}
-        el._piEnhCompactionHeaderClick = null;
-      }
-      el.classList.remove("pi-enh-compaction-header");
-      el.removeAttribute("data-user-expanded");
-    }
-    for (const el of document.querySelectorAll(".pi-enh-compaction-body")) {
-      el.classList.remove("pi-enh-compaction-body");
-      el.removeAttribute("data-user-expanded");
-      el.style.display = "";
-    }
+    for (const btn of document.querySelectorAll(".pi-enh-compaction-toggle-btn")) btn.remove();
+    for (const el of document.querySelectorAll(".pi-enh-compaction-header")) { if (el._piEnhCompactionHeaderClick) { try { el.removeEventListener("click", el._piEnhCompactionHeaderClick); } catch (e) {} el._piEnhCompactionHeaderClick = null; } el.classList.remove("pi-enh-compaction-header"); el.removeAttribute("data-user-expanded"); }
+    for (const el of document.querySelectorAll(".pi-enh-compaction-body")) { el.classList.remove("pi-enh-compaction-body"); el.removeAttribute("data-user-expanded"); el.style.display = ""; }
   }
-
-  // Pi Mail presentation and disclosure are owned by CustomMessageView.
-
-  function getCurrentSessionId() {
-    return new URLSearchParams(window.location.search).get("session");
-  }
-
+  function getCurrentSessionId() { return new URLSearchParams(window.location.search).get("session"); }
   let observedSessionId = getCurrentSessionId();
-
-  function hasCompleteTurnStart(messages) {
-    if (!messages || messages.length === 0) return false;
-    const firstUserIndex = messages.findIndex((m) => m.role === "user");
-    if (firstUserIndex === -1) return false;
-    // 如果最前面的 user 消息紧接着前一条是工具调用或工具结果，说明是中途 Steering 消息，需要继续向上拉取真实起点
-    if (firstUserIndex > 0) {
-      const priorMsg = messages[firstUserIndex - 1];
-      if (priorMsg.role === "toolResult") return false;
-      if (priorMsg.role === "assistant" && priorMsg.stopReason === "toolUse") return false;
-    }
-    return true;
-  }
-
-  let metricsScheduleToken = 0;
-  let metricsScheduleTimer = null;
-  let metricsAbortController = null;
+  function hasCompleteTurnStart(messages) { if (!messages || messages.length === 0) return false; const firstUserIndex = messages.findIndex((m) => m.role === "user"); if (firstUserIndex <= 0) return firstUserIndex === 0; const priorMsg = messages[firstUserIndex - 1]; return priorMsg.role !== "toolResult" && !(priorMsg.role === "assistant" && priorMsg.stopReason === "toolUse"); }
+  let metricsScheduleToken = 0, metricsScheduleTimer = null, metricsAbortController = null;
   function scheduleCurrentSessionMetrics(delay = 0) {
     const token = ++metricsScheduleToken;
     try { metricsAbortController?.abort(); } catch (e) {}
     metricsAbortController = null;
-    if (metricsScheduleTimer !== null) {
-      try { clearManagedTimeout(metricsScheduleTimer); } catch (e) {}
-      metricsScheduleTimer = null;
-    }
-    // 优化：手机端切换会话平滑缓冲 500ms，消除旧的 8000ms（8秒）超长挂起与状态断档
+    if (metricsScheduleTimer !== null) { try { clearManagedTimeout(metricsScheduleTimer); } catch (e) {} metricsScheduleTimer = null; }
     const effectiveDelay = isMobileEnvironment() ? Math.max(500, delay) : delay;
     const timer = addManagedTimeout(() => {
       if (metricsScheduleTimer === timer) metricsScheduleTimer = null;
       if (token !== metricsScheduleToken || isDisposed) return;
-      const controller = typeof AbortController === "function" ? new AbortController() : null;
-      metricsAbortController = controller;
-      Promise.resolve(fetchCurrentSessionMetrics(controller?.signal))
-        .finally(() => {
-          if (metricsAbortController === controller) metricsAbortController = null;
-        });
-    }, effectiveDelay);
-    metricsScheduleTimer = timer;
+      const controller = typeof AbortController === "function" ? new AbortController() : null; metricsAbortController = controller;
+      Promise.resolve(fetchCurrentSessionMetrics(controller?.signal)).finally(() => { if (metricsAbortController === controller) metricsAbortController = null; });
+    }, effectiveDelay); metricsScheduleTimer = timer;
   }
-
   let lastNativeMetricsInput = null;
   async function fetchSessionDataWithTurnStart(sessionId, signal) {
     if (signal?.aborted || isDisposed) return null;
-    const options = "deferThinking=1&deferMedia=1&metricsOnly=1";
-    const encodedId = encodeURIComponent(sessionId);
+    const options = "deferThinking=1&deferMedia=1&metricsOnly=1", encodedId = encodeURIComponent(sessionId);
     const memEntry = typeof sessionMemoryCache !== "undefined" ? sessionMemoryCache.get(sessionId) : null;
-    const memHit = (memEntry && !memEntry.isRunning && !memEntry.needsFreshSync && !memEntry.hasPendingAgentEnd)
-      ? findCompatibleSessionDetail(memEntry, `/api/sessions/${encodedId}?deferThinking=1&deferMedia=1&tail=1000`)
-      : null;
+    const memHit = (memEntry && !memEntry.isRunning && !memEntry.needsFreshSync && !memEntry.hasPendingAgentEnd) ? findCompatibleSessionDetail(memEntry, `/api/sessions/${encodedId}?deferThinking=1&deferMedia=1&tail=1000`) : null;
     const nativeReader = window.__PI_WEB_GET_RESIDENT_SESSION_DATA__;
-    // Codex deep links can be observed before React mounts the chat owner.
-    // Do not start a competing full-tail read while that owner is starting;
-    // its data-change event will schedule metrics after the first native read.
     if (sessionId.startsWith("codex:") && typeof nativeReader !== "function") return null;
     let data = typeof nativeReader === "function" ? nativeReader(sessionId) : null;
-    // A registered native owner will notify when its first read settles.
-    // Starting another read here would race and duplicate that request.
     if (typeof nativeReader === "function" && !data) return null;
-    const nativeInput = data ? { sessionId, messages: data.context?.messages,
-      entryIds: data.context?.entryIds, tree: data.tree } : null;
-    if (nativeInput && lastNativeMetricsInput?.sessionId === sessionId
-        && lastNativeMetricsInput.messages === nativeInput.messages
-        && lastNativeMetricsInput.entryIds === nativeInput.entryIds
-        && lastNativeMetricsInput.tree === nativeInput.tree) return null;
-    if (data) {
-      // The existing native context, including user-paged history, is authoritative.
-    } else if (memHit?.data?.context?.messages?.length) {
-      data = memHit.data;
-    } else if (inFlightSessionDetailRequests.has(sessionId)) {
-      data = await inFlightSessionDetailRequests.get(sessionId);
-      if (!data) {
-        const response = await fetch(`/api/sessions/${encodedId}?${options}&tail=1000`, signal ? { signal } : undefined);
-        if (signal?.aborted || isDisposed || !response || !response.ok) return null;
-        data = await response.json();
-      }
-    } else {
-      // 首次请求即携带 tail=1000，一次性满足绝大部分复杂长会话（如数百步工具链）全量解析需求
-      const response = await fetch(`/api/sessions/${encodedId}?${options}&tail=1000`, signal ? { signal } : undefined);
-      if (signal?.aborted || isDisposed) return null;
-      if (!response || !response.ok) return null;
-      data = await response.json();
+    const nativeInput = data ? { sessionId, messages: data.context?.messages, entryIds: data.context?.entryIds, tree: data.tree } : null;
+    if (nativeInput && lastNativeMetricsInput?.sessionId === sessionId && lastNativeMetricsInput.messages === nativeInput.messages && lastNativeMetricsInput.entryIds === nativeInput.entryIds && lastNativeMetricsInput.tree === nativeInput.tree) return null;
+    if (!data) {
+      if (memHit?.data?.context?.messages?.length) data = memHit.data; else if (inFlightSessionDetailRequests.has(sessionId)) data = await inFlightSessionDetailRequests.get(sessionId);
+      if (!data) { const response = await fetch(`/api/sessions/${encodedId}?${options}&tail=1000`, signal ? { signal } : undefined); if (signal?.aborted || isDisposed || !response || !response.ok) return null; data = await response.json(); }
     }
     if (signal?.aborted || isDisposed) return null;
-    let context = data?.context;
-    let pagesLoaded = 0;
-
-    // A partially loaded Codex turn is not enough to calculate reliable
-    // duration/usage metrics. Do not walk thousands of rows in the background:
-    // the native owner will notify again if the user loads earlier history.
-    if (sessionId.startsWith("codex:") && context?.hasMore
-        && (!hasCompleteTurnStart(context.messages) || context.messages?.[0]?.role === "user")) return null;
-
-    // 当会话超过 1000 条且尚未获取到当前回合完整起点时，向前安全分页追溯（最多 10 页，每页 1000 条）
-    while (
-      context?.hasMore &&
-      (!hasCompleteTurnStart(context.messages)
-        // A user at the page edge may be steering within an older turn.
-        || context.messages?.[0]?.role === "user") &&
-      context.oldestEntryId &&
-      pagesLoaded < 10
-    ) {
+    let context = data?.context, pagesLoaded = 0;
+    if (sessionId.startsWith("codex:") && context?.hasMore && (!hasCompleteTurnStart(context.messages) || context.messages?.[0]?.role === "user")) return null;
+    while (context?.hasMore && (!hasCompleteTurnStart(context.messages) || context.messages?.[0]?.role === "user") && context.oldestEntryId && pagesLoaded < 10) {
       if (signal?.aborted || isDisposed) return null;
-      const olderResponse = await fetch(
-        `/api/sessions/${encodeURIComponent(sessionId)}/context?${options}&before=${encodeURIComponent(context.oldestEntryId)}&tail=1000`,
-        signal ? { signal } : undefined,
-      );
-      if (signal?.aborted || isDisposed) return null;
-      if (!olderResponse || !olderResponse.ok) break;
+      const olderResponse = await fetch(`/api/sessions/${encodedId}/context?${options}&before=${encodeURIComponent(context.oldestEntryId)}&tail=1000`, signal ? { signal } : undefined);
+      if (signal?.aborted || isDisposed || !olderResponse || !olderResponse.ok) break;
       const olderData = await olderResponse.json();
-      if (signal?.aborted || isDisposed) return null;
-      const olderContext = olderData?.context;
-      if (!olderContext?.messages?.length) break;
-
-      context = {
-        ...context,
-        messages: [...olderContext.messages, ...context.messages],
-        entryIds: [...(olderContext.entryIds || []), ...(context.entryIds || [])],
-        oldestEntryId: olderContext.oldestEntryId,
-        hasMore: olderContext.hasMore,
-      };
-      data = { ...data, context };
-      pagesLoaded += 1;
+      if (signal?.aborted || isDisposed || !olderData?.context?.messages?.length) break;
+      context = { ...context, messages: [...olderData.context.messages, ...context.messages], entryIds: [...(olderData.context.entryIds || []), ...(context.entryIds || [])], oldestEntryId: olderData.context.oldestEntryId, hasMore: olderData.context.hasMore };
+      data = { ...data, context }; pagesLoaded += 1;
     }
     if (signal?.aborted || isDisposed) return null;
     if (nativeInput && getCurrentSessionId() === sessionId) lastNativeMetricsInput = nativeInput;
     return data;
   }
-
-  function fetchCurrentSessionMetrics(signal) {
-    if (isDisposed || isLoginPage()) return;
-    try {
-      const sessionId = getCurrentSessionId();
-      observedSessionId = sessionId || null;
-      if (sessionId) {
-        return fetchSessionDataWithTurnStart(sessionId, signal)
-          .then((data) => {
-            if (signal?.aborted || isDisposed) return;
-            if (data && getCurrentSessionId() === sessionId) {
-              parseSessionData(data, sessionId);
-            }
-          })
-          .catch(() => {});
-      }
-    } catch (e) {}
-  }
-
+  function fetchCurrentSessionMetrics(signal) { if (isDisposed || isLoginPage()) return; try { const sessionId = getCurrentSessionId(); observedSessionId = sessionId || null; if (sessionId) return fetchSessionDataWithTurnStart(sessionId, signal).then((data) => { if (!signal?.aborted && !isDisposed && data && getCurrentSessionId() === sessionId) parseSessionData(data, sessionId); }).catch(() => {}); } catch (e) {} }
   function syncAllDurationBadges() { 
     if (!isPluginEnabled("turn-duration")) {
       for (const host of document.querySelectorAll(MESSAGE_METRICS_HOST_SELECTOR)) {
@@ -1318,7 +491,6 @@
     const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
     const userMsgs = findUserMessages();
     const lastUserMsg = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
-
     for (let i = 0; i < assistantMsgs.length; i++) {
       const msg = assistantMsgs[i];
       const host = findMessageMetricsHost(msg);
@@ -1326,18 +498,12 @@
       if (host.hasAttribute("data-pi-native-duration-owner")) continue;
       const entryId = getMessageEntryId(msg);
       const metrics = entryId ? knownTurnMetrics.get(entryId) : null;
-
-      // 关键防御：如果当前处于运行中（isRunning），且该助手消息属于当前活跃回合（位于最新 user 消息之后），
-      // 绝不能提前打上静态完成徽章或 completed 属性，展示空间留给跳动的实时秒表
       if (isRunning && lastUserMsg && typeof lastUserMsg.compareDocumentPosition === "function") {
         const isPreceding = Boolean(lastUserMsg.compareDocumentPosition(msg) & 2);
         if (!isPreceding && msg !== lastUserMsg) {
           continue;
         }
       }
-
-      // Tool-use entries and stale DOM estimates are not completed turns.
-      // Remove them rather than leaving an incorrect "total" duration visible.
       if (!metrics) {
         let isKnownTool = false;
         for (const m of knownTurnMetrics.values()) {
@@ -1348,17 +514,14 @@
         }
         const existingBadge = host.querySelector(".pi-enh-duration-badge");
         const hasValidExistingBadge = existingBadge && Number(existingBadge.getAttribute("data-total-sec")) > 0;
-        // 关键保护：只要已拥有大于 0 秒的有效耗时徽章，且并非中间临时工具卡片，坚决保留绝不误删
         if (hasValidExistingBadge && !isKnownTool) {
           continue;
         }
-
         for (const staleBadge of host.querySelectorAll(".pi-enh-duration-badge")) {
           staleBadge.remove();
         }
         continue;
       }
-
       insertDurationBadge(
         msg,
         metrics.totalSec,
@@ -1374,1076 +537,34 @@
     }
   }
 
-  // 各模型基准费率表 (USD / 百万 Tokens: [input, output, cacheRead, cacheWrite])
-  // DeepSeek 低峰时段最便宜一档费率: [0.15, 0.60, 0.003]
-  const DEEPSEEK_CHEAPEST_OFFPEAK_RATES = [0.15, 0.60, 0.003];
-
-  function stripProviderPrefix(rawModel) {
-    if (!rawModel) return "";
-    const s = String(rawModel).trim();
-    // 仅剥离标准合法的 provider 标识符前缀（如 cliproxyapi/、openai-codex/、anthropic/、models/ 等）
-    return s.replace(/^[a-zA-Z0-9_\-\.]+\//, "");
+  const MARKDOWN_LIST_FIX_STYLE_ID = "pi-enh-markdown-list-fix-style";
+  function ensureMarkdownListNumberFixStyle() {
+    if (typeof document === "undefined" || document.getElementById(MARKDOWN_LIST_FIX_STYLE_ID)) return;
+    const style = document.createElement("style"); style.id = MARKDOWN_LIST_FIX_STYLE_ID;
+    style.textContent = `.markdown-body ol{padding-left:32px!important}@media(max-width:640px){.markdown-body ol{padding-left:34px!important}}header,[data-mobile-toolbar="true"],#mobile-toolbar-actions,.sidebar-container,.chat-composer-footer,.chat-composer-card:not(textarea):not(input),.chat-composer-goal-host,.chat-composer-goal-summary,.extension-status-shelf,.extension-status-line,.assistant-message-copy,.pi-enh-turn-number-badge,[data-message-role="assistant"]>div:first-child,button,summary{-webkit-user-select:none!important;user-select:none!important}.markdown-body,.markdown-user-message,textarea,input{-webkit-user-select:text!important;user-select:text!important}`;
+    (document.head || document.documentElement).appendChild(style);
   }
-
-  function formatModelDisplayName(rawModel) {
-    if (!rawModel || rawModel === "默认模型" || rawModel === "unknown" || rawModel === "未知") return "未知模型";
-    const clean = stripProviderPrefix(rawModel);
-    const m = clean.toLowerCase().trim();
-    if (m === "gpt-6-astra") return "GPT-6 Astra";
-    if (m === "gpt-6.1-sol") return "GPT-6.1 Sol";
-    if (m === "gpt-6-sol") return "GPT-6 Sol";
-    if (m === "gpt-6-luna") return "GPT-6 Luna";
-    if (m === "gpt-5.6-luna") return "GPT-5.6 Luna";
-    if (m === "gpt-5.6-sol") return "GPT-5.6 Sol";
-    if (m === "gpt-5.6-terra") return "GPT-5.6 Terra";
-    if (m === "gpt-5.5") return "GPT-5.5";
-    if (m === "gpt-5.4") return "GPT-5.4";
-    if (m === "gpt-5.4-mini") return "GPT-5.4 mini";
-    if (m === "gpt-5.4-nano") return "GPT-5.4 nano";
-    if (m === "gpt-5.4-pro") return "GPT-5.4 Pro";
-    if (m === "gpt-5") return "GPT-5";
-    if (m === "gpt-5-mini") return "GPT-5 mini";
-    if (m === "o3") return "o3";
-    if (m === "o3-mini") return "o3-mini";
-    if (m === "o3-pro") return "o3-pro";
-    if (m === "o4-mini") return "o4-mini";
-    if (m === "o1") return "o1";
-    if (m === "gemini-3.8-flash-high") return "Gemini 3.8 Flash High";
-    if (m === "gemini-2.0-flash") return "Gemini 2.0 Flash";
-    if (m === "gemini-1.5-pro") return "Gemini 1.5 Pro";
-    if (m === "claude-3-7-sonnet") return "Claude 3.7 Sonnet";
-    if (m === "claude-3-5-sonnet") return "Claude 3.5 Sonnet";
-    if (m === "deepseek-chat") return "DeepSeek V3";
-    if (m === "deepseek-reasoner") return "DeepSeek R1";
-    return clean.replace(/^models?\//i, "").replace(/-/g, " ");
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  function resolveModelPricing(rawModel) {
-    if (!rawModel || rawModel === "默认模型" || rawModel === "unknown") {
-      return {
-        rates: [0.15, 0.60, 0.003, 0.003],
-        category: "基准",
-        label: "基准参考价",
-        isExplicit: false,
-      };
-    }
-    const clean = stripProviderPrefix(rawModel);
-    const m = clean.toLowerCase().trim();
-
-    // 运行时优先读取全局账本标准费率
-    const ledgerRates = (typeof window !== "undefined" && window.PiUsageLedger?.STANDARD_RATES)
-      || (typeof globalThis !== "undefined" && globalThis.PiUsageLedger?.STANDARD_RATES);
-
-    // 1. Gemini 系列
-    if (m.includes("gemini")) {
-      if (m.includes("pro")) {
-        const rates = (ledgerRates && ledgerRates["gemini-1.5-pro"]) || [1.25, 5.00, 0.3125, 0.3125];
-        return {
-          rates,
-          category: "Gemini Pro",
-          label: "Gemini Pro 参考价",
-          isExplicit: true,
-        };
-      }
-      // Gemini Flash 系列 (Gemini 3.8 Flash High, Gemini 2.0 Flash 等)
-      // 参考标准：输入 $0.10/M, 输出 $0.40/M, 缓存读取/写入 $0.025/M
-      const rates = (ledgerRates && ledgerRates["gemini-3.8-flash-high"]) || [0.10, 0.40, 0.025, 0.025];
-      return {
-        rates,
-        category: "Gemini Flash",
-        label: "Gemini Flash 参考价",
-        isExplicit: true,
-      };
-    }
-
-    // 2. GPT / OpenAI 系列
-    if (m.includes("gpt") || m.includes("openai") || m.includes("astra") || m.includes("luna") || m.includes("sol") || m.includes("terra") || m.includes("o1") || m.includes("o3")) {
-      if (m === "gpt-6.1-sol") {
-        const rates = (ledgerRates && ledgerRates["gpt-6.1-sol"]) || [2.00, 10.00, 0.10, 2.50];
-        return {
-          rates,
-          category: "GPT-6.1 Sol",
-          label: "GPT-6.1 Sol Standard 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-6-sol")) {
-        const rates = (ledgerRates && ledgerRates["gpt-6-sol"]) || [2.00, 10.00, 0.20, 2.50];
-        return {
-          rates,
-          category: "GPT-6 Sol",
-          label: "GPT-6 Sol 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-6-luna")) {
-        const rates = (ledgerRates && ledgerRates["gpt-6-luna"]) || [0.10, 0.50, 0.01, 0.125];
-        return {
-          rates,
-          category: "GPT-6 Luna",
-          label: "GPT-6 Luna 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("astra") || m.includes("gpt-6")) {
-        const rates = (ledgerRates && ledgerRates["gpt-6-astra"]) || [10.00, 50.00, 1.00, 12.50];
-        return {
-          rates,
-          category: "GPT-6 Astra",
-          label: "GPT-6 Astra 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("sol")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.6-sol"]) || [4.00, 20.00, 0.40, 5.00];
-        return {
-          rates,
-          category: "GPT-5.6 Sol",
-          label: "GPT-5.6 Sol 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("terra")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.6-terra"]) || [2.00, 12.00, 0.20, 2.50];
-        return {
-          rates,
-          category: "GPT-5.6 Terra",
-          label: "GPT-5.6 Terra 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("luna")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.6-luna"]) || [0.20, 1.20, 0.02, 0.25];
-        return {
-          rates,
-          category: "GPT-5.6 Luna",
-          label: "GPT-5.6 Luna 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o3-pro")) {
-        const rates = (ledgerRates && ledgerRates["o3-pro"]) || [20.00, 80.00, 0.00, 0.00];
-        return {
-          rates,
-          category: "OpenAI o3-pro",
-          label: "o3-pro 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o3-mini")) {
-        const rates = (ledgerRates && ledgerRates["o3-mini"]) || [1.10, 4.40, 0.55, 0.00];
-        return {
-          rates,
-          category: "OpenAI o3-mini",
-          label: "o3-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o3")) {
-        const rates = (ledgerRates && ledgerRates["o3"]) || [2.00, 8.00, 0.50, 0.00];
-        return {
-          rates,
-          category: "OpenAI o3",
-          label: "o3 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o4-mini")) {
-        const rates = (ledgerRates && ledgerRates["o4-mini"]) || [1.10, 4.40, 0.275, 0.00];
-        return {
-          rates,
-          category: "OpenAI o4-mini",
-          label: "o4-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o1-pro")) {
-        return {
-          rates: [150.00, 600.00, 0.00, 0.00],
-          category: "OpenAI o1-pro",
-          label: "o1-pro 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("o1")) {
-        return {
-          rates: [15.00, 60.00, 7.50, 0.00],
-          category: "OpenAI o1",
-          label: "o1 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.5")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.5"]) || [5.00, 30.00, 0.50, 0.00];
-        return {
-          rates,
-          category: "GPT-5.5",
-          label: "GPT-5.5 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4-pro")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4-pro"]) || [30.00, 180.00, 0.00, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4 Pro",
-          label: "GPT-5.4 Pro 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4-mini")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4-mini"]) || [0.75, 4.50, 0.075, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4 mini",
-          label: "GPT-5.4-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4-nano")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4-nano"]) || [0.20, 1.25, 0.02, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4 nano",
-          label: "GPT-5.4-nano 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5.4")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5.4"]) || [2.50, 15.00, 0.25, 0.00];
-        return {
-          rates,
-          category: "GPT-5.4",
-          label: "GPT-5.4 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("gpt-5-mini")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5-mini"]) || [0.25, 2.00, 0.025, 0.00];
-        return {
-          rates,
-          category: "GPT-5 Mini",
-          label: "GPT-5-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m === "gpt-5" || m.includes("gpt-5.1") || m.includes("gpt-5-chat")) {
-        const rates = (ledgerRates && ledgerRates["gpt-5"]) || [1.25, 10.00, 0.125, 0.00];
-        return {
-          rates,
-          category: "GPT-5",
-          label: "GPT-5 参考价",
-          isExplicit: true,
-        };
-      }
-      if (m.includes("mini") || m.includes("nano")) {
-        const rates = (ledgerRates && ledgerRates["gpt-4o-mini"]) || [0.15, 0.60, 0.075, 0.075];
-        return {
-          rates,
-          category: "GPT Mini",
-          label: "GPT-4o-mini 参考价",
-          isExplicit: true,
-        };
-      }
-      // 默认 GPT 旗舰大模型 (GPT-4o, GPT-5 等)
-      const rates = (ledgerRates && ledgerRates["gpt-4o"]) || [2.50, 10.00, 1.25, 1.25];
-      return {
-        rates,
-        category: "GPT 旗舰",
-        label: "GPT 参考价",
-        isExplicit: true,
-      };
-    }
-
-    // 3. Claude 系列
-    if (m.includes("claude")) {
-      if (m.includes("haiku")) {
-        return {
-          rates: [0.80, 4.00, 0.08, 0.08],
-          category: "Claude Haiku",
-          label: "Claude Haiku 参考价",
-          isExplicit: true,
-        };
-      }
-      const rates = (ledgerRates && ledgerRates["claude-3.7-sonnet"]) || [3.00, 15.00, 0.30, 0.30];
-      return {
-        rates,
-        category: "Claude Sonnet",
-        label: "Claude 参考价",
-        isExplicit: true,
-      };
-    }
-
-    // 4. DeepSeek 系列
-    if (m.includes("deepseek")) {
-      if (m.includes("reasoner") || m.includes("r1")) {
-        const rates = (ledgerRates && ledgerRates["deepseek-v4-pro"]) || [1.32, 3.96, 0.044, 0.044];
-        return {
-          rates,
-          category: "DeepSeek R1",
-          label: "DeepSeek R1 参考价",
-          isExplicit: true,
-        };
-      }
-      const rates = (ledgerRates && ledgerRates["deepseek-flash"]) || [0.30, 1.20, 0.006, 0.006];
-      return {
-        rates,
-        category: "DeepSeek V3",
-        label: "DeepSeek 参考价",
-        isExplicit: true,
-      };
-    }
-
-    return {
-      rates: [2.50, 10.00, 1.25, 1.25],
-      category: "GPT 旗舰",
-      label: "参考价",
-      isExplicit: false,
-    };
-  }
-
-  function computeSubagentSavings(itemsInput, fallbackTurnModel = "", turnMainCost = 0) {
-    let rawItems = itemsInput;
-    if (rawItems && typeof rawItems === "object" && !Array.isArray(rawItems)) {
-      rawItems = Array.isArray(rawItems.items) ? rawItems.items : [rawItems];
-    }
-    if (!Array.isArray(rawItems) || rawItems.length === 0) {
-      return null;
-    }
-
-    let totalTokens = 0;
-    let callCount = 0;
-    let actualCost = 0;
-    let hypotheticalMainCost = 0;
-    let canEstimate = true;
-    let estimateReason = "";
-    let hasRecordedCost = false;
-    let hasEstimatedCost = false;
-    let hasFallbackMainModel = false;
-    const mainModelsUsed = new Set();
-    const subAgentsUsed = new Set();
-
-    for (const item of rawItems) {
-      if (!item) continue;
-      callCount++;
-      const usage = item.usage || {};
-      const inTok = Number(usage.input) || 0;
-      const outTok = Number(usage.output) || 0;
-      const crTok = Number(usage.cacheRead) || 0;
-      const cwTok = Number(usage.cacheWrite) || 0;
-      const itemTotalTokens = (typeof item.totalTokens === "number" && item.totalTokens > 0)
-        ? item.totalTokens
-        : (inTok + outTok + crTok + cwTok);
-      totalTokens += itemTotalTokens;
-
-      const agentName = item.agent || "subagent";
-      const subModel = item.model || "";
-      if (agentName) subAgentsUsed.add(agentName);
-
-      // 1. 确定主模型
-      const mainModel = item.mainModel || fallbackTurnModel || "";
-      if (item.isFallbackMainModel || !item.mainModel) {
-        hasFallbackMainModel = true;
-      }
-      if (mainModel) mainModelsUsed.add(mainModel);
-
-      // 2. 检查主模型定价
-      const mainPricing = resolveModelPricing(mainModel);
-      if (!mainPricing || !mainPricing.isExplicit) {
-        canEstimate = false;
-        if (!estimateReason) {
-          estimateReason = `主控模型 (${formatModelDisplayName(mainModel) || "默认"}) 价格未配置，暂无法估算`;
-        }
-      } else if (cwTok > 0 && (!mainPricing.rates || mainPricing.rates.length < 4)) {
-        canEstimate = false;
-        if (!estimateReason) {
-          estimateReason = "主控模型缺少缓存写入 (Cache Write) 计费单价，暂无法完整估算";
-        }
-      }
-
-      let itemHypCost = 0;
-      if (mainPricing && mainPricing.isExplicit) {
-        const mr = mainPricing.rates;
-        const mrCw = (mr && mr.length >= 4) ? mr[3] : 0;
-        itemHypCost = (inTok * mr[0] + outTok * mr[1] + crTok * mr[2] + cwTok * mrCw) / 1000000;
-        hypotheticalMainCost += itemHypCost;
-      }
-
-      // 3. 计算子 Agent 费用 (优先真实 recorded cost > 0，未记录或 <= 0 时按参考价估算)
-      let itemSubCost = 0;
-      const recordedCost = (typeof usage.cost === "number" && usage.cost > 0)
-        ? usage.cost
-        : ((typeof item.cost === "number" && item.cost > 0) ? item.cost : null);
-
-      if (recordedCost !== null) {
-        itemSubCost = recordedCost;
-        hasRecordedCost = true;
-      } else {
-        hasEstimatedCost = true;
-        const subPricing = resolveModelPricing(subModel || agentName);
-        if (!subPricing || !subPricing.isExplicit) {
-          canEstimate = false;
-          if (!estimateReason) {
-            estimateReason = `子 Agent 模型 (${formatModelDisplayName(subModel) || agentName}) 价格未配置，暂无法估算`;
-          }
-        } else if (cwTok > 0 && (!subPricing.rates || subPricing.rates.length < 4)) {
-          canEstimate = false;
-          if (!estimateReason) {
-            estimateReason = "子 Agent 缺少缓存写入 (Cache Write) 计费单价，暂无法完整估算";
-          }
-        } else {
-          const sr = subPricing.rates;
-          const srCw = (sr && sr.length >= 4) ? sr[3] : 0;
-          itemSubCost = (inTok * sr[0] + outTok * sr[1] + crTok * sr[2] + cwTok * srCw) / 1000000;
-        }
-      }
-      actualCost += itemSubCost;
-    }
-
-    // 主模型显示名称：若多次委派对应不同主模型，显示“各次委派时的主模型”
-    let mainModelDisplayName = "";
-    const distinctMainModels = Array.from(mainModelsUsed).filter(Boolean);
-    if (distinctMainModels.length === 1) {
-      mainModelDisplayName = formatModelDisplayName(distinctMainModels[0]);
-    } else if (distinctMainModels.length > 1) {
-      mainModelDisplayName = "各次委派时的主模型";
-    } else {
-      mainModelDisplayName = formatModelDisplayName(fallbackTurnModel) || "主模型";
-    }
-
-    if (!canEstimate) {
-      return {
-        canEstimate: false,
-        estimateReason: estimateReason || "暂无法完整估算",
-        callCount,
-        totalTokens,
-        actualCost,
-        hypotheticalMainCost,
-        savedCost: 0,
-        savedRatio: "0.0",
-        diffType: "unknown",
-        mainModelDisplayName,
-        hasRecordedCost,
-        hasEstimatedCost,
-        hasFallbackMainModel,
-        isSubCent: false,
-      };
-    }
-
-    const savedCost = hypotheticalMainCost - actualCost;
-    const absDiff = Math.abs(savedCost);
-    let diffType = "neutral";
-    let savedRatio = "0.0";
-    let overallSavedRatio = "0.0";
-    const isSubCent = absDiff > 0 && absDiff < 0.01;
-
-    // 用户新规则：按原本全部由高级模型（主会话+子任务全由高级模型自跑）对比，整单少花多少百分比
-    const allMainTotalCost = (turnMainCost || 0) + hypotheticalMainCost;
-    const actualTotalCost = (turnMainCost || 0) + actualCost;
-
-    if (savedCost > 1e-6) {
-      diffType = "saved";
-      savedRatio = hypotheticalMainCost > 0 ? ((savedCost / hypotheticalMainCost) * 100).toFixed(1) : "0.0";
-      overallSavedRatio = allMainTotalCost > 0 ? ((savedCost / allMainTotalCost) * 100).toFixed(1) : savedRatio;
-    } else if (savedCost < -1e-6) {
-      diffType = "extra";
-      const extra = -savedCost;
-      savedRatio = hypotheticalMainCost > 0 ? ((extra / hypotheticalMainCost) * 100).toFixed(1) : "0.0";
-      overallSavedRatio = allMainTotalCost > 0 ? ((extra / allMainTotalCost) * 100).toFixed(1) : savedRatio;
-    } else {
-      diffType = "neutral";
-      savedRatio = "0.0";
-      overallSavedRatio = "0.0";
-    }
-
-    return {
-      canEstimate: true,
-      estimateReason: "",
-      callCount,
-      totalTokens,
-      actualCost,
-      hypotheticalMainCost,
-      turnMainCost: Number(turnMainCost || 0),
-      allMainTotalCost,
-      actualTotalCost,
-      savedCost,
-      savedRatio,
-      overallSavedRatio,
-      diffType,
-      mainModelDisplayName,
-      hasRecordedCost,
-      hasEstimatedCost,
-      hasFallbackMainModel,
-      isSubCent,
-    };
-  }
-
-  /* @pi-chunk:secondary-ui:end */
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  function resolveTurnCostInfo(turnUsage, lastStepUsage, preferredModel = null) {
-    if (!turnUsage) {
-      return {
-        totalCost: 0,
-        lastCost: 0,
-        currency: "$",
-        isEstimate: false,
-        label: "",
-        modelName: "",
-        modelDisplayName: "默认模型",
-        modelCategory: "",
-        rates: [0, 0, 0],
-        deepseekTotalCost: 0,
-        deepseekLastCost: 0,
-        multiplier: "1.0",
-        hasSubagent: false,
-        combinedInput: 0,
-        combinedOutput: 0,
-        combinedCacheRead: 0,
-        effectiveTotalCost: 0,
-      };
-    }
-
-    const rawModel = preferredModel || turnUsage.model || lastStepUsage?.model || "";
-    const modelDisplayName = formatModelDisplayName(rawModel);
-    const pricing = resolveModelPricing(rawModel);
-    const rates = pricing.rates;
-
-    let totalCost = 0;
-    let lastCost = 0;
-    let isEstimate = false;
-
-    if (typeof turnUsage.cost === "number" && turnUsage.cost > 0) {
-      totalCost = turnUsage.cost;
-      lastCost = lastStepUsage?.cost?.total || 0;
-      isEstimate = false;
-    } else {
-      totalCost = ((turnUsage.input || 0) * rates[0] + (turnUsage.output || 0) * rates[1] + (turnUsage.cacheRead || 0) * rates[2]) / 1000000;
-      lastCost = (((lastStepUsage?.input || 0) * rates[0] + (lastStepUsage?.output || 0) * rates[1] + (lastStepUsage?.cacheRead || 0) * rates[2])) / 1000000;
-      isEstimate = true;
-    }
-
-    const subagent = turnUsage.subagent;
-    const hasSubagent = Boolean(subagent && subagent.callCount > 0 && subagent.totalTokens > 0);
-
-    let subagentInput = 0;
-    let subagentOutput = 0;
-    let subagentCacheRead = 0;
-    let subagentActualCost = 0;
-
-    if (hasSubagent) {
-      subagentInput = Number(subagent.input) || 0;
-      subagentOutput = Number(subagent.output) || 0;
-      subagentCacheRead = Number(subagent.cacheRead) || 0;
-      // 容错兜底：若子 agent 仅有 totalTokens 且缺少细分，按纯输入兜底计入
-      if (subagentInput + subagentOutput + subagentCacheRead === 0 && subagent.totalTokens > 0) {
-        subagentInput = subagent.totalTokens;
-      }
-      if (typeof subagent.actualCost === "number" && subagent.actualCost > 0) {
-        subagentActualCost = subagent.actualCost;
-      } else if (subagent.savings && typeof subagent.savings.actualCost === "number") {
-        subagentActualCost = subagent.savings.actualCost;
-      } else if (Array.isArray(subagent.items) && subagent.items.length > 0 && typeof computeSubagentSavings === "function") {
-        const computed = computeSubagentSavings(subagent.items, rawModel, totalCost);
-        if (computed && typeof computed.actualCost === "number") {
-          subagentActualCost = computed.actualCost;
-        }
-      }
-    }
-
-    // 合并主模型与子 Agent 的 Tokens 消耗
-    const combinedInput = (turnUsage.input || 0) + subagentInput;
-    const combinedOutput = (turnUsage.output || 0) + subagentOutput;
-    const combinedCacheRead = (turnUsage.cacheRead || 0) + subagentCacheRead;
-
-    // 折算成 DeepSeek 最便宜一档（低峰时段 Flash）的价格（按合并 Token 计算）
-    const dsRates = DEEPSEEK_CHEAPEST_OFFPEAK_RATES;
-    const deepseekTotalCost = ((combinedInput) * dsRates[0] + (combinedOutput) * dsRates[1] + (combinedCacheRead) * dsRates[2]) / 1000000;
-    const deepseekLastCost = (((lastStepUsage?.input || 0) * dsRates[0] + (lastStepUsage?.output || 0) * dsRates[1] + (lastStepUsage?.cacheRead || 0) * dsRates[2])) / 1000000;
-
-    // 对比倍数：使用对齐的合并总支出（主模型实际/估算费用 + 子 Agent 实际/估算费用）对比 DeepSeek 合并折算价
-    const effectiveTotalCost = totalCost + subagentActualCost;
-    let multiplier = "1.0";
-    if (deepseekTotalCost > 0 && effectiveTotalCost > 0) {
-      const rawMult = effectiveTotalCost / deepseekTotalCost;
-      multiplier = rawMult >= 10 ? rawMult.toFixed(1) : (rawMult >= 1 ? rawMult.toFixed(1) : rawMult.toFixed(2));
-    }
-
-    return {
-      totalCost,
-      lastCost,
-      currency: "$",
-      isEstimate,
-      label: pricing.label,
-      modelName: rawModel,
-      modelDisplayName,
-      modelCategory: pricing.category,
-      rates,
-      deepseekTotalCost,
-      deepseekLastCost,
-      multiplier,
-      hasSubagent,
-      combinedInput,
-      combinedOutput,
-      combinedCacheRead,
-      effectiveTotalCost,
-    };
-  }
-
-  function formatTurnUsageText(u, stepCount, lastStepUsage = null) {
-    const q = [];
-    if (u.input) q.push(`${u.input.toLocaleString()} in`);
-    if (u.output) q.push(`${u.output.toLocaleString()} out`);
-    if (u.cacheRead) q.push(`${u.cacheRead.toLocaleString()} cache R`);
-    if (u.cacheWrite) q.push(`${u.cacheWrite.toLocaleString()} cache W`);
-    const costInfo = resolveTurnCostInfo(u, lastStepUsage);
-    if (costInfo.totalCost > 0) {
-      q.push(`${costInfo.currency}${costInfo.totalCost.toFixed(4)}`);
-    }
-    const partsText = q.join(" · ");
-    return stepCount > 1 ? `总计 ${partsText} (${stepCount}步)` : partsText;
-  }
-
-  function renderTurnUsageHTML(targetText) {
-    if (!targetText) return "";
-    const parts = targetText.split(" · ");
-    const chunkHtmls = [];
-
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i].trim();
-      if (!part) continue;
-      const stepMatch = part.match(/^(.*?)(\s*\(\d+步\))$/);
-      if (stepMatch) {
-        const mainPart = stepMatch[1].trim();
-        const stepPart = stepMatch[2].trim();
-        if (mainPart) {
-          chunkHtmls.push(`<span class="pi-enh-usage-chunk">${mainPart}</span> <span class="pi-enh-usage-chunk">${stepPart}</span>`);
-        } else {
-          chunkHtmls.push(`<span class="pi-enh-usage-chunk">${stepPart}</span>`);
-        }
-      } else {
-        chunkHtmls.push(`<span class="pi-enh-usage-chunk">${part}</span>`);
-      }
-    }
-
-    return chunkHtmls.join(' <span class="pi-enh-usage-dot">·</span> ');
-  }
-
-  function clearTurnUsageBadge(usageBadge) {
-    if (!usageBadge) return;
-    if (usageTooltip?.__currentBadge === usageBadge) hideUsageTooltip();
-    usageBadge.remove();
-  }
-
-  function syncAllUsageBadges() {
-    const enabled = isPluginEnabled("turn-usage-total");
-    const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
-
-    for (const msg of assistantMsgs) {
-      const host = findMessageMetricsHost(msg);
-      if (!host) continue;
-      let usageBadge = host.querySelector(".pi-enh-usage-badge");
-
-      if (host.hasAttribute("data-pi-native-usage-owner")) {
-        clearTurnUsageBadge(usageBadge);
-        continue;
-      }
-
-      if (!enabled) {
-        clearTurnUsageBadge(usageBadge);
-        continue;
-      }
-
-      const entryId = getMessageEntryId(msg);
-      const metrics = entryId ? knownTurnMetrics.get(entryId) : null;
-      let turnUsage = metrics?.turnUsage || null;
-      let lastStepUsage = metrics?.lastStepUsage || null;
-
-      // 无完整权威 metrics 时不创建汇总徽章，原生消息用量始终由 React 保持原样。
-      if (!turnUsage) {
-        clearTurnUsageBadge(usageBadge);
-        continue;
-      }
-
-      const stepCount = turnUsage.stepCount || 1;
-      const targetText = formatTurnUsageText(turnUsage, stepCount, lastStepUsage);
-
-      if (!usageBadge) {
-        usageBadge = document.createElement("span");
-        usageBadge.className = "pi-enh-usage-badge";
-        host.appendChild(usageBadge);
-      }
-      const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
-      if (usageBadge.style.marginTop !== badgeMarginTop) usageBadge.style.marginTop = badgeMarginTop;
-      const badgeText = stepCount > 1 ? targetText : "用量明细";
-      const renderedText = usageBadge.getAttribute("data-pi-enh-rendered-text");
-      if (renderedText !== targetText) {
-        usageBadge.setAttribute("data-pi-enh-rendered-text", targetText);
-        usageBadge.innerHTML = stepCount > 1 ? renderTurnUsageHTML(targetText) : badgeText;
-      }
-
-      // This badge and its descendants belong to the explicit React host.
-      usageBadge.setAttribute("data-turn-usage", JSON.stringify(turnUsage));
-      if (lastStepUsage) {
-        usageBadge.setAttribute("data-last-step-usage", JSON.stringify(lastStepUsage));
-      } else {
-        usageBadge.removeAttribute("data-last-step-usage");
-      }
-      const modelDisplayName = formatModelDisplayName(turnUsage.model);
-      usageBadge.setAttribute("title", `点击查看 ${modelDisplayName} 回合真实消耗与 DeepSeek 折算明细`);
-      usageBadge.style.cursor = "pointer";
-    }
-  }
-
-  /* @pi-chunk:secondary-ui:end */
+  ensureMarkdownListNumberFixStyle();
   const syncOperationErrors = new Map();
-  const MAX_RECORDED_SYNC_ERRORS = 50;
-  const SYNC_ERROR_THROTTLE_MS = 10000;
-
   function recordSyncStepError(fnName, err) {
     const errorObj = err instanceof Error ? err : new Error(String(err || "Unknown sync operation error"));
-    const errSig = `${fnName}:${errorObj.name || "Error"}:${errorObj.message || ""}`;
-    const now = Date.now();
-    const existing = syncOperationErrors.get(fnName);
-
-    if (existing && existing.signature === errSig && (now - existing.lastLoggedAt) < SYNC_ERROR_THROTTLE_MS) {
-      return;
-    }
-
-    if (syncOperationErrors.size >= MAX_RECORDED_SYNC_ERRORS && !syncOperationErrors.has(fnName)) {
-      const oldestKey = syncOperationErrors.keys().next().value;
-      if (oldestKey) syncOperationErrors.delete(oldestKey);
-    }
-    syncOperationErrors.set(fnName, { signature: errSig, error: errorObj, lastLoggedAt: now });
-
-    console.error(`[Pi Web Enhancements] Sync operation "${fnName}" failed:`, errorObj);
+    const errSig = `${fnName}:${errorObj.name || "Error"}:${errorObj.message || ""}`, now = Date.now(), existing = syncOperationErrors.get(fnName);
+    if (existing && existing.signature === errSig && (now - existing.lastLoggedAt) < 10000) return;
+    if (syncOperationErrors.size >= 50 && !syncOperationErrors.has(fnName)) { const k = syncOperationErrors.keys().next().value; if (k) syncOperationErrors.delete(k); }
+    syncOperationErrors.set(fnName, { signature: errSig, error: errorObj, lastLoggedAt: now }); console.error(`[Pi Web Enhancements] Sync operation "${fnName}" failed:`, errorObj);
   }
-
-  function recordSyncStepSuccess(fnName) {
-    if (syncOperationErrors.has(fnName)) {
-      syncOperationErrors.delete(fnName);
-    }
-  }
-
   function executeSyncStep(fn) {
     if (isDisposed || typeof fn !== "function") return;
     const fnName = fn.name || "anonymousSyncStep";
     try {
       const result = fn();
-      if (result && typeof result.then === "function") {
-        result.then(
-          () => { if (!isDisposed) recordSyncStepSuccess(fnName); },
-          (err) => { if (!isDisposed) recordSyncStepError(fnName, err); }
-        );
-      } else {
-        recordSyncStepSuccess(fnName);
-      }
-    } catch (err) {
-      recordSyncStepError(fnName, err);
-    }
+      if (result && typeof result.then === "function") result.then(() => { if (!isDisposed) syncOperationErrors.delete(fnName); }, (err) => { if (!isDisposed) recordSyncStepError(fnName, err); }); else syncOperationErrors.delete(fnName);
+    } catch (err) { recordSyncStepError(fnName, err); }
   }
-
-  // ==========================================
-  // Pi Coding Agent 上游更新检查与轻量提示 (https://github.com/earendil-works/pi)
-  // ==========================================
-  /* @pi-chunk:secondary-ui:start */
-  const PI_AGENT_UPDATE_STORAGE_KEY = "pi_enh_agent_update_cache_v2";
-  const PI_AGENT_UPDATE_CACHE_TTL = 6 * 3600 * 1000;
-  const PI_AGENT_OFFICIAL_REPO = "https://github.com/earendil-works/pi";
-
-  function parseSemVer(v) {
-    if (!v) return null;
-    const clean = String(v).replace(/^v/i, "").trim();
-    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(clean);
-    if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3])];
-  }
-
-  function isNewerSemVer(latest, current) {
-    const l = parseSemVer(latest);
-    const c = parseSemVer(current);
-    if (!l || !c) return false;
-    for (let i = 0; i < 3; i++) {
-      if (l[i] > c[i]) return true;
-      if (l[i] < c[i]) return false;
-    }
-    return false;
-  }
-  /* @pi-chunk:secondary-ui:end */
-
-  const MARKDOWN_LIST_FIX_STYLE_ID = "pi-enh-markdown-list-fix-style";
-  function ensureMarkdownListNumberFixStyle() {
-    if (typeof document === "undefined") return;
-    if (document.getElementById(MARKDOWN_LIST_FIX_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = MARKDOWN_LIST_FIX_STYLE_ID;
-    style.textContent = `
-      .markdown-body ol {
-        padding-left: 32px !important;
-      }
-      @media (max-width: 640px) {
-        .markdown-body ol {
-          padding-left: 34px !important;
-        }
-      }
-      header,
-      [data-mobile-toolbar="true"],
-      #mobile-toolbar-actions,
-      .sidebar-container,
-      .chat-composer-footer,
-      .chat-composer-card:not(textarea):not(input),
-      .chat-composer-goal-host,
-      .chat-composer-goal-summary,
-      .extension-status-shelf,
-      .extension-status-line,
-      .assistant-message-copy,
-      .pi-enh-turn-number-badge,
-      [data-message-role="assistant"] > div:first-child,
-      button,
-      summary {
-        -webkit-user-select: none !important;
-        user-select: none !important;
-      }
-      .markdown-body,
-      .markdown-user-message,
-      textarea,
-      input {
-        -webkit-user-select: text !important;
-        user-select: text !important;
-      }
-    `;
-    (document.head || document.documentElement).appendChild(style);
-  }
-  ensureMarkdownListNumberFixStyle();
-
-  /* @pi-chunk:secondary-ui:start */
-  function getPiAgentUpdateState() {
-    if (!window.__PI_AGENT_UPDATE_STATE__) {
-      const currentVer = (typeof window !== "undefined" && window.__PI_OFFICIAL_AGENT_VERSION__) || "0.99.1";
-      window.__PI_AGENT_UPDATE_STATE__ = {
-        currentVersion: currentVer,
-        latestVersion: null,
-        updateAvailable: false,
-        releaseUrl: `${PI_AGENT_OFFICIAL_REPO}/releases`,
-        checkedAt: 0,
-        isChecking: false,
-        error: null,
-      };
-      try {
-        const raw = localStorage.getItem(PI_AGENT_UPDATE_STORAGE_KEY);
-        if (raw) {
-          const cached = JSON.parse(raw);
-          if (cached && cached.latestVersion && cached.checkedAt) {
-            if (Date.now() - cached.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL && cached.currentVersion === currentVer) {
-              window.__PI_AGENT_UPDATE_STATE__.latestVersion = cached.latestVersion;
-              window.__PI_AGENT_UPDATE_STATE__.updateAvailable = Boolean(cached.updateAvailable);
-              window.__PI_AGENT_UPDATE_STATE__.releaseUrl = cached.releaseUrl || `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${cached.latestVersion}`;
-              window.__PI_AGENT_UPDATE_STATE__.checkedAt = cached.checkedAt;
-            }
-          }
-        }
-      } catch (e) {}
-    }
-    return window.__PI_AGENT_UPDATE_STATE__;
-  }
-
-  let piAgentCheckInFlight = null;
-  let piAgentCheckInFlightIncludesUpstream = false;
-
-  async function checkPiAgentUpdate(force = false) {
-    const state = getPiAgentUpdateState();
-    if (piAgentCheckInFlight) {
-      if (!force || piAgentCheckInFlightIncludesUpstream) return piAgentCheckInFlight;
-      return piAgentCheckInFlight.then(() => checkPiAgentUpdate(true));
-    }
-
-    if (!force && state.checkedAt && Date.now() - state.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL) {
-      return state;
-    }
-
-    state.isChecking = true;
-    state.error = null;
-    piAgentCheckInFlightIncludesUpstream = Boolean(force);
-
-    piAgentCheckInFlight = (async () => {
-      try {
-        let latestVer = null;
-        // Native release cache is authoritative; cachedOnly never fetches upstream.
-        try {
-          const ctrl = new AbortController();
-          const tid = setTimeout(() => ctrl.abort(), 2000);
-          const resp = await fetch("/api/pi-update?cachedOnly=1", {
-            signal: ctrl.signal,
-            cache: "no-store",
-          });
-          clearTimeout(tid);
-          if (resp && resp.ok) {
-            const json = await resp.json();
-            if (json && typeof json.latestVersion === "string" && json.latestVersion.trim()) {
-              latestVer = json.latestVersion.trim();
-            }
-          }
-        } catch (e) {}
-
-        if (force) {
-          // 只有用户显式点“立即检查更新”时才访问上游公网服务。
-          // 页面初始化和后台静默刷新只读取同源静态清单，避免阻塞首屏网络。
-          try {
-            const ctrl = new AbortController();
-            const tid = setTimeout(() => ctrl.abort(), 4000);
-            const resp = await fetch("https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest", {
-              signal: ctrl.signal,
-              cache: "no-store",
-            });
-            clearTimeout(tid);
-            if (resp && resp.ok) {
-              const json = await resp.json();
-              if (json && typeof json.version === "string" && json.version.trim()) {
-                const npmVer = json.version.trim();
-                if (!latestVer || isNewerSemVer(npmVer, latestVer)) {
-                  latestVer = npmVer;
-                }
-              }
-            }
-          } catch (e) {}
-
-          // 策略 2: 备用访问 GitHub releases/latest API
-          try {
-            const ctrl = new AbortController();
-            const tid = setTimeout(() => ctrl.abort(), 4000);
-            const resp = await fetch("https://api.github.com/repos/earendil-works/pi/releases/latest", {
-              signal: ctrl.signal,
-              cache: "no-store",
-              headers: { Accept: "application/vnd.github.v3+json" },
-            });
-            clearTimeout(tid);
-            if (resp && resp.ok) {
-              const json = await resp.json();
-              const tag = (json && typeof json.tag_name === "string" ? json.tag_name : "").replace(/^v/i, "").trim();
-              if (tag && (!latestVer || isNewerSemVer(tag, latestVer))) {
-                latestVer = tag;
-              }
-            }
-          } catch (e) {}
-        }
-
-        if (latestVer) {
-          state.latestVersion = latestVer;
-          state.updateAvailable = isNewerSemVer(latestVer, state.currentVersion);
-          state.releaseUrl = `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${latestVer}`;
-          state.checkedAt = Date.now();
-          try {
-            localStorage.setItem(PI_AGENT_UPDATE_STORAGE_KEY, JSON.stringify({
-              currentVersion: state.currentVersion,
-              latestVersion: state.latestVersion,
-              updateAvailable: state.updateAvailable,
-              releaseUrl: state.releaseUrl,
-              checkedAt: state.checkedAt,
-            }));
-          } catch (e) {}
-        } else {
-          // 未获取到版本时（网络超时或离线），记录冷却时间戳，避免高频重试阻塞主线程
-          state.checkedAt = Date.now();
-        }
-      } catch (err) {
-        state.error = err instanceof Error ? err.message : String(err);
-        state.checkedAt = Date.now();
-      } finally {
-        state.isChecking = false;
-        piAgentCheckInFlight = null;
-        piAgentCheckInFlightIncludesUpstream = false;
-        // 关键防护：仅在成功探测到新版本时才触发 DOM 同步，失败/无变化时静默，杜绝死循环风暴
-        if (state.latestVersion && typeof scheduleDomSync === "function") {
-          scheduleDomSync();
-        }
-        try { window.dispatchEvent(new CustomEvent("pi-agent-update-state-change")); } catch (_) {}
-      }
-      return state;
-    })();
-
-    return piAgentCheckInFlight;
-  }
-
-  window.__PI_ENH_CHECK_AGENT_UPDATE__ = checkPiAgentUpdate;
-  /* @pi-chunk:secondary-ui:end */
-
   let lastFullDomSyncTime = performance.now();
-
-
-  // ==========================================
-  // 3.6 SVG Code Block Preview & Exclusive Media Playback (借鉴官方 v0.13.0)
-  // ==========================================
-  /* @pi-chunk:secondary-ui:start */
-  function setupExclusiveMediaPlayback() {
-    if (typeof window === "undefined" || isDisposed || window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__) return;
-    window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__ = true;
-    addManagedListener(window, "play", (event) => {
-      if (window.__PI_NATIVE_EXCLUSIVE_MEDIA_OWNER__ === true) return;
-      const activeMedia = event.target;
-      if (!activeMedia || (activeMedia.tagName !== "AUDIO" && activeMedia.tagName !== "VIDEO")) return;
-      const allMedia = document.querySelectorAll("audio, video");
-      for (let i = 0; i < allMedia.length; i++) {
-        const media = allMedia[i];
-        if (media !== activeMedia && !media.paused) {
-          try { media.pause(); } catch (_) {}
-        }
-      }
-    }, true);
-    activeCleanups.push(() => { delete window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__; });
-  }
-
-  if (typeof window !== "undefined") {
-    setupExclusiveMediaPlayback();
-  }
-  /* @pi-chunk:secondary-ui:end */
-
   const ALL_SYNC_STEPS = [
-    { fn: syncWorkspacePickerHover, scope: "full" },
-    { fn: syncAllDurationBadges, scope: "chat-text" },
-    { fn: syncAllUsageBadges, scope: "chat-text" },
-    { fn: syncAllModelSpeedBadges, scope: "chat-text" },
-    { fn: syncAllTaskToolAutoCollapse, scope: "chat-text" },
-    { fn: syncSubagentDispatchCards, scope: "full" },
-    { fn: syncCompactionCards, scope: "chat-text" },
-    { fn: syncModelScopeWarnings, scope: "full" },
-    { fn: hideQuickActionAnalysisCards, scope: "full" },
-    { fn: syncQuickActionButtons, scope: "full" },
-    { fn: syncBottomShortcutsBar, scope: "full" },
-    { fn: syncProjectStatusIndicators, scope: "full" },
-    { fn: syncScrollbarPlugin, scope: "chat-text" },
-    { fn: syncNativeMessageFont, scope: "full" },
-    { fn: syncSessionVirtualScroll, scope: "full" },
-    { fn: syncMinimapEnhancements, scope: "chat-text" },
-    { fn: syncSessionScrollTracking, scope: "chat-text" },
-    { fn: syncLocalPathLauncher, scope: "full" },
-    { fn: syncSessionBatchActions, scope: "full" },
-    { fn: syncSessionItemCompact, scope: "full" },
-    { fn: syncSessionColorEffects, scope: "full" },
-    { fn: syncSessionSectionHeaders, scope: "full" },
-    { fn: syncSessionSearchTagFilterBar, scope: "full" },
-    { fn: highlightSearchResultsKeywords, scope: "full" },
-    { fn: syncSearchResultsArchivedDecoration, scope: "full" },
-    { fn: syncComposerImageZoom, scope: "full" },
-    { fn: syncRunningModelSwitch, scope: "full" },
-    { fn: syncComposerToolButtons, scope: "full" },
-    { fn: syncComposerMarkdownFormat, scope: "full" },
-    { fn: syncComposerModes, scope: "full" },
-    { fn: syncAtMentionPluginsFeature, scope: "full" },
-    { fn: syncImageDblClickPreview, scope: "full" },
-    { fn: syncStreamingThinkingGuard, scope: "chat-text" },
-    { fn: checkAndAutoRecoverAccessDenied, scope: "full" },
-    { fn: () => typeof window.__PI_ENH_SCAN_NATIVE_NOTICES__ === "function" && window.__PI_ENH_SCAN_NATIVE_NOTICES__(document), scope: "full" }
+    { fn: syncModelScopeWarnings, scope: "full" }, { fn: hideQuickActionAnalysisCards, scope: "full" }, { fn: syncQuickActionButtons, scope: "full" }, { fn: syncBottomShortcutsBar, scope: "full" }, { fn: syncProjectStatusIndicators, scope: "full" }, { fn: syncSessionBatchActions, scope: "full" }, { fn: syncSessionItemCompact, scope: "full" }, { fn: syncSessionColorEffects, scope: "full" }, { fn: syncSessionSectionHeaders, scope: "full" }, { fn: syncSessionSearchTagFilterBar, scope: "full" }, { fn: highlightSearchResultsKeywords, scope: "full" }, { fn: syncSearchResultsArchivedDecoration, scope: "full" }, { fn: syncComposerImageZoom, scope: "full" }, { fn: syncRunningModelSwitch, scope: "full" }, { fn: syncComposerToolButtons, scope: "full" }, { fn: syncComposerMarkdownFormat, scope: "full" }, { fn: syncComposerModes, scope: "full" }, { fn: syncAtMentionPluginsFeature, scope: "full" }, { fn: syncImageDblClickPreview, scope: "full" }, { fn: () => typeof window.__PI_ENH_SCAN_NATIVE_NOTICES__ === "function" && window.__PI_ENH_SCAN_NATIVE_NOTICES__(document), scope: "full" },
   ];
-
   function isSyncTargetHardIgnored(el) {
     if (!el) return false;
     if (typeof isHardIgnoredNativeReactElement === "function" && isHardIgnoredNativeReactElement(el)) {
@@ -2483,178 +604,55 @@
       }
     });
   }
-
-  window.__PI_ENH_RUN_ALL_SYNC_OPERATIONS__ = runAllSyncOperations;
-  window.__PI_ENH_EXECUTE_SYNC_STEP__ = executeSyncStep;
-  window.__PI_ENH_SYNC_OPERATION_ERRORS__ = syncOperationErrors;
-
-  setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-  addManagedListener(window, "online", () => {
-    refreshProjectInteractions();
-    const currentId = getActiveSessionId() || getCurrentSessionId();
-    if (currentId) scheduleTerminalSyncCheck(currentId, { reason: "online", force: true });
-  });
-  addManagedListener(window, "resize", () => {
-    syncSessionItemCompact();
-    syncMinimapEnhancements();
-  });
-  addManagedListener(document, "visibilitychange", () => {
-    setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-    if (document.visibilityState === "visible") {
-      syncProjectStatusIndicators();
-      // 手机端/前台切回：静默确保当前会话快照与状态对齐，绝不触发全屏重载
-      const currentId = getActiveSessionId() || getCurrentSessionId();
-      if (currentId) {
-        // Unified verifier owns both the authoritative read and React commit; no competing cache-only preload.
-        if (typeof scheduleTerminalSyncCheck === "function") {
-          scheduleTerminalSyncCheck(currentId, { reason: "visibility" });
-        }
-      }
-      if (typeof scheduleDomSync === "function") {
-        scheduleDomSync("full");
-      }
-    }
-  });
-  addManagedListener(window, "pageshow", (event) => {
-    // 页面从 BFCache 或后台恢复
-    if (event.persisted) {
-      if (document.visibilityState !== "hidden") {
-        setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-      }
-      const currentId = getActiveSessionId() || getCurrentSessionId();
-      if (currentId) {
-        if (typeof scheduleTerminalSyncCheck === "function") {
-          scheduleTerminalSyncCheck(currentId, { reason: "pageshow" });
-        }
-      }
-      if (document.visibilityState !== "hidden" && typeof scheduleDomSync === "function") {
-        scheduleDomSync("full");
-      }
-    }
-  });
-  addManagedListener(window, "pagehide", () => setProjectStatusMonitoring(false));
-  activeCleanups.push(() => {
-    projectStatusDisposed = true;
-    setProjectStatusMonitoring(false);
-    if (window.__PI_ENH_CLEAR_SESSION_ATTENTION__ === clearSessionAttention) delete window.__PI_ENH_CLEAR_SESSION_ATTENTION__;
-    if (window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__ === markLocalActiveSessionAttention) delete window.__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__;
-    if (window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__ === getEffectiveProjectStatusEntry) delete window.__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__;
-    if (window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__ === acknowledgeSessionError) delete window.__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__;
-    if (window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__ === getCurrentProjectStatusKey) delete window.__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__;
-    if (window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__ === getCurrentEffectiveStatus) delete window.__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__;
-    if (window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__ === getProjectStatusForSummary) delete window.__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__;
-    if (window.__PI_ENH_GET_PROJECT_ACTIVITY__ === getProjectActivity) delete window.__PI_ENH_GET_PROJECT_ACTIVITY__;
-    if (window.__PI_ENH_RUNNING_SNAPSHOT__ === getProjectStatusRunningSnapshot) delete window.__PI_ENH_RUNNING_SNAPSHOT__;
-    removeProjectStatusIndicators();
-  });
-
+  window.__PI_ENH_RUN_ALL_SYNC_OPERATIONS__ = runAllSyncOperations; window.__PI_ENH_EXECUTE_SYNC_STEP__ = executeSyncStep; window.__PI_ENH_SYNC_OPERATION_ERRORS__ = syncOperationErrors; setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
+  let mainSyncIntervalId = null;
   let lastRecordedRunningState = false;
-  const mainSyncIntervalId = addManagedInterval(() => {
-    if (isLoginPage()) return;
-    const isRunning = typeof isChatSessionRunning === "function" && isChatSessionRunning();
-    const runningStateChanged = lastRecordedRunningState !== isRunning;
-    if (lastRecordedRunningState && !isRunning) {
-      // 任务刚刚执行完成：立即触发流式收尾收敛并主动拉取最新 metrics
-      if (typeof notifyChatStreamingEnded === "function") {
-        notifyChatStreamingEnded();
-      }
-      scheduleCurrentSessionMetrics(50);
-      scheduleCurrentSessionMetrics(300);
-    }
+  function reconcileSessionViewLifecycle(reason = "event") {
+    if (isDisposed || isLoginPage()) return;
+    const isRunning = typeof isChatSessionRunning === "function" && isChatSessionRunning(), runningStateChanged = lastRecordedRunningState !== isRunning;
+    if (lastRecordedRunningState && !isRunning) { if (typeof notifyChatStreamingEnded === "function") notifyChatStreamingEnded(); scheduleCurrentSessionMetrics(50); scheduleCurrentSessionMetrics(300); if (typeof refreshQuickActionSelection === "function" && !window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) void refreshQuickActionSelection(true); }
     lastRecordedRunningState = isRunning;
-
     let sessionChanged = false;
     const sessionId = getCurrentSessionId();
     if (sessionId !== observedSessionId) {
-      sessionChanged = true;
-      observedSessionId = sessionId;
-      autoLoadEarlierTriggered = false;
-      handleSessionSwitchLiveCleanup();
-      if (isPluginEnabled("task-tool-auto-collapse")) {
-        syncAllTaskToolAutoCollapse();
-      }
-      syncComposerMarkdownFormat();
-      syncComposerModes();
-      syncComposerQueuePanel();
-      scheduleCurrentSessionMetrics(300);
-      if (sessionId && typeof scheduleTerminalSyncCheck === "function") {
-        scheduleTerminalSyncCheck(sessionId, { reason: "session_switch" });
-      }
+      sessionChanged = true; observedSessionId = sessionId; autoLoadEarlierTriggered = false; handleSessionSwitchLiveCleanup();
+      if (isPluginEnabled("task-tool-auto-collapse")) syncAllTaskToolAutoCollapse(); syncComposerMarkdownFormat(); syncComposerModes(); syncComposerQueuePanel(); scheduleCurrentSessionMetrics(300);
+      if (sessionId && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(sessionId, { reason: "session_switch" });
     }
-    if (typeof syncComposerDraftSessionContext === "function") {
-      syncComposerDraftSessionContext();
-    }
+    if (typeof syncComposerDraftSessionContext === "function") syncComposerDraftSessionContext();
     const isForeground = typeof document === "undefined" || document.visibilityState !== "hidden";
-    if (isForeground) {
-      if (sessionChanged || runningStateChanged) {
-        if (typeof scheduleDomSync === "function") {
-          scheduleDomSync("full");
-        }
-      }
-    }
-    // Restoration is entry-scoped. A periodic sync may persist an unsent draft,
-    // but may never re-request recovery for the currently active owner.
-    if (typeof attemptComposerDraftRestore === "function" && typeof hasPendingComposerDraftRestore === "function"
-      && hasPendingComposerDraftRestore()) {
-      attemptComposerDraftRestore();
-    }
-    if (typeof syncComposerDraftOnInterval === "function") {
-      syncComposerDraftOnInterval();
-    }
-  }, 800);
-  addManagedListener(window, "pi-native-session-data-change", (event) => {
-    if (event.detail?.sessionId === getCurrentSessionId()) scheduleCurrentSessionMetrics(0);
+    if (isForeground && (sessionChanged || runningStateChanged || reason === "visibility" || reason === "state-change")) { if (typeof scheduleDomSync === "function") scheduleDomSync("full"); }
+  }
+  addManagedListener(window, "online", () => { refreshProjectInteractions(); const id = getActiveSessionId() || getCurrentSessionId(); if (id) scheduleTerminalSyncCheck(id, { reason: "online", force: true }); });
+  addManagedListener(window, "resize", () => { syncSessionItemCompact(); syncMinimapEnhancements(); });
+  addManagedListener(window, "pi-native-session-data-change", (e) => { if (e.detail?.sessionId === getCurrentSessionId()) scheduleCurrentSessionMetrics(0); reconcileSessionViewLifecycle("session-data"); });
+  addManagedListener(window, "pi-enh-state-change", () => reconcileSessionViewLifecycle("state-change"));
+  addManagedListener(document, "visibilitychange", () => {
+    setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
+    if (document.visibilityState === "visible") { syncProjectStatusIndicators(); const id = getActiveSessionId() || getCurrentSessionId(); if (id && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(id, { reason: "visibility" }); reconcileSessionViewLifecycle("visibility"); }
   });
-  scheduleCurrentSessionMetrics(200);
+  addManagedListener(window, "pageshow", (e) => {
+    if (e.persisted) { if (document.visibilityState !== "hidden") setProjectStatusMonitoring(isPluginEnabled("project-status-indicator")); const id = getActiveSessionId() || getCurrentSessionId(); if (id && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(id, { reason: "pageshow" }); if (document.visibilityState !== "hidden") reconcileSessionViewLifecycle("pageshow"); }
+  }); addManagedListener(window, "pagehide", () => setProjectStatusMonitoring(false));
+  activeCleanups.push(() => {
+    projectStatusDisposed = true; setProjectStatusMonitoring(false);
+    for (const k of ["__PI_ENH_CLEAR_SESSION_ATTENTION__", "__PI_ENH_MARK_LOCAL_ACTIVE_SESSION_ATTENTION__", "__PI_ENH_GET_EFFECTIVE_PROJECT_STATUS_ENTRY__", "__PI_ENH_ACKNOWLEDGE_SESSION_ERROR__", "__PI_ENH_GET_CURRENT_PROJECT_STATUS_KEY__", "__PI_ENH_GET_CURRENT_EFFECTIVE_STATUS__", "__PI_ENH_GET_PROJECT_STATUS_FOR_SUMMARY__", "__PI_ENH_GET_PROJECT_ACTIVITY__", "__PI_ENH_RUNNING_SNAPSHOT__"]) { if (window[k]) delete window[k]; }
+    removeProjectStatusIndicators();
+  }); scheduleCurrentSessionMetrics(200);
   let lastNativeHistoryUrl = window.location.href;
   addManagedListener(window, "popstate", () => {
     const currentUrl = window.location.href;
-    if (window.__PI_ENH_NATIVE_STATE_API__ && currentUrl === lastNativeHistoryUrl) return;
-    lastNativeHistoryUrl = currentUrl;
-    clearHistorySyncWarning();
-    handleSessionSwitchLiveCleanup();
-    const oldSessionId = observedSessionId;
-    const newSessionId = getCurrentSessionId();
-    syncComposerMarkdownFormat();
-    syncComposerModes();
-    syncComposerQueuePanel();
-    if (typeof syncComposerDraftSessionContext === "function") {
-      syncComposerDraftSessionContext();
-    }
-    scheduleCurrentSessionMetrics(0);
+    if (window.__PI_ENH_NATIVE_STATE_API__ && currentUrl === lastNativeHistoryUrl) return; lastNativeHistoryUrl = currentUrl;
+    clearHistorySyncWarning(); handleSessionSwitchLiveCleanup(); syncComposerMarkdownFormat(); syncComposerModes(); syncComposerQueuePanel();
+    if (typeof syncComposerDraftSessionContext === "function") syncComposerDraftSessionContext(); scheduleCurrentSessionMetrics(0); if (typeof reconcileSessionViewLifecycle === "function") reconcileSessionViewLifecycle("popstate");
     try {
-      const currentSessionId = getSessionIdFromCurrentUrl();
-      if (currentSessionId && typeof markProjectCompletionRead === "function") {
-        markProjectCompletionRead(currentSessionId);
-        if (typeof syncProjectStatusIndicators === "function") {
-          syncProjectStatusIndicators();
-        }
-      }
-      if (currentSessionId && typeof scheduleTerminalSyncCheck === "function") {
-        scheduleTerminalSyncCheck(currentSessionId, { reason: "session_switch" });
-      }
+      const sid = getSessionIdFromCurrentUrl();
+      if (sid && typeof markProjectCompletionRead === "function") { markProjectCompletionRead(sid); if (typeof syncProjectStatusIndicators === "function") syncProjectStatusIndicators(); }
+      if (sid && typeof scheduleTerminalSyncCheck === "function") scheduleTerminalSyncCheck(sid, { reason: "session_switch" });
     } catch (e) {}
   });
-  addManagedListener(window, "beforeunload", () => {
-    if (typeof saveCurrentSessionScrollForReload === "function") {
-      saveCurrentSessionScrollForReload();
-    }
-    if (typeof saveCurrentComposerDraft === "function") {
-      saveCurrentComposerDraft();
-    }
-  });
-  addManagedListener(window, "pagehide", () => {
-    if (typeof saveCurrentSessionScrollForReload === "function") {
-      saveCurrentSessionScrollForReload();
-    }
-    if (typeof saveCurrentComposerDraft === "function") {
-      saveCurrentComposerDraft();
-    }
-  });
-
-  // Next.js changes ?session= with History API rather than popstate. The
-  // enhancement may have started on /login, so refetch after either client-side
-  // navigation method once the selected session is present in the URL.
+  addManagedListener(window, "beforeunload", () => { saveCurrentSessionScrollForReload(); if (typeof saveCurrentComposerDraft === "function") saveCurrentComposerDraft(); });
+  addManagedListener(window, "pagehide", () => { saveCurrentSessionScrollForReload(); if (typeof saveCurrentComposerDraft === "function") saveCurrentComposerDraft(); });
   for (const method of ["pushState", "replaceState"]) {
     const original = window.history && window.history[method];
     if (typeof original !== "function" || original.__piEnhDurationWrapped) continue;
@@ -2662,942 +660,203 @@
       if (window.__PI_ENH_NATIVE_STATE_API__) {
         let sameNativeUrl = false;
         try {
-          const current = new URL(window.location.href);
-          const next = new URL(args[2] == null ? current.href : args[2], current.href);
-          const legacyUuidPath = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current.pathname.replace(/^\/+|\/+$/g, ""));
-          sameNativeUrl = !legacyUuidPath && next.href === current.href;
-        } catch (_) { /* Let the original operation handle malformed URLs. */ }
+          const current = new URL(window.location.href), next = new URL(args[2] == null ? current.href : args[2], current.href);
+          sameNativeUrl = !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current.pathname.replace(/^\/+|\/+$/g, "")) && next.href === current.href;
+        } catch (_) {}
         if (sameNativeUrl) return original.apply(this, args);
       }
-      // 关键修复：URL 规范化防御！
-      // 拦截并纠正任何带有会话 UUID 路径的 History 操作，将 pathname 严格纠正为 /，
-      // 避免 Next.js 的 router.replace(window.location.pathname) 将错误的 UUID 路径作为目标导致 404！
       if (args.length >= 3 && typeof args[2] === "string") {
         try {
-          const rawArg = args[2];
-          const parsed = new URL(rawArg, window.location.href);
-          const rawPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
+          const rawArg = args[2], parsed = new URL(rawArg, window.location.href), rawPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
           if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawPath)) {
-            if (!parsed.searchParams.has("session")) {
-              parsed.searchParams.set("session", rawPath);
-            }
-            parsed.pathname = "/";
-            args[2] = parsed.pathname + (parsed.search ? parsed.search : "");
-          } else if (rawArg.startsWith("?")) {
-            const winPath = window.location.pathname.replace(/^\/+|\/+$/g, "");
-            if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(winPath)) {
-              args[2] = "/" + rawArg;
-            }
+            if (!parsed.searchParams.has("session")) parsed.searchParams.set("session", rawPath);
+            parsed.pathname = "/"; args[2] = parsed.pathname + (parsed.search || "");
+          } else if (rawArg.startsWith("?") && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(window.location.pathname.replace(/^\/+|\/+$/g, ""))) {
+            args[2] = "/" + rawArg;
           }
         } catch (e) {}
       }
-      clearHistorySyncWarning();
-      handleSessionSwitchLiveCleanup();
+      clearHistorySyncWarning(); handleSessionSwitchLiveCleanup();
       const currentSidBefore = getCurrentSessionId();
-      // Draft ownership comes from ChatInput, never from either history URL.
       saveCurrentComposerDraft();
       const result = original.apply(this, args);
       lastNativeHistoryUrl = window.location.href;
-      if (typeof syncComposerDraftSessionContext === "function") {
-        syncComposerDraftSessionContext();
+      if (typeof syncComposerDraftSessionContext === "function") syncComposerDraftSessionContext();
+      const newSessionId = getCurrentSessionId();
+      if (newSessionId && newSessionId !== currentSidBefore && typeof scheduleTerminalSyncCheck === "function") {
+        scheduleTerminalSyncCheck(newSessionId, { reason: "session_switch" });
       }
-      if (isPluginEnabled("task-tool-auto-collapse")) {
-        syncAllTaskToolAutoCollapse();
-      }
-      if (typeof syncComposerModes === "function") {
-        syncComposerModes();
-      }
-      if (typeof syncComposerQueuePanel === "function") {
-        syncComposerQueuePanel();
-      }
+      if (typeof reconcileSessionViewLifecycle === "function") reconcileSessionViewLifecycle(method);
       scheduleCurrentSessionMetrics(0);
-      try {
-        const urlArg = args[2];
-        let targetSessionId = null;
-        if (typeof urlArg === "string") {
-          const match = urlArg.match(/[?&]session=([^&#]+)/);
-          if (match) targetSessionId = decodeURIComponent(match[1]);
-        }
-        const currentSessionId = targetSessionId || getSessionIdFromCurrentUrl();
-        if (currentSessionId && typeof markProjectCompletionRead === "function") {
-          markProjectCompletionRead(currentSessionId);
-          if (typeof syncProjectStatusIndicators === "function") {
-            syncProjectStatusIndicators();
-          }
-        }
-        if (currentSessionId && typeof scheduleTerminalSyncCheck === "function") {
-          scheduleTerminalSyncCheck(currentSessionId, { reason: "session_switch" });
-        }
-      } catch (e) {}
       return result;
     };
     wrapped.__piEnhDurationWrapped = true;
     window.history[method] = wrapped;
-    activeCleanups.push(() => {
-      if (window.history[method] === wrapped) window.history[method] = original;
-    });
+    activeCleanups.push(() => { if (window.history[method] === wrapped) window.history[method] = original; });
   }
 
   // ==========================================
-  // 3.5. Native Message Font, Scrollbar & Minimap Full Navigation Plugins
-  // ==========================================
-  function syncNativeMessageFont() {
-    const root = document.documentElement;
-    if (!root) return;
-    root.classList.toggle("pi-enh-native-message-font-active", isPluginEnabled("native-message-font"));
-  }
-
-  function syncScrollbarPlugin() {
-    const enabled = isPluginEnabled("chat-scrollbar");
-    if (enabled) {
-      if (document.documentElement && !document.documentElement.classList.contains("pi-enh-scrollbar-active")) {
-        document.documentElement.classList.add("pi-enh-scrollbar-active");
-      }
-    } else {
-      if (document.documentElement && document.documentElement.classList.contains("pi-enh-scrollbar-active")) {
-        document.documentElement.classList.remove("pi-enh-scrollbar-active");
-      }
-    }
-  }
-
-  function syncSessionVirtualScroll() {
-    if (typeof isDisposed !== "undefined" && isDisposed) return;
-    const enabled = isPluginEnabled("session-virtual-scroll");
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-virtual-scroll-active", enabled);
-    }
-  }
-  syncSessionVirtualScroll();
-
   /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // Directory Picker Modal Enhancement (选择目录弹窗悬停与新增文件夹)
-  // ==========================================
-  let activeCreatedFolderToHighlight = null;
-
-  async function createDirectoryOnServer(parentPath, folderName) {
-    if (!folderName || typeof folderName !== "string") {
-      throw new Error("文件夹名称无效");
-    }
-    const trimmed = folderName.trim();
-    if (!trimmed) {
-      throw new Error("文件夹名称不能为空");
-    }
-    if (trimmed.includes("/") || trimmed.includes("\\") || trimmed === ".." || trimmed === ".") {
-      throw new Error("文件夹名称不能包含路径分隔符或特殊字符");
-    }
-
-    const cleanParent = (parentPath || "").trim();
-    const isWindows = cleanParent.includes("\\") || /^[a-zA-Z]:/.test(cleanParent);
-    const sep = isWindows ? "\\" : "/";
-    const fullPath = cleanParent.endsWith("/") || cleanParent.endsWith("\\")
-      ? `${cleanParent}${trimmed}`
-      : `${cleanParent}${sep}${trimmed}`;
-
-    // 优先尝试以 cleanParent 为终端 cwd 启动，如果受限则回退到 /workspace
-    let termRes = null;
-    try {
-      if (cleanParent) {
-        termRes = await fetch("/api/terminal", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cwd: cleanParent })
-        });
+  function formatModelDisplayName(rawModel) {
+    if (!rawModel || rawModel === "默认模型" || rawModel === "unknown" || rawModel === "未知") return "未知模型";
+    return String(rawModel).trim().replace(/^[a-zA-Z0-9_\-\.]+\//, "").replace(/^models?\//i, "").replace(/-/g, " ");
+  }
+  function formatTurnUsageText(u, stepCount) {
+    const q = [];
+    if (u.input) q.push(`${u.input.toLocaleString()} in`);
+    if (u.output) q.push(`${u.output.toLocaleString()} out`);
+    if (u.cacheRead) q.push(`${u.cacheRead.toLocaleString()} cache R`);
+    if (u.cacheWrite) q.push(`${u.cacheWrite.toLocaleString()} cache W`);
+    if (typeof u.cost === "number" && u.cost > 0) q.push(`$${u.cost.toFixed(4)}`);
+    const partsText = q.join(" · ");
+    return stepCount > 1 ? `总计 ${partsText} (${stepCount}步)` : partsText;
+  }
+  function renderTurnUsageHTML(targetText) {
+    if (!targetText) return "";
+    return targetText.split(" · ").map((p) => p.trim()).filter(Boolean).map((part) => {
+      const m = part.match(/^(.*?)(\s*\(\d+步\))$/);
+      if (m) return `${m[1].trim() ? `<span class="pi-enh-usage-chunk">${m[1].trim()}</span> ` : ""}<span class="pi-enh-usage-chunk">${m[2].trim()}</span>`;
+      return `<span class="pi-enh-usage-chunk">${part}</span>`;
+    }).join(' <span class="pi-enh-usage-dot">·</span> ');
+  }
+  function clearTurnUsageBadge(usageBadge) {
+    if (!usageBadge) return;
+    if (usageTooltip?.__currentBadge === usageBadge) hideUsageTooltip();
+    usageBadge.remove();
+  }
+  function syncAllUsageBadges() {
+    const enabled = isPluginEnabled("turn-usage-total");
+    const assistantMsgs = document.querySelectorAll('div[data-message-role="assistant"]');
+    for (const msg of assistantMsgs) {
+      const host = findMessageMetricsHost(msg);
+      if (!host) continue;
+      let usageBadge = host.querySelector(".pi-enh-usage-badge");
+      if (host.hasAttribute("data-pi-native-usage-owner")) {
+        clearTurnUsageBadge(usageBadge);
+        continue;
       }
-    } catch (e) {}
-
-    if (!termRes || !termRes.ok) {
-      termRes = await fetch("/api/terminal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: "/workspace" })
-      });
-    }
-
-    if (!termRes.ok) {
-      const errData = await termRes.json().catch(() => ({}));
-      throw new Error(errData.error || `启动终端服务失败 (HTTP ${termRes.status})`);
-    }
-
-    const termData = await termRes.json();
-    const termId = termData?.id;
-    if (!termId) {
-      throw new Error("未能获取终端会话 ID");
-    }
-
-    try {
-      const safePath = "'" + fullPath.replace(/'/g, "'\\''") + "'";
-      const cmd = `mkdir -p ${safePath}\r`;
-      const inputRes = await fetch(`/api/terminal/${encodeURIComponent(termId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "input", data: cmd })
-      });
-      if (!inputRes.ok) {
-        throw new Error("发送创建目录命令失败");
+      if (!enabled) {
+        clearTurnUsageBadge(usageBadge);
+        continue;
       }
-      // 等待 250ms 确保目录落盘
-      await new Promise((r) => setTimeout(r, 250));
-      return { success: true, folderName: trimmed, fullPath };
-    } finally {
-      try {
-        await fetch(`/api/terminal/${encodeURIComponent(termId)}`, { method: "DELETE" });
-      } catch (e) {}
-    }
-  }
-
-  function toggleInlineNewFolderRow(picker) {
-    if (!picker || picker.hasAttribute("data-pi-native-directory-picker")) return;
-    const list = picker.querySelector(".directory-picker-list");
-    if (!list) return;
-
-    let existingRow = list.querySelector(".directory-picker-new-folder-row");
-    if (existingRow) {
-      const input = existingRow.querySelector(".directory-picker-new-folder-input");
-      if (input) {
-        input.focus();
-        input.select();
+      const entryId = getMessageEntryId(msg);
+      const metrics = entryId ? knownTurnMetrics.get(entryId) : null;
+      let turnUsage = metrics?.turnUsage || null;
+      let lastStepUsage = metrics?.lastStepUsage || null;
+      if (!turnUsage) {
+        clearTurnUsageBadge(usageBadge);
+        continue;
       }
-      return;
-    }
-
-    const pathInput = picker.querySelector("input.directory-picker-path");
-    const currentPath = pathInput ? pathInput.value.trim() : "";
-
-    const row = document.createElement("div");
-    row.className = "directory-picker-new-folder-row";
-    row.innerHTML = `
-      <div class="directory-picker-new-folder-inner">
-        <svg class="directory-picker-new-folder-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-          <path d="M1.5 3h4l1.5 2h7.5v7.5h-13z"></path>
-        </svg>
-        <input type="text" class="directory-picker-new-folder-input" placeholder="新建文件夹名称..." autocomplete="off" spellcheck="false" />
-        <div class="directory-picker-new-folder-actions">
-          <button type="button" class="directory-picker-new-folder-btn-submit" title="创建 (Enter)">创建</button>
-          <button type="button" class="directory-picker-new-folder-btn-cancel" title="取消 (Esc)">取消</button>
-        </div>
-      </div>
-      <div class="directory-picker-new-folder-error" style="display: none;"></div>
-    `;
-
-    const input = row.querySelector(".directory-picker-new-folder-input");
-    const submitBtn = row.querySelector(".directory-picker-new-folder-btn-submit");
-    const cancelBtn = row.querySelector(".directory-picker-new-folder-btn-cancel");
-    const errorBox = row.querySelector(".directory-picker-new-folder-error");
-
-    const showError = (msg) => {
-      if (!errorBox) return;
-      errorBox.textContent = msg;
-      errorBox.style.display = msg ? "block" : "none";
-    };
-
-    const closeRow = () => {
-      row.remove();
-    };
-
-    const doSubmit = async () => {
-      const name = input ? input.value.trim() : "";
-      if (!name) {
-        showError("请输入文件夹名称");
-        input?.focus();
-        return;
+      const stepCount = turnUsage.stepCount || 1;
+      const targetText = formatTurnUsageText(turnUsage, stepCount, lastStepUsage);
+      if (!usageBadge) {
+        usageBadge = document.createElement("span");
+        usageBadge.className = "pi-enh-usage-badge";
+        host.appendChild(usageBadge);
       }
-      if (name.includes("/") || name.includes("\\") || name === ".." || name === ".") {
-        showError("文件夹名称不能包含路径分隔符");
-        input?.focus();
-        return;
+      const badgeMarginTop = host.getAttribute("data-pi-enh-message-compact") === "true" ? "4px" : "0px";
+      if (usageBadge.style.marginTop !== badgeMarginTop) usageBadge.style.marginTop = badgeMarginTop;
+      const badgeText = stepCount > 1 ? targetText : "用量明细";
+      const renderedText = usageBadge.getAttribute("data-pi-enh-rendered-text");
+      if (renderedText !== targetText) {
+        usageBadge.setAttribute("data-pi-enh-rendered-text", targetText);
+        usageBadge.innerHTML = stepCount > 1 ? renderTurnUsageHTML(targetText) : badgeText;
       }
-
-      // 检查当前列表中是否已存在同名条目
-      const entries = Array.from(list.querySelectorAll(".directory-picker-entry span"));
-      const exists = entries.some((span) => span.textContent.trim() === name);
-      if (exists) {
-        showError("该文件夹已存在");
-        input?.focus();
-        return;
-      }
-
-      showError("");
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = "创建中…";
-      }
-      if (cancelBtn) cancelBtn.disabled = true;
-      if (input) input.disabled = true;
-
-      try {
-        const res = await createDirectoryOnServer(currentPath, name);
-        activeCreatedFolderToHighlight = res.folderName;
-        closeRow();
-
-        // 刷新目录列表：触发提交刷新
-        const form = picker.querySelector("form");
-        if (form) {
-          form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-        } else {
-          const goBtn = picker.querySelector("form button.directory-picker-action");
-          if (goBtn) goBtn.click();
-        }
-      } catch (err) {
-        showError(err instanceof Error ? err.message : String(err));
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = "创建";
-        }
-        if (cancelBtn) cancelBtn.disabled = false;
-        if (input) {
-          input.disabled = false;
-          input.focus();
-        }
-      }
-    };
-
-    submitBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      void doSubmit();
-    });
-
-    cancelBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeRow();
-    });
-
-    input?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        void doSubmit();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closeRow();
-      }
-    });
-
-    // 插入到列表开头
-    if (list.firstChild) {
-      list.insertBefore(row, list.firstChild);
-    } else {
-      list.appendChild(row);
-    }
-
-    // 聚焦输入框
-    setTimeout(() => {
-      input?.focus();
-      input?.select();
-    }, 50);
-  }
-
-  function enhanceDirectoryPickerModal() {
-    if (!isPluginEnabled("workspace-picker-hover")) return;
-    const picker = document.querySelector(".directory-picker-panel");
-    if (!picker || picker.hasAttribute("data-pi-native-directory-picker")) return;
-
-    // 1. 移除顶栏可能残留的重复新建按钮，让输入框自然充满并紧挨“转到”按钮
-    const oldTopBtn = picker.querySelector(".directory-picker-top-new-folder-btn");
-    if (oldTopBtn) {
-      oldTopBtn.remove();
-    }
-
-    // 2. 底栏增强：调整两端对齐并在左侧加入“新建文件夹”主按钮
-    const footer = picker.querySelector(".directory-picker-footer");
-    if (footer && !footer.querySelector(".directory-picker-new-folder-btn")) {
-      footer.style.display = "flex";
-      footer.style.justifyContent = "space-between";
-      footer.style.alignItems = "center";
-
-      let leftBox = footer.querySelector(".directory-picker-footer-left");
-      if (!leftBox) {
-        leftBox = document.createElement("div");
-        leftBox.className = "directory-picker-footer-left";
-        leftBox.innerHTML = `
-          <button type="button" class="directory-picker-action directory-picker-new-folder-btn" title="在当前目录下新建文件夹">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              <line x1="12" y1="11" x2="12" y2="17"></line>
-              <line x1="9" y1="14" x2="15" y2="14"></line>
-            </svg>
-            <span>新建文件夹</span>
-          </button>
-        `;
-        leftBox.querySelector("button")?.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleInlineNewFolderRow(picker);
-        });
-        footer.insertBefore(leftBox, footer.firstChild);
-      }
-
-      // 移除/隐藏冗余的“取消”按钮（弹窗已有右上角关闭按钮、Esc和点击遮罩关闭）
-      for (const btn of footer.querySelectorAll("button")) {
-        if (
-          !btn.classList.contains("directory-picker-new-folder-btn") &&
-          !btn.style.background?.includes("var(--accent)") &&
-          /取消|cancel/i.test(btn.textContent || "")
-        ) {
-          btn.style.display = "none";
-        }
-      }
-    }
-
-    // 3. 检查是否有刚刚新建的目录项需要高亮
-    if (activeCreatedFolderToHighlight) {
-      const list = picker.querySelector(".directory-picker-list");
-      if (list) {
-        const spans = Array.from(list.querySelectorAll(".directory-picker-entry span"));
-        const targetSpan = spans.find((s) => s.textContent.trim() === activeCreatedFolderToHighlight);
-        if (targetSpan) {
-          const entryBtn = targetSpan.closest(".directory-picker-entry");
-          if (entryBtn) {
-            entryBtn.classList.add("pi-enh-newly-created-pulse");
-            entryBtn.scrollIntoView({ block: "nearest", behavior: "smooth" });
-            const toClear = activeCreatedFolderToHighlight;
-            setTimeout(() => {
-              entryBtn.classList.remove("pi-enh-newly-created-pulse");
-              if (activeCreatedFolderToHighlight === toClear) {
-                activeCreatedFolderToHighlight = null;
-              }
-            }, 2500);
-          }
-        }
-      }
-    }
-  }
-
-  function syncWorkspacePickerHover() {
-    const enabled = isPluginEnabled("workspace-picker-hover");
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.classList.toggle("pi-enh-workspace-picker-hover-active", enabled);
-      if (enabled) {
-        enhanceDirectoryPickerModal();
-      }
-    }
-  }
-  syncWorkspacePickerHover();
-
-  /* @pi-chunk:secondary-ui:end */
-  // Native ChatMinimap owns rendering, navigation gestures, history loading and styles.
-  // Keep only the settings/state adapters consumed by the enhancement registry and HUD.
-  minimapHistoryDisplayState = new Map();
-  autoLoadEarlierTriggered = false;
-
-  function clampMinimapTurnSetting(value, fallback) {
-    const parsed = Number.parseInt(value, 10);
-    return Math.max(1, Math.min(50, Number.isFinite(parsed) ? parsed : fallback));
-  }
-
-  function getMinimapHistorySettings() {
-    return {
-      initialTurns: clampMinimapTurnSetting(getPluginSetting("minimap-full-nav", "initialTurns"), 5),
-      stepTurns: clampMinimapTurnSetting(getPluginSetting("minimap-full-nav", "stepTurns"), 5),
-    };
-  }
-
-  function setMinimapInitialTurns(value) {
-    minimapHistoryDisplayState.clear();
-    return setPluginSetting("minimap-full-nav", "initialTurns", value);
-  }
-
-  function setMinimapStepTurns(value) {
-    return setPluginSetting("minimap-full-nav", "stepTurns", value);
-  }
-
-  function readMinimapHistoryState(loadedTurns) {
-    let nativeState = null;
-    try {
-      nativeState = typeof window.__PI_ENH_GET_HISTORY_STATE__ === "function"
-        ? window.__PI_ENH_GET_HISTORY_STATE__()
-        : null;
-    } catch (e) {}
-
-    const currentSessionId = getCurrentSessionId();
-    const nativeSessionId = nativeState?.sessionId || currentSessionId;
-    const sameSession = !currentSessionId || !nativeSessionId || currentSessionId === nativeSessionId;
-    const nativeTotal = sameSession ? Number(nativeState?.totalTurns) : 0;
-    const totalTurns = Number.isFinite(nativeTotal) && nativeTotal > 0
-      ? Math.max(loadedTurns, Math.floor(nativeTotal))
-      : loadedTurns;
-    return {
-      sessionId: currentSessionId || nativeSessionId || "current",
-      totalTurns,
-      hasEarlierMessages: sameSession && (Boolean(nativeState?.hasEarlierMessages) || totalTurns > loadedTurns),
-    };
-  }
-
-  function getNativeMinimapOpenRatio(clientY) {
-    if (!Number.isFinite(clientY)) return undefined;
-    const rail = document.querySelector("[data-minimap-native-owner]");
-    const rect = rail?.getBoundingClientRect?.();
-    return rect
-      ? Math.max(0, Math.min(1, (clientY - rect.top) / (rect.height || 1)))
-      : undefined;
-  }
-
-  function openMinimapPreview(clientY) {
-    if (typeof window.__PI_ENH_OPEN_MINIMAP__ !== "function") return false;
-    try {
-      window.__PI_ENH_OPEN_MINIMAP__(getNativeMinimapOpenRatio(clientY));
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function closeMinimapPreview() {
-    if (typeof window.__PI_ENH_CLOSE_MINIMAP__ !== "function") return false;
-    try {
-      window.__PI_ENH_CLOSE_MINIMAP__();
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function animateCloseMinimapPreview(onComplete) {
-    if (typeof window.__PI_ENH_CLOSE_MINIMAP__ === "function") {
-      try { window.__PI_ENH_CLOSE_MINIMAP__(true); } catch (e) {}
-    }
-    if (typeof onComplete === "function") onComplete();
-  }
-
-  let lastMinimapPreferences = "";
-  function syncMinimapEnhancements() {
-    const preferences = JSON.stringify({ enabled: isPluginEnabled("minimap-full-nav"), ...getMinimapHistorySettings() });
-    if (preferences === lastMinimapPreferences) return;
-    lastMinimapPreferences = preferences;
-    window.dispatchEvent(new CustomEvent("pi:minimap-preferences-change", {
-      detail: {
-        featureId: "minimap-full-nav",
-        enabled: isPluginEnabled("minimap-full-nav"),
-        settings: getMinimapHistorySettings(),
-      },
-    }));
-  }
-
-  window.__PI_ENH_OPEN_MINIMAP_PREVIEW__ = openMinimapPreview;
-  window.__PI_ENH_CLOSE_MINIMAP_PREVIEW__ = closeMinimapPreview;
-  window.__PI_ENH_ANIMATE_CLOSE_MINIMAP_PREVIEW__ = animateCloseMinimapPreview;
-  window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = getMinimapHistorySettings;
-  window.__PI_ENH_SET_MINIMAP_INITIAL_TURNS__ = setMinimapInitialTurns;
-  window.__PI_ENH_SET_MINIMAP_STEP_TURNS__ = setMinimapStepTurns;
-  window.__PI_ENH_SYNC_MINIMAP__ = syncMinimapEnhancements;
-
-  // React owns the arrow, its geometry and its click lifecycle.
-  // Shared history helpers still use the explicit native scroll owner.
-  function getChatScrollContainer() {
-    return document.querySelector("[data-pi-native-scroll-owner]");
-  }
-
-  function getChatContentContainer() {
-    return document.querySelector(".chat-content");
-  }
-
-  function syncScrollBottomPreferences() {
-    window.dispatchEvent(new CustomEvent("pi:scroll-bottom-preferences", {
-      detail: { enabled: isPluginEnabled("scroll-to-bottom") },
-    }));
-  }
-  syncScrollBottomPreferences();
-
-  // Native ChatWindow owns tab-local positions and restores them before paint.
-  const SESSION_SCROLL_STORAGE_KEY = "pi-enh-session-scroll-memory-v2";
-  let sessionClickCaptureAttached = false;
-  function saveCurrentSessionScrollForReload() {
-    window.dispatchEvent(new Event("pi-chat-save-scroll-position"));
-    try { return sessionStorage.getItem(SESSION_SCROLL_STORAGE_KEY); } catch (_) { return null; }
-  }
-  function isSessionScrollRestoring(sid = getCurrentSessionId()) {
-    const scroll = getChatScrollContainer();
-    return scroll?.dataset?.piNativeScrollOwner === sid && scroll.dataset.piNativeScrollRestoring === "true";
-  }
-  function cancelActiveScrollRestore() {
-    window.dispatchEvent(new Event("pi-chat-cancel-scroll-restore"));
-  }
-  function handleSessionSwitchPreflight(targetSid) {
-    if (!targetSid) return;
-    try {
-      const targetEntry = sessionMemoryCache?.get?.(targetSid);
-      if (!targetEntry) return;
-
-      if (targetEntry.needsFreshSync && !targetEntry.isRunning) {
-        targetEntry._lastRevalidatedAt = 0;
-        targetEntry._skipNextRevalidationUntil = 0;
-        return;
-      }
-
-      // 时间戳、完整性与服务端版本由 cachedSessionFetch 针对实际请求的候选快照判断。
-      // 不扫描其他 URL 变体：预热的 tail=80/无参别名并非全历史，不能因其条数少而清空整个会话。
-    } catch (e) {}
-  }
-
-  function isSessionActionControlTargetInChat(target) {
-    if (!target || typeof target.closest !== "function") return false;
-    if (typeof window.__PI_ENH_IS_SESSION_ACTION_CONTROL__ === "function") {
-      try { return window.__PI_ENH_IS_SESSION_ACTION_CONTROL__(target); } catch (_) {}
-    }
-    if (target.closest(
-      ".pi-enh-session-overflow, " +
-      ".pi-enh-session-pinned-indicator, " +
-      ".pi-enh-native-session-actions, " +
-      ".pi-enh-session-menu, " +
-      ".pi-enh-menu, " +
-      ".pi-enh-menu-item, " +
-      "[data-session-action], " +
-      "[data-action], " +
-      ".pi-enh-session-batch-checkbox, " +
-      ".pi-enh-session-tag-chip, " +
-      ".pi-enh-session-tags-row, " +
-      "[data-tag-action], " +
-      ".pi-enh-search-restore-btn, " +
-      ".pi-enh-settings-modal, " +
-      "input, textarea, select"
-    )) {
-      return true;
-    }
-    const row = target.closest(".pi-enh-session-row-host");
-    if (row) {
-      const btn = target.closest("button, [role='button']");
-      if (btn && row.contains(btn)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function handleSessionClickCapture(event) {
-    const target = event.target;
-    if (!target || isSessionActionControlTargetInChat(target)) return;
-    const sessionEl = target.closest?.("[data-pi-enh-session-id], [data-session-id], [data-search-session-id], .pi-enh-session-row-host, .session-row");
-    if (!sessionEl) return;
-    const targetSid = sessionEl.getAttribute("data-pi-enh-session-id") ||
-                      sessionEl.getAttribute("data-session-id") ||
-                      sessionEl.getAttribute("data-search-session-id");
-    const currentSid = getCurrentSessionId();
-    if (targetSid && targetSid !== currentSid) {
-      if (currentSid && typeof clearTerminalReconcileTimers === "function") {
-        clearTerminalReconcileTimers(currentSid);
-      }
-      handleSessionSwitchPreflight(targetSid);
-    }
-  }
-
-  function syncSessionScrollTracking() {
-    if (sessionClickCaptureAttached) return;
-    sessionClickCaptureAttached = true;
-    addManagedListener(document, "pointerdown", handleSessionClickCapture, { capture: true, passive: true });
-    addManagedListener(document, "click", handleSessionClickCapture, { capture: true, passive: true });
-  }
-
-  /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // 3.6. Code Block Scan Guard (代码块免扫描保护)
-  // ==========================================
-  const CODE_SCAN_GUARD_MARKER = "data-pi-enh-code-scan-protected";
-  const CODE_SCAN_GUARD_ATTRIBUTES = {
-    translate: "no",
-    "data-no-translate": "true",
-    spellcheck: "false",
-  };
-  codeBlockScanObserver = null;
-  const pendingCodeScanNodes = new Set();
-  let codeScanFlushTimerId = null;
-  let codeScanFlushFrameId = null;
-
-  function protectCodeBlockElement(element) {
-    if (!element || typeof element.setAttribute !== "function" || element.hasAttribute("data-pi-native-code-guard") || element.hasAttribute(CODE_SCAN_GUARD_MARKER)) return;
-    const previous = {};
-    for (const [name, value] of Object.entries(CODE_SCAN_GUARD_ATTRIBUTES)) {
-      previous[name] = element.hasAttribute(name) ? element.getAttribute(name) : null;
-      element.setAttribute(name, value);
-    }
-    element.setAttribute(CODE_SCAN_GUARD_MARKER, JSON.stringify(previous));
-  }
-
-  function protectCodeBlocksIn(root) {
-    if (!root || root.nodeType !== 1 || !isPluginEnabled("code-block-scan-guard")) return;
-    if (root.hasAttribute?.("data-pi-native-code-guard") || root.closest?.("[data-pi-native-code-guard]")) return;
-    const tagName = root.tagName?.toLowerCase();
-    if (tagName === "pre" || tagName === "code") protectCodeBlockElement(root);
-    if (typeof root.querySelectorAll === "function") {
-      for (const element of root.querySelectorAll("pre:not([data-pi-native-code-guard]):not([data-pi-enh-code-scan-protected]), code:not([data-pi-native-code-guard]):not([data-pi-enh-code-scan-protected])")) {
-        if (isSyncTargetHardIgnored(element)) continue;
-        protectCodeBlockElement(element);
-      }
-    }
-  }
-
-  function flushPendingCodeBlockScans() {
-    codeScanFlushTimerId = null;
-    codeScanFlushFrameId = null;
-    if (isDisposed || !isPluginEnabled("code-block-scan-guard")) {
-      pendingCodeScanNodes.clear();
-      return;
-    }
-    for (const node of pendingCodeScanNodes) {
-      if (node && node.isConnected !== false) protectCodeBlocksIn(node);
-    }
-    pendingCodeScanNodes.clear();
-  }
-
-  function schedulePendingCodeBlockScan() {
-    if (codeScanFlushTimerId !== null || codeScanFlushFrameId !== null) return;
-    const streaming = typeof isChatStreamingActive === "function" && isChatStreamingActive();
-    const kickRaf = () => {
-      codeScanFlushTimerId = null;
-      if (typeof requestAnimationFrame === "function") {
-        codeScanFlushFrameId = requestAnimationFrame(flushPendingCodeBlockScans);
+      usageBadge.setAttribute("data-turn-usage", JSON.stringify(turnUsage));
+      if (lastStepUsage) {
+        usageBadge.setAttribute("data-last-step-usage", JSON.stringify(lastStepUsage));
       } else {
-        flushPendingCodeBlockScans();
+        usageBadge.removeAttribute("data-last-step-usage");
       }
-    };
-    if (streaming) {
-      codeScanFlushTimerId = setTimeout(kickRaf, 150);
-    } else {
-      kickRaf();
+      const modelDisplayName = formatModelDisplayName(turnUsage.model);
+      usageBadge.setAttribute("title", `点击查看 ${modelDisplayName} 回合真实消耗与 DeepSeek 折算明细`);
+      usageBadge.style.cursor = "pointer";
     }
   }
 
-  function restoreCodeBlockScanAttributes() {
-    for (const element of document.querySelectorAll(`[${CODE_SCAN_GUARD_MARKER}]`)) {
-      let previous = {};
-      try { previous = JSON.parse(element.getAttribute(CODE_SCAN_GUARD_MARKER) || "{}"); } catch (e) {}
-      for (const name of Object.keys(CODE_SCAN_GUARD_ATTRIBUTES)) {
-        if (previous[name] === null || previous[name] === undefined) element.removeAttribute(name);
-        else element.setAttribute(name, previous[name]);
+  function syncCompactionCards() {
+    syncCompactionActiveState();
+    if (!isPluginEnabled("compaction-auto-collapse")) { removeCompactionEnhancements(); return; }
+    for (const s of Array.from(document.querySelectorAll("span"))) {
+      if ((s.textContent || "").trim() !== "compaction" || s.closest?.('[data-pi-native-compaction="true"]')) continue;
+      const header = s.parentElement, body = header ? (header.nextElementSibling || header.nextSibling) : null;
+      if (!header || !body) continue; header.classList.add("pi-enh-compaction-header"); body.classList.add("pi-enh-compaction-body");
+      let toggleBtn = header.querySelector(".pi-enh-compaction-toggle-btn");
+      if (!toggleBtn) {
+        toggleBtn = document.createElement("button"); toggleBtn.type = "button"; toggleBtn.className = "pi-enh-compaction-toggle-btn";
+        toggleBtn.setAttribute("aria-expanded", "false"); toggleBtn.setAttribute("title", "展开/收起压缩摘要"); toggleBtn.setAttribute("aria-label", "展开/收起压缩摘要");
+        toggleBtn.innerHTML = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-compaction-arrow"><polyline points="2 3.5 5 6.5 8 3.5"></polyline></svg>`;
+        if (!Array.from(header.children).some((c) => c !== toggleBtn && (c.style?.marginLeft === "auto" || c.style?.marginInlineStart === "auto"))) toggleBtn.style.marginLeft = "auto"; header.appendChild(toggleBtn);
+        const handleToggle = (e) => {
+          e.stopPropagation();
+          const next = toggleBtn.getAttribute("aria-expanded") !== "true"; toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+          const arrow = toggleBtn.querySelector(".pi-enh-compaction-arrow"); if (arrow) arrow.style.transform = next ? "rotate(180deg)" : "none";
+          if (next) { header.setAttribute("data-user-expanded", "true"); body.setAttribute("data-user-expanded", "true"); body.style.display = ""; }
+          else { header.removeAttribute("data-user-expanded"); body.removeAttribute("data-user-expanded"); body.style.display = "none"; }
+        }; toggleBtn.addEventListener("click", handleToggle); header._piEnhCompactionHeaderClick = (e) => { if (e.target !== toggleBtn && !toggleBtn.contains(e.target)) handleToggle(e); }; header.addEventListener("click", header._piEnhCompactionHeaderClick);
       }
-      element.removeAttribute(CODE_SCAN_GUARD_MARKER);
+      const isExpanded = toggleBtn.getAttribute("aria-expanded") === "true";
+      if (!isExpanded) { header.removeAttribute("data-user-expanded"); body.style.display = "none"; }
+      else { header.setAttribute("data-user-expanded", "true"); body.style.display = ""; }
     }
   }
-
-  function startCodeBlockScanGuard() {
-    if (!isPluginEnabled("code-block-scan-guard")) return;
-    const scanRoot = document.body || document.documentElement;
-    if (!scanRoot) return;
-    protectCodeBlocksIn(scanRoot);
-    if (codeBlockScanObserver || typeof MutationObserver !== "function") return;
-    try {
-      codeBlockScanObserver = new MutationObserver((records) => {
-        if (!isPluginEnabled("code-block-scan-guard") || isMutatingInternally) return;
-        let queued = false;
-        for (const record of records || []) {
-          if (record.type !== "childList") continue;
-          for (const node of record.addedNodes || []) {
-            if (!node || node.nodeType !== 1) continue;
-            if (node.hasAttribute?.("data-pi-native-code-guard") || node.closest?.("[data-pi-native-code-guard]")) continue;
-            pendingCodeScanNodes.add(node);
-            queued = true;
-          }
-        }
-        if (queued) schedulePendingCodeBlockScan();
-      });
-      codeBlockScanObserver.observe(scanRoot, { childList: true, subtree: true });
-    } catch (e) {}
+  const CODE_SCAN_GUARD_MARKER = "data-pi-code-scan-guard";
+  const CODE_SCAN_GUARD_ATTRIBUTES = { translate: "no", spellcheck: "false", autocorrect: "off", autocapitalize: "off" };
+  function protectCodeBlockElement(element) {
+    if (!element || element.getAttribute?.("data-pi-native-code-guard") === "true" || element.closest?.('[data-pi-native-code-guard="true"]')) return;
+    if (!element.hasAttribute(CODE_SCAN_GUARD_MARKER)) { const prev = {}; for (const name of Object.keys(CODE_SCAN_GUARD_ATTRIBUTES)) prev[name] = element.getAttribute(name); element.setAttribute(CODE_SCAN_GUARD_MARKER, JSON.stringify(prev)); }
+    for (const [k, v] of Object.entries(CODE_SCAN_GUARD_ATTRIBUTES)) if (element.getAttribute(k) !== v) element.setAttribute(k, v); element.classList?.add("notranslate");
   }
-
-  function stopCodeBlockScanGuard() {
-    if (codeScanFlushTimerId !== null) {
-      try { clearTimeout(codeScanFlushTimerId); } catch (e) {}
-      codeScanFlushTimerId = null;
-    }
-    if (codeScanFlushFrameId !== null && typeof cancelAnimationFrame === "function") {
-      try { cancelAnimationFrame(codeScanFlushFrameId); } catch (e) {}
-      codeScanFlushFrameId = null;
-    }
-    pendingCodeScanNodes.clear();
-    if (codeBlockScanObserver) {
-      codeBlockScanObserver.disconnect();
-      codeBlockScanObserver = null;
-    }
-    restoreCodeBlockScanAttributes();
-  }
-
-  startCodeBlockScanGuard();
-  activeCleanups.push(stopCodeBlockScanGuard);
-
-  // ==========================================
-  // 3.7. Local Path Launcher Plugin (本地路径快捷唤起与直达)
-  // ==========================================
+  function restoreCodeBlockScanAttributes() { for (const el of document.querySelectorAll(`[${CODE_SCAN_GUARD_MARKER}]`)) { let prev = {}; try { prev = JSON.parse(el.getAttribute(CODE_SCAN_GUARD_MARKER) || "{}"); } catch (e) {} for (const k of Object.keys(CODE_SCAN_GUARD_ATTRIBUTES)) { if (prev[k] == null) el.removeAttribute(k); else el.setAttribute(k, prev[k]); } el.removeAttribute(CODE_SCAN_GUARD_MARKER); } }
+  function startCodeBlockScanGuard() { if (!isPluginEnabled("code-block-scan-guard")) return; const root = document.body || document.documentElement; if (!root) return; if (root.matches?.("pre, code, pre code, .markdown-body pre, .markdown-body code")) protectCodeBlockElement(root); for (const el of root.querySelectorAll("pre, code, .markdown-body pre, .markdown-body code")) protectCodeBlockElement(el); }
+  function stopCodeBlockScanGuard() { restoreCodeBlockScanAttributes(); }
+  activeCleanups.push(() => { try { stopCodeBlockScanGuard(); } catch (e) {} });
   function extractLocalPath(raw) {
     if (typeof raw !== "string") return null;
-    let text = raw.trim();
-    text = text.replace(/^[`"']+|[`"']+$/g, "").trim();
+    const text = raw.trim().replace(/^[`"']+|[`"']+$/g, "").trim();
     if (!text || text.includes("\n") || text.length > 260) return null;
-
-    // 1. file:/// 协议形式
-    if (/^file:\/\/\/[a-zA-Z]:/i.test(text)) {
-      let p = text.replace(/^file:\/\/\//i, "");
-      try {
-        p = decodeURIComponent(p);
-      } catch (e) {}
-      return p.replace(/\//g, "\\");
-    }
-
-    // Linux / 容器内绝对路径及 file:/// 形式
-    if (/^file:\/\/\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) {
-      let p = text.replace(/^file:\/\//i, "");
-      try { p = decodeURIComponent(p); } catch (e) {}
-      return p;
-    }
-    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) {
-      return text;
-    }
-
-    // 2. Windows 盘符路径：C:\... 或 C:/...
-    if (/^[a-zA-Z]:[\\/]/i.test(text)) {
-      return text.replace(/\//g, "\\");
-    }
-
-    // 3. Windows UNC 路径：\\server\share\... 或 //server/share/...
-    if (/^(\\\\|\/\/)[^\\/]+[\\/][^\\/]+/i.test(text)) {
-      return text.replace(/\//g, "\\");
-    }
-
+    if (/^file:\/\/\/[a-zA-Z]:/i.test(text)) { let p = text.replace(/^file:\/\/\//i, ""); try { p = decodeURIComponent(p); } catch (e) {} return p.replace(/\//g, "\\"); }
+    if (/^file:\/\/\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) { let p = text.replace(/^file:\/\//i, ""); try { p = decodeURIComponent(p); } catch (e) {} return p; }
+    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(text)) return text;
+    if (/^[a-zA-Z]:[\\/]/i.test(text) || /^(\\\\|\/\/)[^\\/]+[\\/][^\\/]+/i.test(text)) return text.replace(/\//g, "\\");
     return null;
   }
-
-  function triggerSilentProtocol(url) {
-    try {
-      let frame = document.getElementById("pi-enh-protocol-frame");
-      if (!frame) {
-        frame = document.createElement("iframe");
-        frame.id = "pi-enh-protocol-frame";
-        frame.style.display = "none";
-        document.body.appendChild(frame);
-      }
-      frame.src = url;
-    } catch (err) {
-      window.location.href = url;
-    }
-  }
-
+  function triggerSilentProtocol(url) { try { let frame = document.getElementById("pi-enh-protocol-frame"); if (!frame) { frame = document.createElement("iframe"); frame.id = "pi-enh-protocol-frame"; frame.style.display = "none"; document.body.appendChild(frame); } frame.src = url; } catch (err) { window.location.href = url; } }
   function flashPathBtn(btn, tempText, duration = 1200) {
-    if (!btn.hasAttribute("data-orig-icon")) {
-      btn.setAttribute("data-orig-icon", btn.innerHTML);
-    }
-    const orig = btn.getAttribute("data-orig-icon");
-    btn.innerHTML = tempText || "✓";
-    btn.classList.add("flashed");
-
-    if (btn._flashTimer) clearTimeout(btn._flashTimer);
-    btn._flashTimer = setTimeout(() => {
-      btn.innerHTML = orig;
-      btn.classList.remove("flashed");
-      btn.removeAttribute("data-orig-icon");
-      btn._flashTimer = null;
-    }, duration);
+    if (!btn.hasAttribute("data-orig-icon")) btn.setAttribute("data-orig-icon", btn.innerHTML);
+    const orig = btn.getAttribute("data-orig-icon"); btn.innerHTML = tempText || "✓"; btn.classList.add("flashed");
+    if (btn._flashTimer) clearTimeout(btn._flashTimer); btn._flashTimer = setTimeout(() => { btn.innerHTML = orig; btn.classList.remove("flashed"); btn.removeAttribute("data-orig-icon"); btn._flashTimer = null; }, duration);
   }
-
   function normalizeToLocalFsPath(raw) {
     if (!raw || typeof raw !== "string") return null;
-    let s = raw.trim().replace(/^[`"']+|[`"']+$/g, "").trim();
-    if (!s) return null;
+    const s = raw.trim().replace(/^[`"']+|[`"']+$/g, "").trim(); if (!s) return null;
     if (/^file:\/\//i.test(s)) {
-      try {
-        const u = new URL(s);
-        if (u.protocol === "file:") {
-          let p = decodeURIComponent(u.pathname || "");
-          if (u.hostname) return `//${u.hostname}${p.startsWith("/") ? p : "/" + p}`;
-          if (/^\/[a-zA-Z]:\//.test(p)) return p.slice(1);
-          return p;
-        }
-      } catch (e) {
-        let p = s.replace(/^file:\/\/\//i, "/").replace(/^file:\/\//i, "/");
-        try { p = decodeURIComponent(p); } catch (err) {}
-        if (/^\/[a-zA-Z]:\//.test(p)) return p.slice(1);
-        return p;
-      }
+      try { const u = new URL(s); if (u.protocol === "file:") { const p = decodeURIComponent(u.pathname || ""); return u.hostname ? `//${u.hostname}${p.startsWith("/") ? p : "/" + p}` : (/^\/[a-zA-Z]:\//.test(p) ? p.slice(1) : p); } }
+      catch (e) { let p = s.replace(/^file:\/\/\//i, "/").replace(/^file:\/\//i, "/"); try { p = decodeURIComponent(p); } catch (_) {} return /^\/[a-zA-Z]:\//.test(p) ? p.slice(1) : p; }
     }
-    const cleanNoQuery = s.split("#")[0].split("?")[0].trim();
-    let decoded = cleanNoQuery;
-    try { decoded = decodeURIComponent(cleanNoQuery); } catch (e) {}
-    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(decoded)) {
-      return decoded;
-    }
-    if (/^[a-zA-Z]:[\\/]/i.test(decoded)) {
-      return decoded.replace(/\\/g, "/");
-    }
-    return null;
+    let decoded = s.split("#")[0].split("?")[0].trim();
+    try { decoded = decodeURIComponent(decoded); } catch (e) {}
+    if (/^\/(workspace|root|home|srv|volume\d+|tmp|var|opt|etc)\//i.test(decoded)) return decoded;
+    return /^[a-zA-Z]:[\\/]/i.test(decoded) ? decoded.replace(/\\/g, "/") : null;
   }
-
-  function getActiveSessionIdForFileApi() {
-    try {
-      if (typeof getCurrentSessionId === "function") {
-        const sid = getCurrentSessionId();
-        if (sid) return sid;
-      }
-      if (typeof window !== "undefined" && window.location?.search) {
-        return new URLSearchParams(window.location.search).get("session") || "";
-      }
-    } catch (e) {}
-    return "";
-  }
-
-  function buildLocalFileApiUrl(rawPath, explicitSessionId) {
-    const fsPath = normalizeToLocalFsPath(rawPath);
-    if (!fsPath) return null;
-    const encodedSegments = fsPath
-      .replace(/\\/g, "/")
-      .split("/")
-      .filter(Boolean)
-      .map((seg) => encodeURIComponent(seg))
-      .join("/");
-    if (!encodedSegments) return null;
-    const sid = explicitSessionId !== undefined ? explicitSessionId : getActiveSessionIdForFileApi();
-    return `/api/files/${encodedSegments}?type=read${sid ? `&sessionId=${encodeURIComponent(sid)}` : ""}`;
-  }
+  function getActiveSessionIdForFileApi() { try { if (typeof getCurrentSessionId === "function") { const sid = getCurrentSessionId(); if (sid) return sid; } if (typeof window !== "undefined" && window.location?.search) return new URLSearchParams(window.location.search).get("session") || ""; } catch (e) {} return ""; }
+  function buildLocalFileApiUrl(rawPath, explicitSessionId) { const fsPath = normalizeToLocalFsPath(rawPath); if (!fsPath) return null; const enc = fsPath.split("/").filter(Boolean).map((seg) => encodeURIComponent(seg)).join("/"), sid = explicitSessionId || getActiveSessionIdForFileApi(); return `/api/files/${enc}?type=download${sid ? `&sessionId=${encodeURIComponent(sid)}` : ""}`; }
   window.__PI_ENH_BUILD_LOCAL_FILE_API_URL__ = buildLocalFileApiUrl;
-
-  const sessionMarkdownImageMapCache = new Map();
-
+  const _sessionMdImgCache = new Map();
   async function fetchSessionMarkdownImages(sessionId) {
     if (!sessionId) return [];
-    if (sessionMarkdownImageMapCache.has(sessionId)) {
-      return sessionMarkdownImageMapCache.get(sessionId);
-    }
+    const cached = _sessionMdImgCache.get(sessionId);
+    if (cached?.ts && Date.now() - cached.ts < 8000) return cached.items;
+    if (cached?.promise) return cached.promise;
     const promise = (async () => {
       try {
-        const fetchFn = originalWindowFetch || (typeof fetch === "function" ? fetch : null);
-        if (!fetchFn) return [];
-        const res = await fetchFn(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
-        if (!res || !res.ok) return [];
-        const data = await res.json();
-        const found = [];
-        const regex = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
-        const scanText = (txt) => {
-          if (typeof txt !== "string" || !txt.includes("![")) return;
-          let m;
-          regex.lastIndex = 0;
-          while ((m = regex.exec(txt)) !== null) {
-            const alt = (m[1] || "").trim();
-            const rawUrl = (m[2] || "").trim();
-            const apiUrl = buildLocalFileApiUrl(rawUrl, sessionId);
-            if (apiUrl) {
-              found.push({ alt, rawUrl, apiUrl });
-            }
-          }
-        };
-        const walk = (obj) => {
-          if (!obj) return;
-          if (typeof obj === "string") {
-            scanText(obj);
-          } else if (Array.isArray(obj)) {
-            for (const item of obj) walk(item);
-          } else if (typeof obj === "object") {
-            for (const val of Object.values(obj)) walk(val);
-          }
-        };
-        walk(data);
-        return found;
-      } catch (e) {
-        return [];
-      }
-    })();
-    sessionMarkdownImageMapCache.set(sessionId, promise);
-    return promise;
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?tail=120`); if (!resp || !resp.ok) return [];
+        const data = await resp.json(), imgs = [], re = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+        for (const msg of data?.context?.messages || []) { const texts = typeof msg?.content === "string" ? [msg.content] : (Array.isArray(msg?.content) ? msg.content.map((b) => b?.text || "") : []); for (const t of texts) { let m; while (t && (m = re.exec(t)) !== null) { const apiUrl = buildLocalFileApiUrl(m[2], sessionId); if (apiUrl) imgs.push({ alt: (m[1] || "").trim(), rawSrc: m[2], apiUrl }); } } }
+        _sessionMdImgCache.set(sessionId, { ts: Date.now(), items: imgs }); return imgs;
+      } catch (e) { return []; }
+    })(); _sessionMdImgCache.set(sessionId, { promise }); return promise;
   }
-
   function syncLocalMarkdownImages() {
     if (!document.querySelectorAll) return;
     const sid = getActiveSessionIdForFileApi();
@@ -3629,8 +888,6 @@
           continue;
         }
       }
-
-      // 若 src 为空（被旧版 rehype-sanitize 剥离了 file:/// 的 src）
       if (!rawSrc) {
         const container = img.closest?.(".markdown-body") || img.parentElement;
         let recoveredUrl = null;
@@ -3671,118 +928,35 @@
   }
 
   function syncLocalPathLauncher() {
-    if (!isPluginEnabled("local-path-launcher")) {
-      removeLocalPathLauncher();
-      return;
-    }
-
+    if (!isPluginEnabled("local-path-launcher")) { removeLocalPathLauncher(); return; }
     syncLocalMarkdownImages();
-
-    // 1. 立即清理任何误入右侧文件预览面板、设置弹窗或侧边栏的历史遗留 actions 元素
-    const leakedActions = document.querySelectorAll(
-      "#file-panel .pi-enh-path-actions, .file-viewer-shell .pi-enh-path-actions, .markdown-file-preview .pi-enh-path-actions, [data-panel='file'] .pi-enh-path-actions, #session-sidebar .pi-enh-path-actions, [role='dialog'] .pi-enh-path-actions"
-    );
-    for (const leaked of leakedActions) {
-      leaked.remove();
-    }
-
-    // 2. 严格限制扫描范围：仅作用于聊天消息区域（.chat-content）内的行内代码块，绝对排除右侧文件预览
-    const chatContainer = document.querySelector(".chat-content");
-    if (!chatContainer) return;
-
-    const codeElements = chatContainer.querySelectorAll("code:not([data-pi-path-enhanced])");
-    for (const code of codeElements) {
-      if (code.closest?.('[data-pi-native-local-path-owner="true"]')) continue;
-      // 立即打上处理标记，杜绝每次轮询都把数百个非路径 code 块重新扫描一遍！
-      code.setAttribute("data-pi-path-enhanced", "true");
-
-      // 绝对排除右侧面板、代码块 (pre code)、输入框及模态框
-      if (code.closest("#file-panel, .file-viewer-shell, .markdown-file-preview, [data-panel='file'], pre, [data-pi-native-composer-host], [role='dialog']")) {
-        continue;
-      }
-
-      const text = code.textContent || "";
-      const cleanPath = extractLocalPath(text);
-      if (!cleanPath) continue;
-
-      // 3. 强力防重复检查：若其相邻下一个兄弟元素已经是 .pi-enh-path-actions，直接更新路径并跳过插入
+    for (const leaked of document.querySelectorAll("#file-panel .pi-enh-path-actions, .file-viewer-shell .pi-enh-path-actions, .markdown-file-preview .pi-enh-path-actions, [data-panel='file'] .pi-enh-path-actions, #session-sidebar .pi-enh-path-actions, [role='dialog'] .pi-enh-path-actions")) leaked.remove();
+    const chatContainer = document.querySelector(".chat-content"); if (!chatContainer) return;
+    for (const code of chatContainer.querySelectorAll("code:not([data-pi-path-enhanced])")) {
+      if (code.closest?.('[data-pi-native-local-path-owner="true"]')) continue; code.setAttribute("data-pi-path-enhanced", "true");
+      if (code.closest("#file-panel, .file-viewer-shell, .markdown-file-preview, [data-panel='file'], pre, [data-pi-native-composer-host], [role='dialog']")) continue;
+      const cleanPath = extractLocalPath(code.textContent || ""); if (!cleanPath) continue;
       const nextEl = code.nextElementSibling;
-      if (nextEl && nextEl.classList.contains("pi-enh-path-actions")) {
-        nextEl.setAttribute("data-path", cleanPath);
-        continue;
-      }
-
-      // 4. 若父容器内当前 code 后面紧邻包含旧 actions，先更新以防累积
-      let sibling = code.nextSibling;
-      while (sibling && sibling.nodeType === 3 && !sibling.textContent.trim()) {
-        sibling = sibling.nextSibling;
-      }
-      if (sibling && sibling.nodeType === 1 && sibling.classList?.contains("pi-enh-path-actions")) {
-        sibling.setAttribute("data-path", cleanPath);
-        continue;
-      }
-
-      const actionsSpan = document.createElement("span");
-      actionsSpan.className = "pi-enh-path-actions";
-      actionsSpan.setAttribute("data-path", cleanPath);
-      actionsSpan.setAttribute("title", `本地路径: ${cleanPath}`);
-
-      const viewBtn = document.createElement("button");
-      viewBtn.type = "button";
-      viewBtn.className = "pi-enh-path-btn pi-enh-path-view";
-      viewBtn.setAttribute("title", "在右侧文件窗口中打开浏览 (View in Right Panel)");
-      viewBtn.setAttribute("data-act", "view");
-      viewBtn.innerHTML = "👁️";
-
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "pi-enh-path-btn pi-enh-path-open";
-      openBtn.setAttribute("title", "在 Windows 资源管理器中打开并定位 (Open in Explorer)");
-      openBtn.setAttribute("data-act", "open");
-      openBtn.innerHTML = "📂";
-
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "pi-enh-path-btn pi-enh-path-copy";
-      copyBtn.setAttribute("title", "复制 Windows 本地绝对路径 (Copy Path)");
-      copyBtn.setAttribute("data-act", "copy");
-      copyBtn.innerHTML = "📋";
-
-      actionsSpan.appendChild(viewBtn);
-      actionsSpan.appendChild(openBtn);
-      actionsSpan.appendChild(copyBtn);
-
-      if (typeof code.after === "function") {
-        code.after(actionsSpan);
-      } else if (code.parentElement) {
-        code.parentElement.insertBefore(actionsSpan, code.nextSibling || null);
-      }
+      if (nextEl?.classList.contains("pi-enh-path-actions")) { nextEl.setAttribute("data-path", cleanPath); continue; }
+      let sibling = code.nextSibling; while (sibling && sibling.nodeType === 3 && !sibling.textContent.trim()) sibling = sibling.nextSibling;
+      if (sibling?.nodeType === 1 && sibling.classList?.contains("pi-enh-path-actions")) { sibling.setAttribute("data-path", cleanPath); continue; }
+      const actionsSpan = document.createElement("span"); actionsSpan.className = "pi-enh-path-actions"; actionsSpan.setAttribute("data-path", cleanPath); actionsSpan.setAttribute("title", `本地路径: ${cleanPath}`);
+      actionsSpan.innerHTML = `<button type="button" class="pi-enh-path-btn pi-enh-path-view" title="在右侧文件窗口中打开浏览 (View in Right Panel)" data-act="view">👁️</button><button type="button" class="pi-enh-path-btn pi-enh-path-open" title="在 Windows 资源管理器中打开并定位 (Open in Explorer)" data-act="open">📂</button><button type="button" class="pi-enh-path-btn pi-enh-path-copy" title="复制 Windows 本地绝对路径 (Copy Path)" data-act="copy">📋</button>`;
+      if (typeof code.after === "function") code.after(actionsSpan); else if (code.parentElement) code.parentElement.insertBefore(actionsSpan, code.nextSibling || null);
     }
   }
-
-  function removeLocalPathLauncher() {
-    for (const el of document.querySelectorAll(".pi-enh-path-actions")) {
-      if (!el.closest?.('[data-pi-native-local-path-owner="true"]')) el.remove();
-    }
-    for (const code of document.querySelectorAll("[data-pi-path-enhanced]")) {
-      code.removeAttribute("data-pi-path-enhanced");
-    }
-  }
-
+  function removeLocalPathLauncher() { for (const el of document.querySelectorAll(".pi-enh-path-actions")) if (!el.closest?.('[data-pi-native-local-path-owner="true"]')) el.remove(); for (const code of document.querySelectorAll("[data-pi-path-enhanced]")) code.removeAttribute("data-pi-path-enhanced"); }
   function onLocalPathClick(e) {
     const btn = e.target && typeof e.target.closest === "function" ? e.target.closest(".pi-enh-path-btn") : null;
     if (!btn || btn.closest?.('[data-pi-native-local-path-owner="true"]')) return;
     e.preventDefault();
     e.stopPropagation();
-
     const container = btn.closest(".pi-enh-path-actions");
     const rawPath = container ? container.getAttribute("data-path") : null;
     if (!rawPath) return;
-
     const act = btn.getAttribute("data-act") || (
       btn.classList.contains("pi-enh-path-open") ? "open" : "copy"
     );
-
     if (act !== "view" && !window.__PI_WEB_NATIVE_PANELS__?.authorizeFileAction()) return;
     if (act === "copy") {
       copyText(rawPath, "已复制本地路径: " + rawPath);
@@ -3791,7 +965,6 @@
       if (openFileInRightViewer(rawPath)) flashPathBtn(btn, "✓", 800);
     } else if (act === "open") {
       flashPathBtn(btn, "⏳", 4000);
-      // 优先通过本地免确认 HTTP 桥接直开资源管理器，彻底避免浏览器外部协议确认弹窗
       fetch("http://127.0.0.1:30149/open?path=" + encodeURIComponent(rawPath), {
         method: "GET",
         mode: "cors",
@@ -3805,7 +978,6 @@
           }
         })
         .catch(() => {
-          // 兜底降级方案：调用系统注册协议
           const piOpenUrl = "pi-open://" + encodeURIComponent(rawPath);
           triggerSilentProtocol(piOpenUrl);
           flashPathBtn(btn, "✓", 1200);
@@ -3813,189 +985,49 @@
         });
     }
   }
-
   addManagedListener(document, "click", onLocalPathClick);
 
-  // ==========================================
-  // 3.8. Obsidian & Markdown Viewer Plugin (Obsidian 笔记与 Markdown 预览增强)
-  // ==========================================
   viewerFileContentCache = new Map();
-
-    // ==========================================
-  // 全局通用跨平台文件自愈桥 (Universal Cross-Platform File Bridge)
-  // 彻底解决：手机在外面访问群晖等非 Windows 环境时，点击 Windows 绝对路径报 Access denied 的缺陷
-  // 支持：.yaml, .json, .md, .png, .jpg, .py, .sh, .txt 等所有文件类型
-  // ==========================================
   async function handleUniversalCrossPlatformFileFetch(input, init, urlStr, activeFetch) {
-    const baseOrigin = (typeof window !== "undefined" && window.location?.origin) ||
-      (typeof window !== "undefined" && window.location?.href) ||
-      "http://127.0.0.1:30141";
-
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(urlStr, baseOrigin);
-    } catch (e) {
-      return null;
-    }
-
-    const pathname = parsedUrl.pathname;
-    if (!pathname.startsWith("/api/files/")) return null;
-
-    const rawPath = pathname.slice("/api/files/".length);
-    if (!rawPath) return null;
-
-    const reqType = parsedUrl.searchParams.get("type") || "list";
-    if (reqType !== "read" && reqType !== "meta" && reqType !== "download" && reqType !== "preview") {
-      return null;
-    }
-
-    let candidatePath = "";
-    try {
-      candidatePath = decodeURIComponent(rawPath);
-    } catch (e) {
-      candidatePath = rawPath;
-    }
-
-    // 1. 生成跨平台候选工作区路径列表 (Windows D:\\Pi\\... <-> Linux workspace/...)
-    const norm = candidatePath.replace(/\\+/g, "/").replace(/\/+/g, "/");
-    const clean = norm.replace(/^\/+/, "");
-    const candidatePaths = [];
-
-    // 模式 A: 匹配带冒号或不带冒号的 Windows 盘符路径（如 D:/Pi/..., D/Pi/..., /D/Pi/..., C:/Users/user/...）
+    const baseOrigin = (typeof window !== "undefined" && (window.location?.origin || window.location?.href)) || "http://127.0.0.1:30141";
+    let parsedUrl; try { parsedUrl = new URL(urlStr, baseOrigin); } catch (e) { return null; }
+    if (!parsedUrl.pathname.startsWith("/api/files/")) return null;
+    const rawPath = parsedUrl.pathname.slice("/api/files/".length), reqType = parsedUrl.searchParams.get("type") || "list";
+    if (!rawPath || !["read", "meta", "download", "preview"].includes(reqType)) return null;
+    let candidatePath = rawPath; try { candidatePath = decodeURIComponent(rawPath); } catch (e) {}
+    const clean = candidatePath.replace(/\\+/g, "/").replace(/\/+/g, "/").replace(/^\/+/, ""), candidatePaths = [];
     if (/^([a-zA-Z]:?)\//i.test(clean)) {
-      const sub = clean.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, "");
-      const fileName = sub.split("/").pop();
-
-      // 候选 1: D:\\Pi\\work\\... -> workspace/work/...
-      if (/^Pi\//i.test(sub)) {
-        candidatePaths.push("workspace/" + sub.replace(/^Pi\//i, ""));
-      } else if (/^workspace\//i.test(sub)) {
-        candidatePaths.push("workspace/" + sub.replace(/^workspace\//i, ""));
-      } else {
-        candidatePaths.push("workspace/" + sub);
-      }
-
-      // 候选 2: C:\\Users\\*\\.pi\\... -> root/.pi/...
-      if (/^Users\/[^\/]+\/\.pi\//i.test(sub)) {
-        candidatePaths.push("root/.pi/" + sub.replace(/^Users\/[^\/]+\/\.pi\//i, ""));
-      }
-
-      // 候选 3: 直接按文件名匹配 workspace/work/ 与 workspace/
-      if (fileName) {
-        candidatePaths.push("workspace/work/" + fileName);
-        candidatePaths.push("workspace/" + fileName);
-        candidatePaths.push("workspace/odoo/" + fileName);
-      }
-    } else if (/^workspace\//i.test(clean)) {
-      const fileName = clean.split("/").pop();
-      if (fileName) {
-        candidatePaths.push("workspace/work/" + fileName);
-      }
-    }
-
-    // 2. 首先尝试原生请求（如果处于 Windows 环境且能正常读取，原汁原味返回）
-    let nativeResp = null;
-    try {
-      nativeResp = await activeFetch(input, init);
-    } catch (e) {}
-
-    if (nativeResp && nativeResp.ok) {
-      if (reqType === "read") {
-        try {
-          const clone = nativeResp.clone();
-          clone.json().then((data) => {
-            if (data && typeof data.content === "string") {
-              viewerFileContentCache.set(candidatePath, data.content);
-              viewerFileContentCache.set(rawPath, data.content);
-            }
-          }).catch(() => {});
-        } catch (_) {}
-      }
-      return nativeResp;
-    }
-
-    // 3. 原生失败（403 Access denied、404 等），优先按候选列表执行跨平台自愈请求
+      const sub = clean.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, ""), fileName = sub.split("/").pop();
+      if (/^Pi\//i.test(sub)) candidatePaths.push("workspace/" + sub.replace(/^Pi\//i, "")); else if (/^workspace\//i.test(sub)) candidatePaths.push("workspace/" + sub.replace(/^workspace\//i, ""));
+      else candidatePaths.push("workspace/work/" + fileName, "workspace/" + sub, sub);
+    } else if (clean.startsWith("Obsidian/") || clean.includes("/Obsidian/")) candidatePaths.push("workspace/work/" + clean.split("/").pop(), clean);
+    const nativeResp = await activeFetch(input, init);
+    if (nativeResp && nativeResp.ok) { if (reqType === "read") try { nativeResp.clone().json().then((d) => { if (typeof d?.content === "string") { viewerFileContentCache.set(candidatePath, d.content); viewerFileContentCache.set(rawPath, d.content); } }).catch(() => {}); } catch (_) {} return nativeResp; }
     for (const cand of candidatePaths) {
       try {
-        const mappedUrl = new URL(parsedUrl.toString());
-        mappedUrl.pathname = "/api/files/" + cand.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-        mappedUrl.searchParams.delete("engine");
-        mappedUrl.searchParams.delete("executionEngine");
-        if (mappedUrl.searchParams.get("sessionId")?.startsWith("codex:")) {
-          mappedUrl.searchParams.delete("sessionId");
-        }
+        const mappedUrl = new URL(parsedUrl.toString()); mappedUrl.pathname = "/api/files/" + cand.split("/").filter(Boolean).map(encodeURIComponent).join("/"); mappedUrl.searchParams.delete("engine"); mappedUrl.searchParams.delete("executionEngine");
+        if (mappedUrl.searchParams.get("sessionId")?.startsWith("codex:")) mappedUrl.searchParams.delete("sessionId");
         const mappedResp = await activeFetch(mappedUrl.toString(), init);
-        if (mappedResp && mappedResp.ok) {
-          if (reqType === "read") {
-            try {
-              const clone = mappedResp.clone();
-              clone.json().then((data) => {
-                if (data && typeof data.content === "string") {
-                  viewerFileContentCache.set(candidatePath, data.content);
-                  viewerFileContentCache.set(rawPath, data.content);
-                }
-              }).catch(() => {});
-            } catch (_) {}
-          }
-          return mappedResp;
-        }
+        if (mappedResp && mappedResp.ok) { if (reqType === "read") try { mappedResp.clone().json().then((d) => { if (typeof d?.content === "string") { viewerFileContentCache.set(candidatePath, d.content); viewerFileContentCache.set(rawPath, d.content); } }).catch(() => {}); } catch (_) {} return mappedResp; }
       } catch (_) {}
     }
-
-    // 4. 若为明确外部 UNC/Obsidian 路径且处于 PC 本地环境，尝试通过本地桥接 (30149) 兜底
-    const isUncOrObsidian = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath)
-      || /^(\\\\|\/\/)/.test(candidatePath)
-      || candidatePath.includes("Obsidian");
-
-    if (isUncOrObsidian) {
+    if (/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath) || /^(\\\\|\/\/)/.test(candidatePath) || candidatePath.includes("Obsidian")) {
       try {
         const rawFetch = originalWindowFetch || (typeof fetch === "function" ? fetch : activeFetch);
-        const bridgeUrl = `http://127.0.0.1:30149/read-file?path=${encodeURIComponent(candidatePath)}`;
-        const bridgeResp = await rawFetch(bridgeUrl, {
-          method: "GET",
-          mode: "cors"
-        });
-        if (bridgeResp && bridgeResp.ok) {
-          const bridgeData = await bridgeResp.json();
-          if (bridgeData && bridgeData.ok) {
-            const ext = candidatePath.split(".").pop()?.toLowerCase() || "";
-            const lang = bridgeData.language || (ext === "yaml" || ext === "yml" ? "yaml" : ext === "json" ? "json" : "text");
-            if (reqType === "read") {
-              const payload = {
-                content: bridgeData.content,
-                nextOffset: bridgeData.size,
-                truncated: false,
-                language: lang,
-                size: bridgeData.size
-              };
-              viewerFileContentCache.set(candidatePath, bridgeData.content);
-              viewerFileContentCache.set(rawPath, bridgeData.content);
-              return new Response(JSON.stringify(payload), {
-                status: 200,
-                headers: { "Content-Type": "application/json" }
-              });
-            }
-            if (reqType === "meta") {
-              return new Response(JSON.stringify({
-                size: bridgeData.size,
-                language: lang,
-                mime: "text/plain",
-                previewKind: null
-              }), {
-                status: 200,
-                headers: { "Content-Type": "application/json" }
-              });
-            }
+        const bridgeResp = await rawFetch(`http://127.0.0.1:30149/read-file?path=${encodeURIComponent(candidatePath)}`, { method: "GET", mode: "cors" });
+        if (bridgeResp?.ok) {
+          const bd = await bridgeResp.json();
+          if (bd?.ok) {
+            const ext = candidatePath.split(".").pop()?.toLowerCase() || "", lang = bd.language || (ext === "yaml" || ext === "yml" ? "yaml" : ext === "json" ? "json" : "text");
+            if (reqType === "read") { viewerFileContentCache.set(candidatePath, bd.content); viewerFileContentCache.set(rawPath, bd.content); return new Response(JSON.stringify({ content: bd.content, nextOffset: bd.size, truncated: false, language: lang, size: bd.size }), { status: 200, headers: { "Content-Type": "application/json" } }); }
+            if (reqType === "meta") return new Response(JSON.stringify({ size: bd.size, language: lang, mime: "text/plain", previewKind: null }), { status: 200, headers: { "Content-Type": "application/json" } });
           }
         }
       } catch (_) {}
     }
-
     return nativeResp;
   }
-  const handleObsidianFileFetch = handleUniversalCrossPlatformFileFetch;
-  window.__PI_ENH_HANDLE_OBSIDIAN_FETCH__ = handleUniversalCrossPlatformFileFetch;
-  // 全局直达文件浏览窗口（点击链接直接在右侧浏览窗口查看）
+  const handleObsidianFileFetch = handleUniversalCrossPlatformFileFetch; window.__PI_ENH_HANDLE_OBSIDIAN_FETCH__ = handleUniversalCrossPlatformFileFetch;
   function openFileInRightViewer(rawPath) {
     if (!rawPath || typeof rawPath !== "string") return false;
     let cleanPath = rawPath.trim();
@@ -4006,13 +1038,10 @@
       cleanPath = cleanPath.slice("file:/".length);
       try { cleanPath = decodeURIComponent(cleanPath); } catch (e) {}
     }
-
-    // 跨平台工作区路径智能自愈映射 (Windows D:\\Pi\\... <-> Linux /workspace/work/...)
     let targetFilePath = cleanPath;
     let targetCwd = undefined;
     const winNorm = cleanPath.replace(/\\+/g, "/").replace(/\/+/g, "/");
     const cleanWin = winNorm.replace(/^\/+/, "");
-
     if (/^([a-zA-Z]:?)\//i.test(cleanWin)) {
       const sub = cleanWin.replace(/^[a-zA-Z]:?\//i, "").replace(/^\/+/, "");
       const fileName = sub.split("/").pop();
@@ -4025,71 +1054,84 @@
       }
       targetCwd = "/workspace/work";
     }
-
     const fileName = cleanPath.replace(/\\/g, "/").split("/").pop() || cleanPath;
     return window.__PI_WEB_NATIVE_PANELS__?.openFile(targetFilePath, fileName, { cwd: targetCwd }) === true;
   }
   window.__PI_ENH_OPEN_FILE_IN_RIGHT_VIEWER__ = openFileInRightViewer;
 
-  window.dispatchEvent(new CustomEvent("pi:excel-sheet-preview-preferences-change", {
-    detail: { enabled: isPluginEnabled("excel-sheet-preview") },
-  }));
-
-  function checkAndAutoRecoverAccessDenied() {
-    if (!isPluginEnabled("obsidian-markdown-viewer")) return;
-
-    const errorDivs = Array.from(document.querySelectorAll('div[style*="#f87171"], div[style*="rgb(248, 113, 113)"]'));
-    const accessDeniedDiv = errorDivs.find((d) => !d.closest?.('[data-pi-native-file-error="true"]') && /Access denied/i.test(d.textContent || ""));
-    if (!accessDeniedDiv) return;
-
-    const activeTab = document.querySelector('[role="tab"][aria-selected="true"]');
-    const tabTitle = activeTab?.querySelector("span[title]")?.getAttribute("title") || "";
-    if (!tabTitle) return;
-
-    const isWindowsOrExternal = /^[a-zA-Z]:[\\/]/i.test(tabTitle) || /^[\\/]{2}/.test(tabTitle);
-    const isTextFile = /\.(md|markdown|ya?ml|json|toml|txt|py|sh|conf|cfg|ini|env|log)$/i.test(tabTitle);
-    if (isWindowsOrExternal || isTextFile || tabTitle.includes("Obsidian") || tabTitle.includes("10.0.0.2")) {
-      if (accessDeniedDiv.__piRecoverAttempted) return;
-      accessDeniedDiv.__piRecoverAttempted = true;
-
-      accessDeniedDiv.innerHTML = `
-        <div style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px;color:var(--text-muted);font-size:13px;">
-          <span>🔄 正在通过安全本地通道自愈加载知识库笔记...</span>
-          <button type="button" class="pi-enh-btn-sm" style="padding:4px 12px;font-size:12px;cursor:pointer;">点击重新加载</button>
-        </div>
-      `;
-
-      const btn = accessDeniedDiv.querySelector("button");
-      if (btn) {
-        btn.addEventListener("click", () => {
-          if (activeTab) activeTab.click();
-        });
-      }
-
-      setTimeout(() => {
-        if (activeTab) activeTab.click();
-      }, 300);
+  const PI_AGENT_UPDATE_STORAGE_KEY = "pi_enh_agent_update_cache_v2", PI_AGENT_UPDATE_CACHE_TTL = 6 * 3600 * 1000, PI_AGENT_OFFICIAL_REPO = "https://github.com/earendil-works/pi";
+  function parseSemVer(v) { const m = v ? /^(\d+)\.(\d+)\.(\d+)/.exec(String(v).replace(/^v/i, "").trim()) : null; return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; }
+  function isNewerSemVer(latest, current) { const l = parseSemVer(latest), c = parseSemVer(current); if (!l || !c) return false; for (let i = 0; i < 3; i++) if (l[i] !== c[i]) return l[i] > c[i]; return false; }
+  function getPiAgentUpdateState() {
+    if (!window.__PI_AGENT_UPDATE_STATE__) {
+      const currentVer = (typeof window !== "undefined" && window.__PI_OFFICIAL_AGENT_VERSION__) || "0.99.1";
+      window.__PI_AGENT_UPDATE_STATE__ = {
+        currentVersion: currentVer,
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: `${PI_AGENT_OFFICIAL_REPO}/releases`,
+        checkedAt: 0,
+        isChecking: false,
+        error: null,
+      };
+      try {
+        const raw = localStorage.getItem(PI_AGENT_UPDATE_STORAGE_KEY);
+        if (raw) {
+          const cached = JSON.parse(raw);
+          if (cached && cached.latestVersion && cached.checkedAt) {
+            if (Date.now() - cached.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL && cached.currentVersion === currentVer) {
+              window.__PI_AGENT_UPDATE_STATE__.latestVersion = cached.latestVersion;
+              window.__PI_AGENT_UPDATE_STATE__.updateAvailable = Boolean(cached.updateAvailable);
+              window.__PI_AGENT_UPDATE_STATE__.releaseUrl = cached.releaseUrl || `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${cached.latestVersion}`;
+              window.__PI_AGENT_UPDATE_STATE__.checkedAt = cached.checkedAt;
+            }
+          }
+        }
+      } catch (e) {}
     }
+    return window.__PI_AGENT_UPDATE_STATE__;
   }
 
-  addManagedListener(document, "click", (e) => {
-    const link = e.target?.closest?.("a, [role='tab'], .file-viewer-mode-button");
-    if (link) {
-      if (link.tagName === "A" && (link.getAttribute("href")?.includes("/session/") || link.getAttribute("href") === "/")) {
-        queueMicrotask(() => {
-          if (isDisposed) return;
-          syncComposerMarkdownFormat();
-          syncComposerModes();
-        });
-      }
-      if (!isDisposed) {
-        addManagedTimeout(scheduleDomSync, 50);
-        addManagedTimeout(scheduleDomSync, 300);
-        addManagedTimeout(scheduleDomSync, 800);
-      }
-    }
-  });
-
-
-
+  let piAgentCheckInFlight = null, piAgentCheckInFlightIncludesUpstream = false;
+  async function checkPiAgentUpdate(force = false) {
+    const state = getPiAgentUpdateState();
+    if (piAgentCheckInFlight) return (!force || piAgentCheckInFlightIncludesUpstream) ? piAgentCheckInFlight : piAgentCheckInFlight.then(() => checkPiAgentUpdate(true));
+    if (!force && state.checkedAt && Date.now() - state.checkedAt <= PI_AGENT_UPDATE_CACHE_TTL) return state; state.isChecking = true; state.error = null; piAgentCheckInFlightIncludesUpstream = Boolean(force);
+    piAgentCheckInFlight = (async () => {
+      try {
+        let latestVer = null;
+        const readVer = async (url, ms, pick, headers) => {
+          try {
+            const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), ms);
+            const resp = await fetch(url, { signal: ctrl.signal, cache: "no-store", ...(headers ? { headers } : {}) }); clearTimeout(tid);
+            if (resp?.ok) { const v = pick(await resp.json()); if (v && (!latestVer || isNewerSemVer(v, latestVer))) latestVer = v; }
+          } catch (e) {}
+        }; await readVer("/api/pi-update?cachedOnly=1", 2000, (j) => typeof j?.latestVersion === "string" ? j.latestVersion.trim() : "");
+        if (force) {
+          await readVer("https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest", 4000, (j) => typeof j?.version === "string" ? j.version.trim() : "");
+          await readVer("https://api.github.com/repos/earendil-works/pi/releases/latest", 4000, (j) => typeof j?.tag_name === "string" ? j.tag_name.replace(/^v/i, "").trim() : "", { Accept: "application/vnd.github.v3+json" });
+        }
+        state.checkedAt = Date.now();
+        if (latestVer) {
+          state.latestVersion = latestVer; state.updateAvailable = isNewerSemVer(latestVer, state.currentVersion); state.releaseUrl = `${PI_AGENT_OFFICIAL_REPO}/releases/tag/v${latestVer}`;
+          try { localStorage.setItem(PI_AGENT_UPDATE_STORAGE_KEY, JSON.stringify({ currentVersion: state.currentVersion, latestVersion: state.latestVersion, updateAvailable: state.updateAvailable, releaseUrl: state.releaseUrl, checkedAt: state.checkedAt })); } catch (e) {}
+        }
+      } catch (err) { state.error = err instanceof Error ? err.message : String(err); state.checkedAt = Date.now(); }
+      finally { state.isChecking = false; piAgentCheckInFlight = null; piAgentCheckInFlightIncludesUpstream = false; if (state.latestVersion && typeof scheduleDomSync === "function") scheduleDomSync(); try { window.dispatchEvent(new CustomEvent("pi-agent-update-state-change")); } catch (_) {} }
+      return state;
+    })();
+    return piAgentCheckInFlight;
+  }
+  window.__PI_ENH_CHECK_AGENT_UPDATE__ = checkPiAgentUpdate;
+  function setupExclusiveMediaPlayback() {
+    if (typeof window === "undefined" || isDisposed || window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__) return; window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__ = true;
+    addManagedListener(window, "play", (event) => {
+      if (window.__PI_NATIVE_EXCLUSIVE_MEDIA_OWNER__ === true) return;
+      const activeMedia = event.target;
+      if (!activeMedia || (activeMedia.tagName !== "AUDIO" && activeMedia.tagName !== "VIDEO")) return;
+      const allMedia = document.querySelectorAll("audio, video");
+      for (let i = 0; i < allMedia.length; i++) { const media = allMedia[i]; if (media !== activeMedia && !media.paused) { try { media.pause(); } catch (_) {} } }
+    }, true); activeCleanups.push(() => { delete window.__PI_ENH_EXCLUSIVE_MEDIA_SETUP__; });
+  }
+  if (typeof window !== "undefined") { setupExclusiveMediaPlayback(); }
   /* @pi-chunk:secondary-ui:end */

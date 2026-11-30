@@ -12,7 +12,14 @@ import {
   type RestoreCheckpointResult,
   type SessionCheckpointEntry,
 } from "./git-checkpoint";
+import { getDurableWorkerClient } from "./durable-worker-client";
 import { CHECKPOINT_REWIND_CUSTOM_TYPE, getRpcSession } from "./rpc-manager";
+import {
+  WorkspaceActivityConflictError,
+  acquireWorkspaceRollbackLock,
+  canonicalizeWorkspaceRoot,
+  type WorkspaceWriterRegistration,
+} from "./workspace-activity";
 import {
   invalidateSessionListCache,
   invalidateSessionManagerCache,
@@ -68,6 +75,8 @@ export interface AtomicCheckpointRollbackDeps {
   isSessionRunning: (sessionId: string) => Promise<boolean> | boolean;
   invalidateSessionManagerCache: typeof invalidateSessionManagerCache;
   invalidateSessionListCache: typeof invalidateSessionListCache;
+  listExternalWorkspaceWriters: (cwd: string) => Promise<WorkspaceWriterRegistration[]> | WorkspaceWriterRegistration[];
+  acquireWorkspaceRollbackLock: typeof acquireWorkspaceRollbackLock;
 }
 
 export interface ExecuteAtomicCheckpointRollbackOptions {
@@ -349,6 +358,39 @@ function buildDeps(partial: Partial<AtomicCheckpointRollbackDeps> = {}): AtomicC
     }),
     invalidateSessionManagerCache: invSmCache,
     invalidateSessionListCache: invListCache,
+    listExternalWorkspaceWriters: partial.listExternalWorkspaceWriters ?? (async (cwd) => {
+      try {
+        const client = getDurableWorkerClient();
+        if (!client.isEnabled()) return [];
+        const graph = await client.getTaskGraph().catch(() => null);
+        if (!graph) return [];
+        const active: WorkspaceWriterRegistration[] = [];
+        const seen = new Set<string>();
+        const targetNorm = cwd.trim();
+        for (const task of graph.tasks || []) {
+          if (task.readOnly === true) continue;
+          const tCwd = task.cwd;
+          const sid = task.sessionId || "durable";
+          if (!tCwd || (task.status !== "running" && task.status !== "pending")) continue;
+          const key = `durable:${task.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          active.push({
+            writerId: key,
+            kind: "durable",
+            cwd: tCwd,
+            canonicalRoot: canonicalizeWorkspaceRoot(tCwd),
+            sessionId: sid,
+            label: `持久化任务 #${task.id}`,
+            registeredAt: new Date().toISOString(),
+          });
+        }
+        return active.filter((item) => item.cwd && targetNorm);
+      } catch {
+        return [];
+      }
+    }),
+    acquireWorkspaceRollbackLock: partial.acquireWorkspaceRollbackLock ?? acquireWorkspaceRollbackLock,
   };
   return baseDeps;
 }
@@ -402,69 +444,88 @@ export async function executeAtomicCheckpointRollback(
   const targetEntryId = anchor.targetEntryId;
   const previousUserEntryId = await deps.readLatestUserEntryId(options.sessionId).catch(() => null);
 
-  // Step 1: 回滚工作区文件（同时生成带 preRollbackLeafEntryId 的保护快照）
-  const restored = await deps.restoreSessionCheckpoint(options.cwd, options.sessionId, validation.ref, {
-    env: options.env,
-    timeoutMs: options.timeoutMs,
-    maxFiles: options.maxFiles,
-    maxCheckpoints: options.maxCheckpoints,
-    preRollbackLeafEntryId: previousLeafEntryId ?? undefined,
-    preRollbackUserEntryId: previousUserEntryId ?? undefined,
-  });
-
-  // Step 2: 当 mode === "atomic" 且存在对话锚点时回退对话树；若失败/被取消则立即用 preRollbackRef 补偿恢复文件
-  let conversationRewound = false;
-  if (mode === "atomic" && targetEntryId && targetEntryId !== previousLeafEntryId) {
-    let step2Cancelled = false;
-    try {
-      const rewindResult = await deps.rewindSessionConversationTree(options.sessionId, targetEntryId);
-      if (rewindResult.cancelled) {
-        step2Cancelled = true;
-        throw new CheckpointError("git-error", 409, "对话树回退已被取消");
-      }
-      conversationRewound = Boolean(rewindResult.rewound);
-    } catch (step2Error) {
-      try {
-        await deps.restoreSessionCheckpoint(options.cwd, options.sessionId, restored.preRollbackRef, {
-          env: options.env,
-          timeoutMs: options.timeoutMs,
-          maxFiles: options.maxFiles,
-          maxCheckpoints: options.maxCheckpoints,
-        });
-      } catch (compensationError) {
-        const step2Message = step2Error instanceof Error ? step2Error.message : String(step2Error);
-        const compMessage = compensationError instanceof Error ? compensationError.message : String(compensationError);
-        throw new CheckpointError(
-          "git-error",
-          500,
-          `回退对话上下文失败（${step2Message}），且自动恢复工作区文件也失败（${compMessage}），请检查保护快照 ${restored.preRollbackRef}`,
-        );
-      }
-
-      if (step2Cancelled) {
-        throw new CheckpointError(
-          "git-error",
-          409,
-          "对话树回退已被取消，已自动恢复回滚前的工作区文件",
-        );
-      }
-      const reason = step2Error instanceof Error ? step2Error.message : String(step2Error);
-      const statusCode = step2Error instanceof CheckpointError ? step2Error.statusCode : 500;
-      throw new CheckpointError(
-        "git-error",
-        statusCode,
-        `回退对话上下文失败（${reason}），已自动恢复回滚前的工作区文件`,
-      );
+  const extraWriters = await deps.listExternalWorkspaceWriters(options.cwd);
+  let rollbackLock: Awaited<ReturnType<typeof acquireWorkspaceRollbackLock>>;
+  try {
+    rollbackLock = await deps.acquireWorkspaceRollbackLock({
+      cwd: options.cwd,
+      requesterSessionId: options.sessionId,
+      extraWriters,
+    });
+  } catch (error) {
+    if (error instanceof WorkspaceActivityConflictError) {
+      throw new CheckpointError("git-error", error.statusCode, error.message);
     }
+    throw error;
   }
 
-  return {
-    ok: true,
-    restoredRef: restored.restoredRef,
-    preRollbackRef: restored.preRollbackRef,
-    mode,
-    conversationRewound,
-    targetEntryId,
-    previousLeafEntryId,
-  };
+  try {
+    // Step 1: 回滚工作区文件（同时生成带 preRollbackLeafEntryId 的保护快照）
+    const restored = await deps.restoreSessionCheckpoint(options.cwd, options.sessionId, validation.ref, {
+      env: options.env,
+      timeoutMs: options.timeoutMs,
+      maxFiles: options.maxFiles,
+      maxCheckpoints: options.maxCheckpoints,
+      preRollbackLeafEntryId: previousLeafEntryId ?? undefined,
+      preRollbackUserEntryId: previousUserEntryId ?? undefined,
+    });
+
+    // Step 2: 当 mode === "atomic" 且存在对话锚点时回退对话树；若失败/被取消则立即用 preRollbackRef 补偿恢复文件
+    let conversationRewound = false;
+    if (mode === "atomic" && targetEntryId && targetEntryId !== previousLeafEntryId) {
+      let step2Cancelled = false;
+      try {
+        const rewindResult = await deps.rewindSessionConversationTree(options.sessionId, targetEntryId);
+        if (rewindResult.cancelled) {
+          step2Cancelled = true;
+          throw new CheckpointError("git-error", 409, "对话树回退已被取消");
+        }
+        conversationRewound = Boolean(rewindResult.rewound);
+      } catch (step2Error) {
+        try {
+          await deps.restoreSessionCheckpoint(options.cwd, options.sessionId, restored.preRollbackRef, {
+            env: options.env,
+            timeoutMs: options.timeoutMs,
+            maxFiles: options.maxFiles,
+            maxCheckpoints: options.maxCheckpoints,
+          });
+        } catch (compensationError) {
+          const step2Message = step2Error instanceof Error ? step2Error.message : String(step2Error);
+          const compMessage = compensationError instanceof Error ? compensationError.message : String(compensationError);
+          throw new CheckpointError(
+            "git-error",
+            500,
+            `回退对话上下文失败（${step2Message}），且自动恢复工作区文件也失败（${compMessage}），请检查保护快照 ${restored.preRollbackRef}`,
+          );
+        }
+
+        if (step2Cancelled) {
+          throw new CheckpointError(
+            "git-error",
+            409,
+            "对话树回退已被取消，已自动恢复回滚前的工作区文件",
+          );
+        }
+        const reason = step2Error instanceof Error ? step2Error.message : String(step2Error);
+        const statusCode = step2Error instanceof CheckpointError ? step2Error.statusCode : 500;
+        throw new CheckpointError(
+          "git-error",
+          statusCode,
+          `回退对话上下文失败（${reason}），已自动恢复回滚前的工作区文件`,
+        );
+      }
+    }
+
+    return {
+      ok: true,
+      restoredRef: restored.restoredRef,
+      preRollbackRef: restored.preRollbackRef,
+      mode,
+      conversationRewound,
+      targetEntryId,
+      previousLeafEntryId,
+    };
+  } finally {
+    rollbackLock.release();
+  }
 }

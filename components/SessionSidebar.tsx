@@ -1,7 +1,13 @@
 "use client";
+import dynamic from "next/dynamic";
 import { restoreNativeUnread, persistNativeUnread, nativeUnreadLedgerKey, recordNativeUnreadDelta, diffNativeUnreadLedger, acknowledgeExplicitRead, updateUnreadIds, recordUnreadCompletions, isCurrentUnreadGeneration, hasViewedPiTerminalEntry } from "@/lib/session-read-actions";
-import { CodexRestoreAction } from "@/components/CodexRestoreAction";
-import { CodexReconcileAction } from "@/components/CodexReconcileAction";
+import {
+  persistReadWatermarksToServer,
+  recordSessionManualUnread,
+  recordSessionReadWatermark,
+  registerNativeWatermarksBridge,
+  syncManifestReadWatermarks,
+} from "@/lib/native-sidebar-watermarks";
 
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
 import { noteRunningPoll } from "@/lib/page-debug";
@@ -21,7 +27,22 @@ import { getWorkgroupRoleTag, mergeWorkgroupRoleTag, groupWorkgroupSidebarFamili
 import type { WorkgroupRecord } from "@/lib/enhancement-state-store.cjs";
 import { loadExplorerOpen, saveExplorerOpen } from "@/lib/file-explorer-state";
 import { SESSION_ROW_RENAME_EVENT } from "@/lib/session-row-context-menu";
-import { SessionRowMenu } from "./SessionRowMenu";
+const SessionRowMenu = dynamic(
+  () => import("./SessionRowMenu").then((mod) => mod.SessionRowMenu),
+  { ssr: false },
+);
+const CodexRestoreAction = dynamic(
+  () => import("@/components/CodexRestoreAction").then((mod) => mod.CodexRestoreAction),
+  { ssr: false },
+);
+const CodexReconcileAction = dynamic(
+  () => import("@/components/CodexReconcileAction").then((mod) => mod.CodexReconcileAction),
+  { ssr: false },
+);
+const NativeQuoteAnnotations = dynamic(
+  () => import("./NativeQuoteAnnotations").then((mod) => mod.NativeQuoteAnnotations),
+  { ssr: false },
+);
 import { SessionModelLabel } from "./SessionModelLabel";
 import { selectSessionBatch, sessionMenuCall, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
@@ -53,9 +74,24 @@ import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
 import { DismissButton } from "./DismissButton";
-import { DirectoryPicker } from "./DirectoryPicker";
-import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
-import { SessionSearch, SessionSearchTagFilter } from "./SessionSearch";
+import type { FileExplorerHandle } from "./FileExplorer";
+
+const DirectoryPicker = dynamic(
+  () => import("./DirectoryPicker").then((mod) => mod.DirectoryPicker),
+  { ssr: false },
+);
+const FileExplorer = dynamic(
+  () => import("./FileExplorer").then((mod) => mod.FileExplorer),
+  { ssr: false },
+);
+const SessionSearch = dynamic(
+  () => import("./SessionSearch").then((mod) => mod.SessionSearch),
+  { ssr: false },
+);
+const SessionSearchTagFilter = dynamic(
+  () => import("./SessionSearch").then((mod) => mod.SessionSearchTagFilter),
+  { ssr: false },
+);
 import { ExecutionEngineSwitcher } from "./ExecutionEngineSwitcher";
 
 // Base row height; decorations extend it through the shared layout owner.
@@ -534,6 +570,25 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
   const [sessionSearchShortcutEnabled, setSessionSearchShortcutEnabled] = useState(true);
   const [sessionSearchQuery, setSessionSearchQuery] = useState("");
+  const [hasActiveSearchTagFilter, setHasActiveSearchTagFilter] = useState(false);
+  useEffect(() => {
+    if (sessionSearchOpen) {
+      void import("./SessionSearch");
+    }
+  }, [sessionSearchOpen]);
+  useEffect(() => {
+    const syncTagFilter = () => {
+      try {
+        const win = window as unknown as { __PI_ENH_GET_SEARCH_TAG_FILTER_STATE__?: () => { enabled?: boolean; activeTagId?: string } };
+        const state = win.__PI_ENH_GET_SEARCH_TAG_FILTER_STATE__?.();
+        setHasActiveSearchTagFilter(Boolean(state?.enabled && state?.activeTagId && state.activeTagId !== "all"));
+      } catch {
+        setHasActiveSearchTagFilter(false);
+      }
+    };
+    window.addEventListener("pi:session-tag-filter-change", syncTagFilter);
+    return () => window.removeEventListener("pi:session-tag-filter-change", syncTagFilter);
+  }, []);
   const sessionSearchInputRef = useRef<HTMLInputElement>(null);
   const selectSearchOnOpenRef = useRef(false);
   const sessionSearchActive = sessionSearchOpen && Boolean(sessionSearchQuery.trim());
@@ -986,6 +1041,16 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     if (hasNativeUnread) {
       syncCodexReadToNative(frozenIds);
     }
+    let watermarkUpdated = false;
+    for (const id of frozenIds) {
+      const sessionMeta = sidebarBridgeStateRef.current.allSessions.find((session) => session.id === id);
+      if (recordSessionReadWatermark(id, sessionMeta ? { id, messageCount: sessionMeta.messageCount } : { id }, { hasLoadedSession: Boolean(sessionMeta) })) {
+        watermarkUpdated = true;
+      }
+    }
+    if (watermarkUpdated) {
+      void persistReadWatermarksToServer();
+    }
     if (!hadLocalUnread) {
       recordNativeUnreadDelta(window.localStorage, UNREAD_SESSIONS_STORAGE_KEY, engine, frozenIds, false, { onlyIfTracked: true });
       return;
@@ -1028,7 +1093,15 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     return () => window.removeEventListener("pi-web-session-content-viewed", viewed);
   }, [executionEngine, selectedSessionId, markSessionsRead]);
 
-  useEffect(() => { if (unreadHydrated) window.dispatchEvent(new Event("pi-web-unread-hydrated")); }, [unreadHydrated]);
+  useEffect(() => registerNativeWatermarksBridge(), []);
+
+  useEffect(() => {
+    if (!unreadHydrated) return;
+    window.dispatchEvent(new Event("pi-web-unread-hydrated"));
+    if (isEnhancementPluginEnabled("session-pin-archive")) {
+      void syncManifestReadWatermarks();
+    }
+  }, [unreadHydrated]);
 
   useEffect(() => {
     const win = window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: Record<string, unknown> };
@@ -1059,6 +1132,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         const shouldBeUnread = Boolean(isUnread);
         if (!shouldBeUnread) { markSessionsRead([sessionId], explicit); return; }
         recordUnreadCompletions([sessionId]);
+        recordSessionManualUnread(sessionId);
         const next = new Set(sidebarBridgeStateRef.current.unreadSessionIds);
         if (shouldBeUnread) next.add(sessionId);
         else next.delete(sessionId);
@@ -2537,7 +2611,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         )}
 
         <div data-pi-native-tag-filter-host="true">
-          <SessionSearchTagFilter open={sessionSearchOpen} />
+          {(sessionSearchOpen || hasActiveSearchTagFilter) && <SessionSearchTagFilter open={sessionSearchOpen} />}
         </div>
 
         {/* Worktree switcher — shown only for git projects at a checkout top
@@ -2881,7 +2955,8 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
           <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{pinActionError}</span>
           <button type="button" aria-label="关闭置顶提示" onClick={() => setPinActionError(null)} style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer", flexShrink: 0 }}>×</button>
         </div>}
-        <SessionSearch executionEngine={executionEngine} connectionId={connectionId} currentProjectKey={selectedProject?.key ?? null} open={sessionSearchOpen} query={sessionSearchQuery} sessions={allSessions} selectedSessionId={selectedSessionId} onSelectSession={handleSelectSessionFromList} onUnavailableSession={handleUnavailableSearchSession}>
+        {(() => {
+          const sessionListContent = (
         <div
           ref={listScrollRef}
           data-pi-native-session-scroll="true"
@@ -3011,7 +3086,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
           </div>
         )}
         </div>
-        </SessionSearch>
+          );
+          return sessionSearchOpen && sessionSearchQuery.trim() ? (
+            <SessionSearch executionEngine={executionEngine} connectionId={connectionId} currentProjectKey={selectedProject?.key ?? null} open={sessionSearchOpen} query={sessionSearchQuery} sessions={allSessions} selectedSessionId={selectedSessionId} onSelectSession={handleSelectSessionFromList} onUnavailableSession={handleUnavailableSearchSession}>
+              {sessionListContent}
+            </SessionSearch>
+          ) : sessionListContent;
+        })()}
       </div>
 
       {explorerVisible && explorerOpen && (selectedCwdProp || selectedCwd) && (
@@ -3200,6 +3281,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
           )}
         </div>
       )}
+      <NativeQuoteAnnotations sessionId={selectedSessionId} />
       {openMenuAnchor && openMenuAnchor.executionEngine === "codex" && openMenuSessionId === openMenuAnchor.sessionId
         && (batch.active || retainedBatchMenuSessionId === openMenuAnchor.sessionId) && (
         <SessionRowMenu
@@ -3369,6 +3451,18 @@ function showProjectActivity(
   );
 }
 
+function isMobileSessionRenameDisabled(event?: {
+  sourceCapabilities?: { firesTouchEvents?: boolean };
+  pointerType?: string;
+}): boolean {
+  if (event?.sourceCapabilities?.firesTouchEvents || event?.pointerType === "touch" || event?.pointerType === "pen") return true;
+  if (typeof navigator === "undefined" || typeof window === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod/i.test(ua)) return true;
+  if ((/Macintosh/i.test(ua) || navigator.platform === "MacIntel") && navigator.maxTouchPoints > 1) return true;
+  return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse) and (hover: none)").matches;
+}
+
 function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getEnhancementSessionStatus>): string | null {
   if (status?.status !== "interrupted" || status.unseenError !== true || !("id" in status) || status.id !== sessionId
       || !("runId" in status) || typeof status.runId !== "string" || !status.runId.trim()) return null;
@@ -3486,6 +3580,7 @@ function SessionItem({
     // from the same collapsed displayFirstMessage, so an untouched rename of
     // a skill-invoked session stays a no-op instead of persisting raw XML.)
     if (renameValue === title || name === (session.name ?? "")) return;
+    if (!name) return;
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, {
         method: "PATCH",
@@ -3571,6 +3666,27 @@ function SessionItem({
       aria-disabled={session.submissionPending || undefined}
       onMouseDown={event => {
         if (batch.active && event.shiftKey) event.preventDefault();
+        if (
+          event.detail >= 2
+          && isEnhancementPluginEnabled("session-dblclick-rename")
+          && !isMobileSessionRenameDisabled(event.nativeEvent as unknown as { sourceCapabilities?: { firesTouchEvents?: boolean }; pointerType?: string })
+        ) {
+          const target = event.target as HTMLElement | null;
+          if (!target?.closest?.("button, a, input, select, textarea, [role='button']")) {
+            event.preventDefault();
+          }
+        }
+      }}
+      onDoubleClick={event => {
+        if (renaming || session.transient || session.submissionPending) return;
+        if (!isEnhancementPluginEnabled("session-dblclick-rename")) return;
+        if (isMobileSessionRenameDisabled(event.nativeEvent as unknown as { sourceCapabilities?: { firesTouchEvents?: boolean }; pointerType?: string })) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest?.("button, a, input, select, textarea, [role='button']")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        window.getSelection()?.removeAllRanges();
+        startRename();
       }}
       onClick={event => {
         if (renaming || session.submissionPending || batch.busy) return;
@@ -3618,9 +3734,31 @@ function SessionItem({
           ref={inputRef}
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
-          onBlur={commitRename}
+          onBlur={() => {
+            if (!renameValue.trim()) {
+              cancelRename();
+              return;
+            }
+            void commitRename();
+          }}
           onKeyDown={(e) => {
-            if (e.key === "Enter") { e.preventDefault(); void commitRename(); }
+            if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && !e.shiftKey) {
+              if (renameValue !== title) {
+                e.preventDefault();
+                e.stopPropagation();
+                setRenameValue(title);
+                requestAnimationFrame(() => inputRef.current?.select());
+              }
+              return;
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (!renameValue.trim()) {
+                cancelRename();
+                return;
+              }
+              void commitRename();
+            }
             if (e.key === "Escape") { e.preventDefault(); cancelRename(); }
           }}
           autoFocus

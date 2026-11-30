@@ -49,6 +49,14 @@ function renderServerMarkdownWithMath(markdown) {
   );
 }
 
+test("renders readable fallback before lazy MarkdownRenderer chunk mounts and full markdown after", async () => {
+  const pendingHtml = renderMarkdown("Hello **lazy** `world`");
+  assert.match(pendingHtml, /<div class="whitespace-pre-wrap">Hello \*\*lazy\*\* `world`<\/div>/);
+  await delay(60);
+  const mountedHtml = renderMarkdown("Hello **lazy** `world`");
+  assert.match(mountedHtml, /<p>Hello <strong>lazy<\/strong> <code[^>]*>world<\/code><\/p>/);
+});
+
 test("opens non-file markdown links in a safe new tab", () => {
   const html = renderMarkdown("[docs](https://example.com/docs)");
 
@@ -147,8 +155,9 @@ test("detects only actual math AST nodes, not code nodes", () => {
 });
 
 test("keeps KaTeX and its stylesheet behind one dynamic client entrypoint", async () => {
-  const [bodySource, viewerSource, hookSource, runtimeSource, layoutSource, safeModuleSource] = await Promise.all([
+  const [bodySource, rendererSource, viewerSource, hookSource, runtimeSource, layoutSource, safeModuleSource] = await Promise.all([
     readFile(new URL("./MarkdownBody.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./MarkdownRenderer.tsx", import.meta.url), "utf8"),
     readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8"),
     readFile(new URL("./useMarkdownMathPlugins.ts", import.meta.url), "utf8"),
     readFile(new URL("./MarkdownKatexRuntime.ts", import.meta.url), "utf8"),
@@ -156,9 +165,12 @@ test("keeps KaTeX and its stylesheet behind one dynamic client entrypoint", asyn
     readFile(new URL("../lib/markdown-math.ts", import.meta.url), "utf8"),
   ]);
 
-  assert.match(bodySource, /useMarkdownMathPlugins/);
+  assert.match(bodySource, /lazy\(\s*\(\)\s*=>[\s\S]*import\(["']\.\/MarkdownRenderer["']\)/);
+  assert.doesNotMatch(bodySource, /from\s+["']react-markdown["']|from\s+["']\.\/MermaidBlock["']|useMarkdownMathPlugins/);
+  assert.match(rendererSource, /useMarkdownMathPlugins/);
   assert.match(viewerSource, /useMarkdownMathPlugins/);
   assert.doesNotMatch(bodySource, /rehype-katex|@\/lib\/markdown["']/);
+  assert.doesNotMatch(rendererSource, /rehype-katex|@\/lib\/markdown["']/);
   assert.doesNotMatch(viewerSource, /rehype-katex|@\/lib\/markdown["']/);
   assert.match(hookSource, /import\(["']\.\/MarkdownKatexRuntime["']\)/);
   assert.doesNotMatch(hookSource, /\bfrom\s*["']\.\/MarkdownKatexRuntime["']/);

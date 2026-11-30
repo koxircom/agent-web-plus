@@ -11,12 +11,12 @@ const jiti = createJiti(import.meta.url, {
 });
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-const { BUILTIN_SLASH_COMMANDS, ChatInput, ModelErrorBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, draftImagesToAttachedImages, filterModelOptions, getSlashDescription, getTooManyImagesNotice, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, offersBuiltinSlashCommandWhileStreaming, replaceLinksWithMarkdown, shouldCompressImageFile, slashMatchRank, submitsSlashCommandOnEnter } = await jiti.import("./ChatInput.tsx");
+const { BUILTIN_SLASH_COMMANDS, ChatInput, ModelErrorBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, draftImagesToAttachedImages, getSlashDescription, getTooManyImagesNotice, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, offersBuiltinSlashCommandWhileStreaming, replaceLinksWithMarkdown, shouldCompressImageFile, slashMatchRank, submitsSlashCommandOnEnter } = await jiti.import("./ChatInput.tsx");
 const { zhCNLocale } = await jiti.import("@/lib/i18n/messages/zh-CN.ts");
 const { zhTWLocale } = await jiti.import("@/lib/i18n/messages/zh-TW.ts");
 const { enLocale } = await jiti.import("@/lib/i18n/messages/en.ts");
 const { isBareMcpCommand } = await jiti.import("@/lib/mcp-command.ts");
-const { ModelSelector } = await jiti.import("./ModelSelector.tsx");
+const { ModelSelector, filterModelOptions } = await jiti.import("./ModelSelector.tsx");
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store.ts");
 const { routeDocumentPickerFiles, routeMediaPickerFiles } = await jiti.import("@/lib/composer-file-picker.ts");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
@@ -145,7 +145,9 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
       Date: { now: () => 1000 },
       COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: true,
-      isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
+      Date: { now: () => 1000 },
+    COMPOSITION_END_ENTER_GRACE_MS: 100,
+    isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
       historyMenuOpen: false, inputHistory: ["previous"], historyActiveIndex: 0,
       slashMenuOpen: false, slashQuery: null, displayedSlashCommands: [{}], slashActiveIndex: 0,
       atPluginEnabled: false, atMenuOpen: false, atQuery: null, atMatches: [{}], atActiveIndex: 0,
@@ -1768,4 +1770,50 @@ test("registers /durable and /swarm built-in slash commands with trilingual copy
   assert.equal(submitsSlashCommandOnEnter("/swarm", swarm, true), true);
   assert.equal(offersBuiltinSlashCommandWhileStreaming("/durable status"), true);
   assert.equal(offersBuiltinSlashCommandWhileStreaming("/swarm"), true);
+});
+
+test("lazy-loads heavy overlays and menus via next/dynamic without static imports", () => {
+  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  for (const mod of ["./ImagePreview", "./ComposerQueue", "./SavedPromptMenu", "./NativeComposerAddMenu", "./ModelSelector"]) {
+    assert.doesNotMatch(source, new RegExp(`^import\\s+\\{[^}]*\\}\\s+from\\s+["']${mod.replace(".", "\\.")}["']`, "m"));
+    assert.match(source, new RegExp(`dynamic\\(\\s*\\(\\)\\s*=>\\s*import\\(["']${mod.replace(".", "\\.")}["']\\)`));
+  }
+  assert.match(source, /recoverableSubmissions\.some\(needsPromptRecovery\)/);
+  assert.match(source, /pi:composer-preferences-change/);
+});
+
+test("handleKeyDown guards undo/redo against IME composition and delegates Ctrl+Z outside composition", () => {
+  let undoCalls = 0;
+  const run = (overrides) => chatInputCallback("handleKeyDown", {
+    Date: { now: () => 1000 },
+    COMPOSITION_END_ENTER_GRACE_MS: 100,
+    isComposingRef: { current: false },
+    lastCompositionEndAtRef: { current: 0 },
+    isMobile: false,
+    isStreaming: false,
+    awaitingContinuation: false,
+    slashMenuOpen: false,
+    slashQuery: null,
+    atPluginEnabled: false,
+    atPluginMenuOpen: false,
+    atMenuOpen: false,
+    atQuery: null,
+    historyMenuOpen: false,
+    inputHistory: [],
+    value: "abc",
+    handleUndoRedoShortcut: () => { undoCalls += 1; return true; },
+    ...overrides,
+  });
+
+  run({ isComposingRef: { current: true } })({
+    key: "z", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false,
+    nativeEvent: { isComposing: false, keyCode: 90 }, preventDefault() {},
+  });
+  assert.equal(undoCalls, 0, "IME composition must block undo shortcut");
+
+  run({})({
+    key: "z", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false,
+    nativeEvent: { isComposing: false, keyCode: 90 }, preventDefault() {},
+  });
+  assert.equal(undoCalls, 1, "Ctrl+Z outside composition triggers undo/redo handler");
 });

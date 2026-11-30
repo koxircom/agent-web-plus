@@ -140,6 +140,10 @@ function validateOwnershipGate() {
   if (!maintenanceNative.includes("__PI_AGENT_UPDATE_STATE__") || maintenanceNative.includes("\"0.99.1\"")) {
     throw new Error("原生设置版本卡片必须读取现有版本状态，不能使用独立的旧版默认值");
   }
+  const chatWindowSrc = fs.readFileSync(path.join(__dirname, "..", "components/ChatWindow.tsx"), "utf8");
+  if (!chatWindowSrc.includes("@/lib/swarm-list-lite") || !chatWindowSrc.includes("useChatViewEnhancements") || !chatWindowSrc.includes("NativeQuoteAnnotations")) {
+    throw new Error("ChatWindow 必须接入 swarm-list-lite、useChatViewEnhancements 与懒挂载 NativeQuoteAnnotations");
+  }
   const module01 = fs.readFileSync(path.join(MODULES_DIR, "01-bootstrap-and-core-state.js"), "utf8");
   const layout = fs.readFileSync(path.join(__dirname, "..", "app/layout.tsx"), "utf8");
   const nativeStyles = fs.readFileSync(path.join(__dirname, "..", "app/enhancements.css"), "utf8");
@@ -767,16 +771,12 @@ ${entries.join(",\n")}
 
 function transformCoreAfterStrip(rawCore) {
   const secondarySyncSteps = new Set([
-    "syncWorkspacePickerHover",
-    "syncAllUsageBadges",
     "syncModelScopeWarnings",
-    "syncLocalPathLauncher",
     "syncSessionBatchActions",
     "syncSessionSearchTagFilterBar",
     "highlightSearchResultsKeywords",
     "syncComposerMarkdownFormat",
     "syncImageDblClickPreview",
-    "checkAndAutoRecoverAccessDenied",
     "hideQuickActionAnalysisCards",
     "syncQuickActionButtons",
     "syncComposerImageZoom",
@@ -853,6 +853,7 @@ function transformCoreAfterStrip(rawCore) {
   function startCodeBlockScanGuard(...a) { return __piCallChunkHook("startCodeBlockScanGuard", ...a); }
   function stopCodeBlockScanGuard(...a) { return __piCallChunkHook("stopCodeBlockScanGuard", ...a); }
   function syncAllUsageBadges(...a) { return __piCallChunkHook("syncAllUsageBadges", ...a); }
+  function syncCompactionCards(...a) { return __piCallChunkHook("syncCompactionCards", ...a); }
   function syncSessionSearchTagFilterBar(...a) { return __piCallChunkHook("syncSessionSearchTagFilterBar", ...a); }
   function highlightSearchResultsKeywords(...a) { return __piCallChunkHook("highlightSearchResultsKeywords", ...a); }
   function scheduleSearchResultsHighlight(...a) { return __piCallChunkHook("scheduleSearchResultsHighlight", ...a); }
@@ -1062,16 +1063,12 @@ function buildChunkedRuntimeAssets(bundleBuffer, write = false) {
   function closeUsageDashboard() {}
   const __origRegister = () => {
     for (const [fn, scope] of [
-      [typeof syncWorkspacePickerHover === "function" ? syncWorkspacePickerHover : null, "full"],
-      [typeof syncAllUsageBadges === "function" ? syncAllUsageBadges : null, "chat-text"],
       [typeof syncModelScopeWarnings === "function" ? syncModelScopeWarnings : null, "full"],
-      [typeof syncLocalPathLauncher === "function" ? syncLocalPathLauncher : null, "full"],
       [typeof syncSessionBatchActions === "function" ? syncSessionBatchActions : null, "full"],
       [typeof syncSessionSearchTagFilterBar === "function" ? syncSessionSearchTagFilterBar : null, "full"],
       [typeof highlightSearchResultsKeywords === "function" ? highlightSearchResultsKeywords : null, "full"],
       [typeof syncComposerMarkdownFormat === "function" ? syncComposerMarkdownFormat : null, "full"],
       [typeof syncImageDblClickPreview === "function" ? syncImageDblClickPreview : null, "full"],
-      [typeof checkAndAutoRecoverAccessDenied === "function" ? checkAndAutoRecoverAccessDenied : null, "full"],
       [typeof hideQuickActionAnalysisCards === "function" ? hideQuickActionAnalysisCards : null, "full"],
       [typeof syncQuickActionButtons === "function" ? syncQuickActionButtons : null, "full"],
       [typeof syncComposerImageZoom === "function" ? syncComposerImageZoom : null, "full"],
@@ -1109,7 +1106,7 @@ function buildChunkedRuntimeAssets(bundleBuffer, write = false) {
     "scheduleAnnotationReposition", "openAnnotationEditor", "consumeAnnotationSnapshot", "closeComposerAddMenu",
     "positionComposerAddMenu", "restoreComposerModesBottomStatus", "removeComposerGoalBar", "syncComposerGoalBar",
     "syncComposerModesBottomStatus", "ensureComposerModesStatusObserver", "formatComposerModesStatusText",
-    "handleComposerGoalAction", "startCodeBlockScanGuard", "stopCodeBlockScanGuard", "syncAllUsageBadges",
+    "handleComposerGoalAction", "startCodeBlockScanGuard", "stopCodeBlockScanGuard", "syncAllUsageBadges", "syncCompactionCards",
     "computeSubagentSavings", "syncSessionSearchTagFilterBar", "highlightSearchResultsKeywords",
     "scheduleSearchResultsHighlight", "checkAndAutoRecoverAccessDenied", "handleObsidianFileFetch",
     "cleanupSessionUploadedFiles", "recordCapturedSubmissionAttachment", "clearQueueDetailCache",
@@ -1162,10 +1159,14 @@ function buildChunkedRuntimeAssets(bundleBuffer, write = false) {
   const coreFullRaw = `${modeIconCode}\n;\nwindow.__PI_ENH_CHUNK_MANIFEST__ = ${JSON.stringify(chunksManifest)};\n;\n${optionalLoader}\n;\n${reader}\n;\n${coreCode}`;
   const coreTransformed = esbuild.transformSync(coreFullRaw, {
     loader: "js", target: "es2020", minifyWhitespace: true, minifySyntax: true,
-    minifyIdentifiers: false, legalComments: "eof",
+    minifyIdentifiers: true, legalComments: "eof",
   });
   const coreBytes = Buffer.from(coreTransformed.code, "utf8");
-  validateSyntaxGate(coreTransformed.code, "enhancements-runtime.js");
+  validateSyntaxGate(coreFullRaw, "enhancements-runtime-unminified.js");
+  new vm.Script(coreTransformed.code, { filename: "enhancements-runtime.js" });
+  for (const pubTok of ["__PI_ENH_KERNEL_HEALTH__", "__PI_ENH_IS_PLUGIN_ENABLED__", "__PI_WEB_ENHANCEMENTS_LOADED__"]) {
+    if (!coreTransformed.code.includes(pubTok)) throw new Error(`Missing required public kernel token in bundle: ${pubTok}`);
+  }
   const coreHash = crypto.createHash("sha256").update(coreBytes).digest();
   const coreAssetPath = `/pi-web-assets/enhancements-${coreHash.toString("hex").slice(0, 16)}.js`;
   const coreTarget = path.join(__dirname, "..", "public", coreAssetPath.slice(1));

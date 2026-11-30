@@ -755,6 +755,23 @@ try {
   await swarmPanel.getByText("保留 1 个已完成节点").waitFor({ state: "visible", timeout: 10_000 });
   await swarmPanel.locator('[data-swarm-action="close"]').click();
   await swarmPanel.waitFor({ state: "hidden" });
+
+  // Cleanly stop Case 3 Swarm boards so their shared workers finish unregistering before Case 6 rollback tests
+  for (const boardId of [resumeBoardId, createdBoardId]) {
+    const stopRes = await page.request.post(`${base}/api/swarm/${encodeURIComponent(boardId)}`, {
+      data: { action: "stop", reason: "Case 3 cleanup before downstream cases" },
+    });
+    assert.ok(stopRes.status() < 500, `POST /api/swarm/${boardId} stop returned ${stopRes.status()}`);
+    for (let i = 0; i < 25; i += 1) {
+      const checkRes = await page.request.get(`${base}/api/swarm/${encodeURIComponent(boardId)}`).catch(() => null);
+      if (!checkRes?.ok()) break;
+      const checkJson = await checkRes.json().catch(() => null);
+      const sw = checkJson?.swarm;
+      const anyWorking = Array.isArray(sw?.workers) && sw.workers.some((w) => w.status === "working");
+      if (sw?.status !== "running" && !anyWorking) break;
+      await delay(200);
+    }
+  }
   assertCleanPage(pageErrors, http5xx, "Case 3");
   console.log("[Case 3] PASSED");
 

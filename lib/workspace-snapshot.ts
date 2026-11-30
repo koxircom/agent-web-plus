@@ -94,6 +94,16 @@ export interface WorkspaceSnapshotManifest {
   files: WorkspaceSnapshotManifestFile[];
 }
 
+export interface WorkspaceSnapshotFsDeps {
+  readFile?: typeof readFile;
+  writeFile?: typeof writeFile;
+  unlink?: typeof unlink;
+  rm?: typeof rm;
+  rename?: typeof rename;
+  chmod?: typeof chmod;
+  symlink?: typeof symlink;
+}
+
 export interface CaptureWorkspaceSnapshotOptions {
   cwd: string;
   sessionId: string;
@@ -111,6 +121,9 @@ export interface CaptureWorkspaceSnapshotOptions {
   agentDir?: string;
   signal?: AbortSignal;
   preserveRefs?: readonly string[];
+  requiredPaths?: ReadonlySet<string>;
+  failOnRequiredReadError?: boolean;
+  deps?: WorkspaceSnapshotFsDeps;
 }
 
 export type CaptureWorkspaceSnapshotSkipReason =
@@ -149,6 +162,7 @@ export interface RestoreWorkspaceSnapshotOptions {
   preRollbackLeafEntryId?: string | null;
   preRollbackUserEntryId?: string | null;
   env?: NodeJS.ProcessEnv;
+  deps?: WorkspaceSnapshotFsDeps;
 }
 
 export interface RestoreWorkspaceSnapshotResult {
@@ -170,15 +184,28 @@ export type WorkspaceSnapshotErrorCode =
   | "timeout"
   | "snapshot-error";
 
-export class WorkspaceSnapshotError extends Error {
-  readonly code: WorkspaceSnapshotErrorCode;
-  readonly statusCode: number;
+export type WorkspaceSnapshotErrorExtendedCode =
+  | WorkspaceSnapshotErrorCode
+  | "unbacked-affected-files";
 
-  constructor(code: WorkspaceSnapshotErrorCode, statusCode: number, message: string) {
+export class WorkspaceSnapshotError extends Error {
+  readonly code: WorkspaceSnapshotErrorCode | (string & {});
+  readonly statusCode: number;
+  readonly preRollbackRef?: string;
+
+  constructor(
+    code: WorkspaceSnapshotErrorExtendedCode,
+    statusCode: number,
+    message: string,
+    preRollbackRef?: string,
+  ) {
     super(message);
     this.name = "WorkspaceSnapshotError";
     this.code = code;
     this.statusCode = statusCode;
+    if (preRollbackRef) {
+      this.preRollbackRef = preRollbackRef;
+    }
   }
 }
 
@@ -520,6 +547,8 @@ async function scanWorkspace(
     deadline: number;
     signal?: AbortSignal;
     excludedRoots?: readonly string[];
+    requiredPaths?: ReadonlySet<string>;
+    failOnRequiredReadError?: boolean;
   },
 ): Promise<WorkspaceScanResult> {
   const files: ScannedWorkspaceFile[] = [];
@@ -544,10 +573,27 @@ async function scanWorkspace(
         continue;
       }
       const relPosix = relPrefix ? `${relPrefix}/${name}` : name;
-      const entryStat = await lstat(fullPath);
+      const isRequired = Boolean(options.requiredPaths?.has(relPosix));
+      let entryStat: Awaited<ReturnType<typeof lstat>>;
+      try {
+        entryStat = await lstat(fullPath);
+      } catch (error) {
+        if (options.failOnRequiredReadError && isRequired) {
+          throw new WorkspaceSnapshotError("unbacked-affected-files", 409, `受影响文件状态读取失败，已中止操作：${relPosix}`);
+        }
+        throw error;
+      }
 
       if (entryStat.isSymbolicLink()) {
-        const target = await readlink(fullPath);
+        let target: string;
+        try {
+          target = await readlink(fullPath);
+        } catch (error) {
+          if (options.failOnRequiredReadError && isRequired) {
+            throw new WorkspaceSnapshotError("unbacked-affected-files", 409, `受影响软链读取失败，已中止操作：${relPosix}`);
+          }
+          throw error;
+        }
         const safe = await isSymlinkTargetInsideRoot(realWorkspaceRoot, fullPath, target);
         if (!safe) {
           continue;
@@ -576,7 +622,7 @@ async function scanWorkspace(
         continue;
       }
 
-      if (entryStat.size > options.maxFileBytes) {
+      if (!isRequired && entryStat.size > options.maxFileBytes) {
         skippedOversizedFiles.push(relPosix);
         continue;
       }
@@ -759,6 +805,9 @@ async function captureWorkspaceSnapshotLocked(params: {
   deadline: number;
   signal?: AbortSignal;
   preserveRefs?: readonly string[];
+  requiredPaths?: ReadonlySet<string>;
+  failOnRequiredReadError?: boolean;
+  deps?: WorkspaceSnapshotFsDeps;
 }): Promise<
   | {
       captured: true;
@@ -781,6 +830,8 @@ async function captureWorkspaceSnapshotLocked(params: {
     deadline,
     signal,
     excludedRoots,
+    requiredPaths: params.requiredPaths,
+    failOnRequiredReadError: params.failOnRequiredReadError,
   });
   if (scan.tooLarge) {
     return { captured: false, reason: "workspace-too-large" };
@@ -851,7 +902,21 @@ async function captureWorkspaceSnapshotLocked(params: {
       continue;
     }
 
-    const content = await readFile(item.fullPath);
+    const fsReadFile = params.deps?.readFile ?? readFile;
+    let content: Buffer;
+    try {
+      content = await fsReadFile(item.fullPath);
+    } catch (error) {
+      if (params.failOnRequiredReadError && params.requiredPaths?.has(item.path)) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new WorkspaceSnapshotError(
+          "unbacked-affected-files",
+          409,
+          `受影响文件读取失败，已中止操作（${item.path}：${reason}）`,
+        );
+      }
+      throw error;
+    }
     const sha256 = createHash("sha256").update(content).digest("hex");
     if (!knownBlobs.has(sha256)) {
       const blobPath = path.join(blobsDir, sha256);
@@ -999,6 +1064,9 @@ export async function captureWorkspaceSnapshot(
         deadline,
         signal: options.signal,
         preserveRefs: options.preserveRefs,
+        requiredPaths: options.requiredPaths,
+        failOnRequiredReadError: options.failOnRequiredReadError,
+        deps: options.deps,
       });
       if (!result.captured) {
         return { captured: false, skipped: true, reason: result.reason };
@@ -1012,6 +1080,9 @@ export async function captureWorkspaceSnapshot(
       };
     });
   } catch (error) {
+    if (options.failOnRequiredReadError && error instanceof WorkspaceSnapshotError && error.code === "unbacked-affected-files") {
+      throw error;
+    }
     if (error instanceof SnapshotAbortedError || options.signal?.aborted) {
       return { captured: false, skipped: true, reason: "aborted" };
     }
@@ -1108,6 +1179,130 @@ async function ensureSafeParentDirs(realWorkspaceRoot: string, targetFilePath: s
   }
 }
 
+function collectAncestorPrefixes(relPosixPath: string, out: Set<string>): void {
+  const parts = relPosixPath.split("/");
+  for (let i = 1; i < parts.length; i += 1) {
+    out.add(parts.slice(0, i).join("/"));
+  }
+}
+
+function hasAnyPrefixInMap(relPosixPath: string, targetMap: ReadonlyMap<string, WorkspaceSnapshotManifestFile>): boolean {
+  const parts = relPosixPath.split("/");
+  for (let i = 1; i < parts.length; i += 1) {
+    if (targetMap.has(parts.slice(0, i).join("/"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function restoreManifestToWorkspaceLocked(params: {
+  realWorkspaceRoot: string;
+  blobsDir: string;
+  manifest: WorkspaceSnapshotManifest;
+  targetMap: ReadonlyMap<string, WorkspaceSnapshotManifestFile>;
+  preservedSkippedPaths: ReadonlySet<string>;
+  excludedRoots: readonly string[];
+  maxFiles: number;
+  deadline: number;
+  deps?: WorkspaceSnapshotFsDeps;
+}): Promise<{ restoredFilesCount: number; removedFilesCount: number }> {
+  const {
+    realWorkspaceRoot,
+    blobsDir,
+    manifest,
+    targetMap,
+    preservedSkippedPaths,
+    excludedRoots,
+    maxFiles,
+    deadline,
+    deps,
+  } = params;
+  const fsReadFile = deps?.readFile ?? readFile;
+  const fsWriteFile = deps?.writeFile ?? writeFile;
+  const fsUnlink = deps?.unlink ?? unlink;
+  const fsRm = deps?.rm ?? rm;
+  const fsRename = deps?.rename ?? rename;
+  const fsChmod = deps?.chmod ?? chmod;
+  const fsSymlink = deps?.symlink ?? symlink;
+
+  const currentScan = await scanWorkspace(realWorkspaceRoot, {
+    maxFiles: Math.max(maxFiles, 100_000),
+    maxFileBytes: Number.MAX_SAFE_INTEGER,
+    maxTotalBytes: Number.MAX_SAFE_INTEGER,
+    deadline,
+    excludedRoots,
+  });
+
+  let removedFilesCount = 0;
+  for (const currentItem of currentScan.files) {
+    assertBudget(deadline);
+    if (targetMap.has(currentItem.path) || preservedSkippedPaths.has(currentItem.path)) {
+      continue;
+    }
+    const safeFull = resolveSafeWorkspacePath(realWorkspaceRoot, currentItem.path);
+    try {
+      const st = await lstat(safeFull);
+      if (st.isDirectory() && !st.isSymbolicLink()) continue;
+      await fsUnlink(safeFull);
+      removedFilesCount += 1;
+      await pruneEmptyParentDirs(realWorkspaceRoot, safeFull);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
+
+  let restoredFilesCount = 0;
+  for (const entry of manifest.files) {
+    assertBudget(deadline);
+    const safeFull = resolveSafeWorkspacePath(realWorkspaceRoot, entry.path);
+    await ensureSafeParentDirs(realWorkspaceRoot, safeFull);
+
+    try {
+      const existingStat = await lstat(safeFull);
+      if (existingStat.isDirectory() && !existingStat.isSymbolicLink()) {
+        await fsRm(safeFull, { recursive: true, force: true });
+      } else if (existingStat.isSymbolicLink() || entry.kind === "symlink") {
+        await fsUnlink(safeFull);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw error;
+      }
+    }
+
+    if (entry.kind === "symlink") {
+      const linkTarget = entry.linkTarget ?? "";
+      const safeLink = await isSymlinkTargetInsideRoot(realWorkspaceRoot, safeFull, linkTarget);
+      if (!safeLink) {
+        continue;
+      }
+      await fsSymlink(linkTarget, safeFull);
+      restoredFilesCount += 1;
+      continue;
+    }
+
+    const blobContent = await fsReadFile(path.join(blobsDir, entry.sha256!));
+    const tmpTarget = path.join(
+      path.dirname(safeFull),
+      `.awp-restore-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    );
+    try {
+      await fsWriteFile(tmpTarget, blobContent);
+      await fsChmod(tmpTarget, entry.mode & 0o777);
+      await fsRename(tmpTarget, safeFull);
+    } catch (error) {
+      await fsUnlink(tmpTarget).catch(() => {});
+      throw error;
+    }
+    restoredFilesCount += 1;
+  }
+
+  return { restoredFilesCount, removedFilesCount };
+}
+
 export async function restoreWorkspaceSnapshot(
   cwd: string,
   sessionId: string,
@@ -1184,6 +1379,37 @@ export async function restoreWorkspaceSnapshot(
         }
       }
 
+      const targetMap = new Map<string, WorkspaceSnapshotManifestFile>();
+      const targetAncestorPrefixes = new Set<string>();
+      for (const entry of manifest.files) {
+        targetMap.set(entry.path, entry);
+        collectAncestorPrefixes(entry.path, targetAncestorPrefixes);
+      }
+      const preservedSkippedPaths = new Set<string>(manifest.skippedPaths ?? []);
+
+      // Pre-scan current workspace BEFORE preBackup to determine exact affectedPaths
+      const excludedRoots = buildExcludedAgentSubdirs(agentDir);
+      const currentScanPre = await scanWorkspace(realWorkspaceRoot, {
+        maxFiles: Math.max(maxFiles, 100_000),
+        maxFileBytes: Number.MAX_SAFE_INTEGER,
+        maxTotalBytes: Number.MAX_SAFE_INTEGER,
+        deadline,
+        excludedRoots,
+      });
+
+      const affectedPaths = new Set<string>();
+      const affectedDiskKinds = new Map<string, "file" | "symlink">();
+      for (const currentItem of currentScanPre.files) {
+        const willBeOverwrittenOrTyped = targetMap.has(currentItem.path);
+        const willBeDeleted = !willBeOverwrittenOrTyped && !preservedSkippedPaths.has(currentItem.path);
+        const willBeUnlinkedAsParent = targetAncestorPrefixes.has(currentItem.path);
+        const willBeRemovedWithDir = hasAnyPrefixInMap(currentItem.path, targetMap);
+        if (willBeOverwrittenOrTyped || willBeDeleted || willBeUnlinkedAsParent || willBeRemovedWithDir) {
+          affectedPaths.add(currentItem.path);
+          affectedDiskKinds.set(currentItem.path, currentItem.kind);
+        }
+      }
+
       const preBackup = await captureWorkspaceSnapshotLocked({
         realWorkspaceRoot,
         agentDir,
@@ -1199,103 +1425,109 @@ export async function restoreWorkspaceSnapshot(
         maxCheckpoints,
         deadline,
         preserveRefs: [validation.ref],
+        requiredPaths: affectedPaths,
+        failOnRequiredReadError: true,
+        deps: options.deps,
       });
       if (!preBackup.captured) {
         throw new WorkspaceSnapshotError("workspace-too-large", 409, "工作区文件数或总大小超过安全限制，已中止回滚");
       }
 
-      const targetMap = new Map<string, WorkspaceSnapshotManifestFile>();
-      for (const entry of manifest.files) {
-        targetMap.set(entry.path, entry);
+      // Strictly verify EVERY affected path present on disk is backed up in preBackup manifest & blobsDir
+      const preManifestMap = new Map<string, WorkspaceSnapshotManifestFile>();
+      for (const entry of preBackup.manifest.files) {
+        preManifestMap.set(entry.path, entry);
       }
-      const preservedSkippedPaths = new Set<string>(manifest.skippedPaths ?? []);
-
-      // Scan current non-ignored files to remove files added after the target snapshot
-      const excludedRoots = buildExcludedAgentSubdirs(agentDir);
-      const currentScan = await scanWorkspace(realWorkspaceRoot, {
-        maxFiles: Math.max(maxFiles, 100_000),
-        maxFileBytes: Number.MAX_SAFE_INTEGER,
-        maxTotalBytes: Number.MAX_SAFE_INTEGER,
-        deadline,
-        excludedRoots,
-      });
-
-      let removedFilesCount = 0;
-      for (const currentItem of currentScan.files) {
-        assertBudget(deadline);
-        if (targetMap.has(currentItem.path) || preservedSkippedPaths.has(currentItem.path)) {
+      const unbackedPaths: string[] = [];
+      for (const [reqPath, expectedKind] of affectedDiskKinds.entries()) {
+        const backed = preManifestMap.get(reqPath);
+        if (!backed || backed.kind !== expectedKind) {
+          unbackedPaths.push(reqPath);
           continue;
         }
-        const safeFull = resolveSafeWorkspacePath(realWorkspaceRoot, currentItem.path);
-        try {
-          const st = await lstat(safeFull);
-          if (st.isDirectory() && !st.isSymbolicLink()) continue;
-          await unlink(safeFull);
-          removedFilesCount += 1;
-          await pruneEmptyParentDirs(realWorkspaceRoot, safeFull);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-            throw error;
-          }
-        }
-      }
-
-      // Restore target manifest files and symlinks
-      let restoredFilesCount = 0;
-      for (const entry of manifest.files) {
-        assertBudget(deadline);
-        const safeFull = resolveSafeWorkspacePath(realWorkspaceRoot, entry.path);
-        await ensureSafeParentDirs(realWorkspaceRoot, safeFull);
-
-        try {
-          const existingStat = await lstat(safeFull);
-          if (existingStat.isDirectory() && !existingStat.isSymbolicLink()) {
-            await rm(safeFull, { recursive: true, force: true });
-          } else if (existingStat.isSymbolicLink() || entry.kind === "symlink") {
-            await unlink(safeFull);
-          }
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-            throw error;
-          }
-        }
-
-        if (entry.kind === "symlink") {
-          const linkTarget = entry.linkTarget ?? "";
-          const safeLink = await isSymlinkTargetInsideRoot(realWorkspaceRoot, safeFull, linkTarget);
-          if (!safeLink) {
+        if (expectedKind === "file") {
+          if (!backed.sha256 || !SHA256_HEX_RE.test(backed.sha256)) {
+            unbackedPaths.push(reqPath);
             continue;
           }
-          await symlink(linkTarget, safeFull);
-          restoredFilesCount += 1;
-          continue;
+          const blobPath = path.join(blobsDir, backed.sha256);
+          try {
+            const st = await lstat(blobPath);
+            if (!st.isFile()) {
+              unbackedPaths.push(reqPath);
+            }
+          } catch {
+            unbackedPaths.push(reqPath);
+          }
         }
-
-        const blobContent = await readFile(path.join(blobsDir, entry.sha256!));
-        const tmpTarget = path.join(
-          path.dirname(safeFull),
-          `.awp-restore-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      }
+      if (unbackedPaths.length > 0) {
+        throw new WorkspaceSnapshotError(
+          "unbacked-affected-files",
+          409,
+          `存在未完整备份的受影响文件（${unbackedPaths.slice(0, 5).join("、")}），已中止回滚且未修改工作区`,
         );
-        try {
-          await writeFile(tmpTarget, blobContent);
-          await chmod(tmpTarget, entry.mode & 0o777);
-          await rename(tmpTarget, safeFull);
-        } catch (error) {
-          await unlink(tmpTarget).catch(() => {});
-          throw error;
-        }
-        restoredFilesCount += 1;
       }
 
-      return {
-        ok: true,
-        restoredRef: validation.ref,
-        preRollbackRef: preBackup.checkpoint.ref,
-        restoredFilesCount,
-        removedFilesCount,
-        ...(preBackup.checkpoint.leafEntryId ? { preRollbackLeafEntryId: preBackup.checkpoint.leafEntryId } : {}),
-        ...(preBackup.checkpoint.userEntryId ? { preRollbackUserEntryId: preBackup.checkpoint.userEntryId } : {}),
-      };
+      try {
+        const { restoredFilesCount, removedFilesCount } = await restoreManifestToWorkspaceLocked({
+          realWorkspaceRoot,
+          blobsDir,
+          manifest,
+          targetMap,
+          preservedSkippedPaths,
+          excludedRoots,
+          maxFiles,
+          deadline,
+          deps: options.deps,
+        });
+
+        return {
+          ok: true,
+          restoredRef: validation.ref,
+          preRollbackRef: preBackup.checkpoint.ref,
+          restoredFilesCount,
+          removedFilesCount,
+          ...(preBackup.checkpoint.leafEntryId ? { preRollbackLeafEntryId: preBackup.checkpoint.leafEntryId } : {}),
+          ...(preBackup.checkpoint.userEntryId ? { preRollbackUserEntryId: preBackup.checkpoint.userEntryId } : {}),
+        };
+      } catch (mutationError) {
+        let compensated = false;
+        let compErrorMsg = "";
+        try {
+          const compTargetMap = new Map<string, WorkspaceSnapshotManifestFile>();
+          for (const entry of preBackup.manifest.files) {
+            compTargetMap.set(entry.path, entry);
+          }
+          const compPreserved = new Set<string>(preBackup.manifest.skippedPaths ?? []);
+          await restoreManifestToWorkspaceLocked({
+            realWorkspaceRoot,
+            blobsDir,
+            manifest: preBackup.manifest,
+            targetMap: compTargetMap,
+            preservedSkippedPaths: compPreserved,
+            excludedRoots,
+            maxFiles,
+            deadline: Date.now() + Math.max(timeoutMs, 5_000),
+          });
+          compensated = true;
+        } catch (compError) {
+          compErrorMsg = compError instanceof Error ? compError.message : String(compError);
+        }
+
+        const preRef = preBackup.checkpoint.ref;
+        const isTimeout = mutationError instanceof SnapshotTimeoutError;
+        const causeMsg = mutationError instanceof Error ? mutationError.message : String(mutationError);
+        const message = compensated
+          ? `快照回滚中途失败（${causeMsg}），已自动尝试从回滚前备份恢复；保留备份引用：${preRef}`
+          : `快照回滚中途失败（${causeMsg}），自动补偿恢复失败（${compErrorMsg || "未知错误"}）；请使用备份引用恢复：${preRef}`;
+        throw new WorkspaceSnapshotError(
+          isTimeout ? "timeout" : "snapshot-error",
+          isTimeout ? 504 : 500,
+          message,
+          preRef,
+        );
+      }
     });
   } catch (error) {
     if (error instanceof WorkspaceSnapshotError) throw error;

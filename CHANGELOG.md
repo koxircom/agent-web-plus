@@ -3,6 +3,26 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.13.1] - 2026-11-30
+
+### Fixed & Hardened
+- **T1 Non-Git Rollback Data Integrity (`lib/workspace-snapshot.ts`)**: Built pre-rollback `affectedPaths`, bypassed 10 MiB skip cap for required affected paths, verified every affected path's blob before mutation, and compensated with `preRollbackRef` on mid-restore errors.
+- **T2 Uncertain Sidecar Delivery Dedup (`bin/awp-durable-worker.mjs`, `lib/durable-worker-client.ts`, `lib/durable-run-journal.ts`, `lib/durable-command.ts`, `lib/rpc-manager.ts`)**: Added `GET /submissions/status`, strict `deliveryState` classification (`not_sent` / `rejected` / `unknown`), persistent `submissionOwnership`, and fail-safe reconciliation blocking duplicate local Pi execution on uncertain delivery.
+- **T3 Cross-Process Worker Lock Takeover (`bin/awp-durable-worker.mjs`)**: Added atomic directory reclaim mutex, monotonic fencing `epoch`, `assertOwnership()`, and exact owner matching on `release()`.
+- **T4 Strict Read-Only Tool Policy (`lib/tool-safety-policy-core.mjs`, `bin/awp-durable-worker.mjs`, `app/api/tools/safety-policy/route.ts`)**: Default-blocked unknown/MCP tools and file-writing shell flags in `read_only`, enforced fail-closed mtime-reloaded policy across both Pi RPC and Durable Sidecar `ToolTask.beforeTool`, and clarified Codex native sandbox scope.
+- **T5 & V1 Swarm Artifact Verification & Offline Resume (`lib/swarm-orchestrator.ts`, `lib/swarm-board-store.ts`, `components/SwarmPanel.tsx`)**: Recorded git `artifact` (`baseSha`/`headSha`/`changedFiles`), ran verifiers in isolated temp integration worktrees containing upstream artifacts, separated `unverified` from objective `passed`, invalidated stale SHAs, and recovered offline-settled Durable requests without duplicate submission.
+- **V2 Workspace Concurrency Guard (`lib/workspace-activity.ts`, `lib/session-tree-rewind.ts`, `lib/rpc-manager.ts`)**: Serialized/blocked rollback while another Pi session, Swarm shared worker, or Durable task is writing in the same canonical workspace without blocking independent workspaces.
+- **T6 CI & Release Gate Hardening (`.github/workflows/ci.yml`, `scripts/qa/run.py`, `scripts/generate-quality-report.mjs`, `scripts/publish-release.py`)**: Added executable CI workflows with independent Chromium installs, environment-aware QA fingerprints + `--no-resume`, external `QUALITY-REPORT.json`, and strict release-gate verification on `publish-release.py`.
+
+## [1.13.0] - 2026-11-30
+
+### Changed & Migrated
+- **Deep initial-bundle splitting & dynamic i18n (`lib/i18n/registry.ts`, `components/MarkdownRenderer.tsx`, `components/CodeBlock.tsx`, `lib/swarm-list-lite.ts`)**: Lazy-loaded `en`/`zh-TW` dictionaries, `MarkdownRenderer` (`react-markdown` + remark/rehype plugins), and detached `MermaidBlock`/`swarm-panel-state` from initial chunks.
+- **Migrated legacy hot-path enhancement modules `04`–`07` into React (`components/NativeQuoteAnnotations.tsx`, `lib/native-sidebar-watermarks.ts`, `lib/native-composer-enhancements.ts`, `hooks/useChatViewEnhancements.ts`)**: Eliminated dual composer DOM patches, streaming `chat-text` DOM scans, and the 800ms idle `mainSyncIntervalId` polling timer, shrinking `enhancements/modules/*.js` by `10,521` lines (`33,125 -> 22,604`).
+
+### Added
+- **Main-thread Long-Task/FPS benchmark & enhancements line-freeze gate (`scripts/bench-v113-perf.mjs`, `scripts/check-enhancements-freeze.cjs`, `enhancements/modules/freeze-budget.json`)**: Wired into `npm run bench:v113`, `npm run check:enhancements-freeze`, `prepack`, and `npm run test:e2e:v113`.
+
 ## [1.12.0] - 2026-11-30
 
 ### Added

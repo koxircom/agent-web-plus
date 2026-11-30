@@ -38,6 +38,11 @@ import {
   computeSwarmStats,
   createDefaultSwarmDraft,
   deriveWorkerGateDisplayState,
+  deriveWorkerVerificationState,
+  detectSwarmUiLocale,
+  verificationStateTone,
+  workerOutcomeLabel,
+  workerVerificationLabel,
   formatSwarmRelativeTime,
   formatSwarmValidationError,
   gateStatusTone,
@@ -939,6 +944,7 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
     planFeedback = null,
     resuming = false,
   } = props;
+  const uiLocale = detectSwarmUiLocale(t);
   const selectedChain = chainTemplates.find((c) => c.id === createDraft.chain || c.name === createDraft.chain) ?? null;
 
   const sortedWorkers = useMemo(
@@ -1499,6 +1505,20 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                         working: stats.working,
                         passed: stats.outcomePassed,
                       })}
+                      {stats.outcomeUnverified > 0
+                        ? (uiLocale === "en"
+                            ? ` · ${stats.outcomeUnverified} unverified`
+                            : uiLocale === "zh-TW"
+                              ? ` · ${stats.outcomeUnverified} 項待驗證`
+                              : ` · ${stats.outcomeUnverified} 项待验证`)
+                        : ""}
+                      {stats.verificationStale > 0
+                        ? (uiLocale === "en"
+                            ? ` · ${stats.verificationStale} stale`
+                            : uiLocale === "zh-TW"
+                              ? ` · ${stats.verificationStale} 項驗證已過期`
+                              : ` · ${stats.verificationStale} 项验证已过期`)
+                        : ""}
                     </span>
                   </>
                 )}
@@ -1806,7 +1826,12 @@ function WorkerCard({
   onDecisionInputChange?: (text: string) => void;
   onResolveDecision?: (answer: string) => void;
 }) {
+  const uiLocale = detectSwarmUiLocale(t);
   const gateState = deriveWorkerGateDisplayState(worker);
+  const verificationState = deriveWorkerVerificationState(worker);
+  const showVerificationBadge = Boolean(
+    worker.verificationState || worker.status === "done" || worker.outcome !== "pending",
+  );
   const showGate = Boolean(worker.gateCommand || worker.gateResult || worker.gateRepairs > 0);
   const effectiveIso = worker.effectiveIsolation ?? worker.isolation;
   const cardStateClass =
@@ -1842,8 +1867,16 @@ function WorkerCard({
           title={t("swarm.fleet.objectiveResult")}
           data-swarm-worker-outcome={worker.outcome}
         >
-          {t(`swarm.outcome.${worker.outcome}`)}
+          {workerOutcomeLabel(worker.outcome, uiLocale, t)}
         </span>
+        {showVerificationBadge && (
+          <span
+            className={`swarm-badge is-${verificationStateTone(verificationState)}`}
+            data-swarm-worker-verification={verificationState}
+          >
+            {workerVerificationLabel(verificationState, uiLocale)}
+          </span>
+        )}
         {(worker.executionBackend ?? boardExecutionBackend) === "durable" && (
           <span className="swarm-badge is-accent" data-swarm-worker-backend="durable">
             {t("swarm.backend.durable")}
@@ -1851,8 +1884,8 @@ function WorkerCard({
         )}
       </div>
 
-      {/* DAG needs + Worktree branch + Dynamic spawn + Durable conversation */}
-      {(worker.needs.length > 0 || worker.worktreeBranch || worker.spawnedByWorkerId || typeof worker.durableConversationId === "number") && (
+      {/* DAG needs + Worktree branch + Artifact SHA + Dynamic spawn + Durable conversation */}
+      {(worker.needs.length > 0 || worker.worktreeBranch || worker.artifact || worker.spawnedByWorkerId || typeof worker.durableConversationId === "number") && (
         <div className="swarm-worker-meta">
           {worker.needs.map((need) => (
             <span key={need} className="swarm-need-tag">
@@ -1873,6 +1906,19 @@ function WorkerCard({
             <span className="swarm-mono-chip" title={`${t("swarm.fleet.branch")}: ${worker.worktreeBranch}`}>
               <BranchIcon />
               <span>{worker.worktreeBranch}</span>
+            </span>
+          )}
+          {worker.artifact && (
+            <span
+              className="swarm-mono-chip"
+              data-swarm-worker-artifact={worker.artifact.headSha}
+              title={worker.artifact.headSha}
+            >
+              {uiLocale === "en"
+                ? `Artifact ${worker.artifact.headSha.slice(0, 7)} · ${worker.artifact.changedFiles.length} file(s)`
+                : uiLocale === "zh-TW"
+                  ? `產物 ${worker.artifact.headSha.slice(0, 7)} · ${worker.artifact.changedFiles.length} 個變更檔`
+                  : `产物 ${worker.artifact.headSha.slice(0, 7)} · ${worker.artifact.changedFiles.length} 个变更文件`}
             </span>
           )}
         </div>

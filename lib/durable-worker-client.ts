@@ -184,6 +184,8 @@ export interface DurableWorkerTaskNode {
   kind: string;
   conversationId: number;
   sessionId: string | null;
+  cwd?: string;
+  readOnly?: boolean;
   owner?: number | null;
   background?: boolean;
   abortRequested: boolean;
@@ -359,7 +361,26 @@ export interface SubmitDurableTaskInput {
   seedEntries?: DurableSeedEntry[];
   seedWatermarkId?: string;
   deferMs?: number;
+  readOnly?: boolean;
   backendOverride?: DurableClientBackendKind;
+}
+
+export type DurableDeliveryState = "accepted" | "not_sent" | "rejected" | "unknown";
+
+export interface DurableSubmissionStatusResponse {
+  ok: boolean;
+  found: boolean;
+  requestId: string;
+  sessionId: string | null;
+  conversationId: number | null;
+  submissionId: number | null;
+  taskId: number | null;
+  status: string | null;
+  active: boolean;
+  latestEntryId: number;
+  settled: boolean;
+  assistantText?: string;
+  reason?: string;
 }
 
 export type SubmitDurableTaskResult =
@@ -367,6 +388,8 @@ export type SubmitDurableTaskResult =
       ok: true;
       fallback: false;
       backend: "pi-durable-worker";
+      deliveryState: "accepted";
+      fallbackAllowed: false;
       deduplicated: boolean;
       requestId: string;
       sessionId: string;
@@ -381,6 +404,19 @@ export type SubmitDurableTaskResult =
       ok: false;
       fallback: true;
       backend: "journal-rpc";
+      deliveryState: "not_sent";
+      fallbackAllowed: true;
+      reason: string;
+      worker: PublicDurableWorkerStatus;
+    }
+  | {
+      ok: false;
+      fallback: false;
+      backend: "pi-durable-worker";
+      deliveryState: "rejected" | "unknown";
+      fallbackAllowed: false;
+      statusCode?: number;
+      requestId?: string;
       reason: string;
       worker: PublicDurableWorkerStatus;
     };
@@ -736,6 +772,24 @@ function resolveConnectionTarget(
   return null;
 }
 
+interface WorkerRequestError extends Error {
+  code?: string;
+  socketWritten?: boolean;
+  timedOut?: boolean;
+  invalidJson?: boolean;
+}
+
+const PRE_CONNECT_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOENT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EACCES",
+  "ENOTSOCK",
+]);
+
 function requestWorkerJson<T>(
   target: ResolvedConnectionTarget,
   method: "GET" | "POST",
@@ -759,27 +813,76 @@ function requestWorkerJson<T>(
         ? { socketPath: target.socketPath, path: reqPath, method, headers }
         : { host: target.host || "127.0.0.1", port: target.port, path: reqPath, method, headers };
 
+    let settled = false;
+    let socketConnected = false;
+    let writeInvoked = false;
+    let timedOut = false;
+    let sockRef: { bytesWritten?: number; connecting?: boolean; once: (ev: string, fn: () => void) => void } | null = null;
+    let initialBytes = 0;
+
+    const hasWrittenToSocket = (): boolean =>
+      socketConnected
+      && (serialized === undefined
+        ? writeInvoked
+        : writeInvoked && (sockRef ? (sockRef.bytesWritten ?? 0) > initialBytes : true));
+
+    const fail = (err: unknown, opts: { invalidJson?: boolean; forceWritten?: boolean } = {}) => {
+      if (settled) return;
+      settled = true;
+      const wrapped: WorkerRequestError = err instanceof Error ? err : new Error(String(err));
+      wrapped.socketWritten = opts.forceWritten ?? hasWrittenToSocket();
+      if (timedOut) wrapped.timedOut = true;
+      if (opts.invalidJson) wrapped.invalidJson = true;
+      rejectReq(wrapped);
+    };
+
     const req = http.request(reqOptions, (res) => {
+      let ended = false;
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("error", (err) => {
+        fail(err, { forceWritten: true });
+      });
+      res.on("close", () => {
+        if (!ended) {
+          fail(new Error("Durable worker IPC response closed before end"), { forceWritten: true });
+        }
+      });
       res.on("end", () => {
+        ended = true;
+        if (settled) return;
         const raw = Buffer.concat(chunks).toString("utf8");
         try {
           const parsed = raw ? (JSON.parse(raw) as T) : ({} as T);
+          settled = true;
           resolveReq({ statusCode: res.statusCode ?? 0, data: parsed });
         } catch (parseErr) {
-          rejectReq(parseErr);
+          fail(parseErr, { invalidJson: true, forceWritten: true });
         }
       });
     });
 
+    req.on("socket", (sock) => {
+      sockRef = sock;
+      initialBytes = sock.bytesWritten ?? 0;
+      if (!sock.connecting) {
+        socketConnected = true;
+      } else {
+        sock.once("connect", () => {
+          socketConnected = true;
+        });
+      }
+    });
+
     req.setTimeout(timeoutMs, () => {
+      timedOut = true;
       req.destroy(new Error("Durable worker IPC request timed out"));
     });
-    req.on("error", rejectReq);
+    req.on("error", (err) => fail(err));
     if (serialized !== undefined) {
       req.write(serialized);
     }
+    writeInvoked = true;
     req.end();
   });
 }
@@ -902,6 +1005,7 @@ export interface DurableWorkerClient {
   ensureRunning(): Promise<PublicDurableWorkerStatus>;
   ensureWorker(): Promise<PublicDurableWorkerStatus>;
   submit(input: SubmitDurableTaskInput): Promise<SubmitDurableTaskResult>;
+  getSubmissionStatus(requestId: string, sessionId?: string): Promise<DurableSubmissionStatusResponse>;
   getTaskGraph(sessionId?: string): Promise<DurableWorkerTaskGraph>;
   getConversationState(
     sessionId: string,
@@ -1158,6 +1262,8 @@ export function createDurableWorkerClient(
         ok: false,
         fallback: true,
         backend: "journal-rpc",
+        deliveryState: "not_sent",
+        fallbackAllowed: true,
         reason: input.backendOverride === "journal-rpc"
           ? "调用方显式指定 journal-rpc 后端"
           : "PI_WEB_DURABLE_BACKEND 已设置为 journal-rpc",
@@ -1171,6 +1277,8 @@ export function createDurableWorkerClient(
         ok: false,
         fallback: true,
         backend: "journal-rpc",
+        deliveryState: "not_sent",
+        fallbackAllowed: true,
         reason: status.reason ?? "Sidecar 不可用，已回退至 journal-rpc",
         worker: status,
       };
@@ -1182,6 +1290,8 @@ export function createDurableWorkerClient(
         ok: false,
         fallback: true,
         backend: "journal-rpc",
+        deliveryState: "not_sent",
+        fallbackAllowed: true,
         reason: "Sidecar 运行态描述文件不可用，已回退至 journal-rpc",
         worker: makeFallbackStatus("Sidecar 运行态描述文件不可用"),
       };
@@ -1216,6 +1326,7 @@ export function createDurableWorkerClient(
             : {}),
           ...(input.seedWatermarkId ? { seedWatermarkId: input.seedWatermarkId } : {}),
           ...(typeof input.deferMs === "number" && input.deferMs > 0 ? { deferMs: input.deferMs } : {}),
+          ...(input.readOnly === true ? { readOnly: true } : {}),
         },
         requestTimeoutMs,
       );
@@ -1226,6 +1337,8 @@ export function createDurableWorkerClient(
           ok: true,
           fallback: false,
           backend: "pi-durable-worker",
+          deliveryState: "accepted",
+          fallbackAllowed: false,
           deduplicated: Boolean(res.data.deduplicated),
           requestId: String(res.data.requestId ?? input.requestId ?? ""),
           sessionId: String(res.data.sessionId ?? input.sessionId),
@@ -1241,22 +1354,120 @@ export function createDurableWorkerClient(
       }
 
       const errReason = sanitizeClientReason(res.data?.error ?? `HTTP ${res.statusCode}`);
+      if (res.statusCode >= 400 && res.statusCode < 500) {
+        return {
+          ok: false,
+          fallback: false,
+          backend: "pi-durable-worker",
+          deliveryState: "rejected",
+          fallbackAllowed: false,
+          statusCode: res.statusCode,
+          ...(input.requestId ? { requestId: input.requestId } : {}),
+          reason: `Sidecar 拒绝了任务提交（${errReason}）`,
+          worker: status,
+        };
+      }
+
       return {
         ok: false,
-        fallback: true,
-        backend: "journal-rpc",
-        reason: `Sidecar 提交失败（${errReason}），已回退至 journal-rpc`,
-        worker: makeFallbackStatus(errReason),
+        fallback: false,
+        backend: "pi-durable-worker",
+        deliveryState: "unknown",
+        fallbackAllowed: false,
+        statusCode: res.statusCode,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+        reason: `Sidecar 交付结果未知（${errReason}）`,
+        worker: status,
       };
     } catch (error) {
+      const reqErr = error as WorkerRequestError;
       const errReason = sanitizeClientReason(error);
+      const errCode = typeof reqErr?.code === "string" ? reqErr.code : "";
+      const isPreConnectNotSent =
+        reqErr?.socketWritten === false
+        && !reqErr?.timedOut
+        && !reqErr?.invalidJson
+        && PRE_CONNECT_ERROR_CODES.has(errCode);
+
+      if (isPreConnectNotSent) {
+        return {
+          ok: false,
+          fallback: true,
+          backend: "journal-rpc",
+          deliveryState: "not_sent",
+          fallbackAllowed: true,
+          reason: `Sidecar 连接未建立（${errReason}），已回退至 journal-rpc`,
+          worker: makeFallbackStatus(errReason),
+        };
+      }
+
       return {
         ok: false,
-        fallback: true,
-        backend: "journal-rpc",
-        reason: `Sidecar 通信异常（${errReason}），已回退至 journal-rpc`,
-        worker: makeFallbackStatus(errReason),
+        fallback: false,
+        backend: "pi-durable-worker",
+        deliveryState: "unknown",
+        fallbackAllowed: false,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+        reason: `Sidecar 交付状态未知（${errReason}）`,
+        worker: status,
       };
+    }
+  }
+
+  async function getSubmissionStatus(
+    requestId: string,
+    sessionId?: string,
+  ): Promise<DurableSubmissionStatusResponse> {
+    const trimmedReqId = requestId.trim();
+    const empty = (reason?: string): DurableSubmissionStatusResponse => ({
+      ok: false,
+      found: false,
+      requestId: trimmedReqId,
+      sessionId: sessionId ?? null,
+      conversationId: null,
+      submissionId: null,
+      taskId: null,
+      status: null,
+      active: false,
+      latestEntryId: 0,
+      settled: false,
+      ...(reason ? { reason } : {}),
+    });
+    if (!trimmedReqId) return empty("requestId 不能为空");
+    if (!isEnabled()) return empty("Sidecar 后端已禁用");
+    const target = resolveConnectionTarget(paths.runtimeFile, env);
+    if (!target) return empty("Sidecar 运行态描述文件不可用");
+    const params = new URLSearchParams({ requestId: trimmedReqId });
+    if (sessionId?.trim()) params.set("sessionId", sessionId.trim());
+    try {
+      const res = await requestWorkerJson<Partial<DurableSubmissionStatusResponse> & { error?: string }>(
+        target,
+        "GET",
+        `/submissions/status?${params.toString()}`,
+        undefined,
+        requestTimeoutMs,
+      );
+      if (res.statusCode === 200 && res.data?.ok) {
+        return {
+          ok: true,
+          found: Boolean(res.data.found),
+          requestId: String(res.data.requestId ?? trimmedReqId),
+          sessionId: typeof res.data.sessionId === "string" ? res.data.sessionId : (sessionId ?? null),
+          conversationId: typeof res.data.conversationId === "number" ? res.data.conversationId : null,
+          submissionId: typeof res.data.submissionId === "number" ? res.data.submissionId : null,
+          taskId: typeof res.data.taskId === "number" ? res.data.taskId : null,
+          status: typeof res.data.status === "string" ? res.data.status : null,
+          active: Boolean(res.data.active),
+          latestEntryId: typeof res.data.latestEntryId === "number" ? res.data.latestEntryId : 0,
+          settled: Boolean(res.data.settled),
+          ...(typeof res.data.assistantText === "string" && res.data.assistantText
+            ? { assistantText: res.data.assistantText }
+            : {}),
+        };
+      }
+      return empty(sanitizeClientReason(res.data?.error ?? `HTTP ${res.statusCode}`));
+    } catch (error) {
+      return empty(sanitizeClientReason(error));
     }
   }
 
@@ -1542,6 +1753,7 @@ export function createDurableWorkerClient(
     ensureRunning,
     ensureWorker: ensureRunning,
     submit,
+    getSubmissionStatus,
     getTaskGraph,
     getConversationState,
     subscribeConversationStream,

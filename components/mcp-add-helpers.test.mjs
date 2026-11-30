@@ -30,7 +30,8 @@ const {
 } = await jiti.import("./mcp-add-helpers.ts");
 const { MCP_IMPORT_NOTE_CODES, parseMcpImport, fillMcpImportFields } = await jiti.import("@/lib/mcp-import.ts");
 const { translateMessage } = await jiti.import("@/lib/i18n/format.ts");
-const { getLocalePlugin, getSupportedLocales } = await jiti.import("@/lib/i18n/registry.ts");
+const { getLocalePlugin, getSupportedLocales, loadLocalePlugin } = await jiti.import("@/lib/i18n/registry.ts");
+await Promise.all(getSupportedLocales().map((id) => loadLocalePlugin(id)));
 const helperSource = await readFile(new URL("./mcp-add-helpers.ts", import.meta.url), "utf8");
 const paneSource = await readFile(new URL("./McpAddServer.tsx", import.meta.url), "utf8");
 

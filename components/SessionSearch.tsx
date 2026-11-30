@@ -188,7 +188,7 @@ function SearchResultRow({ item, query, selected, collapsed, opening, displayedM
     }}>
     <button type="button" {...getEnhancementSearchResultDataProps(item)} data-pi-native-search-result="true"
       onClick={onSelect} disabled={opening} aria-current={selected ? "true" : undefined}
-      className={`block w-full cursor-pointer px-3 py-2 text-left hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-bg-selected" : ""}`}>
+      className={`${item.isArchived ? "pi-enh-search-archived-item " : ""}block w-full cursor-pointer px-3 py-2 text-left hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-bg-selected" : ""}`}>
       <span className="flex min-w-0 items-baseline gap-2">
         <span data-pi-native-search-title="true" className="min-w-0 truncate text-xs font-medium text-text">{renderSearchMatches(title, titleMatches, 0, focused)}{item.isArchived && <span className="pi-enh-search-archived-badge">已归档</span>}</span>
         {displayedModified && <span className="shrink-0 whitespace-nowrap text-[10px] text-text-dim">{formatRelativeTime(displayedModified, locale)}</span>}

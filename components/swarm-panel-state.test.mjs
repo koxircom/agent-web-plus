@@ -710,3 +710,66 @@ test("supports planning/interrupted statuses, applyPlannedDagToDraft, autoPlan p
   assert.equal(normalizedDurable?.workers[0]?.durableSessionId, "swarm:sw-dur-ui:impl");
   assert.equal(normalizedDurable?.workers[0]?.spawnedByWorkerId, "planner");
 });
+
+test("T5 state: normalizes artifact, verificationState, unverified outcome, stale detection, and stats", () => {
+  const board = state.normalizeSwarmBoard({
+    swarm: {
+      id: "sw-t5-ui",
+      title: "T5 校验",
+      goal: "验证产物与门禁状态",
+      status: "running",
+      workers: [
+        {
+          id: "w-unverified",
+          name: "w-unverified",
+          role: "实现",
+          task: "写代码",
+          status: "done",
+          outcome: "unverified",
+          verificationState: "unverified",
+          verificationEvidence: "none",
+          artifact: {
+            headSha: "abcdef1234567",
+            changedFiles: ["a.ts", "b.ts"],
+            commitCount: 1,
+            capturedAt: "2026-11-30T00:00:00.000Z",
+          },
+          gateRepairs: 0,
+        },
+        {
+          id: "w-stale",
+          name: "w-stale",
+          role: "自测",
+          task: "跑门禁",
+          status: "done",
+          outcome: "passed",
+          verificationState: "verified",
+          verifiedArtifactShas: { "w-stale": "1111111" },
+          artifact: {
+            headSha: "2222222",
+            changedFiles: ["c.ts"],
+            commitCount: 2,
+            capturedAt: "2026-11-30T00:00:00.000Z",
+          },
+          gateRepairs: 0,
+        },
+      ],
+      messages: [],
+    },
+    diffs: [],
+  });
+
+  const w1 = board.workers[0];
+  const w2 = board.workers[1];
+  assert.equal(w1.outcome, "unverified");
+  assert.equal(state.deriveWorkerVerificationState(w1), "unverified");
+  assert.equal(state.workerVerificationLabel("unverified", "zh-CN"), "未配置门禁（待验证）");
+  assert.equal(state.workerVerificationLabel("verified", "zh-CN"), "已客观验证");
+  assert.equal(state.workerVerificationLabel("stale", "zh-CN"), "验证已过期");
+  assert.equal(state.deriveWorkerVerificationState(w2), "stale");
+
+  const stats = state.computeSwarmStats(board);
+  assert.equal(stats.outcomeUnverified, 1);
+  assert.equal(stats.verificationStale, 1);
+  assert.equal(stats.outcomePassed, 0);
+});

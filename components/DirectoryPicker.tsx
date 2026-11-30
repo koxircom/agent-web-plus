@@ -193,12 +193,31 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
     if (candidate) void navigateTo(candidate);
   };
 
-  const closeCreateDialog = () => {
+  const closeCreateDialog = useCallback(() => {
     if (creating) return;
     setCreateOpen(false);
     setDirectoryName("");
     setCreateError(null);
-  };
+  }, [creating]);
+
+  useEffect(() => {
+    const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
+      if (createOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCreateDialog();
+        return;
+      }
+      if (!busy) {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    return () => document.removeEventListener("keydown", onDocumentKeyDown, true);
+  }, [createOpen, busy, closeCreateDialog, onCancel]);
 
   // Open the new directory rather than selecting it, so "Select this folder" stays the
   // picker's only commit point and nested folders can be created the same way.

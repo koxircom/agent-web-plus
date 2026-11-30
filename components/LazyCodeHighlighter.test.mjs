@@ -13,20 +13,26 @@ const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { default: PrismAsyncLight } = await jiti.import("react-syntax-highlighter/dist/esm/prism-async-light");
 const { LazyCodeHighlighter } = await jiti.import("./LazyCodeHighlighter.tsx");
-const { CodeBody, NativeCodePre } = await jiti.import("./MermaidBlock.tsx");
+const { CodeBody, NativeCodePre } = await jiti.import("./CodeBlock.tsx");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 
-test("MermaidBlock and MarkdownBody keep PrismAsyncLight and SvgCodeBlock behind dynamic lazy imports", async () => {
-  const [mermaidSrc, markdownSrc] = await Promise.all([
+test("CodeBlock, MermaidBlock and MarkdownBody keep PrismAsyncLight, MermaidBlock, SvgCodeBlock and MarkdownRenderer behind dynamic lazy imports", async () => {
+  const [codeBlockSrc, mermaidSrc, markdownSrc] = await Promise.all([
+    readFile(new URL("./CodeBlock.tsx", import.meta.url), "utf8"),
     readFile(new URL("./MermaidBlock.tsx", import.meta.url), "utf8"),
     readFile(new URL("./MarkdownBody.tsx", import.meta.url), "utf8"),
   ]);
 
+  assert.doesNotMatch(codeBlockSrc, /from\s+["']react-syntax-highlighter/);
   assert.doesNotMatch(mermaidSrc, /from\s+["']react-syntax-highlighter/);
-  assert.match(mermaidSrc, /lazy\(\(\)\s*=>\s*import\(["']\.\/LazyCodeHighlighter["']\)\)/);
+  assert.match(codeBlockSrc, /lazy\(\(\)\s*=>\s*import\(["']\.\/LazyCodeHighlighter["']\)\)/);
+  assert.doesNotMatch(markdownSrc, /from\s+["']\.\/MermaidBlock["']/);
   assert.doesNotMatch(markdownSrc, /from\s+["']\.\/SvgCodeBlock["']/);
+  assert.doesNotMatch(markdownSrc, /from\s+["']react-markdown["']/);
+  assert.match(markdownSrc, /from\s+["']\.\/CodeBlock["']/);
   assert.match(markdownSrc, /lazy\(\(\)\s*=>\s*[\s\S]*import\(["']\.\/SvgCodeBlock["']\)/);
   assert.match(markdownSrc, /lazy\(\(\)\s*=>\s*[\s\S]*import\(["']\.\/MermaidBlock["']\)/);
+  assert.match(markdownSrc, /lazy\(\(\)\s*=>\s*[\s\S]*import\(["']\.\/MarkdownRenderer["']\)/);
 });
 
 test("LazyCodeHighlighter renders highlighted code with line numbers, themes, and scan guard", async () => {

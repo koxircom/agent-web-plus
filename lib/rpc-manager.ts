@@ -6,7 +6,7 @@ import { createTaskTiming, type TaskTiming } from "./task-timing";
 import { createLearningRecallExtension, reviewCompletedLearning } from "./learning-runtime";
 import { captureSessionCheckpointBestEffort } from "./git-checkpoint";
 import { getDurableRunJournal, type DurableRunMode } from "./durable-run-journal";
-import { createJournalCommandAdapter, enrichDurableDispatchWithSidecar, executeDurableSlashCommand, isDurableCommandText } from "./durable-command";
+import { createJournalCommandAdapter, enrichDurableDispatchWithSidecar, executeDurableSlashCommand, isDurableCommandText, submitSidecarTaskGuarded, type GuardedSidecarSubmitOutcome } from "./durable-command";
 import { collectUnseededEntries, DurableEventBridge, readLatestDurableSync, type DurableBridgeSessionManagerLike } from "./durable-event-bridge";
 import { getDurableWorkerClient, type DurableConversationStateResponse } from "./durable-worker-client";
 import { executeSwarmSlashCommand, isSwarmCommandText } from "./swarm-command";
@@ -88,6 +88,7 @@ import type { McpHost } from "./mcp-host";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";
 import { createToolSafetyPolicyExtension } from "./tool-safety-policy";
+import { registerWorkspaceWriter, unregisterWorkspaceWriter } from "./workspace-activity";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
 import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
 import {
@@ -378,8 +379,10 @@ export class AgentSessionWrapper {
   private activePiRunSettled = false;
   private activePiRunStopReason: string | null = null;
   private pendingDurableMode: DurableRunMode = "standard";
+  private activeWorkspaceWriterId: string | null = null;
   private durableBridge: DurableEventBridge | null = null;
   private durableRunActive = false;
+  private readonly activeSidecarRequestIds = new Set<string>();
   private readonly pendingPiRunSettlements = new Map<string, { startedAt: number; state: PiSettledRunState; stopReason?: string }>();
   private promptAdmissionTail: Promise<void> = Promise.resolve();
   private promptAdmissionOwners = 0;
@@ -600,6 +603,16 @@ export class AgentSessionWrapper {
           const wasRunning = this.durableRunActive;
           this.durableRunActive = active;
           this.resetIdleTimer();
+          if (wasRunning && !active) {
+            for (const reqId of this.activeSidecarRequestIds) {
+              try {
+                getDurableRunJournal().updateSubmissionOwnership(reqId, { state: "completed" });
+              } catch {
+                // Best-effort ownership settlement.
+              }
+            }
+            this.activeSidecarRequestIds.clear();
+          }
           if (wasRunning && !active && !this.suppressCompletionNotifications) {
             try {
               this.onAgentRunComplete?.(this.sessionId);
@@ -755,8 +768,13 @@ export class AgentSessionWrapper {
     prompt?: string;
     images?: Array<{ type: "image"; data: string; mimeType: string }>;
     requestId?: string;
+    sidecarRequestId?: string;
     skipUserAppend?: boolean;
   }): Promise<void> {
+    const trackedReqId = params.sidecarRequestId ?? params.requestId;
+    if (trackedReqId) {
+      this.activeSidecarRequestIds.add(trackedReqId);
+    }
     const bridge = this.ensureDurableBridge(params.conversationId);
     if (typeof params.baselineEntryId === "number" && params.baselineEntryId > 0) {
       bridge.advanceMirroredBaseline(params.baselineEntryId, params.conversationId);
@@ -786,6 +804,56 @@ export class AgentSessionWrapper {
         this.durableRunActive = false;
       }
     }
+  }
+
+  private async dispatchGuardedActiveSidecarTurn(params: {
+    promptText: string;
+    images?: Array<{ type: "image"; data: string; mimeType: string }>;
+    requestId?: string;
+    whenBusy: "steer" | "followUp";
+  }): Promise<GuardedSidecarSubmitOutcome> {
+    const durableCtx = this.getDurableDispatchContext();
+    const outcome = await submitSidecarTaskGuarded({
+      sessionId: this.sessionId,
+      prompt: params.promptText,
+      sidecar: getDurableWorkerClient(),
+      ownershipStore: getDurableRunJournal(),
+      requestedRequestId: params.requestId,
+      fingerprintScope: params.whenBusy,
+      cwd: durableCtx.cwd,
+      whenBusy: params.whenBusy,
+      model: durableCtx.model,
+      thinkingLevel: durableCtx.thinkingLevel,
+      instructions: durableCtx.instructions,
+      seedEntries: durableCtx.seedEntries,
+      seedWatermarkId: durableCtx.seedWatermarkId,
+    });
+    if (outcome.kind === "accepted") {
+      await this.attachDurableSidecarRun({
+        conversationId: outcome.conversationId,
+        baselineEntryId: outcome.baselineEntryId,
+        prompt: params.promptText,
+        images: params.images,
+        requestId: params.requestId,
+        sidecarRequestId: outcome.requestId,
+      });
+    } else if (outcome.kind === "pending_confirmation" || outcome.kind === "rejected") {
+      const message =
+        outcome.kind === "pending_confirmation"
+          ? `正在确认任务状态（请求 ${outcome.requestId}），已暂停本地回退以防止重复执行`
+          : `Sidecar 拒绝了任务提交（${outcome.reason}），已阻止回退至本地执行。`;
+      if (params.requestId) {
+        this.failPromptDelivery(params.requestId, new Error(message));
+      }
+      this.emit({
+        type: "extension_ui_request",
+        id: randomUUID(),
+        method: "notify",
+        notifyType: "warning",
+        message,
+      } as ExtensionUiRequest as AgentEvent);
+    }
+    return outcome;
   }
 
   async reconcileDurableStateOnStartup(
@@ -1279,6 +1347,7 @@ export class AgentSessionWrapper {
         }
       }
       if (event.type === "agent_start") {
+        this.setWorkspaceWriting(true);
         this.lastActivityAt = Date.now();
         if (!this.agentRunNeedsCompletion || !this.activePiRunId) {
           this.agentRunNeedsCompletion = true;
@@ -1311,6 +1380,7 @@ export class AgentSessionWrapper {
         } catch { /* Durable run journal bookkeeping must never disrupt agent_start. */ }
       }
       if (event.type === "agent_end") {
+        this.setWorkspaceWriting(false);
         const agentEndNow = Date.now();
         this.lastActivityAt = agentEndNow;
         const messages = Array.isArray(event.messages) ? event.messages : this.inner.agent.state?.messages || [];
@@ -1397,6 +1467,32 @@ export class AgentSessionWrapper {
     } catch (error) {
       console.warn("[pi-web] transcript notices failed:", error instanceof Error ? error.message : error);
       return event;
+    }
+  }
+
+  private setWorkspaceWriting(active: boolean): void {
+    if (!this.cwd) return;
+    if (active) {
+      if (this.activeWorkspaceWriterId) return;
+      try {
+        const reg = registerWorkspaceWriter({
+          writerId: `session:${this.sessionId}`,
+          cwd: this.cwd,
+          kind: "session",
+          sessionId: this.sessionId,
+          label: `会话 ${this.sessionId.slice(0, 8)}`,
+        });
+        this.activeWorkspaceWriterId = reg.writerId;
+      } catch {
+        this.activeWorkspaceWriterId = null;
+      }
+      return;
+    }
+    if (this.activeWorkspaceWriterId) {
+      try {
+        unregisterWorkspaceWriter(this.activeWorkspaceWriterId, this.cwd);
+      } catch {}
+      this.activeWorkspaceWriterId = null;
     }
   }
 
@@ -2203,6 +2299,7 @@ export class AgentSessionWrapper {
                     instructions: durableCtx.instructions,
                     seedEntries: durableCtx.seedEntries,
                     seedWatermarkId: durableCtx.seedWatermarkId,
+                    ownershipStore: getDurableRunJournal(),
                   },
                 )
               : baseDispatch;
@@ -2220,6 +2317,23 @@ export class AgentSessionWrapper {
                   method: "notify",
                   notifyType: durableDispatch.ok ? "info" : "warning",
                   message: durableDispatch.text,
+                } as ExtensionUiRequest as AgentEvent);
+                this.emit({ type: "prompt_done" });
+                return { handled: true, durable: durableDispatch };
+              }
+              if (durableDispatch.action === "pending_confirmation") {
+                const requestId = typeof command.requestId === "string" && command.requestId.trim()
+                  ? command.requestId.trim()
+                  : undefined;
+                if (requestId) {
+                  this.failPromptDelivery(requestId, new Error(durableDispatch.notice));
+                }
+                this.emit({
+                  type: "extension_ui_request",
+                  id: randomUUID(),
+                  method: "notify",
+                  notifyType: "warning",
+                  message: durableDispatch.notice,
                 } as ExtensionUiRequest as AgentEvent);
                 this.emit({ type: "prompt_done" });
                 return { handled: true, durable: durableDispatch };
@@ -2243,6 +2357,7 @@ export class AgentSessionWrapper {
                   prompt: durableDispatch.promptMessage,
                   images: promptImages,
                   requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+                  sidecarRequestId: durableDispatch.sidecarSubmission?.requestId,
                 });
                 return { handled: true, durable: durableDispatch };
               }
@@ -2379,34 +2494,37 @@ export class AgentSessionWrapper {
             }
           }
           if (this.durableRunActive && streamingBehavior) {
-            const durableCtx = this.getDurableDispatchContext();
-            const submitted = await getDurableWorkerClient().submit({
-              sessionId: this.sessionId,
-              prompt: promptText,
-              cwd: durableCtx.cwd,
-              requestId: typeof command.requestId === "string" ? command.requestId : undefined,
+            const reqId = typeof command.requestId === "string" ? command.requestId : undefined;
+            const outcome = await this.dispatchGuardedActiveSidecarTurn({
+              promptText,
+              images: promptImages,
+              requestId: reqId,
               whenBusy: streamingBehavior,
-              model: durableCtx.model,
-              thinkingLevel: durableCtx.thinkingLevel,
-              instructions: durableCtx.instructions,
-              seedEntries: durableCtx.seedEntries,
-              seedWatermarkId: durableCtx.seedWatermarkId,
             });
-            if (submitted.ok) {
-              await this.attachDurableSidecarRun({
-                conversationId: submitted.conversationId,
-                baselineEntryId: submitted.baselineEntryId,
-                prompt: promptText,
-                images: promptImages,
-                requestId: typeof command.requestId === "string" ? command.requestId : undefined,
-              });
+            if (outcome.kind === "accepted") {
               return {
                 handled: true,
                 durable: {
                   handled: true,
                   effectiveBackend: "pi-durable-worker",
                   fallbackUsed: false,
-                  sidecarSubmission: submitted,
+                  deliveryState: "accepted",
+                  sidecarSubmission: outcome,
+                },
+              };
+            }
+            if (outcome.kind === "pending_confirmation" || outcome.kind === "rejected") {
+              this.emit({ type: "prompt_done" });
+              return {
+                handled: true,
+                durable: {
+                  handled: true,
+                  action: outcome.kind === "pending_confirmation" ? "pending_confirmation" : "respond",
+                  effectiveBackend: "pi-durable-worker",
+                  fallbackUsed: false,
+                  deliveryState: outcome.kind === "pending_confirmation" ? "unknown" : "rejected",
+                  requestId: outcome.requestId,
+                  reason: outcome.reason,
                 },
               };
             }
@@ -3038,27 +3156,13 @@ export class AgentSessionWrapper {
         try { cancelUsageLimitRecovery(this.sessionId, "user_message"); } catch { /* ignore */ }
         const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         if (this.durableRunActive) {
-          const durableCtx = this.getDurableDispatchContext();
-          const submitted = await getDurableWorkerClient().submit({
-            sessionId: this.sessionId,
-            prompt: String(command.message ?? ""),
-            cwd: durableCtx.cwd,
+          const outcome = await this.dispatchGuardedActiveSidecarTurn({
+            promptText: String(command.message ?? ""),
+            images: steerImages,
             requestId: typeof command.requestId === "string" ? command.requestId : undefined,
             whenBusy: "steer",
-            model: durableCtx.model,
-            thinkingLevel: durableCtx.thinkingLevel,
-            instructions: durableCtx.instructions,
-            seedEntries: durableCtx.seedEntries,
-            seedWatermarkId: durableCtx.seedWatermarkId,
           });
-          if (submitted.ok) {
-            await this.attachDurableSidecarRun({
-              conversationId: submitted.conversationId,
-              baselineEntryId: submitted.baselineEntryId,
-              prompt: String(command.message ?? ""),
-              images: steerImages,
-              requestId: typeof command.requestId === "string" ? command.requestId : undefined,
-            });
+          if (outcome.kind !== "not_sent") {
             return null;
           }
         }
@@ -3070,27 +3174,13 @@ export class AgentSessionWrapper {
         try { cancelUsageLimitRecovery(this.sessionId, "user_message"); } catch { /* ignore */ }
         const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         if (this.durableRunActive) {
-          const durableCtx = this.getDurableDispatchContext();
-          const submitted = await getDurableWorkerClient().submit({
-            sessionId: this.sessionId,
-            prompt: String(command.message ?? ""),
-            cwd: durableCtx.cwd,
+          const outcome = await this.dispatchGuardedActiveSidecarTurn({
+            promptText: String(command.message ?? ""),
+            images: followImages,
             requestId: typeof command.requestId === "string" ? command.requestId : undefined,
             whenBusy: "followUp",
-            model: durableCtx.model,
-            thinkingLevel: durableCtx.thinkingLevel,
-            instructions: durableCtx.instructions,
-            seedEntries: durableCtx.seedEntries,
-            seedWatermarkId: durableCtx.seedWatermarkId,
           });
-          if (submitted.ok) {
-            await this.attachDurableSidecarRun({
-              conversationId: submitted.conversationId,
-              baselineEntryId: submitted.baselineEntryId,
-              prompt: String(command.message ?? ""),
-              images: followImages,
-              requestId: typeof command.requestId === "string" ? command.requestId : undefined,
-            });
+          if (outcome.kind !== "not_sent") {
             return null;
           }
         }
@@ -3310,6 +3400,7 @@ export class AgentSessionWrapper {
     this.pendingUiResponses.clear();
     this.pendingUiRequests.clear();
     this.activeToolEvents.clear();
+    this.setWorkspaceWriting(false);
     this.pendingNativePrompts.clear();
     this.clearExtensionWidgets(false);
 

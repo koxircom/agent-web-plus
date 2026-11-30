@@ -3,7 +3,6 @@
 import { NativeCodeScanPre } from "./NativeCodeScanPre";
 
 import { memo, useState, useRef, useEffect, useMemo, useId, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { ImagePreview } from "./ImagePreview";
 import { NativeHistoryImageContext, type AddHistoryImage } from "./NativeHistoryImageContext";
@@ -12,7 +11,7 @@ import { AttachmentVideoThumbnail } from "./AttachmentVideoThumbnail";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { copyText } from "@/lib/clipboard";
 import { parsePeerMailDisplay, formatPeerMailTime, getReadablePeerMailText, PEER_MAIL_NOTICE } from "@/lib/pi-mail-display";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { isEnhancementPluginEnabled, PROCESS_COLLAPSE_CHANGE_EVENT } from "@/lib/enhancement-chat-bridge";
 import { subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled, completedModelSpeed, modelSpeedColor } from "@/lib/native-model-speed";
 import { useI18n } from "@/hooks/useI18n";
 import { isVideoPath } from "@/lib/file-types";
@@ -112,6 +111,54 @@ function estimateUpdatedTokens(previous: TokenEstimateCacheEntry | undefined, te
     suffixStart--;
   }
   return baseTokens + estimateTokens(text.slice(suffixStart));
+}
+
+export function stripMarkdownForThinkingPreview(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s?/, "")
+    .replace(/^(?:[-*+]|\d+\.)\s+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/(\*|_)(.*?)\1/g, "$2")
+    .replace(/~~(.*?)~~/g, "$1")
+    .trim();
+}
+
+const TOOL_COLLAPSE_PLUGIN_ID = "task-tool-auto-collapse";
+const TOOL_COLLAPSE_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
+const TOOL_COLLAPSE_LEGACY_STORAGE_KEY = `pi-enh-plugin-${TOOL_COLLAPSE_PLUGIN_ID}`;
+
+function isToolAutoCollapseEnabled(): boolean {
+  return isEnhancementPluginEnabled(TOOL_COLLAPSE_PLUGIN_ID);
+}
+
+function getToolAutoCollapseServerSnapshot(): boolean {
+  return true;
+}
+
+function subscribeToolAutoCollapsePreferences(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (
+      event.key === null
+      || event.key === TOOL_COLLAPSE_SETTINGS_STORAGE_KEY
+      || event.key === TOOL_COLLAPSE_LEGACY_STORAGE_KEY
+    ) {
+      onChange();
+    }
+  };
+  window.addEventListener(PROCESS_COLLAPSE_CHANGE_EVENT, onChange);
+  window.addEventListener("pi-enh-settings-changed", onChange);
+  window.addEventListener("pi-enh-state-change", onChange);
+  window.addEventListener("storage", handleStorage);
+  return () => {
+    window.removeEventListener(PROCESS_COLLAPSE_CHANGE_EVENT, onChange);
+    window.removeEventListener("pi-enh-settings-changed", onChange);
+    window.removeEventListener("pi-enh-state-change", onChange);
+    window.removeEventListener("storage", handleStorage);
+  };
 }
 
 const MAX_THINKING_CACHE_ENTRIES = 100;
@@ -1368,7 +1415,13 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sess
   useEffect(() => {
     const onChange = () => setExpanded(isThinkingExpandedByDefault());
     window.addEventListener(THINKING_EXPANDED_EVENT, onChange);
-    return () => window.removeEventListener(THINKING_EXPANDED_EVENT, onChange);
+    window.addEventListener("pi-enh-settings-changed", onChange);
+    window.addEventListener("pi-enh-state-change", onChange);
+    return () => {
+      window.removeEventListener(THINKING_EXPANDED_EVENT, onChange);
+      window.removeEventListener("pi-enh-settings-changed", onChange);
+      window.removeEventListener("pi-enh-state-change", onChange);
+    };
   }, []);
 
   // Load deferred history content whenever the block is expanded.
@@ -1444,7 +1497,7 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sess
         <ThinkingIcon active={expanded} />
         {!expanded && (
           <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {preview ? <ReactMarkdown allowedElements={[]} unwrapDisallowed skipHtml>{preview}</ReactMarkdown> : "..."}
+            {preview ? (stripMarkdownForThinkingPreview(preview) || "...") : "..."}
           </span>
         )}
       </button>
@@ -1476,7 +1529,23 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
 
 const ToolCallBlock = memo(function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, sessionId, settled = false }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; onOpenSession?: (sessionId: string) => void; sessionId?: string; settled?: boolean }) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
+  const toolAutoCollapseEnabled = useSyncExternalStore(
+    subscribeToolAutoCollapsePreferences,
+    isToolAutoCollapseEnabled,
+    getToolAutoCollapseServerSnapshot,
+  );
+  const [userPinnedTool, setUserPinnedTool] = useState(false);
+  const [expanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId) || !isToolAutoCollapseEnabled());
+  const previousToolAutoCollapseRef = useRef(toolAutoCollapseEnabled);
+  useEffect(() => {
+    if (previousToolAutoCollapseRef.current === toolAutoCollapseEnabled) return;
+    previousToolAutoCollapseRef.current = toolAutoCollapseEnabled;
+    if (!toolAutoCollapseEnabled && !userPinnedTool) {
+      setExpanded(true);
+    } else if (toolAutoCollapseEnabled && !isToolCallExpanded(block.toolCallId)) {
+      setExpanded(false);
+    }
+  }, [toolAutoCollapseEnabled, userPinnedTool, block.toolCallId]);
   const ref = initialResult?.deferredResult;
   const identity = ref ? JSON.stringify([sessionId, ref.entryId, ref.revision, block.toolCallId]) : null;
   const [loaded, setLoaded] = useState<{ identity: string; result: ToolResultMessage } | null>(null);
@@ -1495,6 +1564,7 @@ const ToolCallBlock = memo(function ToolCallBlock({ block, result: initialResult
   }, [expanded, identity, loaded?.identity, sessionId, ref, block.toolCallId]);
   const toggleExpanded = () => {
     const next = !expanded;
+    setUserPinnedTool(true);
     setToolCallExpanded(block.toolCallId, next);
     setExpanded(next);
   };
@@ -2375,9 +2445,13 @@ function subscribeCompactionPreferences(onChange: () => void): () => void {
   };
 
   window.addEventListener(COMPACTION_PREFERENCES_CHANGE_EVENT, onChange);
+  window.addEventListener("pi-enh-settings-changed", onChange);
+  window.addEventListener("pi-enh-state-change", onChange);
   window.addEventListener("storage", handleStorage);
   return () => {
     window.removeEventListener(COMPACTION_PREFERENCES_CHANGE_EVENT, onChange);
+    window.removeEventListener("pi-enh-settings-changed", onChange);
+    window.removeEventListener("pi-enh-state-change", onChange);
     window.removeEventListener("storage", handleStorage);
   };
 }

@@ -498,6 +498,53 @@ function checkReleaseOwnership(sources) {
       "builder 必须按确定模块顺序合并并覆盖 primary/mirror 输出，且保留字节一致与 public 核心 bundle 唯一性验证；不能改为追加写入。",
       [SOURCE_FILES.builder],
     ),
+    createCheck(
+      "no-legacy-code-scan-observer",
+      "06 退役 codeBlockScanObserver（由 NativeCodeScanPre 原生持有）",
+      !module06.includes("codeBlockScanObserver"),
+      "06 已彻底移除 codeBlockScanObserver，代码块防翻译/拼写保护由 React 原生持有。",
+      "06 不得重新引入 codeBlockScanObserver MutationObserver。",
+      [SOURCE_FILES.module06],
+    ),
+    createCheck(
+      "no-idle-800ms-interval",
+      "06 退役 800ms 空闲轮询定时器 mainSyncIntervalId",
+      !/mainSyncIntervalId\s*=\s*addManagedInterval/.test(module06),
+      "06 已将 mainSyncIntervalId 替换为纯事件驱动监听，无空闲周期唤醒。",
+      "06 不得重新引入 mainSyncIntervalId = addManagedInterval(...) 周期轮询。",
+      [SOURCE_FILES.module06],
+    ),
+    createCheck(
+      "no-chat-text-sync-steps",
+      "06 ALL_SYNC_STEPS 无 chat-text 遗留 DOM 全树扫描",
+      !/scope:\s*["']chat-text["']/.test(
+        (() => {
+          const sIdx = module06.indexOf("const ALL_SYNC_STEPS");
+          if (sIdx < 0) return "";
+          const eIdx = module06.indexOf("];", sIdx);
+          return eIdx >= 0 ? module06.slice(sIdx, eIdx + 2) : "";
+        })()
+      ),
+      "06 ALL_SYNC_STEPS 中 scope: \"chat-text\" 步骤已清空，流式输出期间零 DOM 扫描。",
+      "06 ALL_SYNC_STEPS 不得恢复任何 scope: \"chat-text\" 遗留 DOM 扫描步骤。",
+      [SOURCE_FILES.module06],
+    ),
+    createCheck(
+      "no-static-react-markdown-in-message-view",
+      "MessageView 移除静态 react-markdown 首屏依赖",
+      !/import\s+ReactMarkdown\s+from\s+["']react-markdown["']/.test(messageView),
+      "MessageView 已移除静态 react-markdown 导入，首屏 JS chunk 不再静态打入 react-markdown。",
+      "MessageView 不得重新引入静态 import ReactMarkdown from \"react-markdown\"。",
+      [SOURCE_FILES.messageView],
+    ),
+    createCheck(
+      "no-swarm-panel-state-in-chat-window",
+      "ChatWindow 使用 swarm-list-lite 替代 swarm-panel-state",
+      !chatWindow.includes("./swarm-panel-state"),
+      "ChatWindow 已切换为轻量 swarm-list-lite，swarm-panel-state 不再进入首屏 chunk。",
+      "ChatWindow 不得从 ./swarm-panel-state 导入，应保持使用 @/lib/swarm-list-lite。",
+      [SOURCE_FILES.chatWindow],
+    ),
   ];
 
   return {

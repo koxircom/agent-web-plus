@@ -51,6 +51,70 @@ def authentication():
     return {'account': login, 'repository': REPO, 'authentication': 'container-saved-gh'}
 
 
+BLOCKED_QUALITY_CHECK_STATUSES = {'failed', 'skipped', 'not_run', 'blocked'}
+
+
+def validate_quality_report(report_path, target_sha, asset_paths):
+    path = Path(report_path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('质量报告文件不存在或不是普通文件，禁止发布')
+    report = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(report, dict):
+        raise ValueError('质量报告必须是 JSON 对象')
+    if report.get('dirty') is not False:
+        raise ValueError('质量报告显示工作区存在未提交改动或状态未确认，禁止发布')
+    source_sha = report.get('sourceSha')
+    if not isinstance(source_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', source_sha) or source_sha != target_sha:
+        raise ValueError('质量报告 sourceSha 与发布目标提交不一致，已拒绝陈旧报告')
+    checks = report.get('checks')
+    if not isinstance(checks, list) or not checks:
+        raise ValueError('质量报告缺少有效检查项（checks），禁止发布')
+    checks_by_name = {}
+    for check in checks:
+        if not isinstance(check, dict):
+            raise ValueError('质量报告检查项格式无效')
+        name = check.get('name') or 'unknown'
+        status = check.get('status')
+        if status in BLOCKED_QUALITY_CHECK_STATUSES or status != 'passed':
+            raise ValueError(f'质量报告存在未通过的检查项（{name}: {status}），禁止发布')
+        exit_code = check.get('exitCode')
+        if exit_code is not None and exit_code != 0:
+            raise ValueError(f'质量报告检查项退出码非零（{name}: {exit_code}），禁止发布')
+        checks_by_name[name] = check
+    required_checks = report.get('requiredChecks')
+    if isinstance(required_checks, list):
+        for req_name in required_checks:
+            if req_name not in checks_by_name or checks_by_name[req_name].get('status') != 'passed':
+                raise ValueError(f'质量报告缺少必需的关键检查项：{req_name}')
+    artifacts = report.get('artifacts')
+    if not isinstance(artifacts, list):
+        raise ValueError('质量报告缺少 artifacts 列表，禁止发布')
+    artifact_map = {}
+    for item in artifacts:
+        if not isinstance(item, dict):
+            raise ValueError('质量报告 artifacts 项格式无效')
+        name = item.get('name')
+        sha = item.get('sha256')
+        if not isinstance(name, str) or not name or not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha):
+            raise ValueError('质量报告 artifacts 条目缺少有效名称或 SHA256')
+        if name in artifact_map and artifact_map[name] != sha:
+            raise ValueError(f'质量报告 artifacts 存在重复且冲突的指纹：{name}')
+        artifact_map[name] = sha
+    for asset_path in asset_paths:
+        actual_sha = digest(asset_path)
+        expected_sha = artifact_map.get(asset_path.name)
+        if expected_sha is None:
+            raise ValueError(f'发布附件未列入质量报告 artifacts：{asset_path.name}')
+        if expected_sha != actual_sha:
+            raise ValueError(f'发布附件 SHA256 与质量报告 artifacts 不一致：{asset_path.name}')
+    return {
+        'sourceSha': source_sha,
+        'dirty': False,
+        'checksCount': len(checks),
+        'verifiedAssets': [p.name for p in asset_paths],
+    }
+
+
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -258,6 +322,13 @@ def publish(args, receipt):
         receipt['scans'] = scans
         if any(scan['status'] != 'passed' for scan in scans):
             raise ValueError('脱敏扫描未通过，禁止创建 Release 或上传任何附件')
+        quality_report = getattr(args, 'quality_report', None)
+        if args.apply and quality_report is None and hasattr(args, 'quality_report'):
+            raise ValueError('执行正式发布（--apply）必须提供 --quality-report 质量报告')
+        if quality_report is not None:
+            receipt['qualityReport'] = validate_quality_report(
+                quality_report, args.target, [stage / p.name for p in args.asset]
+            )
         receipt.update(authentication())
         if tag_commit(args.tag) != args.target:
             raise ValueError('远程标签与指定提交不一致')
@@ -333,6 +404,7 @@ def main():
     parser.add_argument('--check-auth', action='store_true')
     parser.add_argument('--readme-video', action='store_true', help='上传扫描通过的 GitHub README 原生播放器视频；不创建 issue 或 Release')
     parser.add_argument('--report', type=Path)
+    parser.add_argument('--quality-report', type=Path, help='质量报告 JSON 路径（--apply 发布必填，预检传入时同样强制校验）')
     args = parser.parse_args()
     receipt = {'repository': REPO, 'tag': args.tag, 'apply': args.apply, 'status': 'failed', 'draftCreated': False}
     try:
@@ -343,6 +415,8 @@ def main():
         elif args.readme_video:
             publish_readme_video(args, receipt)
         else:
+            if args.apply and not args.quality_report:
+                raise ValueError('执行正式发布（--apply）必须提供 --quality-report 质量报告')
             publish(args, receipt)
     except json.JSONDecodeError:
         receipt['error'] = '发布元数据不是有效 JSON，已停止'

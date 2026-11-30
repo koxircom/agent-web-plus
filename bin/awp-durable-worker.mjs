@@ -28,6 +28,8 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  rmdirSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -49,12 +51,19 @@ import {
   defineExtension,
   defineTask,
   Harness,
+  hook,
   LiveDoc,
   ReadOnlySession,
   ROOT_CONVERSATION_ID,
   ToolResultEntry,
+  ToolTask,
   UserEntry,
 } from "@earendil-works/pi-durable";
+import {
+  evaluateToolCallSafety,
+  NO_UI_CONFIRM_BLOCK_REASON,
+  readToolSafetyPolicySync,
+} from "../lib/tool-safety-policy-core.mjs";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
@@ -127,6 +136,41 @@ const AwpDeferredDispatchTask = defineTask({
     ),
 });
 
+export function createAwpToolSafetyPolicyExtension(options = {}) {
+  const agentDir = options.agentDir;
+  const readOnlyConversationIds = options.readOnlyConversationIds;
+  return defineExtension({
+    name: "awp-tool-safety-policy",
+    hooks: [
+      hook(ToolTask, {
+        beforeTool(call, api) {
+          const convReadOnly = Boolean(
+            api?.conversationId != null && readOnlyConversationIds?.has?.(api.conversationId),
+          );
+          const policy = readToolSafetyPolicySync(agentDir);
+          const effectiveMode = convReadOnly ? "read_only" : policy.mode;
+          if (effectiveMode === "auto") return undefined;
+          const decision = evaluateToolCallSafety(
+            effectiveMode,
+            String(call?.name ?? ""),
+            call?.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments)
+              ? call.arguments
+              : null,
+            undefined,
+          );
+          if (decision.decision === "block") {
+            return { block: decision.reason };
+          }
+          if (decision.decision === "confirm") {
+            return { block: NO_UI_CONFIRM_BLOCK_REASON };
+          }
+          return undefined;
+        },
+      }),
+    ],
+  });
+}
+
 const AwpDurableExtension = defineExtension({
   name: "awp-durable",
   tasks: [AwpDeferredDispatchTask],
@@ -141,6 +185,8 @@ const AwpSessionRegistryDoc = defineDoc({
     byConversationId: {},
     submissionsByRequestId: {},
     syncBySessionId: {},
+    readOnlyByConversationId: {},
+    cwdByConversationId: {},
   }),
   checkpointWhen: () => true,
 });
@@ -287,7 +333,8 @@ export function isLockOwnerProcessAlive(pid, options = {}) {
   const lockFile = options.lockFile;
   if (pid === selfPid) {
     if (!lockFile) return false;
-    return getInProcessLockMap().has(lockFile);
+    const held = getInProcessLockMap().get(lockFile);
+    return Boolean(held && held.pid === selfPid);
   }
 
   let killOk = false;
@@ -426,18 +473,47 @@ export async function probeExistingWorkerHealth({ runtimeFile, socketPath, timeo
   return { alive: false, instanceId: null };
 }
 
+function readLockSnapshot(lockFile) {
+  try {
+    const raw = readFileSync(lockFile, "utf8");
+    const digest = hashDigest(raw);
+    try {
+      const parsed = JSON.parse(raw);
+      return { exists: true, raw, digest, parsed: parsed && typeof parsed === "object" ? parsed : null };
+    } catch {
+      return { exists: true, raw, digest, parsed: null };
+    }
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return { exists: false, raw: null, digest: null, parsed: null };
+    }
+    return { exists: true, raw: null, digest: null, parsed: null };
+  }
+}
+
+function sleepLockMs(ms) {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
 export async function acquireWorkerLock(lockFile, instanceId, options = {}) {
   mkdirSync(dirname(lockFile), { recursive: true, mode: 0o700 });
   const selfPid = options.selfPid ?? process.pid;
   const probeFn = options.probeHealthFn ?? probeExistingWorkerHealth;
   const aliveFn = options.isProcessAliveFn ?? isLockOwnerProcessAlive;
+  const reclaimMutexDir = `${lockFile}.reclaim-lock`;
+  const reclaimMetaFile = join(reclaimMutexDir, "owner.json");
+  const reclaimMutexTtlMs = Math.max(50, options.reclaimMutexTtlMs ?? 10_000);
+  const reclaimWaitMs = Math.max(200, options.reclaimWaitMs ?? 5_000);
+  const corruptLockGraceMs = Math.max(0, options.corruptLockGraceMs ?? 2_000);
+  let highestObservedEpoch = 0;
 
-  const tryCreate = () => {
+  const tryCreate = (epoch) => {
     const fd = openSync(lockFile, "wx", 0o600);
     try {
       const payload = JSON.stringify({
         pid: selfPid,
         instanceId,
+        epoch,
         startedAt: Date.now(),
       }) + "\n";
       writeFileSync(fd, payload, "utf8");
@@ -447,31 +523,216 @@ export async function acquireWorkerLock(lockFile, instanceId, options = {}) {
     }
   };
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      tryCreate();
-      getInProcessLockMap().set(lockFile, instanceId);
-      return {
-        release() {
-          const locks = getInProcessLockMap();
-          if (locks.get(lockFile) === instanceId) {
-            locks.delete(lockFile);
+  const makeLockHandle = (epoch) => {
+    getInProcessLockMap().set(lockFile, { instanceId, pid: selfPid, epoch });
+    const assertOwnership = () => {
+      const snap = readLockSnapshot(lockFile);
+      const parsed = snap.parsed;
+      if (
+        !snap.exists
+        || !parsed
+        || parsed.instanceId !== instanceId
+        || parsed.pid !== selfPid
+        || parsed.epoch !== epoch
+      ) {
+        const lost = new Error(
+          `Worker lock ownership lost (expected instanceId=${instanceId}, pid=${selfPid}, epoch=${epoch})`,
+        );
+        lost.code = "WORKER_LOCK_LOST";
+        lost.expected = { instanceId, pid: selfPid, epoch };
+        lost.actual = parsed ?? null;
+        throw lost;
+      }
+    };
+    return {
+      epoch,
+      assertOwnership,
+      release() {
+        const locks = getInProcessLockMap();
+        const held = locks.get(lockFile);
+        if (held && held.instanceId === instanceId && held.pid === selfPid && held.epoch === epoch) {
+          locks.delete(lockFile);
+        }
+        try {
+          const raw = readFileSync(lockFile, "utf8");
+          const parsed = JSON.parse(raw);
+          if (
+            parsed?.instanceId === instanceId
+            && parsed?.pid === selfPid
+            && parsed?.epoch === epoch
+          ) {
+            unlinkSync(lockFile);
           }
+        } catch {
+          // Already removed or owned by another instance.
+        }
+      },
+    };
+  };
+
+  const acquireReclaimMutex = async () => {
+    const deadline = Date.now() + reclaimWaitMs;
+    const reclaimToken = randomUUID();
+    while (true) {
+      try {
+        mkdirSync(reclaimMutexDir, { mode: 0o700 });
+        try {
+          writeFileSync(
+            reclaimMetaFile,
+            JSON.stringify({ pid: selfPid, instanceId, token: reclaimToken, createdAt: Date.now() }) + "\n",
+            "utf8",
+          );
+        } catch {
+          // Best-effort diagnostic metadata inside mutex dir.
+        }
+        return () => {
           try {
-            const raw = readFileSync(lockFile, "utf8");
-            const parsed = JSON.parse(raw);
-            if (parsed?.instanceId === instanceId && parsed?.pid === selfPid) {
-              unlinkSync(lockFile);
+            let owned = false;
+            try {
+              const meta = JSON.parse(readFileSync(reclaimMetaFile, "utf8"));
+              owned = meta?.token === reclaimToken;
+            } catch {
+              owned = false;
+            }
+            if (!owned) return;
+            try {
+              unlinkSync(reclaimMetaFile);
+            } catch {
+              // ignore
+            }
+            try {
+              rmdirSync(reclaimMutexDir);
+            } catch {
+              // If non-empty or already replaced, only remove if token still matches.
+              try {
+                const meta = JSON.parse(readFileSync(reclaimMetaFile, "utf8"));
+                if (meta?.token === reclaimToken) {
+                  rmSync(reclaimMutexDir, { recursive: true, force: true });
+                }
+              } catch {
+                // ignore
+              }
             }
           } catch {
-            // Already removed or owned by another instance.
+            // ignore
           }
-        },
-      };
+        };
+      } catch (err) {
+        if (err?.code !== "EEXIST") throw err;
+        let isStale = false;
+        try {
+          const st = statSync(reclaimMutexDir);
+          isStale = Date.now() - st.mtimeMs > reclaimMutexTtlMs;
+        } catch (statErr) {
+          if (statErr?.code === "ENOENT") continue;
+        }
+        if (isStale) {
+          const staleTempDir = `${reclaimMutexDir}.stale-${selfPid}-${randomUUID().slice(0, 8)}`;
+          try {
+            renameSync(reclaimMutexDir, staleTempDir);
+            rmSync(staleTempDir, { recursive: true, force: true });
+            continue;
+          } catch {
+            // Another contender reclaimed or removed it first; retry.
+          }
+        }
+        if (Date.now() >= deadline) {
+          const conflict = new Error("Timed out waiting for durable worker lock reclaim mutex");
+          conflict.code = "WORKER_LOCK_HELD";
+          throw conflict;
+        }
+        await sleepLockMs(15 + Math.floor(Math.random() * 20));
+      }
+    }
+  };
+
+  const verifyInactiveOwner = async (snap) => {
+    const existing = snap.parsed;
+    const existingPid = existing && Number.isInteger(existing.pid) ? existing.pid : null;
+    if (existingPid !== null) {
+      if (existingPid === selfPid) {
+        // Container PID-1 restart (or PID collision across containers):
+        // Never reject from /proc/1/cmdline self-check; probe /health on existing socket/endpoint first.
+        const probe = await probeFn({
+          runtimeFile: options.runtimeFile,
+          socketPath: options.socketPath,
+        });
+        if (probe.alive && (!probe.instanceId || probe.instanceId !== instanceId)) {
+          const conflict = new Error(
+            `Another awp-durable-worker instance is already active (pid=${existingPid})`,
+          );
+          conflict.code = "WORKER_LOCK_HELD";
+          conflict.ownerPid = existingPid;
+          throw conflict;
+        }
+      } else {
+        const processAlive = aliveFn(existingPid, {
+          lockFile,
+          selfPid,
+          platform: options.platform,
+          procRoot: options.procRoot,
+          killFn: options.killFn,
+        });
+        if (processAlive) {
+          const conflict = new Error(
+            `Another awp-durable-worker instance is already active (pid=${existingPid})`,
+          );
+          conflict.code = "WORKER_LOCK_HELD";
+          conflict.ownerPid = existingPid;
+          throw conflict;
+        }
+        // Even when local PID check is false (e.g. separate container PID namespace sharing volume),
+        // confirm via /health probe before reclaiming.
+        const probe = await probeFn({
+          runtimeFile: options.runtimeFile,
+          socketPath: options.socketPath,
+        });
+        if (probe.alive && (!probe.instanceId || probe.instanceId !== instanceId)) {
+          const conflict = new Error(
+            `Another awp-durable-worker instance is already active (instanceId=${probe.instanceId ?? "unknown"})`,
+          );
+          conflict.code = "WORKER_LOCK_HELD";
+          conflict.ownerPid = existingPid;
+          throw conflict;
+        }
+      }
+      return;
+    }
+
+    // Corrupted or partially written lock file: confirm via /health and grace window.
+    const probe = await probeFn({
+      runtimeFile: options.runtimeFile,
+      socketPath: options.socketPath,
+    });
+    if (probe.alive) {
+      const conflict = new Error("Another awp-durable-worker instance is already active");
+      conflict.code = "WORKER_LOCK_HELD";
+      throw conflict;
+    }
+    let stale = true;
+    try {
+      const st = statSync(lockFile);
+      stale = Date.now() - st.mtimeMs > corruptLockGraceMs;
+    } catch {
+      stale = true;
+    }
+    if (!stale) {
+      const conflict = new Error("Durable worker lock is currently being initialized");
+      conflict.code = "WORKER_LOCK_HELD";
+      throw conflict;
+    }
+  };
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const initialEpoch = Math.max(1, highestObservedEpoch + 1);
+    try {
+      tryCreate(initialEpoch);
+      return makeLockHandle(initialEpoch);
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
 
-      if (getInProcessLockMap().has(lockFile)) {
+      const inProcHeld = getInProcessLockMap().get(lockFile);
+      if (inProcHeld && inProcHeld.pid === selfPid) {
         const conflict = new Error(
           `Another awp-durable-worker instance is already active in-process (pid=${selfPid})`,
         );
@@ -480,99 +741,73 @@ export async function acquireWorkerLock(lockFile, instanceId, options = {}) {
         throw conflict;
       }
 
-      let existing = null;
+      const preSnapshot = readLockSnapshot(lockFile);
+      if (Number.isInteger(preSnapshot.parsed?.epoch) && preSnapshot.parsed.epoch > highestObservedEpoch) {
+        highestObservedEpoch = preSnapshot.parsed.epoch;
+      }
+
+      const releaseMutex = await acquireReclaimMutex();
       try {
-        existing = JSON.parse(readFileSync(lockFile, "utf8"));
-      } catch {
-        existing = null;
-      }
-
-      const existingPid = existing && Number.isInteger(existing.pid) ? existing.pid : null;
-
-      if (existingPid !== null) {
-        if (existingPid === selfPid) {
-          // Container PID-1 restart (or PID collision across containers):
-          // Never reject from /proc/1/cmdline self-check; probe /health on existing socket/endpoint first.
-          const probe = await probeFn({
-            runtimeFile: options.runtimeFile,
-            socketPath: options.socketPath,
-          });
-          if (probe.alive && (!probe.instanceId || probe.instanceId !== instanceId)) {
-            const conflict = new Error(
-              `Another awp-durable-worker instance is already active (pid=${existingPid})`,
-            );
-            conflict.code = "WORKER_LOCK_HELD";
-            conflict.ownerPid = existingPid;
-            throw conflict;
-          }
-        } else {
-          const processAlive = aliveFn(existingPid, {
-            lockFile,
-            selfPid,
-            platform: options.platform,
-            procRoot: options.procRoot,
-            killFn: options.killFn,
-          });
-          if (processAlive) {
-            const conflict = new Error(
-              `Another awp-durable-worker instance is already active (pid=${existingPid})`,
-            );
-            conflict.code = "WORKER_LOCK_HELD";
-            conflict.ownerPid = existingPid;
-            throw conflict;
-          }
-          // Even when local PID check is false (e.g. separate container PID namespace sharing volume),
-          // confirm via /health probe before reclaiming.
-          const probe = await probeFn({
-            runtimeFile: options.runtimeFile,
-            socketPath: options.socketPath,
-          });
-          if (probe.alive && (!probe.instanceId || probe.instanceId !== instanceId)) {
-            const conflict = new Error(
-              `Another awp-durable-worker instance is already active (instanceId=${probe.instanceId ?? "unknown"})`,
-            );
-            conflict.code = "WORKER_LOCK_HELD";
-            conflict.ownerPid = existingPid;
-            throw conflict;
-          }
-        }
-      }
-
-      // Stale lock from a dead process (or corrupted file older than 2s).
-      let stale = existing !== null;
-      if (!stale) {
-        const probe = await probeFn({
-          runtimeFile: options.runtimeFile,
-          socketPath: options.socketPath,
-        });
-        if (probe.alive) {
-          const conflict = new Error("Another awp-durable-worker instance is already active");
+        const inProcHeldInside = getInProcessLockMap().get(lockFile);
+        if (inProcHeldInside && inProcHeldInside.pid === selfPid) {
+          const conflict = new Error(
+            `Another awp-durable-worker instance is already active in-process (pid=${selfPid})`,
+          );
           conflict.code = "WORKER_LOCK_HELD";
+          conflict.ownerPid = selfPid;
           throw conflict;
         }
-        try {
-          const st = statSync(lockFile);
-          stale = Date.now() - st.mtimeMs > 2_000;
-        } catch {
-          stale = true;
+
+        const insideSnapshot = readLockSnapshot(lockFile);
+        if (
+          Number.isInteger(insideSnapshot.parsed?.epoch)
+          && insideSnapshot.parsed.epoch > highestObservedEpoch
+        ) {
+          highestObservedEpoch = insideSnapshot.parsed.epoch;
         }
-      }
-      if (!stale) {
-        const conflict = new Error("Durable worker lock is currently being initialized");
-        conflict.code = "WORKER_LOCK_HELD";
-        throw conflict;
-      }
-      try {
-        unlinkSync(lockFile);
-      } catch {
-        // Race with another cleaner; next attempt will verify.
-      }
-      if (options.socketPath && existsSync(options.socketPath)) {
-        try {
-          unlinkSync(options.socketPath);
-        } catch {
-          // Ignore stale socket cleanup errors.
+
+        if (!insideSnapshot.exists) {
+          const nextEpoch = Math.max(1, highestObservedEpoch + 1);
+          try {
+            tryCreate(nextEpoch);
+            return makeLockHandle(nextEpoch);
+          } catch (createErr) {
+            if (createErr?.code !== "EEXIST") throw createErr;
+            continue;
+          }
         }
+
+        // Re-verify owner is inactive using the authoritative inside-mutex snapshot
+        // (whether it matched preSnapshot or another contender changed it before we got the mutex).
+        await verifyInactiveOwner(insideSnapshot);
+
+        const prevEpoch =
+          Number.isInteger(insideSnapshot.parsed?.epoch) && insideSnapshot.parsed.epoch > 0
+            ? insideSnapshot.parsed.epoch
+            : 0;
+        const nextEpoch = Math.max(highestObservedEpoch + 1, prevEpoch + 1);
+
+        try {
+          unlinkSync(lockFile);
+        } catch (unlinkErr) {
+          if (unlinkErr?.code !== "ENOENT") throw unlinkErr;
+        }
+        if (options.socketPath && existsSync(options.socketPath)) {
+          try {
+            unlinkSync(options.socketPath);
+          } catch {
+            // Ignore stale socket cleanup errors.
+          }
+        }
+
+        try {
+          tryCreate(nextEpoch);
+          return makeLockHandle(nextEpoch);
+        } catch (createErr) {
+          if (createErr?.code !== "EEXIST") throw createErr;
+        }
+      } finally {
+        releaseMutex();
       }
     }
   }
@@ -826,6 +1061,8 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
   let mcpBridge = null;
   let extensionBridge = null;
   let toolSearchExtension = null;
+  let awpSafetyExtension = null;
+  const readOnlyConversationIds = new Set();
   let cachedCapabilityCounts = null;
   let modelRuntime = null;
   let graphObservation = null;
@@ -941,6 +1178,8 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       byConversationId: snap?.byConversationId ?? {},
       submissionsByRequestId: snap?.submissionsByRequestId ?? {},
       syncBySessionId: snap?.syncBySessionId ?? {},
+      readOnlyByConversationId: snap?.readOnlyByConversationId ?? {},
+      cwdByConversationId: snap?.cwdByConversationId ?? {},
     };
   }
 
@@ -998,6 +1237,17 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
     );
     // Merge any task visible in inspect() not yet reflected in observer
     const seenTaskIds = new Set(graphTasks.map((t) => t.id));
+    for (const t of graphTasks) {
+      if (t.conversationId != null) {
+        const cidKey = String(t.conversationId);
+        if (reg.cwdByConversationId?.[cidKey]) {
+          t.cwd = reg.cwdByConversationId[cidKey];
+        }
+        if (readOnlyConversationIds.has(t.conversationId) || reg.readOnlyByConversationId?.[cidKey] === true) {
+          t.readOnly = true;
+        }
+      }
+    }
     for (const item of inspection.tasks || []) {
       const rec = item.record;
       if (!seenTaskIds.has(rec.id)) {
@@ -1007,6 +1257,8 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
           kind: rec.kind,
           conversationId: convId,
           sessionId: byConv[String(convId)] ?? (convId === ROOT_CONVERSATION_ID ? "root" : null),
+          ...(reg.cwdByConversationId?.[String(convId)] ? { cwd: reg.cwdByConversationId[String(convId)] } : {}),
+          ...((readOnlyConversationIds.has(convId) || reg.readOnlyByConversationId?.[String(convId)] === true) ? { readOnly: true } : {}),
           owner: null,
           background: Boolean(rec.background),
           abortRequested: Boolean(rec.abortRequested),
@@ -1032,6 +1284,7 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
           requestId: sub.requestId ?? null,
           conversationId: convId,
           sessionId: sid,
+          ...(reg.cwdByConversationId?.[String(convId)] ? { cwd: reg.cwdByConversationId[String(convId)] } : {}),
           status: sub.status,
           type: sub.type,
         };
@@ -1108,6 +1361,9 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       if (!currentAgent.extensions.some((ext) => ext.name === awpExtensions.name)) {
         missingExtensions.push(awpExtensions);
       }
+    }
+    if (awpSafetyExtension && !currentAgent.extensions.some((ext) => ext.name === awpSafetyExtension.name)) {
+      missingExtensions.push(awpSafetyExtension);
     }
     if (missingExtensions.length > 0) {
       change.extensions = { add: missingExtensions };
@@ -1508,6 +1764,166 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       return;
     }
 
+    if (req.method === "GET" && pathname === "/submissions/status") {
+      const requestId = url.searchParams.get("requestId")?.trim() || "";
+      if (!requestId) {
+        sendJson(res, 400, { ok: false, error: "requestId is required" });
+        return;
+      }
+      const sessionIdParam = url.searchParams.get("sessionId")?.trim() || null;
+      const reg = await readRegistryDoc();
+      const meta = reg.submissionsByRequestId?.[requestId] ?? null;
+      const metaMatchesSession = Boolean(
+        meta && (!sessionIdParam || !meta.sessionId || meta.sessionId === sessionIdParam),
+      );
+
+      let resolvedSessionId = sessionIdParam ?? (meta?.sessionId ?? null);
+      let conversation = null;
+      if (sessionIdParam) {
+        const foundConv = await findExistingConversation(sessionIdParam);
+        if (foundConv) {
+          conversation = foundConv.conversation;
+          resolvedSessionId = foundConv.sessionId;
+        } else if (metaMatchesSession && typeof meta?.conversationId === "number") {
+          conversation = await harness.conversation(meta.conversationId, BACKGROUND_CONTEXT).catch(() => null);
+        }
+      } else if (meta && typeof meta.conversationId === "number") {
+        conversation = await harness.conversation(meta.conversationId, BACKGROUND_CONTEXT).catch(() => null);
+      } else if (meta?.sessionId) {
+        const foundConv = await findExistingConversation(meta.sessionId);
+        if (foundConv) {
+          conversation = foundConv.conversation;
+          resolvedSessionId = foundConv.sessionId;
+        }
+      }
+
+      let existingSub = null;
+      if (conversation) {
+        existingSub = await harness.commit(
+          (tx) => tx.submissionByRequest(conversation.id, requestId),
+          BACKGROUND_CONTEXT,
+        );
+      } else if (!sessionIdParam) {
+        // Fallback scan of registered conversations when sessionId was omitted and registry meta missed.
+        for (const [sidKey, convIdVal] of Object.entries(reg.bySessionId || {})) {
+          if (typeof convIdVal !== "number") continue;
+          const candidateConv = await harness.conversation(convIdVal, BACKGROUND_CONTEXT).catch(() => null);
+          if (!candidateConv) continue;
+          const subHit = await harness.commit(
+            (tx) => tx.submissionByRequest(candidateConv.id, requestId),
+            BACKGROUND_CONTEXT,
+          );
+          if (subHit) {
+            conversation = candidateConv;
+            existingSub = subHit;
+            resolvedSessionId = sidKey;
+            break;
+          }
+        }
+      }
+
+      let active = false;
+      let latestEntryId = 0;
+      let assistantText;
+
+      if (conversation) {
+        const liveSnap = await harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined);
+        let live = liveSnap;
+        if (live === undefined) {
+          const viewWatch = await conversation.watch(BACKGROUND_CONTEXT, { min: 1, max: 1 }).catch(() => null);
+          if (viewWatch) {
+            live = viewWatch.value?.docs?.["pi.live"] ?? {};
+            await viewWatch.stop().catch(() => {});
+          }
+        }
+        active = Boolean(live?.run);
+        latestEntryId = await getLatestEntryId(conversation);
+      }
+
+      const found = Boolean(existingSub || metaMatchesSession);
+      if (!found) {
+        sendJson(res, 200, {
+          ok: true,
+          found: false,
+          requestId,
+          sessionId: resolvedSessionId,
+          conversationId: conversation?.id ?? null,
+          submissionId: null,
+          taskId: null,
+          status: null,
+          active,
+          latestEntryId,
+          settled: false,
+        });
+        return;
+      }
+
+      const subStatus = existingSub?.status ?? (metaMatchesSession ? meta?.status : null) ?? "queued";
+      const settled =
+        subStatus === "done"
+        || subStatus === "unanswered"
+        || subStatus === "completed"
+        || subStatus === "failed";
+
+      if (conversation && settled) {
+        const extractText = (entry) => {
+          const msg = entry?.model?.[0];
+          if (!msg || (entry.kind !== "pi.assistant" && msg.role !== "assistant")) return "";
+          if (typeof msg.content === "string") return msg.content;
+          if (Array.isArray(msg.content)) {
+            return msg.content
+              .filter((b) => b && typeof b === "object" && b.type === "text" && typeof b.text === "string")
+              .map((b) => b.text)
+              .join("");
+          }
+          return "";
+        };
+        if (typeof existingSub?.answer === "number") {
+          const page = await conversation
+            .entries(
+              { minEntryId: existingSub.answer, maxEntryId: existingSub.answer },
+              1,
+              undefined,
+              BACKGROUND_CONTEXT,
+            )
+            .catch(() => null);
+          const text = extractText(page?.items?.[0]);
+          if (text) assistantText = text;
+        }
+        if (!assistantText) {
+          const recentPage = await conversation
+            .entries({ order: "descending" }, 10, undefined, BACKGROUND_CONTEXT)
+            .catch(() => null);
+          for (const item of recentPage?.items ?? []) {
+            const text = extractText(item);
+            if (text) {
+              assistantText = text;
+              break;
+            }
+          }
+        }
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        found: true,
+        requestId,
+        sessionId:
+          resolvedSessionId
+          ?? (conversation ? reg.byConversationId?.[String(conversation.id)] ?? null : null)
+          ?? (metaMatchesSession ? meta?.sessionId ?? null : null),
+        conversationId: conversation?.id ?? (metaMatchesSession ? meta?.conversationId ?? null : null),
+        submissionId: existingSub?.id ?? (metaMatchesSession ? meta?.submissionId ?? null : null),
+        taskId: metaMatchesSession ? (meta?.taskId ?? null) : null,
+        status: subStatus,
+        active,
+        latestEntryId,
+        settled,
+        ...(assistantText ? { assistantText } : {}),
+      });
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/submissions") {
       const body = await readJsonBody(req);
       const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
@@ -1538,6 +1954,23 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
         thinkingLevel: typeof body.thinkingLevel === "string" ? body.thinkingLevel : undefined,
         instructions: typeof body.instructions === "string" ? body.instructions : undefined,
       });
+
+      const subReadOnly = body.readOnly === true;
+      const subCwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : null;
+      if (subReadOnly || subCwd) {
+        if (subReadOnly) readOnlyConversationIds.add(conversation.id);
+        await harness.commit(async (tx) => {
+          const draft = await tx.doc(AwpSessionRegistryDoc);
+          if (subReadOnly) {
+            draft.readOnlyByConversationId ??= {};
+            draft.readOnlyByConversationId[String(conversation.id)] = true;
+          }
+          if (subCwd) {
+            draft.cwdByConversationId ??= {};
+            draft.cwdByConversationId[String(conversation.id)] = subCwd;
+          }
+        }, BACKGROUND_CONTEXT);
+      }
 
       const existingSub = await harness.commit(
         (tx) => tx.submissionByRequest(conversation.id, requestId),
@@ -1880,11 +2313,13 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
     await extensionBridge.reload({ mcpToolNames });
 
     toolSearchExtension = createDurableToolSearchExtension();
+    awpSafetyExtension = createAwpToolSafetyPolicyExtension({ agentDir, readOnlyConversationIds });
 
     registry = createRegistry();
     registry.install(CodingTools);
     registry.install(AwpDurableExtension);
     registry.install(awpParityExtension);
+    registry.install(awpSafetyExtension);
     registry.install(mcpBridge.buildExtension());
     registry.install(extensionBridge.buildExtension());
     registry.install(toolSearchExtension);
@@ -1904,6 +2339,13 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
 
     // Ensure root conversation exists and inspect pending work BEFORE calling resume().
     await harness.root(BACKGROUND_CONTEXT);
+    const startupReg = await readRegistryDoc();
+    for (const [convKey, ro] of Object.entries(startupReg.readOnlyByConversationId || {})) {
+      if (ro === true) {
+        const cid = Number(convKey);
+        if (Number.isInteger(cid)) readOnlyConversationIds.add(cid);
+      }
+    }
     const beforeResume = await harness.inspect(BACKGROUND_CONTEXT);
     resumedCount = beforeResume.tasks.length + beforeResume.submissions.length;
 
@@ -2012,6 +2454,7 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       version: WORKER_VERSION,
       instanceId,
       pid: process.pid,
+      epoch: lock.epoch,
       startedAt,
       storage: "sqlite-wal",
       transport: boundTransport,
@@ -2021,14 +2464,21 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       token,
     };
 
+    lock.assertOwnership();
     writePrivateAtomicSync(
       config.runtimeFile,
       JSON.stringify(runtimeDescriptor, null, 2) + "\n",
     );
 
     keepaliveTimer = setInterval(() => {
-      if (!existsSync(config.durableDir) || !existsSync(config.lockFile)) {
-        void shutdown("orphaned_data_dir").finally(() => {
+      try {
+        if (!existsSync(config.durableDir) || !existsSync(config.lockFile)) {
+          throw new Error("orphaned_data_dir");
+        }
+        lock.assertOwnership();
+      } catch (err) {
+        const reason = err?.code === "WORKER_LOCK_LOST" ? "lock_lost" : "orphaned_data_dir";
+        void shutdown(reason).finally(() => {
           process.exit(0);
         });
         return;

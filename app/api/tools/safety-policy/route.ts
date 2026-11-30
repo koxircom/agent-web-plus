@@ -4,6 +4,7 @@ import {
   isToolSafetyMode,
   readToolSafetyPolicy,
   setToolSafetyMode,
+  TOOL_SAFETY_BACKEND_CAPABILITIES,
 } from "@/lib/tool-safety-policy";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +22,14 @@ export async function GET(req: Request): Promise<NextResponse> {
     return json({ error: "请求来源不受信任" }, 403);
   }
   try {
-    return json(readToolSafetyPolicy(), 200);
+    const policy = readToolSafetyPolicy();
+    return json(
+      {
+        ...policy,
+        capabilities: TOOL_SAFETY_BACKEND_CAPABILITIES,
+      },
+      200,
+    );
   } catch {
     return json({ error: "读取工具安全策略失败" }, 500);
   }
@@ -78,7 +86,13 @@ export async function POST(req: Request): Promise<NextResponse> {
 
   try {
     const updated = setToolSafetyMode(body.mode);
-    return json(updated, 200);
+    return json(
+      {
+        ...updated,
+        capabilities: TOOL_SAFETY_BACKEND_CAPABILITIES,
+      },
+      200,
+    );
   } catch {
     return json({ error: "保存工具安全策略失败" }, 500);
   }

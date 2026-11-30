@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../modules/06-chat-view-and-tool-cards.js'), 'utf8');
 const markdownBody = fs.readFileSync(path.join(__dirname, '../../components/MarkdownBody.tsx'), 'utf8');
+const markdownRenderer = fs.readFileSync(path.join(__dirname, '../../components/MarkdownRenderer.tsx'), 'utf8');
 
 const clickStart = source.indexOf('  function onLocalPathClick(');
 const clickEnd = source.indexOf('\n  addManagedListener(document, "click", onLocalPathClick);', clickStart);
@@ -57,7 +58,7 @@ function fixture({ isPathBtn = false, nativeOwned = false, act = 'view', rawPath
 
 test('legacy global anchor hijacker is retired and MarkdownBody owns ordinary native file links', () => {
   assert.doesNotMatch(source, /function\s+onLegacyFileLinkClick\s*\(/);
-  assert.match(markdownBody, /resolveLocalFileLink\(href, cwd\)/);
+  assert.match(markdownBody + '\n' + markdownRenderer, /resolveLocalFileLink\(href, cwd\)/);
   const f = fixture({ isPathBtn: false });
   f.run();
   assert.equal(f.opened.length, 0);

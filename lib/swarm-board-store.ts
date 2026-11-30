@@ -27,7 +27,10 @@ import {
   type SwarmTaskCard,
   type SwarmTaskCardStatus,
   type SwarmUpstreamFailurePolicy,
+  type SwarmVerificationEvidence,
+  type SwarmVerificationState,
   type SwarmWorker,
+  type SwarmWorkerArtifact,
   type SwarmWorkerOutcome,
   type SwarmWorkerStatus,
 } from "./swarm-types.ts";
@@ -125,6 +128,10 @@ export interface UpdateWorkerPatch {
   worktreeBranch?: string;
   gateRepairs?: number;
   gateResult?: SwarmGateResult;
+  artifact?: SwarmWorkerArtifact | null;
+  verificationState?: SwarmVerificationState;
+  verificationEvidence?: SwarmVerificationEvidence;
+  verifiedArtifactShas?: Record<string, string> | null;
   subagentSessionId?: string;
   executionBackend?: SwarmExecutionBackend;
   durableConversationId?: number;
@@ -367,6 +374,38 @@ function sanitizeGateResult(
  * Produce a sanitized public copy of a board safe for HTTP APIs and SSE streams.
  * Never exposes host `cwd`, `worktreePath`, `agentDir`, or secrets.
  */
+function sanitizeWorkerArtifact(
+  raw: SwarmWorkerArtifact,
+  redactPaths: readonly string[],
+): SwarmWorkerArtifact {
+  return {
+    ...(raw.baseSha ? { baseSha: String(raw.baseSha).trim() } : {}),
+    headSha: String(raw.headSha).trim(),
+    changedFiles: Array.isArray(raw.changedFiles)
+      ? raw.changedFiles
+          .map((f) => sanitizeSwarmText(String(f), { maxChars: 260, redactPaths, preserveNewlines: false }))
+          .filter(Boolean)
+      : [],
+    commitCount: typeof raw.commitCount === "number" && Number.isFinite(raw.commitCount) && raw.commitCount >= 0
+      ? Math.floor(raw.commitCount)
+      : 0,
+    ...(raw.worktreeBranch ? { worktreeBranch: String(raw.worktreeBranch).trim() } : {}),
+    capturedAt: String(raw.capturedAt || new Date().toISOString()),
+  };
+}
+
+function sanitizeVerifiedArtifactShas(raw: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    const cleanKey = String(key).trim();
+    const cleanVal = String(val).trim();
+    if (cleanKey && cleanVal) {
+      clean[cleanKey] = cleanVal;
+    }
+  }
+  return clean;
+}
+
 export function toPublicSwarmBoard(record: StoredSwarmBoardRecord): SwarmBoard {
   const redactPaths = collectRedactPaths(record.runtime);
   const b = record.board;
@@ -404,6 +443,10 @@ export function toPublicSwarmBoard(record: StoredSwarmBoardRecord): SwarmBoard {
         ? { error: sanitizeSwarmText(w.error, { maxChars: MAX_SUMMARY_CHARS, redactPaths, preserveNewlines: false }) }
         : {}),
       ...(w.gateResult ? { gateResult: sanitizeGateResult(w.gateResult, redactPaths) } : {}),
+      ...(w.artifact ? { artifact: sanitizeWorkerArtifact(w.artifact, redactPaths) } : {}),
+      ...(w.verificationState ? { verificationState: w.verificationState } : {}),
+      ...(w.verificationEvidence ? { verificationEvidence: w.verificationEvidence } : {}),
+      ...(w.verifiedArtifactShas ? { verifiedArtifactShas: { ...w.verifiedArtifactShas } } : {}),
       ...(w.pendingDecision
         ? {
             pendingDecision: {
@@ -456,7 +499,7 @@ export function summarizeSwarmBoard(board: SwarmBoard): SwarmBoardSummary {
   let failedWorkers = 0;
   for (const w of board.workers) {
     if (w.status === "working" || w.status === "waiting" || w.status === "waiting_decision") activeWorkers += 1;
-    if (w.outcome === "passed") completedWorkers += 1;
+    if (w.status === "done" && (w.outcome === "passed" || w.outcome === "unverified")) completedWorkers += 1;
     if (w.outcome === "failed" || w.status === "failed" || w.status === "blocked") failedWorkers += 1;
   }
   return {
@@ -1134,6 +1177,33 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     if (patch.worktreeBranch !== undefined) worker.worktreeBranch = patch.worktreeBranch;
     if (patch.gateRepairs !== undefined) worker.gateRepairs = Math.max(0, Math.floor(patch.gateRepairs));
     if (patch.gateResult !== undefined) worker.gateResult = sanitizeGateResult(patch.gateResult, redactPaths);
+    if (patch.artifact !== undefined) {
+      if (patch.artifact === null) {
+        delete worker.artifact;
+      } else {
+        worker.artifact = sanitizeWorkerArtifact(patch.artifact, redactPaths);
+        // Any previously verified worker bound to this worker's old headSha becomes stale immediately.
+        for (const candidate of rec.board.workers) {
+          const boundSha = candidate.verifiedArtifactShas?.[worker.id];
+          if (boundSha && boundSha !== worker.artifact.headSha && candidate.verificationState === "verified") {
+            candidate.verificationState = "stale";
+            if (candidate.outcome === "passed") {
+              candidate.outcome = "unverified";
+            }
+            candidate.updatedAt = nowIso;
+          }
+        }
+      }
+    }
+    if (patch.verificationState !== undefined) worker.verificationState = patch.verificationState;
+    if (patch.verificationEvidence !== undefined) worker.verificationEvidence = patch.verificationEvidence;
+    if (patch.verifiedArtifactShas !== undefined) {
+      if (patch.verifiedArtifactShas === null) {
+        delete worker.verifiedArtifactShas;
+      } else {
+        worker.verifiedArtifactShas = sanitizeVerifiedArtifactShas(patch.verifiedArtifactShas);
+      }
+    }
     if (patch.subagentSessionId !== undefined) worker.subagentSessionId = patch.subagentSessionId;
     if (patch.executionBackend !== undefined) worker.executionBackend = patch.executionBackend;
     if (patch.durableConversationId !== undefined) worker.durableConversationId = patch.durableConversationId;
@@ -1444,7 +1514,11 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     let resetCount = 0;
 
     for (const worker of rec.board.workers) {
-      if (worker.status === "done" && worker.outcome === "passed") {
+      if (
+        worker.status === "done"
+        && (worker.outcome === "passed" || worker.outcome === "unverified")
+        && worker.verificationState !== "stale"
+      ) {
         preservedCount += 1;
         continue;
       }

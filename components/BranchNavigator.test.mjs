@@ -10,6 +10,8 @@ const { BranchNavigator, buildActivePath, compressChain, hasSessionBranches, sel
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider, useI18n } = await jiti.import("@/hooks/useI18n.tsx");
+const { loadLocalePlugin } = await jiti.import("@/lib/i18n/registry.ts");
+await loadLocalePlugin("en");
 const { enLocale } = await jiti.import("@/lib/i18n/messages/en.ts");
 
 const msg = (id, role, text) => ({ type: "message", id, parentId: null, timestamp: "t", message: { role, content: text } });

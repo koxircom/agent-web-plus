@@ -20,6 +20,7 @@ export const DURABLE_RUN_JOURNAL_VERSION = 1 as const;
 export const MAX_RESTART_CONTINUATION_CHAIN = 3;
 export const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
 const MAX_JOURNAL_RUNS = 200;
+const MAX_SUBMISSION_OWNERSHIP = 500;
 const MAX_PROMPT_SUMMARY_CHARS = 240;
 const MAX_TOOL_SUMMARY_CHARS = 160;
 
@@ -80,11 +81,51 @@ interface SessionRestartChain {
   updatedAt: number;
 }
 
+export type SubmissionOwnershipBackend = "pi-durable-worker" | "journal-rpc";
+export type SubmissionOwnershipState =
+  | "pending_confirm"
+  | "accepted"
+  | "completed"
+  | "failed"
+  | "not_sent";
+
+export interface SubmissionOwnershipRecord {
+  requestId: string;
+  sessionId: string;
+  fingerprint: string;
+  backend: SubmissionOwnershipBackend;
+  state: SubmissionOwnershipState;
+  conversationId?: number;
+  submissionId?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RecordSubmissionAttemptInput {
+  requestId: string;
+  sessionId: string;
+  fingerprint: string;
+  backend?: SubmissionOwnershipBackend;
+  state?: SubmissionOwnershipState;
+  conversationId?: number;
+  submissionId?: number;
+  now?: number;
+}
+
+export interface UpdateSubmissionOwnershipPatch {
+  state?: SubmissionOwnershipState;
+  backend?: SubmissionOwnershipBackend;
+  conversationId?: number;
+  submissionId?: number;
+  now?: number;
+}
+
 interface PersistedDurableRunJournal {
   version: typeof DURABLE_RUN_JOURNAL_VERSION;
   updatedAt: number;
   runs: Record<string, DurableRunRecord>;
   sessionChains: Record<string, SessionRestartChain>;
+  submissionOwnership: Record<string, SubmissionOwnershipRecord>;
 }
 
 export interface ContinuationSafetyReport {
@@ -217,6 +258,10 @@ export interface DurableRunJournal {
   cancelRun(sessionId: string, options?: CancelOrDismissOptions): DurableRunRecord | null;
   dismissInterruptedRun(sessionId: string, options?: CancelOrDismissOptions): DurableRunRecord | null;
   listRuns(options?: { sessionId?: string; activeOnly?: boolean }): DurableRunRecord[];
+  recordSubmissionAttempt(input: RecordSubmissionAttemptInput): SubmissionOwnershipRecord;
+  getSubmissionOwnership(requestId: string): SubmissionOwnershipRecord | null;
+  findPendingOwnershipByFingerprint(sessionId: string, fingerprint: string): SubmissionOwnershipRecord | null;
+  updateSubmissionOwnership(requestId: string, patch: UpdateSubmissionOwnershipPatch): SubmissionOwnershipRecord | null;
 }
 
 const READ_ONLY_SAFE_TOOLS = new Set([
@@ -351,6 +396,59 @@ function emptyJournal(now: number): PersistedDurableRunJournal {
     updatedAt: now,
     runs: {},
     sessionChains: {},
+    submissionOwnership: {},
+  };
+}
+
+const VALID_OWNERSHIP_STATES = new Set<SubmissionOwnershipState>([
+  "pending_confirm",
+  "accepted",
+  "completed",
+  "failed",
+  "not_sent",
+]);
+
+function cloneSubmissionOwnership(rec: SubmissionOwnershipRecord): SubmissionOwnershipRecord {
+  return { ...rec };
+}
+
+function normalizeSubmissionOwnership(raw: unknown): SubmissionOwnershipRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.requestId !== "string"
+    || !obj.requestId.trim()
+    || typeof obj.sessionId !== "string"
+    || !obj.sessionId.trim()
+    || typeof obj.fingerprint !== "string"
+    || !obj.fingerprint
+  ) {
+    return null;
+  }
+  const backend: SubmissionOwnershipBackend =
+    obj.backend === "journal-rpc" ? "journal-rpc" : "pi-durable-worker";
+  const state: SubmissionOwnershipState =
+    typeof obj.state === "string" && VALID_OWNERSHIP_STATES.has(obj.state as SubmissionOwnershipState)
+      ? (obj.state as SubmissionOwnershipState)
+      : "pending_confirm";
+  const createdAt =
+    typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) ? obj.createdAt : 0;
+  const updatedAt =
+    typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : createdAt;
+  return {
+    requestId: obj.requestId.trim(),
+    sessionId: obj.sessionId.trim(),
+    fingerprint: obj.fingerprint,
+    backend,
+    state,
+    ...(typeof obj.conversationId === "number" && Number.isInteger(obj.conversationId)
+      ? { conversationId: obj.conversationId }
+      : {}),
+    ...(typeof obj.submissionId === "number" && Number.isInteger(obj.submissionId)
+      ? { submissionId: obj.submissionId }
+      : {}),
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -477,11 +575,19 @@ function readJournalFile(journalFile: string, now: number): PersistedDurableRunJ
         };
       }
     }
+    const submissionOwnership: Record<string, SubmissionOwnershipRecord> = {};
+    if (parsed.submissionOwnership && typeof parsed.submissionOwnership === "object") {
+      for (const [reqId, value] of Object.entries(parsed.submissionOwnership)) {
+        const normalized = normalizeSubmissionOwnership(value);
+        if (normalized) submissionOwnership[normalized.requestId || reqId] = normalized;
+      }
+    }
     return {
       version: DURABLE_RUN_JOURNAL_VERSION,
       updatedAt: typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : now,
       runs,
       sessionChains,
+      submissionOwnership,
     };
   } catch {
     return emptyJournal(now);
@@ -490,14 +596,25 @@ function readJournalFile(journalFile: string, now: number): PersistedDurableRunJ
 
 function trimJournal(store: PersistedDurableRunJournal): void {
   const entries = Object.entries(store.runs);
-  if (entries.length <= MAX_JOURNAL_RUNS) return;
-  entries.sort(([, a], [, b]) => {
-    const aLive = a.status === "active" || a.status === "interrupted" || a.status === "circuit_open" ? 1 : 0;
-    const bLive = b.status === "active" || b.status === "interrupted" || b.status === "circuit_open" ? 1 : 0;
-    if (aLive !== bLive) return bLive - aLive;
-    return b.updatedAt - a.updatedAt;
-  });
-  store.runs = Object.fromEntries(entries.slice(0, MAX_JOURNAL_RUNS));
+  if (entries.length > MAX_JOURNAL_RUNS) {
+    entries.sort(([, a], [, b]) => {
+      const aLive = a.status === "active" || a.status === "interrupted" || a.status === "circuit_open" ? 1 : 0;
+      const bLive = b.status === "active" || b.status === "interrupted" || b.status === "circuit_open" ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      return b.updatedAt - a.updatedAt;
+    });
+    store.runs = Object.fromEntries(entries.slice(0, MAX_JOURNAL_RUNS));
+  }
+  const ownershipEntries = Object.entries(store.submissionOwnership);
+  if (ownershipEntries.length > MAX_SUBMISSION_OWNERSHIP) {
+    ownershipEntries.sort(([, a], [, b]) => {
+      const aPending = a.state === "pending_confirm" || a.state === "accepted" ? 1 : 0;
+      const bPending = b.state === "pending_confirm" || b.state === "accepted" ? 1 : 0;
+      if (aPending !== bPending) return bPending - aPending;
+      return b.updatedAt - a.updatedAt;
+    });
+    store.submissionOwnership = Object.fromEntries(ownershipEntries.slice(0, MAX_SUBMISSION_OWNERSHIP));
+  }
 }
 
 function writeJournalFile(journalFile: string, store: PersistedDurableRunJournal, now: number): void {
@@ -1033,6 +1150,83 @@ export function createDurableRunJournal(
       .map(cloneRecord);
   }
 
+  function recordSubmissionAttempt(
+    input: RecordSubmissionAttemptInput,
+  ): SubmissionOwnershipRecord {
+    const now = input.now ?? nowFn();
+    const requestId = input.requestId.trim();
+    const sessionId = input.sessionId.trim();
+    const store = readJournalFile(journalFile, now);
+    const existing = store.submissionOwnership[requestId];
+    const record: SubmissionOwnershipRecord = {
+      requestId,
+      sessionId,
+      fingerprint: input.fingerprint,
+      backend: input.backend ?? existing?.backend ?? "pi-durable-worker",
+      state: input.state ?? existing?.state ?? "pending_confirm",
+      ...(typeof input.conversationId === "number"
+        ? { conversationId: input.conversationId }
+        : typeof existing?.conversationId === "number"
+          ? { conversationId: existing.conversationId }
+          : {}),
+      ...(typeof input.submissionId === "number"
+        ? { submissionId: input.submissionId }
+        : typeof existing?.submissionId === "number"
+          ? { submissionId: existing.submissionId }
+          : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    store.submissionOwnership[requestId] = record;
+    writeJournalFile(journalFile, store, now);
+    return cloneSubmissionOwnership(record);
+  }
+
+  function getSubmissionOwnership(requestId: string): SubmissionOwnershipRecord | null {
+    const trimmed = requestId.trim();
+    if (!trimmed) return null;
+    const store = readJournalFile(journalFile, nowFn());
+    const found = store.submissionOwnership[trimmed];
+    return found ? cloneSubmissionOwnership(found) : null;
+  }
+
+  function findPendingOwnershipByFingerprint(
+    sessionId: string,
+    fingerprint: string,
+  ): SubmissionOwnershipRecord | null {
+    const trimmedSession = sessionId.trim();
+    if (!trimmedSession || !fingerprint) return null;
+    const store = readJournalFile(journalFile, nowFn());
+    const matches = Object.values(store.submissionOwnership)
+      .filter(
+        (rec) =>
+          rec.sessionId === trimmedSession
+          && rec.fingerprint === fingerprint
+          && (rec.state === "pending_confirm" || rec.state === "accepted"),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
+    return matches[0] ? cloneSubmissionOwnership(matches[0]) : null;
+  }
+
+  function updateSubmissionOwnership(
+    requestId: string,
+    patch: UpdateSubmissionOwnershipPatch,
+  ): SubmissionOwnershipRecord | null {
+    const trimmed = requestId.trim();
+    if (!trimmed) return null;
+    const now = patch.now ?? nowFn();
+    const store = readJournalFile(journalFile, now);
+    const existing = store.submissionOwnership[trimmed];
+    if (!existing) return null;
+    if (patch.state !== undefined) existing.state = patch.state;
+    if (patch.backend !== undefined) existing.backend = patch.backend;
+    if (typeof patch.conversationId === "number") existing.conversationId = patch.conversationId;
+    if (typeof patch.submissionId === "number") existing.submissionId = patch.submissionId;
+    existing.updatedAt = now;
+    writeJournalFile(journalFile, store, now);
+    return cloneSubmissionOwnership(existing);
+  }
+
   return {
     journalFile,
     instanceId,
@@ -1048,6 +1242,10 @@ export function createDurableRunJournal(
     cancelRun,
     dismissInterruptedRun,
     listRuns,
+    recordSubmissionAttempt,
+    getSubmissionOwnership,
+    findPendingOwnershipByFingerprint,
+    updateSubmissionOwnership,
   };
 }
 

@@ -219,8 +219,10 @@ def sdk_versions(manifest: Dict[str, Any]) -> Dict[str, Any]:
         except Exception as error:
             missing.append(name)
             installed[name] = {"error": str(error), "path": str(package_json)}
+    package_lock_sha256 = sha256_file(lock_path) if lock_path.is_file() else None
     return {
         "packageVersion": package.get("version"),
+        "packageLockSha256": package_lock_sha256,
         "declared": declared,
         "lockRootDependencies": lock_root.get("dependencies", {}) if isinstance(lock_root, dict) else {},
         "requiredPackages": names,
@@ -234,13 +236,18 @@ def build_fingerprint(manifest: Dict[str, Any], suite_name: str) -> Tuple[str, D
     for path in fingerprint_paths(manifest):
         relative = rel_posix(path, REPO_ROOT)
         files.append({"path": relative, "sha256": sha256_file(path), "size": path.stat().st_size})
+    node_info = node_runtime()
+    sdk_info = sdk_versions(manifest)
     payload: Dict[str, Any] = {
         "runnerVersion": RUNNER_VERSION,
+        "platform": sys.platform,
+        "nodeVersion": node_info.get("version"),
+        "packageLockSha256": sdk_info.get("packageLockSha256"),
         "suite": suite_name,
         "manifestSuites": manifest.get("suites"),
         "fingerprintConfig": manifest.get("fingerprint"),
         "files": files,
-        "runtime": {"node": node_runtime(), "sdk": sdk_versions(manifest)},
+        "runtime": {"platform": sys.platform, "node": node_info, "sdk": sdk_info},
     }
     return sha256_bytes(canonical_json(payload).encode("utf-8")), payload
 
@@ -442,9 +449,10 @@ def run(args: argparse.Namespace) -> int:
     if str(fingerprint_details.get("runtime", {}).get("node", {}).get("version", "")).startswith("unavailable:"):
         runtime_missing.append("node")
 
+    resume_enabled = bool(getattr(args, "resume", False)) and not bool(getattr(args, "no_resume", False))
     prior = None
     resume_reason = None
-    if args.resume:
+    if resume_enabled:
         prior, resume_reason = load_prior(output_dir)
 
     if prior and prior.get("fingerprint") == fingerprint and prior.get("suite") == suite_name:
@@ -464,7 +472,7 @@ def run(args: argparse.Namespace) -> int:
         if name in selected_set and runtime_missing:
             shard_records.append({"name": name, "status": "blocked", "reason": "missing_runtime_dependency", "missingDependencies": runtime_missing, "commandSignature": signature})
             continue
-        reused = prior_resume_record(prior, shard, fingerprint, signature, output_dir) if args.resume and prior and not runtime_missing and not missing else None
+        reused = prior_resume_record(prior, shard, fingerprint, signature, output_dir) if resume_enabled and prior and not runtime_missing and not missing else None
         if reused:
             if name not in selected_set:
                 reused["reason"] = "verified_pass_not_selected"
@@ -491,7 +499,7 @@ def run(args: argparse.Namespace) -> int:
         "fingerprint": fingerprint,
         "fingerprintDetails": fingerprint_details,
         "runtimeMissing": runtime_missing,
-        "resume": {"requested": bool(args.resume), "sourceRunId": prior.get("runId") if prior else None, "rejection": resume_reason},
+        "resume": {"requested": resume_enabled, "noResume": bool(getattr(args, "no_resume", False)), "sourceRunId": prior.get("runId") if prior else None, "rejection": resume_reason},
         "shards": shard_records,
     }
     persist_state(state, output_dir)
@@ -551,6 +559,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--suite", help="suite name (default: focused)")
     parser.add_argument("--shard", action="append", help="repeatable shard name or one-based index")
     parser.add_argument("--resume", action="store_true", help="reuse only verified passed shards with the same fingerprint and command")
+    parser.add_argument("--no-resume", action="store_true", help="ignore prior state cache and force full execution of selected shards")
     parser.add_argument("--output-dir", help="private JSON state and log directory")
     args = parser.parse_args(argv)
     try:

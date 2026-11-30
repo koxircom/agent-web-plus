@@ -2,13 +2,18 @@ import type {
   ConsumeContinuationResult,
   DurableRunRecord,
   DurableSessionStatus,
+  RecordSubmissionAttemptInput,
+  SubmissionOwnershipRecord,
+  UpdateSubmissionOwnershipPatch,
 } from "./durable-run-journal.ts";
 import type {
   AbortDurableTaskInput,
   AbortDurableTaskResult,
   DurableCapabilitiesCounts,
   DurableCapabilitiesResponse,
+  DurableDeliveryState,
   DurableSeedEntry,
+  DurableSubmissionStatusResponse,
   DurableWorkerTaskGraph,
   PublicDurableWorkerStatus,
   ReloadDurableCapabilitiesOptions,
@@ -111,10 +116,18 @@ export type ParsedDurableCommand =
       error?: string;
     };
 
+export interface DurableSubmissionOwnershipStore {
+  recordSubmissionAttempt(input: RecordSubmissionAttemptInput): SubmissionOwnershipRecord;
+  getSubmissionOwnership?(requestId: string): SubmissionOwnershipRecord | null;
+  findPendingOwnershipByFingerprint(sessionId: string, fingerprint: string): SubmissionOwnershipRecord | null;
+  updateSubmissionOwnership(requestId: string, patch: UpdateSubmissionOwnershipPatch): SubmissionOwnershipRecord | null;
+}
+
 export interface DurableCommandAdapter {
   getStatus(sessionId: string): DurableSessionStatus;
   resume(sessionId: string, options?: { note?: string }): ConsumeContinuationResult;
   cancel(sessionId: string, options?: { dismiss?: boolean; reason?: string }): DurableRunRecord | null;
+  ownershipStore?: DurableSubmissionOwnershipStore;
 }
 
 export interface DurableRunJournalLike {
@@ -122,6 +135,10 @@ export interface DurableRunJournalLike {
   consumeContinuation(sessionId: string, options?: { manual?: boolean; note?: string }): ConsumeContinuationResult;
   cancelRun(sessionId: string, options?: { reason?: string }): DurableRunRecord | null;
   dismissInterruptedRun(sessionId: string, options?: { reason?: string }): DurableRunRecord | null;
+  recordSubmissionAttempt?(input: RecordSubmissionAttemptInput): SubmissionOwnershipRecord;
+  getSubmissionOwnership?(requestId: string): SubmissionOwnershipRecord | null;
+  findPendingOwnershipByFingerprint?(sessionId: string, fingerprint: string): SubmissionOwnershipRecord | null;
+  updateSubmissionOwnership?(requestId: string, patch: UpdateSubmissionOwnershipPatch): SubmissionOwnershipRecord | null;
 }
 
 export interface DurableSidecarStatusSnapshot {
@@ -145,6 +162,7 @@ export interface DurableSidecarCommandBridge {
   getStatus(): Promise<PublicDurableWorkerStatus>;
   getTaskGraph(sessionId?: string): Promise<DurableWorkerTaskGraph>;
   submit(input: SubmitDurableTaskInput): Promise<SubmitDurableTaskResult>;
+  getSubmissionStatus?(requestId: string, sessionId?: string): Promise<DurableSubmissionStatusResponse>;
   abort(input: AbortDurableTaskInput): Promise<AbortDurableTaskResult>;
   resume(): Promise<ResumeDurableWorkerResult>;
   getCapabilities?(cwd?: string): Promise<DurableCapabilitiesResponse | null>;
@@ -156,6 +174,10 @@ export interface DurableSidecarCommandBridge {
  * interface used by `executeDurableSlashCommand()`.
  */
 export function createJournalCommandAdapter(journal: DurableRunJournalLike): DurableCommandAdapter {
+  const hasOwnership =
+    typeof journal.recordSubmissionAttempt === "function"
+    && typeof journal.findPendingOwnershipByFingerprint === "function"
+    && typeof journal.updateSubmissionOwnership === "function";
   return {
     getStatus(sessionId) {
       return journal.inspectSession(sessionId);
@@ -172,6 +194,18 @@ export function createJournalCommandAdapter(journal: DurableRunJournalLike): Dur
       }
       return journal.cancelRun(sessionId, { reason: options?.reason });
     },
+    ...(hasOwnership
+      ? {
+          ownershipStore: {
+            recordSubmissionAttempt: journal.recordSubmissionAttempt!.bind(journal),
+            ...(typeof journal.getSubmissionOwnership === "function"
+              ? { getSubmissionOwnership: journal.getSubmissionOwnership.bind(journal) }
+              : {}),
+            findPendingOwnershipByFingerprint: journal.findPendingOwnershipByFingerprint!.bind(journal),
+            updateSubmissionOwnership: journal.updateSubmissionOwnership!.bind(journal),
+          },
+        }
+      : {}),
   };
 }
 
@@ -187,7 +221,20 @@ export type DurableCommandDispatchResult =
       effectiveBackend?: DurableBackendKind;
       fallbackUsed?: boolean;
       fallbackReason?: string;
+      deliveryState?: DurableDeliveryState;
       sidecarSubmission?: DurableSidecarSubmissionReceipt;
+    }
+  | {
+      handled: true;
+      action: "pending_confirmation";
+      task: string;
+      requestId: string;
+      effectiveBackend: "pi-durable-worker";
+      fallbackUsed: false;
+      deliveryState: "unknown";
+      notice: string;
+      text: string;
+      reason?: string;
     }
   | {
       handled: true;
@@ -203,9 +250,13 @@ export type DurableCommandDispatchResult =
   | {
       handled: true;
       action: "respond";
-      subcommand: "status" | "resume" | "cancel" | "reload" | "help";
+      subcommand: "status" | "resume" | "cancel" | "reload" | "help" | "run";
       ok: boolean;
       text: string;
+      requestId?: string;
+      effectiveBackend?: DurableBackendKind;
+      fallbackUsed?: boolean;
+      deliveryState?: DurableDeliveryState;
       status?: DurableSessionStatus;
       sidecar?: DurableSidecarStatusSnapshot;
       capabilities?: DurableCapabilitiesResponse | ReloadDurableCapabilitiesResult | null;
@@ -743,6 +794,245 @@ export function executeDurableSlashCommand(
   }
 }
 
+const DEFAULT_RECONCILE_ATTEMPTS = 2;
+const DEFAULT_RECONCILE_DELAY_MS = 150;
+
+export function computeDurablePromptFingerprint(prompt: string, scope = "durable"): string {
+  const normalized = `${scope}:${prompt.trim()}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `fp-${normalized.length}-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+function generateDurableRequestId(): string {
+  const rand = globalThis.crypto?.randomUUID?.();
+  if (rand) return `dur-${rand}`;
+  return `dur-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export type GuardedSidecarSubmitOutcome =
+  | {
+      kind: "accepted";
+      deduplicated: boolean;
+      requestId: string;
+      conversationId: number;
+      submissionId: number;
+      taskId: number | null;
+      status: string;
+      baselineEntryId?: number;
+    }
+  | {
+      kind: "not_sent";
+      requestId: string;
+      reason: string;
+    }
+  | {
+      kind: "pending_confirmation";
+      requestId: string;
+      reason: string;
+    }
+  | {
+      kind: "rejected";
+      requestId: string;
+      reason: string;
+    };
+
+export async function submitSidecarTaskGuarded(params: {
+  sessionId: string;
+  prompt: string;
+  sidecar: Pick<DurableSidecarCommandBridge, "submit" | "getSubmissionStatus">;
+  ownershipStore?: DurableSubmissionOwnershipStore | null;
+  requestedRequestId?: string;
+  fingerprintScope?: string;
+  cwd?: string;
+  whenBusy?: "steer" | "followUp" | "reject";
+  model?: { provider: string; modelId: string };
+  thinkingLevel?: string;
+  instructions?: string;
+  seedEntries?: DurableSeedEntry[];
+  seedWatermarkId?: string;
+  reconcileAttempts?: number;
+  reconcileDelayMs?: number;
+}): Promise<GuardedSidecarSubmitOutcome> {
+  const fingerprint = computeDurablePromptFingerprint(
+    params.prompt,
+    params.fingerprintScope ?? "durable",
+  );
+  const existingOwnership =
+    params.ownershipStore?.findPendingOwnershipByFingerprint?.(params.sessionId, fingerprint) ?? null;
+  const effectiveRequestId =
+    existingOwnership?.requestId
+    || (typeof params.requestedRequestId === "string" && params.requestedRequestId.trim()
+      ? params.requestedRequestId.trim()
+      : generateDurableRequestId());
+  const hadPriorPendingConfirm = existingOwnership?.state === "pending_confirm";
+
+  let confirmedNotFoundBeforeRetry = false;
+  if (existingOwnership && typeof params.sidecar.getSubmissionStatus === "function") {
+    const preStatus = await params.sidecar
+      .getSubmissionStatus(effectiveRequestId, params.sessionId)
+      .catch(() => null);
+    if (preStatus?.ok && preStatus.found) {
+      params.ownershipStore?.updateSubmissionOwnership(effectiveRequestId, {
+        state: "accepted",
+        ...(typeof preStatus.conversationId === "number"
+          ? { conversationId: preStatus.conversationId }
+          : {}),
+        ...(typeof preStatus.submissionId === "number"
+          ? { submissionId: preStatus.submissionId }
+          : {}),
+      });
+      return {
+        kind: "accepted",
+        deduplicated: true,
+        requestId: effectiveRequestId,
+        conversationId: preStatus.conversationId ?? existingOwnership.conversationId ?? 1,
+        submissionId: preStatus.submissionId ?? existingOwnership.submissionId ?? 0,
+        taskId: preStatus.taskId ?? null,
+        status: preStatus.status ?? "queued",
+      };
+    }
+    if (preStatus?.ok && !preStatus.found) {
+      confirmedNotFoundBeforeRetry = true;
+    }
+  }
+
+  params.ownershipStore?.recordSubmissionAttempt({
+    requestId: effectiveRequestId,
+    sessionId: params.sessionId,
+    fingerprint,
+    backend: "pi-durable-worker",
+    state: existingOwnership?.state ?? "pending_confirm",
+  });
+
+  const reconcileStatus = async (): Promise<GuardedSidecarSubmitOutcome | null> => {
+    if (typeof params.sidecar.getSubmissionStatus !== "function") return null;
+    const attempts = Math.max(1, params.reconcileAttempts ?? DEFAULT_RECONCILE_ATTEMPTS);
+    const delayMs = Math.max(0, params.reconcileDelayMs ?? DEFAULT_RECONCILE_DELAY_MS);
+    for (let i = 0; i < attempts; i += 1) {
+      if (i > 0 && delayMs > 0) {
+        await new Promise((resolveSleep) => setTimeout(resolveSleep, delayMs));
+      }
+      const checked = await params.sidecar
+        .getSubmissionStatus(effectiveRequestId, params.sessionId)
+        .catch(() => null);
+      if (checked?.ok && checked.found) {
+        params.ownershipStore?.updateSubmissionOwnership(effectiveRequestId, {
+          state: "accepted",
+          ...(typeof checked.conversationId === "number"
+            ? { conversationId: checked.conversationId }
+            : {}),
+          ...(typeof checked.submissionId === "number"
+            ? { submissionId: checked.submissionId }
+            : {}),
+        });
+        return {
+          kind: "accepted",
+          deduplicated: true,
+          requestId: effectiveRequestId,
+          conversationId: checked.conversationId ?? 1,
+          submissionId: checked.submissionId ?? 0,
+          taskId: checked.taskId ?? null,
+          status: checked.status ?? "queued",
+        };
+      }
+    }
+    return null;
+  };
+
+  try {
+    const submitted = await params.sidecar.submit({
+      sessionId: params.sessionId,
+      prompt: params.prompt,
+      cwd: params.cwd,
+      requestId: effectiveRequestId,
+      whenBusy: params.whenBusy ?? "followUp",
+      model: params.model,
+      thinkingLevel: params.thinkingLevel,
+      ...(typeof params.instructions === "string" ? { instructions: params.instructions } : {}),
+      ...(Array.isArray(params.seedEntries) && params.seedEntries.length > 0
+        ? { seedEntries: params.seedEntries }
+        : {}),
+      ...(params.seedWatermarkId ? { seedWatermarkId: params.seedWatermarkId } : {}),
+    });
+
+    if (submitted.ok) {
+      const acceptedRequestId = submitted.requestId || effectiveRequestId;
+      params.ownershipStore?.updateSubmissionOwnership(acceptedRequestId, {
+        state: "accepted",
+        conversationId: submitted.conversationId,
+        submissionId: submitted.submissionId,
+      });
+      return {
+        kind: "accepted",
+        deduplicated: submitted.deduplicated || Boolean(existingOwnership),
+        requestId: acceptedRequestId,
+        conversationId: submitted.conversationId,
+        submissionId: submitted.submissionId,
+        taskId: submitted.taskId,
+        status: submitted.status,
+        ...(typeof submitted.baselineEntryId === "number"
+          ? { baselineEntryId: submitted.baselineEntryId }
+          : {}),
+      };
+    }
+
+    if (submitted.deliveryState === "not_sent" && submitted.fallbackAllowed === true) {
+      if (hadPriorPendingConfirm && !confirmedNotFoundBeforeRetry) {
+        return {
+          kind: "pending_confirmation",
+          requestId: effectiveRequestId,
+          reason: submitted.reason,
+        };
+      }
+      params.ownershipStore?.updateSubmissionOwnership(effectiveRequestId, {
+        state: "not_sent",
+        backend: "journal-rpc",
+      });
+      return {
+        kind: "not_sent",
+        requestId: effectiveRequestId,
+        reason: submitted.reason,
+      };
+    }
+
+    if (submitted.deliveryState === "rejected") {
+      params.ownershipStore?.updateSubmissionOwnership(effectiveRequestId, {
+        state: "failed",
+      });
+      return {
+        kind: "rejected",
+        requestId: effectiveRequestId,
+        reason: submitted.reason,
+      };
+    }
+
+    const reconciled = await reconcileStatus();
+    if (reconciled) return reconciled;
+
+    return {
+      kind: "pending_confirmation",
+      requestId: effectiveRequestId,
+      reason: submitted.reason,
+    };
+  } catch (error) {
+    const reconciled = await reconcileStatus();
+    if (reconciled) return reconciled;
+    return {
+      kind: "pending_confirmation",
+      requestId: effectiveRequestId,
+      reason: error instanceof Error ? error.message : "Sidecar 调用异常",
+    };
+  }
+}
+
 /**
  * Enriches a synchronous `DurableCommandDispatchResult` with live Sidecar IPC
  * routing (`pi-durable-worker` first, graceful fallback to `journal-rpc`).
@@ -760,6 +1050,9 @@ export async function enrichDurableDispatchWithSidecar(
     instructions?: string;
     seedEntries?: DurableSeedEntry[];
     seedWatermarkId?: string;
+    ownershipStore?: DurableSubmissionOwnershipStore | null;
+    reconcileAttempts?: number;
+    reconcileDelayMs?: number;
   } = {},
 ): Promise<DurableCommandDispatchResult> {
   if (!dispatch.handled || !sidecar) return dispatch;
@@ -868,58 +1161,81 @@ export async function enrichDurableDispatchWithSidecar(
         fallbackUsed: false,
       };
     }
-    try {
-      const submitted = await sidecar.submit({
-        sessionId,
-        prompt: dispatch.task,
-        cwd: options.cwd,
-        requestId: dispatch.options.worker.requestId,
-        whenBusy: options.whenBusy ?? "followUp",
-        model: options.model,
-        thinkingLevel: options.thinkingLevel,
-        ...(typeof options.instructions === "string" ? { instructions: options.instructions } : {}),
-        ...(Array.isArray(options.seedEntries) && options.seedEntries.length > 0
-          ? { seedEntries: options.seedEntries }
-          : {}),
-        ...(options.seedWatermarkId ? { seedWatermarkId: options.seedWatermarkId } : {}),
-      });
-      if (submitted.ok) {
-        const dedupSuffix = submitted.deduplicated ? "，幂等命中既有提交" : "";
-        return {
-          ...dispatch,
-          effectiveBackend: "pi-durable-worker",
-          fallbackUsed: false,
-          sidecarSubmission: {
-            backend: "pi-durable-worker",
-            deduplicated: submitted.deduplicated,
-            requestId: submitted.requestId,
-            conversationId: submitted.conversationId,
-            submissionId: submitted.submissionId,
-            taskId: submitted.taskId,
-            status: submitted.status,
-            ...(typeof submitted.baselineEntryId === "number"
-              ? { baselineEntryId: submitted.baselineEntryId }
-              : {}),
-          },
-          notice: `${dispatch.notice} 已同步持久化至独立 Sidecar SQLite WAL（submission=#${submitted.submissionId}${dedupSuffix}）。`,
-        };
-      }
+    const outcome = await submitSidecarTaskGuarded({
+      sessionId,
+      prompt: dispatch.task,
+      sidecar,
+      ownershipStore: options.ownershipStore,
+      requestedRequestId: dispatch.options.worker.requestId,
+      fingerprintScope: "durable",
+      cwd: options.cwd,
+      whenBusy: options.whenBusy ?? "followUp",
+      model: options.model,
+      thinkingLevel: options.thinkingLevel,
+      instructions: options.instructions,
+      seedEntries: options.seedEntries,
+      seedWatermarkId: options.seedWatermarkId,
+      reconcileAttempts: options.reconcileAttempts,
+      reconcileDelayMs: options.reconcileDelayMs,
+    });
+    if (outcome.kind === "accepted") {
+      const dedupSuffix = outcome.deduplicated ? "，幂等命中既有提交" : "";
       return {
         ...dispatch,
-        effectiveBackend: "journal-rpc",
-        fallbackUsed: true,
-        fallbackReason: submitted.reason,
-        notice: `独立 Sidecar 暂不可用（${submitted.reason}），已自动回退至 journal-rpc 持久化轨道继续执行。`,
-      };
-    } catch {
-      return {
-        ...dispatch,
-        effectiveBackend: "journal-rpc",
-        fallbackUsed: true,
-        fallbackReason: "Sidecar 调用异常",
-        notice: "独立 Sidecar 调用异常，已自动回退至 journal-rpc 持久化轨道继续执行。",
+        effectiveBackend: "pi-durable-worker",
+        fallbackUsed: false,
+        deliveryState: "accepted",
+        sidecarSubmission: {
+          backend: "pi-durable-worker",
+          deduplicated: outcome.deduplicated,
+          requestId: outcome.requestId,
+          conversationId: outcome.conversationId,
+          submissionId: outcome.submissionId,
+          taskId: outcome.taskId,
+          status: outcome.status,
+          ...(typeof outcome.baselineEntryId === "number"
+            ? { baselineEntryId: outcome.baselineEntryId }
+            : {}),
+        },
+        notice: `${dispatch.notice} 已同步持久化至独立 Sidecar SQLite WAL（submission=#${outcome.submissionId}${dedupSuffix}）。`,
       };
     }
+    if (outcome.kind === "not_sent") {
+      return {
+        ...dispatch,
+        effectiveBackend: "journal-rpc",
+        fallbackUsed: true,
+        fallbackReason: outcome.reason,
+        deliveryState: "not_sent",
+        notice: `独立 Sidecar 暂不可用（${outcome.reason}），已自动回退至 journal-rpc 持久化轨道继续执行。`,
+      };
+    }
+    if (outcome.kind === "rejected") {
+      return {
+        handled: true,
+        action: "respond",
+        subcommand: "run",
+        ok: false,
+        requestId: outcome.requestId,
+        effectiveBackend: "pi-durable-worker",
+        fallbackUsed: false,
+        deliveryState: "rejected",
+        text: `Sidecar 拒绝了任务提交（${outcome.reason}），已阻止回退至本地执行。`,
+      };
+    }
+    const pendingNotice = `正在确认任务状态（请求 ${outcome.requestId}），已暂停本地回退以防止重复执行`;
+    return {
+      handled: true,
+      action: "pending_confirmation",
+      task: dispatch.task,
+      requestId: outcome.requestId,
+      effectiveBackend: "pi-durable-worker",
+      fallbackUsed: false,
+      deliveryState: "unknown",
+      notice: pendingNotice,
+      text: pendingNotice,
+      reason: outcome.reason,
+    };
   }
 
   return dispatch;
@@ -944,6 +1260,9 @@ export async function executeDurableSlashCommandWithSidecar(
     instructions?: string;
     seedEntries?: DurableSeedEntry[];
     seedWatermarkId?: string;
+    ownershipStore?: DurableSubmissionOwnershipStore | null;
+    reconcileAttempts?: number;
+    reconcileDelayMs?: number;
   } = {},
 ): Promise<DurableCommandDispatchResult> {
   const parsed = parseDurableCommand(message, options.env);
@@ -961,5 +1280,8 @@ export async function executeDurableSlashCommandWithSidecar(
     instructions: options.instructions,
     seedEntries: options.seedEntries,
     seedWatermarkId: options.seedWatermarkId,
+    ownershipStore: options.ownershipStore ?? adapter.ownershipStore,
+    reconcileAttempts: options.reconcileAttempts,
+    reconcileDelayMs: options.reconcileDelayMs,
   });
 }

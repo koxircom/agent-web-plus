@@ -48,12 +48,19 @@ import {
   type SwarmMergeRecord,
   type SwarmMessage,
   type SwarmPlanMode,
+  type SwarmVerificationEvidence,
+  type SwarmVerificationState,
   type SwarmWorker,
+  type SwarmWorkerArtifact,
   type SwarmWorkerOutcome,
   type SwarmWorkerStatus,
   type SwarmWorktreeDiffFile,
   type SwarmWorktreeDiffSummary,
 } from "./swarm-types.ts";
+import {
+  registerWorkspaceWriter,
+  unregisterWorkspaceWriter,
+} from "./workspace-activity.ts";
 import { addWorktree, listWorktrees, removeWorktree, resolveProject } from "./worktree";
 
 const INHERITED_GIT_ENV_KEYS = [
@@ -112,6 +119,7 @@ export interface SwarmWorkerRunContext {
   workspaceCwd: string;
   isIsolatedWorktree: boolean;
   prompt: string;
+  readOnly?: boolean;
   attempt: number;
   repairFeedback?: string;
   decisionFeedback?: string;
@@ -121,6 +129,9 @@ export interface SwarmWorkerRunContext {
     status: SwarmWorkerStatus;
     outcome: SwarmWorkerOutcome;
     summary?: string;
+    artifact?: SwarmWorkerArtifact;
+    headSha?: string;
+    changedFiles?: string[];
   }>;
   signal: AbortSignal;
   store?: SwarmBoardStore;
@@ -130,7 +141,7 @@ export interface SwarmWorkerRunContext {
     input: SpawnDynamicWorkerInput,
   ) => Promise<SwarmWorker>;
   onSessionId: (sessionId: string) => void;
-  onDurableBinding?: (binding: { durableSessionId: string; durableConversationId?: number }) => void;
+  onDurableBinding?: (binding: { durableSessionId: string; durableConversationId?: number; activeDurableRequestId?: string }) => void;
   onUpdate: (update: { summary?: string; message?: string }) => void;
   onDecisionRequest?: (request: { question: string; options?: string[] }) => Promise<string>;
 }
@@ -184,6 +195,34 @@ export interface StartSwarmRunOptions {
 export interface MergeSwarmOptions {
   workerId?: string;
   cleanup?: boolean;
+  gateCommand?: string;
+  gateExpect?: string;
+  gateTimeoutMs?: number;
+  throwOnConflict?: boolean;
+}
+
+export interface IntegrateSwarmBranchesInput {
+  repoRoot: string;
+  swarmId?: string;
+  baseRef?: string;
+  branches: Array<{
+    workerId: string;
+    name?: string;
+    branch?: string;
+    headSha?: string;
+  }>;
+  gateCommand?: string;
+  gateExpect?: string;
+  gateTimeoutMs?: number;
+  signal?: AbortSignal;
+  nowFn?: () => number;
+}
+
+export interface IntegrateSwarmBranchesResult {
+  ok: boolean;
+  integratedShas: Record<string, string>;
+  gateResult?: SwarmGateResult;
+  error?: string;
 }
 
 export interface MergeSwarmResult {
@@ -824,7 +863,7 @@ function buildWorkerPrompt(params: {
     sections.push(
       "前置依赖结果:\n"
         + params.upstreamSummaries
-          .map((u) => `- ${u.name}: status=${u.status}, outcome=${u.outcome}${u.summary ? ` | ${u.summary}` : ""}`)
+          .map((u) => `- ${u.name}: status=${u.status}, outcome=${u.outcome}${u.headSha ? `, headSha=${u.headSha}` : ""}${u.changedFiles && u.changedFiles.length > 0 ? `, changedFiles=[${u.changedFiles.join(", ")}]` : ""}${u.summary ? ` | ${u.summary}` : ""}`)
           .join("\n"),
     );
   }
@@ -1086,35 +1125,71 @@ export function createDefaultAwpSubagentExecutor(
     ].filter(Boolean);
     const instructions = instructionsParts.join("\n\n");
 
+    const attemptTag = ctx.attempt === 1 && !ctx.repairFeedback && !ctx.decisionFeedback && ctx.worker.activeDurableRequestId
+      ? ctx.worker.activeDurableRequestId
+      : `swarm:${ctx.swarmId}:${ctx.worker.id}:a${ctx.attempt}${ctx.repairFeedback ? ":fix" : ""}${ctx.decisionFeedback ? `:dec${Date.now()}` : ""}`;
+
+    const subStatus = await client.getSubmissionStatus?.(attemptTag, durableSessionId).catch(() => null);
+    if (subStatus?.found && subStatus.settled) {
+      const settledConvId = typeof subStatus.conversationId === "number"
+        ? subStatus.conversationId
+        : ctx.worker.durableConversationId;
+      ctx.onDurableBinding?.({
+        durableSessionId,
+        ...(typeof settledConvId === "number" ? { durableConversationId: settledConvId } : {}),
+        activeDurableRequestId: attemptTag,
+      });
+      const failedStatus = subStatus.status === "failed" || subStatus.status === "aborted" || subStatus.status === "cancelled";
+      if (failedStatus) {
+        return {
+          status: subStatus.status === "aborted" || subStatus.status === "cancelled" ? "aborted" : "failed",
+          durableSessionId,
+          ...(typeof settledConvId === "number" ? { durableConversationId: settledConvId } : {}),
+          error: `Sidecar 离线期间任务以 ${subStatus.status} 结束（未重复重跑）`,
+        };
+      }
+      return {
+        status: "done",
+        durableSessionId,
+        ...(typeof settledConvId === "number" ? { durableConversationId: settledConvId } : {}),
+        summary: subStatus.assistantText?.trim() || "Durable Worker 已在离线期间完成执行",
+      };
+    }
+
     const prevState = await client.getConversationState(durableSessionId).catch(() => null);
     const canAttachExistingActive = Boolean(
-      ctx.worker.durableSessionId
-      && prevState?.exists
-      && prevState.active
-      && typeof prevState.conversationId === "number"
-      && ctx.attempt === 1
-      && !ctx.repairFeedback
-      && !ctx.decisionFeedback,
+      (subStatus?.found && subStatus.active)
+      || (
+        ctx.worker.durableSessionId
+        && prevState?.exists
+        && prevState.active
+        && typeof prevState.conversationId === "number"
+        && ctx.attempt === 1
+        && !ctx.repairFeedback
+        && !ctx.decisionFeedback
+      ),
     );
 
     let conversationId: number | undefined =
-      typeof prevState?.conversationId === "number" ? prevState.conversationId : ctx.worker.durableConversationId;
+      typeof subStatus?.conversationId === "number"
+        ? subStatus.conversationId
+        : (typeof prevState?.conversationId === "number" ? prevState.conversationId : ctx.worker.durableConversationId);
     let baselineEntryId = prevState?.exists ? (prevState.latestEntryId ?? 0) : 0;
     let initialSawActive = false;
 
-    if (canAttachExistingActive && typeof prevState?.conversationId === "number") {
-      conversationId = prevState.conversationId;
+    if (canAttachExistingActive && typeof conversationId === "number") {
       baselineEntryId = 0;
       initialSawActive = true;
-      ctx.onDurableBinding?.({ durableSessionId, durableConversationId: conversationId });
+      ctx.onDurableBinding?.({ durableSessionId, durableConversationId: conversationId, activeDurableRequestId: attemptTag });
     } else {
-      const requestId = `swarm:${ctx.swarmId}:${ctx.worker.id}:r${ctx.board.resumeCount ?? 0}:a${ctx.attempt}${ctx.decisionFeedback ? `:d${Date.now()}` : ""}`;
+      ctx.onDurableBinding?.({ durableSessionId, activeDurableRequestId: attemptTag });
       const submitted = await client.submit({
         sessionId: durableSessionId,
         prompt: ctx.prompt,
         cwd: ctx.workspaceCwd,
-        requestId,
+        requestId: attemptTag,
         whenBusy: "followUp",
+        ...(ctx.readOnly ? { readOnly: true } : {}),
         ...(modelSpec ? { model: modelSpec } : {}),
         ...(instructions ? { instructions } : {}),
       });
@@ -1127,7 +1202,7 @@ export function createDefaultAwpSubagentExecutor(
       }
       conversationId = submitted.conversationId;
       baselineEntryId = Math.max(baselineEntryId, submitted.baselineEntryId ?? 0);
-      ctx.onDurableBinding?.({ durableSessionId, durableConversationId: conversationId });
+      ctx.onDurableBinding?.({ durableSessionId, durableConversationId: conversationId, activeDurableRequestId: attemptTag });
     }
 
     return await new Promise<SwarmWorkerRunResult>((resolveResult) => {
@@ -1789,6 +1864,272 @@ async function countUntrackedFileLines(worktreePath: string, relPath: string): P
   }
 }
 
+
+function isUpstreamDependencySatisfied(dep: SwarmWorker): boolean {
+  return (
+    dep.status === "done"
+    && (dep.outcome === "passed" || dep.outcome === "unverified")
+    && dep.verificationState !== "stale"
+  );
+}
+
+function collectOrderedWorktreeUpstreams(
+  worker: SwarmWorker,
+  allWorkers: readonly SwarmWorker[],
+): { orderedWorktreeDeps: SwarmWorker[]; missingArtifactDeps: SwarmWorker[] } {
+  const byId = new Map(allWorkers.map((w) => [w.id, w]));
+  const visited = new Set<string>();
+  const orderedWorktreeDeps: SwarmWorker[] = [];
+  const missingArtifactDeps: SwarmWorker[] = [];
+
+  const visit = (depId: string) => {
+    if (visited.has(depId)) return;
+    visited.add(depId);
+    const dep = byId.get(depId);
+    if (!dep) return;
+    for (const parentId of dep.needs) {
+      visit(parentId);
+    }
+    const iso = dep.effectiveIsolation ?? dep.isolation;
+    if (iso === "worktree" && dep.status === "done" && (dep.outcome === "passed" || dep.outcome === "unverified")) {
+      if (!dep.artifact || !dep.artifact.headSha) {
+        missingArtifactDeps.push(dep);
+      } else {
+        orderedWorktreeDeps.push(dep);
+      }
+    }
+  };
+
+  for (const depId of worker.needs) {
+    visit(depId);
+  }
+  return { orderedWorktreeDeps, missingArtifactDeps };
+}
+
+async function captureWorkerWorktreeArtifact(params: {
+  repoRoot: string;
+  worktreePath: string;
+  worktreeBranch?: string;
+  swarmId: string;
+  workerName: string;
+  baseRef?: string | null;
+  nowFn: () => number;
+}): Promise<SwarmWorkerArtifact> {
+  const { repoRoot, worktreePath, worktreeBranch, swarmId, workerName, baseRef, nowFn } = params;
+  const statusRes = await execGit(worktreePath, ["status", "--porcelain"], { allowNonZeroExit: true });
+  if (statusRes.stdout.trim()) {
+    await execGit(worktreePath, ["add", "-A"]);
+    await execGit(
+      worktreePath,
+      ["-c", "commit.gpgsign=false", "commit", "-m", `swarm(${swarmId}): ${workerName} artifact`],
+      { extraEnv: { ...GIT_SWARM_AUTHOR } },
+    );
+  }
+
+  const headRes = await execGit(worktreePath, ["rev-parse", "HEAD"]);
+  const headSha = headRes.stdout.trim();
+  const baseTarget = baseRef?.trim() || "HEAD";
+  const mergeBaseRes = await execGit(repoRoot, ["merge-base", baseTarget, headSha], {
+    allowNonZeroExit: true,
+    timeoutMs: 8_000,
+  });
+  let baseSha = mergeBaseRes.exitCode === 0 ? mergeBaseRes.stdout.trim() : "";
+  if (!baseSha) {
+    const revBase = await execGit(repoRoot, ["rev-parse", baseTarget], { allowNonZeroExit: true, timeoutMs: 8_000 });
+    baseSha = revBase.exitCode === 0 ? revBase.stdout.trim() : "";
+  }
+
+  let commitCount = 0;
+  let changedFiles: string[] = [];
+  if (baseSha && baseSha !== headSha) {
+    const countRes = await execGit(repoRoot, ["rev-list", "--count", `${baseSha}..${headSha}`], {
+      allowNonZeroExit: true,
+      timeoutMs: 8_000,
+    });
+    const parsedCount = Number(countRes.stdout.trim());
+    commitCount = Number.isFinite(parsedCount) && parsedCount >= 0 ? Math.floor(parsedCount) : 0;
+
+    const diffRes = await execGit(repoRoot, ["diff", "--name-only", `${baseSha}..${headSha}`], {
+      allowNonZeroExit: true,
+      timeoutMs: 8_000,
+    });
+    if (diffRes.exitCode === 0) {
+      changedFiles = diffRes.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+  }
+
+  return {
+    ...(baseSha ? { baseSha } : {}),
+    headSha,
+    changedFiles,
+    commitCount,
+    ...(worktreeBranch ? { worktreeBranch } : {}),
+    capturedAt: new Date(nowFn()).toISOString(),
+  };
+}
+
+async function createTempIntegrationWorktree(params: {
+  repoRoot: string;
+  swarmId: string;
+  tag: string;
+  baseRef?: string;
+  nowFn: () => number;
+  commitsToMerge: Array<{ workerId: string; name: string; headSha: string }>;
+}): Promise<{
+  path: string;
+  integratedShas: Record<string, string>;
+  cleanup: () => Promise<void>;
+}> {
+  const { repoRoot, swarmId, tag, baseRef, nowFn, commitsToMerge } = params;
+  const safeTag = tag.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 48) || "verify";
+  const baseDir = `${path.resolve(repoRoot)}-worktrees`;
+  const tempPath = path.join(baseDir, `_integrate-${swarmId}-${safeTag}-${nowFn().toString(36)}-${Math.random().toString(16).slice(2, 6)}`);
+  await execGit(repoRoot, ["worktree", "prune"], { allowNonZeroExit: true, timeoutMs: 8_000 });
+  await execGit(repoRoot, ["worktree", "add", "--detach", tempPath, baseRef || "HEAD"], { timeoutMs: 15_000 });
+  allowFileRoot(tempPath);
+
+  const cleanup = async () => {
+    try {
+      await removeWorktree(repoRoot, tempPath, true);
+    } catch {
+      await rm(tempPath, { recursive: true, force: true }).catch(() => {});
+      await execGit(repoRoot, ["worktree", "prune"], { allowNonZeroExit: true, timeoutMs: 8_000 }).catch(() => {});
+    }
+  };
+
+  const integratedShas: Record<string, string> = {};
+  try {
+    for (const item of commitsToMerge) {
+      const existsRes = await execGit(repoRoot, ["cat-file", "-e", `${item.headSha}^{commit}`], {
+        allowNonZeroExit: true,
+        timeoutMs: 8_000,
+      });
+      if (existsRes.exitCode !== 0) {
+        throw new SwarmOrchestratorError(
+          "git-error",
+          409,
+          `上游节点 @${item.name} 的产物提交 ${item.headSha.slice(0, 12)} 不存在或已被删除`,
+        );
+      }
+
+      const mergeRes = await execGit(
+        tempPath,
+        [
+          "-c",
+          "commit.gpgsign=false",
+          "merge",
+          "--no-ff",
+          "--no-edit",
+          "-m",
+          `swarm(${swarmId}): integrate ${item.name} (${item.headSha.slice(0, 7)})`,
+          item.headSha,
+        ],
+        {
+          allowNonZeroExit: true,
+          extraEnv: { ...GIT_SWARM_AUTHOR },
+        },
+      );
+      if (mergeRes.exitCode !== 0) {
+        const conflictFilesRes = await execGit(tempPath, ["diff", "--name-only", "--diff-filter=U"], {
+          allowNonZeroExit: true,
+          timeoutMs: 5_000,
+        });
+        const conflictFiles = conflictFilesRes.stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        await execGit(tempPath, ["merge", "--abort"], { allowNonZeroExit: true });
+        const detail = conflictFiles.length > 0 ? `（冲突文件：${conflictFiles.join("、")}）` : "";
+        throw new SwarmOrchestratorError(
+          "merge-conflict",
+          409,
+          `合入上游节点 @${item.name} 产物（${item.headSha.slice(0, 7)}）至临时集成工作区发生冲突${detail}`,
+        );
+      }
+      integratedShas[item.workerId] = item.headSha;
+    }
+    return { path: tempPath, integratedShas, cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+export async function integrateAndVerifySwarmBranches(
+  input: IntegrateSwarmBranchesInput,
+): Promise<IntegrateSwarmBranchesResult> {
+  const nowFn = input.nowFn ?? (() => Date.now());
+  const commitsToMerge: Array<{ workerId: string; name: string; headSha: string }> = [];
+
+  for (const item of input.branches) {
+    let headSha = item.headSha?.trim() || "";
+    if (!headSha && item.branch?.trim()) {
+      const res = await execGit(input.repoRoot, ["rev-parse", item.branch.trim()], {
+        allowNonZeroExit: true,
+        timeoutMs: 8_000,
+      });
+      if (res.exitCode !== 0) {
+        throw new SwarmOrchestratorError(
+          "git-error",
+          409,
+          `分支 ${item.branch} 不存在，无法执行集成验证`,
+        );
+      }
+      headSha = res.stdout.trim();
+    }
+    if (!headSha) {
+      throw new SwarmOrchestratorError(
+        "invalid-input",
+        400,
+        `分支集成项 ${item.name || item.workerId} 缺少有效 headSha 或 branch`,
+      );
+    }
+    commitsToMerge.push({
+      workerId: item.workerId,
+      name: item.name || item.workerId,
+      headSha,
+    });
+  }
+
+  const integration = await createTempIntegrationWorktree({
+    repoRoot: input.repoRoot,
+    swarmId: input.swarmId || "integrate",
+    tag: "multi-branch",
+    baseRef: input.baseRef,
+    nowFn,
+    commitsToMerge,
+  });
+
+  try {
+    if (!input.gateCommand?.trim()) {
+      return {
+        ok: true,
+        integratedShas: integration.integratedShas,
+      };
+    }
+    const gateResult = await runShellGate({
+      cwd: integration.path,
+      command: input.gateCommand.trim(),
+      expect: input.gateExpect,
+      timeoutMs: input.gateTimeoutMs ?? SWARM_DEFAULT_GATE_TIMEOUT_MS,
+      attempt: 1,
+      signal: input.signal,
+      redactPaths: [integration.path, input.repoRoot],
+    });
+    return {
+      ok: gateResult.passed,
+      integratedShas: integration.integratedShas,
+      gateResult,
+      ...(!gateResult.passed ? { error: gateResult.errorSummary || "多分支集成门禁校验未通过" } : {}),
+    };
+  } finally {
+    await integration.cleanup();
+  }
+}
+
 export interface SwarmOrchestrator {
   readonly store: SwarmBoardStore;
   createSwarm(input: CreateSwarmRequest, options?: StartSwarmRunOptions): Promise<{ swarm: SwarmBoard; started: boolean }>;
@@ -1820,6 +2161,11 @@ export interface SwarmOrchestrator {
     input: SpawnDynamicWorkerInput,
   ): Promise<SwarmWorker>;
   getWorktreeDiffSummaries(swarmId: string): Promise<SwarmWorktreeDiffSummary[]>;
+  syncVerificationStates(swarmId: string): Promise<SwarmBoard>;
+  integrateAndVerifyBranches(
+    swarmId: string,
+    options?: { workerIds?: string[]; gateCommand?: string; gateExpect?: string; gateTimeoutMs?: number },
+  ): Promise<IntegrateSwarmBranchesResult>;
   mergeSwarmWorktrees(swarmId: string, options?: MergeSwarmOptions): Promise<MergeSwarmResult>;
   cleanupSwarmWorktrees(swarmId: string, options?: CleanupSwarmOptions): Promise<CleanupSwarmResult>;
 }
@@ -2112,6 +2458,10 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
           abortController.signal.addEventListener("abort", onSwarmAbort, { once: true });
         }
 
+        let workspaceCwd = stored.runtime.cwd || process.cwd();
+        let tempIntegration: Awaited<ReturnType<typeof createTempIntegrationWorktree>> | null = null;
+        let sharedWriterKey: string | null = null;
+
         try {
           const currentBoard = store.getBoard(swarmId);
           const worker = currentBoard?.workers.find((w) => w.id === workerId);
@@ -2133,8 +2483,33 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
 
           const useWorktree = gitInfo.isGitRepo && Boolean(gitInfo.repoRoot) && worker.isolation === "worktree";
           const isDegradedWrite = !gitInfo.isGitRepo && worker.isolation === "worktree";
-          let workspaceCwd = stored.runtime.cwd || process.cwd();
           let worktreeBranch: string | undefined;
+          let integratedUpstreamShas: Record<string, string> = {};
+
+          const { orderedWorktreeDeps, missingArtifactDeps } = collectOrderedWorktreeUpstreams(
+            worker,
+            currentBoard.workers,
+          );
+          if (gitInfo.isGitRepo && gitInfo.repoRoot && missingArtifactDeps.length > 0) {
+            const missingNames = missingArtifactDeps.map((d) => `@${d.name}`).join("、");
+            const errMsg = `上游工作节点（${missingNames}）缺少真实 Git 产物（artifact），已拒绝在空白工作区执行`;
+            store.updateWorker(swarmId, workerId, {
+              status: "failed",
+              outcome: "failed",
+              verificationState: "failed",
+              verificationEvidence: "none",
+              error: errMsg,
+              completedAt: new Date(nowFn()).toISOString(),
+            });
+            store.updateTask(swarmId, workerId, { status: "failed", summary: errMsg });
+            store.appendMessage(swarmId, {
+              from: "coordinator",
+              kind: "system",
+              workerId,
+              text: `@${worker.name} ${errMsg}`,
+            });
+            return;
+          }
 
           if (useWorktree && gitInfo.repoRoot) {
             try {
@@ -2143,6 +2518,44 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
               workspaceCwd = wt.path;
               worktreeBranch = wt.branch;
               store.setWorkerRuntimePath(swarmId, worker.id, wt.path);
+
+              for (const dep of orderedWorktreeDeps) {
+                const depSha = dep.artifact!.headSha;
+                const existsRes = await execGit(gitInfo.repoRoot, ["cat-file", "-e", `${depSha}^{commit}`], {
+                  allowNonZeroExit: true,
+                  timeoutMs: 8_000,
+                });
+                if (existsRes.exitCode !== 0) {
+                  throw new SwarmOrchestratorError(
+                    "git-error",
+                    409,
+                    `上游节点 @${dep.name} 的产物提交 ${depSha.slice(0, 12)} 不存在`,
+                  );
+                }
+                const mergeRes = await execGit(
+                  workspaceCwd,
+                  [
+                    "-c",
+                    "commit.gpgsign=false",
+                    "merge",
+                    "--no-ff",
+                    "--no-edit",
+                    "-m",
+                    `swarm(${swarmId}): integrate ${dep.name} into ${worker.name}`,
+                    depSha,
+                  ],
+                  { allowNonZeroExit: true, extraEnv: { ...GIT_SWARM_AUTHOR } },
+                );
+                if (mergeRes.exitCode !== 0) {
+                  await execGit(workspaceCwd, ["merge", "--abort"], { allowNonZeroExit: true });
+                  throw new SwarmOrchestratorError(
+                    "merge-conflict",
+                    409,
+                    `合入上游 @${dep.name} 产物至工作区分支发生冲突`,
+                  );
+                }
+                integratedUpstreamShas[dep.id] = depSha;
+              }
             } catch (error) {
               const errMsg = sanitizeSwarmText(
                 `创建隔离 Worktree 失败：${error instanceof Error ? error.message : String(error)}`,
@@ -2151,6 +2564,45 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
               store.updateWorker(swarmId, workerId, {
                 status: "failed",
                 outcome: "failed",
+                verificationState: "failed",
+                error: errMsg,
+                completedAt: new Date(nowFn()).toISOString(),
+              });
+              store.updateTask(swarmId, workerId, { status: "failed", summary: errMsg });
+              store.appendMessage(swarmId, {
+                from: "coordinator",
+                kind: "system",
+                workerId,
+                text: `@${worker.name} ${errMsg}`,
+              });
+              return;
+            }
+          } else if (!useWorktree && gitInfo.isGitRepo && gitInfo.repoRoot && orderedWorktreeDeps.length > 0) {
+            try {
+              tempIntegration = await createTempIntegrationWorktree({
+                repoRoot: gitInfo.repoRoot,
+                swarmId,
+                tag: worker.id,
+                baseRef: gitInfo.headCommit ?? "HEAD",
+                nowFn,
+                commitsToMerge: orderedWorktreeDeps.map((dep) => ({
+                  workerId: dep.id,
+                  name: dep.name,
+                  headSha: dep.artifact!.headSha,
+                })),
+              });
+              workspaceCwd = tempIntegration.path;
+              integratedUpstreamShas = { ...tempIntegration.integratedShas };
+            } catch (error) {
+              const errMsg = sanitizeSwarmText(
+                error instanceof Error ? error.message : String(error),
+                { redactPaths: [gitInfo.repoRoot, workspaceCwd], preserveNewlines: false },
+              );
+              store.updateWorker(swarmId, workerId, {
+                status: "failed",
+                outcome: "failed",
+                verificationState: "failed",
+                verificationEvidence: "none",
                 error: errMsg,
                 completedAt: new Date(nowFn()).toISOString(),
               });
@@ -2166,9 +2618,32 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
           }
 
           const effectiveIsolation: SwarmIsolationMode = useWorktree ? "worktree" : "shared";
+          const initialCustomProfile = (worker.profile || worker.rolePreset)
+            ? (() => {
+                try {
+                  return resolveSubagentProfile(workspaceCwd, worker.profile || worker.rolePreset || "");
+                } catch {
+                  return undefined;
+                }
+              })()
+            : undefined;
+          const readOnlySharedWorker = isSwarmWorkerReadOnly(worker, initialCustomProfile);
+          if (effectiveIsolation === "shared" && !tempIntegration && !readOnlySharedWorker) {
+            sharedWriterKey = `swarm:${swarmId}:${workerId}`;
+            registerWorkspaceWriter({
+              writerId: sharedWriterKey,
+              kind: "swarm_worker",
+              cwd: workspaceCwd,
+              label: `Swarm @${worker.name}`,
+              swarmId,
+              workerId,
+            });
+          }
+
           store.updateWorker(swarmId, workerId, {
             status: "working",
             effectiveIsolation,
+            verificationState: "pending",
             ...(worktreeBranch ? { worktreeBranch } : {}),
             startedAt,
           });
@@ -2251,6 +2726,7 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
                 status: dep?.status ?? "failed",
                 outcome: dep?.outcome ?? "failed",
                 ...(dep?.summary ? { summary: dep.summary } : {}),
+                ...(dep?.artifact ? { artifact: dep.artifact, headSha: dep.artifact.headSha, changedFiles: dep.artifact.changedFiles } : {}),
               };
             });
             const steerMessages = latestBoard.messages.filter(
@@ -2293,6 +2769,7 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
                   workspaceCwd,
                   isIsolatedWorktree: useWorktree,
                   prompt,
+                  readOnly: readOnlyWorker,
                   attempt,
                   repairFeedback,
                   decisionFeedback,
@@ -2308,12 +2785,15 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
                       store.updateWorker(swarmId, workerId, { subagentSessionId: sid });
                     } catch {}
                   },
-                  onDurableBinding: ({ durableSessionId, durableConversationId }) => {
+                  onDurableBinding: ({ durableSessionId, durableConversationId, activeDurableRequestId }) => {
                     try {
                       store.updateWorker(swarmId, workerId, {
                         durableSessionId,
                         ...(typeof durableConversationId === "number"
                           ? { durableConversationId }
+                          : {}),
+                        ...(activeDurableRequestId
+                          ? { activeDurableRequestId }
                           : {}),
                       });
                     } catch {}
@@ -2430,22 +2910,44 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
             return;
           }
 
-          // Self-reported status === "done": evaluate objective Shell Gate if configured.
+          // Self-reported status === "done": capture real Git artifact for worktree nodes, then evaluate Gate if configured.
+          let capturedArtifact: SwarmWorkerArtifact | undefined;
+          if (useWorktree && gitInfo.repoRoot) {
+            capturedArtifact = await captureWorkerWorktreeArtifact({
+              repoRoot: gitInfo.repoRoot,
+              worktreePath: workspaceCwd,
+              worktreeBranch,
+              swarmId,
+              workerName: worker.name,
+              baseRef: currentBoard.baseBranch ?? gitInfo.headCommit ?? "HEAD",
+              nowFn,
+            });
+            store.updateWorker(swarmId, workerId, { artifact: capturedArtifact });
+          }
+
+          const targetVerifiedShas: Record<string, string> = {
+            ...integratedUpstreamShas,
+            ...(capturedArtifact ? { [workerId]: capturedArtifact.headSha } : {}),
+          };
+
           const latestBeforeGate = store.getBoard(swarmId)?.workers.find((w) => w.id === workerId) ?? worker;
           const gateCmd = latestBeforeGate.gateCommand?.trim();
           if (!gateCmd) {
             store.updateWorker(swarmId, workerId, {
               status: "done",
-              outcome: "passed",
-              summary: run1.summary || "任务已完成",
+              outcome: "unverified",
+              verificationState: "unverified",
+              verificationEvidence: "none",
+              ...(capturedArtifact ? { artifact: capturedArtifact } : {}),
+              summary: run1.summary || "任务已完成（未配置门禁，待验证）",
               completedAt: new Date(nowFn()).toISOString(),
             });
-            store.updateTask(swarmId, workerId, { status: "done", summary: run1.summary || "任务已完成" });
+            store.updateTask(swarmId, workerId, { status: "done", summary: run1.summary || "任务已完成（待验证）" });
             store.appendMessage(swarmId, {
               from: worker.name,
               kind: "done",
               workerId,
-              text: run1.summary || "任务已完成",
+              text: run1.summary || "任务已完成（未配置门禁，待验证）",
             });
             return;
           }
@@ -2489,6 +2991,10 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
             store.updateWorker(swarmId, workerId, {
               status: "done",
               outcome: "passed",
+              verificationState: "verified",
+              verificationEvidence: "objective_gate",
+              ...(Object.keys(targetVerifiedShas).length > 0 ? { verifiedArtifactShas: targetVerifiedShas } : {}),
+              ...(capturedArtifact ? { artifact: capturedArtifact } : {}),
               gateResult: gate1,
               summary: run1.summary || "任务完成且门禁通过",
               completedAt: new Date(nowFn()).toISOString(),
@@ -2513,6 +3019,8 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
             store.updateWorker(swarmId, workerId, {
               status: "done",
               outcome: "failed",
+              verificationState: "failed",
+              verificationEvidence: "objective_gate",
               gateResult: gate1,
               summary: run1.summary || "Worker 自报完成，但客观门禁未通过",
               error: gate1.errorSummary || "客观门禁校验失败",
@@ -2591,6 +3099,20 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
             return;
           }
 
+          if (useWorktree && gitInfo.repoRoot) {
+            capturedArtifact = await captureWorkerWorktreeArtifact({
+              repoRoot: gitInfo.repoRoot,
+              worktreePath: workspaceCwd,
+              worktreeBranch,
+              swarmId,
+              workerName: worker.name,
+              baseRef: currentBoard.baseBranch ?? gitInfo.headCommit ?? "HEAD",
+              nowFn,
+            });
+            targetVerifiedShas[workerId] = capturedArtifact.headSha;
+            store.updateWorker(swarmId, workerId, { artifact: capturedArtifact });
+          }
+
           // Re-run gate (attempt 2)
           const gate2 = await runShellGate({
             cwd: workspaceCwd,
@@ -2606,6 +3128,10 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
             store.updateWorker(swarmId, workerId, {
               status: "done",
               outcome: "passed",
+              verificationState: "verified",
+              verificationEvidence: "objective_gate",
+              ...(Object.keys(targetVerifiedShas).length > 0 ? { verifiedArtifactShas: targetVerifiedShas } : {}),
+              ...(capturedArtifact ? { artifact: capturedArtifact } : {}),
               gateRepairs: 1,
               gateResult: gate2,
               summary: run2.summary || run1.summary || "自动修复后门禁校验通过",
@@ -2625,6 +3151,8 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
           store.updateWorker(swarmId, workerId, {
             status: "done",
             outcome: "failed",
+            verificationState: "failed",
+            verificationEvidence: "objective_gate",
             gateRepairs: 1,
             gateResult: gate2,
             summary: run2.summary || run1.summary || "Worker 自报已完成，但客观门禁仍未通过",
@@ -2642,6 +3170,12 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
             text: `@${worker.name} 自动修复（1/1）后门禁仍失败（${gate2.errorSummary ?? "校验失败"}），已保留自报 status=done 并覆盖客观 outcome=failed。`,
           });
         } finally {
+          if (sharedWriterKey) {
+            unregisterWorkspaceWriter(sharedWriterKey, workspaceCwd);
+          }
+          if (tempIntegration) {
+            await tempIntegration.cleanup().catch(() => {});
+          }
           abortController.signal.removeEventListener("abort", onSwarmAbort);
           execution.workerAborts.delete(workerId);
           execution.pendingDecisions.delete(workerId);
@@ -2681,7 +3215,7 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
                 const allTerminal = deps.every((d) => isTerminalWorkerStatus(d.status));
                 if (!allTerminal) continue;
 
-                const failedDeps = deps.filter((d) => d.outcome !== "passed");
+                const failedDeps = deps.filter((d) => !isUpstreamDependencySatisfied(d));
                 if (failedDeps.length > 0 && w.onUpstreamFailure === "skip") {
                   const failedNames = failedDeps.map((d) => d.name).join("、");
                   const reason = `上游依赖（${failedNames}）未通过，已按策略级联跳过`;
@@ -2713,7 +3247,7 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
                 const deps = w.needs.map((depId) => byId.get(depId)).filter((d): d is SwarmWorker => Boolean(d));
                 const allTerminal = deps.every((d) => isTerminalWorkerStatus(d.status));
                 if (!allTerminal) continue;
-                const failedDeps = deps.filter((d) => d.outcome !== "passed");
+                const failedDeps = deps.filter((d) => !isUpstreamDependencySatisfied(d));
                 if (failedDeps.length > 0 && w.onUpstreamFailure === "skip") continue;
 
                 const p = runSingleWorker(w.id).finally(() => {
@@ -2743,14 +3277,16 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
         throw new SwarmOrchestratorError("not-found", 404, `Swarm 看板已不存在：${swarmId}`);
       }
 
-      const passedCount = finalSnapshot.workers.filter((w) => w.outcome === "passed").length;
+      const succeededCount = finalSnapshot.workers.filter((w) => isUpstreamDependencySatisfied(w)).length;
+      const verifiedCount = finalSnapshot.workers.filter((w) => w.outcome === "passed" && w.verificationState !== "stale").length;
+      const unverifiedCount = finalSnapshot.workers.filter((w) => w.status === "done" && w.outcome === "unverified").length;
       const totalCount = finalSnapshot.workers.length;
       let finalStatus: SwarmBoardStatus;
       if (execution.stopRequested) {
         finalStatus = "aborted";
-      } else if (passedCount === totalCount) {
+      } else if (succeededCount === totalCount) {
         finalStatus = "completed";
-      } else if (passedCount > 0) {
+      } else if (succeededCount > 0) {
         finalStatus = "partial";
       } else {
         finalStatus = "failed";
@@ -2758,10 +3294,13 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
 
       const completedAt = new Date(nowFn()).toISOString();
       const updated = store.updateBoardStatus(swarmId, finalStatus, { completedAt });
+      const statusDetail = unverifiedCount > 0
+        ? `客观验证通过 ${verifiedCount}/${totalCount}，未配置门禁 ${unverifiedCount}/${totalCount}`
+        : `通过 ${verifiedCount}/${totalCount} 个 Worker`;
       store.appendMessage(swarmId, {
         from: "coordinator",
         kind: "system",
-        text: `协作执行结束（状态：${finalStatus}，通过 ${passedCount}/${totalCount} 个 Worker）。`,
+        text: `协作执行结束（状态：${finalStatus}，${statusDetail}）。`,
       });
       return store.getBoard(swarmId) ?? updated;
     };
@@ -3272,14 +3811,122 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
     return { swarm: finalBoard, stoppedWorkers };
   }
 
+  async function syncVerificationStates(swarmId: string): Promise<SwarmBoard> {
+    const stored = store.getStoredRecord(swarmId);
+    if (!stored) {
+      throw new SwarmOrchestratorError("not-found", 404, `未找到 Swarm 看板：${swarmId}`);
+    }
+    const gitInfo = await inspectGitWorkspace(stored.runtime.cwd);
+    if (!gitInfo.isGitRepo || !gitInfo.repoRoot) {
+      return stored.board;
+    }
+
+    const liveBranchHeads = new Map<string, string>();
+    for (const worker of stored.board.workers) {
+      if (!worker.worktreeBranch) continue;
+      const revRes = await execGit(gitInfo.repoRoot, ["rev-parse", "--verify", worker.worktreeBranch], {
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      });
+      if (revRes.exitCode === 0 && revRes.stdout.trim()) {
+        liveBranchHeads.set(worker.id, revRes.stdout.trim());
+      }
+    }
+
+    for (const worker of stored.board.workers) {
+      const liveHead = liveBranchHeads.get(worker.id);
+      if (liveHead && worker.artifact && worker.artifact.headSha !== liveHead) {
+        const refreshedArtifact = await captureWorkerWorktreeArtifact({
+          repoRoot: gitInfo.repoRoot,
+          worktreePath: stored.runtime.workerWorktreePaths[worker.id] && existsSync(stored.runtime.workerWorktreePaths[worker.id]!)
+            ? stored.runtime.workerWorktreePaths[worker.id]!
+            : gitInfo.repoRoot,
+          worktreeBranch: worker.worktreeBranch,
+          swarmId,
+          workerName: worker.name,
+          baseRef: stored.board.baseBranch ?? gitInfo.headCommit ?? "HEAD",
+          nowFn,
+        }).catch(() => ({
+          ...worker.artifact!,
+          headSha: liveHead,
+          capturedAt: new Date(nowFn()).toISOString(),
+        }));
+        store.updateWorker(swarmId, worker.id, { artifact: refreshedArtifact });
+      }
+    }
+
+    const latestBoard = store.getBoard(swarmId)!;
+    const latestById = new Map(latestBoard.workers.map((w) => [w.id, w]));
+    for (const worker of latestBoard.workers) {
+      if (worker.verificationState !== "verified" || !worker.verifiedArtifactShas) continue;
+      let isStale = false;
+      for (const [targetId, expectedSha] of Object.entries(worker.verifiedArtifactShas)) {
+        const currentSha = liveBranchHeads.get(targetId) ?? latestById.get(targetId)?.artifact?.headSha;
+        if (currentSha && currentSha !== expectedSha) {
+          isStale = true;
+          break;
+        }
+      }
+      if (isStale) {
+        store.updateWorker(swarmId, worker.id, {
+          verificationState: "stale",
+          ...(worker.outcome === "passed" ? { outcome: "unverified" } : {}),
+        });
+      }
+    }
+
+    return store.getBoard(swarmId)!;
+  }
+
+  async function integrateAndVerifyBranches(
+    swarmId: string,
+    integrateOptions: { workerIds?: string[]; gateCommand?: string; gateExpect?: string; gateTimeoutMs?: number } = {},
+  ): Promise<IntegrateSwarmBranchesResult> {
+    const stored = store.getStoredRecord(swarmId);
+    if (!stored) {
+      throw new SwarmOrchestratorError("not-found", 404, `未找到 Swarm 看板：${swarmId}`);
+    }
+    const gitInfo = await inspectGitWorkspace(stored.runtime.cwd);
+    if (!gitInfo.isGitRepo || !gitInfo.repoRoot) {
+      throw new SwarmOrchestratorError("not-a-git-repo", 409, "当前工作区不是可用的 Git 仓库");
+    }
+
+    const synced = await syncVerificationStates(swarmId);
+    const idFilter = integrateOptions.workerIds ? new Set(integrateOptions.workerIds) : null;
+    const targets = synced.workers.filter(
+      (w) =>
+        (w.effectiveIsolation ?? w.isolation) === "worktree"
+        && Boolean(w.worktreeBranch)
+        && (!idFilter || idFilter.has(w.id)),
+    );
+
+    return await integrateAndVerifySwarmBranches({
+      repoRoot: gitInfo.repoRoot,
+      swarmId,
+      baseRef: gitInfo.headCommit ?? "HEAD",
+      branches: targets.map((w) => ({
+        workerId: w.id,
+        name: w.name,
+        branch: w.worktreeBranch,
+        headSha: w.artifact?.headSha,
+      })),
+      gateCommand: integrateOptions.gateCommand,
+      gateExpect: integrateOptions.gateExpect,
+      gateTimeoutMs: integrateOptions.gateTimeoutMs,
+      nowFn,
+    });
+  }
+
   async function getWorktreeDiffSummaries(swarmId: string): Promise<SwarmWorktreeDiffSummary[]> {
     const stored = store.getStoredRecord(swarmId);
     if (!stored) {
       throw new SwarmOrchestratorError("not-found", 404, `未找到 Swarm 看板：${swarmId}`);
     }
 
-    const board = stored.board;
     const gitInfo = await inspectGitWorkspace(stored.runtime.cwd);
+    const board = gitInfo.isGitRepo && gitInfo.repoRoot
+      ? await syncVerificationStates(swarmId)
+      : stored.board;
     const summaries: SwarmWorktreeDiffSummary[] = [];
 
     for (const worker of board.workers) {
@@ -3405,9 +4052,13 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
       const insertions = files.reduce((acc, f) => acc + f.additions, 0);
       const deletions = files.reduce((acc, f) => acc + f.deletions, 0);
       const hasChanges = files.length > 0;
+      const isStale = worker.verificationState === "stale";
+      const isMergeableOutcome =
+        worker.outcome === "passed"
+        || (worker.outcome === "unverified" && worker.verificationState !== "failed" && !isStale);
       const canMerge =
         hasChanges
-        && worker.outcome === "passed"
+        && isMergeableOutcome
         && !worker.merged
         && worker.status !== "working";
 
@@ -3416,7 +4067,9 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
         reason = "工作区暂无代码改动";
       } else if (worker.status === "working") {
         reason = "Worker 正在执行中";
-      } else if (worker.outcome !== "passed") {
+      } else if (isStale) {
+        reason = "分支提交已推进，旧验收已过期（stale），请重新验证后再合入";
+      } else if (!isMergeableOutcome) {
         reason = `客观验收未通过（outcome=${worker.outcome}），禁止直接合入`;
       }
 
@@ -3492,7 +4145,14 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
         skipped.push({ workerId: worker.id, reason: "非隔离 Worktree 分支" });
         continue;
       }
-      if (worker.outcome !== "passed") {
+      if (worker.verificationState === "stale") {
+        skipped.push({
+          workerId: worker.id,
+          reason: `分支 ${worker.worktreeBranch} 提交已推进，旧验收已过期（stale），拒绝冒用于新 SHA`,
+        });
+        continue;
+      }
+      if (worker.outcome !== "passed" && (worker.outcome !== "unverified" || worker.verificationState === "failed")) {
         skipped.push({
           workerId: worker.id,
           reason: `Worker 客观验收未通过（outcome=${worker.outcome}），已拒绝合入`,
@@ -3514,6 +4174,31 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
         swarm: store.getBoard(swarmId)!,
         diffs: diffsBefore,
       };
+    }
+
+    if (mergeOptions.gateCommand?.trim()) {
+      const integResult = await integrateAndVerifySwarmBranches({
+        repoRoot: gitInfo.repoRoot,
+        swarmId,
+        baseRef: gitInfo.headCommit ?? "HEAD",
+        branches: mergeable.map(({ worker }) => ({
+          workerId: worker.id,
+          name: worker.name,
+          branch: worker.worktreeBranch,
+          headSha: worker.artifact?.headSha,
+        })),
+        gateCommand: mergeOptions.gateCommand,
+        gateExpect: mergeOptions.gateExpect,
+        gateTimeoutMs: mergeOptions.gateTimeoutMs,
+        nowFn,
+      });
+      if (!integResult.ok) {
+        throw new SwarmOrchestratorError(
+          "conflict",
+          409,
+          integResult.error || "多分支集成后整体门禁校验未通过，已中止合入",
+        );
+      }
     }
 
     // MANDATORY SAFETY CHECKPOINT BEFORE ANY MERGE MUTATION
@@ -3582,7 +4267,7 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
           workerId: worker.id,
           text: `@${worker.name} ${conflictMsg}`,
         });
-        if (mergeOptions.workerId?.trim()) {
+        if (mergeOptions.workerId?.trim() || mergeOptions.throwOnConflict) {
           throw new SwarmOrchestratorError("merge-conflict", 409, conflictMsg);
         }
         skipped.push({ workerId: worker.id, reason: conflictMsg });
@@ -3755,6 +4440,8 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
     stopSwarm,
     spawnDynamicWorker,
     getWorktreeDiffSummaries,
+    syncVerificationStates,
+    integrateAndVerifyBranches,
     mergeSwarmWorktrees,
     cleanupSwarmWorktrees,
   };

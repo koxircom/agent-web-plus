@@ -12,7 +12,7 @@ function protectedTag(html,tag){
  const tags=[...html.matchAll(new RegExp('<'+tag+'\\b[^>]*>','g'))].map(x=>x[0]);assert.ok(tags.length,`missing ${tag}`);
  for(const value of tags){assert.match(value,/data-pi-native-code-guard="true"/);assert.match(value,/translate="no"/);assert.match(value,/data-no-translate="true"/);assert.match(value,/spellcheck="false"/i)}
 }
-test('native inline Markdown owns its scan protection',()=>{const html=render(React.createElement(MarkdownBody,null,'Inline `syntheticCode` here.'));protectedTag(html,'code')});
+test('native inline Markdown owns its scan protection',async()=>{render(React.createElement(MarkdownBody,null,'warmup'));await new Promise(r=>setTimeout(r,50));const html=render(React.createElement(MarkdownBody,null,'Inline `syntheticCode` here.'));protectedTag(html,'code')});
 test('native streaming code owns protection on pre and code',()=>{const html=render(React.createElement(CodeBody,{code:'let value = 1',lang:'javascript',isStreaming:true}));protectedTag(html,'pre');protectedTag(html,'code')});
 test('native highlighted code owns protection on pre and code',async()=>{const {default:Prism}=await jiti.import('react-syntax-highlighter/dist/esm/prism-async-light');await Prism.preload();await Prism.loadLanguage('javascript');const html=render(React.createElement(CodeBody,{code:'let value = 1',lang:'javascript'}));protectedTag(html,'pre');protectedTag(html,'code')});
 test('legacy scanner leaves native owners alone and restores legacy attributes',async()=>{

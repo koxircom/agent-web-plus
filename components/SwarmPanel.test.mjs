@@ -559,3 +559,90 @@ test("renders Durable Sidecar toggle in create form and Chinese Durable/spawned 
   assert.ok(boardText.includes("侧车会话 #7"));
   assert.ok(boardText.includes("派生自 @impl"));
 });
+
+test("T5 UI: renders 已客观验证, 未配置门禁（待验证）, 验证已过期, and artifact SHA/changed count in zh-CN", () => {
+  const t5Board = normalizeSwarmBoard({
+    swarm: {
+      version: 1,
+      id: "sw-t5-panel",
+      title: "产物绑定面板",
+      goal: "展示产物与验证状态",
+      status: "partial",
+      workers: [
+        {
+          id: "w-ok",
+          name: "impl-ok",
+          role: "已验证",
+          task: "交付并验证",
+          status: "done",
+          outcome: "passed",
+          verificationState: "verified",
+          verificationEvidence: "objective_gate",
+          verifiedArtifactShas: { "w-ok": "abc123456789" },
+          artifact: {
+            headSha: "abc123456789",
+            changedFiles: ["lib/a.ts", "lib/b.ts"],
+            commitCount: 1,
+            capturedAt: new Date(NOW).toISOString(),
+          },
+          gateCommand: "npm test",
+          gateRepairs: 0,
+          gateResult: { status: "passed", passed: true, command: "npm test", exitCode: 0, attempt: 1, checkedAt: NOW },
+        },
+        {
+          id: "w-unv",
+          name: "impl-nogate",
+          role: "未配置门禁",
+          task: "无门禁交付",
+          status: "done",
+          outcome: "unverified",
+          verificationState: "unverified",
+          verificationEvidence: "none",
+          artifact: {
+            headSha: "def987654321",
+            changedFiles: ["lib/c.ts"],
+            commitCount: 1,
+            capturedAt: new Date(NOW).toISOString(),
+          },
+          gateRepairs: 0,
+        },
+        {
+          id: "w-stale",
+          name: "impl-stale",
+          role: "已过期",
+          task: "提交推进",
+          status: "done",
+          outcome: "passed",
+          verificationState: "verified",
+          verifiedArtifactShas: { "w-stale": "1111111" },
+          artifact: {
+            headSha: "9999999aaaaa",
+            changedFiles: ["lib/d.ts", "lib/e.ts", "lib/f.ts"],
+            commitCount: 2,
+            capturedAt: new Date(NOW).toISOString(),
+          },
+          gateRepairs: 0,
+        },
+      ],
+      messages: [],
+    },
+    diffs: [],
+  });
+
+  const html = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        board: t5Board,
+        selectedBoardId: t5Board.id,
+      }),
+    ),
+  );
+  const text = visibleText(html);
+  assert.ok(text.includes("已客观验证"));
+  assert.ok(text.includes("未配置门禁（待验证）"));
+  assert.ok(text.includes("验证已过期"));
+  assert.ok(text.includes("产物 abc1234 · 2 个变更文件"));
+  assert.ok(text.includes("产物 def9876 · 1 个变更文件"));
+  assert.ok(text.includes("产物 9999999 · 3 个变更文件"));
+});

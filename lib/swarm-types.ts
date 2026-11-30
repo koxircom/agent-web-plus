@@ -41,10 +41,32 @@ export type SwarmWorkerStatus =
 
 export type SwarmWorkerOutcome =
   | "pending"
+  | "unverified"
   | "passed"
   | "failed"
   | "blocked"
   | "skipped";
+
+export type SwarmVerificationState =
+  | "pending"
+  | "unverified"
+  | "verified"
+  | "stale"
+  | "failed";
+
+export type SwarmVerificationEvidence =
+  | "objective_gate"
+  | "model_review"
+  | "none";
+
+export interface SwarmWorkerArtifact {
+  baseSha?: string;
+  headSha: string;
+  changedFiles: string[];
+  commitCount: number;
+  worktreeBranch?: string;
+  capturedAt: string;
+}
 
 export type SwarmTaskCardStatus =
   | "pending"
@@ -120,10 +142,15 @@ export interface SwarmWorker {
   gateRepairs: number;
   maxGateRepairs?: number;
   gateResult?: SwarmGateResult;
+  artifact?: SwarmWorkerArtifact;
+  verificationState?: SwarmVerificationState;
+  verificationEvidence?: SwarmVerificationEvidence;
+  verifiedArtifactShas?: Record<string, string>;
   subagentSessionId?: string;
   executionBackend?: SwarmExecutionBackend;
   durableConversationId?: number;
   durableSessionId?: string;
+  activeDurableRequestId?: string;
   spawnedByWorkerId?: string;
   rolePreset?: string;
   profile?: string;

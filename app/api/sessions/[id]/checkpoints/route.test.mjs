@@ -71,6 +71,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const { allowFileRoot } = await jiti.import("../../../../../lib/file-access.ts");
 const { CHECKPOINT_REF_ROOT, captureSessionCheckpoint } = await jiti.import("../../../../../lib/git-checkpoint.ts");
+const { clearWorkspaceActivityForTest, registerWorkspaceWriter, unregisterWorkspaceWriter } = await jiti.import("../../../../../lib/workspace-activity.ts");
 const { GET, POST } = await jiti.import("./route.ts");
 
 allowFileRoot(repoDir);
@@ -363,4 +364,44 @@ test("POST supports mode validation, atomic file+tree rollback, files_only mode,
   assert.equal(await readFile(path.join(repoDir, "app.txt"), "utf8"), "atomic-turn-2\n");
   const afterUndoCtx = SessionManager.open(sm.getSessionFile(), sessionsDir).buildSessionContext();
   assert.equal(afterUndoCtx.messages.length, 4);
+});
+
+test("POST returns HTTP 409 when another active writer holds the same workspace canonical path", async () => {
+  clearWorkspaceActivityForTest();
+  await writeFile(path.join(repoDir, "app.txt"), "before-concurrent-guard\n", "utf8");
+  const cp = await captureSessionCheckpoint({
+    cwd: repoDir,
+    sessionId: gitSessionId,
+    turnId: "turn-v2-guard",
+    summary: "并发守卫基线",
+  });
+  assert.equal(cp.captured, true);
+
+  await writeFile(path.join(repoDir, "app.txt"), "dirty-while-other-writes\n", "utf8");
+  registerWorkspaceWriter({
+    writerId: "other-active-session",
+    kind: "session",
+    cwd: repoDir,
+    label: "另一个运行中的会话",
+  });
+  try {
+    const blockedRes = await POST(
+      makePostReq(gitSessionId, { ref: cp.checkpoint.ref, mode: "files_only" }),
+      { params: Promise.resolve({ id: gitSessionId }) },
+    );
+    assert.equal(blockedRes.status, 409);
+    const body = await blockedRes.json();
+    assert.match(body.error, /活跃写入/);
+    assert.equal(await readFile(path.join(repoDir, "app.txt"), "utf8"), "dirty-while-other-writes\n");
+  } finally {
+    unregisterWorkspaceWriter("other-active-session", repoDir);
+  }
+
+  // Once the other writer finishes, rollback succeeds cleanly
+  const okRes = await POST(
+    makePostReq(gitSessionId, { ref: cp.checkpoint.ref, mode: "files_only" }),
+    { params: Promise.resolve({ id: gitSessionId }) },
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(await readFile(path.join(repoDir, "app.txt"), "utf8"), "before-concurrent-guard\n");
 });

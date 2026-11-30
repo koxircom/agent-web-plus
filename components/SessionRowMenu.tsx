@@ -1,6 +1,14 @@
 "use client";
-import { CodexRestoreAction } from "@/components/CodexRestoreAction";
-import { CodexReconcileAction } from "@/components/CodexReconcileAction";
+import dynamic from "next/dynamic";
+
+const CodexRestoreAction = dynamic(
+  () => import("@/components/CodexRestoreAction").then((mod) => mod.CodexRestoreAction),
+  { ssr: false },
+);
+const CodexReconcileAction = dynamic(
+  () => import("@/components/CodexReconcileAction").then((mod) => mod.CodexReconcileAction),
+  { ssr: false },
+);
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";

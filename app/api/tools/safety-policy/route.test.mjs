@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
@@ -17,7 +18,11 @@ const jiti = createJiti(import.meta.url, {
   },
 });
 
-const { invalidateToolSafetyPolicyCache } = await jiti.import("../../../../lib/tool-safety-policy.ts");
+const {
+  getToolSafetyPolicyPath,
+  invalidateToolSafetyPolicyCache,
+  TOOL_SAFETY_BACKEND_CAPABILITIES,
+} = await jiti.import("../../../../lib/tool-safety-policy.ts");
 const { GET, POST } = await jiti.import("./route.ts");
 
 after(async () => {
@@ -47,10 +52,19 @@ function makePostReq(body, headers = {}) {
   });
 }
 
-test("GET and POST /api/tools/safety-policy read, validate, and persist mode", async () => {
+test("GET and POST /api/tools/safety-policy read, validate, persist mode, and expose backend capabilities", async () => {
   const initial = await GET(makeGetReq());
   assert.equal(initial.status, 200);
-  assert.equal((await initial.json()).mode, "auto");
+  const initialJson = await initial.json();
+  assert.equal(initialJson.mode, "auto");
+  assert.equal(initialJson.corrupted, false);
+  assert.deepEqual(initialJson.capabilities, TOOL_SAFETY_BACKEND_CAPABILITIES);
+  assert.deepEqual(initialJson.capabilities, {
+    pi: "enforced",
+    durable: "enforced",
+    swarmSubagent: "enforced",
+    codex: "native_sandbox_only",
+  });
 
   for (const mode of ["confirm_destructive", "read_only", "auto"]) {
     const res = await POST(makePostReq({ mode }));
@@ -60,8 +74,43 @@ test("GET and POST /api/tools/safety-policy read, validate, and persist mode", a
     assert.ok(typeof json.updatedAt === "string");
 
     const reread = await GET(makeGetReq());
-    assert.equal((await reread.json()).mode, mode);
+    const rereadJson = await reread.json();
+    assert.equal(rereadJson.mode, mode);
+    assert.deepEqual(rereadJson.capabilities, TOOL_SAFETY_BACKEND_CAPABILITIES);
   }
+});
+
+test("GET /api/tools/safety-policy reflects external process writes immediately and fails closed on corruption", async () => {
+  const policyPath = getToolSafetyPolicyPath(agentDir);
+  const child = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], JSON.stringify({mode:'read_only', updatedAt:'2026-11-30T01:02:03.000Z'})+'\\n');",
+      policyPath,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(child.status, 0, child.stderr);
+
+  const externalRes = await GET(makeGetReq());
+  assert.equal(externalRes.status, 200);
+  const externalJson = await externalRes.json();
+  assert.equal(externalJson.mode, "read_only");
+  assert.equal(externalJson.corrupted, false);
+
+  // Set back to auto then corrupt file -> must NOT relax back to auto
+  await POST(makePostReq({ mode: "auto" }));
+  await writeFile(policyPath, "{corrupted-json", "utf8");
+  const corruptRes = await GET(makeGetReq());
+  assert.equal(corruptRes.status, 200);
+  const corruptJson = await corruptRes.json();
+  assert.equal(corruptJson.mode, "read_only");
+  assert.equal(corruptJson.corrupted, true);
+  assert.deepEqual(corruptJson.capabilities, TOOL_SAFETY_BACKEND_CAPABILITIES);
+
+  // Restore clean auto mode for subsequent tests
+  await POST(makePostReq({ mode: "auto" }));
 });
 
 test("safety-policy route enforces origin/host, content-type, strict schema, and valid enum", async () => {

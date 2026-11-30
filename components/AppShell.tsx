@@ -2758,7 +2758,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         type="button"
         onClick={() => { void handleCycleToolSafetyMode(); }}
         disabled={toolSafetyUpdating}
-        title={`${label}（点击切换标准 / 高危审批 / 只读）`}
+        title={`${label}（点击切换标准 / 高危审批 / 只读；实时拦截仅覆盖 Pi / Durable / Swarm 子任务，Codex 使用独立原生沙箱）`}
         aria-label={label}
         data-safety-mode-trigger="true"
         data-safety-mode={toolSafetyMode}

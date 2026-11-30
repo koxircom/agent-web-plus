@@ -22,6 +22,7 @@ import {
   executeAtomicCheckpointRollback,
   type CheckpointRollbackMode,
 } from "@/lib/session-tree-rewind";
+import { WorkspaceActivityConflictError } from "@/lib/workspace-activity";
 
 export const dynamic = "force-dynamic";
 
@@ -218,7 +219,7 @@ export async function POST(
       previousLeafEntryId: restored.previousLeafEntryId,
     });
   } catch (error) {
-    if (error instanceof CheckpointError) {
+    if (error instanceof CheckpointError || error instanceof WorkspaceActivityConflictError) {
       return json({ error: error.message }, error.statusCode);
     }
     return json({ error: "快照回滚失败" }, 500);
