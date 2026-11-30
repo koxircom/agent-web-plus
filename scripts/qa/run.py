@@ -550,6 +550,22 @@ def run(args: argparse.Namespace) -> int:
     counts = {status: sum(1 for record in state["shards"] if record.get("status") == status) for status in ("passed", "failed", "blocked", "not_run")}
     resumed = sum(1 for record in selected_records if record.get("resumed"))
     print(f"quality suite={suite_name} status={state['status']} fingerprint={fingerprint[:12]} passed={counts['passed']} failed={counts['failed']} blocked={counts['blocked']} not_run={counts['not_run']} resumed={resumed} output={output_dir}")
+    if state["status"] not in ("passed", "partial-passed"):
+        for rec in selected_records:
+            if rec.get("status") != "passed":
+                print(
+                    f"[qa-failure] shard={rec.get('name')} status={rec.get('status')} exitCode={rec.get('exitCode')} reason={rec.get('reason')}",
+                    file=sys.stderr,
+                )
+                log_path = rec.get("logPath")
+                if isinstance(log_path, str):
+                    lp = Path(log_path)
+                    if not lp.is_absolute():
+                        lp = output_dir / lp
+                    if lp.is_file():
+                        tail = lp.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+                        for line in tail:
+                            print(f"  {line}", file=sys.stderr)
     return 0 if state["status"] in ("passed", "partial-passed") else 1
 
 

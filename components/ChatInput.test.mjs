@@ -1831,3 +1831,22 @@ test("continue pill centers icon and label and model selector preserves descende
   assert.match(input, /lineHeight:\s*1\.45[^>]*>\{currentName\}</);
   assert.match(selector, /lineHeight:\s*1\.45[^>]*>\{renderLabel\?\.\(currentName, value\?\.modelId\) \?\? currentName\}</);
 });
+
+test("high-context warning banner and one-click compact contract", () => {
+  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
+
+  assert.match(windowSrc, /contextUsage=\{!isCodexSession \? contextUsage : null\}/);
+  assert.match(input, /data-pi-high-context-banner="true"/);
+  assert.match(input, /data-pi-high-context-compact-btn="true"/);
+  assert.match(input, /shouldRecommendHighContextCompaction\(contextUsage\)/);
+  const bannerExpr = input.slice(
+    input.indexOf("const showHighContextBanner = Boolean("),
+    input.indexOf("useLayoutEffect(resizeTextarea", input.indexOf("const showHighContextBanner = Boolean(")),
+  );
+  assert.match(bannerExpr, /executionEngine !== "codex"/);
+  assert.doesNotMatch(bannerExpr, /!isCodexActive/);
+  assert.match(composerCss, /\.chat-high-context-banner\s*\{/);
+  assert.match(composerCss, /\.chat-high-context-compact-btn\s*\{/);
+});

@@ -1,8 +1,20 @@
+import {
+  HIGH_CONTEXT_WARNING_MIN_PERCENT,
+  HIGH_CONTEXT_WARNING_MIN_TOKENS,
+  resolveContextUsageMetrics,
+  shouldRecommendHighContextCompaction,
+} from "./context-compaction-threshold";
 import type { ContextUsage } from "./pi-types";
 import { hasPendingUsageLimitRecovery } from "./usage-limit-recovery";
 
+export {
+  HIGH_CONTEXT_WARNING_MIN_PERCENT,
+  HIGH_CONTEXT_WARNING_MIN_TOKENS,
+  shouldRecommendHighContextCompaction,
+};
 export const DEFAULT_IDLE_COMPACTION_THRESHOLD_MS = 5 * 60 * 1_000;
 export const DEFAULT_IDLE_COMPACTION_MIN_PERCENT = 75;
+export const DEFAULT_IDLE_COMPACTION_MIN_TOKENS = 350_000;
 export const DEFAULT_IDLE_COMPACTION_COOLDOWN_MS = 30 * 60 * 1_000;
 export const DEFAULT_IDLE_COMPACTION_INTERVAL_MS = 60 * 1_000;
 
@@ -26,6 +38,7 @@ export interface IdleCompactionSessionHandle {
 export interface IdleCompactionConfig {
   idleThresholdMs: number;
   minContextPercent: number;
+  minContextTokens?: number;
   cooldownMs: number;
   skipWhenAnySessionRunning: boolean;
 }
@@ -47,6 +60,7 @@ export interface IdleCompactionServiceOptions {
   enabled?: boolean | (() => boolean);
   idleThresholdMs?: number;
   minContextPercent?: number;
+  minContextTokens?: number;
   cooldownMs?: number;
   intervalMs?: number;
   skipWhenAnySessionRunning?: boolean;
@@ -140,13 +154,18 @@ export function evaluateIdleCompactionCandidate(
     return { eligible: false, reason: "cooldown_active" };
   }
 
-  const percent = resolveContextUsagePercent(candidate.getContextUsage());
-  if (percent === null) return { eligible: false, reason: "context_usage_unavailable" };
-  if (percent < options.config.minContextPercent) {
+  const metrics = resolveContextUsageMetrics(candidate.getContextUsage());
+  if (metrics.percent === null && metrics.tokens === null) {
+    return { eligible: false, reason: "context_usage_unavailable" };
+  }
+  const minTokens = options.config.minContextTokens ?? DEFAULT_IDLE_COMPACTION_MIN_TOKENS;
+  const meetsPercent = metrics.percent !== null && metrics.percent >= options.config.minContextPercent;
+  const meetsTokens = metrics.tokens !== null && metrics.tokens >= minTokens;
+  if (!meetsPercent && !meetsTokens) {
     return { eligible: false, reason: "below_context_threshold" };
   }
 
-  return { eligible: true, percent, idleMs };
+  return { eligible: true, percent: metrics.percent ?? 0, idleMs };
 }
 
 function defaultListIdleCompactionSessions(): IdleCompactionSessionHandle[] {
@@ -179,6 +198,12 @@ export function createIdleCompactionService(
     minContextPercent: options.minContextPercent ?? parsePercentEnv(
       process.env.PI_WEB_IDLE_COMPACTION_MIN_PERCENT,
       DEFAULT_IDLE_COMPACTION_MIN_PERCENT,
+    ),
+    minContextTokens: options.minContextTokens ?? parseDurationEnv(
+      process.env.PI_WEB_IDLE_COMPACTION_MIN_TOKENS,
+      DEFAULT_IDLE_COMPACTION_MIN_TOKENS,
+      10_000,
+      5_000_000,
     ),
     cooldownMs: options.cooldownMs ?? parseDurationEnv(
       process.env.PI_WEB_IDLE_COMPACTION_COOLDOWN_MS,

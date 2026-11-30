@@ -3,6 +3,13 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.14.1] - 2026-12-01
+
+### 新增与修复
+- **高上下文与 Gemini Tier 1 TPM 主动降载保护（`lib/usage-limit-recovery.ts`、`lib/rpc-manager.ts`、`lib/idle-compaction.ts`、`lib/context-compaction-threshold.ts`、`components/ChatInput.tsx`、`components/ChatWindow.tsx`）**：识别输入 Token 每分钟限流（如 `GenerateContentPaidTierInputTokensPerModelPerMinute`）与 `retryDelay`，增加自适应冷却缓冲，并在达到高上下文水位时于自动续跑前先触发 `compact` 降载后再续接任务；后台闲置压缩支持 `minContextTokens`（默认 `350K`）；前端输入栏高上下文时显示可关闭警告横幅与一键「压缩上下文」按钮。
+- **非 root 与 GitHub Actions CI 兼容性修复（`bin/odoo-addon-lock.py`、`lib/odoo-lan-client.ts`、`lib/local-codex-supervisor.ts`、`e2e/awp-v114-gate.mjs`、`scripts/qa/run.py`）**：消除 `/root/.pi/agent` 硬编码与未保护的 `PermissionError`，统一通过 `PI_CODING_AGENT_DIR` / `PI_AGENT_DIR` / `os.homedir()` / `Path.home()` 解析运行目录；为 `serve-http` 与 `qa/run.py` 失败分片补充隔离环境变量与完整错误摘要输出。
+- **包含已合入的运行态同步与界面交互修复**：修复 429 恢复续跑后前端运行态不同步、输入栏「继续」按钮居中、模型名称下伸部裁切以及流式输出期间向上滚轮阅读跳回底部的问题。
+
 ## [1.14.0] - 2026-11-30
 
 ### 新增与改进

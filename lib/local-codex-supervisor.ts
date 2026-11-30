@@ -1,8 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
-const ROOT = "/root/.pi/agent/codex-local";
+function getLocalCodexRoot(): string {
+  const agentDir = process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
+  return join(agentDir, "codex-local");
+}
 const KEY = "__piWebLocalCodexSupervisor";
 
 type Options = {
@@ -172,12 +176,13 @@ export function startLocalCodexSupervisor(): void {
   if (process.env.PI_WEB_LOCAL_CODEX_AUTOSTART !== "1") return;
   const registry = globalThis as typeof globalThis & { [KEY]?: Registry };
   if (registry[KEY]?.controller) return;
-  if (typeof process.getuid !== "function" || !privateDirectory("/root", process.getuid())
-      || !isTrustedLocalCodexLauncher(ROOT, process.getuid())) {
+  const codexRoot = getLocalCodexRoot();
+  if (typeof process.getuid !== "function" || !privateDirectory(dirname(codexRoot), process.getuid())
+      || !isTrustedLocalCodexLauncher(codexRoot, process.getuid())) {
     console.error("[pi-web] local Codex gateway launcher is not private; not starting it");
     return;
   }
-  const controller = createLocalCodexSupervisor(ROOT);
+  const controller = createLocalCodexSupervisor(codexRoot);
   registry[KEY] = { controller };
   controller.start();
 }

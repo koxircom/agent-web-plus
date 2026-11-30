@@ -30,7 +30,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-DEFAULT_STATE_ROOT = "/root/.pi/agent/state/odoo-addon-locks"
+def _default_agent_dir() -> Path:
+    raw = os.environ.get("PI_CODING_AGENT_DIR") or os.environ.get("PI_AGENT_DIR")
+    if raw and raw.strip():
+        return Path(raw.strip()).expanduser().resolve()
+    return (Path.home() / ".pi" / "agent").resolve()
+
+
+DEFAULT_STATE_ROOT = str((Path.home() / ".pi" / "agent" / "state" / "odoo-addon-locks").resolve())
 RESOURCE_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 DEFAULT_INSTANCE_ID = "synology:30141"
 DEFAULT_INSTANCE_LABEL = "群晖30141"
@@ -55,22 +62,26 @@ def load_lan_config(config_path: Optional[str] = None) -> Optional[Dict[str, Any
     Raises:
         ValueError if file exists but is malformed, missing required fields, or unreadable.
     """
+    explicit = False
     if config_path and str(config_path).strip():
         cfg_file = Path(str(config_path).strip()).resolve()
+        explicit = True
     elif os.environ.get("ODOO_LAN_CONFIG_FILE"):
         cfg_file = Path(os.environ["ODOO_LAN_CONFIG_FILE"].strip()).resolve()
+        explicit = True
     else:
-        agent_dir = (
-            os.environ.get("PI_CODING_AGENT_DIR")
-            or os.environ.get("PI_AGENT_DIR")
-            or "/root/.pi/agent"
-        )
-        cfg_file = Path(agent_dir).resolve() / "state" / "odoo-lan-config.json"
+        cfg_file = _default_agent_dir() / "state" / "odoo-lan-config.json"
 
     try:
         raw = cfg_file.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except PermissionError as e:
+        if not explicit:
+            return None
+        raise ValueError(
+            f"Failed to read Odoo LAN configuration from '{cfg_file}': {e}"
+        )
     except Exception as e:
         raise ValueError(
             f"Failed to read Odoo LAN configuration from '{cfg_file}': {e}"
@@ -208,7 +219,7 @@ def get_state_root(cli_root: Optional[str] = None) -> Path:
     env_root = os.environ.get("ODOO_ADDON_LOCKS_DIR")
     if env_root and env_root.strip():
         return Path(env_root.strip()).resolve()
-    return Path(DEFAULT_STATE_ROOT).resolve()
+    return (_default_agent_dir() / "state" / "odoo-addon-locks").resolve()
 
 
 def resolve_session_id(cli_session: Optional[str] = None) -> Optional[str]:
@@ -230,9 +241,9 @@ def resolve_session_title(
 
     if session_id:
         # 1. 尝试从 pi-web-session-index.json 解析真实标题
-        index_file = Path("/root/.pi/agent/pi-web-session-index.json")
-        if index_file.is_file():
-            try:
+        index_file = _default_agent_dir() / "pi-web-session-index.json"
+        try:
+            if index_file.is_file():
                 with open(index_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 entries = data.get("entries", {})
@@ -242,8 +253,8 @@ def resolve_session_title(
                         name = info.get("name")
                         if name and str(name).strip():
                             return str(name).strip()
-            except Exception:
-                pass
+        except Exception:
+            pass
 
         # 2. 尝试从 PI_SESSION_FILE 头部解析
         session_file = os.environ.get("PI_SESSION_FILE")
@@ -2923,11 +2934,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     # A legacy command-line retry must not silently override a persisted user Stop.
     # The native tool reconciles the old queue/handoff before clearing captured epochs.
     if lan_config and lan_config.get("enabled") and args.command == "acquire" and session_id:
-        agent_dir = os.environ.get("PI_CODING_AGENT_DIR") or os.environ.get("PI_AGENT_DIR") or "/root/.pi/agent"
-        stop_dir = Path(agent_dir) / "state" / "odoo-lan-cancelled" / hashlib.sha256(session_id.encode()).hexdigest()
-        if stop_dir.is_dir() and any(stop_dir.iterdir()):
-            print("[error] 原会话停止意图仍有效；请使用内置odoo_addon_lock重新申请并核验旧排队，本次未写锁。", file=sys.stderr)
-            return 1
+        stop_dir = _default_agent_dir() / "state" / "odoo-lan-cancelled" / hashlib.sha256(session_id.encode()).hexdigest()
+        try:
+            if stop_dir.is_dir() and any(stop_dir.iterdir()):
+                print("[error] 原会话停止意图仍有效；请使用内置odoo_addon_lock重新申请并核验旧排队，本次未写锁。", file=sys.stderr)
+                return 1
+        except OSError:
+            pass
 
     # 3. 如果启用 LAN 且当前不是 serve / serve-http 命令，按 transport 路由
     transport = (lan_config.get("transport") if lan_config else None)

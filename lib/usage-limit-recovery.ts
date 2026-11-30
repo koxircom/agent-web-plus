@@ -3,11 +3,16 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 
+import { resolveContextUsageMetrics, type ContextUsageLike } from "./context-compaction-threshold";
+
 export const MAX_CONSECUTIVE_AUTO_RESUMES = 3;
 export const MAX_RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1_000;
 export const DEFAULT_RESUME_BUFFER_MS = 2_000;
 export const DEFAULT_SWEEP_POLL_CAP_MS = 60_000;
 export const AUTO_RESUME_PROMPT_TEXT = "Continue where you left off.";
+export const DEFAULT_TPM_PRE_RESUME_COMPACT_MIN_TOKENS = 250_000;
+export const DEFAULT_TPM_PRE_RESUME_COMPACT_MIN_PERCENT = 40;
+export const DEFAULT_TPM_LIMIT_RATIO_THRESHOLD = 0.2;
 
 const MAX_DISPATCHED_COMMAND_IDS = 200;
 const MAX_PERSISTED_PLANS = 200;
@@ -28,6 +33,8 @@ export type UsageLimitCancelReason =
   | "already_running"
   | "disabled";
 
+export type UsageLimitKind = "tpm" | "quota" | "generic";
+
 export interface UsageLimitRecoveryPlan {
   sessionId: string;
   sessionFile: string | null;
@@ -42,6 +49,9 @@ export interface UsageLimitRecoveryPlan {
   consecutiveAutoResumes: number;
   reason: string;
   updatedAt: number;
+  limitKind?: UsageLimitKind;
+  tpmLimitTokens?: number;
+  compactedBeforeResume?: boolean;
   dispatchedAt?: number;
   cancelledReason?: UsageLimitCancelReason;
 }
@@ -62,6 +72,8 @@ export interface ParsedUsageLimitError {
   resetAtMs: number;
   source: "structured" | "header" | "message_iso" | "message_epoch" | "message_retry_after" | "message_duration";
   reason: string;
+  limitKind?: UsageLimitKind;
+  tpmLimitTokens?: number;
 }
 
 export interface RecordUsageLimitFailureInput {
@@ -82,6 +94,7 @@ export type RecordUsageLimitFailureOutcome =
 export interface UsageLimitSweepResult {
   checked: number;
   resumed: number;
+  compacted?: number;
   expired: number;
   tripped: number;
   skipped: number;
@@ -93,6 +106,8 @@ export interface UsageLimitResumableSession {
   isRunning(): boolean;
   waitUntilReady(): Promise<void>;
   send(command: Record<string, unknown>): Promise<unknown>;
+  getContextUsage?: () => ContextUsageLike | null | undefined;
+  isAutoCompactionEnabled?: () => boolean;
 }
 
 export interface UsageLimitRecoveryOptions {
@@ -132,6 +147,71 @@ const RATE_LIMIT_SIGNAL_RE =
 
 const NON_LIMIT_ERROR_RE =
   /\b(?:401|403)\b|\binvalid[\s_-]*api[\s_-]*key\b|\bunauthorized\b|\bauthentication\s+failed\b|\bcontext[\s_-]*length[\s_-]*exceeded\b/i;
+
+const TPM_LIMIT_SIGNAL_RE =
+  /generate_content_.*input_token_count|InputTokensPerModelPerMinute|input[\s_-]*tokens?\s+per\s+min(?:ute)?|\btokens?\s+per\s+min(?:ute)?|\btpm\b/i;
+
+const QUOTA_LIMIT_SIGNAL_RE =
+  /\bquota(?:\s+has\s+been)?\s+exceeded\b|\bweekly\s+limit\b|\b5-hour\s+limit\b|\busage[\s_-]*limit\b/i;
+
+function parsePositiveIntEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < min || n > max) return fallback;
+  return Math.floor(n);
+}
+
+function parseTpmLimitTokens(combinedText: string): number | undefined {
+  const quotaVal = /["']quotaValue["']\s*:\s*["'](\d+)["']/i.exec(combinedText);
+  if (quotaVal?.[1]) {
+    const val = Number(quotaVal[1]);
+    if (Number.isSafeInteger(val) && val > 0) return val;
+  }
+  const limitMatch = /\blimit\s*[:=]\s*(\d+)\b/i.exec(combinedText);
+  if (limitMatch?.[1]) {
+    const val = Number(limitMatch[1]);
+    if (Number.isSafeInteger(val) && val > 0) return val;
+  }
+  return undefined;
+}
+
+export function shouldCompactBeforeUsageLimitResume(input: {
+  limitKind?: UsageLimitKind;
+  tpmLimitTokens?: number;
+  contextUsage?: ContextUsageLike | null | undefined;
+  autoCompactionEnabled?: boolean;
+  minTokens?: number;
+  minPercent?: number;
+}): boolean {
+  if (input.limitKind !== "tpm") return false;
+  if (input.autoCompactionEnabled === false) return false;
+  const { tokens, percent } = resolveContextUsageMetrics(input.contextUsage);
+  if (tokens === null && percent === null) return false;
+  const minTokens = parsePositiveIntEnv(
+    process.env.PI_WEB_TPM_COMPACT_MIN_TOKENS,
+    input.minTokens ?? DEFAULT_TPM_PRE_RESUME_COMPACT_MIN_TOKENS,
+    10_000,
+    5_000_000,
+  );
+  const minPercent = parsePositiveIntEnv(
+    process.env.PI_WEB_TPM_COMPACT_MIN_PERCENT,
+    input.minPercent ?? DEFAULT_TPM_PRE_RESUME_COMPACT_MIN_PERCENT,
+    10,
+    99,
+  );
+  if (tokens !== null && tokens >= minTokens) return true;
+  if (percent !== null && percent >= minPercent) return true;
+  if (
+    tokens !== null
+    && typeof input.tpmLimitTokens === "number"
+    && Number.isFinite(input.tpmLimitTokens)
+    && input.tpmLimitTokens > 0
+    && tokens >= input.tpmLimitTokens * DEFAULT_TPM_LIMIT_RATIO_THRESHOLD
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function getAgentDirSafe(): string {
   return process.env.PI_CODING_AGENT_DIR
@@ -316,6 +396,14 @@ export function parseUsageLimitError(
   if (!has429 && !hasLimitText) return null;
   if (!has429 && NON_LIMIT_ERROR_RE.test(combinedText)) return null;
 
+  const isTpm = TPM_LIMIT_SIGNAL_RE.test(combinedText);
+  const limitKind: UsageLimitKind = isTpm
+    ? "tpm"
+    : QUOTA_LIMIT_SIGNAL_RE.test(combinedText)
+      ? "quota"
+      : "generic";
+  const tpmLimitTokens = isTpm ? parseTpmLimitTokens(combinedText) : undefined;
+
   const accept = (
     resetAtMs: number | null,
     source: ParsedUsageLimitError["source"],
@@ -327,6 +415,8 @@ export function parseUsageLimitError(
       resetAtMs: Math.floor(resetAtMs),
       source,
       reason: sanitizeReason(messages[0] || (has429 ? "HTTP 429 rate limit" : "usage_limit")),
+      limitKind,
+      ...(tpmLimitTokens !== undefined ? { tpmLimitTokens } : {}),
     };
   };
 
@@ -414,6 +504,17 @@ export function parseUsageLimitError(
       const durationMs = parseDurationToMs(durationMatch[1]);
       if (durationMs !== null) {
         const accepted = accept(nowMs + durationMs, "message_duration");
+        if (accepted) return accepted;
+      }
+    }
+
+    const retryDelayMatch =
+      /["']?retry[\s_-]*delay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b["']?/i.exec(combinedText);
+    if (retryDelayMatch?.[1]) {
+      const amount = Number(retryDelayMatch[1]);
+      const multiplier = unitToMs(retryDelayMatch[2], "s");
+      if (Number.isFinite(amount) && amount > 0 && multiplier !== null) {
+        const accepted = accept(Math.ceil(nowMs + amount * multiplier), "message_duration");
         if (accepted) return accepted;
       }
     }
@@ -581,6 +682,11 @@ export function createUsageLimitRecoveryManager(
       return { action: "already_scheduled", plan: { ...existing } };
     }
 
+    const extraTpmBufferMs = parsed.limitKind === "tpm"
+      ? Math.max(5_000 - resumeBufferMs, 0) + Math.min(30_000, streak * 10_000)
+      : 0;
+    const effectiveWakeAt = parsed.resetAtMs + resumeBufferMs + extraTpmBufferMs;
+
     if (streak >= maxConsecutive) {
       store.plans[input.sessionId] = {
         sessionId: input.sessionId,
@@ -591,10 +697,12 @@ export function createUsageLimitRecoveryManager(
         armedAt: nowMs,
         runCompletedAt,
         resetAt: parsed.resetAtMs,
-        wakeAt: parsed.resetAtMs + resumeBufferMs,
+        wakeAt: effectiveWakeAt,
         expiresAt: Math.min(nowMs + maxWindowMs, parsed.resetAtMs + maxWindowMs),
         consecutiveAutoResumes: streak,
         reason: parsed.reason,
+        limitKind: parsed.limitKind,
+        ...(parsed.tpmLimitTokens !== undefined ? { tpmLimitTokens: parsed.tpmLimitTokens } : {}),
         updatedAt: nowMs,
       };
       persist();
@@ -611,10 +719,12 @@ export function createUsageLimitRecoveryManager(
       armedAt: nowMs,
       runCompletedAt,
       resetAt: parsed.resetAtMs,
-      wakeAt: parsed.resetAtMs + resumeBufferMs,
+      wakeAt: effectiveWakeAt,
       expiresAt: Math.min(nowMs + maxWindowMs, parsed.resetAtMs + maxWindowMs),
       consecutiveAutoResumes: streak,
       reason: parsed.reason,
+      limitKind: parsed.limitKind,
+      ...(parsed.tpmLimitTokens !== undefined ? { tpmLimitTokens: parsed.tpmLimitTokens } : {}),
       updatedAt: nowMs,
     };
     store.plans[input.sessionId] = plan;
@@ -677,6 +787,7 @@ export function createUsageLimitRecoveryManager(
     const summary: UsageLimitSweepResult = {
       checked: 0,
       resumed: 0,
+      compacted: 0,
       expired: 0,
       tripped: 0,
       skipped: 0,
@@ -801,6 +912,53 @@ export function createUsageLimitRecoveryManager(
           persist();
           summary.skipped += 1;
           continue;
+        }
+
+        const contextUsage = session.getContextUsage?.() ?? null;
+        const autoCompactionEnabled = session.isAutoCompactionEnabled?.() !== false;
+        if (shouldCompactBeforeUsageLimitResume({
+          limitKind: plan.limitKind,
+          tpmLimitTokens: plan.tpmLimitTokens,
+          contextUsage,
+          autoCompactionEnabled,
+        })) {
+          try {
+            await session.send({
+              type: "compact",
+              customInstructions:
+                "Preserve current task goal, exact modified files, verification state, active locks, and next steps concisely to reduce input token load below TPM rate limits.",
+            });
+            plan.compactedBeforeResume = true;
+            plan.updatedAt = nowFn();
+            persist();
+            summary.compacted = (summary.compacted ?? 0) + 1;
+          } catch (compactError) {
+            const compactRateLimit = parseUsageLimitError(compactError, nowFn(), maxWindowMs);
+            logger.warn?.(
+              `[pi-web] usage-limit pre-resume compaction failed: ${compactError instanceof Error ? compactError.message : String(compactError)}`,
+            );
+            if (compactRateLimit) {
+              if (!isCancelledNow() && store.plans[plan.sessionId] === plan) {
+                plan.status = "failed";
+                plan.updatedAt = nowFn();
+                persist();
+              }
+              summary.failed += 1;
+              continue;
+            }
+          }
+          if (isCancelledNow()) {
+            summary.skipped += 1;
+            continue;
+          }
+          if (!session.isAlive() || session.isRunning()) {
+            plan.status = "cancelled";
+            plan.cancelledReason = "already_running";
+            plan.updatedAt = nowFn();
+            persist();
+            summary.skipped += 1;
+            continue;
+          }
         }
 
         await session.send({

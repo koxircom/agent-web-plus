@@ -74,6 +74,7 @@ try {
   const odooToken = crypto.randomBytes(16).toString("hex");
   const odooBaseUrl = `http://127.0.0.1:${odooPort}`;
 
+  let httpAuthorityStderr = "";
   httpAuthority = spawn(
     "python3",
     [
@@ -90,15 +91,24 @@ try {
     ],
     {
       cwd: root,
+      env: {
+        ...process.env,
+        PI_CODING_AGENT_DIR: agentDir,
+        PI_AGENT_DIR: agentDir,
+        HOME: tmpRoot,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
   httpAuthority.stdout.pipe(serverLogStream, { end: false });
   httpAuthority.stderr.pipe(serverLogStream, { end: false });
+  httpAuthority.stderr.on("data", (chunk) => {
+    if (httpAuthorityStderr.length < 4000) httpAuthorityStderr += chunk.toString("utf8");
+  });
 
   for (let i = 0; i < 60; i += 1) {
     if (httpAuthority.exitCode !== null) {
-      throw new Error(`serve-http exited early with code ${httpAuthority.exitCode}`);
+      throw new Error(`serve-http exited early with code ${httpAuthority.exitCode}${httpAuthorityStderr ? `: ${httpAuthorityStderr.trim()}` : ""}`);
     }
     const h = await fetch(`${odooBaseUrl}/health`, {
       headers: { Authorization: `Bearer ${odooToken}` },

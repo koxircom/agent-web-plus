@@ -5,6 +5,10 @@ import { createPortal } from "react-dom";
 import composerModeIcons from "../lib/composer-mode-icons.json";
 import { hasSubstantialRichFormatting, htmlToMarkdown } from "@/lib/composer-rich-markdown";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import {
+  HIGH_CONTEXT_DISMISS_DELTA_TOKENS,
+  shouldRecommendHighContextCompaction,
+} from "@/lib/context-compaction-threshold";
 
 import React, { useRef, useState, useCallback, useMemo, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
@@ -401,6 +405,7 @@ interface Props {
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   onModelChange?: (provider: string, modelId: string) => void;
   modelSwitching?: boolean;
+  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
   onCompact?: () => void;
   onAbortCompaction?: () => void;
   isCompacting?: boolean;
@@ -1465,7 +1470,7 @@ function readOptionalComposerBridge<T>(read: (() => T) | undefined): T | null {
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
-  compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
+  contextUsage, onCompact, isCompacting = false, compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, onThinkingLevelSelect, availableThinkingLevels, thinkingLevelMap,
   retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
@@ -1519,8 +1524,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [imageWarningDismissed, setImageWarningDismissed] = useState(false);
   const [compactResultDismissed, setCompactResultDismissed] = useState(false);
   const [compactErrorDismissed, setCompactErrorDismissed] = useState(false);
+  const [highContextDismissedAtTokens, setHighContextDismissedAtTokens] = useState<number | null>(null);
   useEffect(() => { setCompactResultDismissed(false); }, [compactResult]);
   useEffect(() => { setCompactErrorDismissed(false); }, [compactError]);
+  useEffect(() => {
+    if (!shouldRecommendHighContextCompaction(contextUsage)) {
+      setHighContextDismissedAtTokens(null);
+    }
+  }, [contextUsage]);
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
   const [historyActiveIndex, setHistoryActiveIndex] = useState(0);
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
@@ -3917,6 +3928,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [goalHost, setGoalHost] = useState<HTMLDivElement | null>(null);
   const [goalVisible, setGoalVisible] = useState(false);
   const isCodexActive = codexLayoutEnabled && !compact;
+  const currentContextTokens = typeof contextUsage?.tokens === "number" && Number.isFinite(contextUsage.tokens) ? contextUsage.tokens : 0;
+  const showHighContextBanner = Boolean(
+    !compact
+    && executionEngine !== "codex"
+    && onCompact
+    && !isCompacting
+    && shouldRecommendHighContextCompaction(contextUsage)
+    && (
+      highContextDismissedAtTokens === null
+      || currentContextTokens - highContextDismissedAtTokens >= HIGH_CONTEXT_DISMISS_DELTA_TOKENS
+    )
+  );
   useLayoutEffect(resizeTextarea, [value, visibleSuggestion?.text, fontSize, isCodexActive, effectiveCustomHeight, fixedHeight, resizeTextarea]);
   const hasUserContent = Boolean(value && value.trim().length > 0);
 
@@ -4057,6 +4080,42 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             />
           );
         })()}
+        {showHighContextBanner && (
+          <div className="chat-high-context-banner" data-pi-high-context-banner="true" role="status">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+              <line x1="12" y1="9" x2="12" y2="13" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+            <span className="chat-high-context-banner-text">
+              <strong>
+                {t("chat.highContextTitle", {
+                  tokens: formatTokenCount(currentContextTokens),
+                })}
+                {typeof contextUsage?.percent === "number" && Number.isFinite(contextUsage.percent)
+                  ? ` (${Math.round(contextUsage.percent)}%)`
+                  : ""}
+              </strong>
+              <span> · {t("chat.highContextBody")}</span>
+            </span>
+            <button
+              type="button"
+              className="chat-high-context-compact-btn"
+              data-pi-high-context-compact-btn="true"
+              disabled={isStreaming}
+              title={isStreaming ? t("chat.highContextWaitRunning") : t("chat.compactContext")}
+              onClick={() => onCompact?.()}
+            >
+              {t("chat.compactContext")}
+            </button>
+            <button
+              type="button"
+              className="chat-high-context-dismiss-btn"
+              onClick={() => setHighContextDismissedAtTokens(currentContextTokens)}
+              aria-label={t("i18n.close")}
+            >×</button>
+          </div>
+        )}
         {/* Retry banner */}
         {retryInfo && (
           <div style={{

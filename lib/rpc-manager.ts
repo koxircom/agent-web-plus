@@ -541,6 +541,25 @@ export class AgentSessionWrapper {
     return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning || this.durableRunActive || retrying);
   }
 
+  getContextUsage(): { tokens?: number | null; contextWindow?: number | null; percent?: number | null } | null {
+    try {
+      const fn = (this.inner as unknown as {
+        getContextUsage?: () => { tokens?: number | null; contextWindow?: number | null; percent?: number | null } | null | undefined;
+      })?.getContextUsage;
+      return typeof fn === "function" ? (fn.call(this.inner) ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  isAutoCompactionEnabled(): boolean {
+    try {
+      return (this.inner as unknown as { autoCompactionEnabled?: boolean })?.autoCompactionEnabled !== false;
+    } catch {
+      return true;
+    }
+  }
+
   private getDurableModelAndThinking(): {
     model?: { provider: string; modelId: string };
     thinkingLevel?: string;

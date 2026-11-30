@@ -1,6 +1,7 @@
 import { assertMaintenanceAllowsOdoo } from "./maintenance-hold.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type {
   OdooLanClient,
@@ -20,7 +21,7 @@ export function getDefaultConfigPath(): string {
   const agentDir =
     process.env.PI_CODING_AGENT_DIR ||
     process.env.PI_AGENT_DIR ||
-    "/root/.pi/agent";
+    path.join(os.homedir(), ".pi", "agent");
   return path.join(agentDir, "state/odoo-lan-config.json");
 }
 

@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -645,6 +646,33 @@ class TestOdooAddonLockLeaseAndHttp(unittest.TestCase):
             if proc.stderr:
                 proc.stderr.close()
             self.assertEqual(rc, 0)
+
+
+class TestNonRootPermissionResilience(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_lock_module()
+
+    def test_01_resolve_session_title_survives_permission_error(self):
+        with unittest.mock.patch.object(Path, "is_file", side_effect=PermissionError("denied")):
+            with unittest.mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("PI_SESSION_FILE", None)
+                title = self.mod.resolve_session_title("sess-perm-1")
+                self.assertEqual(title, "未命名会话")
+
+    def test_02_load_lan_config_implicit_permission_error_returns_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            with unittest.mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": td}, clear=False):
+                os.environ.pop("ODOO_LAN_CONFIG_FILE", None)
+                with unittest.mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+                    self.assertIsNone(self.mod.load_lan_config())
+                os.environ["ODOO_LAN_CONFIG_FILE"] = os.path.join(td, "explicit.json")
+                try:
+                    with unittest.mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+                        with self.assertRaises(ValueError):
+                            self.mod.load_lan_config()
+                finally:
+                    os.environ.pop("ODOO_LAN_CONFIG_FILE", None)
 
 
 if __name__ == "__main__":

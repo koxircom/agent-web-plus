@@ -2163,6 +2163,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
           modelsLoading={modelsLoading}
       onModelChange={handleModelChange}
       modelSwitching={modelSwitching}
+      contextUsage={!isCodexSession ? contextUsage : null}
       onCompact={!isCodexSession && (session || isNew) ? handleCompact : undefined}
       onAbortCompaction={!isCodexSession ? handleAbortCompaction : undefined}
       isCompacting={!isCodexSession && isCompacting}
