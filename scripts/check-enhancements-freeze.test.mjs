@@ -53,8 +53,8 @@ test("(a) 当前仓库执行增强层冻结门禁通过", () => {
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.status, "passed");
   assert.equal(parsed.moduleCount, 8);
-  assert.equal(parsed.totalLines, 18954);
-  assert.equal(parsed.maxTotalLines, 18954);
+  assert.equal(parsed.totalLines, parsed.maxTotalLines);
+  assert.ok(parsed.maxTotalLines <= 12500, `期望 maxTotalLines <= 12500，实际 \${parsed.maxTotalLines}`);
 });
 
 test("(b) 临时目录中模块行数等于或小于冻结上限时通过", () => {

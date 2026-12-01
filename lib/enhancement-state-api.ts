@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { NextResponse } from "next/server";
+import { retryOnLockBusy } from "./lock-busy-retry";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   isApiRequestAllowed,
@@ -592,7 +593,7 @@ export async function handleEnhancementStateGet(request?: Request): Promise<Next
   }
 
   try {
-    const result = readEnhancementState();
+    const result = await retryOnLockBusy(() => readEnhancementState());
     return jsonResponseWithNoStore(
       {
         ok: true,
@@ -770,7 +771,8 @@ export async function handleEnhancementStateOperationsPost(request: Request): Pr
   }
 
   try {
-    const commitResult = await commitEnhancementOperations(bodyRecord.operations);
+    const operations = bodyRecord.operations;
+    const commitResult = await retryOnLockBusy(() => commitEnhancementOperations(operations));
     return jsonResponseWithNoStore(
       {
         ok: true,

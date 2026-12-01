@@ -114,6 +114,8 @@ interface PublicDurableRunSummary {
   startedAt: number;
   updatedAt: number;
   completedAt?: number;
+  stopReason?: string;
+  cancelReason?: string;
   promptSummary?: string;
   checkpointRef?: string;
   restartChainCount: number;
@@ -123,6 +125,18 @@ interface PublicDurableRunSummary {
     toolName: string;
     replaySafety: "safe" | "unsafe" | "unknown";
   }>;
+}
+
+interface PublicDurableSubmissionSummary {
+  id: number;
+  requestId: string;
+  sessionId: string;
+  status: string;
+  whenBusy?: string;
+  taskId: number | null;
+  promptSummary?: string;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 interface PublicInterruptedRunSummary {
@@ -177,6 +191,8 @@ function toPublicRunSummary(record: DurableRunRecord | null): PublicDurableRunSu
       replaySafety: tool.replaySafety,
     }));
   const promptSummary = scrubPublicText(record.promptSummary, 200);
+  const stopReason = scrubPublicText(record.stopReason, 200);
+  const cancelReason = scrubPublicText(record.cancelReason, 200);
   return {
     runId: record.runId,
     sessionId: record.sessionId,
@@ -186,6 +202,8 @@ function toPublicRunSummary(record: DurableRunRecord | null): PublicDurableRunSu
     startedAt: record.startedAt,
     updatedAt: record.updatedAt,
     ...(typeof record.completedAt === "number" ? { completedAt: record.completedAt } : {}),
+    ...(stopReason ? { stopReason } : {}),
+    ...(cancelReason ? { cancelReason } : {}),
     ...(promptSummary ? { promptSummary } : {}),
     ...(record.checkpointRef ? { checkpointRef: record.checkpointRef } : {}),
     restartChainCount: record.restartChainCount,
@@ -442,6 +460,42 @@ export async function GET(req: Request): Promise<NextResponse> {
     }
   }
 
+  const journal = getDurableRunJournal();
+  const sessionRunList = sessionId
+    ? journal.listRuns({ sessionId })
+    : journal.listRuns();
+  const recentRuns = sessionRunList
+    .slice()
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 20)
+    .map((r) => toPublicRunSummary(r))
+    .filter((r): r is PublicDurableRunSummary => Boolean(r));
+  const globalRecentRuns =
+    sessionId && recentRuns.length === 0
+      ? journal
+          .listRuns()
+          .slice()
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, 10)
+          .map((r) => toPublicRunSummary(r))
+          .filter((r): r is PublicDurableRunSummary => Boolean(r))
+      : [];
+  const rawSubs = Array.isArray(graph.recentSubmissions) ? graph.recentSubmissions : [];
+  const recentSubmissions: PublicDurableSubmissionSummary[] = rawSubs.slice(0, 20).map((sub) => {
+    const promptSummary = scrubPublicText(sub.promptSummary, 200);
+    return {
+      id: Number(sub.submissionId ?? 0),
+      requestId: scrubPublicText(sub.requestId, 128) ?? "",
+      sessionId: scrubPublicText(sub.sessionId, 128) ?? "",
+      status: scrubPublicText(sub.status, 40) ?? "unknown",
+      ...(sub.whenBusy ? { whenBusy: sub.whenBusy } : {}),
+      taskId: typeof sub.taskId === "number" ? sub.taskId : null,
+      ...(promptSummary ? { promptSummary } : {}),
+      ...(typeof sub.createdAt === "number" ? { createdAt: sub.createdAt } : {}),
+      ...(typeof sub.updatedAt === "number" ? { updatedAt: sub.updatedAt } : {}),
+    };
+  });
+
   const configuredBackend = isDurableWorkerBackendEnabled() ? "pi-durable-worker" : "journal-rpc";
 
   return json({
@@ -456,6 +510,9 @@ export async function GET(req: Request): Promise<NextResponse> {
       sessionTasks,
       tasks: allTasks,
     },
+    recentRuns,
+    ...(globalRecentRuns.length > 0 ? { globalRecentRuns } : {}),
+    recentSubmissions,
     session: sessionSummary,
     ...(conversationState ? { conversationState } : {}),
     usageLimitRecovery: {
@@ -712,8 +769,118 @@ export async function POST(req: Request): Promise<NextResponse> {
     });
   }
 
+  if (rawAction === "retry") {
+    const rawSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    if (!isValidSessionIdParam(rawSessionId)) {
+      return json({ ok: false, error: "请提供有效的 sessionId" }, 400);
+    }
+    const targetRunId = typeof body.runId === "string" && body.runId.trim() ? body.runId.trim().slice(0, 128) : undefined;
+    const journal = getDurableRunJournal();
+    const inspected = journal.inspectSession(rawSessionId);
+    if (
+      inspected.interrupted
+      && inspected.interrupted.canManualResume
+      && (!targetRunId || inspected.interrupted.record.runId === targetRunId)
+    ) {
+      const resumed = journal.consumeContinuation(rawSessionId, { manual: true });
+      if (resumed.ok) {
+        const rpc = getRpcSession(rawSessionId);
+        let dispatched = false;
+        if (rpc?.isAlive()) {
+          try {
+            await rpc.send({ type: "prompt", message: resumed.continuePrompt, internalAutoResume: true });
+            dispatched = true;
+          } catch {
+            dispatched = false;
+          }
+        }
+        return json({
+          ok: true,
+          action: "retry",
+          resumedFromInterrupt: true,
+          sessionId: rawSessionId,
+          dispatched,
+          continuationId: resumed.continuationId,
+          record: toPublicRunSummary(resumed.record),
+          notice: dispatched
+            ? `已恢复并重跑中断任务 ${resumed.record.runId}。`
+            : `已准备续跑凭证 ${resumed.continuationId}。`,
+        });
+      }
+    }
+
+    const runs = journal.listRuns({ sessionId: rawSessionId }).slice().sort((a, b) => b.updatedAt - a.updatedAt);
+    const matchedRun = targetRunId
+      ? runs.find((r) => r.runId === targetRunId)
+      : runs.find((r) => r.status === "failed" || r.status === "cancelled" || r.status === "aborted" || r.status === "interrupted");
+    const explicitPrompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, MAX_PROMPT_LENGTH) : "";
+    const prompt = explicitPrompt || matchedRun?.promptSummary?.trim() || "";
+    if (!prompt) {
+      return json({ ok: false, action: "retry", error: "未找到可重试的任务内容（缺少历史提示词摘要）" }, 409);
+    }
+
+    const requestId = `awp-retry-${randomUUID()}`;
+    const rpc = getRpcSession(rawSessionId);
+    const dispatchCtx = rpc?.isAlive() ? rpc.getDurableDispatchContext() : null;
+    const submitted = await client.submit({
+      sessionId: rawSessionId,
+      prompt,
+      cwd: dispatchCtx?.cwd,
+      model: dispatchCtx?.model,
+      thinkingLevel: dispatchCtx?.thinkingLevel,
+      instructions: dispatchCtx?.instructions,
+      seedEntries: dispatchCtx?.seedEntries,
+      seedWatermarkId: dispatchCtx?.seedWatermarkId,
+      requestId,
+      whenBusy: "followUp",
+    });
+
+    if (submitted.ok) {
+      if (rpc?.isAlive()) {
+        await rpc.attachDurableSidecarRun({
+          conversationId: submitted.conversationId,
+          baselineEntryId: submitted.baselineEntryId,
+          prompt,
+          requestId: submitted.requestId,
+        }).catch(() => {});
+      }
+      return json({
+        ok: true,
+        action: "retry",
+        backend: "pi-durable-worker",
+        sessionId: submitted.sessionId,
+        requestId: submitted.requestId,
+        submissionId: submitted.submissionId,
+        taskId: submitted.taskId,
+        status: submitted.status,
+        notice: `已重新提交持久化任务（submission=#${submitted.submissionId}）。`,
+      });
+    }
+
+    let dispatchedToRpc = false;
+    if (rpc?.isAlive()) {
+      try {
+        await rpc.send({ type: "prompt", message: `/durable --backend=journal-rpc ${prompt}`, requestId });
+        dispatchedToRpc = true;
+      } catch {
+        dispatchedToRpc = false;
+      }
+    }
+    return json({
+      ok: true,
+      action: "retry",
+      backend: "journal-rpc",
+      fallback: true,
+      dispatchedToRpc,
+      sessionId: rawSessionId,
+      requestId,
+      notice: "已通过 journal-rpc 轨道重新派发任务。",
+    });
+  }
+
   if (rawAction === "abort" || rawAction === "cancel" || rawAction === "dismiss") {
     const rawSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    const targetRunId = typeof body.runId === "string" && body.runId.trim() ? body.runId.trim().slice(0, 128) : undefined;
     const taskId = typeof body.taskId === "number" && Number.isInteger(body.taskId) ? body.taskId : undefined;
     const submissionId =
       typeof body.submissionId === "number" && Number.isInteger(body.submissionId)
@@ -744,8 +911,8 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (rawSessionId) {
       const journal = getDurableRunJournal();
       journalRecord = dismiss
-        ? journal.dismissInterruptedRun(rawSessionId, { reason })
-        : journal.cancelRun(rawSessionId, { reason });
+        ? journal.dismissInterruptedRun(rawSessionId, { runId: targetRunId, reason })
+        : journal.cancelRun(rawSessionId, { runId: targetRunId, reason });
       try {
         usageLimitCancelled = cancelUsageLimitRecovery(rawSessionId, "user_stop");
       } catch {
@@ -777,5 +944,5 @@ export async function POST(req: Request): Promise<NextResponse> {
     });
   }
 
-  return json({ ok: false, error: "不支持的操作类型，仅支持 ensure-worker、submit、resume、abort、reload-capabilities" }, 400);
+  return json({ ok: false, error: "不支持的操作类型，仅支持 ensure-worker、submit、resume、retry、abort、reload-capabilities" }, 400);
 }

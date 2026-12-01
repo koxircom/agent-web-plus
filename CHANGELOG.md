@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.16.0] - 2026-12-01
+
+### 新增与改进
+- **模型目录官方单价一键刷新与 `LOCK_BUSY` 并发保护（`lib/builtin-model-pricing.ts`、`app/api/models-config/catalog/route.ts`、`components/ModelsConfig.tsx`、`components/MessageView.tsx`）**：新增在线刷新上游官方模型目录及本地单价缓存回落策略，在「设置 → 模型」提供「刷新官方单价」操作；同步完善左下方 `NativeTurnUsage` 内联用量触发按钮交互并保持写锁竞争自适应退避。
+- **Pi Durable 排队/运行/历史明细全链路治理与交接锁死信自净（`bin/awp-durable-worker.mjs`、`app/api/durable/route.ts`、`components/ChatWindow.tsx`、`lib/rpc-manager.ts`、`lib/session-handoff.ts`）**：修复 Durable 运行态面板缺失 `queue` / `recentRuns` 历史明细的问题并支持按需查看最近任务记录；在交接锁读写与唤醒队列中自动识别并清理已终结/过期会话遗留的未确认唤醒锁，避免孤儿锁定阻塞后续交接。
+- **Swarm 多代理协同聚合视图与安全合并（`lib/swarm-orchestrator.ts`、`lib/swarm-board-store.ts`、`app/api/swarm/route.ts`、`components/SwarmPanel.tsx`）**：新增团队成员工作区变更聚合（aggregated diff）、跨成员文件冲突角标提示、单文件补丁展开预览（patch preview）、基于工作区状态与验证状态的单 Worker 安全合并（merge），以及聚合 Token / 费用消耗汇总展示。
+- **Legacy `enhancements/modules` 大幅瘦身与原生 TS 引擎接管（`lib/native-settings-panels-engine.ts`、`lib/native-sidebar-metadata-engine.ts`、`lib/native-archive-state-engine.ts`、`lib/native-history-order-engine.ts`、`lib/native-session-cache-engine.ts`）**：从 `enhancements/modules/{02,03,08}` 抽取 5 套按需懒加载原生 TypeScript 引擎及完备单测，将历史增强模块总行数从 `18,954` 行锐减至 `12,403` 行（净减 `6,551` 行），同步收紧 `enhancements/modules/freeze-budget.json` 至 `12,403` 行。
+- **v1.16.0 契约门禁与 CI 同步（`e2e/awp-v116-gate.mjs`、`package.json`、`.github/workflows/ci.yml`）**：对齐历史测试契约、新增 `test:v116` / `test:contracts` / `test:e2e:v116` 并纳入 GitHub Actions `CI Gate` 全链路门禁。
+
 ## [1.15.0] - 2026-12-01
 
 ### 新增与改进

@@ -360,3 +360,50 @@ test("GET /api/durable returns sanitized capabilities summary and POST reload-ca
   assert.equal(getData.capabilities.skillCount, 1);
   assert.match(getData.capabilities.summary, /能力对齐：规则文档 1 份 · 技能 1 个 · MCP 工具 0 个/);
 });
+
+test("GET /api/durable returns recentRuns and POST retry accepts failed run promptSummary", async () => {
+  const prevBackend = process.env.PI_WEB_DURABLE_BACKEND;
+  process.env.PI_WEB_DURABLE_BACKEND = "journal-rpc";
+  resetDurableRunJournalForTests();
+  resetDurableWorkerClientForTests();
+  try {
+    const journal = getDurableRunJournal();
+    journal.beginRun({
+      runId: "run-hist-1",
+      sessionId: "sess-hist-1",
+      mode: "durable",
+      promptSummary: "继续重构测试模块",
+    });
+    journal.cancelRun("sess-hist-1", { runId: "run-hist-1", reason: "测试中止" });
+
+    const getRes = await GET(
+      new Request("http://127.0.0.1:30141/api/durable?sessionId=sess-hist-1", {
+        headers: { host: "127.0.0.1:30141" },
+      }),
+    );
+    assert.equal(getRes.status, 200);
+    const getJson = await getRes.json();
+    assert.equal(Array.isArray(getJson.recentRuns), true);
+    const matched = getJson.recentRuns.find((r) => r.runId === "run-hist-1");
+    assert.ok(matched, "expected recentRuns to contain run-hist-1");
+    assert.equal(matched.promptSummary, "继续重构测试模块");
+    assert.equal(matched.cancelReason, "测试中止");
+
+    const retryRes = await POST(
+      new Request("http://127.0.0.1:30141/api/durable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", host: "127.0.0.1:30141" },
+        body: JSON.stringify({ action: "retry", sessionId: "sess-hist-1", runId: "run-hist-1" }),
+      }),
+    );
+    assert.equal(retryRes.status, 200);
+    const retryJson = await retryRes.json();
+    assert.equal(retryJson.ok, true);
+    assert.equal(retryJson.action, "retry");
+  } finally {
+    if (prevBackend === undefined) delete process.env.PI_WEB_DURABLE_BACKEND;
+    else process.env.PI_WEB_DURABLE_BACKEND = prevBackend;
+    resetDurableRunJournalForTests();
+    resetDurableWorkerClientForTests();
+  }
+});

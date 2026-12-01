@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { retryOnLockBusy } from "@/lib/lock-busy-retry";
 import {
   ModelsConfigConflictError,
   ModelsConfigReadError,
@@ -50,21 +51,11 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
   }
 
-  const lockRetryDeadline = Date.now() + 600;
   try {
-    while (true) {
-      try {
-        writeModelsConfig(body, undefined, { protectArchive: true });
-        return NextResponse.json({ success: true });
-      } catch (writeErr) {
-        const errCode = (writeErr as { code?: string })?.code;
-        if (errCode === "LOCK_BUSY" && Date.now() < lockRetryDeadline) {
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          continue;
-        }
-        throw writeErr;
-      }
-    }
+    await retryOnLockBusy(() => {
+      writeModelsConfig(body, undefined, { protectArchive: true });
+    });
+    return NextResponse.json({ success: true });
   } catch (error) {
     if (error instanceof ModelsConfigConflictError) {
       return NextResponse.json({ error: error.message }, { status: 409 });

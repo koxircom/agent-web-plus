@@ -74,7 +74,10 @@ function unauthorizedResponse(): NextResponse {
 function mapSwarmError(error: unknown, fallbackMessage: string): NextResponse {
   if (error instanceof SwarmOrchestratorError || error instanceof SwarmStoreError) {
     return json(
-      { error: sanitizeSwarmText(error.message, { preserveNewlines: false }) },
+      {
+        error: sanitizeSwarmText(error.message, { preserveNewlines: false }),
+        ...(error instanceof SwarmOrchestratorError ? { code: error.code } : {}),
+      },
       error.statusCode,
     );
   }
@@ -104,11 +107,35 @@ export async function GET(
   }
 
   const url = new URL(req.url);
+  const patchWorker = url.searchParams.get("patchWorker")?.trim() ?? "";
+  const patchFile = url.searchParams.get("patchFile")?.trim() || undefined;
+
+  if (patchWorker) {
+    try {
+      const result = await orchestrator.getWorktreePatchDiff(id, patchWorker, patchFile);
+      return json(result);
+    } catch (error) {
+      return mapSwarmError(error, "读取工作区差异补丁失败");
+    }
+  }
+
   const skipDiffs = url.searchParams.get("includeDiffs") === "0";
 
   try {
-    const diffs = skipDiffs ? [] : await orchestrator.getWorktreeDiffSummaries(id);
-    return json({ swarm: board, diffs });
+    const [diffs, usageSummary] = await Promise.all([
+      skipDiffs ? Promise.resolve([]) : orchestrator.getWorktreeDiffSummaries(id),
+      orchestrator.collectSwarmUsageSummary(board),
+    ]);
+    const workersWithUsage = board.workers.map((w) =>
+      usageSummary.byWorker[w.id] && !w.usage
+        ? { ...w, usage: usageSummary.byWorker[w.id] }
+        : w,
+    );
+    return json({
+      swarm: { ...board, workers: workersWithUsage },
+      diffs,
+      usageSummary,
+    });
   } catch (error) {
     return mapSwarmError(error, "读取 Swarm 看板详情失败");
   }

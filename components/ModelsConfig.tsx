@@ -896,6 +896,72 @@ function ModelDetail({
     }
     onChange(nextModel);
   };
+  const applyPricingMatch = useCallback((match: {
+    cost: { input: number; output: number; cacheRead: number; cacheWrite: number; tiers?: unknown[] };
+    contextWindow?: number;
+    maxTokens?: number;
+  }) => {
+    const nextModel: ModelEntry = {
+      ...model,
+      cost: structuredClone(match.cost),
+      ...(model.contextWindow === undefined && match.contextWindow !== undefined ? { contextWindow: match.contextWindow } : {}),
+      ...(model.maxTokens === undefined && match.maxTokens !== undefined ? { maxTokens: match.maxTokens } : {}),
+    };
+    onChange(nextModel);
+    const nextDraft = modelCostToDraft(nextModel.cost);
+    costDraftRef.current = nextDraft;
+    setCostDraft(nextDraft);
+    setCostEditing(false);
+  }, [model, onChange]);
+
+  const handleRefreshOfficialPricing = useCallback(async () => {
+    const query = model.id.trim();
+    if (!query || builtinPricingState.phase === "loading") return;
+    setBuiltinPricingState({ phase: "loading" });
+    try {
+      const params = new URLSearchParams({
+        pricing: "1",
+        refresh: "1",
+        q: query,
+        provider: providerName,
+        ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
+      });
+      const res = await fetch(`/api/models-config/catalog?${params}`);
+      const data = await res.json() as {
+        source?: string;
+        match?: {
+          provider: string;
+          modelId: string;
+          contextWindow?: number;
+          maxTokens?: number;
+          cost: { input: number; output: number; cacheRead: number; cacheWrite: number; tiers?: unknown[] };
+        } | null;
+        remoteError?: string;
+        error?: string;
+      };
+      if (!res.ok || data.error) {
+        setBuiltinPricingState({ phase: "error", message: data.error ?? `HTTP ${res.status}` });
+        return;
+      }
+      if (!data.match) {
+        setBuiltinPricingState({ phase: "error", message: t("models.builtinPricingNotFound") });
+        return;
+      }
+      applyPricingMatch(data.match);
+      const isFallback = data.source !== "models.dev";
+      setBuiltinPricingState({
+        phase: "done",
+        message: t(isFallback ? "models.officialPricingFallback" : "models.officialPricingRefreshed", {
+          provider: data.match.provider,
+          modelId: data.match.modelId,
+          tiers: Array.isArray(data.match.cost.tiers) && data.match.cost.tiers.length > 0 ? t("models.builtinPricingWithTiers") : "",
+        }),
+      });
+    } catch (error) {
+      setBuiltinPricingState({ phase: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+  }, [applyPricingMatch, builtinPricingState.phase, model.id, provider.baseUrl, providerName, t]);
+
   const handleApplyBuiltinPricing = useCallback(async () => {
     const query = model.id.trim();
     if (!query || builtinPricingState.phase === "loading") return;
@@ -1267,15 +1333,26 @@ function ModelDetail({
             <div style={{ fontSize: 10, color: "var(--text-dim)", fontWeight: 600, textTransform: "uppercase" }}>
               {t("models.costPerMillion")}
             </div>
-            <button
-              type="button"
-              data-pi-apply-builtin-pricing="true"
-              onClick={() => void handleApplyBuiltinPricing()}
-              disabled={!model.id.trim() || builtinPricingState.phase === "loading"}
-              style={{ padding: "2px 6px", border: "1px solid var(--border)", borderRadius: 4, background: "var(--bg-panel)", color: "var(--text-muted)", cursor: !model.id.trim() || builtinPricingState.phase === "loading" ? "not-allowed" : "pointer", fontSize: 10 }}
-            >
-              {builtinPricingState.phase === "loading" ? t("models.applyingBuiltinPricing") : t("models.applyBuiltinPricing")}
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-pi-apply-builtin-pricing="true"
+                onClick={() => void handleApplyBuiltinPricing()}
+                disabled={!model.id.trim() || builtinPricingState.phase === "loading"}
+                style={{ padding: "2px 6px", border: "1px solid var(--border)", borderRadius: 4, background: "var(--bg-panel)", color: "var(--text-muted)", cursor: !model.id.trim() || builtinPricingState.phase === "loading" ? "not-allowed" : "pointer", fontSize: 10 }}
+              >
+                {builtinPricingState.phase === "loading" ? t("models.applyingBuiltinPricing") : t("models.applyBuiltinPricing")}
+              </button>
+              <button
+                type="button"
+                data-pi-refresh-official-pricing="true"
+                onClick={() => void handleRefreshOfficialPricing()}
+                disabled={!model.id.trim() || builtinPricingState.phase === "loading"}
+                style={{ padding: "2px 6px", border: "1px solid var(--border)", borderRadius: 4, background: "var(--bg-panel)", color: "var(--text-muted)", cursor: !model.id.trim() || builtinPricingState.phase === "loading" ? "not-allowed" : "pointer", fontSize: 10 }}
+              >
+                {builtinPricingState.phase === "loading" ? t("models.refreshingOfficialPricing") : t("models.refreshOfficialPricing")}
+              </button>
+            </div>
           </div>
           {builtinPricingState.message && (
             <div style={{ marginTop: 4, fontSize: 10, color: builtinPricingState.phase === "error" ? "#d97706" : "var(--text-dim)" }}>

@@ -152,8 +152,8 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
 
   useImperativeHandle(ref, () => ({
     toggleFromElement(element: HTMLElement | null) {
-      if (!enabled) return;
-      if (open && element && externalAnchorRef.current === element) {
+      if (!element) return;
+      if (open && externalAnchorRef.current === element) {
         close();
         return;
       }
@@ -161,14 +161,14 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
       setOpen(true);
     },
     close: () => close(),
-  }), [close, enabled, open]);
+  }), [close, open]);
 
   useLayoutEffect(() => {
-    if (!enabled) setOpen(false);
+    if (!enabled && !externalAnchorRef.current) setOpen(false);
   }, [enabled]);
 
   useEffect(() => {
-    if (!open || !enabled) return;
+    if (!open || (!enabled && !externalAnchorRef.current)) return;
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -195,7 +195,7 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
   }, [close, enabled, open]);
 
   useLayoutEffect(() => {
-    if (!open || !enabled) return;
+    if (!open || (!enabled && !externalAnchorRef.current)) return;
 
     const popover = popoverRef.current;
     const trigger = externalAnchorRef.current?.isConnected ? externalAnchorRef.current : triggerRef.current;
@@ -246,34 +246,9 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
     };
   }, [enabled, open, usage]);
 
-  if (!enabled) return null;
-
-  return (
-    <span className="native-turn-usage-host" data-pi-native-turn-usage-host="true">
-      <button
-        ref={triggerRef}
-        type="button"
-        className="native-turn-usage-trigger"
-        data-pi-native-turn-usage="true"
-        aria-label={usage.stepCount > 1 ? `${triggerText}，查看用量明细` : "查看用量明细"}
-        aria-expanded={open}
-        aria-haspopup="true"
-        aria-controls={open ? popoverId : undefined}
-        aria-describedby={open ? popoverId : undefined}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (open && externalAnchorRef.current) {
-            externalAnchorRef.current = null;
-            return;
-          }
-          externalAnchorRef.current = null;
-          setOpen((value) => !value);
-        }}
-      >
-        {triggerText}
-      </button>
-      {open && typeof document !== "undefined" && createPortal(
-        <div
+  const renderPopoverPortal = () => (
+    open && typeof document !== "undefined" ? createPortal(
+      <div
           ref={popoverRef}
           id={popoverId}
           role="tooltip"
@@ -350,9 +325,40 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
             </>
           )}
           {usage.subagentIncomplete && <p className="native-turn-usage-incomplete" role="status">子任务用量未完整提供</p>}
-        </div>,
-        document.body,
-      )}
+      </div>,
+      document.body,
+    ) : null
+  );
+
+  if (!enabled) {
+    return open && externalAnchorRef.current ? renderPopoverPortal() : null;
+  }
+
+  return (
+    <span className="native-turn-usage-host" data-pi-native-turn-usage-host="true">
+      <button
+        ref={triggerRef}
+        type="button"
+        className="native-turn-usage-trigger"
+        data-pi-native-turn-usage="true"
+        aria-label={usage.stepCount > 1 ? `${triggerText}，查看用量明细` : "查看用量明细"}
+        aria-expanded={open}
+        aria-haspopup="true"
+        aria-controls={open ? popoverId : undefined}
+        aria-describedby={open ? popoverId : undefined}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (open && externalAnchorRef.current) {
+            externalAnchorRef.current = null;
+            return;
+          }
+          externalAnchorRef.current = null;
+          setOpen((value) => !value);
+        }}
+      >
+        {triggerText}
+      </button>
+      {renderPopoverPortal()}
     </span>
   );
 });

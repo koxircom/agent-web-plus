@@ -275,3 +275,10 @@ test("large provider and discovered model lists defer filtering and use O(1) sel
   // Client component must stay free of server-only SDK/catalog imports.
   assert.doesNotMatch(source, /deferred-provider-models|@earendil-works\/pi-coding-agent/);
 });
+
+test("ModelsConfig exposes manual refresh-latest-official-pricing button alongside builtin pricing", () => {
+  assert.match(source, /data-pi-apply-builtin-pricing="true"/);
+  assert.match(source, /data-pi-refresh-official-pricing="true"/);
+  assert.match(source, /pricing:\s*"1"/);
+  assert.match(source, /refresh:\s*"1"/);
+});

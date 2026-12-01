@@ -2339,11 +2339,7 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
       if (key === "initialTurns") minimapHistoryDisplayState.clear();
       syncMinimapEnhancements();
     } else if (featureId === "session-memory-cache" && key === "maxSessions") {
-      enforceSessionCacheLRU();
-      if (canUsePersistentSessionCache()) void queuePersistentCacheTask(async () => {
-        const cache = await window.caches.open(PERSISTENT_SESSION_CACHE_NAME);
-        await enforcePersistentSessionLRU(cache);
-      }).catch(() => {});
+      window.__PI_ENH_ENFORCE_CACHE_LRU__?.();
     }
     syncEnhancementPanelControls();
     return normalized;
@@ -2460,520 +2456,67 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   }
 
   function onPluginStateChanged(id, enabled) {
-    if (id === "settings-tab-shortcuts") syncBottomShortcutsBar(true);
-    if (id === "stop-fast-response") {
+    if (["stop-fast-response", "turn-number-indicator", "ask-user-web-native", "codex-composer-layout", "composer-model-reasoning-pill", "composer-modes"].includes(id)) {
       window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
-      if (!enabled) {
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_CLEAR_STOP_FEEDBACK__ === "function") {
-          try { window.__PI_ENH_CLEAR_STOP_FEEDBACK__(); } catch (_) {}
-        }
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_REMOVE_STOP_STYLE__ === "function") {
-          try { window.__PI_ENH_REMOVE_STOP_STYLE__(); } catch (_) {}
-        }
-      } else {
-        if (typeof window !== "undefined" && typeof window.__PI_ENH_ENSURE_STOP_STYLE__ === "function") {
-          try { window.__PI_ENH_ENSURE_STOP_STYLE__(); } catch (_) {}
-        }
-      }
-    }
-    if (id === "client-crash-diagnostics") {
-      window.__PI_ENH_CRASH_DIAGNOSTICS__?.setEnabled(enabled);
-    } else if (id === "notification-center") {
-      applyNotificationVisibility();
-      window.dispatchEvent(new Event("pi-native-notification-policy-change"));
-      if (enabled) {
-        initNotificationCapture();
-      }
-    } else if (id === "pi-agent-update-notice") {
-      window.dispatchEvent(new Event("pi:agent-update-preferences-change"));
-    } else if (id === "obsidian-markdown-viewer") {
-      window.dispatchEvent(new CustomEvent("pi:obsidian-markdown-viewer-preferences-change", { detail: { enabled } }));
     } else if (id === "excel-sheet-preview") {
       window.dispatchEvent(new CustomEvent("pi:excel-sheet-preview-preferences-change", { detail: { enabled } }));
-    } else if (id === "model-scope-warning") {
-      syncModelScopeWarnings();
-    } else if (id === "turn-duration") {
-      if (!enabled) {
-        for (const badge of document.querySelectorAll(".pi-enh-duration-badge")) {
-          badge.remove();
-        }
-      } else {
-        syncAllDurationBadges();
-      }
-    } else if (id === "turn-number-indicator") {
-      window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
-    } else if (id === "model-generation-speed") {
-      if (!enabled) {
-        for (const badge of document.querySelectorAll(".pi-enh-model-speed:not([data-pi-native-model-speed])")) {
-          badge.remove();
-        }
-      } else {
-        syncAllModelSpeedBadges();
-      }
-      window.dispatchEvent(new Event("pi:native-model-speed-change"));
-    } else if (id === "tool-card-layout-stability") {
-      syncToolCardLayoutStability();
-    } else if (id === "subagent-dispatch-cards") {
-      syncSubagentDispatchCards();
-    } else if (id === "task-tool-auto-collapse") {
-      if (window.__PI_ENH_NATIVE_PROCESS_COLLAPSE__ === 1) {
-        window.dispatchEvent(new Event("pi-enh-process-collapse-change"));
-      }
-      syncTaskToolCollapseActiveState();
-      if (enabled) {
-        syncAllTaskToolAutoCollapse();
-      } else {
-        removeOrphanProcessBars();
-      }
-    } else if (id === "history-scroll-stability") {
-      if (enabled) syncHistoryScrollStability();
-      else cleanupHistoryScrollStability();
-    } else if (id === "session-scroll-restore") {
-      syncSessionScrollTracking();
-      if (!enabled && typeof cancelActiveScrollRestore === "function") {
-        cancelActiveScrollRestore("plugin-disabled");
-      }
-    } else if (id === "session-virtual-scroll") {
-      syncSessionVirtualScroll();
-    } else if (id === "workspace-picker-hover") {
-      syncWorkspacePickerHover();
-    } else if (id === "compaction-auto-collapse") {
-      syncCompactionActiveState();
-      if (enabled) {
-        syncCompactionCards();
-      } else {
-        removeCompactionEnhancements();
-      }
-      window.dispatchEvent(new Event("pi:compaction-preferences-change"));
-    } else if (id === "pi-mail-auto-collapse") {
-      if (typeof syncPiMailActiveState === "function") {
-        syncPiMailActiveState();
-      } else if (typeof window !== "undefined" && typeof window.__PI_ENH_SYNC_PI_MAIL_ACTIVE_STATE__ === "function") {
-        window.__PI_ENH_SYNC_PI_MAIL_ACTIVE_STATE__();
-      }
-      if (enabled) {
-        if (typeof syncPiMailCards === "function") {
-          syncPiMailCards();
-        } else if (typeof window !== "undefined" && typeof window.__PI_ENH_SYNC_PI_MAIL_CARDS__ === "function") {
-          window.__PI_ENH_SYNC_PI_MAIL_CARDS__();
-        }
-      } else {
-        if (typeof removePiMailEnhancements === "function") {
-          removePiMailEnhancements();
-        } else if (typeof window !== "undefined" && typeof window.__PI_ENH_REMOVE_PI_MAIL_ENHANCEMENTS__ === "function") {
-          window.__PI_ENH_REMOVE_PI_MAIL_ENHANCEMENTS__();
-        }
-      }
-    } else if (id === "live-stopwatch") {
-      if (!enabled) {
-        for (const timer of document.querySelectorAll(".pi-enh-live-timer")) {
-          timer.remove();
-        }
-      }
-    } else if (id === "turn-usage-total") {
-      if (!enabled) hideUsageTooltip();
-      syncAllUsageBadges();
-    } else if (id === "quick-quote") {
-      if (!enabled && typeof hideQuoteBar === "function") {
-        if (composerSubmissionInFlight?.snapshot) cancelComposerNativeSubmission();
-        hideQuoteBar();
-        removeAnnotationUi();
-      } else if (enabled && typeof syncAnnotationComposer === "function") {
-        syncAnnotationComposer();
-      }
-    } else if (id === "context-menu") {
-      if (!enabled && typeof closeMenu === "function") {
-        closeMenu();
-      }
-    } else if (id === "ask-user-web-native") {
-      window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
-    } else if (id === "project-status-indicator") {
-      setProjectStatusMonitoring(enabled);
-      if (!enabled) removeProjectStatusIndicators();
-      else syncProjectStatusIndicators();
-    } else if (id === "session-attention-sound") {
-      if (!enabled) disposeApprovalSound();
-      else void unlockApprovalSound();
-      setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-    } else if (id === "session-attention-desktop") {
-      if (!enabled) disposeDesktopAttention();
-      setProjectStatusMonitoring(isPluginEnabled("project-status-indicator"));
-    } else if (id === "quick-action-buttons") {
-      quickActionsDraftConfig = { ...quickActionsDraftConfig, enabled: Boolean(enabled) };
-      quickActionsDraftGeneration += 1;
-      if (["dirty", "error"].includes(quickActionsSyncStatus)) persistQuickActionsDraft();
-      if (window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) {
-        setQuickActionsConfig({ ...quickActionsConfig, enabled: Boolean(enabled) }, "test");
-      } else {
-        void saveQuickActionsConfig({ ...quickActionsConfig, enabled: Boolean(enabled) });
-      }
-      if (!enabled) removeQuickActionButtons();
-      else syncQuickActionButtons();
-    } else if (id === "empty-send-continue") {
-      window.__PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__?.();
-    } else if (id === "chat-scrollbar") {
-      syncScrollbarPlugin();
-    } else if (id === "native-message-font") {
-      syncNativeMessageFont();
-    } else if (id === "minimap-full-nav") {
-      syncMinimapEnhancements();
-    } else if (id === "scroll-to-bottom") {
-      if (!enabled) removeScrollBottomButton();
-      else syncScrollBottomButton();
-    } else if (id === "local-path-launcher") {
-      if (!enabled) removeLocalPathLauncher();
-      else syncLocalPathLauncher();
-      window.dispatchEvent(new Event("pi:local-path-preferences-change"));
-    } else if (id === "session-memory-cache") {
-      window.dispatchEvent(new CustomEvent("pi:session-cache-change"));
-      if (!enabled) {
-        if (!isPluginEnabled("session-history-integrity")) {
-          window.__PI_ENH_CLEAR_TERMINAL_RECONCILE_TIMERS__?.();
-        }
-        if (typeof clearDomSessionSnapshots === "function") {
-          clearDomSessionSnapshots();
-        }
-        void clearSessionCaches();
-      }
-    } else if (id === "cross-device-session-sync") {
-      syncCrossDeviceSessionSync(enabled);
-    } else if (id === "session-history-integrity") {
-      clearHistorySyncWarning();
-      if (!enabled) {
-        if (!isPluginEnabled("session-memory-cache")) {
-          window.__PI_ENH_CLEAR_TERMINAL_RECONCILE_TIMERS__?.();
-        }
-      }
-      if (enabled) void clearSessionCaches();
-    } else if (id === "session-history-order-guard") {
-      if (!enabled) clearSessionHistoryOrderState();
-    } else if (id === "code-block-scan-guard") {
-      if (enabled) startCodeBlockScanGuard();
-      else stopCodeBlockScanGuard();
-    } else if (id === "streaming-thinking-guard") {
-      syncStreamingThinkingGuard(enabled);
-    } else if (id === "session-pin-archive") {
-      if (!enabled) {
-        removeSessionSectionHeaders();
-      } else {
-        reconcileUnreadSessions();
-        void syncManifestPinnedEntries();
-        void syncManifestArchivedEntries();
-      }
-      syncSessionSectionHeaders();
-      window.__PI_ENH_RERENDER_SESSIONS__?.();
-      requestSessionListRefresh();
-      window.dispatchEvent(new Event("pi:session-search-preferences-change"));
-    } else if (id === "session-section-headers") {
-      if (!enabled) removeSessionSectionHeaders();
-      syncSessionSectionHeaders();
-      window.__PI_ENH_RERENDER_SESSIONS__?.();
-      requestSessionListRefresh();
-    } else if (id === "session-model-label") {
-      if (!enabled) stopSessionModelRequests();
-    } else if (id === "session-item-compact") {
-      if (!enabled) removeSessionItemCompact();
-      else syncSessionItemCompact();
-    } else if (id === "session-color") {
-      if (!enabled) removeSessionColorEffects();
-      else syncSessionColorEffects();
-    } else if (id === "session-tags") {
-      if (!enabled) closeSessionTagsPopover();
-      syncSessionTags();
-    } else if (id === "session-odoo-addons") {
-      if (enabled && typeof refreshSessionOdooAddonsManifest === "function") {
-        void refreshSessionOdooAddonsManifest({ force: true, reason: "plugin-toggle" });
-      }
-      try {
-        window.__PI_ENH_RERENDER_SESSIONS__?.();
-      } catch (e) {}
-      requestSessionListRefresh();
-    } else if (id === "session-dblclick-rename") {
-      // 双击监听内部实时校验 isPluginEnabled("session-dblclick-rename")，无需额外重排 DOM
-    } else if (id === "composer-draft-cache") {
-      if (!enabled) {
-        stopComposerDraftCache();
-      } else {
-        restoreComposerDraftIfNeeded();
-      }
-    } else if (id === "composer-file-paste") {
-      if (!enabled) {
-        removeComposerFilePaste();
-      } else {
-        syncComposerFilePaste();
-      }
-      window.dispatchEvent(new CustomEvent("pi:composer-file-paste-preferences-change", { detail: { enabled } }));
-    } else if (id === "composer-image-zoom") {
-      if (!enabled) {
-        removeComposerImageZoom();
-      } else {
-        syncComposerImageZoom();
-      }
-      window.dispatchEvent(new Event("pi:composer-image-zoom-preferences-change"));
-    } else if (id === "codex-composer-layout" || id === "composer-model-reasoning-pill") {
-      window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
-    } else if (id === "composer-clean-placeholder") {
-      if (!enabled) {
-        removeComposerCleanPlaceholder();
-      } else {
-        syncComposerCleanPlaceholder();
-      }
-    } else if (id === "composer-queue-panel") {
-      if (enabled) syncComposerQueuePanel();
-      else removeComposerQueuePanel();
-    } else if (id === "composer-format-toggle") {
-      syncComposerMarkdownFormat();
-    } else if (id === "composer-compact-button" || id === "composer-tool-preset") {
-      syncComposerToolButtons();
-    } else if (id === "running-model-switch") {
-      if (!enabled) {
-        restoreRunningModelSwitch();
-      } else {
-        syncRunningModelSwitch();
-      }
-    } else if (id === "composer-markdown-format") {
-      if (!enabled) {
-        removeComposerMarkdownFormat();
-      } else {
-        syncComposerMarkdownFormat();
-      }
-    } else if (id === "composer-modes") {
-      window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
-      if (!enabled) {
-        handleComposerModesDisabled();
-      } else {
-        syncComposerModes();
-      }
-    } else if (id === "at-mention-plugins") {
-      syncAtMentionPluginsPluginState(Boolean(enabled));
-    } else if (id === "image-dblclick-preview") {
-      if (!enabled) {
-        removeImageDblClickPreview();
-      } else {
-        syncImageDblClickPreview();
-      }
-    } else if (id === "thinking-persistence") {
-      window.dispatchEvent(new CustomEvent("pi:thinking-persistence-change", { detail: { enabled: Boolean(enabled) } }));
-    } else if (id === "enhancement-settings-archive") {
-      if (enabled) {
-        hasStoredEnhancementConfigInitially = true;
-        if (typeof queuePreferencesSnapshotIfNeeded === "function") {
-          queuePreferencesSnapshotIfNeeded();
-        }
-      }
-    } else if (id === "session-search-shortcut" || id === "session-search-project-folding") {
-      window.dispatchEvent(new Event("pi:session-search-preferences-change"));
-    } else if (id === "session-batch-actions") {
-      if (!enabled) setSessionBatchMode(false);
-
-    } else if (id === "pi-web-plus-branding") {
-      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-        try {
-          window.dispatchEvent(new CustomEvent("pi-web-plus-branding-change", { detail: { enabled } }));
-        } catch (_) {
-          window.dispatchEvent(new Event("pi-web-plus-branding-change"));
-        }
-      }
     }
+    getSidebarMetadataEngine()?.runPluginStateChanged?.(id, enabled, {
+      isPluginEnabled, syncBottomShortcutsBar, applyNotificationVisibility, initNotificationCapture, syncModelScopeWarnings,
+      syncAllDurationBadges, syncAllModelSpeedBadges, syncToolCardLayoutStability, syncSubagentDispatchCards,
+      syncTaskToolCollapseActiveState, syncAllTaskToolAutoCollapse, removeOrphanProcessBars, syncHistoryScrollStability,
+      cleanupHistoryScrollStability, syncSessionScrollTracking, syncSessionVirtualScroll, syncWorkspacePickerHover,
+      syncCompactionActiveState, syncCompactionCards, removeCompactionEnhancements, hideUsageTooltip, syncAllUsageBadges,
+      setProjectStatusMonitoring, removeProjectStatusIndicators, syncProjectStatusIndicators, disposeApprovalSound,
+      unlockApprovalSound, disposeDesktopAttention, removeQuickActionButtons, syncQuickActionButtons, syncScrollbarPlugin,
+      syncNativeMessageFont, syncMinimapEnhancements,
+      removeLocalPathLauncher, syncLocalPathLauncher, clearSessionCaches, syncCrossDeviceSessionSync,
+      clearHistorySyncWarning, clearSessionHistoryOrderState, startCodeBlockScanGuard, stopCodeBlockScanGuard,
+      syncStreamingThinkingGuard, removeSessionSectionHeaders, reconcileUnreadSessions, syncManifestPinnedEntries,
+      syncManifestArchivedEntries, syncSessionSectionHeaders, requestSessionListRefresh, stopSessionModelRequests,
+      removeSessionItemCompact, syncSessionItemCompact, removeSessionColorEffects, syncSessionColorEffects,
+      closeSessionTagsPopover, syncSessionTags, stopComposerDraftCache, restoreComposerDraftIfNeeded,
+      removeComposerFilePaste, syncComposerFilePaste, removeComposerImageZoom, syncComposerImageZoom,
+      removeComposerCleanPlaceholder, syncComposerCleanPlaceholder, syncComposerQueuePanel, removeComposerQueuePanel,
+      syncComposerMarkdownFormat, syncComposerToolButtons, restoreRunningModelSwitch, syncRunningModelSwitch,
+      removeComposerMarkdownFormat, handleComposerModesDisabled, syncComposerModes, syncAtMentionPluginsPluginState,
+      removeImageDblClickPreview, syncImageDblClickPreview, setSessionBatchMode, removeAnnotationUi,
+      cancelActiveScrollRestore: typeof cancelActiveScrollRestore === "function" ? cancelActiveScrollRestore : undefined,
+      syncPiMailActiveState: typeof syncPiMailActiveState === "function" ? syncPiMailActiveState : undefined,
+      syncPiMailCards: typeof syncPiMailCards === "function" ? syncPiMailCards : undefined,
+      removePiMailEnhancements: typeof removePiMailEnhancements === "function" ? removePiMailEnhancements : undefined,
+      cancelQuickQuoteIfInFlight: () => { if (composerSubmissionInFlight?.snapshot) cancelComposerNativeSubmission(); },
+      hideQuoteBar: typeof hideQuoteBar === "function" ? hideQuoteBar : undefined,
+      syncAnnotationComposer: typeof syncAnnotationComposer === "function" ? syncAnnotationComposer : undefined,
+      closeMenu: typeof closeMenu === "function" ? closeMenu : undefined,
+      removeScrollBottomButton: typeof removeScrollBottomButton === "function" ? removeScrollBottomButton : undefined,
+      syncScrollBottomButton: typeof syncScrollBottomButton === "function" ? syncScrollBottomButton : undefined,
+      clearDomSessionSnapshots: typeof clearDomSessionSnapshots === "function" ? clearDomSessionSnapshots : undefined,
+      refreshSessionOdooAddonsManifest: typeof refreshSessionOdooAddonsManifest === "function" ? refreshSessionOdooAddonsManifest : undefined,
+      queuePreferencesSnapshotIfNeeded: typeof queuePreferencesSnapshotIfNeeded === "function" ? queuePreferencesSnapshotIfNeeded : undefined,
+      markHasStoredEnhancementConfigInitially: () => { hasStoredEnhancementConfigInitially = true; },
+      onQuickActionsEnabledChange: (val) => {
+        quickActionsDraftConfig = { ...quickActionsDraftConfig, enabled: val };
+        quickActionsDraftGeneration += 1;
+        if (["dirty", "error"].includes(quickActionsSyncStatus)) persistQuickActionsDraft();
+        if (window.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) setQuickActionsConfig({ ...quickActionsConfig, enabled: val }, "test");
+        else void saveQuickActionsConfig({ ...quickActionsConfig, enabled: val });
+      },
+    });
   }
-
   const MODEL_SCOPE_WARNING_MARKER = "data-pi-enh-model-scope-warning";
   const MODEL_SCOPE_WARNING_ORIGINAL_DISPLAY = "data-pi-enh-model-scope-warning-display";
   const MODEL_SCOPE_WARNING_ICON_SELECTOR = ".pi-enh-model-scope-warning-icon";
+  function getSidebarMetadataEngine() {
+    return typeof window !== "undefined" ? window.__PI_ENH_SIDEBAR_METADATA_ENGINE__ : null;
+  }
   /* @pi-chunk:secondary-ui:start */
-  const MODEL_SCOPE_WARNING_TEXT_MARKERS = [
-    "模型范围警告",
-    "model scope warning",
-    "no models match pattern",
-  ];
-  const MODEL_SCOPE_WARNING_PATTERN_RE = /no models match(?:es)? pattern\s+(?:["“'‘]([^"”'’\r\n]+)["”'’]|([^\s,;]+))/gi;
-  const MODEL_SCOPE_WARNING_REASONING_SUFFIX_RE = /:(?:none|off|minimal|low|medium|high|xhigh|max)$/i;
-
-  function isModelScopeWarningCard(card) {
-    if (!card || card.getAttribute?.("role") !== "alert") return false;
-    const text = String(card.textContent || "").toLocaleLowerCase();
-    return MODEL_SCOPE_WARNING_TEXT_MARKERS.some((marker) => text.includes(marker.toLocaleLowerCase()));
-  }
-
-  function restoreModelScopeWarningCard(card) {
-    if (!card?.hasAttribute?.(MODEL_SCOPE_WARNING_MARKER)) return;
-    if (card.style) {
-      card.style.display = card.getAttribute(MODEL_SCOPE_WARNING_ORIGINAL_DISPLAY) || "";
-    }
-    card.removeAttribute(MODEL_SCOPE_WARNING_MARKER);
-    card.removeAttribute(MODEL_SCOPE_WARNING_ORIGINAL_DISPLAY);
-  }
-
-  function removeModelScopeWarningIndicators() {
-    for (const icon of document.querySelectorAll(MODEL_SCOPE_WARNING_ICON_SELECTOR)) {
-      icon.remove();
-    }
-  }
-
   function clearModelScopeWarningVisibility() {
-    for (const card of document.querySelectorAll('[role="alert"]')) {
-      restoreModelScopeWarningCard(card);
-    }
-    removeModelScopeWarningIndicators();
-    document.documentElement?.classList?.remove("pi-enh-model-scope-warning-hidden");
+    getSidebarMetadataEngine()?.clearModelScopeWarningVisibility?.();
   }
-
-  function normalizeModelScopeIdentity(value) {
-    return String(value || "").toLocaleLowerCase().replace(/[^a-z0-9]/g, "");
-  }
-
-  function collectModelScopeWarningPatterns(cards) {
-    const patternsByModel = new Map();
-    for (const card of cards) {
-      const text = String(card.textContent || "");
-      MODEL_SCOPE_WARNING_PATTERN_RE.lastIndex = 0;
-      let match;
-      while ((match = MODEL_SCOPE_WARNING_PATTERN_RE.exec(text))) {
-        const rawPattern = String(match[1] || match[2] || "").trim().replace(/[.!?]+$/, "");
-        const modelRef = rawPattern.replace(MODEL_SCOPE_WARNING_REASONING_SUFFIX_RE, "").trim();
-        if (!modelRef) continue;
-        const key = modelRef.toLocaleLowerCase();
-        let warning = patternsByModel.get(key);
-        if (!warning) {
-          const parts = modelRef.split("/").filter(Boolean);
-          warning = {
-            modelRef,
-            provider: parts.length > 1 ? parts[0] : "",
-            modelName: parts[parts.length - 1] || modelRef,
-            rawPatterns: new Set(),
-          };
-          patternsByModel.set(key, warning);
-        }
-        warning.rawPatterns.add(rawPattern);
-      }
-    }
-    return Array.from(patternsByModel.values());
-  }
-
-  function getModelScopeOptionProvider(option, listbox) {
-    const group = option?.parentElement;
-    if (!group || group === listbox) return "";
-    for (const child of Array.from(group.children || [])) {
-      if (child === option || child.matches?.('button[role="option"]')) continue;
-      if (child.querySelector?.('button[role="option"]')) continue;
-      const label = String(child.textContent || "").trim();
-      if (label) return label;
-    }
-    return "";
-  }
-
-  function modelScopeWarningMatchesOption(option, listbox, warning) {
-    const modelNameIdentity = normalizeModelScopeIdentity(warning.modelName);
-    const modelRefIdentity = normalizeModelScopeIdentity(warning.modelRef);
-    const explicitModel = option.getAttribute("data-model-id") ||
-      option.getAttribute("data-model") ||
-      option.getAttribute("data-provider-model") ||
-      option.getAttribute("value") || "";
-    if (explicitModel) {
-      const explicitIdentity = normalizeModelScopeIdentity(explicitModel.replace(MODEL_SCOPE_WARNING_REASONING_SUFFIX_RE, ""));
-      if (explicitIdentity === modelRefIdentity || explicitIdentity === modelNameIdentity) {
-        const explicitProvider = option.getAttribute("data-provider") || "";
-        return !warning.provider || !explicitProvider ||
-          normalizeModelScopeIdentity(explicitProvider) === normalizeModelScopeIdentity(warning.provider);
-      }
-    }
-
-    const labelNode = option.querySelector?.("[title]");
-    const label = String(labelNode?.getAttribute("title") || labelNode?.textContent || option.textContent || "").trim();
-    const labelIdentity = normalizeModelScopeIdentity(label);
-    if (!modelNameIdentity || !labelIdentity.includes(modelNameIdentity)) return false;
-
-    const provider = option.getAttribute("data-provider") || getModelScopeOptionProvider(option, listbox);
-    return !warning.provider || !provider ||
-      normalizeModelScopeIdentity(provider) === normalizeModelScopeIdentity(warning.provider);
-  }
-
-  function createModelScopeWarningIcon(warning) {
-    const svgNamespace = "http://www.w3.org/2000/svg";
-    const icon = document.createElementNS(svgNamespace, "svg");
-    icon.classList.add("pi-enh-model-scope-warning-icon");
-    icon.setAttribute("viewBox", "0 0 24 24");
-    icon.setAttribute("width", "15");
-    icon.setAttribute("height", "15");
-    icon.setAttribute("fill", "none");
-    icon.setAttribute("stroke", "#eab308");
-    icon.setAttribute("stroke-width", "2");
-    icon.setAttribute("stroke-linecap", "round");
-    icon.setAttribute("stroke-linejoin", "round");
-    icon.setAttribute("role", "img");
-    icon.style.cssText = "display:block;width:15px;height:15px;flex:0 0 15px;margin-left:6px;color:#eab308";
-
-    const triangle = document.createElementNS(svgNamespace, "path");
-    triangle.setAttribute("d", "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z");
-    const exclamation = document.createElementNS(svgNamespace, "path");
-    exclamation.setAttribute("d", "M12 9v4");
-    const dot = document.createElementNS(svgNamespace, "circle");
-    dot.setAttribute("cx", "12");
-    dot.setAttribute("cy", "17");
-    dot.setAttribute("r", "0.5");
-    dot.setAttribute("fill", "#eab308");
-    dot.setAttribute("stroke", "none");
-    icon.append(triangle, exclamation, dot);
-    return icon;
-  }
-
-  function syncModelScopeWarningIndicators(warnings) {
-    const matchedOptions = new Set();
-    if (warnings.length) {
-      for (const listbox of document.querySelectorAll('.model-selector div[role="listbox"]')) {
-        for (const option of listbox.querySelectorAll('[role="option"]')) {
-          const matchedWarnings = warnings.filter((warning) => modelScopeWarningMatchesOption(option, listbox, warning));
-          if (!matchedWarnings.length) continue;
-          matchedOptions.add(option);
-          let icon = option.querySelector(MODEL_SCOPE_WARNING_ICON_SELECTOR);
-          if (!icon) {
-            icon = createModelScopeWarningIcon(matchedWarnings[0]);
-            option.appendChild(icon);
-          }
-          const tooltip = `模型范围警告：${matchedWarnings.flatMap((warning) =>
-            Array.from(warning.rawPatterns, (pattern) => `No models match pattern "${pattern}"`)
-          ).join("；")}`;
-          if (icon.getAttribute("title") !== tooltip) icon.setAttribute("title", tooltip);
-          if (icon.getAttribute("aria-label") !== tooltip) icon.setAttribute("aria-label", tooltip);
-        }
-      }
-    }
-    for (const icon of document.querySelectorAll(MODEL_SCOPE_WARNING_ICON_SELECTOR)) {
-      if (!matchedOptions.has(icon.parentElement)) icon.remove();
-    }
-    return matchedOptions.size;
-  }
-
   function syncModelScopeWarnings() {
-    const matchingCards = [];
-    for (const card of document.querySelectorAll('[role="alert"]')) {
-      if (isModelScopeWarningCard(card)) {
-        matchingCards.push(card);
-      } else {
-        restoreModelScopeWarningCard(card);
-      }
-    }
-
-    if (!isPluginEnabled("model-scope-warning")) {
-      for (const card of matchingCards) restoreModelScopeWarningCard(card);
-      removeModelScopeWarningIndicators();
-      document.documentElement?.classList?.remove("pi-enh-model-scope-warning-hidden");
-      return;
-    }
-
-    for (const card of matchingCards) {
-      if (!card.hasAttribute(MODEL_SCOPE_WARNING_MARKER)) {
-        card.setAttribute(MODEL_SCOPE_WARNING_ORIGINAL_DISPLAY, card.style?.display || "");
-      }
-      card.setAttribute(MODEL_SCOPE_WARNING_MARKER, "true");
-      if (card.style && card.style.display !== "none") card.style.display = "none";
-    }
-
-    const warningPatterns = collectModelScopeWarningPatterns(matchingCards);
-    syncModelScopeWarningIndicators(warningPatterns);
-    document.documentElement?.classList?.toggle("pi-enh-model-scope-warning-hidden", matchingCards.length > 0);
+    getSidebarMetadataEngine()?.syncModelScopeWarnings?.({ isPluginEnabled });
   }
-
   /* @pi-chunk:secondary-ui:end */
   window.__PI_ENH_SYNC_MODEL_SCOPE_WARNINGS__ = syncModelScopeWarnings;
   window.__PI_ENH_PLUGINS__ = ENHANCEMENT_PLUGINS;
@@ -3021,109 +2564,12 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   const ARCHIVED_SESSION_STORAGE_KEY = "pi-enh-session-archived";
   const RECENTLY_RESTORED_ARCHIVED_KEY = "pi-enh-recently-restored-archived-v1";
 
-  function getRecentlyRestoredArchivedIds() {
-    try {
-      const raw = localStorage.getItem(RECENTLY_RESTORED_ARCHIVED_KEY);
-      if (!raw) return new Set();
-      const parsed = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null) return new Set();
-      const now = Date.now();
-      const valid = new Set();
-      for (const [id, ts] of Object.entries(parsed)) {
-        if (id && typeof ts === "number" && now - ts < 120000) {
-          valid.add(id);
-        }
-      }
-      return valid;
-    } catch (e) {
-      return new Set();
-    }
-  }
-
-  function markSessionAsRecentlyRestored(sessionId) {
-    if (!sessionId) return;
-    try {
-      const raw = localStorage.getItem(RECENTLY_RESTORED_ARCHIVED_KEY);
-      const parsed = (raw && typeof raw === "string") ? JSON.parse(raw) : {};
-      parsed[sessionId] = Date.now();
-      const now = Date.now();
-      for (const [id, ts] of Object.entries(parsed)) {
-        if (now - Number(ts) >= 120000) delete parsed[id];
-      }
-      localStorage.setItem(RECENTLY_RESTORED_ARCHIVED_KEY, JSON.stringify(parsed));
-    } catch (e) {}
-    if (typeof window !== "undefined" && window.__PI_ENH_RECENTLY_RESTORED_ARCHIVED_IDS__ instanceof Set) {
-      window.__PI_ENH_RECENTLY_RESTORED_ARCHIVED_IDS__.add(sessionId);
-    }
-  }
-
-  function unmarkSessionAsRecentlyRestored(sessionId) {
-    if (!sessionId) return;
-    try {
-      const raw = localStorage.getItem(RECENTLY_RESTORED_ARCHIVED_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed === "object" && parsed !== null && sessionId in parsed) {
-          delete parsed[sessionId];
-          localStorage.setItem(RECENTLY_RESTORED_ARCHIVED_KEY, JSON.stringify(parsed));
-        }
-      }
-    } catch (e) {}
-    if (typeof window !== "undefined" && window.__PI_ENH_RECENTLY_RESTORED_ARCHIVED_IDS__ instanceof Set) {
-      window.__PI_ENH_RECENTLY_RESTORED_ARCHIVED_IDS__.delete(sessionId);
-    }
-  }
-
-  const RECENTLY_ARCHIVED_COOLDOWN_KEY = "pi-enh-recently-archived-cooldown-v1";
-
-  function isSessionRecentlyArchived(sessionId) {
-    if (!sessionId) return false;
-    try {
-      const raw = localStorage.getItem(RECENTLY_ARCHIVED_COOLDOWN_KEY);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null) return false;
-      const ts = Number(parsed[sessionId]);
-      if (ts && Date.now() - ts < 25000) return true;
-      return false;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function markSessionAsRecentlyArchived(sessionId) {
-    if (!sessionId) return;
-    try {
-      const raw = localStorage.getItem(RECENTLY_ARCHIVED_COOLDOWN_KEY);
-      const parsed = (raw && typeof raw === "string") ? JSON.parse(raw) : {};
-      parsed[sessionId] = Date.now();
-      const now = Date.now();
-      for (const [id, ts] of Object.entries(parsed)) {
-        if (now - Number(ts) >= 60000) delete parsed[id];
-      }
-      localStorage.setItem(RECENTLY_ARCHIVED_COOLDOWN_KEY, JSON.stringify(parsed));
-    } catch (e) {}
-    if (typeof window !== "undefined" && window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__ instanceof Set) {
-      window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__.add(sessionId);
-    }
-  }
-
-  function unmarkSessionAsRecentlyArchived(sessionId) {
-    if (!sessionId) return;
-    try {
-      const raw = localStorage.getItem(RECENTLY_ARCHIVED_COOLDOWN_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed === "object" && parsed !== null && sessionId in parsed) {
-          delete parsed[sessionId];
-          localStorage.setItem(RECENTLY_ARCHIVED_COOLDOWN_KEY, JSON.stringify(parsed));
-        }
-      }
-    } catch (e) {}
-    if (typeof window !== "undefined" && window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__ instanceof Set) {
-      window.__PI_ENH_RECENTLY_ARCHIVED_COOLDOWN_IDS__.delete(sessionId);
-    }
-  }
+  function getRecentlyRestoredArchivedIds() { return getSidebarMetadataEngine()?.getRecentlyRestoredArchivedIds?.() || new Set(); }
+  function markSessionAsRecentlyRestored(sessionId) { getSidebarMetadataEngine()?.markSessionAsRecentlyRestored?.(sessionId); }
+  function unmarkSessionAsRecentlyRestored(sessionId) { getSidebarMetadataEngine()?.unmarkSessionAsRecentlyRestored?.(sessionId); }
+  function isSessionRecentlyArchived(sessionId) { return Boolean(getSidebarMetadataEngine()?.isSessionRecentlyArchived?.(sessionId)); }
+  function markSessionAsRecentlyArchived(sessionId) { getSidebarMetadataEngine()?.markSessionAsRecentlyArchived?.(sessionId); }
+  function unmarkSessionAsRecentlyArchived(sessionId) { getSidebarMetadataEngine()?.unmarkSessionAsRecentlyArchived?.(sessionId); }
   // Initialise deletion state before publishing the model store: subscribers can
   // synchronously request metadata from the store-ready event.
   const pendingDeletedSessionIds = window.__PI_ENH_PENDING_DELETED_SESSION_IDS__ instanceof Set
@@ -3422,83 +2868,19 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     return nextLock;
   }
 
-  const MODELS_CONFIG_TIMEOUT_MS = 15000;
-  const activeModelsConfigAbortControllers = new Set();
-
-  async function fetchModelsConfigBounded(url, options = {}, timeoutMs = MODELS_CONFIG_TIMEOUT_MS) {
-    if (isDisposed) {
-      throw new Error("Instance disposed");
+  async function fetchModelsConfigBounded(url, options = {}, timeoutMs = 15000) {
+    const engine = getSidebarMetadataEngine();
+    if (engine?.fetchModelsConfigBounded) {
+      return engine.fetchModelsConfigBounded(url, options, timeoutMs, {
+        isDisposed: () => isDisposed,
+        getBaseFetch: () => (baseFetch || originalWindowFetch),
+      });
     }
     const activeFetch = baseFetch || originalWindowFetch || (typeof window !== "undefined" && window.fetch ? window.fetch : fetch);
-    if (!activeFetch) {
-      throw new Error("Fetch unavailable");
-    }
-
-    const controller = new AbortController();
-    activeModelsConfigAbortControllers.add(controller);
-
-    let timedOut = false;
-    let timerId = null;
-    let abortHandler = null;
-
-    const timeoutPromise = new Promise((_, reject) => {
-      timerId = setTimeout(() => {
-        timedOut = true;
-        try { controller.abort(); } catch (e) {}
-        reject(new Error("MODELS_CONFIG_TIMEOUT"));
-      }, timeoutMs);
-    });
-
-    const abortPromise = new Promise((_, reject) => {
-      if (controller.signal.aborted) {
-        reject(new Error("MODELS_CONFIG_ABORTED"));
-      } else {
-        abortHandler = () => {
-          reject(new Error("MODELS_CONFIG_ABORTED"));
-        };
-        try {
-          controller.signal.addEventListener("abort", abortHandler, { once: true });
-        } catch (e) {}
-      }
-    });
-
-    try {
-      const fetchPromise = (async () => {
-        const init = {
-          ...options,
-          signal: controller.signal,
-        };
-        const resp = await activeFetch(url, init);
-        let json = null;
-        if (options.readJson !== false && resp && (resp.ok || resp.status === 200)) {
-          json = await resp.json();
-        }
-        return { resp, json };
-      })();
-
-      const result = await Promise.race([fetchPromise, timeoutPromise, abortPromise]);
-      return result;
-    } catch (err) {
-      if (timedOut || err?.message === "MODELS_CONFIG_TIMEOUT" || err?.message === "MODELS_CONFIG_ABORTED" || err?.name === "AbortError") {
-        const error = new Error(timedOut ? "Network timeout (15s) while accessing models-config" : (err?.message || "Aborted"));
-        error.isTimeout = timedOut;
-        error.isAbort = true;
-        throw error;
-      }
-      throw err;
-    } finally {
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      if (abortHandler) {
-        try { controller.signal.removeEventListener("abort", abortHandler); } catch (e) {}
-        abortHandler = null;
-      }
-      activeModelsConfigAbortControllers.delete(controller);
-    }
+    const resp = await activeFetch(url, options);
+    const json = (options?.readJson !== false && resp && (resp.ok || resp.status === 200)) ? await resp.json() : null;
+    return { resp, json };
   }
-
   // ==========================================
   // 会话背景颜色与标签持久化纯操作与状态管理 (Session Decorations Safety Engine)
   // ==========================================
@@ -3735,239 +3117,51 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     } catch (e) {}
   }
 
-  async function persistSessionTagsToServer() {
-    const defs = readSessionTagsDefinitions();
-    const mappings = readSessionTagMappings();
-    const revision = isDurableStateEnabled() ? getLocalDurableStateRevision() : getLocalSessionTagsRevision();
-
-    // 1. 同设备跨标签页广播
-    try {
-      crossDeviceSyncChannel?.postMessage({
-        type: "session_tags_updated",
-        sessionTagsDefinitions: defs,
-        sessionTagMappings: mappings,
-        revision: revision,
-        at: Date.now(),
-      });
-    } catch (e) {}
-
-    // 2. 统一合流操作批次持久化至服务端 models-config
-    return persistDecorationsToServer();
-  }
-
-  const SESSION_TAGS_BACKUP_SNAPSHOT_KEY = "pi-enh-session-tags-backup-snapshot-v1";
-  const SESSION_TAGS_BACKUP_LATEST_SNAPSHOT_KEY = "pi-enh-session-tags-backup-latest-snapshot-v1";
-
-  function saveSessionTagsBackupSnapshotIfNeeded(localDefs, localMappings, localRev, remoteDefs, remoteMappings) {
-    try {
-      if (typeof localStorage === "undefined" || !localStorage) {
-        return { needed: false, ok: true };
-      }
-
-      const hasLocalDefs = Array.isArray(localDefs) && localDefs.length > 0;
-      const hasLocalMappings =
-        localMappings && typeof localMappings === "object" && !Array.isArray(localMappings) && Object.keys(localMappings).length > 0;
-      if (!hasLocalDefs && !hasLocalMappings) {
-        return { needed: false, ok: true };
-      }
-
-      let isDifferentOrMore = false;
-      if (!Array.isArray(remoteDefs) || remoteDefs.length === 0) {
-        isDifferentOrMore = true;
-      } else {
-        const remoteTagMap = new Map();
-        for (const t of remoteDefs) {
-          if (t && t.id) remoteTagMap.set(t.id, t);
-        }
-        for (const t of localDefs) {
-          if (!t || !t.id) continue;
-          const remoteT = remoteTagMap.get(t.id);
-          if (!remoteT || remoteT.name !== t.name || remoteT.color !== t.color) {
-            isDifferentOrMore = true;
-            break;
-          }
-        }
-        if (!isDifferentOrMore && hasLocalMappings) {
-          const safeRemoteMappings = (remoteMappings && typeof remoteMappings === "object" && !Array.isArray(remoteMappings)) ? remoteMappings : {};
-          for (const [sId, tagIds] of Object.entries(localMappings)) {
-            if (Array.isArray(tagIds) && tagIds.length > 0) {
-              const remoteIds = Array.isArray(safeRemoteMappings[sId]) ? safeRemoteMappings[sId] : [];
-              const remoteSet = new Set(remoteIds);
-              for (const tid of tagIds) {
-                if (!remoteSet.has(tid)) {
-                  isDifferentOrMore = true;
-                  break;
-                }
-              }
-            }
-            if (isDifferentOrMore) break;
-          }
-        }
-      }
-
-      if (!isDifferentOrMore) {
-        return { needed: false, ok: true };
-      }
-
-      const snapshot = {
-        definitions: localDefs,
-        mappings: localMappings,
-        revision: localRev,
-        savedAt: Date.now(),
-      };
-      const snapshotStr = JSON.stringify(snapshot);
-
-      // 原首次快照保留（已有快照则不覆盖）
-      const existingFirst = localStorage.getItem(SESSION_TAGS_BACKUP_SNAPSHOT_KEY);
-      if (!existingFirst) {
-        localStorage.setItem(SESSION_TAGS_BACKUP_SNAPSHOT_KEY, snapshotStr);
-      }
-
-      // 追加/更新单独 latest 快照保存后续不同本地数据（不覆盖首次）
-      localStorage.setItem(SESSION_TAGS_BACKUP_LATEST_SNAPSHOT_KEY, snapshotStr);
-
-      return { needed: true, ok: true };
-    } catch (e) {
-      console.error("[pi-enh] Failed to save session tags backup snapshot:", e);
-      return { needed: true, ok: false, error: e };
-    }
-  }
-
-  function replayPendingDecorationOperations(baseDefs, baseMappings, operations = pendingDecorationOperations) {
-    const fakeConfig = {
-      sessionTagsDefinitions: baseDefs,
-      sessionTagMappings: baseMappings,
-    };
-    const { updatedConfig, tagIdRemap } = applyDecorationOperations(fakeConfig, operations || []);
-    if (tagIdRemap && tagIdRemap.size > 0) {
-      applyLocalTagRemap(tagIdRemap);
-    }
+  function getSidebarMetadataEngineDeps() {
     return {
-      defs: updatedConfig.sessionTagsDefinitions,
-      mappings: updatedConfig.sessionTagMappings,
-      tagIdRemap,
+      isDisposed: () => isDisposed,
+      isLoginPage: () => (typeof isLoginPage === "function" ? isLoginPage() : false),
+      isPluginEnabled,
+      getBaseFetch: () => (baseFetch || originalWindowFetch),
+      getCrossDeviceSyncChannel: () => (typeof crossDeviceSyncChannel !== "undefined" ? crossDeviceSyncChannel : null),
+      runWithModelsConfigLock,
+      isDurableStateEnabled,
+      syncDurableState,
+      persistDecorationsToServer,
+      applyDecorationOperations,
+      applyLocalTagRemap,
+      getPendingDecorationOperations: () => pendingDecorationOperations,
+      recordDecorationOperation,
+      readSessionTagsDefinitions,
+      writeSessionTagsDefinitions,
+      readSessionTagMappings,
+      writeSessionTagMappings,
+      getLocalSessionTagsRevision,
+      setLocalSessionTagsRevision,
+      getLocalDurableStateRevision,
+      syncSessionTags,
+      readStoredSessionIds,
+      getPinnedStorageKey: () => PINNED_SESSION_STORAGE_KEY,
+      getTagMappingStorageKey: () => SESSION_TAG_MAPPING_STORAGE_KEY,
+      getTagDefsStorageKey: () => SESSION_TAGS_STORAGE_KEY,
+      getLatestKnownSessionGroups: () => latestKnownSessionGroups,
+      activeCleanups,
     };
   }
-
-  let activeSessionTagsSyncPromise = null;
-  function syncManifestSessionTags(force = false) {
-    if (isDurableStateEnabled()) {
-      return syncDurableState(force);
-    }
-    if (isDisposed) return Promise.resolve();
-    if (activeSessionTagsSyncPromise) return activeSessionTagsSyncPromise;
-    activeSessionTagsSyncPromise = runWithModelsConfigLock(async () => {
-      if (isDisposed) return;
-      try {
-        const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-        if (!activeFetch) return;
-
-        let remoteDefs = null;
-        let remoteMappings = null;
-        let remoteRevision = 0;
-        let isAuthoritativeRemote = false;
-
-        // 1. 优先从权威服务端配置 /api/models-config 拉取
-        try {
-          const { resp, json: data } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
-          if (resp?.ok) {
-            // 契约：服务端字段缺失/类型错误不能被当成合法空数据清本地
-            if (
-              data &&
-              typeof data === "object" &&
-              !Array.isArray(data) &&
-              data.providers &&
-              typeof data.providers === "object" &&
-              !Array.isArray(data.providers) &&
-              Array.isArray(data.sessionTagsDefinitions) &&
-              data.sessionTagMappings && typeof data.sessionTagMappings === "object" && !Array.isArray(data.sessionTagMappings)
-            ) {
-              remoteDefs = data.sessionTagsDefinitions;
-              remoteMappings = (data?.sessionTagMappings && typeof data.sessionTagMappings === "object" && !Array.isArray(data.sessionTagMappings)) ? data.sessionTagMappings : {};
-              remoteRevision = Number(data?.sessionTagsRevision) || 0;
-              isAuthoritativeRemote = true;
-            }
-          }
-        } catch (e) {}
-
-        const currentLocalDefs = readSessionTagsDefinitions();
-        const currentLocalMappings = readSessionTagMappings();
-        const localRev = getLocalSessionTagsRevision();
-        const isLocalEmpty = currentLocalDefs.length === 0 && Object.keys(currentLocalMappings).length === 0;
-
-        // 契约：无有效远端时不得静态 fallback 覆盖非空本地
-        if (!isAuthoritativeRemote) {
-          if (!isLocalEmpty) {
-            return;
-          }
-          // 即使 force 也不能用静态清单替换非空本地缓存；空端仅只读兜底。
-          try {
-            const res = await activeFetch("/pi-tags-manifest.json?v=" + Date.now(), { cache: "no-store" });
-            if (res?.ok) {
-              const json = await res.json();
-              if (Array.isArray(json?.definitions)) {
-                remoteDefs = json.definitions;
-                remoteMappings = (json?.mappings && typeof json.mappings === "object" && !Array.isArray(json.mappings)) ? json.mappings : {};
-                remoteRevision = Number(json?.revision) || 0;
-              }
-            }
-          } catch (e) {}
-
-          // 兜底内置 Manifest（如启动时 patch-pi-web.js 注入的静态备份，绝对不触发写入）
-          if (!Array.isArray(remoteDefs) && typeof window !== "undefined" && window.__PI_ENH_TAGS_MANIFEST__) {
-            try {
-              const injected = window.__PI_ENH_TAGS_MANIFEST__;
-              if (Array.isArray(injected?.definitions)) {
-                remoteDefs = injected.definitions;
-                remoteMappings = (injected?.mappings && typeof injected.mappings === "object" && !Array.isArray(injected.mappings)) ? injected.mappings : {};
-                remoteRevision = Number(injected?.revision) || 0;
-              }
-            } catch (e) {}
-          }
-        }
-
-        // 契约不变量：远端未返回有效定义列表时只读拉取安全退出，严禁任何远端空/失败→自动persist！
-        if (!Array.isArray(remoteDefs)) return;
-
-        // 请求/版本校验：旧 GET 回晚时（remoteRevision 比本地当前 revision 更旧）且非 force，绝不覆盖本地新状态！
-        if (remoteRevision > 0 && remoteRevision < localRev && !force) {
-          return;
-        }
-
-        // 判定是否应当应用：强制对齐、本地为空、或者服务端为权威有效返回、或远端版本更新
-        const shouldApply = force || isLocalEmpty || isAuthoritativeRemote || (remoteRevision > 0 && remoteRevision >= localRev);
-        if (!shouldApply) return;
-
-        // 应用远端前若本地有不同/更多数据，先保存本地 tag 定义 + mapping + revision 到独立 localStorage 恢复快照
-        const backupResult = saveSessionTagsBackupSnapshotIfNeeded(currentLocalDefs, currentLocalMappings, localRev, remoteDefs, remoteMappings);
-        // 契约：需要备份而 storage 写失败时不应用远端
-        if (backupResult && backupResult.needed && !backupResult.ok) {
-          console.error("[pi-enh] 放弃应用远端配置：本地标签快照备份写入失败，防止数据丢失", backupResult.error);
-          return;
-        }
-
-        // 服务端有效版本优先：基准采用远端数据，本地未持久化的明确待处理操作重放于其上，避免丢本地明确编辑
-        const { defs: replayedDefs, mappings: replayedMappings } = replayPendingDecorationOperations(remoteDefs, remoteMappings);
-
-        writeSessionTagsDefinitions(replayedDefs);
-        writeSessionTagMappings(replayedMappings);
-
-        // 契约不变量：不要用 Date.now 伪造只读同步 revision，采用远端实际 revision
-        if (remoteRevision > 0) {
-          setLocalSessionTagsRevision(remoteRevision);
-        }
-
-        syncSessionTags();
-
-        try { window.dispatchEvent(new CustomEvent("pi-enh-session-tags-change")); } catch (_) {}
-      } catch (e) {
-      } finally {
-        activeSessionTagsSyncPromise = null;
-      }
-    });
-    return activeSessionTagsSyncPromise;
+  function saveSessionTagsBackupSnapshotIfNeeded(localDefs, localMappings, localRev, remoteDefs, remoteMappings) {
+    return getSidebarMetadataEngine()?.saveSessionTagsBackupSnapshotIfNeeded?.(localDefs, localMappings, localRev, remoteDefs, remoteMappings) || { needed: false, ok: true };
   }
-
+  function replayPendingDecorationOperations(baseDefs, baseMappings, operations) {
+    return getSidebarMetadataEngine()?.replayPendingDecorationOperations?.(baseDefs, baseMappings, operations, getSidebarMetadataEngineDeps()) || { defs: baseDefs, mappings: baseMappings };
+  }
+  async function persistSessionTagsToServer() {
+    return getSidebarMetadataEngine()?.persistSessionTagsToServer?.(getSidebarMetadataEngineDeps()) ?? false;
+  }
+  function syncManifestSessionTags(force = false) {
+    const engine = getSidebarMetadataEngine();
+    if (engine?.syncManifestSessionTags) return engine.syncManifestSessionTags(force, getSidebarMetadataEngineDeps());
+    return Promise.resolve();
+  }
   const DEFAULT_TAG_PALETTE = [
     { name: "天蓝", color: "#38bdf8", bg: "rgba(56, 189, 248, 0.16)", border: "rgba(56, 189, 248, 0.35)" },
     { name: "翠绿", color: "#34d399", bg: "rgba(52, 211, 153, 0.16)", border: "rgba(52, 211, 153, 0.35)" },
@@ -4037,194 +3231,20 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     }
   }
 
-  function getRecommendedTagColor(existingTags) {
-    const tags = Array.isArray(existingTags) ? existingTags : readSessionTagsDefinitions();
-    const counts = new Map();
-    for (const item of DEFAULT_TAG_PALETTE) {
-      counts.set(item.color.toLowerCase(), 0);
-    }
-    for (const t of tags) {
-      if (t?.color) {
-        const c = t.color.toLowerCase();
-        counts.set(c, (counts.get(c) || 0) + 1);
-      }
-    }
-    let minCount = Infinity;
-    let candidates = [];
-    for (const item of DEFAULT_TAG_PALETTE) {
-      const count = counts.get(item.color.toLowerCase()) || 0;
-      if (count < minCount) {
-        minCount = count;
-        candidates = [item];
-      } else if (count === minCount) {
-        candidates.push(item);
-      }
-    }
-    const chosen = candidates[Math.floor(Math.random() * candidates.length)] || DEFAULT_TAG_PALETTE[0];
-    return chosen;
-  }
-
-  function createSessionTag(name, color = null) {
-    const trimmed = (name || "").trim();
-    if (!trimmed) return null;
-    const existingTags = readSessionTagsDefinitions();
-    const found = existingTags.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
-    if (found) return found;
-
-    const assignedColor = color || getRecommendedTagColor(existingTags).color;
-    const newTag = {
-      id: "tag_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7),
-      name: trimmed,
-      color: assignedColor,
-      createdAt: Date.now(),
-    };
-    existingTags.push(newTag);
-    writeSessionTagsDefinitions(existingTags);
-    syncSessionTags();
-    recordDecorationOperation({
-      type: "tag_create",
-      tag: { ...newTag },
-    });
-    void persistSessionTagsToServer();
-    return newTag;
-  }
-
-  function updateSessionTag(tagId, updates) {
-    if (!tagId || !updates) return false;
-    const existingTags = readSessionTagsDefinitions();
-    const idx = existingTags.findIndex((t) => t.id === tagId);
-    if (idx === -1) return false;
-
-    const appliedUpdates = {};
-    if (typeof updates.name === "string" && updates.name.trim()) {
-      existingTags[idx].name = updates.name.trim();
-      appliedUpdates.name = existingTags[idx].name;
-    }
-    if (typeof updates.color === "string" && updates.color.trim()) {
-      existingTags[idx].color = updates.color.trim();
-      appliedUpdates.color = existingTags[idx].color;
-    }
-    writeSessionTagsDefinitions(existingTags);
-    syncSessionTags();
-    recordDecorationOperation({
-      type: "tag_update",
-      tagId: tagId,
-      updates: appliedUpdates,
-    });
-    void persistSessionTagsToServer();
-    return true;
-  }
-
-  function deleteSessionTag(tagId) {
-    if (!tagId) return false;
-    const existingTags = readSessionTagsDefinitions();
-    const filtered = existingTags.filter((t) => t.id !== tagId);
-    writeSessionTagsDefinitions(filtered);
-
-    // 清除会话中对该标签的映射
-    const mappings = readSessionTagMappings();
-    let changed = false;
-    for (const sessionId of Object.keys(mappings)) {
-      if (Array.isArray(mappings[sessionId]) && mappings[sessionId].includes(tagId)) {
-        mappings[sessionId] = mappings[sessionId].filter((id) => id !== tagId);
-        if (mappings[sessionId].length === 0) {
-          delete mappings[sessionId];
-        }
-        changed = true;
-      }
-    }
-    if (changed) {
-      writeSessionTagMappings(mappings);
-    }
-    syncSessionTags();
-    recordDecorationOperation({
-      type: "tag_delete",
-      tagId: tagId,
-    });
-    void persistSessionTagsToServer();
-    return true;
-  }
-
-  function getSessionTagIds(sessionId) {
-    if (!sessionId) return [];
-    const mappings = readSessionTagMappings();
-    const ids = mappings[sessionId];
-    if (!Array.isArray(ids)) return [];
-    const validTags = readSessionTagsDefinitions();
-    const validIdSet = new Set(validTags.map((t) => t.id));
-    return ids.filter((id) => validIdSet.has(id));
-  }
-
+  function getRecommendedTagColor(existingTags) { return getSidebarMetadataEngine()?.getRecommendedTagColor?.(existingTags, getSidebarMetadataEngineDeps()) || DEFAULT_TAG_PALETTE[0]; }
+  function createSessionTag(name, color = null) { return getSidebarMetadataEngine()?.createSessionTag?.(name, color, getSidebarMetadataEngineDeps()) || null; }
+  function updateSessionTag(tagId, updates) { return Boolean(getSidebarMetadataEngine()?.updateSessionTag?.(tagId, updates, getSidebarMetadataEngineDeps())); }
+  function deleteSessionTag(tagId) { return Boolean(getSidebarMetadataEngine()?.deleteSessionTag?.(tagId, getSidebarMetadataEngineDeps())); }
+  function getSessionTagIds(sessionId) { return getSidebarMetadataEngine()?.getSessionTagIds?.(sessionId, getSidebarMetadataEngineDeps()) || []; }
   function getSessionTags(sessionId) {
     if (!sessionId || !isPluginEnabled("session-tags")) return [];
     const validTags = readSessionTagsDefinitions();
     const validMap = new Map(validTags.map((t) => [t.id, t]));
     return getSessionTagIds(sessionId).map((id) => validMap.get(id)).filter(Boolean);
   }
-
-  function toggleSessionTag(sessionId, tagId) {
-    if (!sessionId || !tagId) return false;
-    const mappings = readSessionTagMappings();
-    const current = Array.isArray(mappings[sessionId]) ? [...mappings[sessionId]] : [];
-    const idx = current.indexOf(tagId);
-    let isAdded = false;
-    if (idx >= 0) {
-      current.splice(idx, 1);
-    } else {
-      current.push(tagId);
-      isAdded = true;
-    }
-    if (current.length === 0) {
-      delete mappings[sessionId];
-    } else {
-      mappings[sessionId] = current;
-    }
-    writeSessionTagMappings(mappings);
-    syncSessionTags();
-    recordDecorationOperation({
-      type: isAdded ? "session_tag_add" : "session_tag_remove",
-      sessionId: sessionId,
-      tagId: tagId,
-    });
-    void persistSessionTagsToServer();
-    return isAdded;
-  }
-
-  function addSessionTag(sessionId, tagId) {
-    if (!sessionId || !tagId) return false;
-    const mappings = readSessionTagMappings();
-    const current = Array.isArray(mappings[sessionId]) ? [...mappings[sessionId]] : [];
-    if (!current.includes(tagId)) {
-      current.push(tagId);
-      mappings[sessionId] = current;
-      writeSessionTagMappings(mappings);
-      syncSessionTags();
-      recordDecorationOperation({
-        type: "session_tag_add",
-        sessionId: sessionId,
-        tagId: tagId,
-      });
-      void persistSessionTagsToServer();
-      return true;
-    }
-    return true;
-  }
-
-  function clearSessionTags(sessionId) {
-    if (!sessionId) return false;
-    const mappings = readSessionTagMappings();
-    if (!mappings[sessionId]) return false;
-    delete mappings[sessionId];
-    writeSessionTagMappings(mappings);
-    syncSessionTags();
-    recordDecorationOperation({
-      type: "session_tag_clear",
-      sessionId: sessionId,
-    });
-    void persistSessionTagsToServer();
-    return true;
-  }
-
+  function toggleSessionTag(sessionId, tagId) { return Boolean(getSidebarMetadataEngine()?.toggleSessionTag?.(sessionId, tagId, getSidebarMetadataEngineDeps())); }
+  function addSessionTag(sessionId, tagId) { return Boolean(getSidebarMetadataEngine()?.addSessionTag?.(sessionId, tagId, getSidebarMetadataEngineDeps())); }
+  function clearSessionTags(sessionId) { return Boolean(getSidebarMetadataEngine()?.clearSessionTags?.(sessionId, getSidebarMetadataEngineDeps())); }
   // Existing tag-data ABI: notify the native list, never mutate its React nodes or coordinates.
   function syncSessionTags() {
     try { if (typeof invalidateSearchCache === "function") invalidateSearchCache(); } catch (_) {}
@@ -4390,72 +3410,25 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   } catch (e) {}
   const SESSION_ODOO_ADDON_BASE_MARGIN = 4;
   const SESSION_ODOO_ADDON_ROW_HEIGHT = 24;
-  const SESSION_ODOO_ADDONS_MANIFEST_URL = "/api/session-addon-updates";
-  const SESSION_ODOO_ADDONS_FALLBACK_URL = "/pi-odoo-addons-manifest.json";
-  const SESSION_ODOO_ADDONS_POLL_INTERVAL_MS = 15000;
-  const SESSION_ODOO_ADDONS_MIN_REFRESH_GAP_MS = 3000;
-
   function getSessionOdooAddonsExtraHeight(addonsCount) {
     if (!addonsCount || addonsCount <= 0) return 0;
     return SESSION_ODOO_ADDON_BASE_MARGIN + addonsCount * SESSION_ODOO_ADDON_ROW_HEIGHT;
   }
-
-  function normalizeOdooAddonsLatestByAddon(latestByAddon) {
-    if (!latestByAddon || typeof latestByAddon !== "object" || Array.isArray(latestByAddon)) return {};
-    const normalized = {};
-    for (const [tech, entry] of Object.entries(latestByAddon)) {
-      if (typeof tech !== "string" || !/^[a-z][a-z0-9_]*$/.test(tech)) continue;
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      const sessionId = typeof entry.sessionId === "string" ? entry.sessionId.trim() : "";
-      if (!sessionId) continue;
-      const updatedAt = typeof entry.updatedAt === "string" ? entry.updatedAt.trim() : "";
-      normalized[tech] = { sessionId, updatedAt };
-    }
-    return normalized;
-  }
-
   function isLatestSessionForOdooAddon(sessionId, technical, manifest = window.__PI_ENH_ODOO_ADDONS_MANIFEST__) {
     if (typeof sessionId !== "string" || !sessionId.trim()) return false;
     if (typeof technical !== "string" || !/^[a-z][a-z0-9_]*$/.test(technical)) return false;
-    const latestByAddon = manifest?.latestByAddon;
-    if (!latestByAddon || typeof latestByAddon !== "object" || Array.isArray(latestByAddon)) return false;
-    const entry = latestByAddon[technical];
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-    const latestSid = typeof entry.sessionId === "string" ? entry.sessionId.trim() : "";
-    if (!latestSid) return false;
-    return latestSid === sessionId.trim();
+    const latestSid = manifest?.latestByAddon?.[technical]?.sessionId;
+    return typeof latestSid === "string" && latestSid.trim() !== "" && latestSid.trim() === sessionId.trim();
   }
-
   function isConfirmedOdooAddonStatus(status) {
     if (typeof status !== "string") return false;
     const s = status.trim();
-    if (!s) return false;
-
-    // 排除明确的未安装、失败、未改动、需人工审核、纯兼容但未改
-    if (/未安装|uninstalled|not\s+installed/i.test(s)) return false;
-    if (/需人工审核|待讨论|未成功|部署失败|升级失败|failed/i.test(s)) return false;
-    if (/未改动|未改|未更新|未升级|无变动|无变化|未变动|unchanged/i.test(s)) return false;
-    if (/兼容但未改|保持兼容[，,\s]+未改|兼容[，,\s]+无变动/i.test(s)) return false;
-
-    const hasUpdateWord = /已更新|已升级|已部署|已发布|已修改|updated|upgraded/i.test(s);
-    const hasCompatWord = /保持兼容|已保持兼容|兼容|compatible/i.test(s);
-    const hasVersionChange =
-      /(?:\d+\.)+\d+.*?(?:->|→|至|=>).*?(?:\d+\.)+\d+/i.test(s) ||
-      /v?\d+(?:\.\d+)+.*?(?:->|→|至|=>).*?v?\d+(?:\.\d+)+/i.test(s);
-
-    if (hasUpdateWord) {
-      return true;
-    }
-
-    // 只有状态中有可证明版本变动的 X→Y 且兼容时保留；纯兼容带单个版本号（如 18.0.1.1.426（已保持兼容））属未改隐藏
-    if (hasCompatWord && hasVersionChange) {
-      return true;
-    }
-
-    // 纯安装-only（如已安装、installed、`.90` 已安装、(installed)）或纯版本号无更新证据均返回 false 隐藏
-    return false;
+    if (!s || /未安装|uninstalled|not\s+installed|需人工审核|待讨论|未成功|部署失败|升级失败|failed|未改动|未改|未更新|未升级|无变动|无变化|未变动|unchanged|兼容但未改|保持兼容[，,\s]+未改|兼容[，,\s]+无变动/i.test(s)) return false;
+    if (/已更新|已升级|已部署|已发布|已修改|updated|upgraded/i.test(s)) return true;
+    const hasCompat = /保持兼容|已保持兼容|兼容|compatible/i.test(s);
+    const hasVer = /(?:\d+\.)+\d+.*?(?:->|→|至|=>).*?(?:\d+\.)+\d+/i.test(s) || /v?\d+(?:\.\d+)+.*?(?:->|→|至|=>).*?v?\d+(?:\.\d+)+/i.test(s);
+    return hasCompat && hasVer;
   }
-
   function normalizeSessionOdooAddonItems(items, sessionId = "", manifest = window.__PI_ENH_ODOO_ADDONS_MANIFEST__) {
     if (!Array.isArray(items)) return [];
     const unique = new Map();
@@ -4464,23 +3437,11 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
       if (typeof technical !== "string" || !/^[a-z][a-z0-9_]*$/.test(technical)) continue;
       const status = typeof item?.status === "string" ? item.status : "";
       if (!isConfirmedOdooAddonStatus(status)) continue;
-
       const normalizedItem = { technical, status };
-      if (item?.updatedAt) {
-        normalizedItem.updatedAt = item.updatedAt;
-      }
-      if (item?.name) {
-        normalizedItem.name = item.name;
-      }
+      if (item?.updatedAt) normalizedItem.updatedAt = item.updatedAt;
+      if (item?.name) normalizedItem.name = item.name;
       const isLatest = sessionId ? isLatestSessionForOdooAddon(sessionId, technical, manifest) : false;
-      let tone = "default";
-      if (isLatest) {
-        tone = "latest";
-      } else if (/兼容|compat/i.test(status)) {
-        tone = "compat";
-      } else if (/待|需|warn|fail/i.test(status)) {
-        tone = "warning";
-      }
+      const tone = isLatest ? "latest" : (/兼容|compat/i.test(status) ? "compat" : (/待|需|warn|fail/i.test(status) ? "warning" : "default"));
       Object.defineProperties(normalizedItem, {
         isLatest: { value: isLatest, enumerable: false, configurable: true, writable: true },
         tone: { value: tone, enumerable: false, configurable: true, writable: true },
@@ -4489,282 +3450,26 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     }
     return [...unique.values()];
   }
-
-  function isValidOdooAddonsManifestPayload(data) {
-    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-    if (!data.sessions || typeof data.sessions !== "object" || Array.isArray(data.sessions)) return false;
-    for (const val of Object.values(data.sessions)) {
-      if (val !== null && val !== undefined && !Array.isArray(val)) {
-        return false;
-      }
-    }
-    return true;
+  function getSessionOdooAddons(sessionId) { return getSidebarMetadataEngine()?.getSessionOdooAddons?.(sessionId, isPluginEnabled) || []; }
+  function cancelSessionOdooAddonsRefresh() { getSidebarMetadataEngine()?.cancelSessionOdooAddonsRefresh?.(); }
+  async function refreshSessionOdooAddonsManifest(options = {}) {
+    const result = await (getSidebarMetadataEngine()?.refreshSessionOdooAddonsManifest?.(options, getSidebarMetadataEngineDeps()) || Promise.resolve({ updated: false, changed: false, skipped: true }));
+    const contentChanged = Boolean(result?.changed);
+    const versionChanged = Boolean(result?.versionChanged);
+    if (contentChanged || versionChanged) { try { window.__PI_ENH_RERENDER_SESSIONS__?.(); } catch (e) {} }
+    return result;
   }
-
-  function computeOdooAddonsSessionsSignature(manifest) {
-    if (!isValidOdooAddonsManifestPayload(manifest)) return "";
-    const sessions = manifest.sessions;
-    const keys = Object.keys(sessions).sort();
-    const parts = [];
-    for (const sid of keys) {
-      const normalized = normalizeSessionOdooAddonItems(sessions[sid], sid, manifest);
-      if (normalized.length === 0) continue;
-      const itemStr = normalized
-        .map((it) => `${it.technical}:${it.status}${it.isLatest ? "@latest" : ""}`)
-        .join(",");
-      parts.push(`${sid}=[${itemStr}]`);
-    }
-    if (parts.length === 0) return "";
-    const latestMap = normalizeOdooAddonsLatestByAddon(manifest.latestByAddon);
-    const latestKeys = Object.keys(latestMap).sort();
-    if (latestKeys.length > 0) {
-      const latestStr = latestKeys
-        .map((tech) => `${tech}:${latestMap[tech].sessionId}:${latestMap[tech].updatedAt}`)
-        .join(",");
-      parts.push(`__latest__=[${latestStr}]`);
-    }
-    return parts.join("|");
-  }
-
-  function getSessionOdooAddons(sessionId) {
-    if (!sessionId || !isPluginEnabled("session-odoo-addons")) return [];
-    const manifest = window.__PI_ENH_ODOO_ADDONS_MANIFEST__;
-    const items = manifest?.sessions?.[sessionId];
-    return normalizeSessionOdooAddonItems(items, sessionId, manifest);
-  }
-
-  let activeOdooAddonsRefreshPromise = null;
-  let activeOdooAddonsAbortController = null;
-  let odooAddonsPollTimer = null;
-  let lastOdooAddonsRefreshAttemptAt = 0;
-  let hasSyncedAuthoritativeOdooAddonsManifest = false;
-  let isOdooAddonsRefreshDisposed = false;
-
-  function isOdooAddonsPageHidden() {
-    try {
-      if (typeof document !== "undefined") {
-        if (document.visibilityState === "hidden" || document.hidden === true) {
-          return true;
-        }
-      }
-    } catch (e) {}
-    return false;
-  }
-
-  function cancelSessionOdooAddonsRefresh() {
-    if (activeOdooAddonsAbortController) {
-      try {
-        activeOdooAddonsAbortController.abort();
-      } catch (e) {}
-      activeOdooAddonsAbortController = null;
-    }
-    activeOdooAddonsRefreshPromise = null;
-  }
-
-  function refreshSessionOdooAddonsManifest(options = {}) {
-    const opts = typeof options === "boolean" ? { force: options } : (options || {});
-    const force = Boolean(opts.force);
-
-    if (isDisposed || isOdooAddonsRefreshDisposed) {
-      return Promise.resolve({ updated: false, changed: false, skipped: true, reason: "disposed" });
-    }
-    if (!isPluginEnabled("session-odoo-addons") && !force) {
-      return Promise.resolve({ updated: false, changed: false, skipped: true, reason: "plugin-disabled" });
-    }
-    if (typeof isLoginPage === "function" && isLoginPage()) {
-      return Promise.resolve({ updated: false, changed: false, skipped: true, reason: "login-page" });
-    }
-    if (isOdooAddonsPageHidden() && !opts.allowHidden) {
-      return Promise.resolve({ updated: false, changed: false, skipped: true, reason: "hidden" });
-    }
-
-    if (activeOdooAddonsRefreshPromise) {
-      return activeOdooAddonsRefreshPromise;
-    }
-
-    const now = Date.now();
-    const minGap = typeof opts.minGapMs === "number" ? opts.minGapMs : SESSION_ODOO_ADDONS_MIN_REFRESH_GAP_MS;
-    if (!force && lastOdooAddonsRefreshAttemptAt > 0 && (now - lastOdooAddonsRefreshAttemptAt) < minGap) {
-      return Promise.resolve({ updated: false, changed: false, skipped: true, reason: "throttled" });
-    }
-
-    lastOdooAddonsRefreshAttemptAt = now;
-
-    const currentPromise = (async () => {
-      let controller = null;
-      try {
-        const activeFetch =
-          typeof window !== "undefined" && typeof window.fetch === "function"
-            ? window.fetch.bind(window)
-            : (typeof fetch === "function" ? fetch : null);
-        if (!activeFetch) {
-          return { updated: false, changed: false, skipped: true, reason: "no-fetch" };
-        }
-
-        if (typeof AbortController === "function") {
-          controller = new AbortController();
-          activeOdooAddonsAbortController = controller;
-        }
-
-        const fetchOpts = { cache: "no-store" };
-        if (controller && controller.signal) {
-          fetchOpts.signal = controller.signal;
-        }
-
-        let res = await activeFetch(`${SESSION_ODOO_ADDONS_MANIFEST_URL}?v=${Date.now()}`, fetchOpts);
-        if (!res || !res.ok) {
-          res = await activeFetch(`${SESSION_ODOO_ADDONS_FALLBACK_URL}?v=${Date.now()}`, fetchOpts);
-        }
-        if (isDisposed || isOdooAddonsRefreshDisposed || (controller && controller.signal && controller.signal.aborted)) {
-          return { updated: false, changed: false, skipped: true, reason: "aborted" };
-        }
-        if (!res || !res.ok) {
-          return { updated: false, changed: false, error: `HTTP_${res ? res.status : "NO_RESPONSE"}` };
-        }
-
-        const nextManifest = await res.json();
-        if (isDisposed || isOdooAddonsRefreshDisposed || (controller && controller.signal && controller.signal.aborted)) {
-          return { updated: false, changed: false, skipped: true, reason: "aborted" };
-        }
-        if (!isValidOdooAddonsManifestPayload(nextManifest)) {
-          return { updated: false, changed: false, error: "INVALID_PAYLOAD" };
-        }
-
-        const currentManifest = window.__PI_ENH_ODOO_ADDONS_MANIFEST__;
-        const curValid = isValidOdooAddonsManifestPayload(currentManifest);
-        const curRev = curValid ? (Number(currentManifest.revision) || 0) : 0;
-        const nextRev = Number(nextManifest.revision) || 0;
-        const curUpdatedAt = curValid && typeof currentManifest.updatedAt === "string" ? currentManifest.updatedAt : "";
-        const nextUpdatedAt = typeof nextManifest.updatedAt === "string" ? nextManifest.updatedAt : "";
-        const curSig = computeOdooAddonsSessionsSignature(currentManifest);
-        const nextSig = computeOdooAddonsSessionsSignature(nextManifest);
-
-        // Fail-closed 防空抹除守卫：若当前已有非空插件且远端返回既无 revision 又无任何会话条目的空壳，保留旧值
-        const nextSessionKeysCount = Object.keys(nextManifest.sessions).length;
-        if (curSig !== "" && nextSig === "" && nextSessionKeysCount === 0 && nextRev <= 0) {
-          return { updated: false, changed: false, error: "EMPTY_UNVERSIONED_MANIFEST" };
-        }
-        if (hasSyncedAuthoritativeOdooAddonsManifest && curSig !== "" && nextSig === "" && nextRev > 0 && nextRev < curRev) {
-          return { updated: false, changed: false, skipped: true, reason: "stale-revision" };
-        }
-
-        hasSyncedAuthoritativeOdooAddonsManifest = true;
-
-        const contentChanged = !curValid || curSig !== nextSig;
-        const versionChanged = !curValid || curRev !== nextRev || curUpdatedAt !== nextUpdatedAt;
-        if (!contentChanged && !versionChanged) {
-          return { updated: false, changed: false, revision: curRev };
-        }
-
-        window.__PI_ENH_ODOO_ADDONS_MANIFEST__ = nextManifest;
-        if (contentChanged || versionChanged) {
-          try {
-            window.__PI_ENH_RERENDER_SESSIONS__?.();
-          } catch (e) {}
-        }
-        return { updated: true, changed: contentChanged, versionChanged, revision: nextRev };
-      } catch (err) {
-        return { updated: false, changed: false, error: err && err.message ? err.message : "FETCH_ERROR" };
-      } finally {
-        if (activeOdooAddonsAbortController === controller) {
-          activeOdooAddonsAbortController = null;
-        }
-        if (activeOdooAddonsRefreshPromise === currentPromise) {
-          activeOdooAddonsRefreshPromise = null;
-        }
-      }
-    })();
-
-    activeOdooAddonsRefreshPromise = currentPromise;
-    return currentPromise;
-  }
-
   function setupSessionOdooAddonsAutoRefresh() {
-    if (typeof window !== "undefined" && window.__PI_ENH_ODOO_ADDONS_REFRESH_CONTROLLER__?.cleanup) {
-      try {
-        window.__PI_ENH_ODOO_ADDONS_REFRESH_CONTROLLER__.cleanup();
-      } catch (e) {}
-    }
-
-    isOdooAddonsRefreshDisposed = false;
-
-    const onVisibilityChange = () => {
-      if (!isOdooAddonsPageHidden() && isPluginEnabled("session-odoo-addons")) {
-        void refreshSessionOdooAddonsManifest({ reason: "visibility" });
-      }
-    };
-
-    const onWindowFocus = () => {
-      if (!isOdooAddonsPageHidden() && isPluginEnabled("session-odoo-addons")) {
-        void refreshSessionOdooAddonsManifest({ reason: "focus" });
-      }
-    };
-
-    const onWindowOnline = () => {
-      if (!isOdooAddonsPageHidden() && isPluginEnabled("session-odoo-addons")) {
-        void refreshSessionOdooAddonsManifest({ force: true, reason: "online" });
-      }
-    };
-
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
+    const engine = getSidebarMetadataEngine();
+    if (engine?.setupSessionOdooAddonsAutoRefresh) return engine.setupSessionOdooAddonsAutoRefresh(getSidebarMetadataEngineDeps());
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      window.addEventListener("focus", onWindowFocus);
-      window.addEventListener("online", onWindowOnline);
+      window.addEventListener("pi-enh-sidebar-metadata-ready", () => {
+        getSidebarMetadataEngine()?.setupSessionOdooAddonsAutoRefresh?.(getSidebarMetadataEngineDeps());
+      }, { once: true });
     }
-
-    if (odooAddonsPollTimer) {
-      clearInterval(odooAddonsPollTimer);
-      odooAddonsPollTimer = null;
-    }
-    if (typeof setInterval === "function") {
-      odooAddonsPollTimer = setInterval(() => {
-        if (isDisposed || isOdooAddonsRefreshDisposed || isOdooAddonsPageHidden()) return;
-        if (!isPluginEnabled("session-odoo-addons")) return;
-        if (typeof isLoginPage === "function" && isLoginPage()) return;
-        void refreshSessionOdooAddonsManifest({ reason: "poll" });
-      }, SESSION_ODOO_ADDONS_POLL_INTERVAL_MS);
-    }
-
-    const cleanup = () => {
-      isOdooAddonsRefreshDisposed = true;
-      cancelSessionOdooAddonsRefresh();
-      if (odooAddonsPollTimer) {
-        clearInterval(odooAddonsPollTimer);
-        odooAddonsPollTimer = null;
-      }
-      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        try { document.removeEventListener("visibilitychange", onVisibilityChange); } catch (e) {}
-      }
-      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-        try { window.removeEventListener("focus", onWindowFocus); } catch (e) {}
-        try { window.removeEventListener("online", onWindowOnline); } catch (e) {}
-      }
-    };
-
-    if (Array.isArray(activeCleanups)) {
-      activeCleanups.push(cleanup);
-    }
-
-    if (typeof window !== "undefined") {
-      window.__PI_ENH_ODOO_ADDONS_REFRESH_CONTROLLER__ = {
-        refresh: refreshSessionOdooAddonsManifest,
-        cancel: cancelSessionOdooAddonsRefresh,
-        cleanup,
-        getPollTimer: () => odooAddonsPollTimer,
-      };
-    }
-
-    if (!isOdooAddonsPageHidden() && isPluginEnabled("session-odoo-addons") && !(typeof isLoginPage === "function" && isLoginPage())) {
-      void refreshSessionOdooAddonsManifest({ force: true, reason: "bootstrap-reconcile" });
-    }
-
-    return cleanup;
+    return () => {};
   }
-
   setupSessionOdooAddonsAutoRefresh();
-
   window.__PI_ENH_GET_SESSION_ODOO_ADDONS__ = getSessionOdooAddons;
   // 旧的客户端写入口作废：只有带明确 session ID 的记录器可写持久清单。
   delete window.__PI_ENH_SET_SESSION_ODOO_ADDONS__;
@@ -5908,534 +4613,75 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   let latestArchivedEntriesToPersist = null;
   let hasPendingArchivedPush = false;
   let archivedPersistSeq = 0;
-  let archivedPersistFailures = 0;
-
-  async function persistArchiveSnapshotConditionally(entriesToPersist) {
-    if (isDisposed) return false;
-    const localState = await readArchiveStateFresh();
-    if (localState.invalid || localState.legacy.blocked || localState.operations.length) {
-      setArchiveSyncStatus(localState.legacy?.blocked ? "conflict" : "unverified", {
-        reason: "archive-state-unavailable-or-pending",
-        readOnly: true,
-      });
-      return false;
-    }
-    const desired = Array.isArray(entriesToPersist)
-      ? entriesToPersist.map(normalizeArchivedEntry).filter(Boolean)
-      : localState.snapshot.entries;
-    if (!archiveSnapshotMapsEqual(desired, localState.snapshot.entries)) {
-      setArchiveSyncStatus("conflict", { reason: "stale-local-snapshot", readOnly: true });
-      return false;
-    }
-    let remote;
-    try {
-      remote = await readArchiveServerSnapshot();
-    } catch (error) {
-      setArchiveSyncStatus("unverified", { reason: "read-failed" });
-      console.error("[pi-enh] 读取归档状态失败，保留本地意图:", error?.message || error);
-      return false;
-    }
-    if (!localState.base) {
-      if ((!localState.snapshot.exists || archiveSnapshotMapsEqual(localState.snapshot.entries, remote.entries))
-        && archiveSnapshotMapsEqual(desired, remote.entries)) {
-        const result = await commitArchiveSnapshotAndBase(
-          localState.generation, localState.snapshot.entries, remote.entries, remote.revision,
-        );
-        if (!result.ok) {
-          setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
-          return false;
-        }
-        setArchiveSyncStatus("clean", { revision: remote.revision });
-        return true;
-      }
-      window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
-      setArchiveSyncStatus("unverified", { reason: "missing-base", readOnly: true });
-      console.warn("[pi-enh] 缺少可信归档基线，保留本地意图且不提交");
-      return false;
-    }
-    const reconciliation = reconcileArchiveSnapshots(localState.base.entries, desired, remote.entries);
-    if (reconciliation.status !== "clean") {
-      window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
-      setArchiveSyncStatus(reconciliation.status, { conflicts: reconciliation.conflicts || [], readOnly: true });
-      console.warn("[pi-enh] 归档意图需人工重新发起，旧快照未提交");
-      return false;
-    }
-    const result = await commitArchiveSnapshotAndBase(
-      localState.generation, localState.snapshot.entries, remote.entries, remote.revision,
-    );
-    if (!result.ok) {
-      setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
-      return false;
-    }
-    setArchiveSyncStatus("clean", { revision: remote.revision });
-    return true;
+  function getArchiveStateEngine() {
+    return typeof window !== "undefined" ? window.__PI_ENH_ARCHIVE_STATE_ENGINE__ : null;
   }
-
-  function archiveSnapshotMapsEqual(left, right) {
-    const a = archiveEntryMap(left || []);
-    const b = archiveEntryMap(right || []);
-    return Boolean(a && b && a.size === b.size
-      && [...a].every(([id, entry]) => archiveRecordEqual(entry, b.get(id) || null)));
+  function getArchiveStateEngineDeps() {
+    return {
+      isDisposed: () => isDisposed,
+      isLoginPage: () => (typeof isLoginPage === "function" ? isLoginPage() : false),
+      isPluginEnabled,
+      getPluginSetting,
+      setPluginSetting,
+      knownSessionsMap,
+      knownSessionTitles,
+      computeSessionTitle,
+      readArchiveStateFresh,
+      writeStoredArchivedEntries,
+      readStoredArchivedEntries,
+      commitArchiveSnapshotAndBase,
+      readArchiveServerSnapshot,
+      reconcileArchiveSnapshots,
+      normalizeArchivedEntry,
+      archiveEntryMap,
+      archiveRecordEqual,
+      setArchiveSyncStatus,
+      refreshArchiveIntentView,
+      performArchiveIntentMutation,
+      getLocalArchivedRevision,
+      setLocalArchivedRevision,
+      readStoredSessionIds,
+      writeStoredSessionIds,
+      getPinnedStorageKey: () => PINNED_SESSION_STORAGE_KEY,
+      getArchivedStorageKey: () => ARCHIVED_SESSION_STORAGE_KEY,
+      getCrossDeviceSyncChannel: () => (typeof crossDeviceSyncChannel !== "undefined" ? crossDeviceSyncChannel : null),
+      runWithModelsConfigLock,
+      fetchModelsConfigBounded,
+      requestSessionListRefresh,
+      reconcileUnreadSessions,
+      isSessionRecentlyArchived,
+      getLatestKnownSessionGroups: () => latestKnownSessionGroups,
+      processSessionGroups,
+      syncSessionSectionHeaders,
+      renderArchivedPanel,
+      showToast,
+      sessionArchiveIcon,
+    };
   }
-
   function persistArchivedSessionsToServer(entriesToPersist, customRevision, immediate = false, automatic = false) {
-    if (isDisposed) return Promise.resolve(false);
-    latestArchivedEntriesToPersist = Array.isArray(entriesToPersist) ? entriesToPersist : readStoredArchivedEntries();
-    hasPendingArchivedPush = true;
-    archivedPersistSeq++;
-    if (!automatic) archivedPersistFailures = 0;
-
-    return new Promise((resolve) => {
-      pendingPersistArchivedResolvers.push(resolve);
-      const triggerPersist = () => {
-        if (pendingPersistArchivedTimer) {
-          clearTimeout(pendingPersistArchivedTimer);
-          pendingPersistArchivedTimer = null;
-        }
-        const resolvers = pendingPersistArchivedResolvers;
-        pendingPersistArchivedResolvers = [];
-        const latestEntries = latestArchivedEntriesToPersist || readStoredArchivedEntries();
-        persistArchiveSnapshotConditionally(latestEntries).then((ok) => {
-          if (ok) archivedPersistFailures = 0;
-          else archivedPersistFailures++;
-          resolvers.forEach((resolver) => resolver(Boolean(ok)));
-        }).catch((error) => {
-          archivedPersistFailures++;
-          console.error("[pi-enh] 归档条件写入失败，保留本地意图:", error?.message || error);
-          resolvers.forEach((resolver) => resolver(false));
-        });
-      };
-
-      if (immediate) triggerPersist();
-      else {
-        if (pendingPersistArchivedTimer) clearTimeout(pendingPersistArchivedTimer);
-        pendingPersistArchivedTimer = setTimeout(triggerPersist, 150);
-      }
-    });
+    return getArchiveStateEngine()?.persistArchivedSessionsToServer?.(entriesToPersist, customRevision, immediate, automatic, getArchiveStateEngineDeps()) || Promise.resolve(false);
   }
-
-  let isSyncingArchivedTitles = false;
-  async function syncArchivedTitles() {
-    if (isLoginPage() || isSyncingArchivedTitles) return;
-    isSyncingArchivedTitles = true;
-    try {
-      const initialState = await readArchiveStateFresh();
-      if (initialState.invalid || initialState.legacy.blocked || initialState.operations.length) return;
-      const res = await fetch("/api/sessions", { cache: "no-store" });
-      if (!res?.ok) return;
-      const data = await res.json();
-      const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
-      for (const session of sessions) {
-        if (!session?.id) continue;
-        knownSessionsMap.set(session.id, session);
-        knownSessionTitles.set(session.id, computeSessionTitle(session));
-      }
-
-      const entries = initialState.snapshot.entries.map((entry) => ({ ...entry }));
-      let updated = false;
-      for (const entry of entries) {
-        const found = sessions.find((session) => session.id === entry.id);
-        if (!found) continue;
-        const freshTitle = computeSessionTitle(found);
-        if (entry.name !== freshTitle || entry.name === entry.id || !entry.name) {
-          entry.name = freshTitle;
-          updated = true;
-        }
-        if (found.cwd && !entry.cwd) {
-          entry.cwd = found.cwd;
-          updated = true;
-        }
-      }
-      if (updated) {
-        const saved = await writeStoredArchivedEntries(entries, initialState.generation);
-        if (!saved) {
-          setArchiveSyncStatus("conflict", { reason: "title-refresh-generation-changed", readOnly: true });
-          return;
-        }
-        void persistArchivedSessionsToServer(entries);
-        const panel = document.querySelector(".pi-enh-archived-panel");
-        const nav = document.querySelector(".settings-section-tabs");
-        if (panel && panel.style.display !== "none") renderArchivedPanel(panel, nav);
-      }
-    } catch (error) {
-      setArchiveSyncStatus("unverified", { reason: "title-refresh-failed", readOnly: true });
-    } finally {
-      isSyncingArchivedTitles = false;
-    }
+  function syncArchivedTitles() {
+    return getArchiveStateEngine()?.syncArchivedTitles?.(getArchiveStateEngineDeps()) || Promise.resolve();
   }
-
-  let activeArchivedSyncPromise = null;
   function syncManifestArchivedEntries(force = false) {
-    if (activeArchivedSyncPromise) return activeArchivedSyncPromise;
-    activeArchivedSyncPromise = (async () => {
-      const local = await readArchiveStateFresh();
-      if (local.invalid || local.legacy.blocked) {
-        setArchiveSyncStatus("unverified", { reason: "archive-store-blocked", readOnly: true });
-        window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
-        return;
-      }
-      if (local.operations.length) {
-        setArchiveSyncStatus("pending", {
-          ids: local.operations.map((operation) => operation.sessionId),
-          readOnly: true,
-        });
-        window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
-        return;
-      }
-
-      try {
-        const remote = await readArchiveServerSnapshot();
-        if (!local.base) {
-          if (!local.snapshot.exists) {
-            if (!remote.entries.length) {
-              let staticManifest = [];
-              if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
-                staticManifest = window.__PI_ENH_ARCHIVED_MANIFEST__.map(normalizeArchivedEntry).filter(Boolean);
-              } else {
-                try {
-                  const response = await fetch("/pi-archived-manifest.json?v=" + Date.now(), { cache: "no-store" });
-                  if (response?.ok) {
-                    const data = await response.json();
-                    if (Array.isArray(data)) staticManifest = data.map(normalizeArchivedEntry).filter(Boolean);
-                  }
-                } catch (error) {
-                  console.warn("[pi-enh] 读取静态归档清单失败:", error?.message || error);
-                }
-              }
-              if (staticManifest.length) {
-                const saved = await writeStoredArchivedEntries(staticManifest, local.generation);
-                if (!saved) {
-                  setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
-                  return;
-                }
-                window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
-                setArchiveSyncStatus("unverified", { reason: "static-manifest", readOnly: true });
-                refreshArchiveIntentView();
-                return;
-              }
-            }
-            const result = await commitArchiveSnapshotAndBase(
-              local.generation, remote.entries, remote.entries, remote.revision,
-            );
-            if (!result.ok) {
-              setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
-              return;
-            }
-            window.__PI_ENH_ARCHIVED_MANIFEST__ = readStoredArchivedEntries();
-            hasPendingArchivedPush = false;
-            setArchiveSyncStatus("clean", { revision: remote.revision });
-            refreshArchiveIntentView();
-            return;
-          }
-          if (archiveSnapshotMapsEqual(local.snapshot.entries, remote.entries)) {
-            const result = await commitArchiveSnapshotAndBase(
-              local.generation, local.snapshot.entries, remote.entries, remote.revision,
-            );
-            if (!result.ok) {
-              setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
-              return;
-            }
-            window.__PI_ENH_ARCHIVE_MANIFEST__ = local.snapshot.entries;
-            setArchiveSyncStatus("clean", { revision: remote.revision });
-            return;
-          }
-          setArchiveSyncStatus("unverified", {
-            reason: "missing-base",
-            readOnly: true,
-            localIds: local.snapshot.entries.map((entry) => entry.id),
-            remoteIds: remote.entries.map((entry) => entry.id),
-          });
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = local.snapshot.entries;
-          console.warn("[pi-enh] 无可信归档基线且本地与服务端不同；保留本地意图，不覆盖任一侧");
-          return;
-        }
-
-        const reconciliation = reconcileArchiveSnapshots(local.base.entries, local.snapshot.entries, remote.entries);
-        if (reconciliation.status === "unverified") {
-          setArchiveSyncStatus("unverified", { reason: "snapshot-invalid", readOnly: true });
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = local.snapshot.entries;
-          return;
-        }
-        if (reconciliation.status === "conflict") {
-          setArchiveSyncStatus("conflict", { conflicts: reconciliation.conflicts, readOnly: true });
-          window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = local.snapshot.entries;
-          console.warn("[pi-enh] 归档状态冲突；本地意图和服务端快照均保留，未重放");
-          return;
-        }
-
-        const result = await commitArchiveSnapshotAndBase(
-          local.generation, reconciliation.entries, remote.entries, remote.revision,
-        );
-        if (!result.ok) {
-          setArchiveSyncStatus("conflict", { reason: "local-generation-changed", readOnly: true });
-          window.__PI_ENH_ARCHIVE_REMOTE_CONFLICT__ = remote.entries;
-          return;
-        }
-        window.__PI_ENH_ARCHIVED_MANIFEST__ = reconciliation.entries;
-        hasPendingArchivedPush = false;
-        setArchiveSyncStatus(reconciliation.status, {
-          revision: remote.revision,
-          pendingIds: reconciliation.pending.map((operation) => operation.id),
-          readOnly: true,
-        });
-        if (force || !archiveSnapshotMapsEqual(local.snapshot.entries, reconciliation.entries)) refreshArchiveIntentView();
-      } catch (error) {
-        setArchiveSyncStatus("unverified", { reason: "read-failed", readOnly: true });
-        console.error("[pi-enh] 归档同步读取失败；保留本地状态:", error?.message || error);
-      }
-    })().finally(() => {
-      activeArchivedSyncPromise = null;
-    });
-    return activeArchivedSyncPromise;
+    return getArchiveStateEngine()?.syncManifestArchivedEntries?.(force, getArchiveStateEngineDeps()) || Promise.resolve();
   }
-
   window.__PI_ENH_SYNC_ARCHIVED_TITLES__ = syncArchivedTitles;
   window.__PI_ENH_SYNC_MANIFEST_ARCHIVED__ = syncManifestArchivedEntries;
   window.__PI_ENH_PERSIST_ARCHIVED_TO_SERVER__ = persistArchivedSessionsToServer;
   window.__PI_ENH_GET_LOCAL_ARCHIVED_REVISION__ = getLocalArchivedRevision;
   window.__PI_ENH_SET_LOCAL_ARCHIVED_REVISION__ = setLocalArchivedRevision;
 
-  function readManifestPinnedIds() {
-    let manifestList = Array.isArray(window.__PI_ENH_PINNED_MANIFEST__)
-      ? window.__PI_ENH_PINNED_MANIFEST__
-      : [];
-    if (!Array.isArray(manifestList) && manifestList && typeof manifestList === "object") {
-      if (Array.isArray(manifestList.pinned)) manifestList = manifestList.pinned;
-      else if (Array.isArray(manifestList.sessions)) manifestList = manifestList.sessions;
-    }
-    if (!Array.isArray(manifestList)) return [];
-    const ids = [];
-    for (const item of manifestList) {
-      if (typeof item === "string" && item.trim()) {
-        ids.push(item.trim());
-      } else if (item && typeof item === "object" && typeof item.id === "string" && item.id.trim()) {
-        ids.push(item.id.trim());
-      }
-    }
-    return ids;
+  function getLocalPinnedRevision() { return getArchiveStateEngine()?.getLocalPinnedRevision?.() || 0; }
+  function setLocalPinnedRevision(rev) { getArchiveStateEngine()?.setLocalPinnedRevision?.(rev); }
+  function readManifestPinnedIds() { return getArchiveStateEngine()?.readManifestPinnedIds?.() || []; }
+  function persistPinnedSessionsToServer(pinnedIdsSet) {
+    return getArchiveStateEngine()?.persistPinnedSessionsToServer?.(pinnedIdsSet, getArchiveStateEngineDeps()) || Promise.resolve(false);
   }
-
-  window.__PI_ENH_READ_MANIFEST_PINNED__ = readManifestPinnedIds;
-
-  const PINNED_REVISION_STORAGE_KEY = "pi-enh-session-pinned-rev";
-
-  function getLocalPinnedRevision() {
-    try {
-      return Number(localStorage.getItem(PINNED_REVISION_STORAGE_KEY)) || 0;
-    } catch (e) {
-      return 0;
-    }
-  }
-
-  function setLocalPinnedRevision(rev) {
-    try {
-      localStorage.setItem(PINNED_REVISION_STORAGE_KEY, String(rev));
-    } catch (e) {}
-  }
-
-  let pendingPersistPinnedTimer = null;
-  let pendingPersistPinnedResolvers = [];
-  let latestPinnedIdsToPersist = null;
-
-  async function persistPinnedSessionsToServer(pinnedIdsSet) {
-    if (isDisposed) return Promise.resolve(false);
-    const ids = Array.from(pinnedIdsSet || readStoredSessionIds(PINNED_SESSION_STORAGE_KEY));
-    latestPinnedIdsToPersist = ids;
-    if (pinnedIdsSet) {
-      writeStoredSessionIds(PINNED_SESSION_STORAGE_KEY, ids);
-    }
-    const revision = Date.now();
-    setLocalPinnedRevision(revision);
-
-    // 1. 同设备跨标签页广播
-    try {
-      crossDeviceSyncChannel?.postMessage({
-        type: "pinned_sessions_updated",
-        pinnedIds: ids,
-        revision: revision,
-        at: Date.now()
-      });
-    } catch (e) {}
-
-    // 2. 防抖向服务端 models.json 持久化
-    return new Promise((resolve) => {
-      pendingPersistPinnedResolvers.push(resolve);
-
-      if (pendingPersistPinnedTimer) {
-        clearTimeout(pendingPersistPinnedTimer);
-      }
-
-      pendingPersistPinnedTimer = setTimeout(() => {
-        pendingPersistPinnedTimer = null;
-        const currentResolvers = pendingPersistPinnedResolvers;
-        pendingPersistPinnedResolvers = [];
-
-        runWithModelsConfigLock(async () => {
-          if (isDisposed) {
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
-          try {
-            let currentConfig = null;
-            try {
-              const { resp: getResp, json: data } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
-              if (getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && data.providers && typeof data.providers === "object" && !Array.isArray(data.providers)) {
-                currentConfig = data;
-              } else {
-                console.error("[pi-enh] models-config GET returned invalid data for pinned sessions");
-              }
-            } catch (e) {
-              console.error("[pi-enh] models-config GET network error for pinned sessions:", e?.message || "network error");
-            }
-
-            if (!currentConfig || isDisposed) {
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-
-            const currentIds = latestPinnedIdsToPersist || Array.from(readStoredSessionIds(PINNED_SESSION_STORAGE_KEY));
-            const pinnedSessionsPayload = currentIds.map((id) => {
-              const title = knownSessionTitles.get(id) || "";
-              return {
-                id,
-                name: title,
-                pinnedAt: Date.now()
-              };
-            });
-
-            const putPayload = {
-              ...currentConfig,
-              pinnedSessions: pinnedSessionsPayload,
-              pinnedRevision: revision
-            };
-
-            const { resp: putResp } = await fetchModelsConfigBounded("/api/models-config", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(putPayload),
-              readJson: false,
-            });
-
-            const ok = Boolean(putResp?.ok) && !isDisposed;
-            if (ok) {
-              window.__PI_ENH_PINNED_MANIFEST__ = pinnedSessionsPayload;
-            } else {
-              console.error("[pi-enh] persistPinnedSessionsToServer PUT failed:", putResp?.status, putResp?.statusText);
-            }
-            currentResolvers.forEach((r) => r(ok));
-            return ok;
-          } catch (err) {
-            console.error("[pi-enh] persistPinnedSessionsToServer error:", err?.message || "unknown error");
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
-        });
-      }, 150);
-    });
-  }
-
-  let activePinnedSyncPromise = null;
   function syncManifestPinnedEntries(force = false) {
-    if (activePinnedSyncPromise) return activePinnedSyncPromise;
-    activePinnedSyncPromise = (async () => {
-      try {
-        const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-        if (!activeFetch) return;
-
-        let remoteIds = null;
-        let remoteRevision = 0;
-        let remotePayload = null;
-
-        // 1. 优先从权威服务端配置 /api/models-config 拉取
-        try {
-          const resp = await activeFetch("/api/models-config", { cache: "no-store" });
-          if (resp?.ok) {
-            const data = await resp.json();
-            if (Array.isArray(data?.pinnedSessions)) {
-              remoteIds = data.pinnedSessions.map((e) => (typeof e === "string" ? e.trim() : e?.id?.trim())).filter(Boolean);
-              remoteRevision = Number(data?.pinnedRevision) || 0;
-              remotePayload = data.pinnedSessions;
-            }
-          }
-        } catch (e) {}
-
-        // 2. 回退从静态资产清单 /pi-pinned-manifest.json 读取（仅缺失时用）
-        if (remoteIds === null) {
-          try {
-            const res = await activeFetch("/pi-pinned-manifest.json?v=" + Date.now(), { cache: "no-store" });
-            if (res?.ok) {
-              const json = await res.json();
-              const arr = Array.isArray(json) ? json : (Array.isArray(json?.pinned) ? json.pinned : (Array.isArray(json?.sessions) ? json.sessions : null));
-              if (Array.isArray(arr)) {
-                remoteIds = arr.map((e) => (typeof e === "string" ? e.trim() : e?.id?.trim())).filter(Boolean);
-                remotePayload = arr;
-              }
-            }
-          } catch (e) {}
-        }
-
-        // 3. 兜底内置清单（仅缺失时用）
-        if (remoteIds === null) {
-          const builtIn = readManifestPinnedIds();
-          if (builtIn.length > 0) {
-            remoteIds = builtIn;
-          }
-        }
-
-        if (remoteIds === null) return;
-
-        const localRev = getLocalPinnedRevision();
-        const localRaw = localStorage.getItem(PINNED_SESSION_STORAGE_KEY);
-        const isFirstVisit = (localRaw === null);
-
-        const currentStored = readStoredSessionIds(PINNED_SESSION_STORAGE_KEY);
-        const nextSet = new Set(remoteIds);
-        let collectionChanged = nextSet.size !== currentStored.size;
-        if (!collectionChanged) {
-          for (const id of nextSet) {
-            if (!currentStored.has(id)) {
-              collectionChanged = true;
-              break;
-            }
-          }
-        }
-
-        // 判定是否应当覆盖或更新本地状态：
-        // 1) 显式强制刷新
-        // 2) 首次访问（localRaw === null）：必须接受服务端返回的配置（即使是空数组 [] rev 0），确立权威并落盘
-        // 3) 远端 revision 严格大于本地 revision
-        // 4) 远端 revision 存在且与本地 revision 相同：无论集合是否相同，仍需更新权威 rev 与 manifest
-        const shouldApply = force || isFirstVisit || (remoteRevision > 0 && remoteRevision > localRev) || (remoteRevision >= 0 && remoteRevision === localRev);
-
-        if (shouldApply) {
-          // 始终更新权威 manifest 与 revision
-          if (remoteRevision >= 0) {
-            setLocalPinnedRevision(Math.max(localRev, remoteRevision));
-          }
-          if (remotePayload) {
-            window.__PI_ENH_PINNED_MANIFEST__ = remotePayload;
-          }
-
-          // 若首次访问、强制刷新、远端更新、或集合发生变化，则持久化到本地
-          const needStorageWrite = isFirstVisit || force || (remoteRevision > localRev) || collectionChanged;
-          if (needStorageWrite) {
-            writeStoredSessionIds(PINNED_SESSION_STORAGE_KEY, nextSet);
-          }
-
-          if (collectionChanged || force || isFirstVisit) {
-            requestSessionListRefresh();
-            reconcileUnreadSessions();
-          }
-        }
-      } catch (e) {
-      } finally {
-        activePinnedSyncPromise = null;
-      }
-    })();
-    return activePinnedSyncPromise;
+    return getArchiveStateEngine()?.syncManifestPinnedEntries?.(force, getArchiveStateEngineDeps()) || Promise.resolve();
   }
-
   window.__PI_ENH_SYNC_MANIFEST_PINNED__ = syncManifestPinnedEntries;
   window.__PI_ENH_PERSIST_PINNED_TO_SERVER__ = persistPinnedSessionsToServer;
 
@@ -6661,251 +4907,12 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   const SESSION_TAG_ROW_EXTRA = 18; // 72 - 54
 
   // 虚拟列表布局快照与前缀高度缓存 (单次布局批次 O(N+K)，零 TTL 强一致性)
-  let sessionLayoutSnapshot = null;
-
-  function safeGetLocalStorageItem(key) {
-    try {
-      return (typeof localStorage !== "undefined" && typeof localStorage?.getItem === "function")
-        ? localStorage.getItem(key)
-        : null;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function getPinnedManifestSignature() {
-    const m = (typeof window !== "undefined" && window?.__PI_ENH_PINNED_MANIFEST__) || null;
-    if (!m) return null;
-    if (Array.isArray(m)) {
-      return m.map((item) => (typeof item === "string" ? item : (item?.id || ""))).join(",");
-    }
-    if (typeof m === "object" && Array.isArray(m.pinned)) {
-      return m.pinned.map((item) => (typeof item === "string" ? item : (item?.id || ""))).join(",");
-    }
-    return String(m);
-  }
-
-  function getNativePinnedSignature(groups) {
-    if (!Array.isArray(groups)) return "";
-    const parts = [];
-    for (const group of groups) {
-      const root = group && group.root;
-      if (root && root.id && (root.id.startsWith("codex:") || typeof root.pinned === "boolean")) {
-        parts.push(root.id + ":" + (root.pinned === true ? "1" : "0"));
-      }
-    }
-    return parts.join(",");
-  }
-
-  function isSessionLayoutSnapshotValid(snapshot, groups) {
-    if (!snapshot) return false;
-
-    const rawPinned = safeGetLocalStorageItem(PINNED_SESSION_STORAGE_KEY);
-    if (snapshot.rawPinned !== rawPinned) return false;
-    if (rawPinned === null && snapshot.pinnedManifestSig !== getPinnedManifestSignature()) return false;
-    if (snapshot.nativePinnedSig !== getNativePinnedSignature(groups)) return false;
-
-    const rawTagMappings = safeGetLocalStorageItem(SESSION_TAG_MAPPING_STORAGE_KEY);
-    if (snapshot.rawTagMappings !== rawTagMappings) return false;
-
-    const rawTagDefs = safeGetLocalStorageItem(SESSION_TAGS_STORAGE_KEY);
-    if (snapshot.rawTagDefs !== rawTagDefs) return false;
-
-    const tagsEnabled = isPluginEnabled("session-tags");
-    if (snapshot.tagsEnabled !== tagsEnabled) return false;
-
-    const addonsEnabled = isPluginEnabled("session-odoo-addons");
-    if (snapshot.addonsEnabled !== addonsEnabled) return false;
-
-    const pinArchiveEnabled = isPluginEnabled("session-pin-archive");
-    if (snapshot.pinArchiveEnabled !== pinArchiveEnabled) return false;
-
-    const sectionHeadersEnabled = isPluginEnabled("session-section-headers");
-    if (snapshot.sectionHeadersEnabled !== sectionHeadersEnabled) return false;
-
-    const manifest = (typeof window !== "undefined" && window?.__PI_ENH_ODOO_ADDONS_MANIFEST__) || null;
-    if (snapshot.manifest !== manifest) return false;
-
-    return true;
-  }
-
   function ensureSessionLayoutSnapshot(groups) {
-    if (!Array.isArray(groups)) return null;
-
-    if (
-      sessionLayoutSnapshot &&
-      sessionLayoutSnapshot.groups === groups &&
-      sessionLayoutSnapshot.groupsLength === groups.length &&
-      isSessionLayoutSnapshotValid(sessionLayoutSnapshot, groups)
-    ) {
-      return sessionLayoutSnapshot;
-    }
-
-    const rawPinned = safeGetLocalStorageItem(PINNED_SESSION_STORAGE_KEY);
-    const pinnedManifestSig = rawPinned === null ? getPinnedManifestSignature() : null;
-    const nativePinnedSig = getNativePinnedSignature(groups);
-    const rawTagMappings = safeGetLocalStorageItem(SESSION_TAG_MAPPING_STORAGE_KEY);
-    const rawTagDefs = safeGetLocalStorageItem(SESSION_TAGS_STORAGE_KEY);
-
-    const tagsEnabled = isPluginEnabled("session-tags");
-    const addonsEnabled = isPluginEnabled("session-odoo-addons");
-    const pinArchiveEnabled = isPluginEnabled("session-pin-archive");
-    const sectionHeadersEnabled = isPluginEnabled("session-section-headers");
-    const manifest = (typeof window !== "undefined" && window?.__PI_ENH_ODOO_ADDONS_MANIFEST__) || null;
-
-    // 1. 置顶统计 (单次批次仅读取/解析 1 次，同时识别 Codex 原生置顶属性)
-    let pinnedCount = 0;
-    if (pinArchiveEnabled && sectionHeadersEnabled) {
-      const pinnedIds = readStoredSessionIds(PINNED_SESSION_STORAGE_KEY);
-      for (const group of groups) {
-        const root = group && group.root;
-        const rootId = root && root.id;
-        if (!rootId) break;
-        const pinnedNow = (rootId.startsWith("codex:") || typeof root.pinned === "boolean")
-          ? root.pinned === true
-          : Boolean(pinnedIds && pinnedIds.has(rootId));
-        if (pinnedNow) {
-          pinnedCount += 1;
-        } else {
-          break;
-        }
-      }
-    }
-
-    // 2. 标签定义与映射解析 (单次批次各仅解析 1 次，内部只读查表，不写全局可变缓存)
-    let tagMappings = null;
-    let validTagIds = null;
-    if (tagsEnabled) {
-      try {
-        tagMappings = readSessionTagMappings();
-      } catch (e) {}
-      try {
-        const validTags = readSessionTagsDefinitions();
-        if (Array.isArray(validTags) && validTags.length > 0) {
-          validTagIds = new Set(validTags.map((t) => t?.id).filter(Boolean));
-        }
-      } catch (e) {}
-    }
-
-    const total = groups.length;
-    let baseHeadersHeight = 0;
-    if (pinnedCount > 0) {
-      baseHeadersHeight = (pinnedCount < total)
-        ? (SESSION_PINNED_HEADER_HEIGHT + SESSION_RECENTS_HEADER_HEIGHT)
-        : SESSION_PINNED_HEADER_HEIGHT;
-    }
-
-    // 3. 单次 O(N) 遍历预计算：单项高度、前缀 Top 累加数组、Recents 标题位置与总高度补偿
-    const itemHeightsMap = new Map();
-    const itemTops = new Array(total + 1);
-    let extraHeight = 0;
-
-    let currentTop = pinnedCount > 0 ? SESSION_PINNED_HEADER_HEIGHT : 0;
-    itemTops[0] = currentTop;
-    let recentsHeaderTop = 0;
-
-    // A visible workgroup is one virtual item with its own root and nested
-    // independent session rows. The map retains each actual row height, while
-    // the prefix sum includes all expanded children and moves later headers.
-    const measureRow = (sessionId, nativeTagRow) => {
-      let height = SESSION_NORMAL_ITEM_HEIGHT;
-      if (sessionId) {
-        if (typeof nativeTagRow === "boolean") {
-          if (nativeTagRow) height += SESSION_TAG_ROW_EXTRA;
-        } else if (tagsEnabled && tagMappings && validTagIds) {
-          const tIds = tagMappings[sessionId];
-          if (Array.isArray(tIds) && tIds.some((id) => validTagIds.has(id))) height += SESSION_TAG_ROW_EXTRA;
-        }
-        if (addonsEnabled) {
-          try {
-            const addons = getSessionOdooAddons(sessionId);
-            if (addons && addons.length > 0) height += getSessionOdooAddonsExtraHeight(addons.length);
-          } catch (e) {}
-        }
-        itemHeightsMap.set(sessionId, height);
-      }
-      return height;
-    };
-
-    for (let i = 0; i < total; i++) {
-      const group = groups[i];
-      let h = measureRow(group?.root?.id, group?.root?.nativeTagRow);
-      if (Array.isArray(group?.visibleWorkgroupChildren)) {
-        for (const child of group.visibleWorkgroupChildren) h += measureRow(child?.root?.id, child?.root?.nativeTagRow);
-      }
-
-      if (h > SESSION_NORMAL_ITEM_HEIGHT) {
-        extraHeight += (h - SESSION_NORMAL_ITEM_HEIGHT);
-      }
-
-      currentTop += h;
-      if (pinnedCount > 0 && i === pinnedCount - 1 && pinnedCount < total) {
-        recentsHeaderTop = currentTop;
-        currentTop += SESSION_RECENTS_HEADER_HEIGHT;
-      }
-      itemTops[i + 1] = currentTop;
-    }
-
-    const headersHeight = baseHeadersHeight + extraHeight;
-
-    sessionLayoutSnapshot = {
-      groups,
-      groupsLength: total,
-      rawPinned,
-      pinnedManifestSig,
-      nativePinnedSig,
-      rawTagMappings,
-      rawTagDefs,
-      tagsEnabled,
-      addonsEnabled,
-      pinArchiveEnabled,
-      sectionHeadersEnabled,
-      manifest,
-      pinnedCount,
-      headersHeight,
-      itemHeightsMap,
-      itemTops,
-      recentsHeaderTop,
-    };
-
-    return sessionLayoutSnapshot;
+    return getSidebarMetadataEngine()?.ensureSessionLayoutSnapshot?.(groups, getSidebarMetadataEngineDeps()) || null;
   }
-
   function getSessionItemHeight(sessionId) {
-    if (!sessionId) return SESSION_NORMAL_ITEM_HEIGHT;
-    if (sessionLayoutSnapshot && isSessionLayoutSnapshotValid(sessionLayoutSnapshot)) {
-      if (sessionLayoutSnapshot.itemHeightsMap && sessionLayoutSnapshot.itemHeightsMap.has(sessionId)) {
-        return sessionLayoutSnapshot.itemHeightsMap.get(sessionId);
-      }
-    } else {
-      sessionLayoutSnapshot = null;
-    }
-
-    let h = SESSION_NORMAL_ITEM_HEIGHT;
-    if (isPluginEnabled("session-tags")) {
-      try {
-        const mappings = readSessionTagMappings();
-        const tagIds = mappings[sessionId];
-        if (Array.isArray(tagIds) && tagIds.length > 0) {
-          const validTags = readSessionTagsDefinitions();
-          const validTagIds = new Set(validTags.map((t) => t.id));
-          if (tagIds.some((id) => validTagIds.has(id))) {
-            h += SESSION_TAG_ROW_EXTRA;
-          }
-        }
-      } catch (e) {}
-    }
-    if (isPluginEnabled("session-odoo-addons")) {
-      try {
-        const addons = getSessionOdooAddons(sessionId);
-        if (addons && addons.length > 0) {
-          h += getSessionOdooAddonsExtraHeight(addons.length);
-        }
-      } catch (e) {}
-    }
-    return h;
+    return getSidebarMetadataEngine()?.getSessionItemHeight?.(sessionId, getSidebarMetadataEngineDeps()) || SESSION_NORMAL_ITEM_HEIGHT;
   }
-
   function getSessionSectionLayout(groups) {
     if (!Array.isArray(groups) || groups.length === 0) {
       return {
@@ -6935,116 +4942,23 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     return snapshot ? snapshot.headersHeight : 0;
   }
 
+  function getPinnedSessionCount(groups) { return getSessionSectionLayout(groups).pinnedCount; }
+  function getSessionHeadersHeight(groups) {
+    if (!Array.isArray(groups) || groups.length === 0) return 0;
+    const snapshot = ensureSessionLayoutSnapshot(groups);
+    return snapshot ? snapshot.headersHeight : 0;
+  }
   function getSessionItemTop(index, groups) {
-    if (Array.isArray(groups)) {
-      const snapshot = ensureSessionLayoutSnapshot(groups);
-      if (snapshot && Array.isArray(snapshot.itemTops)) {
-        if (index <= 0) return snapshot.itemTops[0] || 0;
-        if (index < snapshot.itemTops.length) return snapshot.itemTops[index];
-        return snapshot.itemTops[snapshot.itemTops.length - 1];
-      }
-    }
-    const pinnedCount = getPinnedSessionCount(groups);
-    const defaultTop = 54 * index;
-    if (pinnedCount <= 0) return defaultTop;
-    if (index < pinnedCount) {
-      return SESSION_PINNED_HEADER_HEIGHT + defaultTop;
-    }
-    return SESSION_PINNED_HEADER_HEIGHT + SESSION_RECENTS_HEADER_HEIGHT + defaultTop;
+    const engine = getSidebarMetadataEngine();
+    if (engine?.getSessionItemTop) return engine.getSessionItemTop(index, groups, getSidebarMetadataEngineDeps(), getPinnedSessionCount);
+    return 54 * index;
   }
-
   function getSessionHeaders(r, groups) {
-    const { pinnedCount, pinnedHeaderHeight, recentsTop, recentsHeaderHeight } = getSessionSectionLayout(groups);
-    if (pinnedCount <= 0 || !r || typeof r.jsx !== "function") return [];
-    const total = Array.isArray(groups) ? groups.length : 0;
-    const headers = [];
-
-    // Pinned Header
-    headers.push(
-      r.jsx("div", {
-        key: "pi-enh-header-pinned",
-        className: "pi-enh-session-section-header pi-enh-session-section-pinned",
-        "data-pi-enh-section": "pinned",
-        style: {
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          height: pinnedHeaderHeight,
-          display: "flex",
-          alignItems: "center",
-          paddingLeft: 14,
-          paddingRight: 8,
-          fontSize: 12,
-          fontWeight: 500,
-          color: "var(--text, #f4f4f5)",
-          userSelect: "none",
-          pointerEvents: "none",
-          letterSpacing: "0.01em",
-        },
-        children: "Pinned",
-      })
-    );
-
-    // Recents Header (仅当存在非置顶的最近会话时才渲染)
-    if (recentsTop !== null && pinnedCount < total) {
-      headers.push(
-        r.jsx("div", {
-          key: "pi-enh-header-recents",
-          className: "pi-enh-session-section-header pi-enh-session-section-recents",
-          "data-pi-enh-section": "recents",
-          style: {
-            position: "absolute",
-            top: recentsTop,
-            left: 0,
-            right: 0,
-            height: recentsHeaderHeight,
-            display: "flex",
-            alignItems: "flex-end",
-            paddingLeft: 14,
-            paddingRight: 8,
-            paddingBottom: 5,
-            fontSize: 12,
-            fontWeight: 500,
-            color: "var(--text, #f4f4f5)",
-            userSelect: "none",
-            pointerEvents: "none",
-            letterSpacing: "0.01em",
-          },
-          children: "Recents",
-        })
-      );
-    }
-
-    return headers;
+    return getSidebarMetadataEngine()?.getSessionHeaders?.(r, groups, getSessionSectionLayout) || [];
   }
-
   function resolveVirtualContainerSessionGroups(entries) {
-    if (!Array.isArray(entries) || entries.length === 0) return null;
-    if (
-      !Array.isArray(latestKnownSessionGroups) ||
-      latestKnownSessionGroups.length === 0 ||
-      !latestKnownSessionGroups.every((group) => Boolean(group?.root?.id))
-    ) {
-      return null;
-    }
-
-    const indices = new Map(
-      latestKnownSessionGroups.map((group, index) => [group.root.id, index])
-    );
-
-    for (const entry of entries) {
-      if (!entry.sid || !indices.has(entry.sid)) {
-        return null;
-      }
-    }
-
-    return {
-      groups: latestKnownSessionGroups,
-      indices,
-    };
+    return getSidebarMetadataEngine()?.resolveVirtualContainerSessionGroups?.(entries, latestKnownSessionGroups) || null;
   }
-
   function removeSessionSectionHeaders(targetContainer = null) {
     if (typeof document === "undefined") return;
     const scope = targetContainer && typeof targetContainer.querySelectorAll === "function" ? targetContainer : document;
@@ -7251,168 +5165,29 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   window.__PI_ENH_REMOVE_SESSION_SECTION_HEADERS__ = removeSessionSectionHeaders;
 
   function toggleSessionPin(sessionId) {
-    if (!sessionId) return false;
-    const pinnedIds = readStoredSessionIds(PINNED_SESSION_STORAGE_KEY);
-    const isPinned = pinnedIds.has(sessionId);
-    if (isPinned) pinnedIds.delete(sessionId);
-    else pinnedIds.add(sessionId);
-    writeStoredSessionIds(PINNED_SESSION_STORAGE_KEY, pinnedIds);
-    if (Array.isArray(window.__PI_ENH_PINNED_MANIFEST__)) {
-      window.__PI_ENH_PINNED_MANIFEST__ = window.__PI_ENH_PINNED_MANIFEST__.filter((e) => (typeof e === "string" ? e !== sessionId : e?.id !== sessionId));
-      if (!isPinned) window.__PI_ENH_PINNED_MANIFEST__.push(sessionId);
-    }
-    if (Array.isArray(latestKnownSessionGroups) && latestKnownSessionGroups.length > 0) {
-      processSessionGroups(latestKnownSessionGroups);
-    }
-    syncSessionSectionHeaders();
-    void persistPinnedSessionsToServer(pinnedIds);
-    return !isPinned;
+    return Boolean(getArchiveStateEngine()?.toggleSessionPin?.(sessionId, getArchiveStateEngineDeps()));
   }
-
   async function archiveSession(sessionId, meta = {}) {
-    if (!sessionId || typeof sessionId !== "string") {
-      return { ok: false, count: 0, error: "请选择有效的会话" };
-    }
-    const state = await readArchiveStateFresh();
-    if (state.invalid || state.legacy.blocked) {
-      return { ok: false, count: 0, pending: true, error: state.error || "归档状态无法核实，操作已禁用" };
-    }
-    const pending = state.operations.find((operation) => operation.sessionId === sessionId);
-    const existing = state.snapshot.entries.find((entry) => entry.id === sessionId);
-    const knownTitle = knownSessionTitles.get(sessionId);
-    const finalName = (meta.name && meta.name !== sessionId)
-      ? meta.name
-      : (existing?.name || knownTitle || pending?.entry?.name || sessionId.slice(0, 12));
-    const entry = existing || pending?.entry || {
-      id: sessionId,
-      name: finalName,
-      cwd: typeof meta.cwd === "string" ? meta.cwd : "",
-      archivedAt: typeof meta.archivedAt === "number" && meta.archivedAt > 0 ? meta.archivedAt : Date.now(),
-    };
-    return performArchiveIntentMutation([{ id: sessionId, action: "archive", entry }]);
+    return (await getArchiveStateEngine()?.archiveSession?.(sessionId, meta, getArchiveStateEngineDeps())) || { ok: false, count: 0, error: "归档引擎未就绪" };
   }
-
   async function restoreArchivedSessions(sessionIds) {
-    if (!Array.isArray(sessionIds) || sessionIds.length === 0 || sessionIds.length > 500) {
-      return { ok: false, count: 0, error: "请选择有效的会话" };
-    }
-    const ids = sessionIds.map((item) => (typeof item === "string" ? item : item?.id));
-    if (!ids.every((id) => typeof id === "string" && id && id.length <= 512 && id.trim() === id)
-      || new Set(ids).size !== ids.length) {
-      return { ok: false, count: 0, error: "请选择有效的会话" };
-    }
-    const state = await readArchiveStateFresh();
-    if (state.invalid || state.legacy.blocked) {
-      return { ok: false, count: ids.length, pending: true, error: state.error || "归档状态无法核实，操作已禁用" };
-    }
-    const specs = ids.map((id) => ({
-      id,
-      action: "restore",
-      entry: state.snapshot.entries.find((entry) => entry.id === id)
-        || state.operations.find((operation) => operation.sessionId === id)?.entry
-        || null,
-    }));
-    return performArchiveIntentMutation(specs);
+    return (await getArchiveStateEngine()?.restoreArchivedSessions?.(sessionIds, getArchiveStateEngineDeps())) || { ok: false, count: 0, error: "归档引擎未就绪" };
   }
-
   async function restoreArchivedSession(sessionId) {
-    if (!sessionId || typeof sessionId !== "string") {
-      return { ok: false, count: 0, error: "请选择有效的会话" };
-    }
-    return restoreArchivedSessions([sessionId]);
+    return (await getArchiveStateEngine()?.restoreArchivedSession?.(sessionId, getArchiveStateEngineDeps())) || { ok: false, count: 0, error: "归档引擎未就绪" };
   }
-
-  function isArchiveAutoRestoreOnPromptEnabled() {
-    const val = getPluginSetting("session-pin-archive", "autoRestoreOnPrompt");
-    return val === undefined || Number(val) === 1 || val === true;
-  }
-
   async function handleSessionWakeupIfArchived(sessionId) {
-    if (!sessionId || !isPluginEnabled("session-pin-archive") || !isArchiveAutoRestoreOnPromptEnabled()) {
-      return false;
-    }
-    if (isSessionRecentlyArchived(sessionId)) {
-      return false;
-    }
-    const archivedIds = readStoredSessionIds(ARCHIVED_SESSION_STORAGE_KEY);
-    if (!archivedIds.has(sessionId)) return false;
-
-    const result = await restoreArchivedSession(sessionId);
-    if (result?.ok) {
-      requestSessionListRefresh();
-      showToast("已自动唤醒会话并恢复至列表", sessionArchiveIcon);
-      const panel = document.querySelector(".pi-enh-archived-panel");
-      const nav = document.querySelector(".settings-section-tabs");
-      if (panel && panel.style.display !== "none") renderArchivedPanel(panel, nav);
-      return true;
-    }
-    if (result?.error) showToast(result.error, sessionArchiveIcon, 6500);
-    return false;
+    return Boolean(await getArchiveStateEngine()?.handleSessionWakeupIfArchived?.(sessionId, getArchiveStateEngineDeps()));
   }
-
-  // ==========================================
-  // 0.1.1 Search Results Grouping & Retention Management
-  // ==========================================
-  const DEFAULT_RETENTION_DAYS = 60;
-
   function getArchiveRetentionDays() {
-    return getPluginSetting("session-pin-archive", "retentionDays") ?? DEFAULT_RETENTION_DAYS;
+    return getArchiveStateEngine()?.getArchiveRetentionDays?.(getArchiveStateEngineDeps()) ?? 60;
   }
-
   function setArchiveRetentionDays(days) {
-    return setPluginSetting("session-pin-archive", "retentionDays", days);
+    return getArchiveStateEngine()?.setArchiveRetentionDays?.(days, getArchiveStateEngineDeps());
   }
-
   async function purgeExpiredArchives() {
-    const retentionDays = getArchiveRetentionDays();
-    if (retentionDays <= 0) return 0;
-
-    const cutoffTime = Date.now() - (retentionDays * 86400000);
-    const archiveState = await readArchiveStateFresh();
-    if (archiveState.invalid || archiveState.legacy.blocked || archiveState.operations.length) return 0;
-    const entries = archiveState.snapshot.entries.slice();
-    const expired = entries.filter((e) => e.archivedAt && e.archivedAt < cutoffTime);
-    if (expired.length === 0) return 0;
-
-    let purgedCount = 0;
-    const successfullyPurgedIds = new Set();
-    for (const exp of expired) {
-      try {
-        const res = await fetch(`/api/sessions/${encodeURIComponent(exp.id)}`, { method: "DELETE" });
-        if (res && (res.ok || res.status === 404)) {
-          successfullyPurgedIds.add(exp.id);
-          purgedCount += 1;
-        } else {
-          throw new Error(`HTTP ${res?.status || 'unavailable'}`);
-        }
-      } catch (e) {
-        console.error('[pi-enh] expired archive deletion failed; entry retained:', exp.id, e);
-      }
-    }
-
-    if (purgedCount > 0) {
-      const remaining = entries.filter((entry) => !successfullyPurgedIds.has(entry.id));
-      const saved = await writeStoredArchivedEntries(remaining, archiveState.generation);
-      if (!saved) {
-        setArchiveSyncStatus("conflict", { reason: "purge-generation-changed", readOnly: true });
-        console.warn("[pi-enh] 归档状态在清理期间已变化；保留现有归档快照");
-        return purgedCount;
-      }
-      if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
-        window.__PI_ENH_ARCHIVED_MANIFEST__ = window.__PI_ENH_ARCHIVED_MANIFEST__.filter((entry) => (typeof entry === "string" ? !successfullyPurgedIds.has(entry) : !successfullyPurgedIds.has(entry?.id)));
-      }
-      void persistArchivedSessionsToServer(remaining, undefined, true);
-      requestSessionListRefresh();
-      const panel = document.querySelector(".pi-enh-archived-panel");
-      const nav = document.querySelector(".settings-section-tabs");
-      if (panel && panel.style.display !== "none") {
-        renderArchivedPanel(panel, nav);
-      }
-    }
-
-    return purgedCount;
+    return (await getArchiveStateEngine()?.purgeExpiredArchives?.(getArchiveStateEngineDeps())) || 0;
   }
-
   function getSessionProjectKey(session) {
     return String(session?.projectKey || session?.projectRoot || session?.cwd || "other")
       .trim()
@@ -7537,6 +5312,7 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   window.__PI_ENH_GET_RECENTLY_RESTORED__ = getRecentlyRestoredArchivedIds;
   window.__PI_ENH_DELETE_ARCHIVED_SESSION__ = deleteArchivedSession;
   window.__PI_ENH_HANDLE_SESSION_WAKEUP_IF_ARCHIVED__ = handleSessionWakeupIfArchived;
+  function isArchiveAutoRestoreOnPromptEnabled() { return getArchiveStateEngine()?.isArchiveAutoRestoreOnPromptEnabled?.(getArchiveStateEngineDeps()) ?? (getPluginSetting("session-pin-archive", "autoRestoreOnPrompt") === 1); }
   window.__PI_ENH_IS_ARCHIVE_AUTO_RESTORE_ENABLED__ = isArchiveAutoRestoreOnPromptEnabled;
   // Read-only view of the archive store; React classifies its own search rows.
   window.__PI_ENH_GET_SEARCH_ARCHIVE_SNAPSHOT__ = () => ({
@@ -7588,6 +5364,7 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   persistentSessionEpochs = new Map();
   let persistentCacheEpoch = 0;
   let persistentCacheTask = Promise.resolve();
+  function queuePersistentCacheTask(task) { persistentCacheTask = persistentCacheTask.then(task, task); return persistentCacheTask; }
   let persistentSessionManifest = loadPersistentSessionManifest();
   function scheduleTerminalSyncCheck(sessionId, options) {
     if (typeof scheduleTerminalSessionReconcile === "function") {
@@ -7602,548 +5379,130 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     sessionMemoryCache.clear();
   }
 
-  function loadPersistentSessionManifest() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(PERSISTENT_SESSION_MANIFEST_KEY) || "{}");
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-    } catch (e) {
-      return {};
-    }
+  function getSessionCacheEngine() {
+    return typeof window !== "undefined" ? window.__PI_ENH_SESSION_CACHE_ENGINE__ : null;
   }
-
-  function savePersistentSessionManifest() {
-    try {
-      localStorage.setItem(PERSISTENT_SESSION_MANIFEST_KEY, JSON.stringify(persistentSessionManifest));
-    } catch (e) {}
+  function getHistoryOrderEngine() {
+    return typeof window !== "undefined" ? window.__PI_ENH_HISTORY_ORDER_ENGINE__ : null;
   }
-
-  function canUsePersistentSessionCache() {
-    if (typeof window === "undefined") return false;
-    const hasCacheAPI = window.caches && typeof window.caches.open === "function";
-    const hasIndexedDB = !!window.indexedDB;
-    return hasCacheAPI || hasIndexedDB;
-  }
-
-  // --- 统一持久化存储抽象 (支持 CacheStorage 与 IndexedDB 降级) ---
-  const PersistentStorage = (function() {
-    let idbPromise = null;
-    const STORE_NAME = "pi-enh-session-cache-v2";
-
-    function getIDB() {
-      if (!idbPromise) {
-        idbPromise = new Promise((resolve, reject) => {
-          try {
-            const req = window.indexedDB.open(STORE_NAME, 1);
-            req.onupgradeneeded = (e) => {
-              const db = e.target.result;
-              if (!db.objectStoreNames.contains("cache")) {
-                db.createObjectStore("cache");
-              }
-            };
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = () => reject(req.error);
-          } catch(e) { reject(e); }
-        });
-      }
-      return idbPromise;
-    }
-
+  function getHistoryOrderEngineDeps() {
     return {
-      async put(key, data) {
-        if (window.caches && typeof window.caches.open === "function") {
-          try {
-            const cache = await window.caches.open(PERSISTENT_SESSION_CACHE_NAME);
-            await cache.put(key, createCachedResponse(data, {}, "PERSISTENT"));
-            return;
-          } catch(e) {
-            if (e && (e.name === "QuotaExceededError" || String(e).includes("QuotaExceeded"))) {
-              try { await PersistentStorage.clear(); } catch (_) {}
-            }
-          }
-        }
-        if (window.indexedDB) {
-          try {
-            const db = await getIDB();
-            return new Promise((resolve) => {
-              const tx = db.transaction("cache", "readwrite");
-              tx.objectStore("cache").put(data, key);
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => {
-                if (tx.error && (tx.error.name === "QuotaExceededError" || String(tx.error).includes("QuotaExceeded"))) {
-                  try { PersistentStorage.clear(); } catch (_) {}
-                }
-                resolve();
-              };
-            });
-          } catch(e) {}
-        }
-      },
-      async match(key) {
-        if (window.caches && typeof window.caches.open === "function") {
-          try {
-            const cache = await window.caches.open(PERSISTENT_SESSION_CACHE_NAME);
-            const resp = await cache.match(key);
-            if (resp) return await resp.json();
-          } catch(e) {}
-        }
-        if (window.indexedDB) {
-          try {
-            const db = await getIDB();
-            return new Promise((resolve) => {
-              const tx = db.transaction("cache", "readonly");
-              const req = tx.objectStore("cache").get(key);
-              req.onsuccess = () => resolve(req.result || null);
-              req.onerror = () => resolve(null);
-            });
-          } catch(e) {}
-        }
-        return null;
-      },
-      async delete(key) {
-        if (window.caches && typeof window.caches.open === "function") {
-          try {
-            const cache = await window.caches.open(PERSISTENT_SESSION_CACHE_NAME);
-            await cache.delete(key);
-          } catch(e) {}
-        }
-        if (window.indexedDB) {
-          try {
-            const db = await getIDB();
-            return new Promise((resolve) => {
-              const tx = db.transaction("cache", "readwrite");
-              tx.objectStore("cache").delete(key);
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => resolve();
-            });
-          } catch(e) {}
-        }
-      },
-      async clear() {
-        if (window.caches && typeof window.caches.open === "function") {
-          try { await window.caches.delete(PERSISTENT_SESSION_CACHE_NAME); } catch(e) {}
-        }
-        if (window.indexedDB) {
-          try {
-            const db = await getIDB();
-            return new Promise((resolve) => {
-              const tx = db.transaction("cache", "readwrite");
-              tx.objectStore("cache").clear();
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => resolve();
-            });
-          } catch(e) {}
-        }
-      }
+      isPluginEnabled,
+      getActiveSessionId,
+      getCurrentSessionId,
+      getSessionMemoryCache: () => sessionMemoryCache,
+      getBaseFetch: () => (baseFetch || originalWindowFetch),
+      extractSessionIdFromUrl,
+      isPrimaryHistoryRequest,
+      isRequestAborted,
+      showHistorySyncWarning,
+      clearHistorySyncWarning,
+      scheduleTerminalSyncCheck: typeof scheduleTerminalSyncCheck === "function" ? scheduleTerminalSyncCheck : undefined,
+      cachedSessionFetch,
+      createCachedResponse,
+      findCompatibleSessionDetail,
+      isSnapshotComplete,
+      readPersistentSessionDetail,
     };
-  })();
-
-  function queuePersistentCacheTask(task) {
-    persistentCacheTask = persistentCacheTask.then(task, task);
-    return persistentCacheTask;
   }
-
-  function getPersistentCacheKey(urlStr) {
-    try {
-      return new URL(urlStr, window.location.href).href;
-    } catch (e) {
-      return String(urlStr || "");
-    }
+  function getSessionCacheEngineDeps() {
+    return {
+      isDisposed: () => isDisposed,
+      isPluginEnabled,
+      getBaseFetch: () => baseFetch,
+      getOriginalWindowFetch: () => originalWindowFetch,
+      getActiveSessionId,
+      getCurrentSessionId,
+      getSessionMemoryCache: () => sessionMemoryCache,
+      getSessionMemoryCacheLimit,
+      getKnownSessionsMap: () => knownSessionsMap,
+      getKnownSessionTitles: () => knownSessionTitles,
+      getPersistentSessionCacheName: () => PERSISTENT_SESSION_CACHE_NAME,
+      getPersistentSessionManifestKey: () => PERSISTENT_SESSION_MANIFEST_KEY,
+      getPersistentSessionManifest: () => persistentSessionManifest,
+      setPersistentSessionManifest: (m) => { persistentSessionManifest = m; },
+      getPersistentCacheEpoch: () => persistentCacheEpoch,
+      incrementPersistentCacheEpoch: () => { persistentCacheEpoch += 1; return persistentCacheEpoch; },
+      getPersistentSessionEpochs: () => persistentSessionEpochs,
+      queuePersistentCacheTask,
+      isChatSessionRunning: typeof isChatSessionRunning === "function" ? isChatSessionRunning : undefined,
+      isSessionUnread: typeof isSessionUnread === "function" ? isSessionUnread : undefined,
+      isSessionDeleted,
+      computeSessionTitle,
+      extractSessionIdFromUrl,
+      isPrimaryHistoryRequest,
+      isRequestAborted,
+      showHistorySyncWarning,
+      clearHistorySyncWarning,
+      scheduleTerminalSyncCheck,
+      cachedSessionFetch,
+      createCachedResponse,
+      safeNativeFetch,
+      getProjectStatusState: () => (typeof projectStatusState !== "undefined" ? projectStatusState : undefined),
+      getProjectStatusModel: () => (typeof projectStatusModel !== "undefined" ? projectStatusModel : undefined),
+      getProjectStatusCatalog: () => (typeof projectStatusCatalog !== "undefined" ? projectStatusCatalog : undefined),
+      clearTerminalReconcileTimers: (sid) => { if (typeof clearTerminalReconcileTimers === "function") clearTerminalReconcileTimers(sid); },
+      showToast: typeof showToast === "function" ? showToast : undefined,
+      sessionArchiveIcon: typeof sessionArchiveIcon !== "undefined" ? sessionArchiveIcon : null,
+      getSessionHistoryReloadSignals: () => sessionHistoryReloadSignals,
+      getLastKnownSessionListPayload: () => lastKnownSessionListPayload,
+      handleEnhancedSessionSearch,
+      getPendingNewComposerMode: () => (typeof pendingNewComposerMode !== "undefined" ? pendingNewComposerMode : null),
+      setPendingNewComposerMode: (v) => { pendingNewComposerMode = v; },
+      requestSwitchComposerMode,
+      showQueueSecurityWarningToast: typeof showQueueSecurityWarningToast === "function" ? showQueueSecurityWarningToast : undefined,
+      getCurrentProjectStatusKey: typeof getCurrentProjectStatusKey === "function" ? getCurrentProjectStatusKey : undefined,
+      recordSessionModelMetadataFromPayload: typeof recordSessionModelMetadataFromPayload === "function" ? recordSessionModelMetadataFromPayload : undefined,
+      handleSessionWakeupIfArchived: typeof handleSessionWakeupIfArchived === "function" ? handleSessionWakeupIfArchived : undefined,
+      requestProjectStatusRefresh: typeof requestProjectStatusRefresh === "function" ? requestProjectStatusRefresh : undefined,
+      recordCapturedSubmissionAttachment: typeof recordCapturedSubmissionAttachment === "function" ? recordCapturedSubmissionAttachment : undefined,
+      deduplicateHistoryPage: typeof deduplicateHistoryPage === "function" ? deduplicateHistoryPage : undefined,
+      armHistoryScrollRestore: typeof armHistoryScrollRestore === "function" ? armHistoryScrollRestore : undefined,
+      handleModelSpeedStreamEvent: typeof handleModelSpeedStreamEvent === "function" ? handleModelSpeedStreamEvent : undefined,
+      recordSessionTurnBaseline: typeof recordSessionTurnBaseline === "function" ? recordSessionTurnBaseline : undefined,
+      recordSessionTurnMessageEnd: typeof recordSessionTurnMessageEnd === "function" ? recordSessionTurnMessageEnd : undefined,
+      broadcastSessionUpdate: typeof broadcastSessionUpdate === "function" ? broadcastSessionUpdate : undefined,
+      scheduleTerminalSessionReconcile: typeof scheduleTerminalSessionReconcile === "function" ? scheduleTerminalSessionReconcile : undefined,
+      verifySessionStreamSettled: typeof verifySessionStreamSettled === "function" ? verifySessionStreamSettled : undefined,
+      resolveAskUserToolResult: typeof resolveAskUserToolResult === "function" ? resolveAskUserToolResult : undefined,
+      prepareStopRuntimeForPrompt,
+      getPendingStopRuntimePreparations: () => pendingStopRuntimePreparations,
+    };
   }
-
-  function isPersistableSessionUrl(urlStr) {
-    if (!urlStr || /[?&](?:metricsOnly=1|before=)/.test(urlStr)) return false;
-    // 1. 会话主信息：/api/sessions/:id
-    if (/\/api\/sessions\/[^/?#]+(?:[?#]|$)/.test(urlStr) && !/\/api\/sessions\/[^/?#]+\//.test(urlStr)) return true;
-    // 2. 对话首屏消息上下文：/api/sessions/:id/context（包含 tail 参数），持久化后重新打开彻底免加载
-    if (/\/api\/sessions\/[^/?#]+\/context(?:[?#]|$)/.test(urlStr)) return true;
-    return false;
+  function canUsePersistentSessionCache() { return typeof window !== "undefined" && (Boolean(window.caches?.open) || Boolean(window.indexedDB?.open)); }
+  function enforceSessionCacheLRU() { getSessionCacheEngine()?.enforceSessionCacheLRU?.(getSessionCacheEngineDeps()); }
+  function loadPersistentSessionManifest() {
+    try { const p = JSON.parse(localStorage.getItem(PERSISTENT_SESSION_MANIFEST_KEY) || "{}"); return p && typeof p === "object" && !Array.isArray(p) ? p : {}; } catch { return {}; }
   }
+  function getPersistentCacheKey(urlStr) { return getSessionCacheEngine()?.getPersistentCacheKey?.(urlStr) || String(urlStr || ""); }
+  function isPersistableSessionUrl(urlStr) { return Boolean(getSessionCacheEngine()?.isPersistableSessionUrl?.(urlStr)); }
   const isPrimarySessionDetailUrl = isPersistableSessionUrl;
-
-  function getSessionRequestPath(urlStr) {
-    try {
-      return new URL(urlStr, window.location.href).pathname;
-    } catch (e) {
-      return String(urlStr || "").split(/[?#]/)[0];
-    }
-  }
-
-  function getUrlTailParam(urlStr) {
-    try {
-      const tail = new URL(urlStr, typeof window !== "undefined" && window.location ? window.location.href : "http://localhost").searchParams.get("tail");
-      return tail ? parseInt(tail, 10) : null;
-    } catch (e) {
-      const match = String(urlStr || "").match(/[?&]tail=(\d+)/);
-      return match ? parseInt(match[1], 10) : null;
-    }
-  }
-
-  function isSimpleCoalesceableGet(input, init) {
-    if (typeof input !== "string") return false;
-    if (init == null) return true;
-    if (typeof init !== "object") return false;
-    const proto = Object.getPrototypeOf(init);
-    if (proto !== Object.prototype && proto !== null) return false;
-    const keys = Object.getOwnPropertyNames(init);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (init[k] === undefined) continue;
-      if (k === "method") {
-        if (String(init.method || "GET").toUpperCase() !== "GET") return false;
-      } else if (k !== "cache") {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  function isWarmSessionSnapshotUrl(urlStr) {
-    const path = getSessionRequestPath(urlStr);
-    if (!/\/api\/sessions\/[^/?#]+(?:[?#]|$)/.test(urlStr) || path.endsWith("/context")) return true;
-    try {
-      const tail = new URL(urlStr, window.location.href).searchParams.get("tail");
-      return !tail || Number(tail) > 1;
-    } catch (e) {
-      return !/[?&]tail=1(?:&|$)/.test(urlStr);
-    }
-  }
-
-  function isSnapshotComplete(data) {
-    if (!data || typeof data !== "object") return false;
-    const messages = data?.context?.messages;
-    if (!Array.isArray(messages)) return false;
-    // 允许任何有效消息快照（包括停留在 toolResult 或工具调用的会话）进入本地缓存作为秒开基线，由增量同步负责后续更新
-    return true;
-  }
-
-  function isSessionCacheStale(sessionId, entry, urlStr, candidate) {
-    if (!entry) return true;
-
-    // 1. 明确失效优先于运行态快照复用；提交新任务后或刚经历 agent_end 必须拉新，不能因已标记运行而返回旧数据。
-    if (entry.needsFreshSync || entry.hasPendingAgentEnd) return true;
-
-    // 2. 刚完成的任务（5分钟内）：无论何时何种状态，只要快照时间早于任务完成时间，或者快照不完整，或者标记了 needsFreshSync，若无有效指纹强制判定为 stale；若具备权威 snapshotRevision 与完整快照则允许本地秒开，由后台轻量 sync=1 增量比对
-    if (entry.completedAt && (Date.now() - entry.completedAt) < 300 * 1000) {
-      const cachedTime = Number(candidate?.timestamp) > 0
-        ? Number(candidate.timestamp)
-        : (Number(candidate?.data?._cachedAt) > 0 ? Number(candidate.data._cachedAt) : 0);
-      const hasValidRevision = typeof candidate?.data?.snapshotRevision === "string" && candidate.data.snapshotRevision.length > 0;
-      if (!hasValidRevision && (cachedTime < (entry.completedAt - 500) || entry.needsFreshSync)) {
-        return true;
-      }
-      if (!candidate?.data || !isSnapshotComplete(candidate.data)) {
-        return true;
-      }
-    }
-
-    // 3. 运行中的会话：保留内存快照用于即时切换（0ms秒开），后续增量内容由 SSE (EventSource) 实时补充；
-    // 但若已收到 agent_end、快照数据不存在或包含未闭合的不完整工具调用，也强制实时拉取
-    if (entry.isRunning || (typeof isChatSessionRunning === "function" && isChatSessionRunning(sessionId))) {
-      if (entry.hasPendingAgentEnd) return true;
-      if (!candidate?.data || !isSnapshotComplete(candidate.data)) return true;
-      return false;
-    }
-
-    // 4. 非运行态（已完成/空闲）：
-    // 如果快照是不完整的半截工具调用（运行中途遗留的），绝不能展示给用户，必须强制实时同步！
-    if (candidate?.data && !isSnapshotComplete(candidate.data)) return true;
-
-    // 5. 检查服务端元数据中的 modified 与 messageCount
-    const meta = knownSessionsMap.get(sessionId);
-    if (meta) {
-      if (meta.modified) {
-        const serverModTime = Date.parse(meta.modified);
-        const cachedTime = Number(candidate?.timestamp) > 0
-          ? Number(candidate.timestamp)
-          : (Number(candidate?.data?._cachedAt) > 0 ? Number(candidate.data._cachedAt) : 0);
-        const hasRevision = typeof candidate?.data?.snapshotRevision === "string" && candidate.data.snapshotRevision.length > 0;
-        if (serverModTime && !(hasRevision && cachedTime === 0) && serverModTime > (cachedTime + 500)) return true;
-      }
-      const candidateMsgs = candidate?.data?.context?.messages;
-      if (typeof meta.messageCount === "number" && Array.isArray(candidateMsgs) && candidateMsgs.length > 0) {
-        if (meta.messageCount > candidateMsgs.length && !/[?&]tail=\d+/.test(urlStr)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  function withSessionCacheTimestamp(data, ts = Date.now()) {
-    if (!data || typeof data !== "object" || Array.isArray(data)) return data;
-    return { ...data, _cachedAt: ts };
-  }
-
-  function getTerminalReconcileBridge() {
-    return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_TERMINAL_RECONCILE__ : null;
-  }
-  function getNativeSyncHelpersBridge() {
-    return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_SYNC_HELPERS__ : null;
-  }
-  function summarizeStringForSignature(str) {
-    const b = getNativeSyncHelpersBridge();
-    if (b?.summarizeStringForSignature) return b.summarizeStringForSignature(str);
-    const s = String(str || "");
-    return `${s.length}:${s.slice(0, 16)}:${s.slice(-16)}`;
-  }
-  function getLastMessageContentSignature(msg) {
-    return getNativeSyncHelpersBridge()?.getLastMessageContentSignature?.(msg) ?? "";
-  }
-  function hasSessionDataChanged(oldData, newData) {
-    const b = getNativeSyncHelpersBridge();
-    if (b?.hasSessionDataChanged) return b.hasSessionDataChanged(oldData, newData);
-    return (oldData?.snapshotRevision || null) !== (newData?.snapshotRevision || null);
-  }
-  function stableSessionSyncJson(value) {
-    const b = getNativeSyncHelpersBridge();
-    if (b?.stableSessionSyncJson) return b.stableSessionSyncJson(value);
-    return JSON.stringify(value) ?? "null";
-  }
-  function getSessionSyncAnchorFingerprint(message) {
-    return getNativeSyncHelpersBridge()?.getSessionSyncAnchorFingerprint?.(message) ?? null;
-  }
-  function buildSessionSyncAnchors(data) {
-    return getNativeSyncHelpersBridge()?.buildSessionSyncAnchors?.(data) ?? [];
-  }
-  function buildEnhancementSyncUrl(urlStr, baseRevision, anchors) {
-    return getNativeSyncHelpersBridge()?.buildEnhancementSyncUrl?.(urlStr, baseRevision, anchors) ?? String(urlStr || "");
-  }
-  function findValidatedSessionSyncAnchor(baseData, payload) {
-    return getNativeSyncHelpersBridge()?.findValidatedSessionSyncAnchor?.(baseData, payload) ?? -1;
-  }
-  function reconcileEnhancementSyncPayload(baseData, payload) {
-    const b = getNativeSyncHelpersBridge();
-    if (b?.reconcileEnhancementSyncPayload) return b.reconcileEnhancementSyncPayload(baseData, payload);
-    return { action: "legacy", data: payload };
-  }
-
-  function findCompatibleSessionDetail(entry, urlStr) {
-    const exact = entry?.detailRequests?.get(urlStr);
-    if (exact) return exact;
-    if (!entry || !isPersistableSessionUrl(urlStr) || /[?&](?:metricsOnly=1|before=)/.test(urlStr)) return null;
-    const requestedPath = getSessionRequestPath(urlStr);
-    const requestedTail = getUrlTailParam(urlStr);
-    for (const [key, value] of entry.detailRequests.entries()) {
-      if (getSessionRequestPath(key) !== requestedPath) continue;
-      if (/[?&](?:metricsOnly=1|before=)/.test(key)) continue;
-      if (!isWarmSessionSnapshotUrl(key)) continue;
-      // 关键防伪装守卫：请求大 tail（如 1000）绝不能复用小 tail（如 80）的截断缓存
-      const cachedTail = getUrlTailParam(key);
-      if (requestedTail && (!cachedTail || cachedTail < requestedTail)) continue;
-      return value;
-    }
-    return null;
-  }
-
-  async function enforcePersistentSessionLRU() {
-    while (Object.keys(persistentSessionManifest).length > getSessionMemoryCacheLimit()) {
-      const oldest = Object.entries(persistentSessionManifest).sort((a, b) => (a[1]?.lastAccessed || 0) - (b[1]?.lastAccessed || 0))[0];
-      if (!oldest) break;
-      const [sessionId, metadata] = oldest;
-      for (const key of metadata?.keys || []) {
-        try { await PersistentStorage.delete(key); } catch (e) {}
-      }
-      delete persistentSessionManifest[sessionId];
-    }
-    savePersistentSessionManifest();
-  }
-
-  function hasTransientBlobImage(data) {
-    if (!data || typeof data !== "object") return false;
-    const target = data.data && typeof data.data === "object" ? data.data : data;
-    const messages = target?.context?.messages;
-    if (!Array.isArray(messages)) return false;
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      if (!msg || !Array.isArray(msg.content)) continue;
-      for (let j = 0; j < msg.content.length; j++) {
-        const part = msg.content[j];
-        if (!part || typeof part !== "object" || part.type !== "image") continue;
-        const sourceUrl = part.source && typeof part.source === "object" ? part.source.url : null;
-        if (typeof sourceUrl === "string" && sourceUrl.startsWith("blob:")) return true;
-        // 未 defer 的超大 Base64 图片（> 100KB），不进入离线持久化存储，由内存 Map 承载
-        if (typeof part.data === "string" && part.data.length > 100000) return true;
-        if (part.source && typeof part.source.data === "string" && part.source.data.length > 100000) return true;
-      }
-    }
-    return false;
-  }
-
-  function persistSessionDetail(sessionId, urlStr, data) {
-    if (!canUsePersistentSessionCache() || !isPersistableSessionUrl(urlStr) || !isWarmSessionSnapshotUrl(urlStr) || hasTransientBlobImage(data)) return Promise.resolve();
-    const stampedData = withSessionCacheTimestamp(data, Number(data?._cachedAt) > 0 ? Number(data._cachedAt) : Date.now());
-    const cacheKey = getPersistentCacheKey(urlStr);
-    const sessionEpoch = persistentSessionEpochs.get(sessionId) || 0;
-    const cacheEpoch = persistentCacheEpoch;
-    return queuePersistentCacheTask(async () => {
-      if (!isPluginEnabled("session-memory-cache") || persistentCacheEpoch !== cacheEpoch || (persistentSessionEpochs.get(sessionId) || 0) !== sessionEpoch) return;
-      try {
-        await PersistentStorage.put(cacheKey, stampedData);
-        if (persistentCacheEpoch !== cacheEpoch || (persistentSessionEpochs.get(sessionId) || 0) !== sessionEpoch) {
-          await PersistentStorage.delete(cacheKey);
-          return;
-        }
-        const previous = persistentSessionManifest[sessionId];
-        persistentSessionManifest[sessionId] = {
-          lastAccessed: Date.now(),
-          keys: Array.from(new Set([...(previous?.keys || []), cacheKey])),
-        };
-        await enforcePersistentSessionLRU();
-      } catch (e) {}
-    });
-  }
-
-  async function readPersistentSessionDetail(sessionId, urlStr) {
-    if (!canUsePersistentSessionCache() || !isPersistableSessionUrl(urlStr) || !isWarmSessionSnapshotUrl(urlStr)) return null;
-    const cacheKey = getPersistentCacheKey(urlStr);
-    const metadata = persistentSessionManifest[sessionId];
-    if (!metadata) return null;
-    try {
-      let data = await PersistentStorage.match(cacheKey);
-      // 原生 Next.js 会在不同场景附加 defer/tail 参数；只要仍是同一会话的首屏详情或 context，
-      // 就复用已有快照。翻页和 metricsOnly 请求必须保持精确匹配，避免把不完整数据当成权威结果。
-      if (!data && !/[?&](?:metricsOnly=1|before=)/.test(urlStr)) {
-        const requestedPath = getSessionRequestPath(urlStr);
-        const requestedTail = getUrlTailParam(urlStr);
-        for (const key of metadata.keys || []) {
-          if (getSessionRequestPath(key) !== requestedPath) continue;
-          if (/[?&](?:metricsOnly=1|before=)/.test(key)) continue;
-          if (!isWarmSessionSnapshotUrl(key)) continue;
-          const cachedTail = getUrlTailParam(key);
-          if (requestedTail && (!cachedTail || cachedTail < requestedTail)) continue;
-          data = await PersistentStorage.match(key);
-          if (data) break;
-        }
-      }
-      if (!data) return null;
-      if (hasTransientBlobImage(data)) {
-        void invalidatePersistentSession(sessionId);
-        return null;
-      }
-      metadata.lastAccessed = Date.now();
-      savePersistentSessionManifest();
-      return data;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function invalidatePersistentSession(sessionId) {
-    if (!sessionId) return Promise.resolve();
-    persistentSessionEpochs.set(sessionId, (persistentSessionEpochs.get(sessionId) || 0) + 1);
-    const metadata = persistentSessionManifest[sessionId];
-    delete persistentSessionManifest[sessionId];
-    savePersistentSessionManifest();
-    if (!canUsePersistentSessionCache() || !metadata) return Promise.resolve();
-    return queuePersistentCacheTask(async () => {
-      try {
-        for (const key of metadata.keys || []) {
-          await PersistentStorage.delete(key);
-        }
-      } catch (e) {}
-    });
-  }
-
-  function clearSessionCaches() {
-    try { window.__PI_WEB_SESSION_PRELOAD__?.clear?.(); } catch (e) {}
-    window.dispatchEvent(new CustomEvent("pi:session-cache-change"));
-    clearSessionMemoryCache();
-    persistentCacheEpoch += 1;
-    persistentSessionEpochs.clear();
-    persistentSessionManifest = {};
-    try { localStorage.removeItem(PERSISTENT_SESSION_MANIFEST_KEY); } catch (e) {}
-    if (!canUsePersistentSessionCache()) return Promise.resolve();
-    return queuePersistentCacheTask(async () => {
-      try {
-        await PersistentStorage.clear();
-      } catch (e) {}
-    });
-  }
-
-  const activeRevalidationHandles = new Set();
-
-  function scheduleSessionRevalidation(task, options = {}) {
-    if (isDisposed) return null;
-    const immediate = Boolean(options && options.immediate);
-    const handle = { id: null, type: null };
-    const runTask = async () => {
-      activeRevalidationHandles.delete(handle);
-      if (isDisposed) return;
-      try {
-        await task();
-      } catch (e) {}
-    };
-
-    if (!immediate && typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
-      handle.type = "idle";
-      handle.id = window.requestIdleCallback(runTask, { timeout: 1500 });
-    } else {
-      handle.type = "timeout";
-      handle.id = setTimeout(runTask, immediate ? 0 : 120);
-    }
-    activeRevalidationHandles.add(handle);
-    return handle;
-  }
-
-  function resolveNativeCachePriority(sessionId) {
-    if (!sessionId) return "normal";
-    const activeSid = getActiveSessionId() || getCurrentSessionId();
-    if (sessionId === activeSid) return "active";
-    if (isSessionAttentionPending(sessionId)) return "attention";
-    if (isSessionActuallyRunning(sessionId)) return "running";
-    if (isSessionRecentlyCompleted(sessionId) || (typeof isSessionUnread === "function" && isSessionUnread(sessionId))) {
-      return "completed-unread";
-    }
-    return "normal";
-  }
-
-  function bridgeToNativeViewCache(sessionId, _data) {
-    if (!sessionId) return;
-    try {
-      const preloadBridge = typeof window !== "undefined" ? window.__PI_WEB_SESSION_PRELOAD__ : null;
-      if (preloadBridge && typeof preloadBridge.setSessionPriority === "function") {
-        preloadBridge.setSessionPriority(sessionId, resolveNativeCachePriority(sessionId));
-      }
-    } catch (_) {}
-  }
-
-  function commitSessionDetailSnapshot(sessionId, entry, urlStr, stampedData, now = Date.now()) {
-    if (!entry || !stampedData) return;
-    entry.detailRequests.set(urlStr, { data: stampedData, timestamp: now });
-    const reqPath = getSessionRequestPath(urlStr);
-    const encodedId = encodeURIComponent(sessionId);
-    const primaryPath = `/api/sessions/${encodedId}`;
-    const tailVal = getUrlTailParam(urlStr);
-    if ((reqPath === primaryPath || reqPath === `/api/sessions/${sessionId}`) && !/[?&](?:metricsOnly=1|before=)/.test(urlStr) && (!tailVal || tailVal >= 80)) {
-      entry.detailRequests.set(`${primaryPath}?deferThinking=1&deferMedia=1&tree=summary&tail=80`, { data: stampedData, timestamp: now });
-      entry.detailRequests.set(`${primaryPath}?deferThinking=1&deferMedia=1&tail=80`, { data: stampedData, timestamp: now });
-      entry.detailRequests.set(primaryPath, { data: stampedData, timestamp: now });
-      for (const existingKey of Array.from(entry.detailRequests.keys())) {
-        if (getSessionRequestPath(existingKey) === reqPath && !/[?&](?:metricsOnly=1|before=)/.test(existingKey) && isWarmSessionSnapshotUrl(existingKey)) {
-          entry.detailRequests.set(existingKey, { data: stampedData, timestamp: now });
-        }
-      }
-    }
-    bridgeToNativeViewCache(sessionId, stampedData);
-  }
-
+  function getSessionRequestPath(urlStr) { return getSessionCacheEngine()?.getSessionRequestPath?.(urlStr) || String(urlStr || "").split(/[?#]/)[0]; }
+  function getUrlTailParam(urlStr) { return getSessionCacheEngine()?.getUrlTailParam?.(urlStr) ?? null; }
+  function isSimpleCoalesceableGet(input, init) { return Boolean(getSessionCacheEngine()?.isSimpleCoalesceableGet?.(input, init)); }
+  function isWarmSessionSnapshotUrl(urlStr) { return getSessionCacheEngine()?.isWarmSessionSnapshotUrl?.(urlStr) ?? true; }
+  function isSnapshotComplete(data) { return Boolean(data && typeof data === "object" && Array.isArray(data?.context?.messages)); }
+  function isSessionCacheStale(sessionId, entry, urlStr, candidate) { return getSessionCacheEngine()?.isSessionCacheStale?.(sessionId, entry, urlStr, candidate, getSessionCacheEngineDeps()) ?? true; }
+  function withSessionCacheTimestamp(data, ts = Date.now()) { return (!data || typeof data !== "object" || Array.isArray(data)) ? data : { ...data, _cachedAt: ts }; }
+  function getTerminalReconcileBridge() { return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_TERMINAL_RECONCILE__ : null; }
+  function getNativeSyncHelpersBridge() { return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_SYNC_HELPERS__ : null; }
+  function hasSessionDataChanged(oldData, newData) { return getNativeSyncHelpersBridge()?.hasSessionDataChanged?.(oldData, newData) ?? ((oldData?.snapshotRevision || null) !== (newData?.snapshotRevision || null)); }
+  function getSessionSyncAnchorFingerprint(message) { return getNativeSyncHelpersBridge()?.getSessionSyncAnchorFingerprint?.(message) ?? null; }
+  function buildSessionSyncAnchors(data) { return getNativeSyncHelpersBridge()?.buildSessionSyncAnchors?.(data) ?? []; }
+  function buildEnhancementSyncUrl(urlStr, baseRevision, anchors) { return getNativeSyncHelpersBridge()?.buildEnhancementSyncUrl?.(urlStr, baseRevision, anchors) ?? String(urlStr || ""); }
+  function reconcileEnhancementSyncPayload(baseData, payload) { return getNativeSyncHelpersBridge()?.reconcileEnhancementSyncPayload?.(baseData, payload) || { action: "legacy", data: payload }; }
+  function findCompatibleSessionDetail(entry, urlStr) { return getSessionCacheEngine()?.findCompatibleSessionDetail?.(entry, urlStr) ?? entry?.detailRequests?.get(urlStr) ?? null; }
+  function persistSessionDetail(sessionId, urlStr, data) { return getSessionCacheEngine()?.persistSessionDetail?.(sessionId, urlStr, data, getSessionCacheEngineDeps()) || Promise.resolve(); }
+  function readPersistentSessionDetail(sessionId, urlStr) { return getSessionCacheEngine()?.readPersistentSessionDetail?.(sessionId, urlStr, getSessionCacheEngineDeps()) || Promise.resolve(null); }
+  function invalidatePersistentSession(sessionId) { return getSessionCacheEngine()?.invalidatePersistentSession?.(sessionId, getSessionCacheEngineDeps()) || Promise.resolve(); }
+  function clearSessionCaches() { return getSessionCacheEngine()?.clearSessionCaches?.(getSessionCacheEngineDeps()) || Promise.resolve(); }
+  function scheduleSessionRevalidation(task, options = {}) { return getSessionCacheEngine()?.scheduleSessionRevalidation?.(task, options, () => isDisposed) ?? null; }
+  function commitSessionDetailSnapshot(sessionId, entry, urlStr, stampedData, now = Date.now()) { getSessionCacheEngine()?.commitSessionDetailSnapshot?.(sessionId, entry, urlStr, stampedData, now, getSessionCacheEngineDeps()); }
   function markSessionNeedsIncrementalSync(sessionId) {
-    if (!sessionId) return;
-    const entry = sessionMemoryCache.get(sessionId);
-    if (entry) {
-      entry.needsFreshSync = true;
-      entry._lastRevalidatedAt = 0;
-      entry._skipNextRevalidationUntil = 0;
-    }
+    const entry = sessionId ? sessionMemoryCache.get(sessionId) : null;
+    if (entry) { entry.needsFreshSync = true; entry._lastRevalidatedAt = 0; entry._skipNextRevalidationUntil = 0; }
   }
-
-  function getActiveSessionId() {
-    try {
-      return new URLSearchParams(window.location.search).get("session");
-    } catch (e) {
-      return null;
-    }
-  }
+  function getActiveSessionId() { try { return new URLSearchParams(window.location.search).get("session"); } catch { return null; } }
 
   function getSessionCacheStats() {
     let totalDetails = 0;
@@ -8167,375 +5526,21 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   }
 
   function getOrCreateSessionEntry(sessionId) {
-    let entry = sessionMemoryCache.get(sessionId);
-    if (!entry) {
-      entry = {
-        sessionId,
-        detailRequests: new Map(), // urlKey -> { data, timestamp }
-        state: null,               // { data, timestamp }
-        immutableAssets: new Map(),// urlKey -> { data, timestamp }
-        lastAccessed: Date.now(),
-        isRunning: false,
-        needsFreshSync: false,
-        hasPendingAttention: false,
-        completedAt: null,
-        isSettled: false,
-        settledAt: null,
-        runGeneration: 0,
-        settledGeneration: 0,
-      };
-      sessionMemoryCache.set(sessionId, entry);
-    } else {
-      entry.lastAccessed = Date.now();
-    }
-    enforceSessionCacheLRU();
-    return entry;
+    return getSessionCacheEngine()?.getOrCreateSessionEntry?.(sessionId, getSessionCacheEngineDeps()) || { sessionId, detailRequests: new Map(), state: null, immutableAssets: new Map(), lastAccessed: Date.now(), isRunning: false, needsFreshSync: false, hasPendingAttention: false, completedAt: null, isSettled: false, settledAt: null, runGeneration: 0, settledGeneration: 0 };
   }
-
-  function isSessionProtectedFromEviction(sessionId, entry) {
-    if (!sessionId || !entry) return false;
-    const currentId = getActiveSessionId();
-    if (sessionId === currentId) return true; // 当前查看会话
-    if (entry.isRunning) return true;          // 运行中会话
-
-    // 待审核 / 待回复 / 待处理会话（存在 ask_user 或后台 attention 事件）
-    if (entry.hasPendingAttention || isSessionAttentionPending(sessionId)) return true;
-
-    // 刚结束的会话（结束未超过 30 分钟，保持内存常驻）
-    if (entry.completedAt && (Date.now() - entry.completedAt) < 30 * 60 * 1000) return true;
-
-    // 待回复状态（entry.state 显示未结束或等待输入）
-    if (entry.state?.data?.state?.isStreaming || entry.state?.data?.state?.isPromptRunning) return true;
-
-    return false;
-  }
-
-  function isSessionAttentionPending(sessionId) {
-    if (!sessionId) return false;
-    try {
-      if (typeof projectStatusState !== "undefined" && projectStatusState?.sessions?.[sessionId]?.status === "attention") {
-        return true;
-      }
-    } catch (e) {}
-    return false;
-  }
-
-  function enforceSessionCacheLRU() {
-    const limit = getSessionMemoryCacheLimit();
-    const hardCap = Math.max(limit * 2, 120);
-    while (sessionMemoryCache.size > limit) {
-      let oldestId = null;
-      let oldestTime = Infinity;
-      for (const [id, entry] of sessionMemoryCache.entries()) {
-        if (isSessionProtectedFromEviction(id, entry)) continue;
-        if (entry.lastAccessed < oldestTime) {
-          oldestTime = entry.lastAccessed;
-          oldestId = id;
-        }
-      }
-      if (!oldestId) {
-        if (sessionMemoryCache.size <= hardCap) break;
-        const activeSid = getActiveSessionId() || getCurrentSessionId();
-        for (const [id, entry] of sessionMemoryCache.entries()) {
-          if (id === activeSid) continue;
-          if (entry.lastAccessed < oldestTime) {
-            oldestTime = entry.lastAccessed;
-            oldestId = id;
-          }
-        }
-        if (!oldestId) break;
-      }
-      sessionMemoryCache.delete(oldestId);
-    }
-  }
-
-  async function preloadCompletedSession(sessionId, immediate = false) {
-    if (!sessionId || !isPluginEnabled("session-memory-cache")) return;
-    const bridge = typeof window !== "undefined" ? window.__PI_WEB_SESSION_PRELOAD__ : null;
-    if (!bridge || typeof bridge.scheduleCandidates !== "function") return;
-    bridge.scheduleCandidates([{
-      sessionId,
-      hasAttention: isSessionAttentionPending(sessionId),
-      isRunning: isSessionActuallyRunning(sessionId),
-      isCompleted: isSessionRecentlyCompleted(sessionId),
-      isUnread: typeof isSessionUnread === "function" && isSessionUnread(sessionId),
-      refresh: !immediate,
-    }], { activeSessionId: getActiveSessionId() || getCurrentSessionId() });
-  }
-
-  /**
-   * 用户指定 4 大类高优会话智能预加载调度引擎：
-   * 1. ask_user (P0: 1000分) - 等待用户选择/审批的会话，优先预热展示历史
-   * 2. 正在运行的 (P1: 800分) - 正在流式输出或执行命令的会话，保持快照暖态
-   * 3. 已经完成的 (P2: 600分) - 刚结束执行的会话，用户大概率立即查验结果
-   * 4. 还没有阅读的 (P3: 400分) - 带未读标记/小红点的会话，预先在后台将消息加载进内存
-   */
-  let priorityPreloadTimer = null;
-
-  function isSessionActuallyRunning(sessionId) {
-    if (!sessionId) return false;
-    if (typeof isChatSessionRunning === "function" && isChatSessionRunning(sessionId)) return true;
-    const entry = sessionMemoryCache?.get(sessionId);
-    if (entry?.isRunning) return true;
-    if (typeof projectStatusState !== "undefined" && projectStatusState?.sessions?.[sessionId]?.status === "running") return true;
-    return false;
-  }
-
-  function isSessionRecentlyCompleted(sessionId) {
-    if (!sessionId) return false;
-    const entry = sessionMemoryCache?.get(sessionId);
-    if (entry?.completedAt && Date.now() - entry.completedAt < 30 * 60 * 1000) return true;
-    if (typeof projectStatusState !== "undefined" && projectStatusState?.sessions?.[sessionId]?.status === "completed") return true;
-    return false;
-  }
-
-  function getSessionPreloadPriority(sessionId) {
-    if (!sessionId) return 0;
-    const activeSid = getActiveSessionId() || getCurrentSessionId();
-    if (sessionId === activeSid) return 0; // 当前查看会话已被前台维护，无需后台预热
-
-    // 1. ask_user / attention 挂起
-    if (isSessionAttentionPending(sessionId)) return 1000;
-
-    // 2. 正在运行中
-    if (isSessionActuallyRunning(sessionId)) return 800;
-
-    // 3. 刚刚完成的任务（30分钟内）
-    if (isSessionRecentlyCompleted(sessionId)) return 600;
-
-    // 4. 尚未阅读的会话
-    if (typeof isSessionUnread === "function" && isSessionUnread(sessionId)) return 400;
-
-    return 0;
-  }
-
-  function schedulePrioritySessionPreloads() {
-    if (isDisposed || !isPluginEnabled("session-memory-cache")) return;
-    if (priorityPreloadTimer) clearTimeout(priorityPreloadTimer);
-    priorityPreloadTimer = setTimeout(() => {
-      priorityPreloadTimer = null;
-      collectAndPumpPriorityPreloadQueue();
-    }, 250);
-  }
-
-  function collectAndPumpPriorityPreloadQueue() {
-    if (isDisposed || !isPluginEnabled("session-memory-cache")) return;
-    const activeSid = getActiveSessionId() || getCurrentSessionId();
-
-    const modelSessionIds = (typeof projectStatusModel !== "undefined" && typeof projectStatusModel?.list === "function")
-      ? projectStatusModel.list().map(item => item?.id).filter(Boolean)
-      : [];
-    const catalogSessionIds = (typeof projectStatusCatalog !== "undefined" && projectStatusCatalog instanceof Map)
-      ? Array.from(projectStatusCatalog.keys())
-      : [];
-
-    const allCandidateIds = new Set([
-      ...knownSessionsMap.keys(),
-      ...catalogSessionIds,
-      ...modelSessionIds,
-      ...(typeof projectStatusState !== "undefined" && projectStatusState?.sessions ? Object.keys(projectStatusState.sessions) : []),
-      ...Array.from(document.querySelectorAll("[data-pi-enh-session-id]")).map(el => el.getAttribute("data-pi-enh-session-id")),
-    ]);
-
-    const preloadBridge = typeof window !== "undefined" ? window.__PI_WEB_SESSION_PRELOAD__ : null;
-    const bridgeCandidates = [];
-
-    for (const sid of allCandidateIds) {
-      if (!sid) continue;
-      const entry = sessionMemoryCache.get(sid);
-      bridgeCandidates.push({
-        sessionId: sid,
-        isActive: sid === activeSid,
-        hasAttention: isSessionAttentionPending(sid),
-        isRunning: isSessionActuallyRunning(sid),
-        isCompleted: isSessionRecentlyCompleted(sid),
-        isUnread: typeof isSessionUnread === "function" && isSessionUnread(sid),
-        refresh: Boolean(entry?.needsFreshSync && Date.now() - (entry._nativeRefreshScheduledAt || 0) > 1000),
-      });
-    }
-
-    if (preloadBridge && typeof preloadBridge.scheduleCandidates === "function" && bridgeCandidates.length > 0) {
-      try {
-        preloadBridge.scheduleCandidates(bridgeCandidates, { activeSessionId: activeSid });
-        for (const item of bridgeCandidates) {
-          if (item.refresh) {
-            const entry = sessionMemoryCache.get(item.sessionId);
-            if (entry) entry._nativeRefreshScheduledAt = Date.now();
-          }
-        }
-      } catch (_) {}
-      return; // Native coordinator alone owns scheduling; never run a duplicate legacy queue.
-    }
-
-    // Native hydration registers the sole preload coordinator. Its absence is
-    // not permission to warm a separate cache that the chat cannot consume.
-  }
-
-
-  function isSessionTerminallySettled(sessionId) {
-    if (!sessionId) return false;
-    const entry = sessionMemoryCache.get(sessionId);
-    if (!entry || !entry.isSettled) return false;
-
-    // 终态证据在没有真实新轮 agent_start 或实际发送解除之前持续有效；
-    // 终态检查本身不能因陈旧 DOM 残留的 stop 按钮而删除证据。
-    return true;
-  }
-
-  function markSessionSettled(sessionId, options = {}) {
-    if (!sessionId) return;
-    const entry = getOrCreateSessionEntry(sessionId);
-    entry.isSettled = true;
-    entry.settledAt = Date.now();
-    entry.runGeneration = (entry.runGeneration || 0) + 1;
-    entry.settledGeneration = entry.runGeneration;
-    entry.isRunning = false;
-    entry.completedAt = Date.now();
-    entry.hasPendingAgentEnd = false;
-    entry.hasPendingAttention = false;
-  }
-
-  function markSessionRunning(sessionId, running, options = {}) {
-    if (!sessionId) return;
-    const entry = getOrCreateSessionEntry(sessionId);
-    const wasRunning = entry.isRunning;
-    const nextRunning = Boolean(running);
-
-    if (nextRunning) {
-      // 若当前会话处于终态保护中，且调用未携带明确的新轮次信号（非 explicit/start），
-      // 则判定为陈旧状态轮询/滞后的 runningSessionIds，拒绝复活 running。
-      if (!options.explicit && !options.start) {
-        if (isSessionTerminallySettled(sessionId)) {
-          return;
-        }
-      }
-      entry.isSettled = false;
-      entry.settledAt = null;
-      if (options.explicit || options.start) {
-        entry.runGeneration = (entry.runGeneration || 0) + 1;
-        entry.state = null;
-      }
-      entry.isRunning = true;
-      entry.completedAt = null;
-      // 状态轮询可能在 agent_end 后仍报告 running；只有真正开始新一轮才清掉上一轮的校准证据。
-      if (!wasRunning && !entry.hasPendingAgentEnd) {
-        if (typeof clearTerminalReconcileTimers === "function") clearTerminalReconcileTimers(sessionId);
-      }
-      // 运行中的会话也必须有可恢复的最近快照。只在尚未预热时后台补齐，
-      // 不清空旧快照，也不让状态轮询反复触发前台重载。
-      const hasWarmSnapshot = Array.from(entry.detailRequests.keys()).some((key) => {
-        const path = getSessionRequestPath(key);
-        return path === getSessionRequestPath(`/api/sessions/${encodeURIComponent(sessionId)}`) && isWarmSessionSnapshotUrl(key);
-      });
-      if (!options.skipPreload && !hasWarmSnapshot && getActiveSessionId() === sessionId) {
-        entry.needsFreshSync = true;
-        void preloadCompletedSession(sessionId);
-      } else if (!entry.hasPendingAgentEnd) {
-        // 状态轮询晚于 agent_end 到达时仍可能报告 running，不能覆盖本轮待落盘标记。
-        entry.needsFreshSync = false;
-      }
-    } else {
-      entry.isRunning = false;
-      if (options.settled) {
-        entry.isSettled = true;
-        entry.settledAt = Date.now();
-        entry.runGeneration = (entry.runGeneration || 0) + 1;
-        entry.settledGeneration = entry.runGeneration;
-
-        // 终态事件可能晚于最近一次 /api/agent 缓存读取；空闲快路径会复用 entry.state。
-        // 只归零任务状态并保留模型/上下文元数据，顶层 running 仍表示 RPC 包装器存活。
-        const cachedData = entry.state?.data;
-        if (cachedData && typeof cachedData === "object" && !Array.isArray(cachedData)) {
-          const taskFlags = ["isStreaming", "isPromptRunning", "isBashRunning", "isCompacting"];
-          const settledData = { ...cachedData };
-          for (const key of taskFlags) {
-            if (typeof settledData[key] === "boolean") settledData[key] = false;
-          }
-          settledData.state = {
-            ...(cachedData.state && typeof cachedData.state === "object" && !Array.isArray(cachedData.state)
-              ? cachedData.state
-              : {}),
-            isStreaming: false,
-            isPromptRunning: false,
-            isBashRunning: false,
-            isCompacting: false,
-          };
-          entry.state = {
-            ...entry.state,
-            data: settledData,
-            timestamp: Date.now(),
-            isRunning: false,
-          };
-        }
-      }
-      if (wasRunning) {
-        entry.completedAt = Date.now();
-        // 完成瞬间仍需让原生最终同步拿到最新消息，但保留旧快照作为断网/重启兜底。
-        entry.needsFreshSync = true;
-      }
-    }
-  }
-
-  function invalidateSessionCache(sessionId) {
-    if (!sessionId) return Promise.resolve();
-    try { window.__PI_WEB_SESSION_PRELOAD__?.invalidate?.(sessionId); } catch (e) {}
-    const entry = sessionMemoryCache.get(sessionId);
-    if (entry) {
-      entry.state = null;
-      entry.needsFreshSync = true;
-      entry._lastRevalidatedAt = 0;
-      entry._skipNextRevalidationUntil = 0;
-      entry.lastAccessed = Date.now();
-    }
-    // 失效只阻止旧的排队写入复活，不删除当前快照；运行中切换和浏览器重启仍需可恢复内容。
-    persistentSessionEpochs.set(sessionId, (persistentSessionEpochs.get(sessionId) || 0) + 1);
-    return Promise.resolve();
-  }
-
+  function isSessionProtectedFromEviction(sessionId, entry) { return Boolean(getSessionCacheEngine()?.isSessionProtectedFromEviction?.(sessionId, entry, getSessionCacheEngineDeps())); }
+  function preloadCompletedSession(sessionId, immediate = false) { return getSessionCacheEngine()?.preloadCompletedSession?.(sessionId, immediate, getSessionCacheEngineDeps()) || Promise.resolve(); }
+  function getSessionPreloadPriority(sessionId) { return getSessionCacheEngine()?.getSessionPreloadPriority?.(sessionId, getSessionCacheEngineDeps()) ?? 0; }
+  function schedulePrioritySessionPreloads() { getSessionCacheEngine()?.schedulePrioritySessionPreloads?.(getSessionCacheEngineDeps()); }
+  function isSessionTerminallySettled(sessionId) { return Boolean(sessionId && sessionMemoryCache.get(sessionId)?.isSettled); }
+  function markSessionSettled(sessionId) { getSessionCacheEngine()?.markSessionSettled?.(sessionId, getSessionCacheEngineDeps()); }
+  function markSessionRunning(sessionId, running, options = {}) { getSessionCacheEngine()?.markSessionRunning?.(sessionId, running, options, getSessionCacheEngineDeps()); }
+  function invalidateSessionCache(sessionId) { return getSessionCacheEngine()?.invalidateSessionCache?.(sessionId, getSessionCacheEngineDeps()) || Promise.resolve(); }
   function createCachedResponse(data, originalHeaders = {}, cacheSource = "HIT") {
-    const jsonStr = JSON.stringify(data);
-    const headers = typeof Headers !== "undefined" ? new Headers(originalHeaders || {}) : {
-      get(k) { return this[k.toLowerCase()] || null; },
-      set(k, v) { this[k.toLowerCase()] = v; },
-    };
-    if (headers.set) {
-      headers.set("Content-Type", "application/json; charset=utf-8");
-      headers.set("X-Pi-Enh-Cache", cacheSource);
-    } else {
-      headers["content-type"] = "application/json; charset=utf-8";
-      headers["x-pi-enh-cache"] = "HIT";
-    }
-
-    if (typeof Response !== "undefined") {
-      return new Response(jsonStr, {
-        status: 200,
-        statusText: "OK",
-        headers,
-      });
-    }
-
-    return {
-      ok: true,
-      status: 200,
-      headers: {
-        get(key) {
-          const k = String(key).toLowerCase();
-          if (k === "content-type") return "application/json; charset=utf-8";
-          if (k === "x-pi-enh-cache") return cacheSource;
-          return null;
-        },
-      },
-      clone() {
-        return {
-          json: async () => JSON.parse(jsonStr),
-          text: async () => jsonStr,
-        };
-      },
-      json: async () => JSON.parse(jsonStr),
-      text: async () => jsonStr,
-    };
+    const engine = getSessionCacheEngine();
+    if (engine?.createCachedResponse) return engine.createCachedResponse(data, originalHeaders, cacheSource);
+    return new Response(JSON.stringify(data), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json; charset=utf-8", "X-Pi-Enh-Cache": cacheSource } });
   }
-
   function extractSessionIdFromUrl(urlStr) {
     if (!urlStr) return null;
     const match = urlStr.match(/\/api\/(?:sessions|agent)\/([^/?#]+)/);
@@ -8545,6 +5550,7 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     return id;
   }
 
+  if (typeof window !== "undefined") window.__PI_ENH_ENFORCE_CACHE_LRU__ = () => { const eng = getSessionCacheEngine(); if (!eng) return; const d = getSessionCacheEngineDeps(); eng.enforceSessionCacheLRU?.(d); void eng.enforcePersistentSessionLRU?.(d); };
   const activeSingleSessionDeletes = new Set();
 
   function sessionDeleteFailure(state, detail = "", status, code) {
@@ -8827,775 +5833,20 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   // 解决慢速历史请求覆盖已到达的最新流式消息，以及并发请求乱序覆盖问题
   // ==========================================
   const SESSION_HISTORY_ORDER_STATES = new Map();
-  const MAX_HISTORY_ORDER_SESSIONS = 50;
-  let orderGuardEpoch = 0;
-
-  function clearSessionHistoryOrderState(sessionId) {
-    orderGuardEpoch++;
-    if (sessionId) {
-      SESSION_HISTORY_ORDER_STATES.delete(sessionId);
-    } else {
-      SESSION_HISTORY_ORDER_STATES.clear();
-    }
-  }
+  let lastKnownSessionListPayload = { sessionListVersion: 0, runningSessionIds: [], completionNotificationSuppressedSessionIds: [] };
+  function clearSessionHistoryOrderState(sessionId) { getHistoryOrderEngine()?.clearSessionHistoryOrderState?.(sessionId); }
   activeCleanups.push(() => clearSessionHistoryOrderState());
-
-  function getOrCreateHistoryOrderState(sessionId) {
-    if (!sessionId) return null;
-    let state = SESSION_HISTORY_ORDER_STATES.get(sessionId);
-    if (!state) {
-      if (SESSION_HISTORY_ORDER_STATES.size >= MAX_HISTORY_ORDER_SESSIONS) {
-        const oldestKey = SESSION_HISTORY_ORDER_STATES.keys().next().value;
-        if (oldestKey) SESSION_HISTORY_ORDER_STATES.delete(oldestKey);
-      }
-      state = {
-        sessionId,
-        revision: 0,
-        requestSeq: 0,
-        latestWatermark: null,
-        latestAccepted: null,
-      };
-      SESSION_HISTORY_ORDER_STATES.set(sessionId, state);
-    }
-    return state;
-  }
-
-  function parseOrderGuardTimestamp(rawTs) {
-    if (rawTs === undefined || rawTs === null || rawTs === "") return null;
-    if (typeof rawTs === "number") {
-      return Number.isFinite(rawTs) && rawTs > 0 ? rawTs : null;
-    }
-    if (typeof rawTs === "string") {
-      const n = Number(rawTs);
-      if (Number.isFinite(n) && n > 0) return n;
-      const p = Date.parse(rawTs);
-      if (Number.isFinite(p) && p > 0) return p;
-      return null;
-    }
-    return null;
-  }
-
-  function handleSessionHistoryOrderStreamEvent(sessionId, data) {
-    if (!sessionId || !data) return;
-    if (!isPluginEnabled("session-history-order-guard")) return;
-    const type = data.type;
-    if (type !== "agent_start" && type !== "message_end" && type !== "compaction_end" && type !== "auto_compaction_end") {
-      return;
-    }
-    const state = getOrCreateHistoryOrderState(sessionId);
-    if (!state) return;
-
-    if (type === "agent_start") {
-      state.revision++;
-    } else if (type === "message_end") {
-      state.revision++;
-      const msg = data.message;
-      if (msg && typeof msg === "object") {
-        if (msg.role === "system") return; // 忽略 system 消息，服务端历史记录接口会过滤 system 消息
-        const id = msg.id || msg.entryId || data.entryId || data.id || null;
-        const rawTs = msg.timestamp ?? msg.createdAt ?? data.timestamp;
-        const ts = parseOrderGuardTimestamp(rawTs);
-        if (id || (ts !== null && ts > 0)) {
-          state.latestWatermark = {
-            id,
-            timestamp: ts && ts > 0 ? ts : null,
-            role: msg.role || null,
-            toolCallId: msg.toolCallId || msg.tool_call_id || null,
-          };
-        }
-      }
-    } else if (type === "compaction_end" || type === "auto_compaction_end") {
-      // compaction_end / auto_compaction_end: 压缩或切树必须清除旧 watermark 防止把合法压缩当回退
-      state.revision++;
-      state.latestWatermark = null;
-      state.latestAccepted = null;
-    }
-  }
-
-  function handleSessionHistoryOrderAction(sessionId, actionType) {
-    if (!sessionId || !actionType) return;
-    if (!isPluginEnabled("session-history-order-guard")) return;
-    if (actionType === "navigate_tree" || actionType === "fork") {
-      const state = SESSION_HISTORY_ORDER_STATES.get(sessionId);
-      if (state) {
-        state.revision++;
-        state.latestWatermark = null;
-        state.latestAccepted = null;
-      }
-    }
-  }
-
-  function shouldProtectSessionHistoryOrder(url, sessionId) {
-    if (!url || !sessionId) return false;
-    const activeSessionId = typeof getActiveSessionId === "function" ? getActiveSessionId() : (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null);
-    if (sessionId !== activeSessionId) return false;
-    const urlStr = typeof url === "string" ? url : url?.url || "";
-    if (/[?&]metricsOnly(?:=1|&|$)/.test(urlStr)) return false;
-    if (/[?&]before=/.test(urlStr)) return false;
-    if (/[?&]leafId=/.test(urlStr)) return false;
-    const tailMatch = urlStr.match(/[?&]tail=(\d+)/);
-    if (tailMatch) {
-      const tailVal = parseInt(tailMatch[1], 10);
-      if (tailVal <= 50) return false;
-    }
-    return true;
-  }
-
-  function isMessagesUpToDateWithWatermark(messages, watermark, entryIds) {
-    if (!watermark) return true;
-    if (watermark.id && Array.isArray(entryIds) && entryIds.includes(watermark.id)) {
-      return true;
-    }
-    if (!Array.isArray(messages) || messages.length === 0) return false;
-
-    const wTs = parseOrderGuardTimestamp(watermark.timestamp) || 0;
-
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (!m || typeof m !== "object") continue;
-      if (watermark.id && (m.id === watermark.id || m.entryId === watermark.id)) {
-        return true;
-      }
-      const mTs = parseOrderGuardTimestamp(m.timestamp ?? m.createdAt) || 0;
-      const isTsMatched = wTs > 0 && (
-        mTs === wTs ||
-        (!watermark.id && mTs > 0 && Math.abs(mTs - wTs) <= 120000)
-      );
-      if (isTsMatched) {
-        if (!watermark.role || m.role === watermark.role) {
-          if (!watermark.toolCallId || m.toolCallId === watermark.toolCallId || m.tool_call_id === watermark.toolCallId) {
-            return true;
-          }
-        }
-      }
-    }
-
-    const lastMsg = messages[messages.length - 1];
-    const lastTs = parseOrderGuardTimestamp(lastMsg?.timestamp ?? lastMsg?.createdAt) || 0;
-    if (wTs > 0 && lastTs > wTs) {
-      return true;
-    }
-
-    return false;
-  }
-
-  function extractOrderGuardMessagesAndEntryIds(json, sessionId) {
-    if (json && json.protocol === 1) {
-      const wireBaselines =
-        (typeof globalThis !== "undefined" && globalThis.__piSessionWireBaselines instanceof Map
-          ? globalThis.__piSessionWireBaselines
-          : null) ||
-        (typeof window !== "undefined" && window.__piSessionWireBaselines instanceof Map
-          ? window.__piSessionWireBaselines
-          : null);
-      const baseline = sessionId && wireBaselines ? wireBaselines.get(sessionId) : null;
-
-      if (json.mode === "reset") {
-        const messages = Array.isArray(json?.data?.context?.messages)
-          ? json.data.context.messages
-          : (Array.isArray(json?.data?.messages) ? json.data.messages : []);
-        const entryIds = Array.isArray(json?.data?.context?.entryIds)
-          ? json.data.context.entryIds
-          : (Array.isArray(json?.data?.entryIds) ? json.data.entryIds : []);
-        return { messages, entryIds, isUnchangedEnvelope: false };
-      }
-
-      if (json.mode === "delta") {
-        const baseMsgs = Array.isArray(baseline?.messages)
-          ? baseline.messages
-          : (Array.isArray(baseline?.data?.context?.messages) ? baseline.data.context.messages : []);
-        const tailMessages = Array.isArray(json?.tailMessages) ? json.tailMessages : [];
-        const messages = (Number.isInteger(json.dropCount) && Number.isInteger(json.keepCount))
-          ? baseMsgs.slice(json.dropCount, json.dropCount + json.keepCount).concat(tailMessages)
-          : tailMessages;
-        const entryIds = Array.isArray(json?.data?.context?.entryIds)
-          ? json.data.context.entryIds
-          : (Array.isArray(json?.data?.entryIds) ? json.data.entryIds : []);
-        return { messages, entryIds, isUnchangedEnvelope: false };
-      }
-
-      if (json.mode === "unchanged") {
-        let messages = Array.isArray(baseline?.messages)
-          ? baseline.messages
-          : (Array.isArray(baseline?.data?.context?.messages) ? baseline.data.context.messages : []);
-        let entryIds = Array.isArray(baseline?.entryIds)
-          ? baseline.entryIds
-          : (Array.isArray(baseline?.data?.context?.entryIds) ? baseline.data.context.entryIds : []);
-
-        if (messages.length === 0 && entryIds.length === 0 && sessionId) {
-          const memCache = typeof sessionMemoryCache !== "undefined" && sessionMemoryCache instanceof Map
-            ? sessionMemoryCache.get(sessionId)
-            : null;
-          if (memCache && memCache.detailRequests instanceof Map) {
-            for (const slot of memCache.detailRequests.values()) {
-              const ctx = slot?.data?.context;
-              if (Array.isArray(ctx?.messages) && ctx.messages.length > 0) {
-                messages = ctx.messages;
-                entryIds = Array.isArray(ctx.entryIds) ? ctx.entryIds : [];
-                break;
-              }
-            }
-          }
-        }
-        if (messages.length === 0 && entryIds.length === 0 && sessionId) {
-          const accepted = SESSION_HISTORY_ORDER_STATES.get(sessionId)?.latestAccepted;
-          if (accepted) {
-            if (Array.isArray(accepted.messages) && accepted.messages.length > 0) messages = accepted.messages;
-            if (Array.isArray(accepted.entryIds) && accepted.entryIds.length > 0) entryIds = accepted.entryIds;
-          }
-        }
-        return { messages, entryIds, isUnchangedEnvelope: true };
-      }
-    }
-
-    const messages = Array.isArray(json?.context?.messages)
-      ? json.context.messages
-      : (Array.isArray(json?.messages) ? json.messages : []);
-    const entryIds = Array.isArray(json?.context?.entryIds)
-      ? json.context.entryIds
-      : (Array.isArray(json?.entryIds) ? json.entryIds : []);
-    return { messages, entryIds, isUnchangedEnvelope: false };
-  }
-
-  function extractNormalizedHistoryKey(url) {
-    try {
-      const s = String(url || "");
-      const UrlClass = typeof URL !== "undefined" ? URL : (typeof window !== "undefined" ? window.URL : null);
-      if (UrlClass) {
-        let base = "http://localhost";
-        if (typeof window !== "undefined" && window.location?.origin) {
-          base = window.location.origin;
-        }
-        const parsed = new UrlClass(s, base);
-        if (parsed.searchParams && typeof parsed.searchParams.sort === "function") {
-          parsed.searchParams.sort();
-        }
-        const sortedSearch = parsed.searchParams ? parsed.searchParams.toString() : "";
-        const key = sortedSearch ? `${parsed.pathname}?${sortedSearch}` : parsed.pathname;
-        const tailVal = parsed.searchParams ? parsed.searchParams.get("tail") : null;
-        const tail = tailVal ? parseInt(tailVal, 10) : 1000;
-        return { key, pathname: parsed.pathname, tail, search: sortedSearch };
-      }
-    } catch (_) {}
-
-    try {
-      const s = String(url || "");
-      const qIdx = s.indexOf("?");
-      const pathname = qIdx >= 0 ? s.slice(0, qIdx) : s;
-      const tailMatch = s.match(/[?&]tail=(\d+)/);
-      const tail = tailMatch ? parseInt(tailMatch[1], 10) : 1000;
-      return { key: s, pathname, tail, search: "" };
-    } catch (_) {
-      return { key: "", pathname: "", tail: 1000, search: "" };
-    }
-  }
-
-  function checkOrderGuardAborted(init, input) {
-    if (init?.signal?.aborted) {
-      throw new DOMException("The user aborted a request.", "AbortError");
-    }
-    if (input?.signal?.aborted) {
-      throw new DOMException("The user aborted a request.", "AbortError");
-    }
-  }
-
-  function isOrderGuardStateValid(sessionId, state, reqEpoch) {
-    if (!isPluginEnabled("session-history-order-guard")) return false;
-    if (reqEpoch !== orderGuardEpoch) return false;
-    if (SESSION_HISTORY_ORDER_STATES.get(sessionId) !== state) return false;
-    return true;
-  }
-
-  function safeCreateOrderGuardResponse(bodyText, status, statusText, rawHeaders) {
-    const headers = new Headers();
-    if (rawHeaders) {
-      try {
-        const entries = typeof rawHeaders.entries === "function" ? rawHeaders.entries() : Object.entries(rawHeaders);
-        for (const [k, v] of entries) {
-          const lk = String(k).toLowerCase();
-          if (lk !== "content-encoding" && lk !== "content-length" && lk !== "transfer-encoding") {
-            headers.set(k, v);
-          }
-        }
-      } catch (_) {}
-    }
-    if (!headers.get("Content-Type")) {
-      headers.set("Content-Type", "application/json; charset=utf-8");
-    }
-    return new Response(bodyText, {
-      status: status || 200,
-      statusText: statusText || "OK",
-      headers,
-    });
-  }
-
+  function getOrCreateHistoryOrderState(sessionId) { return getHistoryOrderEngine()?.getOrCreateHistoryOrderState?.(sessionId) ?? null; }
+  function handleSessionHistoryOrderStreamEvent(sessionId, data) { getHistoryOrderEngine()?.handleSessionHistoryOrderStreamEvent?.(sessionId, data, getHistoryOrderEngineDeps()); }
+  function handleSessionHistoryOrderAction(sessionId, actionType) { getHistoryOrderEngine()?.handleSessionHistoryOrderAction?.(sessionId, actionType, getHistoryOrderEngineDeps()); }
+  function shouldProtectSessionHistoryOrder(url, sessionId) { return Boolean(getHistoryOrderEngine()?.shouldProtectSessionHistoryOrder?.(url, sessionId, getHistoryOrderEngineDeps())); }
+  function isMessagesUpToDateWithWatermark(messages, watermark, entryIds) { return getHistoryOrderEngine()?.isMessagesUpToDateWithWatermark?.(messages, watermark, entryIds) ?? true; }
+  function extractNormalizedHistoryKey(url) { return getHistoryOrderEngine()?.extractNormalizedHistoryKey?.(url) || { key: String(url || ""), pathname: "", tail: 1000, search: "" }; }
   async function wrapSessionHistoryOrderGuard(input, init, url, sessionId, fetchInitial) {
-    checkOrderGuardAborted(init, input);
-
-    if (!isPluginEnabled("session-history-order-guard")) {
-      return await fetchInitial();
-    }
-
-    const state = getOrCreateHistoryOrderState(sessionId);
-    if (!state) {
-      return await fetchInitial();
-    }
-
-    const reqEpoch = orderGuardEpoch;
-    const reqSeq = ++state.requestSeq;
-    const startRevision = state.revision;
-    const { key: reqKey, pathname: reqPathname, tail: reqTail } = extractNormalizedHistoryKey(url);
-
-    // 1. 先按原路径取得 response
-    const response = await fetchInitial();
-    checkOrderGuardAborted(init, input);
-
-    if (!isOrderGuardStateValid(sessionId, state, reqEpoch)) {
-      return response;
-    }
-    if (!response || !response.ok) {
-      return response;
-    }
-
-    let bodyText;
-    let json;
-    try {
-      bodyText = await response.clone().text();
-      checkOrderGuardAborted(init, input);
-      if (!isOrderGuardStateValid(sessionId, state, reqEpoch)) {
-        return response;
-      }
-      json = JSON.parse(bodyText);
-    } catch (err) {
-      if (err?.name === "AbortError") throw err;
-      return response;
-    }
-
-    const {
-      messages,
-      entryIds,
-      isUnchangedEnvelope,
-    } = extractOrderGuardMessagesAndEntryIds(json, sessionId);
-
-    // 2. 检查并发请求乱序覆盖（反序两个 GET）：
-    const accepted = state.latestAccepted;
-    if (
-      accepted &&
-      reqEpoch === accepted.epoch &&
-      reqSeq < accepted.seq &&
-      accepted.key === reqKey
-    ) {
-      // 只要同完整 key 且是旧 seq，绝不能用旧响应覆盖新响应
-      // 必须再次确认 accepted 快照是否满足【当前】SSE watermark：
-      const isAcceptedFresh = isMessagesUpToDateWithWatermark(
-        accepted.messages,
-        state.latestWatermark,
-        accepted.entryIds
-      );
-      if (isAcceptedFresh) {
-        return new Response(accepted.bodyText, {
-          status: accepted.status,
-          statusText: accepted.statusText,
-          headers: new Headers(accepted.headers),
-        });
-      }
-      // 不满足则严禁 return 已过期 accepted，后续必须 fresh 读！
-    }
-
-    // 3. 检查当前响应是否落后于 SSE watermark、或请求期间有新 revision、或反序且 accepted 已过期
-    const hasNewRevision = state.revision > startRevision;
-    const isInitialUpToDate = (isUnchangedEnvelope && messages.length === 0 && entryIds.length === 0 && !hasNewRevision)
-      ? true
-      : isMessagesUpToDateWithWatermark(messages, state.latestWatermark, entryIds);
-    const isBehindWatermark = Boolean(
-      state.latestWatermark && !isInitialUpToDate
-    );
-    const isOutdatedByRevision = Boolean(
-      hasNewRevision && state.latestWatermark && !isInitialUpToDate
-    );
-    const isBehindAcceptedStale = Boolean(
-      accepted && reqEpoch === accepted.epoch && reqSeq < accepted.seq && accepted.key === reqKey
-    );
-
-    const needsFreshRead = isBehindWatermark || isOutdatedByRevision || isBehindAcceptedStale;
-
-    if (!needsFreshRead) {
-      const prevSeq = state.latestAccepted?.seq || 0;
-      state.latestAccepted = {
-        seq: Math.max(prevSeq, reqSeq),
-        epoch: reqEpoch,
-        key: reqKey,
-        pathname: reqPathname,
-        tail: reqTail,
-        bodyText,
-        messages,
-        entryIds,
-        messagesCount: messages.length,
-        status: response.status,
-        statusText: response.statusText,
-        headers: Array.from(response.headers?.entries ? response.headers.entries() : []),
-      };
-      return response;
-    }
-
-    // 4. 明确落后时，使用 baseFetch/originalWindowFetch no-store 重新读，最多 3 次
-    const activeFetch = baseFetch || originalWindowFetch || (typeof window !== "undefined" ? window.fetch : null);
-    if (!activeFetch) {
-      const err = new Error("[session-history-order-guard] 会话历史记录落后于流式消息版本，且无可用的重读客户端");
-      err.isOrderGuardError = true;
-      err.fallbackResponse = bodyText
-        ? safeCreateOrderGuardResponse(bodyText, response.status, response.statusText, response.headers)
-        : null;
-      throw err;
-    }
-
-    let freshResponse = null;
-    let freshJson = null;
-    let freshBodyText = null;
-    let freshMessages = [];
-    let freshEntryIds = [];
-    let freshSuccess = false;
-    let attempts = 0;
-    const maxAttempts = 3;
-
-    while (attempts < maxAttempts) {
-      checkOrderGuardAborted(init, input);
-      if (!isOrderGuardStateValid(sessionId, state, reqEpoch)) {
-        return freshResponse || response;
-      }
-      attempts++;
-
-      let reqInput = input;
-      if (attempts >= 2 && typeof input === "string" && input.includes("sync=1") && input.includes("baseRevision=")) {
-        reqInput = input.replace(/[?&]baseRevision=[^&#]+/g, "").replace(/\?&/, "?");
-        if (!reqInput.includes("force=1")) reqInput += "&force=1";
-      }
-
-      try {
-        freshResponse = await activeFetch(reqInput, {
-          ...init,
-          cache: "no-store",
-        });
-      } catch (err) {
-        if (isRequestAborted(err, init, input)) throw err;
-        break;
-      }
-
-      checkOrderGuardAborted(init, input);
-      if (!isOrderGuardStateValid(sessionId, state, reqEpoch)) {
-        return freshResponse || response;
-      }
-
-      if (freshResponse && freshResponse.ok) {
-        try {
-          freshBodyText = await freshResponse.clone().text();
-          checkOrderGuardAborted(init, input);
-          if (!isOrderGuardStateValid(sessionId, state, reqEpoch)) {
-            return freshResponse;
-          }
-          freshJson = JSON.parse(freshBodyText);
-          const extractedFresh = extractOrderGuardMessagesAndEntryIds(freshJson, sessionId);
-          freshMessages = extractedFresh.messages;
-          freshEntryIds = extractedFresh.entryIds;
-          const isFreshUpToDate = (extractedFresh.isUnchangedEnvelope && freshMessages.length === 0 && freshEntryIds.length === 0 && state.revision === startRevision)
-            ? true
-            : isMessagesUpToDateWithWatermark(freshMessages, state.latestWatermark, freshEntryIds);
-          if (isFreshUpToDate) {
-            freshSuccess = true;
-            break;
-          }
-        } catch (_) {}
-      }
-    }
-
-    checkOrderGuardAborted(init, input);
-    if (!isOrderGuardStateValid(sessionId, state, reqEpoch)) {
-      return freshResponse || response;
-    }
-
-    if (!freshSuccess || !freshResponse || !freshResponse.ok || !freshBodyText) {
-      const err = new Error("[session-history-order-guard] 会话历史记录落后于流式消息版本，已阻止过期快照覆盖界面");
-      err.isOrderGuardError = true;
-      err.fallbackResponse = (freshResponse && freshResponse.ok && freshBodyText)
-        ? safeCreateOrderGuardResponse(freshBodyText, freshResponse.status, freshResponse.statusText, freshResponse.headers)
-        : (bodyText
-          ? safeCreateOrderGuardResponse(bodyText, response.status, response.statusText, response.headers)
-          : null);
-      throw err;
-    }
-
-    const prevSeq = state.latestAccepted?.seq || 0;
-    state.latestAccepted = {
-      seq: Math.max(prevSeq, reqSeq),
-      epoch: reqEpoch,
-      key: reqKey,
-      pathname: reqPathname,
-      tail: reqTail,
-      bodyText: freshBodyText,
-      messages: freshMessages,
-      entryIds: freshEntryIds,
-      messagesCount: freshMessages.length,
-      status: freshResponse.status,
-      statusText: freshResponse.statusText,
-      headers: Array.from(freshResponse.headers?.entries ? freshResponse.headers.entries() : []),
-    };
-    return freshResponse;
-  }
-
-  // React replaces its history with this fetch result. A stale-while-revalidate
-  // cache cannot be authoritative without a React subscription/commit bridge.
-  // Keep this guard independent of SSE invalidation and the legacy cache toggle.
-  let lastKnownSessionListPayload = {
-    sessionListVersion: 0,
-    runningSessionIds: [],
-    completionNotificationSuppressedSessionIds: [],
-  };
-
-  function isTransientFetchError(err, init, input) {
-    if (!err || isRequestAborted(err, init, input)) return false;
-    if (err instanceof TypeError) return true;
-    const msg = String(err?.message || err || "");
-    return /failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(msg);
-  }
-
-  function normalizeFallbackSessionData(rawData, sessionId) {
-    if (!rawData || typeof rawData !== "object") return null;
-    const base = rawData.protocol === 1 && rawData.data && typeof rawData.data === "object"
-      ? rawData.data
-      : rawData;
-    const rawMessages = Array.isArray(base?.context?.messages)
-      ? base.context.messages
-      : (Array.isArray(base?.messages) ? base.messages : null);
-    if (!Array.isArray(rawMessages)) return null;
-    const rawEntryIds = Array.isArray(base?.context?.entryIds)
-      ? base.context.entryIds
-      : (Array.isArray(base?.entryIds) ? base.entryIds : []);
-    const alignedEntryIds = rawEntryIds.length === rawMessages.length && rawEntryIds.every(id => typeof id === "string" && id.length > 0)
-      ? rawEntryIds
-      : rawMessages.map((m, idx) => {
-          const cand = rawEntryIds[idx] || m?.id || m?.entryId;
-          return typeof cand === "string" && cand.length > 0 ? cand : `fallback-entry-${idx}`;
-        });
-    return {
-      ...base,
-      sessionId: base.sessionId || sessionId,
-      leafId: base.leafId ?? (alignedEntryIds.at(-1) || null),
-      context: {
-        ...(base.context || {}),
-        messages: rawMessages,
-        entryIds: alignedEntryIds,
-        oldestEntryId: base.context?.oldestEntryId ?? (alignedEntryIds[0] || null),
-        hasMore: Boolean(base.context?.hasMore),
-      },
-    };
-  }
-
-  async function buildFallbackSessionHistoryResponse(sessionId, requestUrl) {
-    if (!sessionId) return null;
-    const urlStr = String(requestUrl || "");
-    const isSyncReq = /[?&]sync=1(?:&|$)/.test(urlStr);
-    let reqBaseRev = null;
-    try {
-      reqBaseRev = new URL(urlStr, typeof window !== "undefined" && window.location ? window.location.href : "http://localhost").searchParams.get("baseRevision");
-    } catch (_) {
-      const m = urlStr.match(/[?&]baseRevision=([^&#]+)/);
-      if (m) reqBaseRev = decodeURIComponent(m[1]);
-    }
-
-    const wireBaselines =
-      (typeof globalThis !== "undefined" && globalThis.__piSessionWireBaselines instanceof Map
-        ? globalThis.__piSessionWireBaselines
-        : null) ||
-      (typeof window !== "undefined" && window.__piSessionWireBaselines instanceof Map
-        ? window.__piSessionWireBaselines
-        : null);
-    const baseline = wireBaselines ? wireBaselines.get(sessionId) : null;
-
-    // 1. 检查 SESSION_HISTORY_ORDER_STATES.get(sessionId)?.latestAccepted
-    const accepted = SESSION_HISTORY_ORDER_STATES.get(sessionId)?.latestAccepted;
-    if (accepted && accepted.bodyText) {
-      let canUseAcceptedRaw = true;
-      try {
-        const parsedAcc = JSON.parse(accepted.bodyText);
-        if (parsedAcc && parsedAcc.protocol === 1) {
-          if (parsedAcc.mode === "unchanged" || parsedAcc.mode === "delta") {
-            const targetRev = parsedAcc.mode === "unchanged" ? parsedAcc.revision : parsedAcc.baseRevision;
-            if (!baseline || !baseline.revision || baseline.revision !== targetRev) {
-              canUseAcceptedRaw = false;
-            }
-          }
-        }
-      } catch (_) {}
-      if (canUseAcceptedRaw) {
-        return new Response(accepted.bodyText, {
-          status: accepted.status || 200,
-          statusText: accepted.statusText || "OK",
-          headers: new Headers(accepted.headers || { "Content-Type": "application/json" }),
-        });
-      }
-    }
-
-    // 2. 检查 globalThis.__piSessionWireBaselines?.get?.(sessionId)
-    if (baseline) {
-      if (isSyncReq) {
-        if (reqBaseRev && baseline.revision && reqBaseRev === baseline.revision) {
-          return createCachedResponse(
-            { protocol: 1, mode: "unchanged", revision: baseline.revision },
-            {},
-            "FALLBACK_WIRE_UNCHANGED"
-          );
-        }
-        if (baseline.data) {
-          const normData = normalizeFallbackSessionData(baseline.data, sessionId) || baseline.data;
-          return createCachedResponse(
-            {
-              protocol: 1,
-              mode: "reset",
-              revision: baseline.revision || normData.snapshotRevision || null,
-              data: normData,
-            },
-            {},
-            "FALLBACK_WIRE_RESET"
-          );
-        }
-      } else if (baseline.data) {
-        const normData = normalizeFallbackSessionData(baseline.data, sessionId) || baseline.data;
-        return createCachedResponse(normData, {}, "FALLBACK_WIRE_DATA");
-      }
-    }
-
-    // 3. 检查 globalThis.__piSessionViewCache?.get?.(sessionId)
-    const viewCache =
-      (typeof globalThis !== "undefined" && globalThis.__piSessionViewCache instanceof Map
-        ? globalThis.__piSessionViewCache
-        : null) ||
-      (typeof window !== "undefined" && window.__piSessionViewCache instanceof Map
-        ? window.__piSessionViewCache
-        : null);
-    const viewEntry = viewCache ? viewCache.get(sessionId) : null;
-    if (viewEntry && Array.isArray(viewEntry.messages)) {
-      const sessionData = normalizeFallbackSessionData(
-        {
-          sessionId,
-          snapshotRevision: viewEntry.revision || null,
-          leafId: viewEntry.leafId ?? null,
-          tree: viewEntry.summaryTree,
-          treeFormat: "summary",
-          stats: viewEntry.stats,
-          totalActiveMs: viewEntry.totalActiveMs,
-          context: {
-            messages: viewEntry.messages,
-            entryIds: Array.isArray(viewEntry.entryIds)
-              ? viewEntry.entryIds
-              : (Array.isArray(viewEntry.loadedEntryIds) ? viewEntry.loadedEntryIds : []),
-            oldestEntryId: viewEntry.oldestEntryId ?? null,
-            hasMore: Boolean(viewEntry.hasMore),
-            thinkingLevel: viewEntry.thinkingLevel || "off",
-            model: viewEntry.model ?? null,
-          },
-        },
-        sessionId
-      );
-      if (sessionData) {
-        if (isSyncReq) {
-          return createCachedResponse(
-            {
-              protocol: 1,
-              mode: "reset",
-              revision: viewEntry.revision || null,
-              data: sessionData,
-            },
-            {},
-            "FALLBACK_VIEW_CACHE"
-          );
-        }
-        return createCachedResponse(sessionData, {}, "FALLBACK_VIEW_CACHE");
-      }
-    }
-
-    // 4. 检查 sessionMemoryCache.get(sessionId) 的 findCompatibleSessionDetail（或 readPersistentSessionDetail）
-    const memEntry = typeof sessionMemoryCache !== "undefined" ? sessionMemoryCache.get(sessionId) : null;
-    let cachedData = memEntry ? findCompatibleSessionDetail(memEntry, urlStr)?.data : null;
-    if (!cachedData && memEntry && memEntry.detailRequests instanceof Map) {
-      for (const slot of memEntry.detailRequests.values()) {
-        if (slot?.data && isSnapshotComplete(slot.data)) {
-          cachedData = slot.data;
-          break;
-        }
-      }
-    }
-    if (!cachedData && typeof readPersistentSessionDetail === "function") {
-      try {
-        cachedData = await readPersistentSessionDetail(sessionId, urlStr);
-      } catch (_) {}
-    }
-    if (cachedData) {
-      const normData = normalizeFallbackSessionData(cachedData, sessionId) || cachedData;
-      if (isSyncReq) {
-        return createCachedResponse(
-          {
-            protocol: 1,
-            mode: "reset",
-            revision: normData.snapshotRevision || null,
-            data: normData,
-          },
-          {},
-          "FALLBACK_CACHE"
-        );
-      }
-      return createCachedResponse(normData, {}, "FALLBACK_CACHE");
-    }
-
-    return null;
-  }
-
-  async function fetchAuthoritativeHistory(input, init, url) {
-    const sessionId = extractSessionIdFromUrl(url);
-    const isPrimary = isPrimaryHistoryRequest(url);
-    const activeFetch = baseFetch || originalWindowFetch;
-    const warning = typeof document !== "undefined" ? document.querySelector('[data-pi-enh-history-sync-warning]') : null;
-    if (warning && warning.getAttribute('data-pi-enh-history-sync-warning') !== getActiveSessionId()) clearHistorySyncWarning();
-    const runFetch = async () => isPluginEnabled('session-memory-cache')
-      ? await cachedSessionFetch.call(this, input, init)
-      : await activeFetch(input, { ...init, cache: 'no-store' });
-    try {
-      let response;
-      try {
-        response = await runFetch();
-      } catch (firstErr) {
-        if (isTransientFetchError(firstErr, init, input) && activeFetch) {
-          await new Promise((r) => setTimeout(r, 220));
-          response = await activeFetch(input, { ...init, cache: 'no-store' });
-        } else {
-          throw firstErr;
-        }
-      }
-      if (isPrimary && sessionId === getActiveSessionId()) {
-        if (response.ok) clearHistorySyncWarning();
-        else showHistorySyncWarning(sessionId);
-      }
-      return response;
-    } catch (error) {
-      if (isPrimary && sessionId && isTransientFetchError(error, init, input)) {
-        const fallbackResp = await buildFallbackSessionHistoryResponse(sessionId, url);
-        if (fallbackResp) {
-          if (typeof scheduleTerminalSyncCheck === "function") {
-            scheduleTerminalSyncCheck(sessionId, { reason: "network_fallback", force: true });
-          }
-          return fallbackResp;
-        }
-      }
-      if (isPrimary && !isRequestAborted(error, init, input) && sessionId === getActiveSessionId()) {
-        showHistorySyncWarning(sessionId);
-      }
-      throw error;
-    }
+    const eng = getHistoryOrderEngine();
+    return eng?.wrapSessionHistoryOrderGuard ? eng.wrapSessionHistoryOrderGuard(input, init, url, sessionId, fetchInitial, getHistoryOrderEngineDeps()) : fetchInitial();
   }
   activeCleanups.push(clearHistorySyncWarning);
-
-  // ==========================================
-  // 高性能会话搜索 LRU 缓存与智能加速引擎 (Search Cache & Acceleration Engine)
-  // ==========================================
   const SESSION_SEARCH_CACHE = new Map();
   let sessionSearchCacheGeneration = 0;
   const SEARCH_CACHE_MAX_SIZE = 120;
@@ -9680,29 +5931,12 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
 
   let isSearchWarming = false;
   /* @pi-chunk:secondary-ui:start */
-  async function prewarmSessionSearchIndex() {
-    if (knownSessionsMap.size > 0 || isSearchWarming) return;
-    isSearchWarming = true;
-    try {
-      const realFetch = originalWindowFetch || baseFetch || (typeof fetch === "function" ? fetch : null);
-      if (!realFetch) return;
-      const warmResp = await realFetch("/api/sessions", { cache: "no-store" });
-      if (warmResp?.ok) {
-        const warmData = await warmResp.json();
-        if (Array.isArray(warmData?.sessions)) {
-          for (const s of warmData.sessions) {
-            if (s?.id) {
-              knownSessionsMap.set(s.id, s);
-              const title = computeSessionTitle(s);
-              knownSessionTitles.set(s.id, title);
-            }
-          }
-        }
-      }
-    } catch (e) {
-    } finally {
-      isSearchWarming = false;
-    }
+  function prewarmSessionSearchIndex() {
+    return getSessionCacheEngine()?.prewarmSessionSearchIndex?.({
+      ...getSessionCacheEngineDeps(),
+      getKnownSessionTitles: () => knownSessionTitles,
+      computeSessionTitle,
+    }) || Promise.resolve();
   }
 
   // 页面空闲与用户悬停时毫秒级自动预热
@@ -9717,212 +5951,18 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   // 解决模型标签页点击打开慢、网络往返等待与界面空白抖动问题
   // ==========================================
   const modelsFastMemoryCache = new Map(); // cacheKey -> { data, headers, timestamp }
-  const inFlightModelsFetches = new Map(); // cacheKey -> Promise
-  const MODELS_STORAGE_PREFIX = "pi-enh-models-cache-v1:";
-
   function safeNativeFetch(input, init) {
     const realFetch = originalWindowFetch || baseFetch || (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch : null);
     if (!realFetch) return Promise.reject(new Error("fetch unavailable"));
-    const targetWindow = typeof window !== "undefined" ? window : globalThis;
-    return realFetch.apply(targetWindow, [input, init]);
+    return realFetch.apply(typeof window !== "undefined" ? window : globalThis, [input, init]);
   }
-
-  function normalizeModelsCacheKey(url) {
-    if (!url || typeof url !== "string") return "";
-    try {
-      const u = new URL(url, typeof window !== "undefined" ? window.location.href : "http://localhost");
-      const cwd = u.searchParams.get("cwd");
-      return cwd ? `${u.pathname}?cwd=${encodeURIComponent(cwd)}` : u.pathname;
-    } catch (_) {
-      return url.split("#")[0].split("?")[0];
-    }
-  }
-
-  function isModelsFastCacheUrl(url) {
-    if (!url || typeof url !== "string") return false;
-    return (
-      url.includes("/api/models/enabled") ||
-      url.includes("/api/auth/providers")
-    );
-  }
-
-  function readModelsPersistentSnapshot(cacheKey) {
-    if (typeof localStorage === "undefined") return null;
-    try {
-      const raw = localStorage.getItem(MODELS_STORAGE_PREFIX + cacheKey);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.data && typeof parsed.data === "object") {
-        return parsed;
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  function writeModelsPersistentSnapshot(cacheKey, data) {
-    if (typeof localStorage === "undefined") return;
-    try {
-      localStorage.setItem(MODELS_STORAGE_PREFIX + cacheKey, JSON.stringify({
-        data,
-        timestamp: Date.now()
-      }));
-    } catch (_) {}
-  }
-
-  function findCandidateModelsSnapshot(cacheKey) {
-    let entry = modelsFastMemoryCache.get(cacheKey);
-    if (entry && entry.data) return entry;
-
-    if (cacheKey.startsWith("/api/models/enabled")) {
-      for (const [k, v] of modelsFastMemoryCache.entries()) {
-        if (k.startsWith("/api/models/enabled") && v && v.data && v.data.scope !== "project") {
-          return v;
-        }
-      }
-    }
-
-    const persisted = readModelsPersistentSnapshot(cacheKey);
-    if (persisted && persisted.data) {
-      modelsFastMemoryCache.set(cacheKey, {
-        data: persisted.data,
-        headers: { "Content-Type": "application/json" },
-        timestamp: persisted.timestamp || 0
-      });
-      return modelsFastMemoryCache.get(cacheKey);
-    }
-
-    if (cacheKey.startsWith("/api/models/enabled")) {
-      const genericPersisted = readModelsPersistentSnapshot("/api/models/enabled");
-      if (genericPersisted && genericPersisted.data) {
-        modelsFastMemoryCache.set(cacheKey, {
-          data: genericPersisted.data,
-          headers: { "Content-Type": "application/json" },
-          timestamp: genericPersisted.timestamp || 0
-        });
-        return modelsFastMemoryCache.get(cacheKey);
-      }
-    }
-
-    return null;
-  }
-
-  function invalidateModelsFastCache(urlPattern) {
-    if (!urlPattern) {
-      modelsFastMemoryCache.clear();
-      return;
-    }
-    for (const key of Array.from(modelsFastMemoryCache.keys())) {
-      if (key.includes(urlPattern)) {
-        modelsFastMemoryCache.delete(key);
-        try {
-          localStorage.removeItem(MODELS_STORAGE_PREFIX + key);
-        } catch (_) {}
-      }
-    }
-  }
-
-  async function handleModelsFastCacheGet(input, init, requestUrl) {
-    const cacheKey = normalizeModelsCacheKey(requestUrl);
-    const candidate = findCandidateModelsSnapshot(cacheKey);
-    const now = Date.now();
-
-    // 1. 命中内存或持久化快照：0ms 瞬间直出给 React
-    if (candidate && candidate.data) {
-      if (now - (candidate.timestamp || 0) > 4000 && !inFlightModelsFetches.has(cacheKey)) {
-        const bgPromise = (async () => {
-          try {
-            const resp = await safeNativeFetch(requestUrl, { ...init, cache: "no-store" });
-            if (resp && (resp.ok || resp.status === 200)) {
-              const freshData = await resp.json();
-              if (freshData && typeof freshData === "object") {
-                const updatedEntry = {
-                  data: freshData,
-                  headers: { "Content-Type": "application/json" },
-                  timestamp: Date.now()
-                };
-                modelsFastMemoryCache.set(cacheKey, updatedEntry);
-                if (cacheKey.startsWith("/api/models/enabled")) {
-                  modelsFastMemoryCache.set("/api/models/enabled", updatedEntry);
-                  writeModelsPersistentSnapshot("/api/models/enabled", freshData);
-                }
-                writeModelsPersistentSnapshot(cacheKey, freshData);
-              }
-            }
-          } catch (_) {} finally {
-            inFlightModelsFetches.delete(cacheKey);
-          }
-        })();
-        inFlightModelsFetches.set(cacheKey, bgPromise);
-      }
-
-      return createCachedResponse(candidate.data, candidate.headers || { "Content-Type": "application/json" }, "MODELS_FAST_CACHE_HIT");
-    }
-
-    // 2. 缓存未命中但有正在进行的同向网络请求：合并请求 (Coalesce)
-    if (inFlightModelsFetches.has(cacheKey)) {
-      try {
-        const sharedData = await inFlightModelsFetches.get(cacheKey);
-        if (sharedData) {
-          return createCachedResponse(sharedData, { "Content-Type": "application/json" }, "MODELS_COALESCED_HIT");
-        }
-      } catch (_) {}
-    }
-
-    // 3. 全新网络拉取
-    let resolveInFlight = null;
-    const inFlightPromise = new Promise(r => { resolveInFlight = r; });
-    inFlightModelsFetches.set(cacheKey, inFlightPromise);
-
-    try {
-      const resp = await safeNativeFetch(input, { ...init, cache: "no-store" });
-      if (resp && (resp.ok || resp.status === 200)) {
-        try {
-          const clone = typeof resp.clone === "function" ? resp.clone() : resp;
-          const freshData = await clone.json();
-          if (freshData && typeof freshData === "object") {
-            const entry = {
-              data: freshData,
-              headers: { "Content-Type": "application/json" },
-              timestamp: Date.now()
-            };
-            modelsFastMemoryCache.set(cacheKey, entry);
-            if (cacheKey.startsWith("/api/models/enabled")) {
-              modelsFastMemoryCache.set("/api/models/enabled", entry);
-              writeModelsPersistentSnapshot("/api/models/enabled", freshData);
-            }
-            writeModelsPersistentSnapshot(cacheKey, freshData);
-            if (resolveInFlight) resolveInFlight(freshData);
-            return createCachedResponse(freshData, resp.headers, "MODELS_LIVE");
-          }
-        } catch (_) {}
-      }
-      if (resolveInFlight) resolveInFlight(null);
-      return resp;
-    } catch (err) {
-      if (resolveInFlight) resolveInFlight(null);
-      throw err;
-    } finally {
-      inFlightModelsFetches.delete(cacheKey);
-    }
-  }
-
-  async function preloadModelsFastCache(customCwd) {
-    try {
-      const cwd = customCwd || (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("cwd") : "");
-      const urls = [
-        "/api/models-config",
-        "/api/auth/providers",
-        "/api/models/enabled",
-        cwd ? `/api/models/enabled?cwd=${encodeURIComponent(cwd)}` : null
-      ].filter(Boolean);
-      await Promise.allSettled(urls.map(u => handleModelsFastCacheGet(u, { method: "GET" }, u)));
-    } catch (_) {}
-  }
+  function isModelsFastCacheUrl(url) { return Boolean(getSessionCacheEngine()?.isModelsFastCacheUrl?.(url)); }
+  function invalidateModelsFastCache(urlPattern) { getSessionCacheEngine()?.invalidateModelsFastCache?.(urlPattern); }
+  function preloadModelsFastCache(customCwd) { return getSessionCacheEngine()?.preloadModelsFastCache?.(customCwd, getSessionCacheEngineDeps()) || Promise.resolve(); }
   if (typeof window !== "undefined") {
     window.__PI_ENH_PRELOAD_MODELS_CACHE__ = preloadModelsFastCache;
     window.__PI_ENH_INVALIDATE_MODELS_CACHE__ = invalidateModelsFastCache;
   }
-
   /* @pi-chunk:secondary-ui:start */
   let activeSearchAbortController = null;
 
@@ -10602,247 +6642,15 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   const tokenFeedbackMap = new Map();
   const sessionActiveTokens = new Map();
 
-  function restoreButtonFeedbackDom(btn) {
-    if (!btn || btn.nodeType !== 1) return;
-    try {
-      const orig = buttonOriginalAttrs.get(btn);
-      if (orig) {
-        if (orig.origBusy !== null && orig.origBusy !== undefined && orig.origBusy !== "") {
-          btn.setAttribute("aria-busy", orig.origBusy);
-        } else {
-          btn.removeAttribute("aria-busy");
-        }
-        if (orig.origTitle !== null && orig.origTitle !== undefined && orig.origTitle !== "") {
-          btn.setAttribute("title", orig.origTitle);
-        } else {
-          btn.removeAttribute("title");
-        }
-        buttonOriginalAttrs.delete(btn);
-      } else {
-        const domOrigBusy = btn.getAttribute("data-pi-enh-orig-busy");
-        if (domOrigBusy) btn.setAttribute("aria-busy", domOrigBusy);
-        else btn.removeAttribute("aria-busy");
-
-        const domOrigTitle = btn.getAttribute("data-pi-enh-orig-title");
-        if (domOrigTitle) btn.setAttribute("title", domOrigTitle);
-        else btn.removeAttribute("title");
-      }
-      btn.removeAttribute("data-pi-enh-orig-busy");
-      btn.removeAttribute("data-pi-enh-orig-title");
-      btn.classList.remove("pi-enh-stopping-feedback");
-      buttonFeedbackHolders.delete(btn);
-    } catch (_) {}
-  }
-
-  function ensureStopFastResponseStyle() {
-    if (typeof document === "undefined") return;
-    try {
-      if (!document.getElementById("pi-enh-stop-fast-response-style")) {
-        const style = document.createElement("style");
-        style.id = "pi-enh-stop-fast-response-style";
-        style.textContent = `
-          .pi-enh-stopping-feedback {
-            opacity: 0.72 !important;
-            filter: brightness(0.92);
-            cursor: wait !important;
-            transition: opacity 0.15s ease;
-          }
-        `;
-        (document.head || document.documentElement).appendChild(style);
-      }
-    } catch (_) {}
-  }
-
-  function removeStopFastResponseStyle() {
-    if (typeof document === "undefined") return;
-    try {
-      const style = document.getElementById("pi-enh-stop-fast-response-style");
-      if (style) style.remove();
-    } catch (_) {}
-  }
-
-  if (typeof isPluginEnabled === "function" ? isPluginEnabled("stop-fast-response") : true) {
-    ensureStopFastResponseStyle();
-  }
-
-  function findActiveComposerStopButtons() {
-    if (typeof document === "undefined") return [];
-    // Native semantic hosts are authoritative. Never treat unrelated forms or
-    // settings Cancel buttons as agent controls. Older hosts may fall back only
-    // from a real composer textarea, not a global form/fieldset scan.
-    const composerRoots = Array.from(document.querySelectorAll('[data-pi-native-composer-host]'));
-    if (composerRoots.length === 0) {
-      for (const ta of document.querySelectorAll('textarea.chat-input-textarea')) {
-        const root = ta.closest('.pi-enh-cursor-composer, .chat-input-container, [data-chat-input-wrap], fieldset, form') || ta.parentElement;
-        if (root && !composerRoots.includes(root)) composerRoots.push(root);
-      }
-    }
-
-    if (composerRoots.length === 0) return [];
-
-    const stopButtons = [];
-    const stopRegex = /^(停止\s*Agent|停止代理|停止|中止|取消|Stop\s*Agent|Stop|Cancel\s*Agent|Cancel)$/i;
-
-    for (const root of composerRoots) {
-      const buttons = root.querySelectorAll('button');
-      for (const btn of buttons) {
-        if (!btn || btn.nodeType !== 1 || btn.hasAttribute("data-pi-native-stop-owner")) continue;
-        if (btn.classList?.contains("pi-enh-cursor-stop")) {
-          stopButtons.push(btn);
-          continue;
-        }
-        const title = (btn.getAttribute("title") || "").trim();
-        const ariaLabel = (btn.getAttribute("aria-label") || "").trim();
-        const text = (btn.textContent || "").trim();
-        if (stopRegex.test(title) || stopRegex.test(ariaLabel) || stopRegex.test(text)) {
-          stopButtons.push(btn);
-          continue;
-        }
-        // 如果是 svg rect，必须有明确的 stop/abort/cancel 意图，严禁把任意带有 svg rect 的按钮当停止按钮
-        if (typeof btn.querySelector === "function" && btn.querySelector("svg rect")) {
-          const combined = (title + " " + ariaLabel + " " + text + " " + (btn.className || "")).toLowerCase();
-          if (combined.includes("stop") || combined.includes("abort") || combined.includes("cancel") ||
-              combined.includes("停止") || combined.includes("中止") || combined.includes("取消")) {
-            stopButtons.push(btn);
-          }
-        }
-      }
-    }
-    return Array.from(new Set(stopButtons));
-  }
-
-  function applyStopFeedback(sessionId, token) {
-    if (typeof document === "undefined") return;
-
-    // 跨会话隔离检查：若当前界面激活的不是 targetSessionId，绝不能修改当前界面的 composer 按钮
-    const currentSid = typeof getCurrentSessionId === "function" ? getCurrentSessionId() : null;
-    if (currentSid && sessionId && sessionId !== currentSid) {
-      return;
-    }
-
-    try {
-      if (typeof showToast === "function") {
-        showToast("正在停止...", null, 1500);
-      }
-    } catch (_) {}
-
-    ensureStopFastResponseStyle();
-
-    const buttons = findActiveComposerStopButtons();
-    if (buttons.length === 0) return;
-
-    const requestToken = token || sessionId || {};
-    let tokenEntry = tokenFeedbackMap.get(requestToken);
-    if (!tokenEntry) {
-      tokenEntry = { sessionId, buttons: new Set() };
-      tokenFeedbackMap.set(requestToken, tokenEntry);
-    }
-
-    if (sessionId) {
-      let sessTokens = sessionActiveTokens.get(sessionId);
-      if (!sessTokens) {
-        sessTokens = new Set();
-        sessionActiveTokens.set(sessionId, sessTokens);
-      }
-      sessTokens.add(requestToken);
-    }
-
-    for (const btn of buttons) {
-      try {
-        let holders = buttonFeedbackHolders.get(btn);
-        if (!holders) {
-          holders = new Set();
-          buttonFeedbackHolders.set(btn, holders);
-        }
-
-        if (!buttonOriginalAttrs.has(btn)) {
-          buttonOriginalAttrs.set(btn, {
-            origBusy: btn.getAttribute("aria-busy"),
-            origTitle: btn.getAttribute("title"),
-          });
-          btn.setAttribute("data-pi-enh-orig-busy", btn.getAttribute("aria-busy") || "");
-          btn.setAttribute("data-pi-enh-orig-title", btn.getAttribute("title") || "");
-        }
-
-        holders.add(requestToken);
-        tokenEntry.buttons.add(btn);
-
-        btn.setAttribute("aria-busy", "true");
-        btn.setAttribute("title", "正在停止...");
-        btn.classList.add("pi-enh-stopping-feedback");
-      } catch (_) {}
-    }
-  }
-
-  function clearStopFeedback(sessionId, token) {
-    if (typeof document === "undefined") return;
-
-    // 1. 如果传入了特定 token（own entry / requestToken），仅清理该 token 关联的反馈
-    if (token && tokenFeedbackMap.has(token)) {
-      const entry = tokenFeedbackMap.get(token);
-      tokenFeedbackMap.delete(token);
-
-      if (entry.sessionId) {
-        const sessTokens = sessionActiveTokens.get(entry.sessionId);
-        if (sessTokens) {
-          sessTokens.delete(token);
-          if (sessTokens.size === 0) sessionActiveTokens.delete(entry.sessionId);
-        }
-      }
-
-      for (const btn of entry.buttons) {
-        try {
-          const holders = buttonFeedbackHolders.get(btn);
-          if (holders) holders.delete(token);
-          if (!holders || holders.size === 0) {
-            restoreButtonFeedbackDom(btn);
-          }
-        } catch (_) {}
-      }
-      return;
-    }
-
-    // A late completion after disable/unload must not clear a newer request's feedback.
-    if (token) return;
-
-    // 2. 如果只传入了 sessionId，清理该 session 下所有 token
-    if (sessionId) {
-      const sessTokens = sessionActiveTokens.get(sessionId);
-      if (sessTokens) {
-        for (const tok of Array.from(sessTokens)) {
-          clearStopFeedback(sessionId, tok);
-        }
-      }
-      return;
-    }
-
-    // 3. 全局清理（如插件被禁用、设置变更或热卸载）
-    for (const [tok, entry] of Array.from(tokenFeedbackMap.entries())) {
-      tokenFeedbackMap.delete(tok);
-      for (const btn of entry.buttons) {
-        try {
-          const holders = buttonFeedbackHolders.get(btn);
-          if (holders) holders.delete(tok);
-          if (!holders || holders.size === 0) {
-            restoreButtonFeedbackDom(btn);
-          }
-        } catch (_) {}
-      }
-    }
-    sessionActiveTokens.clear();
-
-    const buttons = document.querySelectorAll(".pi-enh-stopping-feedback, [data-pi-enh-orig-busy]");
-    for (const btn of buttons) {
-      restoreButtonFeedbackDom(btn);
-    }
-  }
-
+  function ensureStopFastResponseStyle() { getSessionCacheEngine()?.ensureStopFastResponseStyle?.(); }
+  function removeStopFastResponseStyle() { getSessionCacheEngine()?.removeStopFastResponseStyle?.(); }
+  function clearStopFeedback(sessionId, token) { getSessionCacheEngine()?.clearStopFeedback?.(sessionId, token); }
+  if (typeof isPluginEnabled === "function" ? isPluginEnabled("stop-fast-response") : true) ensureStopFastResponseStyle();
   if (typeof window !== "undefined") {
     window.__PI_ENH_CLEAR_STOP_FEEDBACK__ = clearStopFeedback;
     window.__PI_ENH_ENSURE_STOP_STYLE__ = ensureStopFastResponseStyle;
     window.__PI_ENH_REMOVE_STOP_STYLE__ = removeStopFastResponseStyle;
   }
-
   if (typeof activeCleanups !== "undefined" && Array.isArray(activeCleanups)) {
     activeCleanups.push(() => {
       for (const entries of pendingStopRuntimePreparations.values()) for (const entry of entries) entry.cancelled = true;
@@ -10856,187 +6664,14 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
       }
     });
   }
-
-  function isSameOriginExactAgentPost(input, init) {
-    const method = String(init?.method || input?.method || "GET").toUpperCase();
-    if (method !== "POST") return null;
-
-    let urlStr = "";
-    if (typeof input === "string") {
-      urlStr = input;
-    } else if (typeof URL !== "undefined" && input instanceof URL) {
-      urlStr = input.href;
-    } else if (typeof Request !== "undefined" && input instanceof Request) {
-      urlStr = input.url;
-    } else if (input && typeof input.url === "string") {
-      urlStr = input.url;
-    }
-    if (!urlStr) return null;
-
-    try {
-      const loc = typeof window !== "undefined" && window.location ? window.location : null;
-      const base = loc ? loc.href : "http://localhost";
-      const parsed = new URL(urlStr, base);
-      if (loc && parsed.origin !== loc.origin) return null;
-
-      const match = parsed.pathname.match(/^\/api\/agent\/([^/?#]+)$/);
-      if (!match) return null;
-      const rawId = match[1];
-      const sessionId = decodeURIComponent(rawId);
-      const RESERVED = ["search", "export", "running", "new", "bash-output", "lease"];
-      if (RESERVED.includes(sessionId)) return null;
-      return { sessionId, urlStr };
-    } catch (_) {
-      return null;
-    }
+  function isSameOriginExactAgentPost(input, init) { return getSessionCacheEngine()?.isSameOriginExactAgentPost?.(input, init) ?? null; }
+  function peekAgentAbortTypeSync(input, init) { return getSessionCacheEngine()?.peekAgentAbortTypeSync?.(input, init) ?? null; }
+  function resolveAgentAbortType(input, init) { return getSessionCacheEngine()?.resolveAgentAbortType?.(input, init) || Promise.resolve(null); }
+  function dispatchDirectStopFetch(targetInfo, abortType, input, init) {
+    const engine = getSessionCacheEngine();
+    if (engine?.dispatchDirectStopFetch) return engine.dispatchDirectStopFetch(this, targetInfo, abortType, input, init, getSessionCacheEngineDeps());
+    return safeNativeFetch(input, init);
   }
-
-  function peekAgentAbortTypeSync(input, init) {
-    let body = init && init.body !== undefined ? init.body : undefined;
-    if (body === undefined && input && typeof input === "object" && !(typeof Request !== "undefined" && input instanceof Request)) {
-      body = input.body;
-    }
-    if (typeof body === "string") {
-      if (body.includes('"abort') || body.includes('"abort_bash"') || body.includes('"abort_compaction"') || body.includes('"abort_retry"')) {
-        try {
-          const parsed = JSON.parse(body);
-          if (parsed && typeof parsed.type === "string" && AGENT_ABORT_COMMAND_TYPES.has(parsed.type)) {
-            return parsed.type;
-          }
-        } catch (_) {}
-      }
-    }
-    return null;
-  }
-
-  async function resolveAgentAbortType(input, init) {
-    const syncType = peekAgentAbortTypeSync(input, init);
-    if (syncType) return syncType;
-
-    let rawBody = init && init.body !== undefined ? init.body : undefined;
-    if (rawBody === undefined && input && typeof input === "object") {
-      if (typeof input.clone === "function" && !input.bodyUsed) {
-        try {
-          const cloned = input.clone();
-          rawBody = await cloned.text();
-        } catch (_) {
-          return null;
-        }
-      } else if (typeof input.body === "string") {
-        rawBody = input.body;
-      }
-    }
-
-    if (rawBody && typeof rawBody !== "string" && typeof rawBody.text === "function") {
-      try {
-        rawBody = await rawBody.text();
-      } catch (_) {
-        return null;
-      }
-    } else if (rawBody && typeof rawBody === "object" && (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody))) {
-      try {
-        rawBody = new TextDecoder().decode(rawBody);
-      } catch (_) {
-        return null;
-      }
-    }
-
-    if (typeof rawBody === "string") {
-      try {
-        const parsed = JSON.parse(rawBody);
-        if (parsed && typeof parsed.type === "string" && AGENT_ABORT_COMMAND_TYPES.has(parsed.type)) {
-          return parsed.type;
-        }
-      } catch (_) {}
-    }
-    return null;
-  }
-
-  async function dispatchDirectStopFetch(targetInfo, abortType, input, init) {
-    const { sessionId } = targetInfo;
-    const dedupeKey = `${sessionId}:${abortType}`;
-
-    const callerSignal = init?.signal || (typeof Request !== "undefined" && input instanceof Request ? input.signal : null);
-    if (callerSignal?.aborted) {
-      throw callerSignal.reason || new DOMException("The user aborted a request.", "AbortError");
-    }
-
-    if (abortType === "abort") {
-      for (const entry of pendingStopRuntimePreparations.get(sessionId) || []) entry.cancelled = true;
-    }
-    const myEntry = { promise: null, sessionId, abortType };
-    applyStopFeedback(sessionId, myEntry);
-
-    const existing = pendingStopRequests.get(dedupeKey);
-    if (existing) {
-      if (callerSignal) {
-        return new Promise((resolve, reject) => {
-          let settled = false;
-          const onAbort = () => {
-            if (settled) return;
-            settled = true;
-            clearStopFeedback(sessionId, myEntry);
-            callerSignal.removeEventListener("abort", onAbort);
-            reject(callerSignal.reason || new DOMException("The user aborted a request.", "AbortError"));
-          };
-          callerSignal.addEventListener("abort", onAbort, { once: true });
-          existing.promise.then(
-            (res) => {
-              if (settled) return;
-              settled = true;
-              clearStopFeedback(sessionId, myEntry);
-              callerSignal.removeEventListener("abort", onAbort);
-              try { resolve(res.clone()); } catch (_) { resolve(res); }
-            },
-            (err) => {
-              if (settled) return;
-              settled = true;
-              clearStopFeedback(sessionId, myEntry);
-              callerSignal.removeEventListener("abort", onAbort);
-              reject(err);
-            }
-          );
-        });
-      }
-      try {
-        const res = await existing.promise;
-        try { return res.clone(); } catch (_) { return res; }
-      } finally {
-        clearStopFeedback(sessionId, myEntry);
-      }
-    }
-
-    // 安全调度执行，确保无论同步抛错还是异步 reject，own entry 都会被安全清理，不留死 entry，且生命周期以真实 pending 为准，杜绝 15s 假超时
-    const executeFetch = async () => {
-      try {
-        const activeFetch = baseFetch || originalWindowFetch || (typeof window !== "undefined" ? window.fetch : fetch);
-        if (!activeFetch) throw new Error("No active fetch available");
-        const response = await Promise.resolve().then(() => activeFetch.call(this, input, init));
-        return response;
-      } finally {
-        if (pendingStopRequests.get(dedupeKey) === myEntry) {
-          pendingStopRequests.delete(dedupeKey);
-        }
-        clearStopFeedback(sessionId, myEntry);
-      }
-    };
-
-    const fetchPromise = executeFetch();
-    myEntry.promise = fetchPromise;
-    pendingStopRequests.set(dedupeKey, myEntry);
-
-    try {
-      const response = await fetchPromise;
-      try { return response.clone(); } catch (_) { return response; }
-    } catch (err) {
-      if (pendingStopRequests.get(dedupeKey) === myEntry) {
-        pendingStopRequests.delete(dedupeKey);
-      }
-      clearStopFeedback(sessionId, myEntry);
-      throw err;
-    }
-  }
-
   async function interceptedFetch(input, init) {
     if (isPluginEnabled("stop-fast-response")) {
       const agentTarget = isSameOriginExactAgentPost(input, init);
@@ -11072,300 +6707,14 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   }
 
   async function interceptedFetchCore(input, init) {
-    const sessionId = getCurrentSessionId();
-    const requestUrl = typeof input === 'string' ? input : input?.url || '';
-    const requestMethod = String(init?.method || input?.method || 'GET').toUpperCase();
-    // Clone Request before fetch consumes its body. Never consume the caller's stream.
-    let queueRequestBody = null;
-    let parsedQueueRequestBody = null;
-    if (requestMethod === "POST" && /\/api\/agent\/[^/?#]+(?:[?#]|$)/.test(requestUrl)) {
-      try {
-        queueRequestBody = typeof init?.body === "string" ? Promise.resolve(init.body)
-          : typeof Request !== "undefined" && input instanceof Request ? input.clone().text().catch(() => null) : null;
-      } catch (_) {}
+    const engine = getSessionCacheEngine();
+    if (!engine?.interceptedFetchPre || !engine?.interceptedFetchPost) {
+      return safeNativeFetch(input, init);
     }
-
-    // A new-chat mode is staged locally; establish and verify it BEFORE the first prompt.
-    if (queueRequestBody && pendingNewComposerMode?.sessionId && isPluginEnabled("composer-modes")) {
-      const owner = extractSessionIdFromUrl(requestUrl);
-      const payload = await queueRequestBody.then(text => { try { return JSON.parse(text); } catch { return null; } });
-      if (owner === pendingNewComposerMode.sessionId && payload?.type === "prompt" &&
-          !String(payload.message || "").startsWith("/composer-mode")) {
-        const staged = pendingNewComposerMode;
-        if (!await requestSwitchComposerMode(staged.mode, owner)) {
-          return new Response(JSON.stringify({success:false,accepted:false,code:"prompt_rejected",error:"计划/目标模式尚未确认生效，消息未发送，请重试。"}), {status:409,headers:{"Content-Type":"application/json"}});
-        }
-        if (pendingNewComposerMode === staged) pendingNewComposerMode = null;
-      }
-    }
-
-    // 封堵原生旧 clear_queue 绕过：当 composer-queue-panel 开启时，阻止向同源 /api/agent/:id POST clear_queue
-    // 说明：关闭 composer-queue-panel 插件时，保持原生行为，不进行拦截与安全阻止。
-    if (isPluginEnabled("composer-queue-panel") && requestMethod === "POST" && queueRequestBody) {
-      const isSameOriginAgentEndpoint = /^\/api\/agent\/[^/?#]+(?:[?#]|$)/.test(requestUrl) || (() => {
-        try {
-          const parsed = new URL(requestUrl, window.location.href);
-          return parsed.origin === window.location.origin && /^\/api\/agent\/[^/?#]+(?:[?#]|$)/.test(parsed.pathname);
-        } catch (_) {
-          return false;
-        }
-      })();
-      if (isSameOriginAgentEndpoint) {
-        let isClearQueue = false;
-        try {
-          const bodyStr = await queueRequestBody;
-          if (typeof bodyStr === "string") {
-            try {
-              parsedQueueRequestBody = JSON.parse(bodyStr);
-              if (parsedQueueRequestBody?.type === "clear_queue") isClearQueue = true;
-            } catch (_) {}
-          }
-        } catch (_) {}
-
-        if (isClearQueue) {
-          try {
-            showQueueSecurityWarningToast("已阻止可能丢失图片的旧版召回，队列未改动；请使用安全队列编辑");
-          } catch (toastErr) {
-            // 提示渲染抛错绝不放行危险的旧版 clear_queue 请求
-          }
-          return new Response(JSON.stringify({
-            success: false,
-            error: "已阻止可能丢失图片的旧版召回，队列未改动；请使用安全队列编辑",
-            code: "LEGACY_CLEAR_QUEUE_BLOCKED",
-          }), {
-            status: 400,
-            statusText: "Bad Request",
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-      }
-    }
-
-    // models-config is authoritative state, not a model-list snapshot. Keep
-    // reads live and let the server own preservation and conflict handling.
-    if (/\/api\/models-config(?:[/?#]|$)/.test(requestUrl)) {
-      return safeNativeFetch(input, requestMethod === "GET" ? { ...init, cache: "no-store" } : init);
-    }
-
-    // 模型与配置 API 专用快速通道：直接以安全原生上下文透传，绝不穿透 session 会话队列与历史守卫
-    if (isModelsFastCacheUrl(requestUrl)) {
-      if (requestMethod === "GET") {
-        return await handleModelsFastCacheGet(input, init, requestUrl);
-      }
-      // 对于 PUT / POST 等写操作：直接安全原生执行并同步更新缓存与本地快照
-      invalidateModelsFastCache();
-      const resp = await safeNativeFetch(input, init);
-      if (resp && resp.ok) {
-        try {
-          const clone = typeof resp.clone === "function" ? resp.clone() : resp;
-          const freshData = await clone.json();
-          if (freshData && typeof freshData === "object") {
-            const cacheKey = normalizeModelsCacheKey(requestUrl);
-            const entry = {
-              data: freshData,
-              headers: { "Content-Type": "application/json" },
-              timestamp: Date.now()
-            };
-            modelsFastMemoryCache.set(cacheKey, entry);
-            if (cacheKey.startsWith("/api/models/enabled")) {
-              modelsFastMemoryCache.set("/api/models/enabled", entry);
-              writeModelsPersistentSnapshot("/api/models/enabled", freshData);
-            }
-            writeModelsPersistentSnapshot(cacheKey, freshData);
-          }
-        } catch (_) {}
-      }
-      return resp;
-    }
-
-    // 优先拦截并增强会话搜索：自动召回标题、首条消息与会话ID
-    if (requestMethod === "GET" && /\/api\/sessions\/search(?:[?#]|$)/.test(requestUrl)) {
-      return await handleEnhancedSessionSearch(input, init, requestUrl);
-    }
-
-    const callerSignal = init?.signal || input?.signal;
-    const reloadSignal = sessionHistoryReloadSignals.get(extractSessionIdFromUrl(requestUrl));
-    if (requestMethod === 'GET' && reloadSignal && callerSignal && /\/api\/sessions\/[^/?#]+(?:\/(?:context|state))?(?:[?#]|$)/.test(requestUrl)) {
-      init = { ...init, cache: 'no-store', signal: AbortSignal.any([callerSignal, reloadSignal]) };
-    } else if (requestMethod === 'GET' && reloadSignal && /\/api\/sessions\/[^/?#]+\/state(?:[?#]|$)/.test(requestUrl)) {
-      init = { ...init, cache: 'no-store', signal: reloadSignal };
-    }
-    const isSessionsListGet =
-      requestMethod === "GET" &&
-      /\/api\/sessions(?:\?.*)?$/.test(requestUrl) &&
-      !requestUrl.includes("/search") &&
-      !requestUrl.includes("/context") &&
-      !extractSessionIdFromUrl(requestUrl);
-    const isHistoryGet = requestMethod === 'GET' &&
-      /\/api\/sessions\/[^/?#]+(?:\/context)?(?:[?#]|$)/.test(requestUrl);
-    const targetSessionId = isHistoryGet ? extractSessionIdFromUrl(requestUrl) : null;
-    const authoritative = isPluginEnabled('session-history-integrity') && isHistoryGet && targetSessionId;
-
-    const fetchInitial = () => authoritative
-      ? fetchAuthoritativeHistory(input, init, requestUrl)
-      : cachedSessionFetch.call(this, input, init);
-
-    let response;
-    try {
-      if (isPluginEnabled('session-history-order-guard') && shouldProtectSessionHistoryOrder(requestUrl, targetSessionId)) {
-        response = await wrapSessionHistoryOrderGuard(input, init, requestUrl, targetSessionId, fetchInitial);
-      } else {
-        response = await fetchInitial();
-      }
-    } catch (historyErr) {
-      if (isSessionsListGet && isTransientFetchError(historyErr, init, input)) {
-        const activeFetch = baseFetch || originalWindowFetch;
-        if (activeFetch) {
-          try {
-            await new Promise((r) => setTimeout(r, 200));
-            response = await activeFetch(input, { ...init, cache: "no-store" });
-          } catch (_) {}
-        }
-        if (!response && knownSessionsMap.size > 0) {
-          const fallbackSessions = Array.from(knownSessionsMap.values()).filter(
-            (s) => s?.id && !isSessionDeleted(s.id)
-          );
-          return createCachedResponse(
-            {
-              sessions: fallbackSessions,
-              sessionListVersion: lastKnownSessionListPayload.sessionListVersion || 0,
-              runningSessionIds: Array.isArray(lastKnownSessionListPayload.runningSessionIds)
-                ? lastKnownSessionListPayload.runningSessionIds
-                : [],
-              completionNotificationSuppressedSessionIds: Array.isArray(
-                lastKnownSessionListPayload.completionNotificationSuppressedSessionIds
-              )
-                ? lastKnownSessionListPayload.completionNotificationSuppressedSessionIds
-                : [],
-            },
-            {},
-            "FALLBACK_SESSIONS_LIST"
-          );
-        }
-      }
-
-      if (isHistoryGet && targetSessionId) {
-        const isOrderGuardErr = Boolean(
-          historyErr?.isOrderGuardError ||
-          String(historyErr?.message || "").includes("[session-history-order-guard]")
-        );
-        const isReloadAbortOnly = Boolean(
-          reloadSignal?.aborted && !callerSignal?.aborted && isRequestAborted(historyErr, init, input)
-        );
-        if (isOrderGuardErr || isTransientFetchError(historyErr, init, input) || isReloadAbortOnly) {
-          let fallbackResp = null;
-          try {
-            fallbackResp = await buildFallbackSessionHistoryResponse(targetSessionId, requestUrl);
-          } catch (_) {}
-          fallbackResp = fallbackResp || historyErr?.fallbackResponse || null;
-          if (fallbackResp) {
-            if (typeof scheduleTerminalSyncCheck === "function") {
-              try {
-                scheduleTerminalSyncCheck(targetSessionId, {
-                  reason: isOrderGuardErr ? "order_guard_fallback" : "network_fallback",
-                  force: true,
-                });
-              } catch (_) {}
-            }
-            response = fallbackResp;
-          } else if (isOrderGuardErr) {
-            // 终极防红字熔断：无论如何绝不允许向原生 React 抛出 order-guard 异常，
-            // 否则 React tG 的 catch(e) 会调用 setLoadError(String(e)) 卸载整个聊天窗口并渲染全屏红字！
-            const isSyncReq = /[?&]sync=1(?:&|$)/.test(String(requestUrl || ""));
-            const emptyPayload = isSyncReq
-              ? {
-                  protocol: 1,
-                  mode: "reset",
-                  revision: null,
-                  data: {
-                    sessionId: targetSessionId,
-                    snapshotRevision: null,
-                    context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false },
-                  },
-                }
-              : {
-                  sessionId: targetSessionId,
-                  snapshotRevision: null,
-                  context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false },
-                };
-            response = createCachedResponse(emptyPayload, {}, "FALLBACK_ORDER_GUARD_CIRCUIT_BREAKER");
-          }
-        }
-      }
-
-      if (!response) {
-        throw historyErr;
-      }
-    }
-
-    if (
-      response?.ok &&
-      isHistoryGet &&
-      targetSessionId &&
-      !requestUrl.includes("/context") &&
-      /[?&]sync=1(?:&|$)/.test(requestUrl) &&
-      isPluginEnabled("session-memory-cache")
-    ) {
-      try {
-        const cloned = typeof response.clone === "function" ? response.clone() : null;
-        if (cloned) {
-          cloned.json().then((rawPayload) => {
-            try {
-              let fullData = null;
-              if (rawPayload && rawPayload.protocol === 1) {
-                if (rawPayload.mode === "reset" && rawPayload.data?.context?.messages) {
-                  fullData = {
-                    ...rawPayload.data,
-                    snapshotRevision: rawPayload.revision || rawPayload.data.snapshotRevision || null,
-                  };
-                } else {
-                  const wireBase =
-                    (typeof globalThis !== "undefined" && globalThis.__piSessionWireBaselines instanceof Map
-                      ? globalThis.__piSessionWireBaselines.get(targetSessionId)
-                      : null) ||
-                    (typeof window !== "undefined" && window.__piSessionWireBaselines instanceof Map
-                      ? window.__piSessionWireBaselines.get(targetSessionId)
-                      : null);
-                  if (wireBase?.data?.context?.messages) {
-                    fullData = wireBase.data;
-                  } else if (rawPayload.mode === "delta" && rawPayload.data?.context?.entryIds) {
-                    const extracted = extractOrderGuardMessagesAndEntryIds(rawPayload, targetSessionId);
-                    if (extracted.messages.length === rawPayload.data.context.entryIds.length) {
-                      fullData = {
-                        ...rawPayload.data,
-                        snapshotRevision: rawPayload.revision || null,
-                        context: {
-                          ...rawPayload.data.context,
-                          messages: extracted.messages,
-                          entryIds: extracted.entryIds,
-                        },
-                      };
-                    }
-                  }
-                }
-              } else if (rawPayload?.context?.messages) {
-                fullData = rawPayload;
-              }
-              if (fullData && isSnapshotComplete(fullData)) {
-                const memEntry = getOrCreateSessionEntry(targetSessionId);
-                const now = Date.now();
-                const stamped = withSessionCacheTimestamp(fullData, now);
-                const canonicalUrl = `/api/sessions/${encodeURIComponent(targetSessionId)}?deferThinking=1&deferMedia=1&tail=1000`;
-                commitSessionDetailSnapshot(targetSessionId, memEntry, canonicalUrl, stamped, now);
-                recordSessionModelMetadataFromPayload(targetSessionId, stamped);
-              }
-            } catch (_) {}
-          }).catch(() => {});
-        }
-      } catch (_) {}
-    }
-
-    if (response?.ok && requestMethod === "POST" && /\/api\/agent\/new(?:[?#]|$)/.test(requestUrl) && pendingNewComposerMode) {
-      const created = await response.clone().json().catch(() => null);
-      if (created?.sessionId && pendingNewComposerMode.project === getCurrentProjectStatusKey()) {
-        pendingNewComposerMode.sessionId = created.sessionId;
-      }
-    }
+    const pre = await engine.interceptedFetchPre(this, input, init, getSessionCacheEngineDeps(), getHistoryOrderEngineDeps());
+    if (pre.earlyResponse) return pre.earlyResponse;
+    let response = pre.response;
+    const { requestUrl, requestMethod } = pre;
     // Keep native GET/poll state authoritative, including changes from another browser.
     if (!window.__PI_NATIVE_COMPOSER_MODE_STORE__ && response?.ok && requestMethod === "GET" && /\/api\/agent\/[^/?#]+(?:[?#]|$)/.test(requestUrl)) {
       const state = await response.clone().json().catch(() => null);
@@ -11374,197 +6723,12 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
         composerModesStateMap.set(extractSessionIdFromUrl(requestUrl), parsedMode);
       }
     }
-
     // 捕获会话列表以维护全量会话索引、剔除已删除会话并提供新鲜度感知
-    if (response?.ok && requestMethod === "GET" && /\/api\/sessions(?:\?.*)?$/.test(requestUrl) && !requestUrl.includes("/search") && !requestUrl.includes("/context")) {
-      try {
-        const rawJson = await response.clone().json();
-        if (typeof rawJson?.sessionListVersion === "number") {
-          lastKnownSessionListPayload.sessionListVersion = rawJson.sessionListVersion;
-        }
-        if (Array.isArray(rawJson?.runningSessionIds)) {
-          lastKnownSessionListPayload.runningSessionIds = rawJson.runningSessionIds;
-        }
-        if (Array.isArray(rawJson?.completionNotificationSuppressedSessionIds)) {
-          lastKnownSessionListPayload.completionNotificationSuppressedSessionIds =
-            rawJson.completionNotificationSuppressedSessionIds;
-        }
-        if (Array.isArray(rawJson?.sessions)) {
-          let hasDeleted = false;
-          const cleanSessions = [];
-          for (const s of rawJson.sessions) {
-            if (s?.id && isSessionDeleted(s.id)) {
-              hasDeleted = true;
-              continue;
-            }
-            if (s?.id) {
-              cleanSessions.push(s);
-              const prev = knownSessionsMap.get(s.id);
-              knownSessionsMap.set(s.id, s);
-              const title = computeSessionTitle(s);
-              knownSessionTitles.set(s.id, title);
-              // 新鲜度感知：若服务端 modified 或 messageCount 发生变化，标记增量待同步（保留本地快照作为秒开与 sync=1 锚点基线）
-              if (prev && ((s.modified && prev.modified !== s.modified) || (typeof s.messageCount === "number" && prev.messageCount !== s.messageCount))) {
-                markSessionNeedsIncrementalSync(s.id);
-                const activeSid = getActiveSessionId() || getCurrentSessionId();
-                if (activeSid === s.id && !(typeof isChatSessionRunning === "function" && isChatSessionRunning(s.id))) {
-                  scheduleTerminalSyncCheck(s.id, { reason: "catalog_modified", force: true });
-                }
-              }
-            }
-          }
-          if (hasDeleted) {
-            const patchedData = { ...rawJson, sessions: cleanSessions };
-            response = createCachedResponse(patchedData, response.headers, "FILTERED_DELETED");
-          }
-        }
-      } catch (e) {}
-    }
-    const url = typeof input === "string" ? input : input?.url || "";
-    const method = String(init?.method || input?.method || "GET").toUpperCase();
-    if (method === "POST" && /\/api\/agent\/[^/?#]+(?:[?#]|$)/.test(url)) {
-      const agentMatch = url.match(/\/api\/agent\/([^/?#]+)(?:[?#]|$)/);
-      const targetSessionId = agentMatch ? decodeURIComponent(agentMatch[1]) : null;
-      const excludedIds = ["search", "export", "running", "new", "bash-output", "lease"];
-      if (targetSessionId && !excludedIds.includes(targetSessionId)) {
-        try {
-          const rawBody = typeof init?.body === "string" ? init.body : (typeof input?.body === "string" ? input.body : null);
-          if (rawBody) {
-            const bodyObj = JSON.parse(rawBody);
-            if (bodyObj && typeof bodyObj === "object") {
-              const msgType = String(bodyObj.type || "");
-              const isRealPrompt = msgType === "prompt" || msgType === "steer" || msgType === "follow_up" ||
-                (typeof bodyObj.message === "string" && bodyObj.message.trim().length > 0 &&
-                 !["abort", "stop", "clear_queue", "set_model", "set_thinking", "acknowledge_recalled_prompts", "extension_ui_response"].includes(msgType));
-              if (isRealPrompt) {
-                handleSessionWakeupIfArchived(targetSessionId);
-              }
-            }
-          }
-        } catch (_) {
-          // JSON 解析失败绝不误唤醒
-        }
-      }
-    }
-    // A successful server acknowledgement, not a click or dialog unmount.
-    // Custom UI keystrokes remain pending until their server-side closed event.
-    if (response?.ok && method === "POST" && /\/api\/agent\/[^/?#]+(?:[?#]|$)/.test(url) && isPluginEnabled("project-status-indicator")) {
-      try {
-        const command = typeof init?.body === "string" ? JSON.parse(init.body) : null;
-        if (command?.type === "extension_ui_response") {
-          const result = await response.clone().json();
-          if (result.success === true && !result.error) requestProjectStatusRefresh(true);
-        }
-      } catch { /* Preserve the original response and native error handling. */ }
-    }
-    // 捕获队列消息发送请求中的图片附件（基于实际成功网络响应，不依赖 DOM 事件或 blob 抓取）
-    if (response?.ok && method === "POST" && /\/api\/agent\/[^/?#]+(?:[?#]|$)/.test(url)) {
-      try {
-        const ownerSessionId = extractSessionIdFromUrl(url);
-        const reqBodyStr = await queueRequestBody;
-        let reqBody = parsedQueueRequestBody;
-        try {
-          if (!reqBody && reqBodyStr) reqBody = JSON.parse(reqBodyStr);
-        } catch (_) {}
-        if (ownerSessionId && reqBody) {
-          const type = String(reqBody.type || "");
-          if (type === "navigate_tree" || type === "fork") {
-            handleSessionHistoryOrderAction(ownerSessionId, type);
-          }
-          const behavior = String(reqBody.streamingBehavior || "");
-          const isSteer = type === "steer" || (type === "prompt" && /steer/i.test(behavior));
-          const isFollowUp = type === "follow_up" || type === "followup" || (type === "prompt" && /follow-?up/i.test(behavior));
-          if (isSteer || isFollowUp) {
-            const cloneResult = await response.clone().json();
-            if (cloneResult && cloneResult.success === true && !cloneResult.error) {
-              const kind = isSteer ? "steer" : "follow-up";
-              const rawMsg = typeof reqBody.message === "string" ? reqBody.message : (reqBody.message?.content || "");
-              const rawImgs = Array.isArray(reqBody.images) ? reqBody.images : [];
-              if (typeof recordCapturedSubmissionAttachment === "function") {
-                recordCapturedSubmissionAttachment(ownerSessionId, kind, rawMsg, rawImgs);
-              }
-            }
-          }
-        }
-      } catch (_) { /* Preserve original response */ }
-    }
-    response = await applyHistoryCompatibility(response, input, init, method, url, sessionId);
-    return response;
+    return engine.interceptedFetchPost(response, pre, getSessionCacheEngineDeps());
   }
-
-  async function applyHistoryCompatibility(response, input, init, method, url, sessionId) {
-    let nativeHistoryOwner = false;
-    try { nativeHistoryOwner = new Headers(init?.headers || input?.headers).get("X-Pi-Native-History") === "1"; } catch (_) {}
-    if (!nativeHistoryOwner && response?.ok && method === "GET" && sessionId === getCurrentSessionId() &&
-        extractSessionIdFromUrl(url) === sessionId && /\/context\?/.test(url) &&
-        /[?&]before=/.test(url) && !/[?&]metricsOnly=/.test(url)) {
-      response = await deduplicateHistoryPage(url, response);
-      // Capture after the network wait, before React consumes/prepends the page.
-      armHistoryScrollRestore();
-    }
-    return response;
+  function isAgentGetToolsRequest(input, init, method, urlStr, targetSessionId) {
+    return getSessionCacheEngine()?.isAgentGetToolsRequest?.(input, init, method, urlStr, targetSessionId) || Promise.resolve(false);
   }
-
-  async function isAgentGetToolsRequest(input, init, method, urlStr, targetSessionId) {
-    if (method !== "POST" || !targetSessionId) return false;
-    const agentMatch = urlStr.match(/\/api\/agent\/([^/?#]+)(?:\/)?(?:[?#]|$)/);
-    if (!agentMatch) return false;
-    const matchedId = decodeURIComponent(agentMatch[1]);
-    if (!matchedId || matchedId !== targetSessionId) return false;
-
-    let rawBody = init && init.body !== undefined ? init.body : undefined;
-    if (rawBody === undefined && input && typeof input === "object") {
-      if (typeof input.clone === "function" && !input.bodyUsed) {
-        try {
-          const cloned = input.clone();
-          rawBody = await cloned.text();
-        } catch (_) {
-          return false;
-        }
-      } else if (typeof input.body === "string") {
-        rawBody = input.body;
-      }
-    }
-
-    if (rawBody && typeof rawBody !== "string" && typeof rawBody.text === "function") {
-      try {
-        rawBody = await rawBody.text();
-      } catch (_) {
-        return false;
-      }
-    } else if (rawBody && typeof rawBody === "object" && (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody))) {
-      try {
-        rawBody = new TextDecoder().decode(rawBody);
-      } catch (_) {
-        return false;
-      }
-    }
-
-    const READ_ONLY_AGENT_COMMAND_TYPES = new Set([
-      "get_tools",
-      "get_state",
-      "get_commands",
-      "get_available_models",
-      "get_queued_message",
-      "get_queue_actions",
-    ]);
-
-    if (typeof rawBody === "string") {
-      try {
-        const parsed = JSON.parse(rawBody);
-        return Boolean(parsed && typeof parsed === "object" && READ_ONLY_AGENT_COMMAND_TYPES.has(parsed.type));
-      } catch (_) {
-        return false;
-      }
-    }
-
-    if (rawBody && typeof rawBody === "object" && !(typeof Blob !== "undefined" && rawBody instanceof Blob) && !(rawBody instanceof ArrayBuffer)) {
-      return READ_ONLY_AGENT_COMMAND_TYPES.has(rawBody.type);
-    }
-
-    return false;
-  }
-
   function readSessionRunningState(payload) {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       return null;
@@ -12095,59 +7259,16 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     window.__PI_ENH_GET_SESSION_PRELOAD_PRIORITY__ = getSessionPreloadPriority;
 
     function reloadSpecificSession(sessionId, notify = true) {
-      if (!sessionId) return false;
-      const entry = getOrCreateSessionEntry(sessionId);
-      if (notify && entry) {
-        entry.forceBypassCache = true;
-        entry.needsFreshSync = true;
-        entry._revalidationEpoch = (entry._revalidationEpoch || 0) + 1;
-        entry._revalidating = false;
-        entry._revalidationQueued = false;
-        entry._lastRevalidatedAt = 0;
-        entry._skipNextRevalidationUntil = 0;
-        entry.detailRequests.clear();
-        entry.lastAccessed = 0;
-        if (entry.completedAt) entry.completedAt = 0;
-        void invalidateSessionCache(sessionId);
-        void invalidatePersistentSession(sessionId);
-        clearSessionHistoryOrderState(sessionId);
-      }
-
-      if (notify && typeof showToast === "function") {
-        showToast("正在从磁盘重新加载最新记录...", sessionArchiveIcon);
-      }
-
-      // 优先调用原生 React 挂载的权威会话重载接口（无 DOM 依赖，100% 直通核心状态更新）
-      if (typeof window.__PI_WEB_RELOAD_SESSION__ === "function") {
-        try {
-          return window.__PI_WEB_RELOAD_SESSION__(sessionId, Boolean(notify), true);
-        } catch (e) {}
-      }
-
-      const currentItem = document.querySelector(
-        `[data-pi-enh-session-id="${sessionId}"], [data-session-id="${sessionId}"], a[href*="session=${sessionId}"]`
-      );
-      if (currentItem) {
-        currentItem.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-      } else {
-        window.dispatchEvent(new CustomEvent("pi-enh:session-reload", { detail: { sessionId } }));
-      }
-      return true;
+      return Boolean(getSessionCacheEngine()?.reloadSpecificSession?.(sessionId, notify, getSessionCacheEngineDeps()));
     }
-
     function reloadCurrentSession(notify = true) {
       const sessionId = getActiveSessionId() || getCurrentSessionId();
-      if (sessionId) {
-        return reloadSpecificSession(sessionId, notify);
-      }
+      if (sessionId) return reloadSpecificSession(sessionId, notify);
       if (typeof window.__PI_WEB_NATIVE_RELOAD_CURRENT_SESSION__ === "function") {
-        try {
-          return window.__PI_WEB_NATIVE_RELOAD_CURRENT_SESSION__(Boolean(notify));
-        } catch (e) {}
+        try { return window.__PI_WEB_NATIVE_RELOAD_CURRENT_SESSION__(Boolean(notify)); } catch {}
       }
       return false;
     }
-
     window.__PI_ENH_RELOAD_CURRENT_SESSION__ = reloadCurrentSession;
     window.__PI_ENH_RELOAD_SPECIFIC_SESSION__ = reloadSpecificSession;
 
@@ -12257,88 +7378,7 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     window.__PI_ENH_EXPECTED_TURN_SIGNATURES__ = sessionExpectedTurnSignatures;
 
     function handleSessionStreamEvent(sId, data) {
-      if (!sId || !data) return;
-      handleSessionHistoryOrderStreamEvent(sId, data);
-      handleModelSpeedStreamEvent(sId, data);
-      if (data?.type === "agent_start") {
-        // 新一轮开始时明确废弃上一轮的异步校准，状态轮询本身不得做此清理。
-        clearTerminalReconcileTimers(sId);
-        const runningEntry = getOrCreateSessionEntry(sId);
-        runningEntry.hasPendingAgentEnd = false;
-        runningEntry.isSettled = false;
-        runningEntry.settledAt = null;
-        runningEntry.state = null;
-        runningEntry.runGeneration = (runningEntry.runGeneration || 0) + 1;
-        markSessionRunning(sId, true, { explicit: true, start: true });
-        recordSessionTurnBaseline(sId);
-        handleSessionWakeupIfArchived(sId);
-        if (typeof schedulePrioritySessionPreloads === "function") {
-          schedulePrioritySessionPreloads();
-        }
-      } else if (data?.type === "message_end") {
-        recordSessionTurnMessageEnd(sId, data);
-      } else if (data?.type === "connected") {
-        // 普通切换也会收到空闲 connected，它不是任务完成事件。
-        // 仅已知运行→空闲或明确失效时执行完成同步，避免每次切换清缓存并广播伪更新。
-        if (data.isStreaming === false) {
-          const previousEntry = sessionMemoryCache.get(sId);
-          const requiresSync = previousEntry?.isRunning || previousEntry?.needsFreshSync || previousEntry?.hasPendingAgentEnd;
-          markSessionRunning(sId, false);
-          if (!requiresSync) {
-            return;
-          }
-          const entry = getOrCreateSessionEntry(sId);
-          entry.isRunning = false;
-          entry.hasPendingAgentEnd = true;
-          entry.completedAt = Date.now();
-          markSessionNeedsIncrementalSync(sId);
-          void invalidateSessionCache(sId);
-          broadcastSessionUpdate(sId, new Date().toISOString(), "event");
-          if (sId === getCurrentSessionId() || sId === getActiveSessionId()) {
-            scheduleTerminalSessionReconcile(sId, { reason: "connected" });
-          }
-        } else {
-          markSessionRunning(sId, true, { explicit: true });
-        }
-      } else if (data?.type === "agent_end") {
-        // agent_end 仅视作中间事件，不抢先完成同步，不将 needsFreshSync 置 false，不立即 preload
-        const entry = getOrCreateSessionEntry(sId);
-        entry.hasPendingAgentEnd = true;
-        entry.needsFreshSync = true;
-        entry.lastAgentEndTime = Date.now();
-        if (!sessionTurnBaselines.has(sId)) {
-          recordSessionTurnBaseline(sId);
-        }
-        // 原生 React 在收到 agent_end 时会立即调用 tI(session)
-        // 保持 needsFreshSync=true 确保原生 tI 绝不命中未更新的旧缓存
-        // 同时若为当前活跃会话，启动后台权威校准保护
-        if (sId === getCurrentSessionId() || sId === getActiveSessionId()) {
-          scheduleTerminalSessionReconcile(sId, { reason: "agent_end" });
-        }
-      } else if (data?.type === "agent_settled" || data?.type === "prompt_done") {
-        verifySessionStreamSettled(sId, data.type);
-      } else if (data?.type === "tool_execution_end" && data.toolName === "ask_user" && data.toolCallId) {
-        getOrCreateSessionEntry(sId).hasPendingAttention = false;
-        resolveAskUserToolResult(sId, String(data.toolCallId));
-      } else if (data?.type === "extension_ui_request") {
-        const entry = getOrCreateSessionEntry(sId);
-        if (["select", "confirm", "input", "editor", "custom"].includes(data.method)) {
-          entry.hasPendingAttention = data.closed !== true;
-          if (data.closed !== true && typeof schedulePrioritySessionPreloads === "function") {
-            schedulePrioritySessionPreloads();
-          }
-        }
-      } else if (data?.type === "extension_ui_response" || data?.type === "extension_ui_closed") {
-        const entry = getOrCreateSessionEntry(sId);
-        entry.hasPendingAttention = false;
-      }
-      if (["agent_start", "agent_settled", "prompt_done", "extension_ui_request", "extension_ui_response", "extension_ui_closed"].includes(data?.type)
-        || (data?.type === "tool_execution_end" && data.toolName === "ask_user")) {
-        requestProjectStatusRefresh(data?.type === "extension_ui_request" && data.closed === true);
-        if (typeof schedulePrioritySessionPreloads === "function") {
-          schedulePrioritySessionPreloads();
-        }
-      }
+      getSessionCacheEngine()?.handleSessionStreamEvent?.(sId, data, getSessionCacheEngineDeps());
     }
     window.__PI_ENH_HANDLE_SESSION_STREAM_EVENT__ = handleSessionStreamEvent;
 
@@ -12498,34 +7538,7 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     }, { passive: true });
 
     function isSessionActionControlTarget(target) {
-      if (!target || typeof target.closest !== "function") return false;
-      if (target.closest(
-        ".pi-enh-session-overflow, " +
-        ".pi-enh-session-pinned-indicator, " +
-        ".pi-enh-native-session-actions, " +
-        ".pi-enh-session-menu, " +
-        ".pi-enh-menu, " +
-        ".pi-enh-menu-item, " +
-        "[data-session-action], " +
-        "[data-action], " +
-        ".pi-enh-session-batch-checkbox, " +
-        ".pi-enh-session-tag-chip, " +
-        ".pi-enh-session-tags-row, " +
-        "[data-tag-action], " +
-        ".pi-enh-search-restore-btn, " +
-        ".pi-enh-settings-modal, " +
-        "input, textarea, select"
-      )) {
-        return true;
-      }
-      const row = target.closest(".pi-enh-session-row-host");
-      if (row) {
-        const btn = target.closest("button, [role='button']");
-        if (btn && row.contains(btn)) {
-          return true;
-        }
-      }
-      return false;
+      return Boolean(getSessionCacheEngine()?.isSessionActionControlTarget?.(target));
     }
     window.__PI_ENH_IS_SESSION_ACTION_CONTROL__ = isSessionActionControlTarget;
 
@@ -16804,7 +11817,8 @@ ${content}
     const predefined = SECTION_SHORTCUT_METADATA[sectionId];
     const label = predefined ? predefined.label : sectionId;
     const id = predefined ? predefined.id : sectionId;
-    const iconHtml = SHORTCUT_ICONS[sectionId] || SHORTCUT_ICONS[id] || SHORTCUT_ICONS.settings || "";
+    const icons = getSettingsPanelsEngine()?.SHORTCUT_ICONS || {};
+    const iconHtml = icons[sectionId] || icons[id] || icons.settings || "";
     return { id, label, iconHtml };
   }
 
@@ -16908,313 +11922,57 @@ ${content}
   // 6.1 Settings Tab Shortcuts & Bottom Bar (设置选项卡双击快捷入口与跨设备同步)
   // ==========================================
   const SHORTCUTS_STORAGE_KEY = "pi-web-quick-shortcuts";
-  const SHORTCUTS_REVISION_STORAGE_KEY = "pi-web-quick-shortcuts-revision";
+  function getLocalShortcutsRevision() { return getSettingsPanelsEngine()?.getLocalShortcutsRevision?.() || 0; }
+  function setLocalShortcutsRevision(rev) { getSettingsPanelsEngine()?.setLocalShortcutsRevision?.(rev); }
+  function getSettingsPanelsEngine() {
+    return typeof window !== "undefined" ? window.__PI_ENH_SETTINGS_PANELS_ENGINE__ : null;
+  }
+  function getShortcutsEngineDeps() {
+    return {
+      getCrossDeviceSyncChannel: () => (typeof crossDeviceSyncChannel !== "undefined" ? crossDeviceSyncChannel : null),
+      isPluginEnabled,
+    };
+  }
   const DEFAULT_SHORTCUTS = [
     { id: "enhancements", label: "增强插件" },
     { id: "archived", label: "已归档" },
     { id: "usage", label: "Pi 统计" },
     { id: "settings", label: "设置" },
   ];
-
-  function getLocalShortcutsRevision() {
-    try {
-      return Number(localStorage.getItem(SHORTCUTS_REVISION_STORAGE_KEY)) || 0;
-    } catch (e) {
-      return 0;
-    }
-  }
-
-  function setLocalShortcutsRevision(rev) {
-    try {
-      localStorage.setItem(SHORTCUTS_REVISION_STORAGE_KEY, String(rev));
-    } catch (e) {}
-  }
-
-  isPersistingShortcutsToServer = false;
-  pendingPersistShortcutsTimer = null;
-  let pendingQuickShortcutsPersistRequest = null;
-
   async function persistQuickShortcutsToServer(list) {
-    if (pendingPersistShortcutsTimer) {
-      clearTimeout(pendingPersistShortcutsTimer);
-      pendingPersistShortcutsTimer = null;
-    }
-    const revision = Math.max(Date.now(), getLocalShortcutsRevision() + 1);
-    const snapshot = Array.isArray(list) ? list.map((item) => ({ ...item })) : list;
-    setLocalShortcutsRevision(revision);
-
-    // 1. 同设备跨标签页广播
-    try {
-      crossDeviceSyncChannel?.postMessage({
-        type: "quick_shortcuts_updated",
-        shortcuts: snapshot,
-        revision: revision,
-        at: Date.now()
-      });
-    } catch (e) {}
-
-    // 同一短时间内的连续修改只保留最新快照；已开始的 PUT 完成后继续冲刷，不能因并发而丢弃。
-    return new Promise((resolve) => {
-      if (pendingQuickShortcutsPersistRequest) {
-        pendingQuickShortcutsPersistRequest.resolve(false);
-      }
-      pendingQuickShortcutsPersistRequest = { list: snapshot, revision, resolve };
-
-      const schedulePendingPersist = () => {
-        if (pendingPersistShortcutsTimer) clearTimeout(pendingPersistShortcutsTimer);
-        pendingPersistShortcutsTimer = setTimeout(async () => {
-          pendingPersistShortcutsTimer = null;
-          if (!pendingQuickShortcutsPersistRequest || isPersistingShortcutsToServer) return;
-
-          const request = pendingQuickShortcutsPersistRequest;
-          pendingQuickShortcutsPersistRequest = null;
-          isPersistingShortcutsToServer = true;
-          let saved = false;
-          try {
-            const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-            if (!activeFetch) return;
-
-            const getResp = await activeFetch("/api/models-config", { cache: "no-store" });
-            if (!getResp?.ok) return;
-            const currentConfig = await getResp.json();
-            if (!currentConfig || typeof currentConfig !== "object" || Array.isArray(currentConfig)) return;
-
-            // 不允许迟到的旧快照覆盖服务端更新的快捷入口配置。
-            if ((Number(currentConfig.shortcutsRevision) || 0) > request.revision) return;
-
-            const putPayload = {
-              ...currentConfig,
-              quickShortcuts: request.list,
-              shortcutsRevision: request.revision
-            };
-
-            const putResp = await activeFetch("/api/models-config", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(putPayload)
-            });
-
-            if (putResp?.ok) {
-              window.__PI_ENH_SHORTCUTS_MANIFEST__ = request.list;
-              saved = true;
-            }
-          } catch (err) {
-            saved = false;
-          } finally {
-            isPersistingShortcutsToServer = false;
-            request.resolve(saved);
-            if (pendingQuickShortcutsPersistRequest) schedulePendingPersist();
-          }
-        }, 150);
-      };
-
-      schedulePendingPersist();
-    });
+    return getSettingsPanelsEngine()?.persistQuickShortcutsToServer?.(list, getShortcutsEngineDeps()) ?? false;
   }
-
-  var activeShortcutsSyncPromise = null;
   async function syncManifestQuickShortcuts(force = false) {
-    if (activeShortcutsSyncPromise) return activeShortcutsSyncPromise;
-    activeShortcutsSyncPromise = (async () => {
-      try {
-        const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-        if (!activeFetch) return;
-
-        let remoteList = null;
-        let remoteRevision = 0;
-
-        // 1. 优先从权威服务端配置 /api/models-config 拉取
-        try {
-          const resp = await activeFetch("/api/models-config", { cache: "no-store" });
-          if (resp?.ok) {
-            const data = await resp.json();
-            if (Array.isArray(data?.quickShortcuts) && data.quickShortcuts.length > 0) {
-              remoteList = data.quickShortcuts;
-              remoteRevision = Number(data?.shortcutsRevision) || 0;
-            }
-          }
-        } catch (e) {}
-
-        // 3. 兜底内置清单
-        if (!remoteList || remoteList.length === 0) {
-          if (Array.isArray(window.__PI_ENH_SHORTCUTS_MANIFEST__) && window.__PI_ENH_SHORTCUTS_MANIFEST__.length > 0) {
-            remoteList = window.__PI_ENH_SHORTCUTS_MANIFEST__;
-          }
-        }
-
-        if (!remoteList || remoteList.length === 0) return;
-
-        // 规范化 label（确保“已归档会话”自动纠正为“已归档”）
-        remoteList = remoteList.map(item =>
-          item.id === "archived" && item.label === "已归档会话" ? { ...item, label: "已归档" } : item
-        );
-
-        const localRev = getLocalShortcutsRevision();
-        const currentStored = getStoredQuickShortcuts();
-        const isLocalEmpty = !localStorage.getItem(SHORTCUTS_STORAGE_KEY);
-
-        // 检查本地与远端项是否完全相同
-        const isListEqual = Array.isArray(currentStored) &&
-          currentStored.length === remoteList.length &&
-          currentStored.every((item, idx) => item.id === remoteList[idx].id && item.label === remoteList[idx].label);
-
-        // 判定是否应当覆盖本地状态：
-        // 1) 显式强制刷新
-        // 2) 手机端或新浏览器首次访问（本地尚无快捷入口）
-        // 3) 远端 revision 存在且严格大于本地 revision
-        // 4) 本地无 revision 且内容与远端不一致
-        const shouldApply = force || isLocalEmpty || (remoteRevision > 0 && remoteRevision > localRev) || (!localRev && !isListEqual);
-
-        if (shouldApply) {
-          if (!isListEqual) {
-            setStoredQuickShortcuts(remoteList, false);
-            if (remoteRevision > 0) setLocalShortcutsRevision(remoteRevision);
-            window.__PI_ENH_SHORTCUTS_MANIFEST__ = remoteList;
-            syncBottomShortcutsBar(true);
-          } else if (remoteRevision > 0 && remoteRevision > localRev) {
-            setLocalShortcutsRevision(remoteRevision);
-          }
-        }
-      } catch (e) {
-      } finally {
-        activeShortcutsSyncPromise = null;
-      }
-    })();
-    return activeShortcutsSyncPromise;
+    const engine = getSettingsPanelsEngine();
+    if (engine?.syncManifestQuickShortcuts) return engine.syncManifestQuickShortcuts(force, getShortcutsEngineDeps());
   }
   window.__PI_ENH_SYNC_MANIFEST_SHORTCUTS__ = syncManifestQuickShortcuts;
-
-  /* @pi-chunk:settings-panel:start */
-  const SHORTCUT_ICONS = {
-    general: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9M14 17H5"></path><circle cx="7" cy="7" r="3"></circle><circle cx="17" cy="17" r="3"></circle></svg>`,
-    settings: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9M14 17H5"></path><circle cx="7" cy="7" r="3"></circle><circle cx="17" cy="17" r="3"></circle></svg>`,
-    models: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"></path></svg>`,
-    skills: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2-10 5 10 5 10-5-10-5Z"></path><path d="m2 12 10 5 10-5M2 17l10 5 10-5"></path></svg>`,
-    agents: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="2"></rect><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4"></path></svg>`,
-    plugins: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7V2M15 7V2M6 13V8a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v5a6 6 0 0 1-12 0ZM12 19v3"></path></svg>`,
-    enhancements: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"></path></svg>`,
-    archived: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v13H3V8"></path><path d="M1 3h22v5H1z"></path><path d="M10 12h4"></path></svg>`,
-    notifications: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path><path d="M10 21h4"></path></svg>`,
-    tags: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>`
-  };
-
-  /* @pi-chunk:settings-panel:end */
   function getStoredQuickShortcuts() {
-    try {
-      const raw = localStorage.getItem(SHORTCUTS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          // 检查是否为老旧默认格局 [models, skills, settings]
-          const isLegacyDefault = parsed.length === 3 &&
-            parsed.some((s) => s.id === "models") &&
-            parsed.some((s) => s.id === "skills") &&
-            parsed.some((s) => s.id === "settings") &&
-            !parsed.some((s) => s.id === "enhancements" || s.id === "archived");
-          if (!isLegacyDefault) {
-            let modified = false;
-            for (const item of parsed) {
-              if (item.id === "archived" && item.label === "已归档会话") {
-                item.label = "已归档";
-                modified = true;
-              }
-            }
-            if (modified) {
-              try { localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(parsed)); } catch (e) {}
-            }
-            return parsed;
-          }
-        }
-      }
-    } catch (e) {}
-
-    // 跨设备清单同步：优先使用服务端固化的清单
-    if (Array.isArray(window.__PI_ENH_SHORTCUTS_MANIFEST__) && window.__PI_ENH_SHORTCUTS_MANIFEST__.length > 0) {
-      const normalizedManifest = window.__PI_ENH_SHORTCUTS_MANIFEST__.map(item =>
-        item.id === "archived" && item.label === "已归档会话" ? { ...item, label: "已归档" } : item
-      );
-      try {
-        localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(normalizedManifest));
-      } catch (e) {}
-      return [...normalizedManifest];
-    }
-
-    return [...DEFAULT_SHORTCUTS];
+    return getSettingsPanelsEngine()?.getStoredQuickShortcuts?.() || DEFAULT_SHORTCUTS.map((s) => ({ ...s }));
   }
-
   function setStoredQuickShortcuts(list, shouldPersist = true) {
-    try {
-      if (!Array.isArray(list) || list.length === 0) {
-        list = [{ id: "settings", label: "设置" }];
-      }
-      localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(list));
-      if (shouldPersist) {
-        void persistQuickShortcutsToServer(list);
-      }
-    } catch (e) {}
+    getSettingsPanelsEngine()?.setStoredQuickShortcuts?.(list, shouldPersist, getShortcutsEngineDeps());
   }
-
-  initialShortcutsSyncAttempted = false;
   function syncBottomShortcutsBar() {
-    const abi = window.__PI_WEB_SETTINGS_NATIVE__;
+    const abi = typeof window !== "undefined" ? window.__PI_WEB_SETTINGS_NATIVE__ : null;
     if (!abi?.setSidebarShortcuts) return;
-    if (!isPluginEnabled("settings-tab-shortcuts")) {
-      abi.setSidebarShortcuts(null);
-      return;
-    }
-    if (!initialShortcutsSyncAttempted) {
-      initialShortcutsSyncAttempted = true;
-      void syncManifestQuickShortcuts();
-    }
-    // The extension owns preferences; React alone owns buttons and focus.
-    // The registry ignores equal snapshots, including forced remote syncs.
+    if (!isPluginEnabled("settings-tab-shortcuts")) { abi.setSidebarShortcuts(null); return; }
     abi.setSidebarShortcuts(getStoredQuickShortcuts());
+    const engine = getSettingsPanelsEngine();
+    if (engine?.syncBottomShortcutsBar) { engine.syncBottomShortcutsBar(getShortcutsEngineDeps()); return; }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pi-enh-settings-panels-ready", () => {
+        getSettingsPanelsEngine()?.syncBottomShortcutsBar?.(getShortcutsEngineDeps());
+      }, { once: true });
+    }
   }
-
   function triggerShortcutNavigation(shortcutId) {
-    if (shortcutId === "models" && typeof window !== "undefined" && typeof window.__PI_ENH_PRELOAD_MODELS_CACHE__ === "function") {
-      void window.__PI_ENH_PRELOAD_MODELS_CACHE__();
-    }
-    const targetSection = shortcutId === "settings" ? "general" : shortcutId;
-
-    if (typeof window !== "undefined") {
-      // 若弹窗已打开，直接通过 Native ABI 激活目标 section
-      const abi = window.__PI_WEB_SETTINGS_NATIVE__;
-      if (abi && typeof abi.isModalOpen === "function" && abi.isModalOpen()) {
-        if (typeof abi.activateSection === "function") {
-          try {
-            if (abi.activateSection(targetSection)) return;
-          } catch (e) {}
-        }
-      }
-
-      // 原有快捷打开由现 AppShell __PI_ENH_OPEN_SETTINGS__ 统一路由，不再轮询等待/扫描激活 tab
-      if (typeof window.__PI_ENH_OPEN_SETTINGS__ === "function") {
-        try {
-          window.__PI_ENH_OPEN_SETTINGS__(targetSection);
-          return;
-        } catch (e) {}
-      }
-      if (typeof window.__PI_OPEN_SETTINGS__ === "function") {
-        try {
-          window.__PI_OPEN_SETTINGS__(targetSection);
-          return;
-        } catch (e) {}
-      }
-      if (abi && typeof abi.activateSection === "function") {
-        try {
-          abi.activateSection(targetSection);
-          return;
-        } catch (e) {}
-      }
-    }
+    getSettingsPanelsEngine()?.triggerShortcutNavigation?.(shortcutId);
   }
   window.__PI_ENH_TRIGGER_SHORTCUT__ = triggerShortcutNavigation;
-
   function removeBottomShortcutsBar() {
-    window.__PI_WEB_SETTINGS_NATIVE__?.setSidebarShortcuts?.(null);
+    getSettingsPanelsEngine()?.removeBottomShortcutsBar?.();
   }
-
   /* @pi-chunk:settings-panel:start */
   isForceReloading = false;
   function getMaintenanceDeps() {
@@ -17442,153 +12200,40 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
   isDateCleanPanelOpen = false;
   archivedDateCutoffValue = "";
 
-  function getDefaultArchivedDateCutoff() {
-    const d = new Date(Date.now() - 30 * 86400000);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
+  function getArchivedPanelDeps() {
+    return {
+      knownSessionsMap,
+      knownSessionTitles,
+      showToast,
+      sessionDeleteIcon,
+      sessionArchiveIcon,
+      escapeHtml,
+      readStoredArchivedEntries,
+      writeStoredArchivedEntries,
+      persistArchivedSessionsToServer,
+      deleteArchivedSession,
+      restoreArchivedSession,
+      restoreArchivedSessions,
+      requestSessionListRefresh,
+      renderArchivedPanel,
+      getArchivedPanelSearchQuery: () => archivedPanelSearchQuery,
+      setArchivedPanelSearchQuery: (q) => { archivedPanelSearchQuery = q; },
+      getSelectedArchivedIds: () => selectedArchivedIds,
+      getLastCheckedArchivedIndex: () => lastCheckedArchivedIndex,
+      setLastCheckedArchivedIndex: (idx) => { lastCheckedArchivedIndex = idx; },
+      getIsDateCleanPanelOpen: () => isDateCleanPanelOpen,
+      setIsDateCleanPanelOpen: (open) => { isDateCleanPanelOpen = open; },
+      getArchivedDateCutoffValue: () => archivedDateCutoffValue,
+      setArchivedDateCutoffValue: (val) => { archivedDateCutoffValue = val; },
+      getArchiveFenceCapabilities: () => archiveFenceCapabilities,
+    };
   }
-
-  function getArchivedEntryTimestamp(entry) {
-    if (!entry) return 0;
-    if (entry.archivedAt && Number(entry.archivedAt) > 0) return Number(entry.archivedAt);
-    const session = knownSessionsMap.get(entry.id);
-    const rawTime = session?.modified || session?.createdAt || session?.updatedAt || session?.lastModified || session?.time || session?.timestamp;
-    if (rawTime) {
-      const parsed = typeof rawTime === "number" ? rawTime : Date.parse(rawTime);
-      if (!isNaN(parsed) && parsed > 0) return parsed;
-    }
-    return 0;
-  }
-
   function getSessionIdsBeforeDate(dateStr, entries) {
-    if (!dateStr || !Array.isArray(entries)) return [];
-    const parts = String(dateStr).split("-").map(Number);
-    if (parts.length !== 3 || parts.some(isNaN)) return [];
-    const cutoffTime = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0).getTime();
-    if (isNaN(cutoffTime)) return [];
-    const matched = [];
-    for (const entry of entries) {
-      const t = getArchivedEntryTimestamp(entry);
-      if (t > 0 && t < cutoffTime) {
-        matched.push(entry.id);
-      }
-    }
-    return matched;
+    return getSettingsPanelsEngine()?.getSessionIdsBeforeDate?.(dateStr, entries, knownSessionsMap) || [];
   }
-
   async function executeBatchDeleteArchived(targetIds, panel, nav, triggerBtn) {
-    if (!targetIds || targetIds.length === 0) return;
-    const readArchiveState = window.__PI_ENH_READ_ARCHIVE_STATE__;
-    if (typeof readArchiveState !== "function") {
-      showToast("归档状态存储不可用，已停止删除", sessionDeleteIcon, 6500);
-      return;
-    }
-    const initialArchiveState = await readArchiveState();
-    if (initialArchiveState.invalid || initialArchiveState.legacy?.blocked || initialArchiveState.operations?.length) {
-      showToast("归档状态待核对，已停止删除；本地意图仍保留", sessionDeleteIcon, 6500);
-      return;
-    }
-    const initialBtnHtml = triggerBtn ? triggerBtn.innerHTML : "";
-    if (triggerBtn) {
-      triggerBtn.disabled = true;
-      triggerBtn.innerHTML = `<span style="font-size: 11.5px;">正在删除 (0/${targetIds.length})...</span>`;
-    }
-
-    showToast(`正在后台删除 ${targetIds.length} 个会话…`, sessionDeleteIcon);
-
-    let successCount = 0;
-    let failCount = 0;
-    const succeededIds = new Set();
-
-    try {
-      for (let i = 0; i < targetIds.length; i++) {
-        const sid = targetIds[i];
-        if (triggerBtn) {
-          triggerBtn.innerHTML = `<span style="font-size: 11.5px;">正在删除 (${i + 1}/${targetIds.length})...</span>`;
-        }
-        try {
-          await deleteArchivedSession(sid);
-          successCount++;
-          succeededIds.add(sid);
-          selectedArchivedIds.delete(sid);
-        } catch (err) {
-          failCount++;
-          console.warn("[pi-enh] 批量删除底层实体清理提示:", sid, err);
-        }
-      }
-
-      if (succeededIds.size > 0) {
-        const currentArchiveState = await readArchiveState();
-        if (currentArchiveState.invalid || currentArchiveState.legacy?.blocked || currentArchiveState.operations?.length) {
-          showToast("底层会话已删除，但归档状态有并发变化；原本地归档意图已保留", sessionDeleteIcon, 7000);
-        } else {
-          const nextEntries = currentArchiveState.snapshot.entries.filter((entry) => !succeededIds.has(entry.id));
-          const saved = await writeStoredArchivedEntries(nextEntries, currentArchiveState.generation);
-          if (!saved) {
-            showToast("底层会话已删除，但归档快照未能安全更新；原状态已保留", sessionDeleteIcon, 7000);
-          } else {
-            if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
-              window.__PI_ENH_ARCHIVED_MANIFEST__ = window.__PI_ENH_ARCHIVED_MANIFEST__.filter((entry) => (typeof entry === "string" ? !succeededIds.has(entry) : !succeededIds.has(entry?.id)));
-            }
-            const persisted = await persistArchivedSessionsToServer(nextEntries, undefined, true);
-            if (!persisted) showToast("归档列表尚未核对服务器状态；本地状态仍已保存", sessionDeleteIcon, 6500);
-          }
-        }
-      }
-    } finally {
-      if (triggerBtn) {
-        triggerBtn.disabled = false;
-        triggerBtn.innerHTML = initialBtnHtml;
-      }
-      requestSessionListRefresh(false, true);
-      if (panel && nav) {
-        renderArchivedPanel(panel, nav);
-      }
-    }
-
-    if (failCount === 0) {
-      showToast(`已成功删除 ${successCount} 个已归档会话`, sessionDeleteIcon);
-    } else if (successCount === 0) {
-      showToast(`删除失败：${failCount} 个会话未能删除，已保留选中`, sessionDeleteIcon);
-    } else {
-      showToast(`批量删除完成：成功 ${successCount} 个，失败 ${failCount} 个（已保留选中）`, sessionDeleteIcon);
-    }
+    return getSettingsPanelsEngine()?.executeBatchDeleteArchived?.(targetIds, panel, nav, triggerBtn, getArchivedPanelDeps());
   }
-
-  function formatArchiveDate(archivedAt) {
-    if (!archivedAt) return "";
-    const d = new Date(archivedAt);
-    if (isNaN(d.getTime())) return "";
-    const now = new Date();
-    const isSameYear = d.getFullYear() === now.getFullYear();
-    const m = d.getMonth() + 1;
-    const day = d.getDate();
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    const isToday = isSameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    if (isToday) return `今天 ${hh}:${mm}`;
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const isYesterday = isSameYear && d.getMonth() === yesterday.getMonth() && d.getDate() === yesterday.getDate();
-    if (isYesterday) return `昨天 ${hh}:${mm}`;
-    if (isSameYear) return `${m}/${day} ${hh}:${mm}`;
-    return `${d.getFullYear()}/${m}/${day} ${hh}:${mm}`;
-  }
-
-  function formatCwdShort(cwd) {
-    if (!cwd) return "";
-    const s = String(cwd).trim();
-    if (s.length <= 22) return s;
-    const parts = s.split(/[\\/]/).filter(Boolean);
-    if (parts.length >= 2) {
-      const sep = s.includes("\\") ? "\\" : "/";
-      return `${parts[0]}${sep}…${sep}${parts[parts.length - 1]}`;
-    }
-    return s.slice(0, 20) + "…";
-  }
-
   function renderArchivedPanel(panel, nav) {
     if (!panel) return;
     if (!panel.classList.contains("pi-enh-archived-panel")) panel.classList.add("pi-enh-archived-panel");
@@ -17633,329 +12278,14 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
     if (needsTitleSync) {
       addManagedTimeout(syncArchivedTitles, 0);
     }
-
-    // 清除已不在列表中的失效勾选项
-    const allEntryIds = new Set(allEntries.map((e) => e.id));
-    for (const sid of selectedArchivedIds) {
-      if (!allEntryIds.has(sid)) selectedArchivedIds.delete(sid);
-    }
-
-    const query = archivedPanelSearchQuery.trim().toLowerCase();
-    const filteredEntries = allEntries.filter((entry) => {
-      if (!query) return true;
-      const title = (knownSessionTitles.get(entry.id) || entry.name || "").toLowerCase();
-      const id = (entry.id || "").toLowerCase();
-      const cwd = (entry.cwd || "").toLowerCase();
-      return title.includes(query) || id.includes(query) || cwd.includes(query);
-    });
-
-    const isSearching = Boolean(query);
-    const countBadgeText = isSearching ? `显示 ${filteredEntries.length} / ${allEntries.length} 个` : `共 ${allEntries.length} 个`;
-
-    const effectiveDateValue = archivedDateCutoffValue || getDefaultArchivedDateCutoff();
-    const idsBeforeDate = getSessionIdsBeforeDate(effectiveDateValue, allEntries);
-    const beforeDateCount = idsBeforeDate.length;
-
-    const selectedCount = selectedArchivedIds.size;
-    const filteredSelectedCount = filteredEntries.filter((e) => selectedArchivedIds.has(e.id)).length;
-    const isAllSelected = filteredEntries.length > 0 && filteredSelectedCount === filteredEntries.length;
-
-    panel.innerHTML = `
-      <div class="settings-general-container" style="display: flex; flex-direction: column; gap: 10px; min-height: 100%;">
-        ${archiveReviewMarkup}
-        <div class="pi-enh-archived-toolbar">
-          <div class="pi-enh-archived-header-row">
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <h2 class="settings-general-title" style="margin: 0; font-size: 16px; font-weight: 650; color: var(--text); display: flex; align-items: center; gap: 8px;">
-                <span>已归档</span>
-                <span style="font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 500;" data-archived-count>${countBadgeText}</span>
-              </h2>
-            </div>
-            ${allEntries.length > 0 ? `
-              <button type="button" class="pi-enh-btn-sm" data-action="restore-all-archived" style="white-space: nowrap; padding: 4px 10px; font-size: 12px; border-radius: 6px; cursor: pointer; flex-shrink: 0;">
-                全部还原
-              </button>
-            ` : ""}
-          </div>
-          <p style="margin: 4px 0 10px; font-size: 11.5px; color: var(--text-muted); line-height: 1.45;">
-            这些会话已从侧边栏主列表中隐藏。支持批量选择、按住 Shift 连续多选、一键还原或彻底删除，亦可按日期批量清理。
-          </p>
-
-          ${allEntries.length > 0 ? `
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <label class="pi-enh-plugin-search-wrap" style="flex: 1 1 auto; width: 100%;">
-                <svg class="pi-enh-plugin-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-                <input class="pi-enh-plugin-search" type="search" data-archived-search aria-label="搜索已归档会话" placeholder="搜索已归档会话标题、ID 或工作目录…" value="${escapeHtml(archivedPanelSearchQuery)}">
-              </label>
-            </div>
-
-            <div class="pi-enh-archived-batch-bar">
-              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%;">
-                <label class="pi-enh-archived-select-all-wrap" style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; font-size: 12.5px; font-weight: 500; color: var(--text);">
-                  <input type="checkbox" data-action="toggle-select-all-archived" class="pi-enh-archived-checkbox" ${isAllSelected ? "checked" : ""}>
-                  <span>全选</span>
-                </label>
-                <span style="font-size: 12px; color: var(--text-muted); line-height: 1.2;" data-archived-selection-info>
-                  ${selectedCount > 0 ? `已勾选 <strong style="color: var(--text);">${selectedCount}</strong> 项` : `共 ${filteredEntries.length} 项`}
-                </span>
-
-                <div style="margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                  ${selectedCount > 0 ? `
-                    <button type="button" class="pi-enh-btn-sm" data-action="batch-restore-selected" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px; border-radius: 6px; cursor: pointer;">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
-                      <span>批量还原 (${selectedCount})</span>
-                    </button>
-                    <button type="button" class="pi-enh-btn-sm pi-enh-archived-delete-btn" data-action="batch-delete-selected" data-stage="init" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px; border-radius: 6px; cursor: pointer;">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path></svg>
-                      <span>批量删除 (${selectedCount})</span>
-                    </button>
-                    <button type="button" class="pi-enh-btn-sm" data-action="clear-archived-selection" style="padding: 4px 10px; font-size: 12px; border-radius: 6px; cursor: pointer;">
-                      取消选择
-                    </button>
-                  ` : ""}
-                  <button type="button" class="pi-enh-btn-sm" data-action="toggle-date-clean-panel" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px; border-radius: 6px; cursor: pointer; background: ${isDateCleanPanelOpen ? 'var(--bg-hover)' : 'transparent'};">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                    <span>按日期清理${isDateCleanPanelOpen ? " ▲" : " ▼"}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            ${isDateCleanPanelOpen ? `
-              <div class="pi-enh-archived-date-panel">
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                  <div style="font-size: 13px; font-weight: 500; color: var(--text); display: flex; align-items: center; gap: 6px;">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 14 14"></polyline></svg>
-                    <span>按日期批量清理对话</span>
-                  </div>
-                  <span style="font-size: 11.5px; color: var(--text-muted);">清理在此日期（00:00:00）之前归档的所有会话</span>
-                </div>
-
-                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                  <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text);">
-                    <span>选择截止日期：</span>
-                    <input type="date" class="pi-enh-archived-date-input" data-archived-date-input value="${effectiveDateValue}">
-                  </label>
-
-                  <div style="display: inline-flex; align-items: center; gap: 4px;">
-                    <button type="button" class="pi-enh-btn-sm" data-action="quick-date-preset" data-days="7" style="padding: 2px 8px; font-size: 11.5px;">7天前</button>
-                    <button type="button" class="pi-enh-btn-sm" data-action="quick-date-preset" data-days="30" style="padding: 2px 8px; font-size: 11.5px;">30天前</button>
-                    <button type="button" class="pi-enh-btn-sm" data-action="quick-date-preset" data-days="60" style="padding: 2px 8px; font-size: 11.5px;">60天前</button>
-                    <button type="button" class="pi-enh-btn-sm" data-action="quick-date-preset" data-days="90" style="padding: 2px 8px; font-size: 11.5px;">90天前</button>
-                  </div>
-                </div>
-
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 6px; border-top: 1px solid var(--border, #27272a); flex-wrap: wrap;">
-                  <div style="font-size: 12px; color: var(--text);">
-                    符合条件的早于此日期的会话：<strong style="color: ${beforeDateCount > 0 ? 'var(--accent, #3b82f6)' : 'var(--text-muted)'}; font-size: 13px;" data-date-clean-count>${beforeDateCount}</strong> 个
-                  </div>
-                  <div style="display: inline-flex; align-items: center; gap: 8px;">
-                    <button type="button" class="pi-enh-btn-sm" data-action="select-before-date" ${beforeDateCount === 0 ? "disabled" : ""} style="padding: 4px 10px; font-size: 12px;">
-                      勾选这 ${beforeDateCount} 个会话
-                    </button>
-                    <button type="button" class="pi-enh-btn-sm pi-enh-archived-delete-btn" data-action="delete-before-date" data-stage="init" ${beforeDateCount === 0 ? "disabled" : ""} style="padding: 4px 10px; font-size: 12px;">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path></svg>
-                      <span>一键删除 (${beforeDateCount})</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ` : ""}
-          ` : ""}
-        </div>
-
-        <div data-archived-list-wrap>
-        ${allEntries.length === 0 ? `
-          <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 56px 20px; color: var(--text-muted); text-align: center;">
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="opacity: 0.35; margin-bottom: 12px;">
-              <path d="M21 8v13H3V8"></path><path d="M1 3h22v5H1z"></path><path d="M10 12h4"></path>
-            </svg>
-            <div style="font-size: 14px; font-weight: 500; color: var(--text);">暂无已归档的会话</div>
-            <div style="font-size: 12px; margin-top: 5px; max-width: 340px; line-height: 1.5;">
-              鼠标悬浮在左侧侧边栏会话行上，点击右侧的“⋯”按钮并选择“归档会话”，即可将不需要频繁查阅的会话收纳至此处。
-            </div>
-          </div>
-        ` : isSearching && filteredEntries.length === 0 ? `
-          <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 20px; color: var(--text-muted); text-align: center;">
-            <div style="font-size: 13.5px; color: var(--text);">未找到匹配“${escapeHtml(archivedPanelSearchQuery)}”的已归档会话</div>
-            <div style="font-size: 12px; margin-top: 5px;">请尝试缩短关键词或搜索其他词汇。</div>
-          </div>
-        ` : `
-          <div style="display: flex; flex-direction: column; gap: 8px; max-width: 100%;">
-            ${filteredEntries.map((entry, index) => {
-              const displayName = knownSessionTitles.get(entry.id) || (entry.name && entry.name !== entry.id ? entry.name : entry.id.slice(0, 12));
-              const fullDateStr = entry.archivedAt ? new Date(entry.archivedAt).toLocaleString() : "";
-              const shortDateStr = formatArchiveDate(entry.archivedAt);
-              const isSelected = selectedArchivedIds.has(entry.id);
-              const shortCwd = formatCwdShort(entry.cwd);
-              return `
-                <div class="pi-enh-archived-item${isSelected ? " is-selected" : ""}">
-                  <div class="pi-enh-archived-item-main">
-                    <label class="pi-enh-archived-checkbox-wrap" title="选择会话（按住 Shift 可连续多选）">
-                      <input type="checkbox" class="pi-enh-archived-checkbox" data-action="toggle-select-archived" data-session-id="${encodeURIComponent(entry.id)}" data-index="${index}" ${isSelected ? "checked" : ""}>
-                    </label>
-                    <div class="pi-enh-archived-title-row">
-                      <svg class="pi-enh-archived-title-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-                      <span class="pi-enh-archived-title" title="${escapeHtml(displayName)}（点击可展开/收起完整标题）">${escapeHtml(displayName)}</span>
-                    </div>
-                  </div>
-                  <div class="pi-enh-archived-item-footer">
-                    <div class="pi-enh-archived-meta-row">
-                      ${entry.cwd ? `
-                        <span class="pi-enh-archived-meta-tag pi-enh-archived-meta-cwd" title="工作目录: ${escapeHtml(entry.cwd)}">
-                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                          <span class="pi-enh-archived-tag-text">${escapeHtml(shortCwd)}</span>
-                        </span>
-                      ` : ""}
-                      ${shortDateStr ? `
-                        <span class="pi-enh-archived-meta-tag pi-enh-archived-meta-date" title="归档时间: ${escapeHtml(fullDateStr)}">
-                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 14 14"></polyline></svg>
-                          <span class="pi-enh-archived-tag-text">${escapeHtml(shortDateStr)}</span>
-                        </span>
-                      ` : ""}
-                      <span class="pi-enh-archived-meta-tag pi-enh-archived-meta-id" title="完整会话 ID: ${entry.id}">
-                        <span class="pi-enh-archived-tag-text">ID: ${entry.id.slice(0, 8)}…</span>
-                      </span>
-                    </div>
-                    <div class="pi-enh-archived-actions">
-                      <button type="button" class="pi-enh-btn-sm pi-enh-archived-restore-btn" data-action="restore-archived-session" data-session-id="${encodeURIComponent(entry.id)}" title="还原到侧边栏主列表">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
-                        <span>还原</span>
-                      </button>
-                      <button type="button" class="pi-enh-btn-sm pi-enh-archived-delete-btn" data-action="delete-archived-session" data-session-id="${encodeURIComponent(entry.id)}" data-stage="init" title="彻底删除此会话">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>
-                        <span>删除</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              `;
-            }).join("")}
-          </div>
-        `}
-        </div>
-      </div>
-    `;
-
-    let currentFilteredEntries = filteredEntries;
-    const archivedListWrap = panel.querySelector("[data-archived-list-wrap]");
-
-    function renderArchivedListItemsHtml(entriesToShow, searchingFlag) {
-      if (allEntries.length === 0) {
-        return `
-          <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 56px 20px; color: var(--text-muted); text-align: center;">
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="opacity: 0.35; margin-bottom: 12px;">
-              <path d="M21 8v13H3V8"></path><path d="M1 3h22v5H1z"></path><path d="M10 12h4"></path>
-            </svg>
-            <div style="font-size: 14px; font-weight: 500; color: var(--text);">暂无已归档的会话</div>
-            <div style="font-size: 12px; margin-top: 5px; max-width: 340px; line-height: 1.5;">
-              鼠标悬浮在左侧侧边栏会话行上，点击右侧的“⋯”按钮并选择“归档会话”，即可将不需要频繁查阅的会话收纳至此处。
-            </div>
-          </div>`;
-      }
-      if (searchingFlag && entriesToShow.length === 0) {
-        return `
-          <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 20px; color: var(--text-muted); text-align: center;">
-            <div style="font-size: 13.5px; color: var(--text);">未找到匹配“${escapeHtml(archivedPanelSearchQuery)}”的已归档会话</div>
-            <div style="font-size: 12px; margin-top: 5px;">请尝试缩短关键词或搜索其他词汇。</div>
-          </div>`;
-      }
-      return `
-        <div style="display: flex; flex-direction: column; gap: 8px; max-width: 100%;">
-          ${entriesToShow.map((entry, index) => {
-            const displayName = knownSessionTitles.get(entry.id) || (entry.name && entry.name !== entry.id ? entry.name : entry.id.slice(0, 12));
-            const fullDateStr = entry.archivedAt ? new Date(entry.archivedAt).toLocaleString() : "";
-            const shortDateStr = formatArchiveDate(entry.archivedAt);
-            const isSelected = selectedArchivedIds.has(entry.id);
-            const shortCwd = formatCwdShort(entry.cwd);
-            return `
-              <div class="pi-enh-archived-item${isSelected ? " is-selected" : ""}">
-                <div class="pi-enh-archived-item-main">
-                  <label class="pi-enh-archived-checkbox-wrap" title="选择会话（按住 Shift 可连续多选）">
-                    <input type="checkbox" class="pi-enh-archived-checkbox" data-action="toggle-select-archived" data-session-id="${encodeURIComponent(entry.id)}" data-index="${index}" ${isSelected ? "checked" : ""}>
-                  </label>
-                  <div class="pi-enh-archived-title-row">
-                    <svg class="pi-enh-archived-title-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-                    <span class="pi-enh-archived-title" title="${escapeHtml(displayName)}（点击可展开/收起完整标题）">${escapeHtml(displayName)}</span>
-                  </div>
-                </div>
-                <div class="pi-enh-archived-item-footer">
-                  <div class="pi-enh-archived-meta-row">
-                    ${entry.cwd ? `<span class="pi-enh-archived-meta-tag pi-enh-archived-meta-cwd" title="工作目录: ${escapeHtml(entry.cwd)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="pi-enh-archived-tag-text">${escapeHtml(shortCwd)}</span></span>` : ""}
-                    ${shortDateStr ? `<span class="pi-enh-archived-meta-tag pi-enh-archived-meta-date" title="归档时间: ${escapeHtml(fullDateStr)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 14 14"></polyline></svg><span class="pi-enh-archived-tag-text">${escapeHtml(shortDateStr)}</span></span>` : ""}
-                    <span class="pi-enh-archived-meta-tag pi-enh-archived-meta-id" title="完整会话 ID: ${escapeHtml(entry.id)}"><span class="pi-enh-archived-tag-text">ID: ${escapeHtml(entry.id.slice(0, 8))}…</span></span>
-                  </div>
-                  <div class="pi-enh-archived-actions">
-                    <button type="button" class="pi-enh-btn-sm pi-enh-archived-restore-btn" data-action="restore-archived-session" data-session-id="${encodeURIComponent(entry.id)}" title="还原到侧边栏主列表">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
-                      <span>还原</span>
-                    </button>
-                    <button type="button" class="pi-enh-btn-sm pi-enh-archived-delete-btn" data-action="delete-archived-session" data-session-id="${encodeURIComponent(entry.id)}" data-stage="init" title="彻底删除此会话">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>
-                      <span>删除</span>
-                    </button>
-                  </div>
-                </div>
-              </div>`;
-          }).join("")}
-        </div>`;
-    }
-
-    const searchInput = panel.querySelector("[data-archived-search]");
-    if (searchInput) {
-      let isImeComposing = false;
-      const applyFilterInPlace = () => {
-        archivedPanelSearchQuery = searchInput.value || "";
-        const q = archivedPanelSearchQuery.trim().toLowerCase();
-        const nextFiltered = allEntries.filter((entry) => {
-          if (!q) return true;
-          const title = (knownSessionTitles.get(entry.id) || entry.name || "").toLowerCase();
-          const id = (entry.id || "").toLowerCase();
-          const cwd = (entry.cwd || "").toLowerCase();
-          return title.includes(q) || id.includes(q) || cwd.includes(q);
-        });
-        currentFilteredEntries = nextFiltered;
-        if (archivedListWrap) {
-          archivedListWrap.innerHTML = renderArchivedListItemsHtml(nextFiltered, Boolean(q));
-          if (typeof bindArchivedListHandlers === "function") bindArchivedListHandlers(archivedListWrap, nextFiltered);
-          if (typeof bindArchivedRowActions === "function") bindArchivedRowActions(archivedListWrap);
-        }
-        const badge = panel.querySelector("[data-archived-count]");
-        if (badge) badge.textContent = q ? `显示 ${nextFiltered.length} / ${allEntries.length} 个` : `共 ${allEntries.length} 个`;
-        const selInfo = panel.querySelector("[data-archived-selection-info]");
-        if (selInfo) selInfo.innerHTML = selectedArchivedIds.size > 0 ? `已勾选 <strong style="color: var(--text);">${selectedArchivedIds.size}</strong> 项` : `共 ${nextFiltered.length} 项`;
-        const allCb = panel.querySelector('[data-action="toggle-select-all-archived"]');
-        if (allCb) {
-          const fsCount = nextFiltered.filter((e) => selectedArchivedIds.has(e.id)).length;
-          allCb.checked = nextFiltered.length > 0 && fsCount === nextFiltered.length;
-        }
-      };
-      searchInput.addEventListener("compositionstart", () => { isImeComposing = true; });
-      searchInput.addEventListener("compositionend", () => {
-        isImeComposing = false;
-        applyFilterInPlace();
-      });
-      searchInput.addEventListener("input", () => {
-        if (!isImeComposing) applyFilterInPlace();
-      });
-    }
-
-    const checkPendingArchiveButton = panel.querySelector('[data-action="check-pending-archive"]');
-    if (checkPendingArchiveButton) {
-      checkPendingArchiveButton.addEventListener("click", async () => {
-        checkPendingArchiveButton.disabled = true;
-        archiveFenceCapabilities.delete(panel);
-        try {
-          const check = window.__PI_ENH_RETRY_PENDING_ARCHIVE_INTENTS__;
-          if (typeof check !== "function") throw new Error("当前版本无法只读核对归档状态");
-          const result = await check();
-          showToast(result?.error || "只读核对完成；原本地意图仍保留", sessionArchiveIcon, 6500);
-        } catch (error) {
-          showToast(error?.message || "只读核对失败；原本地意图仍保留", sessionArchiveIcon, 6500);
-        } finally {
-          renderArchivedPanel(panel, nav);
-        }
-      });
+    const engine = getSettingsPanelsEngine();
+    if (engine && typeof engine.renderArchivedPanelBody === "function") {
+      engine.renderArchivedPanelBody(panel, nav, { allEntries, archiveReviewMarkup }, getArchivedPanelDeps());
+    } else if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      panel.innerHTML = `<div class="settings-general-container" style="display:flex;flex-direction:column;gap:10px;min-height:100%;">${archiveReviewMarkup}<div style="padding:24px;color:var(--text-muted);font-size:13px;">正在加载已归档面板…</div></div>`;
+      window.addEventListener("pi-enh-settings-panels-ready", () => {
+        if (panel.isConnected) renderArchivedPanel(panel, nav);
+      }, { once: true });
     }
     const fenceControls = panel.querySelector("[data-archive-fence-controls]");
     if (fenceControls && archiveStore.available && !archiveStore.blocked && typeof window.__PI_ENH_ARCHIVE_FENCE_CAPABILITY__ === "function") {
@@ -18028,360 +12358,6 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
         renderArchivedPanel(panel, nav);
       }
     });
-
-    function bindArchivedListHandlers(scopeEl, activeFiltered) {
-    // 勾选与 Shift 连续多选事件监听
-    const checkboxes = scopeEl.querySelectorAll('[data-action="toggle-select-archived"]');
-    for (const cb of checkboxes) {
-      cb.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const currIndex = Number(cb.getAttribute("data-index"));
-        const isShift = Boolean(e.shiftKey);
-        const isChecked = cb.checked;
-        const sid = decodeURIComponent(cb.getAttribute("data-session-id") || "");
-
-        if (isShift && lastCheckedArchivedIndex !== null && lastCheckedArchivedIndex !== currIndex) {
-          const start = Math.min(lastCheckedArchivedIndex, currIndex);
-          const end = Math.max(lastCheckedArchivedIndex, currIndex);
-          for (let i = start; i <= end; i++) {
-            const item = activeFiltered[i];
-            if (item && item.id) {
-              if (isChecked) {
-                selectedArchivedIds.add(item.id);
-              } else {
-                selectedArchivedIds.delete(item.id);
-              }
-            }
-          }
-        } else {
-          if (isChecked) {
-            if (sid) selectedArchivedIds.add(sid);
-          } else {
-            if (sid) selectedArchivedIds.delete(sid);
-          }
-        }
-        lastCheckedArchivedIndex = currIndex;
-        renderArchivedPanel(panel, nav);
-      });
-    }
-    }
-    bindArchivedListHandlers(archivedListWrap || panel, currentFilteredEntries);
-
-    // 全选/全不选切换
-    const selectAllCb = panel.querySelector('[data-action="toggle-select-all-archived"]');
-    if (selectAllCb) {
-      selectAllCb.addEventListener("change", () => {
-        const checked = selectAllCb.checked;
-        for (const entry of currentFilteredEntries) {
-          if (checked) {
-            selectedArchivedIds.add(entry.id);
-          } else {
-            selectedArchivedIds.delete(entry.id);
-          }
-        }
-        lastCheckedArchivedIndex = null;
-        renderArchivedPanel(panel, nav);
-      });
-    }
-
-    // 批量还原：仅在服务端条件操作并回读确认后提示成功。
-    const batchRestoreBtn = panel.querySelector('[data-action="batch-restore-selected"]');
-    if (batchRestoreBtn) {
-      batchRestoreBtn.addEventListener("click", async () => {
-        const idsToRestore = [...selectedArchivedIds].filter((id) => allEntryIds.has(id));
-        if (!idsToRestore.length) return;
-        batchRestoreBtn.disabled = true;
-        try {
-          const result = await restoreArchivedSessions(idsToRestore);
-          if (result?.ok) {
-            idsToRestore.forEach((id) => selectedArchivedIds.delete(id));
-            lastCheckedArchivedIndex = null;
-            showToast("已确认批量还原 " + result.count + " 个会话", sessionArchiveIcon);
-          } else {
-            showToast(result?.error || "批量还原未确认；本地意图已保留", sessionArchiveIcon, 6500);
-          }
-        } catch (error) {
-          showToast(error?.message || "批量还原结果待确认；本地意图已保留", sessionArchiveIcon, 6500);
-        } finally {
-          requestSessionListRefresh(false, true);
-          if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-            try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (e) {}
-          }
-          renderArchivedPanel(panel, nav);
-        }
-      });
-    }
-
-    // 批量删除（两阶段确认）
-    const batchDeleteBtn = panel.querySelector('[data-action="batch-delete-selected"]');
-    if (batchDeleteBtn) {
-      batchDeleteBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const stage = batchDeleteBtn.getAttribute("data-stage") || "init";
-        if (stage !== "confirm") {
-          batchDeleteBtn.setAttribute("data-stage", "confirm");
-          batchDeleteBtn.classList.add("pi-enh-archived-delete-confirming");
-          batchDeleteBtn.innerHTML = `
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"></polyline></svg>
-            <span>确认彻底删除 (${selectedArchivedIds.size}) 项？</span>
-          `;
-          if (batchDeleteBtn._confirmTimer) clearTimeout(batchDeleteBtn._confirmTimer);
-          batchDeleteBtn._confirmTimer = setTimeout(() => {
-            batchDeleteBtn.setAttribute("data-stage", "init");
-            batchDeleteBtn.classList.remove("pi-enh-archived-delete-confirming");
-            renderArchivedPanel(panel, nav);
-          }, 5000);
-          return;
-        }
-
-        if (batchDeleteBtn._confirmTimer) clearTimeout(batchDeleteBtn._confirmTimer);
-        const targetIds = [...selectedArchivedIds];
-        executeBatchDeleteArchived(targetIds, panel, nav, batchDeleteBtn);
-      });
-    }
-
-    // 取消选择
-    const clearSelectionBtn = panel.querySelector('[data-action="clear-archived-selection"]');
-    if (clearSelectionBtn) {
-      clearSelectionBtn.addEventListener("click", () => {
-        selectedArchivedIds.clear();
-        lastCheckedArchivedIndex = null;
-        renderArchivedPanel(panel, nav);
-      });
-    }
-
-    // 展开/收起按日期清理面板
-    const toggleDateCleanBtn = panel.querySelector('[data-action="toggle-date-clean-panel"]');
-    if (toggleDateCleanBtn) {
-      toggleDateCleanBtn.addEventListener("click", () => {
-        isDateCleanPanelOpen = !isDateCleanPanelOpen;
-        renderArchivedPanel(panel, nav);
-      });
-    }
-
-    // 日期选择框输入
-    const dateInput = panel.querySelector("[data-archived-date-input]");
-    if (dateInput) {
-      dateInput.addEventListener("change", () => {
-        archivedDateCutoffValue = dateInput.value || getDefaultArchivedDateCutoff();
-        renderArchivedPanel(panel, nav);
-      });
-    }
-
-    // 快捷天数预设
-    const presetBtns = panel.querySelectorAll('[data-action="quick-date-preset"]');
-    for (const pb of presetBtns) {
-      pb.addEventListener("click", () => {
-        const days = Number(pb.getAttribute("data-days")) || 30;
-        const d = new Date(Date.now() - days * 86400000);
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, "0");
-        const dd = String(d.getDate()).padStart(2, "0");
-        archivedDateCutoffValue = `${yyyy}-${mm}-${dd}`;
-        renderArchivedPanel(panel, nav);
-      });
-    }
-
-    // 勾选指定日期前的会话
-    const selectBeforeDateBtn = panel.querySelector('[data-action="select-before-date"]');
-    if (selectBeforeDateBtn) {
-      selectBeforeDateBtn.addEventListener("click", () => {
-        const ids = getSessionIdsBeforeDate(effectiveDateValue, allEntries);
-        for (const id of ids) {
-          selectedArchivedIds.add(id);
-        }
-        renderArchivedPanel(panel, nav);
-        showToast(`已勾选 ${ids.length} 个早于 ${effectiveDateValue} 的会话`, sessionArchiveIcon);
-      });
-    }
-
-    // 一键删除指定日期前的所有会话（两阶段确认）
-    const deleteBeforeDateBtn = panel.querySelector('[data-action="delete-before-date"]');
-    if (deleteBeforeDateBtn) {
-      deleteBeforeDateBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const stage = deleteBeforeDateBtn.getAttribute("data-stage") || "init";
-        const ids = getSessionIdsBeforeDate(effectiveDateValue, allEntries);
-        if (ids.length === 0) return;
-
-        if (stage !== "confirm") {
-          deleteBeforeDateBtn.setAttribute("data-stage", "confirm");
-          deleteBeforeDateBtn.classList.add("pi-enh-archived-delete-confirming");
-          deleteBeforeDateBtn.innerHTML = `
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"></polyline></svg>
-            <span>确认彻底删除这 ${ids.length} 个会话？</span>
-          `;
-          if (deleteBeforeDateBtn._confirmTimer) clearTimeout(deleteBeforeDateBtn._confirmTimer);
-          deleteBeforeDateBtn._confirmTimer = setTimeout(() => {
-            deleteBeforeDateBtn.setAttribute("data-stage", "init");
-            deleteBeforeDateBtn.classList.remove("pi-enh-archived-delete-confirming");
-            renderArchivedPanel(panel, nav);
-          }, 5000);
-          return;
-        }
-
-        if (deleteBeforeDateBtn._confirmTimer) clearTimeout(deleteBeforeDateBtn._confirmTimer);
-        executeBatchDeleteArchived(ids, panel, nav, deleteBeforeDateBtn);
-      });
-    }
-
-    function bindArchivedRowActions(scopeEl) {
-    for (const btn of scopeEl.querySelectorAll('[data-action="restore-archived-session"]')) {
-      btn.addEventListener("click", async () => {
-        let sessionId = "";
-        try { sessionId = decodeURIComponent(btn.getAttribute("data-session-id") || ""); } catch (e) {}
-        if (!sessionId) return;
-        btn.disabled = true;
-        try {
-          const result = await restoreArchivedSession(sessionId);
-          if (result?.ok) showToast("已确认还原会话", sessionArchiveIcon);
-          else showToast(result?.error || "还原未确认；本地操作意图已保留", sessionArchiveIcon, 6500);
-        } catch (error) {
-          showToast(error?.message || "还原结果待确认；本地操作意图已保留", sessionArchiveIcon, 6500);
-        } finally {
-          requestSessionListRefresh(false, true);
-          if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-            try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (e) {}
-          }
-          renderArchivedPanel(panel, nav);
-        }
-      });
-    }
-
-    function resetDeleteBtn(targetBtn) {
-      if (!targetBtn) return;
-      if (targetBtn._confirmTimer) {
-        clearTimeout(targetBtn._confirmTimer);
-        targetBtn._confirmTimer = null;
-      }
-      targetBtn.setAttribute("data-stage", "init");
-      targetBtn.classList.remove("pi-enh-archived-delete-confirming");
-      targetBtn.title = "彻底删除此会话";
-      targetBtn.innerHTML = `
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>
-        <span>删除</span>
-      `;
-    }
-
-    const deleteButtons = scopeEl.querySelectorAll('[data-action="delete-archived-session"]');
-    for (const btn of deleteButtons) {
-      btn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const stage = btn.getAttribute("data-stage") || "init";
-        if (stage !== "confirm") {
-          for (const otherBtn of deleteButtons) {
-            if (otherBtn !== btn && otherBtn.getAttribute("data-stage") === "confirm") {
-              resetDeleteBtn(otherBtn);
-            }
-          }
-          btn.setAttribute("data-stage", "confirm");
-          btn.classList.add("pi-enh-archived-delete-confirming");
-          btn.title = "再次点击彻底删除此会话";
-          btn.innerHTML = `
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-            <span>确认</span>
-          `;
-          if (btn._confirmTimer) clearTimeout(btn._confirmTimer);
-          btn._confirmTimer = setTimeout(() => {
-            resetDeleteBtn(btn);
-          }, 4000);
-          return;
-        }
-
-        if (btn._confirmTimer) {
-          clearTimeout(btn._confirmTimer);
-          btn._confirmTimer = null;
-        }
-        btn.disabled = true;
-        btn.innerHTML = `<span style="font-size: 11.5px;">正在删除...</span>`;
-
-        let sessionId = "";
-        try { sessionId = decodeURIComponent(btn.getAttribute("data-session-id") || ""); } catch (err) {}
-        if (!sessionId) return;
-
-        const readArchiveState = window.__PI_ENH_READ_ARCHIVE_STATE__;
-        if (typeof readArchiveState !== "function") {
-          btn.disabled = false;
-          showToast("归档状态存储不可用，已停止删除", sessionDeleteIcon, 6500);
-          return;
-        }
-        const archiveState = await readArchiveState();
-        if (archiveState.invalid || archiveState.legacy?.blocked || archiveState.operations?.length) {
-          btn.disabled = false;
-          showToast("归档状态待核对，已停止删除；本地意图仍保留", sessionDeleteIcon, 6500);
-          return;
-        }
-        const nextEntries = archiveState.snapshot.entries.filter((entry) => entry.id !== sessionId);
-        const saved = await writeStoredArchivedEntries(nextEntries, archiveState.generation);
-        if (!saved) {
-          btn.disabled = false;
-          showToast("归档状态已并发更新，已停止删除；原意图仍保留", sessionDeleteIcon, 6500);
-          return;
-        }
-        if (Array.isArray(window.__PI_ENH_ARCHIVED_MANIFEST__)) {
-          window.__PI_ENH_ARCHIVED_MANIFEST__ = window.__PI_ENH_ARCHIVED_MANIFEST__.filter((entry) => (typeof entry === "string" ? entry !== sessionId : entry?.id !== sessionId));
-        }
-        selectedArchivedIds.delete(sessionId);
-        renderArchivedPanel(panel, nav);
-        const persisted = await persistArchivedSessionsToServer(nextEntries, undefined, true);
-        if (!persisted) showToast("归档列表尚未核对服务器状态；本地状态已保存", sessionDeleteIcon, 6500);
-
-        try {
-          await deleteArchivedSession(sessionId);
-          showToast("已删除归档会话", sessionDeleteIcon);
-        } catch (err) {
-          showToast("归档元数据已更新，但底层会话删除失败：" + escapeHtml(err?.message || String(err)), sessionDeleteIcon, 7000);
-        } finally {
-          requestSessionListRefresh(false, true);
-          btn.disabled = false;
-        }
-      });
-    }
-
-    panel.addEventListener("click", (e) => {
-      if (!e.target.closest || !e.target.closest('[data-action="delete-archived-session"]')) {
-        for (const b of panel.querySelectorAll('[data-action="delete-archived-session"]')) {
-          if (b.getAttribute("data-stage") === "confirm") {
-            resetDeleteBtn(b);
-          }
-        }
-      }
-    });
-
-    panel.querySelector('[data-action="restore-all-archived"]')?.addEventListener("click", async (event) => {
-      const all = readStoredArchivedEntries();
-      if (all.length === 0) return;
-      const allIds = all.map((item) => item.id).filter(Boolean);
-      const button = event.currentTarget;
-      if (button) button.disabled = true;
-      try {
-        const result = await restoreArchivedSessions(allIds);
-        if (result?.ok) {
-          selectedArchivedIds.clear();
-          lastCheckedArchivedIndex = null;
-          showToast("已确认还原 " + result.count + " 个会话", sessionArchiveIcon);
-        } else {
-          showToast(result?.error || "批量还原未确认；本地意图已保留", sessionArchiveIcon, 6500);
-        }
-      } catch (error) {
-        showToast(error?.message || "批量还原结果待确认；本地操作意图已保留", sessionArchiveIcon, 6500);
-      } finally {
-        requestSessionListRefresh(false, true);
-        if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-          try { window.__PI_ENH_RERENDER_SESSIONS__(); } catch (e) {}
-        }
-        renderArchivedPanel(panel, nav);
-      }
-    });
-
-    for (const titleEl of scopeEl.querySelectorAll(".pi-enh-archived-title")) {
-      titleEl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        titleEl.classList.toggle("is-expanded");
-      });
-    }
-    }
-    bindArchivedRowActions(archivedListWrap || panel);
   }
 
   if (!window.__PI_ENH_ARCHIVE_STATE_PANEL_LISTENER__) {
@@ -18393,41 +12369,21 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
     });
   }
 
-  window.__PI_ENH_SET_ARCHIVED_SEARCH__ = function (q) {
-    archivedPanelSearchQuery = String(q || "");
+  function rerenderArchivedPanelNow() {
     const panel = document.querySelector(".pi-enh-archived-panel");
-    const nav = document.querySelector(".settings-section-tabs");
-    if (panel) renderArchivedPanel(panel, nav);
-  };
+    if (panel) renderArchivedPanel(panel, document.querySelector(".settings-section-tabs"));
+  }
+  window.__PI_ENH_SET_ARCHIVED_SEARCH__ = (q) => { archivedPanelSearchQuery = String(q || ""); rerenderArchivedPanelNow(); };
   window.__PI_ENH_GET_SELECTED_ARCHIVED_IDS__ = () => [...selectedArchivedIds];
-  window.__PI_ENH_CLEAR_ARCHIVED_SELECTION__ = () => {
-    selectedArchivedIds.clear();
-    lastCheckedArchivedIndex = null;
-    const panel = document.querySelector(".pi-enh-archived-panel");
-    const nav = document.querySelector(".settings-section-tabs");
-    if (panel) renderArchivedPanel(panel, nav);
-  };
+  window.__PI_ENH_CLEAR_ARCHIVED_SELECTION__ = () => { selectedArchivedIds.clear(); lastCheckedArchivedIndex = null; rerenderArchivedPanelNow(); };
   window.__PI_ENH_SELECT_ARCHIVED_BEFORE_DATE__ = (dateStr) => {
-    const allEntries = readStoredArchivedEntries();
-    const ids = getSessionIdsBeforeDate(dateStr, allEntries);
+    const ids = getSessionIdsBeforeDate(dateStr, readStoredArchivedEntries());
     for (const id of ids) selectedArchivedIds.add(id);
-    const panel = document.querySelector(".pi-enh-archived-panel");
-    const nav = document.querySelector(".settings-section-tabs");
-    if (panel) renderArchivedPanel(panel, nav);
+    rerenderArchivedPanelNow();
     return ids;
   };
-  window.__PI_ENH_SET_ARCHIVED_DATE_CUTOFF__ = (dateStr) => {
-    archivedDateCutoffValue = String(dateStr || "");
-    const panel = document.querySelector(".pi-enh-archived-panel");
-    const nav = document.querySelector(".settings-section-tabs");
-    if (panel) renderArchivedPanel(panel, nav);
-  };
-  window.__PI_ENH_TOGGLE_DATE_CLEAN_PANEL__ = (force) => {
-    isDateCleanPanelOpen = force !== undefined ? Boolean(force) : !isDateCleanPanelOpen;
-    const panel = document.querySelector(".pi-enh-archived-panel");
-    const nav = document.querySelector(".settings-section-tabs");
-    if (panel) renderArchivedPanel(panel, nav);
-  };
+  window.__PI_ENH_SET_ARCHIVED_DATE_CUTOFF__ = (dateStr) => { archivedDateCutoffValue = String(dateStr || ""); rerenderArchivedPanelNow(); };
+  window.__PI_ENH_TOGGLE_DATE_CLEAN_PANEL__ = (force) => { isDateCleanPanelOpen = force !== undefined ? Boolean(force) : !isDateCleanPanelOpen; rerenderArchivedPanelNow(); };
   window.__PI_ENH_EXECUTE_BATCH_DELETE_ARCHIVED__ = executeBatchDeleteArchived;
 
   const enhancementPanelFilter = { query: "", category: "all" };
@@ -18486,86 +12442,24 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
     }
   }
 
-  function updateQuickActionDraft(index, field, value) {
-    const actions = quickActionsDraftConfig.actions.map(cloneQuickAction);
-    if (!Number.isInteger(index) || index < 0 || index >= actions.length) return false;
-    if (field === "enabled") actions[index].enabled = Boolean(value);
-    else if (field === "priority") actions[index].priority = Number.parseInt(value, 10);
-    else if (["label", "message", "condition", "mode"].includes(field)) actions[index][field] = String(value);
-    else return false;
-    const normalized = normalizeQuickActionsConfig({ ...quickActionsDraftConfig, actions });
-    if (!normalized) return false;
-    quickActionsDraftConfig = normalized;
-    quickActionsDraftGeneration += 1;
-    quickActionsSyncStatus = "dirty";
-    persistQuickActionsDraft();
-    return true;
-  }
-
-  function createCustomQuickAction(source = null) {
-    const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  function getQuickActionsBindDeps() {
     return {
-      id: `custom-${suffix}`,
-      label: source ? `${source.label}副本`.slice(0, 24) : "新快捷回复",
-      message: source?.message || "新快捷回复",
-      condition: source?.condition || "请描述此快捷回复应在什么语义场景下显示。",
-      mode: source?.mode || "fill",
-      priority: source?.priority || 10,
-      enabled: true,
+      getDraftConfig: () => quickActionsDraftConfig,
+      setDraftConfig: (cfg) => { quickActionsDraftConfig = cfg; quickActionsDraftGeneration += 1; },
+      setSyncStatus: (status) => { quickActionsSyncStatus = status; },
+      getSyncLabel: quickActionsSyncLabel,
+      cloneQuickAction,
+      normalizeQuickActionsConfig,
+      defaultQuickActions: DEFAULT_QUICK_ACTIONS_CONFIG.actions,
+      maxItems: QUICK_ACTIONS_MAX_ITEMS,
+      persistDraft: persistQuickActionsDraft,
+      saveConfig: saveQuickActionsConfig,
+      refreshEditorDom: refreshQuickActionsEditorDom,
     };
   }
-
-  function mutateQuickActions(command, index = -1) {
-    let actions = quickActionsDraftConfig.actions.map(cloneQuickAction);
-    if (command === "add" && actions.length < QUICK_ACTIONS_MAX_ITEMS) actions.push(createCustomQuickAction());
-    else if (command === "duplicate" && actions[index] && actions.length < QUICK_ACTIONS_MAX_ITEMS) actions.splice(index + 1, 0, createCustomQuickAction(actions[index]));
-    else if (command === "delete" && actions[index]) actions.splice(index, 1);
-    else if (command === "up" && index > 0) [actions[index - 1], actions[index]] = [actions[index], actions[index - 1]];
-    else if (command === "down" && index >= 0 && index < actions.length - 1) [actions[index], actions[index + 1]] = [actions[index + 1], actions[index]];
-    else if (command === "reset") actions = DEFAULT_QUICK_ACTIONS_CONFIG.actions.map(cloneQuickAction);
-    else return false;
-    if (["up", "down"].includes(command)) {
-      actions.forEach((action, position) => { action.priority = (actions.length - position) * 10; });
-    }
-    const normalized = normalizeQuickActionsConfig({ ...quickActionsDraftConfig, actions });
-    if (!normalized) return false;
-    quickActionsDraftConfig = normalized;
-    quickActionsDraftGeneration += 1;
-    quickActionsSyncStatus = "dirty";
-    persistQuickActionsDraft();
-    return true;
-  }
-
   function bindQuickActionsEditor(panel) {
-    panel.addEventListener("input", (event) => {
-      const field = event.target?.getAttribute?.("data-quick-action-field");
-      if (!field || field === "enabled" || field === "mode") return;
-      const index = Number.parseInt(event.target.getAttribute("data-quick-action-index"), 10);
-      updateQuickActionDraft(index, field, event.target.value);
-      const state = panel.querySelector("[data-quick-actions-sync-state]");
-      if (state) state.textContent = quickActionsSyncLabel();
-    });
-    panel.addEventListener("change", (event) => {
-      const field = event.target?.getAttribute?.("data-quick-action-field");
-      if (!field) return;
-      const index = Number.parseInt(event.target.getAttribute("data-quick-action-index"), 10);
-      const value = field === "enabled" ? Boolean(event.target.checked) : event.target.value;
-      if (updateQuickActionDraft(index, field, value)) refreshQuickActionsEditorDom(panel);
-    });
-    panel.addEventListener("click", (event) => {
-      const button = event.target?.closest?.("[data-quick-action-command]");
-      const command = button?.getAttribute?.("data-quick-action-command");
-      if (!command || button.disabled) return;
-      const index = Number.parseInt(button.getAttribute("data-quick-action-index"), 10);
-      if (command === "save") {
-        void saveQuickActionsConfig(quickActionsDraftConfig);
-      } else if (mutateQuickActions(command, index)) {
-        refreshQuickActionsEditorDom(panel);
-        if (command === "reset") void saveQuickActionsConfig(quickActionsDraftConfig);
-      }
-    });
+    getSettingsPanelsEngine()?.bindQuickActionsEditor?.(panel, getQuickActionsBindDeps());
   }
-
   function renderFeatureToggle(plugin, disabled) {
     const enabled = isPluginSelected(plugin.id);
     return `
@@ -18587,151 +12481,40 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
   const SUBAGENT_DISPATCH_RESUME_TOKEN_KEY = "pi-enh-plugin-subagent-dispatch-resume-token";
   const SUBAGENT_DISPATCH_MODULE_ID = "subagent-dispatch";
 
-  let subagentDispatchCommitPromise = Promise.resolve();
-  let subagentDispatchGeneration = 0;
-
-  function getSubagentDispatchOriginSessionId() {
-    try {
-      let raw = "";
-      if (typeof getCurrentSessionId === "function") {
-        raw = getCurrentSessionId() || "";
-      }
-      if (!raw && typeof window !== "undefined" && window.location) {
-        raw = new URLSearchParams(window.location.search).get("session") || "";
-      }
-      const match = String(raw).trim().match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
-      return match ? match[0] : "";
-    } catch (e) {
-      return "";
-    }
-  }
-
-  async function syncSubagentDispatchRemoteState() {
-    const currentGen = ++subagentDispatchGeneration;
-    try {
-      const isNative = window.__PI_ENH_NATIVE_STATE_API__ === true;
-        const url = isNative
-          ? `${getDurableStateBaseUrl()}/enhancement-state`
-          : `${getDurableStateBaseUrl()}/enhancement-state?instance=${getDurableStateInstanceParam()}`;
-      const data = await fetchSubagentJson(url, { timeoutMs: 20000 });
-      if (currentGen !== subagentDispatchGeneration) return false;
-      const clients = data?.state?.enhancementSettingsByClient;
-      if (!data || data.ok !== true || !Number.isInteger(data.revision) || data.revision < 0 || !clients || typeof clients !== "object" || Array.isArray(clients)) {
-        return false;
-      }
-      const remoteSettings = clients[SUBAGENT_DISPATCH_CLIENT_ID];
-      let remoteEnabled = true;
-      if (remoteSettings !== undefined) {
-        if (!remoteSettings || typeof remoteSettings !== "object" || Array.isArray(remoteSettings)) return false;
-        if (SUBAGENT_DISPATCH_PREF_KEY in remoteSettings) {
-          const rawVal = remoteSettings[SUBAGENT_DISPATCH_PREF_KEY];
-          if (rawVal !== "true" && rawVal !== "false") return false;
-          remoteEnabled = rawVal === "true";
-        }
-      } else {
-        // 合法 schema 且缺 flag：mirror 默认 true，解决 localfalse/servertrue 矛盾
-        remoteEnabled = true;
-      }
-      if (currentGen !== subagentDispatchGeneration) return false;
-      if (isModuleEnabled(SUBAGENT_DISPATCH_MODULE_ID) !== remoteEnabled) {
-        setModuleEnabled(SUBAGENT_DISPATCH_MODULE_ID, remoteEnabled);
-      }
-      return true;
-    } catch (e) {
-      // 离线或异常保留本地，明确返回 false
-      return false;
-    }
-  }
-
-  async function commitSubagentDispatchRemoteState(enabled) {
-    const isCurrentlyEnabled = isModuleEnabled(SUBAGENT_DISPATCH_MODULE_ID);
-    const opId = generateDecorationOpUuid();
-    const timestamp = Date.now();
-    const isNative = window.__PI_ENH_NATIVE_STATE_API__ === true;
-        const url = isNative
-          ? `${getDurableStateBaseUrl()}/enhancement-state/operations`
-          : `${getDurableStateBaseUrl()}/enhancement-state/operations?instance=${getDurableStateInstanceParam()}`;
-    const originSession = getSubagentDispatchOriginSessionId();
-
-    const values = {
-      [SUBAGENT_DISPATCH_PREF_KEY]: String(enabled),
-      [SUBAGENT_DISPATCH_ORIGIN_SESSION_KEY]: originSession,
+  function getSubagentRemoteDeps() {
+    return {
+      clientId: SUBAGENT_DISPATCH_CLIENT_ID,
+      prefKey: SUBAGENT_DISPATCH_PREF_KEY,
+      originSessionKey: SUBAGENT_DISPATCH_ORIGIN_SESSION_KEY,
+      resumeTokenKey: SUBAGENT_DISPATCH_RESUME_TOKEN_KEY,
+      moduleId: SUBAGENT_DISPATCH_MODULE_ID,
+      getCurrentSessionId: () => (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : ""),
+      isModuleEnabled, setModuleEnabled, generateDecorationOpUuid, getDurableStateBaseUrl, getDurableStateInstanceParam, fetchSubagentJson,
     };
-
-    // 协议规范：enabled && 当前权威/已确认本地module为false才设本次opId，关闭时空串，已 true 普通提交不得制造 token 重放
-    const shouldSendResumeToken = !enabled || (enabled && !isCurrentlyEnabled);
-    if (shouldSendResumeToken) {
-      values[SUBAGENT_DISPATCH_RESUME_TOKEN_KEY] = !enabled ? "" : opId;
-    }
-
-    const payload = {
-      operations: [
-        {
-          opId,
-          type: "preferences_snapshot",
-          timestamp,
-          clientId: SUBAGENT_DISPATCH_CLIENT_ID,
-          values,
-        },
-      ],
-    };
-
-    const result = await fetchSubagentJson(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      timeoutMs: 20000,
-    });
-
-    if (!result || result.ok !== true) {
-      throw new Error(result?.error || "服务端写入状态失败");
-    }
-
-    const revision = Number(result?.revision);
-    const ackOps = Array.isArray(result?.acknowledgedOpIds) ? result.acknowledgedOpIds : [];
-    const clientPrefs = result?.state?.enhancementSettingsByClient?.[SUBAGENT_DISPATCH_CLIENT_ID];
-
-    if (
-      !Number.isInteger(revision) ||
-      revision <= 0 ||
-      !ackOps.includes(opId) ||
-      !clientPrefs ||
-      typeof clientPrefs !== "object" ||
-      Array.isArray(clientPrefs)
-    ) {
-      throw new Error("服务端未确认写入或落盘状态不完整");
-    }
-
-    // 严谨 ACK：验证同一次 preferences_snapshot 中发送的各字段精确值及 opId/revision 后才本地镜像；
-    // 缺 token 的普通提交保留服务端旧 token
-    for (const [key, expectedVal] of Object.entries(values)) {
-      if (clientPrefs[key] !== expectedVal) {
-        throw new Error("服务端未确认写入或落盘状态不完整");
-      }
-    }
-
-    subagentDispatchGeneration++;
-    setModuleEnabled(SUBAGENT_DISPATCH_MODULE_ID, enabled);
-    return true;
   }
-
+  function syncSubagentDispatchRemoteState() {
+    return getSettingsPanelsEngine()?.syncSubagentDispatchRemoteState?.(getSubagentRemoteDeps()) ?? Promise.resolve(false);
+  }
+  function commitSubagentDispatchRemoteState(enabled) {
+    const eng = getSettingsPanelsEngine();
+    return eng ? eng.commitSubagentDispatchRemoteState(enabled, getSubagentRemoteDeps()) : Promise.reject(new Error("设置引擎未就绪"));
+  }
   function enqueueSubagentDispatchCommit(enabled) {
-    const task = () => commitSubagentDispatchRemoteState(enabled);
-    subagentDispatchCommitPromise = subagentDispatchCommitPromise.then(task, task);
-    return subagentDispatchCommitPromise;
+    const eng = getSettingsPanelsEngine();
+    return eng ? eng.enqueueSubagentDispatchCommit(enabled, getSubagentRemoteDeps()) : Promise.reject(new Error("设置引擎未就绪"));
   }
-
   if (typeof window !== "undefined") {
-    window.__PI_ENH_SYNC_SUBAGENT_DISPATCH_REMOTE_STATE__ = syncSubagentDispatchRemoteState;
-    window.__PI_ENH_COMMIT_SUBAGENT_DISPATCH_REMOTE_STATE__ = commitSubagentDispatchRemoteState;
-    window.__PI_ENH_GET_DURABLE_STATE_BASE_URL__ = getDurableStateBaseUrl;
-    window.__PI_ENH_GET_DURABLE_STATE_INSTANCE_PARAM__ = getDurableStateInstanceParam;
-    window.__PI_ENH_SUBAGENT_DISPATCH_CLIENT_ID__ = SUBAGENT_DISPATCH_CLIENT_ID;
-    window.__PI_ENH_SUBAGENT_DISPATCH_PREF_KEY__ = SUBAGENT_DISPATCH_PREF_KEY;
-    window.__PI_ENH_SUBAGENT_DISPATCH_ORIGIN_SESSION_KEY__ = SUBAGENT_DISPATCH_ORIGIN_SESSION_KEY;
-    window.__PI_ENH_SUBAGENT_DISPATCH_RESUME_TOKEN_KEY__ = SUBAGENT_DISPATCH_RESUME_TOKEN_KEY;
+    Object.assign(window, {
+      __PI_ENH_SYNC_SUBAGENT_DISPATCH_REMOTE_STATE__: syncSubagentDispatchRemoteState,
+      __PI_ENH_COMMIT_SUBAGENT_DISPATCH_REMOTE_STATE__: commitSubagentDispatchRemoteState,
+      __PI_ENH_GET_DURABLE_STATE_BASE_URL__: getDurableStateBaseUrl,
+      __PI_ENH_GET_DURABLE_STATE_INSTANCE_PARAM__: getDurableStateInstanceParam,
+      __PI_ENH_SUBAGENT_DISPATCH_CLIENT_ID__: SUBAGENT_DISPATCH_CLIENT_ID,
+      __PI_ENH_SUBAGENT_DISPATCH_PREF_KEY__: SUBAGENT_DISPATCH_PREF_KEY,
+      __PI_ENH_SUBAGENT_DISPATCH_ORIGIN_SESSION_KEY__: SUBAGENT_DISPATCH_ORIGIN_SESSION_KEY,
+      __PI_ENH_SUBAGENT_DISPATCH_RESUME_TOKEN_KEY__: SUBAGENT_DISPATCH_RESUME_TOKEN_KEY,
+    });
   }
-
   function getSubagentControlDeps() {
     return {
       getActiveSubagentCwd: () => {
@@ -18767,60 +12550,22 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
     }
   }
 
-  function renderModuleSettingControl(setting, disabled) {
-    if (setting.kind === "subagent-model") {
-      const featureId = escapeQuickActionHtml(setting.featureId || "");
-      const label = escapeQuickActionHtml(setting.label || "子 Agent 独立模型与思考深度");
-      const description = escapeQuickActionHtml(setting.description || "为每个子 Agent 独立配置专属模型与思考深度；单次调用显式参数优先。");
-      return `<div class="pi-enh-subagent-model-setting" data-subagent-model-control data-subagent-model-feature="${featureId}">
-        <div class="pi-enh-subagent-model-header">
-          <div class="pi-enh-subagent-model-copy">
-            <span class="pi-enh-subagent-model-label">${label}</span>
-            <span class="pi-enh-subagent-model-description">${description}</span>
-            <span class="pi-enh-subagent-model-policy-hint" data-subagent-model-policy-hint>关闭仅禁止新派发；已运行任务继续。重新开启后，运行会话按需恢复委派，不重复任务。</span>
-            <span class="pi-enh-subagent-model-cwd" data-subagent-model-cwd>当前 cwd：读取中…</span>
-          </div>
-          <button type="button" class="pi-enh-btn-sm" data-subagent-model-reload ${disabled ? "disabled" : ""}>重新读取</button>
-        </div>
-        <div class="pi-enh-subagent-matrix-body" data-subagent-matrix-body>
-          <div class="pi-enh-subagent-message">正在读取状态…</div>
-        </div>
-        <span class="pi-enh-subagent-model-status" data-subagent-model-status role="status" aria-live="polite">正在读取模型设置…</span>
-      </div>`;
-    }
-    if (setting.kind === "action") {
-      return `<button type="button" class="pi-enh-btn-sm" data-plugin-action="${setting.action}" ${disabled ? "disabled" : ""}>${setting.label}</button>`;
-    }
-    const definition = getPluginSettingDefinition(setting.featureId, setting.key);
-    if (!definition) return "";
-    const value = getPluginSetting(setting.featureId, setting.key);
-    const identity = `${setting.featureId}:${setting.key}`;
-    const legacyDataAttribute = setting.featureId === "minimap-full-nav" && setting.key === "initialTurns" ? "data-minimap-initial-turns" : setting.featureId === "minimap-full-nav" && setting.key === "stepTurns" ? "data-minimap-step-turns" : setting.featureId === "session-pin-archive" && setting.key === "retentionDays" ? "data-archive-retention-select" : "";
-    if (definition.type === "select") {
-      const getOptionLabel = (option) => {
-        if (setting.key === "autoRestoreOnPrompt") {
-          return option === 1 ? "自动唤醒（恢复至列表并置顶）" : "保持归档（不自动恢复）";
-        }
-        if (setting.key === "deviceMode") {
-          if (option === "desktop") return "强制电脑桌面（Enter 发送，Shift+Enter 换行）";
-          if (option === "mobile") return "强制移动端（Enter 换行，点击发送）";
-          return "智能自动识别（精准区分触屏电脑与手机）";
-        }
-        return option === 0 ? "永不自动删除" : `${option} 天后自动删除`;
-      };
-      return `<label class="pi-enh-plugin-number-setting"><span>${setting.label}</span><select ${legacyDataAttribute} data-plugin-setting="${identity}" aria-label="${setting.label}" ${disabled ? "disabled" : ""}>${definition.options.map((option) => `<option value="${option}" ${String(value) === String(option) ? "selected" : ""}>${getOptionLabel(option)}</option>`).join("")}</select></label>`;
-    }
-    if (definition.type === "range") {
-      const isMobile = typeof isMobileEnvironment === "function" && isMobileEnvironment();
-      const minVal = isMobile && setting.key === "maxSessions" ? 5 : definition.min;
-      const maxVal = isMobile && setting.key === "maxSessions" ? 30 : definition.max;
-      const currentVal = isMobile && setting.key === "maxSessions" ? getSessionMemoryCacheLimit() : value;
-      const hintText = setting.key === "maxRows" ? "(默认4行，之前为8行，推荐2~8行)" : (isMobile && setting.key === "maxSessions" ? "(手机端默认15，推荐10~25)" : setting.key === "swipeDistance" ? "(默认30，推荐20~50)" : "(推荐 30~80)");
-      return `<div class="pi-enh-plugin-range-setting" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;"><span>${setting.label}</span><input type="range" data-plugin-setting-range="${identity}" min="${minVal}" max="${maxVal}" step="${definition.step || 1}" value="${currentVal}" ${disabled ? "disabled" : ""} style="width:110px;accent-color:var(--accent,#38bdf8);cursor:pointer;" aria-label="${setting.label}滑块"><input ${legacyDataAttribute} type="number" inputmode="numeric" data-plugin-setting="${identity}" aria-label="${setting.label}" min="${minVal}" max="${maxVal}" step="${definition.step || 1}" value="${currentVal}" ${disabled ? "disabled" : ""} style="width:48px;padding:2px 4px;border-radius:5px;background:var(--bg-hover,rgba(255,255,255,0.08));border:1px solid var(--border,#27272a);color:var(--text,#f4f4f5);font-size:11.5px;text-align:center;"><span>${setting.unit || ""}</span><span style="font-size:11px;opacity:0.65;color:var(--text-muted,#a1a1aa);">${hintText}</span></div>`;
-    }
-    return `<label class="pi-enh-plugin-number-setting"><span>${setting.label}</span><input ${legacyDataAttribute} type="number" inputmode="numeric" data-plugin-setting="${identity}" aria-label="${setting.label}" min="${definition.min}" max="${definition.max}" step="1" value="${value}" ${disabled ? "disabled" : ""}><span>${setting.unit || ""}</span></label>`;
+  function getPanelControlsSyncDeps() {
+    return {
+      enhancementModules: ENHANCEMENT_MODULES,
+      enhancementPluginsCount: ENHANCEMENT_PLUGINS.length,
+      suiteVersion: ENHANCEMENT_SUITE_VERSION,
+      subagentDispatchModuleId: SUBAGENT_DISPATCH_MODULE_ID,
+      getModuleState, isModuleEnabled, isPluginSelected, isPluginEnabled,
+      getPluginSettingDefinition, getPluginSetting, getSessionMemoryCacheLimit,
+      isMobileEnvironment: () => typeof isMobileEnvironment === "function" && isMobileEnvironment(),
+      moduleStateLabel, syncSubagentModelControlDisabled, refreshQuickActionsEditorDom,
+      getSyncOperationErrorsSize: () => (typeof syncOperationErrors !== "undefined" && syncOperationErrors instanceof Map ? syncOperationErrors.size : 0),
+    };
   }
-
+  function renderModuleSettingControl(setting, disabled) {
+    return getSettingsPanelsEngine()?.renderModuleSettingControl?.(setting, disabled, getPanelControlsSyncDeps()) ?? "";
+  }
   function moduleStateLabel(state, enabled) {
     if (typeof enabled === "boolean") {
       if (!enabled) return `已关闭 0/${state.total}`;
@@ -18828,123 +12573,18 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
     }
     return state.state === "off" ? `已关闭 0/${state.total}` : `${state.state === "partial" ? "部分开启" : "全部开启"} ${state.active}/${state.total}`;
   }
-
-  if (typeof window !== "undefined") {
-    window.moduleStateLabel = moduleStateLabel;
-  }
-
-  function getKernelHealthSummary() {
-    const kh = (typeof window !== "undefined" && window.__PI_ENH_KERNEL_HEALTH__) || null;
-    const isolatedList = Array.isArray(kh?.isolatedErrors) ? kh.isolatedErrors : [];
-    const syncErrCount = (typeof syncOperationErrors !== "undefined" && syncOperationErrors instanceof Map) ? syncOperationErrors.size : 0;
-    const totalIsolated = isolatedList.length + syncErrCount;
-    const isInline = typeof document !== "undefined" && !document.getElementById("pi-web-enhancements-script");
-    const modeLabel = isInline ? "首帧 0ms 内联直出" : "热载沙箱运行中";
-    const state = totalIsolated === 0 ? "healthy" : "isolated-warn";
-    const text = totalIsolated === 0
-      ? `微内核沙箱：0 异常 · ${modeLabel}`
-      : `微内核沙箱：已隔离 ${totalIsolated} 项异常 · ${modeLabel}`;
-    const bootTimeStr = kh?.bootedAt ? new Date(kh.bootedAt).toLocaleTimeString() : "即时";
-    const editionStr = kh?.edition || "koxir-standalone-1.0.0";
-    const detailLines = [
-      `发行版内核：${editionStr} (v${ENHANCEMENT_SUITE_VERSION})`,
-      `加载模式：${isInline ? "layout chunk 编译期静态内联 (0 网络请求 / 0ms 延迟)" : "动态热重载模式"}`,
-      `首屏同步挂载：${kh?.initialSyncCompleted !== false ? "已完成 (initialDomSyncImmediate)" : "等待中"}`,
-      `启动时间：${bootTimeStr}`,
-      `已注册插件：${ENHANCEMENT_PLUGINS.length} 项 (${ENHANCEMENT_MODULES.length} 个模块)`,
-      `异常隔离计数：${totalIsolated} 项`,
-    ];
-    if (isolatedList.length > 0) {
-      detailLines.push(`隔离详情：${isolatedList.map((e) => `${e.step}: ${e.error}`).join("; ")}`);
-    }
-    return {
-      state,
-      text,
-      title: detailLines.join(" | "),
-      totalIsolated,
-      isInline,
-    };
-  }
-
-  const KERNEL_SHIELD_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>';
-
+  if (typeof window !== "undefined") window.moduleStateLabel = moduleStateLabel;
   function renderKernelHealthBadgeHtml() {
-    const summary = getKernelHealthSummary();
-    return `<span class="pi-enh-kernel-health-badge" data-kernel-health-badge data-state="${summary.state}" title="${escapeQuickActionHtml(summary.title)}">${KERNEL_SHIELD_SVG}<span data-kernel-health-text>${escapeQuickActionHtml(summary.text)}</span></span>`;
+    return getSettingsPanelsEngine()?.renderKernelHealthBadgeHtml?.(getPanelControlsSyncDeps()) ?? "";
   }
-
   function syncEnhancementPanelControls() {
-    const panel = document.querySelector(".pi-enh-plugins-panel");
-    if (!panel) return;
-    for (const row of panel.querySelectorAll("[data-module-row]")) {
-      const id = row.getAttribute("data-module-row");
-      const state = getModuleState(id);
-      if (!state) continue;
-      const enabled = isModuleEnabled(id);
-      const disabled = !enabled;
-      row.setAttribute("data-enabled", String(enabled));
-      const master = row.querySelector("[data-module-toggle]");
-      const label = row.querySelector("[data-module-status]");
-
-      if (id === SUBAGENT_DISPATCH_MODULE_ID) {
-        if (master) {
-          master.setAttribute("aria-checked", String(enabled));
-          master.setAttribute("data-state", enabled ? "on" : "off");
-          master.setAttribute("title", enabled ? "关闭整组，保留子功能选择" : (state.selected ? "恢复之前的子功能选择" : "开启默认子功能（不启用实验与授权功能）"));
-        }
-        if (label) {
-          label.textContent = moduleStateLabel(state, enabled);
-          label.setAttribute("data-state", enabled ? "on" : "off");
-        }
-      } else {
-        // 其他七模块严格保留原有 mixed aria 与 partial 状态机
-        if (master) {
-          master.setAttribute("aria-checked", state.state === "partial" ? "mixed" : String(state.state === "on"));
-          master.setAttribute("data-state", state.state);
-          master.setAttribute("title", state.active ? "关闭整组，保留子功能选择" : (state.selected ? "恢复之前的子功能选择" : "开启默认子功能（不启用实验与授权功能）"));
-        }
-        if (label) {
-          label.textContent = moduleStateLabel(state);
-          label.setAttribute("data-state", state.state);
-        }
-      }
-      const details = row.querySelector("[data-module-settings]");
-      details?.setAttribute("data-module-disabled", String(disabled));
-      for (const toggle of row.querySelectorAll("[data-plugin-toggle]")) {
-        const selected = isPluginSelected(toggle.getAttribute("data-plugin-toggle"));
-        toggle.setAttribute("aria-checked", String(selected));
-        toggle.setAttribute("title", selected ? "点击禁用" : "点击启用");
-        toggle.disabled = disabled;
-      }
-      for (const input of row.querySelectorAll("[data-plugin-setting]")) {
-        const [featureId, key] = input.getAttribute("data-plugin-setting").split(":");
-        input.disabled = disabled || !isPluginEnabled(featureId);
-        if (document.activeElement !== input) input.value = String(getPluginSetting(featureId, key));
-      }
-      for (const range of row.querySelectorAll("[data-plugin-setting-range]")) {
-        const [featureId, key] = range.getAttribute("data-plugin-setting-range").split(":");
-        range.disabled = disabled || !isPluginEnabled(featureId);
-        if (document.activeElement !== range) range.value = String(getPluginSetting(featureId, key));
-      }
-      for (const control of row.querySelectorAll("[data-subagent-model-control]")) {
-        syncSubagentModelControlDisabled(control);
-      }
-      for (const action of row.querySelectorAll("[data-plugin-action], [data-attention-sound-preview]")) action.disabled = disabled;
-    }
-    refreshQuickActionsEditorDom(panel);
-    const count = panel.querySelector("[data-enabled-count]");
-    if (count) count.textContent = `${ENHANCEMENT_MODULES.filter(m => getModuleState(m.id).active > 0).length} / ${ENHANCEMENT_MODULES.length} 个模块已启用`;
-    const khBadge = panel.querySelector("[data-kernel-health-badge]");
-    if (khBadge) {
-      const summary = getKernelHealthSummary();
-      khBadge.setAttribute("data-state", summary.state);
-      khBadge.setAttribute("title", summary.title);
-      const khText = khBadge.querySelector("[data-kernel-health-text]");
-      if (khText) khText.textContent = summary.text;
-      else khBadge.innerHTML = `${KERNEL_SHIELD_SVG}<span data-kernel-health-text>${escapeQuickActionHtml(summary.text)}</span>`;
-    }
+    getSettingsPanelsEngine()?.syncEnhancementPanelControls?.(getPanelControlsSyncDeps());
   }
-
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    addManagedListener(window, "pi-enh-settings-panels-ready", () => {
+      syncEnhancementPanelControls();
+    });
+  }
   async function resolveWindowsPiBridgeUrl() {
     const m = typeof window !== "undefined" ? window.__PI_ENH_NATIVE_MAINTENANCE__ : null;
     if (m && typeof m.resolveWindowsPiBridgeUrl === "function") {
@@ -19416,270 +13056,83 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
   // ==========================================
   currentScriptTag = null;
   pollerIntervalId = null;
-
-  function isBrowserIdleForHotReload() {
-    const isBusy = typeof isLiveRunning === "function" ? isLiveRunning() : Boolean(findActiveStopButton());
-    if (isBusy) return false;
-    const active = document.activeElement;
-    if (active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT" || active.isContentEditable)) {
-      return false;
-    }
-    if (document.querySelector(".pi-enh-menu, .pi-enh-quote-bar, .pi-enh-annotation-editor, .pi-enh-annotation-list")) {
-      return false;
-    }
-    return true;
+  function getHotReloadDeps() {
+    return { isLoginPage, isLiveRunning: () => (typeof isLiveRunning === "function" ? isLiveRunning() : Boolean(findActiveStopButton())) };
   }
-
-  async function checkScriptUpdate() {
-    if (isLoginPage()) return;
-    try {
-      const res = await fetch("/pi-web-enhancements.js", { method: "HEAD", cache: "no-cache" });
-      if (!res.ok) return;
-      const tag = res.headers.get("etag") || res.headers.get("last-modified");
-      if (!tag) return;
-      if (currentScriptTag === null) {
-        currentScriptTag = tag;
-        return;
-      }
-      if (tag !== currentScriptTag) {
-        if (!isBrowserIdleForHotReload()) return;
-        currentScriptTag = tag;
-        if (typeof window.__PI_ENH_RELOAD__ === "function") {
-          if (typeof window.__PI_WEB_ENHANCEMENTS_CLEANUP__ === "function") {
-            try { window.__PI_WEB_ENHANCEMENTS_CLEANUP__(); } catch (e) {}
-          }
-          // 静默无感热载，控制台记录即可，绝不弹窗打扰用户
-          console.log("[Pi Web Enhancements] Silently reloading latest patch...");
-          window.__PI_ENH_RELOAD__();
-        }
-      }
-    } catch (e) {}
-  }
-
-  // 遵照 AGENTS.md 铁律：网页增强脚本改动一律只同步纯静态文件，由用户自主决定何时刷新页面或重启。
-  // 严禁在浏览器后台运行每3秒的高频热载轮询，防止在用户正常交互与流式输出期间突然销毁 DOM 与掐断 EventSource 连接导致页面崩溃。
-  // 若需手动检查更新，可通过控制台调用 window.__PI_ENH_CHECK_UPDATE__()
+  function checkScriptUpdate() { return getSettingsPanelsEngine()?.checkScriptUpdate?.(getHotReloadDeps()); }
   window.__PI_ENH_CHECK_UPDATE__ = checkScriptUpdate;
-
-  async function checkImmutableBundleAndHotSyncOnBoot() {
-    if (typeof window === "undefined" || isLoginPage()) return;
-    try {
-      const res = await fetch(`/pi-web-enhancement-loader.js?t=${Date.now()}`, { cache: "no-store" });
-      if (!res.ok) return;
-      const text = await res.text();
-      const m = text.match(/window\.__PI_ENH_ASSET_BUILD__\s*=\s*"([a-f0-9]{16})"/);
-      const serverBuild = m ? m[1] : null;
-      const currentBuild = window.__PI_ENH_ASSET_BUILD__;
-      if (serverBuild && currentBuild && serverBuild !== currentBuild) {
-        console.warn(`[Pi Enh] Stale immutable bundle detected (local: ${currentBuild}, server: ${serverBuild}). Auto-healing browser disk cache...`);
-        try {
-          const scripts = Array.from(document.querySelectorAll("script[src]"))
-            .map((s) => s.getAttribute("src"))
-            .filter((src) => src && (src.includes("/chunks/app/layout-") || src.includes("/chunks/app/page-")));
-          for (const s of scripts) {
-            void fetch(s, { cache: "reload" }).catch(() => {});
-          }
-        } catch (_) {}
-        if (typeof window.__PI_ENH_RELOAD__ === "function") {
-          if (typeof window.__PI_WEB_ENHANCEMENTS_CLEANUP__ === "function") {
-            try { window.__PI_WEB_ENHANCEMENTS_CLEANUP__(); } catch (_) {}
-          }
-          window.__PI_ENH_RELOAD__(true);
-        }
-      }
-    } catch (_) {}
-  }
-
   if (typeof window !== "undefined") {
-    setTimeout(checkImmutableBundleAndHotSyncOnBoot, 1200);
+    setTimeout(() => { void getSettingsPanelsEngine()?.checkImmutableBundleAndHotSyncOnBoot?.(getHotReloadDeps()); }, 1200);
   }
-
   // Register clean teardown hook for safe zero-downtime hot-reloads
   window.__PI_WEB_ENHANCEMENTS_CLEANUP__ = function () {
     if (isDisposed) return;
     isDisposed = true;
-
     try {
-      // 1. Disconnect and nullify MutationObserver to prevent infinite loops and memory leaks
-      if (chatObserver) {
-        try { chatObserver.disconnect(); } catch (e) {}
-        chatObserver = null;
+      if (chatObserver) { try { chatObserver.disconnect(); } catch {} chatObserver = null; }
+      if (sidebarObserver) { try { sidebarObserver.disconnect(); } catch {} sidebarObserver = null; }
+      sidebarObservedTarget = null; observedTarget = null; isMutatingInternally = false; syncScheduled = false; hasDeferredSync = false;
+      for (const id of [sidebarSyncTimerId, streamingSettleTimerId, domSyncTimerId, pendingPersistDecorationsTimer, pendingPersistArchivedTimer]) {
+        if (id !== null && id) try { clearTimeout(id); } catch {}
       }
-      if (sidebarObserver) {
-        try { sidebarObserver.disconnect(); } catch (e) {}
-        sidebarObserver = null;
+      sidebarSyncTimerId = null; streamingSettleTimerId = null; domSyncTimerId = null;
+      pendingPersistDecorationsTimer = null; pendingPersistArchivedTimer = null;
+      for (const fid of [sidebarSyncFrameId, domSyncFrameId]) {
+        if (fid !== null && typeof cancelAnimationFrame === "function") try { cancelAnimationFrame(fid); } catch {}
       }
-      sidebarObservedTarget = null;
-      if (sidebarSyncTimerId !== null) {
-        try { clearTimeout(sidebarSyncTimerId); } catch (e) {}
-        sidebarSyncTimerId = null;
-      }
-      if (sidebarSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
-        try { cancelAnimationFrame(sidebarSyncFrameId); } catch (e) {}
-        sidebarSyncFrameId = null;
-      }
-      if (streamingSettleTimerId !== null) {
-        try { clearTimeout(streamingSettleTimerId); } catch (e) {}
-        streamingSettleTimerId = null;
-      }
-      observedTarget = null;
-      isMutatingInternally = false;
-      syncScheduled = false;
-      hasDeferredSync = false;
-      if (domSyncTimerId !== null) {
-        try { clearTimeout(domSyncTimerId); } catch (e) {}
-        domSyncTimerId = null;
-      }
-      if (domSyncFrameId !== null && typeof cancelAnimationFrame === "function") {
-        try { cancelAnimationFrame(domSyncFrameId); } catch (e) {}
-        domSyncFrameId = null;
-      }
-
-      // 2. Abort pending metrics requests and invalidate token
+      sidebarSyncFrameId = null; domSyncFrameId = null;
       ++metricsScheduleToken;
-      if (metricsScheduleTimer !== null) {
-        try { clearManagedTimeout(metricsScheduleTimer); } catch (e) {}
-        metricsScheduleTimer = null;
+      if (metricsScheduleTimer !== null) { try { clearManagedTimeout(metricsScheduleTimer); } catch {} metricsScheduleTimer = null; }
+      if (metricsAbortController) { try { metricsAbortController.abort(); } catch {} metricsAbortController = null; }
+      try { window.__PI_ENH_NATIVE_DECORATIONS__?.resetDurableRetry?.(); } catch {}
+      for (const resolvers of [pendingPersistDecorationsResolvers, pendingPersistArchivedResolvers]) {
+        while (resolvers.length > 0) try { resolvers.shift()(false); } catch {}
       }
-      if (metricsAbortController) {
-        try { metricsAbortController.abort(); } catch (e) {}
-        metricsAbortController = null;
-      }
-
-      // 2.1 Clear pending models-config debounces and resolve pending resolvers to false
-      if (pendingPersistDecorationsTimer) {
-        clearTimeout(pendingPersistDecorationsTimer);
-        pendingPersistDecorationsTimer = null;
-      }
-      try { window.__PI_ENH_NATIVE_DECORATIONS__?.resetDurableRetry?.(); } catch (e) {}
-      while (pendingPersistDecorationsResolvers.length > 0) {
-        try { pendingPersistDecorationsResolvers.shift()(false); } catch (e) {}
-      }
-
-      if (pendingPersistArchivedTimer) {
-        clearTimeout(pendingPersistArchivedTimer);
-        pendingPersistArchivedTimer = null;
-      }
-      while (pendingPersistArchivedResolvers.length > 0) {
-        try { pendingPersistArchivedResolvers.shift()(false); } catch (e) {}
-      }
-
-      if (pendingPersistPinnedTimer) {
-        clearTimeout(pendingPersistPinnedTimer);
-        pendingPersistPinnedTimer = null;
-      }
-      while (pendingPersistPinnedResolvers.length > 0) {
-        try { pendingPersistPinnedResolvers.shift()(false); } catch (e) {}
-      }
-
-      // 2.2 Abort any inflight models-config bounded fetches
-      for (const controller of activeModelsConfigAbortControllers) {
-        try { controller.abort(); } catch (e) {}
-      }
-      activeModelsConfigAbortControllers.clear();
-
-      // 2.3 Cancel pending session revalidations
-      for (const handle of activeRevalidationHandles) {
-        try {
-          if (handle.type === "idle" && typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
-            window.cancelIdleCallback(handle.id);
-          } else if (handle.type === "timeout") {
-            clearTimeout(handle.id);
-          }
-        } catch (e) {}
-      }
-      activeRevalidationHandles.clear();
-
-      // 2.4 Clear queue message detail cache and bump generation
+      try { window.__PI_ENH_SIDEBAR_METADATA_ENGINE__?.abortAllModelsConfigRequests?.(); } catch {}
       clearQueueDetailCache();
-
-      // 3. Clear all managed active event listeners and timers
-      while (activeCleanups.length > 0) {
-        try {
-          const cleanup = activeCleanups.pop();
-          cleanup();
-        } catch (e) {}
-      }
+      while (activeCleanups.length > 0) try { activeCleanups.pop()(); } catch {}
       managedTimeoutCleanups.clear();
-
-      // Explicitly clear legacy interval handles if any
-      try { clearInterval(mainSyncIntervalId); } catch (e) {}
-      try { clearInterval(liveStopwatchIntervalId); } catch (e) {}
-      try { clearInterval(pollerIntervalId); } catch (e) {}
-      try { setProjectStatusMonitoring(false); } catch (e) {}
+      try { clearInterval(mainSyncIntervalId); } catch {}
+      try { clearInterval(liveStopwatchIntervalId); } catch {}
+      try { clearInterval(pollerIntervalId); } catch {}
+      try { setProjectStatusMonitoring(false); } catch {}
       isProjectStatusMonitoringActive = false;
-
-      // 4. Thorough DOM cleanup
-      removeQuickActionButtons();
-      removeScrollBottomButton();
-      removeLocalPathLauncher();
-      removeProjectStatusIndicators();
-      removeCompactionEnhancements();
-      removeOrphanProcessBars();
-      document.documentElement?.classList.remove("pi-enh-tool-collapse-active");
-      document.documentElement?.classList.remove("pi-enh-native-message-font-active");
-      removeDraftRestoredBadge();
-      if (typeof setSessionBatchMode === "function") setSessionBatchMode(false);
-      removeComposerFilePaste();
-      removeComposerImageZoom();
-      removeImageDblClickPreview();
-      syncStreamingThinkingGuard(false);
-      removeAnnotationUi();
-      removeBottomShortcutsBar();
-      clearModelScopeWarningVisibility();
-      if (typeof cleanupSessionScrollTracking === "function") {
-        try { cleanupSessionScrollTracking(); } catch (e) {}
+      const hooks = [
+        removeQuickActionButtons, removeLocalPathLauncher, removeProjectStatusIndicators,
+        removeCompactionEnhancements, removeOrphanProcessBars, removeComposerFilePaste,
+        typeof removeScrollBottomButton === "function" ? removeScrollBottomButton : undefined,
+        typeof removeDraftRestoredBadge === "function" ? removeDraftRestoredBadge : undefined,
+        removeComposerImageZoom, removeImageDblClickPreview, () => syncStreamingThinkingGuard(false), removeAnnotationUi,
+        removeBottomShortcutsBar, clearModelScopeWarningVisibility,
+        () => { if (typeof setSessionBatchMode === "function") setSessionBatchMode(false); },
+        () => { if (typeof cleanupSessionScrollTracking === "function") cleanupSessionScrollTracking(); },
+        () => { if (typeof dismissToast === "function") dismissToast(true); },
+        cleanupSettingsNativeBridge,
+      ];
+      const eng = getSettingsPanelsEngine();
+      if (eng?.cleanupEnhancementDomAndGlobals) {
+        eng.cleanupEnhancementDomAndGlobals({ removeHooks: hooks });
+      } else {
+        for (const fn of hooks) try { fn(); } catch {}
+        document.documentElement?.classList.remove("pi-enh-tool-collapse-active", "pi-enh-native-message-font-active");
       }
-      // 清除可能存在的 Toast 节点与定时器，绝不在样式卸载时残留 DOM 导致掉落到左下角
-      if (typeof dismissToast === "function") {
-        try { dismissToast(true); } catch (e) {}
+      for (const tip of [durationTooltip, usageTooltip]) {
+        if (tip?.parentNode) try { tip.parentNode.removeChild(tip); } catch {}
       }
-      cleanupSettingsNativeBridge();
-      for (const el of document.querySelectorAll(".pi-enh-menu, .pi-enh-quote-bar, #pi-enh-protocol-frame, .pi-enh-draft-badge, .pi-enh-search-group-divider, .pi-enh-search-archived-badge, .pi-enh-search-restore-btn, .pi-enh-attachments-bar, .pi-enh-attachment-card, .pi-enh-video-preview-backdrop, dialog.pi-enh-image-zoom-dialog, .pi-enh-toast, .pi-enh-annotation-rail")) {
-        try { el.remove(); } catch (e) {}
-      }
-      if (durationTooltip && durationTooltip.parentNode) {
-        try { durationTooltip.parentNode.removeChild(durationTooltip); } catch (e) {}
-        durationTooltip = null;
-      }
-      if (usageTooltip && usageTooltip.parentNode) {
-        try { usageTooltip.parentNode.removeChild(usageTooltip); } catch (e) {}
-        usageTooltip = null;
-      }
-      activeTooltipType = null;
-      delete window.__PI_WEB_ENHANCEMENTS_LOADED__;
-      for (const b of document.querySelectorAll(".pi-enh-duration-badge")) {
-        try { b.remove(); } catch (e) {}
-      }
-      for (const h of document.querySelectorAll(".pi-enh-minimap-header")) {
-        try { h.remove(); } catch (e) {}
-      }
-
-      delete window.__PI_ENH_ACTIVE_CLEANUPS_COUNT__;
-      delete window.__PI_ENH_CLEAR_MANAGED_TIMEOUT__;
-      delete window.__PI_ENH_ADD_MANAGED_TIMEOUT__;
-      delete window.__PI_ENH_WITH_MUTATION_GUARD__;
-      delete window.__PI_ENH_SCHEDULE_DOM_SYNC__;
-      delete window.__PI_ENH_NOTIFY_STREAMING_ENDED__;
-      delete window.__PI_ENH_HAS_DEFERRED_SYNC__;
-      delete window.__PI_ENH_SCHEDULE_CURRENT_SESSION_METRICS__;
-      delete window.__PI_ENH_METRICS_ABORT_CONTROLLER__;
-      delete window.__PI_ENH_IS_PROJECT_STATUS_MONITORING__;
-      delete window.__PI_ENH_SYNC_COMPACTION__;
-      delete window.__PI_ENH_REMOVE_COMPACTION__;
-      delete window.__PI_ENH_FETCH_QUEUED_MESSAGE_DETAIL__;
-      delete window.__PI_ENH_GET_QUEUE_DETAIL_CACHE_STATS__;
-      delete window.__PI_ENH_RECONCILE_USER_MESSAGE__;
-      delete window.__PI_ENH_SESSION_HISTORY_ORDER_GUARD__;
-      delete window.__PI_ENH_SYNC_SUBAGENT_DISPATCH_REMOTE_STATE__;
-      delete window.__PI_ENH_COMMIT_SUBAGENT_DISPATCH_REMOTE_STATE__;
-      delete window.__PI_ENH_GET_DURABLE_STATE_BASE_URL__;
-      delete window.__PI_ENH_GET_DURABLE_STATE_INSTANCE_PARAM__;
+      durationTooltip = null; usageTooltip = null; activeTooltipType = null;
+      for (const k of [
+        "__PI_WEB_ENHANCEMENTS_LOADED__", "__PI_ENH_ACTIVE_CLEANUPS_COUNT__", "__PI_ENH_CLEAR_MANAGED_TIMEOUT__",
+        "__PI_ENH_ADD_MANAGED_TIMEOUT__", "__PI_ENH_WITH_MUTATION_GUARD__", "__PI_ENH_SCHEDULE_DOM_SYNC__",
+        "__PI_ENH_NOTIFY_STREAMING_ENDED__", "__PI_ENH_HAS_DEFERRED_SYNC__", "__PI_ENH_SCHEDULE_CURRENT_SESSION_METRICS__",
+        "__PI_ENH_METRICS_ABORT_CONTROLLER__", "__PI_ENH_IS_PROJECT_STATUS_MONITORING__", "__PI_ENH_SYNC_COMPACTION__",
+        "__PI_ENH_REMOVE_COMPACTION__", "__PI_ENH_FETCH_QUEUED_MESSAGE_DETAIL__", "__PI_ENH_GET_QUEUE_DETAIL_CACHE_STATS__",
+        "__PI_ENH_RECONCILE_USER_MESSAGE__", "__PI_ENH_SESSION_HISTORY_ORDER_GUARD__", "__PI_ENH_SYNC_SUBAGENT_DISPATCH_REMOTE_STATE__",
+        "__PI_ENH_COMMIT_SUBAGENT_DISPATCH_REMOTE_STATE__", "__PI_ENH_GET_DURABLE_STATE_BASE_URL__", "__PI_ENH_GET_DURABLE_STATE_INSTANCE_PARAM__",
+      ]) delete window[k];
     } catch (e) {
       console.warn("[Pi Web Enhancements] cleanup warning:", e);
     }
   };
-
   window.__PI_ENH_ACTIVE_CLEANUPS_COUNT__ = () => activeCleanups.length;
   window.__PI_ENH_CLEAR_MANAGED_TIMEOUT__ = clearManagedTimeout;
   window.__PI_ENH_ADD_MANAGED_TIMEOUT__ = addManagedTimeout;
@@ -19738,10 +13191,6 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
     }
   }
   window.__PI_ENH_RUN_ISOLATED_STEP__ = runIsolatedKernelStep;
-  window.__PI_ENH_SYNC_SUBAGENT_DISPATCH_REMOTE_STATE__ = syncSubagentDispatchRemoteState;
-  window.__PI_ENH_COMMIT_SUBAGENT_DISPATCH_REMOTE_STATE__ = commitSubagentDispatchRemoteState;
-  window.__PI_ENH_GET_DURABLE_STATE_BASE_URL__ = getDurableStateBaseUrl;
-  window.__PI_ENH_GET_DURABLE_STATE_INSTANCE_PARAM__ = getDurableStateInstanceParam;
 
   window.__PI_WEB_ENHANCEMENTS_LOADED__ = true;
   runIsolatedKernelStep("initialDomSyncImmediate", () => {

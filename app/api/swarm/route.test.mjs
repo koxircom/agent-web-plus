@@ -483,3 +483,43 @@ test("POST /api/swarm validates executionBackend strictly and persists durable b
     params: Promise.resolve({ id: durableBody.swarm.id }),
   });
 });
+
+test("GET /api/swarm/[id]?patchWorker returns unified diff and rejects path traversal", async () => {
+  const createRes = await listRoute.POST(
+    makeReq("/api/swarm", "POST", {
+      goal: "Patch preview API test",
+      cwd: repoDir,
+      autoPlan: false,
+      autoStart: false,
+      workers: [{ name: "w-patch", task: "edit readme", isolation: "worktree" }],
+    }),
+  );
+  assert.equal(createRes.status, 201);
+  const { swarm } = await createRes.json();
+
+  const detailRes = await detailRoute.GET(makeReq(`/api/swarm/${swarm.id}`), {
+    params: Promise.resolve({ id: swarm.id }),
+  });
+  assert.equal(detailRes.status, 200);
+  const detailJson = await detailRes.json();
+  assert.equal(typeof detailJson.usageSummary?.totalTokens, "number");
+
+  const badPatchRes = await detailRoute.GET(
+    makeReq(`/api/swarm/${swarm.id}?patchWorker=w-patch&patchFile=../../etc/passwd`),
+    { params: Promise.resolve({ id: swarm.id }) },
+  );
+  assert.equal(badPatchRes.status, 400);
+
+  const emptyPatchRes = await detailRoute.GET(
+    makeReq(`/api/swarm/${swarm.id}?patchWorker=w-patch&patchFile=README.md`),
+    { params: Promise.resolve({ id: swarm.id }) },
+  );
+  assert.equal(emptyPatchRes.status, 200);
+  const emptyPatchJson = await emptyPatchRes.json();
+  assert.equal(emptyPatchJson.ok, true);
+  assert.equal(emptyPatchJson.workerName, "w-patch");
+
+  await detailRoute.DELETE(makeReq(`/api/swarm/${swarm.id}`, "DELETE"), {
+    params: Promise.resolve({ id: swarm.id }),
+  });
+});

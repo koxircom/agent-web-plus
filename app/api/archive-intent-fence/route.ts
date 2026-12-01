@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { retryOnLockBusy } from "@/lib/lock-busy-retry";
 import { fenceUncertainArchiveIntent, ModelsConfigReadError } from "@/lib/models-config-store";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
@@ -47,12 +48,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "该归档意图不在已核实的范围内" }, { status: 403 });
   }
   try {
-    const result = fenceUncertainArchiveIntent(id, archivedAt);
+    const result = await retryOnLockBusy(() => fenceUncertainArchiveIntent(id, archivedAt));
     return NextResponse.json({ ok: true, id, archivedAt, ...result });
   } catch (error) {
     if (error instanceof TypeError) return NextResponse.json({ error: "归档意图无效" }, { status: 400 });
     if (error instanceof ModelsConfigReadError) return NextResponse.json({ error: "归档数据无法读取，未作修改" }, { status: 409 });
-    if (error instanceof Error && error.message.includes("LOCK_BUSY")) return NextResponse.json({ error: "归档服务繁忙" }, { status: 503 });
+    if (error instanceof Error && error.message.includes("LOCK_BUSY")) {
+      return NextResponse.json({ error: "归档服务繁忙" }, { status: 503, headers: { "Retry-After": "1" } });
+    }
     return NextResponse.json({ error: "归档意图栅栏未确认" }, { status: 500 });
   }
 }

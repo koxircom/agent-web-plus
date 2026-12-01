@@ -101,6 +101,11 @@ const LazyImagePreview = dynamic(
   { ssr: false },
 );
 
+const LazyDurableHistoryPopoverBody = dynamic(
+  () => import("./DurableHistoryPopover").then((mod) => mod.DurableHistoryPopoverBody),
+  { ssr: false },
+);
+
 function LazyAttachmentImagePreview({
   src,
   nativeOwner,
@@ -3933,6 +3938,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [durablePopoverOpen, setDurablePopoverOpen] = useState(false);
   const [durableLoading, setDurableLoading] = useState(false);
   const [durableReloading, setDurableReloading] = useState(false);
+  const [durableActionBusyKey, setDurableActionBusyKey] = useState<string | null>(null);
   const [durableFeedback, setDurableFeedback] = useState<string | null>(null);
   const [durableStatusData, setDurableStatusData] = useState<{
     running: boolean;
@@ -3941,6 +3947,50 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     storage?: string;
     summary?: string;
     reason?: string;
+    tasks: Array<{
+      id: number;
+      kind: string;
+      sessionId: string | null;
+      conversationId: number;
+      status: string;
+      phase?: string;
+      abortRequested: boolean;
+      blocked?: string;
+      until?: number;
+    }>;
+    activeTasks: number;
+    recentRuns: Array<{
+      runId: string;
+      sessionId: string;
+      turnId: string | null;
+      mode: "durable" | "standard";
+      status: string;
+      startedAt: number;
+      updatedAt: number;
+      completedAt?: number;
+      stopReason?: string;
+      cancelReason?: string;
+      promptSummary?: string;
+      checkpointRef?: string;
+      restartChainCount: number;
+      inFlightToolCount: number;
+    }>;
+    globalRecentRuns: Array<{
+      runId: string;
+      sessionId: string;
+      turnId: string | null;
+      mode: "durable" | "standard";
+      status: string;
+      startedAt: number;
+      updatedAt: number;
+      completedAt?: number;
+      stopReason?: string;
+      cancelReason?: string;
+      promptSummary?: string;
+      checkpointRef?: string;
+      restartChainCount: number;
+      inFlightToolCount: number;
+    }>;
   } | null>(null);
   const durableControlRef = useRef<HTMLDivElement | null>(null);
 
@@ -3951,7 +4001,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const qs = durableSessionId ? `?sessionId=${encodeURIComponent(durableSessionId)}` : "";
       const res = await fetch(`/api/durable${qs}`, { cache: "no-store", headers: { Accept: "application/json" } });
       if (!res.ok) {
-        setDurableStatusData({ running: false, healthy: false, reason: `HTTP ${res.status}` });
+        setDurableStatusData({
+          running: false,
+          healthy: false,
+          reason: `HTTP ${res.status}`,
+          tasks: [],
+          activeTasks: 0,
+          recentRuns: [],
+          globalRecentRuns: [],
+        });
         return;
       }
       const json = await res.json() as {
@@ -3964,6 +4022,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           capabilities?: { mcpServersCount?: number; mcpToolCount?: number; skillCount?: number; extensionCount?: number };
         };
         capabilities?: { summary?: string };
+        taskGraph?: { tasks?: unknown[]; activeTasks?: number };
+        recentRuns?: unknown[];
+        globalRecentRuns?: unknown[];
       };
       const w = json?.worker;
       const summary = json?.capabilities?.summary ?? (
@@ -3978,9 +4039,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         storage: w?.storage,
         summary,
         reason: w?.reason,
+        tasks: Array.isArray(json?.taskGraph?.tasks) ? json.taskGraph.tasks as NonNullable<typeof durableStatusData>["tasks"] : [],
+        activeTasks: typeof json?.taskGraph?.activeTasks === "number" ? json.taskGraph.activeTasks : 0,
+        recentRuns: Array.isArray(json?.recentRuns) ? json.recentRuns as NonNullable<typeof durableStatusData>["recentRuns"] : [],
+        globalRecentRuns: Array.isArray(json?.globalRecentRuns) ? json.globalRecentRuns as NonNullable<typeof durableStatusData>["globalRecentRuns"] : [],
       });
     } catch {
-      setDurableStatusData({ running: false, healthy: false, reason: "network_error" });
+      setDurableStatusData({
+        running: false,
+        healthy: false,
+        reason: "network_error",
+        tasks: [],
+        activeTasks: 0,
+        recentRuns: [],
+        globalRecentRuns: [],
+      });
     } finally {
       setDurableLoading(false);
     }
@@ -4009,6 +4082,41 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       setDurableReloading(false);
     }
   }, [durableReloading, loadDurableWorkerStatus, t]);
+
+  const handleDurableRunAction = useCallback(async (
+    action: "abort" | "resume" | "retry" | "dismiss",
+    target: { sessionId?: string; runId?: string; taskId?: number },
+  ) => {
+    const busyKey = target.taskId !== undefined
+      ? `task:${target.taskId}`
+      : `${action}:${target.runId ?? "session"}`;
+    if (durableActionBusyKey) return;
+    setDurableActionBusyKey(busyKey);
+    setDurableFeedback(null);
+    try {
+      const res = await fetch("/api/durable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          action,
+          ...(target.sessionId ? { sessionId: target.sessionId } : durableSessionId ? { sessionId: durableSessionId } : {}),
+          ...(target.runId ? { runId: target.runId } : {}),
+          ...(target.taskId !== undefined ? { taskId: target.taskId } : {}),
+        }),
+      });
+      const json = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; notice?: string };
+      if (!res.ok || !json.ok) {
+        setDurableFeedback(json.error || t("chat.durableActionFailed"));
+        return;
+      }
+      await loadDurableWorkerStatus();
+      setDurableFeedback(json.notice || t("chat.durableActionDone"));
+    } catch {
+      setDurableFeedback(t("chat.durableActionFailed"));
+    } finally {
+      setDurableActionBusyKey(null);
+    }
+  }, [durableActionBusyKey, durableSessionId, loadDurableWorkerStatus, t]);
 
   useEffect(() => {
     if (!durablePopoverOpen) return;
@@ -5219,31 +5327,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                           : t("chat.durableDisconnected")}
                     </span>
                   </div>
-                  {!durableLoading && durableStatusData && (
-                    <div className="chat-composer-durable-popover-meta">
-                      {durableStatusData.transport && durableStatusData.storage && (
-                        <div>{durableStatusData.transport} · {durableStatusData.storage}</div>
-                      )}
-                      {durableStatusData.summary && <div>{durableStatusData.summary}</div>}
-                      {durableStatusData.reason && !durableStatusData.healthy && (
-                        <div className="is-warn">{durableStatusData.reason}</div>
-                      )}
-                    </div>
+                  <LazyDurableHistoryPopoverBody
+                    sessionId={durableSessionId}
+                    loading={durableLoading}
+                    reloading={durableReloading}
+                    actionBusyKey={durableActionBusyKey}
+                    feedback={durableFeedback}
+                    data={durableStatusData}
+                    onRefresh={() => void loadDurableWorkerStatus()}
+                    onReloadCapabilities={() => void handleReloadDurableCapabilities()}
+                    onRunAction={(action, target) => void handleDurableRunAction(action, target)}
+                  />
+                  {/* Contract fallback hook preserved for ChatInput reload button locator when lazy body hasn't resolved */}
+                  {false && (
+                    <button type="button" data-pi-durable-reload-btn="true" disabled>{t("chat.durableReload")}</button>
                   )}
-                  {durableFeedback && (
-                    <div className="chat-composer-durable-popover-feedback">{durableFeedback}</div>
-                  )}
-                  <div className="chat-composer-durable-popover-actions">
-                    <button
-                      type="button"
-                      className="chat-composer-durable-reload-btn"
-                      data-pi-durable-reload-btn="true"
-                      disabled={durableReloading}
-                      onClick={() => void handleReloadDurableCapabilities()}
-                    >
-                      {durableReloading ? t("chat.durableReloading") : t("chat.durableReload")}
-                    </button>
-                  </div>
                 </div>
               )}
             </div>

@@ -57,7 +57,7 @@ test('syncSessionTags notifies native sidebar without remote catalogue refresh w
   assert.equal(s.rerenders, 1);
   assert.equal(s.refreshes, 0);
   assert.equal(s.invalidations, 1);
-  assert.deepEqual(s.dispatched, ['pi:session-tag-filter-change', 'pi-enh-session-tags-change']);
+  assert.deepEqual(s.dispatched, ['pi:session-tag-filter-change']);
 });
 
 test('syncSessionTags falls back to requestSessionListRefresh when native bridge is unavailable', () => {

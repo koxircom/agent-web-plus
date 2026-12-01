@@ -920,11 +920,13 @@ export function SettingsPanel({
     void Promise.all([
       import("@/lib/native-app-maintenance"),
       import("@/lib/native-enhancements-panel-helpers"),
+      import("@/lib/native-settings-panels-engine"),
     ])
-      .then(([maintenance, panelHelpers]) => {
+      .then(([maintenance, panelHelpers, settingsPanelsEngine]) => {
         if (!active) return;
         maintenance.installNativeMaintenanceBridge();
         panelHelpers.installNativeEnhancementsPanelHelpers();
+        settingsPanelsEngine.installNativeSettingsPanelsEngine();
         if (typeof window !== "undefined") {
           window.dispatchEvent(new Event("pi-enh-panel-helpers-ready"));
         }

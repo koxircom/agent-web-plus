@@ -773,3 +773,59 @@ test("T5 state: normalizes artifact, verificationState, unverified outcome, stal
   assert.equal(stats.verificationStale, 1);
   assert.equal(stats.outcomePassed, 0);
 });
+
+test("aggregateSwarmWorktreeDiffs merges overlapping paths and flags potential conflicts", () => {
+  const result = state.aggregateSwarmWorktreeDiffs([
+    {
+      workerId: "w1",
+      workerName: "alpha",
+      hasChanges: true,
+      filesChanged: 2,
+      insertions: 10,
+      deletions: 2,
+      files: [
+        { path: "a.ts", status: "modified", additions: 6, deletions: 1 },
+        { path: "b.ts", status: "added", additions: 4, deletions: 1 },
+      ],
+      merged: false,
+      cleanedUp: false,
+      canMerge: true,
+    },
+    {
+      workerId: "w2",
+      workerName: "beta",
+      hasChanges: true,
+      filesChanged: 1,
+      insertions: 3,
+      deletions: 1,
+      files: [{ path: "a.ts", status: "modified", additions: 3, deletions: 1 }],
+      merged: false,
+      cleanedUp: false,
+      canMerge: true,
+    },
+  ]);
+
+  assert.equal(result.length, 2);
+  assert.equal(result[0].path, "a.ts");
+  assert.equal(result[0].potentialConflict, true);
+  assert.equal(result[0].totalAdditions, 9);
+  assert.equal(result[0].totalDeletions, 2);
+  assert.equal(result[0].workers.length, 2);
+  assert.equal(result[1].path, "b.ts");
+  assert.equal(result[1].potentialConflict, false);
+
+  const usage = state.normalizeSwarmUsageSummary({
+    usageSummary: {
+      totalInput: 100,
+      totalOutput: 50,
+      totalCacheRead: 20,
+      totalCacheWrite: 0,
+      totalTokens: 170,
+      totalCost: 0.005,
+      workerCountWithUsage: 1,
+      byWorker: { w1: { input: 100, output: 50, cacheRead: 20, cacheWrite: 0, totalTokens: 170, cost: 0.005 } },
+    },
+  });
+  assert.equal(usage?.totalTokens, 170);
+  assert.equal(usage?.byWorker.w1.cost, 0.005);
+});

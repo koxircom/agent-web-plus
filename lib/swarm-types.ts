@@ -59,6 +59,36 @@ export type SwarmVerificationEvidence =
   | "model_review"
   | "none";
 
+export interface SwarmWorkerUsageSummary {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: number | null;
+  steps?: number;
+}
+
+export interface SwarmAggregatedUsage {
+  totalInput: number;
+  totalOutput: number;
+  totalCacheRead: number;
+  totalCacheWrite: number;
+  totalTokens: number;
+  totalCost: number | null;
+  workerCountWithUsage: number;
+  byWorker: Record<string, SwarmWorkerUsageSummary>;
+}
+
+export interface SwarmWorktreePatchResponse {
+  ok: true;
+  workerId: string;
+  workerName: string;
+  filePath?: string;
+  patch: string;
+  truncated: boolean;
+}
+
 export interface SwarmWorkerArtifact {
   baseSha?: string;
   headSha: string;
@@ -163,6 +193,7 @@ export interface SwarmWorker {
   cleanedUp?: boolean;
   startedAt?: string;
   completedAt?: string;
+  usage?: SwarmWorkerUsageSummary;
   updatedAt: string;
 }
 

@@ -164,6 +164,15 @@ export interface SwarmWorker {
   merged?: boolean;
   mergedAt?: string | number | null;
   cleanedUp?: boolean;
+  usage?: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    totalTokens: number;
+    cost: number | null;
+    steps?: number;
+  } | null;
   startedAt?: string | number | null;
   completedAt?: string | number | null;
   updatedAt?: string | number | null;
@@ -240,6 +249,48 @@ export interface SwarmBoard {
   messages: SwarmMessage[];
   diffSummaries: SwarmWorktreeDiffSummary[];
   lastCheckpointRef?: string | null;
+  usageSummary?: SwarmAggregatedUsage | null;
+}
+
+export interface SwarmWorkerUsageSummary {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: number | null;
+  steps?: number;
+}
+
+export interface SwarmAggregatedUsage {
+  totalInput: number;
+  totalOutput: number;
+  totalCacheRead: number;
+  totalCacheWrite: number;
+  totalTokens: number;
+  totalCost: number | null;
+  workerCountWithUsage: number;
+  byWorker: Record<string, SwarmWorkerUsageSummary>;
+}
+
+export interface SwarmAggregatedDiffWorkerRef {
+  workerId: string;
+  workerName: string;
+  status?: string;
+  additions: number;
+  deletions: number;
+  binary?: boolean;
+  merged: boolean;
+  canMerge: boolean;
+}
+
+export interface SwarmAggregatedDiffFile {
+  path: string;
+  totalAdditions: number;
+  totalDeletions: number;
+  binary: boolean;
+  potentialConflict: boolean;
+  workers: SwarmAggregatedDiffWorkerRef[];
 }
 
 export type SwarmTransportMode = "multiplex" | "polling" | "closed";
@@ -707,6 +758,17 @@ export function normalizeSwarmWorker(raw: unknown, index = 0): SwarmWorker | nul
     ...(typeof raw.merged === "boolean" ? { merged: raw.merged } : {}),
     ...(raw.mergedAt !== undefined ? { mergedAt: asTimestamp(raw.mergedAt) || null } : {}),
     ...(typeof raw.cleanedUp === "boolean" ? { cleanedUp: raw.cleanedUp } : {}),
+    ...(isRecord(raw.usage) && typeof raw.usage.totalTokens === "number" ? {
+      usage: {
+        input: asNonNegativeInt(raw.usage.input),
+        output: asNonNegativeInt(raw.usage.output),
+        cacheRead: asNonNegativeInt(raw.usage.cacheRead),
+        cacheWrite: asNonNegativeInt(raw.usage.cacheWrite),
+        totalTokens: asNonNegativeInt(raw.usage.totalTokens),
+        cost: typeof raw.usage.cost === "number" && Number.isFinite(raw.usage.cost) ? raw.usage.cost : null,
+        ...(typeof raw.usage.steps === "number" ? { steps: asNonNegativeInt(raw.usage.steps) } : {}),
+      },
+    } : {}),
     ...(raw.startedAt !== undefined ? { startedAt: asTimestamp(raw.startedAt) || null } : {}),
     ...(raw.completedAt !== undefined
       ? { completedAt: asTimestamp(raw.completedAt) || null }
@@ -2012,4 +2074,82 @@ export function subscribeSwarmBoardChannel(
     getTransportMode: () => mode,
     resyncNow,
   };
+}
+
+
+export function normalizeSwarmUsageSummary(raw: unknown): SwarmAggregatedUsage | null {
+  if (!isRecord(raw)) return null;
+  const src = isRecord(raw.usageSummary) ? raw.usageSummary : raw;
+  if (typeof src.totalTokens !== "number") return null;
+  const byWorker: Record<string, SwarmWorkerUsageSummary> = {};
+  if (isRecord(src.byWorker)) {
+    for (const [k, v] of Object.entries(src.byWorker)) {
+      if (!isRecord(v) || typeof v.totalTokens !== "number") continue;
+      byWorker[k] = {
+        input: asNonNegativeInt(v.input),
+        output: asNonNegativeInt(v.output),
+        cacheRead: asNonNegativeInt(v.cacheRead),
+        cacheWrite: asNonNegativeInt(v.cacheWrite),
+        totalTokens: asNonNegativeInt(v.totalTokens),
+        cost: typeof v.cost === "number" && Number.isFinite(v.cost) ? v.cost : null,
+        ...(typeof v.steps === "number" ? { steps: asNonNegativeInt(v.steps) } : {}),
+      };
+    }
+  }
+  return {
+    totalInput: asNonNegativeInt(src.totalInput),
+    totalOutput: asNonNegativeInt(src.totalOutput),
+    totalCacheRead: asNonNegativeInt(src.totalCacheRead),
+    totalCacheWrite: asNonNegativeInt(src.totalCacheWrite),
+    totalTokens: asNonNegativeInt(src.totalTokens),
+    totalCost: typeof src.totalCost === "number" && Number.isFinite(src.totalCost) ? src.totalCost : null,
+    workerCountWithUsage: asNonNegativeInt(src.workerCountWithUsage, Object.keys(byWorker).length),
+    byWorker,
+  };
+}
+
+/**
+ * Aggregates file-level diffs across all worktree workers and flags files
+ * touched by 2+ workers as potential merge conflicts.
+ */
+export function aggregateSwarmWorktreeDiffs(
+  diffs: readonly SwarmWorktreeDiffSummary[],
+): SwarmAggregatedDiffFile[] {
+  const byPath = new Map<string, SwarmAggregatedDiffFile>();
+  for (const diff of diffs) {
+    if (!Array.isArray(diff.files)) continue;
+    for (const file of diff.files) {
+      if (!file.path) continue;
+      let entry = byPath.get(file.path);
+      if (!entry) {
+        entry = {
+          path: file.path,
+          totalAdditions: 0,
+          totalDeletions: 0,
+          binary: Boolean(file.binary),
+          potentialConflict: false,
+          workers: [],
+        };
+        byPath.set(file.path, entry);
+      }
+      entry.totalAdditions += Math.max(0, file.additions || 0);
+      entry.totalDeletions += Math.max(0, file.deletions || 0);
+      if (file.binary) entry.binary = true;
+      entry.workers.push({
+        workerId: diff.workerId,
+        workerName: diff.workerName,
+        ...(file.status ? { status: file.status } : {}),
+        additions: Math.max(0, file.additions || 0),
+        deletions: Math.max(0, file.deletions || 0),
+        ...(file.binary ? { binary: true } : {}),
+        merged: diff.merged,
+        canMerge: diff.canMerge,
+      });
+      entry.potentialConflict = entry.workers.length >= 2;
+    }
+  }
+  return [...byPath.values()].sort((a, b) => {
+    if (a.potentialConflict !== b.potentialConflict) return a.potentialConflict ? -1 : 1;
+    return a.path.localeCompare(b.path);
+  });
 }

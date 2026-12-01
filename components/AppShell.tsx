@@ -2275,10 +2275,20 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     void Promise.all([
       import("@/lib/native-session-sync-helpers"),
       import("@/lib/native-terminal-reconcile"),
+      import("@/lib/native-settings-panels-engine"),
+      import("@/lib/native-sidebar-metadata-engine"),
+      import("@/lib/native-archive-state-engine"),
+      import("@/lib/native-history-order-engine"),
+      import("@/lib/native-session-cache-engine"),
     ])
-      .then(([syncHelpers, terminalReconcile]) => {
+      .then(([syncHelpers, terminalReconcile, settingsPanelsEngine, sidebarMetadataEngine, archiveStateEngine, historyOrderEngine, sessionCacheEngine]) => {
         syncHelpers.installNativeSessionSyncHelpers();
         terminalReconcile.installNativeTerminalReconcileBridge();
+        settingsPanelsEngine.installNativeSettingsPanelsEngine();
+        sidebarMetadataEngine.installNativeSidebarMetadataEngine();
+        archiveStateEngine.installNativeArchiveStateEngine();
+        historyOrderEngine.installNativeHistoryOrderEngine();
+        sessionCacheEngine.installNativeSessionCacheEngine();
         window.dispatchEvent(new Event("pi-enh-terminal-reconcile-ready"));
       })
       .catch(() => {});

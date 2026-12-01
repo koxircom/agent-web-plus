@@ -56,8 +56,8 @@ jobs:
       - name: Run Python QA, Odoo lock, and release gate tests
         run: python3 -m unittest discover -s scripts -v && python3 scripts/qa/test_runner.py && python3 bin/odoo-addon-lock.test.py -v && python3 bin/odoo-lan-controller-guards.test.py -v
 
-      - name: Run v1.13.0, v1.14.0 & v1.15.0 unit tests
-        run: npm run test:v113 && npm run test:v114 && npm run test:v115
+      - name: Run v1.13.0 - v1.16.0 unit and contract tests
+        run: npm run test:v113 && npm run test:v114 && npm run test:v115 && npm run test:v116 && npm run test:contracts
 
   build-and-release-gate:
     name: Production Build & Release Gate
@@ -94,7 +94,7 @@ jobs:
         run: npm run qa:release
 
   playwright-e2e:
-    name: Playwright E2E Gate (v1.10 - v1.14)
+    name: Playwright E2E Gate (v1.10 - v1.16)
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -135,6 +135,9 @@ jobs:
 
       - name: Run v1.14.0 E2E Gate
         run: npm run test:e2e:v114
+
+      - name: Run v1.16.0 E2E Gate
+        run: npm run test:e2e:v116
 
       - name: Upload Playwright failure diagnostics
         if: failure()

@@ -28,6 +28,7 @@ import {
   SWARM_MIN_CONCURRENCY,
   applyChainTemplateToDraft,
   applyPlannedDagToDraft,
+  aggregateSwarmWorktreeDiffs,
   applyRolePresetToWorkerDraft,
   applySwarmRealtimeEvent,
   boardStatusTone,
@@ -47,6 +48,7 @@ import {
   formatSwarmValidationError,
   gateStatusTone,
   normalizeSwarmBoard,
+  normalizeSwarmUsageSummary,
   normalizeSwarmListResponse,
   normalizeSwarmPresetsPayload,
   parseMessageMentionSegments,
@@ -57,6 +59,7 @@ import {
   workerOutcomeTone,
   workerStatusTone,
   type SwarmBoard,
+  type SwarmAggregatedUsage,
   type SwarmBoardSummary,
   type SwarmChannelSubscriptionHandle,
   type SwarmCreateDraft,
@@ -144,6 +147,14 @@ export interface SwarmPanelViewProps {
   resuming?: boolean;
   onAutoPlan?: () => void;
   onResumeSwarm?: () => void;
+  usageSummary?: SwarmAggregatedUsage | null;
+  diffViewMode?: "by_worker" | "aggregated";
+  onChangeDiffViewMode?: (mode: "by_worker" | "aggregated") => void;
+  expandedPatchKeys?: ReadonlySet<string>;
+  patchCache?: Record<string, { loading?: boolean; patch?: string; truncated?: boolean; error?: string }>;
+  onTogglePatch?: (workerId: string, filePath: string) => void;
+  mergeTargetWorkerId?: string | null;
+  onRequestMergeWorker?: (workerId: string) => void;
 }
 
 function SwarmIcon({ size = 14 }: { size?: number }) {
@@ -257,6 +268,11 @@ export function SwarmPanel({
   const [sendingMessage, setSendingMessage] = useState(false);
 
   const [expandedDiffWorkers, setExpandedDiffWorkers] = useState<Set<string>>(() => new Set());
+  const [diffViewMode, setDiffViewMode] = useState<"by_worker" | "aggregated">("by_worker");
+  const [expandedPatchKeys, setExpandedPatchKeys] = useState<Set<string>>(() => new Set());
+  const [patchCache, setPatchCache] = useState<Record<string, { loading?: boolean; patch?: string; truncated?: boolean; error?: string }>>({});
+  const [mergeTargetWorkerId, setMergeTargetWorkerId] = useState<string | null>(null);
+  const [usageSummary, setUsageSummary] = useState<SwarmAggregatedUsage | null>(null);
   const [confirmAction, setConfirmAction] = useState<"merge" | "cleanup" | null>(null);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
@@ -297,8 +313,10 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const normalized = normalizeSwarmBoard(json);
+      const nextUsage = normalizeSwarmUsageSummary(json);
       if (normalized && selectedBoardIdRef.current === swarmId) {
         setBoard(normalized);
+        setUsageSummary(nextUsage);
         setBoards((prev) => {
           const summary = summarizeSwarmBoard(normalized);
           const idx = prev.findIndex((item) => item.id === summary.id);
@@ -764,27 +782,43 @@ export function SwarmPanel({
       const res = await fetch(`${SWARM_API_BASE}/${encodeURIComponent(board.id)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ action: "merge", cleanup: false }),
+        body: JSON.stringify({
+          action: "merge",
+          cleanup: false,
+          ...(mergeTargetWorkerId ? { workerId: mergeTargetWorkerId } : {}),
+        }),
       });
       if (!res.ok) {
         setFeedback({ tone: "error", text: await readErrorMessage(res, t("swarm.error.action")) });
         return;
       }
-      const json = (await res.json()) as { checkpointRef?: string };
+      const json = (await res.json()) as {
+        checkpointRef?: string;
+        merges?: Array<{ workerName?: string }>;
+        skipped?: Array<{ workerId: string; reason: string }>;
+      };
       const updated = normalizeSwarmBoard(json);
       if (updated) setBoard(updated);
       setConfirmAction(null);
-      const refText = typeof json.checkpointRef === "string" && json.checkpointRef.trim()
-        ? `${t("swarm.diff.mergeSuccess")} · ${t("swarm.diff.checkpointCreated", { ref: json.checkpointRef.trim() })}`
-        : t("swarm.diff.mergeSuccess");
-      setFeedback({ tone: "ok", text: refText });
+      setMergeTargetWorkerId(null);
+      const skippedText = Array.isArray(json.skipped) && json.skipped.length > 0 && (!json.merges || json.merges.length === 0)
+        ? t("swarm.diff.mergeSkippedNote", { detail: json.skipped.map((s) => s.reason).join("；") })
+        : "";
+      if (skippedText) {
+        setFeedback({ tone: "error", text: skippedText });
+      } else {
+        const refText = typeof json.checkpointRef === "string" && json.checkpointRef.trim()
+          ? `${t("swarm.diff.mergeSuccess")} · ${t("swarm.diff.checkpointCreated", { ref: json.checkpointRef.trim() })}`
+          : t("swarm.diff.mergeSuccess");
+        setFeedback({ tone: "ok", text: refText });
+      }
       void loadBoardDetail(board.id, true);
     } catch (err) {
       setFeedback({ tone: "error", text: err instanceof Error ? err.message : t("swarm.error.network") });
     } finally {
       setMergeBusy(false);
     }
-  }, [board, t, loadBoardDetail]);
+  }, [board, mergeTargetWorkerId, t, loadBoardDetail]);
 
   const handleConfirmCleanup = useCallback(async () => {
     if (!board) return;
@@ -822,6 +856,48 @@ export function SwarmPanel({
     });
   }, []);
 
+  const handleTogglePatch = useCallback(async (workerId: string, filePath: string) => {
+    if (!board) return;
+    const key = `${workerId}\0${filePath}`;
+    const wasExpanded = expandedPatchKeys.has(key);
+    setExpandedPatchKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    if (wasExpanded || patchCache[key]?.patch !== undefined || patchCache[key]?.loading) return;
+    setPatchCache((prev) => ({ ...prev, [key]: { loading: true } }));
+    try {
+      const params = new URLSearchParams({ patchWorker: workerId, patchFile: filePath });
+      const res = await fetch(`${SWARM_API_BASE}/${encodeURIComponent(board.id)}?${params.toString()}`, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        const msg = await readErrorMessage(res, t("swarm.error.action"));
+        setPatchCache((prev) => ({ ...prev, [key]: { error: msg } }));
+        return;
+      }
+      const data = (await res.json()) as { patch?: string; truncated?: boolean };
+      setPatchCache((prev) => ({
+        ...prev,
+        [key]: { patch: typeof data.patch === "string" ? data.patch : "", truncated: Boolean(data.truncated) },
+      }));
+    } catch (err) {
+      setPatchCache((prev) => ({
+        ...prev,
+        [key]: { error: err instanceof Error ? err.message : t("swarm.error.network") },
+      }));
+    }
+  }, [board, expandedPatchKeys, patchCache, t]);
+
+  const handleRequestMergeWorker = useCallback((workerId: string) => {
+    setMergeTargetWorkerId(workerId);
+    setConfirmAction("merge");
+  }, []);
+
   if (!open) return null;
 
   return (
@@ -854,6 +930,14 @@ export function SwarmPanel({
         messageText={messageText}
         sendingMessage={sendingMessage}
         expandedDiffWorkers={expandedDiffWorkers}
+        diffViewMode={diffViewMode}
+        onChangeDiffViewMode={setDiffViewMode}
+        expandedPatchKeys={expandedPatchKeys}
+        patchCache={patchCache}
+        onTogglePatch={(workerId, filePath) => void handleTogglePatch(workerId, filePath)}
+        mergeTargetWorkerId={mergeTargetWorkerId}
+        onRequestMergeWorker={handleRequestMergeWorker}
+        usageSummary={usageSummary}
         confirmAction={confirmAction}
         mergeBusy={mergeBusy}
         cleanupBusy={cleanupBusy}
@@ -885,7 +969,7 @@ export function SwarmPanel({
         onMessageTextChange={setMessageText}
         onSubmitMessage={handleSubmitMessage}
         onToggleDiffWorker={handleToggleDiffWorker}
-        onRequestConfirm={setConfirmAction}
+        onRequestConfirm={(nextAction) => { if (nextAction !== "merge") setMergeTargetWorkerId(null); setConfirmAction(nextAction); }}
         onConfirmMerge={() => void handleConfirmMerge()}
         onConfirmCleanup={() => void handleConfirmCleanup()}
         onDismissFeedback={() => setFeedback(null)}
@@ -943,6 +1027,11 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
     planningDraft = false,
     planFeedback = null,
     resuming = false,
+    usageSummary = null,
+    diffViewMode = "by_worker",
+    expandedPatchKeys = new Set<string>(),
+    patchCache = {},
+    mergeTargetWorkerId = null,
   } = props;
   const uiLocale = detectSwarmUiLocale(t);
   const selectedChain = chainTemplates.find((c) => c.id === createDraft.chain || c.name === createDraft.chain) ?? null;
@@ -958,6 +1047,33 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
   const workerNames = useMemo(
     () => (board ? board.workers.map((w) => w.name) : []),
     [board],
+  );
+  const aggregatedFiles = useMemo(
+    () => (board ? aggregateSwarmWorktreeDiffs(board.diffSummaries) : []),
+    [board],
+  );
+  const computedUsageSummary = useMemo(() => {
+    if (usageSummary && usageSummary.totalTokens > 0) return usageSummary;
+    if (board?.usageSummary && board.usageSummary.totalTokens > 0) return board.usageSummary;
+    if (!board) return null;
+    let totalInput = 0, totalOutput = 0, totalCacheRead = 0, totalCacheWrite = 0, totalTokens = 0, totalCost = 0;
+    let hasCost = false, count = 0;
+    for (const w of board.workers) {
+      if (!w.usage || w.usage.totalTokens <= 0) continue;
+      count += 1;
+      totalInput += w.usage.input;
+      totalOutput += w.usage.output;
+      totalCacheRead += w.usage.cacheRead;
+      totalCacheWrite += w.usage.cacheWrite;
+      totalTokens += w.usage.totalTokens;
+      if (typeof w.usage.cost === "number" && Number.isFinite(w.usage.cost)) { totalCost += w.usage.cost; hasCost = true; }
+    }
+    if (count === 0) return null;
+    return { totalInput, totalOutput, totalCacheRead, totalCacheWrite, totalTokens, totalCost: hasCost ? totalCost : null, workerCountWithUsage: count, byWorker: {} };
+  }, [board, usageSummary]);
+  const mergeTargetDiff = useMemo(
+    () => (mergeTargetWorkerId && board ? board.diffSummaries.find((d) => d.workerId === mergeTargetWorkerId || d.workerName === mergeTargetWorkerId) ?? null : null),
+    [board, mergeTargetWorkerId],
   );
 
   const syncLabelKey =
@@ -1537,6 +1653,21 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
               {!board.isGitRepo && (
                 <div className="swarm-section-meta">{t("swarm.diff.nonGitNote")}</div>
               )}
+              {computedUsageSummary && computedUsageSummary.totalTokens > 0 && (
+                <div className="swarm-usage-bar" data-swarm-usage-summary="true">
+                  <span>
+                    {t("swarm.usage.summary", {
+                      tokens: computedUsageSummary.totalTokens.toLocaleString(),
+                      input: computedUsageSummary.totalInput.toLocaleString(),
+                      output: computedUsageSummary.totalOutput.toLocaleString(),
+                      cacheRead: computedUsageSummary.totalCacheRead.toLocaleString(),
+                    })}
+                    {computedUsageSummary.totalCost !== null
+                      ? t("swarm.usage.cost", { cost: `$${computedUsageSummary.totalCost.toFixed(4)}` })
+                      : ""}
+                  </span>
+                </div>
+              )}
             </section>
 
             {/* 2. Fleet View (Worker Cards) */}
@@ -1667,15 +1798,41 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
             <section className="swarm-section" aria-label={t("swarm.diff.title")} data-swarm-section="diffs">
               <div className="swarm-section-head">
                 <h3 className="swarm-section-title">{t("swarm.diff.title")}</h3>
-                {stats && stats.totalFiles > 0 && (
-                  <span className="swarm-section-meta">
-                    {t("swarm.diff.summaryStats", {
-                      files: stats.totalFiles,
-                      insertions: stats.totalInsertions,
-                      deletions: stats.totalDeletions,
-                    })}
-                  </span>
-                )}
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {stats && stats.totalFiles > 0 && (
+                    <span className="swarm-section-meta">
+                      {t("swarm.diff.summaryStats", {
+                        files: stats.totalFiles,
+                        insertions: stats.totalInsertions,
+                        deletions: stats.totalDeletions,
+                      })}
+                    </span>
+                  )}
+                  {board.diffSummaries.length > 0 && props.onChangeDiffViewMode && (
+                    <div className="swarm-diff-tabs" role="tablist" aria-label={t("swarm.diff.title")}>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={diffViewMode === "by_worker"}
+                        className={`swarm-btn is-sm${diffViewMode === "by_worker" ? " is-active" : ""}`}
+                        data-swarm-diff-view="by_worker"
+                        onClick={() => props.onChangeDiffViewMode?.("by_worker")}
+                      >
+                        {t("swarm.diff.viewByWorker")}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={diffViewMode === "aggregated"}
+                        className={`swarm-btn is-sm${diffViewMode === "aggregated" ? " is-active" : ""}`}
+                        data-swarm-diff-view="aggregated"
+                        onClick={() => props.onChangeDiffViewMode?.("aggregated")}
+                      >
+                        {t("swarm.diff.viewAggregated")}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="swarm-diff-card">
@@ -1687,6 +1844,58 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
 
                 {board.diffSummaries.length === 0 ? (
                   <div className="swarm-section-meta">{t("swarm.diff.empty")}</div>
+                ) : diffViewMode === "aggregated" ? (
+                  <div className="swarm-diff-list" data-swarm-diff-aggregated-list="true">
+                    {aggregatedFiles.length === 0 ? (
+                      <div className="swarm-section-meta">{t("swarm.diff.empty")}</div>
+                    ) : (
+                      aggregatedFiles.map((file) => (
+                        <div key={file.path} className="swarm-diff-item" data-swarm-aggregated-file={file.path}>
+                          <div className="swarm-diff-row">
+                            <div className="swarm-diff-meta">
+                              <span className="swarm-diff-file-path" title={file.path}>{file.path}</span>
+                              <span className="swarm-diff-stat-add">{`+${file.totalAdditions}`}</span>
+                              <span className="swarm-diff-stat-del">{`-${file.totalDeletions}`}</span>
+                              {file.potentialConflict && (
+                                <span className="swarm-diff-conflict-badge" data-swarm-diff-conflict="true">
+                                  {t("swarm.diff.potentialConflict", { count: file.workers.length })}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="swarm-diff-files">
+                            {file.workers.map((ref) => {
+                              const patchKey = `${ref.workerId}\0${file.path}`;
+                              const patchOpen = expandedPatchKeys.has(patchKey);
+                              const patchEntry = patchCache[patchKey];
+                              return (
+                                <Fragment key={ref.workerId}>
+                                  <div className="swarm-diff-file-row">
+                                    <span className="swarm-worker-name">{`@${ref.workerName}`}</span>
+                                    <span className="swarm-diff-file-nums">
+                                      <span className="swarm-diff-stat-add">{`+${ref.additions}`}</span>
+                                      <span className="swarm-diff-stat-del">{`-${ref.deletions}`}</span>
+                                      {props.onTogglePatch && (
+                                        <button
+                                          type="button"
+                                          className="swarm-btn is-sm"
+                                          data-swarm-action="toggle-patch"
+                                          onClick={() => props.onTogglePatch?.(ref.workerId, file.path)}
+                                        >
+                                          {patchOpen ? t("swarm.diff.hidePatch") : t("swarm.diff.previewPatch")}
+                                        </button>
+                                      )}
+                                    </span>
+                                  </div>
+                                  {patchOpen && <PatchDiffPreview entry={patchEntry} t={t} />}
+                                </Fragment>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 ) : (
                   <div className="swarm-diff-list">
                     {board.diffSummaries.map((diff) => (
@@ -1694,8 +1903,12 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                         key={diff.workerId}
                         diff={diff}
                         expanded={expandedDiffWorkers.has(diff.workerId)}
+                        expandedPatchKeys={expandedPatchKeys}
+                        patchCache={patchCache}
                         t={t}
                         onToggle={() => props.onToggleDiffWorker(diff.workerId)}
+                        onTogglePatch={props.onTogglePatch}
+                        onMergeWorker={props.onRequestMergeWorker ? () => props.onRequestMergeWorker?.(diff.workerId) : undefined}
                       />
                     ))}
                   </div>
@@ -1706,7 +1919,16 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                   <div className="swarm-confirm-box" role="alertdialog" aria-label={t("swarm.diff.mergeConfirmTitle")} data-swarm-confirm="merge">
                     <div className="swarm-confirm-title">{t("swarm.diff.mergeConfirmTitle")}</div>
                     <div className="swarm-confirm-desc">{t("swarm.diff.mergeConfirmDesc")}</div>
-                    {stats && (
+                    {mergeTargetDiff ? (
+                      <div className="swarm-confirm-scope" data-swarm-merge-scope="single">
+                        {t("swarm.diff.mergeWorkerConfirmScope", {
+                          name: mergeTargetDiff.workerName,
+                          files: mergeTargetDiff.filesChanged,
+                          insertions: mergeTargetDiff.insertions,
+                          deletions: mergeTargetDiff.deletions,
+                        })}
+                      </div>
+                    ) : stats && (
                       <div className="swarm-confirm-scope">
                         {t("swarm.diff.mergeConfirmScope", {
                           workers: stats.mergeableCount,
@@ -1880,6 +2102,12 @@ function WorkerCard({
         {(worker.executionBackend ?? boardExecutionBackend) === "durable" && (
           <span className="swarm-badge is-accent" data-swarm-worker-backend="durable">
             {t("swarm.backend.durable")}
+          </span>
+        )}
+        {worker.usage && worker.usage.totalTokens > 0 && (
+          <span className="swarm-badge is-muted" data-swarm-worker-usage={worker.name}>
+            {t("swarm.usage.workerCompact", { tokens: worker.usage.totalTokens.toLocaleString() })}
+            {typeof worker.usage.cost === "number" ? ` · $${worker.usage.cost.toFixed(4)}` : ""}
           </span>
         )}
       </div>
@@ -2073,16 +2301,60 @@ function WorkerCard({
   );
 }
 
+function PatchDiffPreview({
+  entry,
+  t,
+}: {
+  entry?: { loading?: boolean; patch?: string; truncated?: boolean; error?: string };
+  t: Translate;
+}) {
+  if (!entry || entry.loading) {
+    return <div className="swarm-section-meta">{t("swarm.diff.loadingPatch")}</div>;
+  }
+  if (entry.error) {
+    return <div className="swarm-section-meta" style={{ color: "#ef4444" }}>{entry.error}</div>;
+  }
+  if (!entry.patch || !entry.patch.trim()) {
+    return <div className="swarm-section-meta">{t("swarm.diff.emptyPatch")}</div>;
+  }
+  const lines = entry.patch.split(/\r?\n/);
+  return (
+    <div data-swarm-patch-preview="true">
+      <pre className="swarm-diff-patch">
+        {lines.map((line, i) => {
+          const cls = line.startsWith("+") && !line.startsWith("+++")
+            ? " is-add"
+            : line.startsWith("-") && !line.startsWith("---")
+              ? " is-del"
+              : line.startsWith("@@")
+                ? " is-hunk"
+                : "";
+          return <span key={i} className={`swarm-diff-patch-line${cls}`}>{line}</span>;
+        })}
+      </pre>
+      {entry.truncated && <div className="swarm-section-meta">{t("swarm.diff.patchTruncated")}</div>}
+    </div>
+  );
+}
+
 function DiffSummaryRow({
   diff,
   expanded,
+  expandedPatchKeys,
+  patchCache,
   t,
   onToggle,
+  onTogglePatch,
+  onMergeWorker,
 }: {
   diff: SwarmWorktreeDiffSummary;
   expanded: boolean;
+  expandedPatchKeys: ReadonlySet<string>;
+  patchCache: Record<string, { loading?: boolean; patch?: string; truncated?: boolean; error?: string }>;
   t: Translate;
   onToggle: () => void;
+  onTogglePatch?: (workerId: string, filePath: string) => void;
+  onMergeWorker?: () => void;
 }) {
   return (
     <div className="swarm-diff-item" data-swarm-diff-worker={diff.workerName}>
@@ -2108,6 +2380,16 @@ function DiffSummaryRow({
           )}
         </div>
         <div className="swarm-btn-group">
+          {diff.canMerge && !diff.merged && onMergeWorker && (
+            <button
+              type="button"
+              className="swarm-btn is-sm is-primary"
+              onClick={onMergeWorker}
+              data-swarm-action="merge-worker"
+            >
+              {t("swarm.diff.mergeWorkerButton")}
+            </button>
+          )}
           <button
             type="button"
             className="swarm-btn is-sm"
@@ -2125,23 +2407,41 @@ function DiffSummaryRow({
           {diff.files.length === 0 ? (
             <span className="swarm-section-meta">{diff.reason || t("swarm.diff.noFileDetails")}</span>
           ) : (
-            diff.files.map((file) => (
-              <div key={file.path} className="swarm-diff-file-row">
-                <span className="swarm-diff-file-path" title={file.path}>
-                  {file.status ? `[${file.status}] ${file.path}` : file.path}
-                </span>
-                <span className="swarm-diff-file-nums">
-                  {file.binary ? (
-                    <span>{t("swarm.diff.binary")}</span>
-                  ) : (
-                    <>
-                      <span className="swarm-diff-stat-add">{`+${file.additions}`}</span>
-                      <span className="swarm-diff-stat-del">{`-${file.deletions}`}</span>
-                    </>
-                  )}
-                </span>
-              </div>
-            ))
+            diff.files.map((file) => {
+              const patchKey = `${diff.workerId}\0${file.path}`;
+              const patchOpen = expandedPatchKeys.has(patchKey);
+              const patchEntry = patchCache[patchKey];
+              return (
+                <Fragment key={file.path}>
+                  <div className="swarm-diff-file-row">
+                    <span className="swarm-diff-file-path" title={file.path}>
+                      {file.status ? `[${file.status}] ${file.path}` : file.path}
+                    </span>
+                    <span className="swarm-diff-file-nums">
+                      {file.binary ? (
+                        <span>{t("swarm.diff.binary")}</span>
+                      ) : (
+                        <>
+                          <span className="swarm-diff-stat-add">{`+${file.additions}`}</span>
+                          <span className="swarm-diff-stat-del">{`-${file.deletions}`}</span>
+                        </>
+                      )}
+                      {onTogglePatch && (
+                        <button
+                          type="button"
+                          className="swarm-btn is-sm"
+                          data-swarm-action="toggle-patch"
+                          onClick={() => onTogglePatch(diff.workerId, file.path)}
+                        >
+                          {patchOpen ? t("swarm.diff.hidePatch") : t("swarm.diff.previewPatch")}
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  {patchOpen && <PatchDiffPreview entry={patchEntry} t={t} />}
+                </Fragment>
+              );
+            })
           )}
           {diff.diffStatText && (
             <pre className="swarm-diff-preview">{diff.diffStatText}</pre>

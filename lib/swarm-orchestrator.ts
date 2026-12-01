@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { allowFileRoot } from "./allowed-roots";
+import { resolveSessionPath } from "./session-reader";
 import {
   getDurableWorkerClient,
   type DurableConversationStateResponse,
@@ -41,6 +42,7 @@ import {
   isTerminalWorkerStatus,
   type CreateSwarmRequest,
   type CreateSwarmWorkerInput,
+  type SwarmAggregatedUsage,
   type SwarmBoard,
   type SwarmBoardStatus,
   type SwarmGateResult,
@@ -52,10 +54,12 @@ import {
   type SwarmVerificationState,
   type SwarmWorker,
   type SwarmWorkerArtifact,
+  type SwarmWorkerUsageSummary,
   type SwarmWorkerOutcome,
   type SwarmWorkerStatus,
   type SwarmWorktreeDiffFile,
   type SwarmWorktreeDiffSummary,
+  type SwarmWorktreePatchResponse,
 } from "./swarm-types.ts";
 import {
   registerWorkspaceWriter,
@@ -2161,6 +2165,8 @@ export interface SwarmOrchestrator {
     input: SpawnDynamicWorkerInput,
   ): Promise<SwarmWorker>;
   getWorktreeDiffSummaries(swarmId: string): Promise<SwarmWorktreeDiffSummary[]>;
+  getWorktreePatchDiff(swarmId: string, workerIdOrName: string, filePath?: string): Promise<SwarmWorktreePatchResponse>;
+  collectSwarmUsageSummary(board: SwarmBoard): Promise<SwarmAggregatedUsage>;
   syncVerificationStates(swarmId: string): Promise<SwarmBoard>;
   integrateAndVerifyBranches(
     swarmId: string,
@@ -4099,6 +4105,238 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
     return summaries;
   }
 
+
+  async function getWorktreePatchDiff(
+    swarmId: string,
+    workerIdOrName: string,
+    filePath?: string,
+  ): Promise<SwarmWorktreePatchResponse> {
+    const stored = store.getStoredRecord(swarmId);
+    if (!stored) {
+      throw new SwarmOrchestratorError("not-found", 404, `未找到 Swarm 看板：${swarmId}`);
+    }
+    const targetKey = workerIdOrName.trim().replace(/^@+/, "").toLowerCase();
+    const worker = stored.board.workers.find(
+      (w) => w.id.toLowerCase() === targetKey || w.name.toLowerCase() === targetKey,
+    );
+    if (!worker) {
+      throw new SwarmOrchestratorError("not-found", 404, `未找到指定 Worker：${workerIdOrName}`);
+    }
+
+    let safeFile: string | undefined;
+    if (filePath !== undefined && filePath.trim()) {
+      const normalized = filePath.trim().replace(/\\/g, "/");
+      if (
+        path.isAbsolute(normalized)
+        || normalized.startsWith("/")
+        || normalized.split("/").includes("..")
+        || /[\u0000-\u001f]/.test(normalized)
+      ) {
+        throw new SwarmOrchestratorError("invalid-input", 400, "非法的 diff 文件路径参数");
+      }
+      safeFile = normalized;
+    }
+
+    const gitInfo = await inspectGitWorkspace(stored.runtime.cwd);
+    if (!gitInfo.isGitRepo || !gitInfo.repoRoot || !worker.worktreeBranch) {
+      return {
+        ok: true,
+        workerId: worker.id,
+        workerName: worker.name,
+        ...(safeFile ? { filePath: safeFile } : {}),
+        patch: "",
+        truncated: false,
+      };
+    }
+
+    const worktreePath = stored.runtime.workerWorktreePaths[worker.id];
+    const worktreeExists = Boolean(worktreePath && existsSync(worktreePath));
+    const branchVerify = await execGit(
+      gitInfo.repoRoot,
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${worker.worktreeBranch}`],
+      { allowNonZeroExit: true, timeoutMs: 8_000 },
+    );
+    const branchExists = branchVerify.exitCode === 0;
+    if (!worktreeExists && !branchExists) {
+      return {
+        ok: true,
+        workerId: worker.id,
+        workerName: worker.name,
+        ...(safeFile ? { filePath: safeFile } : {}),
+        patch: "",
+        truncated: false,
+      };
+    }
+
+    const baseRefRes = await execGit(
+      gitInfo.repoRoot,
+      ["merge-base", "HEAD", worker.worktreeBranch],
+      { allowNonZeroExit: true, timeoutMs: 8_000 },
+    );
+    const baseRef = baseRefRes.exitCode === 0 && baseRefRes.stdout.trim()
+      ? baseRefRes.stdout.trim()
+      : (gitInfo.headCommit ?? "HEAD");
+
+    let patch = "";
+    if (worktreeExists && worktreePath) {
+      let handledUntracked = false;
+      if (safeFile) {
+        const statusRes = await execGit(
+          worktreePath,
+          ["status", "--porcelain", "--", safeFile],
+          { allowNonZeroExit: true, timeoutMs: 8_000 },
+        );
+        if (statusRes.stdout.trim().startsWith("??")) {
+          handledUntracked = true;
+          const full = path.resolve(worktreePath, safeFile);
+          if (full.startsWith(path.resolve(worktreePath)) && existsSync(full)) {
+            const st = await stat(full);
+            if (st.size > MAX_UNTRACKED_LINE_COUNT_BYTES) {
+              patch = `--- /dev/null\n+++ b/${safeFile}\n@@ -0,0 +0,0 @@\n+(文件过大，已省略预览)`;
+            } else {
+              const buf = await readFile(full);
+              if (buf.includes(0)) {
+                patch = `--- /dev/null\n+++ b/${safeFile}\nBinary files /dev/null and b/${safeFile} differ`;
+              } else {
+                const lines = buf.toString("utf8").split(/\r?\n/).slice(0, 200);
+                patch = `--- /dev/null\n+++ b/${safeFile}\n@@ -0,0 +1,${lines.length} @@\n` + lines.map((l) => `+${l}`).join("\n");
+              }
+            }
+          }
+        }
+      }
+      if (!handledUntracked) {
+        const args = ["diff", baseRef, ...(safeFile ? ["--", safeFile] : [])];
+        const diffRes = await execGit(worktreePath, args, { allowNonZeroExit: true, timeoutMs: 12_000 });
+        patch = diffRes.stdout ?? "";
+      }
+    } else if (branchExists) {
+      const args = ["diff", `${baseRef}..${worker.worktreeBranch}`, ...(safeFile ? ["--", safeFile] : [])];
+      const diffRes = await execGit(gitInfo.repoRoot, args, { allowNonZeroExit: true, timeoutMs: 12_000 });
+      patch = diffRes.stdout ?? "";
+    }
+
+    const MAX_PATCH_CHARS = 64 * 1024;
+    const truncated = patch.length > MAX_PATCH_CHARS;
+    if (truncated) {
+      patch = patch.slice(0, MAX_PATCH_CHARS) + "\n... (diff truncated)";
+    }
+
+    return {
+      ok: true,
+      workerId: worker.id,
+      workerName: worker.name,
+      ...(safeFile ? { filePath: safeFile } : {}),
+      patch,
+      truncated,
+    };
+  }
+
+  async function collectWorkerSessionUsage(sessionId: string): Promise<SwarmWorkerUsageSummary | null> {
+    try {
+      const filePath = await resolveSessionPath(sessionId);
+      if (!filePath || !existsSync(filePath)) return null;
+      const raw = await readFile(filePath, "utf8");
+      let input = 0;
+      let output = 0;
+      let cacheRead = 0;
+      let cacheWrite = 0;
+      let totalTokens = 0;
+      let costSum = 0;
+      let hasCost = false;
+      let steps = 0;
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line || !line.includes('"usage"')) continue;
+        try {
+          const entry = JSON.parse(line) as {
+            type?: string;
+            message?: { role?: string; usage?: Record<string, unknown> };
+          };
+          const msg = entry.message;
+          if (!msg || msg.role !== "assistant" || !msg.usage || typeof msg.usage !== "object") continue;
+          const u = msg.usage;
+          const uIn = typeof u.input === "number" && Number.isFinite(u.input) ? u.input : 0;
+          const uOut = typeof u.output === "number" && Number.isFinite(u.output) ? u.output : 0;
+          const uCr = typeof u.cacheRead === "number" && Number.isFinite(u.cacheRead) ? u.cacheRead : 0;
+          const uCw = typeof u.cacheWrite === "number" && Number.isFinite(u.cacheWrite) ? u.cacheWrite : 0;
+          const uTot = typeof u.totalTokens === "number" && Number.isFinite(u.totalTokens)
+            ? u.totalTokens
+            : uIn + uOut + uCr + uCw;
+          input += uIn;
+          output += uOut;
+          cacheRead += uCr;
+          cacheWrite += uCw;
+          totalTokens += uTot;
+          steps += 1;
+          const cObj = u.cost && typeof u.cost === "object" ? (u.cost as { total?: unknown }) : null;
+          if (cObj && typeof cObj.total === "number" && Number.isFinite(cObj.total) && cObj.total >= 0) {
+            costSum += cObj.total;
+            hasCost = true;
+          }
+        } catch {
+          // skip malformed line
+        }
+      }
+      if (steps === 0 && totalTokens === 0) return null;
+      return {
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        totalTokens: totalTokens || input + output + cacheRead + cacheWrite,
+        cost: hasCost ? costSum : null,
+        steps,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function collectSwarmUsageSummary(board: SwarmBoard): Promise<SwarmAggregatedUsage> {
+    const byWorker: Record<string, SwarmWorkerUsageSummary> = {};
+    let totalInput = 0;
+    let totalOutput = 0;
+    let totalCacheRead = 0;
+    let totalCacheWrite = 0;
+    let totalTokens = 0;
+    let totalCost = 0;
+    let hasAllOrAnyCost = false;
+    let workerCountWithUsage = 0;
+
+    await Promise.all(
+      board.workers.map(async (worker) => {
+        let usage = worker.usage ?? null;
+        const sid = worker.subagentSessionId || worker.durableSessionId;
+        if (!usage && sid) {
+          usage = await collectWorkerSessionUsage(sid);
+        }
+        if (!usage || usage.totalTokens <= 0) return;
+        byWorker[worker.id] = usage;
+        workerCountWithUsage += 1;
+        totalInput += usage.input;
+        totalOutput += usage.output;
+        totalCacheRead += usage.cacheRead;
+        totalCacheWrite += usage.cacheWrite;
+        totalTokens += usage.totalTokens;
+        if (typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0) {
+          totalCost += usage.cost;
+          hasAllOrAnyCost = true;
+        }
+      }),
+    );
+
+    return {
+      totalInput,
+      totalOutput,
+      totalCacheRead,
+      totalCacheWrite,
+      totalTokens,
+      totalCost: hasAllOrAnyCost ? totalCost : null,
+      workerCountWithUsage,
+      byWorker,
+    };
+  }
+
   async function mergeSwarmWorktrees(
     swarmId: string,
     mergeOptions: MergeSwarmOptions = {},
@@ -4440,6 +4678,8 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
     stopSwarm,
     spawnDynamicWorker,
     getWorktreeDiffSummaries,
+    getWorktreePatchDiff,
+    collectSwarmUsageSummary,
     syncVerificationStates,
     integrateAndVerifyBranches,
     mergeSwarmWorktrees,

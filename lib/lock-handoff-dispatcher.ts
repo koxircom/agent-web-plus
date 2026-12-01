@@ -125,8 +125,18 @@ export function createLockHandoffDispatcher(options: DispatcherOptions = {}): Lo
       } catch (error) {
         if (!valid(key)) continue;
         const attempts = (failure?.attempts ?? 0) + 1;
+        const errMessage = error instanceof Error ? error.message : String(error ?? "");
+        const missingSessionFile = errMessage.includes("找不到原会话文件");
         failures.set(key, { attempts, retryAt: Date.now() + (delays[Math.min(attempts - 1, delays.length - 1)] ?? 60000) });
         logger.warn?.(`[协作接力] 「${c.sessionName || sanitizeSessionId(c.sessionId)}」唤醒失败 ${attempts}/${maxRetries}：${sanitizeError(error)}`);
+        if (missingSessionFile && attempts >= maxRetries) {
+          cancelledKeys.add(key);
+          try {
+            cancelPending({ stateFile, sessionId: c.sessionId });
+          } catch {
+            // Best-effort cleanup of exhausted missing-session wakeups.
+          }
+        }
       }
     }
   };
