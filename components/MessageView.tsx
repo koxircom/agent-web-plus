@@ -42,7 +42,7 @@ import { NativeLiveStopwatch, type LiveTaskTiming } from "./NativeLiveStopwatch"
 import { NativeTurnDuration as NativeTurnDurationBadge } from "./NativeTurnDuration";
 import type { NativeTurnDuration } from "@/lib/native-turn-duration";
 import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
-import { NativeTurnUsage } from "./NativeTurnUsage";
+import { NativeTurnUsage, type NativeTurnUsageHandle } from "./NativeTurnUsage";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import type { SubagentToolDetails } from "@/lib/subagent-extension";
@@ -1006,6 +1006,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   const retryAttempt = Boolean(message.retryAttempt && !isStreaming);
   const truncated = isAssistantTruncated(message, { isStreaming });
   const [copied, copyMessageText] = useMessageCopy();
+  const turnUsageRef = useRef<NativeTurnUsageHandle | null>(null);
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
   const tokenEstimateCacheRef = useRef<Map<number, TokenEstimateCacheEntry>>(new Map());
@@ -1315,9 +1316,41 @@ const AssistantMessageView = memo(function AssistantMessageView({
         }}
       >
         {!compactProgress && message.usage && !isStreaming && (
-          <div style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 0, flex: "0 1 auto", overflowWrap: "anywhere" }}>
-            {formatUsage(message.usage)}
-          </div>
+          turnUsage ? (
+            <button
+              type="button"
+              data-pi-inline-usage-trigger="true"
+              title={locale === "zh-TW" ? "點擊查看回合用量明細" : locale.startsWith("zh") ? "点击查看回合用量明细" : "Inspect turn usage breakdown"}
+              aria-label={locale === "zh-TW" ? "點擊查看回合用量明細" : locale.startsWith("zh") ? "点击查看回合用量明细" : "Inspect turn usage breakdown"}
+              onClick={(event) => {
+                event.stopPropagation();
+                turnUsageRef.current?.toggleFromElement(event.currentTarget);
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                padding: 0,
+                fontSize: 11,
+                fontFamily: "inherit",
+                color: "var(--text-dim)",
+                minWidth: 0,
+                flex: "0 1 auto",
+                overflowWrap: "anywhere",
+                textAlign: "left",
+                cursor: "pointer",
+                textDecoration: "underline dotted",
+                textUnderlineOffset: 3,
+              }}
+              onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+              onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; }}
+            >
+              {formatUsage(message.usage)}
+            </button>
+          ) : (
+            <div style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 0, flex: "0 1 auto", overflowWrap: "anywhere" }}>
+              {formatUsage(message.usage)}
+            </div>
+          )
         )}
         {!compactProgress && copyButton}
         {!compactProgress && !isStreaming && onOpenCheckpoints && entryId && (
@@ -1365,7 +1398,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
             marginLeft: "auto",
           }}
         />
-        {turnUsage && <NativeTurnUsage key={`${sessionId ?? ""}:${entryId ?? ""}`} usage={turnUsage} />}
+        {turnUsage && <NativeTurnUsage ref={turnUsageRef} key={`${sessionId ?? ""}:${entryId ?? ""}`} usage={turnUsage} />}
         {turnDuration && <NativeTurnDurationBadge metric={turnDuration} />}
         {liveTaskTiming && <NativeLiveStopwatch key={liveTaskTiming.taskId} timing={liveTaskTiming} compactProgress={compactProgress} />}
         {!compactProgress && time && !isStreaming && (

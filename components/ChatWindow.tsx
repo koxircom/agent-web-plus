@@ -46,6 +46,7 @@ import { getSharedClientEventMux } from "@/lib/client-event-mux";
 import type { ComposerFileRecovery } from "@/lib/draft-store";
 import type { PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import { isBareSwarmCommandText, parseSwarmCommand } from "@/lib/swarm-command";
+import { readDurableModePreference, writeDurableModePreference, wrapPromptForDurableMode } from "@/lib/durable-mode-preference";
 import { SWARM_API_BASE, normalizeSwarmListResponse } from "@/lib/swarm-list-lite";
 import { useChatViewEnhancements } from "@/hooks/useChatViewEnhancements";
 import { useDragDrop } from "@/hooks/useDragDrop";
@@ -628,10 +629,30 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     return await handleBuiltinSlashCommand(text);
   }, [handleBuiltinSlashCommand, isCodexSession]);
 
+  const activeDurableSessionKey = isCodexSession ? null : (session?.id ?? newSessionDraftKey ?? null);
+  const [durableModeEnabled, setDurableModeEnabled] = useState<boolean>(() => (
+    isCodexSession ? false : readDurableModePreference(session?.id ?? newSessionDraftKey ?? null)
+  ));
+  useEffect(() => {
+    if (isCodexSession) {
+      setDurableModeEnabled(false);
+      return;
+    }
+    setDurableModeEnabled(readDurableModePreference(activeDurableSessionKey));
+  }, [isCodexSession, activeDurableSessionKey]);
+  const handleDurableModeChange = useCallback((next: boolean) => {
+    if (isCodexSession) return;
+    setDurableModeEnabled(next);
+    writeDurableModePreference(activeDurableSessionKey, next);
+  }, [isCodexSession, activeDurableSessionKey]);
+
   const handleComposerSend = useCallback(async (message: string, images?: AttachedImage[], recovery?: ComposerFileRecovery) => {
-    await handleSend(message, images, recovery);
+    const dispatchedMessage = !isCodexSession && durableModeEnabled
+      ? wrapPromptForDurableMode(message, true)
+      : message;
+    await handleSend(dispatchedMessage, images, recovery);
     maybeOpenSwarmForMessage(message, images);
-  }, [handleSend, maybeOpenSwarmForMessage]);
+  }, [durableModeEnabled, handleSend, isCodexSession, maybeOpenSwarmForMessage]);
 
   const handleComposerSteer = useCallback(async (
     message: string,
@@ -738,6 +759,15 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
         delete bridgeWindow.__PI_WEB_CLOSE_NATIVE_QUOTE_SELECTION__;
       }
     };
+  }, []);
+
+  useEffect(() => {
+    void import("@/lib/native-user-message-reconcile")
+      .then((m) => {
+        const enabledFn = typeof window !== "undefined" ? (window as Window & { __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean }).__PI_ENH_IS_PLUGIN_ENABLED__ : undefined;
+        m.installNativeUserReconcileBridge(enabledFn);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -2164,6 +2194,9 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
       onModelChange={handleModelChange}
       modelSwitching={modelSwitching}
       contextUsage={!isCodexSession ? contextUsage : null}
+      durableModeEnabled={!isCodexSession && durableModeEnabled}
+      onDurableModeChange={!isCodexSession ? handleDurableModeChange : undefined}
+      durableSessionId={!isCodexSession ? (session?.id ?? null) : null}
       onCompact={!isCodexSession && (session || isNew) ? handleCompact : undefined}
       onAbortCompaction={!isCodexSession ? handleAbortCompaction : undefined}
       isCompacting={!isCodexSession && isCompacting}

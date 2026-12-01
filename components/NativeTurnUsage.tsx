@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 
@@ -111,10 +112,19 @@ function UsageRows({ values, includeTotal, costLabel }: {
   );
 }
 
-export function NativeTurnUsage({ usage }: { usage: NativeTurnUsageValue }) {
+export interface NativeTurnUsageHandle {
+  toggleFromElement: (element: HTMLElement | null) => void;
+  close: () => void;
+}
+
+export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: NativeTurnUsageValue }>(function NativeTurnUsage(
+  { usage },
+  ref,
+) {
   const enabled = useEnhancementPreference("turn-usage-total");
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const externalAnchorRef = useRef<HTMLElement | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const reactId = useId();
   const popoverId = `native-turn-usage-${reactId}`;
@@ -134,9 +144,24 @@ export function NativeTurnUsage({ usage }: { usage: NativeTurnUsageValue }) {
     : null;
 
   const close = useCallback((restoreFocus = false) => {
+    const restoreEl = externalAnchorRef.current ?? triggerRef.current;
+    externalAnchorRef.current = null;
     setOpen(false);
-    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
+    if (restoreFocus) restoreEl?.focus({ preventScroll: true });
   }, []);
+
+  useImperativeHandle(ref, () => ({
+    toggleFromElement(element: HTMLElement | null) {
+      if (!enabled) return;
+      if (open && element && externalAnchorRef.current === element) {
+        close();
+        return;
+      }
+      externalAnchorRef.current = element;
+      setOpen(true);
+    },
+    close: () => close(),
+  }), [close, enabled, open]);
 
   useLayoutEffect(() => {
     if (!enabled) setOpen(false);
@@ -148,10 +173,14 @@ export function NativeTurnUsage({ usage }: { usage: NativeTurnUsageValue }) {
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
-      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      if (
+        triggerRef.current?.contains(target)
+        || externalAnchorRef.current?.contains(target)
+        || popoverRef.current?.contains(target)
+      ) return;
       close();
     };
-    const onKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       close(true);
@@ -169,7 +198,7 @@ export function NativeTurnUsage({ usage }: { usage: NativeTurnUsageValue }) {
     if (!open || !enabled) return;
 
     const popover = popoverRef.current;
-    const trigger = triggerRef.current;
+    const trigger = externalAnchorRef.current?.isConnected ? externalAnchorRef.current : triggerRef.current;
     if (!popover || !trigger) return;
 
     const position = () => {
@@ -233,6 +262,11 @@ export function NativeTurnUsage({ usage }: { usage: NativeTurnUsageValue }) {
         aria-describedby={open ? popoverId : undefined}
         onClick={(event) => {
           event.stopPropagation();
+          if (open && externalAnchorRef.current) {
+            externalAnchorRef.current = null;
+            return;
+          }
+          externalAnchorRef.current = null;
           setOpen((value) => !value);
         }}
       >
@@ -321,4 +355,4 @@ export function NativeTurnUsage({ usage }: { usage: NativeTurnUsageValue }) {
       )}
     </span>
   );
-}
+});

@@ -849,7 +849,8 @@ function fillEmptyModelFields(
     }
     const completeCost = parseCompleteModelCost(modelCostToDraft(cost));
     if (filledCostCount > 0 && completeCost) {
-      next.cost = { ...cost, ...completeCost };
+      const tiers = (preset.cost as { tiers?: unknown })?.tiers;
+      next.cost = { ...cost, ...completeCost, ...(Array.isArray(tiers) ? { tiers: structuredClone(tiers) } : {}) };
       appliedCount += filledCostCount;
     }
   }
@@ -874,6 +875,7 @@ function ModelDetail({
   const [catalogState, setCatalogState] = useState<ModelCatalogState>({ phase: "idle" });
   const [costEditing, setCostEditing] = useState(false);
   const [costDraft, setCostDraft] = useState<ModelCostDraft>(() => modelCostToDraft(model.cost));
+  const [builtinPricingState, setBuiltinPricingState] = useState<{ phase: "idle" | "loading" | "done" | "error"; message?: string }>({ phase: "idle" });
   const costDraftRef = useRef(costDraft);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const catalogRequestIdRef = useRef(0);
@@ -894,6 +896,55 @@ function ModelDetail({
     }
     onChange(nextModel);
   };
+  const handleApplyBuiltinPricing = useCallback(async () => {
+    const query = model.id.trim();
+    if (!query || builtinPricingState.phase === "loading") return;
+    setBuiltinPricingState({ phase: "loading" });
+    try {
+      const params = new URLSearchParams({ builtin: "1", q: query, provider: providerName });
+      const res = await fetch(`/api/models-config/catalog?${params}`);
+      const data = await res.json() as {
+        match?: {
+          provider: string;
+          modelId: string;
+          contextWindow?: number;
+          maxTokens?: number;
+          cost: { input: number; output: number; cacheRead: number; cacheWrite: number; tiers?: unknown[] };
+        } | null;
+        error?: string;
+      };
+      if (!res.ok || data.error) {
+        setBuiltinPricingState({ phase: "error", message: data.error ?? `HTTP ${res.status}` });
+        return;
+      }
+      if (!data.match) {
+        setBuiltinPricingState({ phase: "error", message: t("models.builtinPricingNotFound") });
+        return;
+      }
+      const nextModel: ModelEntry = {
+        ...model,
+        cost: structuredClone(data.match.cost),
+        ...(model.contextWindow === undefined && data.match.contextWindow !== undefined ? { contextWindow: data.match.contextWindow } : {}),
+        ...(model.maxTokens === undefined && data.match.maxTokens !== undefined ? { maxTokens: data.match.maxTokens } : {}),
+      };
+      onChange(nextModel);
+      const nextDraft = modelCostToDraft(nextModel.cost);
+      costDraftRef.current = nextDraft;
+      setCostDraft(nextDraft);
+      setCostEditing(false);
+      setBuiltinPricingState({
+        phase: "done",
+        message: t("models.builtinPricingApplied", {
+          provider: data.match.provider,
+          modelId: data.match.modelId,
+          tiers: Array.isArray(data.match.cost.tiers) && data.match.cost.tiers.length > 0 ? t("models.builtinPricingWithTiers") : "",
+        }),
+      });
+    } catch (error) {
+      setBuiltinPricingState({ phase: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+  }, [builtinPricingState.phase, model, onChange, providerName, t]);
+
   const toggleCostEditing = () => {
     if (costEditing) {
       setCostEditing(false);
@@ -920,6 +971,7 @@ function ModelDetail({
 
   useEffect(() => {
     setTestState({ phase: "idle" });
+    setBuiltinPricingState({ phase: "idle" });
   }, [providerName, provider.baseUrl, provider.api, provider.apiKey, model.id, model.api]);
 
   useEffect(() => {
@@ -1211,9 +1263,25 @@ function ModelDetail({
         </div>
 
         <div style={{ marginTop: 16 }}>
-          <div style={{ fontSize: 10, color: "var(--text-dim)", fontWeight: 600, textTransform: "uppercase" }}>
-            {t("models.costPerMillion")}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 10, color: "var(--text-dim)", fontWeight: 600, textTransform: "uppercase" }}>
+              {t("models.costPerMillion")}
+            </div>
+            <button
+              type="button"
+              data-pi-apply-builtin-pricing="true"
+              onClick={() => void handleApplyBuiltinPricing()}
+              disabled={!model.id.trim() || builtinPricingState.phase === "loading"}
+              style={{ padding: "2px 6px", border: "1px solid var(--border)", borderRadius: 4, background: "var(--bg-panel)", color: "var(--text-muted)", cursor: !model.id.trim() || builtinPricingState.phase === "loading" ? "not-allowed" : "pointer", fontSize: 10 }}
+            >
+              {builtinPricingState.phase === "loading" ? t("models.applyingBuiltinPricing") : t("models.applyBuiltinPricing")}
+            </button>
           </div>
+          {builtinPricingState.message && (
+            <div style={{ marginTop: 4, fontSize: 10, color: builtinPricingState.phase === "error" ? "#d97706" : "var(--text-dim)" }}>
+              {builtinPricingState.message}
+            </div>
+          )}
           {costEditing ? (
             <div style={{ marginTop: 8, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8 }}>
               {costFields.map(({ key, label }) => (

@@ -916,6 +916,26 @@ export function SettingsPanel({
   const [extVersion, setExtVersion] = useState(0);
 
   useEffect(() => {
+    let active = true;
+    void Promise.all([
+      import("@/lib/native-app-maintenance"),
+      import("@/lib/native-enhancements-panel-helpers"),
+    ])
+      .then(([maintenance, panelHelpers]) => {
+        if (!active) return;
+        maintenance.installNativeMaintenanceBridge();
+        panelHelpers.installNativeEnhancementsPanelHelpers();
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("pi-enh-panel-helpers-ready"));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     return settingsExtensionRegistry.subscribePreferences(() => {
       setExtVersion((v) => v + 1);
     });

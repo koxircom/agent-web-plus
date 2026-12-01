@@ -406,6 +406,9 @@ interface Props {
   onModelChange?: (provider: string, modelId: string) => void;
   modelSwitching?: boolean;
   contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
+  durableModeEnabled?: boolean;
+  onDurableModeChange?: (enabled: boolean) => void;
+  durableSessionId?: string | null;
   onCompact?: () => void;
   onAbortCompaction?: () => void;
   isCompacting?: boolean;
@@ -1470,7 +1473,7 @@ function readOptionalComposerBridge<T>(read: (() => T) | undefined): T | null {
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
-  contextUsage, onCompact, isCompacting = false, compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
+  contextUsage, durableModeEnabled = false, onDurableModeChange, durableSessionId = null, onCompact, isCompacting = false, compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, onThinkingLevelSelect, availableThinkingLevels, thinkingLevelMap,
   retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
@@ -3927,6 +3930,104 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const [goalHost, setGoalHost] = useState<HTMLDivElement | null>(null);
   const [goalVisible, setGoalVisible] = useState(false);
+  const [durablePopoverOpen, setDurablePopoverOpen] = useState(false);
+  const [durableLoading, setDurableLoading] = useState(false);
+  const [durableReloading, setDurableReloading] = useState(false);
+  const [durableFeedback, setDurableFeedback] = useState<string | null>(null);
+  const [durableStatusData, setDurableStatusData] = useState<{
+    running: boolean;
+    healthy: boolean;
+    transport?: string;
+    storage?: string;
+    summary?: string;
+    reason?: string;
+  } | null>(null);
+  const durableControlRef = useRef<HTMLDivElement | null>(null);
+
+  const loadDurableWorkerStatus = useCallback(async () => {
+    setDurableLoading(true);
+    setDurableFeedback(null);
+    try {
+      const qs = durableSessionId ? `?sessionId=${encodeURIComponent(durableSessionId)}` : "";
+      const res = await fetch(`/api/durable${qs}`, { cache: "no-store", headers: { Accept: "application/json" } });
+      if (!res.ok) {
+        setDurableStatusData({ running: false, healthy: false, reason: `HTTP ${res.status}` });
+        return;
+      }
+      const json = await res.json() as {
+        worker?: {
+          running?: boolean;
+          healthy?: boolean;
+          transport?: string;
+          storage?: string;
+          reason?: string;
+          capabilities?: { mcpServersCount?: number; mcpToolCount?: number; skillCount?: number; extensionCount?: number };
+        };
+        capabilities?: { summary?: string };
+      };
+      const w = json?.worker;
+      const summary = json?.capabilities?.summary ?? (
+        w?.capabilities
+          ? `MCP ${w.capabilities.mcpServersCount ?? 0}/${w.capabilities.mcpToolCount ?? 0} · Skills ${w.capabilities.skillCount ?? 0} · Ext ${w.capabilities.extensionCount ?? 0}`
+          : undefined
+      );
+      setDurableStatusData({
+        running: Boolean(w?.running),
+        healthy: Boolean(w?.healthy),
+        transport: w?.transport,
+        storage: w?.storage,
+        summary,
+        reason: w?.reason,
+      });
+    } catch {
+      setDurableStatusData({ running: false, healthy: false, reason: "network_error" });
+    } finally {
+      setDurableLoading(false);
+    }
+  }, [durableSessionId]);
+
+  const handleReloadDurableCapabilities = useCallback(async () => {
+    if (durableReloading) return;
+    setDurableReloading(true);
+    setDurableFeedback(null);
+    try {
+      const res = await fetch("/api/durable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ action: "reload-capabilities" }),
+      });
+      const json = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; notice?: string };
+      if (!res.ok || !json.ok) {
+        setDurableFeedback(json.error || t("chat.durableReloadFailed"));
+        return;
+      }
+      setDurableFeedback(json.notice || t("chat.durableReloadDone"));
+      await loadDurableWorkerStatus();
+    } catch {
+      setDurableFeedback(t("chat.durableReloadFailed"));
+    } finally {
+      setDurableReloading(false);
+    }
+  }, [durableReloading, loadDurableWorkerStatus, t]);
+
+  useEffect(() => {
+    if (!durablePopoverOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && durableControlRef.current && !durableControlRef.current.contains(target)) {
+        setDurablePopoverOpen(false);
+      }
+    };
+    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === "Escape") setDurablePopoverOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [durablePopoverOpen]);
   const isCodexActive = codexLayoutEnabled && !compact;
   const currentContextTokens = typeof contextUsage?.tokens === "number" && Number.isFinite(contextUsage.tokens) ? contextUsage.tokens : 0;
   const showHighContextBanner = Boolean(
@@ -5063,6 +5164,90 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               />
             )}
           </div>
+
+          {!compact && executionEngine !== "codex" && onDurableModeChange && (
+            <div
+              ref={durableControlRef}
+              className={`chat-composer-durable-control${durableModeEnabled ? " is-active" : ""}${isCodexActive ? "" : " is-classic"}`}
+            >
+              <button
+                type="button"
+                className="chat-composer-durable-toggle"
+                data-pi-durable-toggle="true"
+                aria-pressed={Boolean(durableModeEnabled)}
+                title={durableModeEnabled ? t("chat.durableToggleActive") : t("chat.durableToggleTitle")}
+                onClick={() => onDurableModeChange(!durableModeEnabled)}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  {durableModeEnabled && <polyline points="9 12 11 14 15 10" />}
+                </svg>
+                <span className="chat-composer-durable-label">{t("chat.durableToggle")}</span>
+              </button>
+              <button
+                type="button"
+                className="chat-composer-durable-status-btn"
+                data-pi-durable-status-btn="true"
+                aria-expanded={durablePopoverOpen}
+                aria-haspopup="dialog"
+                title={t("chat.durableStatusBtn")}
+                aria-label={t("chat.durableStatusBtn")}
+                onClick={() => {
+                  const next = !durablePopoverOpen;
+                  setDurablePopoverOpen(next);
+                  if (next) void loadDurableWorkerStatus();
+                }}
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+              {durablePopoverOpen && (
+                <div
+                  className="chat-composer-durable-popover"
+                  data-pi-durable-popover="true"
+                  role="dialog"
+                  aria-label={t("chat.durablePopoverTitle")}
+                >
+                  <div className="chat-composer-durable-popover-header">
+                    <strong>{t("chat.durablePopoverTitle")}</strong>
+                    <span className={`chat-composer-durable-state${durableStatusData?.running && durableStatusData?.healthy ? " is-ok" : ""}`}>
+                      {durableLoading
+                        ? t("chat.durableLoading")
+                        : durableStatusData?.running && durableStatusData?.healthy
+                          ? t("chat.durableConnected")
+                          : t("chat.durableDisconnected")}
+                    </span>
+                  </div>
+                  {!durableLoading && durableStatusData && (
+                    <div className="chat-composer-durable-popover-meta">
+                      {durableStatusData.transport && durableStatusData.storage && (
+                        <div>{durableStatusData.transport} · {durableStatusData.storage}</div>
+                      )}
+                      {durableStatusData.summary && <div>{durableStatusData.summary}</div>}
+                      {durableStatusData.reason && !durableStatusData.healthy && (
+                        <div className="is-warn">{durableStatusData.reason}</div>
+                      )}
+                    </div>
+                  )}
+                  {durableFeedback && (
+                    <div className="chat-composer-durable-popover-feedback">{durableFeedback}</div>
+                  )}
+                  <div className="chat-composer-durable-popover-actions">
+                    <button
+                      type="button"
+                      className="chat-composer-durable-reload-btn"
+                      data-pi-durable-reload-btn="true"
+                      disabled={durableReloading}
+                      onClick={() => void handleReloadDurableCapabilities()}
+                    >
+                      {durableReloading ? t("chat.durableReloading") : t("chat.durableReload")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* spacer */}
           {!isMobile && !isCodexActive && <div style={{ flex: 1 }} />}

@@ -3,6 +3,16 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.15.0] - 2026-12-01
+
+### 新增与改进
+- **Pi Durable 持久化前端一键开关与按需面板（`lib/durable-mode-preference.ts`、`components/ChatInput.tsx`、`components/ChatWindow.tsx`）**：在输入栏新增 Pi Durable 模式切换按钮并按会话持久化偏好到 `localStorage`，支持按需弹出运行状态与热重载气泡面板，彻底保持空载零 `/api/durable` 轮询。
+- **左下方单轮 Token/费用文本直达明细与内置官方模型单价继承（`lib/builtin-model-pricing.ts`、`app/api/models-config/catalog/route.ts`、`components/MessageView.tsx`、`components/NativeTurnUsage.tsx`、`components/ModelsConfig.tsx`）**：将 `250 in · 698 out · ...` 设为可点击触发按钮直接展开 `NativeTurnUsage` 用量明细浮层；新增离线内置单价查询（`?builtin=1`，完整保留 `>272K` 等阶梯费率）与模型配置「套用官方单价」一键回填。
+- **前端 Legacy 增强脚本系统性退役为原生 React/TypeScript 模块**：将 `08` 维护/插件设置面板辅助（`lib/native-app-maintenance.ts`、`lib/native-enhancements-panel-helpers.ts`）、`02` 用户消息防闪现/装饰同步安全引擎/标签选择器（`lib/native-user-message-reconcile.ts`、`lib/native-session-decorations.ts`、`components/NativeSessionTagsPopover.tsx`）、`03` 会话增量锚点同步/终态校准与跨端广播同步（`lib/native-session-sync-helpers.ts`、`lib/native-terminal-reconcile.ts`）抽取为按需动态加载的原生 TS/React 模块并配齐单元测试；同步收紧 `enhancements/modules/freeze-budget.json`（总行数由 `22,604` 降至 `18,953` 行）。
+
+### 修复与加固
+- **修复 `lib/rpc-manager.ts`、`lib/durable-extension-bridge.mjs` 与 `lib/rpc-manager-shutdown.test.mjs`**：修复 `sessionManager?.getCwd?.()` 可选链防护、排除 `-runner` / `-worker` 辅助脚本触发扩展热加载导致的 `ENOENT` 报错，并修复停机测试假对象缺失 `sessionManager` 导致的 7 例历史失败。
+
 ## [1.14.2] - 2026-12-01
 
 ### 修复与加固

@@ -314,266 +314,46 @@
     return { ...data, _cachedAt: ts };
   }
 
+  function getTerminalReconcileBridge() {
+    return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_TERMINAL_RECONCILE__ : null;
+  }
+  function getNativeSyncHelpersBridge() {
+    return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_SYNC_HELPERS__ : null;
+  }
   function summarizeStringForSignature(str) {
+    const b = getNativeSyncHelpersBridge();
+    if (b?.summarizeStringForSignature) return b.summarizeStringForSignature(str);
     const s = String(str || "");
-    let hash = 2166136261;
-    for (let i = 0; i < s.length; i++) {
-      hash ^= s.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    return `${s.length}:${s.slice(0, 16)}:${s.slice(-16)}:${(hash >>> 0).toString(36)}`;
+    return `${s.length}:${s.slice(0, 16)}:${s.slice(-16)}`;
   }
-
   function getLastMessageContentSignature(msg) {
-    if (!msg || typeof msg !== "object") return "";
-    if (typeof msg.content === "string") {
-      return `str:${summarizeStringForSignature(msg.content)}`;
-    }
-    if (!Array.isArray(msg.content)) return "";
-    return msg.content.map(block => {
-      if (!block || typeof block !== "object") return "";
-      const type = String(block.type || "");
-      if (type === "text") {
-        return `t:${summarizeStringForSignature(block.text)}`;
-      }
-      if (type === "thinking") {
-        return `th:${summarizeStringForSignature(block.thinking)}`;
-      }
-      if (type === "toolCall") {
-        const rawArgs = typeof block.arguments === "string"
-          ? block.arguments
-          : JSON.stringify(block.arguments || {});
-        return `tc:${block.id || ""}:${block.name || ""}:${summarizeStringForSignature(rawArgs)}`;
-      }
-      return `${type}:${block.id || ""}`;
-    }).join("|");
+    return getNativeSyncHelpersBridge()?.getLastMessageContentSignature?.(msg) ?? "";
   }
-
   function hasSessionDataChanged(oldData, newData) {
-    if (!oldData || !newData) return false; // 禁止把空内容当成新状态
-    const oldMsgs = oldData?.context?.messages;
-    const newMsgs = newData?.context?.messages;
-    if (Array.isArray(oldMsgs) && Array.isArray(newMsgs) && oldMsgs.length > 0 && newMsgs.length === 0) {
-      return false;
-    }
-    const oldRev = typeof oldData?.snapshotRevision === "string" && oldData.snapshotRevision.length > 0
-      ? oldData.snapshotRevision
-      : null;
-    const newRev = typeof newData?.snapshotRevision === "string" && newData.snapshotRevision.length > 0
-      ? newData.snapshotRevision
-      : null;
-    if (oldRev && newRev) {
-      return oldRev !== newRev;
-    }
-    if (oldData?.leafId !== newData?.leafId) return true;
-    const oldIds = oldData?.context?.entryIds;
-    const newIds = newData?.context?.entryIds;
-    if (Array.isArray(oldIds) && Array.isArray(newIds)) {
-      if (oldIds.length !== newIds.length) return true;
-      for (let i = oldIds.length - 1; i >= 0; i--) {
-        if (oldIds[i] !== newIds[i]) return true;
-      }
-    }
-    if (Array.isArray(oldMsgs) && Array.isArray(newMsgs)) {
-      if (oldMsgs.length !== newMsgs.length) return true;
-      const oldLast = oldMsgs.at(-1);
-      const newLast = newMsgs.at(-1);
-      if ((oldLast?.id || oldLast?.timestamp) !== (newLast?.id || newLast?.timestamp)) return true;
-      if (oldLast?.role !== newLast?.role) return true;
-      if (oldLast?.stopReason !== newLast?.stopReason) return true;
-      const oldBlocks = oldLast?.content?.length || 0;
-      const newBlocks = newLast?.content?.length || 0;
-      if (oldBlocks !== newBlocks) return true;
-      if (getLastMessageContentSignature(oldLast) !== getLastMessageContentSignature(newLast)) return true;
-    }
-    return false;
+    const b = getNativeSyncHelpersBridge();
+    if (b?.hasSessionDataChanged) return b.hasSessionDataChanged(oldData, newData);
+    return (oldData?.snapshotRevision || null) !== (newData?.snapshotRevision || null);
   }
-
-  const MAX_SESSION_SYNC_ANCHORS = 16;
-  const MAX_SESSION_SYNC_ANCHOR_QUERY_CHARS = 8192;
-  const MAX_SESSION_SYNC_ANCHOR_MESSAGE_CHARS = 65536;
-
   function stableSessionSyncJson(value) {
-    if (value === null || typeof value !== "object") {
-      const encoded = JSON.stringify(value);
-      return encoded === undefined ? "null" : encoded;
-    }
-    if (Array.isArray(value)) {
-      return `[${value.map(item => stableSessionSyncJson(item)).join(",")}]`;
-    }
-    return `{${Object.keys(value).filter(key => value[key] !== undefined).sort()
-      .map(key => `${JSON.stringify(key)}:${stableSessionSyncJson(value[key])}`).join(",")}}`;
+    const b = getNativeSyncHelpersBridge();
+    if (b?.stableSessionSyncJson) return b.stableSessionSyncJson(value);
+    return JSON.stringify(value) ?? "null";
   }
-
   function getSessionSyncAnchorFingerprint(message) {
-    if (!message || typeof message !== "object") return null;
-    const source = {
-      role: message.role ?? null,
-      stopReason: message.stopReason ?? null,
-      content: message.content ?? null,
-    };
-    let encoded;
-    try {
-      const rough = JSON.stringify(source);
-      if (typeof rough !== "string" || rough.length > MAX_SESSION_SYNC_ANCHOR_MESSAGE_CHARS) return null;
-      encoded = stableSessionSyncJson(source);
-    } catch {
-      return null;
-    }
-    let hashA = 2166136261;
-    let hashB = 2246822519;
-    for (let i = 0; i < encoded.length; i++) {
-      const code = encoded.charCodeAt(i);
-      hashA = Math.imul(hashA ^ code, 16777619);
-      hashB = Math.imul(hashB ^ code, 0x85ebca6b);
-    }
-    return `${encoded.length.toString(36)}:${(hashA >>> 0).toString(16).padStart(8, "0")}${(hashB >>> 0).toString(16).padStart(8, "0")}`;
+    return getNativeSyncHelpersBridge()?.getSessionSyncAnchorFingerprint?.(message) ?? null;
   }
-
   function buildSessionSyncAnchors(data) {
-    const ids = data?.context?.entryIds;
-    const messages = data?.context?.messages;
-    if (!Array.isArray(ids) || !Array.isArray(messages) || ids.length !== messages.length) return [];
-    const anchors = [];
-    for (let index = ids.length - 1; index >= 0 && anchors.length < MAX_SESSION_SYNC_ANCHORS; index--) {
-      const id = ids[index];
-      if (typeof id !== "string" || !id || id.length > 256) continue;
-      const fingerprint = getSessionSyncAnchorFingerprint(messages[index]);
-      if (!fingerprint) continue;
-      anchors.push({ id, index, isLatest: index === ids.length - 1, fingerprint });
-    }
-    return anchors;
+    return getNativeSyncHelpersBridge()?.buildSessionSyncAnchors?.(data) ?? [];
   }
-
   function buildEnhancementSyncUrl(urlStr, baseRevision, anchors) {
-    const raw = String(urlStr || "");
-    const anchorList = Array.isArray(anchors) ? anchors.slice(0, MAX_SESSION_SYNC_ANCHORS) : [];
-    const anchorJson = anchorList.length ? JSON.stringify(anchorList) : "";
-    const encodedAnchors = anchorJson ? encodeURIComponent(anchorJson) : "";
-    const safeAnchors = encodedAnchors.length <= MAX_SESSION_SYNC_ANCHOR_QUERY_CHARS ? encodedAnchors : "";
-    if (!raw || (!baseRevision && !safeAnchors)) return raw;
-    if (!/\/api\/sessions\/[^/?#]+(?:[?#]|$)/.test(raw) || /\/api\/sessions\/[^/?#]+\//.test(raw)) {
-      return raw;
-    }
-    const hashIdx = raw.indexOf("#");
-    const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
-    const hash = hashIdx >= 0 ? raw.slice(hashIdx) : "";
-    const qIdx = withoutHash.indexOf("?");
-    const basePath = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
-    const rawQuery = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "";
-    const keptPairs = rawQuery
-      ? rawQuery.split("&").filter(Boolean).filter(part => {
-          const eq = part.indexOf("=");
-          const key = eq >= 0 ? part.slice(0, eq) : part;
-          return key !== "sync" && key !== "baseRevision" && key !== "lastEntryId" && key !== "anchors";
-        })
-      : [];
-    keptPairs.push("sync=1");
-    if (typeof baseRevision === "string" && baseRevision) {
-      keptPairs.push(`baseRevision=${encodeURIComponent(baseRevision)}`);
-    }
-    if (safeAnchors) keptPairs.push(`anchors=${safeAnchors}`);
-    return `${basePath}?${keptPairs.join("&")}${hash}`;
+    return getNativeSyncHelpersBridge()?.buildEnhancementSyncUrl?.(urlStr, baseRevision, anchors) ?? String(urlStr || "");
   }
-
   function findValidatedSessionSyncAnchor(baseData, payload) {
-    const ids = baseData?.context?.entryIds;
-    const messages = baseData?.context?.messages;
-    const anchor = payload?.anchor;
-    if (!Array.isArray(ids) || !Array.isArray(messages) || ids.length !== messages.length || !anchor || typeof anchor !== "object") return -1;
-    if (!Number.isInteger(anchor.index) || anchor.index < 0 || anchor.index >= ids.length) return -1;
-    if (typeof anchor.id !== "string" || ids[anchor.index] !== anchor.id) return -1;
-    if (anchor.isLatest !== (anchor.index === ids.length - 1)) return -1;
-    const localFingerprint = getSessionSyncAnchorFingerprint(messages[anchor.index]);
-    if (!localFingerprint || localFingerprint !== anchor.fingerprint) return -1;
-    if (payload.lastEntryId !== undefined && payload.lastEntryId !== anchor.id) return -1;
-    return anchor.index;
+    return getNativeSyncHelpersBridge()?.findValidatedSessionSyncAnchor?.(baseData, payload) ?? -1;
   }
-
   function reconcileEnhancementSyncPayload(baseData, payload) {
-    if (payload && payload.protocol === 1 && typeof payload.mode === "string") {
-      if (payload.mode === "unchanged") {
-        const stableRevision = typeof payload.revision === "string" && payload.revision.length > 0 && payload.revision !== "anchored";
-        if (stableRevision && payload.revision === baseData?.snapshotRevision) {
-          return { action: "unchanged", revision: payload.revision };
-        }
-        const anchorIndex = findValidatedSessionSyncAnchor(baseData, payload);
-        const baseIds = baseData?.context?.entryIds;
-        if (anchorIndex >= 0 && anchorIndex === baseIds.length - 1) {
-          const data = { ...baseData };
-          if (stableRevision) data.snapshotRevision = payload.revision;
-          else delete data.snapshotRevision;
-          return { action: "unchanged", revision: payload.revision || "anchored", data };
-        }
-        return { action: "invalid_delta" };
-      }
-      if (payload.mode === "reset") {
-        if (payload.data && typeof payload.data === "object" && payload.data.context && Array.isArray(payload.data.context.messages)) {
-          const resetRevision = payload.revision === "anchored" ? null : payload.revision;
-          const resetData = payload.data.snapshotRevision === undefined && payload.revision !== undefined
-            ? { ...payload.data, snapshotRevision: resetRevision }
-            : payload.data;
-          return { action: "reset", data: resetData };
-        }
-        return { action: "invalid_delta" };
-      }
-      if (payload.mode === "delta") {
-        const baseMsgs = baseData?.context?.messages;
-        const baseIds = baseData?.context?.entryIds;
-        const targetIds = payload.data?.context?.entryIds;
-        const anchorIndex = findValidatedSessionSyncAnchor(baseData, payload);
-        const stableRevision = typeof payload.revision === "string" && payload.revision.length > 0 && payload.revision !== "anchored";
-        if (
-          !Array.isArray(baseMsgs) ||
-          !Array.isArray(baseIds) ||
-          baseMsgs.length !== baseIds.length ||
-          !Number.isInteger(payload.dropCount) ||
-          !Number.isInteger(payload.keepCount) ||
-          !Array.isArray(payload.tailMessages) ||
-          !payload.data ||
-          typeof payload.data !== "object" ||
-          !payload.data.context ||
-          !Array.isArray(targetIds)
-        ) {
-          return { action: "invalid_delta" };
-        }
-        const hasValidBaseRev = typeof baseData?.snapshotRevision === "string" && baseData.snapshotRevision && baseData.snapshotRevision !== "anchored" && payload.baseRevision === baseData.snapshotRevision;
-        if (!hasValidBaseRev && anchorIndex < 0) return { action: "invalid_delta" };
-        if (!stableRevision && anchorIndex < 0) return { action: "invalid_delta" };
-        if (baseData.sessionId && payload.data.sessionId && baseData.sessionId !== payload.data.sessionId) {
-          return { action: "invalid_delta" };
-        }
-        const dropCount = payload.dropCount;
-        const keepCount = payload.keepCount;
-        if (dropCount < 0 || keepCount < 0 || dropCount + keepCount > baseMsgs.length) {
-          return { action: "invalid_delta" };
-        }
-        if (anchorIndex >= 0 && anchorIndex !== dropCount + keepCount - 1) return { action: "invalid_delta" };
-        if (targetIds.some(id => typeof id !== "string" || !id) || new Set(targetIds).size !== targetIds.length) {
-          return { action: "invalid_delta" };
-        }
-        const retainedIds = baseIds.slice(dropCount, dropCount + keepCount);
-        if (retainedIds.some((id, idx) => id !== targetIds[idx])) {
-          return { action: "invalid_delta" };
-        }
-        const kept = baseMsgs.slice(dropCount, dropCount + keepCount);
-        const mergedMessages = kept.concat(payload.tailMessages);
-        if (mergedMessages.length !== targetIds.length) {
-          return { action: "invalid_delta" };
-        }
-        const mergedData = {
-          ...payload.data,
-          snapshotRevision: stableRevision ? payload.revision : null,
-          context: {
-            ...payload.data.context,
-            messages: mergedMessages,
-            entryIds: targetIds,
-          },
-        };
-        return { action: "delta", data: mergedData };
-      }
-      return { action: "invalid_delta" };
-    }
+    const b = getNativeSyncHelpersBridge();
+    if (b?.reconcileEnhancementSyncPayload) return b.reconcileEnhancementSyncPayload(baseData, payload);
     return { action: "legacy", data: payload };
   }
 
@@ -3120,7 +2900,8 @@
       searchInputSyncFrameId = null;
     };
     const observer = new MutationObserver((mutations) => {
-      if (isMutatingInternally) return;
+      if (document.querySelector("[data-pi-native-tag-filter-host]")) { if (typeof searchInputSyncFrameId !== "undefined") cancelPendingFrame(); observer.disconnect(); searchInputObserver = null; return; }
+      if (typeof isMutatingInternally !== "undefined" && isMutatingInternally) return;
       if (searchInputObservedTarget === document.body || searchInputObservedTarget === document.documentElement) {
         const sidebar = document.querySelector(".sidebar-container");
         if (sidebar && sidebar !== searchInputObservedTarget) {
@@ -4810,566 +4591,98 @@
     window.__PI_ENH_RELOAD_CURRENT_SESSION__ = reloadCurrentSession;
     window.__PI_ENH_RELOAD_SPECIFIC_SESSION__ = reloadSpecificSession;
 
-    // ========================================================
-    // 权威终态核验与可见性恢复引擎 (Terminal Reconcile Engine)
-    // 根治 agent_end 中间事件旧快照覆盖、后端未落盘即时同步造成的“最新轮消失”
-    // ========================================================
-    const activeTerminalReconcileTimers = new Map();
-    const sessionReconcileGenerations = new Map();
-    const terminalReconcileControllers = new Map();
-    const foregroundReconcileSessions = new Set();
-    const terminalReconcileStatus = new Map();
-    let terminalReconcileSequence = 0; // 单调递增，切页/新一轮后旧网络响应绝不与新一轮编号碰撞
-    const sessionTurnBaselines = new Map();
-    const sessionExpectedTurnSignatures = new Map();
-    const RECONCILE_INTERVALS = [120, 220, 350, 500, 750, 1000, 1300, 1600];
-
+    const terminalReconcileState = {
+      activeTerminalReconcileTimers: new Map(),
+      sessionReconcileGenerations: new Map(),
+      terminalReconcileControllers: new Map(),
+      foregroundReconcileSessions: new Set(),
+      terminalReconcileStatus: new Map(),
+      sequence: 0,
+      sessionTurnBaselines: new Map(),
+      sessionExpectedTurnSignatures: new Map(),
+    };
+    const sessionTurnBaselines = terminalReconcileState.sessionTurnBaselines;
+    const sessionExpectedTurnSignatures = terminalReconcileState.sessionExpectedTurnSignatures;
+    function getTerminalReconcileDeps() {
+      return {
+        isDisposed: () => isDisposed,
+        isPluginEnabled,
+        getCurrentSessionId,
+        getActiveSessionId,
+        getChatScrollContainer,
+        getSessionEntry: (id) => sessionMemoryCache?.get(id),
+        getOrCreateSessionEntry,
+        findCompatibleSessionDetail,
+        isSnapshotComplete,
+        isSessionCacheStale,
+        withSessionCacheTimestamp,
+        commitSessionDetailSnapshot,
+        persistSessionDetail,
+        showHistorySyncWarning,
+        clearHistorySyncWarning,
+        reloadCurrentSession,
+        getSessionHistoryReloadSignals: () => sessionHistoryReloadSignals,
+        getFetch: () => baseFetch || originalWindowFetch || (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch : null),
+        readSessionRunningState,
+        markSessionSettled,
+        markSessionRunning,
+        broadcastSessionUpdate,
+        schedulePrioritySessionPreloads: typeof schedulePrioritySessionPreloads === "function" ? schedulePrioritySessionPreloads : undefined,
+      };
+    }
     function recordSessionTurnBaseline(sessionId) {
-      if (!sessionId) return;
-      const domState = getDomSessionTerminalSnapshot(sessionId);
-      const entry = sessionMemoryCache?.get(sessionId);
-      const baselineEntryId = domState?.lastEntryId || entry?.lastAuthoritativeEntryId || null;
-      const baselineAssistantId = domState?.lastAssistantEntryId || null;
-      const baselineTextSnippet = domState?.lastAssistantTextSnippet || "";
-      const baselineEntryCount = domState?.entryCount || 0;
-      sessionTurnBaselines.set(sessionId, {
-        baselineEntryId,
-        baselineAssistantId,
-        baselineTextSnippet,
-        baselineEntryCount,
-        timestamp: Date.now()
+      getTerminalReconcileBridge()?.recordSessionTurnBaseline?.(sessionId, terminalReconcileState, {
+        getChatScrollContainer,
+        getSessionEntry: (id) => sessionMemoryCache?.get(id),
       });
-      sessionExpectedTurnSignatures.delete(sessionId);
     }
-
     function recordSessionTurnMessageEnd(sessionId, data) {
-      if (!sessionId || !data?.message) return;
-      const msg = data.message;
-      if (msg.role !== "assistant") return;
-      let text = "";
-      if (Array.isArray(msg.content)) {
-        text = msg.content
-          .filter(b => b.type === "text")
-          .map(b => b.text || "")
-          .join("")
-          .trim();
-      } else if (typeof msg.text === "string") {
-        text = msg.text.trim();
-      }
-      sessionExpectedTurnSignatures.set(sessionId, {
-        expectedMessageId: msg.id || null,
-        expectedSnippet: text.slice(0, 60),
-        stopReason: msg.stopReason || null,
-        timestamp: Date.now()
-      });
+      getTerminalReconcileBridge()?.recordSessionTurnMessageEnd?.(sessionId, data, terminalReconcileState);
     }
-
     function clearTerminalReconcileTimers(sessionId) {
-      if (sessionId) foregroundReconcileSessions.delete(sessionId);
-      else foregroundReconcileSessions.clear();
-      for (const [id, controller] of terminalReconcileControllers) {
-        if (!sessionId || id === sessionId) {
-          controller.abort();
-          terminalReconcileControllers.delete(id);
-        }
-      }
+      const b = getTerminalReconcileBridge();
+      if (b?.clearTerminalReconcileTimers) return b.clearTerminalReconcileTimers(sessionId, terminalReconcileState);
       if (sessionId) {
-        const timer = activeTerminalReconcileTimers.get(sessionId);
-        if (timer) clearTimeout(timer);
-        activeTerminalReconcileTimers.delete(sessionId);
-        sessionReconcileGenerations.delete(sessionId);
+        const t = terminalReconcileState.activeTerminalReconcileTimers.get(sessionId);
+        if (t) clearTimeout(t);
+        terminalReconcileState.activeTerminalReconcileTimers.delete(sessionId);
+        terminalReconcileState.sessionReconcileGenerations.delete(sessionId);
         sessionTurnBaselines.delete(sessionId);
         sessionExpectedTurnSignatures.delete(sessionId);
       } else {
-        for (const timer of activeTerminalReconcileTimers.values()) {
-          clearTimeout(timer);
-        }
-        activeTerminalReconcileTimers.clear();
-        sessionReconcileGenerations.clear();
+        for (const t of terminalReconcileState.activeTerminalReconcileTimers.values()) clearTimeout(t);
+        terminalReconcileState.activeTerminalReconcileTimers.clear();
+        terminalReconcileState.sessionReconcileGenerations.clear();
         sessionTurnBaselines.clear();
         sessionExpectedTurnSignatures.clear();
       }
     }
-
-    function getDomSessionTerminalSnapshot(sessionId) {
-      const scroll = getChatScrollContainer() || document.querySelector(".chat-content");
-      if (!scroll) return null;
-      const entryNodes = Array.from(scroll.querySelectorAll("[data-entry-id]"));
-      const entryIds = entryNodes.map(n => n.getAttribute("data-entry-id")).filter(Boolean);
-      const lastEntryNode = entryNodes.at(-1);
-      const lastEntryId = lastEntryNode?.getAttribute("data-entry-id") || null;
-
-      const assistantNodes = Array.from(scroll.querySelectorAll('div[data-message-role="assistant"]'));
-      const lastAssistantNode = assistantNodes.at(-1);
-      const lastAssistantEntryId = lastAssistantNode?.getAttribute("data-entry-id") ||
-        lastAssistantNode?.closest?.("[data-entry-id]")?.getAttribute("data-entry-id") || null;
-      const fullAssistantText = (lastAssistantNode?.textContent || "").trim();
-      const textNode = lastAssistantNode?.querySelector?.('[data-message-text="true"], .markdown-body');
-      const textSnippet = (textNode?.textContent || fullAssistantText).trim().slice(0, 200);
-
-      return {
-        entryCount: entryIds.length,
-        entryIds: new Set(entryIds),
-        lastEntryId,
-        lastAssistantEntryId,
-        lastAssistantTextSnippet: textSnippet,
-        // A grouped assistant node can include long commentary before its final answer.
-        fullAssistantText,
-      };
-    }
-
     function parseAuthoritativeTerminalInfo(data) {
-      if (!data) return null;
-      const messages = Array.isArray(data?.context?.messages) ? data.context.messages : [];
-      const entryIds = Array.isArray(data?.context?.entryIds) && data.context.entryIds.length > 0
-        ? data.context.entryIds.filter(Boolean)
-        : messages.map(m => m.id).filter(Boolean);
-      const leafId = data?.leafId || null;
-
-      const lastServerAssistant = [...messages].reverse().find(m => m.role === "assistant");
-      let assistantText = "";
-      if (Array.isArray(lastServerAssistant?.content)) {
-        assistantText = lastServerAssistant.content
-          .filter(b => b.type === "text")
-          .map(b => b.text || "")
-          .join("")
-          .trim()
-          .slice(0, 120);
-      }
-      const assistantIndex = messages.lastIndexOf(lastServerAssistant);
-      // SDK messages generally have no id; context.entryIds is the positional identity contract.
-      const lastAssistantId = entryIds[assistantIndex] || lastServerAssistant?.id || null;
-      const lastRenderable = messages.findLastIndex(m => m.role === "user" || m.role === "assistant");
-      // Tool results/custom extension notices may not have independent rendered chat nodes.
-      const lastServerEntryId = entryIds[lastRenderable] || lastAssistantId || null;
-
-      return {
-        messageCount: messages.length,
-        messages,
-        entryIds,
-        lastServerEntryId,
-        lastAssistantId,
-        lastAssistantText: assistantText,
-        leafId,
-        isComplete: isSnapshotComplete(data),
-      };
+      return getTerminalReconcileBridge()?.parseAuthoritativeTerminalInfo?.(data, isSnapshotComplete) ?? null;
     }
-
     function evaluateTerminalSessionStatus(domState, serverInfo, options = {}) {
-      if (!domState || !serverInfo) return { action: "retry", reason: "missing_state" };
-
-      const {
-        hasPendingAgentEnd = false,
-        turnBaseline = null,
-        expectedSignature = null,
-        attemptIndex = 0,
-        maxAttempts = 8,
-      } = options;
-
-      const serverLastInDom = serverInfo.lastServerEntryId
-        ? domState.entryIds.has(serverInfo.lastServerEntryId)
-        : Boolean(serverInfo.lastAssistantId && domState.entryIds.has(serverInfo.lastAssistantId));
-      const cleanText = (str) => String(str || "").replace(/[#*_`\s]/g, "");
-      const cleanServer = cleanText(serverInfo.lastAssistantText);
-      const cleanDom = cleanText(domState?.fullAssistantText || domState?.lastAssistantTextSnippet);
-      const textMatches = !cleanServer || !cleanDom ||
-        cleanDom.includes(cleanServer.slice(0, 15)) ||
-        cleanServer.includes(cleanDom.slice(0, 15));
-
-      const domLastInServerIndex = domState.lastEntryId ? serverInfo.entryIds.indexOf(domState.lastEntryId) : -1;
-      const domAssistantInServerIndex = domState.lastAssistantEntryId ? serverInfo.entryIds.indexOf(domState.lastAssistantEntryId) : -1;
-      const serverTerminalIndex = serverInfo.entryIds.indexOf(serverInfo.lastServerEntryId);
-
-      // 1. 服务端严格新于当前 UI（UI 停留在旧轮次，服务端已落盘新轮次）
-      const isServerStrictlyNewer = (
-        (!serverLastInDom && domLastInServerIndex !== -1 && domLastInServerIndex < serverTerminalIndex) ||
-        (!serverLastInDom && domAssistantInServerIndex !== -1 && domAssistantInServerIndex < serverTerminalIndex) ||
-        // DOM 中的节点数会被虚拟列表截断，不能直接与服务器全量消息数比较。
-        (!serverInfo.entryIds.length && !domState.entryIds.size && serverInfo.messageCount > domState.entryCount) ||
-        (serverInfo.lastServerEntryId === domState.lastEntryId && !textMatches && Boolean(serverInfo.lastAssistantText && domState.lastAssistantTextSnippet))
-      );
-
-      if (isServerStrictlyNewer) {
-        if (serverInfo.isComplete) {
-          return { action: "reconcile", serverData: serverInfo, reason: "server_strictly_newer" };
-        }
-        return { action: "retry", reason: "server_newer_but_incomplete" };
-      }
-
-      // 2. DOM 领先于服务端（DOM 中已经有新条目更新，但服务端尚未落盘）
-      // 绝不能把旧 serverData 写入缓存并当完成！
-      const serverLastInDomIndex = serverInfo.lastServerEntryId ? Array.from(domState.entryIds).indexOf(serverInfo.lastServerEntryId) : -1;
-      const isDomStrictlyNewer = (
-        (serverLastInDomIndex !== -1 && serverLastInDomIndex < domState.entryIds.size - 1) ||
-        (!serverInfo.entryIds.includes(domState.lastEntryId) && domState.entryCount > serverInfo.entryIds.length)
-      );
-
-      if (isDomStrictlyNewer) {
-        return { action: "retry", reason: "dom_strictly_newer_waiting_server_flush" };
-      }
-
-      // 3. 服务端与 DOM 在条目上看起来一致（末尾 entry 相同或匹配）
-      if (serverLastInDom && textMatches) {
-        // 如果当前并不处于待落盘状态（没有 pendingAgentEnd）
-        if (!hasPendingAgentEnd) {
-          return { action: "settled", upToDate: true, reason: "matched_no_pending" };
-        }
-
-        // 当前有 pendingAgentEnd：必须区分“旧轮与旧 DOM 一致但本轮尚未落盘” vs “真正已呈现新轮”
-        // 信号 A：SSE 本轮 message_end 期望签名
-        if (expectedSignature && (expectedSignature.expectedMessageId || expectedSignature.expectedSnippet)) {
-          const serverHasExpectedId = expectedSignature.expectedMessageId && (
-            serverInfo.messages.some(m => m.id === expectedSignature.expectedMessageId) ||
-            serverInfo.entryIds.includes(expectedSignature.expectedMessageId)
-          );
-          const serverHasExpectedText = expectedSignature.expectedSnippet && (
-            serverInfo.lastAssistantText && serverInfo.lastAssistantText.includes(expectedSignature.expectedSnippet.slice(0, 30))
-          );
-          if (serverHasExpectedId || serverHasExpectedText) {
-            return { action: "settled", upToDate: true, reason: "matched_expected_signature" };
-          }
-          // 服务端尚未包含本轮期望输出，必须重试等待落盘
-          return { action: "retry", reason: "waiting_expected_signature_flush" };
-        }
-
-        // 信号 B：本轮 baseline 标记
-        if (turnBaseline) {
-          const hasAdvancedBeyondBaseline = (
-            (serverInfo.lastServerEntryId && serverInfo.lastServerEntryId !== turnBaseline.baselineEntryId) ||
-            (serverInfo.entryIds.length > turnBaseline.baselineEntryCount) ||
-            (serverInfo.lastAssistantId && serverInfo.lastAssistantId !== turnBaseline.baselineAssistantId)
-          );
-          if (hasAdvancedBeyondBaseline) {
-            return { action: "settled", upToDate: true, reason: "advanced_beyond_baseline" };
-          }
-          // 服务端依然停留在 baseline，说明尚未落盘新轮，必须重试等待落盘
-          return { action: "retry", reason: "server_still_at_baseline" };
-        }
-
-        // 信号 C：缺信号（既无 expectedSignature 也无 baseline），保守继续有界轮询
-        if (attemptIndex < maxAttempts - 1) {
-          return { action: "retry", reason: "conservative_bounded_poll_waiting_flush" };
-        }
-
-        // No expected turn was observed: exhaustion is not evidence of a successful sync.
-        return { action: "retry", reason: "exhausted_without_turn_evidence" };
-      }
-
-      return { action: "retry", reason: "fallback_retry" };
+      return getTerminalReconcileBridge()?.evaluateTerminalSessionStatus?.(domState, serverInfo, options) ?? { action: "retry", reason: "bridge_pending" };
     }
-
     function isSessionReconcileActive() {
       return !isDisposed && (isPluginEnabled("session-history-integrity") || isPluginEnabled("session-memory-cache"));
     }
-
     function scheduleTerminalSessionReconcile(sessionId, options = {}) {
-      if (!sessionId || !isSessionReconcileActive()) return;
-      if (terminalReconcileStatus.get(sessionId)?.state === "native") return;
-      const activeId = getActiveSessionId() || getCurrentSessionId();
-      if (activeId !== sessionId) return;
-      if (options.reason === "session_switch") {
-        const swEntry = sessionMemoryCache?.get(sessionId);
-        const swUrl = `/api/sessions/${encodeURIComponent(sessionId)}?deferThinking=1&deferMedia=1&tail=1000`;
-        if (swEntry && !swEntry.isRunning && !swEntry.needsFreshSync && !swEntry.hasPendingAgentEnd) {
-          const swHit = findCompatibleSessionDetail(swEntry, swUrl);
-          if (
-            swHit?.data &&
-            isSnapshotComplete(swHit.data) &&
-            !isSessionCacheStale(sessionId, swEntry, swUrl, swHit) &&
-            Date.now() - (swEntry._lastRevalidatedAt || swHit.timestamp || 0) < 3000
-          ) {
-            return;
-          }
-        }
-      }
-
-      // Coalesce focus/visibility/route signals; cancel an older session before its response commits.
-      for (const id of sessionReconcileGenerations.keys()) {
-        if (id !== sessionId) clearTerminalReconcileTimers(id);
-      }
-      const isForegroundCheck = Boolean(options.force || ["visibility", "focus", "pageshow", "session_switch"].includes(options.reason));
-      // Coalescing must promote the existing job, not discard a foreground recovery signal.
-      if (isForegroundCheck) foregroundReconcileSessions.add(sessionId);
-      if (sessionReconcileGenerations.has(sessionId)) return;
-      const currentGen = ++terminalReconcileSequence;
-      sessionReconcileGenerations.set(sessionId, currentGen);
-      terminalReconcileStatus.set(sessionId, { state: "checking", reason: options.reason || "terminal" });
-      if (terminalReconcileStatus.size > 50) terminalReconcileStatus.delete(terminalReconcileStatus.keys().next().value);
-
-      if (activeTerminalReconcileTimers.has(sessionId)) {
-        clearTimeout(activeTerminalReconcileTimers.get(sessionId));
-        activeTerminalReconcileTimers.delete(sessionId);
-      }
-
-      let pendingReactCommit = false;
-      function attemptReconcile(attemptIndex) {
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-        if (!isSessionReconcileActive()) return;
-        const currentActive = getActiveSessionId() || getCurrentSessionId();
-        if (currentActive !== sessionId) return;
-        const entry = sessionMemoryCache?.get(sessionId);
-        if (options.reason === "session_switch" && entry && !entry.isRunning && !entry.needsFreshSync && !entry.hasPendingAgentEnd) {
-          const swUrl = `/api/sessions/${encodeURIComponent(sessionId)}?deferThinking=1&deferMedia=1&tail=1000`;
-          const swHit = findCompatibleSessionDetail(entry, swUrl);
-          if (
-            swHit?.data &&
-            isSnapshotComplete(swHit.data) &&
-            !isSessionCacheStale(sessionId, entry, swUrl, swHit) &&
-            Date.now() - (entry._lastRevalidatedAt || swHit.timestamp || 0) < 3000
-          ) {
-            clearTerminalReconcileTimers(sessionId);
-            return;
-          }
-        }
-        // 终态事件比可能滞后的项目状态/输入框按钮更权威；前台激活恢复或强制检查不受本地旧 running 阻断。
-        if (!foregroundReconcileSessions.has(sessionId) && entry?.isRunning && !entry.hasPendingAgentEnd) {
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-
-        void runReconcileCheck(attemptIndex).catch(() => scheduleNext(attemptIndex + 1));
-      }
-
-      async function runReconcileCheck(attemptIndex) {
-        // Native owns validation as well as preloading. Do not run the legacy
-        // full-history probe beside a native mount or terminal/focus reload.
-        if (window.__PI_WEB_SESSION_PRELOAD__ && typeof window.__PI_WEB_RELOAD_SESSION__ === "function") {
-          clearTerminalReconcileTimers(sessionId);
-          if (options.reason === "session_switch") {
-            terminalReconcileStatus.delete(sessionId);
-            return; // Mount already validates.
-          }
-          const status = { state: "native", reason: options.reason || "terminal" };
-          terminalReconcileStatus.set(sessionId, status);
-          try { await window.__PI_WEB_RELOAD_SESSION__(sessionId, false, true, { force: true }); }
-          catch (_) { /* Native keeps readable history and owns bounded retries. */ }
-          finally { if (terminalReconcileStatus.get(sessionId) === status) terminalReconcileStatus.delete(sessionId); }
-          return;
-        }
-        const activeFetch = baseFetch || originalWindowFetch || (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch : null);
-        if (!activeFetch) return;
-
-        const encodedId = encodeURIComponent(sessionId);
-        const detailUrl1000 = `/api/sessions/${encodedId}?deferThinking=1&deferMedia=1&tail=1000`;
-        const cachedEntry = sessionMemoryCache?.get(sessionId);
-        const cachedCandidate = cachedEntry ? findCompatibleSessionDetail(cachedEntry, detailUrl1000) : null;
-        const baseData = cachedCandidate?.data;
-        const baseRev = (!cachedEntry?.hasPendingAgentEnd && !sessionTurnBaselines.has(sessionId) && typeof baseData?.snapshotRevision === "string" && baseData.snapshotRevision)
-          ? baseData.snapshotRevision
-          : null;
-        const anchors = buildSessionSyncAnchors(baseData);
-        const requestUrl = (baseRev || anchors.length) ? buildEnhancementSyncUrl(detailUrl1000, baseRev, anchors) : detailUrl1000;
-        const controller = new AbortController();
-        terminalReconcileControllers.set(sessionId, controller);
-        const requestDeadline = setTimeout(() => controller.abort(), 8000);
-        let resp = null;
-        let serverData = null;
-        try {
-          resp = await activeFetch(requestUrl, { cache: "no-store", signal: controller.signal });
-          if (resp?.ok) {
-            const rawJson = await resp.json();
-            if (baseRev || anchors.length) {
-              const reconciled = reconcileEnhancementSyncPayload(baseData, rawJson);
-              if (reconciled.action === "unchanged") {
-                serverData = reconciled.data || baseData;
-              } else if (reconciled.action === "delta" || reconciled.action === "reset" || reconciled.action === "legacy") {
-                serverData = reconciled.data;
-              } else if (reconciled.action === "invalid_delta") {
-                const fallbackResp = await activeFetch(detailUrl1000, { cache: "no-store", signal: controller.signal });
-                if (fallbackResp?.ok) serverData = await fallbackResp.json();
-              }
-            } else {
-              serverData = rawJson;
-            }
-          }
-        } catch (_) { /* Keep old UI; retry without declaring synchronization successful. */ }
-        finally {
-          clearTimeout(requestDeadline);
-          if (terminalReconcileControllers.get(sessionId) === controller) terminalReconcileControllers.delete(sessionId);
-        }
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-        if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) return;
-        if (!isSessionReconcileActive()) return;
-        if (!resp || !resp.ok) {
-          scheduleNext(attemptIndex + 1);
-          return;
-        }
-
-        if (!serverData) {
-          scheduleNext(attemptIndex + 1);
-          return;
-        }
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-        if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) return;
-        if (!isSessionReconcileActive()) return;
-
-        const serverInfo = parseAuthoritativeTerminalInfo(serverData);
-        const domState = getDomSessionTerminalSnapshot(sessionId);
-        const entry = getOrCreateSessionEntry(sessionId);
-
-        // Native React can show its error panel after an aborted reload (no chat DOM).
-        // Once a newer snapshot was proven, retry that commit instead of waiting forever for missing DOM.
-        const evaluation = pendingReactCommit && !domState?.entryIds?.size && serverInfo?.isComplete
-          ? { action: "reconcile", reason: "retry_failed_react_commit" }
-          : evaluateTerminalSessionStatus(domState, serverInfo, {
-          hasPendingAgentEnd: Boolean(entry.hasPendingAgentEnd),
-          turnBaseline: sessionTurnBaselines.get(sessionId) || null,
-          expectedSignature: sessionExpectedTurnSignatures.get(sessionId) || null,
-          attemptIndex,
-          maxAttempts: RECONCILE_INTERVALS.length,
-        });
-
-        if (evaluation.action === "reconcile") {
-          pendingReactCommit = true;
-          // 后端权威数据已包含最新回复且落盘闭合，而 DOM 处于旧轮次（被旧快照覆盖或未更新）：
-          // 立即更新缓存并触发原生无感 reload！
-          const now = Date.now();
-          const stampedServerData = withSessionCacheTimestamp(serverData, now);
-          commitSessionDetailSnapshot(sessionId, entry, detailUrl1000, stampedServerData, now);
-          entry._lastRevalidatedAt = now;
-          entry._skipNextRevalidationUntil = now + 2000;
-          void persistSessionDetail(sessionId, detailUrl1000, stampedServerData);
-          // A complete history snapshot does not prove the agent is idle or React has committed it.
-          entry.needsFreshSync = true;
-          entry.lastAccessed = now;
-
-          const reloadController = new AbortController();
-          terminalReconcileControllers.set(sessionId, reloadController);
-          sessionHistoryReloadSignals.set(sessionId, reloadController.signal);
-          let onReloadAbort;
-          const reloadAborted = new Promise(resolve => {
-            onReloadAbort = resolve;
-            reloadController.signal.addEventListener('abort', onReloadAbort, { once: true });
-          });
-          const reloadDeadline = setTimeout(() => reloadController.abort(), 8000);
-          try {
-            // Bound BOTH the history probe and React's subsequent history/state reads.
-            // Merely timing out the await would leave a live old request able to commit later.
-            let reloadPromise;
-            if (typeof window.__PI_WEB_RELOAD_SESSION__ === "function") {
-              reloadPromise = window.__PI_WEB_RELOAD_SESSION__(sessionId, false, true);
-            } else if (typeof reloadCurrentSession === "function") {
-              reloadPromise = reloadCurrentSession(false);
-            }
-            await Promise.race([Promise.resolve(reloadPromise).catch(() => {}), reloadAborted]);
-          } catch (_) { /* Retry below if React has not actually rendered the latest turn. */ }
-          finally {
-            clearTimeout(reloadDeadline);
-            reloadController.signal.removeEventListener('abort', onReloadAbort);
-            if (sessionHistoryReloadSignals.get(sessionId) === reloadController.signal) sessionHistoryReloadSignals.delete(sessionId);
-            if (terminalReconcileControllers.get(sessionId) === reloadController) terminalReconcileControllers.delete(sessionId);
-          }
-
-          if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-          if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) return;
-
-          // 原生 reload 必须可等待并验证真实 DOM 权威呈现
-          let domVerified = false;
-          for (let frame = 0; frame < 5; frame++) {
-            // Hidden tabs may suspend RAF indefinitely; a bounded timer keeps the sync lock releasable.
-            await new Promise(resolve => {
-              let frameId;
-              const done = () => { clearTimeout(deadline); if (frameId) cancelAnimationFrame(frameId); resolve(); };
-              const deadline = setTimeout(done, 100);
-              if (typeof requestAnimationFrame === 'function') frameId = requestAnimationFrame(done);
-            });
-            if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-            const freshDom = getDomSessionTerminalSnapshot(sessionId);
-            const domHasLastServer = Boolean(
-              (serverInfo.lastServerEntryId && freshDom?.entryIds?.has(serverInfo.lastServerEntryId)) ||
-              (serverInfo.lastAssistantId && freshDom?.entryIds?.has(serverInfo.lastAssistantId))
-            );
-            const cleanText = (str) => String(str || "").replace(/[#*_`\s]/g, "");
-            const cleanServer = cleanText(serverInfo.lastAssistantText);
-            const cleanDom = cleanText(freshDom?.fullAssistantText || freshDom?.lastAssistantTextSnippet);
-            const domTextMatches = !cleanServer || !cleanDom ||
-              cleanDom.includes(cleanServer.slice(0, 15)) ||
-              cleanServer.includes(cleanDom.slice(0, 15));
-
-            if (domHasLastServer && domTextMatches) {
-              domVerified = true;
-              break;
-            }
-          }
-
-          if (domVerified) {
-            entry.needsFreshSync = false;
-            entry.hasPendingAgentEnd = false;
-            terminalReconcileStatus.set(sessionId, { state: "verified", entryId: serverInfo.lastAssistantId || serverInfo.lastServerEntryId });
-            clearHistorySyncWarning();
-            void persistSessionDetail(sessionId, detailUrl1000, serverData);
-            clearTerminalReconcileTimers(sessionId);
-            return;
-          }
-
-          // DOM 尚未呈现新状态时继续有界重试
-          scheduleNext(attemptIndex + 1);
-          return;
-        }
-
-        if (evaluation.action === "settled") {
-          // 当前 DOM 已经呈现最新回复，更新缓存状态，同数据绝不重复 reload！
-          const now = Date.now();
-          if (!serverData.snapshotRevision && baseData?.snapshotRevision && !hasSessionDataChanged(baseData, serverData)) {
-            serverData = { ...serverData, snapshotRevision: baseData.snapshotRevision };
-          }
-          const stampedServerData = withSessionCacheTimestamp(serverData, now);
-          commitSessionDetailSnapshot(sessionId, entry, detailUrl1000, stampedServerData, now);
-          entry._lastRevalidatedAt = now;
-          entry.needsFreshSync = false;
-          entry.hasPendingAgentEnd = false;
-          entry.lastAccessed = now;
-          sessionTurnBaselines.delete(sessionId);
-          sessionExpectedTurnSignatures.delete(sessionId);
-          if (serverInfo.isComplete) {
-            void persistSessionDetail(sessionId, detailUrl1000, stampedServerData);
-          }
-          terminalReconcileStatus.set(sessionId, { state: "verified", entryId: serverInfo.lastAssistantId || serverInfo.lastServerEntryId });
-          clearHistorySyncWarning();
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-
-        // 3. action === "retry": 若尚未落盘或未包含新轮，继续有界条件轮询
-        scheduleNext(attemptIndex + 1);
-      }
-
-      function scheduleNext(nextIndex) {
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen || !isSessionReconcileActive()) return;
-        if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) {
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-        if (nextIndex >= RECONCILE_INTERVALS.length) {
-          const entry = getOrCreateSessionEntry(sessionId);
-          entry.needsFreshSync = true;
-          terminalReconcileStatus.set(sessionId, { state: "unverified", reason: "retry_exhausted" });
-          showHistorySyncWarning(sessionId);
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-        const delay = RECONCILE_INTERVALS[nextIndex];
-        const timer = setTimeout(() => {
-          attemptReconcile(nextIndex);
-        }, delay);
-        activeTerminalReconcileTimers.set(sessionId, timer);
-      }
-
-      // 启动第 0 次检查：session_switch 留出 300ms 供 React 完成本地缓存首帧挂载，避免 0ms 读到空 DOM 误触发二次重载
-      const initialDelay = options.reason === "session_switch" ? 300 : (isForegroundCheck ? 0 : RECONCILE_INTERVALS[0]);
-      const timer = setTimeout(() => attemptReconcile(0), initialDelay);
-      activeTerminalReconcileTimers.set(sessionId, timer);
+      getTerminalReconcileBridge()?.scheduleTerminalSessionReconcile?.(sessionId, options, terminalReconcileState, getTerminalReconcileDeps());
     }
-
+    function verifySessionStreamSettled(sessionId, eventType) {
+      getTerminalReconcileBridge()?.verifySessionStreamSettled?.(sessionId, eventType, terminalReconcileState, getTerminalReconcileDeps());
+    }
     window.__PI_ENH_TERMINAL_SYNC_STATUS__ = (sessionId, debug = false) => {
-      const status = terminalReconcileStatus.get(sessionId) || null;
-      return !debug ? status : { ...status, generation: sessionReconcileGenerations.get(sessionId),
-        timer: activeTerminalReconcileTimers.has(sessionId), request: terminalReconcileControllers.has(sessionId),
+      const status = terminalReconcileState.terminalReconcileStatus.get(sessionId) || null;
+      return !debug ? status : { ...status,
+        generation: terminalReconcileState.sessionReconcileGenerations.get(sessionId),
+        timer: terminalReconcileState.activeTerminalReconcileTimers.has(sessionId),
+        request: terminalReconcileState.terminalReconcileControllers.has(sessionId),
         enabled: isSessionReconcileActive(), disposed: isDisposed, activeSession: getActiveSessionId() || getCurrentSessionId() };
     };
     activeCleanups.push(() => {
       clearTerminalReconcileTimers();
-      terminalReconcileStatus.clear();
+      terminalReconcileState.terminalReconcileStatus.clear();
       delete window.__PI_ENH_TERMINAL_SYNC_STATUS__;
       delete window.__PI_ENH_SCHEDULE_TERMINAL_SYNC__;
     });
@@ -5382,43 +4695,6 @@
     window.__PI_ENH_RECORD_TURN_MESSAGE_END__ = recordSessionTurnMessageEnd;
     window.__PI_ENH_SESSION_TURN_BASELINES__ = sessionTurnBaselines;
     window.__PI_ENH_EXPECTED_TURN_SIGNATURES__ = sessionExpectedTurnSignatures;
-
-    function verifySessionStreamSettled(sessionId, eventType) {
-      if (!sessionId) return;
-      const entry = getOrCreateSessionEntry(sessionId);
-      const reqGeneration = entry.runGeneration;
-      const activeFetch = baseFetch || originalWindowFetch || (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch : null);
-      if (!activeFetch) return;
-
-      activeFetch(`/api/agent/${encodeURIComponent(sessionId)}`, { cache: "no-store" })
-        .then(async (resp) => {
-          if (!resp || !resp.ok) return;
-          const clone = typeof resp.clone === "function" ? resp.clone() : resp;
-          const json = await clone.json();
-          if (reqGeneration !== entry.runGeneration) return;
-
-          const runningState = readSessionRunningState(json);
-          if (runningState === false) {
-            markSessionSettled(sessionId);
-            markSessionRunning(sessionId, false, { settled: true });
-            entry.isRunning = false;
-            entry.completedAt = Date.now();
-            entry.hasPendingAgentEnd = false;
-            entry.hasPendingAttention = false;
-            broadcastSessionUpdate(sessionId, new Date().toISOString(), "event");
-            if (sessionId === getCurrentSessionId() || sessionId === getActiveSessionId()) {
-              scheduleTerminalSessionReconcile(sessionId, { reason: eventType });
-            } else {
-              if (typeof schedulePrioritySessionPreloads === "function") {
-                schedulePrioritySessionPreloads();
-              }
-            }
-          } else if (runningState === true) {
-            markSessionRunning(sessionId, true);
-          }
-        })
-        .catch(() => {});
-    }
 
     function handleSessionStreamEvent(sId, data) {
       if (!sId || !data) return;
@@ -5705,162 +4981,69 @@
   }
 
   /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // 跨端与多标签页会话秒级同步 (Cross-Device Session Sync)
-  // ==========================================
   crossDeviceSyncChannel = null;
-  let lastAutoReloadTime = 0;
-
+  const crossDeviceSyncState = { lastAutoReloadTime: 0, lastRemotePinnedCheckTime: 0 };
+  function getCrossDeviceSyncDeps() {
+    return {
+      getChannel: () => crossDeviceSyncChannel,
+      setChannel: (ch) => { crossDeviceSyncChannel = ch; },
+      isPluginEnabled,
+      writeStoredSessionIds,
+      pinnedStorageKey: PINNED_SESSION_STORAGE_KEY,
+      setLocalPinnedRevision,
+      requestSessionListRefresh,
+      reconcileUnreadSessions,
+      getLocalArchivedRevision,
+      setLocalArchivedRevision,
+      getRecentlyRestoredArchivedIds: () => typeof recentlyRestoredArchivedSessionIds !== "undefined" ? recentlyRestoredArchivedSessionIds : undefined,
+      writeStoredArchivedEntries,
+      renderArchivedPanel,
+      setStoredQuickShortcuts: typeof setStoredQuickShortcuts === "function" ? setStoredQuickShortcuts : undefined,
+      setLocalShortcutsRevision: typeof setLocalShortcutsRevision === "function" ? setLocalShortcutsRevision : undefined,
+      syncBottomShortcutsBar: typeof syncBottomShortcutsBar === "function" ? syncBottomShortcutsBar : undefined,
+      syncTabShortcutsInSettings: typeof syncTabShortcutsInSettings === "function" ? syncTabShortcutsInSettings : undefined,
+      nativeUnreadPolicy: NATIVE_UNREAD_POLICY,
+      markSessionNeedsIncrementalSync,
+      getActiveSessionId,
+      getCurrentSessionId,
+      isChatSessionRunning: typeof isChatSessionRunning === "function" ? isChatSessionRunning : undefined,
+      scheduleTerminalSyncCheck: typeof scheduleTerminalSyncCheck === "function" ? scheduleTerminalSyncCheck : undefined,
+      syncManifestPinnedEntries: typeof syncManifestPinnedEntries === "function" ? syncManifestPinnedEntries : undefined,
+      syncManifestQuickShortcuts: typeof syncManifestQuickShortcuts === "function" ? syncManifestQuickShortcuts : undefined,
+      syncManifestArchivedEntries: typeof syncManifestArchivedEntries === "function" ? syncManifestArchivedEntries : undefined,
+      syncManifestSessionColors: typeof syncManifestSessionColors === "function" ? syncManifestSessionColors : undefined,
+      syncManifestSessionTags: typeof syncManifestSessionTags === "function" ? syncManifestSessionTags : undefined,
+      syncManifestReadWatermarks: typeof syncManifestReadWatermarks === "function" ? syncManifestReadWatermarks : undefined,
+      getKnownSessionsMap: () => knownSessionsMap,
+      getKnownSessionTitles: () => knownSessionTitles,
+      computeSessionTitle,
+    };
+  }
   function initCrossDeviceSessionSync() {
-    if (typeof BroadcastChannel === "function" && !crossDeviceSyncChannel) {
-      try {
-        crossDeviceSyncChannel = new BroadcastChannel("pi-web-session-sync-v1");
-        crossDeviceSyncChannel.onmessage = (event) => {
-          if (!isPluginEnabled("cross-device-session-sync")) return;
-          const data = event.data;
-          if (!data) return;
-          if (data.type === "pinned_sessions_updated" && Array.isArray(data.pinnedIds)) {
-            const nextSet = new Set(data.pinnedIds);
-            writeStoredSessionIds(PINNED_SESSION_STORAGE_KEY, nextSet);
-            if (data.revision) setLocalPinnedRevision(data.revision);
-            requestSessionListRefresh();
-            reconcileUnreadSessions();
-            return;
-          }
-          if (data.type === "archived_sessions_updated" && Array.isArray(data.archivedEntries)) {
-            const remoteRev = Number(data.revision) || 0;
-            const localRev = getLocalArchivedRevision();
-            if (remoteRev >= localRev) {
-              let entriesToApply = data.archivedEntries;
-              if (typeof recentlyRestoredArchivedSessionIds !== "undefined" && recentlyRestoredArchivedSessionIds.size > 0) {
-                entriesToApply = entriesToApply.filter((e) => !recentlyRestoredArchivedSessionIds.has(e?.id || e));
-              }
-              writeStoredArchivedEntries(entriesToApply);
-              if (remoteRev > 0) setLocalArchivedRevision(remoteRev);
-              window.__PI_ENH_ARCHIVED_MANIFEST__ = entriesToApply;
-              requestSessionListRefresh();
-              const panel = document.querySelector(".pi-enh-archived-panel");
-              const nav = document.querySelector(".settings-section-tabs");
-              if (panel && panel.style.display !== "none") {
-                renderArchivedPanel(panel, nav);
-              }
-            }
-            return;
-          }
-          if (data.type === "quick_shortcuts_updated" && Array.isArray(data.shortcuts)) {
-            if (typeof setStoredQuickShortcuts === "function") {
-              setStoredQuickShortcuts(data.shortcuts, false);
-            }
-            if (data.revision && typeof setLocalShortcutsRevision === "function") {
-              setLocalShortcutsRevision(data.revision);
-            }
-            if (typeof syncBottomShortcutsBar === "function") {
-              syncBottomShortcutsBar(true);
-            }
-            const nav = document.querySelector(".settings-section-tabs");
-            if (nav && typeof syncTabShortcutsInSettings === "function") {
-              syncTabShortcutsInSettings(nav);
-            }
-            return;
-          }
-          if (data.type === "session_read_status_updated" && data.sessionId) {
-            if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
-            return;
-          }
-          if (data.sessionId) {
-            handleRemoteSessionUpdate(data.sessionId, data.modified, data.source);
-          }
-        };
-      } catch (e) {}
-    }
+    getTerminalReconcileBridge()?.initCrossDeviceSessionSync?.(crossDeviceSyncState, getCrossDeviceSyncDeps());
   }
-
   function broadcastSessionUpdate(sessionId, modified, source = "local") {
-    if (!isPluginEnabled("cross-device-session-sync") || !sessionId) return;
-    try {
-      crossDeviceSyncChannel?.postMessage({
-        type: "session_updated",
-        sessionId,
-        modified: modified || new Date().toISOString(),
-        source,
-        at: Date.now(),
-      });
-    } catch (e) {}
+    getTerminalReconcileBridge()?.broadcastSessionUpdate?.(sessionId, modified, source, getCrossDeviceSyncDeps());
   }
-
   function handleRemoteSessionUpdate(sessionId, modified, source) {
-    if (!sessionId) return;
-    markSessionNeedsIncrementalSync(sessionId);
-    const activeId = getActiveSessionId() || getCurrentSessionId();
-    if (activeId === sessionId) {
-      if (typeof isChatSessionRunning === "function" && isChatSessionRunning(sessionId)) return;
-      const now = Date.now();
-      if (now - lastAutoReloadTime < 500) return;
-      lastAutoReloadTime = now;
-      if (typeof scheduleTerminalSyncCheck === "function") {
-        scheduleTerminalSyncCheck(sessionId, { reason: "remote_update", force: true });
-      }
-      if (typeof window.__PI_ENH_RELOAD_CURRENT_SESSION__ === "function") {
-        try {
-          window.__PI_ENH_RELOAD_CURRENT_SESSION__(false);
-        } catch (e) {}
-      }
-    }
+    getTerminalReconcileBridge()?.handleRemoteSessionUpdate?.(sessionId, modified, source, crossDeviceSyncState, getCrossDeviceSyncDeps());
   }
-
-  let lastRemotePinnedCheckTime = 0;
-  function checkRemotePinnedFreshnessThrottle() {
-    const now = Date.now();
-    if (now - lastRemotePinnedCheckTime < 4000) return;
-    lastRemotePinnedCheckTime = now;
-    if (typeof syncManifestPinnedEntries === "function") {
-      void syncManifestPinnedEntries(false);
-    }
-    if (typeof syncManifestQuickShortcuts === "function") {
-      void syncManifestQuickShortcuts(false);
-    }
-    if (typeof syncManifestArchivedEntries === "function") {
-      void syncManifestArchivedEntries(false);
-    }
-    if (typeof syncManifestSessionColors === "function") {
-      void syncManifestSessionColors(false);
-    }
-    if (typeof syncManifestSessionTags === "function") {
-      void syncManifestSessionTags(false);
-    }
-    if (typeof syncManifestReadWatermarks === "function") {
-      void syncManifestReadWatermarks(false);
-    }
-  }
-
   function notifySessionCatalogFreshness(sessions) {
+    const b = getTerminalReconcileBridge();
+    if (b?.notifySessionCatalogFreshness) return b.notifySessionCatalogFreshness(sessions, crossDeviceSyncState, getCrossDeviceSyncDeps());
     if (!Array.isArray(sessions)) return;
-    const activeId = getActiveSessionId() || getCurrentSessionId();
     for (const s of sessions) {
       if (!s?.id) continue;
-      const prev = knownSessionsMap.get(s.id);
       knownSessionsMap.set(s.id, s);
-      const title = computeSessionTitle(s);
-      knownSessionTitles.set(s.id, title);
-      if (prev && ((s.modified && prev.modified !== s.modified) || (typeof s.messageCount === "number" && prev.messageCount !== s.messageCount))) {
-        markSessionNeedsIncrementalSync(s.id);
-        broadcastSessionUpdate(s.id, s.modified, "poll");
-        if (activeId === s.id && !(typeof isChatSessionRunning === "function" && isChatSessionRunning(s.id))) {
-          handleRemoteSessionUpdate(s.id, s.modified, "poll");
-        }
-      }
+      knownSessionTitles.set(s.id, computeSessionTitle(s));
     }
-    checkRemotePinnedFreshnessThrottle();
   }
-
   function syncCrossDeviceSessionSync(enabled) {
-    if (!enabled) {
-      try { crossDeviceSyncChannel?.close(); } catch (e) {}
-      crossDeviceSyncChannel = null;
-    } else {
-      initCrossDeviceSessionSync();
-    }
+    const b = getTerminalReconcileBridge();
+    if (b?.syncCrossDeviceSessionSync) return b.syncCrossDeviceSessionSync(enabled, crossDeviceSyncState, getCrossDeviceSyncDeps());
+    if (!enabled) { try { crossDeviceSyncChannel?.close(); } catch (e) {} crossDeviceSyncChannel = null; }
   }
+  addManagedListener(window, "pi-enh-terminal-reconcile-ready", () => { initCrossDeviceSessionSync(); });
 
   initCrossDeviceSessionSync();
   if (typeof syncManifestReadWatermarks === "function") {

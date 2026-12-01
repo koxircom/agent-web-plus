@@ -3000,155 +3000,18 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   // 用户消息状态对齐与大图去重 (User Message Reconcile)
   // ==========================================
 
-  function extractContentText(content) {
-    if (typeof content === "string") return content;
-    if (Array.isArray(content)) {
-      return content
-        .map((part) => (part && typeof part === "object" && part.type === "text" && typeof part.text === "string" ? part.text : ""))
-        .filter(Boolean)
-        .join("\n");
-    }
-    return "";
-  }
-
-  function extractContentImages(content) {
-    if (!Array.isArray(content)) return [];
-    return content.filter((part) => part && typeof part === "object" && part.type === "image");
-  }
-
-  function stripDimensionNotes(text) {
-    if (typeof text !== "string") return "";
-    return text.replace(/\n*\s*\[Image:\s*original\s+[\s\S]*?\]\s*/gi, "").trim();
-  }
-
   function reconcileUserMessage(prevMessages, serverMsg, options = {}) {
     const fallback = typeof options.fallback === "function"
       ? options.fallback
       : () => [...(Array.isArray(prevMessages) ? prevMessages : []), serverMsg];
-
-    if (!isPluginEnabled("user-message-reconcile")) {
-      return fallback();
+    if (!isPluginEnabled("user-message-reconcile")) return fallback();
+    const bridge = typeof window !== "undefined" ? window.__PI_ENH_NATIVE_USER_RECONCILE__ : null;
+    if (bridge && typeof bridge.reconcileUserMessage === "function") {
+      return bridge.reconcileUserMessage(prevMessages, serverMsg, options);
     }
-
-    if (!Array.isArray(prevMessages) || prevMessages.length === 0) {
-      return [serverMsg];
-    }
-
-    if (!serverMsg || serverMsg.role !== "user") {
-      return fallback();
-    }
-
-    const lastFingerprint = options.lastFingerprint;
-    const serverFingerprint = options.serverFingerprint;
-    const fingerprintFn = typeof options.fingerprintFn === "function" ? options.fingerprintFn : null;
-
-    // 严格倒序扫描：向后仅跳过 role 为 system 或 custom 的元数据消息
-    // assistant / toolResult / 其他任何角色均视为边界，绝不跨越
-    let targetIdx = -1;
-    for (let i = prevMessages.length - 1; i >= 0; i--) {
-      const msg = prevMessages[i];
-      if (!msg) break;
-      if (msg.role === "system" || msg.role === "custom") {
-        continue;
-      }
-      if (msg.role === "user") {
-        targetIdx = i;
-        break;
-      }
-      break;
-    }
-
-    if (targetIdx === -1) {
-      return fallback();
-    }
-
-    const targetMsg = prevMessages[targetIdx];
-    if (!targetMsg) {
-      return fallback();
-    }
-
-    // 替换候选必须保留后缀元数据，不能 slice(0, -1) 误删 system/custom
-    const replaceTarget = () => [
-      ...prevMessages.slice(0, targetIdx),
-      serverMsg,
-      ...prevMessages.slice(targetIdx + 1)
-    ];
-
-    // 1. 防重复 SSE：
-    // 1a. 若目标消息已是本次服务端消息（相同对象引用）
-    if (targetMsg === serverMsg) {
-      return prevMessages;
-    }
-    // 1b. 权威 ID 判定：
-    if (serverMsg.id && targetMsg.id) {
-      if (serverMsg.id === targetMsg.id) {
-        return prevMessages;
-      }
-      // 权威 id 冲突：两者都有不同权威 ID 时，不去重且不替换，直接 fallback 追加
-      return fallback();
-    }
-
-    const isOptimistic = Boolean(targetMsg && targetMsg.__piEnhOptimistic);
-
-    // 1c. 服务端消息无 id（或服务端 ID 不可靠），但属于不同引用的重复 SSE 事件：
-    // 必须仅对非乐观消息、相同 timestamp 且精确相同 fingerprint 才去重；禁止纯文本/时间窗吞同文历史
-    const hasValidTimestamp = typeof serverMsg.timestamp === "number" &&
-      typeof targetMsg.timestamp === "number" &&
-      serverMsg.timestamp === targetMsg.timestamp;
-
-    if (!isOptimistic && hasValidTimestamp) {
-      let isExactFingerprint = false;
-      if (fingerprintFn) {
-        const fpTarget = fingerprintFn(targetMsg);
-        const fpServer = typeof serverFingerprint === "string" ? serverFingerprint : fingerprintFn(serverMsg);
-        isExactFingerprint = Boolean(fpTarget && fpServer && fpTarget === fpServer);
-      } else if (serverFingerprint && typeof lastFingerprint === "string") {
-        isExactFingerprint = lastFingerprint === serverFingerprint;
-      } else {
-        isExactFingerprint = JSON.stringify(targetMsg.content) === JSON.stringify(serverMsg.content);
-      }
-
-      if (isExactFingerprint) {
-        return prevMessages;
-      }
-    }
-
-    // 2. 深度比对当前回合乐观消息与服务端消息：
-    // 铁律：仅在明确具有 __piEnhOptimistic 标记时才做文本/图片归一化替换！
-    // 绝不能对无标记的已持久化历史消息凭同文误吞
-    if (isOptimistic) {
-      const textA = extractContentText(targetMsg.content).trim();
-      const textB = extractContentText(serverMsg.content).trim();
-      const imgsA = extractContentImages(targetMsg.content);
-      const imgsB = extractContentImages(serverMsg.content);
-
-      // 2a. 高分辨率图片消息对齐：两端包含相同数量的图片，
-      // 且服务端文本在剥离 [Image: original ...] 尺寸标注后与乐观消息文本一致
-      if (imgsA.length > 0 && imgsA.length === imgsB.length) {
-        const cleanTextB = stripDimensionNotes(textB);
-        const cleanTextA = stripDimensionNotes(textA);
-        if (textA === textB || textA === cleanTextB || cleanTextA === cleanTextB) {
-          return replaceTarget();
-        }
-      }
-
-      // 2b. 纯文本消息对齐：文本完全一致时将客户端乐观项替换为权威服务端消息
-      if (imgsA.length === 0 && imgsB.length === 0 && textA.length > 0 && textA === textB) {
-        return replaceTarget();
-      }
-    }
-
-    // 2c. 原生指纹完全匹配（在标记缺失时仍保留原有兜底）：
-    // 若发送时记录的 lastFingerprint 还在且与目标消息匹配，
-    // 原生指纹匹配也应替换为权威对象避免后续重放
-    if (lastFingerprint && fingerprintFn && fingerprintFn(targetMsg) === lastFingerprint) {
-      return replaceTarget();
-    }
-
-    // 3. 其他情况（不同文本、不同内容、历史未标记消息）：绝不乱去重，走 fallback 追加
+    if (!Array.isArray(prevMessages) || prevMessages.length === 0) return [serverMsg];
     return fallback();
   }
-
   window.__PI_ENH_RECONCILE_USER_MESSAGE__ = reconcileUserMessage;
 
   // ==========================================
@@ -3641,342 +3504,77 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   // ==========================================
   const DECORATION_OP_PREFIX = "pi-enh-decoration-op-v2:";
   const DURABLE_STATE_REVISION_KEY = "pi-enh-durable-state-rev";
-  const CLIENT_ID_STORAGE_KEY = "pi-enh-client-id";
-  let lastKnownOutboxTimestamp = 0;
-  let durableStateCommitLock = Promise.resolve();
-
+  function getDecorationsBridge() {
+    return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_DECORATIONS__ : null;
+  }
+  function getDecorationsEnv() {
+    return {
+      pendingOperations: pendingDecorationOperations,
+      sessionColorIds: SESSION_COLOR_IDS,
+      enhancementSettingsStorageKey: ENHANCEMENT_SETTINGS_STORAGE_KEY,
+      hasStoredEnhancementConfigInitially: () => hasStoredEnhancementConfigInitially,
+      isDisposed: () => isDisposed,
+      isPluginEnabled,
+      showToast: typeof showToast === "function" ? showToast : undefined,
+      readSessionTagsDefinitions,
+      writeSessionTagsDefinitions,
+      readSessionTagMappings,
+      writeSessionTagMappings,
+      syncSessionTags,
+      replayPendingDecorationOperations,
+      readSessionColors,
+      writeSessionColors,
+      syncSessionColorEffects,
+      getLocalSessionColorsRevision,
+      setLocalSessionColorsRevision,
+      setLocalSessionTagsRevision,
+      runWithModelsConfigLock,
+      fetchModelsConfigBounded,
+      syncDurableState,
+    };
+  }
   function notifySaveWarning(message = "尚未可靠保存，请勿关闭页面") {
-    try {
-      if (typeof showToast === "function") {
-        showToast(message, undefined, 6000);
-      } else {
-        console.warn("[pi-enh] " + message);
-      }
-    } catch (e) {
-      console.warn("[pi-enh] " + message);
-    }
+    const b = getDecorationsBridge();
+    if (b?.notifySaveWarning) return b.notifySaveWarning(message, typeof showToast === "function" ? showToast : undefined);
+    try { console.warn("[pi-enh] " + message); } catch {}
   }
-
-  let durableRetryAttempt = 0;
-  let durableRetryTimer = null;
-  const DURABLE_RETRY_DELAYS = [1000, 2000, 4000, 8000, 16000, 30000];
-
-  function getDurableRetryDelay(attempt) {
-    const idx = Math.min(attempt, DURABLE_RETRY_DELAYS.length - 1);
-    return DURABLE_RETRY_DELAYS[idx];
-  }
-
-  function scheduleDurableStateRetry() {
-    if (isDisposed || !isDurableStateEnabled()) return;
-    if (durableRetryTimer) return;
-    if (pendingDecorationOperations.length === 0) {
-      durableRetryAttempt = 0;
-      return;
-    }
-    if (durableRetryAttempt >= DURABLE_RETRY_DELAYS.length) {
-      console.warn("[pi-enh] 独立状态重试达上限(30s)，暂停定时轮询，等待网络恢复(online)或用户新操作");
-      return;
-    }
-    const delay = getDurableRetryDelay(durableRetryAttempt);
-    durableRetryAttempt++;
-    durableRetryTimer = setTimeout(() => {
-      durableRetryTimer = null;
-      if (!isDisposed && isDurableStateEnabled() && pendingDecorationOperations.length > 0) {
-        void persistDecorationsToServer();
-      }
-    }, delay);
-  }
-
-  function resetDurableRetry() {
-    durableRetryAttempt = 0;
-    if (durableRetryTimer) {
-      clearTimeout(durableRetryTimer);
-      durableRetryTimer = null;
-    }
-  }
-
+  function resetDurableRetry() { getDecorationsBridge()?.resetDurableRetry?.(); }
+  function scheduleDurableStateRetry() { getDecorationsBridge()?.scheduleDurableStateRetry?.(getDecorationsEnv()); }
   function isValidDurablePostResponse(result, sentOpIds) {
-    if (!result || typeof result !== "object" || result.ok !== true) return false;
-    if (result.storageVersion !== 1) return false;
-    if (!Number.isInteger(result.revision) || result.revision <= 0) return false;
-    if (!result.state || typeof result.state !== "object" || Array.isArray(result.state)) return false;
-
-    if (!Array.isArray(result.state.sessionTagsDefinitions)) return false;
-    if (!result.state.sessionTagMappings || typeof result.state.sessionTagMappings !== "object" || Array.isArray(result.state.sessionTagMappings)) return false;
-    if (!result.state.sessionColors || typeof result.state.sessionColors !== "object" || Array.isArray(result.state.sessionColors)) return false;
-    if (!result.state.enhancementSettingsByClient || typeof result.state.enhancementSettingsByClient !== "object" || Array.isArray(result.state.enhancementSettingsByClient)) return false;
-
-    if (!Array.isArray(result.acknowledgedOpIds)) return false;
-    const sentSet = new Set(sentOpIds);
-    for (const ackId of result.acknowledgedOpIds) {
-      if (typeof ackId !== "string" || !sentSet.has(ackId)) {
-        return false;
-      }
-    }
-    return new Set(result.acknowledgedOpIds).size === sentSet.size;
+    const b = getDecorationsBridge();
+    if (b?.isValidDurablePostResponse) return b.isValidDurablePostResponse(result, sentOpIds);
+    return Boolean(result && result.ok === true && result.storageVersion === 1 && Number.isInteger(result.revision) && result.revision > 0 && result.state && Array.isArray(result.acknowledgedOpIds));
   }
-
   function isDurableStateEnabled() {
-    return typeof window !== "undefined" && !!window &&
-      window.__PI_ENH_NATIVE_STATE_API__ === true;
+    return typeof window !== "undefined" && Boolean(window) && window.__PI_ENH_NATIVE_STATE_API__ === true;
   }
-
-  function getDurableStateBaseUrl() {
-    return "/api";
-  }
-
+  function getDurableStateBaseUrl() { return "/api"; }
   function getDurableStateInstanceParam() {
-    try {
-      const port = window.location?.port;
-      if (port === "30142") return "30142";
-      return "30141";
-    } catch (e) {
-      return "30141";
-    }
+    try { return window.location?.port === "30142" ? "30142" : "30141"; } catch { return "30141"; }
   }
-
   function getLocalDurableStateRevision() {
-    try {
-      return Number(localStorage.getItem(DURABLE_STATE_REVISION_KEY)) || 0;
-    } catch (e) {
-      return 0;
-    }
+    try { return Number(localStorage.getItem(DURABLE_STATE_REVISION_KEY)) || 0; } catch { return 0; }
   }
-
-  function setLocalDurableStateRevision(rev) {
-    try {
-      localStorage.setItem(DURABLE_STATE_REVISION_KEY, String(rev));
-    } catch (e) {}
-  }
-
   function generateDecorationOpUuid() {
-    try {
-      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-        return crypto.randomUUID();
-      }
-    } catch (e) {}
-    try {
-      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-        const buf = new Uint8Array(16);
-        crypto.getRandomValues(buf);
-        buf[6] = (buf[6] & 0x0f) | 0x40;
-        buf[8] = (buf[8] & 0x3f) | 0x80;
-        const hex = Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
-        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-      }
-    } catch (e) {}
-    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-      const r = (Math.random() * 16) | 0;
-      const v = c === "x" ? r : (r & 0x3) | 0x8;
-      return v.toString(16);
-    });
+    const b = getDecorationsBridge();
+    if (b?.generateDecorationOpUuid) return b.generateDecorationOpUuid();
+    try { if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID(); } catch {}
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
-
-  function getOrCreateClientId() {
-    try {
-      let id = localStorage.getItem(CLIENT_ID_STORAGE_KEY);
-      if (!id || typeof id !== "string" || id.length < 8) {
-        id = "client_" + generateDecorationOpUuid();
-        localStorage.setItem(CLIENT_ID_STORAGE_KEY, id);
-      }
-      return id;
-    } catch (e) {
-      return "client_fallback_" + generateDecorationOpUuid();
-    }
+  function setLocalDurableStateRevision(rev) {
+    try { localStorage.setItem(DURABLE_STATE_REVISION_KEY, String(rev)); } catch {}
   }
-
-  function getNextOutboxTimestamp() {
-    const ts = Math.max(Date.now(), lastKnownOutboxTimestamp + 1);
-    lastKnownOutboxTimestamp = ts;
-    return ts;
-  }
-
-  function sanitizeOperationForServer(op) {
-    if (!op || typeof op !== "object") return null;
-    const opId = String(op.opId || "");
-    const timestamp = Number(op.timestamp) || Date.now();
-    const type = op.type;
-
-    switch (type) {
-      case "tag_create": {
-        if (!op.tag || typeof op.tag !== "object") return null;
-        const tag = {
-          id: String(op.tag.id || ""),
-          name: String(op.tag.name || "").slice(0, 100),
-        };
-        if (op.tag.color) tag.color = String(op.tag.color).slice(0, 50);
-        if (op.tag.createdAt !== undefined) tag.createdAt = op.tag.createdAt;
-        if (op.tag.updatedAt !== undefined) tag.updatedAt = op.tag.updatedAt;
-        return { opId, type, timestamp, tag };
-      }
-      case "tag_update": {
-        if (!op.tagId || !op.updates || typeof op.updates !== "object") return null;
-        const updates = {};
-        if (op.updates.name !== undefined) updates.name = String(op.updates.name).slice(0, 100);
-        if (op.updates.color !== undefined) updates.color = String(op.updates.color).slice(0, 50);
-        return { opId, type, timestamp, tagId: String(op.tagId), updates };
-      }
-      case "tag_delete": {
-        if (!op.tagId) return null;
-        return { opId, type, timestamp, tagId: String(op.tagId) };
-      }
-      case "session_tag_add":
-      case "session_tag_remove": {
-        if (!op.sessionId || !op.tagId) return null;
-        return { opId, type, timestamp, sessionId: String(op.sessionId), tagId: String(op.tagId) };
-      }
-      case "session_tag_clear":
-      case "session_color_clear": {
-        if (!op.sessionId) return null;
-        return { opId, type, timestamp, sessionId: String(op.sessionId) };
-      }
-      case "session_color_set": {
-        if (!op.sessionId || typeof op.color !== "string") return null;
-        return { opId, type, timestamp, sessionId: String(op.sessionId), color: String(op.color).slice(0, 50) };
-      }
-      case "preferences_snapshot": {
-        if (!op.clientId || !op.values || typeof op.values !== "object") return null;
-        const safeValues = {};
-        for (const [k, v] of Object.entries(op.values)) {
-          if ((k === "pi-enh-settings-v1" || k.startsWith("pi-enh-plugin-")) && typeof v === "string") {
-            safeValues[k] = v;
-          }
-        }
-        return { opId, type, timestamp, clientId: String(op.clientId), values: safeValues };
-      }
-      default:
-        return null;
-    }
-  }
-
   function collectPreferenceSnapshotValues() {
-    const values = {};
-    if (typeof localStorage === "undefined" || !localStorage) return values;
-    try {
-      const mainSettings = localStorage.getItem(ENHANCEMENT_SETTINGS_STORAGE_KEY);
-      if (typeof mainSettings === "string") {
-        values[ENHANCEMENT_SETTINGS_STORAGE_KEY] = mainSettings;
-      }
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith("pi-enh-plugin-")) {
-          const val = localStorage.getItem(key);
-          if (typeof val === "string") {
-            values[key] = val;
-          }
-        }
-      }
-    } catch (e) {}
-    return values;
+    return getDecorationsBridge()?.collectPreferenceSnapshotValues?.(ENHANCEMENT_SETTINGS_STORAGE_KEY) ?? {};
   }
-
   function queuePreferencesSnapshotIfNeeded(snapshotValues = null) {
-    if (!isDurableStateEnabled()) return;
-    if (!isPluginEnabled("enhancement-settings-archive")) return;
-    if (!hasStoredEnhancementConfigInitially) return;
-
-    const clientId = getOrCreateClientId();
-    const values = snapshotValues || collectPreferenceSnapshotValues();
-    if (Object.keys(values).length === 0) return;
-    const serialized = JSON.stringify(values);
-    let lastPendingSnapshot = null;
-    for (let i = pendingDecorationOperations.length - 1; i >= 0; i--) {
-      const op = pendingDecorationOperations[i];
-      if (op && op.type === "preferences_snapshot" && op.clientId === clientId) {
-        lastPendingSnapshot = op;
-        break;
-      }
-    }
-    if (lastPendingSnapshot) {
-      if (JSON.stringify(lastPendingSnapshot.values) === serialized) return;
-    } else {
-      try { if (localStorage.getItem("pi-enh-preferences-archived-v1") === serialized) return; } catch (e) {}
-    }
-
-    recordDecorationOperation({
-      type: "preferences_snapshot",
-      clientId,
-      values,
-    });
-    void persistDecorationsToServer();
+    getDecorationsBridge()?.queuePreferencesSnapshotIfNeeded?.(getDecorationsEnv(), snapshotValues);
   }
-
   function restorePendingDecorationOperationsFromStorage() {
-    if (!isDurableStateEnabled()) return;
-    if (typeof localStorage === "undefined" || !localStorage) return;
-    try {
-      const recovered = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith(DECORATION_OP_PREFIX)) {
-          try {
-            const raw = localStorage.getItem(key);
-            if (raw) {
-              let op = null;
-              try {
-                op = JSON.parse(raw);
-              } catch (jsonErr) {
-                console.warn("[pi-enh] 发现损坏的 Outbox 记录(坏JSON)，保全原键不删除:", key, jsonErr?.message);
-                continue;
-              }
-              if (op && typeof op === "object" && op.opId && op.type) {
-                recovered.push(op);
-                const ts = Number(op.timestamp) || 0;
-                if (ts > lastKnownOutboxTimestamp) {
-                  lastKnownOutboxTimestamp = ts;
-                }
-              } else {
-                console.warn("[pi-enh] 发现无效或未知类型的 Outbox 记录，保全原键不删除:", key, op);
-              }
-            }
-          } catch (e) {
-            console.warn("[pi-enh] 读取 Outbox 异常，保全原键:", key, e?.message);
-          }
-        }
-      }
-      if (recovered.length > 0) {
-        recovered.sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
-        const existingIds = new Set(pendingDecorationOperations.map((o) => o.opId));
-        for (const op of recovered) {
-          if (!existingIds.has(op.opId)) {
-            pendingDecorationOperations.push(op);
-            existingIds.add(op.opId);
-          }
-        }
-        pendingDecorationOperations.sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
-      }
-    } catch (e) {}
+    getDecorationsBridge()?.restorePendingDecorationOperationsFromStorage?.(getDecorationsEnv());
   }
-
   function applyDurableStateToLocal(state) {
-    if (!state || typeof state !== "object") return;
-
-    if (Array.isArray(state.sessionTagsDefinitions)) {
-      const rawDefs = state.sessionTagsDefinitions;
-      const rawMappings = (state.sessionTagMappings && typeof state.sessionTagMappings === "object" && !Array.isArray(state.sessionTagMappings))
-        ? state.sessionTagMappings
-        : {};
-
-      const { defs: replayedDefs, mappings: replayedMappings } = replayPendingDecorationOperations(rawDefs, rawMappings);
-      writeSessionTagsDefinitions(replayedDefs);
-      writeSessionTagMappings(replayedMappings);
-      syncSessionTags();
-    }
-
-    if (state.sessionColors && typeof state.sessionColors === "object" && !Array.isArray(state.sessionColors)) {
-      const validRemoteColors = Object.fromEntries(
-        Object.entries(state.sessionColors).filter(([sId, c]) => sId && SESSION_COLOR_IDS.has(c))
-      );
-      for (const op of pendingDecorationOperations) {
-        if (op && op.type === "session_color_set" && op.sessionId && SESSION_COLOR_IDS.has(op.color)) {
-          validRemoteColors[op.sessionId] = op.color;
-        } else if (op && op.type === "session_color_clear" && op.sessionId) {
-          delete validRemoteColors[op.sessionId];
-        }
-      }
-      writeSessionColors(validRemoteColors);
-      syncSessionColorEffects();
-    }
+    getDecorationsBridge()?.applyDurableStateToLocal?.(state, getDecorationsEnv());
   }
 
   let activeDurableStateSyncPromise = null;
@@ -4060,582 +3658,61 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   }
 
   let decorationOpSequence = 0;
-  pendingDecorationOperations = [];
   let pendingPersistDecorationsTimer = null;
   let pendingPersistDecorationsResolvers = [];
-
+  pendingDecorationOperations = [];
   function recordDecorationOperation(op) {
-    decorationOpSequence += 1;
-    const opId = generateDecorationOpUuid();
-    const timestamp = getNextOutboxTimestamp();
-    const record = {
-      ...op,
-      opId,
-      timestamp,
-    };
-    if (isDurableStateEnabled() && typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
-      try {
-        localStorage.setItem(DECORATION_OP_PREFIX + opId, JSON.stringify(record));
-      } catch (e) {
-        console.error("[pi-enh] 无法写入本地 Outbox 键:", e);
-        notifySaveWarning("尚未可靠保存，请勿关闭页面");
-      }
-    }
+    const b = getDecorationsBridge();
+    if (b?.recordDecorationOperation) return b.recordDecorationOperation(op, getDecorationsEnv());
+    const opId = `${Date.now()}-${++decorationOpSequence}`;
+    const record = { ...op, opId, timestamp: Date.now() };
     pendingDecorationOperations.push(record);
     return record;
   }
-
   function applyDecorationOperations(baseConfig, operations) {
-    const updatedConfig = {
-      ...baseConfig,
-      sessionColors: { ...(baseConfig?.sessionColors || {}) },
-      sessionTagsDefinitions: Array.isArray(baseConfig?.sessionTagsDefinitions)
-        ? baseConfig.sessionTagsDefinitions.map((t) => ({ ...t }))
-        : [],
-      sessionTagMappings:
-        baseConfig?.sessionTagMappings && typeof baseConfig.sessionTagMappings === "object" && !Array.isArray(baseConfig.sessionTagMappings)
-          ? Object.fromEntries(
-              Object.entries(baseConfig.sessionTagMappings).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])
-            )
-          : {},
-    };
-
-    let hasColorChanges = false;
-    let hasTagChanges = false;
-    const tagIdRemap = new Map();
-
-    for (const op of operations) {
-      if (!op || typeof op !== "object") continue;
-
-      if (op.type === "preferences_snapshot") {
-        continue;
-      }
-
-      if (op.type === "session_color_set") {
-        if (op.sessionId && typeof op.color === "string" && SESSION_COLOR_IDS.has(op.color)) {
-          updatedConfig.sessionColors[op.sessionId] = op.color;
-          hasColorChanges = true;
-        }
-      } else if (op.type === "session_color_clear") {
-        if (op.sessionId && updatedConfig.sessionColors[op.sessionId]) {
-          delete updatedConfig.sessionColors[op.sessionId];
-          hasColorChanges = true;
-        }
-      } else if (op.type === "tag_create") {
-        if (op.tag && op.tag.id && typeof op.tag.name === "string") {
-          const trimmedName = op.tag.name.trim().toLowerCase();
-          const existingRemote = updatedConfig.sessionTagsDefinitions.find(
-            (t) => (t?.name || "").trim().toLowerCase() === trimmedName
-          );
-          if (existingRemote) {
-            // 同名 create 若 remote 已有须用其原 ID 并重映射同批次新关联，禁止自动删除已有不同 ID 的同名定义
-            tagIdRemap.set(op.tag.id, existingRemote.id);
-          } else {
-            updatedConfig.sessionTagsDefinitions.push({ ...op.tag });
-          }
-          hasTagChanges = true;
-        }
-      } else if (op.type === "tag_update") {
-        const targetId = tagIdRemap.get(op.tagId) || op.tagId;
-        const targetTag = updatedConfig.sessionTagsDefinitions.find((t) => t.id === targetId);
-        if (targetTag && op.updates) {
-          if (typeof op.updates.name === "string" && op.updates.name.trim()) {
-            targetTag.name = op.updates.name.trim();
-          }
-          if (typeof op.updates.color === "string" && op.updates.color.trim()) {
-            targetTag.color = op.updates.color.trim();
-          }
-          hasTagChanges = true;
-        }
-      } else if (op.type === "tag_delete") {
-        const targetId = tagIdRemap.get(op.tagId) || op.tagId;
-        const beforeLen = updatedConfig.sessionTagsDefinitions.length;
-        updatedConfig.sessionTagsDefinitions = updatedConfig.sessionTagsDefinitions.filter((t) => t.id !== targetId);
-        if (updatedConfig.sessionTagsDefinitions.length !== beforeLen) {
-          hasTagChanges = true;
-        }
-        for (const sId of Object.keys(updatedConfig.sessionTagMappings)) {
-          if (Array.isArray(updatedConfig.sessionTagMappings[sId]) && updatedConfig.sessionTagMappings[sId].includes(targetId)) {
-            updatedConfig.sessionTagMappings[sId] = updatedConfig.sessionTagMappings[sId].filter((id) => id !== targetId);
-            if (updatedConfig.sessionTagMappings[sId].length === 0) {
-              delete updatedConfig.sessionTagMappings[sId];
-            }
-            hasTagChanges = true;
-          }
-        }
-      } else if (op.type === "session_tag_add") {
-        if (op.sessionId && op.tagId) {
-          const targetId = tagIdRemap.get(op.tagId) || op.tagId;
-          // Reject only this new invalid association; never clean historical mappings.
-          if (!updatedConfig.sessionTagsDefinitions.some((tag) => tag?.id === targetId)) continue;
-          const currentList = Array.isArray(updatedConfig.sessionTagMappings[op.sessionId])
-            ? [...updatedConfig.sessionTagMappings[op.sessionId]]
-            : [];
-          if (!currentList.includes(targetId)) {
-            currentList.push(targetId);
-            updatedConfig.sessionTagMappings[op.sessionId] = currentList;
-            hasTagChanges = true;
-          }
-        }
-      } else if (op.type === "session_tag_remove") {
-        if (op.sessionId && op.tagId) {
-          const targetId = tagIdRemap.get(op.tagId) || op.tagId;
-          if (Array.isArray(updatedConfig.sessionTagMappings[op.sessionId])) {
-            const filtered = updatedConfig.sessionTagMappings[op.sessionId].filter((id) => id !== targetId);
-            if (filtered.length !== updatedConfig.sessionTagMappings[op.sessionId].length) {
-              if (filtered.length === 0) {
-                delete updatedConfig.sessionTagMappings[op.sessionId];
-              } else {
-                updatedConfig.sessionTagMappings[op.sessionId] = filtered;
-              }
-              hasTagChanges = true;
-            }
-          }
-        }
-      } else if (op.type === "session_tag_clear") {
-        if (op.sessionId && updatedConfig.sessionTagMappings[op.sessionId]) {
-          delete updatedConfig.sessionTagMappings[op.sessionId];
-          hasTagChanges = true;
-        }
-      }
-    }
-
-    if (!hasColorChanges) {
-      if (baseConfig && typeof baseConfig.sessionColors !== "undefined") {
-        updatedConfig.sessionColors = baseConfig.sessionColors;
-      } else {
-        delete updatedConfig.sessionColors;
-      }
-      if (baseConfig && typeof baseConfig.sessionColorsRevision !== "undefined") {
-        updatedConfig.sessionColorsRevision = baseConfig.sessionColorsRevision;
-      } else {
-        delete updatedConfig.sessionColorsRevision;
-      }
-    }
-
-    if (!hasTagChanges) {
-      if (baseConfig && typeof baseConfig.sessionTagsDefinitions !== "undefined") {
-        updatedConfig.sessionTagsDefinitions = baseConfig.sessionTagsDefinitions;
-      } else {
-        delete updatedConfig.sessionTagsDefinitions;
-      }
-      if (baseConfig && typeof baseConfig.sessionTagMappings !== "undefined") {
-        updatedConfig.sessionTagMappings = baseConfig.sessionTagMappings;
-      } else {
-        delete updatedConfig.sessionTagMappings;
-      }
-      if (baseConfig && typeof baseConfig.sessionTagsRevision !== "undefined") {
-        updatedConfig.sessionTagsRevision = baseConfig.sessionTagsRevision;
-      } else {
-        delete updatedConfig.sessionTagsRevision;
-      }
-    }
-
-    return {
-      updatedConfig,
-      hasColorChanges,
-      hasTagChanges,
-      tagIdRemap,
-    };
+    return getDecorationsBridge()?.applyDecorationOperations?.(baseConfig, operations, SESSION_COLOR_IDS)
+      ?? { updatedConfig: baseConfig, hasColorChanges: false, hasTagChanges: false, tagIdRemap: new Map() };
   }
-
-  function applyLocalTagRemap(remap) {
-    if (!remap || !(remap instanceof Map) || remap.size === 0) return;
-    try {
-      const defs = readSessionTagsDefinitions();
-      let defsChanged = false;
-      for (const tag of defs) {
-        if (tag && remap.has(tag.id)) {
-          tag.id = remap.get(tag.id);
-          defsChanged = true;
-        }
-      }
-      if (defsChanged) {
-        const seen = new Set();
-        const uniqueDefs = [];
-        for (const t of defs) {
-          if (!seen.has(t.id)) {
-            seen.add(t.id);
-            uniqueDefs.push(t);
-          }
-        }
-        writeSessionTagsDefinitions(uniqueDefs);
-      }
-
-      const mappings = readSessionTagMappings();
-      let mappingsChanged = false;
-      for (const [sId, list] of Object.entries(mappings)) {
-        if (Array.isArray(list)) {
-          let listModified = false;
-          const nextList = list.map((id) => {
-            if (remap.has(id)) {
-              listModified = true;
-              return remap.get(id);
-            }
-            return id;
-          });
-          if (listModified) {
-            mappings[sId] = Array.from(new Set(nextList));
-            mappingsChanged = true;
-          }
-        }
-      }
-      if (mappingsChanged) {
-        writeSessionTagMappings(mappings);
-      }
-
-      for (const op of pendingDecorationOperations) {
-        if (!op) continue;
-        if (op.tagId && remap.has(op.tagId)) {
-          op.tagId = remap.get(op.tagId);
-        }
-        if (op.tag && op.tag.id && remap.has(op.tag.id)) {
-          op.tag.id = remap.get(op.tag.id);
-        }
-      }
-    } catch (e) {}
-  }
-
+  function applyLocalTagRemap(remap) { getDecorationsBridge()?.applyLocalTagRemap?.(remap, getDecorationsEnv()); }
   async function persistDecorationsToServer() {
-    if (isDisposed) return Promise.resolve(false);
-    // 契约不变量：无待提交操作时公开 persist 函数不发起请求
-    if (pendingDecorationOperations.length === 0) {
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      pendingPersistDecorationsResolvers.push(resolve);
-      if (pendingPersistDecorationsTimer) {
-        clearTimeout(pendingPersistDecorationsTimer);
-      }
-      pendingPersistDecorationsTimer = setTimeout(() => {
-        pendingPersistDecorationsTimer = null;
-        const currentResolvers = pendingPersistDecorationsResolvers;
-        pendingPersistDecorationsResolvers = [];
-
-        if (isDurableStateEnabled()) {
-          durableStateCommitLock = durableStateCommitLock.then(async () => {
-            if (isDisposed) {
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-            if (pendingDecorationOperations.length === 0) {
-              currentResolvers.forEach((r) => r(true));
-              return true;
-            }
-
-            const batchToCommit = pendingDecorationOperations.slice(0, 100).map((op) => JSON.parse(JSON.stringify(op)));
-            const sanitizedOperations = batchToCommit.map(sanitizeOperationForServer).filter(Boolean);
-
-            if (sanitizedOperations.length === 0) {
-              // 契约规则 2：sanitizedOperations 为空绝不许无 ack 删键，严禁假成功！
-              console.warn("[pi-enh] 当前批次操作无可规范化提交项，保留本地队列与键，禁止无 ack 删除");
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-
-            const sentOpIds = sanitizedOperations.map((o) => o.opId);
-
-            try {
-              const isNative = window.__PI_ENH_NATIVE_STATE_API__ === true;
-        const endpoint = isNative
-          ? `${getDurableStateBaseUrl()}/enhancement-state/operations`
-          : `${getDurableStateBaseUrl()}/enhancement-state/operations?instance=${getDurableStateInstanceParam()}`;
-              let resp, result;
-              try {
-                const fetchRes = await fetchModelsConfigBounded(endpoint, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  credentials: "include",
-                  body: JSON.stringify({ operations: sanitizedOperations }),
-                  readJson: true,
-                }, 15000);
-                resp = fetchRes?.resp;
-                result = fetchRes?.json;
-              } catch (netErr) {
-                console.error("[pi-enh] 独立状态服务提交网络/超时异常:", netErr?.message);
-                scheduleDurableStateRetry();
-                currentResolvers.forEach((r) => r(false));
-                return false;
-              }
-
-              if (!resp?.ok) {
-                console.error("[pi-enh] 独立状态服务提交失败:", resp?.status, resp?.statusText);
-                scheduleDurableStateRetry();
-                currentResolvers.forEach((r) => r(false));
-                return false;
-              }
-
-              // 契约规则 3：严格要求 storageVersion=1、正整数 revision、完整合法 state 四字段、ack 数组全部在本次 sentIds 内
-              if (!isValidDurablePostResponse(result, sentOpIds)) {
-                console.error("[pi-enh] 独立状态服务响应缺失合法字段或 ACK 不在本次 sentIds 内，拒绝清空队列:", result);
-                scheduleDurableStateRetry();
-                currentResolvers.forEach((r) => r(false));
-                return false;
-              }
-
-              // 响应完全合法，成功处理 ack
-              resetDurableRetry();
-
-              const ackSet = new Set(result.acknowledgedOpIds);
-              for (const op of sanitizedOperations) {
-                if (op.type === "preferences_snapshot" && ackSet.has(op.opId)) {
-                  try { localStorage.setItem("pi-enh-preferences-archived-v1", JSON.stringify(op.values)); } catch (e) {}
-                }
-              }
-              for (const id of ackSet) {
-                try { localStorage?.removeItem(DECORATION_OP_PREFIX + id); } catch (e) {}
-              }
-              pendingDecorationOperations = pendingDecorationOperations.filter((op) => !ackSet.has(op.opId));
-
-              if (result.tagIdRemap && typeof result.tagIdRemap === "object") {
-                const remapMap = new Map(Object.entries(result.tagIdRemap));
-                if (remapMap.size > 0) {
-                  applyLocalTagRemap(remapMap);
-                }
-              }
-
-              const respRev = Number(result.revision) || 0;
-              const currentLocalRev = getLocalDurableStateRevision();
-              // 契约规则 5：POST 响应也拒绝低于当前 revision 覆盖
-              if (respRev >= currentLocalRev) {
-                setLocalDurableStateRevision(respRev);
-                if (result.state && typeof result.state === "object") {
-                  applyDurableStateToLocal(result.state);
-                }
-              } else {
-                console.warn(`[pi-enh] POST 响应 revision (${respRev}) 低于本地 (${currentLocalRev})，保留本地较新版本`);
-              }
-
-              if (pendingDecorationOperations.length > 0 && !isDisposed) {
-                void persistDecorationsToServer();
-              }
-
-              currentResolvers.forEach((r) => r(true));
-              return true;
-            } catch (err) {
-              console.error("[pi-enh] 独立状态服务处理异常:", err?.message || err);
-              scheduleDurableStateRetry();
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-          }).catch((err) => {
-            scheduleDurableStateRetry();
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          });
-          return;
-        }
-
-        runWithModelsConfigLock(async () => {
-          if (isDisposed) {
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
-
-          // 必须在获得锁后取当前未提交队列快照，批次深拷贝
-          if (pendingDecorationOperations.length === 0) {
-            currentResolvers.forEach((r) => r(true));
-            return true;
-          }
-
-          const batchToCommit = pendingDecorationOperations.map((op) => JSON.parse(JSON.stringify(op)));
-
-          try {
-            let currentConfig = null;
-            try {
-              const { resp: getResp, json: data } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
-              if (getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && data.providers && typeof data.providers === "object" && !Array.isArray(data.providers)) {
-                currentConfig = data;
-              } else {
-                console.error("[pi-enh] models-config GET returned invalid data structure for decorations");
-              }
-            } catch (e) {
-              console.error("[pi-enh] models-config GET network error for decorations:", e?.message || "network error");
-            }
-
-            if (!currentConfig || isDisposed) {
-              // 失败保留，不制造重试循环
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-
-            // 应用待提交操作批次至远端最新 config 的克隆
-            const { updatedConfig, hasColorChanges, hasTagChanges, tagIdRemap } = applyDecorationOperations(currentConfig, batchToCommit);
-
-            // 若无实质修改，直接清理当前批次
-            if (!hasColorChanges && !hasTagChanges) {
-              const batchIds = new Set(batchToCommit.map((op) => op.opId));
-              for (const id of batchIds) {
-                try { localStorage?.removeItem(DECORATION_OP_PREFIX + id); } catch (e) {}
-              }
-              pendingDecorationOperations = pendingDecorationOperations.filter((op) => !batchIds.has(op.opId));
-              currentResolvers.forEach((r) => r(true));
-              return true;
-            }
-
-            const putPayload = { ...updatedConfig };
-            const now = Date.now();
-            if (hasColorChanges) {
-              putPayload.sessionColorsRevision = now;
-            }
-            if (hasTagChanges) {
-              putPayload.sessionTagsRevision = now;
-            }
-
-            const { resp: putResp } = await fetchModelsConfigBounded("/api/models-config", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(putPayload),
-              readJson: false,
-            });
-
-            const ok = Boolean(putResp?.ok) && !isDisposed;
-            if (!ok) {
-              console.error("[pi-enh] persistDecorationsToServer PUT failed:", putResp?.status, putResp?.statusText);
-              // 失败保留，不制造重试循环
-              currentResolvers.forEach((r) => r(false));
-              return false;
-            }
-
-            // 批次成功仅移除该批次操作，不吞并在途新操作
-            const batchIds = new Set(batchToCommit.map((op) => op.opId));
-            for (const id of batchIds) {
-              try { localStorage?.removeItem(DECORATION_OP_PREFIX + id); } catch (e) {}
-            }
-            pendingDecorationOperations = pendingDecorationOperations.filter((op) => !batchIds.has(op.opId));
-
-            // 若发生同名新建重用远端 ID，同步更新本地 definitions, mappings 与队列
-            if (tagIdRemap && tagIdRemap.size > 0) {
-              applyLocalTagRemap(tagIdRemap);
-            }
-
-            // 更新本地 revision
-            if (hasColorChanges) {
-              setLocalSessionColorsRevision(now);
-            }
-            if (hasTagChanges) {
-              setLocalSessionTagsRevision(now);
-            }
-
-            currentResolvers.forEach((r) => r(true));
-            return true;
-          } catch (err) {
-            console.error("[pi-enh] persistDecorationsToServer error:", err?.message || "unknown error");
-            // 失败保留，不制造重试循环
-            currentResolvers.forEach((r) => r(false));
-            return false;
-          }
-        });
-      }, 150);
-    });
+    if (isDisposed) return false;
+    if (pendingDecorationOperations.length === 0) return true;
+    const b = getDecorationsBridge();
+    if (b?.persistDecorationsToServer) return b.persistDecorationsToServer(getDecorationsEnv());
+    return false;
   }
-
-  async function persistSessionColorsToServer(colorsObj) {
-    const colors = colorsObj || readSessionColors();
-    const revision = isDurableStateEnabled() ? getLocalDurableStateRevision() : getLocalSessionColorsRevision();
-
-    // 1. 同设备跨标签页广播
-    try {
-      crossDeviceSyncChannel?.postMessage({
-        type: "session_colors_updated",
-        sessionColors: colors,
-        revision: revision,
-        at: Date.now(),
-      });
-    } catch (e) {}
-
-    // 2. 统一合流操作批次持久化至服务端 models-config
-    return persistDecorationsToServer();
-  }
-
-  let activeSessionColorsSyncPromise = null;
+  async function persistSessionColorsToServer() { return persistDecorationsToServer(); }
   function syncManifestSessionColors(force = false) {
-    if (isDurableStateEnabled()) {
-      return syncDurableState(force);
-    }
-    if (activeSessionColorsSyncPromise) return activeSessionColorsSyncPromise;
-    activeSessionColorsSyncPromise = (async () => {
-      try {
-        const activeFetch = typeof window !== "undefined" && window.fetch ? window.fetch : (typeof fetch === "function" ? fetch : null);
-        if (!activeFetch) return;
-
-        const resp = await activeFetch("/api/models-config", { cache: "no-store" });
-        if (!resp?.ok) return;
-        const data = await resp.json();
-        const remoteColors = data?.sessionColors;
-        const remoteRevision = Number(data?.sessionColorsRevision) || 0;
-
-        if (!remoteColors || typeof remoteColors !== "object" || Array.isArray(remoteColors)) return;
-
-        const localRev = getLocalSessionColorsRevision();
-        const localRaw = localStorage.getItem(SESSION_COLOR_STORAGE_KEY);
-        const isLocalEmpty = !localRaw || localRaw === "{}";
-
-        // 服务端权威判定：新终端/空配置或服务端版本更新时强制对齐
-        const shouldApply = force || isLocalEmpty || (remoteRevision > 0 && remoteRevision >= localRev);
-
-        if (shouldApply) {
-          const validRemoteColors = Object.fromEntries(
-            Object.entries(remoteColors).filter(([sessionId, color]) => sessionId && SESSION_COLOR_IDS.has(color))
-          );
-          // 重放本地待处理的颜色操作，避免丢本地明确编辑
-          for (const op of pendingDecorationOperations) {
-            if (op && op.type === "session_color_set" && op.sessionId && SESSION_COLOR_IDS.has(op.color)) {
-              validRemoteColors[op.sessionId] = op.color;
-            } else if (op && op.type === "session_color_clear" && op.sessionId) {
-              delete validRemoteColors[op.sessionId];
-            }
-          }
-          writeSessionColors(validRemoteColors);
-          if (remoteRevision > 0) setLocalSessionColorsRevision(remoteRevision);
-          syncSessionColorEffects();
-        }
-      } catch (e) {
-      } finally {
-        activeSessionColorsSyncPromise = null;
-      }
-    })();
-    return activeSessionColorsSyncPromise;
+    if (isDurableStateEnabled()) return syncDurableState(force);
+    return getDecorationsBridge()?.syncManifestSessionColors?.(force, getDecorationsEnv()) ?? Promise.resolve();
   }
-
   function readSessionColors() {
     try {
       const stored = JSON.parse(localStorage.getItem(SESSION_COLOR_STORAGE_KEY) || "{}");
       if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
-      return Object.fromEntries(Object.entries(stored).filter(([sessionId, color]) => sessionId && SESSION_COLOR_IDS.has(color)));
-    } catch (e) {
-      return {};
-    }
+      return Object.fromEntries(Object.entries(stored).filter(([sId, c]) => sId && SESSION_COLOR_IDS.has(c)));
+    } catch { return {}; }
   }
-
   function writeSessionColors(colors) {
-    try {
-      localStorage.setItem(SESSION_COLOR_STORAGE_KEY, JSON.stringify(colors));
-    } catch (e) {
-      console.error("[pi-enh] 写入本地会话颜色失败:", e);
-      notifySaveWarning("尚未可靠保存，请勿关闭页面");
-    }
+    try { localStorage.setItem(SESSION_COLOR_STORAGE_KEY, JSON.stringify(colors)); } catch { notifySaveWarning(); }
   }
-
   function removeSessionColorEffects() {
-    for (const row of document.querySelectorAll("[data-pi-enh-session-color]")) {
-      row.removeAttribute("data-pi-enh-session-color");
-    }
+    for (const row of document.querySelectorAll("[data-pi-enh-session-color]")) row.removeAttribute("data-pi-enh-session-color");
   }
-
-  // Retired UI feature. Keep stored color data and synchronization compatible,
-  // but never apply old colors or let stale menu callers mutate them.
-  function syncSessionColorEffects() {
-    removeSessionColorEffects();
-  }
-
+  function syncSessionColorEffects() { removeSessionColorEffects(); }
   function setSessionColor() { return false; }
   function clearSessionColor() { return false; }
-
   window.__PI_ENH_SET_SESSION_COLOR__ = setSessionColor;
   window.__PI_ENH_CLEAR_SESSION_COLOR__ = clearSessionColor;
   window.__PI_ENH_SYNC_MANIFEST_SESSION_COLORS__ = syncManifestSessionColors;
   window.__PI_ENH_PERSIST_SESSION_COLORS_TO_SERVER__ = persistSessionColorsToServer;
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pi-enh-native-decorations-ready", () => {
+      if (isDisposed) return;
+      restorePendingDecorationOperationsFromStorage();
+      if (isDurableStateEnabled() && pendingDecorationOperations.length > 0) void persistDecorationsToServer();
+    }, { once: true });
+  }
 
   // ==========================================
   // 会话多维彩色标签 (Session Tags & Multi-dimensional Management)
@@ -5152,7 +4229,6 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   function syncSessionTags() {
     try { if (typeof invalidateSearchCache === "function") invalidateSearchCache(); } catch (_) {}
     try { window.dispatchEvent(new Event("pi:session-tag-filter-change")); } catch (_) {}
-    try { window.dispatchEvent(new Event("pi-enh-session-tags-change")); } catch (_) {}
     try {
       if (typeof window.__PI_ENH_RERENDER_SESSIONS__ === "function") {
         window.__PI_ENH_RERENDER_SESSIONS__();
@@ -5198,312 +4274,39 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
       const activeItem = activeMenu.querySelector('.pi-enh-menu-item[data-action="open-session-tags"]');
       if (activeItem) activeItem.classList.remove("is-submenu-open");
     }
+    try { window.__PI_ENH_CLOSE_NATIVE_SESSION_TAGS_POPOVER__?.(alsoCloseMenu); } catch {}
     if (alsoCloseMenu) {
       closeMenu();
     }
   }
 
   function openSessionTagsPopover(sessionId, triggerItem, event, triggerRect) {
-    if (activeSessionTagsPopover && activeSessionTagsPopover.getAttribute("data-session-id") === sessionId) {
-      if (triggerItem) {
-        activeSessionTagsTriggerItem = triggerItem;
-        triggerItem.classList.add("is-submenu-open");
-      }
-      return activeSessionTagsPopover;
-    }
     closeSessionTagsPopover(false);
     if (!sessionId || !isPluginEnabled("session-tags")) return;
-
-    const popover = document.createElement("div");
-    popover.className = "pi-enh-session-tags-popover";
-    popover.setAttribute("role", "dialog");
-    popover.setAttribute("aria-label", "会话标签选择器");
-    popover.setAttribute("data-session-id", sessionId);
-
+    const openNative = typeof window !== "undefined" ? window.__PI_ENH_OPEN_NATIVE_SESSION_TAGS_POPOVER__ : null;
+    if (typeof openNative !== "function") return;
     activeSessionTagsTriggerItem = triggerItem || null;
-    if (triggerItem) triggerItem.classList.add("is-submenu-open");
-
-    let allTags = readSessionTagsDefinitions();
-    let currentTagIds = new Set(getSessionTagIds(sessionId));
-    let recommendedColorItem = getRecommendedTagColor(allTags);
-
-    popover.innerHTML = `
-      <div class="pi-enh-tags-search-box">
-        <input type="text" class="pi-enh-tags-search-input" placeholder="搜索或快速新建标签..." />
-      </div>
-      <div class="pi-enh-tags-list" role="listbox"></div>
-      <div class="pi-enh-tags-popover-footer">
-        <button type="button" class="pi-enh-tags-footer-btn pi-enh-tags-manage-btn" data-action="manage-tags">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-          <span>标签管理</span>
-        </button>
-        <button type="button" class="pi-enh-tags-footer-btn pi-enh-tags-clear-btn" data-action="clear-tags">清除所有标签</button>
-      </div>
-    `;
-
-    const searchInput = popover.querySelector(".pi-enh-tags-search-input");
-    const listEl = popover.querySelector(".pi-enh-tags-list");
-
-    function renderList(query = "") {
-      const q = (query || "").trim().toLowerCase();
-      const filtered = allTags.filter((t) => t.name.toLowerCase().includes(q));
-      const exactMatch = allTags.some((t) => t.name.toLowerCase() === q);
-
-      let html = "";
-      if (q && !exactMatch) {
-        html += `
-          <div class="pi-enh-tag-option pi-enh-tag-create-option" data-tag-name="${escapeHtml(query.trim())}">
-            <span class="pi-enh-tag-dot" style="background:${recommendedColorItem.color};"></span>
-            <span class="pi-enh-tag-name">+ 创建新标签 "${escapeHtml(query.trim())}"</span>
-          </div>
-        `;
-      }
-
-      if (filtered.length === 0 && !q) {
-        html += `<div class="pi-enh-tag-empty">暂无标签，可输入上方文字直接创建</div>`;
-      } else {
-        for (const tag of filtered) {
-          const isSelected = currentTagIds.has(tag.id);
-          html += `
-            <div class="pi-enh-tag-option${isSelected ? " is-selected" : ""}" data-tag-id="${tag.id}">
-              <span class="pi-enh-tag-dot" style="background:${tag.color};"></span>
-              <span class="pi-enh-tag-name">${escapeHtml(tag.name)}</span>
-              <span class="pi-enh-tag-check">${isSelected ? "✓" : ""}</span>
-            </div>
-          `;
-        }
-      }
-
-      listEl.innerHTML = html;
-      if (popover.isConnected) positionPopover();
-    }
-
-    renderList("");
-
-    let isComposing = false;
-    searchInput.addEventListener("compositionstart", () => {
-      isComposing = true;
+    openNative({
+      sessionId,
+      triggerItem: triggerItem || null,
+      clientX: event?.clientX,
+      clientY: event?.clientY,
+      triggerRect: triggerRect || null,
+      readDefinitions: readSessionTagsDefinitions,
+      getSessionTagIds,
+      getRecommendedColor: getRecommendedTagColor,
+      toggleSessionTag,
+      createSessionTag,
+      clearSessionTags,
+      openManageTags: () => triggerShortcutNavigation("tags"),
+      showToast: (msg) => { if (typeof showToast === "function") showToast(msg); },
+      closeMenu: () => { if (typeof closeMenu === "function") closeMenu(); },
+      onSyncTriggerClass: (item, open) => {
+        if (!item) return;
+        if (open) item.classList?.add?.("is-submenu-open");
+        else item.classList?.remove?.("is-submenu-open");
+      },
     });
-    searchInput.addEventListener("compositionend", () => {
-      isComposing = false;
-      renderList(searchInput.value);
-    });
-
-    searchInput.addEventListener("input", () => {
-      renderList(searchInput.value);
-    });
-
-    searchInput.addEventListener("keydown", (e) => {
-      // 阻止冒泡，避免向上冒泡触发任何全局快捷键
-      e.stopPropagation();
-
-      if (e.key === "Enter") {
-        // 如果输入法正在打字/选词中，绝对不处理回车，防止未完成的拼音把子菜单关闭
-        if (isComposing || e.isComposing || e.keyCode === 229) {
-          return;
-        }
-        e.preventDefault();
-        const trimmed = searchInput.value.trim();
-        if (!trimmed) return;
-        const exact = allTags.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
-        if (exact) {
-          toggleSessionTag(sessionId, exact.id);
-          currentTagIds = new Set(getSessionTagIds(sessionId));
-          showToast(`已为会话打上「${exact.name}」标签`);
-          closeSessionTagsPopover(true);
-        } else {
-          const created = createSessionTag(trimmed, recommendedColorItem.color);
-          if (created) {
-            allTags = readSessionTagsDefinitions();
-            toggleSessionTag(sessionId, created.id);
-            currentTagIds = new Set(getSessionTagIds(sessionId));
-            recommendedColorItem = getRecommendedTagColor(allTags);
-            searchInput.value = "";
-            renderList("");
-            showToast(`已创建并为会话打上「${created.name}」标签`);
-            closeSessionTagsPopover(true);
-          }
-        }
-      } else if (e.key === "Escape") {
-        e.stopPropagation();
-        closeSessionTagsPopover(false);
-      }
-    });
-
-    searchInput.addEventListener("keyup", (e) => {
-      e.stopPropagation();
-    });
-    searchInput.addEventListener("keypress", (e) => {
-      e.stopPropagation();
-    });
-
-    searchInput.addEventListener("focus", () => {
-      if (activeSessionTagsTriggerItem) {
-        if (activeSessionTagsTriggerItem._closeSubmenuTimer) {
-          clearTimeout(activeSessionTagsTriggerItem._closeSubmenuTimer);
-          activeSessionTagsTriggerItem._closeSubmenuTimer = null;
-        }
-        activeSessionTagsTriggerItem.classList.add("is-submenu-open");
-      }
-    });
-
-    searchInput.addEventListener("blur", () => {
-      setTimeout(() => {
-        if (!activeSessionTagsPopover) return;
-        const isHovering = (typeof activeSessionTagsPopover.matches === "function" && activeSessionTagsPopover.matches(":hover")) ||
-          (activeSessionTagsTriggerItem && typeof activeSessionTagsTriggerItem.matches === "function" && activeSessionTagsTriggerItem.matches(":hover"));
-        if (!isHovering && (!document.activeElement || !activeSessionTagsPopover.contains(document.activeElement))) {
-          closeSessionTagsPopover(false);
-        }
-      }, 150);
-    });
-
-    listEl.addEventListener("click", (e) => {
-      const createItem = e.target.closest(".pi-enh-tag-create-option");
-      if (createItem) {
-        const tagName = createItem.getAttribute("data-tag-name");
-        if (tagName) {
-          const created = createSessionTag(tagName, recommendedColorItem.color);
-          if (created) {
-            allTags = readSessionTagsDefinitions();
-            toggleSessionTag(sessionId, created.id);
-            currentTagIds = new Set(getSessionTagIds(sessionId));
-            recommendedColorItem = getRecommendedTagColor(allTags);
-            searchInput.value = "";
-            renderList("");
-            showToast(`已创建并为会话打上「${created.name}」标签`);
-            closeSessionTagsPopover(true);
-          }
-        }
-        return;
-      }
-
-      const optionItem = e.target.closest("[data-tag-id]");
-      if (optionItem) {
-        const tagId = optionItem.getAttribute("data-tag-id");
-        if (tagId) {
-          const wasSelected = currentTagIds.has(tagId);
-          toggleSessionTag(sessionId, tagId);
-          currentTagIds = new Set(getSessionTagIds(sessionId));
-          const targetTag = allTags.find((t) => t.id === tagId);
-          const tagName = targetTag ? targetTag.name : "标签";
-          showToast(wasSelected ? `已移除会话「${tagName}」标签` : `已为会话打上「${tagName}」标签`);
-          closeSessionTagsPopover(true);
-        }
-      }
-    });
-
-    popover.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-action]");
-      if (!btn) return;
-      const action = btn.getAttribute("data-action");
-      if (action === "manage-tags") {
-        closeSessionTagsPopover(true);
-        triggerShortcutNavigation("tags");
-      } else if (action === "clear-tags") {
-        clearSessionTags(sessionId);
-        currentTagIds.clear();
-        showToast("已清除会话所有标签");
-        closeSessionTagsPopover(true);
-      }
-    });
-
-    // 鼠标移入二级子菜单，取消关闭延时并保持父级项高亮
-    popover.addEventListener("mouseenter", () => {
-      if (activeSessionTagsTriggerItem && activeSessionTagsTriggerItem._closeSubmenuTimer) {
-        clearTimeout(activeSessionTagsTriggerItem._closeSubmenuTimer);
-        activeSessionTagsTriggerItem._closeSubmenuTimer = null;
-      }
-      if (activeSessionTagsTriggerItem) {
-        activeSessionTagsTriggerItem.classList.add("is-submenu-open");
-      }
-    });
-
-    // 鼠标移出二级子菜单，延时平滑关闭（若输入框正处于聚焦或编辑状态，绝不关闭）
-    popover.addEventListener("mouseleave", () => {
-      if (document.activeElement && popover.contains(document.activeElement)) {
-        return;
-      }
-      if (activeSessionTagsTriggerItem) {
-        if (activeSessionTagsTriggerItem._closeSubmenuTimer) {
-          clearTimeout(activeSessionTagsTriggerItem._closeSubmenuTimer);
-        }
-        activeSessionTagsTriggerItem._closeSubmenuTimer = setTimeout(() => {
-          if (document.activeElement && popover.contains(document.activeElement)) return;
-          closeSessionTagsPopover(false);
-        }, 220);
-      } else {
-        setTimeout(() => {
-          if (document.activeElement && popover.contains(document.activeElement)) return;
-          closeSessionTagsPopover(false);
-        }, 220);
-      }
-    });
-
-    document.body.appendChild(popover);
-    activeSessionTagsPopover = popover;
-
-    // Size from real content, not a six-row cap or a guessed popover height.
-    // The list alone may scroll only when the whole visual viewport is full.
-    function positionPopover() {
-      const padding = 8;
-      const viewport = window.visualViewport;
-      const left = viewport?.offsetLeft || 0;
-      const top = viewport?.offsetTop || 0;
-      const width = viewport?.width || window.innerWidth;
-      const height = viewport?.height || window.innerHeight;
-      popover.style.maxWidth = `${Math.max(0, width - padding * 2)}px`;
-      popover.style.maxHeight = `${Math.max(0, height - padding * 2)}px`;
-      // Entrance animation scales the bounding rect; layout dimensions do not.
-      const pWidth = popover.offsetWidth;
-      const pHeight = popover.offsetHeight;
-      const rect = triggerItem?.isConnected ? triggerItem.getBoundingClientRect() : triggerRect;
-      let x = left + 100;
-      let y = top + 100;
-      if (rect && rect.width > 0) {
-        x = rect.right + pWidth + padding <= left + width
-          ? rect.right + 2
-          : rect.left - pWidth - 2 >= left + padding
-            ? rect.left - pWidth - 2
-            : left + width - pWidth - padding;
-        y = rect.top - 4;
-      } else if (event) {
-        x = (event.clientX || 0) + 4;
-        y = (event.clientY || 0) - 4;
-      }
-      x = Math.max(left + padding, Math.min(x, left + width - pWidth - padding));
-      y = Math.max(top + padding, Math.min(y, top + height - pHeight - padding));
-      popover.style.left = `${Math.round(x)}px`;
-      popover.style.top = `${Math.round(y)}px`;
-    }
-    positionPopover();
-    window.addEventListener("resize", positionPopover);
-    window.visualViewport?.addEventListener("resize", positionPopover);
-    window.visualViewport?.addEventListener("scroll", positionPopover);
-
-    const onDocPointerDown = (evt) => {
-      if (popover && !popover.contains(evt.target) && !triggerItem?.contains?.(evt.target) && !(activeMenu && activeMenu.contains(evt.target))) {
-        closeSessionTagsPopover(false);
-      }
-    };
-    const onDocKeyDown = (evt) => {
-      if (evt.key === "Escape") {
-        evt.stopPropagation();
-        closeSessionTagsPopover(false);
-      }
-    };
-    document.addEventListener("pointerdown", onDocPointerDown, true);
-    window.addEventListener("keydown", onDocKeyDown, true);
-    document.addEventListener("keydown", onDocKeyDown, true);
-
-    activeSessionTagsCleanup = () => {
-      window.removeEventListener("resize", positionPopover);
-      window.visualViewport?.removeEventListener("resize", positionPopover);
-      window.visualViewport?.removeEventListener("scroll", positionPopover);
-      document.removeEventListener("pointerdown", onDocPointerDown, true);
-      window.removeEventListener("keydown", onDocKeyDown, true);
-      document.removeEventListener("keydown", onDocKeyDown, true);
-    };
   }
 
   // Tags settings UI is natively owned by components/settings/TagsSettingsPanel.tsx.
@@ -9071,266 +7874,46 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     return { ...data, _cachedAt: ts };
   }
 
+  function getTerminalReconcileBridge() {
+    return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_TERMINAL_RECONCILE__ : null;
+  }
+  function getNativeSyncHelpersBridge() {
+    return typeof window !== "undefined" ? window.__PI_ENH_NATIVE_SYNC_HELPERS__ : null;
+  }
   function summarizeStringForSignature(str) {
+    const b = getNativeSyncHelpersBridge();
+    if (b?.summarizeStringForSignature) return b.summarizeStringForSignature(str);
     const s = String(str || "");
-    let hash = 2166136261;
-    for (let i = 0; i < s.length; i++) {
-      hash ^= s.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    return `${s.length}:${s.slice(0, 16)}:${s.slice(-16)}:${(hash >>> 0).toString(36)}`;
+    return `${s.length}:${s.slice(0, 16)}:${s.slice(-16)}`;
   }
-
   function getLastMessageContentSignature(msg) {
-    if (!msg || typeof msg !== "object") return "";
-    if (typeof msg.content === "string") {
-      return `str:${summarizeStringForSignature(msg.content)}`;
-    }
-    if (!Array.isArray(msg.content)) return "";
-    return msg.content.map(block => {
-      if (!block || typeof block !== "object") return "";
-      const type = String(block.type || "");
-      if (type === "text") {
-        return `t:${summarizeStringForSignature(block.text)}`;
-      }
-      if (type === "thinking") {
-        return `th:${summarizeStringForSignature(block.thinking)}`;
-      }
-      if (type === "toolCall") {
-        const rawArgs = typeof block.arguments === "string"
-          ? block.arguments
-          : JSON.stringify(block.arguments || {});
-        return `tc:${block.id || ""}:${block.name || ""}:${summarizeStringForSignature(rawArgs)}`;
-      }
-      return `${type}:${block.id || ""}`;
-    }).join("|");
+    return getNativeSyncHelpersBridge()?.getLastMessageContentSignature?.(msg) ?? "";
   }
-
   function hasSessionDataChanged(oldData, newData) {
-    if (!oldData || !newData) return false; // 禁止把空内容当成新状态
-    const oldMsgs = oldData?.context?.messages;
-    const newMsgs = newData?.context?.messages;
-    if (Array.isArray(oldMsgs) && Array.isArray(newMsgs) && oldMsgs.length > 0 && newMsgs.length === 0) {
-      return false;
-    }
-    const oldRev = typeof oldData?.snapshotRevision === "string" && oldData.snapshotRevision.length > 0
-      ? oldData.snapshotRevision
-      : null;
-    const newRev = typeof newData?.snapshotRevision === "string" && newData.snapshotRevision.length > 0
-      ? newData.snapshotRevision
-      : null;
-    if (oldRev && newRev) {
-      return oldRev !== newRev;
-    }
-    if (oldData?.leafId !== newData?.leafId) return true;
-    const oldIds = oldData?.context?.entryIds;
-    const newIds = newData?.context?.entryIds;
-    if (Array.isArray(oldIds) && Array.isArray(newIds)) {
-      if (oldIds.length !== newIds.length) return true;
-      for (let i = oldIds.length - 1; i >= 0; i--) {
-        if (oldIds[i] !== newIds[i]) return true;
-      }
-    }
-    if (Array.isArray(oldMsgs) && Array.isArray(newMsgs)) {
-      if (oldMsgs.length !== newMsgs.length) return true;
-      const oldLast = oldMsgs.at(-1);
-      const newLast = newMsgs.at(-1);
-      if ((oldLast?.id || oldLast?.timestamp) !== (newLast?.id || newLast?.timestamp)) return true;
-      if (oldLast?.role !== newLast?.role) return true;
-      if (oldLast?.stopReason !== newLast?.stopReason) return true;
-      const oldBlocks = oldLast?.content?.length || 0;
-      const newBlocks = newLast?.content?.length || 0;
-      if (oldBlocks !== newBlocks) return true;
-      if (getLastMessageContentSignature(oldLast) !== getLastMessageContentSignature(newLast)) return true;
-    }
-    return false;
+    const b = getNativeSyncHelpersBridge();
+    if (b?.hasSessionDataChanged) return b.hasSessionDataChanged(oldData, newData);
+    return (oldData?.snapshotRevision || null) !== (newData?.snapshotRevision || null);
   }
-
-  const MAX_SESSION_SYNC_ANCHORS = 16;
-  const MAX_SESSION_SYNC_ANCHOR_QUERY_CHARS = 8192;
-  const MAX_SESSION_SYNC_ANCHOR_MESSAGE_CHARS = 65536;
-
   function stableSessionSyncJson(value) {
-    if (value === null || typeof value !== "object") {
-      const encoded = JSON.stringify(value);
-      return encoded === undefined ? "null" : encoded;
-    }
-    if (Array.isArray(value)) {
-      return `[${value.map(item => stableSessionSyncJson(item)).join(",")}]`;
-    }
-    return `{${Object.keys(value).filter(key => value[key] !== undefined).sort()
-      .map(key => `${JSON.stringify(key)}:${stableSessionSyncJson(value[key])}`).join(",")}}`;
+    const b = getNativeSyncHelpersBridge();
+    if (b?.stableSessionSyncJson) return b.stableSessionSyncJson(value);
+    return JSON.stringify(value) ?? "null";
   }
-
   function getSessionSyncAnchorFingerprint(message) {
-    if (!message || typeof message !== "object") return null;
-    const source = {
-      role: message.role ?? null,
-      stopReason: message.stopReason ?? null,
-      content: message.content ?? null,
-    };
-    let encoded;
-    try {
-      const rough = JSON.stringify(source);
-      if (typeof rough !== "string" || rough.length > MAX_SESSION_SYNC_ANCHOR_MESSAGE_CHARS) return null;
-      encoded = stableSessionSyncJson(source);
-    } catch {
-      return null;
-    }
-    let hashA = 2166136261;
-    let hashB = 2246822519;
-    for (let i = 0; i < encoded.length; i++) {
-      const code = encoded.charCodeAt(i);
-      hashA = Math.imul(hashA ^ code, 16777619);
-      hashB = Math.imul(hashB ^ code, 0x85ebca6b);
-    }
-    return `${encoded.length.toString(36)}:${(hashA >>> 0).toString(16).padStart(8, "0")}${(hashB >>> 0).toString(16).padStart(8, "0")}`;
+    return getNativeSyncHelpersBridge()?.getSessionSyncAnchorFingerprint?.(message) ?? null;
   }
-
   function buildSessionSyncAnchors(data) {
-    const ids = data?.context?.entryIds;
-    const messages = data?.context?.messages;
-    if (!Array.isArray(ids) || !Array.isArray(messages) || ids.length !== messages.length) return [];
-    const anchors = [];
-    for (let index = ids.length - 1; index >= 0 && anchors.length < MAX_SESSION_SYNC_ANCHORS; index--) {
-      const id = ids[index];
-      if (typeof id !== "string" || !id || id.length > 256) continue;
-      const fingerprint = getSessionSyncAnchorFingerprint(messages[index]);
-      if (!fingerprint) continue;
-      anchors.push({ id, index, isLatest: index === ids.length - 1, fingerprint });
-    }
-    return anchors;
+    return getNativeSyncHelpersBridge()?.buildSessionSyncAnchors?.(data) ?? [];
   }
-
   function buildEnhancementSyncUrl(urlStr, baseRevision, anchors) {
-    const raw = String(urlStr || "");
-    const anchorList = Array.isArray(anchors) ? anchors.slice(0, MAX_SESSION_SYNC_ANCHORS) : [];
-    const anchorJson = anchorList.length ? JSON.stringify(anchorList) : "";
-    const encodedAnchors = anchorJson ? encodeURIComponent(anchorJson) : "";
-    const safeAnchors = encodedAnchors.length <= MAX_SESSION_SYNC_ANCHOR_QUERY_CHARS ? encodedAnchors : "";
-    if (!raw || (!baseRevision && !safeAnchors)) return raw;
-    if (!/\/api\/sessions\/[^/?#]+(?:[?#]|$)/.test(raw) || /\/api\/sessions\/[^/?#]+\//.test(raw)) {
-      return raw;
-    }
-    const hashIdx = raw.indexOf("#");
-    const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
-    const hash = hashIdx >= 0 ? raw.slice(hashIdx) : "";
-    const qIdx = withoutHash.indexOf("?");
-    const basePath = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
-    const rawQuery = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "";
-    const keptPairs = rawQuery
-      ? rawQuery.split("&").filter(Boolean).filter(part => {
-          const eq = part.indexOf("=");
-          const key = eq >= 0 ? part.slice(0, eq) : part;
-          return key !== "sync" && key !== "baseRevision" && key !== "lastEntryId" && key !== "anchors";
-        })
-      : [];
-    keptPairs.push("sync=1");
-    if (typeof baseRevision === "string" && baseRevision) {
-      keptPairs.push(`baseRevision=${encodeURIComponent(baseRevision)}`);
-    }
-    if (safeAnchors) keptPairs.push(`anchors=${safeAnchors}`);
-    return `${basePath}?${keptPairs.join("&")}${hash}`;
+    return getNativeSyncHelpersBridge()?.buildEnhancementSyncUrl?.(urlStr, baseRevision, anchors) ?? String(urlStr || "");
   }
-
   function findValidatedSessionSyncAnchor(baseData, payload) {
-    const ids = baseData?.context?.entryIds;
-    const messages = baseData?.context?.messages;
-    const anchor = payload?.anchor;
-    if (!Array.isArray(ids) || !Array.isArray(messages) || ids.length !== messages.length || !anchor || typeof anchor !== "object") return -1;
-    if (!Number.isInteger(anchor.index) || anchor.index < 0 || anchor.index >= ids.length) return -1;
-    if (typeof anchor.id !== "string" || ids[anchor.index] !== anchor.id) return -1;
-    if (anchor.isLatest !== (anchor.index === ids.length - 1)) return -1;
-    const localFingerprint = getSessionSyncAnchorFingerprint(messages[anchor.index]);
-    if (!localFingerprint || localFingerprint !== anchor.fingerprint) return -1;
-    if (payload.lastEntryId !== undefined && payload.lastEntryId !== anchor.id) return -1;
-    return anchor.index;
+    return getNativeSyncHelpersBridge()?.findValidatedSessionSyncAnchor?.(baseData, payload) ?? -1;
   }
-
   function reconcileEnhancementSyncPayload(baseData, payload) {
-    if (payload && payload.protocol === 1 && typeof payload.mode === "string") {
-      if (payload.mode === "unchanged") {
-        const stableRevision = typeof payload.revision === "string" && payload.revision.length > 0 && payload.revision !== "anchored";
-        if (stableRevision && payload.revision === baseData?.snapshotRevision) {
-          return { action: "unchanged", revision: payload.revision };
-        }
-        const anchorIndex = findValidatedSessionSyncAnchor(baseData, payload);
-        const baseIds = baseData?.context?.entryIds;
-        if (anchorIndex >= 0 && anchorIndex === baseIds.length - 1) {
-          const data = { ...baseData };
-          if (stableRevision) data.snapshotRevision = payload.revision;
-          else delete data.snapshotRevision;
-          return { action: "unchanged", revision: payload.revision || "anchored", data };
-        }
-        return { action: "invalid_delta" };
-      }
-      if (payload.mode === "reset") {
-        if (payload.data && typeof payload.data === "object" && payload.data.context && Array.isArray(payload.data.context.messages)) {
-          const resetRevision = payload.revision === "anchored" ? null : payload.revision;
-          const resetData = payload.data.snapshotRevision === undefined && payload.revision !== undefined
-            ? { ...payload.data, snapshotRevision: resetRevision }
-            : payload.data;
-          return { action: "reset", data: resetData };
-        }
-        return { action: "invalid_delta" };
-      }
-      if (payload.mode === "delta") {
-        const baseMsgs = baseData?.context?.messages;
-        const baseIds = baseData?.context?.entryIds;
-        const targetIds = payload.data?.context?.entryIds;
-        const anchorIndex = findValidatedSessionSyncAnchor(baseData, payload);
-        const stableRevision = typeof payload.revision === "string" && payload.revision.length > 0 && payload.revision !== "anchored";
-        if (
-          !Array.isArray(baseMsgs) ||
-          !Array.isArray(baseIds) ||
-          baseMsgs.length !== baseIds.length ||
-          !Number.isInteger(payload.dropCount) ||
-          !Number.isInteger(payload.keepCount) ||
-          !Array.isArray(payload.tailMessages) ||
-          !payload.data ||
-          typeof payload.data !== "object" ||
-          !payload.data.context ||
-          !Array.isArray(targetIds)
-        ) {
-          return { action: "invalid_delta" };
-        }
-        const hasValidBaseRev = typeof baseData?.snapshotRevision === "string" && baseData.snapshotRevision && baseData.snapshotRevision !== "anchored" && payload.baseRevision === baseData.snapshotRevision;
-        if (!hasValidBaseRev && anchorIndex < 0) return { action: "invalid_delta" };
-        if (!stableRevision && anchorIndex < 0) return { action: "invalid_delta" };
-        if (baseData.sessionId && payload.data.sessionId && baseData.sessionId !== payload.data.sessionId) {
-          return { action: "invalid_delta" };
-        }
-        const dropCount = payload.dropCount;
-        const keepCount = payload.keepCount;
-        if (dropCount < 0 || keepCount < 0 || dropCount + keepCount > baseMsgs.length) {
-          return { action: "invalid_delta" };
-        }
-        if (anchorIndex >= 0 && anchorIndex !== dropCount + keepCount - 1) return { action: "invalid_delta" };
-        if (targetIds.some(id => typeof id !== "string" || !id) || new Set(targetIds).size !== targetIds.length) {
-          return { action: "invalid_delta" };
-        }
-        const retainedIds = baseIds.slice(dropCount, dropCount + keepCount);
-        if (retainedIds.some((id, idx) => id !== targetIds[idx])) {
-          return { action: "invalid_delta" };
-        }
-        const kept = baseMsgs.slice(dropCount, dropCount + keepCount);
-        const mergedMessages = kept.concat(payload.tailMessages);
-        if (mergedMessages.length !== targetIds.length) {
-          return { action: "invalid_delta" };
-        }
-        const mergedData = {
-          ...payload.data,
-          snapshotRevision: stableRevision ? payload.revision : null,
-          context: {
-            ...payload.data.context,
-            messages: mergedMessages,
-            entryIds: targetIds,
-          },
-        };
-        return { action: "delta", data: mergedData };
-      }
-      return { action: "invalid_delta" };
-    }
+    const b = getNativeSyncHelpersBridge();
+    if (b?.reconcileEnhancementSyncPayload) return b.reconcileEnhancementSyncPayload(baseData, payload);
     return { action: "legacy", data: payload };
   }
 
@@ -11877,7 +10460,8 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
       searchInputSyncFrameId = null;
     };
     const observer = new MutationObserver((mutations) => {
-      if (isMutatingInternally) return;
+      if (document.querySelector("[data-pi-native-tag-filter-host]")) { if (typeof searchInputSyncFrameId !== "undefined") cancelPendingFrame(); observer.disconnect(); searchInputObserver = null; return; }
+      if (typeof isMutatingInternally !== "undefined" && isMutatingInternally) return;
       if (searchInputObservedTarget === document.body || searchInputObservedTarget === document.documentElement) {
         const sidebar = document.querySelector(".sidebar-container");
         if (sidebar && sidebar !== searchInputObservedTarget) {
@@ -13567,566 +12151,98 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     window.__PI_ENH_RELOAD_CURRENT_SESSION__ = reloadCurrentSession;
     window.__PI_ENH_RELOAD_SPECIFIC_SESSION__ = reloadSpecificSession;
 
-    // ========================================================
-    // 权威终态核验与可见性恢复引擎 (Terminal Reconcile Engine)
-    // 根治 agent_end 中间事件旧快照覆盖、后端未落盘即时同步造成的“最新轮消失”
-    // ========================================================
-    const activeTerminalReconcileTimers = new Map();
-    const sessionReconcileGenerations = new Map();
-    const terminalReconcileControllers = new Map();
-    const foregroundReconcileSessions = new Set();
-    const terminalReconcileStatus = new Map();
-    let terminalReconcileSequence = 0; // 单调递增，切页/新一轮后旧网络响应绝不与新一轮编号碰撞
-    const sessionTurnBaselines = new Map();
-    const sessionExpectedTurnSignatures = new Map();
-    const RECONCILE_INTERVALS = [120, 220, 350, 500, 750, 1000, 1300, 1600];
-
+    const terminalReconcileState = {
+      activeTerminalReconcileTimers: new Map(),
+      sessionReconcileGenerations: new Map(),
+      terminalReconcileControllers: new Map(),
+      foregroundReconcileSessions: new Set(),
+      terminalReconcileStatus: new Map(),
+      sequence: 0,
+      sessionTurnBaselines: new Map(),
+      sessionExpectedTurnSignatures: new Map(),
+    };
+    const sessionTurnBaselines = terminalReconcileState.sessionTurnBaselines;
+    const sessionExpectedTurnSignatures = terminalReconcileState.sessionExpectedTurnSignatures;
+    function getTerminalReconcileDeps() {
+      return {
+        isDisposed: () => isDisposed,
+        isPluginEnabled,
+        getCurrentSessionId,
+        getActiveSessionId,
+        getChatScrollContainer,
+        getSessionEntry: (id) => sessionMemoryCache?.get(id),
+        getOrCreateSessionEntry,
+        findCompatibleSessionDetail,
+        isSnapshotComplete,
+        isSessionCacheStale,
+        withSessionCacheTimestamp,
+        commitSessionDetailSnapshot,
+        persistSessionDetail,
+        showHistorySyncWarning,
+        clearHistorySyncWarning,
+        reloadCurrentSession,
+        getSessionHistoryReloadSignals: () => sessionHistoryReloadSignals,
+        getFetch: () => baseFetch || originalWindowFetch || (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch : null),
+        readSessionRunningState,
+        markSessionSettled,
+        markSessionRunning,
+        broadcastSessionUpdate,
+        schedulePrioritySessionPreloads: typeof schedulePrioritySessionPreloads === "function" ? schedulePrioritySessionPreloads : undefined,
+      };
+    }
     function recordSessionTurnBaseline(sessionId) {
-      if (!sessionId) return;
-      const domState = getDomSessionTerminalSnapshot(sessionId);
-      const entry = sessionMemoryCache?.get(sessionId);
-      const baselineEntryId = domState?.lastEntryId || entry?.lastAuthoritativeEntryId || null;
-      const baselineAssistantId = domState?.lastAssistantEntryId || null;
-      const baselineTextSnippet = domState?.lastAssistantTextSnippet || "";
-      const baselineEntryCount = domState?.entryCount || 0;
-      sessionTurnBaselines.set(sessionId, {
-        baselineEntryId,
-        baselineAssistantId,
-        baselineTextSnippet,
-        baselineEntryCount,
-        timestamp: Date.now()
+      getTerminalReconcileBridge()?.recordSessionTurnBaseline?.(sessionId, terminalReconcileState, {
+        getChatScrollContainer,
+        getSessionEntry: (id) => sessionMemoryCache?.get(id),
       });
-      sessionExpectedTurnSignatures.delete(sessionId);
     }
-
     function recordSessionTurnMessageEnd(sessionId, data) {
-      if (!sessionId || !data?.message) return;
-      const msg = data.message;
-      if (msg.role !== "assistant") return;
-      let text = "";
-      if (Array.isArray(msg.content)) {
-        text = msg.content
-          .filter(b => b.type === "text")
-          .map(b => b.text || "")
-          .join("")
-          .trim();
-      } else if (typeof msg.text === "string") {
-        text = msg.text.trim();
-      }
-      sessionExpectedTurnSignatures.set(sessionId, {
-        expectedMessageId: msg.id || null,
-        expectedSnippet: text.slice(0, 60),
-        stopReason: msg.stopReason || null,
-        timestamp: Date.now()
-      });
+      getTerminalReconcileBridge()?.recordSessionTurnMessageEnd?.(sessionId, data, terminalReconcileState);
     }
-
     function clearTerminalReconcileTimers(sessionId) {
-      if (sessionId) foregroundReconcileSessions.delete(sessionId);
-      else foregroundReconcileSessions.clear();
-      for (const [id, controller] of terminalReconcileControllers) {
-        if (!sessionId || id === sessionId) {
-          controller.abort();
-          terminalReconcileControllers.delete(id);
-        }
-      }
+      const b = getTerminalReconcileBridge();
+      if (b?.clearTerminalReconcileTimers) return b.clearTerminalReconcileTimers(sessionId, terminalReconcileState);
       if (sessionId) {
-        const timer = activeTerminalReconcileTimers.get(sessionId);
-        if (timer) clearTimeout(timer);
-        activeTerminalReconcileTimers.delete(sessionId);
-        sessionReconcileGenerations.delete(sessionId);
+        const t = terminalReconcileState.activeTerminalReconcileTimers.get(sessionId);
+        if (t) clearTimeout(t);
+        terminalReconcileState.activeTerminalReconcileTimers.delete(sessionId);
+        terminalReconcileState.sessionReconcileGenerations.delete(sessionId);
         sessionTurnBaselines.delete(sessionId);
         sessionExpectedTurnSignatures.delete(sessionId);
       } else {
-        for (const timer of activeTerminalReconcileTimers.values()) {
-          clearTimeout(timer);
-        }
-        activeTerminalReconcileTimers.clear();
-        sessionReconcileGenerations.clear();
+        for (const t of terminalReconcileState.activeTerminalReconcileTimers.values()) clearTimeout(t);
+        terminalReconcileState.activeTerminalReconcileTimers.clear();
+        terminalReconcileState.sessionReconcileGenerations.clear();
         sessionTurnBaselines.clear();
         sessionExpectedTurnSignatures.clear();
       }
     }
-
-    function getDomSessionTerminalSnapshot(sessionId) {
-      const scroll = getChatScrollContainer() || document.querySelector(".chat-content");
-      if (!scroll) return null;
-      const entryNodes = Array.from(scroll.querySelectorAll("[data-entry-id]"));
-      const entryIds = entryNodes.map(n => n.getAttribute("data-entry-id")).filter(Boolean);
-      const lastEntryNode = entryNodes.at(-1);
-      const lastEntryId = lastEntryNode?.getAttribute("data-entry-id") || null;
-
-      const assistantNodes = Array.from(scroll.querySelectorAll('div[data-message-role="assistant"]'));
-      const lastAssistantNode = assistantNodes.at(-1);
-      const lastAssistantEntryId = lastAssistantNode?.getAttribute("data-entry-id") ||
-        lastAssistantNode?.closest?.("[data-entry-id]")?.getAttribute("data-entry-id") || null;
-      const fullAssistantText = (lastAssistantNode?.textContent || "").trim();
-      const textNode = lastAssistantNode?.querySelector?.('[data-message-text="true"], .markdown-body');
-      const textSnippet = (textNode?.textContent || fullAssistantText).trim().slice(0, 200);
-
-      return {
-        entryCount: entryIds.length,
-        entryIds: new Set(entryIds),
-        lastEntryId,
-        lastAssistantEntryId,
-        lastAssistantTextSnippet: textSnippet,
-        // A grouped assistant node can include long commentary before its final answer.
-        fullAssistantText,
-      };
-    }
-
     function parseAuthoritativeTerminalInfo(data) {
-      if (!data) return null;
-      const messages = Array.isArray(data?.context?.messages) ? data.context.messages : [];
-      const entryIds = Array.isArray(data?.context?.entryIds) && data.context.entryIds.length > 0
-        ? data.context.entryIds.filter(Boolean)
-        : messages.map(m => m.id).filter(Boolean);
-      const leafId = data?.leafId || null;
-
-      const lastServerAssistant = [...messages].reverse().find(m => m.role === "assistant");
-      let assistantText = "";
-      if (Array.isArray(lastServerAssistant?.content)) {
-        assistantText = lastServerAssistant.content
-          .filter(b => b.type === "text")
-          .map(b => b.text || "")
-          .join("")
-          .trim()
-          .slice(0, 120);
-      }
-      const assistantIndex = messages.lastIndexOf(lastServerAssistant);
-      // SDK messages generally have no id; context.entryIds is the positional identity contract.
-      const lastAssistantId = entryIds[assistantIndex] || lastServerAssistant?.id || null;
-      const lastRenderable = messages.findLastIndex(m => m.role === "user" || m.role === "assistant");
-      // Tool results/custom extension notices may not have independent rendered chat nodes.
-      const lastServerEntryId = entryIds[lastRenderable] || lastAssistantId || null;
-
-      return {
-        messageCount: messages.length,
-        messages,
-        entryIds,
-        lastServerEntryId,
-        lastAssistantId,
-        lastAssistantText: assistantText,
-        leafId,
-        isComplete: isSnapshotComplete(data),
-      };
+      return getTerminalReconcileBridge()?.parseAuthoritativeTerminalInfo?.(data, isSnapshotComplete) ?? null;
     }
-
     function evaluateTerminalSessionStatus(domState, serverInfo, options = {}) {
-      if (!domState || !serverInfo) return { action: "retry", reason: "missing_state" };
-
-      const {
-        hasPendingAgentEnd = false,
-        turnBaseline = null,
-        expectedSignature = null,
-        attemptIndex = 0,
-        maxAttempts = 8,
-      } = options;
-
-      const serverLastInDom = serverInfo.lastServerEntryId
-        ? domState.entryIds.has(serverInfo.lastServerEntryId)
-        : Boolean(serverInfo.lastAssistantId && domState.entryIds.has(serverInfo.lastAssistantId));
-      const cleanText = (str) => String(str || "").replace(/[#*_`\s]/g, "");
-      const cleanServer = cleanText(serverInfo.lastAssistantText);
-      const cleanDom = cleanText(domState?.fullAssistantText || domState?.lastAssistantTextSnippet);
-      const textMatches = !cleanServer || !cleanDom ||
-        cleanDom.includes(cleanServer.slice(0, 15)) ||
-        cleanServer.includes(cleanDom.slice(0, 15));
-
-      const domLastInServerIndex = domState.lastEntryId ? serverInfo.entryIds.indexOf(domState.lastEntryId) : -1;
-      const domAssistantInServerIndex = domState.lastAssistantEntryId ? serverInfo.entryIds.indexOf(domState.lastAssistantEntryId) : -1;
-      const serverTerminalIndex = serverInfo.entryIds.indexOf(serverInfo.lastServerEntryId);
-
-      // 1. 服务端严格新于当前 UI（UI 停留在旧轮次，服务端已落盘新轮次）
-      const isServerStrictlyNewer = (
-        (!serverLastInDom && domLastInServerIndex !== -1 && domLastInServerIndex < serverTerminalIndex) ||
-        (!serverLastInDom && domAssistantInServerIndex !== -1 && domAssistantInServerIndex < serverTerminalIndex) ||
-        // DOM 中的节点数会被虚拟列表截断，不能直接与服务器全量消息数比较。
-        (!serverInfo.entryIds.length && !domState.entryIds.size && serverInfo.messageCount > domState.entryCount) ||
-        (serverInfo.lastServerEntryId === domState.lastEntryId && !textMatches && Boolean(serverInfo.lastAssistantText && domState.lastAssistantTextSnippet))
-      );
-
-      if (isServerStrictlyNewer) {
-        if (serverInfo.isComplete) {
-          return { action: "reconcile", serverData: serverInfo, reason: "server_strictly_newer" };
-        }
-        return { action: "retry", reason: "server_newer_but_incomplete" };
-      }
-
-      // 2. DOM 领先于服务端（DOM 中已经有新条目更新，但服务端尚未落盘）
-      // 绝不能把旧 serverData 写入缓存并当完成！
-      const serverLastInDomIndex = serverInfo.lastServerEntryId ? Array.from(domState.entryIds).indexOf(serverInfo.lastServerEntryId) : -1;
-      const isDomStrictlyNewer = (
-        (serverLastInDomIndex !== -1 && serverLastInDomIndex < domState.entryIds.size - 1) ||
-        (!serverInfo.entryIds.includes(domState.lastEntryId) && domState.entryCount > serverInfo.entryIds.length)
-      );
-
-      if (isDomStrictlyNewer) {
-        return { action: "retry", reason: "dom_strictly_newer_waiting_server_flush" };
-      }
-
-      // 3. 服务端与 DOM 在条目上看起来一致（末尾 entry 相同或匹配）
-      if (serverLastInDom && textMatches) {
-        // 如果当前并不处于待落盘状态（没有 pendingAgentEnd）
-        if (!hasPendingAgentEnd) {
-          return { action: "settled", upToDate: true, reason: "matched_no_pending" };
-        }
-
-        // 当前有 pendingAgentEnd：必须区分“旧轮与旧 DOM 一致但本轮尚未落盘” vs “真正已呈现新轮”
-        // 信号 A：SSE 本轮 message_end 期望签名
-        if (expectedSignature && (expectedSignature.expectedMessageId || expectedSignature.expectedSnippet)) {
-          const serverHasExpectedId = expectedSignature.expectedMessageId && (
-            serverInfo.messages.some(m => m.id === expectedSignature.expectedMessageId) ||
-            serverInfo.entryIds.includes(expectedSignature.expectedMessageId)
-          );
-          const serverHasExpectedText = expectedSignature.expectedSnippet && (
-            serverInfo.lastAssistantText && serverInfo.lastAssistantText.includes(expectedSignature.expectedSnippet.slice(0, 30))
-          );
-          if (serverHasExpectedId || serverHasExpectedText) {
-            return { action: "settled", upToDate: true, reason: "matched_expected_signature" };
-          }
-          // 服务端尚未包含本轮期望输出，必须重试等待落盘
-          return { action: "retry", reason: "waiting_expected_signature_flush" };
-        }
-
-        // 信号 B：本轮 baseline 标记
-        if (turnBaseline) {
-          const hasAdvancedBeyondBaseline = (
-            (serverInfo.lastServerEntryId && serverInfo.lastServerEntryId !== turnBaseline.baselineEntryId) ||
-            (serverInfo.entryIds.length > turnBaseline.baselineEntryCount) ||
-            (serverInfo.lastAssistantId && serverInfo.lastAssistantId !== turnBaseline.baselineAssistantId)
-          );
-          if (hasAdvancedBeyondBaseline) {
-            return { action: "settled", upToDate: true, reason: "advanced_beyond_baseline" };
-          }
-          // 服务端依然停留在 baseline，说明尚未落盘新轮，必须重试等待落盘
-          return { action: "retry", reason: "server_still_at_baseline" };
-        }
-
-        // 信号 C：缺信号（既无 expectedSignature 也无 baseline），保守继续有界轮询
-        if (attemptIndex < maxAttempts - 1) {
-          return { action: "retry", reason: "conservative_bounded_poll_waiting_flush" };
-        }
-
-        // No expected turn was observed: exhaustion is not evidence of a successful sync.
-        return { action: "retry", reason: "exhausted_without_turn_evidence" };
-      }
-
-      return { action: "retry", reason: "fallback_retry" };
+      return getTerminalReconcileBridge()?.evaluateTerminalSessionStatus?.(domState, serverInfo, options) ?? { action: "retry", reason: "bridge_pending" };
     }
-
     function isSessionReconcileActive() {
       return !isDisposed && (isPluginEnabled("session-history-integrity") || isPluginEnabled("session-memory-cache"));
     }
-
     function scheduleTerminalSessionReconcile(sessionId, options = {}) {
-      if (!sessionId || !isSessionReconcileActive()) return;
-      if (terminalReconcileStatus.get(sessionId)?.state === "native") return;
-      const activeId = getActiveSessionId() || getCurrentSessionId();
-      if (activeId !== sessionId) return;
-      if (options.reason === "session_switch") {
-        const swEntry = sessionMemoryCache?.get(sessionId);
-        const swUrl = `/api/sessions/${encodeURIComponent(sessionId)}?deferThinking=1&deferMedia=1&tail=1000`;
-        if (swEntry && !swEntry.isRunning && !swEntry.needsFreshSync && !swEntry.hasPendingAgentEnd) {
-          const swHit = findCompatibleSessionDetail(swEntry, swUrl);
-          if (
-            swHit?.data &&
-            isSnapshotComplete(swHit.data) &&
-            !isSessionCacheStale(sessionId, swEntry, swUrl, swHit) &&
-            Date.now() - (swEntry._lastRevalidatedAt || swHit.timestamp || 0) < 3000
-          ) {
-            return;
-          }
-        }
-      }
-
-      // Coalesce focus/visibility/route signals; cancel an older session before its response commits.
-      for (const id of sessionReconcileGenerations.keys()) {
-        if (id !== sessionId) clearTerminalReconcileTimers(id);
-      }
-      const isForegroundCheck = Boolean(options.force || ["visibility", "focus", "pageshow", "session_switch"].includes(options.reason));
-      // Coalescing must promote the existing job, not discard a foreground recovery signal.
-      if (isForegroundCheck) foregroundReconcileSessions.add(sessionId);
-      if (sessionReconcileGenerations.has(sessionId)) return;
-      const currentGen = ++terminalReconcileSequence;
-      sessionReconcileGenerations.set(sessionId, currentGen);
-      terminalReconcileStatus.set(sessionId, { state: "checking", reason: options.reason || "terminal" });
-      if (terminalReconcileStatus.size > 50) terminalReconcileStatus.delete(terminalReconcileStatus.keys().next().value);
-
-      if (activeTerminalReconcileTimers.has(sessionId)) {
-        clearTimeout(activeTerminalReconcileTimers.get(sessionId));
-        activeTerminalReconcileTimers.delete(sessionId);
-      }
-
-      let pendingReactCommit = false;
-      function attemptReconcile(attemptIndex) {
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-        if (!isSessionReconcileActive()) return;
-        const currentActive = getActiveSessionId() || getCurrentSessionId();
-        if (currentActive !== sessionId) return;
-        const entry = sessionMemoryCache?.get(sessionId);
-        if (options.reason === "session_switch" && entry && !entry.isRunning && !entry.needsFreshSync && !entry.hasPendingAgentEnd) {
-          const swUrl = `/api/sessions/${encodeURIComponent(sessionId)}?deferThinking=1&deferMedia=1&tail=1000`;
-          const swHit = findCompatibleSessionDetail(entry, swUrl);
-          if (
-            swHit?.data &&
-            isSnapshotComplete(swHit.data) &&
-            !isSessionCacheStale(sessionId, entry, swUrl, swHit) &&
-            Date.now() - (entry._lastRevalidatedAt || swHit.timestamp || 0) < 3000
-          ) {
-            clearTerminalReconcileTimers(sessionId);
-            return;
-          }
-        }
-        // 终态事件比可能滞后的项目状态/输入框按钮更权威；前台激活恢复或强制检查不受本地旧 running 阻断。
-        if (!foregroundReconcileSessions.has(sessionId) && entry?.isRunning && !entry.hasPendingAgentEnd) {
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-
-        void runReconcileCheck(attemptIndex).catch(() => scheduleNext(attemptIndex + 1));
-      }
-
-      async function runReconcileCheck(attemptIndex) {
-        // Native owns validation as well as preloading. Do not run the legacy
-        // full-history probe beside a native mount or terminal/focus reload.
-        if (window.__PI_WEB_SESSION_PRELOAD__ && typeof window.__PI_WEB_RELOAD_SESSION__ === "function") {
-          clearTerminalReconcileTimers(sessionId);
-          if (options.reason === "session_switch") {
-            terminalReconcileStatus.delete(sessionId);
-            return; // Mount already validates.
-          }
-          const status = { state: "native", reason: options.reason || "terminal" };
-          terminalReconcileStatus.set(sessionId, status);
-          try { await window.__PI_WEB_RELOAD_SESSION__(sessionId, false, true, { force: true }); }
-          catch (_) { /* Native keeps readable history and owns bounded retries. */ }
-          finally { if (terminalReconcileStatus.get(sessionId) === status) terminalReconcileStatus.delete(sessionId); }
-          return;
-        }
-        const activeFetch = baseFetch || originalWindowFetch || (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch : null);
-        if (!activeFetch) return;
-
-        const encodedId = encodeURIComponent(sessionId);
-        const detailUrl1000 = `/api/sessions/${encodedId}?deferThinking=1&deferMedia=1&tail=1000`;
-        const cachedEntry = sessionMemoryCache?.get(sessionId);
-        const cachedCandidate = cachedEntry ? findCompatibleSessionDetail(cachedEntry, detailUrl1000) : null;
-        const baseData = cachedCandidate?.data;
-        const baseRev = (!cachedEntry?.hasPendingAgentEnd && !sessionTurnBaselines.has(sessionId) && typeof baseData?.snapshotRevision === "string" && baseData.snapshotRevision)
-          ? baseData.snapshotRevision
-          : null;
-        const anchors = buildSessionSyncAnchors(baseData);
-        const requestUrl = (baseRev || anchors.length) ? buildEnhancementSyncUrl(detailUrl1000, baseRev, anchors) : detailUrl1000;
-        const controller = new AbortController();
-        terminalReconcileControllers.set(sessionId, controller);
-        const requestDeadline = setTimeout(() => controller.abort(), 8000);
-        let resp = null;
-        let serverData = null;
-        try {
-          resp = await activeFetch(requestUrl, { cache: "no-store", signal: controller.signal });
-          if (resp?.ok) {
-            const rawJson = await resp.json();
-            if (baseRev || anchors.length) {
-              const reconciled = reconcileEnhancementSyncPayload(baseData, rawJson);
-              if (reconciled.action === "unchanged") {
-                serverData = reconciled.data || baseData;
-              } else if (reconciled.action === "delta" || reconciled.action === "reset" || reconciled.action === "legacy") {
-                serverData = reconciled.data;
-              } else if (reconciled.action === "invalid_delta") {
-                const fallbackResp = await activeFetch(detailUrl1000, { cache: "no-store", signal: controller.signal });
-                if (fallbackResp?.ok) serverData = await fallbackResp.json();
-              }
-            } else {
-              serverData = rawJson;
-            }
-          }
-        } catch (_) { /* Keep old UI; retry without declaring synchronization successful. */ }
-        finally {
-          clearTimeout(requestDeadline);
-          if (terminalReconcileControllers.get(sessionId) === controller) terminalReconcileControllers.delete(sessionId);
-        }
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-        if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) return;
-        if (!isSessionReconcileActive()) return;
-        if (!resp || !resp.ok) {
-          scheduleNext(attemptIndex + 1);
-          return;
-        }
-
-        if (!serverData) {
-          scheduleNext(attemptIndex + 1);
-          return;
-        }
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-        if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) return;
-        if (!isSessionReconcileActive()) return;
-
-        const serverInfo = parseAuthoritativeTerminalInfo(serverData);
-        const domState = getDomSessionTerminalSnapshot(sessionId);
-        const entry = getOrCreateSessionEntry(sessionId);
-
-        // Native React can show its error panel after an aborted reload (no chat DOM).
-        // Once a newer snapshot was proven, retry that commit instead of waiting forever for missing DOM.
-        const evaluation = pendingReactCommit && !domState?.entryIds?.size && serverInfo?.isComplete
-          ? { action: "reconcile", reason: "retry_failed_react_commit" }
-          : evaluateTerminalSessionStatus(domState, serverInfo, {
-          hasPendingAgentEnd: Boolean(entry.hasPendingAgentEnd),
-          turnBaseline: sessionTurnBaselines.get(sessionId) || null,
-          expectedSignature: sessionExpectedTurnSignatures.get(sessionId) || null,
-          attemptIndex,
-          maxAttempts: RECONCILE_INTERVALS.length,
-        });
-
-        if (evaluation.action === "reconcile") {
-          pendingReactCommit = true;
-          // 后端权威数据已包含最新回复且落盘闭合，而 DOM 处于旧轮次（被旧快照覆盖或未更新）：
-          // 立即更新缓存并触发原生无感 reload！
-          const now = Date.now();
-          const stampedServerData = withSessionCacheTimestamp(serverData, now);
-          commitSessionDetailSnapshot(sessionId, entry, detailUrl1000, stampedServerData, now);
-          entry._lastRevalidatedAt = now;
-          entry._skipNextRevalidationUntil = now + 2000;
-          void persistSessionDetail(sessionId, detailUrl1000, stampedServerData);
-          // A complete history snapshot does not prove the agent is idle or React has committed it.
-          entry.needsFreshSync = true;
-          entry.lastAccessed = now;
-
-          const reloadController = new AbortController();
-          terminalReconcileControllers.set(sessionId, reloadController);
-          sessionHistoryReloadSignals.set(sessionId, reloadController.signal);
-          let onReloadAbort;
-          const reloadAborted = new Promise(resolve => {
-            onReloadAbort = resolve;
-            reloadController.signal.addEventListener('abort', onReloadAbort, { once: true });
-          });
-          const reloadDeadline = setTimeout(() => reloadController.abort(), 8000);
-          try {
-            // Bound BOTH the history probe and React's subsequent history/state reads.
-            // Merely timing out the await would leave a live old request able to commit later.
-            let reloadPromise;
-            if (typeof window.__PI_WEB_RELOAD_SESSION__ === "function") {
-              reloadPromise = window.__PI_WEB_RELOAD_SESSION__(sessionId, false, true);
-            } else if (typeof reloadCurrentSession === "function") {
-              reloadPromise = reloadCurrentSession(false);
-            }
-            await Promise.race([Promise.resolve(reloadPromise).catch(() => {}), reloadAborted]);
-          } catch (_) { /* Retry below if React has not actually rendered the latest turn. */ }
-          finally {
-            clearTimeout(reloadDeadline);
-            reloadController.signal.removeEventListener('abort', onReloadAbort);
-            if (sessionHistoryReloadSignals.get(sessionId) === reloadController.signal) sessionHistoryReloadSignals.delete(sessionId);
-            if (terminalReconcileControllers.get(sessionId) === reloadController) terminalReconcileControllers.delete(sessionId);
-          }
-
-          if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-          if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) return;
-
-          // 原生 reload 必须可等待并验证真实 DOM 权威呈现
-          let domVerified = false;
-          for (let frame = 0; frame < 5; frame++) {
-            // Hidden tabs may suspend RAF indefinitely; a bounded timer keeps the sync lock releasable.
-            await new Promise(resolve => {
-              let frameId;
-              const done = () => { clearTimeout(deadline); if (frameId) cancelAnimationFrame(frameId); resolve(); };
-              const deadline = setTimeout(done, 100);
-              if (typeof requestAnimationFrame === 'function') frameId = requestAnimationFrame(done);
-            });
-            if (sessionReconcileGenerations.get(sessionId) !== currentGen) return;
-            const freshDom = getDomSessionTerminalSnapshot(sessionId);
-            const domHasLastServer = Boolean(
-              (serverInfo.lastServerEntryId && freshDom?.entryIds?.has(serverInfo.lastServerEntryId)) ||
-              (serverInfo.lastAssistantId && freshDom?.entryIds?.has(serverInfo.lastAssistantId))
-            );
-            const cleanText = (str) => String(str || "").replace(/[#*_`\s]/g, "");
-            const cleanServer = cleanText(serverInfo.lastAssistantText);
-            const cleanDom = cleanText(freshDom?.fullAssistantText || freshDom?.lastAssistantTextSnippet);
-            const domTextMatches = !cleanServer || !cleanDom ||
-              cleanDom.includes(cleanServer.slice(0, 15)) ||
-              cleanServer.includes(cleanDom.slice(0, 15));
-
-            if (domHasLastServer && domTextMatches) {
-              domVerified = true;
-              break;
-            }
-          }
-
-          if (domVerified) {
-            entry.needsFreshSync = false;
-            entry.hasPendingAgentEnd = false;
-            terminalReconcileStatus.set(sessionId, { state: "verified", entryId: serverInfo.lastAssistantId || serverInfo.lastServerEntryId });
-            clearHistorySyncWarning();
-            void persistSessionDetail(sessionId, detailUrl1000, serverData);
-            clearTerminalReconcileTimers(sessionId);
-            return;
-          }
-
-          // DOM 尚未呈现新状态时继续有界重试
-          scheduleNext(attemptIndex + 1);
-          return;
-        }
-
-        if (evaluation.action === "settled") {
-          // 当前 DOM 已经呈现最新回复，更新缓存状态，同数据绝不重复 reload！
-          const now = Date.now();
-          if (!serverData.snapshotRevision && baseData?.snapshotRevision && !hasSessionDataChanged(baseData, serverData)) {
-            serverData = { ...serverData, snapshotRevision: baseData.snapshotRevision };
-          }
-          const stampedServerData = withSessionCacheTimestamp(serverData, now);
-          commitSessionDetailSnapshot(sessionId, entry, detailUrl1000, stampedServerData, now);
-          entry._lastRevalidatedAt = now;
-          entry.needsFreshSync = false;
-          entry.hasPendingAgentEnd = false;
-          entry.lastAccessed = now;
-          sessionTurnBaselines.delete(sessionId);
-          sessionExpectedTurnSignatures.delete(sessionId);
-          if (serverInfo.isComplete) {
-            void persistSessionDetail(sessionId, detailUrl1000, stampedServerData);
-          }
-          terminalReconcileStatus.set(sessionId, { state: "verified", entryId: serverInfo.lastAssistantId || serverInfo.lastServerEntryId });
-          clearHistorySyncWarning();
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-
-        // 3. action === "retry": 若尚未落盘或未包含新轮，继续有界条件轮询
-        scheduleNext(attemptIndex + 1);
-      }
-
-      function scheduleNext(nextIndex) {
-        if (sessionReconcileGenerations.get(sessionId) !== currentGen || !isSessionReconcileActive()) return;
-        if ((getActiveSessionId() || getCurrentSessionId()) !== sessionId) {
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-        if (nextIndex >= RECONCILE_INTERVALS.length) {
-          const entry = getOrCreateSessionEntry(sessionId);
-          entry.needsFreshSync = true;
-          terminalReconcileStatus.set(sessionId, { state: "unverified", reason: "retry_exhausted" });
-          showHistorySyncWarning(sessionId);
-          clearTerminalReconcileTimers(sessionId);
-          return;
-        }
-        const delay = RECONCILE_INTERVALS[nextIndex];
-        const timer = setTimeout(() => {
-          attemptReconcile(nextIndex);
-        }, delay);
-        activeTerminalReconcileTimers.set(sessionId, timer);
-      }
-
-      // 启动第 0 次检查：session_switch 留出 300ms 供 React 完成本地缓存首帧挂载，避免 0ms 读到空 DOM 误触发二次重载
-      const initialDelay = options.reason === "session_switch" ? 300 : (isForegroundCheck ? 0 : RECONCILE_INTERVALS[0]);
-      const timer = setTimeout(() => attemptReconcile(0), initialDelay);
-      activeTerminalReconcileTimers.set(sessionId, timer);
+      getTerminalReconcileBridge()?.scheduleTerminalSessionReconcile?.(sessionId, options, terminalReconcileState, getTerminalReconcileDeps());
     }
-
+    function verifySessionStreamSettled(sessionId, eventType) {
+      getTerminalReconcileBridge()?.verifySessionStreamSettled?.(sessionId, eventType, terminalReconcileState, getTerminalReconcileDeps());
+    }
     window.__PI_ENH_TERMINAL_SYNC_STATUS__ = (sessionId, debug = false) => {
-      const status = terminalReconcileStatus.get(sessionId) || null;
-      return !debug ? status : { ...status, generation: sessionReconcileGenerations.get(sessionId),
-        timer: activeTerminalReconcileTimers.has(sessionId), request: terminalReconcileControllers.has(sessionId),
+      const status = terminalReconcileState.terminalReconcileStatus.get(sessionId) || null;
+      return !debug ? status : { ...status,
+        generation: terminalReconcileState.sessionReconcileGenerations.get(sessionId),
+        timer: terminalReconcileState.activeTerminalReconcileTimers.has(sessionId),
+        request: terminalReconcileState.terminalReconcileControllers.has(sessionId),
         enabled: isSessionReconcileActive(), disposed: isDisposed, activeSession: getActiveSessionId() || getCurrentSessionId() };
     };
     activeCleanups.push(() => {
       clearTerminalReconcileTimers();
-      terminalReconcileStatus.clear();
+      terminalReconcileState.terminalReconcileStatus.clear();
       delete window.__PI_ENH_TERMINAL_SYNC_STATUS__;
       delete window.__PI_ENH_SCHEDULE_TERMINAL_SYNC__;
     });
@@ -14139,43 +12255,6 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
     window.__PI_ENH_RECORD_TURN_MESSAGE_END__ = recordSessionTurnMessageEnd;
     window.__PI_ENH_SESSION_TURN_BASELINES__ = sessionTurnBaselines;
     window.__PI_ENH_EXPECTED_TURN_SIGNATURES__ = sessionExpectedTurnSignatures;
-
-    function verifySessionStreamSettled(sessionId, eventType) {
-      if (!sessionId) return;
-      const entry = getOrCreateSessionEntry(sessionId);
-      const reqGeneration = entry.runGeneration;
-      const activeFetch = baseFetch || originalWindowFetch || (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch : null);
-      if (!activeFetch) return;
-
-      activeFetch(`/api/agent/${encodeURIComponent(sessionId)}`, { cache: "no-store" })
-        .then(async (resp) => {
-          if (!resp || !resp.ok) return;
-          const clone = typeof resp.clone === "function" ? resp.clone() : resp;
-          const json = await clone.json();
-          if (reqGeneration !== entry.runGeneration) return;
-
-          const runningState = readSessionRunningState(json);
-          if (runningState === false) {
-            markSessionSettled(sessionId);
-            markSessionRunning(sessionId, false, { settled: true });
-            entry.isRunning = false;
-            entry.completedAt = Date.now();
-            entry.hasPendingAgentEnd = false;
-            entry.hasPendingAttention = false;
-            broadcastSessionUpdate(sessionId, new Date().toISOString(), "event");
-            if (sessionId === getCurrentSessionId() || sessionId === getActiveSessionId()) {
-              scheduleTerminalSessionReconcile(sessionId, { reason: eventType });
-            } else {
-              if (typeof schedulePrioritySessionPreloads === "function") {
-                schedulePrioritySessionPreloads();
-              }
-            }
-          } else if (runningState === true) {
-            markSessionRunning(sessionId, true);
-          }
-        })
-        .catch(() => {});
-    }
 
     function handleSessionStreamEvent(sId, data) {
       if (!sId || !data) return;
@@ -14462,162 +12541,69 @@ var COMPOSER_MODE_ICON_MARKUP = {"goal":"<g fill=\"none\" stroke=\"currentColor\
   }
 
   /* @pi-chunk:secondary-ui:start */
-  // ==========================================
-  // 跨端与多标签页会话秒级同步 (Cross-Device Session Sync)
-  // ==========================================
   crossDeviceSyncChannel = null;
-  let lastAutoReloadTime = 0;
-
+  const crossDeviceSyncState = { lastAutoReloadTime: 0, lastRemotePinnedCheckTime: 0 };
+  function getCrossDeviceSyncDeps() {
+    return {
+      getChannel: () => crossDeviceSyncChannel,
+      setChannel: (ch) => { crossDeviceSyncChannel = ch; },
+      isPluginEnabled,
+      writeStoredSessionIds,
+      pinnedStorageKey: PINNED_SESSION_STORAGE_KEY,
+      setLocalPinnedRevision,
+      requestSessionListRefresh,
+      reconcileUnreadSessions,
+      getLocalArchivedRevision,
+      setLocalArchivedRevision,
+      getRecentlyRestoredArchivedIds: () => typeof recentlyRestoredArchivedSessionIds !== "undefined" ? recentlyRestoredArchivedSessionIds : undefined,
+      writeStoredArchivedEntries,
+      renderArchivedPanel,
+      setStoredQuickShortcuts: typeof setStoredQuickShortcuts === "function" ? setStoredQuickShortcuts : undefined,
+      setLocalShortcutsRevision: typeof setLocalShortcutsRevision === "function" ? setLocalShortcutsRevision : undefined,
+      syncBottomShortcutsBar: typeof syncBottomShortcutsBar === "function" ? syncBottomShortcutsBar : undefined,
+      syncTabShortcutsInSettings: typeof syncTabShortcutsInSettings === "function" ? syncTabShortcutsInSettings : undefined,
+      nativeUnreadPolicy: NATIVE_UNREAD_POLICY,
+      markSessionNeedsIncrementalSync,
+      getActiveSessionId,
+      getCurrentSessionId,
+      isChatSessionRunning: typeof isChatSessionRunning === "function" ? isChatSessionRunning : undefined,
+      scheduleTerminalSyncCheck: typeof scheduleTerminalSyncCheck === "function" ? scheduleTerminalSyncCheck : undefined,
+      syncManifestPinnedEntries: typeof syncManifestPinnedEntries === "function" ? syncManifestPinnedEntries : undefined,
+      syncManifestQuickShortcuts: typeof syncManifestQuickShortcuts === "function" ? syncManifestQuickShortcuts : undefined,
+      syncManifestArchivedEntries: typeof syncManifestArchivedEntries === "function" ? syncManifestArchivedEntries : undefined,
+      syncManifestSessionColors: typeof syncManifestSessionColors === "function" ? syncManifestSessionColors : undefined,
+      syncManifestSessionTags: typeof syncManifestSessionTags === "function" ? syncManifestSessionTags : undefined,
+      syncManifestReadWatermarks: typeof syncManifestReadWatermarks === "function" ? syncManifestReadWatermarks : undefined,
+      getKnownSessionsMap: () => knownSessionsMap,
+      getKnownSessionTitles: () => knownSessionTitles,
+      computeSessionTitle,
+    };
+  }
   function initCrossDeviceSessionSync() {
-    if (typeof BroadcastChannel === "function" && !crossDeviceSyncChannel) {
-      try {
-        crossDeviceSyncChannel = new BroadcastChannel("pi-web-session-sync-v1");
-        crossDeviceSyncChannel.onmessage = (event) => {
-          if (!isPluginEnabled("cross-device-session-sync")) return;
-          const data = event.data;
-          if (!data) return;
-          if (data.type === "pinned_sessions_updated" && Array.isArray(data.pinnedIds)) {
-            const nextSet = new Set(data.pinnedIds);
-            writeStoredSessionIds(PINNED_SESSION_STORAGE_KEY, nextSet);
-            if (data.revision) setLocalPinnedRevision(data.revision);
-            requestSessionListRefresh();
-            reconcileUnreadSessions();
-            return;
-          }
-          if (data.type === "archived_sessions_updated" && Array.isArray(data.archivedEntries)) {
-            const remoteRev = Number(data.revision) || 0;
-            const localRev = getLocalArchivedRevision();
-            if (remoteRev >= localRev) {
-              let entriesToApply = data.archivedEntries;
-              if (typeof recentlyRestoredArchivedSessionIds !== "undefined" && recentlyRestoredArchivedSessionIds.size > 0) {
-                entriesToApply = entriesToApply.filter((e) => !recentlyRestoredArchivedSessionIds.has(e?.id || e));
-              }
-              writeStoredArchivedEntries(entriesToApply);
-              if (remoteRev > 0) setLocalArchivedRevision(remoteRev);
-              window.__PI_ENH_ARCHIVED_MANIFEST__ = entriesToApply;
-              requestSessionListRefresh();
-              const panel = document.querySelector(".pi-enh-archived-panel");
-              const nav = document.querySelector(".settings-section-tabs");
-              if (panel && panel.style.display !== "none") {
-                renderArchivedPanel(panel, nav);
-              }
-            }
-            return;
-          }
-          if (data.type === "quick_shortcuts_updated" && Array.isArray(data.shortcuts)) {
-            if (typeof setStoredQuickShortcuts === "function") {
-              setStoredQuickShortcuts(data.shortcuts, false);
-            }
-            if (data.revision && typeof setLocalShortcutsRevision === "function") {
-              setLocalShortcutsRevision(data.revision);
-            }
-            if (typeof syncBottomShortcutsBar === "function") {
-              syncBottomShortcutsBar(true);
-            }
-            const nav = document.querySelector(".settings-section-tabs");
-            if (nav && typeof syncTabShortcutsInSettings === "function") {
-              syncTabShortcutsInSettings(nav);
-            }
-            return;
-          }
-          if (data.type === "session_read_status_updated" && data.sessionId) {
-            if ((NATIVE_UNREAD_POLICY || window.__PI_ENH_NATIVE_UNREAD_OWNER__)) return;
-            return;
-          }
-          if (data.sessionId) {
-            handleRemoteSessionUpdate(data.sessionId, data.modified, data.source);
-          }
-        };
-      } catch (e) {}
-    }
+    getTerminalReconcileBridge()?.initCrossDeviceSessionSync?.(crossDeviceSyncState, getCrossDeviceSyncDeps());
   }
-
   function broadcastSessionUpdate(sessionId, modified, source = "local") {
-    if (!isPluginEnabled("cross-device-session-sync") || !sessionId) return;
-    try {
-      crossDeviceSyncChannel?.postMessage({
-        type: "session_updated",
-        sessionId,
-        modified: modified || new Date().toISOString(),
-        source,
-        at: Date.now(),
-      });
-    } catch (e) {}
+    getTerminalReconcileBridge()?.broadcastSessionUpdate?.(sessionId, modified, source, getCrossDeviceSyncDeps());
   }
-
   function handleRemoteSessionUpdate(sessionId, modified, source) {
-    if (!sessionId) return;
-    markSessionNeedsIncrementalSync(sessionId);
-    const activeId = getActiveSessionId() || getCurrentSessionId();
-    if (activeId === sessionId) {
-      if (typeof isChatSessionRunning === "function" && isChatSessionRunning(sessionId)) return;
-      const now = Date.now();
-      if (now - lastAutoReloadTime < 500) return;
-      lastAutoReloadTime = now;
-      if (typeof scheduleTerminalSyncCheck === "function") {
-        scheduleTerminalSyncCheck(sessionId, { reason: "remote_update", force: true });
-      }
-      if (typeof window.__PI_ENH_RELOAD_CURRENT_SESSION__ === "function") {
-        try {
-          window.__PI_ENH_RELOAD_CURRENT_SESSION__(false);
-        } catch (e) {}
-      }
-    }
+    getTerminalReconcileBridge()?.handleRemoteSessionUpdate?.(sessionId, modified, source, crossDeviceSyncState, getCrossDeviceSyncDeps());
   }
-
-  let lastRemotePinnedCheckTime = 0;
-  function checkRemotePinnedFreshnessThrottle() {
-    const now = Date.now();
-    if (now - lastRemotePinnedCheckTime < 4000) return;
-    lastRemotePinnedCheckTime = now;
-    if (typeof syncManifestPinnedEntries === "function") {
-      void syncManifestPinnedEntries(false);
-    }
-    if (typeof syncManifestQuickShortcuts === "function") {
-      void syncManifestQuickShortcuts(false);
-    }
-    if (typeof syncManifestArchivedEntries === "function") {
-      void syncManifestArchivedEntries(false);
-    }
-    if (typeof syncManifestSessionColors === "function") {
-      void syncManifestSessionColors(false);
-    }
-    if (typeof syncManifestSessionTags === "function") {
-      void syncManifestSessionTags(false);
-    }
-    if (typeof syncManifestReadWatermarks === "function") {
-      void syncManifestReadWatermarks(false);
-    }
-  }
-
   function notifySessionCatalogFreshness(sessions) {
+    const b = getTerminalReconcileBridge();
+    if (b?.notifySessionCatalogFreshness) return b.notifySessionCatalogFreshness(sessions, crossDeviceSyncState, getCrossDeviceSyncDeps());
     if (!Array.isArray(sessions)) return;
-    const activeId = getActiveSessionId() || getCurrentSessionId();
     for (const s of sessions) {
       if (!s?.id) continue;
-      const prev = knownSessionsMap.get(s.id);
       knownSessionsMap.set(s.id, s);
-      const title = computeSessionTitle(s);
-      knownSessionTitles.set(s.id, title);
-      if (prev && ((s.modified && prev.modified !== s.modified) || (typeof s.messageCount === "number" && prev.messageCount !== s.messageCount))) {
-        markSessionNeedsIncrementalSync(s.id);
-        broadcastSessionUpdate(s.id, s.modified, "poll");
-        if (activeId === s.id && !(typeof isChatSessionRunning === "function" && isChatSessionRunning(s.id))) {
-          handleRemoteSessionUpdate(s.id, s.modified, "poll");
-        }
-      }
+      knownSessionTitles.set(s.id, computeSessionTitle(s));
     }
-    checkRemotePinnedFreshnessThrottle();
   }
-
   function syncCrossDeviceSessionSync(enabled) {
-    if (!enabled) {
-      try { crossDeviceSyncChannel?.close(); } catch (e) {}
-      crossDeviceSyncChannel = null;
-    } else {
-      initCrossDeviceSessionSync();
-    }
+    const b = getTerminalReconcileBridge();
+    if (b?.syncCrossDeviceSessionSync) return b.syncCrossDeviceSessionSync(enabled, crossDeviceSyncState, getCrossDeviceSyncDeps());
+    if (!enabled) { try { crossDeviceSyncChannel?.close(); } catch (e) {} crossDeviceSyncChannel = null; }
   }
+  addManagedListener(window, "pi-enh-terminal-reconcile-ready", () => { initCrossDeviceSessionSync(); });
 
   initCrossDeviceSessionSync();
   if (typeof syncManifestReadWatermarks === "function") {
@@ -19231,785 +17217,38 @@ ${content}
 
   /* @pi-chunk:settings-panel:start */
   isForceReloading = false;
-  async function forceHardReloadApp() {
-    if (isForceReloading) return false;
-    isForceReloading = true;
-
-    // 始终建立状态对象（不要求外部预填）
-    window.__PI_ENH_FORCE_RELOAD_STATE__ = {
-      status: "loading",
-      error: null,
-      total: 0,
-      completed: 0,
-      failed: 0,
-      urls: []
-    };
-
-    function updateReloadProgressToast(text) {
-      const activeTextEl = document.querySelector(".pi-enh-toast[data-toast-level='loading'] [data-pi-enh-toast-text]");
-      if (activeTextEl) {
-        activeTextEl.textContent = text;
-        return;
-      }
-      if (typeof showToast === "function") {
-        showToast(text);
-      }
-    }
-
-    if (typeof showToast === "function") {
-      showToast("正在下载最新页面资源…");
-    }
-
-    let preservedScrollMemory = null;
-    try {
-      if (typeof saveCurrentSessionScrollForReload === "function") {
-        preservedScrollMemory = saveCurrentSessionScrollForReload();
-      }
-    } catch (e) {}
-
-    // 有进展不误杀 (Progress-aware Sliding Budget)：
-    // 单步无进展超时保持 20s，若持续有下载进展则自动续期（总上限 65s），使用 performance.now 单调时钟防 NTP 壁钟回拨
-    const STALL_TIMEOUT_MS = 20000;
-    const MAX_TOTAL_BUDGET_MS = 65000;
-    const getMonotonicNow = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
-    const reloadStartTs = getMonotonicNow();
-    const controller = new AbortController();
-    let budgetTimer = null;
-
-    function touchProgress() {
-      if (controller.signal.aborted) return;
-      if (budgetTimer) clearTimeout(budgetTimer);
-      const elapsed = getMonotonicNow() - reloadStartTs;
-      const remainingCap = MAX_TOTAL_BUDGET_MS - elapsed;
-      if (remainingCap <= 0) {
-        controller.abort(new Error("资源下载超时（超过65秒总预算）"));
-        return;
-      }
-      const nextTimeout = Math.min(STALL_TIMEOUT_MS, remainingCap);
-      budgetTimer = setTimeout(() => {
-        controller.abort(new Error("资源下载超时（超过20秒无进展）"));
-      }, nextTimeout);
-    }
-
-    touchProgress();
-
-    // Browser storage/SW promises do not accept AbortSignal. Bound them to
-    // the same deadline and remove each abort listener after settlement.
-    function withinBudget(promise, softStepLimitMs) {
-      return new Promise((resolve, reject) => {
-        const onAbort = () => reject(controller.signal.reason || new Error("资源下载超时"));
-        if (controller.signal.aborted) return onAbort();
-        let stepTimer = null;
-        if (Number.isFinite(softStepLimitMs) && softStepLimitMs > 0) {
-          stepTimer = setTimeout(() => {
-            controller.signal.removeEventListener("abort", onAbort);
-            reject(new Error("操作超时（步骤超时）"));
-          }, softStepLimitMs);
-        }
-        controller.signal.addEventListener("abort", onAbort, { once: true });
-        Promise.resolve(promise).then(resolve, reject).finally(() => {
-          if (stepTimer) clearTimeout(stepTimer);
-          controller.signal.removeEventListener("abort", onAbort);
-        });
-      });
-    }
-
-    let htmlFetchedOk = false;
-    let completedAssetsCount = 0;
-    let totalAssetsCount = 0;
-    const staticUrls = new Set();
-
-    try {
-      // 1. Service Worker 仅处理本站 Pi root /sw.js 注册并注销（API 不支持属于不需要；失败报失败不得 softskip）
-      if (typeof navigator !== "undefined" && "serviceWorker" in navigator && typeof navigator.serviceWorker.getRegistrations === "function") {
-        const registrations = await withinBudget(navigator.serviceWorker.getRegistrations(), 3500);
-        if (Array.isArray(registrations)) {
-          for (const reg of registrations) {
-            let isPiRootSw = false;
-            try {
-              const swUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL;
-              if (swUrl) {
-                const parsedSw = new URL(swUrl, window.location.href);
-                if (parsedSw.origin === window.location.origin && parsedSw.pathname === "/sw.js" && reg.scope === new URL("/", window.location.origin).href) {
-                  isPiRootSw = true;
-                }
-              }
-            } catch (_) {}
-            if (isPiRootSw) {
-              await withinBudget(reg.unregister(), 3500);
-              touchProgress();
-            }
-          }
-        }
-      }
-
-      touchProgress();
-
-      // 2. 清理 Pi 离线缓存桶（API 不支持属于不需要；失败报失败不得 softskip）
-      if (typeof window !== "undefined" && "caches" in window && typeof window.caches.keys === "function") {
-        const names = await withinBudget(window.caches.keys(), 3500);
-        if (Array.isArray(names)) {
-          const piCacheNames = names.filter((name) => typeof name === "string" && name.startsWith("pi-web-"));
-          for (const name of piCacheNames) {
-            await withinBudget(window.caches.delete(name), 3500);
-          }
-          touchProgress();
-        }
-      }
-
-      // 3. 保留 SessionStorage / LocalStorage / IndexedDB / Cookies，不调用 clear()，确保用户草稿、设置与状态不丢失
-      if (preservedScrollMemory && typeof SESSION_SCROLL_STORAGE_KEY !== "undefined") {
-        try {
-          window.sessionStorage.setItem(SESSION_SCROLL_STORAGE_KEY, preservedScrollMemory);
-        } catch (_) {}
-      }
-      try {
-        const LOADER_KEYS = ["pi-enh-cached-asset-build", "pi-enh-loader-cache", "pi-enh-asset-build"];
-        for (const keyName of LOADER_KEYS) {
-          try { window.localStorage.removeItem(keyName); } catch (_) {}
-          try { window.sessionStorage.removeItem(keyName); } catch (_) {}
-        }
-      } catch (_) {}
-
-      // 4. 获取最新 HTML 文档文本 (带 _bust，no-store 避免命中 HTML 本地缓存)
-      const currentUrl = new URL(window.location.href);
-      currentUrl.searchParams.set("_bust", Date.now().toString());
-      const htmlRes = await fetch(currentUrl.href, {
-        method: "GET",
-        cache: "no-store",
-        signal: controller.signal,
-        headers: {
-          "Cache-Control": "no-cache, no-store, must-revalidate",
-          "Pragma": "no-cache",
-          "Expires": "0"
-        }
-      });
-      touchProgress();
-      if (!htmlRes.ok) {
-        throw new Error(`获取最新页面失败: HTTP ${htmlRes.status}`);
-      }
-
-      const htmlContentType = (htmlRes.headers.get("content-type") || "").toLowerCase();
-      if (!htmlContentType.includes("text/html")) {
-        throw new Error(`最新页面类型不匹配(${htmlContentType || "未知"})，非有效HTML`);
-      }
-
-      if (htmlRes.redirected && htmlRes.url) {
-        const redirectedUrl = new URL(htmlRes.url);
-        if (redirectedUrl.pathname.includes("/login") || redirectedUrl.pathname.includes("/signin")) {
-          throw new Error("页面已重定向至登录页，请重新登录");
-        }
-      }
-
-      const htmlText = await htmlRes.text();
-      touchProgress();
-
-      // 4.1 DOMParser 与纯文本 Flight 提取同源 /_next/static/ JS 与 CSS 资源及根增强脚本
-      const rawUrls = new Set();
-
-      try {
-        const doc = new DOMParser().parseFromString(htmlText, "text/html");
-        doc.querySelectorAll("script[src]").forEach((s) => {
-          const src = s.getAttribute("src");
-          if (src) rawUrls.add(src);
-        });
-        doc.querySelectorAll('link[rel="stylesheet"]').forEach((l) => {
-          const href = l.getAttribute("href");
-          if (href) rawUrls.add(href);
-        });
-        doc.querySelectorAll('link[rel="preload"]').forEach((l) => {
-          const as = l.getAttribute("as");
-          if (as === "script" || as === "style") {
-            const href = l.getAttribute("href");
-            if (href) rawUrls.add(href);
-          }
-        });
-      } catch (parseErr) {
-        console.warn("[Pi Enh] DOMParser parse html failed:", parseErr);
-      }
-
-      // 4.2 纯文本正则提取 RSC Flight inline 串与静态 chunk 引用（严禁 eval / 执行 inline）
-      // 参考 offline.html，匹配安全 js/css 资源路径
-      const staticRegex = /(?:["\x27\`\(\[\s,:=]|^)(?:\\+)?((?:(?:https?:)?\/\/[^\s"\\><'`]+|(?:(?:\/_next\/|_next\/)static\/|static\/(?:chunks|css)\/)[a-zA-Z0-9_\-\.\/]+\.(?:js|css)))(?=(?:\\+)?["\x27\`\)\]\s,;:]|$)/g;
-      let m;
-      while ((m = staticRegex.exec(htmlText)) !== null) {
-        if (m[1]) {
-          rawUrls.add(m[1]);
-        }
-      }
-
-      // 4.3 始终加入根 /pi-web-enhancements.js 和 /pi-web-enhancement-loader.js
-      rawUrls.add("/pi-web-enhancements.js");
-      rawUrls.add("/pi-web-enhancement-loader.js");
-
-      // 4.4 严格安全白名单过滤、同源检查、路径穿越拒止与归一化
-      const currentOrigin = window.location.origin;
-      let nextStaticCount = 0;
-
-      rawUrls.forEach((raw) => {
-        if (!raw || typeof raw !== "string") return;
-        // 坚决拒绝相对协议跨源 //
-        if (raw.startsWith("//")) return;
-        // 坚决拒绝路径穿越与反斜杠
-        if (raw.includes("..") || raw.includes("\\")) return;
-
-        // 绝对 URL 检查同源
-        if (raw.includes("://")) {
-          try {
-            const parsedOrigin = new URL(raw, window.location.href).origin;
-            if (parsedOrigin !== currentOrigin) return;
-          } catch (_) {
-            return;
-          }
-        }
-
-        let normalizedPath = raw;
-        if (normalizedPath.includes("://") || normalizedPath.includes("?") || normalizedPath.includes("#")) {
-          try {
-            normalizedPath = new URL(normalizedPath, window.location.href).pathname;
-          } catch (_) {
-            return;
-          }
-        }
-
-        if (normalizedPath.startsWith("_next/static/")) {
-          normalizedPath = "/" + normalizedPath;
-        } else if (normalizedPath.startsWith("static/")) {
-          normalizedPath = "/_next/" + normalizedPath;
-        }
-
-        // 根增强脚本白名单
-        if (
-          normalizedPath === "/pi-web-enhancements.js" ||
-          normalizedPath === "/pi-web-enhancement-loader.js"
-        ) {
-          try {
-            const parsed = new URL(normalizedPath, window.location.href);
-            parsed.hash = "";
-            if (parsed.origin === currentOrigin) {
-              staticUrls.add(parsed.href);
-            }
-          } catch (_) {}
-          return;
-        }
-
-        // Next.js 静态文件格式白名单
-        if (!normalizedPath.startsWith("/_next/static/")) return;
-        if (!/\.(?:js|css)$/.test(normalizedPath)) return;
-        if (!/^\/_next\/static\/[a-zA-Z0-9_\-\.\/]+$/.test(normalizedPath)) return;
-
-        // 逐段检查：严禁 .、.. 或特殊字符段
-        const segments = normalizedPath.split("/").filter(Boolean);
-        for (const seg of segments) {
-          if (seg === "." || seg === ".." || !/^[a-zA-Z0-9_\-\.]+$/.test(seg)) {
-            return;
-          }
-        }
-
-        try {
-          const parsed = new URL(normalizedPath, window.location.href);
-          parsed.hash = "";
-          if (parsed.origin === currentOrigin) {
-            staticUrls.add(parsed.href);
-            nextStaticCount++;
-          }
-        } catch (_) {}
-      });
-
-      // 最新 HTML 必须包含至少 1 个有效 Next.js 静态资源，确保非损坏/空白 HTML
-      if (nextStaticCount === 0) {
-        throw new Error("最新HTML未检测到有效Next.js静态资源，取消刷新以防白屏");
-      }
-      htmlFetchedOk = true;
-
-      // 4.5 限制并发 (6) 拉取资源，全部使用 cache: "reload"，实时更新进度与状态
-      const urlList = Array.from(staticUrls);
-      totalAssetsCount = urlList.length;
-
-      window.__PI_ENH_FORCE_RELOAD_STATE__ = {
-        status: "loading",
-        error: null,
-        total: totalAssetsCount,
-        completed: 0,
-        failed: 0,
-        urls: urlList.slice()
-      };
-
-      let nextIdx = 0;
-      const concurrency = Math.min(6, Math.max(1, urlList.length));
-
-      async function worker() {
-        while (nextIdx < urlList.length) {
-          if (controller.signal.aborted) {
-            throw (controller.signal.reason || new Error("刷新操作已中断或超时"));
-          }
-          const idx = nextIdx++;
-          const assetUrl = urlList[idx];
-          const res = await fetch(assetUrl, {
-            method: "GET",
-            cache: "reload",
-            signal: controller.signal
-          });
-          touchProgress();
-          if (!res.ok) {
-            throw new Error(`静态资源拉取失败(${res.status}): ${assetUrl}`);
-          }
-          const ct = (res.headers.get("content-type") || "").toLowerCase();
-          const parsedAsset = new URL(assetUrl);
-          const isCss = parsedAsset.pathname.endsWith(".css");
-          const isJs = parsedAsset.pathname.endsWith(".js");
-          if (isCss && !ct.includes("text/css")) {
-            throw new Error(`CSS资源类型不匹配(${ct}): ${assetUrl}`);
-          }
-          if (isJs && !ct.includes("javascript") && !ct.includes("ecmascript")) {
-            throw new Error(`JS资源类型不匹配(${ct}): ${assetUrl}`);
-          }
-          // 完整消费 response 数据流以触发浏览器网络栈落盘更新
-          await res.text();
-          if (controller.signal.aborted) throw (controller.signal.reason || new Error("刷新已取消"));
-          completedAssetsCount++;
-          window.__PI_ENH_FORCE_RELOAD_STATE__.completed = completedAssetsCount;
-          touchProgress();
-          if (totalAssetsCount > 3) {
-            updateReloadProgressToast(`正在更新页面资源 (${completedAssetsCount}/${totalAssetsCount})…`);
-          }
-        }
-      }
-
-      if (urlList.length > 0) {
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
-      }
-
-      if (budgetTimer) clearTimeout(budgetTimer);
-
-      // 5. 完整成功后：构建目标 URL，保留已有业务 query/hash，新增 _reload 时间戳
-      let targetHref = window.location.href;
-      try {
-        const targetUrl = new URL(window.location.href);
-        targetUrl.searchParams.delete("_bust");
-        targetUrl.searchParams.set("_reload", Date.now().toString());
-        targetHref = targetUrl.href;
-      } catch (_) {}
-
-      if (typeof showToast === "function") {
-        showToast("资源下载完成，正在刷新…");
-      }
-      window.__PI_ENH_FORCE_RELOAD_STATE__ = {
-        status: "success",
-        error: null,
-        total: totalAssetsCount,
-        completed: completedAssetsCount,
-        failed: 0,
-        urls: urlList.slice()
-      };
-
-      // 6. 不移除 beforeunload，有界延迟后正常执行 replace 导航
-      setTimeout(() => {
-        try {
-          window.location.replace(targetHref);
-        } catch (_) {
-          window.location.href = targetHref;
-        }
-      }, 100);
-
-    } catch (err) {
-      controller.abort(); // 关键：取消同轮所有在途请求，防止继续下载与重试冲突
-      if (budgetTimer) clearTimeout(budgetTimer);
-
-      isForceReloading = false; // 释放锁，允许重试
-      window.__PI_ENH_FORCE_RELOAD_STATE__ = {
-        status: "failed",
-        error: err?.message || String(err),
-        total: totalAssetsCount,
-        completed: completedAssetsCount,
-        failed: Math.max(1, totalAssetsCount - completedAssetsCount),
-        urls: totalAssetsCount > 0 ? Array.from(staticUrls) : []
-      };
-      console.error("[Pi Enh] 强刷失败:", err);
-      if (typeof showToast === "function") {
-        showToast(`更新失败: ${err?.message || "资源下载异常"}，请重试`);
-      }
-    }
-  }
-
-  window.__PI_ENH_FORCE_HARD_RELOAD__ = forceHardReloadApp;
-
-  function resolveCurrentPiInstanceInfo() {
+  function getMaintenanceDeps() {
     return {
-      id: "current-origin",
-      type: "process",
-      displayName: "Agent Web Plus 当前实例",
-      bridgeCandidateUrls: [],
-      manualCommand: "agent-web",
+      showToast: typeof showToast === "function" ? showToast : undefined,
+      saveCurrentSessionScrollForReload: typeof saveCurrentSessionScrollForReload === "function" ? saveCurrentSessionScrollForReload : undefined,
+      scrollStorageKey: typeof SESSION_SCROLL_STORAGE_KEY !== "undefined" ? SESSION_SCROLL_STORAGE_KEY : undefined,
     };
   }
-
-  async function resolveTargetPiBridge(instanceInfo) {
-    const candidates = instanceInfo?.bridgeCandidateUrls || [];
-    for (const cand of candidates) {
-      try {
-        const response = await fetch(`${cand}/ping?_t=${Date.now()}`, {
-          cache: "no-store",
-          signal: AbortSignal.timeout(1500),
-        });
-        const identity = await response.json().catch(() => null);
-        if (response.ok && identity?.ok === true) {
-          if (instanceInfo.isSynology) {
-            if (identity.service === "syno-enhancement-sync" || identity.isSynology === true) {
-              return cand;
-            }
-          } else {
-            if (identity.service === "pi-local-bridge" || identity.service === "syno-enhancement-sync") {
-              return cand;
-            }
-          }
-        }
-      } catch (e) {}
+  async function forceHardReloadApp() {
+    const bridge = typeof window !== "undefined" ? window.__PI_ENH_NATIVE_MAINTENANCE__ : null;
+    if (bridge && typeof bridge.forceHardReloadApp === "function") {
+      return bridge.forceHardReloadApp(getMaintenanceDeps());
     }
-    throw new Error(`未连接到 ${instanceInfo?.displayName || "目标实例"} 对应的管理桥接服务 (${candidates[0] || "30149"})`);
-  }
-
-  function triggerManualRestartPiWebModal() {
-    const instanceInfo = resolveCurrentPiInstanceInfo();
-    const existing = document.querySelector(".pi-enh-restart-backdrop");
-    if (existing) existing.remove();
-
-    const backdrop = document.createElement("div");
-    backdrop.className = "pi-enh-restart-backdrop";
-
-    const modal = document.createElement("div");
-    modal.className = "pi-enh-restart-modal";
-    modal.innerHTML = `
-      <div class="pi-enh-restart-modal-header">
-        <div class="pi-enh-restart-modal-icon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-            <line x1="12" y1="9" x2="12" y2="13"/>
-            <line x1="12" y1="17" x2="12.01" y2="17"/>
-          </svg>
-        </div>
-        <h3 class="pi-enh-restart-modal-title">确认重启 ${instanceInfo.displayName}？</h3>
-      </div>
-      <div class="pi-enh-restart-modal-body">
-        您即将手动重启 <strong>${instanceInfo.displayName}</strong>${instanceInfo.containerName ? ` (容器: <code>${instanceInfo.containerName}</code>)` : ""}。
-        <div class="pi-enh-restart-modal-tips">
-          • 重启由您手动发起，当前进行中的会话连接将短暂中断约 3~8 秒；<br>
-          • ${instanceInfo.type === "container" ? `宿主机管理服务将安全重启容器 <code>${instanceInfo.containerName}</code> 并拉起服务；` : "后台服务重新拉起后，页面将自动进行健康探活并无缝重新加载；"}<br>
-          • 服务恢复就绪后，页面将自动无缝刷新，无需手动干预。
-        </div>
-      </div>
-      <div class="pi-enh-restart-modal-actions">
-        <button type="button" class="pi-enh-restart-btn-cancel">取消</button>
-        <button type="button" class="pi-enh-restart-btn-confirm">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 12a9 9 0 0 1 15-6.7L21 8"/>
-            <path d="M21 3v5h-5"/>
-            <path d="M21 12a9 9 0 0 1-15 6.7L3 16"/>
-            <path d="M3 21v-5h5"/>
-          </svg>
-          <span>立即重启</span>
-        </button>
-      </div>
-    `;
-
-    backdrop.appendChild(modal);
-    document.body.appendChild(backdrop);
-
-    const btnCancel = modal.querySelector(".pi-enh-restart-btn-cancel");
-    const btnConfirm = modal.querySelector(".pi-enh-restart-btn-confirm");
-
-    btnCancel.addEventListener("click", () => backdrop.remove());
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) backdrop.remove();
-    });
-
-    btnConfirm.addEventListener("click", () => {
-      executePiWebRestartWithProbe(backdrop, modal);
-    });
-  }
-
-  async function executePiWebRestartWithProbe(backdrop, modal) {
-    const instanceInfo = resolveCurrentPiInstanceInfo();
-    modal.className = "pi-enh-restart-modal pi-enh-probe-card";
-    modal.innerHTML = `
-      <div class="pi-enh-probe-spinner"></div>
-      <h3 class="pi-enh-probe-title">${instanceInfo.displayName} 重启中…</h3>
-      <p class="pi-enh-probe-desc">${instanceInfo.type === "container"
-        ? `正在通过群晖宿主机管理服务重启容器 ${instanceInfo.containerName}。确认容器服务恢复后才会更新状态。`
-        : `正在通过此电脑的本地桥接服务重启 Windows Pi Web。确认本机服务恢复后才会更新状态。`}</p>
-      <div class="pi-enh-probe-status">📡 正在向管理桥接服务发送重启信号…</div>
-      <div class="pi-enh-probe-actions" style="margin-top: 10px; display: flex; gap: 8px;">
-        <button type="button" class="pi-enh-restart-btn-cancel pi-enh-probe-close-btn" style="font-size: 11px; padding: 5px 12px;">关闭遮罩</button>
-        <button type="button" class="pi-enh-restart-btn-cancel pi-enh-probe-reload-btn" style="font-size: 11px; padding: 5px 12px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.3);">立即手动刷新</button>
-      </div>
-    `;
-
-    const statusEl = modal.querySelector(".pi-enh-probe-status");
-    const titleEl = modal.querySelector(".pi-enh-probe-title");
-    let probeInterval = null;
-    let probeStopped = false;
-    modal.querySelector(".pi-enh-probe-close-btn")?.addEventListener("click", () => {
-      probeStopped = true;
-      if (probeInterval) clearInterval(probeInterval);
-      backdrop.remove();
-    });
-    modal.querySelector(".pi-enh-probe-reload-btn")?.addEventListener("click", () => {
-      probeStopped = true;
-      if (probeInterval) clearInterval(probeInterval);
+    if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
       window.location.reload();
-    });
-
-    function copyTextToClipboard(text) {
-      if (!text) return;
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).catch(() => {
-          fallbackExecCopy(text);
-        });
-      } else {
-        fallbackExecCopy(text);
-      }
-      function fallbackExecCopy(str) {
-        try {
-          const ta = document.createElement("textarea");
-          ta.value = str;
-          ta.style.position = "fixed";
-          ta.style.left = "-9999px";
-          ta.style.top = "-9999px";
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          document.execCommand("copy");
-          document.body.removeChild(ta);
-        } catch (_) {}
-      }
     }
-
-    function addManualRestartFallback() {
-      if (modal.querySelector(".pi-enh-probe-fallback")) return;
-      const fallbackBox = document.createElement("div");
-      fallbackBox.className = "pi-enh-probe-fallback";
-      fallbackBox.innerHTML = `
-        <div class="pi-enh-probe-fallback-title">提示：如需在终端手动执行匹配脚本</div>
-        <div style="font-family: monospace; font-size: 11px; background: rgba(0,0,0,0.35); padding: 6px 8px; border-radius: 4px; overflow-x: auto; white-space: nowrap; margin-bottom: 6px;">
-          ${instanceInfo.manualCommand}
-        </div>
-        <button type="button" class="pi-enh-btn-sm pi-enh-probe-copy-btn">
-          📋 复制重启命令
-        </button>
-      `;
-      fallbackBox.querySelector("button")?.addEventListener("click", (event) => {
-        const button = event.currentTarget;
-        try {
-          copyTextToClipboard(instanceInfo.manualCommand);
-        } catch (e) {}
-        button.textContent = "已复制 √";
-        setTimeout(() => { if (button.isConnected) button.textContent = "📋 复制重启命令"; }, 2000);
-      });
-      modal.insertBefore(fallbackBox, modal.querySelector(".pi-enh-probe-actions"));
-    }
-
-    let bridgeUrl = null;
-    let initialPiWebRunning = false;
-    let bridgeSuccess = false;
-
-    if (instanceInfo.isSynology) {
-      try {
-        bridgeUrl = await resolveTargetPiBridge(instanceInfo);
-        if (probeStopped) return;
-        const beforeResponse = await fetch(`${bridgeUrl}${instanceInfo.statusApi}`, {
-          cache: "no-store",
-          signal: AbortSignal.timeout(2000),
-        });
-        const beforeStatus = await beforeResponse.json().catch(() => null);
-        initialPiWebRunning = beforeStatus?.running === true;
-
-        const res = await fetch(`${bridgeUrl}${instanceInfo.restartApi}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target: instanceInfo.targetParam }),
-          signal: AbortSignal.timeout(3500),
-        });
-        const result = await res.json().catch(() => null);
-        if (!res.ok || result?.ok !== true) {
-          throw new Error(result?.error || result?.message || `重启请求失败 (HTTP ${res.status})`);
-        }
-        bridgeSuccess = true;
-        if (statusEl) statusEl.textContent = `⚡ 宿主机重启指令已送达，正在等待容器 ${instanceInfo.containerName} 重启…`;
-      } catch (err) {
-        console.warn("[Pi Enh] Synology Pi Web restart bridge failed:", err);
-        if (titleEl) titleEl.textContent = "重启未执行";
-        if (statusEl) {
-          statusEl.style.color = "var(--pi-enh-probe-error-color, #b91c1c)";
-          statusEl.style.background = "rgba(239, 68, 68, 0.1)";
-          statusEl.style.borderColor = "rgba(239, 68, 68, 0.3)";
-          statusEl.textContent = `⚠️ 未连接到宿主机管理服务；本次没有执行重启。${err?.message ? ` (${err.message})` : ""}`;
-        }
-      }
-    } else {
-      try {
-        bridgeUrl = await resolveWindowsPiBridgeUrl();
-        if (probeStopped) return;
-        const beforeResponse = await fetch(`${bridgeUrl}/pi-web-status`, {
-          cache: "no-store",
-          signal: AbortSignal.timeout(1500),
-        });
-        const beforeStatus = await beforeResponse.json();
-        if (!beforeResponse.ok || beforeStatus?.service !== "pi-local-bridge" || typeof beforeStatus.running !== "boolean") {
-          throw new Error("Windows 桥接服务未返回有效的 Pi Web 状态");
-        }
-        initialPiWebRunning = beforeStatus.running;
-
-        const res = await fetch(`${bridgeUrl}/restart-pi-web`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: AbortSignal.timeout(3000),
-        });
-        const result = await res.json().catch(() => null);
-        if (!res.ok || result?.ok !== true) {
-          throw new Error(result?.error || `重启请求失败 (HTTP ${res.status})`);
-        }
-        bridgeSuccess = true;
-        if (statusEl) statusEl.textContent = "⚡ Windows 重启指令已送达，正在检查本机 30141…";
-      } catch (err) {
-        console.warn("[Pi Enh] Windows Pi Web restart bridge failed:", err);
-        if (titleEl) titleEl.textContent = "重启未执行";
-        if (statusEl) {
-          statusEl.style.color = "var(--pi-enh-probe-error-color, #b91c1c)";
-          statusEl.textContent = `❌ 未连接到 Windows 本地桥接；本次没有执行重启。${err?.message ? ` (${err.message})` : ""}`;
-        }
-      }
-    }
-
-    if (!bridgeSuccess) {
-      addManualRestartFallback();
-      return;
-    }
-
-    let attempts = 0;
-    const maxAttempts = 60;
-    let sawServerDown = !initialPiWebRunning;
-    let probeInFlight = false;
-    probeInterval = setInterval(async () => {
-      if (probeStopped || probeInFlight) return;
-      probeInFlight = true;
-      attempts++;
-
-      try {
-        if (instanceInfo.isSynology) {
-          // 双重探活：优先向宿主机桥接查容器真实状态，同时直探当前页面 /login
-          let containerRunning = false;
-          let webResponding = false;
-          try {
-            const checkRes = await fetch(`${bridgeUrl}${instanceInfo.statusApi}&_t=${Date.now()}`, {
-              cache: "no-store",
-              signal: AbortSignal.timeout(1200),
-            });
-            const checkData = await checkRes.json().catch(() => null);
-            if (checkRes.ok && checkData?.running === true) {
-              containerRunning = true;
-            }
-          } catch (_) {}
-
-          try {
-            const webRes = await fetch(`${instanceInfo.probePath}?_t=${Date.now()}`, {
-              cache: "no-store",
-              signal: AbortSignal.timeout(1200),
-            });
-            if (webRes.status === 200 || webRes.status === 302 || webRes.status === 307 || webRes.status === 308) {
-              webResponding = true;
-            }
-          } catch (_) {}
-
-          if (!containerRunning && !webResponding) {
-            sawServerDown = true;
-            if (statusEl) statusEl.textContent = `📡 容器 ${instanceInfo.containerName} 已停止，等待重新拉起 (${attempts}/${maxAttempts})…`;
-          } else if (webResponding && (sawServerDown || attempts >= 3)) {
-            probeStopped = true;
-            clearInterval(probeInterval);
-            if (titleEl) titleEl.textContent = `${instanceInfo.displayName} 已恢复`;
-            if (statusEl) {
-              statusEl.style.color = "var(--pi-enh-probe-success-color, #15803d)";
-              statusEl.style.borderColor = "rgba(74, 222, 128, 0.3)";
-              statusEl.style.background = "rgba(74, 222, 128, 0.1)";
-              statusEl.textContent = `🎉 ${instanceInfo.displayName} 已恢复！正在重新加载…`;
-            }
-            const spinner = modal.querySelector(".pi-enh-probe-spinner");
-            if (spinner) spinner.style.borderTopColor = "var(--pi-enh-probe-success-color, #15803d)";
-            setTimeout(() => {
-              window.location.reload();
-            }, 800);
-            return;
-          } else if (statusEl) {
-            statusEl.textContent = `⏳ 重启指令已送达，正在探活 ${instanceInfo.displayName} (${attempts}/${maxAttempts})…`;
-          }
-        } else {
-          // Windows 探测分支
-          const checkRes = await fetch(`${bridgeUrl}/pi-web-status?_t=${Date.now()}`, {
-            cache: "no-store",
-            signal: AbortSignal.timeout(1000),
-          });
-          const checkStatus = await checkRes.json();
-          if (!checkRes.ok || checkStatus?.service !== "pi-local-bridge" || typeof checkStatus.running !== "boolean") {
-            throw new Error("Windows 本机服务状态响应无效");
-          }
-
-          if (!checkStatus.running) {
-            sawServerDown = true;
-            if (statusEl) statusEl.textContent = `📡 Windows Pi Web 已停止，等待重新启动 (${attempts}/${maxAttempts})…`;
-          } else if (sawServerDown) {
-            probeStopped = true;
-            clearInterval(probeInterval);
-            if (titleEl) titleEl.textContent = "Windows Pi Web 已恢复";
-            if (statusEl) {
-              statusEl.style.color = "var(--pi-enh-probe-success-color, #15803d)";
-              statusEl.style.borderColor = "rgba(74, 222, 128, 0.3)";
-              statusEl.style.background = "rgba(74, 222, 128, 0.1)";
-              statusEl.textContent = "🎉 Windows Pi Web 已恢复！正在打开本机服务…";
-            }
-            const spinner = modal.querySelector(".pi-enh-probe-spinner");
-            if (spinner) spinner.style.borderTopColor = "var(--pi-enh-probe-success-color, #15803d)";
-            const currentHost = String(window.location.hostname || "").toLowerCase();
-            const alreadyOnWindowsPiWeb = ["127.0.0.1", "localhost", "10.0.0.89"].includes(currentHost);
-            setTimeout(() => {
-              if (alreadyOnWindowsPiWeb) window.location.reload();
-              else window.location.assign("http://127.0.0.1:30141/");
-            }, 800);
-            return;
-          } else if (attempts >= 20) {
-            probeStopped = true;
-            clearInterval(probeInterval);
-            if (titleEl) titleEl.textContent = "重启未能确认";
-            if (statusEl) {
-              statusEl.style.color = "var(--pi-enh-probe-error-color, #b91c1c)";
-              statusEl.textContent = "❌ 已收到重启请求，但 Windows 30141 服务始终未中断；未能确认重启，请检查 Windows 端日志。";
-            }
-            addManualRestartFallback();
-            return;
-          } else if (statusEl) {
-            statusEl.textContent = `⏳ 重启指令已送达，等待 Windows 30141 停止 (${attempts}/20)…`;
-          }
-        }
-      } catch (err) {
-        if (statusEl) statusEl.textContent = `📡 正在探测 ${instanceInfo.displayName} 运行状态 (${attempts}/${maxAttempts})…`;
-      } finally {
-        probeInFlight = false;
-      }
-
-      if (attempts >= maxAttempts) {
-        probeStopped = true;
-        clearInterval(probeInterval);
-        if (titleEl) titleEl.textContent = "等待服务恢复超时";
-        if (statusEl) {
-          statusEl.style.color = "var(--pi-enh-probe-error-color, #b91c1c)";
-          statusEl.textContent = `⚠️ 等待 ${instanceInfo.displayName} 恢复超时；请检查重启脚本与日志。`;
-        }
-        addManualRestartFallback();
-      }
-    }, 500);
+    return false;
   }
-
+  window.__PI_ENH_FORCE_HARD_RELOAD__ = forceHardReloadApp;
+  function resolveCurrentPiInstanceInfo() {
+    const bridge = typeof window !== "undefined" ? window.__PI_ENH_NATIVE_MAINTENANCE__ : null;
+    if (bridge && typeof bridge.resolveCurrentPiInstanceInfo === "function") {
+      return bridge.resolveCurrentPiInstanceInfo();
+    }
+    return { id: "current-origin", type: "process", displayName: "Agent Web Plus 当前实例", bridgeCandidateUrls: [], manualCommand: "agent-web" };
+  }
+  function triggerManualRestartPiWebModal() {
+    const bridge = typeof window !== "undefined" ? window.__PI_ENH_NATIVE_MAINTENANCE__ : null;
+    if (bridge && typeof bridge.triggerManualRestartPiWebModal === "function") {
+      return bridge.triggerManualRestartPiWebModal(getMaintenanceDeps());
+    }
+  }
   window.__PI_ENH_MANUAL_RESTART_PI_WEB__ = triggerManualRestartPiWebModal;
-
 
 // ==========================================
 // 全局用量与成本大盘 (Usage & Cost Dashboard)
@@ -21193,72 +18432,58 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
 
   const enhancementPanelFilter = { query: "", category: "all" };
 
-  function escapeQuickActionHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
   function quickActionsSyncLabel() {
-    if (quickActionsSyncStatus === "syncing") return "正在同步";
-    if (quickActionsSyncStatus === "dirty") return "本地有修改，尚未同步";
-    if (quickActionsSyncStatus === "error") return "同步失败，AI 继续使用上一版";
-    if (quickActionsSyncStatus === "loading") return "正在同步";
-    return "已同步到 AI";
+    const bridge = getPanelHelpersBridge();
+    if (bridge && typeof bridge.quickActionsSyncLabel === "function") {
+      return bridge.quickActionsSyncLabel(quickActionsSyncStatus);
+    }
+    return quickActionsSyncStatus === "dirty" ? "本地有修改，尚未同步" : quickActionsSyncStatus === "error" ? "同步失败，AI 继续使用上一版" : (quickActionsSyncStatus === "syncing" || quickActionsSyncStatus === "loading") ? "正在同步" : "已同步到 AI";
   }
-
-  function renderQuickActionsEditorBody(disabled) {
-    const actions = quickActionsDraftConfig.actions;
-    const rows = actions.map((action, index) => `
-      <article class="pi-enh-quick-config-row" data-quick-action-row="${index}">
-        <div class="pi-enh-quick-config-row-head">
-          <strong>${escapeQuickActionHtml(action.label)}</strong>
-          <span class="pi-enh-quick-config-priority">优先级 ${action.priority}</span>
-          <label class="pi-enh-quick-config-enabled"><input type="checkbox" data-quick-action-field="enabled" data-quick-action-index="${index}" ${action.enabled ? "checked" : ""} ${disabled ? "disabled" : ""}>启用</label>
-        </div>
-        <div class="pi-enh-quick-config-grid">
-          <label><span>按钮名称</span><input type="text" maxlength="24" data-quick-action-field="label" data-quick-action-index="${index}" value="${escapeQuickActionHtml(action.label)}" ${disabled ? "disabled" : ""}></label>
-          <label><span>发送内容</span><input type="text" maxlength="200" data-quick-action-field="message" data-quick-action-index="${index}" value="${escapeQuickActionHtml(action.message)}" ${disabled ? "disabled" : ""}></label>
-          <label class="pi-enh-quick-config-condition"><span>AI 匹配条件</span><textarea maxlength="500" rows="2" data-quick-action-field="condition" data-quick-action-index="${index}" ${disabled ? "disabled" : ""}>${escapeQuickActionHtml(action.condition)}</textarea></label>
-          <label><span>点击行为</span><select data-quick-action-field="mode" data-quick-action-index="${index}" ${disabled ? "disabled" : ""}><option value="send" ${action.mode === "send" ? "selected" : ""}>直接发送</option><option value="fill" ${action.mode === "fill" ? "selected" : ""}>仅填入输入框</option></select></label>
-          <label><span>优先级</span><input type="number" data-quick-action-field="priority" data-quick-action-index="${index}" value="${action.priority}" ${disabled ? "disabled" : ""}></label>
-        </div>
-        <div class="pi-enh-quick-config-actions">
-          <button type="button" class="pi-enh-btn-sm" data-quick-action-command="up" data-quick-action-index="${index}" ${disabled || index === 0 ? "disabled" : ""}>上移</button>
-          <button type="button" class="pi-enh-btn-sm" data-quick-action-command="down" data-quick-action-index="${index}" ${disabled || index === actions.length - 1 ? "disabled" : ""}>下移</button>
-          <button type="button" class="pi-enh-btn-sm" data-quick-action-command="duplicate" data-quick-action-index="${index}" ${disabled || actions.length >= QUICK_ACTIONS_MAX_ITEMS ? "disabled" : ""}>复制</button>
-          <button type="button" class="pi-enh-btn-sm" data-quick-action-command="delete" data-quick-action-index="${index}" ${disabled ? "disabled" : ""}>删除</button>
-        </div>
-      </article>`).join("");
-    return `
-      <summary>管理快捷回复 · <span data-quick-actions-sync-state>${quickActionsSyncLabel()}</span></summary>
-      <div class="pi-enh-quick-config-body">
-        <div class="pi-enh-quick-config-toolbar">
-          <span>全局共享 · ${actions.length}/${QUICK_ACTIONS_MAX_ITEMS} 项</span>
-          <div>
-            <button type="button" class="pi-enh-btn-sm" data-quick-action-command="add" ${disabled || actions.length >= QUICK_ACTIONS_MAX_ITEMS ? "disabled" : ""}>新增</button>
-            <button type="button" class="pi-enh-btn-sm" data-quick-action-command="reset" ${disabled ? "disabled" : ""}>恢复默认</button>
-            <button type="button" class="pi-enh-btn-sm pi-enh-btn-primary" data-quick-action-command="save" ${disabled ? "disabled" : ""}>保存并同步</button>
-          </div>
-        </div>
-        ${rows || '<div class="pi-enh-quick-config-empty">暂无快捷回复。可新增动作；无匹配时仍保留 ⚡。</div>'}
-      </div>`;
+  async function fetchSubagentJson(url, options = {}) {
+    const bridge = getPanelHelpersBridge();
+    if (bridge && typeof bridge.fetchSubagentJson === "function") {
+      return bridge.fetchSubagentJson(url, options);
+    }
+    const { timeoutMs = 20000, ...rest } = options || {};
+    const signal = rest.signal || (Number(timeoutMs) > 0 && typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(Number(timeoutMs)) : undefined);
+    const res = await fetch(url, { ...rest, cache: "no-store", ...(signal ? { signal } : {}) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.error) throw new Error(typeof data?.error === "string" ? data.error : `HTTP ${res.status}`);
+    return data && typeof data === "object" ? data : {};
   }
-
+  function escapeQuickActionHtml(value) {
+    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function getQuickActionsEditorDeps() {
+    return {
+      actions: quickActionsDraftConfig.actions,
+      syncStatus: quickActionsSyncStatus,
+      maxItems: QUICK_ACTIONS_MAX_ITEMS,
+      isModuleEnabled,
+      isPluginEnabled,
+    };
+  }
+  function getPanelHelpersBridge() {
+    return typeof window !== "undefined" ? window.__PI_ENH_PANEL_HELPERS__ : null;
+  }
   function renderQuickActionsEditor(disabled) {
-    return `<details class="pi-enh-quick-config-editor" data-quick-actions-editor ${disabled ? "data-disabled=true" : ""}>${renderQuickActionsEditorBody(disabled)}</details>`;
+    const bridge = getPanelHelpersBridge();
+    if (bridge && typeof bridge.renderQuickActionsEditor === "function") {
+      return bridge.renderQuickActionsEditor(disabled, getQuickActionsEditorDeps());
+    }
+    return `<details class="pi-enh-quick-config-editor" data-quick-actions-editor ${disabled ? "data-disabled=true" : ""}><summary>管理快捷回复 · 正在加载…</summary></details>`;
   }
-
   function refreshQuickActionsEditorDom(root = document) {
-    const editor = root?.querySelector?.("[data-quick-actions-editor]");
-    if (!editor) return;
-    const wasOpen = Boolean(editor.open || editor.hasAttribute?.("open"));
-    const moduleDisabled = !isModuleEnabled("composer-workflow") || !isPluginEnabled("quick-action-buttons");
-    editor.innerHTML = renderQuickActionsEditorBody(moduleDisabled);
-    if (wasOpen) editor.setAttribute?.("open", "");
+    const bridge = getPanelHelpersBridge();
+    if (bridge && typeof bridge.refreshQuickActionsEditorDom === "function") {
+      bridge.refreshQuickActionsEditorDom(root, getQuickActionsEditorDeps());
+      return;
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pi-enh-panel-helpers-ready", () => {
+        getPanelHelpersBridge()?.refreshQuickActionsEditorDom?.(root, getQuickActionsEditorDeps());
+      }, { once: true });
+    }
   }
 
   function updateQuickActionDraft(index, field, value) {
@@ -21507,638 +18732,38 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
     window.__PI_ENH_SUBAGENT_DISPATCH_RESUME_TOKEN_KEY__ = SUBAGENT_DISPATCH_RESUME_TOKEN_KEY;
   }
 
-  const SUBAGENT_MODEL_UNAVAILABLE_VALUE = "__subagent_model_unavailable__";
-  const SUBAGENT_THINKING_LEVELS = [
-    { value: "", label: "遵循默认 (inherit)" },
-    { value: "off", label: "关闭 (off)" },
-    { value: "minimal", label: "极简 (minimal)" },
-    { value: "low", label: "低深度 (low)" },
-    { value: "medium", label: "中深度 (medium)" },
-    { value: "high", label: "高深度 (high)" },
-    { value: "xhigh", label: "超高深度 (xhigh)" },
-    { value: "max", label: "最大深度 (max)" },
-  ];
-
-  function normalizeSubagentModel(value) {
-    return typeof value === "string" && value.trim() ? value.trim() : null;
+  function getSubagentControlDeps() {
+    return {
+      getActiveSubagentCwd: () => {
+        try {
+          if (typeof getEffectiveComposerCwdSyncOrEmpty === "function") {
+            const c = String(getEffectiveComposerCwdSyncOrEmpty() || "").trim();
+            if (/^(?:[A-Za-z]:[\\/]|[\\/])/.test(c) && !c.includes("...")) return c;
+          }
+          const cwd = String(window.__PI_CURRENT_SESSION_DATA__?.info?.cwd || "").trim();
+          if (/^(?:[A-Za-z]:[\\/]|[\\/])/.test(cwd) && !cwd.includes("...")) return cwd;
+        } catch {}
+        return "";
+      },
+      getCurrentSessionId: () => (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : ""),
+      isModuleEnabled,
+      isPluginEnabled,
+      showToast: typeof showToast === "function" ? showToast : undefined,
+    };
   }
-
-  function normalizeSubagentThinking(value) {
-    return typeof value === "string" && value.trim() ? value.trim() : null;
-  }
-
-  function normalizeSubagentCwd(value) {
-    const cwd = typeof value === "string" ? value.trim() : "";
-    if (!cwd || cwd.includes("...")) return "";
-    return /^(?:[A-Za-z]:[\\/]|[\\/])/.test(cwd) ? cwd : "";
-  }
-
-  function getActiveSubagentCwd() {
-    let sessionId = "";
-    try {
-      sessionId = typeof getCurrentSessionId === "function"
-        ? (getCurrentSessionId() || "")
-        : new URLSearchParams(window.location.search).get("session") || "";
-      const sessionCwd = normalizeSubagentCwd(window.__PI_CURRENT_SESSION_DATA__?.info?.cwd);
-      if (sessionCwd) return sessionCwd;
-      if (sessionId && typeof knownSessionsMap !== "undefined" && knownSessionsMap?.get) {
-        const knownSession = knownSessionsMap.get(sessionId);
-        const knownCwd = normalizeSubagentCwd(knownSession?.cwd || knownSession?.projectRoot);
-        if (knownCwd) return knownCwd;
-      }
-    } catch (e) {}
-
-    try {
-      if (typeof getEffectiveComposerCwdSyncOrEmpty === "function") {
-        const composerCwd = normalizeSubagentCwd(getEffectiveComposerCwdSyncOrEmpty());
-        if (composerCwd) return composerCwd;
-      }
-    } catch (e) {}
-
-    try {
-      const workspaceEl = document.querySelector("[data-current-cwd]") || document.querySelector(".workspace-picker-button");
-      const candidates = [
-        workspaceEl?.getAttribute("data-current-cwd"),
-        workspaceEl?.getAttribute("title"),
-        workspaceEl?.textContent,
-      ];
-      for (const candidate of candidates) {
-        const cwd = normalizeSubagentCwd(candidate);
-        if (cwd) return cwd;
-      }
-    } catch (e) {}
-    return "";
-  }
-
-  const SUBAGENT_SETTINGS_TIMEOUT_MS = 20000;
-  const SUBAGENT_PROFILES_TIMEOUT_MS = 20000;
-  const SUBAGENT_MODELS_TIMEOUT_MS = 30000;
-
-  async function fetchSubagentJson(url, options = {}) {
-    const { timeoutMs = 20000, ...requestOptions } = options || {};
-    let timeoutController = null;
-    let timeoutId = null;
-    const parentSignal = requestOptions.signal;
-    let signal = parentSignal;
-    let abortHandler = null;
-
-    if (typeof AbortController === "function") {
-      timeoutController = new AbortController();
-      if (parentSignal) {
-        if (parentSignal.aborted) {
-          try { timeoutController.abort(parentSignal.reason); } catch (_) {}
-        } else {
-          abortHandler = () => {
-            try { timeoutController.abort(parentSignal.reason); } catch (_) {}
-          };
-          parentSignal.addEventListener("abort", abortHandler);
-        }
-      }
-      signal = timeoutController.signal;
-      if (Number(timeoutMs) > 0) {
-        timeoutId = setTimeout(() => {
-          try { timeoutController.abort(new Error(`Timeout after ${timeoutMs}ms`)); } catch (_) {}
-        }, Number(timeoutMs));
-      }
-    }
-    try {
-      const response = await fetch(url, {
-        ...requestOptions,
-        cache: "no-store",
-        ...(signal ? { signal } : {}),
-      });
-      let data = {};
-      try { data = await response.json(); } catch (e) {}
-      if (!response.ok || data?.error) {
-        throw new Error(typeof data?.error === "string" ? data.error : `HTTP ${response.status}`);
-      }
-      return data && typeof data === "object" ? data : {};
-    } finally {
-      if (timeoutId !== null) clearTimeout(timeoutId);
-      if (parentSignal && abortHandler) {
-        try { parentSignal.removeEventListener("abort", abortHandler); } catch (_) {}
-      }
-    }
-  }
-
   function syncSubagentModelControlDisabled(control) {
-    if (!control) return;
-    const state = control.__piEnhSubagentModelState;
-    const featureId = control.getAttribute("data-subagent-model-feature") || "";
-    const row = control.closest("[data-module-row]");
-    const moduleId = row?.getAttribute("data-module-row") || "";
-    const moduleDisabled = moduleId ? !isModuleEnabled(moduleId) : false;
-    const featureDisabled = featureId ? !isPluginEnabled(featureId) : false;
-    const commonDisabled = moduleDisabled || featureDisabled;
-
-    // 禁用/特性禁用不能让重新读取按钮永久不可用！
-    const reload = control.querySelector("[data-subagent-model-reload]");
-    if (reload) {
-      reload.disabled = Boolean(state?.loading) || Boolean(state?.savingProfiles && state.savingProfiles.size > 0);
-    }
-
-    // 只在 models 慢时 thinking 不必全禁用，select 按各自依赖 loaded/settingsLoaded/saving 状态
-    for (const select of control.querySelectorAll("select[data-subagent-profile-model]")) {
-      const prof = (select.getAttribute("data-subagent-profile-model") || "").toLowerCase();
-      const isSavingThis = state?.savingProfiles?.has(prof);
-      const canEditModel = Boolean(state?.settingsLoaded && state?.modelsLoaded && !state?.modelsError);
-      select.disabled = commonDisabled || isSavingThis || !canEditModel;
-    }
-
-    for (const select of control.querySelectorAll("select[data-subagent-profile-thinking]")) {
-      const prof = (select.getAttribute("data-subagent-profile-thinking") || "").toLowerCase();
-      const isSavingThis = state?.savingProfiles?.has(prof);
-      const canEditThinking = Boolean(state?.settingsLoaded);
-      select.disabled = commonDisabled || isSavingThis || !canEditThinking;
-    }
+    getPanelHelpersBridge()?.syncSubagentModelControlDisabled?.(control, getSubagentControlDeps());
   }
-
-  function renderSubagentModelControl(control, state) {
-    if (!control || !state) return;
-    const cwdNode = control.querySelector("[data-subagent-model-cwd]");
-    const statusNode = control.querySelector("[data-subagent-model-status]");
-    const matrixBody = control.querySelector("[data-subagent-matrix-body]");
-    if (cwdNode) {
-      cwdNode.textContent = state.cwd ? `当前 cwd：${state.cwd}` : "当前 cwd：未检测到有效工作目录";
-      cwdNode.title = state.cwd || "";
-    }
-
-    if (!matrixBody) return;
-
-    const profiles = Array.isArray(state.profiles) ? state.profiles : [];
-    const hasProfiles = profiles.length > 0;
-
-    // 初次读取且尚无任何 profile 时展示 loading
-    if (state.loading && !hasProfiles && !state.profilesLoaded) {
-      matrixBody.innerHTML = `<div class="pi-enh-subagent-message">正在读取子 Agent 列表、模型配置与服务端状态…</div>`;
-      if (statusNode) statusNode.textContent = "正在读取子 Agent 列表与可用模型…";
-      syncSubagentModelControlDisabled(control);
-      return;
-    }
-
-    // 独立区分错误：profile 失败且没有已有 profile
-    if (state.profilesError && !hasProfiles) {
-      matrixBody.innerHTML = `<div class="pi-enh-subagent-message" data-error>无法读取子 Agent profile 列表；请检查连接后点击“重新读取”。</div>`;
-      if (statusNode) statusNode.textContent = "子 Agent profile 列表读取失败。";
-      syncSubagentModelControlDisabled(control);
-      return;
-    }
-
-    // 独立区分错误：settings 失败且没有已有 profile
-    if ((!state.settingsLoaded || state.settingsError) && !hasProfiles) {
-      matrixBody.innerHTML = `<div class="pi-enh-subagent-message" data-error>无法读取服务端子任务设置；请检查连接后点击“重新读取”。</div>`;
-      if (statusNode) statusNode.textContent = "服务端设置读取失败。";
-      syncSubagentModelControlDisabled(control);
-      return;
-    }
-
-    // 不错误显示空 profile：当且仅当 profilesLoaded 且 profiles 数组为空且无 profilesError 时，才显示未检测到
-    if (!state.loading && state.profilesLoaded && profiles.length === 0 && !state.profilesError) {
-      matrixBody.innerHTML = `<div class="pi-enh-subagent-message">${state.cwd ? "当前 cwd 下未检测到任何子 Agent profile。" : "当前没有有效 cwd，无法加载子 Agent 列表。"}</div>`;
-      if (statusNode) statusNode.textContent = state.cwd ? "未找到可配置的子 Agent。" : "请在有效工作区会话下配置子 Agent。";
-      syncSubagentModelControlDisabled(control);
-      return;
-    }
-
-    // 如果 matrixBody 内当前只包含提示信息（.pi-enh-subagent-message），清空它准备渲染列表
-    if (matrixBody.querySelector(".pi-enh-subagent-message")) {
-      while (matrixBody.firstChild) matrixBody.removeChild(matrixBody.firstChild);
-    }
-
-    // profiles 更新成功后删除不在最新列表中的旧行（saving 中的除外）
-    if (state.profilesLoaded) {
-      const activeProfKeys = new Set(profiles.map((p) => String(p?.name || "").trim().toLowerCase()).filter(Boolean));
-      for (const existingRow of matrixBody.querySelectorAll("[data-subagent-row]")) {
-        const profKey = (existingRow.getAttribute("data-subagent-row") || "").trim().toLowerCase();
-        if (profKey && !activeProfKeys.has(profKey) && !state.savingProfiles?.has(profKey)) {
-          existingRow.remove();
-        }
-      }
-    }
-
-    const models = Array.isArray(state.models) ? state.models : [];
-    const modelOptions = models.map((m) => {
-      const provider = typeof m?.provider === "string" ? m.provider.trim() : "";
-      const id = typeof m?.id === "string" ? m.id.trim() : "";
-      if (!provider || !id) return null;
-      const value = `${provider}/${id}`;
-      const name = typeof m.name === "string" && m.name.trim() ? m.name.trim() : id;
-      return { value, label: `${name} (${value})` };
-    }).filter(Boolean);
-
-    const overrides = state.overrides && typeof state.overrides === "object" ? state.overrides : {};
-
-    for (const profile of profiles) {
-      const profName = String(profile?.name || "").trim();
-      if (!profName) continue;
-      const profKey = profName.toLowerCase();
-      const profOverride = overrides[profKey] || {};
-      const configuredModel = normalizeSubagentModel(profOverride.model);
-      const configuredThinking = normalizeSubagentThinking(profOverride.thinking) || "";
-      const isSaving = state.savingProfiles?.has(profKey);
-
-      // 就地更新以保护正在操作或保存的元素，不重绘破坏正在保存选择
-      let row = matrixBody.querySelector(`[data-subagent-row="${CSS.escape ? CSS.escape(profName) : profName}"]`);
-      if (row) {
-        if (isSaving) {
-          const statusSpan = row.querySelector(`[data-subagent-row-status="${profName}"]`);
-          if (statusSpan) {
-            statusSpan.textContent = "保存中…";
-            statusSpan.style.color = "var(--text-muted)";
-          }
-          continue;
-        }
-
-        // 非 saving 状态下，增量更新 model 下拉菜单选项（慢 models 渐进到达时更新 options）
-        const modelSelect = row.querySelector(`select[data-subagent-profile-model="${profName}"]`);
-        if (modelSelect && document.activeElement !== modelSelect) {
-          const defaultModelOpt = document.createElement("option");
-          defaultModelOpt.value = "";
-          defaultModelOpt.textContent = profile.model ? `遵循 profile (${profile.model})` : "遵循主会话模型";
-
-          while (modelSelect.firstChild) modelSelect.removeChild(modelSelect.firstChild);
-          modelSelect.appendChild(defaultModelOpt);
-
-          let found = false;
-          for (const m of modelOptions) {
-            const opt = document.createElement("option");
-            opt.value = m.value;
-            opt.textContent = m.label;
-            if (m.value === configuredModel) {
-              opt.selected = true;
-              found = true;
-            }
-            modelSelect.appendChild(opt);
-          }
-          if (configuredModel && !found) {
-            const missingOpt = document.createElement("option");
-            if (state.modelsLoaded) {
-              missingOpt.value = SUBAGENT_MODEL_UNAVAILABLE_VALUE;
-              missingOpt.textContent = `不可用: ${configuredModel}`;
-              missingOpt.disabled = true;
-            } else if (state.modelsError) {
-              missingOpt.value = configuredModel;
-              missingOpt.textContent = `${configuredModel} (模型列表加载失败)`;
-            } else {
-              missingOpt.value = configuredModel;
-              missingOpt.textContent = `${configuredModel} (加载中…)`;
-            }
-            missingOpt.selected = true;
-            modelSelect.appendChild(missingOpt);
-          }
-          if (!configuredModel) defaultModelOpt.selected = true;
-        }
-
-        const thinkingSelect = row.querySelector(`select[data-subagent-profile-thinking="${profName}"]`);
-        if (thinkingSelect && document.activeElement !== thinkingSelect) {
-          thinkingSelect.value = configuredThinking || "";
-        }
-        continue;
-      }
-
-      // 新增一行 profile
-      row = document.createElement("div");
-      row.className = "pi-enh-subagent-row";
-      row.setAttribute("data-subagent-row", profName);
-
-      const scopeText = profile.scope === "builtin" ? "内置" : profile.scope === "project" ? "项目" : "全局";
-      const displayName = profile.displayName || profName;
-      const desc = profile.description || "无描述";
-
-      const infoCol = document.createElement("div");
-      infoCol.className = "pi-enh-subagent-row-info";
-      infoCol.innerHTML = `
-        <div class="pi-enh-subagent-row-heading">
-          <strong class="pi-enh-subagent-row-name">${escapeQuickActionHtml(displayName)}</strong>
-          <span class="pi-enh-subagent-row-scope">${escapeQuickActionHtml(scopeText)}</span>
-          ${profile.model ? `<span class="pi-enh-subagent-row-default" title="Profile 自身默认模型: ${escapeQuickActionHtml(profile.model)}">(默认: ${escapeQuickActionHtml(profile.model)})</span>` : ""}
-        </div>
-        <span class="pi-enh-subagent-row-description" title="${escapeQuickActionHtml(desc)}">${escapeQuickActionHtml(desc)}</span>
-      `;
-      row.appendChild(infoCol);
-
-      const ctrlCol = document.createElement("div");
-      ctrlCol.className = "pi-enh-subagent-row-controls";
-
-      // Model Select
-      const modelLabel = document.createElement("label");
-      modelLabel.innerHTML = `<span>模型:</span>`;
-      const modelSelect = document.createElement("select");
-      modelSelect.setAttribute("data-subagent-profile-model", profName);
-      modelSelect.setAttribute("aria-label", `${displayName} 模型`);
-
-      const defaultModelOpt = document.createElement("option");
-      defaultModelOpt.value = "";
-      defaultModelOpt.textContent = profile.model ? `遵循 profile (${profile.model})` : "遵循主会话模型";
-      modelSelect.appendChild(defaultModelOpt);
-
-      let foundConfigured = false;
-      for (const m of modelOptions) {
-        const opt = document.createElement("option");
-        opt.value = m.value;
-        opt.textContent = m.label;
-        if (m.value === configuredModel) {
-          opt.selected = true;
-          foundConfigured = true;
-        }
-        modelSelect.appendChild(opt);
-      }
-      if (configuredModel && !foundConfigured) {
-        const missingOpt = document.createElement("option");
-        if (state.modelsLoaded) {
-          missingOpt.value = SUBAGENT_MODEL_UNAVAILABLE_VALUE;
-          missingOpt.textContent = `不可用: ${configuredModel}`;
-          missingOpt.disabled = true;
-        } else if (state.modelsError) {
-          missingOpt.value = configuredModel;
-          missingOpt.textContent = `${configuredModel} (模型列表加载失败)`;
-        } else {
-          missingOpt.value = configuredModel;
-          missingOpt.textContent = `${configuredModel} (加载中…)`;
-        }
-        missingOpt.selected = true;
-        modelSelect.appendChild(missingOpt);
-      }
-      if (!configuredModel) defaultModelOpt.selected = true;
-      modelLabel.appendChild(modelSelect);
-      ctrlCol.appendChild(modelLabel);
-
-      // Thinking Select
-      const thinkingLabel = document.createElement("label");
-      thinkingLabel.innerHTML = `<span>思考:</span>`;
-      const thinkingSelect = document.createElement("select");
-      thinkingSelect.setAttribute("data-subagent-profile-thinking", profName);
-      thinkingSelect.setAttribute("aria-label", `${displayName} 思考深度`);
-
-      for (const lvl of SUBAGENT_THINKING_LEVELS) {
-        const opt = document.createElement("option");
-        opt.value = lvl.value;
-        opt.textContent = lvl.label;
-        if (lvl.value === configuredThinking) opt.selected = true;
-        thinkingSelect.appendChild(opt);
-      }
-      thinkingLabel.appendChild(thinkingSelect);
-      ctrlCol.appendChild(thinkingLabel);
-
-      // Status indicator
-      const statusSpan = document.createElement("span");
-      statusSpan.setAttribute("data-subagent-row-status", profName);
-      statusSpan.className = "pi-enh-subagent-row-status";
-      if (isSaving) statusSpan.textContent = "保存中…";
-      ctrlCol.appendChild(statusSpan);
-
-      row.appendChild(ctrlCol);
-      matrixBody.appendChild(row);
-    }
-
-    if (statusNode) {
-      const warnings = [];
-      if (state.settingsError) warnings.push("服务端设置读取失败(已保留已有配置)");
-      if (state.profilesError) warnings.push("子 Agent profiles 更新失败");
-      if (state.modelsError) warnings.push("模型列表加载失败");
-
-      if (warnings.length > 0) {
-        statusNode.textContent = warnings.join("；") + "。";
-      } else if (state.loading) {
-        statusNode.textContent = "已加载子 Agent profiles；正在读取最新模型配置…";
-      } else {
-        statusNode.textContent = "每个子 Agent 独立配置模型与思考深度；单次调用显式参数优先。";
-      }
-    }
-    syncSubagentModelControlDisabled(control);
-  }
-
-  async function loadSubagentModelControl(control, state) {
-    if (!control || !state) return;
-    try { state.controller?.abort(); } catch (e) {}
-    const token = (state.requestToken || 0) + 1;
-    state.requestToken = token;
-    state.loading = true;
-    state.settingsError = null;
-    state.modelsError = null;
-    state.profilesError = null;
-    const controller = typeof AbortController === "function" ? new AbortController() : null;
-    state.controller = controller;
-    renderSubagentModelControl(control, state);
-
-    const sessionId = (typeof getCurrentSessionId === "function" ? getCurrentSessionId() : "") || new URLSearchParams(window.location.search).get("session") || "";
-    const isCurrent = () => control.isConnected && control.__piEnhSubagentModelState === state && state.requestToken === token;
-
-    // The native workspace picker no longer exports the old DOM/global cwd contract.
-    // Read this session's canonical header, never guess another workspace or POST default-cwd.
-    if (!state.cwd && sessionId) {
-      try {
-        const sessionData = await fetchSubagentJson(`/api/sessions/${encodeURIComponent(sessionId)}?tree=summary&tail=1&deferThinking=1&deferMedia=1`, { signal: controller?.signal, timeoutMs: SUBAGENT_SETTINGS_TIMEOUT_MS });
-        if (!isCurrent()) return;
-        state.cwd = normalizeSubagentCwd(sessionData?.info?.cwd);
-        if (!state.cwd) state.profilesError = new Error("当前会话工作目录无效");
-      } catch (error) {
-        if (!isCurrent()) return;
-        state.profilesError = error;
-      }
-    }
-
-    // 接口独立超时：设置与 profile 20s，models 30s
-    // 独立渐进渲染：慢 models 不得阻塞 profiles/设置，区分错误并保留已有覆盖
-    const settingsPromise = fetchSubagentJson("/api/subagents/settings", {
-      signal: controller?.signal,
-      timeoutMs: SUBAGENT_SETTINGS_TIMEOUT_MS,
-    }).then((data) => {
-      if (!isCurrent()) return;
-      if (data && typeof data === "object" && data.subagentOverrides && typeof data.subagentOverrides === "object") {
-        const nextOverrides = { ...data.subagentOverrides };
-        if (state.savingProfiles && state.savingProfiles.size > 0 && state.overrides) {
-          for (const savingProf of state.savingProfiles) {
-            if (state.overrides[savingProf] !== undefined) {
-              nextOverrides[savingProf] = state.overrides[savingProf];
-            }
-          }
-        }
-        state.overrides = nextOverrides;
-      }
-      state.globalModel = normalizeSubagentModel(data?.subagentModel);
-      state.settingsLoaded = true;
-      state.settingsError = null;
-      renderSubagentModelControl(control, state);
-    }).catch((err) => {
-      if (!isCurrent()) return;
-      state.settingsError = err;
-      renderSubagentModelControl(control, state);
-    });
-
-    const profilesPromise = (state.profilesError && !state.cwd
-      ? Promise.reject(state.profilesError)
-      : state.cwd ? fetchSubagentJson(`/api/subagents/profiles?cwd=${encodeURIComponent(state.cwd)}`, {
-          signal: controller?.signal,
-          timeoutMs: SUBAGENT_PROFILES_TIMEOUT_MS,
-        })
-      : Promise.resolve({ profiles: [] })
-    ).then((data) => {
-      if (!isCurrent()) return;
-      if (Array.isArray(data?.profiles)) {
-        state.profiles = data.profiles;
-        state.profilesLoaded = true;
-        state.profilesError = null;
-      } else {
-        state.profilesError = new Error("子 Agent profiles 格式无效");
-      }
-      renderSubagentModelControl(control, state);
-    }).catch((err) => {
-      if (!isCurrent()) return;
-      state.profilesError = err;
-      renderSubagentModelControl(control, state);
-    });
-
-    const modelsPromise = (state.cwd
-      ? fetchSubagentJson(`/api/models?cwd=${encodeURIComponent(state.cwd)}`, {
-          signal: controller?.signal,
-          timeoutMs: SUBAGENT_MODELS_TIMEOUT_MS,
-        })
-      : Promise.resolve({ modelList: [] })
-    ).then((data) => {
-      if (!isCurrent()) return;
-      if (Array.isArray(data?.modelList)) {
-        state.models = data.modelList;
-        state.modelsLoaded = true;
-        state.modelsError = data.modelError ? new Error(String(data.modelError)) : null;
-      } else {
-        state.modelsError = new Error("可用模型列表格式无效");
-      }
-      renderSubagentModelControl(control, state);
-    }).catch((err) => {
-      if (!isCurrent()) return;
-      state.modelsError = err;
-      renderSubagentModelControl(control, state);
-    });
-
-    try {
-      await Promise.allSettled([settingsPromise, profilesPromise, modelsPromise]);
-    } finally {
-      if (isCurrent()) {
-        state.loading = false;
-        if (state.controller === controller) state.controller = null;
-        renderSubagentModelControl(control, state);
-      }
-    }
-  }
-
-  async function saveSubagentProfileOverride(control, state, profileName) {
-    if (!control || !state || !state.settingsLoaded || !profileName) return;
-    const profKey = profileName.toLowerCase();
-    const modelSelect = control.querySelector(`select[data-subagent-profile-model="${profileName}"]`);
-    const thinkingSelect = control.querySelector(`select[data-subagent-profile-thinking="${profileName}"]`);
-    if (!modelSelect || !thinkingSelect) return;
-
-    const rawModel = String(modelSelect.value || "");
-    if (rawModel === SUBAGENT_MODEL_UNAVAILABLE_VALUE) return;
-    const nextModel = normalizeSubagentModel(rawModel);
-    const nextThinking = normalizeSubagentThinking(thinkingSelect.value);
-
-    const prevOverride = state.overrides?.[profKey] || {};
-    const prevModel = normalizeSubagentModel(prevOverride.model);
-    const prevThinking = normalizeSubagentThinking(prevOverride.thinking);
-
-    if (nextModel === prevModel && nextThinking === prevThinking) return;
-
-    if (!state.savingProfiles) state.savingProfiles = new Set();
-    state.savingProfiles.add(profKey);
-
-    const statusNode = control.querySelector(`[data-subagent-row-status="${profileName}"]`);
-    if (statusNode) {
-      statusNode.textContent = "保存中…";
-      statusNode.style.color = "var(--text-muted)";
-    }
-    syncSubagentModelControlDisabled(control);
-
-    try {
-      const data = await fetchSubagentJson("/api/subagents/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          profileOverride: {
-            profile: profileName,
-            model: nextModel,
-            thinking: nextThinking,
-          },
-        }),
-        timeoutMs: SUBAGENT_SETTINGS_TIMEOUT_MS,
-      });
-
-      if (!control.isConnected || control.__piEnhSubagentModelState !== state) return;
-
-      state.overrides = (data && typeof data === "object" && data.subagentOverrides && typeof data.subagentOverrides === "object")
-        ? data.subagentOverrides
-        : state.overrides || {};
-
-      state.savingProfiles.delete(profKey);
-      if (statusNode) {
-        statusNode.textContent = "✓ 已存";
-        statusNode.style.color = "#22c55e";
-        setTimeout(() => {
-          if (control.isConnected && statusNode.textContent === "✓ 已存") statusNode.textContent = "";
-        }, 2500);
-      }
-      syncSubagentModelControlDisabled(control);
-      if (typeof showToast === "function") {
-        showToast(`子 Agent [${profileName}] 配置已保存`);
-      }
-    } catch (error) {
-      if (!control.isConnected || control.__piEnhSubagentModelState !== state) return;
-      console.warn(`[Pi Web Enhancements] 保存子 Agent ${profileName} 配置失败:`, error);
-      state.savingProfiles.delete(profKey);
-      // Rollback
-      if (prevModel) modelSelect.value = prevModel;
-      else modelSelect.value = "";
-      thinkingSelect.value = prevThinking || "";
-      if (statusNode) {
-        statusNode.textContent = "失败";
-        statusNode.style.color = "#ef4444";
-      }
-      syncSubagentModelControlDisabled(control);
-      if (typeof showToast === "function") {
-        showToast(`子 Agent [${profileName}] 配置保存失败，请重试`, null, 5000);
-      }
-    }
-  }
-
   function bindSubagentModelControls(panel) {
-    for (const control of panel.querySelectorAll("[data-subagent-model-control]")) {
-      const state = {
-        cwd: getActiveSubagentCwd(),
-        profiles: [],
-        models: [],
-        overrides: {},
-        globalModel: null,
-        loading: false,
-        savingProfiles: new Set(),
-        settingsLoaded: false,
-        profilesLoaded: false,
-        modelsLoaded: false,
-        settingsError: null,
-        modelsError: null,
-        profilesError: null,
-        requestToken: 0,
-        controller: null,
-      };
-      control.__piEnhSubagentModelState = state;
-      const reload = control.querySelector("[data-subagent-model-reload]");
-      reload?.addEventListener("click", () => {
-        // 防二次点击：仅当不在 loading 且没有正在 saving 的 profile 时执行重新读取
-        if (!state.loading && (!state.savingProfiles || state.savingProfiles.size === 0)) {
-          void loadSubagentModelControl(control, state);
-        }
-      });
-
-      control.addEventListener("change", (event) => {
-        const target = event.target;
-        if (!target || target.tagName !== "SELECT") return;
-        const profName = target.getAttribute("data-subagent-profile-model") || target.getAttribute("data-subagent-profile-thinking");
-        if (profName) {
-          void saveSubagentProfileOverride(control, state, profName);
-        }
-      });
-
-      void loadSubagentModelControl(control, state);
+    const bridge = getPanelHelpersBridge();
+    if (bridge && typeof bridge.bindSubagentModelControls === "function") {
+      bridge.bindSubagentModelControls(panel, getSubagentControlDeps());
+      return;
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pi-enh-panel-helpers-ready", () => {
+        getPanelHelpersBridge()?.bindSubagentModelControls?.(panel, getSubagentControlDeps());
+      }, { once: true });
     }
   }
 
@@ -22321,304 +18946,28 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
   }
 
   async function resolveWindowsPiBridgeUrl() {
-    const candidates = [
-      "http://127.0.0.1:30149",
-      "http://localhost:30149",
-    ];
-    for (const candidate of candidates) {
-      try {
-        const response = await fetch(`${candidate}/ping?_t=${Date.now()}`, {
-          cache: "no-store",
-          signal: AbortSignal.timeout(1200),
-        });
-        const identity = await response.json();
-        if (response.ok && identity?.ok === true && identity?.service === "pi-local-bridge") {
-          return candidate;
-        }
-      } catch (e) {}
+    const m = typeof window !== "undefined" ? window.__PI_ENH_NATIVE_MAINTENANCE__ : null;
+    if (m && typeof m.resolveWindowsPiBridgeUrl === "function") {
+      return m.resolveWindowsPiBridgeUrl();
     }
     throw new Error("Windows 本地桥接未运行（127.0.0.1:30149）");
   }
-
-  bridgeBaseSyncUrl = null;
-  async function resolveBridgeSyncUrl() {
-    if (bridgeBaseSyncUrl) return bridgeBaseSyncUrl;
-    const hostname = (typeof window !== "undefined" && window.location?.hostname) || "127.0.0.1";
-    const candidates = [`http://${hostname}:30149`, "http://127.0.0.1:30149"];
-    for (const cand of candidates) {
-      try {
-        const res = await fetch(`${cand}/ping`, { signal: AbortSignal.timeout(1500) });
-        if (res.ok) { bridgeBaseSyncUrl = cand; return cand; }
-      } catch (e) {}
-    }
-    bridgeBaseSyncUrl = `http://${hostname}:30149`;
-    return bridgeBaseSyncUrl;
-  }
-
-  async function updateSyncCardView(card, data) {
-    if (!card) return;
-    const badge = card.querySelector("[data-sync-badge]");
-    const sourceDetail = card.querySelector("[data-sync-source-detail]");
-    const targetDetail = card.querySelector("[data-sync-target-detail]");
-    const windowsDetail = card.querySelector("[data-sync-windows-detail]");
-    const macDetail = card.querySelector("[data-sync-mac-detail]");
-    const arrow = card.querySelector("[data-sync-arrow]");
-    const syncBtn = card.querySelector('[data-sync-action="sync"]');
-    const rollbackBtn = card.querySelector('[data-sync-action="rollback"]');
-    const isColleagueInstance = typeof window !== "undefined" && String(window.location?.port) === "30142";
-
-    const colleagueCheckbox = card.querySelector('[data-sync-target-toggle="colleague"]');
-    const windowsCheckbox = card.querySelector('[data-sync-target-toggle="windows"]');
-    const macCheckbox = card.querySelector('[data-sync-target-toggle="mac"]');
-
-    if (data?.preferences) {
-      if (colleagueCheckbox) colleagueCheckbox.checked = data.preferences.colleague !== false;
-      if (windowsCheckbox) windowsCheckbox.checked = data.preferences.windows !== false;
-      if (macCheckbox) macCheckbox.checked = data.preferences.mac !== false;
-    }
-
-    if (!data || !data.ok) {
-      if (badge) {
-        badge.setAttribute("data-state", "DISCONNECTED");
-        badge.textContent = data?.message || "同步守护未响应";
-      }
-      if (sourceDetail) sourceDetail.textContent = "守护未连接";
-      if (targetDetail) targetDetail.textContent = "守护未连接";
-      if (windowsDetail) windowsDetail.textContent = "守护未连接";
-      if (macDetail) macDetail.textContent = "守护未连接";
-      if (syncBtn) syncBtn.disabled = true;
-      if (rollbackBtn) rollbackBtn.disabled = true;
+  function initCrossDeviceSyncController(card) {
+    const deps = {
+      suiteVersion: typeof ENHANCEMENT_SUITE_VERSION !== "undefined" ? ENHANCEMENT_SUITE_VERSION : "1.15.0",
+      showToast: typeof showToast === "function" ? showToast : undefined,
+      getReloadFn: () => (typeof window !== "undefined" && typeof window.__PI_ENH_RELOAD__ === "function" ? window.__PI_ENH_RELOAD__ : undefined),
+    };
+    const bridge = getPanelHelpersBridge();
+    if (bridge && typeof bridge.initCrossDeviceSyncController === "function") {
+      bridge.initCrossDeviceSyncController(card, deps);
       return;
     }
-
-    const srcVer = data.sourceVersion ? `v${data.sourceVersion}` : `v${ENHANCEMENT_SUITE_VERSION}`;
-    const srcTime = data.sourceMtime ? new Date(data.sourceMtime).toLocaleTimeString() : "";
-
-    const colleagueInfo = data.colleague || {
-      version: data.targetVersion,
-      targetMtime: data.targetMtime,
-      isSynced: data.isColleagueSynced !== false,
-      backups: data.backups || [],
-    };
-    const dstVer = colleagueInfo.version ? `v${colleagueInfo.version}` : `v${ENHANCEMENT_SUITE_VERSION}`;
-    const dstTime = colleagueInfo.targetMtime ? new Date(colleagueInfo.targetMtime).toLocaleTimeString() : "";
-
-    const windowsInfo = data.windows;
-    const macInfo = data.mac;
-
-    if (sourceDetail) {
-      sourceDetail.textContent = `${srcVer}${srcTime ? ` · ${srcTime}` : ""} · 日常开发源`;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pi-enh-panel-helpers-ready", () => {
+        getPanelHelpersBridge()?.initCrossDeviceSyncController?.(card, deps);
+      }, { once: true });
     }
-    if (targetDetail) {
-      if (data.preferences && !data.preferences.colleague) {
-        targetDetail.textContent = `${dstVer}${dstTime ? ` · ${dstTime}` : ""} · 同步已暂停 (未勾选)`;
-      } else {
-        const synDesc = colleagueInfo.isSynced ? (isColleagueInstance ? "本机已热生效" : "自动热生效就绪") : "待同步最新改动";
-        targetDetail.textContent = `${dstVer}${dstTime ? ` · ${dstTime}` : ""} · ${synDesc}`;
-      }
-    }
-    if (windowsDetail) {
-      if (data.preferences && !data.preferences.windows) {
-        windowsDetail.textContent = `同步已暂停 (未勾选)${windowsInfo?.online ? "" : " · 设备离线"}`;
-      } else if (!windowsInfo || !windowsInfo.online) {
-        windowsDetail.textContent = windowsInfo?.error ? `离线待机 (${windowsInfo.error}) · 开机自动补齐` : "离线待机 · 开机后自动同步";
-      } else {
-        const winVer = windowsInfo.version ? `v${windowsInfo.version}` : "v未知";
-        const winTime = windowsInfo.targetMtime ? new Date(windowsInfo.targetMtime).toLocaleTimeString() : "";
-        const winDesc = windowsInfo.isSynced ? "自动热生效就绪" : "待同步最新改动";
-        windowsDetail.textContent = `${winVer}${winTime ? ` · ${winTime}` : ""} · ${winDesc}`;
-      }
-    }
-    if (macDetail) {
-      if (data.preferences && !data.preferences.mac) {
-        macDetail.textContent = `同步已暂停 (未勾选)${macInfo?.online ? "" : " · 设备离线"}`;
-      } else if (!macInfo || !macInfo.online) {
-        macDetail.textContent = macInfo?.error ? `离线待机 (${macInfo.error}) · 开机自动补齐` : "离线待机 · 开机后自动同步";
-      } else {
-        const macVer = macInfo.version ? `v${macInfo.version}` : "v未知";
-        const macTime = macInfo.targetMtime ? new Date(macInfo.targetMtime).toLocaleTimeString() : "";
-        const macDesc = macInfo.isSynced ? "自动热生效就绪" : "待同步最新改动";
-        macDetail.textContent = `${macVer}${macTime ? ` · ${macTime}` : ""} · ${macDesc}`;
-      }
-    }
-
-    const allSynced = data.isFullySynced;
-    if (badge) {
-      if (allSynced) {
-        badge.setAttribute("data-state", "SYNCED");
-        const disabledCount = (data.preferences ? [!data.preferences.colleague, !data.preferences.windows, !data.preferences.mac].filter(Boolean).length : 0);
-        if (isColleagueInstance) {
-          badge.textContent = `已同步 30141 最新插件 (${dstVer}) · 自动守护中`;
-        } else if (disabledCount > 0) {
-          badge.textContent = `已启用端已对齐 (${srcVer}) · ${disabledCount} 端同步已暂停`;
-        } else {
-          const winOnline = Boolean(windowsInfo?.online);
-          const macOnline = Boolean(macInfo?.online);
-          if (winOnline && macOnline) {
-            badge.textContent = `四端已完全对齐 (${srcVer}) · 自动守护运行中`;
-          } else {
-            const offlineList = [];
-            if (!winOnline) offlineList.push("Win");
-            if (!macOnline) offlineList.push("Mac");
-            badge.textContent = `已在线端已对齐 (${srcVer}) · ${offlineList.join("/")} 待机`;
-          }
-        }
-      } else {
-        badge.setAttribute("data-state", "PENDING");
-        badge.textContent = `30141 有新改动待同步至各端`;
-      }
-    }
-
-    if (arrow) {
-      arrow.textContent = "➔";
-      arrow.title = "单向流转：群晖 30141 开发源 ➔ 群晖 30142 同事端 & Windows 本地端 & MacBook 本地端";
-    }
-
-    if (syncBtn) {
-      if (isColleagueInstance) {
-        syncBtn.disabled = false;
-        syncBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-inline-icon" aria-hidden="true"><path d="M23 4v6h-6M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>检查 30141 最新更新';
-        syncBtn.title = "从 30141 获取最新增强插件并热生效";
-      } else {
-        syncBtn.disabled = allSynced;
-        if (allSynced) {
-          syncBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-inline-icon" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>各已启用端已对齐';
-        } else {
-          syncBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="pi-enh-inline-icon" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>立即同步至各端';
-        }
-      }
-    }
-
-    if (rollbackBtn) {
-      const hasBackups30142 = (data.backups?.length > 0) || (colleagueInfo.backups?.length > 0);
-      const hasBackupsWin = (windowsInfo?.backups?.length > 0);
-      const hasBackupsMac = (macInfo?.backups?.length > 0);
-      rollbackBtn.disabled = !hasBackups30142 && !hasBackupsWin && !hasBackupsMac;
-      rollbackBtn.title = "一键回滚 30142、Windows 或 MacBook 至最近历史快照";
-    }
-  }
-
-  async function fetchSyncStatus(card, force = false) {
-    try {
-      const bridgeUrl = await resolveBridgeSyncUrl();
-      const query = force ? "?refresh=1" : "";
-      const res = await fetch(bridgeUrl + "/sync/status" + query, { signal: AbortSignal.timeout(8000) });
-      const data = await res.json();
-      updateSyncCardView(card, data);
-      return data;
-    } catch (e) {
-      updateSyncCardView(card, { ok: false, message: "同步服务不可达" });
-      return null;
-    }
-  }
-
-  function initCrossDeviceSyncController(card) {
-    fetchSyncStatus(card);
-
-    // 绑定目标独立复选框（失败恢复 UI）
-    card.querySelectorAll("[data-sync-target-toggle]").forEach((toggle) => {
-      toggle.addEventListener("change", async () => {
-        const target = toggle.getAttribute("data-sync-target-toggle");
-        const enabled = toggle.checked;
-        const prev = !enabled;
-        const targetNames = { colleague: "30142 同事端", windows: "Windows 本地端", mac: "MacBook 本地端" };
-        const label = targetNames[target] || target;
-        toggle.disabled = true;
-
-        try {
-          const bridgeUrl = await resolveBridgeSyncUrl();
-          const res = await fetch(`${bridgeUrl}/sync/preferences`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ target, enabled }),
-            signal: AbortSignal.timeout(10000),
-          });
-          const result = await res.json();
-          if (!res.ok || !result.ok) {
-            toggle.checked = prev;
-            showToast(`设置保存失败: ${result?.error || "请求未成功"}`, null, 4000);
-          } else {
-            showToast(`${label} 自动同步已${enabled ? "开启（正在补齐最新改动）" : "暂停"}`);
-            await fetchSyncStatus(card, true);
-          }
-        } catch (err) {
-          toggle.checked = prev;
-          showToast(`更新设置异常: ${err.message}`, null, 4000);
-        } finally {
-          toggle.disabled = false;
-        }
-      });
-    });
-
-    card.querySelector('[data-sync-action="refresh"]')?.addEventListener("click", () => {
-      fetchSyncStatus(card, true);
-      showToast("已刷新 30141、30142、Windows 与 Mac 对齐状态");
-    });
-
-    card.querySelector('[data-sync-action="sync"]')?.addEventListener("click", async () => {
-      const syncBtn = card.querySelector('[data-sync-action="sync"]');
-      if (syncBtn) syncBtn.disabled = true;
-      showToast("正在将 30141 最新插件同步至各启用端并热生效…", null, 4000);
-      try {
-        const bridgeUrl = await resolveBridgeSyncUrl();
-        const res = await fetch(bridgeUrl + "/sync/execute", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target: "all" }),
-          signal: AbortSignal.timeout(25000),
-        });
-        const result = await res.json();
-        if (result.ok) {
-          showToast(result.message || "已成功同步至目标端！", null, 3500);
-          await fetchSyncStatus(card, true);
-          if (typeof window.__PI_ENH_RELOAD__ === "function") {
-            window.__PI_ENH_RELOAD__();
-          }
-        } else {
-          showToast("同步失败: " + (result.message || result.error || "未知错误"), null, 5000);
-        }
-      } catch (e) {
-        showToast("同步异常: " + e.message, null, 5000);
-      } finally {
-        if (syncBtn) syncBtn.disabled = false;
-      }
-    });
-
-    card.querySelector('[data-sync-action="rollback"]')?.addEventListener("click", async () => {
-      const targetChoice = prompt("请选择要回滚的目标端：\\n输入 1: 回滚 30142 同事端\\n输入 2: 回滚 Windows 本地端\\n输入 3: 回滚 MacBook 本地端", "1");
-      if (!targetChoice) return;
-      let target = "30142";
-      let targetName = "30142 同事端";
-      if (targetChoice.trim() === "2") {
-        target = "windows";
-        targetName = "Windows 本地端";
-      } else if (targetChoice.trim() === "3") {
-        target = "mac";
-        targetName = "MacBook 本地端";
-      }
-      showToast(`正在执行 ${targetName} 版本回滚…`, null, 4000);
-      try {
-        const bridgeUrl = await resolveBridgeSyncUrl();
-        const res = await fetch(bridgeUrl + "/sync/rollback", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target }),
-          signal: AbortSignal.timeout(20000),
-        });
-        const result = await res.json();
-        if (result.ok) {
-          showToast(result.message || `回滚成功！${targetName} 已恢复上一版本快照`, null, 3500);
-          await fetchSyncStatus(card, true);
-          if (typeof window.__PI_ENH_RELOAD__ === "function") {
-            window.__PI_ENH_RELOAD__();
-          }
-        } else {
-          showToast("回滚失败: " + (result.message || result.error || "未知错误"), null, 5000);
-        }
-      } catch (e) {
-        showToast("回滚异常: " + e.message, null, 5000);
-      }
-    });
   }
 
   function renderEnhancementModulesPanel(panel, nav) {
@@ -23202,6 +19551,7 @@ window.__PI_ENH_RENDER_USAGE_PANEL__ = renderUsagePanel;
         clearTimeout(pendingPersistDecorationsTimer);
         pendingPersistDecorationsTimer = null;
       }
+      try { window.__PI_ENH_NATIVE_DECORATIONS__?.resetDurableRetry?.(); } catch (e) {}
       while (pendingPersistDecorationsResolvers.length > 0) {
         try { pendingPersistDecorationsResolvers.shift()(false); } catch (e) {}
       }

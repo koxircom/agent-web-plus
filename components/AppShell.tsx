@@ -2271,6 +2271,19 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     });
   }, []);
 
+  useEffect(() => {
+    void Promise.all([
+      import("@/lib/native-session-sync-helpers"),
+      import("@/lib/native-terminal-reconcile"),
+    ])
+      .then(([syncHelpers, terminalReconcile]) => {
+        syncHelpers.installNativeSessionSyncHelpers();
+        terminalReconcile.installNativeTerminalReconcileBridge();
+        window.dispatchEvent(new Event("pi-enh-terminal-reconcile-ready"));
+      })
+      .catch(() => {});
+  }, []);
+
   const shortcutsHostRef = useRef<HTMLDivElement>(null);
   const resolveSettingsReturnFocus = useCallback((opener: Element) => resolveSettingsShortcutFocus(shortcutsHostRef.current, opener), []);
   // An explicit link keeps its engine even when the default for new chats changed.

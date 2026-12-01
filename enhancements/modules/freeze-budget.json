@@ -2,15 +2,15 @@
   "schemaVersion": 1,
   "baselineVersion": "1.12.0",
   "description": "历史增强层只减不增冻结门禁预算（v1.13.0+ 仅允许重构删减，严禁净增行数）",
-  "maxTotalLines": 22604,
+  "maxTotalLines": 18954,
   "modules": {
     "01-bootstrap-and-core-state.js": 653,
-    "02-plugin-registry-and-settings-schema.js": 7266,
-    "03-session-cache-and-sync-engine.js": 5903,
+    "02-plugin-registry-and-settings-schema.js": 6069,
+    "03-session-cache-and-sync-engine.js": 5086,
     "04-sidebar-and-session-management.js": 1080,
     "05-composer-and-input-workflow.js": 1425,
     "06-chat-view-and-tool-cards.js": 1137,
     "07-kernel-scheduler-and-observers.js": 489,
-    "08-settings-panels-and-lifecycle.js": 4651
+    "08-settings-panels-and-lifecycle.js": 3015
   }
 }

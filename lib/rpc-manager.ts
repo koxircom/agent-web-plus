@@ -508,7 +508,7 @@ export class AgentSessionWrapper {
   }
 
   get cwd(): string {
-    return this.inner.sessionManager.getCwd();
+    return this.inner.sessionManager?.getCwd?.() ?? "";
   }
 
   get streamingMessage() {

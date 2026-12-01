@@ -1850,3 +1850,16 @@ test("high-context warning banner and one-click compact contract", () => {
   assert.match(composerCss, /\.chat-high-context-banner\s*\{/);
   assert.match(composerCss, /\.chat-high-context-compact-btn\s*\{/);
 });
+
+test("Pi Durable composer toggle & on-demand popover contract keeps zero idle polling", () => {
+  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
+
+  assert.match(input, /data-pi-durable-toggle="true"/);
+  assert.match(input, /data-pi-durable-status-btn="true"/);
+  assert.match(input, /data-pi-durable-reload-btn="true"/);
+  assert.match(input, /executionEngine !== "codex" && onDurableModeChange/);
+  assert.match(windowSrc, /wrapPromptForDurableMode\(message, true\)/);
+  assert.match(composerCss, /\.chat-composer-card \.chat-composer-durable-control\s*\{[^}]*grid-column:\s*4;/);
+});

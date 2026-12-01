@@ -43,6 +43,10 @@ const NativeQuoteAnnotations = dynamic(
   () => import("./NativeQuoteAnnotations").then((mod) => mod.NativeQuoteAnnotations),
   { ssr: false },
 );
+const NativeSessionTagsPopover = dynamic(
+  () => import("./NativeSessionTagsPopover").then((mod) => mod.NativeSessionTagsPopover),
+  { ssr: false },
+);
 import { SessionModelLabel } from "./SessionModelLabel";
 import { selectSessionBatch, sessionMenuCall, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
@@ -430,6 +434,9 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   // resume local relative times after hydration.
   const [initialRenderTime, setInitialRenderTime] = useState<Date | undefined>(() => bootstrap ? new Date(bootstrap.renderedAt) : undefined);
   useEffect(() => { setInitialRenderTime(undefined); }, []);
+  useEffect(() => {
+    void import("@/lib/native-session-decorations").then((m) => m.installNativeDecorationsBridge()).catch(() => {});
+  }, []);
   const [serverSessions, setAllSessions] = useState<SessionInfo[]>(() => bootstrap?.sessions ?? []);
   // Tags, pins and visibility belong to this sidebar. Refreshing decorations
   // must not masquerade as new server metadata and redraw the active chat.
@@ -3282,6 +3289,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         </div>
       )}
       <NativeQuoteAnnotations sessionId={selectedSessionId} />
+      <NativeSessionTagsPopover />
       {openMenuAnchor && openMenuAnchor.executionEngine === "codex" && openMenuSessionId === openMenuAnchor.sessionId
         && (batch.active || retainedBatchMenuSessionId === openMenuAnchor.sessionId) && (
         <SessionRowMenu

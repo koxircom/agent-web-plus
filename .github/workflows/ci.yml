@@ -56,8 +56,8 @@ jobs:
       - name: Run Python QA, Odoo lock, and release gate tests
         run: python3 -m unittest discover -s scripts -v && python3 scripts/qa/test_runner.py && python3 bin/odoo-addon-lock.test.py -v && python3 bin/odoo-lan-controller-guards.test.py -v
 
-      - name: Run v1.13.0 & v1.14.0 unit tests
-        run: npm run test:v113 && npm run test:v114
+      - name: Run v1.13.0, v1.14.0 & v1.15.0 unit tests
+        run: npm run test:v113 && npm run test:v114 && npm run test:v115
 
   build-and-release-gate:
     name: Production Build & Release Gate
