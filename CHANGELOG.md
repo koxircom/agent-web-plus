@@ -3,6 +3,11 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.16.1] - 2026-12-02
+
+### 修复与加固
+- **修复 CI 契约测试集路径与浏览器依赖拆分（`package.json`、`.github/workflows/ci.yml`、`docs/ci/ci.yml.example`）**：移除 `test:contracts` 中误带入的绝对路径前缀并全部收敛为仓库相对路径；将依赖 Chromium 的 `enhancements/tests/image-editor-save.test.cjs` 与 `tests/model-speed-inline.test.mjs` 拆分为 `test:contracts:browser` 移入已安装 Playwright 的 `playwright-e2e` 作业，确保 `Static Checks & Unit Tests (Node 22/24)` 与全流程 `CI Gate` 门禁严格通过。
+
 ## [1.16.0] - 2026-12-01
 
 ### 新增与改进
