@@ -2,6 +2,7 @@ import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { NextResponse } from "next/server";
 import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "@/lib/tool-result-images";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47,6 +48,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string; entryId: string }> },
 ) {
   const { id, entryId } = await params;
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   if (id === "codex" || id.startsWith("codex:")) {
     try { decodeCodexSessionId(id); }
     catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }

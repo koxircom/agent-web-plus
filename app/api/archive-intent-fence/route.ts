@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { retryOnLockBusy } from "@/lib/lock-busy-retry";
+import { fenceMemberUncertainArchiveIntent } from "@/lib/member-ui-state";
 import { fenceUncertainArchiveIntent, ModelsConfigReadError } from "@/lib/models-config-store";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -48,7 +50,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "该归档意图不在已核实的范围内" }, { status: 403 });
   }
   try {
-    const result = await retryOnLockBusy(() => fenceUncertainArchiveIntent(id, archivedAt));
+    const user = resolveRequestWebUser(req);
+    const result = await retryOnLockBusy(() =>
+      user && user.role === "member"
+        ? fenceMemberUncertainArchiveIntent(user.username, id, archivedAt)
+        : fenceUncertainArchiveIntent(id, archivedAt),
+    );
     return NextResponse.json({ ok: true, id, archivedAt, ...result });
   } catch (error) {
     if (error instanceof TypeError) return NextResponse.json({ error: "归档意图无效" }, { status: 400 });

@@ -48,7 +48,7 @@ try {
     await page.evaluate(() => fixture.outbox.waitForPromptSubmissionRestore());
     // Hold the native outbox store's writer transaction so retention is pending.
     await page.evaluate(() => new Promise((resolve, reject) => {
-      const open = indexedDB.open('pi-web-prompt-submissions-v1', 2);
+      const open = indexedDB.open('pi-web-prompt-submissions-v1');
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const db = open.result, tx = db.transaction('submissions', 'readwrite'), store = tx.objectStore('submissions');
@@ -90,7 +90,7 @@ try {
     await page.evaluate(() => { window.entered = false; window.move = new Promise(resolve => { window.releaseMove = resolve; }); window.h = fixture.harness('pi', async () => { window.entered = true; return window.move; }); window.sending = h.handleSend('synthetic write blocked'); });
     await page.waitForFunction(() => window.entered && fixture.outbox.getPendingPromptSubmissions().length === 1);
     await page.evaluate(() => new Promise((resolve, reject) => {
-      const open = indexedDB.open('pi-web-prompt-submissions-v1', 2);
+      const open = indexedDB.open('pi-web-prompt-submissions-v1');
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const db = open.result, tx = db.transaction('submissions', 'readwrite'), store = tx.objectStore('submissions');

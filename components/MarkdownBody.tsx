@@ -4,14 +4,20 @@ import { lazy, memo, Suspense, useEffect, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { takeHighlightBudget, waitForHighlight } from "@/lib/highlight-queue";
+import { isPlantUmlLang } from "@/lib/plantuml";
+import { isHtmlArtifactLang } from "@/lib/artifact-preview";
 import { isCompleteSvgCode } from "@/lib/svg-code-preview";
 import { CodeBlock } from "./CodeBlock";
+import { PlantUmlBlock } from "./PlantUmlBlock";
 
 const MermaidBlock = lazy(() =>
   import("./MermaidBlock").then((module) => ({ default: module.MermaidBlock })),
 );
 const SvgCodeBlock = lazy(() =>
   import("./SvgCodeBlock").then((module) => ({ default: module.SvgCodeBlock })),
+);
+const HtmlArtifactBlock = lazy(() =>
+  import("./HtmlArtifactBlock").then((module) => ({ default: module.HtmlArtifactBlock })),
 );
 const MarkdownRenderer = lazy(() =>
   import("./MarkdownRenderer").then((module) => ({ default: module.MarkdownRenderer })),
@@ -97,10 +103,20 @@ function renderFence(lang: string, code: string, isStreaming: boolean | undefine
       </Suspense>
     );
   }
+  if (isPlantUmlLang(lang)) {
+    return <PlantUmlBlock code={code} lang={lang} isStreaming={isStreaming} />;
+  }
   if (isCompleteSvgCode(code)) {
     return (
       <Suspense fallback={<CodeBlock code={code} lang={lang} isStreaming={isStreaming} />}>
         <SvgCodeBlock code={code} lang={lang} cwd={cwd} isStreaming={isStreaming} />
+      </Suspense>
+    );
+  }
+  if (isHtmlArtifactLang(lang)) {
+    return (
+      <Suspense fallback={<DeferredCodeBlock code={code} lang={lang} isStreaming={isStreaming} />}>
+        <HtmlArtifactBlock code={code} lang={lang} cwd={cwd} isStreaming={isStreaming} />
       </Suspense>
     );
   }

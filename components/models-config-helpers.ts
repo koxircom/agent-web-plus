@@ -147,7 +147,6 @@ export function modelSidebarLabel(model: { id: string; name?: string }): string 
   return model.name?.trim() || model.id;
 }
 
-/** Sorts a provider's models once by shown name (natural, case-insensitive, stable); mutates `slots` to match. Null when already sorted. */
 export function toggleModelSelection(selected: ReadonlySet<number>, index: number): Set<number> {
   const next = new Set(selected);
   if (next.has(index)) next.delete(index);
@@ -198,6 +197,7 @@ export function removeModelEntries<T extends ModelsConfigDraft>(
   };
 }
 
+/** Sorts a provider's models once by shown name (natural, case-insensitive, stable); mutates `slots` to match. Null when already sorted. */
 export function sortModelEntries<T extends ModelsConfigDraft>(
   config: T,
   slots: Map<string, (string | null)[]>,

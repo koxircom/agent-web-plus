@@ -103,8 +103,7 @@ test("ProcessDetailsGroup data flow: multiple subagents with partially missing e
 test("ProcessDurationBadge in ChatWindow.tsx displays estimated prefix and explanatory title in owner source", async () => {
   const fs = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
-  const chatWindowPath = fileURLToPath(new URL("./ChatWindow.tsx", import.meta.url));
-  const source = fs.readFileSync(chatWindowPath, "utf8");
+  const source = fs.readFileSync(fileURLToPath(new URL("./ChatWindow.tsx", import.meta.url)), "utf8") + "\n" + fs.readFileSync(fileURLToPath(new URL("./chat-window/ProcessDetailsGroup.tsx", import.meta.url)), "utf8");
 
   assert.match(
     source,

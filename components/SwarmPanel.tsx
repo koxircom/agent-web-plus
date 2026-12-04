@@ -24,6 +24,7 @@ import {
 } from "@/lib/swarm-presets";
 import {
   SWARM_API_BASE,
+  SWARM_ROLE_MODEL_KEYS,
   SWARM_MAX_CONCURRENCY,
   SWARM_MIN_CONCURRENCY,
   applyChainTemplateToDraft,
@@ -65,9 +66,13 @@ import {
   type SwarmCreateDraft,
   type SwarmCreateWorkerDraft,
   type SwarmExecutionBackend,
+  type SwarmWorkerExecutionEngine,
   type SwarmIsolationMode,
+  type SwarmConflictResolutionStrategy,
+  type SwarmRoleModels,
   type SwarmSyncIndicator,
   type SwarmWorker,
+  type SwarmWorktreeConflictDetail,
   type SwarmWorktreeDiffSummary,
 } from "./swarm-panel-state";
 
@@ -88,6 +93,8 @@ export interface SwarmPanelProps {
   onActiveCountChange?: (count: number) => void;
   /** Ensures an active parent session exists before creating a swarm from a blank page. */
   onEnsureSession?: () => Promise<string | null>;
+  /** Opens a worker's live subagent chat session inside the main workspace. */
+  onOpenWorkerSession?: (sessionId: string, workerName?: string) => void;
 }
 
 export interface SwarmPanelViewProps {
@@ -155,73 +162,40 @@ export interface SwarmPanelViewProps {
   onTogglePatch?: (workerId: string, filePath: string) => void;
   mergeTargetWorkerId?: string | null;
   onRequestMergeWorker?: (workerId: string) => void;
+  conflictFile?: string | null;
+  conflictDetail?: SwarmWorktreeConflictDetail | null;
+  conflictLoading?: boolean;
+  conflictError?: string | null;
+  conflictManualContent?: string;
+  conflictResolving?: boolean;
+  onOpenConflictResolver?: (filePath: string) => void;
+  onCloseConflictResolver?: () => void;
+  onConflictManualContentChange?: (content: string) => void;
+  onResolveConflict?: (strategy: SwarmConflictResolutionStrategy, workerId?: string) => void;
+  rerunningWorker?: string | null;
+  onRerunWorker?: (
+    worker: SwarmWorker,
+    params: { instruction?: string; model?: string; cascadeDownstream: boolean },
+  ) => void;
+  rollingBackCheckpoint?: boolean;
+  confirmRollbackRef?: string | null;
+  onRequestRollbackConfirm?: (checkpointRef: string | null) => void;
+  onConfirmRollbackCheckpoint?: (checkpointRef: string) => void;
+  onInspectWorkerSession?: (worker: SwarmWorker) => void;
 }
 
-function SwarmIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="5" r="2.5" />
-      <circle cx="5" cy="18" r="2.5" />
-      <circle cx="19" cy="18" r="2.5" />
-      <path d="M10.7 7.1 6.3 15.8M13.3 7.1l4.4 8.7M7.5 18h9" />
-    </svg>
-  );
-}
-
-function CloseIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-      <line x1="6" y1="6" x2="18" y2="18" />
-      <line x1="18" y1="6" x2="6" y2="18" />
-    </svg>
-  );
-}
-
-function RefreshIcon({ size = 13, spinning = false }: { size?: number; spinning?: boolean }) {
-  return (
-    <svg className={spinning ? "sidebar-spin" : undefined} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-      <polyline points="21 3 21 9 15 9" />
-    </svg>
-  );
-}
-
-function PlusIcon({ size = 13 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-      <line x1="12" y1="5" x2="12" y2="19" />
-      <line x1="5" y1="12" x2="19" y2="12" />
-    </svg>
-  );
-}
-
-function StopIcon({ size = 12 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <rect x="6" y="6" width="12" height="12" rx="2" />
-    </svg>
-  );
-}
-
-function BranchIcon({ size = 11 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="6" y1="3" x2="6" y2="15" />
-      <circle cx="18" cy="6" r="3" />
-      <circle cx="6" cy="18" r="3" />
-      <path d="M18 9a9 9 0 0 1-9 9" />
-    </svg>
-  );
-}
-
-async function readErrorMessage(res: Response, fallback: string): Promise<string> {
-  try {
-    const data = (await res.json()) as { error?: unknown; message?: unknown };
-    if (typeof data.error === "string" && data.error.trim()) return data.error.trim();
-    if (typeof data.message === "string" && data.message.trim()) return data.message.trim();
-  } catch {}
-  return `${fallback} (HTTP ${res.status})`;
-}
+import {
+  BranchIcon,
+  CloseIcon,
+  DiffSummaryRow,
+  PatchDiffPreview,
+  PlusIcon,
+  RefreshIcon,
+  StopIcon,
+  SwarmIcon,
+  WorkerCard,
+  readErrorMessage,
+} from "./swarm-panel/SwarmWorkerAndDiffCards";
 
 export function SwarmPanel({
   open = true,
@@ -232,6 +206,7 @@ export function SwarmPanel({
   onClose,
   onActiveCountChange,
   onEnsureSession,
+  onOpenWorkerSession,
 }: SwarmPanelProps) {
   const { locale, t: baseT } = useI18n();
   const t = useMemo(() => createSwarmTranslator(locale, baseT), [locale, baseT]);
@@ -276,6 +251,19 @@ export function SwarmPanel({
   const [confirmAction, setConfirmAction] = useState<"merge" | "cleanup" | null>(null);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [conflictFile, setConflictFile] = useState<string | null>(null);
+  const [conflictDetail, setConflictDetail] = useState<SwarmWorktreeConflictDetail | null>(null);
+  const [conflictLoading, setConflictLoading] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [conflictManualContent, setConflictManualContent] = useState("");
+  const [conflictResolving, setConflictResolving] = useState(false);
+  const [rerunningWorker, setRerunningWorker] = useState<string | null>(null);
+  const [confirmRollbackRef, setConfirmRollbackRef] = useState<string | null>(null);
+  const [rollingBackCheckpoint, setRollingBackCheckpoint] = useState(false);
+  const [durablePreviewWorker, setDurablePreviewWorker] = useState<SwarmWorker | null>(null);
+  const [durablePreviewLoading, setDurablePreviewLoading] = useState(false);
+  const [durablePreviewError, setDurablePreviewError] = useState<string | null>(null);
+  const [durablePreviewEntries, setDurablePreviewEntries] = useState<Array<{ id: number; kind: string; role?: string; text: string }>>([]);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -519,6 +507,15 @@ export function SwarmPanel({
           ...(sessionId ? { parentSessionId: sessionId } : {}),
           ...(cwd ? { cwd } : {}),
           isolation: createDraft.isolation,
+          ...(() => {
+            if (!createDraft.roleModels) return {};
+            const cleaned: SwarmRoleModels = {};
+            for (const k of SWARM_ROLE_MODEL_KEYS) {
+              const v = createDraft.roleModels[k]?.trim();
+              if (v) cleaned[k] = v;
+            }
+            return Object.keys(cleaned).length > 0 ? { roleModels: cleaned } : {};
+          })(),
         }),
       });
       if (!res.ok) {
@@ -898,6 +895,208 @@ export function SwarmPanel({
     setConfirmAction("merge");
   }, []);
 
+  const handleOpenConflictResolver = useCallback(async (filePath: string) => {
+    if (!board) return;
+    if (conflictFile === filePath) {
+      setConflictFile(null);
+      setConflictDetail(null);
+      setConflictError(null);
+      return;
+    }
+    setConflictFile(filePath);
+    setConflictDetail(null);
+    setConflictError(null);
+    setConflictLoading(true);
+    try {
+      const params = new URLSearchParams({ conflictFile: filePath });
+      const res = await fetch(`${SWARM_API_BASE}/${encodeURIComponent(board.id)}?${params.toString()}`, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        setConflictError(await readErrorMessage(res, t("swarm.error.action")));
+        return;
+      }
+      const data = (await res.json()) as { conflict?: SwarmWorktreeConflictDetail };
+      const detail = data.conflict ?? null;
+      setConflictDetail(detail);
+      if (detail) {
+        setConflictManualContent(
+          detail.mergedPreview
+          ?? detail.current.content
+          ?? detail.workers[0]?.content
+          ?? "",
+        );
+      }
+    } catch (err) {
+      setConflictError(err instanceof Error ? err.message : t("swarm.error.network"));
+    } finally {
+      setConflictLoading(false);
+    }
+  }, [board, conflictFile, t]);
+
+  const handleResolveConflict = useCallback(async (
+    strategy: SwarmConflictResolutionStrategy,
+    workerId?: string,
+  ) => {
+    if (!board || !conflictFile) return;
+    setConflictResolving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${SWARM_API_BASE}/${encodeURIComponent(board.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          action: "resolve_conflict",
+          filePath: conflictFile,
+          strategy,
+          ...(workerId ? { workerId } : {}),
+          ...(strategy === "manual" ? { content: conflictManualContent } : {}),
+          resolvedBy: "user",
+        }),
+      });
+      if (!res.ok) {
+        setFeedback({ tone: "error", text: await readErrorMessage(res, t("swarm.error.action")) });
+        return;
+      }
+      const json = await res.json();
+      const updated = normalizeSwarmBoard(json);
+      if (updated) setBoard(updated);
+      setFeedback({ tone: "ok", text: t("swarm.conflict.resolvedOk", { file: conflictFile }) });
+      setConflictFile(null);
+      setConflictDetail(null);
+      void loadBoardDetail(board.id, true);
+    } catch (err) {
+      setFeedback({ tone: "error", text: err instanceof Error ? err.message : t("swarm.error.network") });
+    } finally {
+      setConflictResolving(false);
+    }
+  }, [board, conflictFile, conflictManualContent, loadBoardDetail, t]);
+
+  const loadDurablePreview = useCallback(async (worker: SwarmWorker) => {
+    const sid = worker.durableSessionId?.trim();
+    if (!sid) return;
+    setDurablePreviewWorker(worker);
+    setDurablePreviewLoading(true);
+    setDurablePreviewError(null);
+    try {
+      const res = await fetch(`/api/durable?sessionId=${encodeURIComponent(sid)}&includeEntries=1`, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      const json = (await res.json()) as {
+        error?: string;
+        conversationState?: {
+          entries?: Array<{ id: number; kind: string; role?: string; text: string }>;
+        } | null;
+      };
+      if (!res.ok) {
+        setDurablePreviewError(json.error || t("swarm.error.action"));
+        setDurablePreviewEntries([]);
+        return;
+      }
+      setDurablePreviewEntries(Array.isArray(json.conversationState?.entries) ? json.conversationState.entries : []);
+    } catch (err) {
+      setDurablePreviewError(err instanceof Error ? err.message : t("swarm.error.network"));
+      setDurablePreviewEntries([]);
+    } finally {
+      setDurablePreviewLoading(false);
+    }
+  }, [t]);
+
+  const handleInspectWorkerSession = useCallback((worker: SwarmWorker) => {
+    if (worker.subagentSessionId && onOpenWorkerSession) {
+      onOpenWorkerSession(worker.subagentSessionId, worker.name);
+      return;
+    }
+    if (worker.durableSessionId) {
+      void loadDurablePreview(worker);
+      return;
+    }
+    if (worker.subagentSessionId && onOpenWorkerSession === undefined) {
+      return;
+    }
+  }, [loadDurablePreview, onOpenWorkerSession]);
+
+  const handleConfirmRollbackCheckpoint = useCallback(async (checkpointRef: string) => {
+    if (!board) return;
+    setRollingBackCheckpoint(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${SWARM_API_BASE}/${encodeURIComponent(board.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          action: "rollback_checkpoint",
+          checkpointRef,
+          requestedBy: "user",
+        }),
+      });
+      if (!res.ok) {
+        setFeedback({ tone: "error", text: await readErrorMessage(res, t("swarm.error.action")) });
+        return;
+      }
+      const json = (await res.json()) as {
+        restoredRef?: string;
+        restoredFilesCount?: number;
+      };
+      const updated = normalizeSwarmBoard(json);
+      if (updated) setBoard(updated);
+      setConfirmRollbackRef(null);
+      setFeedback({
+        tone: "ok",
+        text: t("swarm.diff.rollbackSuccess", {
+          ref: json.restoredRef || checkpointRef,
+          count: typeof json.restoredFilesCount === "number" ? json.restoredFilesCount : 0,
+        }),
+      });
+      void loadBoardDetail(board.id, true);
+    } catch (err) {
+      setFeedback({ tone: "error", text: err instanceof Error ? err.message : t("swarm.error.network") });
+    } finally {
+      setRollingBackCheckpoint(false);
+    }
+  }, [board, loadBoardDetail, t]);
+
+  const handleRerunWorker = useCallback(async (
+    worker: SwarmWorker,
+    params: { instruction?: string; model?: string; cascadeDownstream: boolean },
+  ) => {
+    if (!board) return;
+    setRerunningWorker(worker.name);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${SWARM_API_BASE}/${encodeURIComponent(board.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          action: "rerun_worker",
+          worker: worker.name,
+          workerId: worker.id,
+          ...(params.instruction?.trim() ? { instruction: params.instruction.trim() } : {}),
+          ...(params.model !== undefined ? { model: params.model.trim() } : {}),
+          cascadeDownstream: params.cascadeDownstream,
+          requestedBy: "user",
+        }),
+      });
+      if (!res.ok) {
+        setFeedback({ tone: "error", text: await readErrorMessage(res, t("swarm.error.action")) });
+        return;
+      }
+      const json = await res.json();
+      const updated = normalizeSwarmBoard(json);
+      if (updated) setBoard(updated);
+      setFeedback({ tone: "ok", text: t("swarm.rerun.startedOk", { name: worker.name }) });
+      void loadBoards(true);
+    } catch (err) {
+      setFeedback({ tone: "error", text: err instanceof Error ? err.message : t("swarm.error.network") });
+    } finally {
+      setRerunningWorker(null);
+    }
+  }, [board, loadBoards, t]);
+
   if (!open) return null;
 
   return (
@@ -986,7 +1185,91 @@ export function SwarmPanel({
         resuming={resuming}
         onAutoPlan={() => void handleAutoPlan()}
         onResumeSwarm={() => void handleResumeSwarm()}
+        conflictFile={conflictFile}
+        conflictDetail={conflictDetail}
+        conflictLoading={conflictLoading}
+        conflictError={conflictError}
+        conflictManualContent={conflictManualContent}
+        conflictResolving={conflictResolving}
+        onOpenConflictResolver={(fp) => void handleOpenConflictResolver(fp)}
+        onCloseConflictResolver={() => { setConflictFile(null); setConflictDetail(null); setConflictError(null); }}
+        onConflictManualContentChange={setConflictManualContent}
+        onResolveConflict={(strategy, workerId) => void handleResolveConflict(strategy, workerId)}
+        rerunningWorker={rerunningWorker}
+        onRerunWorker={(w, p) => void handleRerunWorker(w, p)}
+        rollingBackCheckpoint={rollingBackCheckpoint}
+        confirmRollbackRef={confirmRollbackRef}
+        onRequestRollbackConfirm={setConfirmRollbackRef}
+        onConfirmRollbackCheckpoint={(ref) => void handleConfirmRollbackCheckpoint(ref)}
+        onInspectWorkerSession={
+          onOpenWorkerSession || board?.workers.some((w) => Boolean(w.durableSessionId))
+            ? handleInspectWorkerSession
+            : undefined
+        }
       />
+      {durablePreviewWorker && (
+        <div
+          className="swarm-confirm-box"
+          role="dialog"
+          aria-label={t("swarm.durablePreview.title", { name: durablePreviewWorker.name })}
+          data-swarm-durable-preview={durablePreviewWorker.name}
+          style={{
+            position: "fixed",
+            right: 20,
+            bottom: 20,
+            width: "min(520px, calc(100vw - 32px))",
+            maxHeight: "60vh",
+            zIndex: 1200,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <strong style={{ fontSize: 12 }}>
+              {t("swarm.durablePreview.title", { name: durablePreviewWorker.name })}
+            </strong>
+            <div className="swarm-btn-group">
+              <button
+                type="button"
+                className="swarm-btn is-sm"
+                disabled={durablePreviewLoading}
+                onClick={() => void loadDurablePreview(durablePreviewWorker)}
+              >
+                {t("swarm.durablePreview.refresh")}
+              </button>
+              <button
+                type="button"
+                className="swarm-btn is-sm"
+                onClick={() => setDurablePreviewWorker(null)}
+              >
+                {t("swarm.close")}
+              </button>
+            </div>
+          </div>
+          <div style={{ overflowY: "auto", maxHeight: "42vh", fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+            {durablePreviewLoading ? (
+              <div className="swarm-section-meta">{t("swarm.durablePreview.loading")}</div>
+            ) : durablePreviewError ? (
+              <div className="swarm-section-meta" style={{ color: "#ef4444" }}>{durablePreviewError}</div>
+            ) : durablePreviewEntries.length === 0 ? (
+              <div className="swarm-section-meta">{t("swarm.durablePreview.empty")}</div>
+            ) : (
+              durablePreviewEntries.map((entry) => (
+                <div key={entry.id} style={{ padding: "6px 8px", borderRadius: 6, background: "rgba(128,128,128,0.08)" }}>
+                  <div className="swarm-section-meta" style={{ marginBottom: 2 }}>
+                    {"#" + entry.id + " · " + (entry.role || entry.kind)}
+                  </div>
+                  <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                    {entry.text || "—"}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -1032,6 +1315,13 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
     expandedPatchKeys = new Set<string>(),
     patchCache = {},
     mergeTargetWorkerId = null,
+    conflictFile = null,
+    conflictDetail = null,
+    conflictLoading = false,
+    conflictError = null,
+    conflictManualContent = "",
+    conflictResolving = false,
+    rerunningWorker = null,
   } = props;
   const uiLocale = detectSwarmUiLocale(t);
   const selectedChain = chainTemplates.find((c) => c.id === createDraft.chain || c.name === createDraft.chain) ?? null;
@@ -1371,12 +1661,33 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                 </select>
               </label>
 
+              <label className="swarm-field">
+                <span className="swarm-field-label">{t("swarm.create.engineLabel")}</span>
+                <select
+                  className="swarm-select"
+                  data-swarm-engine-select="true"
+                  value={createDraft.executionEngine ?? "pi"}
+                  onChange={(event) => {
+                    const engine = event.target.value as SwarmWorkerExecutionEngine;
+                    props.onUpdateCreateDraft({
+                      ...createDraft,
+                      executionEngine: engine,
+                      ...(engine === "codex" ? { executionBackend: "subagent" } : {}),
+                    });
+                  }}
+                >
+                  <option value="pi">{t("swarm.engine.pi")}</option>
+                  <option value="codex">{t("swarm.engine.codex")}</option>
+                </select>
+              </label>
+
               <div className="swarm-field is-full">
                 <label className="swarm-auto-plan-check">
                   <input
                     type="checkbox"
                     data-swarm-durable-toggle="true"
-                    checked={createDraft.executionBackend === "durable"}
+                    disabled={createDraft.executionEngine === "codex"}
+                    checked={createDraft.executionBackend === "durable" && createDraft.executionEngine !== "codex"}
                     onChange={(event) =>
                       props.onUpdateCreateDraft({
                         ...createDraft,
@@ -1387,6 +1698,54 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                   <span>{t("swarm.create.durableToggle")}</span>
                 </label>
                 <span className="swarm-chain-hint">{t("swarm.create.durableHint")}</span>
+              </div>
+
+              <div className="swarm-field is-full">
+                <label className="swarm-auto-plan-check">
+                  <input
+                    type="checkbox"
+                    data-swarm-auto-resume-toggle="true"
+                    checked={createDraft.autoResume !== false}
+                    onChange={(event) =>
+                      props.onUpdateCreateDraft({
+                        ...createDraft,
+                        autoResume: event.target.checked,
+                      })
+                    }
+                  />
+                  <span>{t("swarm.create.autoResumeToggle")}</span>
+                </label>
+                <span className="swarm-chain-hint">{t("swarm.create.autoResumeHint")}</span>
+              </div>
+            </div>
+
+            <div className="swarm-draft-workers" data-swarm-role-models-section="true">
+              <div className="swarm-draft-workers-head">
+                <span className="swarm-field-label">{t("swarm.create.roleModelsTitle")}</span>
+              </div>
+              <div className="swarm-form-grid">
+                {SWARM_ROLE_MODEL_KEYS.map((roleKey) => (
+                  <label key={roleKey} className="swarm-field">
+                    <span className="swarm-field-label">{t(`swarm.create.roleModel.${roleKey}`)}</span>
+                    <input
+                      type="text"
+                      className="swarm-input"
+                      data-swarm-role-model={roleKey}
+                      value={createDraft.roleModels?.[roleKey] ?? ""}
+                      placeholder={t("swarm.create.roleModelsPlaceholder")}
+                      onChange={(event) => {
+                        const nextRoleModels: SwarmRoleModels = {
+                          ...(createDraft.roleModels ?? {}),
+                          [roleKey]: event.target.value,
+                        };
+                        props.onUpdateCreateDraft({
+                          ...createDraft,
+                          roleModels: nextRoleModels,
+                        });
+                      }}
+                    />
+                  </label>
+                ))}
               </div>
             </div>
 
@@ -1489,6 +1848,23 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                       />
                     </label>
                     <label className="swarm-field">
+                      <span className="swarm-field-label">{t("swarm.create.workerEngine")}</span>
+                      <select
+                        className="swarm-select"
+                        data-swarm-worker-engine={index}
+                        value={workerDraft.executionEngine ?? ""}
+                        onChange={(event) =>
+                          updateDraftWorker(index, {
+                            executionEngine: (event.target.value || undefined) as SwarmWorkerExecutionEngine | undefined,
+                          })
+                        }
+                      >
+                        <option value="">{t("swarm.engine.inherit")}</option>
+                        <option value="pi">{t("swarm.engine.pi")}</option>
+                        <option value="codex">{t("swarm.engine.codex")}</option>
+                      </select>
+                    </label>
+                    <label className="swarm-field">
                       <span className="swarm-field-label">{t("swarm.create.workerIsolation")}</span>
                       <select
                         className="swarm-select"
@@ -1587,11 +1963,27 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                 <span>{t("swarm.board.concurrencyLabel", { count: board.maxConcurrency })}</span>
                 <span>·</span>
                 <span>{t(`swarm.isolation.${board.defaultIsolation}`)}</span>
+                {board.executionEngine === "codex" && (
+                  <>
+                    <span>·</span>
+                    <span className="swarm-badge is-accent" data-swarm-board-engine="codex">
+                      {t("swarm.engine.codex")}
+                    </span>
+                  </>
+                )}
                 {board.executionBackend === "durable" && (
                   <>
                     <span>·</span>
                     <span className="swarm-badge is-accent" data-swarm-board-backend="durable">
                       {t("swarm.backend.durable")}
+                    </span>
+                  </>
+                )}
+                {board.autoResume !== false && (
+                  <>
+                    <span>·</span>
+                    <span className="swarm-badge is-muted" data-swarm-board-auto-resume="true">
+                      {t("swarm.resume.autoBadge")}
                     </span>
                   </>
                 )}
@@ -1687,12 +2079,14 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                     <WorkerCard
                       key={worker.id}
                       worker={worker}
+                      boardExecutionEngine={board.executionEngine}
                       boardExecutionBackend={board.executionBackend}
                       steerOpen={steerWorkerName === worker.name}
                       steerText={steerWorkerName === worker.name ? steerText : ""}
                       steering={steering}
                       decisionInput={decisionInputs[worker.name] ?? ""}
                       resolvingDecision={resolvingDecisionWorker === worker.name}
+                      rerunning={rerunningWorker === worker.name}
                       t={t}
                       onOpenSteer={() => props.onOpenSteer(worker.name)}
                       onCancelSteer={props.onCancelSteer}
@@ -1701,6 +2095,12 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                       onMentionWorker={() => props.onPickMessageTarget(worker.name)}
                       onDecisionInputChange={(text) => props.onDecisionInputChange?.(worker.name, text)}
                       onResolveDecision={(answer) => props.onResolveDecision?.(worker, answer)}
+                      onRerunWorker={props.onRerunWorker ? (params) => props.onRerunWorker?.(worker, params) : undefined}
+                      onInspectSession={
+                        (worker.subagentSessionId || worker.durableSessionId) && props.onInspectWorkerSession
+                          ? () => props.onInspectWorkerSession?.(worker)
+                          : undefined
+                      }
                     />
                   ))}
                 </div>
@@ -1837,8 +2237,43 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
 
               <div className="swarm-diff-card">
                 {board.lastCheckpointRef && (
-                  <div className="swarm-section-meta">
-                    {t("swarm.diff.checkpointCreated", { ref: board.lastCheckpointRef })}
+                  <div className="swarm-diff-row" style={{ alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span className="swarm-section-meta">
+                      {t("swarm.diff.checkpointCreated", { ref: board.lastCheckpointRef })}
+                    </span>
+                    {props.onConfirmRollbackCheckpoint && (
+                      props.confirmRollbackRef === board.lastCheckpointRef ? (
+                        <div className="swarm-btn-group">
+                          <button
+                            type="button"
+                            className="swarm-btn is-sm is-danger"
+                            disabled={props.rollingBackCheckpoint || (board.status === "running" || board.status === "planning")}
+                            data-swarm-action="confirm-rollback-checkpoint"
+                            onClick={() => props.onConfirmRollbackCheckpoint?.(board.lastCheckpointRef!)}
+                          >
+                            {props.rollingBackCheckpoint ? t("swarm.diff.rollingBack") : t("swarm.diff.rollbackConfirm")}
+                          </button>
+                          <button
+                            type="button"
+                            className="swarm-btn is-sm"
+                            disabled={props.rollingBackCheckpoint}
+                            onClick={() => props.onRequestRollbackConfirm?.(null)}
+                          >
+                            {t("swarm.common.cancel")}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="swarm-btn is-sm"
+                          disabled={props.rollingBackCheckpoint || (board.status === "running" || board.status === "planning")}
+                          data-swarm-action="rollback-checkpoint"
+                          onClick={() => props.onRequestRollbackConfirm?.(board.lastCheckpointRef!)}
+                        >
+                          {t("swarm.diff.rollbackCheckpoint")}
+                        </button>
+                      )
+                    )}
                   </div>
                 )}
 
@@ -1861,8 +2296,114 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                                   {t("swarm.diff.potentialConflict", { count: file.workers.length })}
                                 </span>
                               )}
+                              {board.resolvedConflicts?.[file.path] && (
+                                <span className="swarm-badge is-ok" data-swarm-conflict-resolved={file.path}>
+                                  {t("swarm.conflict.resolvedBadge")}
+                                </span>
+                              )}
                             </div>
+                            {file.potentialConflict && props.onOpenConflictResolver && (
+                              <button
+                                type="button"
+                                className={`swarm-btn is-sm${conflictFile === file.path ? " is-active" : ""}`}
+                                data-swarm-action="open-conflict-resolver"
+                                onClick={() => props.onOpenConflictResolver?.(file.path)}
+                              >
+                                {conflictFile === file.path
+                                  ? t("swarm.conflict.closeResolver")
+                                  : t("swarm.conflict.openResolver")}
+                              </button>
+                            )}
                           </div>
+                          {conflictFile === file.path && (
+                            <div
+                              className="swarm-steer-box"
+                              style={{ marginTop: 8 }}
+                              data-swarm-conflict-resolver="true"
+                            >
+                              {conflictLoading ? (
+                                <div className="swarm-section-meta">{t("swarm.conflict.loading")}</div>
+                              ) : conflictError ? (
+                                <div className="swarm-section-meta" style={{ color: "#ef4444" }}>{conflictError}</div>
+                              ) : conflictDetail ? (
+                                <>
+                                  <div className="swarm-form-grid" style={{ gap: 8 }}>
+                                    <div className="swarm-field">
+                                      <span className="swarm-field-label">
+                                        {`${t("swarm.conflict.baseLabel")}${conflictDetail.baseRef ? ` (${conflictDetail.baseRef.slice(0, 7)})` : ""}`}
+                                      </span>
+                                      <pre className="swarm-patch-code" style={{ maxHeight: 140, overflow: "auto" }}>
+                                        {conflictDetail.base.exists ? conflictDetail.base.content : "(not present)"}
+                                      </pre>
+                                    </div>
+                                    <div className="swarm-field">
+                                      <span className="swarm-field-label">{t("swarm.conflict.currentLabel")}</span>
+                                      <pre className="swarm-patch-code" style={{ maxHeight: 140, overflow: "auto" }}>
+                                        {conflictDetail.current.exists ? conflictDetail.current.content : "(not present)"}
+                                      </pre>
+                                      <button
+                                        type="button"
+                                        className="swarm-btn is-sm"
+                                        disabled={conflictResolving}
+                                        data-swarm-action="keep-conflict-current"
+                                        onClick={() => props.onResolveConflict?.("keep_current")}
+                                      >
+                                        {t("swarm.conflict.keepCurrent")}
+                                      </button>
+                                    </div>
+                                    {conflictDetail.workers.map((wv) => (
+                                      <div key={wv.workerId} className="swarm-field" data-swarm-conflict-worker={wv.workerName}>
+                                        <span className="swarm-field-label">{`@${wv.workerName} (${wv.role})`}</span>
+                                        <pre className="swarm-patch-code" style={{ maxHeight: 140, overflow: "auto" }}>
+                                          {wv.exists ? wv.content : "(deleted / absent)"}
+                                        </pre>
+                                        <button
+                                          type="button"
+                                          className="swarm-btn is-sm"
+                                          disabled={conflictResolving}
+                                          data-swarm-action="pick-conflict-worker"
+                                          onClick={() => props.onResolveConflict?.("pick_worker", wv.workerId)}
+                                        >
+                                          {t("swarm.conflict.pickWorker", { name: wv.workerName })}
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  <label className="swarm-field is-full" style={{ marginTop: 8 }}>
+                                    <span className="swarm-field-label">{t("swarm.conflict.manualLabel")}</span>
+                                    <textarea
+                                      className="swarm-textarea"
+                                      rows={5}
+                                      data-swarm-conflict-manual-input="true"
+                                      value={conflictManualContent}
+                                      onChange={(event) => props.onConflictManualContentChange?.(event.target.value)}
+                                    />
+                                  </label>
+                                  <div className="swarm-btn-group" style={{ marginTop: 6 }}>
+                                    <button
+                                      type="button"
+                                      className="swarm-btn is-sm is-primary"
+                                      disabled={conflictResolving}
+                                      data-swarm-action="apply-manual-conflict"
+                                      onClick={() => props.onResolveConflict?.("manual")}
+                                    >
+                                      {t("swarm.conflict.applyManual")}
+                                    </button>
+                                    {props.onCloseConflictResolver && (
+                                      <button
+                                        type="button"
+                                        className="swarm-btn is-sm"
+                                        disabled={conflictResolving}
+                                        onClick={props.onCloseConflictResolver}
+                                      >
+                                        {t("swarm.common.cancel")}
+                                      </button>
+                                    )}
+                                  </div>
+                                </>
+                              ) : null}
+                            </div>
+                          )}
                           <div className="swarm-diff-files">
                             {file.workers.map((ref) => {
                               const patchKey = `${ref.workerId}\0${file.path}`;
@@ -2015,439 +2556,3 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
   );
 }
 
-function WorkerCard({
-  worker,
-  boardExecutionBackend,
-  steerOpen,
-  steerText,
-  steering,
-  decisionInput = "",
-  resolvingDecision = false,
-  t,
-  onOpenSteer,
-  onCancelSteer,
-  onSteerTextChange,
-  onSubmitSteer,
-  onMentionWorker,
-  onDecisionInputChange,
-  onResolveDecision,
-}: {
-  worker: SwarmWorker;
-  boardExecutionBackend?: SwarmExecutionBackend;
-  steerOpen: boolean;
-  steerText: string;
-  steering: boolean;
-  decisionInput?: string;
-  resolvingDecision?: boolean;
-  t: Translate;
-  onOpenSteer: () => void;
-  onCancelSteer: () => void;
-  onSteerTextChange: (text: string) => void;
-  onSubmitSteer: () => void;
-  onMentionWorker: () => void;
-  onDecisionInputChange?: (text: string) => void;
-  onResolveDecision?: (answer: string) => void;
-}) {
-  const uiLocale = detectSwarmUiLocale(t);
-  const gateState = deriveWorkerGateDisplayState(worker);
-  const verificationState = deriveWorkerVerificationState(worker);
-  const showVerificationBadge = Boolean(
-    worker.verificationState || worker.status === "done" || worker.outcome !== "pending",
-  );
-  const showGate = Boolean(worker.gateCommand || worker.gateResult || worker.gateRepairs > 0);
-  const effectiveIso = worker.effectiveIsolation ?? worker.isolation;
-  const cardStateClass =
-    worker.status === "working" || gateState === "repairing"
-      ? " is-working"
-      : worker.status === "failed" || worker.outcome === "failed"
-        ? " is-failed"
-        : "";
-
-  return (
-    <article className={`swarm-worker-card${cardStateClass}`} data-swarm-worker={worker.name}>
-      <div className="swarm-worker-head">
-        <div className="swarm-worker-identity">
-          <span className="swarm-worker-name">{`@${worker.name}`}</span>
-          <span className="swarm-worker-role">{worker.role}</span>
-        </div>
-        <span className="swarm-badge is-muted">
-          {t(`swarm.isolation.${effectiveIso}`)}
-        </span>
-      </div>
-
-      {/* Separated self-reported status & objective outcome badges */}
-      <div className="swarm-worker-badges">
-        <span
-          className={`swarm-badge is-${workerStatusTone(worker.status)}`}
-          title={t("swarm.fleet.selfReport")}
-          data-swarm-worker-status={worker.status}
-        >
-          {t(`swarm.status.${worker.status}`)}
-        </span>
-        <span
-          className={`swarm-badge is-${workerOutcomeTone(worker.outcome)}`}
-          title={t("swarm.fleet.objectiveResult")}
-          data-swarm-worker-outcome={worker.outcome}
-        >
-          {workerOutcomeLabel(worker.outcome, uiLocale, t)}
-        </span>
-        {showVerificationBadge && (
-          <span
-            className={`swarm-badge is-${verificationStateTone(verificationState)}`}
-            data-swarm-worker-verification={verificationState}
-          >
-            {workerVerificationLabel(verificationState, uiLocale)}
-          </span>
-        )}
-        {(worker.executionBackend ?? boardExecutionBackend) === "durable" && (
-          <span className="swarm-badge is-accent" data-swarm-worker-backend="durable">
-            {t("swarm.backend.durable")}
-          </span>
-        )}
-        {worker.usage && worker.usage.totalTokens > 0 && (
-          <span className="swarm-badge is-muted" data-swarm-worker-usage={worker.name}>
-            {t("swarm.usage.workerCompact", { tokens: worker.usage.totalTokens.toLocaleString() })}
-            {typeof worker.usage.cost === "number" ? ` · $${worker.usage.cost.toFixed(4)}` : ""}
-          </span>
-        )}
-      </div>
-
-      {/* DAG needs + Worktree branch + Artifact SHA + Dynamic spawn + Durable conversation */}
-      {(worker.needs.length > 0 || worker.worktreeBranch || worker.artifact || worker.spawnedByWorkerId || typeof worker.durableConversationId === "number") && (
-        <div className="swarm-worker-meta">
-          {worker.needs.map((need) => (
-            <span key={need} className="swarm-need-tag">
-              {`${t("swarm.fleet.needs")}: @${need}`}
-            </span>
-          ))}
-          {worker.spawnedByWorkerId && (
-            <span className="swarm-need-tag" data-swarm-spawned-by={worker.spawnedByWorkerId}>
-              {t("swarm.fleet.spawnedBy", { name: worker.spawnedByWorkerId })}
-            </span>
-          )}
-          {typeof worker.durableConversationId === "number" && (
-            <span className="swarm-mono-chip" data-swarm-durable-conv={worker.durableConversationId}>
-              {t("swarm.fleet.durableConv", { id: worker.durableConversationId })}
-            </span>
-          )}
-          {worker.worktreeBranch && (
-            <span className="swarm-mono-chip" title={`${t("swarm.fleet.branch")}: ${worker.worktreeBranch}`}>
-              <BranchIcon />
-              <span>{worker.worktreeBranch}</span>
-            </span>
-          )}
-          {worker.artifact && (
-            <span
-              className="swarm-mono-chip"
-              data-swarm-worker-artifact={worker.artifact.headSha}
-              title={worker.artifact.headSha}
-            >
-              {uiLocale === "en"
-                ? `Artifact ${worker.artifact.headSha.slice(0, 7)} · ${worker.artifact.changedFiles.length} file(s)`
-                : uiLocale === "zh-TW"
-                  ? `產物 ${worker.artifact.headSha.slice(0, 7)} · ${worker.artifact.changedFiles.length} 個變更檔`
-                  : `产物 ${worker.artifact.headSha.slice(0, 7)} · ${worker.artifact.changedFiles.length} 个变更文件`}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Shell Gate status & repair count */}
-      {showGate && (
-        <div className="swarm-gate-box" data-swarm-worker-gate={gateState}>
-          <div className="swarm-gate-row">
-            <span className={`swarm-badge is-${gateStatusTone(gateState)}`}>
-              {t(`swarm.gate.${gateState}`)}
-            </span>
-            {worker.gateRepairs > 0 && (
-              <span className="swarm-badge is-warning">
-                {t("swarm.gate.repairs", { count: worker.gateRepairs })}
-              </span>
-            )}
-            {worker.gateResult?.exitCode !== null && worker.gateResult?.exitCode !== undefined && (
-              <span className="swarm-section-meta">
-                {t("swarm.gate.exitCode", { code: worker.gateResult.exitCode })}
-              </span>
-            )}
-          </div>
-          {worker.gateCommand && (
-            <span className="swarm-mono-chip" title={worker.gateCommand}>
-              {worker.gateCommand}
-            </span>
-          )}
-          {(worker.gateResult?.summary || worker.gateResult?.errorSummary) && (
-            <div className="swarm-gate-summary">
-              {worker.gateResult.errorSummary || worker.gateResult.summary}
-            </div>
-          )}
-        </div>
-      )}
-
-      {(worker.summary || worker.error) && (
-        <p className="swarm-worker-summary">{worker.error || worker.summary}</p>
-      )}
-
-      {/* Pending Human Decision Checkpoint Card */}
-      {worker.status === "waiting_decision" && worker.pendingDecision && (
-        <div className="swarm-decision-box" data-swarm-decision-box={worker.name}>
-          <span className="swarm-decision-heading">{t("swarm.decision.heading")}</span>
-          <div className="swarm-decision-question">{worker.pendingDecision.question}</div>
-          {Array.isArray(worker.pendingDecision.options) && worker.pendingDecision.options.length > 0 && (
-            <div className="swarm-decision-options">
-              {worker.pendingDecision.options.map((opt, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className="swarm-btn is-sm"
-                  disabled={resolvingDecision}
-                  data-swarm-decision-option={opt}
-                  onClick={() => onResolveDecision?.(opt)}
-                >
-                  {opt}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="swarm-btn-group">
-            <input
-              type="text"
-              className="swarm-input"
-              style={{ flex: "1 1 160px" }}
-              value={decisionInput}
-              placeholder={t("swarm.decision.placeholder")}
-              onChange={(event) => onDecisionInputChange?.(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && decisionInput.trim()) {
-                  event.preventDefault();
-                  onResolveDecision?.(decisionInput);
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="swarm-btn is-sm is-primary"
-              disabled={resolvingDecision || !decisionInput.trim()}
-              data-swarm-action="resolve-decision"
-              onClick={() => onResolveDecision?.(decisionInput)}
-            >
-              {resolvingDecision ? t("swarm.decision.submitting") : t("swarm.decision.submit")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Inline Steer Box */}
-      {steerOpen && (
-        <div className="swarm-steer-box" data-swarm-steer-box={worker.name}>
-          <span className="swarm-steer-title">
-            {t("swarm.fleet.steerTitle", { name: worker.name })}
-          </span>
-          <input
-            type="text"
-            className="swarm-input"
-            value={steerText}
-            placeholder={t("swarm.fleet.steerPlaceholder")}
-            onChange={(event) => onSteerTextChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && steerText.trim()) {
-                event.preventDefault();
-                onSubmitSteer();
-              }
-            }}
-          />
-          <div className="swarm-btn-group">
-            <button
-              type="button"
-              className="swarm-btn is-sm is-primary"
-              disabled={steering || !steerText.trim()}
-              onClick={onSubmitSteer}
-              data-swarm-action="send-steer"
-            >
-              {steering ? t("swarm.fleet.steerSending") : t("swarm.fleet.steerSend")}
-            </button>
-            <button
-              type="button"
-              className="swarm-btn is-sm"
-              disabled={steering}
-              onClick={onCancelSteer}
-            >
-              {t("swarm.fleet.steerCancel")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Worker Equal-Height Actions */}
-      <div className="swarm-btn-group" data-swarm-worker-actions={worker.name}>
-        <button
-          type="button"
-          className={`swarm-btn is-sm${steerOpen ? " is-active" : ""}`}
-          onClick={onOpenSteer}
-          disabled={worker.status === "aborted" || worker.status === "skipped"}
-          data-swarm-action="steer"
-        >
-          {t("swarm.fleet.steer")}
-        </button>
-        <button
-          type="button"
-          className="swarm-btn is-sm"
-          onClick={onMentionWorker}
-          data-swarm-action="mention"
-        >
-          {t("swarm.fleet.mentionAction")}
-        </button>
-      </div>
-    </article>
-  );
-}
-
-function PatchDiffPreview({
-  entry,
-  t,
-}: {
-  entry?: { loading?: boolean; patch?: string; truncated?: boolean; error?: string };
-  t: Translate;
-}) {
-  if (!entry || entry.loading) {
-    return <div className="swarm-section-meta">{t("swarm.diff.loadingPatch")}</div>;
-  }
-  if (entry.error) {
-    return <div className="swarm-section-meta" style={{ color: "#ef4444" }}>{entry.error}</div>;
-  }
-  if (!entry.patch || !entry.patch.trim()) {
-    return <div className="swarm-section-meta">{t("swarm.diff.emptyPatch")}</div>;
-  }
-  const lines = entry.patch.split(/\r?\n/);
-  return (
-    <div data-swarm-patch-preview="true">
-      <pre className="swarm-diff-patch">
-        {lines.map((line, i) => {
-          const cls = line.startsWith("+") && !line.startsWith("+++")
-            ? " is-add"
-            : line.startsWith("-") && !line.startsWith("---")
-              ? " is-del"
-              : line.startsWith("@@")
-                ? " is-hunk"
-                : "";
-          return <span key={i} className={`swarm-diff-patch-line${cls}`}>{line}</span>;
-        })}
-      </pre>
-      {entry.truncated && <div className="swarm-section-meta">{t("swarm.diff.patchTruncated")}</div>}
-    </div>
-  );
-}
-
-function DiffSummaryRow({
-  diff,
-  expanded,
-  expandedPatchKeys,
-  patchCache,
-  t,
-  onToggle,
-  onTogglePatch,
-  onMergeWorker,
-}: {
-  diff: SwarmWorktreeDiffSummary;
-  expanded: boolean;
-  expandedPatchKeys: ReadonlySet<string>;
-  patchCache: Record<string, { loading?: boolean; patch?: string; truncated?: boolean; error?: string }>;
-  t: Translate;
-  onToggle: () => void;
-  onTogglePatch?: (workerId: string, filePath: string) => void;
-  onMergeWorker?: () => void;
-}) {
-  return (
-    <div className="swarm-diff-item" data-swarm-diff-worker={diff.workerName}>
-      <div className="swarm-diff-row">
-        <div className="swarm-diff-meta">
-          <span className="swarm-worker-name">{`@${diff.workerName}`}</span>
-          {diff.branch && (
-            <span className="swarm-mono-chip" title={diff.branch}>
-              <BranchIcon />
-              <span>{diff.branch}</span>
-            </span>
-          )}
-          <span className="swarm-section-meta">
-            {t("swarm.diff.filesCount", { count: diff.filesChanged })}
-          </span>
-          <span className="swarm-diff-stat-add">{`+${diff.insertions}`}</span>
-          <span className="swarm-diff-stat-del">{`-${diff.deletions}`}</span>
-          {diff.merged && (
-            <span className="swarm-badge is-ok">{t("swarm.diff.merged")}</span>
-          )}
-          {diff.cleanedUp && (
-            <span className="swarm-badge is-muted">{t("swarm.diff.cleaned")}</span>
-          )}
-        </div>
-        <div className="swarm-btn-group">
-          {diff.canMerge && !diff.merged && onMergeWorker && (
-            <button
-              type="button"
-              className="swarm-btn is-sm is-primary"
-              onClick={onMergeWorker}
-              data-swarm-action="merge-worker"
-            >
-              {t("swarm.diff.mergeWorkerButton")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="swarm-btn is-sm"
-            onClick={onToggle}
-            aria-expanded={expanded}
-            data-swarm-action="toggle-diff"
-          >
-            {expanded ? t("swarm.diff.hideDiff") : t("swarm.diff.viewDiff")}
-          </button>
-        </div>
-      </div>
-
-      {expanded && (
-        <div className="swarm-diff-files">
-          {diff.files.length === 0 ? (
-            <span className="swarm-section-meta">{diff.reason || t("swarm.diff.noFileDetails")}</span>
-          ) : (
-            diff.files.map((file) => {
-              const patchKey = `${diff.workerId}\0${file.path}`;
-              const patchOpen = expandedPatchKeys.has(patchKey);
-              const patchEntry = patchCache[patchKey];
-              return (
-                <Fragment key={file.path}>
-                  <div className="swarm-diff-file-row">
-                    <span className="swarm-diff-file-path" title={file.path}>
-                      {file.status ? `[${file.status}] ${file.path}` : file.path}
-                    </span>
-                    <span className="swarm-diff-file-nums">
-                      {file.binary ? (
-                        <span>{t("swarm.diff.binary")}</span>
-                      ) : (
-                        <>
-                          <span className="swarm-diff-stat-add">{`+${file.additions}`}</span>
-                          <span className="swarm-diff-stat-del">{`-${file.deletions}`}</span>
-                        </>
-                      )}
-                      {onTogglePatch && (
-                        <button
-                          type="button"
-                          className="swarm-btn is-sm"
-                          data-swarm-action="toggle-patch"
-                          onClick={() => onTogglePatch(diff.workerId, file.path)}
-                        >
-                          {patchOpen ? t("swarm.diff.hidePatch") : t("swarm.diff.previewPatch")}
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                  {patchOpen && <PatchDiffPreview entry={patchEntry} t={t} />}
-                </Fragment>
-              );
-            })
-          )}
-          {diff.diffStatText && (
-            <pre className="swarm-diff-preview">{diff.diffStatText}</pre>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}

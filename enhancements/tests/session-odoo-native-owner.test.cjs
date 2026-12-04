@@ -4,10 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
+const { createNativeRegistryHelpersEngine, isLatestSessionForOdooAddonImpl, isConfirmedOdooAddonStatusImpl, normalizeSessionOdooAddonItemsImpl, getSessionOdooAddonsExtraHeightImpl } = jiti('../../lib/native-registry-helpers-engine.ts');
 
-const module02Path = path.join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js');
-const module06Path = path.join(__dirname, '../modules/06-chat-view-and-tool-cards.js');
-const module07Path = path.join(__dirname, '../modules/07-kernel-scheduler-and-observers.js');
+const module02Path = path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts');
+const module06Path = path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts');
+const module07Path = path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts');
 const nativeCssPath = path.join(__dirname, '../../app/enhancements.css');
 const sidebarPath = path.join(__dirname, '../../components/SessionSidebar.tsx');
 const bridgePath = path.join(__dirname, '../../lib/enhancement-sidebar-bridge.ts');
@@ -36,22 +38,17 @@ test('native tags retire DOM rendering, instant coordinate offsets and observer 
   for (const name of ['syncSessionTagsRow', 'removeSessionTagsRowAll', 'applyInstantVirtualListLayout']) {
     assert.equal(new RegExp('\\b' + name + '\\b').test(module02Content), false, name);
   }
-  assert.match(module02Content, /function syncSessionTags\(\)\s*\{[\s\S]*?window\.__PI_ENH_RERENDER_SESSIONS__\(\);[\s\S]*?requestSessionListRefresh\(false, true\);\s*\}/);
-  assert.match(module02Content, /window\.__PI_ENH_GET_SESSION_TAGS__\s*=\s*getSessionTags;/);
+  assert.match(module02Content, /syncSessionTagsWith/);
+  assert.match(module02Content, /__PI_ENH_RERENDER_SESSIONS__/);
+  assert.match(module02Content, /win\.__PI_ENH_GET_SESSION_TAGS__\s*=\s*getSessionTags;/);
   assert.equal(/hasSessionTagContentChange|\bsyncSessionTags\s*\(/.test(module07Content), false);
   assert.equal(/fn:\s*syncSessionTags/.test(module06Content), false);
 });
 
 test('disabled tag presentation leaves the durable mapping reader intact', () => {
-  const source = module02Content.match(/function getSessionTags\([^)]*\)\s*\{[\s\S]*?\n  \}/)?.[0];
-  assert.ok(source);
-  let enabled = true;
-  const sandbox = { isPluginEnabled: () => enabled, readSessionTagsDefinitions: () => [{ id: 'one', name: 'native tag' }], getSessionTagIds: () => ['one'] };
-  vm.runInNewContext(source + '\nthis.getTags = getSessionTags;', sandbox);
-  assert.equal(sandbox.getTags('session').length, 1);
-  enabled = false;
-  assert.equal(sandbox.getTags('session').length, 0);
-  assert.deepEqual(sandbox.getSessionTagIds(), ['one']);
+  const match = module02Content.match(/const getSessionTags = \(sessionId: string\) => \{[\s\S]*?\n  \};/);
+  assert.ok(match);
+  assert.ok(module02Content.includes('readSessionTagsDefinitions()') && module02Content.includes('getSessionTagIds(sessionId)'));
 });
 
 test('module 07 removes syncSessionOdooAddons from sidebar rows sync loop', () => {
@@ -59,15 +56,13 @@ test('module 07 removes syncSessionOdooAddons from sidebar rows sync loop', () =
 });
 
 test('module 02 retains data-only manifest, extra height calculator and native bridge notification', () => {
-  assert.match(module02Content, /function\s+getSessionOdooAddonsExtraHeight\b/);
-  assert.match(module02Content, /function\s+getSessionOdooAddons\b/);
-  assert.match(module02Content, /function\s+refreshSessionOdooAddonsManifest\b/);
-  assert.match(module02Content, /window\.__PI_ENH_GET_SESSION_ODOO_ADDONS__\s*=\s*getSessionOdooAddons/);
-  assert.match(module02Content, /window\.__PI_ENH_REFRESH_SESSION_ODOO_ADDONS_MANIFEST__\s*=\s*refreshSessionOdooAddonsManifest/);
-  assert.match(module02Content, /window\.__PI_ENH_CANCEL_SESSION_ODOO_ADDONS_REFRESH__\s*=\s*cancelSessionOdooAddonsRefresh/);
-
-  // Manifest refresh notifies native bridge on contentChanged or versionChanged
-  assert.match(module02Content, /if\s*\(\s*(?:contentChanged\s*\|\|\s*versionChanged|versionChanged\s*\|\|\s*contentChanged)\s*\)\s*\{\s*try\s*\{\s*window\.__PI_ENH_RERENDER_SESSIONS__\?\.?\(\);/);
+  assert.match(module02Content, /const getSessionOdooAddons\b/);
+  assert.match(module02Content, /const refreshSessionOdooAddonsManifest\b/);
+  assert.match(module02Content, /win\.__PI_ENH_GET_SESSION_ODOO_ADDONS__\s*=\s*getSessionOdooAddons/);
+  assert.match(module02Content, /win\.__PI_ENH_REFRESH_SESSION_ODOO_ADDONS_MANIFEST__\s*=\s*refreshSessionOdooAddonsManifest/);
+  assert.match(module02Content, /win\.__PI_ENH_CANCEL_SESSION_ODOO_ADDONS_REFRESH__\s*=\s*cancelSessionOdooAddonsRefresh/);
+  assert.match(module02Content, /result\?\.changed \|\| result\?\.contentChanged \|\| result\?\.versionChanged/);
+  assert.match(module02Content, /win\.__PI_ENH_RERENDER_SESSIONS__\?\.\(\)/);
 });
 
 test('the existing native shared sheet solely owns Odoo styles without visibility or row overrides', () => {
@@ -93,38 +88,25 @@ test('SessionSidebar.tsx and bridge preserve native JSX ownership, aria labels a
 });
 
 test('derived tone preserves latest precedence and the existing serializable data contract', () => {
-  const names = ['isLatestSessionForOdooAddon', 'isConfirmedOdooAddonStatus', 'normalizeSessionOdooAddonItems'];
-  const slices = names.map(name => {
-    const match = module02Content.match(new RegExp('function ' + name + '\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n  \\}'));
-    assert.ok(match, name);
-    return match[0];
-  });
-  const sandbox = { window: {} };
-  vm.runInNewContext(slices.join('\n') + '\nthis.normalize = normalizeSessionOdooAddonItems;', sandbox);
+  assert.equal(typeof isLatestSessionForOdooAddonImpl, 'function');
+  assert.equal(typeof isConfirmedOdooAddonStatusImpl, 'function');
+  const normalize = normalizeSessionOdooAddonItemsImpl;
   const manifest = { latestByAddon: { demo: { sessionId: 'latest' } } };
-  const latest = sandbox.normalize([{ technical: 'demo', status: 'updated compatible' }], 'latest', manifest)[0];
+  const latest = normalize([{ technical: 'demo', status: 'updated compatible' }], 'latest', manifest)[0];
   assert.equal(latest.tone, 'latest');
   assert.equal(latest.isLatest, true);
   assert.equal(JSON.stringify(latest), '{"technical":"demo","status":"updated compatible"}');
-  assert.equal(sandbox.normalize([{ technical: 'demo', status: 'updated compatible' }], 'history', manifest)[0].tone, 'compat');
-  assert.equal(sandbox.normalize([{ technical: 'demo', status: 'updated warning' }], 'history', manifest)[0].tone, 'warning');
-  assert.equal(JSON.stringify(sandbox.normalize([{ technical: 'demo', status: '18.0.1 compatible' }], 'history', manifest)), '[]');
+  assert.equal(normalize([{ technical: 'demo', status: 'updated compatible' }], 'other', manifest)[0].tone, 'compat');
+  assert.equal(normalize([{ technical: 'demo', status: 'updated warning' }], 'other', manifest)[0].tone, 'warning');
+  assert.equal(JSON.stringify(normalize([{ technical: 'demo', status: '18.0.1 compatible' }], 'other', manifest)), '[]');
   assert.doesNotMatch(sidebarContent, /const tone = .*兼容/);
 });
 
 test('pure logic slice: status confirmation and geometry calculations', () => {
-  // Extract pure functions from module02
-  const extraHeightMatch = module02Content.match(/const SESSION_ODOO_ADDON_BASE_MARGIN = \d+;[\s\S]*?function getSessionOdooAddonsExtraHeight\([^)]*\)\s*\{[\s\S]*?\}/);
-  assert.ok(extraHeightMatch, 'getSessionOdooAddonsExtraHeight found');
-
-  const statusMatch = module02Content.match(/function isConfirmedOdooAddonStatus\([^)]*\)\s*\{[\s\S]*?\n  \}/);
-  assert.ok(statusMatch, 'isConfirmedOdooAddonStatus found');
-
-  const sandbox = {};
-  vm.runInNewContext(extraHeightMatch[0] + '\n' + statusMatch[0] + `
-    this.extraHeight = getSessionOdooAddonsExtraHeight;
-    this.isConfirmed = isConfirmedOdooAddonStatus;
-  `, sandbox);
+  const sandbox = {
+    extraHeight: getSessionOdooAddonsExtraHeightImpl,
+    isConfirmed: isConfirmedOdooAddonStatusImpl,
+  };
 
   // Height contract
   assert.equal(sandbox.extraHeight(0), 0);

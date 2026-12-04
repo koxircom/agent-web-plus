@@ -813,6 +813,55 @@ export interface AppUpdateResponse {
   releaseUrl: string;
 }
 
+export interface DurableVersionStatus {
+  installedVersion: string | null;
+  sidecarVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+}
+
+export interface FeishuNotificationEventsConfig {
+  durableCompleted: boolean;
+  durableFailed: boolean;
+  swarmCompleted: boolean;
+  swarmFailed: boolean;
+  swarmDecisionNeeded: boolean;
+  codexAttention: boolean;
+  askUserPending?: boolean;
+}
+
+export interface FeishuDeliveryLogItem {
+  key: string;
+  eventType: string;
+  status: "sent" | "rejected" | "unknown";
+  reason?: string;
+  updatedAt: string;
+}
+
+export type FeishuMessageFormat = "text" | "interactive";
+export type FeishuDeliveryMode = "webhook" | "app";
+export type FeishuReceiveIdType = "chat_id" | "open_id" | "user_id" | "union_id" | "email";
+
+export interface FeishuNotificationSummary {
+  enabled: boolean;
+  configured: boolean;
+  deliveryMode: FeishuDeliveryMode;
+  webhookMasked: string | null;
+  hasSecret: boolean;
+  appIdMasked: string | null;
+  hasAppSecret: boolean;
+  receiveIdType: FeishuReceiveIdType;
+  receiveIdMasked: string | null;
+  hasCallbackToken: boolean;
+  hasCallbackEncryptKey: boolean;
+  callbackPath: string;
+  messageFormat: FeishuMessageFormat;
+  baseUrl: string;
+  events: FeishuNotificationEventsConfig;
+  recentDeliveries: FeishuDeliveryLogItem[];
+}
+
 /** GET /api/codex-update: installed/running CLI versions and verified upstream release status. */
 export interface CodexCliReleaseStatus {
   runtimeKind?: "cli" | "windows-desktop";

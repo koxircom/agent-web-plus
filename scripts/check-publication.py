@@ -15,6 +15,7 @@ HOME = re.compile(r'(?<![\w./-])(?:(?:file://)?/home/|(?:\.\./)+home/|/Users/|[A
 DEMO_USERS = {'web_user', 'demo', 'user', 'example', 'test', 'testuser', 'alice', 'bob', 'alex', 'runner', 'node', 'someone', 'me', 'username', 'xxx', 'you'}
 PRIVATE_URL = re.compile(r'https?://(?:10(?:[.]\d{1,3}){3}|192[.]168(?:[.]\d{1,3}){2}|172[.](?:1[6-9]|2\d|3[01])(?:[.]\d{1,3}){2})(?=[:/"\s]|$)')
 SECRET_FIELDS = {'apikey', 'api_key', 'access_token', 'refresh_token', 'authorization', 'client_secret', 'password'}
+FEISHU_WEBHOOK = re.compile(r'https://open\.feishu\.cn/open-apis/bot/v2/hook/([A-Za-z0-9_-]{12,})')
 PRIVATE_KEY = re.compile(r'-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----')
 LITERAL_SECRET = re.compile(r'''(?i)(?<![\w.$/-])(?P<quote>["']?)(?P<field>api_?key|access_token|refresh_token|client_secret|password|authorization)\b(?P=quote)\s*[:=]\s*["'](?P<value>[^"'\r\n]+)["']''')
 ARCHIVES = ('.tgz', '.tar.gz', '.tar', '.zip', '.gz', '.7z', '.rar', '.xz', '.bz2')
@@ -38,7 +39,7 @@ def inspect_entry(name, data, *, artifact=False):
             row['line'] = line
         findings.append(row)
     parts = rel.parts[1:] if rel.parts and rel.parts[0] == 'package' else rel.parts
-    if (parts and parts[0] in FORBIDDEN_DIRS) or rel.name in {'auth.json', 'config.toml', 'connector.json', 'execution-engines.json', 'hosts.yml', '.git-credentials'} or rel.suffix in {'.pem', '.key', '.log', '.tsbuildinfo'} or rel.name.startswith('.env'):
+    if (parts and parts[0] in FORBIDDEN_DIRS) or rel.name in {'auth.json', 'ask-user-feishu-notify.json', 'config.toml', 'connector.json', 'execution-engines.json', 'hosts.yml', '.git-credentials'} or rel.suffix in {'.pem', '.key', '.log', '.tsbuildinfo'} or rel.name.startswith('.env'):
         fail('runtime-or-secret-file')
     text = data.decode('utf-8', errors='replace')
     is_test = any(part in {'tests', 'e2e', 'mock'} for part in rel.parts) or '.test.' in rel.name or rel.name.startswith('test_')
@@ -50,6 +51,9 @@ def inspect_entry(name, data, *, artifact=False):
                 fail('unmarked-credential-shape', number)
         if (artifact or not is_test) and any(m.group(1).lower() not in DEMO_USERS for m in HOME.finditer(line)):
             fail('personal-home-path', number)
+        for hook_match in FEISHU_WEBHOOK.finditer(line):
+            if (artifact or not is_test) and not re.search(r'test|fake|dummy|fixture|example|placeholder|invalid|abcdef1234567890|secretHookValue', hook_match.group(1), re.I):
+                fail('feishu-webhook-secret', number)
         if PRIVATE_URL.search(line.replace('\\.', '.')) and (artifact or not is_test):
             fail('private-network-endpoint', number)
     if artifact:

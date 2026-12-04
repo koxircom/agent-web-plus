@@ -102,7 +102,7 @@ function measureStaticClientBudget() {
   const parsed = JSON.parse(raw.trim().split("\n").pop());
   assert.equal(parsed.status, "passed", "check-client-budget.cjs did not return status=passed");
   assert.ok(Number.isFinite(parsed.initialNextGzipBytes) && parsed.initialNextGzipBytes > 0);
-  assert.ok(Number.isFinite(parsed.enhancementGzipBytes) && parsed.enhancementGzipBytes > 0);
+  assert.ok(Number.isFinite(parsed.enhancementGzipBytes) && parsed.enhancementGzipBytes >= 0);
   assert.ok(Number.isFinite(parsed.initialCssGzipBytes) && parsed.initialCssGzipBytes > 0);
   assert.ok(Number.isFinite(parsed.initialStaticJsGzipBytes) && parsed.initialStaticJsGzipBytes > 0);
 

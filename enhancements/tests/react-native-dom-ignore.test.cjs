@@ -7,10 +7,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const repoRoot = path.resolve(__dirname, '../..');
-const mod07Path = path.join(repoRoot, 'enhancements/modules/07-kernel-scheduler-and-observers.js');
-const mod06Path = path.join(repoRoot, 'enhancements/modules/06-chat-view-and-tool-cards.js');
-const mod07Source = fs.readFileSync(mod07Path, 'utf8');
-const mod06Source = fs.readFileSync(mod06Path, 'utf8');
+const runtimePath = path.join(repoRoot, 'lib/enhancements-runtime/composer-and-chat.ts');
+const runtimeSource = fs.readFileSync(runtimePath, 'utf8');
+const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
+const { runAllSyncOperationsWith } = jiti(runtimePath);
 
 function extractSnippet(source, startNeedle, endNeedle) {
   const s = source.indexOf(startNeedle);
@@ -81,55 +81,18 @@ function matchesSingleSelector(el, sel) {
   return el.tagName.toLowerCase() === sel.toLowerCase();
 }
 
-function loadObserverClassifierHelpers() {
-  const classifierPart = extractSnippet(
-    mod07Source,
-    '  const NATIVE_REACT_HARD_IGNORE_SELECTOR =',
-    '  function getMutationSyncScope(mutations) {\n    return classifyChatMutations(mutations).scope;\n  }'
-  );
-  const sidebarStart = mod07Source.indexOf('  function hasRelevantSidebarStructureChange(mutations) {');
-  assert.ok(sidebarStart >= 0, 'Missing hasRelevantSidebarStructureChange');
-  const sidebarEnd = mod07Source.indexOf('\n  function ', sidebarStart + 10);
-  const sidebarPart = mod07Source.slice(sidebarStart, sidebarEnd);
+const { createDomMutationClassifier } = jiti('../../lib/native-chat-view-engine.ts');
 
-  const ctx = {
-    window: {},
-    document: {},
-    Date,
-    Set,
-    Array,
-    Number,
-    String,
-    Boolean,
+function loadObserverClassifierHelpers() {
+  return createDomMutationClassifier({
+    doc: {},
     getChatContentContainer: () => null,
     isChatSessionRunning: () => false,
-    wasRunning: false,
-    STREAMING_DOM_SIGNAL_SELECTOR: '[data-streaming="true"]',
-    STREAMING_MICRO_TAGS: new Set(['SPAN', 'P', 'DIV', 'STRONG', 'EM', 'CODE', 'PRE']),
-    STREAMING_BURST_WINDOW_MS: 350,
-    STREAMING_BURST_THRESHOLD: 4,
-    STREAMING_BURST_HOLD_MS: 150,
-    streamingBurstTimestamps: [],
-    streamingBurstUntil: 0,
-    getComputedStyle: (el) => ({
+    getComputedStyleFn: (el) => ({
       position: el?.style?.position || 'static',
       zIndex: el?.style?.zIndex ?? 'auto',
     }),
-  };
-  ctx.window = ctx;
-  vm.runInNewContext(`
-    ${classifierPart}
-    ${sidebarPart}
-    this.__exports = {
-      isHardIgnoredNativeReactElement,
-      isHardIgnoredNativeReactMutation,
-      classifyChatMutations,
-      getMutationSyncScope,
-      hasRelevantSidebarStructureChange,
-      isInteractiveOrUrgentMutation,
-    };
-  `, ctx);
-  return ctx.__exports;
+  });
 }
 
 test('MutationObserver classifiers hard-ignore React SwarmPanel, CheckpointModal, DurableBanner, native-owner, and composer slash overlays', () => {
@@ -181,41 +144,26 @@ test('MutationObserver classifiers hard-ignore React SwarmPanel, CheckpointModal
 
 test('runAllSyncOperations skips sync steps when scope is inside any React hard-ignored container', () => {
   const helpers = loadObserverClassifierHelpers();
-  const fnSlice = extractSnippet(
-    mod06Source,
-    '  function isSyncTargetHardIgnored(el) {',
-    '        executeSyncStep(step.fn);\n      }\n    });\n  }'
-  );
-
   let stepCalls = 0;
-  const ctx = {
-    isDisposed: false,
-    performance: { now: () => 1000 },
-    document: {},
+  const deps = {
+    isDisposed: () => false,
     isHardIgnoredNativeReactElement: helpers.isHardIgnoredNativeReactElement,
     withMutationGuard: (fn) => fn(),
-    lastFullDomSyncTime: 0,
-    executeSyncStep: (fn) => { stepCalls++; fn(); },
-    ALL_SYNC_STEPS: [
+    steps: [
       { fn: () => {}, scope: 'full' },
       { fn: () => {}, scope: 'chat-text' },
     ],
+    executeSyncStep: (fn) => { stepCalls++; fn(); },
   };
-
-  vm.runInNewContext(`
-    ${fnSlice}
-    this.runAllSyncOperations = runAllSyncOperations;
-    this.isSyncTargetHardIgnored = isSyncTargetHardIgnored;
-  `, ctx);
 
   for (const attr of ['data-swarm-panel', 'data-checkpoint-modal', 'data-durable-status-banner', 'data-durable-banner', 'data-native-owner']) {
     const node = makeDomNode({ attrs: { [attr]: 'true' } });
-    assert.equal(ctx.isSyncTargetHardIgnored(node), true);
-    ctx.runAllSyncOperations({ target: node, scope: 'full' });
+    assert.equal(helpers.isHardIgnoredNativeReactElement(node), true);
+    runAllSyncOperationsWith({ target: node, scope: 'full' }, deps);
     assert.equal(stepCalls, 0, `runAllSyncOperations must not execute sync steps on ${attr}`);
   }
 
   const normalRoot = makeDomNode({ attrs: { id: 'chat-message-list' } });
-  ctx.runAllSyncOperations({ target: normalRoot, scope: 'full' });
+  runAllSyncOperationsWith({ target: normalRoot, scope: 'full' }, deps);
   assert.equal(stepCalls, 2);
 });

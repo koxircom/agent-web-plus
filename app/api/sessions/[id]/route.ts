@@ -28,6 +28,7 @@ import {
   GUARD_VERSION,
   ensureSessionWriteGuardInstalled,
 } from "@/lib/usage-delete-guard";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 ensureSessionWriteGuardInstalled();
 
@@ -349,6 +350,10 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const { denied } = await authorizeRequestSessionAccess(req, id);
+  if (denied) {
+    return NextResponse.json({ error: "当前账号无权修改该会话" }, { status: 403 });
+  }
   try {
     const bodyValue = await req.json();
     if (!bodyValue || typeof bodyValue !== "object" || Array.isArray(bodyValue)) {
@@ -413,6 +418,10 @@ export async function PATCH(
 // DELETE /api/sessions/[id] uses the same guarded deletion owner as batch requests.
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const { denied } = await authorizeRequestSessionAccess(_req, id);
+  if (denied) {
+    return NextResponse.json({ error: "当前账号无权删除该会话" }, { status: 403 });
+  }
   if (isCodexSessionId(id)) {
     try {
       const { deleteCodexSession } = await import("@/lib/execution-engines/codex-engine");
@@ -435,5 +444,12 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
 }
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
-  return withConnectionDiagnostics(request, () => handleGet(request, context));
+  return withConnectionDiagnostics(request, async () => {
+    const { id } = await context.params;
+    const { denied } = await authorizeRequestSessionAccess(request, id);
+    if (denied) {
+      return NextResponse.json({ error: "当前账号无权读取该会话" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+    return handleGet(request, context);
+  });
 }

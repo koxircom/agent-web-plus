@@ -1,4 +1,5 @@
-import { normalize, parse, sep } from "path";
+import { realpathSync } from "fs";
+import { dirname, join, normalize, parse, relative, resolve, sep } from "path";
 
 // ============================================================================
 // Path primitives.
@@ -77,4 +78,32 @@ export function samePath(a: string, b: string): boolean {
     return normalizedA.toLowerCase() === normalizedB.toLowerCase();
   }
   return normalizedA === normalizedB;
+}
+
+/**
+ * One path with every symlink in it that exists resolved, the missing remainder kept
+ * as written.
+ */
+export function resolveExistingPath(target: string): string {
+  const absolute = resolve(target);
+  let candidate = absolute;
+  for (;;) {
+    try {
+      return join(realpathSync(candidate), relative(candidate, absolute));
+    } catch {
+      const parent = dirname(candidate);
+      if (parent === candidate) return absolute;
+      candidate = parent;
+    }
+  }
+}
+
+/** `path` resolved, then its real path when it exists; the resolved path when it does not. */
+export function realPathOrResolved(target: string): string {
+  const resolved = resolve(target);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
 }

@@ -12,7 +12,8 @@ test('module 08 startup keeps usage-panel cold and on-demand (no eager startup l
   const startup = module08.slice(module08.lastIndexOf('// 页面加载完成后后台静默预热模型设置数据'));
   assert.ok(startup.length > 0);
   assert.doesNotMatch(startup, /scheduleUsageLedgerPrefetch|usage-panel/);
-  assert.match(module08, /window\.__PI_ENH_LOAD_OPTIONAL__\("usage-panel"\)/);
+  const settingsUiEngine = fs.readFileSync(path.join(__dirname, "../../lib/native-settings-ui-engine.ts"), "utf8");
+  assert.match(settingsUiEngine, /__PI_ENH_LOAD_OPTIONAL__\("usage-panel"\)/);
 });
 
 test('on-demand PiUsagePanel.prefetch shares single flight, honors AbortSignal, and recovers after transient failure', async () => {

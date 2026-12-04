@@ -4,7 +4,10 @@ import { NextResponse } from "next/server";
 import { statSync, type Stats } from "fs";
 import { homedir } from "os";
 import { isAbsolute, resolve } from "path";
+import { errorMessage } from "@/lib/errors";
 import { allowFileRoot } from "@/lib/file-access";
+import { isCwdAllowedForUser, resolveRequestWebUser } from "@/lib/web-users";
+import { cwdMissingBody } from "@/lib/missing-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { resolveProject } from "@/lib/worktree";
 
@@ -47,11 +50,17 @@ export async function POST(req: Request) {
     }
 
     const normalizedCwd = normalizeCwd(cwd);
+    const webUser = resolveRequestWebUser(req);
+    if (webUser?.role === "member" && !isCwdAllowedForUser(normalizedCwd, webUser)) {
+      return NextResponse.json({ error: "当前账号无权访问该工作区目录" }, { status: 403 });
+    }
     let stat: Stats;
     try {
       stat = statSync(normalizedCwd);
-    } catch {
-      return NextResponse.json({ error: `Directory does not exist: ${cwd}` }, { status: 400 });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return NextResponse.json(cwdMissingBody(cwd), { status: 400 });
+      return NextResponse.json({ error: errorMessage(error) }, { status: 400 });
     }
 
     if (!stat.isDirectory()) {

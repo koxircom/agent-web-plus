@@ -4,17 +4,32 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
 const configDir = dirname(fileURLToPath(import.meta.url));
-const { version } = JSON.parse(readFileSync(join(configDir, "package.json"), "utf8")) as { version: string };
+const pkgMeta = JSON.parse(readFileSync(join(configDir, "package.json"), "utf8")) as {
+  version: string;
+  dependencies?: Record<string, string>;
+};
+const { version } = pkgMeta;
 let piVersion = "unknown";
 try {
   const piPkgPath = join(configDir, "node_modules/@earendil-works/pi-coding-agent/package.json");
   piVersion = (JSON.parse(readFileSync(piPkgPath, "utf8")) as { version: string }).version;
 } catch { /* package not found, use default */ }
 
+let durableVersion = "unknown";
+try {
+  const durablePkgPath = join(configDir, "node_modules/@earendil-works/pi-durable/package.json");
+  durableVersion = (JSON.parse(readFileSync(durablePkgPath, "utf8")) as { version: string }).version;
+} catch {
+  const depVer = pkgMeta.dependencies?.["@earendil-works/pi-durable"];
+  if (typeof depVer === "string" && depVer.trim()) {
+    durableVersion = depVer.trim().replace(/^[~^]/, "");
+  }
+}
+
 let enhancementAsset: { path: string; integrity: string } | undefined;
 try {
   const manifest = JSON.parse(readFileSync(join(configDir, "enhancements/modules/manifest.json"), "utf8"));
-  if (manifest.version === version && /^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/.test(manifest.runtimeAsset?.path)) {
+  if (!manifest.retired && manifest.version === version && /^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/.test(manifest.runtimeAsset?.path)) {
     enhancementAsset = manifest.runtimeAsset;
   }
 } catch { /* development before prebuild retains the compatibility loader */ }
@@ -119,6 +134,7 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_APP_VERSION: version,
     NEXT_PUBLIC_PI_VERSION: piVersion,
+    NEXT_PUBLIC_DURABLE_VERSION: durableVersion,
     NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_PATH: enhancementAsset?.path ?? "",
     NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_INTEGRITY: enhancementAsset?.integrity ?? "",
   },

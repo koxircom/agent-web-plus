@@ -10,6 +10,7 @@ export const SWARM_MAX_CONCURRENCY = 6;
 
 export type SwarmIsolationMode = "worktree" | "shared";
 export type SwarmExecutionBackend = "subagent" | "durable";
+export type SwarmWorkerExecutionEngine = "pi" | "codex";
 
 export type SwarmBoardStatus =
   | "idle"
@@ -43,7 +44,10 @@ export interface SwarmBoardSummary {
   resumeCount?: number;
   maxConcurrency: number;
   defaultIsolation: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
   executionBackend?: SwarmExecutionBackend;
+  autoResume?: boolean;
+  autoResumeCount?: number;
   workerCount: number;
   activeWorkers: number;
   completedWorkers: number;

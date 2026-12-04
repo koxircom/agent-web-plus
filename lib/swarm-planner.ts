@@ -2,18 +2,24 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { normalizeWorkerSlug, sanitizeSwarmText } from "./swarm-board-store.ts";
+import {
+  normalizeWorkerSlug,
+  resolveRoleModelForWorker,
+  sanitizeSwarmText,
+} from "./swarm-board-store.ts";
+import { mayReadProjectConfigNow } from "./project-trust.ts";
 import { validateSwarmDag } from "./swarm-orchestrator.ts";
 import { getBuiltinRolePreset } from "./swarm-presets.ts";
 import {
   SWARM_MAX_CONCURRENCY,
   type CreateSwarmWorkerInput,
   type SwarmIsolationMode,
+  type SwarmRoleModels,
 } from "./swarm-types.ts";
 
 export const PLANNER_MIN_WORKERS = 1;
 export const PLANNER_MAX_WORKERS = 6;
-export const DEFAULT_PLANNER_TIMEOUT_MS = 15_000;
+export const DEFAULT_PLANNER_TIMEOUT_MS = 45_000;
 
 const ALLOWED_PLANNER_ROLE_PRESETS = new Set(["scout", "researcher", "worker", "verifier"]);
 
@@ -54,6 +60,7 @@ export interface ParsePlannedDagOptions {
   isolation?: SwarmIsolationMode;
   gateCommand?: string;
   gateExpect?: string;
+  roleModels?: SwarmRoleModels;
   minWorkers?: number;
   maxWorkers?: number;
 }
@@ -67,6 +74,7 @@ export type PlannerLlmFn = (input: {
   prompt: string;
   goal: string;
   scout: WorkspaceScoutSummary;
+  model?: string;
   signal: AbortSignal;
 }) => Promise<string>;
 
@@ -77,7 +85,9 @@ export interface PlanSwarmDagInput {
   isolation?: SwarmIsolationMode;
   gateCommand?: string;
   gateExpect?: string;
+  roleModels?: SwarmRoleModels;
   plannerLlm?: PlannerLlmFn;
+  allowStandaloneModel?: boolean;
   timeoutMs?: number;
 }
 
@@ -518,11 +528,21 @@ export function parsePlannedDagResponse(
         ? options.gateExpect
         : rawGateExpect;
 
+    const rawExplicitModel =
+      typeof obj.model === "string" && obj.model.trim() && !/[\u0000-\u001f]/.test(obj.model)
+        ? obj.model.trim().slice(0, 160)
+        : undefined;
+    const assignedModel = resolveRoleModelForWorker(
+      { model: rawExplicitModel, rolePreset: rawRolePreset, name: uniqueName },
+      options.roleModels,
+    );
+
     normalizedWorkers.push({
       id: uniqueSlug,
       name: uniqueName,
       role,
       rolePreset: rawRolePreset,
+      ...(assignedModel ? { model: assignedModel } : {}),
       task,
       needs,
       onUpstreamFailure,
@@ -677,6 +697,13 @@ export function buildScoutHeuristicFallbackDag(
     isolation: "shared",
   });
 
+  for (const w of workers) {
+    const assignedModel = resolveRoleModelForWorker(w, options.roleModels);
+    if (assignedModel) {
+      w.model = assignedModel;
+    }
+  }
+
   validateSwarmDag(
     workers.map((w) => ({
       id: w.id!,
@@ -737,52 +764,131 @@ function extractTextFromSession(session: {
   return streamed.trim();
 }
 
+function resolveRequestedPlannerModel(
+  spec: string | undefined,
+  parentModel: unknown,
+  modelRuntime: unknown,
+): unknown {
+  const clean = typeof spec === "string" ? spec.trim() : "";
+  if (!clean) return parentModel;
+  const runtime = modelRuntime as {
+    findModel?: (provider: string, id: string) => unknown;
+    getAllModels?: () => Array<{ provider?: string; id?: string }>;
+  } | undefined;
+  if (clean.includes("/")) {
+    const slash = clean.indexOf("/");
+    const provider = clean.slice(0, slash).trim();
+    const id = clean.slice(slash + 1).trim();
+    if (provider && id && typeof runtime?.findModel === "function") {
+      const hit = runtime.findModel(provider, id);
+      if (hit) return hit;
+    }
+  }
+  const all = typeof runtime?.getAllModels === "function" ? runtime.getAllModels() : [];
+  const lower = clean.toLowerCase();
+  const byId = all.find(
+    (m) => typeof m?.id === "string" && (m.id.toLowerCase() === lower || `${m.provider ?? ""}/${m.id}`.toLowerCase() === lower),
+  );
+  return byId ?? parentModel;
+}
+
 async function runHostModelPlanner(params: {
   prompt: string;
   cwd?: string;
   parentSessionId?: string;
+  model?: string;
+  allowStandaloneModel?: boolean;
   signal: AbortSignal;
 }): Promise<string> {
-  if (!params.parentSessionId) {
+  if (!params.parentSessionId && !params.allowStandaloneModel) {
     throw new Error("NO_HOST_MODEL");
   }
-  const rpcMod = await import("./rpc-manager");
-  const parent = rpcMod.getRpcSession(params.parentSessionId);
-  if (!parent?.isAlive()) {
-    throw new Error("NO_HOST_MODEL");
-  }
-  const parentModelRuntime = (parent.inner as unknown as { modelRuntime?: unknown }).modelRuntime;
-  const parentModel = parent.inner?.model;
-  if (!parentModel) {
-    throw new Error("NO_HOST_MODEL");
+  let parentModelRuntime: unknown;
+  let parentModel: unknown;
+  let parentCwd: string | undefined;
+  if (params.parentSessionId) {
+    try {
+      const rpcMod = await import("./rpc-manager");
+      const parent = rpcMod.getRpcSession(params.parentSessionId);
+      if (parent?.isAlive()) {
+        parentModelRuntime = (parent.inner as unknown as { modelRuntime?: unknown }).modelRuntime;
+        parentModel = parent.inner?.model;
+        parentCwd = parent.cwd;
+      }
+    } catch {
+      // Fallback to standalone SettingsManager + ModelRuntime resolution.
+    }
   }
 
   const sdk = await import("@earendil-works/pi-coding-agent");
-  const workspaceCwd = params.cwd || parent.cwd || process.cwd();
+  const workspaceCwd = params.cwd || parentCwd || process.cwd();
   const agentDir = sdk.getAgentDir();
   const settingsManager = sdk.SettingsManager.create(workspaceCwd, agentDir);
+  const allowProjectConfig = mayReadProjectConfigNow(workspaceCwd, agentDir);
   const services = await sdk.createAgentSessionServices({
     cwd: workspaceCwd,
     agentDir,
-    modelRuntime: parentModelRuntime as never,
+    ...(parentModelRuntime ? { modelRuntime: parentModelRuntime as never } : {}),
     settingsManager,
     resourceLoaderOptions: {
       noExtensions: true,
-      noSkills: true,
+      noSkills: !allowProjectConfig,
       noPromptTemplates: true,
       noThemes: true,
-      noContextFiles: true,
+      noContextFiles: !allowProjectConfig,
       appendSystemPrompt: [
         "你是只读任务规划器，仅分析工作区结构并输出合法 JSON DAG，严禁修改任何文件。",
       ],
     },
   });
 
+  const runtimeForModels = ((services as { modelRuntime?: unknown }).modelRuntime ?? parentModelRuntime) as {
+    findModel?: (provider: string, id: string) => unknown;
+    getModel?: (provider: string, id: string) => unknown;
+    getAllModels?: () => Array<{ provider?: string; id?: string }>;
+    getAvailableSnapshot?: () => unknown[];
+    getAvailable?: () => Promise<unknown[]>;
+    getModels?: () => unknown[];
+  } | undefined;
+
+  let baseModel = parentModel;
+  if (!baseModel && runtimeForModels) {
+    const sm = settingsManager as unknown as {
+      getDefaultProvider?: () => string | undefined;
+      getDefaultModel?: () => string | undefined;
+    };
+    const dp = sm.getDefaultProvider?.();
+    const dm = sm.getDefaultModel?.();
+    if (dp && dm) {
+      baseModel = runtimeForModels.getModel?.(dp, dm) ?? runtimeForModels.findModel?.(dp, dm);
+    }
+    if (!baseModel) {
+      const snap = runtimeForModels.getAvailableSnapshot?.();
+      if (Array.isArray(snap) && snap.length > 0 && snap[0]) baseModel = snap[0];
+    }
+    if (!baseModel && typeof runtimeForModels.getAvailable === "function") {
+      const avail = await runtimeForModels.getAvailable().catch(() => []);
+      if (Array.isArray(avail) && avail.length > 0 && avail[0]) baseModel = avail[0];
+    }
+    if (!baseModel) {
+      const all = runtimeForModels.getModels?.() ?? runtimeForModels.getAllModels?.() ?? [];
+      if (Array.isArray(all) && all.length > 0 && all[0]) baseModel = all[0];
+    }
+  }
+
   const sessionManager = sdk.SessionManager.inMemory(workspaceCwd);
+  const resolvedPlannerModel = resolveRequestedPlannerModel(
+    params.model,
+    baseModel,
+    runtimeForModels,
+  );
+  if (!resolvedPlannerModel) {
+    throw new Error("NO_HOST_MODEL");
+  }
   const { session } = await sdk.createAgentSessionFromServices({
     services,
     sessionManager,
-    model: parentModel as never,
+    model: resolvedPlannerModel as never,
     tools: ["read", "grep", "find", "ls"],
   });
 
@@ -838,10 +944,12 @@ export async function planSwarmDag(input: PlanSwarmDagInput): Promise<PlanSwarmD
   const scout = await scoutWorkspaceReadOnly(input.cwd);
   const prompt = buildPlannerPrompt(goal, scout);
   const timeoutMs = Math.max(50, Math.floor(input.timeoutMs ?? DEFAULT_PLANNER_TIMEOUT_MS));
+  const plannerModel = input.roleModels?.planner?.trim() || undefined;
   const parseOptions: ParsePlannedDagOptions = {
     isolation: input.isolation,
     gateCommand: input.gateCommand,
     gateExpect: input.gateExpect,
+    roleModels: input.roleModels,
   };
 
   const controller = new AbortController();
@@ -853,12 +961,15 @@ export async function planSwarmDag(input: PlanSwarmDagInput): Promise<PlanSwarmD
           prompt,
           goal,
           scout,
+          ...(plannerModel ? { model: plannerModel } : {}),
           signal: controller.signal,
         })
       : runHostModelPlanner({
           prompt,
           cwd: input.cwd,
           parentSessionId: input.parentSessionId,
+          ...(plannerModel ? { model: plannerModel } : {}),
+          ...(input.allowStandaloneModel ? { allowStandaloneModel: true } : {}),
           signal: controller.signal,
         });
 

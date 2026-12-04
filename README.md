@@ -78,14 +78,14 @@ Codex 尚未对接 Pi 专用分支、工具预设、手动压缩、终端及 HTM
 
 ## 安装与启动
 
-项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.16.1**，已验证配套 Pi Agent **1.7.0** 四 SDK 与 CLI。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
+项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.29.0**，已验证配套 Pi Agent **1.8.0** 四 SDK 与 CLI。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
 
 从 **1.4.10** 起，官方 Release 规范安装包统一命名为 `agent-web-plus-<version>.tgz`；旧版历史命名的 `pi-web-plus-*.tgz` 仅供历史版本追溯。
 
-> 本页介绍 **1.7.0 双引擎、品牌响应式、原生归档治理与价格估算功能**。本发行配套已验证 Pi Agent 1.7.0 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
+> 本页介绍 **1.29.0 单线程 Git Commit/Push/PR 交付闭环与双引擎工作台、Durable 版本展示与更新提示、飞书 Webhook 通知、Swarm 协同/Durable 原生工具、跨会话 # 引用、Slash 参数补全、PlantUML 图表及模型批量管理**。本发行配套已验证 Pi Agent 1.8.0 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
 
 ```bash
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.16.1/agent-web-plus-1.16.1.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.29.0/agent-web-plus-1.29.0.tgz
 agent-web --no-open
 ```
 

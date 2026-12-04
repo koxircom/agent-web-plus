@@ -24,7 +24,10 @@ const { SwarmPanelView } = await jiti.import("./SwarmPanel.tsx");
 const { createSwarmTranslator } = await jiti.import("./swarm-messages.ts");
 const { createDefaultSwarmDraft, normalizeSwarmBoard, summarizeSwarmBoard } = await jiti.import("./swarm-panel-state.ts");
 
-const panelSource = await readFile(new URL("./SwarmPanel.tsx", import.meta.url), "utf8");
+const panelSource = [
+  await readFile(new URL("./SwarmPanel.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./swarm-panel/SwarmWorkerAndDiffCards.tsx", import.meta.url), "utf8"),
+].join("\n");
 const cssSource = await readFile(new URL("../app/swarm.css", import.meta.url), "utf8");
 
 const h = React.createElement;
@@ -399,12 +402,19 @@ test("renders neutral idle indicator when no board is selected, and wires blank-
   assert.match(panelSource, /onEnsureSession\?: \(\) => Promise<string \| null>/);
   assert.match(panelSource, /if \(!parentSessionId && onEnsureSession\)/);
 
-  const appShellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+  const appShellSource = (
+    await Promise.all([
+      readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./app-shell/AppShellModals.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./app-shell/AppShellChatWindowArea.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./app-shell/AppShellToolbar.tsx", import.meta.url), "utf8"),
+    ])
+  ).join("\n");
   assert.match(appShellSource, /ensureActiveSessionForSwarm/);
   assert.match(appShellSource, /onEnsureSession=\{ensureActiveSessionForSwarm\}/);
   assert.match(appShellSource, /onOpenSwarm=\{openSwarmPanel\}/);
 
-  const chatWindowSource = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  const chatWindowSource = (await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8"));
   assert.match(chatWindowSource, /isBareSwarmCommandText\(text\)/);
   assert.match(chatWindowSource, /record\.type !== "swarm_panel_open"/);
   assert.match(chatWindowSource, /openSwarmForStartedCommand/);
@@ -810,4 +820,186 @@ test("renders aggregated file diffs with potential conflict badge, usage bar, pa
     }),
   );
   assert.match(byWorkerHtml, /data-swarm-action="merge-worker"/);
+});
+
+test("SwarmPanelView renders roleModels inputs, worker model badges, rerun button, and 3-way conflict resolver", () => {
+  const t = createSwarmTranslator("zh-CN");
+  const board = normalizeSwarmBoard({
+    swarm: {
+      id: "sw-m2-ui",
+      title: "M2 协作测试",
+      goal: "验证角色模型、局部重跑与三方冲突解决",
+      status: "completed",
+      roleModels: { planner: "openai/gpt-4o", worker: "anthropic/claude-sonnet-4-5" },
+      resolvedConflicts: {
+        "src/done.ts": {
+          filePath: "src/done.ts",
+          strategy: "manual",
+          resolvedAt: "2026-12-02T00:00:00Z",
+          resolvedBy: "user",
+        },
+      },
+      workers: [
+        {
+          id: "w-a",
+          name: "w-a",
+          role: "Worker A",
+          task: "task a",
+          status: "done",
+          outcome: "passed",
+          needs: [],
+          isolation: "worktree",
+          model: "anthropic/claude-sonnet-4-5",
+        },
+        {
+          id: "w-b",
+          name: "w-b",
+          role: "Worker B",
+          task: "task b",
+          status: "done",
+          outcome: "passed",
+          needs: [],
+          isolation: "worktree",
+          model: "openai/gpt-4o-mini",
+        },
+      ],
+      diffs: [
+        {
+          workerId: "w-a",
+          workerName: "w-a",
+          hasChanges: true,
+          filesChanged: 1,
+          insertions: 3,
+          deletions: 1,
+          files: [{ path: "src/shared.ts", status: "modified", additions: 3, deletions: 1 }],
+        },
+        {
+          workerId: "w-b",
+          workerName: "w-b",
+          hasChanges: true,
+          filesChanged: 1,
+          insertions: 2,
+          deletions: 1,
+          files: [{ path: "src/shared.ts", status: "modified", additions: 2, deletions: 1 }],
+        },
+      ],
+    },
+  });
+
+  const draft = createDefaultSwarmDraft(t);
+  draft.roleModels = { planner: "openai/gpt-4o" };
+
+  const html = renderToStaticMarkup(
+    h(SwarmPanelView, {
+      boards: [summarizeSwarmBoard(board)],
+      selectedBoardId: board.id,
+      board,
+      loadingList: false,
+      loadingBoard: false,
+      refreshing: false,
+      syncIndicator: "live",
+      mode: "drawer",
+      createOpen: true,
+      createDraft: draft,
+      createError: null,
+      creating: false,
+      stopping: false,
+      steerWorkerName: null,
+      steerText: "",
+      steering: false,
+      messageTarget: "all",
+      messageText: "",
+      sendingMessage: false,
+      expandedDiffWorkers: new Set(),
+      diffViewMode: "aggregated",
+      conflictFile: "src/shared.ts",
+      conflictDetail: {
+        filePath: "src/shared.ts",
+        baseRef: "abcdef123456",
+        base: { exists: true, binary: false, content: "base line", truncated: false, byteSize: 9 },
+        current: { exists: true, binary: false, content: "curr line", truncated: false, byteSize: 9 },
+        workers: [
+          { workerId: "w-a", workerName: "w-a", role: "Worker A", status: "done", exists: true, binary: false, content: "w-a line", truncated: false, byteSize: 8 },
+          { workerId: "w-b", workerName: "w-b", role: "Worker B", status: "done", exists: true, binary: false, content: "w-b line", truncated: false, byteSize: 8 },
+        ],
+        mergedPreview: "<<<<<<< @w-a\nw-a line\n=======\nw-b line\n>>>>>>> @w-b",
+      },
+      conflictManualContent: "resolved line",
+      onOpenConflictResolver() {},
+      onCloseConflictResolver() {},
+      onConflictManualContentChange() {},
+      onResolveConflict() {},
+      onRerunWorker() {},
+      confirmAction: null,
+      mergeBusy: false,
+      cleanupBusy: false,
+      feedback: null,
+      nowMs: NOW,
+      t,
+      onSelectBoard() {},
+      onRefresh() {},
+      onToggleCreate() {},
+      onUpdateCreateDraft() {},
+      onSubmitCreate() {},
+      onStopSwarm() {},
+      onOpenSteer() {},
+      onCancelSteer() {},
+      onSteerTextChange() {},
+      onSubmitSteer() {},
+      onPickMessageTarget() {},
+      onMessageTextChange() {},
+      onSubmitMessage() {},
+      onToggleDiffWorker() {},
+      onRequestConfirm() {},
+      onConfirmMerge() {},
+      onConfirmCleanup() {},
+      onDismissFeedback() {},
+    }),
+  );
+
+  assert.match(html, /data-swarm-role-model="planner"/);
+  assert.match(html, /data-swarm-worker-model="anthropic\/claude-sonnet-4-5"/);
+  assert.match(html, /data-swarm-action="rerun-worker"/);
+  assert.match(html, /data-swarm-action="open-conflict-resolver"/);
+  assert.match(html, /data-swarm-conflict-resolver="true"/);
+  assert.match(html, /data-swarm-action="pick-conflict-worker"/);
+  assert.match(html, /data-swarm-action="apply-manual-conflict"/);
+});
+
+test("SwarmPanelView renders inspect live session button and rollback checkpoint button", () => {
+  const t = createSwarmTranslator("zh-CN");
+  const board = normalizeSwarmBoard({
+    swarm: {
+      id: "sw-v119-ui",
+      title: "v1.19 UI",
+      goal: "inspect session and rollback checkpoint",
+      status: "completed",
+      lastCheckpointRef: "refs/awp/checkpoints/test/cp-1",
+      workers: [
+        {
+          id: "w-sub",
+          name: "w-sub",
+          role: "Worker",
+          task: "work",
+          status: "done",
+          outcome: "passed",
+          needs: [],
+          isolation: "worktree",
+          subagentSessionId: "sub-sess-123",
+        },
+      ],
+    },
+  });
+  const html = renderToStaticMarkup(
+    h(SwarmPanelView, {
+      ...baseProps("zh-CN", { board }),
+      confirmRollbackRef: null,
+      rollingBackCheckpoint: false,
+      onInspectWorkerSession() {},
+      onRequestRollbackConfirm() {},
+      onConfirmRollbackCheckpoint() {},
+    }),
+  );
+  assert.match(html, /data-swarm-action="open-worker-session"/);
+  assert.match(html, /data-swarm-action="rollback-checkpoint"/);
 });

@@ -1,18 +1,17 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../modules/03-session-cache-and-sync-engine.js'), 'utf8');
-const from = source.indexOf('  async function cachedSessionFetch(');
-const to = source.indexOf('  function navigateSessionWithoutRsc(', from);
-assert(from >= 0 && to > from);
+const { createJiti } = require('jiti');
+
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { cachedSessionFetch } = jiti(path.join(__dirname, '../../lib/native-session-navigation-engine.ts'));
+
 function fixture() {
   const calls = [];
   const cached = { running: false, runtimeAlive: false, state: { contextUsage: null } };
-  const context = {
-    Headers, URL, Request, window: { location: { href: 'http://localhost/' } },
+  const deps = {
+    window: { location: { href: 'http://localhost/' } },
     baseFetch: async (input, init) => { calls.push({ input, init }); return { live: true }; },
     isPluginEnabled: () => true,
     isPrimarySessionDetailUrl: () => false,
@@ -23,9 +22,7 @@ function fixture() {
     hasAuthoritativeContextState: () => true,
     createCachedResponse: () => ({ cached: true }),
   };
-  vm.createContext(context);
-  vm.runInContext(source.slice(from, to) + '\nthis.read = cachedSessionFetch;', context);
-  return { read: context.read, calls };
+  return { read: (input, init) => cachedSessionFetch(input, init, deps), calls };
 }
 test('native runtime reads reach the server even if an idle cache exists', async () => {
   const f = fixture();
@@ -54,7 +51,6 @@ test('explicit no-store state reads use the server instead of an idle snapshot',
     assert.equal(f.calls.at(-1).init, init);
   }
 });
-
 test('Request cache mode and init override are respected for state reads', async () => {
   const f = fixture();
   const req = new Request('http://localhost/api/agent/session', { cache: 'no-store' });
@@ -64,8 +60,8 @@ test('Request cache mode and init override are respected for state reads', async
 });
 test('agent response updates legacy running tracking only for the current generation', async () => {
   const entry = { isRunning: false, runGeneration: 4 }, observations = [], responses = [];
-  const context = {
-    Headers, URL, Request, window: { location: { href: 'http://localhost/' } },
+  const deps = {
+    window: { location: { href: 'http://localhost/' } },
     baseFetch: async () => ({ ok: true, clone: () => ({ json: () => new Promise(resolve => responses.push(resolve)) }) }),
     isPluginEnabled: () => true, isPrimarySessionDetailUrl: () => false,
     extractSessionIdFromUrl: () => 'session', knownSessionsMap: new Map([['session', {}]]),
@@ -73,14 +69,12 @@ test('agent response updates legacy running tracking only for the current genera
     readSessionRunningState: value => value.running,
     markSessionRunning: (...args) => observations.push(args),
   };
-  vm.createContext(context);
-  vm.runInContext(source.slice(from, to) + '\nthis.read = cachedSessionFetch;', context);
-  await context.read('/api/agent/session');
+  await cachedSessionFetch('/api/agent/session', undefined, deps);
   entry.runGeneration++;
   responses.shift()({ running: true });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(observations, []);
-  await context.read('/api/agent/session');
+  await cachedSessionFetch('/api/agent/session', undefined, deps);
   responses.shift()({ running: true });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(observations.length, 1);
@@ -88,15 +82,13 @@ test('agent response updates legacy running tracking only for the current genera
   assert.equal(observations[0][1], true);
 });
 test('agent network failures are not converted into a fabricated idle result', async () => {
-  const context = {
-    Headers, URL, Request, window: { location: { href: 'http://localhost/' } },
+  const deps = {
+    window: { location: { href: 'http://localhost/' } },
     baseFetch: async () => { throw new Error('offline'); },
     isPluginEnabled: () => true, isPrimarySessionDetailUrl: () => false,
     extractSessionIdFromUrl: () => 'session', knownSessionsMap: new Map([['session', {}]]),
     getOrCreateSessionEntry: () => ({ isRunning: false, runGeneration: 1 }),
     createCachedResponse: () => ({ running: false }),
   };
-  vm.createContext(context);
-  vm.runInContext(source.slice(from, to) + '\nthis.read = cachedSessionFetch;', context);
-  await assert.rejects(context.read('/api/agent/session'), /offline/);
+  await assert.rejects(cachedSessionFetch('/api/agent/session', undefined, deps), /offline/);
 });

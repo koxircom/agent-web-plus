@@ -52,12 +52,9 @@
 
 ```text
 enhancements/
-├── pi-web-enhancements.js         # 增强插件核心运行时脚本
-├── patch-pi-web.js                # 历史兼容工具，不作为独立版部署入口
-├── install-pi-web-queue-actions.cjs # 消息队列操作支持补丁
-├── pi-usage-delete-patch.cjs      # 用量账本防误删与持久化补丁
-├── pi-web-native-collapse-patch.js # 原生折叠增强逻辑
-├── pi-web-queue-actions.cjs       # 队列管理辅助工具
+├── pi-web-enhancements.js         # 增强插件核心运行时脚本（native-ts 退役兼容壳）
+├── build-pi-web-enhancements.cjs  # 增强模块构建与自检工具
+├── check-release-ownership.cjs    # 原生所有权防叠层校验工具
 └── README.md                      # 本说明文档
 ```
 

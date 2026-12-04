@@ -6,6 +6,7 @@ import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 import {
   SWARM_BOARD_VERSION,
   SWARM_DEFAULT_CONCURRENCY,
+  SWARM_ROLE_MODEL_KEYS,
   SWARM_DEFAULT_GATE_TIMEOUT_MS,
   SWARM_MAX_GATE_REPAIRS,
   SWARM_MAX_GATE_TIMEOUT_MS,
@@ -24,12 +25,17 @@ import {
   type SwarmPendingDecision,
   type SwarmPlanMode,
   type SwarmMessageKind,
+  type SwarmResolvedConflictRecord,
+  type SwarmRoleModelKey,
+  type SwarmRoleModels,
   type SwarmTaskCard,
   type SwarmTaskCardStatus,
   type SwarmUpstreamFailurePolicy,
   type SwarmVerificationEvidence,
   type SwarmVerificationState,
   type SwarmWorker,
+  type SwarmWorkerExecutionEngine,
+  type SwarmWorkerUsageSummary,
   type SwarmWorkerArtifact,
   type SwarmWorkerOutcome,
   type SwarmWorkerStatus,
@@ -73,6 +79,44 @@ export class SwarmStoreError extends Error {
   }
 }
 
+export interface SwarmHttpErrorInfo {
+  name: "SwarmOrchestratorError" | "SwarmStoreError";
+  statusCode: number;
+  message: string;
+  code?: string;
+}
+
+/**
+ * Extracts HTTP error metadata across Next.js webpack route chunks where
+ * `globalThis` singletons may throw instances of Swarm errors from another chunk.
+ */
+export function getSwarmHttpErrorInfo(error: unknown): SwarmHttpErrorInfo | null {
+  if (!error || typeof error !== "object") return null;
+  const rec = error as { name?: unknown; statusCode?: unknown; message?: unknown; code?: unknown };
+  const name =
+    error instanceof SwarmStoreError
+      ? "SwarmStoreError"
+      : rec.name === "SwarmOrchestratorError" || rec.name === "SwarmStoreError"
+        ? rec.name
+        : null;
+  if (!name) return null;
+  if (
+    typeof rec.statusCode !== "number" ||
+    !Number.isInteger(rec.statusCode) ||
+    rec.statusCode < 400 ||
+    rec.statusCode >= 600 ||
+    typeof rec.message !== "string"
+  ) {
+    return null;
+  }
+  return {
+    name,
+    statusCode: rec.statusCode,
+    message: rec.message,
+    ...(typeof rec.code === "string" ? { code: rec.code } : {}),
+  };
+}
+
 export interface SwarmBoardRuntimeMetadata {
   cwd?: string;
   workerWorktreePaths: Record<string, string>;
@@ -102,7 +146,14 @@ export interface CreateSwarmBoardInput {
   baseBranch?: string | null;
   maxConcurrency?: number;
   defaultIsolation?: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
+  autoResume?: boolean;
+  maxAutoResumes?: number;
+  maxTotalCostUsd?: number;
+  maxTotalTokens?: number;
+  roleModels?: SwarmRoleModels;
   workers: CreateSwarmWorkerInput[];
   initialStatus?: SwarmBoardStatus;
   initialMessage?: string;
@@ -114,6 +165,7 @@ export interface ReplaceBoardPlanInput {
   workers: CreateSwarmWorkerInput[];
   planMode?: SwarmPlanMode;
   planSummary?: string;
+  roleModels?: SwarmRoleModels;
   status?: SwarmBoardStatus;
   isGitRepo?: boolean;
   baseBranch?: string | null;
@@ -124,26 +176,32 @@ export interface ReplaceBoardPlanInput {
 export interface UpdateWorkerPatch {
   status?: SwarmWorkerStatus;
   outcome?: SwarmWorkerOutcome;
+  task?: string;
+  model?: string | null;
   effectiveIsolation?: SwarmIsolationMode;
   worktreeBranch?: string;
   gateRepairs?: number;
-  gateResult?: SwarmGateResult;
+  gateResult?: SwarmGateResult | null;
   artifact?: SwarmWorkerArtifact | null;
   verificationState?: SwarmVerificationState;
   verificationEvidence?: SwarmVerificationEvidence;
   verifiedArtifactShas?: Record<string, string> | null;
-  subagentSessionId?: string;
+  subagentSessionId?: string | null;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string | null;
   executionBackend?: SwarmExecutionBackend;
-  durableConversationId?: number;
-  durableSessionId?: string;
+  durableConversationId?: number | null;
+  durableSessionId?: string | null;
+  activeDurableRequestId?: string | null;
   pendingDecision?: SwarmPendingDecision | null;
-  summary?: string;
-  error?: string;
+  summary?: string | null;
+  error?: string | null;
   merged?: boolean;
-  mergedAt?: string;
+  mergedAt?: string | null;
   cleanedUp?: boolean;
-  startedAt?: string;
-  completedAt?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  usage?: SwarmWorkerUsageSummary | null;
 }
 
 export interface UpdateTaskPatch {
@@ -266,6 +324,36 @@ export function normalizeWorkerSlug(raw: string, fallbackIndex: number): string 
     return cleaned;
   }
   return `worker-${fallbackIndex + 1}`;
+}
+
+export function sanitizeSwarmRoleModels(raw: unknown): SwarmRoleModels | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: SwarmRoleModels = {};
+  for (const key of SWARM_ROLE_MODEL_KEYS) {
+    const val = src[key];
+    if (typeof val !== "string") continue;
+    const cleaned = val.replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 160);
+    if (cleaned) {
+      out[key] = cleaned;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function resolveRoleModelForWorker(
+  spec: { model?: string; rolePreset?: string; profile?: string; name?: string },
+  roleModels?: SwarmRoleModels,
+): string | undefined {
+  const explicit = typeof spec.model === "string" ? spec.model.trim() : "";
+  if (explicit) return explicit;
+  if (!roleModels) return undefined;
+  const preset = (spec.rolePreset ?? spec.profile ?? spec.name ?? "").trim().toLowerCase();
+  if (preset && (SWARM_ROLE_MODEL_KEYS as readonly string[]).includes(preset)) {
+    const key = preset as SwarmRoleModelKey;
+    if (roleModels[key]?.trim()) return roleModels[key]!.trim();
+  }
+  return roleModels.worker?.trim() || undefined;
 }
 
 export function sanitizeSwarmText(
@@ -429,9 +517,18 @@ export function toPublicSwarmBoard(record: StoredSwarmBoardRecord): SwarmBoard {
       : {}),
     ...(b.resumedAt ? { resumedAt: b.resumedAt } : {}),
     ...(typeof b.resumeCount === "number" ? { resumeCount: b.resumeCount } : {}),
+    ...(typeof b.autoResume === "boolean" ? { autoResume: b.autoResume } : {}),
+    ...(typeof b.autoResumeCount === "number" ? { autoResumeCount: b.autoResumeCount } : {}),
+    ...(typeof b.maxAutoResumes === "number" ? { maxAutoResumes: b.maxAutoResumes } : {}),
     maxConcurrency: clampSwarmConcurrency(b.maxConcurrency, SWARM_DEFAULT_CONCURRENCY),
     defaultIsolation: b.defaultIsolation === "shared" ? "shared" : "worktree",
+    ...(b.executionEngine ? { executionEngine: b.executionEngine } : {}),
+    ...(b.codexConnectionId ? { codexConnectionId: b.codexConnectionId } : {}),
     ...(b.executionBackend ? { executionBackend: b.executionBackend } : {}),
+    ...(typeof b.maxTotalCostUsd === "number" && Number.isFinite(b.maxTotalCostUsd) && b.maxTotalCostUsd > 0 ? { maxTotalCostUsd: b.maxTotalCostUsd } : {}),
+    ...(typeof b.maxTotalTokens === "number" && Number.isFinite(b.maxTotalTokens) && b.maxTotalTokens > 0 ? { maxTotalTokens: Math.floor(b.maxTotalTokens) } : {}),
+    ...(b.roleModels ? { roleModels: { ...b.roleModels } } : {}),
+    ...(b.resolvedConflicts ? { resolvedConflicts: { ...b.resolvedConflicts } } : {}),
     workers: b.workers.map((w) => ({
       ...w,
       needs: [...w.needs],
@@ -516,9 +613,16 @@ export function summarizeSwarmBoard(board: SwarmBoard): SwarmBoardSummary {
     ...(board.interruptedReason ? { interruptedReason: board.interruptedReason } : {}),
     ...(board.resumedAt ? { resumedAt: board.resumedAt } : {}),
     ...(typeof board.resumeCount === "number" ? { resumeCount: board.resumeCount } : {}),
+    ...(typeof board.autoResume === "boolean" ? { autoResume: board.autoResume } : {}),
+    ...(typeof board.autoResumeCount === "number" ? { autoResumeCount: board.autoResumeCount } : {}),
+    ...(typeof board.maxAutoResumes === "number" ? { maxAutoResumes: board.maxAutoResumes } : {}),
     maxConcurrency: board.maxConcurrency,
     defaultIsolation: board.defaultIsolation,
+    ...(board.executionEngine ? { executionEngine: board.executionEngine } : {}),
+    ...(board.codexConnectionId ? { codexConnectionId: board.codexConnectionId } : {}),
     ...(board.executionBackend ? { executionBackend: board.executionBackend } : {}),
+    ...(typeof board.maxTotalCostUsd === "number" && board.maxTotalCostUsd > 0 ? { maxTotalCostUsd: board.maxTotalCostUsd } : {}),
+    ...(typeof board.maxTotalTokens === "number" && board.maxTotalTokens > 0 ? { maxTotalTokens: board.maxTotalTokens } : {}),
     workerCount: board.workers.length,
     activeWorkers,
     completedWorkers,
@@ -570,8 +674,24 @@ export interface SwarmBoardStore {
   markBoardInterrupted(swarmId: string, reason?: string): SwarmBoard;
   prepareBoardForResume(
     swarmId: string,
-    options?: { nextStatus?: SwarmBoardStatus; messageText?: string },
+    options?: { nextStatus?: SwarmBoardStatus; messageText?: string; isAutoResume?: boolean },
   ): SwarmBoard;
+  prepareWorkerRerun(
+    swarmId: string,
+    workerIdOrName: string,
+    options?: {
+      instruction?: string;
+      model?: string;
+      cascadeDownstream?: boolean;
+      requestedBy?: string;
+    },
+  ): { board: SwarmBoard; worker: SwarmWorker; resetWorkerIds: string[]; staleWorkerIds: string[] };
+  recordConflictResolution(
+    swarmId: string,
+    record: SwarmResolvedConflictRecord,
+  ): SwarmBoard;
+  updateBoardCheckpointRef(swarmId: string, checkpointRef: string): SwarmBoard;
+  reloadBoardFromDisk(swarmId: string): SwarmBoard | null;
   addWorker(
     swarmId: string,
     input: CreateSwarmWorkerInput & {
@@ -684,7 +804,10 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     specs: readonly CreateSwarmWorkerInput[];
     goal: string;
     defaultIsolation: SwarmIsolationMode;
+    defaultExecutionEngine?: SwarmWorkerExecutionEngine;
+    defaultCodexConnectionId?: string;
     defaultExecutionBackend?: SwarmExecutionBackend;
+    roleModels?: SwarmRoleModels;
     redactPaths: readonly string[];
     nowIso: string;
   }): { workers: SwarmWorker[]; tasks: SwarmTaskCard[] } {
@@ -752,13 +875,21 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
         ...(gateTimeoutMs ? { gateTimeoutMs } : {}),
         gateRepairs: 0,
         maxGateRepairs,
+        ...(spec.executionEngine || params.defaultExecutionEngine
+          ? { executionEngine: spec.executionEngine ?? params.defaultExecutionEngine }
+          : {}),
+        ...((spec.codexConnectionId?.trim() || params.defaultCodexConnectionId?.trim())
+          ? { codexConnectionId: (spec.codexConnectionId ?? params.defaultCodexConnectionId)!.trim().slice(0, 128) }
+          : {}),
         ...(spec.executionBackend || params.defaultExecutionBackend
           ? { executionBackend: spec.executionBackend ?? params.defaultExecutionBackend }
           : {}),
         ...(spec.spawnedByWorkerId?.trim() ? { spawnedByWorkerId: spec.spawnedByWorkerId.trim() } : {}),
         ...(spec.rolePreset?.trim() ? { rolePreset: spec.rolePreset.trim() } : {}),
         ...(spec.profile?.trim() ? { profile: spec.profile.trim() } : {}),
-        ...(spec.model?.trim() ? { model: spec.model.trim() } : {}),
+        ...(resolveRoleModelForWorker(spec, params.roleModels)
+          ? { model: resolveRoleModelForWorker(spec, params.roleModels) }
+          : {}),
         updatedAt: params.nowIso,
       });
     }
@@ -851,17 +982,32 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     };
     const redactPaths = collectRedactPaths(runtime);
 
+    const defaultExecutionEngine: SwarmWorkerExecutionEngine | undefined =
+      input.executionEngine === "codex" ? "codex" : input.executionEngine === "pi" ? "pi" : undefined;
+    const defaultCodexConnectionId =
+      typeof input.codexConnectionId === "string" && input.codexConnectionId.trim()
+        ? input.codexConnectionId.trim().slice(0, 128)
+        : undefined;
     const defaultExecutionBackend: SwarmExecutionBackend | undefined =
       input.executionBackend === "durable"
         ? "durable"
         : input.executionBackend === "subagent"
           ? "subagent"
           : undefined;
+    const autoResume = typeof input.autoResume === "boolean" ? input.autoResume : true;
+    const maxAutoResumes =
+      typeof input.maxAutoResumes === "number" && Number.isFinite(input.maxAutoResumes) && input.maxAutoResumes >= 1
+        ? Math.min(10, Math.floor(input.maxAutoResumes))
+        : undefined;
+    const cleanRoleModels = sanitizeSwarmRoleModels(input.roleModels);
     const { workers: rawWorkers, tasks } = buildNormalizedWorkersAndTasks({
       specs: input.workers,
       goal,
       defaultIsolation,
+      defaultExecutionEngine,
+      defaultCodexConnectionId,
       defaultExecutionBackend,
+      roleModels: cleanRoleModels,
       redactPaths,
       nowIso,
     });
@@ -903,9 +1049,16 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
       ...(input.planSummary?.trim()
         ? { planSummary: sanitizeSwarmText(input.planSummary, { maxChars: MAX_SUMMARY_CHARS, redactPaths, preserveNewlines: false }) }
         : {}),
+      autoResume,
+      ...(maxAutoResumes !== undefined ? { maxAutoResumes } : {}),
       maxConcurrency,
       defaultIsolation,
+      ...(defaultExecutionEngine ? { executionEngine: defaultExecutionEngine } : {}),
+      ...(defaultCodexConnectionId ? { codexConnectionId: defaultCodexConnectionId } : {}),
       ...(defaultExecutionBackend ? { executionBackend: defaultExecutionBackend } : {}),
+      ...(typeof input.maxTotalCostUsd === "number" && Number.isFinite(input.maxTotalCostUsd) && input.maxTotalCostUsd > 0 ? { maxTotalCostUsd: input.maxTotalCostUsd } : {}),
+      ...(typeof input.maxTotalTokens === "number" && Number.isFinite(input.maxTotalTokens) && input.maxTotalTokens > 0 ? { maxTotalTokens: Math.floor(input.maxTotalTokens) } : {}),
+      ...(cleanRoleModels ? { roleModels: cleanRoleModels } : {}),
       workers: rawWorkers,
       tasks,
       messages: [firstMessage],
@@ -1085,6 +1238,8 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
       typeof input.maxGateRepairs === "number" && Number.isFinite(input.maxGateRepairs)
         ? Math.max(0, Math.min(SWARM_MAX_GATE_REPAIRS, Math.floor(input.maxGateRepairs)))
         : SWARM_MAX_GATE_REPAIRS;
+    const executionEngine = input.executionEngine ?? rec.board.executionEngine;
+    const codexConnectionId = input.codexConnectionId?.trim() || rec.board.codexConnectionId;
     const executionBackend = input.executionBackend ?? rec.board.executionBackend;
 
     const newWorker: SwarmWorker = {
@@ -1104,6 +1259,8 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
       ...(gateTimeoutMs ? { gateTimeoutMs } : {}),
       gateRepairs: 0,
       maxGateRepairs,
+      ...(executionEngine ? { executionEngine } : {}),
+      ...(codexConnectionId ? { codexConnectionId } : {}),
       ...(executionBackend ? { executionBackend } : {}),
       ...(input.spawnedByWorkerId?.trim() ? { spawnedByWorkerId: input.spawnedByWorkerId.trim() } : {}),
       ...(input.rolePreset?.trim() ? { rolePreset: input.rolePreset.trim() } : {}),
@@ -1173,10 +1330,26 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
 
     if (patch.status !== undefined) worker.status = patch.status;
     if (patch.outcome !== undefined) worker.outcome = patch.outcome;
+    if (patch.task !== undefined) {
+      worker.task = sanitizeSwarmText(patch.task, { maxChars: MAX_TASK_CHARS, redactPaths });
+    }
+    if (patch.model !== undefined) {
+      if (patch.model === null || !patch.model.trim()) {
+        delete worker.model;
+      } else {
+        worker.model = patch.model.replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 160);
+      }
+    }
     if (patch.effectiveIsolation !== undefined) worker.effectiveIsolation = patch.effectiveIsolation;
     if (patch.worktreeBranch !== undefined) worker.worktreeBranch = patch.worktreeBranch;
     if (patch.gateRepairs !== undefined) worker.gateRepairs = Math.max(0, Math.floor(patch.gateRepairs));
-    if (patch.gateResult !== undefined) worker.gateResult = sanitizeGateResult(patch.gateResult, redactPaths);
+    if (patch.gateResult !== undefined) {
+      if (patch.gateResult === null) {
+        delete worker.gateResult;
+      } else {
+        worker.gateResult = sanitizeGateResult(patch.gateResult, redactPaths);
+      }
+    }
     if (patch.artifact !== undefined) {
       if (patch.artifact === null) {
         delete worker.artifact;
@@ -1204,10 +1377,28 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
         worker.verifiedArtifactShas = sanitizeVerifiedArtifactShas(patch.verifiedArtifactShas);
       }
     }
-    if (patch.subagentSessionId !== undefined) worker.subagentSessionId = patch.subagentSessionId;
+    if (patch.subagentSessionId !== undefined) {
+      if (patch.subagentSessionId === null) delete worker.subagentSessionId;
+      else worker.subagentSessionId = patch.subagentSessionId;
+    }
+    if (patch.executionEngine !== undefined) worker.executionEngine = patch.executionEngine;
+    if (patch.codexConnectionId !== undefined) {
+      if (patch.codexConnectionId === null || !patch.codexConnectionId.trim()) delete worker.codexConnectionId;
+      else worker.codexConnectionId = patch.codexConnectionId.trim().slice(0, 128);
+    }
     if (patch.executionBackend !== undefined) worker.executionBackend = patch.executionBackend;
-    if (patch.durableConversationId !== undefined) worker.durableConversationId = patch.durableConversationId;
-    if (patch.durableSessionId !== undefined) worker.durableSessionId = patch.durableSessionId;
+    if (patch.durableConversationId !== undefined) {
+      if (patch.durableConversationId === null) delete worker.durableConversationId;
+      else worker.durableConversationId = patch.durableConversationId;
+    }
+    if (patch.durableSessionId !== undefined) {
+      if (patch.durableSessionId === null) delete worker.durableSessionId;
+      else worker.durableSessionId = patch.durableSessionId;
+    }
+    if (patch.activeDurableRequestId !== undefined) {
+      if (patch.activeDurableRequestId === null) delete (worker as { activeDurableRequestId?: string }).activeDurableRequestId;
+      else (worker as { activeDurableRequestId?: string }).activeDurableRequestId = patch.activeDurableRequestId;
+    }
     if (patch.pendingDecision !== undefined) {
       if (patch.pendingDecision === null) {
         delete worker.pendingDecision;
@@ -1231,20 +1422,37 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
       }
     }
     if (patch.summary !== undefined) {
-      worker.summary = sanitizeSwarmText(patch.summary, { maxChars: MAX_SUMMARY_CHARS, redactPaths });
+      if (patch.summary === null) delete worker.summary;
+      else worker.summary = sanitizeSwarmText(patch.summary, { maxChars: MAX_SUMMARY_CHARS, redactPaths });
     }
     if (patch.error !== undefined) {
-      worker.error = sanitizeSwarmText(patch.error, {
-        maxChars: MAX_SUMMARY_CHARS,
-        redactPaths,
-        preserveNewlines: false,
-      });
+      if (patch.error === null) delete worker.error;
+      else {
+        worker.error = sanitizeSwarmText(patch.error, {
+          maxChars: MAX_SUMMARY_CHARS,
+          redactPaths,
+          preserveNewlines: false,
+        });
+      }
     }
     if (patch.merged !== undefined) worker.merged = patch.merged;
-    if (patch.mergedAt !== undefined) worker.mergedAt = patch.mergedAt;
+    if (patch.mergedAt !== undefined) {
+      if (patch.mergedAt === null) delete worker.mergedAt;
+      else worker.mergedAt = patch.mergedAt;
+    }
     if (patch.cleanedUp !== undefined) worker.cleanedUp = patch.cleanedUp;
-    if (patch.startedAt !== undefined) worker.startedAt = patch.startedAt;
-    if (patch.completedAt !== undefined) worker.completedAt = patch.completedAt;
+    if (patch.startedAt !== undefined) {
+      if (patch.startedAt === null) delete worker.startedAt;
+      else worker.startedAt = patch.startedAt;
+    }
+    if (patch.completedAt !== undefined) {
+      if (patch.completedAt === null) delete worker.completedAt;
+      else worker.completedAt = patch.completedAt;
+    }
+    if (patch.usage !== undefined) {
+      if (patch.usage === null) delete worker.usage;
+      else worker.usage = { ...patch.usage };
+    }
     worker.updatedAt = nowIso;
     rec.board.updatedAt = nowIso;
 
@@ -1383,15 +1591,24 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     const rec = requireStoredRecord(swarmId);
     const redactPaths = collectRedactPaths(rec.runtime);
     const nowIso = new Date(nowFn()).toISOString();
+    const cleanRoleModels = input.roleModels !== undefined
+      ? sanitizeSwarmRoleModels(input.roleModels)
+      : rec.board.roleModels;
     const { workers, tasks } = buildNormalizedWorkersAndTasks({
       specs: input.workers,
       goal: rec.board.goal,
       defaultIsolation: rec.board.defaultIsolation,
+      defaultExecutionEngine: rec.board.executionEngine,
+      defaultCodexConnectionId: rec.board.codexConnectionId,
       defaultExecutionBackend: rec.board.executionBackend,
+      roleModels: cleanRoleModels,
       redactPaths,
       nowIso,
     });
 
+    if (cleanRoleModels) {
+      rec.board.roleModels = cleanRoleModels;
+    }
     rec.board.workers = workers;
     rec.board.tasks = tasks;
     if (input.planMode !== undefined) rec.board.planMode = input.planMode;
@@ -1494,7 +1711,7 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
 
   function prepareBoardForResume(
     swarmId: string,
-    resumeOptions: { nextStatus?: SwarmBoardStatus; messageText?: string } = {},
+    resumeOptions: { nextStatus?: SwarmBoardStatus; messageText?: string; isAutoResume?: boolean } = {},
   ): SwarmBoard {
     const rec = requireStoredRecord(swarmId);
     if (rec.board.status === "running" || rec.board.status === "planning") {
@@ -1544,20 +1761,26 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     }
 
     const nextCount = (rec.board.resumeCount ?? 0) + 1;
+    const nextAutoCount = resumeOptions.isAutoResume ? (rec.board.autoResumeCount ?? 0) + 1 : rec.board.autoResumeCount;
     rec.board.status = resumeOptions.nextStatus ?? "running";
     rec.board.resumedAt = nowIso;
     rec.board.resumeCount = nextCount;
+    if (typeof nextAutoCount === "number") {
+      rec.board.autoResumeCount = nextAutoCount;
+    }
     delete rec.board.completedAt;
     rec.board.updatedAt = nowIso;
+
+    const defaultResumeMsg = resumeOptions.isAutoResume
+      ? `服务重启后已自动从断点续跑（第 ${nextAutoCount} 次自动恢复，保留 ${preservedCount} 个已完成节点，待调度 ${resetCount} 个节点）。`
+      : `已从断点恢复执行（第 ${nextCount} 次续跑，保留 ${preservedCount} 个已完成节点，待调度 ${resetCount} 个节点）。`;
 
     pushMessageToRecord(
       rec,
       {
         from: "coordinator",
         kind: "system",
-        text:
-          resumeOptions.messageText?.trim()
-          || `已从断点恢复执行（第 ${nextCount} 次续跑，保留 ${preservedCount} 个已完成节点，待调度 ${resetCount} 个节点）。`,
+        text: resumeOptions.messageText?.trim() || defaultResumeMsg,
       },
       nowIso,
       redactPaths,
@@ -1575,6 +1798,243 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     return publicBoard;
   }
 
+  function prepareWorkerRerun(
+    swarmId: string,
+    workerIdOrName: string,
+    rerunOptions: {
+      instruction?: string;
+      model?: string;
+      cascadeDownstream?: boolean;
+      requestedBy?: string;
+    } = {},
+  ): { board: SwarmBoard; worker: SwarmWorker; resetWorkerIds: string[]; staleWorkerIds: string[] } {
+    const rec = requireStoredRecord(swarmId);
+    if (rec.board.status === "planning") {
+      throw new SwarmStoreError("invalid-transition", 409, "Swarm 正在规划 DAG 中，请稍后再局部重跑");
+    }
+
+    const target = findWorker(rec.board, workerIdOrName);
+    if (!target) {
+      throw new SwarmStoreError("not-found", 404, `未找到指定 Worker：${workerIdOrName}`);
+    }
+    if (target.status === "working" || target.status === "waiting_decision") {
+      throw new SwarmStoreError(
+        "invalid-transition",
+        409,
+        `Worker(${target.name}) 当前正在执行或等待决策（${target.status}），无法局部重跑`,
+      );
+    }
+
+    const dependentsById = new Map<string, SwarmWorker[]>();
+    for (const w of rec.board.workers) {
+      for (const depId of w.needs) {
+        const list = dependentsById.get(depId) ?? [];
+        list.push(w);
+        dependentsById.set(depId, list);
+      }
+    }
+
+    const downstreamWorkers: SwarmWorker[] = [];
+    const seenDownstream = new Set<string>();
+    const queue = [...(dependentsById.get(target.id) ?? [])];
+    while (queue.length > 0) {
+      const next = queue.shift()!;
+      if (next.id === target.id || seenDownstream.has(next.id)) continue;
+      seenDownstream.add(next.id);
+      downstreamWorkers.push(next);
+      for (const child of dependentsById.get(next.id) ?? []) {
+        queue.push(child);
+      }
+    }
+
+    const cascadeDownstream = rerunOptions.cascadeDownstream !== false;
+    if (cascadeDownstream) {
+      const busyChild = downstreamWorkers.find(
+        (w) => w.status === "working" || w.status === "waiting_decision",
+      );
+      if (busyChild) {
+        throw new SwarmStoreError(
+          "invalid-transition",
+          409,
+          `下游节点 @${busyChild.name} 正在执行或等待决策，暂无法级联重跑`,
+        );
+      }
+    }
+
+    const redactPaths = collectRedactPaths(rec.runtime);
+    const nowIso = new Date(nowFn()).toISOString();
+    const taskByWorkerId = new Map(rec.board.tasks.map((t) => [t.workerId, t]));
+
+    if (rerunOptions.model !== undefined) {
+      const cleanedModel = rerunOptions.model.replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 160);
+      if (cleanedModel) {
+        target.model = cleanedModel;
+      } else {
+        delete target.model;
+      }
+    }
+
+    const extraInstruction = typeof rerunOptions.instruction === "string"
+      ? sanitizeSwarmText(rerunOptions.instruction.trim(), { maxChars: 1500, redactPaths })
+      : "";
+    if (extraInstruction) {
+      const marker = "[局部重跑补充指令]";
+      const baseTask = target.task.split(marker)[0].trim();
+      target.task = sanitizeSwarmText(
+        `${baseTask}\n\n${marker}\n${extraInstruction}`,
+        { maxChars: MAX_TASK_CHARS, redactPaths },
+      );
+    }
+
+    const resetList = cascadeDownstream ? [target, ...downstreamWorkers] : [target];
+    const resetWorkerIds: string[] = [];
+    for (const w of resetList) {
+      resetWorkerIds.push(w.id);
+      w.status = "waiting";
+      w.outcome = "pending";
+      w.gateRepairs = 0;
+      delete w.gateResult;
+      delete w.pendingDecision;
+      delete w.error;
+      delete w.summary;
+      delete w.startedAt;
+      delete w.completedAt;
+      delete w.subagentSessionId;
+      delete w.durableSessionId;
+      delete w.durableConversationId;
+      delete (w as { activeDurableRequestId?: string }).activeDurableRequestId;
+      delete w.artifact;
+      delete w.verifiedArtifactShas;
+      delete w.verificationState;
+      delete w.verificationEvidence;
+      w.merged = false;
+      delete w.mergedAt;
+      w.cleanedUp = false;
+      w.updatedAt = nowIso;
+
+      const t = taskByWorkerId.get(w.id);
+      if (t) {
+        t.status = "pending";
+        delete t.summary;
+        if (w.id === target.id) {
+          t.description = w.task;
+        }
+        t.updatedAt = nowIso;
+      }
+    }
+
+    // Any remaining workers binding their verifiedArtifactShas to reset workers become stale.
+    const resetIdSet = new Set(resetWorkerIds);
+    const staleWorkerIds: string[] = [];
+    for (const w of rec.board.workers) {
+      if (resetIdSet.has(w.id)) continue;
+      const referencesReset =
+        seenDownstream.has(w.id)
+        || (w.verifiedArtifactShas && Object.keys(w.verifiedArtifactShas).some((k) => resetIdSet.has(k)));
+      if (!referencesReset) continue;
+      if (w.status === "done") {
+        w.verificationState = "stale";
+        if (w.outcome === "passed") {
+          w.outcome = "unverified";
+        }
+        w.updatedAt = nowIso;
+        staleWorkerIds.push(w.id);
+      }
+    }
+
+    rec.board.status = "running";
+    delete rec.board.completedAt;
+    rec.board.updatedAt = nowIso;
+
+    const actor = rerunOptions.requestedBy?.trim() || "user";
+    const cascadeSuffix = cascadeDownstream && downstreamWorkers.length > 0
+      ? `（级联重置下游 ${downstreamWorkers.map((w) => `@${w.name}`).join("、")}）`
+      : staleWorkerIds.length > 0
+        ? `（下游 ${staleWorkerIds.length} 个已验收节点已标记为过期 stale）`
+        : "";
+    pushMessageToRecord(
+      rec,
+      {
+        from: actor,
+        kind: "system",
+        workerId: target.id,
+        mentions: [target.name],
+        text: `已发起对 @${target.name} 的局部重跑${target.model ? `（模型 ${target.model}）` : ""}${cascadeSuffix}${extraInstruction ? `：${extraInstruction}` : ""}。`,
+      },
+      nowIso,
+      redactPaths,
+    );
+
+    writeStoredRecord(rec);
+    const publicBoard = toPublicSwarmBoard(rec);
+    const publicWorker = publicBoard.workers.find((w) => w.id === target.id)!;
+    emitSwarmBoardEvent({
+      type: "board_updated",
+      swarmId: publicBoard.id,
+      seq: publicBoard.lastSeq,
+      timestamp: nowIso,
+      board: publicBoard,
+    });
+    return { board: publicBoard, worker: publicWorker, resetWorkerIds, staleWorkerIds };
+  }
+
+  function recordConflictResolution(
+    swarmId: string,
+    record: SwarmResolvedConflictRecord,
+  ): SwarmBoard {
+    const rec = requireStoredRecord(swarmId);
+    const nowIso = new Date(nowFn()).toISOString();
+    rec.board.resolvedConflicts = {
+      ...(rec.board.resolvedConflicts ?? {}),
+      [record.filePath]: { ...record },
+    };
+    if (record.checkpointRef) {
+      rec.board.lastCheckpointRef = record.checkpointRef;
+    }
+    rec.board.updatedAt = nowIso;
+    writeStoredRecord(rec);
+    const publicBoard = toPublicSwarmBoard(rec);
+    emitSwarmBoardEvent({
+      type: "board_updated",
+      swarmId: publicBoard.id,
+      seq: publicBoard.lastSeq,
+      timestamp: nowIso,
+      board: publicBoard,
+    });
+    return publicBoard;
+  }
+
+  function updateBoardCheckpointRef(swarmId: string, checkpointRef: string): SwarmBoard {
+    const rec = requireStoredRecord(swarmId);
+    const nowIso = new Date(nowFn()).toISOString();
+    rec.board.lastCheckpointRef = checkpointRef;
+    rec.board.updatedAt = nowIso;
+    writeStoredRecord(rec);
+    const publicBoard = toPublicSwarmBoard(rec);
+    emitSwarmBoardEvent({
+      type: "board_updated",
+      swarmId: publicBoard.id,
+      seq: publicBoard.lastSeq,
+      timestamp: nowIso,
+      board: publicBoard,
+    });
+    return publicBoard;
+  }
+
+  function reloadBoardFromDisk(swarmId: string): SwarmBoard | null {
+    const rec = readStoredRecord(swarmId);
+    if (!rec) return null;
+    const publicBoard = toPublicSwarmBoard(rec);
+    emitSwarmBoardEvent({
+      type: "board_updated",
+      swarmId: publicBoard.id,
+      seq: publicBoard.lastSeq,
+      timestamp: new Date(nowFn()).toISOString(),
+      board: publicBoard,
+    });
+    return publicBoard;
+  }
+
   return {
     getBoardsDir,
     createBoard,
@@ -1586,6 +2046,10 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     replaceBoardPlan,
     markBoardInterrupted,
     prepareBoardForResume,
+    prepareWorkerRerun,
+    recordConflictResolution,
+    updateBoardCheckpointRef,
+    reloadBoardFromDisk,
     addWorker,
     updateWorker,
     updateTask,

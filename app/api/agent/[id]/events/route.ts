@@ -6,6 +6,7 @@ import { describeStreamClient } from "@/lib/stream-client";
 import { handleAgentEventBatchRequest } from "@/lib/native-event-batch";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,9 @@ async function handleGet(
 ) {
   const { id } = await params;
   if (req.signal.aborted) return new Response(null, { status: 204 });
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return new Response("Access denied", { status: 403 });
+  }
   const searchParams = new URL(req.url).searchParams;
   const isBatch = searchParams.get("format") === "batch";
   const holderParam = searchParams.get("holder");

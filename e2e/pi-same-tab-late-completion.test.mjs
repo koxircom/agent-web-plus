@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path, base = root) => readFileSync(resolve(base, path), "utf8").replaceAll("\r\n", "\n");
-const chat = read("components/ChatWindow.tsx");
+const chat = read("components/ChatWindow.tsx") + "\n" + read("components/chat-window/useChatWindowScrollAndHistory.ts");
 const sidebar = read("components/SessionSidebar.tsx");
 const rpc = read("lib/rpc-manager.ts");
 const actions = read("lib/session-read-actions.ts");
@@ -256,7 +256,7 @@ test("two offline browser pages keep independent viewport evidence for identical
     const requests = [];
     context.on("request", request => requests.push(request.url()));
     await context.route("**/*", route => route.abort());
-    const hook = between(chat, "  const persistedTailId =", "  const prevScrollDistanceRef =");
+    const hook = between(read("components/chat-window/useChatWindowScrollAndHistory.ts"), "  const persistedTailId =", "  const prevScrollDistanceRef =");
     const code = stripTypeScriptTypes(actions.slice(actions.indexOf("/** Capture once")).replace(/^export /gm, "") +
       "\nconst useMemo = fn => fn(); let clean; const useLayoutEffect = fn => { clean = fn(); };\n" +
       "window.paint = (isCodexSession, id, entry) => { clean?.(); const session = {id}; " +

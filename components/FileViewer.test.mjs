@@ -4,7 +4,12 @@ import test from "node:test";
 import React from "react";
 import ts from "typescript";
 
-const source = await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8");
+const source = [
+  await readFile(new URL("./file-viewer/viewer-shared.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./file-viewer/DiffViewSection.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./file-viewer/MediaAndDocViewers.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8"),
+].join("\n");
 const enhancementModule = await readFile(
   new URL("../enhancements/modules/06-chat-view-and-tool-cards.js", import.meta.url),
   "utf8",

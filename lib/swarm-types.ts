@@ -12,6 +12,8 @@ export const SWARM_MAX_CONCURRENCY = 6;
 export const SWARM_DEFAULT_CONCURRENCY = 3;
 export const SWARM_MAX_WORKERS = 12;
 export const SWARM_MAX_GATE_REPAIRS = 1;
+export const SWARM_DEFAULT_MAX_AUTO_RESUMES = 3;
+export type SwarmWorkerExecutionEngine = "pi" | "codex";
 export const SWARM_DEFAULT_GATE_TIMEOUT_MS = 60_000;
 export const SWARM_MAX_GATE_TIMEOUT_MS = 10 * 60_000;
 export const SWARM_DEFAULT_WORKER_TIMEOUT_MS = 15 * 60_000;
@@ -28,6 +30,61 @@ export type SwarmBoardStatus =
   | "aborted";
 
 export type SwarmPlanMode = "auto" | "chain" | "manual";
+
+export const SWARM_ROLE_MODEL_KEYS = [
+  "planner",
+  "worker",
+  "verifier",
+  "researcher",
+  "scout",
+] as const;
+
+export type SwarmRoleModelKey = (typeof SWARM_ROLE_MODEL_KEYS)[number];
+export type SwarmRoleModels = Partial<Record<SwarmRoleModelKey, string>>;
+
+export type SwarmConflictResolutionStrategy = "pick_worker" | "keep_current" | "manual";
+
+export interface SwarmResolvedConflictRecord {
+  filePath: string;
+  strategy: SwarmConflictResolutionStrategy;
+  workerId?: string;
+  workerName?: string;
+  checkpointRef?: string;
+  resolvedAt: string;
+  resolvedBy: string;
+}
+
+export interface SwarmConflictSideSnapshot {
+  exists: boolean;
+  binary: boolean;
+  content: string;
+  truncated: boolean;
+  byteSize: number;
+}
+
+export interface SwarmConflictWorkerVersion extends SwarmConflictSideSnapshot {
+  workerId: string;
+  workerName: string;
+  role: string;
+  status: SwarmWorkerStatus;
+  worktreeBranch?: string;
+  headSha?: string;
+  patch?: string;
+  patchTruncated?: boolean;
+}
+
+export interface SwarmWorktreeConflictDetail {
+  ok: true;
+  swarmId: string;
+  filePath: string;
+  baseRef?: string;
+  base: SwarmConflictSideSnapshot;
+  current: SwarmConflictSideSnapshot;
+  workers: SwarmConflictWorkerVersion[];
+  mergedPreview?: string;
+  mergedHasConflictMarkers?: boolean;
+  alreadyResolved?: SwarmResolvedConflictRecord;
+}
 
 export type SwarmWorkerStatus =
   | "waiting"
@@ -177,6 +234,8 @@ export interface SwarmWorker {
   verificationEvidence?: SwarmVerificationEvidence;
   verifiedArtifactShas?: Record<string, string>;
   subagentSessionId?: string;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
   durableConversationId?: number;
   durableSessionId?: string;
@@ -274,14 +333,23 @@ export interface SwarmBoard {
   interruptedReason?: string;
   resumedAt?: string;
   resumeCount?: number;
+  autoResume?: boolean;
+  autoResumeCount?: number;
+  maxAutoResumes?: number;
   maxConcurrency: number;
   defaultIsolation: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
+  maxTotalCostUsd?: number;
+  maxTotalTokens?: number;
   workers: SwarmWorker[];
   tasks: SwarmTaskCard[];
   messages: SwarmMessage[];
   lastSeq: number;
+  roleModels?: SwarmRoleModels;
   merges: SwarmMergeRecord[];
+  resolvedConflicts?: Record<string, SwarmResolvedConflictRecord>;
   lastCheckpointRef?: string;
   createdAt: string;
   updatedAt: string;
@@ -303,9 +371,16 @@ export interface SwarmBoardSummary {
   interruptedReason?: string;
   resumedAt?: string;
   resumeCount?: number;
+  autoResume?: boolean;
+  autoResumeCount?: number;
+  maxAutoResumes?: number;
   maxConcurrency: number;
   defaultIsolation: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
+  maxTotalCostUsd?: number;
+  maxTotalTokens?: number;
   workerCount: number;
   activeWorkers: number;
   completedWorkers: number;
@@ -351,6 +426,8 @@ export interface CreateSwarmWorkerInput {
   maxGateRepairs?: number;
   profile?: string;
   model?: string;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
   spawnedByWorkerId?: string;
 }
@@ -362,7 +439,14 @@ export interface CreateSwarmRequest {
   cwd?: string;
   maxConcurrency?: number;
   isolation?: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
+  autoResume?: boolean;
+  maxAutoResumes?: number;
+  maxTotalCostUsd?: number;
+  maxTotalTokens?: number;
+  roleModels?: SwarmRoleModels;
   chain?: string;
   workers?: CreateSwarmWorkerInput[];
   autoPlan?: boolean;
@@ -415,7 +499,38 @@ export type SwarmBoardActionRequest =
     }
   | {
       action: "resume";
+    }
+  | {
+      action: "resolve_conflict";
+      filePath: string;
+      strategy: SwarmConflictResolutionStrategy;
+      workerId?: string;
+      worker?: string;
+      content?: string;
+      resolvedBy?: string;
+    }
+  | {
+      action: "rerun_worker";
+      worker?: string;
+      workerId?: string;
+      instruction?: string;
+      model?: string;
+      cascadeDownstream?: boolean;
+      requestedBy?: string;
+    }
+  | {
+      action: "rollback_checkpoint";
+      checkpointRef?: string;
+      requestedBy?: string;
     };
+
+export interface SwarmRollbackActionResponse {
+  ok: true;
+  restoredRef: string;
+  preRollbackCheckpointRef?: string;
+  restoredFilesCount: number;
+  swarm: SwarmBoard;
+}
 
 export interface SwarmListResponse {
   swarms: SwarmBoardSummary[];

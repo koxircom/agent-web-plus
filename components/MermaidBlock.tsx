@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
+import { dispatchOpenArtifactCanvas } from "@/lib/artifact-preview";
 import { CodeBlock } from "./CodeBlock";
 
 export { CodeBlock, CodeBody, NativeCodePre } from "./CodeBlock";
@@ -11,6 +12,7 @@ interface MermaidBlockProps {
   code: string;
   isStreaming?: boolean;
   defaultPreview?: boolean;
+  inCanvas?: boolean;
 }
 
 const ZOOM_STEP = 0.25;
@@ -33,7 +35,7 @@ type RenderState =
   | { key: string; status: "error" }
   | { key: string; status: "ready"; svg: string };
 
-export function MermaidBlock({ code, isStreaming, defaultPreview = false }: MermaidBlockProps) {
+export function MermaidBlock({ code, isStreaming, defaultPreview = false, inCanvas = false }: MermaidBlockProps) {
   const { isDark } = useTheme();
   const { t } = useI18n();
   const [showPreview, setShowPreview] = useState(defaultPreview);
@@ -81,15 +83,12 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false }: Merm
   }, [code, currentKey, isDark, previewVisible]);
 
   const previewButton = useMemo(() => (
-    <button
-      type="button"
-      onClick={() => setShowPreview((v) => !v)}
-      disabled={isStreaming}
-      title={isStreaming ? t("i18n.previewAfterStreaming") : (previewVisible ? t("i18n.showMermaidSource") : t("i18n.previewMermaid"))}
-      className={["markdown-code-action", previewVisible ? "is-active" : ""].filter(Boolean).join(" ")}
-    >
-      {previewVisible ? t("i18n.source") : t("i18n.preview")}
-    </button>
+    <PreviewToggleButton
+      isStreaming={isStreaming}
+      previewVisible={previewVisible}
+      onToggle={() => setShowPreview((v) => !v)}
+      title={previewVisible ? t("i18n.showMermaidSource") : t("i18n.previewMermaid")}
+    />
   ), [isStreaming, previewVisible, t]);
 
   if (!previewVisible) {
@@ -131,6 +130,16 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false }: Merm
       <div className="markdown-code-header">
         <span className="markdown-code-lang">mermaid</span>
         <div className="markdown-code-actions">
+          {!inCanvas && !isStreaming && (
+            <button
+              type="button"
+              className="markdown-code-action"
+              data-open-artifact-canvas="true"
+              onClick={() => dispatchOpenArtifactCanvas({ kind: "mermaid", code, lang: "mermaid" })}
+            >
+              画布
+            </button>
+          )}
           {renderState?.key === currentKey && renderState.status === "ready" && (
             <button
               type="button"
@@ -153,7 +162,49 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false }: Merm
   );
 }
 
-function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void }) {
+export function PreviewToggleButton({ isStreaming, previewVisible, onToggle, title, previewLabel }: {
+  isStreaming?: boolean;
+  previewVisible: boolean;
+  onToggle: () => void;
+  title: string;
+  previewLabel?: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      disabled={isStreaming}
+      title={isStreaming ? t("i18n.previewAfterStreaming") : title}
+      className={["markdown-code-action", previewVisible ? "is-active" : ""].filter(Boolean).join(" ")}
+    >
+      {previewVisible ? t("i18n.source") : previewLabel ?? t("i18n.preview")}
+    </button>
+  );
+}
+
+export function PreviewFrame({ lang, actions, children }: {
+  lang: string;
+  actions: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="markdown-code-block">
+      <div className="markdown-code-header">
+        <span className="markdown-code-lang">{lang}</span>
+        <div className="markdown-code-actions">{actions}</div>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function DiagramZoomDialog({ title, label, onClose, children }: {
+  title: string;
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -176,7 +227,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
     <dialog
       ref={dialogRef}
       className="mermaid-zoom-dialog"
-      aria-label={t("i18n.mermaidViewer")}
+      aria-label={label}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -189,7 +240,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
     >
       <div className="mermaid-zoom-layout">
         <div className="mermaid-zoom-toolbar">
-          <span className="mermaid-zoom-title">{t("i18n.mermaidDiagram")}</span>
+          <span className="mermaid-zoom-title">{title}</span>
           <div className="mermaid-zoom-actions">
             <div className="mermaid-zoom-stepper">
               <button
@@ -249,10 +300,20 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
           <div
             className="mermaid-zoom-canvas"
             style={{ width: `${zoom * 100}%` }}
-            dangerouslySetInnerHTML={{ __html: svg }}
-          />
+          >
+            {children}
+          </div>
         </div>
       </div>
     </dialog>
+  );
+}
+
+function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void }) {
+  const { t } = useI18n();
+  return (
+    <DiagramZoomDialog title={t("i18n.mermaidDiagram")} label={t("i18n.mermaidViewer")} onClose={onClose}>
+      <div dangerouslySetInnerHTML={{ __html: svg }} />
+    </DiagramZoomDialog>
   );
 }

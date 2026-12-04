@@ -11,6 +11,13 @@ import {
   type NativeNotificationHistoryItem,
   type NativeNotificationPolicy,
 } from "@/lib/native-notifications";
+import type {
+  FeishuDeliveryMode,
+  FeishuMessageFormat,
+  FeishuNotificationEventsConfig,
+  FeishuNotificationSummary,
+  FeishuReceiveIdType,
+} from "@/lib/api-types";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -67,6 +74,56 @@ export function NotificationsSettingsPanel() {
   const [settings, setSettings] = useState<Record<string, boolean>>(() => policy?.getSettings() ?? {});
   const [history, setHistory] = useState<NativeNotificationHistoryItem[]>(() => (policy?.history() ?? []).slice(0, 60));
   const [desktopDiag, setDesktopDiag] = useState(() => getDesktopDiagnostic());
+  const [feishuSummary, setFeishuSummary] = useState<FeishuNotificationSummary | null>(null);
+  const [feishuEnabled, setFeishuEnabled] = useState(false);
+  const [feishuDeliveryMode, setFeishuDeliveryMode] = useState<FeishuDeliveryMode>("webhook");
+  const [feishuWebhookInput, setFeishuWebhookInput] = useState("");
+  const [feishuSecretInput, setFeishuSecretInput] = useState("");
+  const [feishuAppIdInput, setFeishuAppIdInput] = useState("");
+  const [feishuAppSecretInput, setFeishuAppSecretInput] = useState("");
+  const [feishuReceiveIdType, setFeishuReceiveIdType] = useState<FeishuReceiveIdType>("chat_id");
+  const [feishuReceiveIdInput, setFeishuReceiveIdInput] = useState("");
+  const [feishuCallbackTokenInput, setFeishuCallbackTokenInput] = useState("");
+  const [feishuCallbackEncryptKeyInput, setFeishuCallbackEncryptKeyInput] = useState("");
+  const [feishuMessageFormat, setFeishuMessageFormat] = useState<FeishuMessageFormat>("text");
+  const [feishuBaseUrlInput, setFeishuBaseUrlInput] = useState("");
+  const [feishuEvents, setFeishuEvents] = useState<FeishuNotificationEventsConfig>({
+    durableCompleted: true,
+    durableFailed: true,
+    swarmCompleted: true,
+    swarmFailed: true,
+    swarmDecisionNeeded: true,
+    codexAttention: true,
+    askUserPending: true,
+  });
+  const [feishuBusy, setFeishuBusy] = useState<"idle" | "saving" | "testing">("idle");
+  const [feishuStatusMessage, setFeishuStatusMessage] = useState("");
+  const [feishuStatusError, setFeishuStatusError] = useState(false);
+
+  const loadFeishuSummary = useCallback(async () => {
+    try {
+      const res = await fetch("/api/notifications/feishu", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as FeishuNotificationSummary;
+      setFeishuSummary(data);
+      setFeishuEnabled(data.enabled);
+      if (data.deliveryMode === "app" || data.deliveryMode === "webhook") {
+        setFeishuDeliveryMode(data.deliveryMode);
+      }
+      if (data.receiveIdType) {
+        setFeishuReceiveIdType(data.receiveIdType);
+      }
+      if (data.messageFormat === "interactive" || data.messageFormat === "text") {
+        setFeishuMessageFormat(data.messageFormat);
+      }
+      setFeishuBaseUrlInput(data.baseUrl ?? "");
+      if (data.events) {
+        setFeishuEvents({ ...data.events, askUserPending: data.events.askUserPending !== false });
+      }
+    } catch {
+      // Ignore offline/unauthenticated preview failures
+    }
+  }, []);
 
   const refresh = useCallback(() => {
     const currentPolicy = initializeNativeNotificationPolicy();
@@ -80,6 +137,7 @@ export function NotificationsSettingsPanel() {
 
   useEffect(() => {
     refresh();
+    void loadFeishuSummary();
     const onChange = () => refresh();
     const onStorage = (event: StorageEvent) => {
       if (
@@ -96,7 +154,7 @@ export function NotificationsSettingsPanel() {
       window.removeEventListener(NATIVE_NOTIFICATION_POLICY_CHANGE_EVENT, onChange);
       window.removeEventListener("storage", onStorage);
     };
-  }, [refresh]);
+  }, [loadFeishuSummary, refresh]);
 
   const channels = useMemo<readonly NativeNotificationChannel[]>(
     () => policy?.channels ?? NATIVE_NOTIFICATION_CHANNELS,
@@ -220,6 +278,319 @@ export function NotificationsSettingsPanel() {
           </div>
         </section>
       ))}
+
+      <section className="settings-card" data-pi-feishu-settings="true" aria-label="飞书 Webhook 通知">
+        <div className="settings-card-header settings-notifications-history-header">
+          <div>
+            <div className="settings-notifications-title-row">
+              <h3 className="settings-card-title">飞书 Webhook 通知</h3>
+              <span className="settings-pill-badge">
+                {feishuSummary?.configured
+                  ? `${feishuEnabled ? "已启用" : "已停用"} · ${
+                      feishuSummary.deliveryMode === "app"
+                        ? (feishuSummary.appIdMasked ?? "自建应用")
+                        : (feishuSummary.webhookMasked ?? "Webhook")
+                    }`
+                  : "未配置"}
+              </span>
+            </div>
+            <p className="settings-row-description">
+              支持自定义机器人 Webhook 与飞书自建应用双通道（服务端只存脱敏摘要），覆盖 Durable 长任务、Swarm 团队协同、Codex 与 Pi ask_user 待确认事件。
+            </p>
+          </div>
+          <ConfigSwitch
+            checked={feishuEnabled}
+            label="启用飞书通知"
+            onChange={(next) => setFeishuEnabled(next)}
+          />
+        </div>
+        <div className="settings-card-body" style={{ display: "grid", gap: 10 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div style={{ display: "grid", gap: 6 }}>
+              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>投递通道</label>
+              <select
+                data-pi-feishu-delivery-mode="true"
+                value={feishuDeliveryMode}
+                onChange={(e) => setFeishuDeliveryMode(e.target.value === "app" ? "app" : "webhook")}
+                style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+              >
+                <option value="webhook">自定义机器人 Webhook（通知 + 链接跳转）</option>
+                <option value="app">飞书自建应用（支持卡片按钮一键回调）</option>
+              </select>
+            </div>
+            <div style={{ display: "grid", gap: 6 }}>
+              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>通知消息格式</label>
+              <select
+                data-pi-feishu-format="true"
+                value={feishuMessageFormat}
+                onChange={(e) => setFeishuMessageFormat(e.target.value === "interactive" ? "interactive" : "text")}
+                style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+              >
+                <option value="text">纯文本消息（仅提醒）</option>
+                <option value="interactive">交互式卡片（支持按钮直接拍板/授权）</option>
+              </select>
+            </div>
+          </div>
+
+          {feishuDeliveryMode === "webhook" ? (
+            <>
+              <div style={{ display: "grid", gap: 6 }}>
+                <label style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  Webhook URL {feishuSummary?.webhookMasked ? `（当前：${feishuSummary.webhookMasked}，留空保持不变）` : ""}
+                </label>
+                <input
+                  type="url"
+                  value={feishuWebhookInput}
+                  onChange={(e) => setFeishuWebhookInput(e.target.value)}
+                  placeholder={feishuSummary?.webhookMasked || "https://open.feishu.cn/open-apis/bot/v2/hook/..."}
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <label style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    签名密钥 {feishuSummary?.hasSecret ? "（已保存，留空保持不变）" : "（可选）"}
+                  </label>
+                  <input
+                    type="password"
+                    value={feishuSecretInput}
+                    onChange={(e) => setFeishuSecretInput(e.target.value)}
+                    placeholder={feishuSummary?.hasSecret ? "已配置加密密钥（如需替换请重新输入）" : "可选 HMAC Secret"}
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                  />
+                </div>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <label style={{ fontSize: 12, color: "var(--text-muted)" }}>工作台跳转 Base URL</label>
+                  <input
+                    type="url"
+                    value={feishuBaseUrlInput}
+                    onChange={(e) => setFeishuBaseUrlInput(e.target.value)}
+                    placeholder="https://your-awp-host:port"
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                自建应用模式通过飞书 OpenAPI 发送交互卡片并接收原生按钮回调（群自定义机器人仅支持链接跳转）。
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <label style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    App ID {feishuSummary?.appIdMasked ? `（当前：${feishuSummary.appIdMasked}，留空保持不变）` : ""}
+                  </label>
+                  <input
+                    type="text"
+                    data-pi-feishu-app-id="true"
+                    value={feishuAppIdInput}
+                    onChange={(e) => setFeishuAppIdInput(e.target.value)}
+                    placeholder={feishuSummary?.appIdMasked || "输入飞书自建应用 App ID"}
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                  />
+                </div>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <label style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    App Secret {feishuSummary?.hasAppSecret ? "（已保存，留空保持不变）" : ""}
+                  </label>
+                  <input
+                    type="password"
+                    data-pi-feishu-app-secret="true"
+                    value={feishuAppSecretInput}
+                    onChange={(e) => setFeishuAppSecretInput(e.target.value)}
+                    placeholder={feishuSummary?.hasAppSecret ? "已配置 App Secret（如需替换请重新输入）" : "输入 App Secret"}
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                  />
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "160px 1fr 1fr", gap: 10 }}>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <label style={{ fontSize: 12, color: "var(--text-muted)" }}>接收 ID 类型</label>
+                  <select
+                    data-pi-feishu-receive-type="true"
+                    value={feishuReceiveIdType}
+                    onChange={(e) => setFeishuReceiveIdType(e.target.value as FeishuReceiveIdType)}
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                  >
+                    <option value="chat_id">chat_id（群聊）</option>
+                    <option value="open_id">open_id</option>
+                    <option value="user_id">user_id</option>
+                    <option value="union_id">union_id</option>
+                    <option value="email">email</option>
+                  </select>
+                </div>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <label style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    接收目标 ID {feishuSummary?.receiveIdMasked ? `（当前：${feishuSummary.receiveIdMasked}）` : ""}
+                  </label>
+                  <input
+                    type="text"
+                    data-pi-feishu-receive-id="true"
+                    value={feishuReceiveIdInput}
+                    onChange={(e) => setFeishuReceiveIdInput(e.target.value)}
+                    placeholder={feishuSummary?.receiveIdMasked || "输入目标 chat_id / open_id"}
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                  />
+                </div>
+                <div style={{ display: "grid", gap: 6 }}>
+                  <label style={{ fontSize: 12, color: "var(--text-muted)" }}>工作台跳转 Base URL</label>
+                  <input
+                    type="url"
+                    value={feishuBaseUrlInput}
+                    onChange={(e) => setFeishuBaseUrlInput(e.target.value)}
+                    placeholder="https://your-awp-host:port"
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div style={{ display: "grid", gap: 6 }}>
+              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                回调校验 Token {feishuSummary?.hasCallbackToken ? "（已保存，留空保持不变）" : "（未配置时回调端点 fail-closed 返回 503）"}
+              </label>
+              <input
+                type="password"
+                data-pi-feishu-callback-token="true"
+                value={feishuCallbackTokenInput}
+                onChange={(e) => setFeishuCallbackTokenInput(e.target.value)}
+                placeholder={feishuSummary?.hasCallbackToken ? "已配置 Verification Token（如需替换请重新输入）" : "Feishu Verification Token（必填以开启回调）"}
+                style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+              />
+            </div>
+            <div style={{ display: "grid", gap: 6 }}>
+              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                回调 Encrypt Key {feishuSummary?.hasCallbackEncryptKey ? "（已保存，留空保持不变）" : "（可选，开启 AES-256-CBC 与 X-Lark-Signature）"}
+              </label>
+              <input
+                type="password"
+                data-pi-feishu-encrypt-key="true"
+                value={feishuCallbackEncryptKeyInput}
+                onChange={(e) => setFeishuCallbackEncryptKeyInput(e.target.value)}
+                placeholder={feishuSummary?.hasCallbackEncryptKey ? "已配置 Encrypt Key（如需替换请重新输入）" : "可选 Feishu Encrypt Key"}
+                style={{ width: "100%", padding: "6px 10px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+              />
+            </div>
+          </div>
+          {feishuMessageFormat === "interactive" ? (
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              交互卡片回调路径：<code style={{ userSelect: "all" }}>{feishuSummary?.callbackPath ?? "/api/notifications/feishu/callback"}</code>（未配 Token 自动 fail-closed，支持 Encrypt Key 解密与一次性 HMAC 防重放）
+            </div>
+          ) : null}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12 }}>
+            {(
+              [
+                ["durableCompleted", "Durable 完成"],
+                ["durableFailed", "Durable 失败"],
+                ["swarmCompleted", "Swarm 完成"],
+                ["swarmFailed", "Swarm 失败"],
+                ["swarmDecisionNeeded", "Swarm 等待决策"],
+                ["codexAttention", "Codex 待确认"],
+                ["askUserPending", "Pi 交互提问（ask_user）"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={feishuEvents[key] !== false}
+                  onChange={(e) => setFeishuEvents((prev) => ({ ...prev, [key]: e.target.checked }))}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <ConfigButton
+              size="small"
+              variant="primary"
+              data-pi-feishu-save="true"
+              disabled={feishuBusy !== "idle"}
+              onClick={async () => {
+                setFeishuBusy("saving");
+                setFeishuStatusMessage("");
+                setFeishuStatusError(false);
+                try {
+                  const res = await fetch("/api/notifications/feishu", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "save",
+                      enabled: feishuEnabled,
+                      deliveryMode: feishuDeliveryMode,
+                      ...(feishuWebhookInput.trim() ? { webhookUrl: feishuWebhookInput.trim() } : {}),
+                      ...(feishuSecretInput.trim() ? { secret: feishuSecretInput.trim() } : {}),
+                      ...(feishuAppIdInput.trim() ? { appId: feishuAppIdInput.trim() } : {}),
+                      ...(feishuAppSecretInput.trim() ? { appSecret: feishuAppSecretInput.trim() } : {}),
+                      receiveIdType: feishuReceiveIdType,
+                      ...(feishuReceiveIdInput.trim() ? { receiveId: feishuReceiveIdInput.trim() } : {}),
+                      ...(feishuCallbackTokenInput.trim() ? { callbackVerificationToken: feishuCallbackTokenInput.trim() } : {}),
+                      ...(feishuCallbackEncryptKeyInput.trim() ? { callbackEncryptKey: feishuCallbackEncryptKeyInput.trim() } : {}),
+                      messageFormat: feishuMessageFormat,
+                      baseUrl: feishuBaseUrlInput.trim(),
+                      events: feishuEvents,
+                    }),
+                  });
+                  const data = (await res.json()) as { ok?: boolean; summary?: FeishuNotificationSummary; error?: string };
+                  if (!res.ok || !data.ok) throw new Error(data.error || "保存失败");
+                  if (data.summary) setFeishuSummary(data.summary);
+                  setFeishuWebhookInput("");
+                  setFeishuSecretInput("");
+                  setFeishuAppIdInput("");
+                  setFeishuAppSecretInput("");
+                  setFeishuReceiveIdInput("");
+                  setFeishuCallbackTokenInput("");
+                  setFeishuCallbackEncryptKeyInput("");
+                  setFeishuStatusMessage("飞书配置已保存");
+                } catch (err) {
+                  setFeishuStatusError(true);
+                  setFeishuStatusMessage(err instanceof Error ? err.message : "保存飞书配置失败");
+                } finally {
+                  setFeishuBusy("idle");
+                }
+              }}
+            >
+              {feishuBusy === "saving" ? "保存中…" : "保存飞书配置"}
+            </ConfigButton>
+            <ConfigButton
+              size="small"
+              variant="secondary"
+              data-pi-feishu-test="true"
+              disabled={feishuBusy !== "idle" || !feishuSummary?.configured}
+              onClick={async () => {
+                setFeishuBusy("testing");
+                setFeishuStatusMessage("");
+                setFeishuStatusError(false);
+                try {
+                  const res = await fetch("/api/notifications/feishu", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "test" }),
+                  });
+                  const data = (await res.json()) as { ok?: boolean; outcome?: { reason?: string }; summary?: FeishuNotificationSummary; error?: string };
+                  if (data.summary) setFeishuSummary(data.summary);
+                  if (!res.ok || !data.ok) throw new Error(data.error || `发送失败（${data.outcome?.reason || res.status}）`);
+                  setFeishuStatusMessage("测试通知已发送至飞书");
+                } catch (err) {
+                  setFeishuStatusError(true);
+                  setFeishuStatusMessage(err instanceof Error ? err.message : "发送测试通知失败");
+                } finally {
+                  setFeishuBusy("idle");
+                }
+              }}
+            >
+              {feishuBusy === "testing" ? "发送中…" : "发送测试通知"}
+            </ConfigButton>
+            {feishuStatusMessage ? (
+              <span data-pi-feishu-feedback="true" style={{ fontSize: 12, color: feishuStatusError ? "#f87171" : "var(--accent)" }}>
+                {feishuStatusMessage}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </section>
 
       <section className="settings-card settings-notifications-history-card" aria-label="通知历史">
         <div className="settings-card-header settings-notifications-history-header">

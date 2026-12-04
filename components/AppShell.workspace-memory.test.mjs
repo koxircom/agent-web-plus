@@ -1,6 +1,7 @@
 import { resolveExecutionEngine } from "../lib/execution-engine-context.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
@@ -8,15 +9,18 @@ import { newSessionUrl } from "../lib/session-navigation.ts";
 import { createJiti } from "jiti";
 
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const jiti = createJiti(import.meta.url);
+const engineSource = await readFile(new URL("./app-shell/useAppShellExecutionEngine.ts", import.meta.url), "utf8");
+const chatAreaSource = await readFile(new URL("./app-shell/AppShellChatWindowArea.tsx", import.meta.url), "utf8");
+const jiti = createJiti(import.meta.url, { alias: { "@": fileURLToPath(new URL("..", import.meta.url)) } });
 const draftStore = await jiti.import("../lib/draft-store.ts");
+const { parkedNewSessionDraftKey } = await jiti.import("./app-shell/app-shell-helpers.ts");
 
-function callbackBody(name, nextName) {
-  const start = source.indexOf(`const ${name} = useCallback`);
-  const end = source.indexOf(`\n  const ${nextName}`, start);
+function callbackBody(name, nextName, src = source) {
+  const start = src.indexOf(`const ${name} = useCallback`);
+  const end = src.indexOf(`\n  const ${nextName}`, start);
   assert.notEqual(start, -1, `${name} callback not found`);
   assert.notEqual(end, -1, `${nextName} callback not found after ${name}`);
-  return source.slice(start, end);
+  return src.slice(start, end);
 }
 
 test("explicit context changes invalidate a pending workspace restore", () => {
@@ -44,8 +48,8 @@ test("all active-session transitions share one persistence effect", () => {
 test("keeps chat scroll positions in page memory by session id", () => {
   assert.match(source, /useRef\(sessionScrollPositions\)/);
   assert.match(source, /positions\.set\(sessionId, position\)/);
-  assert.match(source, /initialScrollPosition=\{selectedSession \? sessionScrollPositionsRef\.current\.get\(selectedSession\.id\) \?\? null : null\}/);
-  assert.match(source, /onScrollPositionChange=\{handleSessionScrollPositionChange\}/);
+  assert.match(chatAreaSource, /initialScrollPosition=\{selectedSession \? sessionScrollPositionsRef\.current\.get\(selectedSession\.id\) \?\? null : null\}/);
+  assert.match(chatAreaSource, /onScrollPositionChange=\{handleSessionScrollPositionChange\}/);
   assert.doesNotMatch(source, /localStorage[^\n]*sessionScroll/i);
 });
 
@@ -58,12 +62,12 @@ test("workspace restoration remains inside the cross-project branch", () => {
 
 test("New restores the draft after session navigation and workspace auto-restore", async (t) => {
   const callbacks = [
-    callbackBody("restoreWorkspaceContext", "handleCwdChange"),
+    callbackBody("restoreWorkspaceContext", "handleStartNewSessionFromStaleCwd", engineSource),
     callbackBody("handleCwdChange", "handleSelectSession"),
     callbackBody("handleSelectSession", "handleNewSession"),
     callbackBody("handleNewSession", "hydrateSelectedSession"),
   ].join("\n");
-  const parkedKeyHelper = source.slice(source.indexOf("function parkedNewSessionDraftKey"), source.indexOf("export function AppShell"));
+  const parkedKeyHelper = "";
   const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
   const cleanupStart = hookSource.indexOf("    return () => {", hookSource.indexOf("  // Load session on mount"));
   const cleanupEnd = hookSource.indexOf("    // eslint-disable-next-line", cleanupStart);
@@ -75,6 +79,7 @@ test("New restores the draft after session navigation and workspace auto-restore
       const response = Promise.withResolvers();
       const context = vm.createContext({
         ...draftStore,
+        parkedNewSessionDraftKey,
         crypto: globalThis.crypto,
         queueMicrotask,
         URLSearchParams,
@@ -84,6 +89,11 @@ test("New restores the draft after session navigation and workspace auto-restore
         resolveExecutionEngine,
         selectedSessionIdRef: { current: null },
         executionEngineRef: { current: "pi" },
+        selectedCodexConnectionId: null,
+        selectedCodexConnectionIdRef: { current: null },
+        connectionQuery: () => "",
+        codexSessionConnectionId: () => null,
+        initialSessionId: null,
         fetch: () => response.promise,
         getLastOpenSession: (key) => key === cwd ? session.id : null,
         clearLastOpen() {},
@@ -115,6 +125,8 @@ test("New restores the draft after session navigation and workspace auto-restore
         sessionCatalog: [],
         sessionKey: 0,
       });
+      context.noteSessionNavigation = () => {};
+      context.setKeptFileTabIds = () => {};
       context.invalidateWorkspaceRestore = () => context.workspaceRestoreTokenRef.current++;
       context.advanceNavigationIntent = () => ++context.navigationIntentRef.current;
       for (const [setter] of callbacks.matchAll(/\bset[A-Z]\w*(?=\()/g)) {
@@ -141,6 +153,7 @@ test("New restores the draft after session navigation and workspace auto-restore
         const setSessionViewSnapshot = () => false;
         const deleteSessionViewSnapshot = () => {};
         const saveResidentView = () => {};
+        const mountRead = { abort() {} };
         ${hookSource.slice(cleanupStart, cleanupEnd)}
       })`), context);
       let mountedKey = context.sessionKey;

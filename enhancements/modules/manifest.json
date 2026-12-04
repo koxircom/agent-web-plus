@@ -1,31 +1,32 @@
 {
   "schemaVersion": 1,
-  "edition": "koxir-standalone-1.16.1",
-  "version": "1.16.1",
+  "edition": "koxir-standalone-1.29.0",
+  "version": "1.29.0",
+  "retired": true,
+  "runtimeMode": "native-ts",
   "targetFile": "enhancements/pi-web-enhancements.js",
   "mirrorFile": "public/pi-web-enhancements.js",
-  "totalLines": 12403,
-  "totalBytes": 724996,
-  "bundleSha256": "f3a09ab235c71914a8433cf3f5ee170d3ec5d4ed9b3dbe2ed64b20a142afdc3f",
-  "publicSha256": "3b33a76d098beb89c27a28b321ed3d884358d33fb09a15d90bbea8c824701f2f",
-  "runtimeAsset": {
-    "path": "/pi-web-assets/enhancements-79e7e586224550cb.js",
-    "sha256": "79e7e586224550cb6cc1e1bfd9b5c6392221d80ef382b97de93c81eee7ff562b",
-    "integrity": "sha256-eeflhiJFUMtsweG/2bXGOSIh2A7zgrl96TyB7uf/Vis=",
-    "bytes": 284569
-  },
-  "chunks": {
-    "settings-panel": {
-      "path": "/pi-web-assets/enh-chunk-settings-panel-7fc025c55bd18bc6.js",
-      "sha256": "7fc025c55bd18bc68f1e0ba18c5c367ff3cbaeed389add8cf910b59a9badb1bb",
-      "integrity": "sha256-f8AlxVvRi8aPHguhjFw2f/PLru04mt2M+RC1mputsbs=",
-      "bytes": 133216
+  "totalLines": 8,
+  "totalBytes": 720,
+  "bundleSha256": "daa20d956ab6f4d4a9a434308d88599bb232623c6b557098b354126e8280a6b3",
+  "publicSha256": "daa20d956ab6f4d4a9a434308d88599bb232623c6b557098b354126e8280a6b3",
+  "runtimeAsset": null,
+  "chunks": {},
+  "optionalAssets": {
+    "xlsx-engine": {
+      "path": "/pi-web-assets/xlsx-engine-ca804c22e21dd24b.js",
+      "integrity": "sha256-yoBMIuId0ksu79m7pYMZbbCTcQew2ejVoD+cI1B/VXU=",
+      "bytes": 279670
     },
-    "secondary-ui": {
-      "path": "/pi-web-assets/enh-chunk-secondary-ui-1bc2f6003354f57f.js",
-      "sha256": "1bc2f6003354f57f21b0ecea6f3dba18ecff3f74eddcbb9dd13a4c974ede33ec",
-      "integrity": "sha256-G8L2ADNU9X8hsOzqbz26GOz/P3Tt3Lud0TpMl07eM+w=",
-      "bytes": 131770
+    "usage-panel": {
+      "path": "/pi-web-assets/usage-panel-64dbbe03f9754e97.js",
+      "integrity": "sha256-ZNu+A/l1TpeDZKZBw0PRfF7PmDlbb7/r4YS4XFRHGJk=",
+      "bytes": 81551
+    },
+    "image-editor": {
+      "path": "/pi-web-assets/image-editor-f36306f7ea9c3df6.js",
+      "integrity": "sha256-82MG9+qcPfb12GTafSoash5lvbQ4zLFr9YjfATuo82M=",
+      "bytes": 54119
     }
   },
   "modules": [
@@ -35,135 +36,135 @@
       "name": "01-bootstrap-and-core-state.js",
       "file": "01-bootstrap-and-core-state.js",
       "startLine": 1,
-      "endLine": 653,
-      "lineCount": 653,
+      "endLine": 1,
+      "lineCount": 1,
       "lineRange": [
         1,
-        653
+        1
       ],
-      "lineRangeText": "1-653",
-      "bytes": 28652,
-      "sha256": "dbed376932b3082e45f06349089a0f41a853e68152d32d1ca9b18687eb318d16",
-      "responsibility": "IIFE 启动引导、路由自愈保护、页面标题脱敏防抖、顶层 TDZ 声明提升、Managed Lifecycle 零泄漏注册表、原生样式生命周期契约、通知偏好与历史、Toast 与剪贴板工具。"
+      "lineRangeText": "1-1",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "IIFE 启动引导、路由自愈保护、页面标题脱敏防抖与 Managed Lifecycle（已迁移至 lib/enhancements-runtime/core-lifecycle.ts）。"
     },
     {
       "index": 2,
       "id": "02-plugin-registry-and-settings-schema",
       "name": "02-plugin-registry-and-settings-schema.js",
       "file": "02-plugin-registry-and-settings-schema.js",
-      "startLine": 654,
-      "endLine": 4498,
-      "lineCount": 3845,
+      "startLine": 2,
+      "endLine": 2,
+      "lineCount": 1,
       "lineRange": [
-        654,
-        4498
+        2,
+        2
       ],
-      "lineRangeText": "654-4498",
-      "bytes": 185870,
-      "sha256": "e6697034723cb49a904d32e9e2457eda52b3b7b4b753dd84a170f6a199ff4a34",
-      "responsibility": "ENHANCEMENT_PLUGINS (76 个插件) 注册表与默认配置 Schema、模块与插件启闭持久化、用户消息状态对齐与大图去重、会话置顶/归档/背景色/多维彩色标签/Odoo 插件更新状态胶囊与分组保留策略。"
+      "lineRangeText": "2-2",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "76 个增强插件注册表、默认配置与用户消息/装饰对齐（已迁移至 lib/enhancements-runtime/registry-and-sidebar.ts）。"
     },
     {
       "index": 3,
       "id": "03-session-cache-and-sync-engine",
       "name": "03-session-cache-and-sync-engine.js",
       "file": "03-session-cache-and-sync-engine.js",
-      "startLine": 4499,
-      "endLine": 6821,
-      "lineCount": 2323,
+      "startLine": 3,
+      "endLine": 3,
+      "lineCount": 1,
       "lineRange": [
-        4499,
-        6821
+        3,
+        3
       ],
-      "lineRangeText": "4499-6821",
-      "bytes": 120317,
-      "sha256": "7e194c042105c73c97a4bc7c176afa0132ec4f109196ae3504bace7be882f796",
-      "responsibility": "会话内存秒开缓存 (Session Memory Cache)、CacheStorage/IndexedDB 统一持久化存储抽象、会话历史顺序防回退守卫 (session-history-order-guard)、高性能会话搜索 LRU 缓存与归档折叠管理、权威终态核验引擎 (Terminal Reconcile Engine)、原生缓存预加载与跨端多标签页同步。"
+      "lineRangeText": "3-3",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "会话内存秒开缓存、IDB 持久化、历史顺序守卫与跨端同步（已迁移至 lib/enhancements-runtime/session-and-cache.ts）。"
     },
     {
       "index": 4,
       "id": "04-sidebar-and-session-management",
       "name": "04-sidebar-and-session-management.js",
       "file": "04-sidebar-and-session-management.js",
-      "startLine": 6822,
-      "endLine": 7901,
-      "lineCount": 1080,
+      "startLine": 4,
+      "endLine": 4,
+      "lineCount": 1,
       "lineRange": [
-        6822,
-        7901
+        4,
+        4
       ],
-      "lineRangeText": "6822-7901",
-      "bytes": 70782,
-      "sha256": "03ca16cbfa8237d49ff70cf0f9bc69aa35ea1ea2a88211f37f48decb6eabcf36",
-      "responsibility": "侧边栏会话行右键上下文菜单、未读水位线管理、会话行内重命名与双击重命名、快捷引用工具条与文本批注 (Quote Toolbar & Annotations)、ask_user 网页原生选择器与四题交互原型、跨项目会话状态提示 (Cross-project Session Status Indicator)。"
+      "lineRangeText": "4-4",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "侧边栏右键菜单、未读水位线、快捷引用工具条与跨项目状态（已迁移至 lib/enhancements-runtime/registry-and-sidebar.ts）。"
     },
     {
       "index": 5,
       "id": "05-composer-and-input-workflow",
       "name": "05-composer-and-input-workflow.js",
       "file": "05-composer-and-input-workflow.js",
-      "startLine": 7902,
-      "endLine": 9326,
-      "lineCount": 1425,
+      "startLine": 5,
+      "endLine": 5,
+      "lineCount": 1,
       "lineRange": [
-        7902,
-        9326
+        5,
+        5
       ],
-      "lineRangeText": "7902-9326",
-      "bytes": 116424,
-      "sha256": "b45812c99a1bf524069330dfa892d3226fafeed7c55a54cf7d6eb6437ae3a6ab",
-      "responsibility": "AI 快捷操作建议、空输入发送继续、输入框草稿与图片本地记忆、文件直接粘贴与拖放胶囊卡片、输入框图片点击放大、流式思考聚合守卫、运行中切换后续模型、Cursor/Codex 风格统一输入框与模型思考胶囊、Markdown 格式化粘贴、Goal/Plan 模式、@ 提及聚焦插件、全站图片双击预览、右侧面板会话绑定、移动端软键盘与手势守护、会话批量管理与删除。"
+      "lineRangeText": "5-5",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "输入法工作流、斜杠/模型菜单协调与图片拖拽附件（已迁移至 lib/enhancements-runtime/composer-and-chat.ts）。"
     },
     {
       "index": 6,
       "id": "06-chat-view-and-tool-cards",
       "name": "06-chat-view-and-tool-cards.js",
       "file": "06-chat-view-and-tool-cards.js",
-      "startLine": 9327,
-      "endLine": 10463,
-      "lineCount": 1137,
+      "startLine": 6,
+      "endLine": 6,
+      "lineCount": 1,
       "lineRange": [
-        9327,
-        10463
+        6,
+        6
       ],
-      "lineRangeText": "9327-10463",
-      "bytes": 86128,
-      "sha256": "568059ed8983f087f7eca9cb241807f016064a3cf0ebd6d224d18e72ad82de2a",
-      "responsibility": "回合耗时拆解与消耗明细气泡、工具调用自动折叠与子代理派发卡片增强、孤立过程消息吸附聚合器、会话压缩摘要自动折叠、runAllSyncOperations 全量同步步骤编排、原生消息字体与滚动条增强、目录选择器悬停与新建文件夹、Minimap 全导航、回到底部按钮、会话阅读位置记忆与恢复、代码块免扫描保护、本地路径快捷唤起与 Obsidian/Markdown 预览增强。"
+      "lineRangeText": "6-6",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "回合耗时气泡、工具卡片折叠、Minimap 与阅读位置恢复（已迁移至 lib/enhancements-runtime/composer-and-chat.ts）。"
     },
     {
       "index": 7,
       "id": "07-kernel-scheduler-and-observers",
       "name": "07-kernel-scheduler-and-observers.js",
       "file": "07-kernel-scheduler-and-observers.js",
-      "startLine": 10464,
-      "endLine": 10952,
-      "lineCount": 489,
+      "startLine": 7,
+      "endLine": 7,
+      "lineCount": 1,
       "lineRange": [
-        10464,
-        10952
+        7,
+        7
       ],
-      "lineRangeText": "10464-10952",
-      "bytes": 34958,
-      "sha256": "25d8c01f0a69e4aeafe93a098852d3fcca734325f869de13d42deba3645ec6c8",
-      "responsibility": "防抖 DOM 同步调度器 (scheduleDomSync)、聊天区/弹窗/侧边栏 MutationObserver 观察器、耗时与用量明细浮层渲染 (showDurationTooltip / showUsageTooltip)、实时运行秒表与浏览器标签页计时器 (Live Running Stopwatch)、思考深度持久化与自动恢复。"
+      "lineRangeText": "7-7",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "DOM 同步调度器、MutationObserver 与运行秒表计时器（已迁移至 lib/enhancements-runtime/composer-and-chat.ts）。"
     },
     {
       "index": 8,
       "id": "08-settings-panels-and-lifecycle",
       "name": "08-settings-panels-and-lifecycle.js",
       "file": "08-settings-panels-and-lifecycle.js",
-      "startLine": 10953,
-      "endLine": 12403,
-      "lineCount": 1451,
+      "startLine": 8,
+      "endLine": 8,
+      "lineCount": 1,
       "lineRange": [
-        10953,
-        12403
+        8,
+        8
       ],
-      "lineRangeText": "10953-12403",
-      "bytes": 81865,
-      "sha256": "bc4a95d2dc2f6cfab4a869debc09d2264e0a4b19994bdffbbe0c3d0d2c7098be",
-      "responsibility": "设置对话框尺寸与侧边栏宽度拖拽调节、设置侧边栏折叠控制器、设置弹窗增强插件面板与归档管理标签页、设置项双击快捷入口与底部快捷栏、全局用量与成本大盘 (Usage & Cost Dashboard)、静默热载探针、零泄漏清理钩子 (__PI_WEB_ENHANCEMENTS_CLEANUP__)、Plugin Micro-Kernel 异常隔离沙箱与首屏 0ms 同步立即执行挂载。"
+      "lineRangeText": "8-8",
+      "bytes": 90,
+      "sha256": "839ac9ddbb84ad7913d39ee2979b5d870f5c13bbfdd2b915212c5d595552fddc",
+      "responsibility": "设置弹窗扩展、用量看板桥接与统一清理钩子（已迁移至 lib/enhancements-runtime/settings-bridge.ts）。"
     }
   ]
 }

@@ -12,9 +12,13 @@ const jiti = createJiti(import.meta.url, { alias: { '@': process.cwd() } });
 const client = await jiti.import('../lib/agent-client.ts');
 const outbox = await jiti.import('../lib/prompt-submissions.ts');
 const source = readFileSync(new URL('./useAgentSession.ts', import.meta.url), 'utf8');
+const draftStore = await jiti.import('../lib/draft-store.ts');
+const promptRecovery = await jiti.import('../lib/prompt-recovery.ts');
+const sendSource = readFileSync(new URL('./use-agent-session/runSessionSend.ts', import.meta.url), 'utf8');
+const sendActionSource = sendSource.slice(sendSource.indexOf('export async function runSessionSendAction')).replace('export async function runSessionSendAction', 'async function runSessionSendAction');
 const helper = readFileSync(new URL('../lib/prompt-preparation.ts', import.meta.url), 'utf8').replace('export function', 'function');
 const extract = (a, b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a)));
-const code = stripTypeScriptTypes(helper + '\n' + extract('  const handleSend = useCallback', '  const executeBash = useCallback') + '\n' + extract('  const executeBash = useCallback', '  const handleFork = useCallback')) + '\n({handleSend,handleAbort})';
+const code = stripTypeScriptTypes(helper + '\n' + sendActionSource + '\n' + extract('  const handleSend = useCallback', '  const executeBash = useCallback') + '\n' + extract('  const executeBash = useCallback', '  const handleFork = useCallback')) + '\n({handleSend,handleAbort})';
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { resolve, promise }; };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 

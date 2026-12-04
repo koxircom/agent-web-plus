@@ -77,6 +77,9 @@ test("BUG-3 regression: ensure_session with persist=true flushes 0-message .json
     runPromptDelivery: store.run,
     getPromptReceipt: store.receipt,
     allowFileRoot: () => {},
+    resolveRequestWebUser: () => null,
+    isCwdAllowedForUser: () => true,
+    recordSessionOwner: () => {},
     cacheSessionPath: (sid, fp) => cachedPaths.push({ sid, fp }),
     invalidateSessionListCache: () => {
       cacheInvalidated += 1;
@@ -184,6 +187,9 @@ test("BUG-3 regression: ensure_session without persist=true keeps 0-message sess
     runPromptDelivery: store.run,
     getPromptReceipt: store.receipt,
     allowFileRoot: () => {},
+    resolveRequestWebUser: () => null,
+    isCwdAllowedForUser: () => true,
+    recordSessionOwner: () => {},
     cacheSessionPath: () => {},
     invalidateSessionListCache: () => {},
     startRpcSession: async () => ({ session, realSessionId }),

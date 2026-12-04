@@ -6,7 +6,17 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const { getSessionListIndices } = await jiti.import("./SessionSidebar.tsx");
 
-const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+const source = [
+  await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/SessionSidebarPrimitives.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/SessionSidebarExplorerSection.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/SessionSidebarWorktreeSwitcher.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/useSessionSidebarListLayout.ts", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/SessionSidebarSessionList.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/useSessionSidebarCatalogEffects.ts", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/SessionSidebarItemHelpers.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./session-sidebar/useSessionSidebarPinAndRead.ts", import.meta.url), "utf8"),
+].join("\n");
 const globalStyles = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 const enhancementStyles = await readFile(new URL("../app/enhancements.css", import.meta.url), "utf8");
 const sessionItemSource = source.slice(source.indexOf("function SessionItem("));
@@ -219,7 +229,7 @@ test("removes disabled worktree placeholder guide while preserving interactive s
 
 test("lazy-loads non-initial sidebar panels and native quote annotations with ssr disabled", async () => {
   const rowMenuSrc = await readFile(new URL("./SessionRowMenu.tsx", import.meta.url), "utf8");
-  for (const mod of ["./FileExplorer", "./DirectoryPicker", "./SessionSearch", "./SessionRowMenu", "@/components/CodexRestoreAction", "@/components/CodexReconcileAction", "./NativeQuoteAnnotations"]) {
+  for (const mod of ["../FileExplorer", "./DirectoryPicker", "./SessionSearch", "./SessionRowMenu", "@/components/CodexRestoreAction", "@/components/CodexReconcileAction", "./NativeQuoteAnnotations"]) {
     assert.match(source, new RegExp("dynamic\\([\\s\\S]*?import\\(\"" + mod.replace(/\./g, "\\.").replace(/\//g, "\\/") + "\"\\)[\\s\\S]*?\\{ ssr: false \\}"));
   }
   assert.match(source, /\(sessionSearchOpen \|\| hasActiveSearchTagFilter\) && <SessionSearchTagFilter/);

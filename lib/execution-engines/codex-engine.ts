@@ -1446,8 +1446,17 @@ export class CodexRuntime {
     for (const id of this.answers.keys()) if (!pendingIds.has(id)) this.answers.delete(id);
     for (const id of this.draftAnswers.keys()) if (!pendingIds.has(id)) this.draftAnswers.delete(id);
     for (const id of this.requests.keys()) if (!next.has(id)) this.emit({ type: "extension_ui_closed", id });
-    for (const [id, item] of next) if (!this.requests.has(id)) this.emit(item.event);
+    let hasNewPending = false;
+    for (const [id, item] of next) {
+      if (!this.requests.has(id)) {
+        this.emit(item.event);
+        hasNewPending = true;
+      }
+    }
     this.requests = next;
+    if (hasNewPending && next.size > 0) {
+      void import("../codex-attention-monitor").then((m) => m.triggerCodexAttentionCheck()).catch(() => {});
+    }
   }
   private finishAssistant() {
     if (this.streamingMessage && this.assistantKey && !this.completedAssistantKeys.has(this.assistantKey)) {

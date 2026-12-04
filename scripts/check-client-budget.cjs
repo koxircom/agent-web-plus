@@ -24,8 +24,19 @@ if(!scripts.some(p=>p.includes('/app/page-')))throw Error('缺少主入口脚本
 const initialNextGzipBytes=scripts.reduce((total,p)=>total+zlib.gzipSync(fs.readFileSync(path.join(root,'.next',p.slice('/_next/'.length)))).length,0);
 const initialCssGzipBytes=styles.reduce((total,p)=>total+zlib.gzipSync(fs.readFileSync(path.join(root,'.next',p.slice('/_next/'.length)))).length,0);
 const manifest=JSON.parse(fs.readFileSync(root+'/enhancements/modules/manifest.json','utf8'));
-if(!manifest.runtimeAsset?.path?.match(/^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/))throw Error('缺少实际首屏增强资源指纹');
-const enhancement=fs.readFileSync(root+'/public'+manifest.runtimeAsset.path),enhancementGzipBytes=zlib.gzipSync(enhancement).length;
+let enhancementGzipBytes=0;
+if(manifest.retired===true){
+  if(manifest.runtimeAsset!==null)throw Error('退役模式下 enhancements/modules/manifest.json runtimeAsset 必须为 null');
+  const assetsDir=path.join(root,'public','pi-web-assets');
+  if(fs.existsSync(assetsDir)){
+    const legacyFiles=fs.readdirSync(assetsDir).filter((name)=>/^(enhancements|enh-chunk-settings-panel|enh-chunk-secondary-ui)-[a-f0-9]{16}\.js$/.test(name));
+    if(legacyFiles.length>0)throw Error(`检测到未清理的旧版增强资源: ${legacyFiles.join(', ')}`);
+  }
+}else{
+  if(!manifest.runtimeAsset?.path?.match(/^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/))throw Error('缺少实际首屏增强资源指纹');
+  const enhancement=fs.readFileSync(root+'/public'+manifest.runtimeAsset.path);
+  enhancementGzipBytes=zlib.gzipSync(enhancement).length;
+}
 const limits={initialNextGzipBytes:750000,enhancementGzipBytes:220000,initialStaticJsGzipBytes:1350000,initialCssGzipBytes:150000,initialStaticJsCssGzipBytes:1450000};
 const measured={initialNextGzipBytes,enhancementGzipBytes,initialCssGzipBytes,initialStaticJsGzipBytes:initialNextGzipBytes+enhancementGzipBytes,initialStaticJsCssGzipBytes:initialNextGzipBytes+enhancementGzipBytes+initialCssGzipBytes};
 for(const [key,max]of Object.entries(limits))if(measured[key]>max)throw Error(`首屏包体超预算：${key}=${measured[key]} > ${max}；检查完整库/被替代实现是否重新进入主包`);

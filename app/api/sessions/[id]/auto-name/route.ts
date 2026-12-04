@@ -4,12 +4,16 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { generateSessionTitle } from "@/lib/session-title";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 import { invalidateSessionListCache, resolveSessionPath } from "@/lib/session-reader";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   if (id === "codex" || id.startsWith("codex:")) {
     try { decodeCodexSessionId(id); }
     catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }

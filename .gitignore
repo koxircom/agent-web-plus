@@ -8,3 +8,6 @@ __pycache__/
 *.pyc
 qa/
 tmp/
+node_modules
+tsconfig.tsbuildinfo
+scripts/qa/.quality-runs/

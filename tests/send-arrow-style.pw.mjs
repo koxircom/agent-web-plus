@@ -107,7 +107,7 @@ const bundle = await build({
   },
   bundle: true,
   write: false,
-  format: 'iife',
+  plugins:[{name:'css-module-stub',setup(b){b.onLoad({filter:/\.css$/},()=>({contents:'export default new Proxy({},{get:(_,k)=>String(k)});',loader:'js'}));}}],format: 'iife',
   platform: 'browser',
   loader: {
     '.css': 'empty',

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
+import { notifyDurableRunTerminal } from "./feishu-webhook-notifier.ts";
 
 /**
  * Atomic cross-restart run journal & guarded continuation policy for AWP.
@@ -241,6 +242,7 @@ export interface DurableRunJournalOptions {
   maxRestartChain?: number;
   windowMs?: number;
   nowFn?: () => number;
+  disableFeishuNotifications?: boolean;
 }
 
 export interface DurableRunJournal {
@@ -675,6 +677,7 @@ export function createDurableRunJournal(
   const maxRestartChain = Math.max(1, Math.floor(options.maxRestartChain ?? MAX_RESTART_CONTINUATION_CHAIN));
   const windowMs = Math.max(1_000, Math.floor(options.windowMs ?? CONTINUATION_LOOP_WINDOW_MS));
   const nowFn = options.nowFn ?? (() => Date.now());
+  const feishuNotificationsDisabled = options.disableFeishuNotifications ?? Boolean(options.journalFile);
 
   function assessCandidate(
     store: PersistedDurableRunJournal,
@@ -945,6 +948,15 @@ export function createDurableRunJournal(
     }
 
     writeJournalFile(journalFile, store, now);
+    if (!feishuNotificationsDisabled && target.mode === "durable" && (target.status === "completed" || target.status === "failed")) {
+      notifyDurableRunTerminal({
+        runId: target.runId,
+        sessionId: target.sessionId,
+        status: target.status,
+        durationMs: Math.max(0, (target.completedAt ?? now) - target.startedAt),
+        stopReason: target.stopReason,
+      });
+    }
     return cloneRecord(target);
   }
 

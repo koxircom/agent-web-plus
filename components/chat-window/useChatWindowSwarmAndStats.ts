@@ -1,0 +1,417 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import type { AttachedImage, ChatInputHandle } from "../ChatInput";
+import type { BuiltinSlashCommandResult } from "@/hooks/useAgentSession";
+import { useDragDrop } from "@/hooks/useDragDrop";
+import { getSharedClientEventMux } from "@/lib/client-event-mux";
+import { readDurableModePreference, writeDurableModePreference, wrapPromptForDurableMode } from "@/lib/durable-mode-preference";
+import type { ComposerFileRecovery } from "@/lib/draft-store";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
+import { getInlineSuggestion } from "@/lib/inline-suggestion";
+import { buildNativeTurnDurations } from "@/lib/native-turn-duration";
+import { buildNativeTurnUsages } from "@/lib/native-turn-usage";
+import { latestQuickReplyEntryId } from "@/lib/native-quick-reply";
+import type { SessionStatsInfo } from "@/lib/pi-types";
+import type { PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
+import { unreadGeneration } from "@/lib/session-read-actions";
+import { isMessageGroupAnchor } from "@/lib/message-display";
+import { isBareSwarmCommandText, parseSwarmCommand } from "@/lib/swarm-command";
+import { SWARM_API_BASE, normalizeSwarmListResponse } from "@/lib/swarm-list-lite";
+import type { AgentMessage, SessionInfo } from "@/lib/types";
+
+export function getUserInputText(message: AgentMessage): string | null {
+  if (message.role !== "user") return null;
+  if (typeof message.content === "string") {
+    const text = message.content.trim();
+    return text.length > 0 ? text : null;
+  }
+  const text = message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+  return text.length > 0 ? text : null;
+}
+
+const COMPOSER_FILE_PASTE_PREFERENCES_EVENT = "pi:composer-file-paste-preferences-change";
+const ENHANCEMENT_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
+const COMPOSER_FILE_PASTE_LEGACY_STORAGE_KEY = "pi-enh-plugin-composer-file-paste";
+
+export function useComposerFilePastePreference(): boolean {
+  const [enabled, setEnabled] = useState(() => isEnhancementPluginEnabled("composer-file-paste"));
+
+  useEffect(() => {
+    const syncFromRuntime = (event: Event) => {
+      const value = (event as CustomEvent<{ enabled?: unknown }>).detail?.enabled;
+      setEnabled(typeof value === "boolean" ? value : isEnhancementPluginEnabled("composer-file-paste"));
+    };
+    const syncFromStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== ENHANCEMENT_SETTINGS_STORAGE_KEY && event.key !== COMPOSER_FILE_PASTE_LEGACY_STORAGE_KEY) return;
+      setEnabled(isEnhancementPluginFastActive("composer-file-paste"));
+    };
+
+    window.addEventListener(COMPOSER_FILE_PASTE_PREFERENCES_EVENT, syncFromRuntime);
+    window.addEventListener("storage", syncFromStorage);
+    setEnabled(isEnhancementPluginEnabled("composer-file-paste"));
+    return () => {
+      window.removeEventListener(COMPOSER_FILE_PASTE_PREFERENCES_EVENT, syncFromRuntime);
+      window.removeEventListener("storage", syncFromStorage);
+    };
+  }, []);
+
+  return enabled;
+}
+
+export function subscribeTurnNumberPreference(listener: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("storage", listener);
+  window.addEventListener("pi-native-composer-preferences-change", listener);
+  return () => {
+    window.removeEventListener("storage", listener);
+    window.removeEventListener("pi-native-composer-preferences-change", listener);
+  };
+}
+
+export function useChatWindowSwarmHandlers({
+  session,
+  sessionIdRef,
+  isCodexSession,
+  newSessionDraftKey,
+  handleBuiltinSlashCommand,
+  handleSend,
+  handleSteer,
+  handleFollowUp,
+  handlePromptWithStreamingBehavior,
+  onOpenSwarm,
+  initialPrompt,
+  onInitialPromptConsumed,
+  loading,
+  error,
+}: {
+  session: SessionInfo | null;
+  sessionIdRef: RefObject<string | null>;
+  isCodexSession: boolean;
+  newSessionDraftKey: string | null;
+  handleBuiltinSlashCommand?: (text: string) => Promise<BuiltinSlashCommandResult>;
+  handleSend: (message: string, images?: AttachedImage[], recovery?: ComposerFileRecovery) => Promise<void>;
+  handleSteer: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => Promise<boolean | void>;
+  handleFollowUp: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => Promise<boolean | void>;
+  handlePromptWithStreamingBehavior: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => Promise<boolean | void>;
+  onOpenSwarm?: (swarmId?: string | null) => void;
+  initialPrompt?: string;
+  onInitialPromptConsumed?: () => void;
+  loading: boolean;
+  error: string | null;
+}) {
+  const onOpenSwarmRef = useRef(onOpenSwarm);
+  onOpenSwarmRef.current = onOpenSwarm;
+
+  useEffect(() => {
+    const handleWindowSwarmOpen = (event: Event) => {
+      const detail = (event as CustomEvent<{ swarmId?: unknown }>).detail;
+      const swarmId = typeof detail?.swarmId === "string" && detail.swarmId.trim() ? detail.swarmId.trim() : null;
+      onOpenSwarmRef.current?.(swarmId);
+    };
+    window.addEventListener("pi-web:swarm-panel-open", handleWindowSwarmOpen);
+    let unsubMux: (() => void) | undefined;
+    const activeSid = session?.id;
+    if (activeSid && !isCodexSession) {
+      try {
+        unsubMux = getSharedClientEventMux().subscribe(`agent:${activeSid}`, {
+          onEvent(delivered) {
+            const data = delivered?.data;
+            if (!data || typeof data !== "object") return;
+            const record = data as { type?: unknown; swarmId?: unknown };
+            if (record.type !== "swarm_panel_open") return;
+            const swarmId = typeof record.swarmId === "string" && record.swarmId.trim() ? record.swarmId.trim() : null;
+            onOpenSwarmRef.current?.(swarmId);
+          },
+        });
+      } catch {
+        // Optional multiplex hook; direct send fallback still opens SwarmPanel.
+      }
+    }
+    return () => {
+      window.removeEventListener("pi-web:swarm-panel-open", handleWindowSwarmOpen);
+      unsubMux?.();
+    };
+  }, [isCodexSession, session?.id]);
+
+  const openSwarmForStartedCommand = useCallback(async (goal: string) => {
+    try {
+      const res = await fetch(SWARM_API_BASE, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const boards = normalizeSwarmListResponse(json);
+        const activeSid = sessionIdRef.current ?? session?.id ?? null;
+        const matched =
+          boards.find((b) => (!activeSid || b.parentSessionId === activeSid) && (b.goal === goal || b.title === goal))
+          ?? (activeSid ? boards.find((b) => b.parentSessionId === activeSid) : undefined)
+          ?? boards[0];
+        onOpenSwarmRef.current?.(matched?.id ?? null);
+        return;
+      }
+    } catch {
+      // Still open SwarmPanel even if the board list lookup fails.
+    }
+    onOpenSwarmRef.current?.(null);
+  }, [session?.id, sessionIdRef]);
+
+  const maybeOpenSwarmForMessage = useCallback((message: string, images?: AttachedImage[]) => {
+    if (images?.length) return;
+    const parsed = parseSwarmCommand(message);
+    if (parsed?.kind === "start") {
+      void openSwarmForStartedCommand(parsed.goal);
+    }
+  }, [openSwarmForStartedCommand]);
+
+  const handleComposerBuiltinCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
+    if (isBareSwarmCommandText(text)) {
+      onOpenSwarmRef.current?.(null);
+      return { handled: true };
+    }
+    if (isCodexSession || !handleBuiltinSlashCommand) {
+      return { handled: false };
+    }
+    return await handleBuiltinSlashCommand(text);
+  }, [handleBuiltinSlashCommand, isCodexSession]);
+
+  const activeDurableSessionKey = isCodexSession ? null : (session?.id ?? newSessionDraftKey ?? null);
+  const [durableModeEnabled, setDurableModeEnabled] = useState<boolean>(() => (
+    isCodexSession ? false : readDurableModePreference(session?.id ?? newSessionDraftKey ?? null)
+  ));
+  useEffect(() => {
+    if (isCodexSession) {
+      setDurableModeEnabled(false);
+      return;
+    }
+    setDurableModeEnabled(readDurableModePreference(activeDurableSessionKey));
+  }, [isCodexSession, activeDurableSessionKey]);
+  const handleDurableModeChange = useCallback((next: boolean) => {
+    if (isCodexSession) return;
+    setDurableModeEnabled(next);
+    writeDurableModePreference(activeDurableSessionKey, next);
+  }, [isCodexSession, activeDurableSessionKey]);
+
+  const handleComposerSend = useCallback(async (message: string, images?: AttachedImage[], recovery?: ComposerFileRecovery) => {
+    const dispatchedMessage = !isCodexSession && durableModeEnabled
+      ? wrapPromptForDurableMode(message, true)
+      : message;
+    await handleSend(dispatchedMessage, images, recovery);
+    maybeOpenSwarmForMessage(message, images);
+  }, [durableModeEnabled, handleSend, isCodexSession, maybeOpenSwarmForMessage]);
+
+  const handleComposerSteer = useCallback(async (
+    message: string,
+    images?: AttachedImage[],
+    onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
+  ) => {
+    const res = await handleSteer(message, images, onRegistered, recovery);
+    maybeOpenSwarmForMessage(message, images);
+    return res;
+  }, [handleSteer, maybeOpenSwarmForMessage]);
+
+  const handleComposerFollowUp = useCallback(async (
+    message: string,
+    images?: AttachedImage[],
+    onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
+  ) => {
+    const res = await handleFollowUp(message, images, onRegistered, recovery);
+    maybeOpenSwarmForMessage(message, images);
+    return res;
+  }, [handleFollowUp, maybeOpenSwarmForMessage]);
+
+  const handleComposerStreamingPrompt = useCallback(async (
+    message: string,
+    behavior: "steer" | "followUp",
+    images?: AttachedImage[],
+    onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void,
+    recovery?: ComposerFileRecovery,
+  ) => {
+    const res = await handlePromptWithStreamingBehavior(message, behavior, images, onRegistered, recovery);
+    maybeOpenSwarmForMessage(message, images);
+    return res;
+  }, [handlePromptWithStreamingBehavior, maybeOpenSwarmForMessage]);
+
+  const initialPromptSentRef = useRef(false);
+  useEffect(() => {
+    if (loading || error || !initialPrompt || initialPromptSentRef.current) return;
+    initialPromptSentRef.current = true;
+    onInitialPromptConsumed?.();
+    void handleSend(initialPrompt);
+  }, [initialPrompt, loading, error, handleSend, onInitialPromptConsumed]);
+
+
+  return {
+    durableModeEnabled,
+    handleDurableModeChange,
+    handleComposerBuiltinCommand,
+    handleComposerSend,
+    handleComposerSteer,
+    handleComposerFollowUp,
+    handleComposerStreamingPrompt,
+  };
+}
+
+export function useChatWindowStatsAndMeta({
+  session,
+  sessionIdRef,
+  isCodexSession,
+  dataSessionId,
+  loading,
+  historySyncing,
+  error,
+  mobileNavigationOpen,
+  renderedContentKey,
+  messages,
+  entryIds,
+  hasEarlierMessages,
+  agentRunning,
+  sessionBusy,
+  currentPromptSessionId,
+  sessionStats,
+  onSessionStatsChange,
+  contextUsage,
+  onContextUsageChange,
+  chatInputRef,
+}: {
+  session: SessionInfo | null;
+  sessionIdRef: RefObject<string | null>;
+  isCodexSession: boolean;
+  dataSessionId?: string | null;
+  loading: boolean;
+  historySyncing: boolean;
+  error: string | null;
+  mobileNavigationOpen: boolean;
+  renderedContentKey: string;
+  messages: AgentMessage[];
+  entryIds: string[];
+  hasEarlierMessages: boolean;
+  agentRunning: boolean;
+  sessionBusy: boolean;
+  currentPromptSessionId: string | null;
+  sessionStats: SessionStatsInfo | null;
+  onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
+  contextUsage: { percent: number | null; contextWindow: number; tokens: number | null } | null;
+  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
+  chatInputRef?: RefObject<ChatInputHandle | null>;
+}) {
+  const renderedUnreadGeneration = useMemo(() => unreadGeneration(session?.id ?? ""), [session?.id, renderedContentKey]);
+  useEffect(() => {
+    const id = session?.id;
+    const viewed = () => {
+      if (!id || loading || historySyncing || error || dataSessionId !== id || mobileNavigationOpen || document.visibilityState !== "visible") return;
+      window.dispatchEvent(new CustomEvent("pi-web-session-content-viewed", { detail: { sessionId: id, engine: isCodexSession ? "codex" : "pi", generation: renderedUnreadGeneration } }));
+    };
+    // After commit; cached content for another session and failed loads never mark read.
+    const frame = requestAnimationFrame(viewed);
+    document.addEventListener("visibilitychange", viewed);
+    window.addEventListener("pi-web-unread-hydrated", viewed);
+    return () => { cancelAnimationFrame(frame); document.removeEventListener("visibilitychange", viewed); window.removeEventListener("pi-web-unread-hydrated", viewed); };
+  }, [session?.id, dataSessionId, loading, historySyncing, error, messages.length, mobileNavigationOpen, isCodexSession, renderedUnreadGeneration]);
+  const quickReplyEntryId = useMemo(() => {
+    if (!currentPromptSessionId || dataSessionId !== currentPromptSessionId || loading || historySyncing || error) return null;
+    return latestQuickReplyEntryId(messages, entryIds);
+  }, [currentPromptSessionId, dataSessionId, loading, historySyncing, error, messages, entryIds]);
+  const statsKey = sessionStats
+    ? [
+      sessionStats.sessionId,
+      sessionStats.sessionFile ?? "",
+      sessionStats.sessionName ?? "",
+      sessionStats.userMessages,
+      sessionStats.assistantMessages,
+      sessionStats.toolCalls,
+      sessionStats.toolResults,
+      sessionStats.totalMessages,
+      sessionStats.tokens.input,
+      sessionStats.tokens.output,
+      sessionStats.tokens.cacheRead,
+      sessionStats.tokens.cacheWrite,
+      sessionStats.tokens.total,
+      sessionStats.tokenUsageAvailable ?? "native",
+      sessionStats.messageCountsScope ?? "complete",
+      sessionStats.cost ?? 0,
+      sessionStats.totalActiveMs ?? 0,
+      sessionStats.contextUsageUnavailableReason ?? "",
+    ].join("|")
+    : null;
+  const sessionStatsRef = useRef(sessionStats);
+  sessionStatsRef.current = sessionStats;
+  useEffect(() => {
+    onSessionStatsChange?.(sessionStatsRef.current);
+  }, [statsKey, onSessionStatsChange]);
+  useEffect(() => () => { onSessionStatsChange?.(null); }, [onSessionStatsChange]);
+
+  // Push context usage up to AppShell as well.
+  const ctxKey = contextUsage
+    ? `${contextUsage.percent ?? "null"}|${contextUsage.contextWindow}|${contextUsage.tokens ?? "null"}`
+    : null;
+  const contextUsageRef = useRef(contextUsage);
+  contextUsageRef.current = contextUsage;
+  useEffect(() => {
+    onContextUsageChange?.(contextUsageRef.current);
+  }, [ctxKey, onContextUsageChange]);
+  useEffect(() => () => { onContextUsageChange?.(null); }, [onContextUsageChange]);
+
+  const onDrop = useCallback((files: File[], sessionRef?: import("@/lib/session-reference-target").SessionReferenceTarget, mention?: string) => {
+    if (sessionRef) {
+      chatInputRef?.current?.addSessionReference(sessionRef);
+      return;
+    }
+    if (mention) {
+      chatInputRef?.current?.insertText(mention);
+      return;
+    }
+    chatInputRef?.current?.addImages(files);
+  }, [chatInputRef]);
+
+  const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
+
+  const visibleMessages = messages.filter((m) => isMessageGroupAnchor(m) || m.role === "assistant");
+  const turnDurations = useMemo(() => buildNativeTurnDurations(messages, entryIds, {
+    engine: isCodexSession ? "codex" : "pi",
+    hasEarlier: hasEarlierMessages,
+    isRunning: agentRunning,
+  }), [messages, entryIds, hasEarlierMessages, agentRunning, isCodexSession]);
+  const turnUsages = useMemo(() => buildNativeTurnUsages(messages, entryIds, {
+    hasEarlier: hasEarlierMessages,
+    isRunning: agentRunning,
+  }), [messages, entryIds, hasEarlierMessages, agentRunning]);
+  // Stable Map identity: `messages` doesn't change during streaming updates
+  const inlineSuggestion = useMemo(() => loading || error || sessionBusy || !sessionIdRef.current
+    ? null : getInlineSuggestion(messages, entryIds, sessionIdRef.current),
+  [loading, error, sessionBusy, messages, entryIds, sessionIdRef]);
+  const inputHistory = useMemo(() => {
+    const seen = new Set<string>();
+    const history: string[] = [];
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const text = getUserInputText(messages[i]);
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      history.push(text);
+      if (history.length >= 50) break;
+    }
+    return history.reverse();
+  }, [messages]);
+
+  return {
+    quickReplyEntryId,
+    isDragOver,
+    handleDragEnter,
+    handleDragOver,
+    handleDragLeave,
+    handleDrop,
+    turnDurations,
+    turnUsages,
+    inlineSuggestion,
+    inputHistory,
+  };
+}

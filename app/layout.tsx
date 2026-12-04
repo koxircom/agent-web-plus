@@ -10,6 +10,8 @@ import "./settings.css";
 import "./composer.css";
 import "./enhancements.css";
 import "./ask-user.css";
+import "./sidebar-menu.css";
+import "./sidebar-files.css";
 
 const notoSansMono = localFont({
   src: [

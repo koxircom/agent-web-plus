@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import {
-  getAllowedFileRoots,
+  getAllowedFileRootsForRequest,
   isExistingFilePathAllowed,
   isFilePathAllowed,
 } from "@/lib/file-access";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 import {
   CheckpointError,
   listSessionCheckpoints,
@@ -63,7 +64,7 @@ type SessionWorkspaceResolution =
   | { ok: true; cwd: string; isRunning: boolean }
   | { ok: false; response: NextResponse };
 
-async function resolveSessionWorkspace(id: string): Promise<SessionWorkspaceResolution> {
+async function resolveSessionWorkspace(req: Request, id: string): Promise<SessionWorkspaceResolution> {
   if (isCodexSessionId(id)) {
     return {
       ok: false,
@@ -100,7 +101,10 @@ async function resolveSessionWorkspace(id: string): Promise<SessionWorkspaceReso
     return { ok: false, response: json({ error: "会话工作区不可用" }, 404) };
   }
 
-  const allowedRoots = await getAllowedFileRoots();
+  if ((await authorizeRequestSessionAccess(req, id, cwd)).denied) {
+    return { ok: false, response: json({ error: "无权访问该会话工作区" }, 403) };
+  }
+  const allowedRoots = await getAllowedFileRootsForRequest(req);
   if (!isFilePathAllowed(cwd, allowedRoots) || !isExistingFilePathAllowed(cwd, allowedRoots)) {
     return { ok: false, response: json({ error: "无权访问该会话工作区" }, 403) };
   }
@@ -117,7 +121,7 @@ export async function GET(
   }
 
   const { id } = await params;
-  const resolved = await resolveSessionWorkspace(id);
+  const resolved = await resolveSessionWorkspace(req, id);
   if (!resolved.ok) return resolved.response;
 
   try {
@@ -195,7 +199,7 @@ export async function POST(
     return json({ error: "快照引用无效或不属于当前会话" }, 400);
   }
 
-  const resolved = await resolveSessionWorkspace(id);
+  const resolved = await resolveSessionWorkspace(req, id);
   if (!resolved.ok) return resolved.response;
 
   if (resolved.isRunning) {

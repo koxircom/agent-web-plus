@@ -1,3 +1,4 @@
+import { isRestrictedMemberClient } from "./web-user-client.ts";
 export interface ArchiveEntryRecord {
   id: string;
   name?: string;
@@ -291,7 +292,7 @@ export function syncManifestArchivedEntries(force = false, deps: ArchiveStateEng
             let staticManifest: ArchiveEntryRecord[] = [];
             if (Array.isArray(win.__PI_ENH_ARCHIVED_MANIFEST__)) {
               staticManifest = win.__PI_ENH_ARCHIVED_MANIFEST__.map(deps.normalizeArchivedEntry).filter((x): x is ArchiveEntryRecord => Boolean(x));
-            } else {
+            } else if (!(await isRestrictedMemberClient())) {
               try {
                 const response = await fetch("/pi-archived-manifest.json?v=" + Date.now(), { cache: "no-store" });
                 if (response?.ok) {
@@ -444,17 +445,20 @@ export async function persistPinnedSessionsToServer(pinnedIdsSet: Set<string> | 
           return false;
         }
         try {
-          let currentConfig: Record<string, unknown> | null = null;
-          try {
-            const { resp: getResp, json } = await deps.fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
-            const data = json as Record<string, unknown> | null;
-            if (getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && data.providers && typeof data.providers === "object" && !Array.isArray(data.providers)) {
-              currentConfig = data;
-            } else {
-              console.error("[pi-enh] models-config GET returned invalid data for pinned sessions");
+          const useMemberState = await isRestrictedMemberClient();
+          let currentConfig: Record<string, unknown> | null = useMemberState ? {} : null;
+          if (!useMemberState) {
+            try {
+              const { resp: getResp, json } = await deps.fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true });
+              const data = json as Record<string, unknown> | null;
+              if (getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && data.providers && typeof data.providers === "object" && !Array.isArray(data.providers)) {
+                currentConfig = data;
+              } else {
+                console.error("[pi-enh] models-config GET returned invalid data for pinned sessions");
+              }
+            } catch (e) {
+              console.error("[pi-enh] models-config GET network error for pinned sessions:", (e as Error)?.message || "network error");
             }
-          } catch (e) {
-            console.error("[pi-enh] models-config GET network error for pinned sessions:", (e as Error)?.message || "network error");
           }
           if (!currentConfig || deps.isDisposed()) {
             currentResolvers.forEach((r) => r(false));
@@ -466,14 +470,14 @@ export async function persistPinnedSessionsToServer(pinnedIdsSet: Set<string> | 
             name: deps.knownSessionTitles.get(id) || "",
             pinnedAt: Date.now(),
           }));
-          const { resp: putResp } = await deps.fetchModelsConfigBounded("/api/models-config", {
+          const putUrl = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+          const putBody = useMemberState
+            ? { pinnedSessions: pinnedSessionsPayload, pinnedRevision: revision }
+            : { ...currentConfig, pinnedSessions: pinnedSessionsPayload, pinnedRevision: revision };
+          const { resp: putResp } = await deps.fetchModelsConfigBounded(putUrl, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ...currentConfig,
-              pinnedSessions: pinnedSessionsPayload,
-              pinnedRevision: revision,
-            }),
+            body: JSON.stringify(putBody),
             readJson: false,
           });
           const ok = Boolean(putResp?.ok) && !deps.isDisposed();
@@ -505,7 +509,8 @@ export function syncManifestPinnedEntries(force = false, deps: ArchiveStateEngin
       let remotePayload: unknown = null;
 
       try {
-        const resp = await activeFetch("/api/models-config", { cache: "no-store" });
+        const useMemberState = await isRestrictedMemberClient();
+        const resp = await activeFetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
         if (resp?.ok) {
           const data = await resp.json();
           if (Array.isArray(data?.pinnedSessions)) {

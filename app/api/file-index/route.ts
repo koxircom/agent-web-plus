@@ -1,12 +1,13 @@
 import { codexConnectionIdentity } from "@/lib/execution-engine-settings";
 import { codexBridgeConnectionIdentity } from "@/lib/execution-engines/codex-bridge-client";
 import { NextRequest, NextResponse } from "next/server";
+import { readOnlyGitEnvironment } from "@/lib/git-environment";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
 import path from "path";
 import {
-  getAllowedFileRoots,
+  getAllowedFileRootsForRequest,
   isExistingFilePathAllowed,
   isFilePathAllowed,
   isWindowsAbsolutePath,
@@ -73,7 +74,7 @@ async function listWithGit(cwd: string): Promise<FileListing | null> {
     const { stdout } = await execFileAsync(
       "git",
       ["-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } },
+      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: readOnlyGitEnvironment() },
     );
     const all = stdout.split("\0").filter(Boolean);
     if (all.length > GIT_HARD_CAP) {
@@ -213,7 +214,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ files: files.slice(0, MAX_FILES), truncated: hardTruncated || files.length > MAX_FILES });
     }
 
-    const allowedRoots = await getAllowedFileRoots();
+    const allowedRoots = await getAllowedFileRootsForRequest(req);
     if (!isFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }

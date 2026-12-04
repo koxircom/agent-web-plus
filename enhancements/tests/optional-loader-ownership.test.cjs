@@ -13,11 +13,15 @@ test('raw closure cannot replace the generated optional asset loader', () => {
   assert.doesNotThrow(() => validateOptionalLoaderOwnership(fs.readFileSync(path.join(root, 'enhancements/pi-web-enhancements.js'), 'utf8')));
 });
 
-test('published bundle has one loader and all generated optional assets match their integrity', () => {
+test('native runtime owns optional asset loader and all generated optional assets match their integrity', () => {
   const bundle = fs.readFileSync(path.join(root, 'public/pi-web-enhancements.js'), 'utf8');
-  assert.equal((bundle.match(/__PI_ENH_LOAD_OPTIONAL__\s*=\s*function\s*\(/g) || []).length, 1);
+  assert.match(bundle, /Retired in v1\.22\.0/);
+  const optionalLoaderTs = fs.readFileSync(path.join(root, 'lib/enhancements-runtime/optional-assets.ts'), 'utf8');
+  assert.match(optionalLoaderTs, /export function installOptionalAssetsLoader/);
+  assert.match(optionalLoaderTs, /win\[REGISTRY_KEY\] = loadOptional/);
+  const generatedTs = fs.readFileSync(path.join(root, 'lib/optional-assets.generated.ts'), 'utf8');
   const { manifest } = require('../build-optional-assets.cjs').buildOptionalAssets();
-  assert.ok(bundle.includes(JSON.stringify(manifest)), 'the live loader uses the generated manifest');
+  assert.ok(generatedTs.includes(JSON.stringify(manifest, null, 2)), 'generated TS manifest matches buildOptionalAssets()');
   for (const name of ['usage-panel', 'xlsx-engine', 'image-editor']) {
     const asset = manifest[name];
     const bytes = fs.readFileSync(path.join(root, 'public', asset.path));

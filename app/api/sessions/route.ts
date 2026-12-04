@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { jsonResponse } from "@/lib/json-response";
 import { readSessionList } from "@/lib/session-list";
 import { startServerPerf } from "@/lib/perf";
+import { filterSessionsForUser } from "@/lib/web-session-owners";
+import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +34,11 @@ export async function GET(req: Request) {
       data = await listCodexSessions({ archived: isArchived, offset, limit, force, connectionId });
     } else {
       data = await readSessionList({ summary, force, engine });
+    }
+    const webUser = resolveRequestWebUser(req);
+    if (webUser?.role === "member" && data && Array.isArray((data as { sessions?: unknown[] }).sessions)) {
+      const typed = data as { sessions: Array<{ id: string; cwd?: string }> };
+      data = { ...data, sessions: filterSessionsForUser(typed.sessions, webUser) };
     }
     perf?.span("scan+projects");
     return perf?.attach(jsonResponse(

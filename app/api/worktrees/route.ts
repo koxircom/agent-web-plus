@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { addWorktree, diagnoseWorktrees, findCurrentWorktreePath, removeWorktree, resolveProject } from "@/lib/worktree";
-import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
+import { allowFileRoot, getAllowedFileRootsForRequest, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
+import { cwdMissingBody } from "@/lib/missing-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
 
 /** Same gate as /api/files: only session cwds / project roots / explicitly
  *  allowed dirs may be inspected or mutated through this endpoint. */
-async function checkCwdAllowed(cwd: string): Promise<NextResponse | null> {
-  const allowedRoots = await getAllowedFileRoots();
+async function checkCwdAllowed(req: Request, cwd: string): Promise<NextResponse | null> {
+  const allowedRoots = await getAllowedFileRootsForRequest(req);
   if (!isFilePathAllowed(cwd, allowedRoots) || !isExistingFilePathAllowed(cwd, allowedRoots)) {
     return NextResponse.json({ error: "Access denied" }, { status: 403 });
   }
@@ -32,7 +33,10 @@ export async function GET(req: Request) {
       const data = await fetchCodexWorktrees(cwd, connectionId || undefined);
       return NextResponse.json(data);
     }
-    const denied = await checkCwdAllowed(cwd);
+    if (!existsSync(cwd) && isFilePathAllowed(cwd, await getAllowedFileRootsForRequest(req))) {
+      return NextResponse.json(cwdMissingBody(cwd), { status: 400 });
+    }
+    const denied = await checkCwdAllowed(req, cwd);
     if (denied) return denied;
 
     const project = await resolveProject(cwd);
@@ -79,7 +83,7 @@ export async function POST(req: Request) {
       const result = await createCodexWorktree(body.cwd, body.branch, body.connectionId);
       return NextResponse.json(result);
     }
-    const denied = await checkCwdAllowed(body.cwd);
+    const denied = await checkCwdAllowed(req, body.cwd);
     if (denied) return denied;
     if (!existsSync(body.cwd)) {
       return NextResponse.json({ error: `Directory does not exist: ${body.cwd}` }, { status: 400 });
@@ -106,7 +110,7 @@ export async function DELETE(req: Request) {
     if (!body.path || typeof body.path !== "string") {
       return NextResponse.json({ error: "path is required" }, { status: 400 });
     }
-    const denied = await checkCwdAllowed(body.cwd);
+    const denied = await checkCwdAllowed(req, body.cwd);
     if (denied) return denied;
 
     await removeWorktree(body.cwd, body.path, body.force === true);

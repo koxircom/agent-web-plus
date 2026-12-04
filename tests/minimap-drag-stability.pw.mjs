@@ -568,7 +568,7 @@ try {
     // 鼠标再次移入 rail 再无按键移出 -> 正常关闭
     await rail.hover();
     await page.mouse.move(10, 10);
-    await page.waitForTimeout(260);
+    await page.waitForFunction(() => window.__PI_ENH_IS_MINIMAP_OPEN__() === false, null, { timeout: 2000 });
     assert.equal(
       await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()),
       false,

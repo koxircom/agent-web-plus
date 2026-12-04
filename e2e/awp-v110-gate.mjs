@@ -494,30 +494,28 @@ try {
   const { context, page, pageErrors, http5xx, requests, responses } = await openContext(browser, base);
 
   // -------------------------------------------------------------------------
-  // Case 1: Enhancements slim core + lazy settings-panel chunk
+  // Case 1: Native TS enhancements runtime + zero legacy enh-chunk-* requests
   // -------------------------------------------------------------------------
-  console.log("[Case 1] Checking enhancements lazy settings-panel chunk...");
+  console.log("[Case 1] Checking native TS enhancements runtime...");
   await page.goto(`${base}/?session=e2e-main-session`, { waitUntil: "domcontentloaded" });
   await page.getByText("E2E baseline reply").waitFor();
   await waitEnhancementsReady(page);
   await delay(300);
 
-  const initialSettingsChunkReqs = requests.filter((r) => /enh-chunk-settings-panel-.*\.js/.test(r.url));
-  assert.equal(initialSettingsChunkReqs.length, 0, "settings-panel chunk must NOT load on initial page load");
+  const initialSettingsChunkReqs = requests.filter((r) => /enh-chunk-.*\.js/.test(r.url));
+  assert.equal(initialSettingsChunkReqs.length, 0, "legacy enh-chunk-*.js must NOT load");
 
   const revealSidebar = page.getByRole("button", { name: "显示侧边栏", exact: true });
   if (await revealSidebar.isVisible()) await revealSidebar.click();
 
-  const settingsChunkRespPromise = page.waitForResponse(
-    (res) => /enh-chunk-settings-panel-.*\.js/.test(res.url()) && res.status() === 200,
-    { timeout: 15_000 },
-  );
   await page.locator('button[data-shortcut-id="general"]').click();
-  const settingsChunkResp = await settingsChunkRespPromise;
-  assert.equal(settingsChunkResp.status(), 200);
   const dialog = page.locator('[role="dialog"].settings-dialog-backdrop');
   await dialog.waitFor({ state: "visible" });
   await dialog.getByRole("button", { name: "常规", exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "增强插件", exact: true }).click();
+  await dialog.locator("[data-module-row]").first().waitFor({ state: "visible" });
+  const afterSettingsChunkReqs = requests.filter((r) => /enh-chunk-.*\.js/.test(r.url));
+  assert.equal(afterSettingsChunkReqs.length, 0, "legacy enh-chunk-*.js must stay retired");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   assertCleanPage(pageErrors, http5xx, "Case 1");
@@ -619,6 +617,7 @@ try {
           goal: "Verify startup recovery preserves completed workers",
           parentSessionId: "e2e-main-session",
           status: "running",
+          autoResume: false,
           maxConcurrency: 2,
           defaultIsolation: "shared",
           isGitRepo: true,

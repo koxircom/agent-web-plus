@@ -1,3 +1,4 @@
+import { isRestrictedMemberClient } from "./web-user-client.ts";
 import {
   buildFallbackSessionHistoryResponse,
   extractOrderGuardMessagesAndEntryIds,
@@ -1045,6 +1046,7 @@ export async function preloadModelsFastCache(
   deps: Pick<SessionCacheEngineDeps, "safeNativeFetch" | "createCachedResponse">,
 ): Promise<void> {
   try {
+    if (await isRestrictedMemberClient()) return;
     const cwd = customCwd || (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("cwd") : "");
     const urls = ["/api/models-config", "/api/auth/providers", "/api/models/enabled", cwd ? `/api/models/enabled?cwd=${encodeURIComponent(cwd)}` : null].filter((x): x is string => Boolean(x));
     await Promise.allSettled(urls.map((u) => handleModelsFastCacheGet(u, { method: "GET" }, u, deps)));
@@ -1721,7 +1723,7 @@ export async function isAgentGetToolsRequest(
   } else if (rawBody && typeof rawBody === "object" && (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody))) {
     try { rawBody = new TextDecoder().decode(rawBody); } catch { return false; }
   }
-  const READ_ONLY = new Set(["get_tools", "get_state", "get_commands", "get_available_models", "get_queued_message", "get_queue_actions"]);
+  const READ_ONLY = new Set(["get_tools", "get_state", "get_commands", "get_argument_completions", "get_available_models", "get_queued_message", "get_queue_actions"]);
   if (typeof rawBody === "string") {
     try { return READ_ONLY.has(String(JSON.parse(rawBody)?.type || "")); } catch { return false; }
   }
@@ -1882,7 +1884,91 @@ export async function prewarmSessionSearchIndex(
   }
 }
 
+
+export function isPrimaryHistoryRequestImpl(url: any): boolean {
+  if (!url) return false;
+  const urlStr = typeof url === "string" ? url : url?.url || "";
+  if (/[?&]metricsOnly=/.test(urlStr)) return false;
+  if (/[?&]sync=1(?:&|$)/.test(urlStr) || /[?&]tree=summary(?:&|$)/.test(urlStr)) return true;
+  const tailMatch = urlStr.match(/[?&]tail=(\d+)/);
+  if (tailMatch && parseInt(tailMatch[1], 10) < 50 && !urlStr.includes("before=")) return false;
+  return true;
+}
+
+export function isRequestAbortedImpl(error: any, init: any, input: any): boolean {
+  if (error?.name === "AbortError" || error?.name === "CanceledError") return true;
+  if (init?.signal?.aborted || input?.signal?.aborted) return true;
+  const msg = String(error?.message || "").toLowerCase();
+  return msg.includes("aborted") || msg.includes("canceled") || msg.includes("cancelled");
+}
+
+export function readSessionRunningStateImpl(payload: any): boolean | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.error) return null;
+  const unwrapped = payload.data && typeof payload.data === "object" && !Array.isArray(payload.data) ? payload.data : payload;
+  if (unwrapped.error) return null;
+  const stateObj = unwrapped.state;
+  if (stateObj && typeof stateObj === "object" && !Array.isArray(stateObj)) {
+    const b1 = typeof stateObj.isStreaming === "boolean", b2 = typeof stateObj.isPromptRunning === "boolean", b3 = typeof stateObj.isBashRunning === "boolean", b4 = typeof stateObj.isCompacting === "boolean";
+    if (b1 || b2 || b3 || b4) return Boolean((b1 && stateObj.isStreaming) || (b2 && stateObj.isPromptRunning) || (b3 && stateObj.isBashRunning) || (b4 && stateObj.isCompacting));
+  }
+  const t1 = typeof unwrapped.isStreaming === "boolean", t2 = typeof unwrapped.isPromptRunning === "boolean", t3 = typeof unwrapped.isBashRunning === "boolean", t4 = typeof unwrapped.isCompacting === "boolean";
+  if (t1 || t2 || t3 || t4) return Boolean((t1 && unwrapped.isStreaming) || (t2 && unwrapped.isPromptRunning) || (t3 && unwrapped.isBashRunning) || (t4 && unwrapped.isCompacting));
+  if (typeof unwrapped.running === "boolean") return unwrapped.running === false ? false : null;
+  return null;
+}
+
+export async function prepareStopRuntimeForPromptImpl(target: any, input: any, init: any, deps: {
+  baseFetch?: any;
+  originalWindowFetch?: any;
+  pendingStopRuntimePreparations: Map<string, Set<any>>;
+  win?: any;
+}): Promise<void> {
+  if (target?.sessionId?.startsWith?.("codex:")) return;
+  const entry = { cancelled: false };
+  let entries = deps.pendingStopRuntimePreparations.get(target.sessionId);
+  if (!entries) deps.pendingStopRuntimePreparations.set(target.sessionId, (entries = new Set()));
+  entries.add(entry);
+  const signal = init?.signal || input?.signal;
+  const checkCancelled = () => {
+    if (entry.cancelled || signal?.aborted) throw new DOMException("消息已在启动前停止", "AbortError");
+  };
+  try {
+    checkCancelled();
+    const activeFetch = deps.baseFetch || deps.originalWindowFetch;
+    if (!activeFetch) return;
+    const headers = new Headers(init?.headers || input?.headers);
+    headers.set("Content-Type", "application/json");
+    const call = (type: string) =>
+      activeFetch.call(deps.win, target.urlStr, {
+        method: "POST",
+        headers,
+        credentials: init?.credentials || input?.credentials || "same-origin",
+        signal,
+        body: JSON.stringify({ type }),
+      });
+    const response = await call("get_state");
+    checkCancelled();
+    if (!response.ok) return;
+    const result = await response.json();
+    const state = result?.data || result;
+    checkCancelled();
+    if (state?.isStreaming || state?.isPromptRunning || state?.isBashRunning || state?.isCompacting) return;
+    if (state?.model?.provider === "codex" || state?.executionEngine === "codex") return;
+    if (state?.stopRuntimeVersion === "1.0.0" && ["1.0.0", "not-applicable"].includes(state?.subagentCancellationVersion)) return;
+    const reload = await call("reload");
+    checkCancelled();
+    if (!reload.ok) throw new Error("停止保护更新失败，消息未启动");
+  } finally {
+    entries.delete(entry);
+    if (!entries.size) deps.pendingStopRuntimePreparations.delete(target.sessionId);
+  }
+}
+
 export interface NativeSessionCacheEngineApi {
+  isPrimaryHistoryRequest: typeof isPrimaryHistoryRequestImpl;
+  isRequestAborted: typeof isRequestAbortedImpl;
+  readSessionRunningState: typeof readSessionRunningStateImpl;
+  prepareStopRuntimeForPrompt: typeof prepareStopRuntimeForPromptImpl;
   getPersistentCacheKey: typeof getPersistentCacheKey;
   isPersistableSessionUrl: typeof isPersistableSessionUrl;
   getSessionRequestPath: typeof getSessionRequestPath;
@@ -1942,6 +2028,10 @@ export interface NativeSessionCacheEngineApi {
 
 export function createNativeSessionCacheEngine(): NativeSessionCacheEngineApi {
   return {
+    isPrimaryHistoryRequest: isPrimaryHistoryRequestImpl,
+    isRequestAborted: isRequestAbortedImpl,
+    readSessionRunningState: readSessionRunningStateImpl,
+    prepareStopRuntimeForPrompt: prepareStopRuntimeForPromptImpl,
     getPersistentCacheKey,
     isPersistableSessionUrl,
     getSessionRequestPath,

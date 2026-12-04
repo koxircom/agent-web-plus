@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
 import test from "node:test";
 import ts from "typescript";
-import { NextResponse } from "next/server";
+import { NextResponse } from "next/server.js";
 import { selectSessionReadRuntime } from "../../../../lib/session-read-source.ts";
 
 const routeSource = await readFile(new URL("./route.ts", import.meta.url), "utf8");
@@ -13,6 +13,10 @@ const routeFile = ts.createSourceFile(
   ts.ScriptTarget.Latest,
   true,
   ts.ScriptKind.TS,
+);
+const handleGetDeclaration = routeFile.statements.find((statement) =>
+  ts.isFunctionDeclaration(statement)
+  && statement.name?.text === "handleGet",
 );
 const getDeclaration = routeFile.statements.find((statement) =>
   ts.isFunctionDeclaration(statement)
@@ -24,8 +28,12 @@ assert.ok(getDeclaration, "route must export the GET callback");
 // Keep this test coupled to the actual exported callback while avoiding the route's
 // heavyweight module graph. The extracted function still runs with the real
 // NextResponse implementation and controlled dependency seams.
+const handleGetSource = handleGetDeclaration ? handleGetDeclaration.getText(routeFile) : "";
 const getFunctionSource = getDeclaration.getText(routeFile).replace(/^export\s+/, "");
-const { outputText: compiledGet } = ts.transpileModule(`(${getFunctionSource})`, {
+const compiledSource = handleGetSource
+  ? `(() => {\n${handleGetSource}\nreturn (${getFunctionSource});\n})()`
+  : `(${getFunctionSource})`;
+const { outputText: compiledGet } = ts.transpileModule(compiledSource, {
   compilerOptions: {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
@@ -72,6 +80,9 @@ function makeHarness() {
   };
   const dependencyContext = {
     selectSessionReadRuntime,
+    withConnectionDiagnostics: (_req, fn) => fn(),
+    authorizeRequestSessionAccess: async () => ({ user: null, denied: false }),
+    isCodexSessionId: (id) => typeof id === "string" && id.startsWith("codex:"),
     isSessionReadStable: () => true,
     NextResponse,
     existsSync: () => unsupported("existsSync"),
@@ -155,7 +166,7 @@ test("lookup returns 200 only for a matching disk session header", async () => {
 
   assert.equal(response.status, 200);
   assertLookupHeaders(response);
-  assert.deepEqual(await response.json(), { sessionId: "valid-id", exists: true });
+  assert.deepEqual(await response.json(), { sessionId: "valid-id", exists: true, usageDeleteGuard: "test-guard" });
   assert.equal(harness.calls.resolvePath, 1);
   assert.deepEqual(harness.calls.fingerprint, ["/sessions/valid.jsonl"]);
   assert.deepEqual(harness.calls.header, ["/sessions/valid.jsonl"]);
@@ -217,7 +228,7 @@ test("lookup accepts an active writer even before its session file exists", asyn
 
   assert.equal(response.status, 200);
   assertLookupHeaders(response);
-  assert.deepEqual(await response.json(), { sessionId: "active-id", exists: true });
+  assert.deepEqual(await response.json(), { sessionId: "active-id", exists: true, usageDeleteGuard: "test-guard" });
   assert.equal(harness.calls.resolvePath, 0, "active lookup must not scan the session catalogue");
   assert.deepEqual(harness.calls.fingerprint, []);
   assert.deepEqual(harness.calls.header, []);

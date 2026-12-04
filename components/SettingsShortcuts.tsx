@@ -9,13 +9,38 @@ import { SettingsSectionIcon, preloadSettingsSection } from "./SettingsSectionMe
 const serverShortcuts = () => null;
 
 /** React keeps button identity across late preferences, relabels and reorders. */
-export function SettingsShortcuts({ cwd, onOpen }: { cwd: string | null; onOpen: (section: SettingsSection) => void }) {
+function SettingsGearIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+export function SettingsShortcuts({ cwd, onOpen, gearOnly = false }: { cwd: string | null; onOpen: (section: SettingsSection) => void; gearOnly?: boolean }) {
   const { t } = useI18n();
   const shortcuts = useSyncExternalStore(
     settingsExtensionRegistry.subscribeSidebarShortcuts,
     settingsExtensionRegistry.getSidebarShortcuts,
     serverShortcuts,
   );
+  if (gearOnly) {
+    return (
+      <button
+        type="button"
+        className="sidebar-footer-settings-btn"
+        data-shortcut-id="general"
+        aria-label={t("common.settings")}
+        title={t("common.settings")}
+        onPointerEnter={() => preloadSettingsSection("general")}
+        onFocus={() => preloadSettingsSection("general")}
+        onClick={() => onOpen(getLastSettingsSection(cwd))}
+      >
+        <SettingsGearIcon />
+      </button>
+    );
+  }
   const rows = shortcuts?.length ? shortcuts : [
     { id: "models" as const, label: t("common.models") },
     { id: "skills" as const, label: t("common.skills") },

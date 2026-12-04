@@ -1,6 +1,7 @@
 // Actual ChatWindow surface browser test for Codex user-message "New Session" (fork)
 import http from 'node:http';
 import path from 'node:path';
+import os from 'node:os';
 import { mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -11,7 +12,7 @@ const { build } = require('esbuild');
 const { chromium } = require('playwright');
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-const screenshotsDir = process.env.PI_CODEX_SYNC_ARTIFACT_DIR || path.join(process.cwd(), 'output', 'screenshots');
+const screenshotsDir = process.env.PI_CODEX_SYNC_ARTIFACT_DIR || path.join(os.tmpdir(), 'awp-codex-fork-screenshots');
 mkdirSync(screenshotsDir, { recursive: true });
 
 const codexSession = {

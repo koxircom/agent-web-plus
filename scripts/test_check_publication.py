@@ -39,5 +39,17 @@ class PublicationGateTest(unittest.TestCase):
             (root/'auth.json').write_text('{}')
             self.assertEqual(module.inspect(root)['findings'], [{'path':'auth.json','category':'runtime-or-secret-file'}])
 
+    def test_blocks_real_feishu_webhook_and_config_file_while_allowing_placeholders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real_hook = 'https://open.feishu.cn/' + 'open-apis/bot/v2/hook/' + '9f8e7d6c-5b4a-3210-fedc-ba9876543210'
+            (root/'leak.ts').write_text(f'const u = "{real_hook}";')
+            (root/'ask-user-feishu-notify.json').write_text('{"enabled":true}')
+            findings = module.inspect(root)['findings']
+            self.assertIn({'path': 'ask-user-feishu-notify.json', 'category': 'runtime-or-secret-file'}, findings)
+            self.assertIn({'path': 'leak.ts', 'category': 'feishu-webhook-secret', 'line': 1}, findings)
+            safe_hook = 'https://open.feishu.cn/' + 'open-apis/bot/v2/hook/' + 'testV117Placeholder99'
+            self.assertEqual(module.inspect_entry('e2e/sample.mjs', safe_hook.encode('utf-8'), artifact=True), [])
+
 if __name__ == '__main__':
     unittest.main()

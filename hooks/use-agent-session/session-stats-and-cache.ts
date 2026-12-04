@@ -1,0 +1,158 @@
+import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import type { SessionStatsInfo } from "@/lib/pi-types";
+import { mergeSessionStats } from "@/lib/session-stats";
+import { bumpSessionEpoch, isSessionMemoryCacheEnabled, viewMatchesBaseline } from "@/lib/session-sync-client";
+import { clearSessionViewCache, getSessionViewSnapshot, getSessionWireBaseline, setSessionViewSnapshot } from "@/lib/session-view-cache";
+import type { AgentMessage } from "@/lib/types";
+import type { QueuedMessages, SessionData } from "./session-types-and-utils";
+
+export function computeSessionStats(params: {
+  sessionId: string;
+  sessionName?: string;
+  executionEngine: "pi" | "codex";
+  data: SessionData | null;
+  messages: AgentMessage[];
+  sessionStatsOverride: SessionStatsInfo | null;
+  contextUsage: { percent: number | null; contextWindow: number; tokens: number | null } | null;
+  contextUsageUnavailable: { sessionId: string; engine: "pi" | "codex"; reason: string } | null;
+}): SessionStatsInfo | null {
+  const {
+    sessionId,
+    sessionName,
+    executionEngine,
+    data,
+    messages,
+    sessionStatsOverride,
+    contextUsage,
+    contextUsageUnavailable,
+  } = params;
+  const contextUsageUnavailableReason = contextUsageUnavailable?.sessionId === sessionId
+    && contextUsageUnavailable.engine === executionEngine
+    ? contextUsageUnavailable.reason : undefined;
+  const usageStats = data?.usage
+    ? {
+        tokens: data.usage.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        tokenUsageAvailable: data.usage.tokens !== null,
+        messageCountsScope: "loaded" as const,
+      }
+    : {};
+  if (sessionStatsOverride) {
+    return {
+      ...sessionStatsOverride,
+      ...usageStats,
+      contextUsage: contextUsage ?? undefined,
+      contextUsageUnavailableReason: contextUsage?.tokens != null ? undefined : contextUsageUnavailableReason,
+      totalActiveMs: data?.totalActiveMs,
+      ...(contextUsage ? { contextUsage } : {}),
+    };
+  }
+  const fileStats = data?.stats;
+  const stats = mergeSessionStats(fileStats, data?.context.messages ?? [], messages);
+  if (stats.tokens.total === 0 && messages.length === 0 && !fileStats && !data?.usage) return null;
+  return {
+    sessionFile: data?.filePath || undefined,
+    sessionId,
+    sessionName,
+    ...stats,
+    ...usageStats,
+    totalActiveMs: data?.totalActiveMs,
+    contextUsageUnavailableReason: contextUsage?.tokens != null ? undefined : contextUsageUnavailableReason,
+    ...(contextUsage ? { contextUsage } : {}),
+  } satisfies SessionStatsInfo;
+}
+
+export function persistResidentSessionView(params: {
+  sessionIdRef: MutableRefObject<string | null>;
+  dataRef: MutableRefObject<SessionData | null>;
+  agentRunningRef: MutableRefObject<boolean>;
+  messagesRef: MutableRefObject<AgentMessage[]>;
+  entryIdsRef: MutableRefObject<string[]>;
+  queuedMessagesRef: MutableRefObject<QueuedMessages>;
+  activeLeafIdRef: MutableRefObject<string | null>;
+  historyCursorRef: MutableRefObject<string | null>;
+  hasEarlierMessagesRef: MutableRefObject<boolean>;
+}) {
+  const {
+    sessionIdRef,
+    dataRef,
+    agentRunningRef,
+    messagesRef,
+    entryIdsRef,
+    queuedMessagesRef,
+    activeLeafIdRef,
+    historyCursorRef,
+    hasEarlierMessagesRef,
+  } = params;
+  const sid = sessionIdRef.current;
+  const currentData = dataRef.current;
+  const syncEnabled = isSessionMemoryCacheEnabled();
+  if (
+    syncEnabled
+    && !agentRunningRef.current
+    && sid
+    && currentData
+    && currentData.sessionId === sid
+    && currentData.snapshotRevision
+    && messagesRef.current.length === entryIdsRef.current.length
+  ) {
+    const existing = getSessionViewSnapshot(sid, false);
+    const entryIds = entryIdsRef.current;
+    if (existing?.messages === messagesRef.current && existing.entryIds === entryIds) return;
+    const wire = getSessionWireBaseline(sid, false);
+    const coverable = Boolean(wire && viewMatchesBaseline(wire, messagesRef.current, entryIds));
+    if (coverable) {
+      setSessionViewSnapshot({
+        sessionId: sid,
+        revision: currentData.snapshotRevision,
+        queuePreview: queuedMessagesRef.current,
+        messages: messagesRef.current,
+        entryIds: entryIdsRef.current,
+        leafId: activeLeafIdRef.current,
+        oldestEntryId: historyCursorRef.current,
+        hasMore: hasEarlierMessagesRef.current,
+        summaryTree: currentData.tree,
+        thinkingLevel: currentData.context.thinkingLevel,
+        model: currentData.context.model,
+        stats: currentData.stats,
+        navigationTotalTurns: currentData.navigationTotalTurns,
+        totalActiveMs: currentData.totalActiveMs,
+        loadedEntryIds: entryIdsRef.current,
+      });
+    }
+  }
+}
+
+export function useSessionCacheInvalidation(params: {
+  sessionIdRef: MutableRefObject<string | null>;
+  dataRef: MutableRefObject<SessionData | null>;
+  messagesRef: MutableRefObject<AgentMessage[]>;
+  loadSession: (sid: string, showLoading?: boolean, includeState?: boolean) => Promise<unknown>;
+}) {
+  const { sessionIdRef, dataRef, messagesRef, loadSession } = params;
+  useEffect(() => {
+    let cacheEnabled = isSessionMemoryCacheEnabled();
+    const invalidate = (event: Event) => {
+      if (event instanceof StorageEvent) {
+        if (event.key !== null && event.key !== "pi-enh-settings-v1" && event.key !== "pi-enh-plugin-session-memory-cache") return;
+        const nextEnabled = isSessionMemoryCacheEnabled(window.localStorage);
+        if (nextEnabled === cacheEnabled) return;
+        cacheEnabled = nextEnabled;
+      } else {
+        cacheEnabled = isSessionMemoryCacheEnabled();
+      }
+      clearSessionViewCache();
+      const sid = sessionIdRef.current;
+      if (sid) {
+        bumpSessionEpoch(sid);
+        if (dataRef.current) dataRef.current = { ...dataRef.current, snapshotRevision: null };
+        void loadSession(sid, messagesRef.current.length === 0, true);
+      }
+    };
+    window.addEventListener("pi:session-cache-change", invalidate);
+    window.addEventListener("storage", invalidate);
+    return () => {
+      window.removeEventListener("pi:session-cache-change", invalidate);
+      window.removeEventListener("storage", invalidate);
+    };
+  }, [dataRef, loadSession, messagesRef, sessionIdRef]);
+}

@@ -4,16 +4,11 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
-
-const MODULE_07_PATH = path.join(__dirname, "../modules/07-kernel-scheduler-and-observers.js");
-const module07Source = fs.readFileSync(MODULE_07_PATH, "utf8");
-
-// Extract the complete scheduler + chatObserver + sidebarObserver section from module 07
-const observerEndAnchor = "\n  try {\n    const rawSessions =";
-const observerEndIdx = module07Source.indexOf(observerEndAnchor);
-assert.ok(observerEndIdx > 0, "must locate observer & scheduler slice end in module 07");
-const observerSlice = module07Source.slice(0, observerEndIdx);
+const jiti = require("jiti").createJiti(__filename, { tsconfigPaths: true });
+const { createDomMutationClassifier, createDomSchedulerController, initSidebarObserverController } = jiti("../../lib/native-chat-view-engine.ts");
+const { isEditorLocalTextOrNodeMutation } = jiti("../../lib/enhancements-runtime/composer-and-chat.ts");
+const COMPOSER_CHAT_SOURCE = fs.readFileSync(path.join(__dirname, "../../lib/enhancements-runtime/composer-and-chat.ts"), "utf8");
+assert.match(COMPOSER_CHAT_SOURCE, /STREAMING_DOM_SYNC_THROTTLE_MS/);
 
 function createFakeElement(tagName, opts = {}) {
   const attrs = new Map(Object.entries(opts.attrs || {}));
@@ -203,95 +198,88 @@ function createHarness({ mountChatInitially = true, mountSidebarInitially = true
     }
   };
 
-  const sandbox = {
-    Date: FakeDate,
-    Set,
-    Map,
-    Array,
-    Math,
-    String,
-    Boolean,
-    Number,
-    Object,
-    Promise,
-    console,
-    MutationObserver: FakeMutationObserver,
-    window: {},
-    document: {
-      documentElement: docEl,
-      body,
-      activeElement: null,
-      querySelector: (sel) => docEl.querySelector(sel),
-      querySelectorAll: (sel) => docEl.querySelectorAll(sel),
-    },
-    setTimeout(fn, ms = 0) {
-      const id = nextTimerId++;
-      timers.set(id, { id, fn, at: now + Math.max(0, Number(ms) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      timers.delete(id);
-    },
-    requestAnimationFrame(fn) {
-      const id = nextRafId++;
-      rafs.set(id, { id, fn, at: now + 16 });
-      return id;
-    },
-    cancelAnimationFrame(id) {
-      rafs.delete(id);
-    },
-    isDisposed: false,
-    isMutatingInternally: false,
-    hasDeferredSync: false,
-    syncScheduled: false,
-    domSyncFrameId: null,
-    domSyncTimerId: null,
-    chatObserver: null,
-    observedTarget: null,
-    sidebarObserver: null,
-    sidebarObservedTarget: null,
-    sidebarSyncFrameId: null,
-    sidebarSyncTimerId: null,
-    streamingSettleTimerId: null,
-    wasRunning: false,
-    activeCleanups,
+  const setTimeoutFn = (fn, ms = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { id, fn, at: now + Math.max(0, Number(ms) || 0) });
+    return id;
+  };
+  const clearTimeoutFn = (id) => { timers.delete(id); };
+  const rafFn = (fn) => {
+    const id = nextRafId++;
+    rafs.set(id, { id, fn, at: now + 16 });
+    return id;
+  };
+  const cancelRafFn = (id) => { rafs.delete(id); };
+  const docObj = {
+    documentElement: docEl,
+    body,
+    activeElement: null,
+    querySelector: (sel) => docEl.querySelector(sel),
+    querySelectorAll: (sel) => docEl.querySelectorAll(sel),
+  };
+  const STREAMING_DOM_SYNC_THROTTLE_MS = 140;
+  const STREAMING_SETTLE_DELAY_MS = 200;
+  const clf = createDomMutationClassifier({
+    doc: docObj,
     getChatContentContainer: () => docEl.querySelector(".chat-content"),
     isChatSessionRunning: () => runningFlag,
-    withMutationGuard(fn) {
-      fn();
-    },
-    runAllSyncOperations(scope) {
-      syncCalls.push({ at: now, scope: scope || "full" });
-    },
-    syncComposerMarkdownFormat() {},
-    syncComposerModes() {},
-    syncComposerQueuePanel() {},
-    syncComposerCleanPlaceholder() {},
-    syncSessionItemCompact() {
-      sidebarSyncCalls.push({ at: now, fn: "compact" });
-    },
-    syncSessionBatchActions() {},
-    syncSessionColorEffects() {},
-    syncSessionSectionHeaders() {},
+    isEditorLocalTextOrNodeMutationFn: isEditorLocalTextOrNodeMutation,
+    streamingDomSignalSelector: '[data-streaming="true"], .animate-pulse',
+    nowFn: () => now,
+  });
+  const domCtrl = createDomSchedulerController({
+    win: { addEventListener() {}, removeEventListener() {} },
+    document: docObj,
+    activeCleanups,
+    isDisposed: () => false,
+    getIsMutatingInternally: () => false,
+    setHasDeferredSync: () => {},
+    isChatStreamingActive: (c) => clf.isChatStreamingActive(c),
+    getChatContentContainer: () => docEl.querySelector(".chat-content"),
+    classifyChatMutations: (m, c) => clf.classifyChatMutations(m, c),
+    runAllSyncOperations: (scope) => { syncCalls.push({ at: now, scope: scope || "full" }); },
+    resetStreamingBurst: () => clf.resetStreamingBurst(),
+    refreshQuickActionSelection: () => {},
+    streamingThrottleMs: STREAMING_DOM_SYNC_THROTTLE_MS,
+    idleDebounceMs: 120,
+    streamingSettleDelayMs: STREAMING_SETTLE_DELAY_MS,
+    MutationObserverCtor: FakeMutationObserver,
+    requestAnimationFrameFn: rafFn,
+    cancelAnimationFrameFn: cancelRafFn,
+    setTimeoutFn,
+    clearTimeoutFn,
+    nowFn: () => now,
+  });
+  domCtrl.initChatObserver();
+  const sideCtrl = initSidebarObserverController({
+    document: docObj,
+    activeCleanups,
+    MutationObserverCtor: FakeMutationObserver,
+    isMutatingInternally: () => false,
+    hasRelevantSidebarStructureChange: (m) => clf.hasRelevantSidebarStructureChange(m),
+    scheduleSidebarRowsSync: (() => {
+      let pendingSidebarRaf = null;
+      return () => {
+        if (pendingSidebarRaf !== null) return;
+        pendingSidebarRaf = rafFn(() => {
+          pendingSidebarRaf = null;
+          sidebarSyncCalls.push({ at: now, fn: "compact" });
+        });
+      };
+    })(),
+  });
+  const testExports = {
+    chatObserver: () => domCtrl.getChatObserver(),
+    sidebarObserver: () => sideCtrl?.getObserver?.() ?? null,
+    sidebarObservedTarget: () => sideCtrl?.getObservedTarget?.() ?? null,
+    notifyChatStreamingEnded: () => domCtrl.notifyChatStreamingEnded(),
+    scheduleDomSync: (s) => domCtrl.scheduleDomSync(s),
+    getMutationSyncScope: (m, c) => clf.getMutationSyncScope(m, c),
+    hasRelevantSidebarStructureChange: (m) => clf.hasRelevantSidebarStructureChange(m),
+    isChatStreamingActive: (c) => clf.isChatStreamingActive(c),
+    STREAMING_DOM_SYNC_THROTTLE_MS,
+    STREAMING_SETTLE_DELAY_MS,
   };
-
-  vm.createContext(sandbox);
-  vm.runInContext(
-    `${observerSlice}
-    this.__testExports = {
-      chatObserver: () => chatObserver,
-      sidebarObserver: () => sidebarObserver,
-      sidebarObservedTarget: () => sidebarObservedTarget,
-      notifyChatStreamingEnded,
-      scheduleDomSync,
-      getMutationSyncScope,
-      hasRelevantSidebarStructureChange,
-      isChatStreamingActive,
-      STREAMING_DOM_SYNC_THROTTLE_MS,
-      STREAMING_SETTLE_DELAY_MS,
-    };`,
-    sandbox
-  );
 
   function flushNextDueUntil(targetTime) {
     while (true) {
@@ -322,7 +310,6 @@ function createHarness({ mountChatInitially = true, mountSidebarInitially = true
   }
 
   return {
-    sandbox,
     docEl,
     body,
     chatContent,
@@ -330,7 +317,7 @@ function createHarness({ mountChatInitially = true, mountSidebarInitially = true
     syncCalls,
     sidebarSyncCalls,
     activeCleanups,
-    exports: sandbox.__testExports,
+    exports: testExports,
     getNow: () => now,
     setRunning: (val) => {
       runningFlag = Boolean(val);

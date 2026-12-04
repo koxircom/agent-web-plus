@@ -4,8 +4,10 @@ import test from "node:test";
 import vm from "node:vm";
 import { transform } from "esbuild";
 import { newSessionUrl } from "../lib/session-navigation.ts";
+import { missingCwdFromBody } from "../lib/missing-cwd.ts";
 
-const appShellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+const appShellSource = await readFile(new URL("./app-shell/useAppShellExecutionEngine.ts", import.meta.url), "utf8");
+const uiSource = await readFile(new URL("./app-shell/AppShellChatWindowArea.tsx", import.meta.url), "utf8");
 
 // Extract the retry callback and the two effects from AppShell.tsx
 function extractCodeSlice(startMarker, endMarker) {
@@ -28,7 +30,7 @@ const resumeEffectCode = extractCodeSlice(
 
 const validateEffectCode = extractCodeSlice(
   "  useEffect(() => {\n    const requestedCwd = initialNavigation.requestedCwd;\n    if (!requestedCwd || !executionEngineReady) return;",
-  "[executionEngineReady, initialCwdRetryGeneration, initialNavigation, selectedSession]);",
+  "[executionEngineReady, initialCwdRetryGeneration, initialNavigation, selectedSession, selectedCodexConnectionId]);",
 );
 
 const transformedBundle = (await transform(
@@ -89,6 +91,9 @@ function createHarness({
     initialCwdEngineRef: { current: engine },
     selectedSessionIdRef: { current: null },
     selectedSession: null,
+    selectedCodexConnectionId: null,
+    selectedCodexConnectionIdRef: { current: null },
+    connectionQuery: () => '',
     newSessionCwdRef: { current: null },
     suppressCwdBumpRef: { current: false },
     activeNewSessionDraftKeyRef: { current: null },
@@ -99,6 +104,7 @@ function createHarness({
     document: documentMock,
     AbortController: globalThis.AbortController,
     newSessionUrl,
+    missingCwdFromBody,
     replaceSessionUrl(url) {
       replacedUrl = url;
     },
@@ -332,9 +338,9 @@ test("AppShell workspace recovery: Pi and Codex engines are both supported", asy
 });
 
 test("AppShell workspace recovery UI: error state renders path, reason, and retry button", () => {
-  assert.match(appShellSource, /initialCwdStatus === "error"/);
-  assert.match(appShellSource, /\{initialNavigation\.requestedCwd\}/);
-  assert.match(appShellSource, /\{initialCwdError\}/);
-  assert.match(appShellSource, /onClick=\{handleRetryInitialCwd\}/);
-  assert.match(appShellSource, /locale === "zh-TW" \? "重試" : locale\.startsWith\("zh"\) \? "重试" : "Retry"/);
+  assert.match(uiSource, /initialCwdStatus === "error"/);
+  assert.match(uiSource, /\{initialNavigation\.requestedCwd\}/);
+  assert.match(uiSource, /\{initialCwdError\}/);
+  assert.match(uiSource, /onClick=\{handleRetryInitialCwd\}/);
+  assert.match(uiSource, /locale === "zh-TW" \? "重試" : locale\.startsWith\("zh"\) \? "重试" : "Retry"/);
 });

@@ -105,7 +105,7 @@ try{
  assert.equal(await page.locator(`[data-pi-native-ask-owner="${questions.alpha.id}"]`).count(),0,'late old-session response cannot contaminate the active session');
  assert.deepEqual(await page.evaluate(()=>window.__attentionReceipts??[]),callbacksBeforeStale,'stale response does not notify an outdated or current session callback');
  assert.deepEqual(pageErrors,[]);assert.deepEqual(externalRequests,[],'all browser traffic stays on the isolated HTTP fixture');
- const apiWrites=requests.filter(request=>request.method==='POST');
+ const apiWrites=requests.filter(request=>request.method==='POST'&&!request.path.endsWith('/lease'));
  assert.deepEqual(apiWrites,[],'the test does not answer questions or submit prompts');
  console.log(JSON.stringify({status:'passed',sessionIds:['alpha','beta'],callbackOnlyRenders:5,interactionReads:{alpha:countReads('alpha'),beta:countReads('beta')},pendingAskUserVisible:true,latestAttentionCallbackVersion:callbacksBeforeStale[0]?.handlerVersion,oldAlphaResponseDelivered:staleReadDelivered,alphaConnectionClosedBeforeDelivery,oldSessionQuestionVisible:false,apiWrites:apiWrites.length,externalRequests,pageErrors,receipt:interactionsReads.map(read=>({sessionId:read.sessionId,clientConnectionClosed:read.closed}))},null,2));
  await context.close();

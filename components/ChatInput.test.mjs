@@ -22,7 +22,7 @@ const { routeDocumentPickerFiles, routeMediaPickerFiles } = await jiti.import("@
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 
 test("native textarea grows to four visual lines and preserves explicit locking", () => {
-  const source = ts.createSourceFile("ChatInput.tsx", readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const source = ts.createSourceFile("chat-input-helpers.tsx", readFileSync(new URL("./chat-input/chat-input-helpers.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "resizeChatInputTextarea");
   const script = new Script(ts.transpileModule(declaration.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
@@ -485,7 +485,7 @@ test("caps an upward menu to the visible space above its anchor", () => {
 });
 
 test("file mention menu applies the measured upward height cap", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./chat-input/ChatInputPopovers.tsx", import.meta.url), "utf8");
   const start = source.indexOf("{!atPluginEnabled && atMenuOpen && atQuery !== null && (() => {");
   assert.notEqual(start, -1);
   const block = source.slice(start, start + 4000);
@@ -497,7 +497,7 @@ test("file mention menu applies the measured upward height cap", () => {
 });
 
 test("file mention menu remeasures when its layout container shifts the anchor", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./chat-input/chat-input-helpers.tsx", import.meta.url), "utf8");
   const start = source.indexOf("function subscribeUpwardMenuMaxHeight");
   assert.notEqual(start, -1);
   const block = source.slice(start, start + 1800);
@@ -667,16 +667,35 @@ test("Enter on pi's built-in /mcp submits it at once; other extension commands s
   assert.match(sourceText, /if \(submitsSlashCommandOnEnter\(value, selectedCommand, isStreaming\)\) \{/);
 });
 
-function chatInputCallback(name, context) {
-  const sourceText = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const source = ts.createSourceFile("ChatInput.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  function findCallback(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
-      return node.initializer.arguments[0];
+function findChatInputCallbackAst(name) {
+  const candidates = [
+    "./ChatInput.tsx",
+    "./chat-input/useChatInputAttachmentsAndDrag.ts",
+    "./chat-input/useChatInputUndoAndEffects.ts",
+    "./chat-input/useChatInputComposerMenus.ts",
+    "./chat-input/useChatInputHeightResizer.ts",
+  ];
+  for (const rel of candidates) {
+    const sourceText = readFileSync(new URL(rel, import.meta.url), "utf8");
+    const source = ts.createSourceFile(rel, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    function visit(node) {
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer && ts.isCallExpression(node.initializer)) {
+        return node.initializer.arguments[0];
+      }
+      return ts.forEachChild(node, visit);
     }
-    return ts.forEachChild(node, findCallback);
+    const found = visit(source);
+    if (found) return { source, node: found };
   }
-  return new Script(ts.transpileModule(findCallback(source).getText(source), {
+  throw new Error(`Callback not found: ${name}`);
+}
+
+function chatInputCallback(name, context) {
+  const { source, node } = findChatInputCallbackAst(name);
+  const pasteSrc = ts.createSourceFile("runChatInputPaste.ts", readFileSync(new URL("./chat-input/runChatInputPaste.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const pasteDecl = pasteSrc.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "runChatInputPaste");
+  const runPasteJs = pasteDecl ? ts.transpileModule(pasteDecl.getText(pasteSrc).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText : "";
+  return new Script((runPasteJs ? runPasteJs + "\n" : "") + ts.transpileModule(node.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
     allowEmptyContinue: false,
@@ -693,7 +712,7 @@ function chatInputCallback(name, context) {
     queuedSubmissionPendingRef: {current: false}, queuedPreviewVisible:false,
     draftKeyRef: {current: 'fixture'}, queuedMessages: {steering: [], followUp: []}, setQueuedSubmissionPreview(){},
     setQueuedSubmissionPending(){}, MAX_ATTACHED_IMAGES: 10,
-    offersBuiltinSlashCommandWhileStreaming,
+    recordUndoSnapshot: () => {}, updateHashQuery: () => {}, isComposingRef: { current: false }, setValue: () => {}, textareaRef: { current: null }, offersBuiltinSlashCommandWhileStreaming,
     routeDocumentPickerFiles,
     routeMediaPickerFiles,
     ...context,
@@ -1206,14 +1225,10 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     assert.match(html, /请先删减多余图片或分批发送/);
     assert.match(html, /<button(?=[^>]*disabled="")(?=[^>]*aria-label="发送")[^>]*>/);
 
-    // 2. Execute actual handleSend & sendQueued from ChatInput.tsx
-    const sourceText = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-    const source = ts.createSourceFile("ChatInput.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    function findCallback(name, node = source) {
-      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
-        return node.initializer.arguments[0];
-      }
-      return ts.forEachChild(node, (child) => findCallback(name, child));
+    // 2. Execute actual handleSend & sendQueued from ChatInput.tsx and extracted hooks
+    function findCallbackCode(name) {
+      const { source, node } = findChatInputCallbackAst(name);
+      return node.getText(source);
     }
 
     const MAX_ATTACHED_IMAGES = 10;
@@ -1224,7 +1239,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     let clearCalls = 0;
 
     const attachedEleven = draftImagesToAttachedImages(elevenImages);
-    const handleSendFn = new Script(ts.transpileModule(findCallback("handleSend").getText(source), {
+    const handleSendFn = new Script(ts.transpileModule(findCallbackCode("handleSend"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
       pendingImagesForOwner: () => 0,
@@ -1253,7 +1268,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
       },
     });
 
-    const sendQueuedFn = new Script(ts.transpileModule(findCallback("sendQueued").getText(source), {
+    const sendQueuedFn = new Script(ts.transpileModule(findCallbackCode("sendQueued"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
       pendingImagesForOwner: () => 0,
@@ -1298,7 +1313,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
 
     // Once user removes 1 image (down to 10), handleSend succeeds
     const attachedTen = attachedEleven.slice(0, 10);
-    const handleSendTenFn = new Script(ts.transpileModule(findCallback("handleSend").getText(source), {
+    const handleSendTenFn = new Script(ts.transpileModule(findCallbackCode("handleSend"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
       pendingImagesForOwner: () => 0,
@@ -1332,9 +1347,10 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     const attachedImagesRef = { current: currentAttached };
     const pendingImageCountRef = { current: 0 };
     const pendingImageOwnersRef = { current: new Set() };
-    const processImageFilesFn = new Script(ts.transpileModule(findCallback("processImageFiles").getText(source), {
-      compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+    const fileOpsSrc = ts.createSourceFile("runChatInputFileOps.ts", readFileSync(new URL("./chat-input/runChatInputFileOps.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const runProcessDecl = fileOpsSrc.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "runProcessImageFiles");
+    const runProcessJs = ts.transpileModule(runProcessDecl.getText(fileOpsSrc).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+    const fileOpsCtx = {lastSubmissionAtRef:{current:-Infinity},performance,
       compact: false,
       MAX_ATTACHED_IMAGES,
       MAX_ATTACHED_IMAGE_BYTES,
@@ -1354,7 +1370,11 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
       setAttachedImages(next) {
         currentAttached = next;
       },
-    });
+    
+    };
+    const processImageFilesFn = new Script(
+      runProcessJs + "\n" + ts.transpileModule(findCallbackCode("processImageFiles"), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText
+    ).runInNewContext({ ...fileOpsCtx, fileOpsCtx });
 
     await processImageFilesFn([
       { name: "a.png", type: "image/png", size: 100, data: makeImg(21).data },
@@ -1404,19 +1424,16 @@ test("retired more controls menu has no composer render, state or styles", () =>
 });
 
 test("goal and plan controls share neutral mode icons and expose an accessible exit", () => {
-  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const module = readFileSync(new URL("../enhancements/modules/05-composer-and-input-workflow.js", import.meta.url), "utf8");
+  const input = readFileSync(new URL("./chat-input/NativeComposerModeControls.tsx", import.meta.url), "utf8");
+  const menu = readFileSync(new URL("./NativeComposerAddMenu.tsx", import.meta.url), "utf8");
   const sprite = readFileSync(new URL("../public/icons/composer-mode-icons.svg", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
   assert.match(input, /switchMode\("normal", snapshot\.sessionId \?\? undefined\)/);
   assert.match(input, /aria-label=\{`退出\$\{modeLabel\}模式`\}/);
   assert.match(input, /title=\{modePending \? "尚未启用：[^"\n]+" : `退出\$\{modeLabel\}模式`\}/);
-  assert.match(module, /SVG_GOAL_ICON/);
-  assert.match(module, /SVG_PLAN_ICON/);
-  assert.match(module, /href="\/icons\/composer-mode-icons\.svg#goal"/);
-  assert.match(module, /href="\/icons\/composer-mode-icons\.svg#plan"/);
-  assert.match(module, /goalItem\.title = "设置要持续追求的目标"/);
-  assert.match(module, /planItem\.title = "开启计划模式/);
+  assert.match(menu, /import composerModeIcons from "\.\.\/lib\/composer-mode-icons\.json"/);
+  assert.match(menu, /composerModeIcons\[item\]\.map/);
+  assert.match(menu, /item === "goal" \? "设置要持续追求的目标" : "开启计划模式；快捷键 Shift\+Tab"/);
   assert.match(sprite, /<symbol id="goal"[^>]*><g[^>]*stroke-width="1\.7"/);
   assert.match(sprite, /<symbol id="plan"[^>]*><g[^>]*stroke-width="1\.7"/);
   const chip = styles.match(/\.chat-composer-card \.chat-composer-mode-chip\s*\{([^}]+)\}/)?.[1];
@@ -1428,7 +1445,10 @@ test("goal and plan controls share neutral mode icons and expose an accessible e
 });
 
 test("streaming steer stays an accessible icon-only queue action in both layouts", () => {
-  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputComposerActionsBar.tsx", import.meta.url), "utf8"),
+  ].join("\n");
   const styles = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
   assert.match(input, /aria-label="将消息加入引导队列"/);
   assert.match(input, /title="将消息加入引导队列"/);
@@ -1773,10 +1793,14 @@ test("registers /durable and /swarm built-in slash commands with trilingual copy
 });
 
 test("lazy-loads heavy overlays and menus via next/dynamic without static imports", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  for (const mod of ["./ImagePreview", "./ComposerQueue", "./SavedPromptMenu", "./NativeComposerAddMenu", "./ModelSelector"]) {
-    assert.doesNotMatch(source, new RegExp(`^import\\s+\\{[^}]*\\}\\s+from\\s+["']${mod.replace(".", "\\.")}["']`, "m"));
-    assert.match(source, new RegExp(`dynamic\\(\\s*\\(\\)\\s*=>\\s*import\\(["']${mod.replace(".", "\\.")}["']\\)`));
+  const source = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputLazyControls.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/useChatInputUndoAndEffects.ts", import.meta.url), "utf8"),
+  ].join("\n");
+  for (const mod of ["ImagePreview", "ComposerQueue", "SavedPromptMenu", "NativeComposerAddMenu", "ModelSelector"]) {
+    assert.doesNotMatch(source, new RegExp(`^import\\s+\\{[^}]*\\}\\s+from\\s+["']\\.{1,2}/${mod}["']`, "m"));
+    assert.match(source, new RegExp(`dynamic\\(\\s*\\(\\)\\s*=>\\s*import\\(["']\\.{1,2}/${mod}["']\\)`));
   }
   assert.match(source, /recoverableSubmissions\.some\(needsPromptRecovery\)/);
   assert.match(source, /pi:composer-preferences-change/);
@@ -1819,7 +1843,10 @@ test("handleKeyDown guards undo/redo against IME composition and delegates Ctrl+
 });
 
 test("continue pill centers icon and label and model selector preserves descender clearance", () => {
-  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputLazyControls.tsx", import.meta.url), "utf8"),
+  ].join("\n");
   const selector = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
   const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
 
@@ -1833,8 +1860,11 @@ test("continue pill centers icon and label and model selector preserves descende
 });
 
 test("high-context warning banner and one-click compact contract", () => {
-  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputBanners.tsx", import.meta.url), "utf8"),
+  ].join("\n");
+  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8") + "\n" + readFileSync(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8");
   const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
 
   assert.match(windowSrc, /contextUsage=\{!isCodexSession \? contextUsage : null\}/);
@@ -1852,8 +1882,12 @@ test("high-context warning banner and one-click compact contract", () => {
 });
 
 test("Pi Durable composer toggle & on-demand popover contract keeps zero idle polling", () => {
-  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputDurableControl.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/useDurableComposerControls.ts", import.meta.url), "utf8"),
+  ].join("\n");
+  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8") + "\n" + readFileSync(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8");
   const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
 
   assert.match(input, /data-pi-durable-toggle="true"/);

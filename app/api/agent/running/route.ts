@@ -5,6 +5,8 @@ import { readAgentWebSettings, normalizeBrowserTabTitle } from "@/lib/browser-ta
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import { getSessionListVersion } from "@/lib/session-reader";
+import { filterRunningStatusPayloadForUser } from "@/lib/web-session-access";
+import { resolveRequestWebUser } from "@/lib/web-users";
 import {
   getLocalMemoryMaintenanceSnapshot,
   getCompletionNotificationSuppressedRpcSessionIds,
@@ -49,18 +51,18 @@ async function handleGet(request: Request) {
     }
   }
   const waitingResult = await getRpcWaitingSessionsSnapshot();
-  return NextResponse.json(
-    {
-      ...getRpcProjectStatusSnapshot(),
-      ...titleFields,
-      sessionListVersion: getSessionListVersion(),
-      runningSessionIds: getRunningRpcSessionIds(),
-      completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
-      collaborationWaitingSessions: waitingResult.sessions,
-      collaborationAuthorityAvailable: waitingResult.authorityAvailable,
-    },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+  const user = resolveRequestWebUser(request);
+  const rawPayload = {
+    ...getRpcProjectStatusSnapshot(),
+    ...titleFields,
+    sessionListVersion: getSessionListVersion(),
+    runningSessionIds: getRunningRpcSessionIds(),
+    completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
+    collaborationWaitingSessions: waitingResult.sessions,
+    collaborationAuthorityAvailable: waitingResult.authorityAvailable,
+  };
+  const payload = await filterRunningStatusPayloadForUser(rawPayload, user);
+  return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function GET(request: Request) {

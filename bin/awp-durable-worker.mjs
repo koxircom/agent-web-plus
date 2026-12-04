@@ -43,6 +43,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { arr, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
   AssistantEntry,
   ConversationBusy,
@@ -50,6 +51,7 @@ import {
   defineDoc,
   defineExtension,
   defineTask,
+  defineTool,
   Harness,
   hook,
   LiveDoc,
@@ -76,8 +78,23 @@ import {
   resolveDurableAgentDir,
 } from "../lib/durable-parity-bridge.mjs";
 import { createDurableExtensionBridge } from "../lib/durable-extension-bridge.mjs";
+import {
+  postDurableSwarmMessage,
+  readDurableSwarmBoard,
+  resolveBoardsDirFromAgentDir,
+  spawnDurableSwarmWorker,
+} from "../lib/swarm-durable-tools-core.mjs";
 
 const WORKER_VERSION = 1;
+const DURABLE_SDK_VERSION = (() => {
+  try {
+    const pkgPath = fileURLToPath(new URL("../node_modules/@earendil-works/pi-durable/package.json", import.meta.url));
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
+    return typeof parsed?.version === "string" && parsed.version.trim() ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+})();
 const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_PROMPT_SUMMARY_CHARS = 200;
 const MAX_STORED_SUBMISSIONS = 500;
@@ -187,6 +204,7 @@ const AwpSessionRegistryDoc = defineDoc({
     syncBySessionId: {},
     readOnlyByConversationId: {},
     cwdByConversationId: {},
+    swarmByConversationId: {},
   }),
   checkpointWhen: () => true,
 });
@@ -1062,7 +1080,9 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
   let extensionBridge = null;
   let toolSearchExtension = null;
   let awpSafetyExtension = null;
+  let awpSwarmExtension = null;
   const readOnlyConversationIds = new Set();
+  const swarmContextByConversationId = new Map();
   let cachedCapabilityCounts = null;
   let modelRuntime = null;
   let graphObservation = null;
@@ -1180,7 +1200,163 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       syncBySessionId: snap?.syncBySessionId ?? {},
       readOnlyByConversationId: snap?.readOnlyByConversationId ?? {},
       cwdByConversationId: snap?.cwdByConversationId ?? {},
+      swarmByConversationId: snap?.swarmByConversationId ?? {},
     };
+  }
+
+  async function resolveSwarmContextForConversation(conversationId) {
+    const cidNum = Number(conversationId);
+    if (Number.isInteger(cidNum) && swarmContextByConversationId.has(cidNum)) {
+      return swarmContextByConversationId.get(cidNum);
+    }
+    const reg = await readRegistryDoc();
+    const stored = reg.swarmByConversationId?.[String(conversationId)];
+    if (stored && typeof stored === "object" && stored.swarmId) {
+      const normalized = {
+        swarmId: String(stored.swarmId),
+        workerId: String(stored.workerId || "worker"),
+        workerName: String(stored.workerName || stored.workerId || "worker"),
+        readOnly: Boolean(stored.readOnly) || readOnlyConversationIds.has(cidNum),
+        boardsDir: String(stored.boardsDir || resolveBoardsDirFromAgentDir(agentDir)),
+      };
+      if (Number.isInteger(cidNum)) swarmContextByConversationId.set(cidNum, normalized);
+      return normalized;
+    }
+    const sid = reg.byConversationId?.[String(conversationId)];
+    if (typeof sid === "string") {
+      const match = /^swarm:([a-z0-9][a-z0-9_-]{1,63}):([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})$/.exec(sid.trim());
+      if (match) {
+        const inferred = {
+          swarmId: match[1],
+          workerId: match[2],
+          workerName: match[2],
+          readOnly: readOnlyConversationIds.has(cidNum),
+          boardsDir: resolveBoardsDirFromAgentDir(agentDir),
+        };
+        if (Number.isInteger(cidNum)) swarmContextByConversationId.set(cidNum, inferred);
+        return inferred;
+      }
+    }
+    return null;
+  }
+
+  function createAwpSwarmToolsExtension() {
+    const readBoardTool = defineTool({
+      name: "swarm_read_board",
+      label: "读取 Swarm 协作看板",
+      description: "读取当前 Swarm 看板状态、成员进度与最近共享消息板记录。",
+      parameters: obj({
+        sinceSeq: opt(int()),
+        limit: opt(int()),
+      }),
+      replay: "safe",
+      async execute(args, api) {
+        const swarmCtx = await resolveSwarmContextForConversation(api?.conversationId);
+        if (!swarmCtx) {
+          return {
+            output: [{ type: "text", text: "当前会话未绑定 Swarm 协作看板，无法读取协作板" }],
+            isError: true,
+          };
+        }
+        const res = readDurableSwarmBoard({
+          boardsDir: swarmCtx.boardsDir,
+          swarmId: swarmCtx.swarmId,
+          sinceSeq: typeof args?.sinceSeq === "number" ? args.sinceSeq : 0,
+          limit: typeof args?.limit === "number" ? args.limit : undefined,
+        });
+        if (!res.ok) {
+          return { output: [{ type: "text", text: res.error }], isError: true };
+        }
+        return { output: [{ type: "text", text: res.text }], details: res.details };
+      },
+    });
+
+    const postMessageTool = defineTool({
+      name: "swarm_post_message",
+      label: "发送 Swarm 协作消息",
+      description: "向当前 Swarm 共享消息板发送进度同步、交接或请示消息（支持 @worker 与 @all）。",
+      parameters: obj({
+        body: str(),
+        mentions: opt(arr(str())),
+        kind: opt(union([lit("chat"), lit("status"), lit("handoff"), lit("decision_request")])),
+      }),
+      replay: "unsafe",
+      async execute(args, api) {
+        const swarmCtx = await resolveSwarmContextForConversation(api?.conversationId);
+        if (!swarmCtx) {
+          return {
+            output: [{ type: "text", text: "当前会话未绑定 Swarm 协作看板，无法发送消息" }],
+            isError: true,
+          };
+        }
+        const res = postDurableSwarmMessage({
+          boardsDir: swarmCtx.boardsDir,
+          swarmId: swarmCtx.swarmId,
+          workerId: swarmCtx.workerId,
+          workerName: swarmCtx.workerName,
+          body: args?.body,
+          mentions: Array.isArray(args?.mentions) ? args.mentions : undefined,
+          kind: args?.kind,
+        });
+        if (!res.ok) {
+          return { output: [{ type: "text", text: res.error }], isError: true };
+        }
+        return {
+          output: [{ type: "text", text: `已发送消息 #${res.message.seq} 至 Swarm 共享消息板。` }],
+          details: { seq: res.message.seq, mentions: res.message.mentions },
+        };
+      },
+    });
+
+    const spawnWorkerTool = defineTool({
+      name: "swarm_spawn_worker",
+      label: "派生 Swarm 子协作节点",
+      description: "在当前 Swarm 看板动态派生一个新的下游协作 Worker（仅非只读节点可用）。",
+      parameters: obj({
+        name: str(),
+        role: opt(str()),
+        prompt: str(),
+        dependsOn: opt(arr(str())),
+        profile: opt(str()),
+        isolation: opt(union([lit("worktree"), lit("shared")])),
+      }),
+      replay: "unsafe",
+      async execute(args, api) {
+        const swarmCtx = await resolveSwarmContextForConversation(api?.conversationId);
+        if (!swarmCtx) {
+          return {
+            output: [{ type: "text", text: "当前会话未绑定 Swarm 协作看板，无法派生节点" }],
+            isError: true,
+          };
+        }
+        const isRo = Boolean(swarmCtx.readOnly) || readOnlyConversationIds.has(Number(api?.conversationId));
+        const res = spawnDurableSwarmWorker({
+          boardsDir: swarmCtx.boardsDir,
+          swarmId: swarmCtx.swarmId,
+          parentWorkerId: swarmCtx.workerId,
+          parentWorkerName: swarmCtx.workerName,
+          readOnly: isRo,
+          name: args?.name,
+          role: args?.role,
+          prompt: args?.prompt,
+          dependsOn: Array.isArray(args?.dependsOn) ? args.dependsOn : undefined,
+          profile: args?.profile,
+          isolation: args?.isolation,
+        });
+        if (!res.ok) {
+          return { output: [{ type: "text", text: res.error }], isError: true };
+        }
+        return {
+          output: [{ type: "text", text: `已派生新协作节点 @${res.worker.name}（id=${res.worker.id}），已加入调度队列。` }],
+          details: { workerId: res.worker.id, workerName: res.worker.name, seq: res.seq },
+        };
+      },
+    });
+
+    return defineExtension({
+      name: "awp-swarm-tools",
+      tools: [readBoardTool, postMessageTool, spawnWorkerTool],
+    });
   }
 
   async function findExistingConversation(sessionId) {
@@ -1365,6 +1541,9 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
     if (awpSafetyExtension && !currentAgent.extensions.some((ext) => ext.name === awpSafetyExtension.name)) {
       missingExtensions.push(awpSafetyExtension);
     }
+    if (awpSwarmExtension && !currentAgent.extensions.some((ext) => ext.name === awpSwarmExtension.name)) {
+      missingExtensions.push(awpSwarmExtension);
+    }
     if (missingExtensions.length > 0) {
       change.extensions = { add: missingExtensions };
     }
@@ -1463,6 +1642,7 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       sendJson(res, 200, {
         ok: true,
         instanceId,
+        durableVersion: DURABLE_SDK_VERSION,
         pid: process.pid,
         uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
         startedAt,
@@ -1957,7 +2137,24 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
 
       const subReadOnly = body.readOnly === true;
       const subCwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : null;
-      if (subReadOnly || subCwd) {
+      const rawSwarmCtx = body.swarmContext && typeof body.swarmContext === "object" && !Array.isArray(body.swarmContext)
+        ? body.swarmContext
+        : null;
+      const cleanSwarmCtx = rawSwarmCtx && typeof rawSwarmCtx.swarmId === "string" && rawSwarmCtx.swarmId.trim()
+        ? {
+            swarmId: rawSwarmCtx.swarmId.trim(),
+            workerId: typeof rawSwarmCtx.workerId === "string" && rawSwarmCtx.workerId.trim() ? rawSwarmCtx.workerId.trim() : "worker",
+            workerName: typeof rawSwarmCtx.workerName === "string" && rawSwarmCtx.workerName.trim() ? rawSwarmCtx.workerName.trim() : (typeof rawSwarmCtx.workerId === "string" && rawSwarmCtx.workerId.trim() ? rawSwarmCtx.workerId.trim() : "worker"),
+            readOnly: subReadOnly || rawSwarmCtx.readOnly === true,
+            boardsDir: typeof rawSwarmCtx.boardsDir === "string" && rawSwarmCtx.boardsDir.trim()
+              ? rawSwarmCtx.boardsDir.trim()
+              : resolveBoardsDirFromAgentDir(agentDir),
+          }
+        : null;
+      if (cleanSwarmCtx) {
+        swarmContextByConversationId.set(conversation.id, cleanSwarmCtx);
+      }
+      if (subReadOnly || subCwd || cleanSwarmCtx) {
         if (subReadOnly) readOnlyConversationIds.add(conversation.id);
         await harness.commit(async (tx) => {
           const draft = await tx.doc(AwpSessionRegistryDoc);
@@ -1968,6 +2165,10 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
           if (subCwd) {
             draft.cwdByConversationId ??= {};
             draft.cwdByConversationId[String(conversation.id)] = subCwd;
+          }
+          if (cleanSwarmCtx) {
+            draft.swarmByConversationId ??= {};
+            draft.swarmByConversationId[String(conversation.id)] = cleanSwarmCtx;
           }
         }, BACKGROUND_CONTEXT);
       }
@@ -2314,12 +2515,14 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
 
     toolSearchExtension = createDurableToolSearchExtension();
     awpSafetyExtension = createAwpToolSafetyPolicyExtension({ agentDir, readOnlyConversationIds });
+    awpSwarmExtension = createAwpSwarmToolsExtension();
 
     registry = createRegistry();
     registry.install(CodingTools);
     registry.install(AwpDurableExtension);
     registry.install(awpParityExtension);
     registry.install(awpSafetyExtension);
+    registry.install(awpSwarmExtension);
     registry.install(mcpBridge.buildExtension());
     registry.install(extensionBridge.buildExtension());
     registry.install(toolSearchExtension);
@@ -2344,6 +2547,12 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       if (ro === true) {
         const cid = Number(convKey);
         if (Number.isInteger(cid)) readOnlyConversationIds.add(cid);
+      }
+    }
+    for (const [convKey, sc] of Object.entries(startupReg.swarmByConversationId || {})) {
+      const cid = Number(convKey);
+      if (Number.isInteger(cid) && sc && typeof sc === "object" && sc.swarmId) {
+        swarmContextByConversationId.set(cid, sc);
       }
     }
     const beforeResume = await harness.inspect(BACKGROUND_CONTEXT);
@@ -2452,6 +2661,7 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
 
     const runtimeDescriptor = {
       version: WORKER_VERSION,
+      durableVersion: DURABLE_SDK_VERSION,
       instanceId,
       pid: process.pid,
       epoch: lock.epoch,

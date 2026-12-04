@@ -53,11 +53,14 @@ jobs:
       - name: Check enhancements freeze
         run: npm run check:enhancements-freeze
 
+      - name: Check Playwright spec tier manifest coverage
+        run: npm run test:pw:check-manifest
+
       - name: Run Python QA, Odoo lock, and release gate tests
         run: python3 -m unittest discover -s scripts -v && python3 scripts/qa/test_runner.py && python3 bin/odoo-addon-lock.test.py -v && python3 bin/odoo-lan-controller-guards.test.py -v
 
-      - name: Run v1.13.0 - v1.16.0 unit and contract tests
-        run: npm run test:v113 && npm run test:v114 && npm run test:v115 && npm run test:v116 && npm run test:contracts
+      - name: Run v1.13.0 - v1.20.0 unit and contract tests
+        run: npm run test:v113 && npm run test:v114 && npm run test:v115 && npm run test:v116 && npm run test:v117 && npm run test:v118 && npm run test:v119 && npm run test:v120 && npm run test:v121 && npm run test:v122 && npm run test:v123 && npm run test:v124 && npm run test:v125 && npm run test:v126 && npm run test:v127 && npm run test:v128 && npm run test:v129 && npm run test:contracts
 
   build-and-release-gate:
     name: Production Build & Release Gate
@@ -94,7 +97,7 @@ jobs:
         run: npm run qa:release
 
   playwright-e2e:
-    name: Playwright E2E Gate (v1.10 - v1.16)
+    name: Playwright E2E Gate (v1.10 - v1.20)
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -138,8 +141,22 @@ jobs:
 
       - name: Run v1.16.0 E2E Gate
         run: npm run test:e2e:v116
+
+      - name: Run v1.17.0 E2E Gate
+        run: npm run test:e2e:v117
+
+      - name: Run v1.18.0 E2E Gate
+        run: npm run test:e2e:v118
+      - name: Run v1.19.0 E2E Gate
+        run: npm run test:e2e:v119
+
+      - name: Run v1.20.0 E2E Gate
+        run: npm run test:e2e:v120
       - name: Run browser contract tests
         run: npm run test:contracts:browser
+
+      - name: Run Tier-1 core Playwright suite
+        run: npm run test:pw:core
 
       - name: Upload Playwright failure diagnostics
         if: failure()

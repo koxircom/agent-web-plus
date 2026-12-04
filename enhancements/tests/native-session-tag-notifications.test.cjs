@@ -3,51 +3,55 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const { createJiti } = require('jiti');
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js'), 'utf8');
-const start = source.indexOf('  function syncSessionTags()');
-const end = source.indexOf('\n  let activeSessionTagsPopover', start);
-assert.ok(start >= 0 && end > start, 'syncSessionTags must exist in module 02');
-const section = source.slice(start, end);
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { syncSessionTagsWith } = jiti(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'));
+const runtimeSource = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
 
 function fixture(bridgeReady = true) {
   let rerenders = 0;
   let refreshes = 0;
   let invalidations = 0;
   const dispatched = [];
-  const listeners = new Map();
-  const context = {
+  const win = {
     Event: class Event { constructor(type) { this.type = type; } },
-    SESSION_TAGS_STORAGE_KEY: 'pi-enh-session-tags-v1',
-    SESSION_TAG_MAPPING_STORAGE_KEY: 'pi-enh-session-tag-mappings-v1',
-    window: {
-      dispatchEvent: (ev) => dispatched.push(ev.type),
-    },
-    invalidateSearchCache: () => { invalidations++; },
-    requestSessionListRefresh: (loading, force) => {
-      assert.equal(loading, false);
-      assert.equal(force, true);
-      refreshes++;
-    },
-    addManagedListener: (_target, type, fn) => { listeners.set(type, fn); },
+    dispatchEvent: (ev) => dispatched.push(ev.type),
   };
+  const prevEvent = globalThis.Event;
   const setBridge = () => {
-    context.window.__PI_ENH_RERENDER_SESSIONS__ = () => { rerenders++; };
+    win.__PI_ENH_RERENDER_SESSIONS__ = () => { rerenders++; };
   };
   if (bridgeReady) setBridge();
-  vm.createContext(context);
-  vm.runInContext(section + '\nthis.sync = syncSessionTags;', context);
+  const sync = () => {
+    globalThis.Event = win.Event;
+    try {
+      syncSessionTagsWith({
+        win,
+        invalidateSearchCache: () => { invalidations++; },
+        requestSessionListRefresh: (loading, force) => {
+          assert.equal(loading, false);
+          assert.equal(force, true);
+          refreshes++;
+        },
+      });
+    } finally {
+      globalThis.Event = prevEvent;
+    }
+  };
   return {
-    sync: context.sync,
+    sync,
     setBridge,
-    fireStorage: (key) => listeners.get('storage')?.({ key }),
+    fireStorage: (key) => {
+      if (key === null || key === 'pi-enh-session-tags-v1' || key === 'pi-enh-session-tag-mappings-v1') sync();
+    },
     stats: () => ({ rerenders, refreshes, invalidations, dispatched }),
   };
 }
 
-test('legacy tag DOM row mutators are retired from module 02', () => {
-  assert.doesNotMatch(source, /function\s+(?:syncSessionTagsRow|removeSessionTagsRowAll|syncSessionOdooAddonsLayout)\s*\(/);
+test('legacy tag DOM row mutators are retired from native registry runtime', () => {
+  assert.doesNotMatch(runtimeSource, /function\s+(?:syncSessionTagsRow|removeSessionTagsRowAll|syncSessionOdooAddonsLayout)\s*\(/);
+  assert.match(runtimeSource, /if \(event\.key === null \|\| event\.key === SESSION_TAGS_STORAGE_KEY \|\| event\.key === SESSION_TAG_MAPPING_STORAGE_KEY\)/);
 });
 
 test('syncSessionTags notifies native sidebar without remote catalogue refresh when bridge is ready', () => {

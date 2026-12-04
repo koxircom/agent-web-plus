@@ -7,10 +7,17 @@ import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { resolveSessionPath } from "@/lib/session-reader";
+import {
+  isModelAllowedByPermissions,
+  READ_ONLY_AGENT_TOOLS,
+  WRITE_AGENT_TOOLS,
+} from "@/lib/web-permissions";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
+import { resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { acknowledgeRecalledPromptDelivery, commitPromptDelivery, matchesDurablePromptOriginal, getNativePromptAttempt, getClientPromptAttempt, isLegacyPromptAttempt, validClientPromptAttempt, getPromptReceipt, getUncommittedPromptSubmissions, isPromptCoordinationUncertain, isPromptDeliveryCommitting, runPromptDelivery, stagePromptDelivery, recallStagedPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
 
-async function executeCommand(id: string, body: Record<string, unknown>): Promise<unknown> {
+async function executeCommand(id: string, body: Record<string, unknown>, forceReadOnlyTools = false): Promise<unknown> {
 
   if (body.type === "acknowledge_recalled_prompts") {
     const requestIds = body.requestIds;
@@ -40,7 +47,12 @@ async function executeCommand(id: string, body: Record<string, unknown>): Promis
     && (!Array.isArray(requestedToolNames) || requestedToolNames.some((name) => typeof name !== "string"))) {
     throw new Error("toolNames must be an array of strings");
   }
-  const toolNames = requestedToolNames as string[] | undefined;
+  let toolNames = requestedToolNames as string[] | undefined;
+  if (forceReadOnlyTools) {
+    toolNames = Array.isArray(toolNames)
+      ? toolNames.filter((name) => !WRITE_AGENT_TOOLS.has(name))
+      : [...READ_ONLY_AGENT_TOOLS];
+  }
   const existing = getRpcSession(id);
   if (body.type === "set_tools") {
     const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
@@ -60,11 +72,31 @@ async function executeCommand(id: string, body: Record<string, unknown>): Promis
 // A request ID identifies one submission, not the text (identical messages are valid).
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const { denied } = await authorizeRequestSessionAccess(req, id);
+  if (denied) {
+    return NextResponse.json({ error: "当前账号无权操作该会话" }, { status: 403 });
+  }
   let commandType: string | undefined;
   let requestId: string | undefined;
   try {
     const body = await req.json() as Record<string, unknown>;
     commandType = typeof body.type === "string" ? body.type : undefined;
+    const webUser = resolveRequestWebUser(req);
+    let forceReadOnlyTools = false;
+    if (webUser?.role === "member") {
+      const effective = resolveEffectiveUserPermissionsForUser(webUser);
+      if ((body.provider || body.modelId) && !effective.allModels) {
+        if (!isModelAllowedByPermissions({ id: String(body.modelId || ""), provider: String(body.provider || "") }, effective)) {
+          return NextResponse.json({ error: "当前账号无权使用所选模型" }, { status: 403 });
+        }
+      }
+      if (!effective.permissions.allowWriteTools) {
+        forceReadOnlyTools = true;
+        if (body.type === "set_tools" && Array.isArray(body.toolNames) && body.toolNames.some((n) => typeof n === "string" && WRITE_AGENT_TOOLS.has(n))) {
+          return NextResponse.json({ error: "当前账号仅允许只读查询工具" }, { status: 403 });
+        }
+      }
+    }
     if (body.type === "verify_delivered_original") {
       if (!validPromptRequestId(body.requestId) || !body.original || typeof body.original !== "object" || Array.isArray(body.original)) {
         return NextResponse.json({ verified: false }, { status: 400 });
@@ -137,9 +169,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const execute = (nativeAttemptId?: string) => {
       if (body.type === "prompt" && isCodexSessionId(id)) {
         if (!nativeAttemptId) throw Object.assign(new Error("Native prompt attempt is unavailable"), { deliveryUncertain: true });
-        return executeCommand(id, { ...body, nativeAttemptId });
+        return executeCommand(id, { ...body, nativeAttemptId }, forceReadOnlyTools);
       }
-      return executeCommand(id, body);
+      return executeCommand(id, body, forceReadOnlyTools);
     };
     const result = body.type === "prompt" && validPromptRequestId(body.requestId)
       ? await runPromptDelivery(id, body.requestId, body, execute)

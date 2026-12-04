@@ -35,6 +35,7 @@ import {
   type SwarmExecutionBackend,
   type SwarmIsolationMode,
   type SwarmPlanMode,
+  type SwarmWorkerExecutionEngine,
 } from "@/lib/swarm-list-lite";
 
 export {
@@ -49,11 +50,66 @@ export {
   type SwarmExecutionBackend,
   type SwarmIsolationMode,
   type SwarmPlanMode,
+  type SwarmWorkerExecutionEngine,
 };
 
 export const SWARM_CHANNEL_PREFIX = "swarm:";
 export const DEFAULT_SWARM_POLL_INTERVAL_MS = 3_000;
 export const DEFAULT_SWARM_FALLBACK_AFTER_ERRORS = 2;
+
+export const SWARM_ROLE_MODEL_KEYS = [
+  "planner",
+  "worker",
+  "verifier",
+  "researcher",
+  "scout",
+] as const;
+
+export type SwarmRoleModelKey = (typeof SWARM_ROLE_MODEL_KEYS)[number];
+export type SwarmRoleModels = Partial<Record<SwarmRoleModelKey, string>>;
+export type SwarmConflictResolutionStrategy = "pick_worker" | "keep_current" | "manual";
+
+export interface SwarmResolvedConflictRecord {
+  filePath: string;
+  strategy: SwarmConflictResolutionStrategy;
+  workerId?: string;
+  workerName?: string;
+  checkpointRef?: string;
+  resolvedAt: string;
+  resolvedBy: string;
+}
+
+export interface SwarmConflictSideSnapshot {
+  exists: boolean;
+  binary: boolean;
+  content: string;
+  truncated: boolean;
+  byteSize: number;
+}
+
+export interface SwarmConflictWorkerVersion extends SwarmConflictSideSnapshot {
+  workerId: string;
+  workerName: string;
+  role: string;
+  status: SwarmWorkerStatus;
+  worktreeBranch?: string;
+  headSha?: string;
+  patch?: string;
+  patchTruncated?: boolean;
+}
+
+export interface SwarmWorktreeConflictDetail {
+  ok?: true;
+  swarmId?: string;
+  filePath: string;
+  baseRef?: string;
+  base: SwarmConflictSideSnapshot;
+  current: SwarmConflictSideSnapshot;
+  workers: SwarmConflictWorkerVersion[];
+  mergedPreview?: string;
+  mergedHasConflictMarkers?: boolean;
+  alreadyResolved?: SwarmResolvedConflictRecord;
+}
 
 export type SwarmWorkerStatus =
   | "waiting"
@@ -152,12 +208,15 @@ export interface SwarmWorker {
   verificationEvidence?: SwarmVerificationEvidence;
   verifiedArtifactShas?: Record<string, string>;
   subagentSessionId?: string;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
   durableConversationId?: number;
   durableSessionId?: string;
   spawnedByWorkerId?: string;
   rolePreset?: string;
   profile?: string;
+  model?: string;
   pendingDecision?: SwarmPendingDecision | null;
   summary?: string;
   error?: string;
@@ -238,9 +297,16 @@ export interface SwarmBoard {
   interruptedReason?: string;
   resumedAt?: string;
   resumeCount?: number;
+  autoResume?: boolean;
+  autoResumeCount?: number;
   maxConcurrency: number;
   defaultIsolation: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
   executionBackend?: SwarmExecutionBackend;
+  maxTotalCostUsd?: number;
+  maxTotalTokens?: number;
+  roleModels?: SwarmRoleModels;
+  resolvedConflicts?: Record<string, SwarmResolvedConflictRecord>;
   createdAt: string | number;
   updatedAt: string | number;
   completedAt?: string | number | null;
@@ -309,11 +375,13 @@ export interface SwarmCreateWorkerDraft {
   role: string;
   rolePreset?: string;
   profile?: string;
+  model?: string;
   task: string;
   needsText: string;
   isolation: SwarmIsolationMode;
   onUpstreamFailure: SwarmUpstreamFailurePolicy;
   gateCommand: string;
+  executionEngine?: SwarmWorkerExecutionEngine;
 }
 
 export interface SwarmCreateDraft {
@@ -323,7 +391,10 @@ export interface SwarmCreateDraft {
   autoPlan: boolean;
   maxConcurrency: number;
   isolation: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  autoResume?: boolean;
   executionBackend?: SwarmExecutionBackend;
+  roleModels?: SwarmRoleModels;
   workers: SwarmCreateWorkerDraft[];
 }
 
@@ -332,11 +403,13 @@ export interface SwarmCreatePayloadWorker {
   role: string;
   rolePreset?: string;
   profile?: string;
+  model?: string;
   task: string;
   needs: string[];
   isolation: SwarmIsolationMode;
   onUpstreamFailure: SwarmUpstreamFailurePolicy;
   gateCommand?: string;
+  executionEngine?: SwarmWorkerExecutionEngine;
 }
 
 export interface SwarmCreatePayload {
@@ -346,7 +419,10 @@ export interface SwarmCreatePayload {
   cwd?: string;
   maxConcurrency: number;
   isolation: SwarmIsolationMode;
+  executionEngine?: SwarmWorkerExecutionEngine;
+  autoResume?: boolean;
   executionBackend?: SwarmExecutionBackend;
+  roleModels?: SwarmRoleModels;
   chain?: string;
   autoPlan?: boolean;
   autoStart: boolean;
@@ -725,6 +801,10 @@ export function normalizeSwarmWorker(raw: unknown, index = 0): SwarmWorker | nul
     ...(verificationEvidence ? { verificationEvidence } : {}),
     ...(verifiedArtifactShas ? { verifiedArtifactShas } : {}),
     ...(asString(raw.subagentSessionId) ? { subagentSessionId: asString(raw.subagentSessionId) } : {}),
+    ...(raw.executionEngine === "codex" || raw.executionEngine === "pi"
+      ? { executionEngine: raw.executionEngine }
+      : {}),
+    ...(asString(raw.codexConnectionId).trim() ? { codexConnectionId: asString(raw.codexConnectionId).trim() } : {}),
     ...(raw.executionBackend === "durable" || raw.executionBackend === "subagent"
       ? { executionBackend: raw.executionBackend }
       : {}),
@@ -735,6 +815,7 @@ export function normalizeSwarmWorker(raw: unknown, index = 0): SwarmWorker | nul
     ...(asString(raw.spawnedByWorkerId) ? { spawnedByWorkerId: asString(raw.spawnedByWorkerId) } : {}),
     ...(asString(raw.rolePreset) ? { rolePreset: asString(raw.rolePreset) } : {}),
     ...(asString(raw.profile) ? { profile: asString(raw.profile) } : {}),
+    ...(asString(raw.model).trim() ? { model: asString(raw.model).trim() } : {}),
     ...(isRecord(raw.pendingDecision) && asString(raw.pendingDecision.question).trim()
       ? {
           pendingDecision: {
@@ -1054,11 +1135,48 @@ export function normalizeSwarmBoard(raw: unknown): SwarmBoard | null {
     ...(typeof inner.resumeCount === "number" && Number.isFinite(inner.resumeCount)
       ? { resumeCount: Math.max(0, Math.floor(inner.resumeCount)) }
       : {}),
+    ...(typeof inner.autoResume === "boolean" ? { autoResume: inner.autoResume } : {}),
+    ...(typeof inner.autoResumeCount === "number" && Number.isFinite(inner.autoResumeCount)
+      ? { autoResumeCount: Math.max(0, Math.floor(inner.autoResumeCount)) }
+      : {}),
     maxConcurrency,
     defaultIsolation,
+    ...(inner.executionEngine === "codex" || inner.executionEngine === "pi"
+      ? { executionEngine: inner.executionEngine }
+      : {}),
     ...(inner.executionBackend === "durable" || inner.executionBackend === "subagent"
       ? { executionBackend: inner.executionBackend }
       : {}),
+    ...(typeof inner.maxTotalCostUsd === "number" && Number.isFinite(inner.maxTotalCostUsd) && inner.maxTotalCostUsd > 0 ? { maxTotalCostUsd: inner.maxTotalCostUsd } : {}),
+    ...(typeof inner.maxTotalTokens === "number" && Number.isFinite(inner.maxTotalTokens) && inner.maxTotalTokens > 0 ? { maxTotalTokens: Math.floor(inner.maxTotalTokens) } : {}),
+    ...(() => {
+      if (!isRecord(inner.roleModels)) return {};
+      const rm: SwarmRoleModels = {};
+      for (const k of SWARM_ROLE_MODEL_KEYS) {
+        const v = asString(inner.roleModels[k]).trim();
+        if (v) rm[k] = v;
+      }
+      return Object.keys(rm).length > 0 ? { roleModels: rm } : {};
+    })(),
+    ...(() => {
+      if (!isRecord(inner.resolvedConflicts)) return {};
+      const out: Record<string, SwarmResolvedConflictRecord> = {};
+      for (const [k, rawRec] of Object.entries(inner.resolvedConflicts)) {
+        if (!isRecord(rawRec)) continue;
+        const strategy = asString(rawRec.strategy);
+        if (strategy !== "pick_worker" && strategy !== "keep_current" && strategy !== "manual") continue;
+        out[k] = {
+          filePath: asString(rawRec.filePath).trim() || k,
+          strategy,
+          ...(asString(rawRec.workerId).trim() ? { workerId: asString(rawRec.workerId).trim() } : {}),
+          ...(asString(rawRec.workerName).trim() ? { workerName: asString(rawRec.workerName).trim() } : {}),
+          ...(asString(rawRec.checkpointRef).trim() ? { checkpointRef: asString(rawRec.checkpointRef).trim() } : {}),
+          resolvedAt: asString(rawRec.resolvedAt),
+          resolvedBy: asString(rawRec.resolvedBy),
+        };
+      }
+      return Object.keys(out).length > 0 ? { resolvedConflicts: out } : {};
+    })(),
     createdAt: asTimestamp(inner.createdAt, ""),
     updatedAt: asTimestamp(inner.updatedAt ?? inner.createdAt, ""),
     ...(inner.completedAt !== undefined
@@ -1551,6 +1669,8 @@ export function createDefaultSwarmDraft(t: Translate): SwarmCreateDraft {
     autoPlan: true,
     maxConcurrency: 2,
     isolation: "worktree",
+    executionEngine: "pi",
+    autoResume: true,
     executionBackend: "subagent",
     workers: [
       {
@@ -1775,6 +1895,7 @@ export function applyPlannedDagToDraft(
         role: asString(w.role).trim() || roleMeta?.role || name,
         ...(rolePreset ? { rolePreset } : {}),
         ...(asString(w.profile).trim() ? { profile: asString(w.profile).trim() } : {}),
+        ...(asString(w.model).trim() ? { model: asString(w.model).trim() } : {}),
         task: asString(w.task).trim() || draft.goal.trim(),
         needsText: needs.join(", "),
         isolation,
@@ -1805,10 +1926,12 @@ export function buildCreateSwarmPayload(
       role: w.role.trim() || name,
       ...(w.rolePreset?.trim() ? { rolePreset: w.rolePreset.trim() } : {}),
       ...(w.profile?.trim() ? { profile: w.profile.trim() } : {}),
+      ...(w.model?.trim() ? { model: w.model.trim() } : {}),
       task: w.task.trim() || goal,
       needs: parseNeedsList(w.needsText),
       isolation: w.isolation,
       onUpstreamFailure: w.onUpstreamFailure,
+      ...(w.executionEngine ? { executionEngine: w.executionEngine } : {}),
       ...(w.gateCommand.trim() ? { gateCommand: w.gateCommand.trim() } : {}),
     };
   });
@@ -1820,7 +1943,18 @@ export function buildCreateSwarmPayload(
     goal,
     maxConcurrency: clampConcurrency(draft.maxConcurrency),
     isolation: draft.isolation,
+    ...(draft.executionEngine ? { executionEngine: draft.executionEngine } : {}),
+    ...(typeof draft.autoResume === "boolean" ? { autoResume: draft.autoResume } : {}),
     ...(draft.executionBackend ? { executionBackend: draft.executionBackend } : {}),
+    ...(() => {
+      if (!draft.roleModels) return {};
+      const cleaned: SwarmRoleModels = {};
+      for (const k of SWARM_ROLE_MODEL_KEYS) {
+        const v = draft.roleModels[k]?.trim();
+        if (v) cleaned[k] = v;
+      }
+      return Object.keys(cleaned).length > 0 ? { roleModels: cleaned } : {};
+    })(),
     ...(draft.chain?.trim() ? { chain: draft.chain.trim() } : {}),
     autoPlan: draft.autoPlan,
     autoStart: true,

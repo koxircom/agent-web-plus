@@ -1,0 +1,578 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * Native Plugin Registry, Schema Normalization, State Machine, Compact Sidebar Row,
+ * and Search Tag Filter Engine extracted from enhancement module 02.
+ */
+
+import catalog from "./native-plugin-registry-catalog.json" with { type: "json" };
+
+export interface PluginSettingDefinition {
+  type: "number" | "range" | "select" | "boolean";
+  defaultValue: any;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: Array<string | number>;
+  legacyKey?: string;
+}
+
+export interface EnhancementPluginEntry {
+  id: string;
+  name: string;
+  desc: string;
+  category: string;
+  defaultEnabled: boolean;
+  alwaysOn?: boolean;
+  alwaysOff?: boolean;
+  version?: string;
+  settings?: any[];
+  [key: string]: any;
+}
+
+export interface EnhancementModuleEntry {
+  id: string;
+  name: string;
+  desc: string;
+  category: string;
+  version?: string;
+  defaultEnabled: boolean;
+  alwaysOn?: boolean;
+  alwaysOff?: boolean;
+  builtin?: boolean;
+  features: string[];
+  settings?: any[];
+  [key: string]: any;
+}
+
+export interface EnhancementConfig {
+  schemaVersion: number;
+  modules: Record<string, { enabled: boolean; [key: string]: any }>;
+  features: Record<string, { enabled: boolean; [key: string]: any }>;
+  settings: Record<string, Record<string, any>>;
+  [key: string]: any;
+}
+
+export const ENHANCEMENT_SETTINGS_SCHEMA_VERSION = 1;
+export const ENHANCEMENT_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
+
+export const ENHANCEMENT_PLUGINS: EnhancementPluginEntry[] = (catalog.plugins as any[]).map((p) => ({ ...p }));
+export const ENHANCEMENT_PLUGIN_SETTINGS: Record<string, Record<string, PluginSettingDefinition>> =
+  catalog.pluginSettings as Record<string, Record<string, PluginSettingDefinition>>;
+export const ENHANCEMENT_MODULE_SETTINGS: Record<string, any[]> = catalog.moduleSettings as Record<string, any[]>;
+export const ENHANCEMENT_MODULES: EnhancementModuleEntry[] = (catalog.modules as any[]).map((m) => ({
+  ...m,
+  settings: ENHANCEMENT_MODULE_SETTINGS[m.id] || m.settings || [],
+}));
+
+export interface PluginRegistryControllerDeps {
+  storageGet?: (key: string) => string | null;
+  storageSet?: (key: string, value: string) => void;
+  onPluginStateChanged?: (id: string, enabled: boolean) => void;
+  syncPanelControls?: () => void;
+  enforceCacheLru?: () => void;
+  onSettingsChange?: (config: EnhancementConfig) => void;
+  modules?: EnhancementModuleEntry[];
+  plugins?: EnhancementPluginEntry[];
+  pluginSettings?: Record<string, Record<string, PluginSettingDefinition>>;
+}
+
+export function createPluginRegistryController(deps: PluginRegistryControllerDeps = {}) {
+  const modules = deps.modules ?? ENHANCEMENT_MODULES;
+  const plugins = deps.plugins ?? ENHANCEMENT_PLUGINS;
+  const pluginSettings = deps.pluginSettings ?? ENHANCEMENT_PLUGIN_SETTINGS;
+
+  const readStorage = (key: string): string | null => {
+    if (typeof deps.storageGet === "function") {
+      try {
+        const val = deps.storageGet(key);
+        return val === undefined ? null : val;
+      } catch {
+        return null;
+      }
+    }
+    try {
+      return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeStorage = (key: string, value: string): void => {
+    if (typeof deps.storageSet === "function") {
+      try {
+        deps.storageSet(key, value);
+      } catch {}
+      return;
+    }
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(key, value);
+    } catch {}
+  };
+
+  function getEnhancementModule(moduleId: string): EnhancementModuleEntry | null {
+    return modules.find((m) => m.id === moduleId) || null;
+  }
+
+  function getModuleForPlugin(featureId: string): EnhancementModuleEntry | null {
+    return modules.find((m) => Array.isArray(m.features) && m.features.includes(featureId)) || null;
+  }
+
+  function getPluginSettingDefinition(featureId: string, key: string): PluginSettingDefinition | null {
+    return pluginSettings[featureId]?.[key] || null;
+  }
+
+  function normalizePluginSetting(definition: PluginSettingDefinition | null, value: any): any {
+    if (!definition) return value;
+    const defVal = definition.defaultValue;
+    if (definition.type === "select") {
+      const options = Array.isArray(definition.options) ? definition.options : [];
+      if (options.includes(value)) return value;
+      const numeric = Number(value);
+      if (Number.isFinite(numeric) && options.includes(numeric)) return numeric;
+      const matched = options.find((opt) => String(opt) === String(value));
+      return matched !== undefined ? matched : defVal;
+    }
+    if (definition.type === "boolean") {
+      if (typeof value === "boolean") return value;
+      if (value === "true" || value === "1" || value === 1) return true;
+      if (value === "false" || value === "0" || value === 0) return false;
+      return Boolean(defVal);
+    }
+    if (definition.type === "number" || definition.type === "range") {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return defVal;
+      let next = n;
+      if (typeof definition.min === "number") next = Math.max(definition.min, next);
+      if (typeof definition.max === "number") next = Math.min(definition.max, next);
+      const step = typeof definition.step === "number" && definition.step > 0 ? definition.step : 1;
+      const base = typeof definition.min === "number" ? definition.min : 0;
+      next = base + Math.round((next - base) / step) * step;
+      if (typeof definition.min === "number") next = Math.max(definition.min, next);
+      if (typeof definition.max === "number") next = Math.min(definition.max, next);
+      return next;
+    }
+    return value !== undefined ? value : defVal;
+  }
+
+  function createDefaultEnhancementConfig(includeLegacyPreferences: boolean): EnhancementConfig {
+    const config: EnhancementConfig = {
+      schemaVersion: ENHANCEMENT_SETTINGS_SCHEMA_VERSION,
+      modules: {},
+      features: {},
+      settings: {},
+    };
+    for (const mod of modules) {
+      config.modules[mod.id] = {
+        enabled: mod.alwaysOff ? false : mod.alwaysOn ? true : mod.defaultEnabled !== false,
+      };
+    }
+    for (const plugin of plugins) {
+      let enabled = plugin.alwaysOff ? false : plugin.alwaysOn ? true : plugin.defaultEnabled !== false;
+      if (includeLegacyPreferences && !plugin.alwaysOn && !plugin.alwaysOff) {
+        const legacy = readStorage(`pi-enh-plugin-${plugin.id}`);
+        if (legacy === "true") enabled = true;
+        else if (legacy === "false") enabled = false;
+      }
+      config.features[plugin.id] = { enabled };
+    }
+    for (const [featureId, definitions] of Object.entries(pluginSettings)) {
+      const featureSettings: Record<string, any> = {};
+      for (const [key, def] of Object.entries(definitions)) {
+        let candidate = def.defaultValue;
+        if (includeLegacyPreferences && def.legacyKey) {
+          const legacyVal = readStorage(def.legacyKey);
+          if (legacyVal !== null && legacyVal !== "") candidate = legacyVal;
+        }
+        featureSettings[key] = normalizePluginSetting(def, candidate);
+      }
+      config.settings[featureId] = featureSettings;
+    }
+    return config;
+  }
+
+  function normalizeEnhancementConfig(raw: any): EnhancementConfig {
+    const base = createDefaultEnhancementConfig(raw == null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return base;
+    }
+    const out: EnhancementConfig = {
+      ...raw,
+      schemaVersion: ENHANCEMENT_SETTINGS_SCHEMA_VERSION,
+      modules: { ...base.modules },
+      features: { ...base.features },
+      settings: { ...base.settings },
+    };
+
+    if (raw.modules && typeof raw.modules === "object" && !Array.isArray(raw.modules)) {
+      for (const [modId, modVal] of Object.entries<any>(raw.modules)) {
+        const modDef = getEnhancementModule(modId);
+        if (modDef?.alwaysOn) {
+          out.modules[modId] = { ...(modVal && typeof modVal === "object" ? modVal : {}), enabled: true };
+        } else if (modDef?.alwaysOff) {
+          out.modules[modId] = { ...(modVal && typeof modVal === "object" ? modVal : {}), enabled: false };
+        } else if (modVal && typeof modVal === "object" && typeof modVal.enabled === "boolean") {
+          out.modules[modId] = { ...out.modules[modId], ...modVal, enabled: modVal.enabled };
+        } else if (modVal && typeof modVal === "object") {
+          out.modules[modId] = { ...out.modules[modId], ...modVal };
+        }
+      }
+    }
+
+    if (raw.features && typeof raw.features === "object" && !Array.isArray(raw.features)) {
+      for (const [featId, featVal] of Object.entries<any>(raw.features)) {
+        const pluginDef = plugins.find((p) => p.id === featId);
+        if (pluginDef?.alwaysOn) {
+          out.features[featId] = { ...(featVal && typeof featVal === "object" ? featVal : {}), enabled: true };
+        } else if (pluginDef?.alwaysOff) {
+          out.features[featId] = { ...(featVal && typeof featVal === "object" ? featVal : {}), enabled: false };
+        } else if (featVal && typeof featVal === "object" && typeof featVal.enabled === "boolean") {
+          out.features[featId] = { ...out.features[featId], ...featVal, enabled: featVal.enabled };
+        } else if (featVal && typeof featVal === "object") {
+          out.features[featId] = { ...out.features[featId], ...featVal };
+        }
+      }
+    }
+
+    if (raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings)) {
+      for (const [featureId, rawFeatureSettings] of Object.entries<any>(raw.settings)) {
+        if (!rawFeatureSettings || typeof rawFeatureSettings !== "object" || Array.isArray(rawFeatureSettings)) {
+          continue;
+        }
+        const defs = pluginSettings[featureId];
+        const nextFeatureSettings: Record<string, any> = { ...(out.settings[featureId] || {}) };
+        for (const [k, v] of Object.entries(rawFeatureSettings)) {
+          const def = defs?.[k] || null;
+          nextFeatureSettings[k] = def ? normalizePluginSetting(def, v) : v;
+        }
+        out.settings[featureId] = nextFeatureSettings;
+      }
+    }
+
+    return out;
+  }
+
+  function getEnhancementConfig(): EnhancementConfig {
+    const rawStr = readStorage(ENHANCEMENT_SETTINGS_STORAGE_KEY);
+    if (!rawStr) {
+      return createDefaultEnhancementConfig(true);
+    }
+    try {
+      const parsed = JSON.parse(rawStr);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return normalizeEnhancementConfig(parsed);
+      }
+    } catch {}
+    return createDefaultEnhancementConfig(true);
+  }
+
+  function writeEnhancementConfig(config: EnhancementConfig): EnhancementConfig {
+    const normalized = normalizeEnhancementConfig(config);
+    writeStorage(ENHANCEMENT_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    try {
+      deps.onSettingsChange?.(normalized);
+    } catch {}
+    return normalized;
+  }
+
+  function getPluginSetting(featureId: string, key: string): any {
+    const cfg = getEnhancementConfig();
+    const def = getPluginSettingDefinition(featureId, key);
+    if (cfg.settings[featureId] && Object.prototype.hasOwnProperty.call(cfg.settings[featureId], key)) {
+      return def ? normalizePluginSetting(def, cfg.settings[featureId][key]) : cfg.settings[featureId][key];
+    }
+    return def ? def.defaultValue : undefined;
+  }
+
+  function setPluginSetting(featureId: string, key: string, value: any): any {
+    const cfg = getEnhancementConfig();
+    const def = getPluginSettingDefinition(featureId, key);
+    const normalizedVal = def ? normalizePluginSetting(def, value) : value;
+    if (!cfg.settings[featureId] || typeof cfg.settings[featureId] !== "object") {
+      cfg.settings[featureId] = {};
+    }
+    cfg.settings[featureId][key] = normalizedVal;
+    writeEnhancementConfig(cfg);
+    if (def?.legacyKey) {
+      writeStorage(def.legacyKey, String(normalizedVal));
+    }
+    if (featureId === "session-memory-cache") {
+      try {
+        deps.enforceCacheLru?.();
+      } catch {}
+    }
+    try {
+      deps.syncPanelControls?.();
+    } catch {}
+    return normalizedVal;
+  }
+
+  function isModuleEnabled(moduleId: string): boolean {
+    const mod = getEnhancementModule(moduleId);
+    if (!mod) return true;
+    if (mod.alwaysOn) return true;
+    if (mod.alwaysOff) return false;
+    const cfg = getEnhancementConfig();
+    const entry = cfg.modules?.[moduleId];
+    return entry && typeof entry.enabled === "boolean" ? entry.enabled : mod.defaultEnabled !== false;
+  }
+
+  function isPluginSelected(id: string): boolean {
+    const plugin = plugins.find((p) => p.id === id);
+    if (!plugin) return true;
+    if (plugin.alwaysOn) return true;
+    if (plugin.alwaysOff) return false;
+    const cfg = getEnhancementConfig();
+    const entry = cfg.features?.[id];
+    return entry && typeof entry.enabled === "boolean" ? entry.enabled : plugin.defaultEnabled !== false;
+  }
+
+  function isPluginEnabled(id: string): boolean {
+    const plugin = plugins.find((p) => p.id === id);
+    if (!plugin) return true;
+    if (plugin.builtin || plugin.alwaysOn) return true;
+    if (plugin.alwaysOff) return false;
+    const mod = getModuleForPlugin(id);
+    if (mod && !isModuleEnabled(mod.id)) return false;
+    return isPluginSelected(id);
+  }
+
+  function setModuleEnabled(moduleId: string, enabled: boolean): void {
+    const mod = getEnhancementModule(moduleId);
+    if (!mod) return;
+    if (mod.alwaysOn && !enabled) return;
+    if (mod.alwaysOff && enabled) return;
+    const cfg = getEnhancementConfig();
+    cfg.modules[moduleId] = { ...(cfg.modules[moduleId] || {}), enabled: Boolean(enabled) };
+    writeEnhancementConfig(cfg);
+    for (const fid of mod.features || []) {
+      try {
+        deps.onPluginStateChanged?.(fid, isPluginEnabled(fid));
+      } catch {}
+    }
+    try {
+      deps.syncPanelControls?.();
+    } catch {}
+  }
+
+  function getModuleState(moduleId: string) {
+    const mod = getEnhancementModule(moduleId);
+    if (!mod) return null;
+    const features = Array.isArray(mod.features) ? mod.features : [];
+    const total = features.length;
+    const enabled = isModuleEnabled(moduleId);
+    let selected = 0;
+    let enabledCount = 0;
+    for (const fid of features) {
+      if (isPluginSelected(fid)) selected += 1;
+      if (isPluginEnabled(fid)) enabledCount += 1;
+    }
+    const active = enabled ? selected : 0;
+    const state = active === 0 ? "off" : active === total ? "on" : "partial";
+    return { state, active, selected, total, enabled, selectedCount: selected, enabledCount };
+  }
+
+  function toggleModuleFromPanel(moduleId: string): void {
+    const mod = getEnhancementModule(moduleId);
+    if (!mod || mod.alwaysOn || mod.alwaysOff) return;
+    const st = getModuleState(moduleId);
+    if (!st) return;
+    if (st.active > 0) {
+      setModuleEnabled(moduleId, false);
+      return;
+    }
+    // All children explicitly off: enable only safe defaults, never opt-in previews/permissions.
+    if (st.selected === 0 && mod.features.length > 0) {
+      const cfg = getEnhancementConfig();
+      for (const fid of mod.features) {
+        const pluginDef = plugins.find((p) => p.id === fid);
+        if (pluginDef?.defaultEnabled && !pluginDef?.alwaysOff) {
+          cfg.features[fid] = { ...(cfg.features[fid] || {}), enabled: true };
+          writeStorage(`pi-enh-plugin-${fid}`, "true");
+        }
+      }
+      writeEnhancementConfig(cfg);
+    }
+    setModuleEnabled(moduleId, true);
+    return;
+    setModuleEnabled(moduleId, false);
+  }
+
+  function setPluginEnabled(id: string, enabled: boolean): void {
+    const plugin = plugins.find((p) => p.id === id);
+    if (!plugin) return;
+    if (plugin.alwaysOn && !enabled) return;
+    if (plugin.alwaysOff && enabled) return;
+    const cfg = getEnhancementConfig();
+    cfg.features[id] = { ...(cfg.features[id] || {}), enabled: Boolean(enabled) };
+    writeEnhancementConfig(cfg);
+    writeStorage(`pi-enh-plugin-${id}`, enabled ? "true" : "false");
+    try {
+      deps.onPluginStateChanged?.(id, isPluginEnabled(id));
+    } catch {}
+    try {
+      deps.syncPanelControls?.();
+    } catch {}
+  }
+
+  function resetEnhancementSettings(): void {
+    const defaults = createDefaultEnhancementConfig(false);
+    for (const plugin of plugins) {
+      writeStorage(`pi-enh-plugin-${plugin.id}`, String(plugin.defaultEnabled !== false));
+    }
+    for (const [featureId, definitions] of Object.entries(pluginSettings)) {
+      for (const def of Object.values(definitions)) {
+        if (def.legacyKey) {
+          writeStorage(def.legacyKey, String(def.defaultValue));
+        }
+      }
+    }
+    writeEnhancementConfig(defaults);
+    for (const plugin of plugins) {
+      try {
+        deps.onPluginStateChanged?.(plugin.id, isPluginEnabled(plugin.id));
+      } catch {}
+    }
+    try {
+      deps.syncPanelControls?.();
+    } catch {}
+  }
+
+  return {
+    getEnhancementModule,
+    getModuleForPlugin,
+    getPluginSettingDefinition,
+    normalizePluginSetting,
+    createDefaultEnhancementConfig,
+    normalizeEnhancementConfig,
+    getEnhancementConfig,
+    writeEnhancementConfig,
+    getPluginSetting,
+    setPluginSetting,
+    isModuleEnabled,
+    setModuleEnabled,
+    isPluginSelected,
+    getModuleState,
+    toggleModuleFromPanel,
+    resetEnhancementSettings,
+    isPluginEnabled,
+    setPluginEnabled,
+  };
+}
+
+export function findSessionMessageCountElement(row: any): any {
+  if (!row || typeof row.querySelectorAll !== "function") return null;
+  const spans = row.querySelectorAll("span");
+  for (const span of spans) {
+    if (
+      span.classList?.contains("pi-enh-session-model-badge") ||
+      span.closest?.(".pi-enh-session-model-badge") ||
+      span.classList?.contains("pi-enh-session-pin-badge")
+    ) {
+      continue;
+    }
+    const text = (span.textContent || "").trim();
+    if (/^\d+\s*(?:条|msgs?|messages?)$/i.test(text)) return span;
+  }
+  return null;
+}
+
+export function removeSessionItemCompact(docArg?: any): void {
+  const doc = docArg ?? (typeof document !== "undefined" ? document : null);
+  doc?.documentElement?.classList?.remove?.("pi-enh-session-compact-active");
+}
+
+export function syncSessionItemCompact(deps: {
+  doc?: any;
+  isPluginEnabled: (id: string) => boolean;
+  isSearchOpen?: () => boolean;
+}): void {
+  const doc = deps.doc ?? (typeof document !== "undefined" ? document : null);
+  if (!doc) return;
+  if (!deps.isPluginEnabled("session-item-compact")) {
+    removeSessionItemCompact(doc);
+    return;
+  }
+  if (typeof deps.isSearchOpen === "function" && deps.isSearchOpen()) {
+    removeSessionItemCompact(doc);
+    return;
+  }
+  doc.documentElement?.classList?.add?.("pi-enh-session-compact-active");
+}
+
+export function getSearchTagFilterState(deps: { activeTagId: string | null; readTags: () => any[] }) {
+  const tags = deps.readTags();
+  return {
+    activeTagId: deps.activeTagId,
+    activeTag: deps.activeTagId ? tags.find((t) => t.id === deps.activeTagId) || null : null,
+    tags,
+  };
+}
+
+export function setSearchTagFilter(
+  tagId: string | null,
+  deps: {
+    getActiveTagId: () => string | null;
+    setActiveTagId: (v: string | null) => void;
+    win?: any;
+    syncFilterBar?: () => void;
+    filterSearchResults?: () => void;
+  },
+): string | null {
+  const current = deps.getActiveTagId();
+  const next = !tagId || tagId === current ? null : String(tagId);
+  deps.setActiveTagId(next);
+  try {
+    deps.syncFilterBar?.();
+  } catch {}
+  try {
+    deps.filterSearchResults?.();
+  } catch {}
+  try {
+    const w = deps.win ?? (typeof window !== "undefined" ? window : null);
+    w?.dispatchEvent?.(new Event("pi:session-tag-filter-change"));
+  } catch {}
+  return next;
+}
+
+export interface NativePluginRegistryEngineApi {
+  ENHANCEMENT_SETTINGS_SCHEMA_VERSION: number;
+  ENHANCEMENT_SETTINGS_STORAGE_KEY: string;
+  ENHANCEMENT_PLUGINS: EnhancementPluginEntry[];
+  ENHANCEMENT_MODULES: EnhancementModuleEntry[];
+  ENHANCEMENT_PLUGIN_SETTINGS: Record<string, Record<string, PluginSettingDefinition>>;
+  ENHANCEMENT_MODULE_SETTINGS: Record<string, any[]>;
+  createPluginRegistryController: typeof createPluginRegistryController;
+  findSessionMessageCountElement: typeof findSessionMessageCountElement;
+  removeSessionItemCompact: typeof removeSessionItemCompact;
+  syncSessionItemCompact: typeof syncSessionItemCompact;
+  getSearchTagFilterState: typeof getSearchTagFilterState;
+  setSearchTagFilter: typeof setSearchTagFilter;
+}
+
+export function createNativePluginRegistryEngine(): NativePluginRegistryEngineApi {
+  return {
+    ENHANCEMENT_SETTINGS_SCHEMA_VERSION,
+    ENHANCEMENT_SETTINGS_STORAGE_KEY,
+    ENHANCEMENT_PLUGINS,
+    ENHANCEMENT_MODULES,
+    ENHANCEMENT_PLUGIN_SETTINGS,
+    ENHANCEMENT_MODULE_SETTINGS,
+    createPluginRegistryController,
+    findSessionMessageCountElement,
+    removeSessionItemCompact,
+    syncSessionItemCompact,
+    getSearchTagFilterState,
+    setSearchTagFilter,
+  };
+}
+
+export function installNativePluginRegistryEngine(): NativePluginRegistryEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as any;
+  const api = win.__PI_ENH_PLUGIN_REGISTRY_ENGINE__ || createNativePluginRegistryEngine();
+  win.__PI_ENH_PLUGIN_REGISTRY_ENGINE__ = api;
+  try {
+    win.dispatchEvent(new CustomEvent("pi-enh-plugin-registry-ready", { detail: api }));
+  } catch {}
+  return api;
+}

@@ -5,10 +5,11 @@ import { PiWebBrand } from "./PiWebBrand";
 import { CodexUpgradeControl } from "./CodexUpgradeControl";
 import { useI18n } from "@/hooks/useI18n";
 import { BRAND_GITHUB_URL, CODEX_CLI_GITHUB_URL } from "@/lib/branding";
-import type { AppUpdateResponse, CodexCliReleaseStatus } from "@/lib/api-types";
+import type { AppUpdateResponse, CodexCliReleaseStatus, DurableVersionStatus } from "@/lib/api-types";
 import { isNewerReleaseVersion } from "@/lib/release-version";
 import type { PiAgentReleaseStatus } from "@/lib/pi-update";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { resolveWebUserCapabilities } from "@/lib/web-user-client";
 
 export interface NewSessionBrandHeaderProps {
   isMobile?: boolean;
@@ -16,6 +17,8 @@ export interface NewSessionBrandHeaderProps {
   releaseNotesLabel?: (version: string) => string;
   appVersion?: string;
   piVersion?: string;
+  durableVersion?: string;
+  durableReleaseStatus?: DurableVersionStatus | null;
   executionEngine?: "pi" | "codex";
   connectionId?: string | null;
   /** Injected status is useful when the caller already owns a Codex status snapshot. */
@@ -39,7 +42,10 @@ export function NewSessionUpdateLink({
   useEffect(() => {
     if (updateData !== undefined) return;
     const controller = new AbortController();
-    void fetch("/api/app-update", { signal: controller.signal })
+    let cancelled = false;
+    void resolveWebUserCapabilities().then((caps) => {
+      if (cancelled || !caps.canManage) return;
+      void fetch("/api/app-update", { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) return null;
         return response.json() as Promise<AppUpdateResponse>;
@@ -50,7 +56,8 @@ export function NewSessionUpdateLink({
         }
       })
       .catch(() => {});
-    return () => controller.abort();
+    });
+    return () => { cancelled = true; controller.abort(); };
   }, [updateData]);
 
   if (!update?.updateAvailable || !isNewerReleaseVersion(update.latestVersion, installedVersion)) return null;
@@ -117,13 +124,19 @@ export function NewSessionBrandHeader({
   releaseNotesLabel,
   appVersion = process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
   piVersion = process.env.NEXT_PUBLIC_PI_VERSION ?? "0.0.0",
+  durableVersion = process.env.NEXT_PUBLIC_DURABLE_VERSION ?? "",
+  durableReleaseStatus,
   executionEngine = "pi",
   connectionId,
   codexStatus,
 }: NewSessionBrandHeaderProps) {
   const { t } = useI18n();
   const [piRelease, setPiRelease] = useState<PiAgentReleaseStatus | null>(null);
+  const [fetchedDurableRelease, setFetchedDurableRelease] = useState<DurableVersionStatus | null>(null);
   const [piUpdateEnabled, setPiUpdateEnabled] = useState(true);
+  const activeDurableRelease = durableReleaseStatus !== undefined ? durableReleaseStatus : fetchedDurableRelease;
+  const effectiveDurableVersion = activeDurableRelease?.installedVersion || (durableVersion && durableVersion !== "unknown" ? durableVersion : "");
+  const effectiveSidecarVersion = activeDurableRelease?.sidecarVersion || null;
   const [fetchedCodexStatus, setFetchedCodexStatus] = useState<CodexCliReleaseStatus | null>(null);
   const [fetchedConnectionId, setFetchedConnectionId] = useState<string | null | undefined>(undefined);
   const refreshCodexStatusRef = useRef<(() => void) | null>(null);
@@ -144,7 +157,9 @@ export function NewSessionBrandHeader({
     if (executionEngine !== "pi") return;
     const controller = new AbortController();
     let active = true;
-    void fetch("/api/pi-update", { signal: controller.signal })
+    void resolveWebUserCapabilities().then((caps) => {
+      if (!active || !caps.canManage) return;
+      void fetch("/api/pi-update", { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) return null;
         return response.json() as Promise<PiAgentReleaseStatus>;
@@ -153,11 +168,23 @@ export function NewSessionBrandHeader({
         if (active && result?.latestVersion && result.releaseUrl) setPiRelease(result);
       })
       .catch(() => {});
+      if (durableReleaseStatus === undefined) {
+        void fetch("/api/durable-update", { signal: controller.signal })
+          .then(async (response) => {
+            if (!response.ok) return null;
+            return response.json() as Promise<DurableVersionStatus>;
+          })
+          .then((result) => {
+            if (active && result) setFetchedDurableRelease(result);
+          })
+          .catch(() => {});
+      }
+    });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [executionEngine]);
+  }, [executionEngine, durableReleaseStatus]);
 
   useEffect(() => {
     if (executionEngine !== "codex") return;
@@ -574,6 +601,7 @@ export function NewSessionBrandHeader({
               ) : null}
             </>
           ) : (
+          <>
           <div data-pi-element="pi-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
             <a
               href="https://pi.dev/"
@@ -602,6 +630,39 @@ export function NewSessionBrandHeader({
               </a>
             ) : null}
           </div>
+          {effectiveDurableVersion ? (
+            <div data-pi-element="durable-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+              <a
+                href={`https://www.npmjs.com/package/@earendil-works/pi-durable/v/${encodeURIComponent(effectiveDurableVersion)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-pi-element="durable-version"
+                title={effectiveSidecarVersion && effectiveSidecarVersion !== effectiveDurableVersion
+                  ? `当前已安装的 Pi Durable SDK：v${effectiveDurableVersion}（Sidecar 运行中：v${effectiveSidecarVersion}）`
+                  : `当前已安装的 Pi Durable SDK 版本：v${effectiveDurableVersion}`}
+                aria-label={`Pi Durable 当前版本 v${effectiveDurableVersion}`}
+                style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
+                onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
+                onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
+              >
+                durable <span style={{ color: "var(--text)" }}>v{effectiveDurableVersion}</span>
+              </a>
+              {piUpdateEnabled && activeDurableRelease?.latestVersion && activeDurableRelease.releaseUrl && isNewerReleaseVersion(activeDurableRelease.latestVersion, effectiveDurableVersion) ? (
+                <a
+                  href={activeDurableRelease.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-pi-element="durable-latest-release"
+                  title={`Pi Durable 官方最新版本：v${activeDurableRelease.latestVersion}（当前已安装：v${effectiveDurableVersion}）`}
+                  aria-label={`查看 Pi Durable 最新版本 v${activeDurableRelease.latestVersion}；当前已安装 v${effectiveDurableVersion}`}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, fontSize: 11, color: "var(--accent)", textDecoration: "none", whiteSpace: "nowrap" }}
+                >
+                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>v{activeDurableRelease.latestVersion}</span><span style={{ flexShrink: 0 }}>↗</span>
+                </a>
+              ) : null}
+            </div>
+          ) : null}
+          </>
           )}
         </div>
       </div>

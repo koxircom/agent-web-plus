@@ -62,18 +62,18 @@ test("DOM feedback removal contract: target files and directories deleted", () =
 });
 
 test("DOM feedback removal contract: enhancement modules preserve quick-quote and history annotations", () => {
-  const mod02 = fs.readFileSync(path.join(ROOT, "enhancements/modules/02-plugin-registry-and-settings-schema.js"), "utf8");
-  assert.doesNotMatch(mod02, /id:\s*"dom-feedback"/, "Module 02 must not register dom-feedback plugin");
-  assert.match(mod02, /id:\s*"quick-quote"/, "Module 02 must retain quick-quote plugin");
+  const rtReg = fs.readFileSync(path.join(ROOT, "lib/enhancements-runtime/registry-and-sidebar.ts"), "utf8");
+  const rtSet = fs.readFileSync(path.join(ROOT, "lib/enhancements-runtime/settings-bridge.ts"), "utf8");
+  const catalog = JSON.parse(fs.readFileSync(path.join(ROOT, "lib/native-plugin-registry-catalog.json"), "utf8"));
+  assert.doesNotMatch(rtReg, /id:\s*"dom-feedback"/, "Native runtime must not register dom-feedback plugin");
+  assert.ok(!catalog.plugins.some((p) => p.id === "dom-feedback"), "Catalog must not register dom-feedback plugin");
+  assert.ok(catalog.plugins.some((p) => p.id === "quick-quote"), "Catalog must retain quick-quote plugin");
 
   const genSettings = fs.readFileSync(path.join(ROOT, "lib/enhancement-settings.generated.ts"), "utf8");
   assert.doesNotMatch(genSettings, /"dom-feedback":/, "Generated settings must not contain dom-feedback");
   assert.match(genSettings, /"quick-quote":/, "Generated settings must retain quick-quote");
 
-  const mod04 = fs.readFileSync(path.join(ROOT, "enhancements/modules/04-sidebar-and-session-management.js"), "utf8");
-  assert.doesNotMatch(mod04, /isPluginEnabled\("dom-feedback"\)/, "Module 04 must not check dom-feedback plugin enabled state");
+  assert.doesNotMatch(rtReg, /isPluginEnabled\("dom-feedback"\)/, "Native registry runtime must not check dom-feedback plugin enabled state");
   assert.ok(fs.existsSync(path.join(ROOT, "components/NativeQuoteAnnotations.tsx")), "NativeQuoteAnnotations component must exist");
-
-  const mod08 = fs.readFileSync(path.join(ROOT, "enhancements/modules/08-settings-panels-and-lifecycle.js"), "utf8");
-  assert.doesNotMatch(mod08, /pi-dom-feedback-ready/, "Module 08 must not dispatch pi-dom-feedback-ready event");
+  assert.doesNotMatch(rtSet, /pi-dom-feedback-ready/, "Settings bridge must not dispatch pi-dom-feedback-ready event");
 });

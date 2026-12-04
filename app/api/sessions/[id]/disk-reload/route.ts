@@ -1,5 +1,6 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { withConnectionDiagnostics } from "@/lib/connection-diagnostics-server";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,9 @@ function safeErrorMessage(error: unknown): string {
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   return withConnectionDiagnostics(req, async () => {
     const { id } = await params;
+    if ((await authorizeRequestSessionAccess(req, id)).denied) {
+      return json({ error: "Access denied" }, 403);
+    }
     try {
       decodeCodexSessionId(id);
     } catch {

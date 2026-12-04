@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const source06 = fs.readFileSync(path.join(__dirname, '../modules/06-chat-view-and-tool-cards.js'), 'utf8');
+const source06 = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
 const nativeClockSource = fs.readFileSync(path.join(__dirname, '../../lib/native-task-clock.ts'), 'utf8');
 
 function loadNativeTaskClock() {
@@ -18,31 +18,34 @@ function loadNativeTaskClock() {
   return mod.exports;
 }
 
+const { createJiti } = require('jiti');
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { createChatMetricsRuntime } = jiti(path.join(__dirname, '../../lib/native-chat-view-engine.ts'));
+const { createNativeSessionCacheEngine } = jiti(path.join(__dirname, '../../lib/native-session-cache-engine.ts'));
+
 function setupModule06Context() {
-  const context = {
-    window: {},
-    Date: { now: () => 1700000000000 },
-    Math,
-    Number,
-    Boolean,
-    Map,
+  let nowFn = () => 1700000000000;
+  const dateObj = { get now() { return nowFn; }, set now(fn) { nowFn = fn; } };
+  const knownTurnMetrics = new Map();
+  const rt = createChatMetricsRuntime({
+    now: () => nowFn(),
+    isDisposed: () => false,
     isPluginEnabled: () => true,
     getCurrentSessionId: () => 'sess-1',
-    activeCleanups: [],
     addManagedTimeout: (fn) => setTimeout(fn, 0),
-    isDisposed: false,
-    syncAllModelSpeedBadges: () => {},
     scheduleCurrentSessionMetrics: () => {},
-    activeTurnStartTime: null,
-    activeTurnEntryId: null,
+    knownTurnMetrics,
+    setKnownTurnMetric: (id, m) => knownTurnMetrics.set(id, m),
+  });
+  return {
+    Date: dateObj,
+    window: {
+      __PI_ENH_RECORD_ACTIVE_TURN_START__: rt.recordActiveTurnStart,
+      __PI_ENH_GET_ACTIVE_TURN_START__: rt.getActiveTurnStartTime,
+      __PI_ENH_CLEAR_ACTIVE_TURN__: rt.clearActiveTurn,
+      __PI_ENH_HANDLE_MODEL_SPEED_STREAM_EVENT__: rt.handleModelSpeedStreamEvent,
+    },
   };
-  vm.createContext(context);
-  const startIdx = source06.indexOf('  // Active session turn start tracking:');
-  const endIdx = source06.indexOf('  window.__PI_ENH_HANDLE_MODEL_SPEED_STREAM_EVENT__ = handleModelSpeedStreamEvent;');
-  assert.ok(startIdx > 0 && endIdx > startIdx, 'must locate active turns functions');
-  const code = source06.slice(startIdx, endIdx + '  window.__PI_ENH_HANDLE_MODEL_SPEED_STREAM_EVENT__ = handleModelSpeedStreamEvent;\n'.length);
-  vm.runInContext(code, context);
-  return context;
 }
 
 test('native task clock preserves authoritative taskTiming start and rejects invalid or stale earlier tasks', () => {
@@ -120,21 +123,10 @@ test('frontend 06 handleModelSpeedStreamEvent resets turn on agent_start and tra
 });
 
 test('frontend 03 readSessionRunningState unwraps json.success/data envelopes consistently', () => {
-  const source03 = fs.readFileSync(path.join(__dirname, '../modules/03-session-cache-and-sync-engine.js'), 'utf8');
-  const context = {
-    window: {},
-    Date: { now: () => 1700000000000 },
-    Boolean,
-    Array,
-  };
-  vm.createContext(context);
-  const startIdx = source03.indexOf('  function readSessionRunningState(payload) {');
-  const endIdx = source03.indexOf('  async function cachedSessionFetch(input, init) {');
-  assert.ok(startIdx > 0 && endIdx > startIdx, 'locate readSessionRunningState');
-  const code = source03.slice(startIdx, endIdx);
-  vm.runInContext(code, context);
-
-  const readRunning = context.readSessionRunningState;
+  const source03 = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/session-and-cache.ts'), 'utf8');
+  assert.match(source03, /getSessionCacheEng\(\)\?\.readSessionRunningState/);
+  const scEngine = createNativeSessionCacheEngine();
+  const readRunning = (payload) => scEngine.readSessionRunningState(payload);
   assert.equal(typeof readRunning, 'function');
 
   // 直接传原生 state

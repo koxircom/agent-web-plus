@@ -20,3 +20,25 @@ export function skillExpansionToCommand(text: string): string | null {
   const [, name, , , args] = match;
   return args ? `/skill:${name} ${args}` : `/skill:${name}`;
 }
+
+export interface SkillExpansion {
+  name: string;
+  content: string;
+  args: string;
+}
+
+export function parseSkillExpansion(text: string): SkillExpansion | null {
+  const match = text.match(SKILL_EXPANSION_RE);
+  if (!match) return null;
+  const args = match[4];
+  const tail = args === undefined ? "\n</skill>".length : "\n</skill>\n\n".length + args.length;
+  return {
+    name: match[1],
+    content: text.slice(text.indexOf("\n") + 1, text.length - tail),
+    args: args ?? "",
+  };
+}
+
+export function skillExpansionContent(text: string): string | null {
+  return parseSkillExpansion(text)?.content ?? null;
+}

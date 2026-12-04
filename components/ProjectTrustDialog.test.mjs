@@ -23,7 +23,11 @@ const { enLocale } = await jiti.import("@/lib/i18n/messages/en.ts");
 const source = await readFile(new URL("./ProjectTrustDialog.tsx", import.meta.url), "utf8");
 const apiTypesSource = await readFile(new URL("../lib/api-types.ts", import.meta.url), "utf8");
 const settingsCss = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
-const appShellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+const appShellSource = [
+  await readFile(new URL("./app-shell/AppShellModals.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./app-shell/useAppShellFileAndTrustOps.ts", import.meta.url), "utf8"),
+  await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"),
+].join("\n");
 
 const h = React.createElement;
 const messages = enLocale.messages;

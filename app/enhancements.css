@@ -3591,9 +3591,11 @@
       user-select: none;
       -webkit-user-select: none;
     }
+    .pi-enh-shortcut-btn:focus,
     .pi-enh-shortcut-btn:focus-visible {
-      outline: 2px solid var(--accent, #38bdf8);
-      outline-offset: -2px;
+      outline: none;
+      background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+      color: var(--text, #f4f4f5);
     }
     .pi-enh-shortcut-btn:disabled {
       opacity: 0.35;

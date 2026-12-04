@@ -2,12 +2,11 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
-const code = fs.readFileSync(path.join(__dirname, "../modules/05-composer-and-input-workflow.js"), "utf8");
-const start = code.indexOf('  const BATCH_DELETE_JOBS_KEY = ');
-const end = code.indexOf('\n  function syncSessionBatchActions()', start);
-assert(start >= 0 && end > start, "actual batch job owner must be present");
-const source = code.slice(start, end) + '\nthis.runDelete = executeBatchDeleteSessions; this.listPending = listPendingBatchDeleteJobs;';
+const createJiti = require("jiti");
+const jiti = createJiti(__filename, { interopDefault: true });
+const { createBatchDeleteController } = jiti(path.join(__dirname, "../../lib/native-batch-delete-engine.ts"));
+const mod05 = fs.readFileSync(path.join(__dirname, "../../lib/enhancements-runtime/composer-and-chat.ts"), "utf8");
+assert(mod05.includes("getBatchDeleteCtrl") && mod05.includes("__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__: executeBatchDeleteSessions,"), "module 05 must delegate to batch delete controller");
 
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 class FakeRequest {
@@ -119,26 +118,41 @@ class FakeIndexedDB {
 function harness({ idb = new FakeIndexedDB(), memory = new Map(), ids = ["a", "b"], fetch, storageError = false } = {}) {
   const notices = [], cleaned = [], calls = [];
   const selected = new Set(ids);
+  let inFlight = false;
   const localStorage = {
     getItem(k) { if (storageError) throw Error("storage unavailable"); return memory.has(k) ? memory.get(k) : null; },
     setItem(k, v) { if (storageError) throw Error("storage unavailable"); memory.set(k, v); },
     removeItem(k) { if (storageError) throw Error("storage unavailable"); memory.delete(k); },
   };
-  const window = { indexedDB: idb, localStorage, history: { replaceState() {} } };
-  const context = {
-    window, localStorage, selectedSessionBatchIds: selected, batchDeleteInFlight: false, isSessionBatchMode: true,
-    crypto: { getRandomValues(bytes) { bytes.fill(Math.floor(Math.random() * 250) + 1); return bytes; } }, Uint8Array,
-    Array, Set, Map, JSON, String, Number, Date, Error, AbortController, Promise, Math, Object,
-    setTimeout, clearTimeout, console: { warn() {} },
-    fetch: async (url, options) => { calls.push({ url, options }); return fetch(url, options); },
-    showToast: text => notices.push(text), sessionDeleteIcon: {},
-    notifyNativeSessionBatchState() {}, markSessionAsDeleted() {}, restoreSessionDeleteState() {},
-    markSessionDeleteConfirmed() {}, cleanupDeletedSessionEverywhere(id) { cleaned.push(id); },
-    cleanupSessionUploadedFiles: async () => {}, requestSessionListRefresh() {}, resetBatchRangeState() {}, setSessionBatchMode() {},
-    getCurrentSessionId() { return null; },
+  const win = { indexedDB: idb, localStorage, history: { replaceState() {} } };
+  const ctrl = createBatchDeleteController({
+    window: win,
+    localStorage,
+    indexedDB: idb,
+    cryptoObj: { getRandomValues(bytes) { bytes.fill(Math.floor(Math.random() * 250) + 1); return bytes; } },
+    consoleWarn() {},
+    fetchFn: async (url, options) => { calls.push({ url, options }); return fetch(url, options); },
+    getBatchDeleteInFlight: () => inFlight,
+    setBatchDeleteInFlight: (v) => { inFlight = Boolean(v); },
+    getSelectedSessionBatchIds: () => selected,
+    getCurrentSessionId: () => null,
+    markSessionAsDeleted() {},
+    markSessionDeleteConfirmed() {},
+    cleanupDeletedSessionEverywhere: (id) => cleaned.push(id),
+    cleanupSessionUploadedFiles: async () => {},
+    restoreSessionDeleteState() {},
+    resetBatchRangeState() {},
+    setSessionBatchMode() {},
+    notifyNativeSessionBatchState() {},
+    requestSessionListRefresh() {},
+    showToast: (text) => notices.push(text),
+    sessionDeleteIcon: {},
+  });
+  return {
+    runDelete: (tIds) => ctrl.executeBatchDeleteSessions(tIds),
+    listPending: () => ctrl.defaultListPendingBatchDeleteJobs(),
+    memory, idb, notices, cleaned, calls, selected,
   };
-  vm.createContext(context); vm.runInContext(source, context);
-  return { ...context, memory, idb, notices, cleaned, calls, selected };
 }
 function response(payload, status = 200) { return { ok: status >= 200 && status < 300, status, json: async () => payload }; }
 function doneFor(id, ids, results) {

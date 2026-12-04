@@ -80,7 +80,7 @@ export function takeMemoryComposerRecovery(sessionId:string,requestId:string):im
 export async function sendAgentCommand<T = unknown>(
   sessionId: string,
   command: Record<string, unknown>,
-  options?: { sessionRecovery?: {cwd:string;executionEngine:"pi"|"codex"}; composerRecovery?: import("./draft-store").ComposerFileRecovery; onPromptIdentified?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; onPromptRegistered?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; beforeDispatch?: () => Promise<void>; onDispatch?: () => void; onPriorAdmission?: (status: string) => void },
+  options?: { signal?: AbortSignal; sessionRecovery?: {cwd:string;executionEngine:"pi"|"codex"}; composerRecovery?: import("./draft-store").ComposerFileRecovery; onPromptIdentified?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; onPromptRegistered?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; beforeDispatch?: () => Promise<void>; onDispatch?: () => void; onPriorAdmission?: (status: string) => void },
 ): Promise<T> {
   const requestId = command.type === "prompt"
     ? attemptHex()
@@ -195,11 +195,12 @@ export async function sendAgentCommand<T = unknown>(
   const isPrompt = command.type === "prompt";
   const isExtensionUi = command.type === "extension_ui_input" || command.type === "extension_ui_response";
   const timeoutSignal = isPrompt ? AbortSignal.timeout(30000) : isExtensionUi ? AbortSignal.timeout(12000) : command.type === "acknowledge_recalled_prompts" ? AbortSignal.timeout(8000) : undefined;
+  const effectiveSignal = options?.signal ?? timeoutSignal;
   const res = await fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...command, ...(requestId ? { requestId } : {}), ...(clientAttemptId ? {clientAttemptId} : {}) }),
-    ...(timeoutSignal ? { signal: timeoutSignal } : {}),
+    ...(effectiveSignal ? { signal: effectiveSignal } : {}),
   });
   let body: {
     success?: boolean;

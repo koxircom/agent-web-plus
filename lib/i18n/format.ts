@@ -75,3 +75,20 @@ export function formatUpdatedTime(timestamp: number, locale: Locale, now = new D
   if (isToday) return target.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
   return formatRelativeTime(target, locale, now);
 }
+
+/** Compact relative timestamp used in session reference tooltips and # pickers. */
+export function formatShortRelativeTime(date: Date | string | number, locale: Locale, now = new Date()): string {
+  const target = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(target.getTime())) return "";
+  const diffMs = target.getTime() - now.getTime();
+  const absMs = Math.abs(diffMs);
+  const [unit, divisor] = absMs < 60_000
+    ? ["second", 1_000]
+    : absMs < 3_600_000
+      ? ["minute", 60_000]
+      : absMs < 86_400_000
+        ? ["hour", 3_600_000]
+        : ["day", 86_400_000];
+  const value = Math.round(diffMs / divisor);
+  return new Intl.RelativeTimeFormat(locale, { style: "narrow", numeric: "always" }).format(value, unit as Intl.RelativeTimeFormatUnit);
+}

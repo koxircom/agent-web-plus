@@ -3,13 +3,12 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const createJiti = require('jiti');
+const jiti = createJiti(__filename, { interopDefault: true });
+const { createBatchDeleteController } = jiti(path.join(__dirname, '../../lib/native-batch-delete-engine.ts'));
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/05-composer-and-input-workflow.js'), 'utf8');
-const start = source.indexOf('  const BATCH_DELETE_JOBS_KEY = ');
-const end = source.indexOf('\n  function latestAssistantAwaitsUserReply()', start);
-assert.ok(start >= 0 && end > start, 'batch delete durable job engine must exist in module 05');
-const engineCode = source.slice(start, end) + '\nthis.exec = executeBatchDeleteSessions; this.readJob = readBatchDeleteJob; this.resolveJob = resolveBatchDeleteJob; this.resumeJobs = resumeBatchDeleteJobs;';
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
+assert.ok(source.includes('getBatchDeleteCtrl') && source.includes('__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__: executeBatchDeleteSessions,'), 'batch delete durable job engine must be wired in module 05');
 
 const jobId = '00000000000040008000000000000001';
 
@@ -42,31 +41,53 @@ function fixture(frames, { ids = ['a', 'b'], postMode = null, eventsStatus = 200
   const sequence = (frames || []).map((frame, idx) => ({ seq: idx + 1, frame }));
   const fastSetTimeout = (fn, ms) => setTimeout(fn, ms > 50 ? 1 : ms);
 
+  let inFlight = false;
   const c = {
-    console: { warn() {}, error() {} },
-    Map, Set, Array, AbortController, JSON, Math, String, Number, Boolean, Promise, Error, Date,
-    encodeURIComponent,
-    setTimeout: fastSetTimeout,
-    clearTimeout,
     batchDeleteInFlight: false,
     isSessionBatchMode: true,
     selectedSessionBatchIds,
-    sessionDeleteIcon: '',
+    exec: null,
+    readJob: null,
+    resolveJob: null,
+    resumeJobs: null,
+  };
+  const ctrl = createBatchDeleteController({
+    consoleWarn() {},
+    setTimeoutFn: fastSetTimeout,
     isPluginEnabled: () => true,
-    createBatchDeleteJobId: () => jobId,
-    resetBatchRangeState() {},
-    toggleSessionBatchSelect() {},
-    toggleSelectAllBatch() {},
-    notifyNativeSessionBatchState() {},
-    setSessionBatchMode(active) { c.isSessionBatchMode = Boolean(active); },
+    getBatchDeleteInFlight: () => inFlight,
+    setBatchDeleteInFlight: (v) => { inFlight = Boolean(v); c.batchDeleteInFlight = inFlight; },
+    getSelectedSessionBatchIds: () => selectedSessionBatchIds,
     getCurrentSessionId: () => 'b',
     markSessionAsDeleted() {},
     markSessionDeleteConfirmed: (id) => confirmed.push(id),
     cleanupDeletedSessionEverywhere: (id) => cleaned.push(id),
     cleanupSessionUploadedFiles: async () => {},
     restoreSessionDeleteState: (id) => restored.push(id),
+    resetBatchRangeState() {},
+    setSessionBatchMode(active) { c.isSessionBatchMode = Boolean(active); },
+    notifyNativeSessionBatchState() {},
     requestSessionListRefresh: () => refreshes.push(1),
     showToast: (msg) => toasts.push(msg),
+    sessionDeleteIcon: '',
+    createBatchDeleteJobId: () => jobId,
+    reserveBatchDeleteJob: async (job) => {
+      for (const existing of savedJobs.values()) {
+        if (existing.unresolved.some((id) => job.ids.includes(id))) {
+          return { kind: 'locked', jobs: [existing] };
+        }
+      }
+      savedJobs.set(job.id, { ...job });
+      return { kind: 'created', job: savedJobs.get(job.id) };
+    },
+    updateBatchDeleteJob: async (id, unresolved) => {
+      const existing = savedJobs.get(id);
+      if (!existing) return true;
+      if (!unresolved.length) savedJobs.delete(id);
+      else savedJobs.set(id, { ...existing, unresolved: [...unresolved] });
+      return true;
+    },
+    listPendingBatchDeleteJobs: async () => Array.from(savedJobs.values()).filter((j) => j.unresolved.length > 0),
     window: {
       indexedDB: null,
       __PI_ENH_RERENDER_SESSIONS__() {},
@@ -74,7 +95,7 @@ function fixture(frames, { ids = ['a', 'b'], postMode = null, eventsStatus = 200
       __PI_ENH_SESSION_DELETED__: (id) => notified.push(id),
     },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    fetch: async (url, options = {}) => {
+    fetchFn: async (url, options = {}) => {
       requests.push({ url, options });
       if (options.method === 'POST') {
         if (postMode === 'lost-ack') throw new Error('response lost');
@@ -91,36 +112,17 @@ function fixture(frames, { ids = ['a', 'b'], postMode = null, eventsStatus = 200
       }
       throw new Error(`unexpected request ${url}`);
     },
-  };
-  vm.createContext(c);
-  // Suppress top-level void resumeBatchDeleteJobs() during harness setup by providing a no-op until invoked explicitly
-  const patchedEngine = engineCode.replace('  void resumeBatchDeleteJobs();', '');
-  vm.runInContext(patchedEngine, c);
-  // Stub IDB helpers cleanly so tests isolate transport/accounting behavior (IDB transactions are covered by batch-delete-jobs-recovery.test.cjs)
-  c.createBatchDeleteJobId = () => jobId;
-  c.reserveBatchDeleteJob = async (job) => {
-    for (const existing of savedJobs.values()) {
-      if (existing.unresolved.some((id) => job.ids.includes(id))) {
-        return { kind: 'locked', jobs: [existing] };
-      }
-    }
-    savedJobs.set(job.id, { ...job });
-    return { kind: 'created', job: savedJobs.get(job.id) };
-  };
-  c.updateBatchDeleteJob = async (id, unresolved) => {
-    const existing = savedJobs.get(id);
-    if (!existing) return true;
-    if (!unresolved.length) savedJobs.delete(id);
-    else savedJobs.set(id, { ...existing, unresolved: [...unresolved] });
-    return true;
-  };
-  c.listPendingBatchDeleteJobs = async () => Array.from(savedJobs.values()).filter((j) => j.unresolved.length > 0);
+  });
+  c.exec = ctrl.executeBatchDeleteSessions;
+  c.readJob = ctrl.readBatchDeleteJob;
+  c.resolveJob = ctrl.resolveBatchDeleteJob;
+  c.resumeJobs = ctrl.resumeBatchDeleteJobs;
   return { c, cleaned, restored, confirmed, notified, requests, refreshes, toasts, savedJobs };
 }
 
 test('legacy modal cancellation control is retired while native menu triggers durable execution', () => {
   assert.doesNotMatch(source, /function\s+requestBatchDeleteCancellation\s*\(/);
-  assert.match(source, /window\.__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__ = executeBatchDeleteSessions;/);
+  assert.match(source, /__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__:\s*executeBatchDeleteSessions,/);
 });
 
 test('job transport POSTs once, confirms deleted/missing IDs, cleans up, and releases lock', async () => {

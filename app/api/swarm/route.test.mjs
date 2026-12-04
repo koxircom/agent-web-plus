@@ -523,3 +523,210 @@ test("GET /api/swarm/[id]?patchWorker returns unified diff and rejects path trav
     params: Promise.resolve({ id: swarm.id }),
   });
 });
+
+test("roleModels validation, ?conflictFile=..., resolve_conflict and rerun_worker endpoints", async () => {
+  const badRoleRes = await listRoute.POST(
+    makeReq("/api/swarm", "POST", {
+      goal: "测试非法 roleModels",
+      cwd: repoDir,
+      autoPlan: false,
+      roleModels: { admin: "x" },
+      workers: [{ id: "w1", name: "w1", task: "noop" }],
+    }),
+  );
+  assert.equal(badRoleRes.status, 400);
+
+  const createRes = await listRoute.POST(
+    makeReq("/api/swarm", "POST", {
+      goal: "测试 API roleModels + rerun + conflict",
+      cwd: repoDir,
+      autoPlan: false,
+      autoStart: true,
+      roleModels: {
+        planner: "openai/gpt-4o",
+        worker: "anthropic/claude-sonnet-4-5",
+      },
+      workers: [
+        { id: "api-w1", name: "api-w1", rolePreset: "worker", isolation: "shared", task: "initial task" },
+      ],
+    }),
+  );
+  assert.equal(createRes.status, 201);
+  const createdJson = await createRes.json();
+  const swarmId = createdJson.swarm.id;
+  assert.equal(createdJson.swarm.roleModels?.worker, "anthropic/claude-sonnet-4-5");
+  assert.equal(createdJson.swarm.workers[0].model, "anthropic/claude-sonnet-4-5");
+
+  await mockOrchestrator.waitForSwarm(swarmId);
+
+  const conflictTraversalRes = await detailRoute.GET(
+    makeReq(`/api/swarm/${swarmId}?conflictFile=../outside.txt`),
+    { params: Promise.resolve({ id: swarmId }) },
+  );
+  assert.equal(conflictTraversalRes.status, 400);
+
+  const conflictDetailRes = await detailRoute.GET(
+    makeReq(`/api/swarm/${swarmId}?conflictFile=index.txt`),
+    { params: Promise.resolve({ id: swarmId }) },
+  );
+  assert.equal(conflictDetailRes.status, 200);
+  const conflictDetailJson = await conflictDetailRes.json();
+  assert.equal(conflictDetailJson.ok, true);
+  assert.equal(conflictDetailJson.conflict.filePath, "index.txt");
+
+  const resolveBadRes = await detailRoute.POST(
+    makeReq(`/api/swarm/${swarmId}`, "POST", {
+      action: "resolve_conflict",
+      filePath: "index.txt",
+      strategy: "invalid_mode",
+    }),
+    { params: Promise.resolve({ id: swarmId }) },
+  );
+  assert.equal(resolveBadRes.status, 400);
+
+  const resolveManualRes = await detailRoute.POST(
+    makeReq(`/api/swarm/${swarmId}`, "POST", {
+      action: "resolve_conflict",
+      filePath: "index.txt",
+      strategy: "manual",
+      content: "resolved-via-api\n",
+    }),
+    { params: Promise.resolve({ id: swarmId }) },
+  );
+  assert.equal(resolveManualRes.status, 200);
+  const resolvedJson = await resolveManualRes.json();
+  assert.equal(resolvedJson.resolution.strategy, "manual");
+  assert.equal(await readFile(path.join(repoDir, "index.txt"), "utf8"), "resolved-via-api\n");
+
+  const rerunMissingWorkerRes = await detailRoute.POST(
+    makeReq(`/api/swarm/${swarmId}`, "POST", {
+      action: "rerun_worker",
+    }),
+    { params: Promise.resolve({ id: swarmId }) },
+  );
+  assert.equal(rerunMissingWorkerRes.status, 400);
+
+  const rerunRes = await detailRoute.POST(
+    makeReq(`/api/swarm/${swarmId}`, "POST", {
+      action: "rerun_worker",
+      worker: "api-w1",
+      model: "openai/gpt-4o-mini",
+      instruction: "re-run with new model",
+      cascadeDownstream: true,
+    }),
+    { params: Promise.resolve({ id: swarmId }) },
+  );
+  assert.equal(rerunRes.status, 200);
+  const rerunJson = await rerunRes.json();
+  assert.equal(rerunJson.ok, true);
+  assert.equal(rerunJson.worker.model, "openai/gpt-4o-mini");
+  await mockOrchestrator.waitForSwarm(swarmId);
+
+  await detailRoute.DELETE(makeReq(`/api/swarm/${swarmId}`, "DELETE"), {
+    params: Promise.resolve({ id: swarmId }) },
+  );
+});
+
+test("v1.19 POST /api/swarm validates budget fields and /api/swarm/[id] handles action=rollback_checkpoint", async () => {
+  const invalidCost = await listRoute.POST(
+    makeReq("/api/swarm", "POST", { goal: "bad cost", cwd: repoDir, maxTotalCostUsd: -1 }),
+  );
+  assert.equal(invalidCost.status, 400);
+
+  const invalidTok = await listRoute.POST(
+    makeReq("/api/swarm", "POST", { goal: "bad tokens", cwd: repoDir, maxTotalTokens: 1.5 }),
+  );
+  assert.equal(invalidTok.status, 400);
+
+  const featurePath = path.join(repoDir, "feature.txt");
+  await writeFile(featurePath, "before-v119-rollback\n", "utf8");
+  runGitSync(repoDir, ["add", "feature.txt"]);
+  runGitSync(repoDir, ["commit", "-m", "reset feature.txt baseline"]);
+
+  const createRes = await listRoute.POST(
+    makeReq("/api/swarm", "POST", {
+      goal: "rollback API test",
+      cwd: repoDir,
+      autoPlan: false,
+      maxTotalCostUsd: 2.5,
+      maxTotalTokens: 50000,
+      workers: [{ id: "writer", name: "writer", role: "Worker", task: "write feature", isolation: "worktree" }],
+    }),
+  );
+  assert.equal(createRes.status, 201);
+  const { swarm } = await createRes.json();
+  assert.equal(swarm.maxTotalCostUsd, 2.5);
+  assert.equal(swarm.maxTotalTokens, 50000);
+  await mockOrchestrator.waitForSwarm(swarm.id);
+
+  const mergeRes = await detailRoute.POST(
+    makeReq(`/api/swarm/${swarm.id}`, "POST", { action: "merge", cleanup: false }),
+    { params: Promise.resolve({ id: swarm.id }) },
+  );
+  assert.equal(mergeRes.status, 200);
+  const mergeJson = await mergeRes.json();
+  assert.ok(mergeJson.checkpointRef);
+  assert.match(await readFile(featurePath, "utf8"), /written by writer/);
+
+  const rbRes = await detailRoute.POST(
+    makeReq(`/api/swarm/${swarm.id}`, "POST", { action: "rollback_checkpoint", checkpointRef: mergeJson.checkpointRef }),
+    { params: Promise.resolve({ id: swarm.id }) },
+  );
+  assert.equal(rbRes.status, 200);
+  const rbJson = await rbRes.json();
+  assert.equal(rbJson.ok, true);
+  assert.equal(rbJson.restoredRef, mergeJson.checkpointRef);
+  assert.equal(await readFile(featurePath, "utf8"), "before-v119-rollback\n");
+
+  await detailRoute.DELETE(makeReq(`/api/swarm/${swarm.id}`, "DELETE"), {
+    params: Promise.resolve({ id: swarm.id }),
+  });
+});
+
+test("POST /api/swarm validates executionEngine, autoResume, and maxAutoResumes", async () => {
+  const badEngine = await listRoute.POST(
+    makeReq("/api/swarm", "POST", {
+      goal: "Invalid engine",
+      cwd: repoDir,
+      workers: [{ name: "w1", task: "t1", executionEngine: "unknown" }],
+    }),
+  );
+  assert.equal(badEngine.status, 400);
+
+  const badCap = await listRoute.POST(
+    makeReq("/api/swarm", "POST", {
+      goal: "Invalid maxAutoResumes",
+      cwd: repoDir,
+      maxAutoResumes: 99,
+      workers: [{ name: "w1", task: "t1" }],
+    }),
+  );
+  assert.equal(badCap.status, 400);
+
+  const okRes = await listRoute.POST(
+    makeReq("/api/swarm", "POST", {
+      goal: "Valid Codex + autoResume board",
+      cwd: repoDir,
+      executionEngine: "codex",
+      autoResume: true,
+      maxAutoResumes: 2,
+      autoPlan: false,
+      autoStart: false,
+      workers: [
+        { name: "cx1", task: "task 1", isolation: "shared", executionEngine: "codex" },
+        { name: "pi1", task: "task 2", isolation: "shared", executionEngine: "pi" },
+      ],
+    }),
+  );
+  assert.equal(okRes.status, 201);
+  const okJson = await okRes.json();
+  assert.equal(okJson.swarm.executionEngine, "codex");
+  assert.equal(okJson.swarm.autoResume, true);
+  assert.equal(okJson.swarm.maxAutoResumes, 2);
+  assert.equal(okJson.swarm.workers[0].executionEngine, "codex");
+  assert.equal(okJson.swarm.workers[1].executionEngine, "pi");
+
+  await detailRoute.DELETE(makeReq(`/api/swarm/${okJson.swarm.id}`, "DELETE"), {
+    params: Promise.resolve({ id: okJson.swarm.id }),
+  });
+});

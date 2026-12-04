@@ -3,6 +3,9 @@ import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextRequest, NextResponse } from "next/server";
 import { stat } from "fs/promises";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { getMemberWhitelistRoots, isCwdAllowedForUser, resolveRequestWebUser } from "@/lib/web-users";
+import { isPathWithinRoots } from "@/lib/path-security";
+import path from "path";
 import {
   createDirectory,
   getBrowseStartDirectory,
@@ -40,6 +43,34 @@ export async function GET(request: NextRequest) {
   }
   try {
     const requested = request.nextUrl.searchParams.get("path")?.trim();
+    const webUser = resolveRequestWebUser(request);
+
+    if (webUser?.role === "member") {
+      const whitelist = [...getMemberWhitelistRoots(webUser)];
+      if (!requested || requested === "/") {
+        return NextResponse.json({
+          path: "/",
+          parentPath: null,
+          directories: whitelist.map((dir) => ({ name: path.basename(dir) || dir, path: dir })),
+        });
+      }
+      if (!isCwdAllowedForUser(requested, webUser)) {
+        return NextResponse.json({ error: "当前账号无权浏览该目录" }, { status: 403 });
+      }
+      const resolved = await resolveDirectory(requested);
+      if (!isCwdAllowedForUser(resolved, webUser)) {
+        return NextResponse.json({ error: "当前账号无权浏览该目录" }, { status: 403 });
+      }
+      const directoryStat = await stat(resolved);
+      if (!directoryStat.isDirectory()) {
+        return NextResponse.json({ error: "Path is not a directory" }, { status: 400 });
+      }
+      const directories = await listDirectories(resolved);
+      const rawParent = getParentDirectory(resolved);
+      const whitelistSet = new Set(whitelist);
+      const parentPath = rawParent && isPathWithinRoots(rawParent, whitelistSet) ? rawParent : "/";
+      return NextResponse.json({ path: resolved, parentPath, directories });
+    }
 
     if (shouldShowWindowsDrivePicker(requested)) {
       return NextResponse.json({
@@ -107,6 +138,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Directory name is required" }, { status: 400 });
     }
 
+    const webUser = resolveRequestWebUser(request);
+    if (webUser?.role === "member" && !isCwdAllowedForUser(parentPath, webUser)) {
+      return NextResponse.json({ error: "当前账号无权在该目录创建子目录" }, { status: 403 });
+    }
     const createdPath = await createDirectory(parentPath, name);
     return NextResponse.json({ success: true, path: createdPath });
   } catch (error) {

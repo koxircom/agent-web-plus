@@ -17,6 +17,25 @@ export const DEFAULT_IDLE_COMPACTION_MIN_PERCENT = 75;
 export const DEFAULT_IDLE_COMPACTION_MIN_TOKENS = 350_000;
 export const DEFAULT_IDLE_COMPACTION_COOLDOWN_MS = 30 * 60 * 1_000;
 export const DEFAULT_IDLE_COMPACTION_INTERVAL_MS = 60 * 1_000;
+export const DEFAULT_IDLE_COMPACTION_AUTH_BACKOFF_MS = 6 * 60 * 60 * 1_000;
+
+export function isNonTransientBillingOrAuthError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
+  if (!msg) return false;
+  return (
+    msg.includes("no credits remaining")
+    || msg.includes("insufficient_quota")
+    || msg.includes("insufficient credits")
+    || msg.includes("credit balance")
+    || msg.includes("add credits")
+    || msg.includes("payment required")
+    || msg.includes("invalid_api_key")
+    || msg.includes("invalid api key")
+    || msg.includes("incorrect api key")
+    || msg.includes("authentication failed")
+    || /\b402\b/.test(msg)
+  );
+}
 
 export interface IdleCompactionSessionHandle {
   sessionId: string;
@@ -63,6 +82,7 @@ export interface IdleCompactionServiceOptions {
   minContextTokens?: number;
   cooldownMs?: number;
   intervalMs?: number;
+  authBackoffMs?: number;
   skipWhenAnySessionRunning?: boolean;
   nowFn?: () => number;
   listSessions?: () => IdleCompactionSessionHandle[];
@@ -226,6 +246,11 @@ export function createIdleCompactionService(
   const listSessions = options.listSessions ?? defaultListIdleCompactionSessions;
   const checkLimitRecovery = options.hasPendingLimitRecovery ?? hasPendingUsageLimitRecovery;
   const logger = options.logger ?? console;
+  const authBackoffMs = Math.max(
+    1_000,
+    options.authBackoffMs ?? DEFAULT_IDLE_COMPACTION_AUTH_BACKOFF_MS,
+  );
+  let billingOrAuthPausedUntilMs = 0;
   const isEnabled = (): boolean => {
     if (typeof options.enabled === "function") return options.enabled();
     if (typeof options.enabled === "boolean") return options.enabled;
@@ -305,6 +330,10 @@ export function createIdleCompactionService(
     }
 
     const nowMs = nowFn();
+    if (nowMs < billingOrAuthPausedUntilMs) {
+      result.skippedReasons.billing_or_auth_backoff = sessions.length;
+      return result;
+    }
     const eligible: Array<{ handle: IdleCompactionSessionHandle; percent: number }> = [];
 
     for (const handle of sessions) {
@@ -360,9 +389,17 @@ export function createIdleCompactionService(
         result.abortedByActivity += 1;
       } else {
         result.failed += 1;
-        logger.warn?.(
-          `[pi-web] idle compaction failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        const msg = error instanceof Error ? error.message : String(error);
+        if (isNonTransientBillingOrAuthError(error)) {
+          billingOrAuthPausedUntilMs = nowMs + authBackoffMs;
+          logger.warn?.(
+            `[pi-web] idle compaction paused (${Math.round(authBackoffMs / 60_000)}m) due to billing/auth error: ${msg}`,
+          );
+        } else {
+          logger.warn?.(
+            `[pi-web] idle compaction failed: ${msg}`,
+          );
+        }
       }
     } finally {
       if (activeCompaction === activeToken) activeCompaction = null;

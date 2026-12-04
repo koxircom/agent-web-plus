@@ -3,15 +3,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../modules/06-chat-view-and-tool-cards.js'), 'utf8');
+const { createJiti } = require('jiti');
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { installSessionViewLifecycleHandlers } = jiti(path.join(__dirname, '../../lib/native-chat-view-engine.ts'));
+
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
+assert.match(source, /getChatViewEng\(\)\?\.installSessionViewLifecycleHandlers/);
 
 function fixture(native, initial = 'http://localhost/?session=a') {
-  const popStart = source.indexOf('  let lastNativeHistoryUrl = window.location.href;');
-  const popEnd = source.indexOf('  addManagedListener(window, "beforeunload"', popStart);
-  const wrapperStart = source.indexOf('  for (const method of ["pushState", "replaceState"])', popEnd);
-  const wrapperEnd = source.indexOf('\n  // ==========================================', wrapperStart);
-  assert(popStart >= 0 && popEnd > popStart && wrapperStart > popEnd && wrapperEnd > wrapperStart);
   let href = initial;
   const callbacks = {}, calls = [], history = { state: null };
   const location = { get href() { return href; }, get pathname() { return new URL(href).pathname; } };
@@ -20,18 +19,43 @@ function fixture(native, initial = 'http://localhost/?session=a') {
     if (url !== undefined && url !== null) href = new URL(url, href).href;
     return method;
   };
-  const window = { location, history, __PI_ENH_NATIVE_STATE_API__: native };
+  const win = { location, history, __PI_ENH_NATIVE_STATE_API__: native };
   const current = () => new URL(href).searchParams.get('session');
-  const names = ['clearHistorySyncWarning', 'handleSessionSwitchLiveCleanup', 'saveCurrentComposerDraft',
-    'syncComposerDraftSessionContext', 'syncComposerMarkdownFormat', 'syncComposerModes', 'syncComposerQueuePanel',
-    'scheduleCurrentSessionMetrics', 'markProjectCompletionRead', 'syncProjectStatusIndicators', 'scheduleTerminalSyncCheck'];
-  const context = { window, URL, activeCleanups: [], observedSessionId: 'a', getCurrentSessionId: current,
-    getSessionIdFromCurrentUrl: current, isPluginEnabled: () => false,
-    addManagedListener: (_target, name, callback) => { callbacks[name] = callback; } };
-  for (const name of names) context[name] = () => calls.push(name);
-  vm.createContext(context);
-  vm.runInContext(source.slice(popStart, popEnd) + '\n' + source.slice(wrapperStart, wrapperEnd), context);
-  return { window, calls, pop(url) { href = new URL(url, href).href; callbacks.popstate(); } };
+  let observedSessionId = 'a';
+  let autoLoadEarlier = false;
+  let lastRecordedRunning = null;
+  const noop = (name) => () => calls.push(name);
+  installSessionViewLifecycleHandlers({
+    onlyRouterPatch: true,
+    window: win,
+    isDisposed: () => false,
+    isLoginPage: () => false,
+    isPluginEnabled: () => false,
+    getCurrentSessionId: current,
+    getSessionIdFromCurrentUrl: current,
+    getObservedSessionId: () => observedSessionId,
+    setObservedSessionId: (v) => { observedSessionId = v; },
+    setAutoLoadEarlierTriggered: (v) => { autoLoadEarlier = v; void autoLoadEarlier; },
+    getLastRecordedRunningState: () => lastRecordedRunning,
+    setLastRecordedRunningState: (v) => { lastRecordedRunning = v; },
+    clearHistorySyncWarning: noop('clearHistorySyncWarning'),
+    handleSessionSwitchLiveCleanup: noop('handleSessionSwitchLiveCleanup'),
+    saveCurrentComposerDraft: noop('saveCurrentComposerDraft'),
+    syncComposerDraftSessionContext: noop('syncComposerDraftSessionContext'),
+    syncComposerMarkdownFormat: noop('syncComposerMarkdownFormat'),
+    syncComposerModes: noop('syncComposerModes'),
+    syncComposerQueuePanel: noop('syncComposerQueuePanel'),
+    syncAllTaskToolAutoCollapse: noop('syncAllTaskToolAutoCollapse'),
+    scheduleCurrentSessionMetrics: noop('scheduleCurrentSessionMetrics'),
+    markProjectCompletionRead: noop('markProjectCompletionRead'),
+    syncProjectStatusIndicators: noop('syncProjectStatusIndicators'),
+    scheduleTerminalSyncCheck: noop('scheduleTerminalSyncCheck'),
+    setProjectStatusMonitoring: () => {},
+    setProjectStatusDisposed: () => {},
+    addManagedListener: (_target, name, callback) => { callbacks[name] = callback; },
+    activeCleanups: [],
+  });
+  return { window: win, calls, pop(url) { href = new URL(url, href).href; callbacks.popstate(); } };
 }
 
 test('native gallery history state changes do not trigger session navigation side effects', () => {

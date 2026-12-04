@@ -1,3 +1,4 @@
+import { isRestrictedMemberClient } from "./web-user-client.ts";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-sidebar-bridge";
 
 export const UNREAD_SESSION_STORAGE_KEY = "pi-web:unread-session-ids";
@@ -341,13 +342,16 @@ export function createSidebarWatermarksSync(options: {
           }
           const storage = currentAdapter.storage !== undefined ? currentAdapter.storage : defaultStorage();
           try {
+            const useMemberState = await isRestrictedMemberClient();
+            const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
             let currentConfig: Record<string, unknown> | null = null;
             try {
-              const getResp = await activeFetch("/api/models-config", { cache: "no-store" });
+              const getResp = await activeFetch(endpoint, { cache: "no-store" });
               if (getResp?.ok) {
                 const data = await getResp.json() as unknown;
-                if (data && typeof data === "object" && !Array.isArray(data) && "providers" in data && (data as Record<string, unknown>).providers && typeof (data as Record<string, unknown>).providers === "object") {
-                  currentConfig = data as Record<string, unknown>;
+                const rec = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+                if (rec && (useMemberState || ("providers" in rec && rec.providers && typeof rec.providers === "object"))) {
+                  currentConfig = rec;
                 }
               }
             } catch {
@@ -365,11 +369,16 @@ export function createSidebarWatermarksSync(options: {
             const revision = Math.max(now, serverRev + 1, getLocalReadWatermarksRevision(storage) + 1);
             setLocalReadWatermarksRevision(revision, storage);
 
-            const putPayload: Record<string, unknown> = {
-              ...currentConfig,
-              sessionReadWatermarks: localWatermarks,
-              sessionReadWatermarksRevision: revision,
-            };
+            const putPayload: Record<string, unknown> = useMemberState
+              ? {
+                  sessionReadWatermarks: localWatermarks,
+                  sessionReadWatermarksRevision: revision,
+                }
+              : {
+                  ...currentConfig,
+                  sessionReadWatermarks: localWatermarks,
+                  sessionReadWatermarksRevision: revision,
+                };
             // Watermark writes never carry archived snapshots; server retains authoritative archive state under lock.
             delete putPayload.archivedSessions;
             delete putPayload.archivedRevision;
@@ -382,7 +391,7 @@ export function createSidebarWatermarksSync(options: {
               putPayload.pinnedRevision = pinnedPatch.pinnedRevision;
             }
 
-            const putResp = await activeFetch("/api/models-config", {
+            const putResp = await activeFetch(endpoint, {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(putPayload),
@@ -410,7 +419,8 @@ export function createSidebarWatermarksSync(options: {
 
         let remoteData: Record<string, unknown> | null = null;
         try {
-          const resp = await activeFetch("/api/models-config", { cache: "no-store" });
+          const useMemberState = await isRestrictedMemberClient();
+          const resp = await activeFetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
           if (resp?.ok) {
             const parsed = await resp.json() as unknown;
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {

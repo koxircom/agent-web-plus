@@ -242,6 +242,8 @@ export type ExtensionUiRequest =
       /** Complete matching tool metadata, attached before the first render. */
       askUser?: AskUserQuestion;
       closed?: boolean;
+      /** pi-web's own: a web card answers this request (ADR 0008); `lines` are its fallback. */
+      webCard?: { toolCallId: string };
     };
 
 export type BlockingExtensionUiRequest = Extract<

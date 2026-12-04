@@ -8,7 +8,16 @@ const sectionMetaSource = await readFile(new URL("./SettingsSectionMeta.tsx", im
 const isolatedHostSource = await readFile(new URL("./IsolatedSettingsHost.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 const globalCssSource = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-const shellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+const shellSource = (
+  await Promise.all([
+    readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/AppShellSidebar.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/AppShellModals.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/AppShellToolbar.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/useAppShellLayoutAndPanels.ts", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/useAppShellFileAndTrustOps.ts", import.meta.url), "utf8"),
+  ])
+).join("\n");
 const shortcutSource = await readFile(new URL("./SettingsShortcuts.tsx", import.meta.url), "utf8");
 const sidebarSource = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const themeSource = await readFile(new URL("../hooks/useTheme.ts", import.meta.url), "utf8");
@@ -72,7 +81,13 @@ test("restores the settings section and each list detail selection", async () =>
 });
 
 test("keeps visited settings sections mounted and contains nested Escape handling", async () => {
-  const modelsSource = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
+  const modelsSource = (
+    await Promise.all([
+      readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./models-config/AddProviderPicker.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./models-config/ProviderAuthDetails.tsx", import.meta.url), "utf8"),
+    ])
+  ).join("\n");
   assert.match(panelSource, /mountedSections\.has\(id\)/);
   assert.match(panelSource, /hidden=\{section !== id\}/);
   // Settings closes on an Escape nothing nearer handled (lib/stacked-dialog.test.mjs pins the phases).
@@ -226,13 +241,15 @@ test("uses the compact controls glyph for General", () => {
 });
 
 test("keeps password authentication to one login field and one settings action", () => {
-  assert.equal((loginSource.match(/type="password"/g) ?? []).length, 1);
-  assert.doesNotMatch(loginSource, /type="(?:text|email)"/);
+  assert.match(loginSource, /multiUserEnabled && \(/);
+  assert.equal((loginSource.match(/<input\b/g) ?? []).length, 2);
+  assert.match(loginSource, /type=\{showPassword \? "text" : "password"\}/);
+  assert.doesNotMatch(loginSource, /type="email"/);
   assert.match(loginSource, /autoComplete="current-password"/);
   assert.match(loginSource, /safeLoginDestination\(destination, window\.location\.origin\)/);
   assert.match(panelSource, /fetch\("\/api\/web-auth", \{ method: "DELETE" \}\)/);
   assert.match(panelSource, /t\("auth\.logOut"\)/);
-  assert.match(loginSource, /className="web-login-composer"[\s\S]*?type="password"[\s\S]*?<button type="submit"/);
+  assert.match(loginSource, /className="web-login-composer"[\s\S]*?type=\{showPassword \? "text" : "password"\}[\s\S]*?<button type="submit"/);
   assert.match(globalCssSource, /\.web-login-composer \{[\s\S]*?display: flex;[\s\S]*?border-radius: 14px/);
 });
 

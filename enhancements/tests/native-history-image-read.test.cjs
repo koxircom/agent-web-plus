@@ -1,20 +1,25 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const esbuild = require('esbuild');
-const source = fs.readFileSync(path.join(__dirname, '../modules/03-session-cache-and-sync-engine.js'), 'utf8');
-const from = source.indexOf('  async function cachedSessionFetch(');
-const to = source.indexOf('  function navigateSessionWithoutRsc(', from);
-assert(from >= 0 && to > from);
-const output = esbuild.buildSync({ entryPoints: [path.join(__dirname, '../../lib/history-image-file.ts')],
-  bundle: true, platform: 'node', format: 'cjs', write: false }).outputFiles[0].text;
+const { createJiti } = require('jiti');
+
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { cachedSessionFetch } = jiti(path.join(__dirname, '../../lib/native-session-navigation-engine.ts'));
+
+const output = esbuild.buildSync({
+  entryPoints: [path.join(__dirname, '../../lib/history-image-file.ts')],
+  bundle: true, platform: 'node', format: 'cjs', write: false,
+}).outputFiles[0].text;
 
 function reader(fetch) {
-  const context = { module: { exports: {} }, exports: {}, window: { location: { href: 'http://localhost/', origin: 'http://localhost' } },
-    fetch, URL, Blob, File, Uint8Array, DOMException };
+  const context = {
+    module: { exports: {} }, exports: {},
+    window: { location: { href: 'http://localhost/', origin: 'http://localhost' } },
+    fetch, URL, Blob, File, Uint8Array, DOMException,
+  };
   vm.createContext(context); vm.runInContext(output, context);
   return context.module.exports.readHistoryImageFile;
 }
@@ -22,13 +27,14 @@ function reader(fetch) {
 function fixture(url) {
   const calls = [], entry = { immutableAssets: new Map([[url, { data: { stale: true } }]]) };
   const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const ctx = { Headers, URL, Request, window: { location: { href: 'http://localhost/' } },
+  const deps = {
+    window: { location: { href: 'http://localhost/' } },
     baseFetch: async (input, init) => { calls.push({ input, init }); return new Response(bytes, { headers: { 'content-type': 'image/png' } }); },
     isPluginEnabled: () => true, isPrimarySessionDetailUrl: () => false, extractSessionIdFromUrl: () => 'session',
     getOrCreateSessionEntry: () => entry, createCachedResponse: data => ({ cached: true, data }),
-    knownSessionsMap: new Map(), isChatSessionRunning: () => false, hasAuthoritativeContextState: () => false };
-  vm.createContext(ctx); vm.runInContext(source.slice(from, to) + '\nthis.read=cachedSessionFetch;', ctx);
-  return { read: ctx.read, calls, entry, bytes };
+    knownSessionsMap: new Map(), isChatSessionRunning: () => false, hasAuthoritativeContextState: () => false,
+  };
+  return { read: (input, init) => cachedSessionFetch(input, init, deps), calls, entry, bytes };
 }
 
 test('history image reader bypasses legacy JSON cache and returns original binary file', async () => {

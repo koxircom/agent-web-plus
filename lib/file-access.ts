@@ -3,6 +3,7 @@ import { homedir } from "os";
 import path from "path";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
+import { filterAllowedRootsForUser, resolveRequestWebUser, type ResolvedWebUser } from "./web-users";
 import { listAllSessions } from "./session-reader";
 export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
 export { isWindowsAbsolutePath } from "./paths";
@@ -56,4 +57,16 @@ export function isFilePathAllowed(target: string, allowedRoots: Set<string>): bo
 /** Authorize an existing path after resolving symbolic links. */
 export function isExistingFilePathAllowed(target: string, allowedRoots: Set<string>): boolean {
   return isExistingPathWithinRoots(target, allowedRoots);
+}
+
+/** Filter global allowed roots by the authenticated web user's whitelist (admin = unrestricted). */
+export async function getAllowedFileRootsForUser(user: ResolvedWebUser | null | undefined): Promise<Set<string>> {
+  const roots = await getAllowedFileRoots();
+  return filterAllowedRootsForUser(roots, user);
+}
+
+/** Resolve the authenticated user from a Request and return their permitted file roots. */
+export async function getAllowedFileRootsForRequest(request: Request | null | undefined): Promise<Set<string>> {
+  const user = resolveRequestWebUser(request);
+  return getAllowedFileRootsForUser(user);
 }

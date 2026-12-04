@@ -4,14 +4,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const source = fs.readFileSync(process.env.BATCH_DECORATION_SOURCE || path.join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js'), 'utf8');
+const source = fs.readFileSync(process.env.BATCH_DECORATION_SOURCE || path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
 const native = fs.readFileSync(path.join(__dirname, '../../components/SessionSidebar.tsx'), 'utf8');
 const modelLabel = fs.readFileSync(path.join(__dirname, '../../components/SessionModelLabel.tsx'), 'utf8');
 const styles = fs.readFileSync(path.join(__dirname, '../../app/enhancements.css'), 'utf8');
 
 test('legacy DOM model-label renderer is retired and native SessionModelLabel owns model/thinking metadata', () => {
   assert.equal(/function\s+(?:renderSessionModelLabel|syncSessionModelLabels|removeSessionModelLabels)\b/.test(source), false);
-  assert.match(source, /const sessionModelStore = \{/);
+  assert.match(source, /const sessionModelStore = createSessionModelStore\(/);
   assert.match(modelLabel, /data-pi-native-session-model="true"/);
   assert.match(modelLabel, /\{metadata\.modelId\} · \{thinkingLevel\}/);
 });

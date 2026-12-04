@@ -51,7 +51,12 @@ test("logs in with one password and reports the signed session", async () => {
 
   const cookiePair = cookie.split(";", 1)[0];
   response = await GET(request("GET", undefined, { Cookie: cookiePair }));
-  assert.deepEqual(await response.json(), { enabled: true, authenticated: true });
+  const statusPayload = await response.json();
+  assert.equal(statusPayload.enabled, true);
+  assert.equal(statusPayload.authenticated, true);
+  assert.equal(statusPayload.multiUserEnabled, false);
+  assert.equal(statusPayload.user?.username, "pi");
+  assert.equal(statusPayload.user?.role, "admin");
 });
 
 test("blocks further attempts after a failure, even with the right password", async () => {

@@ -1,0 +1,871 @@
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  scryptSync,
+  timingSafeEqual,
+} from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { normalizeSlashes } from "./allowed-roots";
+import { hasParentDirectorySegment, isPathWithinRoots } from "./path-security";
+import {
+  BUILTIN_PERMISSION_GROUP_PRESETS,
+  type EffectiveUserPermissions,
+  KNOWLEDGE_SCOPE_CATALOG,
+  normalizeGroupPermissions,
+  normalizeKnowledgeScopes,
+  normalizePermissionOverrides,
+  normalizeStringIdList,
+  type PermissionGroupRecord,
+  resolveEffectiveUserPermissions,
+  type WebUserPermissionOverrides,
+} from "./web-permissions";
+import {
+  createWebSessionToken,
+  isValidBasicAuthorization,
+  isValidWebPassword,
+  isValidWebSessionToken,
+  isWebPasswordEnabled,
+  PI_WEB_SESSION_COOKIE,
+  PI_WEB_SESSION_MAX_AGE,
+} from "./web-auth";
+
+export type WebUserRole = "admin" | "member";
+
+export interface WebUserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  role: WebUserRole;
+  passwordHash: string;
+  allowedRoots: string[];
+  defaultCwd: string;
+  department: string;
+  externalAccount: string;
+  groupIds: string[];
+  allowedModels: string[];
+  allowedSkills: string[];
+  knowledgeScopes: string[];
+  permissions: WebUserPermissionOverrides;
+  personalPromptRules: string;
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SanitizedWebUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: WebUserRole;
+  allowedRoots: string[];
+  defaultCwd: string;
+  department: string;
+  externalAccount: string;
+  groupIds: string[];
+  allowedModels: string[];
+  allowedSkills: string[];
+  knowledgeScopes: string[];
+  permissions: WebUserPermissionOverrides;
+  personalPromptRules: string;
+  effectivePermissions: EffectiveUserPermissions;
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  isLegacyAdmin?: boolean;
+}
+
+export interface ResolvedWebUser extends SanitizedWebUser {}
+
+interface WebUsersStoreData {
+  version: 1 | 2;
+  signingSecret: string;
+  users: WebUserRecord[];
+  groups: PermissionGroupRecord[];
+  legacyAdminPersonalRules?: string;
+}
+
+const USERNAME_RE = /^[a-zA-Z0-9._-]{2,32}$/;
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PERSONAL_RULES_LENGTH = 4000;
+const V2_TOKEN_RE = /^(v2\.([A-Za-z0-9_-]+)\.(\d+)\.([a-f0-9]{32}))\.([a-f0-9]{64})$/;
+
+function resolveAgentDir(): string {
+  const configured = process.env.PI_CODING_AGENT_DIR?.trim();
+  return configured || path.join(homedir(), ".pi", "agent");
+}
+
+export function getWebUsersFilePath(): string {
+  const configured = process.env.PI_WEB_USERS_FILE?.trim();
+  return configured || path.join(resolveAgentDir(), "web-users.json");
+}
+
+function normalizeRootList(roots: unknown): string[] {
+  if (!Array.isArray(roots)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of roots) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const normalized = normalizeSlashes(path.resolve(trimmed));
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function normalizeOptionalCwd(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  return normalizeSlashes(path.resolve(trimmed));
+}
+
+function normalizeShortText(value: unknown, maxLen = 80): string {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, maxLen);
+}
+
+function normalizePersonalRules(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, MAX_PERSONAL_RULES_LENGTH);
+}
+
+function sanitizeUser(record: WebUserRecord, groups: readonly PermissionGroupRecord[] = []): SanitizedWebUser {
+  const effectivePermissions = resolveEffectiveUserPermissions(record, groups);
+  return {
+    id: record.id,
+    username: record.username,
+    displayName: record.displayName,
+    role: record.role,
+    allowedRoots: [...record.allowedRoots],
+    defaultCwd: record.defaultCwd,
+    department: record.department,
+    externalAccount: record.externalAccount,
+    groupIds: [...record.groupIds],
+    allowedModels: [...record.allowedModels],
+    allowedSkills: [...record.allowedSkills],
+    knowledgeScopes: [...record.knowledgeScopes],
+    permissions: { ...record.permissions },
+    personalPromptRules: record.personalPromptRules,
+    effectivePermissions,
+    disabled: record.disabled,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function legacyAdminUser(personalRules = ""): ResolvedWebUser {
+  const now = new Date(0).toISOString();
+  const base = {
+    id: "pi",
+    username: "pi",
+    displayName: "Pi Admin",
+    role: "admin" as const,
+    allowedRoots: [] as string[],
+    defaultCwd: "",
+    department: "",
+    externalAccount: "",
+    groupIds: [] as string[],
+    allowedModels: [] as string[],
+    allowedSkills: [] as string[],
+    knowledgeScopes: KNOWLEDGE_SCOPE_CATALOG.map((s) => s.id),
+    permissions: {},
+    personalPromptRules: personalRules,
+    disabled: false,
+    createdAt: now,
+    updatedAt: now,
+    isLegacyAdmin: true,
+  };
+  return {
+    ...base,
+    effectivePermissions: resolveEffectiveUserPermissions(base, []),
+  };
+}
+
+function normalizeGroupRecord(raw: unknown): PermissionGroupRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const g = raw as Record<string, unknown>;
+  if (typeof g.id !== "string" || typeof g.name !== "string" || !g.name.trim()) return null;
+  const now = new Date().toISOString();
+  return {
+    id: g.id.trim(),
+    name: g.name.trim().slice(0, 64),
+    description: normalizeShortText(g.description, 240),
+    allowedRoots: normalizeRootList(g.allowedRoots),
+    allowedModels: normalizeStringIdList(g.allowedModels),
+    allowedSkills: normalizeStringIdList(g.allowedSkills),
+    knowledgeScopes: normalizeKnowledgeScopes(g.knowledgeScopes, false),
+    permissions: normalizeGroupPermissions(g.permissions),
+    createdAt: typeof g.createdAt === "string" ? g.createdAt : now,
+    updatedAt: typeof g.updatedAt === "string" ? g.updatedAt : now,
+  };
+}
+
+function readStoreRaw(): WebUsersStoreData | null {
+  const filePath = getWebUsersFilePath();
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<WebUsersStoreData>;
+    const signingSecret = typeof parsed.signingSecret === "string" && parsed.signingSecret.length >= 32
+      ? parsed.signingSecret
+      : "";
+    const groups = Array.isArray(parsed.groups)
+      ? parsed.groups.map(normalizeGroupRecord).filter((g): g is PermissionGroupRecord => Boolean(g))
+      : [];
+    const users = Array.isArray(parsed.users)
+      ? parsed.users.filter((u): u is WebUserRecord =>
+          Boolean(u)
+          && typeof u.id === "string"
+          && typeof u.username === "string"
+          && (u.role === "admin" || u.role === "member")
+          && typeof u.passwordHash === "string",
+        ).map((u) => ({
+          id: u.id,
+          username: u.username.trim().toLowerCase(),
+          displayName: typeof u.displayName === "string" && u.displayName.trim() ? u.displayName.trim() : u.username,
+          role: u.role,
+          passwordHash: u.passwordHash,
+          allowedRoots: normalizeRootList(u.allowedRoots),
+          defaultCwd: normalizeOptionalCwd(u.defaultCwd),
+          department: normalizeShortText((u as Partial<WebUserRecord>).department, 80),
+          externalAccount: normalizeShortText((u as Partial<WebUserRecord>).externalAccount, 120),
+          groupIds: normalizeStringIdList((u as Partial<WebUserRecord>).groupIds),
+          allowedModels: normalizeStringIdList((u as Partial<WebUserRecord>).allowedModels),
+          allowedSkills: normalizeStringIdList((u as Partial<WebUserRecord>).allowedSkills),
+          knowledgeScopes: normalizeKnowledgeScopes((u as Partial<WebUserRecord>).knowledgeScopes, u.role === "admin"),
+          permissions: normalizePermissionOverrides((u as Partial<WebUserRecord>).permissions),
+          personalPromptRules: normalizePersonalRules((u as Partial<WebUserRecord>).personalPromptRules),
+          disabled: Boolean(u.disabled),
+          createdAt: typeof u.createdAt === "string" ? u.createdAt : new Date().toISOString(),
+          updatedAt: typeof u.updatedAt === "string" ? u.updatedAt : new Date().toISOString(),
+        }))
+      : [];
+    return {
+      version: 2,
+      signingSecret,
+      users,
+      groups,
+      legacyAdminPersonalRules: normalizePersonalRules(parsed.legacyAdminPersonalRules),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStore(data: WebUsersStoreData): void {
+  const filePath = getWebUsersFilePath();
+  const dir = path.dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const payload: WebUsersStoreData = {
+    version: 2,
+    signingSecret: data.signingSecret,
+    users: data.users,
+    groups: data.groups,
+    ...(data.legacyAdminPersonalRules ? { legacyAdminPersonalRules: data.legacyAdminPersonalRules } : {}),
+  };
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  renameSync(tmpPath, filePath);
+  try {
+    chmodSync(filePath, 0o600);
+  } catch {
+    // ignore chmod failures on filesystems without POSIX permissions
+  }
+}
+
+function ensureStore(): WebUsersStoreData {
+  const existing = readStoreRaw();
+  if (existing && existing.signingSecret) return existing;
+  const fresh: WebUsersStoreData = {
+    version: 2,
+    signingSecret: existing?.signingSecret || randomBytes(32).toString("hex"),
+    users: existing?.users || [],
+    groups: existing?.groups || [],
+    legacyAdminPersonalRules: existing?.legacyAdminPersonalRules || "",
+  };
+  writeStore(fresh);
+  return fresh;
+}
+
+export function hashUserPassword(password: string, salt = randomBytes(16).toString("hex")): string {
+  const derived = scryptSync(password, salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyUserPasswordHash(password: string, storedHash: string): boolean {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, hexDigest] = parts;
+  if (!salt || !hexDigest) return false;
+  try {
+    const expected = Buffer.from(hexDigest, "hex");
+    const actual = scryptSync(password, salt, 64);
+    if (expected.length !== actual.length) return false;
+    return timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function isMultiUserConfigured(): boolean {
+  const store = readStoreRaw();
+  return Boolean(store && store.users.some((u) => !u.disabled));
+}
+
+export function isAnyAuthEnabled(envPassword = process.env.PI_WEB_PASSWORD): boolean {
+  return isWebPasswordEnabled(envPassword) || isMultiUserConfigured();
+}
+
+function deriveMultiUserSigningKey(envPassword: string | undefined, storeSecret: string): string {
+  return createHmac("sha256", storeSecret || "pi-web-fallback-secret")
+    .update(`pi-web-multiuser-v2:${envPassword || ""}`, "utf8")
+    .digest("hex");
+}
+
+export function computePasswordVersion(passwordHash: string): string {
+  return createHash("sha256").update(passwordHash, "utf8").digest("hex").slice(0, 16);
+}
+
+function signV2Payload(payload: string, key: string): string {
+  return createHmac("sha256", key).update(`pi-web-session:${payload}`, "utf8").digest("hex");
+}
+
+export function verifyUserCredentials(
+  usernameInput: string | undefined,
+  password: string,
+  envPassword = process.env.PI_WEB_PASSWORD,
+): ResolvedWebUser | null {
+  const username = (usernameInput ?? "").trim().toLowerCase();
+  const store = readStoreRaw();
+  if ((!username || username === "pi") && isValidWebPassword(password, envPassword)) {
+    return legacyAdminUser(store?.legacyAdminPersonalRules ?? "");
+  }
+  if (!username || username === "pi") return null;
+  if (!store) return null;
+  const user = store.users.find((u) => u.username === username && !u.disabled);
+  if (!user) return null;
+  if (!verifyUserPasswordHash(password, user.passwordHash)) return null;
+  return sanitizeUser(user, store.groups);
+}
+
+export function createWebSessionTokenForUser(
+  user: ResolvedWebUser,
+  envPassword = process.env.PI_WEB_PASSWORD,
+  now = Date.now(),
+  nonce = randomBytes(16).toString("hex"),
+): string {
+  if (user.isLegacyAdmin && isWebPasswordEnabled(envPassword)) {
+    return createWebSessionToken(envPassword, now, nonce);
+  }
+  const store = ensureStore();
+  const stored = store.users.find((u) => u.id === user.id);
+  const pv = stored ? computePasswordVersion(stored.passwordHash) : "";
+  const key = deriveMultiUserSigningKey(envPassword, store.signingSecret);
+  const claims = Buffer.from(JSON.stringify({ id: user.id, u: user.username, r: user.role, pv }), "utf8").toString("base64url");
+  const expiresAt = Math.floor(now / 1000) + PI_WEB_SESSION_MAX_AGE;
+  const payload = `v2.${claims}.${expiresAt}.${nonce}`;
+  return `${payload}.${signV2Payload(payload, key)}`;
+}
+
+export function verifyWebSessionTokenForUser(
+  token: string | undefined,
+  envPassword = process.env.PI_WEB_PASSWORD,
+  now = Date.now(),
+): ResolvedWebUser | null {
+  if (!token) return null;
+  const store = readStoreRaw();
+  if (isValidWebSessionToken(token, envPassword, now)) {
+    return legacyAdminUser(store?.legacyAdminPersonalRules ?? "");
+  }
+  const match = V2_TOKEN_RE.exec(token);
+  if (!match) return null;
+  const [, payload, claimsB64, expStr, , sigHex] = match;
+  const expiresAt = Number(expStr);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Math.floor(now / 1000)) return null;
+
+  if (!store || !store.signingSecret) return null;
+  const key = deriveMultiUserSigningKey(envPassword, store.signingSecret);
+  const expectedSig = signV2Payload(payload, key);
+  try {
+    if (!timingSafeEqual(Buffer.from(sigHex, "hex"), Buffer.from(expectedSig, "hex"))) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  let claims: { id?: unknown; u?: unknown; r?: unknown; pv?: unknown };
+  try {
+    claims = JSON.parse(Buffer.from(claimsB64, "base64url").toString("utf8")) as {
+      id?: unknown;
+      u?: unknown;
+      r?: unknown;
+      pv?: unknown;
+    };
+  } catch {
+    return null;
+  }
+  if (typeof claims.id !== "string" || typeof claims.u !== "string") return null;
+  const user = store.users.find((u) => u.id === claims.id && u.username === claims.u && !u.disabled);
+  if (!user || user.role !== claims.r) return null;
+  if (typeof claims.pv !== "string" || claims.pv !== computePasswordVersion(user.passwordHash)) return null;
+  return sanitizeUser(user, store.groups);
+}
+
+export function verifyAnyBasicAuthorization(
+  authorization: string | null,
+  envPassword = process.env.PI_WEB_PASSWORD,
+): ResolvedWebUser | null {
+  if (!authorization) return null;
+  const store = readStoreRaw();
+  if (isValidBasicAuthorization(authorization, envPassword)) {
+    return legacyAdminUser(store?.legacyAdminPersonalRules ?? "");
+  }
+  const match = /^Basic\s+(\S+)$/i.exec(authorization);
+  if (!match) return null;
+  let credentials: string;
+  try {
+    const decoded = Buffer.from(match[1], "base64");
+    if (decoded.toString("base64") !== match[1]) return null;
+    credentials = new TextDecoder("utf-8", { fatal: true }).decode(decoded);
+  } catch {
+    return null;
+  }
+  const separator = credentials.indexOf(":");
+  if (separator === -1) return null;
+  const username = credentials.slice(0, separator);
+  const password = credentials.slice(separator + 1);
+  if (!username || username === "pi") return null;
+  return verifyUserCredentials(username, password, envPassword);
+}
+
+function readCookieFromRequest(request: Request, cookieName: string): string | undefined {
+  const nextReq = request as { cookies?: { get?: (name: string) => { value?: string } | undefined } };
+  const fromNext = nextReq.cookies?.get?.(cookieName)?.value;
+  if (fromNext) return fromNext;
+  const raw = request.headers.get("cookie");
+  if (!raw) return undefined;
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === cookieName) {
+      const v = part.slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(v);
+      } catch {
+        return v;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function resolveRequestWebUser(
+  request: Request | null | undefined,
+  envPassword = process.env.PI_WEB_PASSWORD,
+): ResolvedWebUser | null {
+  if (!request) return null;
+  const basicUser = verifyAnyBasicAuthorization(request.headers.get("authorization"), envPassword);
+  if (basicUser) return basicUser;
+  const cookieToken = readCookieFromRequest(request, PI_WEB_SESSION_COOKIE);
+  if (!cookieToken) return null;
+  return verifyWebSessionTokenForUser(cookieToken, envPassword);
+}
+
+export function resolveEffectiveUserPermissionsForUser(
+  user: ResolvedWebUser,
+): EffectiveUserPermissions {
+  if (user.effectivePermissions) return user.effectivePermissions;
+  const store = readStoreRaw();
+  return resolveEffectiveUserPermissions(user, store?.groups ?? []);
+}
+
+export function getMemberWhitelistRoots(user: ResolvedWebUser): Set<string> {
+  const roots = new Set<string>();
+  for (const r of user.allowedRoots) {
+    if (r) roots.add(normalizeSlashes(r));
+  }
+  if (user.defaultCwd) {
+    roots.add(normalizeSlashes(user.defaultCwd));
+  }
+  const effective = resolveEffectiveUserPermissionsForUser(user);
+  for (const r of effective.allowedRoots) {
+    if (r) roots.add(normalizeSlashes(r));
+  }
+  return roots;
+}
+
+export function filterAllowedRootsForUser(
+  roots: Set<string>,
+  user: ResolvedWebUser | null | undefined,
+): Set<string> {
+  if (!user || user.role === "admin") return roots;
+  const whitelist = getMemberWhitelistRoots(user);
+  if (whitelist.size === 0) return new Set<string>();
+  const filtered = new Set<string>();
+  for (const root of roots) {
+    if (isPathWithinRoots(root, whitelist)) {
+      filtered.add(root);
+    }
+  }
+  for (const allowed of whitelist) {
+    if (existsSync(allowed)) {
+      filtered.add(allowed);
+    }
+  }
+  return filtered;
+}
+
+export function isCwdAllowedForUser(
+  targetCwd: string,
+  user: ResolvedWebUser | null | undefined,
+): boolean {
+  if (!user || user.role === "admin") return true;
+  if (!targetCwd || hasParentDirectorySegment(targetCwd)) return false;
+  const whitelist = getMemberWhitelistRoots(user);
+  if (whitelist.size === 0) return false;
+  return isPathWithinRoots(path.resolve(targetCwd), whitelist);
+}
+
+export function listSanitizedWebUsers(): SanitizedWebUser[] {
+  const store = readStoreRaw();
+  if (!store) return [];
+  return store.users.map((u) => sanitizeUser(u, store.groups));
+}
+
+export function listPermissionGroups(): PermissionGroupRecord[] {
+  const store = readStoreRaw();
+  if (!store) return [];
+  return store.groups.map((g) => ({
+    ...g,
+    allowedRoots: [...g.allowedRoots],
+    allowedModels: [...g.allowedModels],
+    allowedSkills: [...g.allowedSkills],
+    knowledgeScopes: [...g.knowledgeScopes],
+    permissions: { ...g.permissions },
+  }));
+}
+
+export function createPermissionGroup(input: {
+  name: unknown;
+  description?: unknown;
+  allowedRoots?: unknown;
+  allowedModels?: unknown;
+  allowedSkills?: unknown;
+  knowledgeScopes?: unknown;
+  permissions?: unknown;
+}): PermissionGroupRecord {
+  const name = typeof input.name === "string" ? input.name.trim().slice(0, 64) : "";
+  if (!name) throw new Error("权限组名称不能为空");
+  const store = ensureStore();
+  if (store.groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) {
+    throw new Error(`权限组「${name}」已存在`);
+  }
+  const now = new Date().toISOString();
+  const record: PermissionGroupRecord = {
+    id: `grp_${randomBytes(6).toString("hex")}`,
+    name,
+    description: normalizeShortText(input.description, 240),
+    allowedRoots: normalizeRootList(input.allowedRoots),
+    allowedModels: normalizeStringIdList(input.allowedModels),
+    allowedSkills: normalizeStringIdList(input.allowedSkills),
+    knowledgeScopes: normalizeKnowledgeScopes(input.knowledgeScopes, false),
+    permissions: normalizeGroupPermissions(input.permissions),
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.groups.push(record);
+  writeStore(store);
+  return record;
+}
+
+export function updatePermissionGroup(
+  id: string,
+  patch: {
+    name?: unknown;
+    description?: unknown;
+    allowedRoots?: unknown;
+    allowedModels?: unknown;
+    allowedSkills?: unknown;
+    knowledgeScopes?: unknown;
+    permissions?: unknown;
+  },
+): PermissionGroupRecord {
+  const store = ensureStore();
+  const target = store.groups.find((g) => g.id === id);
+  if (!target) throw new Error("未找到目标权限组");
+  if (typeof patch.name === "string" && patch.name.trim()) {
+    const nextName = patch.name.trim().slice(0, 64);
+    if (store.groups.some((g) => g.id !== id && g.name.toLowerCase() === nextName.toLowerCase())) {
+      throw new Error(`权限组「${nextName}」已存在`);
+    }
+    target.name = nextName;
+  }
+  if (patch.description !== undefined) target.description = normalizeShortText(patch.description, 240);
+  if (patch.allowedRoots !== undefined) target.allowedRoots = normalizeRootList(patch.allowedRoots);
+  if (patch.allowedModels !== undefined) target.allowedModels = normalizeStringIdList(patch.allowedModels);
+  if (patch.allowedSkills !== undefined) target.allowedSkills = normalizeStringIdList(patch.allowedSkills);
+  if (patch.knowledgeScopes !== undefined) target.knowledgeScopes = normalizeKnowledgeScopes(patch.knowledgeScopes, false);
+  if (patch.permissions !== undefined) target.permissions = normalizeGroupPermissions(patch.permissions, target.permissions);
+  target.updatedAt = new Date().toISOString();
+  writeStore(store);
+  return target;
+}
+
+export function deletePermissionGroup(id: string): void {
+  const store = ensureStore();
+  const idx = store.groups.findIndex((g) => g.id === id);
+  if (idx === -1) throw new Error("未找到目标权限组");
+  store.groups.splice(idx, 1);
+  for (const user of store.users) {
+    if (user.groupIds.includes(id)) {
+      user.groupIds = user.groupIds.filter((gid) => gid !== id);
+    }
+  }
+  writeStore(store);
+}
+
+export function applyPresetPermissionGroups(): PermissionGroupRecord[] {
+  const store = ensureStore();
+  const now = new Date().toISOString();
+  for (const preset of BUILTIN_PERMISSION_GROUP_PRESETS) {
+    if (store.groups.some((g) => g.name.toLowerCase() === preset.name.toLowerCase())) continue;
+    store.groups.push({
+      id: `grp_preset_${preset.key}`,
+      name: preset.name,
+      description: preset.description,
+      allowedRoots: [],
+      allowedModels: [...preset.allowedModels],
+      allowedSkills: [...preset.allowedSkills],
+      knowledgeScopes: [...preset.knowledgeScopes],
+      permissions: { ...preset.permissions },
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  writeStore(store);
+  return listPermissionGroups();
+}
+
+function validateUsername(raw: unknown): string {
+  const username = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!USERNAME_RE.test(username)) {
+    throw new Error("用户名需为 2-32 位字母、数字、点、下划线或短横线");
+  }
+  if (username === "pi") {
+    throw new Error("用户名 pi 为系统保留主管理员账号");
+  }
+  return username;
+}
+
+function validatePassword(raw: unknown): string {
+  if (typeof raw !== "string" || raw.length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`密码至少需要 ${MIN_PASSWORD_LENGTH} 位字符`);
+  }
+  return raw;
+}
+
+function hasOtherEnabledAdmin(users: WebUserRecord[], excludeId: string, envPassword = process.env.PI_WEB_PASSWORD): boolean {
+  if (isWebPasswordEnabled(envPassword)) return true;
+  return users.some((u) => u.id !== excludeId && !u.disabled && u.role === "admin");
+}
+
+function filterValidGroupIds(raw: unknown, groups: readonly PermissionGroupRecord[]): string[] {
+  const validIds = new Set(groups.map((g) => g.id));
+  return normalizeStringIdList(raw).filter((id) => validIds.has(id));
+}
+
+export function createWebUser(input: {
+  username: unknown;
+  displayName?: unknown;
+  password: unknown;
+  role?: unknown;
+  allowedRoots?: unknown;
+  defaultCwd?: unknown;
+  department?: unknown;
+  externalAccount?: unknown;
+  groupIds?: unknown;
+  allowedModels?: unknown;
+  allowedSkills?: unknown;
+  knowledgeScopes?: unknown;
+  permissions?: unknown;
+  personalPromptRules?: unknown;
+}): SanitizedWebUser {
+  const username = validateUsername(input.username);
+  const password = validatePassword(input.password);
+  const role: WebUserRole = input.role === "admin" ? "admin" : "member";
+  const allowedRoots = normalizeRootList(input.allowedRoots);
+  const defaultCwd = normalizeOptionalCwd(input.defaultCwd);
+  const store = ensureStore();
+  const groupIds = filterValidGroupIds(input.groupIds, store.groups);
+  const effectiveRootsFromGroups = store.groups
+    .filter((g) => groupIds.includes(g.id))
+    .flatMap((g) => g.allowedRoots);
+  const unionRoots = new Set([...allowedRoots, ...effectiveRootsFromGroups]);
+  if (role === "member" && defaultCwd && unionRoots.size > 0 && !isPathWithinRoots(defaultCwd, unionRoots)) {
+    throw new Error("默认工作区目录必须位于该成员允许的目录白名单内");
+  }
+  if (store.users.some((u) => u.username === username)) {
+    throw new Error(`用户名 ${username} 已存在`);
+  }
+  const now = new Date().toISOString();
+  const record: WebUserRecord = {
+    id: `u_${randomBytes(8).toString("hex")}`,
+    username,
+    displayName: typeof input.displayName === "string" && input.displayName.trim() ? input.displayName.trim() : username,
+    role,
+    passwordHash: hashUserPassword(password),
+    allowedRoots,
+    defaultCwd,
+    department: normalizeShortText(input.department, 80),
+    externalAccount: normalizeShortText(input.externalAccount, 120),
+    groupIds,
+    allowedModels: normalizeStringIdList(input.allowedModels),
+    allowedSkills: normalizeStringIdList(input.allowedSkills),
+    knowledgeScopes: normalizeKnowledgeScopes(input.knowledgeScopes, role === "admin"),
+    permissions: normalizePermissionOverrides(input.permissions),
+    personalPromptRules: normalizePersonalRules(input.personalPromptRules),
+    disabled: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.users.push(record);
+  writeStore(store);
+  return sanitizeUser(record, store.groups);
+}
+
+export function updateWebUser(
+  id: string,
+  patch: {
+    displayName?: unknown;
+    password?: unknown;
+    role?: unknown;
+    allowedRoots?: unknown;
+    defaultCwd?: unknown;
+    disabled?: unknown;
+    department?: unknown;
+    externalAccount?: unknown;
+    groupIds?: unknown;
+    allowedModels?: unknown;
+    allowedSkills?: unknown;
+    knowledgeScopes?: unknown;
+    permissions?: unknown;
+    personalPromptRules?: unknown;
+  },
+  envPassword = process.env.PI_WEB_PASSWORD,
+): SanitizedWebUser {
+  const store = ensureStore();
+  const target = store.users.find((u) => u.id === id);
+  if (!target) {
+    throw new Error("未找到目标用户");
+  }
+  const nextRole: WebUserRole = patch.role === "admin" || patch.role === "member" ? patch.role : target.role;
+  const nextDisabled = typeof patch.disabled === "boolean" ? patch.disabled : target.disabled;
+  if ((nextRole !== "admin" || nextDisabled) && target.role === "admin" && !hasOtherEnabledAdmin(store.users, id, envPassword)) {
+    throw new Error("系统至少需保留一个启用中的管理员账号或配置 PI_WEB_PASSWORD");
+  }
+  const nextAllowedRoots = patch.allowedRoots !== undefined ? normalizeRootList(patch.allowedRoots) : target.allowedRoots;
+  const nextDefaultCwd = patch.defaultCwd !== undefined ? normalizeOptionalCwd(patch.defaultCwd) : target.defaultCwd;
+  const nextGroupIds = patch.groupIds !== undefined ? filterValidGroupIds(patch.groupIds, store.groups) : target.groupIds;
+  const effectiveRootsFromGroups = store.groups
+    .filter((g) => nextGroupIds.includes(g.id))
+    .flatMap((g) => g.allowedRoots);
+  const unionRoots = new Set([...nextAllowedRoots, ...effectiveRootsFromGroups]);
+  if (nextRole === "member" && nextDefaultCwd && unionRoots.size > 0 && !isPathWithinRoots(nextDefaultCwd, unionRoots)) {
+    throw new Error("默认工作区目录必须位于该成员允许的目录白名单内");
+  }
+  if (typeof patch.password === "string" && patch.password.length > 0) {
+    validatePassword(patch.password);
+    target.passwordHash = hashUserPassword(patch.password);
+  }
+  if (typeof patch.displayName === "string" && patch.displayName.trim()) {
+    target.displayName = patch.displayName.trim();
+  }
+  if (patch.department !== undefined) target.department = normalizeShortText(patch.department, 80);
+  if (patch.externalAccount !== undefined) target.externalAccount = normalizeShortText(patch.externalAccount, 120);
+  if (patch.allowedModels !== undefined) target.allowedModels = normalizeStringIdList(patch.allowedModels);
+  if (patch.allowedSkills !== undefined) target.allowedSkills = normalizeStringIdList(patch.allowedSkills);
+  if (patch.knowledgeScopes !== undefined) target.knowledgeScopes = normalizeKnowledgeScopes(patch.knowledgeScopes, nextRole === "admin");
+  if (patch.permissions !== undefined) target.permissions = normalizePermissionOverrides(patch.permissions);
+  if (patch.personalPromptRules !== undefined) target.personalPromptRules = normalizePersonalRules(patch.personalPromptRules);
+  target.role = nextRole;
+  target.disabled = nextDisabled;
+  target.allowedRoots = nextAllowedRoots;
+  target.defaultCwd = nextDefaultCwd;
+  target.groupIds = nextGroupIds;
+  target.updatedAt = new Date().toISOString();
+  writeStore(store);
+  return sanitizeUser(target, store.groups);
+}
+
+export function changeOwnWebUserPassword(
+  userId: string,
+  currentPassword: string,
+  newPassword: string,
+): SanitizedWebUser {
+  const store = ensureStore();
+  const target = store.users.find((u) => u.id === userId && !u.disabled);
+  if (!target) {
+    throw new Error("当前账号不存在或已被禁用");
+  }
+  if (!verifyUserPasswordHash(currentPassword, target.passwordHash)) {
+    throw new Error("当前密码不正确");
+  }
+  validatePassword(newPassword);
+  target.passwordHash = hashUserPassword(newPassword);
+  target.updatedAt = new Date().toISOString();
+  writeStore(store);
+  return sanitizeUser(target, store.groups);
+}
+
+export function updateOwnPersonalRules(
+  user: ResolvedWebUser,
+  personalPromptRules: unknown,
+): SanitizedWebUser {
+  const effective = resolveEffectiveUserPermissionsForUser(user);
+  if (user.role === "member" && !effective.permissions.allowPersonalMemory) {
+    throw new Error("当前账号未开通个人规则与偏好编辑权限");
+  }
+  const clean = normalizePersonalRules(personalPromptRules);
+  const store = ensureStore();
+  if (user.isLegacyAdmin) {
+    store.legacyAdminPersonalRules = clean;
+    writeStore(store);
+    return legacyAdminUser(clean);
+  }
+  const target = store.users.find((u) => u.id === user.id && !u.disabled);
+  if (!target) {
+    throw new Error("当前账号不存在或已被禁用");
+  }
+  target.personalPromptRules = clean;
+  target.updatedAt = new Date().toISOString();
+  writeStore(store);
+  return sanitizeUser(target, store.groups);
+}
+
+export function deleteWebUser(id: string, envPassword = process.env.PI_WEB_PASSWORD): void {
+  const store = ensureStore();
+  const idx = store.users.findIndex((u) => u.id === id);
+  if (idx === -1) {
+    throw new Error("未找到目标用户");
+  }
+  const target = store.users[idx];
+  if (target.role === "admin" && !target.disabled && !hasOtherEnabledAdmin(store.users, id, envPassword)) {
+    throw new Error("无法删除最后一个启用中的管理员账号");
+  }
+  store.users.splice(idx, 1);
+  writeStore(store);
+}

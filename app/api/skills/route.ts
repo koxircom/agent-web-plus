@@ -7,6 +7,8 @@ import type { SkillToggleResult } from "@/lib/api-types";
 import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { isSkillAllowedByPermissions } from "@/lib/web-permissions";
+import { isCwdAllowedForUser, resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +21,24 @@ export async function GET(req: Request) {
   if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
 
   try {
+    const webUser = resolveRequestWebUser(req);
+    if (webUser?.role === "member") {
+      if (!isCwdAllowedForUser(cwd, webUser)) {
+        return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      }
+      const effective = resolveEffectiveUserPermissionsForUser(webUser);
+      if (!effective.permissions.allowSkillsView) {
+        return NextResponse.json({ error: "当前账号未开通技能目录查看权限" }, { status: 403 });
+      }
+      const payload = await loadSkillsWithInstallInfo(cwd);
+      if (!effective.allSkills) {
+        return NextResponse.json({
+          ...payload,
+          skills: payload.skills.filter((s) => isSkillAllowedByPermissions(s.name, effective)),
+        });
+      }
+      return NextResponse.json(payload);
+    }
     const allowedRoots = await getAllowedFileRoots();
     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });

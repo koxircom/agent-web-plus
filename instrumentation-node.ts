@@ -28,27 +28,30 @@ export function registerNodeInstrumentation(): void {
   startSshForwardSupervisor();
   startLocalCodexSupervisor();
 
-  // Best-effort non-blocking Swarm interrupted board recovery on Next.js boot.
-  try {
-    void getSwarmOrchestrator().recoverInterruptedBoards().catch(() => {});
-  } catch {
-    // Never block Next.js startup if swarm recovery fails.
-  }
+  // Best-effort non-blocking Sidecar wake-up first, then auto-resume interrupted Swarm boards.
+  const runSwarmAutoResume = () => {
+    try {
+      void getSwarmOrchestrator().autoResumeInterruptedBoards().catch(() => {});
+    } catch {
+      // Never block Next.js startup if swarm recovery fails.
+    }
+  };
 
-  // Best-effort non-blocking Sidecar wake-up on Next.js boot when persisted
-  // durable SQLite WAL or runtime metadata already exists on disk.
   try {
     const durablePaths = resolveDurableRuntimePaths();
-    if (existsSync(durablePaths.dbPath) || existsSync(durablePaths.runtimeFile)) {
-      const client = getDurableWorkerClient();
-      if (client.isEnabled()) {
-        void client.ensureWorker()
-          .then((status) => (status.running && status.healthy ? client.resume() : undefined))
-          .catch(() => {});
-      }
+    const client = getDurableWorkerClient();
+    if ((existsSync(durablePaths.dbPath) || existsSync(durablePaths.runtimeFile)) && client.isEnabled()) {
+      void client.ensureWorker()
+        .then((status) => (status.running && status.healthy ? client.resume() : undefined))
+        .catch(() => {})
+        .finally(() => {
+          runSwarmAutoResume();
+        });
+    } else {
+      runSwarmAutoResume();
     }
   } catch {
-    // Never block Next.js startup if durable WAL recovery fails.
+    runSwarmAutoResume();
   }
 
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits

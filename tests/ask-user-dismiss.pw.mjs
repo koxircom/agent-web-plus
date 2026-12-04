@@ -45,6 +45,7 @@ async function fixture(route){
  if(u.pathname==='/api/agent/running')return json({runningSessionIds:[],completionNotificationSuppressedSessionIds:[],interactionState:{version:1,sessions:active?[{sessionId:sid,pendingRequests:[{id,method:'input'}]}]:[]}});
  if(u.pathname==='/api/models')return json({models:{},modelList:[],defaultModel:model});
  if(u.pathname==='/api/execution-engines')return json({defaultEngine:'codex',codex:{enabled:true,url:origin+'/fixture'}});
+      if (u.pathname === '/api/execution-engines/connections') return json({ registry: { revision: 1, selectedConnectionId: 'legacy', connections: [{ id: 'legacy', name: 'Local Codex', enabled: true, url: origin + '/fixture' }] } });
  if(u.pathname==='/api/execution-engines/check')return json({connected:true,projects:[{cwd:'/fixture'}]});
  if(u.pathname==='/api/enhancement-state')return route.fulfill({status:200,headers:{'x-pi-enhancement-state':'absent'}});
  return json({success:true,data:{},skills:[],tools:[],models:[],sessions:[],projects:[]});

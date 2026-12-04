@@ -7,6 +7,13 @@ import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { dirname } from "path";
 import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
+import { recordSessionOwner } from "@/lib/web-session-owners";
+import {
+  isModelAllowedByPermissions,
+  READ_ONLY_AGENT_TOOLS,
+  WRITE_AGENT_TOOLS,
+} from "@/lib/web-permissions";
+import { isCwdAllowedForUser, resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
 import { cacheSessionPath, invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
 import { getPromptReceipt, isPromptCoordinationUncertain, runPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
@@ -34,6 +41,10 @@ export async function POST(req: Request) {
     const { cwd, engine: requestedEngine, connectionId, ...command } = body;
     if (command.type === "get_queue_handoff_candidates" || command.type === "recall_queued_for_handoff") {
       return NextResponse.json({ error: "Internal handoff command requires a coordinator" }, { status: 403 });
+    }
+    const webUser = resolveRequestWebUser(req);
+    if (webUser?.role === "member" && typeof cwd === "string" && cwd.trim() && !isCwdAllowedForUser(cwd.trim(), webUser)) {
+      return NextResponse.json({ error: "当前账号无权在该目录创建会话" }, { status: 403 });
     }
     if (connectionId !== undefined && (typeof connectionId !== "string" || !connectionId.trim() || requestedEngine === "pi")) {
       return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
@@ -76,13 +87,27 @@ export async function POST(req: Request) {
     // Must be unique per request: startRpcSession coalesces concurrent callers
     // that share a key onto one session. Date.now() (ms resolution) collides for
     // requests in the same millisecond, merging two new sessions into one.
+    let effectiveToolNames = toolNames;
+    if (webUser?.role === "member") {
+      const effective = resolveEffectiveUserPermissionsForUser(webUser);
+      if (provider && modelId && !effective.allModels && !isModelAllowedByPermissions({ id: modelId, provider }, effective)) {
+        return NextResponse.json({ error: "当前账号无权使用所选模型" }, { status: 403 });
+      }
+      if (!effective.permissions.allowWriteTools) {
+        effectiveToolNames = Array.isArray(toolNames)
+          ? toolNames.filter((name) => !WRITE_AGENT_TOOLS.has(name))
+          : [...READ_ONLY_AGENT_TOOLS];
+      }
+    }
+
     const tempKey = `__new__${randomUUID()}`;
     const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
-      ...(toolNames ? { toolNames } : {}),
+      ...(effectiveToolNames ? { toolNames: effectiveToolNames } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
     });
     createdSessionId = realSessionId;
+    if (webUser) recordSessionOwner(realSessionId, webUser.username);
 
     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
     // in sync so the new cwd is immediately readable via /api/files. Without this,

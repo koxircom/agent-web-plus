@@ -8,6 +8,7 @@ import { promisify } from "util";
 import { fileURLToPath, pathToFileURL } from "url";
 import { NextResponse } from "next/server";
 import { resolveSessionPath } from "@/lib/session-reader";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 const execFileAsync = promisify(execFile);
 
@@ -99,7 +100,7 @@ async function exportSession(filePath: string, outputPath: string): Promise<void
   if (!packageDir) throw new Error("pi CLI not found");
 
   const exporterUrl = pathToFileURL(join(packageDir, "dist", "core", "export-html", "index.js")).href;
-  const { exportFromFile } = (await import(exporterUrl)) as ExportHtmlModule;
+  const { exportFromFile } = (await import(/* webpackIgnore: true */ exporterUrl)) as ExportHtmlModule;
   await exportFromFile(filePath, outputPath);
 }
 
@@ -108,6 +109,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   if (id === "codex" || id.startsWith("codex:")) {
     try { decodeCodexSessionId(id); }
     catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }

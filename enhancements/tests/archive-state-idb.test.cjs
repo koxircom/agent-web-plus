@@ -4,9 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const { createJiti } = require('jiti');
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/native-archive-idb-engine.ts'), 'utf8');
 function sourcePart(start, end) {
   const from = source.indexOf(start);
   const to = source.indexOf(end, from + start.length);
@@ -14,10 +14,10 @@ function sourcePart(start, end) {
   return source.slice(from, to);
 }
 
-const archiveRuntime = sourcePart(
-  '  function normalizeArchivedEntry(item) {',
-  '  let pendingPersistArchivedTimer = null;',
-).replace('  void refreshArchiveStateCache();', '');
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { createArchiveIdbRuntime } = jiti(
+  path.join(__dirname, '../../lib/native-archive-idb-engine.ts'),
+);
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -116,14 +116,14 @@ function createArchiveContext(indexedDB = fakeIndexedDb(), storage = fakeStorage
     addEventListener() {},
     dispatchEvent(event) { events.push(event.type); },
   };
-  const context = vm.createContext({
+  const api = createArchiveIdbRuntime({
     window,
     localStorage: storage,
     document: { visibilityState: 'hidden', addEventListener() {} },
     CustomEvent: class CustomEvent { constructor(type) { this.type = type; } },
     BroadcastChannel: BroadcastChannelType,
-    ARCHIVED_SESSION_STORAGE_KEY: 'pi-enh-session-archived',
-    ARCHIVED_REVISION_STORAGE_KEY: 'pi-enh-session-archived-rev',
+    archivedSessionStorageKey: 'pi-enh-session-archived',
+    archivedRevisionStorageKey: 'pi-enh-session-archived-rev',
     knownSessionTitles: new Map(),
     markSessionAsRecentlyArchived() {},
     unmarkSessionAsRecentlyArchived() {},
@@ -131,7 +131,7 @@ function createArchiveContext(indexedDB = fakeIndexedDb(), storage = fakeStorage
     unmarkSessionAsRecentlyRestored() {},
     getRecentlyRestoredArchivedIds() {
       try {
-        const parsed = JSON.parse(localStorage.getItem('pi-enh-recently-restored-archived-v1') || '{}');
+        const parsed = JSON.parse(storage.getItem('pi-enh-recently-restored-archived-v1') || '{}');
         return new Set(Object.entries(parsed)
           .filter(([, at]) => Date.now() - Number(at) < 120000)
           .map(([id]) => id));
@@ -139,18 +139,8 @@ function createArchiveContext(indexedDB = fakeIndexedDb(), storage = fakeStorage
         return new Set();
       }
     },
-    console: { error() {}, warn() {}, log() {} },
   });
-  vm.runInContext(
-    archiveRuntime + '\nthis.archiveApi = {' +
-      'readArchiveStateFresh, readStoredArchivedEntries, applyPendingArchiveIntents,' +
-      'beginPendingArchiveIntents, setPendingArchiveOutcome, clearPendingArchiveIntents,' +
-      'postArchiveOperations, retryPendingArchiveIntents, archiveSessions,' +
-      'performArchiveIntentMutation, fencePendingArchiveIntent, commitArchiveSnapshotAndBase};',
-    context,
-    { filename: '02-plugin-registry-and-settings-schema.js#archive-state' },
-  );
-  return { context, api: context.archiveApi, window, storage, indexedDB, events };
+  return { context: { window }, api, window, storage, indexedDB, events };
 }
 
 function plain(value) {
@@ -342,12 +332,12 @@ test('Pi batch archive component routes through the IndexedDB owner', async () =
 
 
 test('pending archive does not hide its session before authoritative snapshot commit', () => {
-  const start = source.indexOf('  async function performArchiveIntentMutation(inputSpecs) {');
+  const start = source.indexOf('  async function performArchiveIntentMutation(inputSpecs: any[])');
   const commit = source.indexOf('const committed = await commitArchiveSnapshotAndBase(', start);
-  const visibilityMarker = source.indexOf('markSessionAsRecentlyArchived(spec.id);', start);
+  const visibilityMarker = source.indexOf('markSessionAsRecentlyArchived?.(spec.id);', start);
   assert.ok(start >= 0 && commit > start);
   assert.ok(visibilityMarker > commit);
-  const pendingProjection = sourcePart('  function applyPendingArchiveIntents(entries) {', '  function readStoredArchivedEntries()');
+  const pendingProjection = sourcePart('  function applyPendingArchiveIntents(entries: ArchiveEntry[])', '  function readStoredArchivedEntries()');
   assert.equal(pendingProjection.includes('result.unshift(operation.entry)'), false);
 });
 

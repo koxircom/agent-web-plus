@@ -17,6 +17,10 @@ const {
 } = await jiti.import("./models-config-helpers.ts");
 
 const source = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
+const providerDetailSource = await readFile(new URL("./models-config/ProviderDetail.tsx", import.meta.url), "utf8");
+const modelDetailSource = await readFile(new URL("./models-config/ModelDetail.tsx", import.meta.url), "utf8");
+const thinkingEditorSource = await readFile(new URL("./models-config/ThinkingLevelMapEditor.tsx", import.meta.url), "utf8");
+const pickerSource = await readFile(new URL("./models-config/AddProviderPicker.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 
 test("uses shared sidebar sizing for providers and matching indented model rows", () => {
@@ -41,10 +45,7 @@ test("ignores malformed auth provider responses", () => {
 });
 
 test("custom model config exposes provider-level request headers", () => {
-  const providerDetail = source.slice(
-    source.indexOf("function ProviderDetail"),
-    source.indexOf("// ── ThinkingLevelMap editor"),
-  );
+  const providerDetail = providerDetailSource;
   assert.match(providerDetail, /<HeaderListEditor/);
   assert.match(providerDetail, /headers=\{provider\.headers\}/);
   assert.match(providerDetail, /set\("headers", headers\)/);
@@ -52,14 +53,14 @@ test("custom model config exposes provider-level request headers", () => {
 
 test("custom model config exposes model headers and supportsDeveloperRole compat flag", () => {
   // Model-level headers editor, wired to the model entry.
-  assert.match(source, /headers=\{model\.headers\}/);
-  assert.match(source, /set\("headers", headers\)/);
+  assert.match(modelDetailSource, /headers=\{model\.headers\}/);
+  assert.match(modelDetailSource, /set\("headers", headers\)/);
 
   // Model-level compat toggle reads the effective (provider+model) value so
   // hand-edited models.json settings are reflected, while writes stay on the
   // model entry as an explicit per-model override.
-  assert.match(source, /effectiveCompat\(provider, model\)\["supportsDeveloperRole"\] !== false/);
-  assert.match(source, /setCompatBool\(model, "supportsDeveloperRole", v\)/);
+  assert.match(modelDetailSource, /effectiveCompat\(provider, model\)\["supportsDeveloperRole"\] !== false/);
+  assert.match(modelDetailSource, /setCompatBool\(model, "supportsDeveloperRole", v\)/);
 });
 
 test("disabling the developer role writes an explicit false override", () => {
@@ -132,10 +133,7 @@ test("model cost drafts default blank prices to zero unless all are blank", () =
 });
 
 test("manual price editing commits completed costs and removes only an all-blank group", () => {
-  const modelDetail = source.slice(
-    source.indexOf("function ModelDetail"),
-    source.indexOf("// ── OAuth detail"),
-  );
+  const modelDetail = modelDetailSource;
 
   assert.match(modelDetail, /const completeCost = parseCompleteModelCost\(nextDraft\)/);
   assert.match(modelDetail, /if \(completeCost\)/);
@@ -147,10 +145,7 @@ test("manual price editing commits completed costs and removes only an all-blank
 });
 
 test("model specs keep catalog-filled prices visible outside advanced settings", () => {
-  const modelDetail = source.slice(
-    source.indexOf("function ModelDetail"),
-    source.indexOf("// ── OAuth detail"),
-  );
+  const modelDetail = modelDetailSource;
   const specsIndex = modelDetail.indexOf('t("models.modelSpecs")');
   const costIndex = modelDetail.indexOf('t("models.costPerMillion")');
   const advancedIndex = modelDetail.indexOf('t("models.advancedSettings")');
@@ -163,10 +158,7 @@ test("model specs keep catalog-filled prices visible outside advanced settings",
 });
 
 test("per-model settings use one primary divider before advanced settings", () => {
-  const modelDetail = source.slice(
-    source.indexOf("function ModelDetail"),
-    source.indexOf("// ── OAuth detail"),
-  );
+  const modelDetail = modelDetailSource;
 
   assert.equal(
     (modelDetail.match(/borderTop: "1px solid var\(--border\)"/g) ?? []).length,
@@ -176,10 +168,7 @@ test("per-model settings use one primary divider before advanced settings", () =
 });
 
 test("thinking level overrides keep explicit default, disabled, and custom controls", () => {
-  const editor = source.slice(
-    source.indexOf("function ThinkingLevelMapEditor"),
-    source.indexOf("// ── Model detail"),
-  );
+  const editor = thinkingEditorSource;
 
   assert.match(editor, /THINKING_LEVELS\.map/);
   assert.match(editor, />\s*Default\s*</);
@@ -253,19 +242,13 @@ test("bulk model selection helpers toggle, extend ranges, and remove entries tog
 });
 
 test("large provider and discovered model lists defer filtering and use O(1) selection lookups", () => {
-  const providerDetail = source.slice(
-    source.indexOf("function ProviderDetail"),
-    source.indexOf("// ── ThinkingLevelMap editor"),
-  );
+  const providerDetail = providerDetailSource;
   assert.match(providerDetail, /const deferredDiscoveryQuery = useDeferredValue\(discoveryQuery\)/);
   assert.match(providerDetail, /const selectedModelIdSet = useMemo\(\(\) => new Set\(selectedModelIds\)/);
   assert.match(providerDetail, /selectedModelIdSet\.has\(model\.id\)/);
   assert.doesNotMatch(providerDetail, /selectedModelIds\.includes\(/);
 
-  const picker = source.slice(
-    source.indexOf("function AddProviderPicker"),
-    source.indexOf("// ── Main component"),
-  );
+  const picker = pickerSource;
   assert.match(picker, /const deferredSearch = useDeferredValue\(search\)/);
   assert.match(picker, /useMemo\(/);
 
@@ -277,8 +260,8 @@ test("large provider and discovered model lists defer filtering and use O(1) sel
 });
 
 test("ModelsConfig exposes manual refresh-latest-official-pricing button alongside builtin pricing", () => {
-  assert.match(source, /data-pi-apply-builtin-pricing="true"/);
-  assert.match(source, /data-pi-refresh-official-pricing="true"/);
-  assert.match(source, /pricing:\s*"1"/);
-  assert.match(source, /refresh:\s*"1"/);
+  assert.match(modelDetailSource, /data-pi-apply-builtin-pricing="true"/);
+  assert.match(modelDetailSource, /data-pi-refresh-official-pricing="true"/);
+  assert.match(modelDetailSource, /pricing:\s*"1"/);
+  assert.match(modelDetailSource, /refresh:\s*"1"/);
 });

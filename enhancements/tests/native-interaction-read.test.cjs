@@ -1,17 +1,16 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../modules/03-session-cache-and-sync-engine.js'), 'utf8');
-const from = source.indexOf('  async function cachedSessionFetch(');
-const to = source.indexOf('  function navigateSessionWithoutRsc(', from);
-assert(from >= 0 && to > from);
+const { createJiti } = require('jiti');
+
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { cachedSessionFetch } = jiti(path.join(__dirname, '../../lib/native-session-navigation-engine.ts'));
+
 function fixture() {
   const requests = [];
-  const ctx = {
-    Headers, URL, Request, window: { location: { href: 'http://localhost/' } },
+  const deps = {
+    window: { location: { href: 'http://localhost/' } },
     baseFetch: async (input, init) => { requests.push({ input, init }); return { live: true }; },
     isPluginEnabled: () => true,
     isPrimarySessionDetailUrl: () => false,
@@ -21,9 +20,7 @@ function fixture() {
     isChatSessionRunning: () => false,
     createCachedResponse: () => ({ cached: true }),
   };
-  vm.createContext(ctx);
-  vm.runInContext(source.slice(from, to) + '\nthis.read = cachedSessionFetch;', ctx);
-  return { read: ctx.read, requests };
+  return { read: (input, init) => cachedSessionFetch(input, init, deps), requests };
 }
 test('live interaction reads bypass an idle session cache and preserve cancellation options', async () => {
   const f = fixture(), controller = new AbortController();

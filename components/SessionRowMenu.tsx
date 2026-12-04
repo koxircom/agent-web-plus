@@ -25,6 +25,7 @@ interface Props {
   pinned?: boolean; unread?: boolean; nativePinStateById: ReadonlyMap<string, boolean | null>;
   archiveMetaById: ReadonlyMap<string, { id: string; name: string; cwd: string }>;
   onClose: () => void; onRename: () => void; onRefresh?: () => void; onTogglePin?: (sessionId: string) => Promise<boolean>;
+  onInsertIntoChat?: () => void;
   onArchiveStarted?: (sessionId: string) => void;
   onCodexUnreadSync?: (ids: string[], unread: boolean) => void;
 }
@@ -33,6 +34,7 @@ const PATHS: Record<string, string> = {
   rename: "M16 3l5 5L8 21H3v-5ZM14 5l5 5", reload: "M21 3v6h-6M21 9a9 9 0 1 0 0 7",
   archive: "M3 8v13h18V8M2 3h20v5H2ZM10 12h4", delete: "M3 6h18M5 6l1 15h12l1-15M9 6V3h6v3M10 10v7M14 10v7",
   tags: "M20 13l-7 7-11-11V2h7ZM7 7h.01", batch: "M3 3h6v6H3ZM3 15h6v6H3ZM13 5h8M13 17h8M13 9h5M13 21h5",
+  chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   link: "M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2",
 };
 function Icon({ name }: { name: string }) {
@@ -40,7 +42,7 @@ function Icon({ name }: { name: string }) {
 }
 
 /** One React owner for desktop right-click, touch hold and keyboard menus. */
-export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEngine, pinned, unread, nativePinStateById, archiveMetaById, onClose, onRename, onRefresh, onTogglePin, onArchiveStarted, onCodexUnreadSync }: Props) {
+export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEngine, pinned, unread, nativePinStateById, archiveMetaById, onClose, onRename, onRefresh, onTogglePin, onInsertIntoChat, onArchiveStarted, onCodexUnreadSync }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const soleTagButton = useRef<HTMLButtonElement>(null);
   const hoverOpen = useRef(false);
@@ -673,7 +675,10 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
             title: unsupportedArchiveTargets([id]) ? "会话来源与当前执行端不一致或格式无效；未发送归档请求" : executionEngine === "codex" && archiveCheckNeeded ? "只查询同一连接版本的归档列表，不发送新请求" : undefined,
           })}
         </>)}
-        {group("分享", item("copy-link", "复制会话链接", "link", () => void perform(async () => { await copyText(`${location.origin}/?session=${encodeURIComponent(id)}`); setFeedback("链接已复制"); return true; }, false)))}
+        {group("分享", <>
+          {onInsertIntoChat && executionEngine !== "codex" && item("insert-into-chat", "插入到对话", "chat", () => { onInsertIntoChat(); onClose(); })}
+          {item("copy-link", "复制会话链接", "link", () => void perform(async () => { await copyText(`${location.origin}/?session=${encodeURIComponent(id)}`); setFeedback("链接已复制"); return true; }, false))}
+        </>)}
 
       </>}
     </>}

@@ -1,11 +1,15 @@
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { fetchCodexSubagents } from "@/lib/execution-engines/codex-subagents";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return Response.json({ error: "Access denied" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
   if (!isCodexSessionId(id)) {
     return Response.json(
       { error: "当前会话不支持 Codex 原生子智能体" },

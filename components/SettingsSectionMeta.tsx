@@ -9,6 +9,7 @@ export const loadPluginsConfig = () => import("./PluginsConfig").then((module) =
 export const loadMcpConfig = () => import("./McpConfig").then((module) => module.McpConfig);
 export const loadExecutionEngineSettings = () => import("./ExecutionEngineSettings").then((module) => module.ExecutionEngineSettings);
 export const loadCollaborationSettings = () => import("./CollaborationSettings").then((module) => module.CollaborationSettings);
+export const loadUsersSettings = () => import("./settings/UsersSettingsPanel").then((module) => module.UsersSettingsPanel);
 
 const sectionLoaders = {
   models: loadModelsConfig,

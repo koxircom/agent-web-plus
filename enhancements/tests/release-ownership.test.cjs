@@ -5,16 +5,13 @@ const test = require("node:test");
 const { checkReleaseOwnership } = require("../check-release-ownership.cjs");
 
 function fixture() {
-  const moduleFiles = [
+  const retiredFiles = [
     "01-bootstrap-and-core-state.js",
-    "02-plugin-registry-and-settings-schema.js",
-    "03-session-cache-and-sync-engine.js",
-    "04-sidebar-and-session-management.js",
     "05-composer-and-input-workflow.js",
     "06-chat-view-and-tool-cards.js",
     "07-kernel-scheduler-and-observers.js",
-    "08-settings-panels-and-lifecycle.js",
   ];
+  const retiredLine = "// Retired in v1.22.0\n";
 
   return {
     appShell: `formatBrowserTabTitle(browserTabAppearance); document.title = customBrowserTabTitle; document.title = requestedBase; window.addEventListener("pi-enh-title-change", syncWindowTitle); window.removeEventListener("pi-enh-title-change", syncWindowTitle);`,
@@ -22,9 +19,43 @@ function fixture() {
     tabFaviconHook: `mountTabFavicon(engine, document, window, logoColor); deriveNativeTabStatus(envelope, engine, activeCwd, selectedSessionId); icon.dispose();`,
     tabFavicon: `export function buildTabFaviconSvg() { return "data-status-ring data-completed-dot"; } export function mountTabFavicon() {}`,
     tabStatus: `workspaceKeyOf(row);`,
-    module08: `function cleanupIndependentSettings() {}`,
-    module02: `window.__PI_ENH_GET_SESSION_TAGS__ = getSessionTags; const sessionModelStore = {}; function recordSessionModelMetadataFromPayload() {} window.dispatchEvent(new Event("pi-native-composer-preferences-change")); window.dispatchEvent(new Event("pi:excel-sheet-preview-preferences-change"));`,
-    module03: `async function wrapSessionHistoryOrderGuard() {}`,
+    module01: retiredLine,
+    module02: retiredLine,
+    module03: retiredLine,
+    module04: retiredLine,
+    module05: retiredLine,
+    module06: retiredLine,
+    module07: retiredLine,
+    module08: retiredLine,
+    rtIndex: `export async function bootNativeEnhancementsRuntime() { return true; }`,
+    rtCore: `const viewerFileContentCache = new Map();`,
+    rtRegistry: `
+      win.__PI_ENH_GET_SESSION_TAGS__ = getSessionTags;
+      export function createSessionModelStore() {} const sessionModelStore = createSessionModelStore();
+      function recordSessionModelMetadataFromPayload() {}
+      window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
+      window.dispatchEvent(new Event("pi:excel-sheet-preview-preferences-change"));
+      function projectStatusNativeListener() {}
+      win.addEventListener("pi-web-project-status", projectStatusNativeListener);
+      const x = { __PI_ENH_GET_PROJECT_ACTIVITY__: getProjectActivity };
+    `,
+    rtSession: `async function wrapSessionHistoryOrderGuard() {}`,
+    rtComposer: `
+      ctx.fn.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__;
+      ctx.fn.findComposerTextarea = () => doc?.querySelector?.("textarea.chat-input-textarea") || doc?.querySelector?.("textarea");
+      syncMinimapEnhancements = () => {
+        win.dispatchEvent(new CustomEvent("pi:minimap-preferences-change"));
+      };
+      win.__PI_ENH_OPEN_MINIMAP__(0.5);
+      function handleUniversalCrossPlatformFileFetch() {}
+      export function isEditorLocalTextOrNodeMutation(m: any) {
+        const insideTextarea = Boolean(targetEl.closest("textarea.chat-input-textarea"));
+        if (targetEl.closest('[role="dialog"], [role="menu"]')) return false;
+      }
+      if (isEditorLocalTextOrNodeMutation(m)) continue;
+      const ALL_SYNC_STEPS = [];
+    `,
+    rtSettings: `function cleanupIndependentSettings() {}`,
     sessionHook: `const deadline = createSessionLoadDeadline(options?.signal); deadline.dispose();`,
     sessionDeadline: `const signal = AbortSignal.any([callerSignal, timeout.signal]);`,
     markdownBody: `return isCompleteSvgCode(code) ? <SvgCodeBlock /> : null;`,
@@ -33,13 +64,15 @@ function fixture() {
     composerCss: `.extension-status-shelf.has-collapsed-title { min-height: 40px; }`,
     fileViewer: `displayModes.map(mode => updateDisplayMode(mode)); <ExcelSheetPreview downloadUrl={getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)} />;`,
     excelPreview: `new AbortController(); const requestGenerationRef = {};`,
-    module01: `const viewerFileContentCache = new Map();`,
     sessionModelLabel: `<span data-pi-native-session-model="true" />; window.__PI_ENH_SESSION_MODEL_STORE__;`,
     chatWindow: `computeUserTurnNumbers(input); <MessageView turnNumber={showTurnNumber ? num : undefined} />;`,
     messageView: `<span className="pi-enh-turn-number-badge" />;`,
+    userMessageView: "",
+    messageDiffRenderers: "",
+    messageToolBlocks: "",
+    messageHelpers: "",
     turnNumber: `function computeUserTurnNumbers({hasEarlierMessages}) {}`,
     sidebar: `<div data-pi-native-project-status="true" data-pi-native-session-odoo-addons="true"><div className="pi-enh-session-tags-row" /><SessionModelLabel sessionId={session.id} /></div>`,
-    module04: `function prepareAnnotationSubmission() {} window.addEventListener("pi-web-project-status", projectStatusNativeListener); window.__PI_ENH_GET_PROJECT_ACTIVITY__ = getProjectActivity;`,
     chatInput: `
       window.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__;
       window.addEventListener("pi-enh-composer-submission-state-change", refresh);
@@ -81,43 +114,17 @@ function fixture() {
       </text></svg>;
       return <svg />;
     `,
-    module05: `
-      window.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__;
-      function findComposerTextarea() {
-        return document.querySelector("textarea.chat-input-textarea") ||
-          document.querySelector("textarea");
-      }
-    `,
-    module06: `
-      function syncMinimapEnhancements() {
-        window.dispatchEvent(new CustomEvent("pi:minimap-preferences-change"));
-      }
-      window.__PI_ENH_OPEN_MINIMAP__;
-      function handleUniversalCrossPlatformFileFetch() {};
-    `,
-    module07: `
-      function isEditorLocalTextOrNodeMutation(m) {
-        const insideTextarea = Boolean(targetEl.closest("textarea.chat-input-textarea"));
-        if (targetEl.closest('[role="dialog"], [role="menu"]')) return false;
-      }
-      if (isEditorLocalTextOrNodeMutation(m)) continue;
-    `,
     builder: `
       const MODULE_SPECS = [
-        ${moduleFiles.map((file) => `{ file: "${file}" }`).join(",\n        ")}
+        ${retiredFiles.map((file) => `{ "file": "${file}" }`).join(",\n        ")}
       ];
-      function syncMirrorBundle(bundleBuffer) {
-        fs.writeFileSync(MIRROR_BUNDLE_PATH, buildPublicBundle(bundleBuffer));
+      function syncFile(targetPath, expectedContent) {
+        fs.writeFileSync(targetPath, expectedContent, "utf8");
       }
-      function runBuild() {
-        const combinedBuffer = Buffer.concat(moduleBuffers);
-        fs.writeFileSync(PRIMARY_BUNDLE_PATH, combinedBuffer);
-        syncMirrorBundle(combinedBuffer);
-      }
-      function runVerify() {
-        if (Buffer.compare(combinedBuffer, primaryBuffer) !== 0) throw new Error();
-        if (mirrorBuffer.indexOf(combinedBuffer, rawOffset + 1) !== -1) throw new Error();
-      }
+      function inspectRetiredModules() {}
+      function prunePublicAssets() {}
+      const manifest = { retired: true, runtimeMode: "native-ts", runtimeAsset: null };
+      if (readManifest.retired !== true || readManifest.runtimeAsset !== null) throw new Error();
     `,
   };
 }
@@ -186,7 +193,7 @@ test("Markdown 模式由原生文件抽屉持有且无冗余复制按钮，保�
       failingCheck(checkReleaseOwnership(sources), "native-markdown-viewer-owner");
     }
   }
-  for (const [field, token] of [["module06", "handleUniversalCrossPlatformFileFetch"], ["module02", "pi:excel-sheet-preview-preferences-change"], ["fileViewer", "<ExcelSheetPreview"], ["fileViewer", 'getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)'], ["excelPreview", "new AbortController()"], ["excelPreview", "requestGenerationRef"]]) {
+  for (const [field, token] of [["rtComposer", "handleUniversalCrossPlatformFileFetch"], ["rtRegistry", "pi:excel-sheet-preview-preferences-change"], ["fileViewer", "<ExcelSheetPreview"], ["fileViewer", 'getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)'], ["excelPreview", "new AbortController()"], ["excelPreview", "requestGenerationRef"]]) {
     const sources = fixture(); sources[field] = sources[field].replace(token, "missing");
     failingCheck(checkReleaseOwnership(sources), "native-markdown-viewer-owner");
   }
@@ -229,7 +236,7 @@ test("会话读取守卫保留历史顺序保护并拒绝恢复错误和加载DO
     const sources = fixture(); sources.module03 += `\n${legacy}`;
     failingCheck(checkReleaseOwnership(sources), "native-history-load-owner");
   }
-  for (const field of ["sessionHook", "sessionDeadline", "module03"]) {
+  for (const field of ["sessionHook", "sessionDeadline", "rtSession"]) {
     const sources = fixture(); sources[field] = "";
     failingCheck(checkReleaseOwnership(sources), "native-history-load-owner");
   }
@@ -242,10 +249,10 @@ test("拒绝继承快照重新引入标签/Odoo DOM渲染和坐标补偿", () =>
     failingCheck(checkReleaseOwnership(sources), "native-row-decorations");
   }
   const missingReader = fixture();
-  missingReader.module02 = "";
+  missingReader.rtRegistry = missingReader.rtRegistry.replace("win.__PI_ENH_GET_SESSION_TAGS__ = getSessionTags;", "");
   failingCheck(checkReleaseOwnership(missingReader), "native-row-decorations");
   const source = fixture();
-  source.module07 += "\nif (hasSessionTagContentChange) syncSessionTags();";
+  source.rtComposer += "\nif (hasSessionTagContentChange) syncSessionTags();";
   failingCheck(checkReleaseOwnership(source), "native-row-decorations");
 });
 
@@ -344,8 +351,8 @@ test("发现品牌字标改为图片叠层", () => {
 test("发现 bundle 构建从覆盖写改为追加写", () => {
   const sources = fixture();
   sources.builder = sources.builder.replace(
-    "fs.writeFileSync(PRIMARY_BUNDLE_PATH, combinedBuffer);",
-    "fs.appendFileSync(PRIMARY_BUNDLE_PATH, combinedBuffer);",
+    'fs.writeFileSync(targetPath, expectedContent, "utf8");',
+    'fs.appendFileSync(targetPath, expectedContent, "utf8");',
   );
   failingCheck(checkReleaseOwnership(sources), "bundle-deterministic-overwrite");
 });
@@ -383,4 +390,10 @@ test("拒绝增强层重新持有图标或移除原生清理", () => {
   const sources = fixture();
   sources.tabFaviconHook = sources.tabFaviconHook.replace("icon.dispose()", "void 0");
   failingCheck(checkReleaseOwnership(sources), "native-browser-tab-favicon-owner");
+});
+
+test("拒绝向已退役的 enhancements/modules/01..08 重新写入可执行代码", () => {
+  const sources = fixture();
+  sources.module01 += "\nconst stale = 1;";
+  failingCheck(checkReleaseOwnership(sources), "legacy-modules-retired");
 });

@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import {
-  getAllowedFileRoots,
+  getAllowedFileRootsForRequest,
   isExistingFilePathAllowed,
   isFilePathAllowed,
   isWindowsAbsolutePath,
@@ -97,7 +97,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     return json({ error: "patch 字段必须为非空字符串" }, 400);
   }
 
-  const allowedRoots = await getAllowedFileRoots();
+  const allowedRoots = await getAllowedFileRootsForRequest(req);
   if (!isFilePathAllowed(cwd, allowedRoots) || !isFilePathAllowed(filePath, allowedRoots)) {
     return json({ error: "无权访问该工作区或文件路径" }, 403);
   }

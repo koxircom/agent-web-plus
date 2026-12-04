@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { authorizeAdminApiRequest } from "@/lib/web-access-guards";
 import { adoptLearningSkill, dismissLearningLesson, learningProject, learningStatus, setLearningEnabled } from "@/lib/learning-store";
 import { cancelLearningReviews } from "@/lib/learning-runtime";
 export const dynamic = "force-dynamic";
@@ -13,11 +14,15 @@ async function project(value: unknown): Promise<string | null> {
 }
 function failure(error: unknown, status = 400) { return NextResponse.json({ error: error instanceof Error ? error.message : "操作失败" }, { status }); }
 export async function GET(req: Request) {
+  const adminDenied = authorizeAdminApiRequest(req);
+  if (adminDenied) return NextResponse.json({ error: adminDenied.error }, { status: adminDenied.status });
   try { return NextResponse.json(learningStatus(await project(new URL(req.url).searchParams.get("cwd")))); }
   catch (error) { return failure(error); }
 }
 function denied(req: Request) {
   if (!isApiRequestAllowed(req)) return NextResponse.json({ error: "不允许的请求来源" }, { status: 403 });
+  const adminDenied = authorizeAdminApiRequest(req);
+  if (adminDenied) return NextResponse.json({ error: adminDenied.error }, { status: adminDenied.status });
   if (!hasJsonContentType(req)) return NextResponse.json({ error: "请求内容需为 JSON" }, { status: 415 });
 }
 export async function PUT(req: Request) {

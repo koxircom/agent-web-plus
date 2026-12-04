@@ -362,6 +362,13 @@ export interface SubmitDurableTaskInput {
   seedWatermarkId?: string;
   deferMs?: number;
   readOnly?: boolean;
+  swarmContext?: {
+    swarmId: string;
+    workerId: string;
+    workerName: string;
+    readOnly?: boolean;
+    boardsDir?: string;
+  };
   backendOverride?: DurableClientBackendKind;
 }
 
@@ -465,7 +472,7 @@ export interface DurableWorkerClientOptions {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 4_000;
-const DEFAULT_START_TIMEOUT_MS = 8_000;
+const DEFAULT_START_TIMEOUT_MS = 15_000;
 
 interface ResolvedConnectionTarget {
   transport: "unix-socket" | "loopback-http" | "tcp-http";
@@ -1327,6 +1334,7 @@ export function createDurableWorkerClient(
           ...(input.seedWatermarkId ? { seedWatermarkId: input.seedWatermarkId } : {}),
           ...(typeof input.deferMs === "number" && input.deferMs > 0 ? { deferMs: input.deferMs } : {}),
           ...(input.readOnly === true ? { readOnly: true } : {}),
+          ...(input.swarmContext ? { swarmContext: input.swarmContext } : {}),
         },
         requestTimeoutMs,
       );

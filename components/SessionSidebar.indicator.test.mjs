@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const sidebarSource = fs.readFileSync(new URL('./SessionSidebar.tsx', import.meta.url), 'utf8');
+const sidebarSource = fs.readFileSync(new URL('./session-sidebar/SessionSidebarPrimitives.tsx', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('./SessionSidebar.tsx', import.meta.url), 'utf8');
 const globalsCss = fs.readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
 
 test('running indicator renders a 12px compact spinner with elongated comet trail and breathing head', () => {

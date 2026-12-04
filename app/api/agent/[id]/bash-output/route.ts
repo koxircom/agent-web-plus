@@ -8,6 +8,7 @@ import {
   resolveBashOutputPath,
 } from "@/lib/bash-output";
 import { isBashOutputPathReferencedBySession } from "@/lib/session-file-references";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 // GET /api/agent/[id]/bash-output?path=<absPath>
 // Reads a bash output temp file referenced by this session. Inline display is
@@ -17,6 +18,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if ((await authorizeRequestSessionAccess(_req, id)).denied) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   let path: string | null = null;
   let download = false;
   try {

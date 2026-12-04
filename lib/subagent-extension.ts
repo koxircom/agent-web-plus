@@ -156,7 +156,10 @@ export function subagentFinalText(run: SubagentRunInfo): string {
   }
   if (run.status === "aborted") return `Subagent ${run.sessionId} was stopped.`;
   if (run.status === "interrupted") return `Subagent ${run.sessionId} was interrupted before completion.`;
-  return `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`;
+  const failure = `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`;
+  // Answers written before the turn/compaction/provider failure may already be complete (#1857).
+  const output = run.result?.trim();
+  return output ? `${failure}\n\nOutput before the failure:\n\n${output}` : failure;
 }
 
 /**

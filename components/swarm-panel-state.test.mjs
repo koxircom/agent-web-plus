@@ -829,3 +829,75 @@ test("aggregateSwarmWorktreeDiffs merges overlapping paths and flags potential c
   assert.equal(usage?.totalTokens, 170);
   assert.equal(usage?.byWorker.w1.cost, 0.005);
 });
+
+test("normalizes roleModels, worker.model, resolvedConflicts and builds roleModels payload", () => {
+  const board = state.normalizeSwarmBoard({
+    id: "sw-role-1",
+    goal: "Role models board",
+    status: "completed",
+    roleModels: {
+      planner: "anthropic/claude-sonnet-4-5",
+      worker: "openai/gpt-4o",
+      invalidKey: "ignored",
+    },
+    resolvedConflicts: {
+      "src/app.ts": {
+        filePath: "src/app.ts",
+        strategy: "manual",
+        resolvedAt: "2026-12-02T00:00:00Z",
+        resolvedBy: "user",
+      },
+    },
+    workers: [
+      { id: "w1", name: "w1", role: "Impl", task: "code", status: "done", outcome: "passed", model: "openai/gpt-4o" },
+    ],
+  });
+  assert.equal(board?.roleModels?.planner, "anthropic/claude-sonnet-4-5");
+  assert.equal(board?.roleModels?.worker, "openai/gpt-4o");
+  assert.equal(board?.workers[0]?.model, "openai/gpt-4o");
+  assert.equal(board?.resolvedConflicts?.["src/app.ts"]?.strategy, "manual");
+
+  const draft = state.createDefaultSwarmDraft(tZh);
+  draft.goal = "Test role models payload";
+  draft.roleModels = { planner: "openai/gpt-4o", verifier: "anthropic/claude-sonnet-4-5", scout: "  " };
+  draft.workers[0].model = "openai/gpt-4.1";
+  const payload = state.buildCreateSwarmPayload(draft, { sessionId: "sess-1" });
+  assert.deepEqual(payload.roleModels, {
+    planner: "openai/gpt-4o",
+    verifier: "anthropic/claude-sonnet-4-5",
+  });
+  assert.equal(payload.workers?.[0]?.model, "openai/gpt-4.1");
+});
+
+test("swarm-panel-state preserves executionEngine and autoResume across draft, payload, and board normalization", () => {
+  const draft = state.createDefaultSwarmDraft(tZh);
+  assert.equal(draft.executionEngine, "pi");
+  assert.equal(draft.autoResume, true);
+
+  draft.goal = "Test Codex + autoResume draft";
+  draft.executionEngine = "codex";
+  draft.autoResume = false;
+  draft.workers[0].executionEngine = "pi";
+
+  const payload = state.buildCreateSwarmPayload(draft, { sessionId: "sess-v121" });
+  assert.equal(payload.executionEngine, "codex");
+  assert.equal(payload.autoResume, false);
+  assert.equal(payload.workers?.[0]?.executionEngine, "pi");
+
+  const board = state.normalizeSwarmBoard({
+    id: "sw-panel-v121",
+    title: "Codex Swarm",
+    goal: "Codex Swarm Goal",
+    status: "running",
+    executionEngine: "codex",
+    autoResume: true,
+    autoResumeCount: 2,
+    workers: [
+      { id: "w1", name: "w1", role: "Impl", task: "code", status: "working", outcome: "pending", executionEngine: "codex" },
+    ],
+  });
+  assert.equal(board?.executionEngine, "codex");
+  assert.equal(board?.autoResume, true);
+  assert.equal(board?.autoResumeCount, 2);
+  assert.equal(board?.workers[0]?.executionEngine, "codex");
+});

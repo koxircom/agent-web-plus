@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { deleteSessions } from "@/lib/session-delete";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { createBatchDeleteStream, executeBatchDelete } from "@/lib/session-batch-delete";
+import { canUserAccessSession } from "@/lib/web-session-access";
+import { resolveRequestWebUser } from "@/lib/web-users";
 
 export async function POST(req: Request) {
   let body: unknown;
@@ -28,6 +30,15 @@ export async function POST(req: Request) {
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || ids.some((id) =>
     typeof id !== "string" || id.length === 0 || id.length > 200 || /[\/\\\0]/.test(id))) {
     return NextResponse.json({ error: "每批需提供 1 至 100 个有效会话 ID" }, { status: 400 });
+  }
+
+  const webUser = resolveRequestWebUser(req);
+  if (webUser?.role === "member") {
+    for (const id of ids as string[]) {
+      if (!(await canUserAccessSession(id, webUser))) {
+        return NextResponse.json({ error: "包含当前账号无权删除的会话" }, { status: 403 });
+      }
+    }
   }
 
   for (const id of ids as string[]) {

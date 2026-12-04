@@ -13,7 +13,9 @@ import {
   type ClientTerminalSubscriptionHandle,
 } from "@/lib/client-event-mux";
 import { createTerminalPollOwner } from "@/lib/terminal-poll-owner";
+import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey } from "@/lib/terminal-extra-keys";
 import type { TerminalEvent } from "@/lib/terminal-manager";
+import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import type { TerminalTab } from "./terminal-tab-state";
 
 interface Props {
@@ -40,6 +42,15 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const [reconnectKey, setReconnectKey] = useState(0);
+  const { modifiers, consumeModifiers, toggleModifier } = useTerminalModifiers();
+  const showExtraKeys = useTerminalExtraKeysVisible();
+
+  const sendExtraKey = (key: TerminalExtraKey) => {
+    const terminal = terminalRef.current;
+    if (!terminal) return;
+    const sequence = terminalExtraKeySequence(key, consumeModifiers(), terminal.modes.applicationCursorKeysMode);
+    terminal.input(sequence, true);
+  };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -89,7 +100,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
     });
     writerRef.current = writer;
     const onData = terminal.onData((data) => {
-      if (connected && !exited && !inputFailed) writer.write(data);
+      if (connected && !exited && !inputFailed) writer.write(applyTerminalModifiers(data, consumeModifiers()));
     });
     const fitAndResize = () => {
       if (!container.offsetWidth || !container.offsetHeight) return;
@@ -386,6 +397,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
         {status === "exited" && <div className="terminal-panel-exit" role="status">{exitCode === null ? t("terminal.exited") : t("terminal.exitCode", { code: exitCode })}</div>}
       </div>
       <div className="terminal-xterm"><div ref={containerRef} className="terminal-xterm-host" /></div>
+      {showExtraKeys && <TerminalExtraKeys modifiers={modifiers} onKey={sendExtraKey} onToggleModifier={toggleModifier} />}
     </section>
   );
 }

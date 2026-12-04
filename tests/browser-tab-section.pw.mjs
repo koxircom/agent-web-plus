@@ -49,6 +49,7 @@ try {
       if (p.startsWith('/api/ui-settings/browser-title')) return route.continue();
       if (!['GET', 'HEAD'].includes(request.method()) && !['/api/cwd/validate', '/api/execution-engines/check'].includes(p)) return route.fulfill({ status: 403, json: { error: 'fixture write blocked' } });
       if (p === '/api/execution-engines') return json({ defaultEngine: engine, codex: { enabled: true, url: origin + '/native' } });
+      if (p === '/api/execution-engines/connections') return json({ registry: { revision: 1, selectedConnectionId: 'legacy', connections: [{ id: 'legacy', name: 'Local Codex', enabled: true, url: origin + '/native' }] } });
       if (p === '/api/execution-engines/check') return json({ connected: true, projects: [{ cwd: '/isolated' }] });
       if (p === '/api/cwd/validate') return json({ valid: true, cwd: '/isolated', exists: true });
       if (p === '/api/sessions') return json({ sessions: [] });

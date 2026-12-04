@@ -22,10 +22,13 @@ export interface ChatDraftFile {
   error?: string;
 }
 
+import type { SessionReferenceTarget } from "./session-reference-target";
+
 export interface ChatDraft {
   value: string;
   images: ChatDraftImage[];
   files?: ChatDraftFile[];
+  references?: SessionReferenceTarget[];
 }
 
 /** In-memory original UI state for a submission known not to have been sent. */
@@ -62,16 +65,21 @@ function cloneDraft(draft: ChatDraft): ChatDraft {
   if (draft.files) {
     result.files = draft.files.map((file) => ({ ...file }));
   }
+  if (draft.references?.length) {
+    result.references = draft.references.map((reference) => ({ ...reference }));
+  }
   return result;
 }
 
 function isEmptyDraft(draft: ChatDraft): boolean {
-  return !draft.value && draft.images.length === 0 && (!draft.files || draft.files.length === 0);
+  return !draft.value && draft.images.length === 0 && (!draft.files || draft.files.length === 0) && !draft.references?.length;
 }
 
 function sameDraft(left: ChatDraft | null, right: ChatDraft): boolean {
   if (!left || left.value !== right.value || left.images.length !== right.images.length) return false;
   if (left.images.some((image, i) => image.data !== right.images[i].data || image.mimeType !== right.images[i].mimeType)) return false;
+  const lr = left.references ?? [], rr = right.references ?? [];
+  if (lr.length !== rr.length || lr.some((r, i) => r.id !== rr[i].id)) return false;
   const a = left.files ?? [], b = right.files ?? [];
   if (a.length !== b.length) return false;
   return a.every((file, i) => {

@@ -78,6 +78,9 @@ test("DurableHistoryPopoverBody renders status/queue tab with task abort control
 
 test("ChatInput lazy-loads DurableHistoryPopover via next/dynamic without static import", () => {
   const ci = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(ci, /dynamic\(\s*\(\)\s*=>\s*import\(["']\.\/DurableHistoryPopover["']\)/);
-  assert.doesNotMatch(ci, /^import\s+\{?[^;]*DurableHistoryPopover/m);
+  const lazy = readFileSync(new URL("./chat-input/ChatInputLazyControls.tsx", import.meta.url), "utf8");
+  const durableCtrl = readFileSync(new URL("./chat-input/ChatInputDurableControl.tsx", import.meta.url), "utf8");
+  assert.match(lazy, /dynamic\(\s*\(\)\s*=>\s*import\(["']\.\.\/DurableHistoryPopover["']\)/);
+  assert.doesNotMatch(ci, /^import\s+[^;]*from\s+["'](?:\.\.?\/)*DurableHistoryPopover["']/m);
+  assert.doesNotMatch(durableCtrl, /^import\s+[^;]*from\s+["'](?:\.\.?\/)*DurableHistoryPopover["']/m);
 });

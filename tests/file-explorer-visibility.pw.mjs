@@ -34,6 +34,7 @@ try {
       if(!p.startsWith('/api/')){if(/^\/pi-.*manifest\.json$/.test(p))return json([]);return route.continue();}
       if(!['GET','HEAD'].includes(request.method())&&!['/api/cwd/validate','/api/execution-engines/check'].includes(p))return route.fulfill({status:403,json:{error:'fixture is read-only'}});
       if(p==='/api/execution-engines')return json({defaultEngine:engine,codex:{enabled:true,url:origin+'/native'}});
+      if (p === '/api/execution-engines/connections') return json({ registry: { revision: 1, selectedConnectionId: 'legacy', connections: [{ id: 'legacy', name: 'Local Codex', enabled: true, url: origin + '/native' }] } });
       if(p==='/api/execution-engines/check')return json({connected:true,projects:[{cwd}]});
       if(p==='/api/cwd/validate')return json({valid:true,cwd,exists:true});
       if(p==='/api/sessions')return json({sessions:[]});

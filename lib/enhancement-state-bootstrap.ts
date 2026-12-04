@@ -66,6 +66,10 @@ export interface EnsureEnhancementsRuntimeOptions {
   fetch?: typeof fetch;
   setTimeout?: typeof setTimeout;
   clearTimeout?: typeof clearTimeout;
+  loadRuntime?: (
+    win: EnhancementsRuntimeWindow,
+    opts: { standaloneVersion?: string; officialPiVersion?: string; forceReload?: boolean },
+  ) => Promise<boolean> | boolean;
 }
 
 interface RuntimeBootstrapState {
@@ -253,12 +257,10 @@ export function ensureEnhancementsRuntime(
       if (win.__PI_ENH_DURABLE_STATE_ENABLED__ === false && !canUseLegacyModelsConfig(win)) {
         win.__PI_ENH_DURABLE_STATE_ENABLED__ = true;
       }
-      const doc = win.document ?? (typeof document !== "undefined" ? (document as unknown as DocumentLike) : undefined);
-      const hasScript = Boolean(doc?.getElementById("pi-web-enhancements-script"));
       if (
         !win.__PI_WEB_ENHANCEMENTS_LOADED__
-        && !hasScript
         && !existingState.initialLoadScheduled
+        && !existingState.initialScriptInserted
       ) {
         existingState.initialLoadScheduled = true;
         existingState.initialScriptInserted = true;
@@ -272,36 +274,39 @@ export function ensureEnhancementsRuntime(
     options?.setTimeout
     ?? (typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : globalThis.setTimeout.bind(globalThis));
 
-  let firstScriptLoad = true;
   let retryCount = 0;
   const maxRetries = 3;
 
   const loadScript = (forceBust = false) => {
     if (!forceBust && win.__PI_WEB_ENHANCEMENTS_LOADED__) return;
-    const doc = win.document ?? (typeof document !== "undefined" ? (document as unknown as DocumentLike) : undefined);
-    if (!doc) return;
-    const existing = doc.getElementById("pi-web-enhancements-script");
-    if (existing) existing.remove();
-    const script = doc.createElement("script");
-    script.id = "pi-web-enhancements-script";
-    const assetBuild = win.__PI_ENH_ASSET_BUILD__ || `koxir-${standaloneVersion}`;
-    // Only the first insertion belongs to this compiled build. Hot reloads must
-    // discover current compatibility bytes, not replay a previous build's hash.
-    const immutablePath = firstScriptLoad && !forceBust ? process.env.NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_PATH : "";
-    firstScriptLoad = false;
-    script.src = immutablePath || `/pi-web-enhancements.js?v=${encodeURIComponent(assetBuild)}${forceBust ? `&t=${Date.now()}` : ""}`;
-    if (immutablePath && process.env.NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_INTEGRITY) {
-      script.integrity = process.env.NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_INTEGRITY;
-      script.crossOrigin = "anonymous";
-    }
-    script.async = true;
-    script.onerror = () => {
-      if (retryCount < maxRetries) {
-        retryCount += 1;
-        setTimer(() => loadScript(true), 1000 * retryCount);
-      }
-    };
-    (doc.head || doc.documentElement)?.appendChild(script);
+    const runLoader =
+      options?.loadRuntime
+      ?? (async (targetWin: EnhancementsRuntimeWindow, opts: { standaloneVersion?: string; officialPiVersion?: string; forceReload?: boolean }) => {
+        const mod = await import("@/lib/enhancements-runtime");
+        return mod.bootNativeEnhancementsRuntime(targetWin as never, opts);
+      });
+    void Promise.resolve(
+      runLoader(win, {
+        standaloneVersion,
+        officialPiVersion,
+        forceReload: forceBust,
+      }),
+    )
+      .then((ok) => {
+        if (ok === false) {
+          throw new Error("enhancements runtime returned false");
+        }
+        state.initialLoadScheduled = false;
+      })
+      .catch(() => {
+        state.initialLoadScheduled = false;
+        if (retryCount < maxRetries) {
+          retryCount += 1;
+          setTimer(() => loadScript(true), 1000 * retryCount);
+        } else {
+          state.initialScriptInserted = false;
+        }
+      });
   };
 
   const hasExplicitBooleanFlag = typeof win.__PI_ENH_DURABLE_STATE_ENABLED__ === "boolean";

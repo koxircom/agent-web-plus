@@ -13,7 +13,13 @@ const {
 } = await jiti.import("./enabled-models-helpers.ts");
 
 const source = await readFile(new URL("./EnabledModelsSection.tsx", import.meta.url), "utf8");
-const modelsConfigSource = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
+const modelsConfigSource = (
+  await Promise.all([
+    readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./models-config/ProviderDetail.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./models-config/ProviderAuthDetails.tsx", import.meta.url), "utf8"),
+  ])
+).join("\n");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 
 const entry = (id, enabled, extra = {}) => ({

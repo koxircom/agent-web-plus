@@ -1,8 +1,10 @@
 import { stat } from "fs/promises";
 import { resolve } from "path";
 import { NextResponse } from "next/server";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { getAllowedFileRootsForRequest, isExistingFilePathAllowed } from "@/lib/file-access";
 import { createTerminal } from "@/lib/terminal-manager";
+import { recordTerminalOwner } from "@/lib/web-session-owners";
+import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,7 +22,7 @@ export async function POST(req: Request) {
     if (!(await stat(cwd)).isDirectory()) {
       return NextResponse.json({ error: "cwd must be a directory" }, { status: 400 });
     }
-    const roots = await getAllowedFileRoots();
+    const roots = await getAllowedFileRootsForRequest(req);
     if (!isExistingFilePathAllowed(cwd, roots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
@@ -30,6 +32,10 @@ export async function POST(req: Request) {
       typeof body.rows === "number" ? body.rows : 24,
       body.id as string | undefined,
     );
+    const user = resolveRequestWebUser(req);
+    if (user && !user.isLegacyAdmin) {
+      recordTerminalOwner(id, user.username);
+    }
     return NextResponse.json({ id });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });

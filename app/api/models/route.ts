@@ -15,6 +15,8 @@ import {
 import { resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
+import { isModelAllowedByPermissions } from "@/lib/web-permissions";
+import { resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -156,7 +158,38 @@ export async function GET(req: Request) {
   }
 
   try {
-    return Response.json(await loadModelsWithCache(cwd, () => loadModels(cwd)));
+    const data = await loadModelsWithCache(cwd, () => loadModels(cwd));
+    const webUser = resolveRequestWebUser(req);
+    if (webUser?.role === "member") {
+      const effective = resolveEffectiveUserPermissionsForUser(webUser);
+      if (!effective.allModels) {
+        const allowedList = data.modelList.filter((m) => isModelAllowedByPermissions(m, effective));
+        const allowedKeys = new Set(allowedList.map((m) => `${m.provider}:${m.id}`));
+        const thinkingLevels: Record<string, string[]> = {};
+        for (const [k, v] of Object.entries(data.thinkingLevels)) {
+          if (allowedKeys.has(k)) thinkingLevels[k] = v;
+        }
+        const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
+        if (data.thinkingLevelMaps) {
+          for (const [k, v] of Object.entries(data.thinkingLevelMaps)) {
+            if (allowedKeys.has(k)) thinkingLevelMaps[k] = v;
+          }
+        }
+        const defaultModel = data.defaultModel && allowedKeys.has(`${data.defaultModel.provider}:${data.defaultModel.modelId}`)
+          ? data.defaultModel
+          : allowedList[0]
+            ? { provider: allowedList[0].provider, modelId: allowedList[0].id }
+            : null;
+        return Response.json({
+          ...data,
+          modelList: allowedList,
+          thinkingLevels,
+          ...(data.thinkingLevelMaps ? { thinkingLevelMaps } : {}),
+          defaultModel,
+        });
+      }
+    }
+    return Response.json(data);
   } catch {
     const failure = withSafeModelLoadFailure(EMPTY_MODELS);
     return Response.json({ ...failure, error: failure.modelError }, { status: 503 });

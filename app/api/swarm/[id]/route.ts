@@ -1,21 +1,13 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
-  SwarmStoreError,
+  getSwarmHttpErrorInfo,
   isValidSwarmId,
   sanitizeSwarmText,
 } from "@/lib/swarm-board-store";
-import {
-  SwarmOrchestratorError,
-  getSwarmOrchestrator,
-} from "@/lib/swarm-orchestrator";
-import type { SwarmMessageKind } from "@/lib/swarm-types";
-import {
-  isValidBasicAuthorization,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
-} from "@/lib/web-auth";
+import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
+import type { SwarmConflictResolutionStrategy, SwarmMessageKind } from "@/lib/swarm-types";
+import { authorizeAdminApiRequest } from "@/lib/web-access-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -34,28 +26,11 @@ function json(data: unknown, status = 200): NextResponse {
   return NextResponse.json(data, { status, headers: NO_STORE });
 }
 
-function readCookieValue(cookieHeader: string | null, name: string): string | undefined {
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    if (part.slice(0, eq).trim() === name) {
-      return part.slice(eq + 1).trim();
-    }
-  }
-  return undefined;
-}
-
-function isRequestAuthenticated(req: Request): boolean {
-  const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) return true;
-  const cookieToken = readCookieValue(req.headers.get("cookie"), PI_WEB_SESSION_COOKIE);
-  if (isValidWebSessionToken(cookieToken, password)) return true;
-  const authorization = req.headers.get("authorization");
-  if (authorization && /^Basic\s/i.test(authorization)) {
-    return isValidBasicAuthorization(authorization, password);
-  }
-  return false;
+function checkSwarmAuth(req: Request): NextResponse | null {
+  const denied = authorizeAdminApiRequest(req);
+  if (!denied) return null;
+  if (denied.status === 401) return unauthorizedResponse();
+  return json({ error: denied.error }, 403);
 }
 
 function unauthorizedResponse(): NextResponse {
@@ -72,13 +47,14 @@ function unauthorizedResponse(): NextResponse {
 }
 
 function mapSwarmError(error: unknown, fallbackMessage: string): NextResponse {
-  if (error instanceof SwarmOrchestratorError || error instanceof SwarmStoreError) {
+  const info = getSwarmHttpErrorInfo(error);
+  if (info) {
     return json(
       {
-        error: sanitizeSwarmText(error.message, { preserveNewlines: false }),
-        ...(error instanceof SwarmOrchestratorError ? { code: error.code } : {}),
+        error: sanitizeSwarmText(info.message, { preserveNewlines: false }),
+        ...(info.name === "SwarmOrchestratorError" && info.code ? { code: info.code } : {}),
       },
-      error.statusCode,
+      info.statusCode,
     );
   }
   return json({ error: fallbackMessage }, 500);
@@ -91,8 +67,9 @@ export async function GET(
   if (!isApiRequestAllowed(req)) {
     return json({ error: "请求来源不受信任" }, 403);
   }
-  if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+  const authError = checkSwarmAuth(req);
+  if (authError) {
+    return authError;
   }
 
   const { id } = await params;
@@ -109,6 +86,7 @@ export async function GET(
   const url = new URL(req.url);
   const patchWorker = url.searchParams.get("patchWorker")?.trim() ?? "";
   const patchFile = url.searchParams.get("patchFile")?.trim() || undefined;
+  const conflictFile = url.searchParams.get("conflictFile")?.trim() ?? "";
 
   if (patchWorker) {
     try {
@@ -116,6 +94,15 @@ export async function GET(
       return json(result);
     } catch (error) {
       return mapSwarmError(error, "读取工作区差异补丁失败");
+    }
+  }
+
+  if (conflictFile) {
+    try {
+      const conflict = await orchestrator.getWorktreeConflictDetail(id, conflictFile);
+      return json({ ok: true, conflict });
+    } catch (error) {
+      return mapSwarmError(error, "读取三方冲突详情失败");
     }
   }
 
@@ -148,8 +135,9 @@ export async function POST(
   if (!isApiRequestAllowed(req)) {
     return json({ error: "请求来源不受信任" }, 403);
   }
-  if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+  const authError = checkSwarmAuth(req);
+  if (authError) {
+    return authError;
   }
   if (!hasJsonContentType(req)) {
     return json({ error: "请使用 JSON 格式请求" }, 415);
@@ -290,6 +278,58 @@ export async function POST(
       });
     }
 
+    if (action === "resolve_conflict") {
+      const filePath = typeof body.filePath === "string" ? body.filePath.trim() : "";
+      const strategy = typeof body.strategy === "string" ? body.strategy.trim() : "";
+      if (!filePath || (strategy !== "pick_worker" && strategy !== "keep_current" && strategy !== "manual")) {
+        return json({ error: "resolve_conflict 操作必须提供有效 filePath 与 strategy" }, 400);
+      }
+      const workerId =
+        (typeof body.workerId === "string" && body.workerId.trim())
+        || (typeof body.worker === "string" && body.worker.trim())
+        || undefined;
+      const content = typeof body.content === "string" ? body.content : undefined;
+      const resolvedBy = typeof body.resolvedBy === "string" && body.resolvedBy.trim() ? body.resolvedBy.trim() : "user";
+      const result = await orchestrator.resolveWorktreeConflict(id, {
+        filePath,
+        strategy: strategy as SwarmConflictResolutionStrategy,
+        ...(workerId ? { workerId } : {}),
+        ...(content !== undefined ? { content } : {}),
+        resolvedBy,
+      });
+      return json({ ok: true, swarm: result.swarm, resolution: result.resolution });
+    }
+
+    if (action === "rerun_worker") {
+      const workerTarget =
+        (typeof body.worker === "string" && body.worker.trim())
+        || (typeof body.workerId === "string" && body.workerId.trim())
+        || "";
+      if (!workerTarget) {
+        return json({ error: "rerun_worker 操作必须提供 worker 或 workerId" }, 400);
+      }
+      if (body.model !== undefined && typeof body.model !== "string") {
+        return json({ error: "model 必须为字符串" }, 400);
+      }
+      const instruction = typeof body.instruction === "string" ? body.instruction : undefined;
+      const model = typeof body.model === "string" ? body.model : undefined;
+      const cascadeDownstream = body.cascadeDownstream === undefined ? true : Boolean(body.cascadeDownstream);
+      const requestedBy = typeof body.requestedBy === "string" && body.requestedBy.trim() ? body.requestedBy.trim() : "user";
+      const result = await orchestrator.rerunWorker(id, workerTarget, {
+        ...(instruction !== undefined ? { instruction } : {}),
+        ...(model !== undefined ? { model } : {}),
+        cascadeDownstream,
+        requestedBy,
+      });
+      return json({
+        ok: true,
+        swarm: result.swarm,
+        worker: result.worker,
+        resetWorkerIds: result.resetWorkerIds,
+        staleWorkerIds: result.staleWorkerIds,
+      });
+    }
+
     if (action === "start") {
       const swarm = await orchestrator.startSwarmRun(id);
       return json({ ok: true, swarm, started: true });
@@ -298,6 +338,16 @@ export async function POST(
     if (action === "resume") {
       const swarm = await orchestrator.resumeSwarm(id);
       return json({ ok: true, swarm, resumed: true });
+    }
+
+    if (action === "rollback_checkpoint") {
+      const checkpointRef = typeof body.checkpointRef === "string" && body.checkpointRef.trim() ? body.checkpointRef.trim() : undefined;
+      const requestedBy = typeof body.requestedBy === "string" && body.requestedBy.trim() ? body.requestedBy.trim() : "user";
+      const result = await orchestrator.rollbackCheckpoint(id, {
+        ...(checkpointRef ? { checkpointRef } : {}),
+        requestedBy,
+      });
+      return json({ ok: true, ...result });
     }
 
     return json({ error: "不支持的 Swarm 操作类型" }, 400);
@@ -313,8 +363,9 @@ export async function DELETE(
   if (!isApiRequestAllowed(req)) {
     return json({ error: "请求来源不受信任" }, 403);
   }
-  if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+  const authError = checkSwarmAuth(req);
+  if (authError) {
+    return authError;
   }
 
   const { id } = await params;

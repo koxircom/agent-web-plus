@@ -2,12 +2,16 @@ import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { resolveSessionPath } from "@/lib/session-reader";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   const url = new URL(req.url);
   const isExtensionUiQuery = url.searchParams.has("extensionUi");
 

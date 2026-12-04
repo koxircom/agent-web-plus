@@ -103,6 +103,22 @@ export function setTabOpenNewSession(
   }
 }
 
+/** Forget this tab's new-session composer when it points at `cwd` (#1879). */
+export function clearTabOpenNewSession(
+  cwd: string,
+  storage: StorageLike | null = getBrowserStorage(),
+): void {
+  const trimmed = cwd.trim();
+  if (!storage || !trimmed) return;
+  try {
+    const current = parseTabOpen(storage.getItem(STORAGE_KEY));
+    if (current?.kind !== "new" || current.cwd !== trimmed) return;
+    storage.removeItem(STORAGE_KEY);
+  } catch {
+    // storage unavailable — memory is best-effort
+  }
+}
+
 /** Forget this tab's session when it matches `sessionId`. */
 export function clearTabOpenSession(
   sessionId: string,

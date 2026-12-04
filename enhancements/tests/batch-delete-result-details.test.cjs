@@ -3,12 +3,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const createJiti = require('jiti');
+const jiti = createJiti(__filename, { interopDefault: true });
+const { createBatchDeleteController } = jiti(path.join(__dirname, '../../lib/native-batch-delete-engine.ts'));
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/05-composer-and-input-workflow.js'), 'utf8');
-const start = source.indexOf('  async function readBatchDeleteJob(');
-const end = source.indexOf('\n  function syncSessionBatchActions()', start);
-assert.ok(start >= 0 && end > start, 'active batch delete job executor must remain in module 05');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
+assert.ok(source.includes('__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__: executeBatchDeleteSessions,'), 'active batch delete job executor must remain exposed in composer-and-chat.ts');
 
 function jsonResponse(value, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => value };
@@ -22,12 +22,12 @@ function harness({ ids = ['s1', 's2'], results = null, postResponse = null, even
   const restored = [];
   const updatedUnresolved = [];
   const selected = new Set(ids);
-  const ctx = {
-    console: { warn() {}, error() {} },
-    Map, Set, Array, JSON, Math, String, Number, Boolean, Promise, Error,
-    AbortController, encodeURIComponent, setTimeout, clearTimeout,
-    batchDeleteInFlight: false,
-    selectedSessionBatchIds: selected,
+  let inFlight = false;
+  const ctrl = createBatchDeleteController({
+    consoleWarn() {},
+    getBatchDeleteInFlight: () => inFlight,
+    setBatchDeleteInFlight: (v) => { inFlight = Boolean(v); },
+    getSelectedSessionBatchIds: () => selected,
     sessionDeleteIcon: '',
     createBatchDeleteJobId: () => jobId,
     reserveBatchDeleteJob: async (job) => ({ kind: 'created', job }),
@@ -44,7 +44,7 @@ function harness({ ids = ['s1', 's2'], results = null, postResponse = null, even
     requestSessionListRefresh() {},
     showToast: (msg) => toasts.push(msg),
     window: { __PI_ENH_RERENDER_SESSIONS__() {}, __PI_ENH_SESSION_DELETED__() {}, history: { replaceState() {} } },
-    fetch: async (url, options = {}) => {
+    fetchFn: async (url, options = {}) => {
       if (options.method === 'POST') return postResponse || jsonResponse({ id: jobId, accepted: true }, 202);
       if (eventFail) throw new Error('network down');
       return jsonResponse({
@@ -54,10 +54,8 @@ function harness({ ids = ['s1', 's2'], results = null, postResponse = null, even
         frames: [{ seq: 1, frame: { type: 'done', results: results || ids.map((id) => ({ id, ok: true, state: 'deleted' })) } }],
       });
     },
-  };
-  vm.createContext(ctx);
-  vm.runInContext(source.slice(start, end) + '\nthis.exec = executeBatchDeleteSessions;', ctx);
-  return { ctx, toasts, confirmed, cleaned, restored, updatedUnresolved, selected };
+  });
+  return { ctx: { exec: ctrl.executeBatchDeleteSessions }, toasts, confirmed, cleaned, restored, updatedUnresolved, selected };
 }
 
 test('legacy modal DOM renderers are retired in module 05', () => {

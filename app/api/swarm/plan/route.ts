@@ -13,13 +13,38 @@ import {
 } from "@/lib/session-reader";
 import { sanitizeSwarmText } from "@/lib/swarm-board-store";
 import { planSwarmDag } from "@/lib/swarm-planner";
-import type { SwarmIsolationMode } from "@/lib/swarm-types";
 import {
-  isValidBasicAuthorization,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
-} from "@/lib/web-auth";
+  SWARM_ROLE_MODEL_KEYS,
+  type SwarmIsolationMode,
+  type SwarmRoleModels,
+} from "@/lib/swarm-types";
+
+function parseRoleModelsInput(
+  raw: unknown,
+): { ok: true; roleModels?: SwarmRoleModels } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "roleModels 必须为对象" };
+  }
+  const obj = raw as Record<string, unknown>;
+  const allowedKeys = new Set<string>(SWARM_ROLE_MODEL_KEYS);
+  const out: SwarmRoleModels = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (!allowedKeys.has(key)) {
+      return { ok: false, error: `roleModels 包含不支持的角色键：${key}` };
+    }
+    if (val === undefined || val === null || val === "") continue;
+    if (typeof val !== "string" || /[\u0000-\u001f\u007f]/.test(val)) {
+      return { ok: false, error: `roleModels.${key} 模型格式无效` };
+    }
+    const trimmed = val.trim().slice(0, 160);
+    if (trimmed) {
+      out[key as keyof SwarmRoleModels] = trimmed;
+    }
+  }
+  return { ok: true, roleModels: Object.keys(out).length > 0 ? out : undefined };
+}
+import { authorizeAdminApiRequest } from "@/lib/web-access-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -31,28 +56,11 @@ function json(data: unknown, status = 200): NextResponse {
   return NextResponse.json(data, { status, headers: NO_STORE });
 }
 
-function readCookieValue(cookieHeader: string | null, name: string): string | undefined {
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    if (part.slice(0, eq).trim() === name) {
-      return part.slice(eq + 1).trim();
-    }
-  }
-  return undefined;
-}
-
-function isRequestAuthenticated(req: Request): boolean {
-  const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) return true;
-  const cookieToken = readCookieValue(req.headers.get("cookie"), PI_WEB_SESSION_COOKIE);
-  if (isValidWebSessionToken(cookieToken, password)) return true;
-  const authorization = req.headers.get("authorization");
-  if (authorization && /^Basic\s/i.test(authorization)) {
-    return isValidBasicAuthorization(authorization, password);
-  }
-  return false;
+function checkSwarmAuth(req: Request): NextResponse | null {
+  const denied = authorizeAdminApiRequest(req);
+  if (!denied) return null;
+  if (denied.status === 401) return unauthorizedResponse();
+  return json({ error: denied.error }, 403);
 }
 
 function unauthorizedResponse(): NextResponse {
@@ -120,8 +128,9 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (!isApiRequestAllowed(req)) {
     return json({ error: "请求来源不受信任" }, 403);
   }
-  if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+  const authError = checkSwarmAuth(req);
+  if (authError) {
+    return authError;
   }
   if (!hasJsonContentType(req)) {
     return json({ error: "请使用 JSON 格式请求" }, 415);
@@ -193,6 +202,11 @@ export async function POST(req: Request): Promise<NextResponse> {
     timeoutMs = Math.floor(body.timeoutMs);
   }
 
+  const parsedRoleModels = parseRoleModelsInput(body.roleModels);
+  if (!parsedRoleModels.ok) {
+    return json({ error: parsedRoleModels.error }, 400);
+  }
+
   const workspace = await resolveOptionalWorkspaceCwd(body.cwd, parentSessionId);
   if (!workspace.ok) {
     return workspace.response;
@@ -204,6 +218,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       ...(workspace.cwd ? { cwd: workspace.cwd } : {}),
       ...(parentSessionId ? { parentSessionId } : {}),
       ...(isolation ? { isolation } : {}),
+      ...(parsedRoleModels.roleModels ? { roleModels: parsedRoleModels.roleModels } : {}),
       ...(gateCommand ? { gateCommand } : {}),
       ...(gateExpect ? { gateExpect } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),

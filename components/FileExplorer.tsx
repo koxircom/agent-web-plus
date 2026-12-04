@@ -1,7 +1,16 @@
 "use client";
 
-import { forwardRef, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { createContext, forwardRef, useContext, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { getFileIcon, FolderIcon } from "./FileIcons";
+import { GitDeliveryPanel } from "./GitDeliveryPanel";
+import { DownloadIcon, FolderOpenIcon, FolderPlusIcon, MoreIcon, PencilIcon, TrashIcon } from "./SidebarIcons";
+import { SidebarMenu, SidebarMenuQuestion, type SidebarMenuAnchor, type SidebarMenuItem } from "./SidebarMenu";
+import { SidebarToast, type SidebarToastData } from "./SidebarToast";
+import { errorMessage } from "@/lib/errors";
+import { buildAtMentionText } from "@/lib/file-fuzzy";
+import { createFolder, deleteFileEntry, FILE_ENTRY_DRAG_MIME, fileEntryDragData, moveFileEntry } from "@/lib/file-manage-client";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { getCachedWebUserCapabilities } from "@/lib/web-user-client";
 import {
   encodeFilePathForApi,
   getFileDirectory,
@@ -48,10 +57,107 @@ interface Props {
   onFileSearchOpenChange?: (open: boolean) => void;
   onReviewAllChanges?: (prompt: string) => void;
   onGitChanged?: () => void;
+  fileManager?: { label: string; reveal: (targetPath: string) => Promise<string | null> };
+  onEntryMoved?: (from: string, to: string) => void;
+  onEntryDeleted?: (deleted: string) => void;
 }
 
 export interface FileExplorerHandle {
   openUploadPicker: () => void;
+  createFolder: () => void;
+}
+
+interface FileManageApi {
+  menuPath: string | null;
+  openMenu: (node: FileNode, anchor: SidebarMenuAnchor, opener: HTMLElement | null) => void;
+  mobile: boolean;
+  renamingPath: string | null;
+  creatingIn: string | null;
+  startRename: (targetPath: string) => void;
+  startCreateFolder: (directory: string) => void;
+  cancelEdit: () => void;
+  submitRename: (node: FileNode, name: string) => void;
+  submitCreateFolder: (directory: string, name: string) => void;
+  draggingPath: string | null;
+  startDrag: (targetPath: string) => void;
+  endDrag: () => void;
+  canDropInto: (directory: string) => boolean;
+  moveInto: (directory: string) => void;
+}
+
+const FileManageContext = createContext<FileManageApi | null>(null);
+const DRAG_EXPAND_DELAY_MS = 600;
+
+function elementAnchor(element: HTMLElement): SidebarMenuAnchor {
+  const rect = element.getBoundingClientRect();
+  return { kind: "rect", rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, align: "end" };
+}
+
+function isSameOrInside(target: string, ancestor: string): boolean {
+  const a = normalizeFilePathSlashes(target);
+  const b = normalizeFilePathSlashes(ancestor).replace(/\/$/, "");
+  return a === b || a.startsWith(`${b}/`);
+}
+
+function InlineNameInput({
+  initial,
+  isDir,
+  onSubmit,
+  onCancel,
+}: {
+  initial: string;
+  isDir: boolean;
+  onSubmit: (name: string) => void;
+  onCancel: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const doneRef = useRef(false);
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    const dot = isDir ? -1 : initial.lastIndexOf(".");
+    input.setSelectionRange(0, dot > 0 ? dot : initial.length);
+  }, [initial, isDir]);
+  const finish = (submit: boolean) => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    const name = inputRef.current?.value.trim() ?? "";
+    if (submit && name && name !== initial) onSubmit(name);
+    else onCancel();
+  };
+  return (
+    <input
+      ref={inputRef}
+      defaultValue={initial}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") { event.preventDefault(); finish(true); }
+        if (event.key === "Escape") { event.preventDefault(); finish(false); }
+      }}
+      onBlur={() => finish(true)}
+      spellCheck={false}
+      className="file-tree-rename"
+    />
+  );
+}
+
+function NewFolderRow({ directory, depth }: { directory: string; depth: number }) {
+  const manage = useContext(FileManageContext);
+  if (!manage || manage.creatingIn !== directory) return null;
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 4, paddingLeft: 8 + depth * 14, paddingRight: 8, height: "var(--row-height-compact)" }}>
+      <span style={{ width: 10, flexShrink: 0 }} />
+      <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}><FolderIcon size={14} open={false} /></span>
+      <InlineNameInput
+        initial=""
+        isDir
+        onSubmit={(name) => manage.submitCreateFolder(directory, name)}
+        onCancel={manage.cancelEdit}
+      />
+    </div>
+  );
 }
 
 type UploadPhase = "idle" | "checking" | "uploading";
@@ -112,6 +218,16 @@ async function fetchEntries(dirPath: string, sessionId?: string | null, executio
 }
 
 async function fetchGitStatus(cwd: string, sessionId?: string | null, executionEngine?: "pi" | "codex", connectionId?: string | null): Promise<GitStatusResponse> {
+  const caps = getCachedWebUserCapabilities();
+  if (caps.loaded && !caps.permissions.allowGit) {
+    return {
+      isGitRepository: false,
+      repositoryRoot: null,
+      files: [],
+      additions: 0,
+      deletions: 0,
+    };
+  }
   const params = new URLSearchParams({ cwd });
   if (sessionId) params.set("sessionId", sessionId);
   if (executionEngine) params.set("engine", executionEngine);
@@ -244,6 +360,8 @@ function TreeNode({
   highlightedPaths,
   gitStatusByPath,
   changedDirectoryPaths,
+  dropTargetPath,
+  onDropTargetChange,
   t,
 }: {
   node: FileNode;
@@ -260,9 +378,14 @@ function TreeNode({
   highlightedPaths: Set<string>;
   gitStatusByPath: Map<string, GitFileStatus>;
   changedDirectoryPaths: Set<string>;
+  dropTargetPath?: string | null;
+  onDropTargetChange?: (path: string | null) => void;
   t: Translate;
 }) {
+  const manage = useContext(FileManageContext);
+  const renaming = manage?.renamingPath === node.fullPath;
   const open = expandedPaths.has(node.fullPath);
+  const isDropTarget = node.isDir && dropTargetPath === node.fullPath;
   const highlighted = highlightedPaths.has(node.fullPath);
   const normalizedPath = normalizeFilePathSlashes(node.fullPath);
   const gitStatus = gitStatusByPath.get(normalizedPath);
@@ -324,13 +447,64 @@ function TreeNode({
     }
   }, [cwd, executionEngine, connectionId, node.isDir, node.fullPath, node.name, loaded, open, loadChildren, onOpenFile, onToggleExpanded, sessionId]);
 
+  const dragging = manage?.draggingPath != null;
+  useEffect(() => {
+    if (!isDropTarget || !dragging || open) return;
+    const timer = setTimeout(() => onToggleExpanded(node.fullPath, true), DRAG_EXPAND_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isDropTarget, dragging, open, node.fullPath, onToggleExpanded]);
+
+  const moveTargetDirectory = node.isDir ? node.fullPath : getFileDirectory(node.fullPath);
+
   return (
     <div>
       <div
+        className={`file-tree-row${manage?.menuPath === node.fullPath ? " is-menu-open" : ""}`}
         onClick={handleClick}
         data-file-open={node.isDir ? undefined : "true"}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onContextMenu={manage && !renaming ? (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const row = event.currentTarget;
+          const anchor: SidebarMenuAnchor = event.clientX === 0 && event.clientY === 0
+            ? elementAnchor(row)
+            : { kind: "point", x: event.clientX, y: event.clientY };
+          manage.openMenu(node, anchor, null);
+        } : undefined}
+        draggable={Boolean(manage) && !renaming}
+        onDragStart={manage ? (event) => {
+          const mention = buildAtMentionText(getRelativeFilePath(node.fullPath, cwd), node.isDir);
+          event.dataTransfer.setData(FILE_ENTRY_DRAG_MIME, fileEntryDragData(node.fullPath, mention));
+          event.dataTransfer.setData("text/plain", mention);
+          event.dataTransfer.effectAllowed = "copyMove";
+          manage.startDrag(node.fullPath);
+        } : undefined}
+        onDragEnd={manage ? () => manage.endDrag() : undefined}
+        onDragOver={(event) => {
+          if (manage?.draggingPath && event.dataTransfer.types.includes(FILE_ENTRY_DRAG_MIME)) {
+            event.stopPropagation();
+            if (!manage.canDropInto(moveTargetDirectory)) {
+              event.dataTransfer.dropEffect = "none";
+              onDropTargetChange?.(null);
+              return;
+            }
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            onDropTargetChange?.(moveTargetDirectory);
+            return;
+          }
+        }}
+        onDrop={(event) => {
+          if (manage?.draggingPath && event.dataTransfer.types.includes(FILE_ENTRY_DRAG_MIME)) {
+            event.preventDefault();
+            event.stopPropagation();
+            onDropTargetChange?.(null);
+            if (manage.canDropInto(moveTargetDirectory)) manage.moveInto(moveTargetDirectory);
+            else manage.endDrag();
+          }
+        }}
         style={{
           position: "relative",
           display: "flex",
@@ -338,9 +512,14 @@ function TreeNode({
           gap: 4,
           paddingLeft: 8 + depth * 14,
           paddingRight: 8,
-          height: 24,
+          height: "var(--row-height-compact)",
           cursor: "pointer",
-          background: hovered ? "var(--bg-hover)" : "transparent",
+          opacity: manage?.draggingPath === node.fullPath ? 0.5 : 1,
+          background: isDropTarget
+            ? "color-mix(in srgb, var(--accent) 16%, transparent)"
+            : hovered ? "var(--bg-hover)" : "transparent",
+          outline: isDropTarget ? "1px dashed var(--accent)" : "none",
+          outlineOffset: -1,
           borderRadius: 4,
           userSelect: "none",
         }}
@@ -358,6 +537,14 @@ function TreeNode({
         <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
           {node.isDir ? <FolderIcon size={14} open={open} /> : getFileIcon(node.name, 14)}
         </span>
+        {renaming && manage ? (
+          <InlineNameInput
+            initial={node.name}
+            isDir={node.isDir}
+            onSubmit={(name) => manage.submitRename(node, name)}
+            onCancel={manage.cancelEdit}
+          />
+        ) : (
         <span
           style={{
             fontSize: 12,
@@ -371,6 +558,7 @@ function TreeNode({
         >
           {node.name}
         </span>
+        )}
         {highlighted && (
           <span
             title={t("files.newlyUploaded")}
@@ -404,76 +592,56 @@ function TreeNode({
             <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4" />
           </svg>
         )}
-        {onAtMention && hovered && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir);
-            }}
-            title={t("files.insertPath")}
-            style={{
-              position: "absolute",
-              right: !node.isDir ? 28 : 4,
-              top: "50%",
-              transform: "translateY(-50%)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 4,
-              padding: "0 8px",
-              height: 20,
-              background: "var(--bg-panel)",
-              border: "1px solid var(--border)",
-              borderRadius: 4,
-              color: "var(--accent)",
-              cursor: "pointer",
-              fontSize: 11,
-              fontWeight: 600,
-              whiteSpace: "nowrap",
-            }}
-          >
-            <MentionIcon />
-            {t("files.mention")}
-          </button>
-        )}
-        {hovered && !node.isDir && (
-          <a
-            href={downloadHref}
-            download
-            onClick={(e) => e.stopPropagation()}
-            title={t("files.download")}
-            style={{
-              position: "absolute",
-              right: 4,
-              top: "50%",
-              transform: "translateY(-50%)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 4,
-              padding: "0 5px",
-              height: 20,
-              background: "var(--bg-panel)",
-              border: "1px solid var(--border)",
-              borderRadius: 4,
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              fontSize: 11,
-              fontWeight: 600,
-              whiteSpace: "nowrap",
-              textDecoration: "none",
-            }}
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </a>
+        {!renaming && (onAtMention || manage || !node.isDir) && (
+          <span className="file-tree-actions" style={{ marginLeft: "auto" }}>
+            {onAtMention && !manage?.mobile && (
+              <button
+                type="button"
+                className="file-tree-action file-tree-quick-action"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir);
+                }}
+                title={t("files.insertPath")}
+                aria-label={t("files.insertPath")}
+              >
+                <MentionIcon size={13} />
+              </button>
+            )}
+            {!manage && !node.isDir && (
+              <a
+                href={downloadHref}
+                download
+                onClick={(e) => e.stopPropagation()}
+                title={t("files.download")}
+                className="file-tree-action"
+                style={{ textDecoration: "none" }}
+              >
+                <DownloadIcon size={13} />
+              </a>
+            )}
+            {manage && (
+              <button
+                type="button"
+                className={`file-tree-action file-tree-more-action${manage.menuPath === node.fullPath ? " is-active" : ""}`}
+                aria-haspopup="menu"
+                aria-expanded={manage.menuPath === node.fullPath}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  manage.openMenu(node, elementAnchor(e.currentTarget), e.currentTarget);
+                }}
+                title={t("files.more")}
+                aria-label={t("files.more")}
+              >
+                <MoreIcon size={14} />
+              </button>
+            )}
+          </span>
         )}
       </div>
       {node.isDir && open && (
         <div>
+          <NewFolderRow directory={node.fullPath} depth={depth + 1} />
           {children.map((child) => (
             <TreeNode
               key={`${executionEngine ?? "pi"}:${sessionId ?? ""}:${cwd}:${child.fullPath}`}
@@ -491,6 +659,8 @@ function TreeNode({
               highlightedPaths={highlightedPaths}
               gitStatusByPath={gitStatusByPath}
               changedDirectoryPaths={changedDirectoryPaths}
+              dropTargetPath={dropTargetPath}
+              onDropTargetChange={onDropTargetChange}
               t={t}
             />
           ))}
@@ -810,8 +980,13 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   onFileSearchOpenChange,
   onReviewAllChanges,
   onGitChanged,
+  fileManager,
+  onEntryMoved,
+  onEntryDeleted,
 }, ref) {
   const { t } = useI18n();
+  const mobile = useIsMobile();
+  const canManageFiles = executionEngine !== "codex";
   const [roots, setRoots] = useState<FileNode[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -819,6 +994,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [treeRefreshKey, setTreeRefreshKey] = useState(0);
   const [highlightedPaths, setHighlightedPaths] = useState<Set<string>>(new Set());
   const [gitFiles, setGitFiles] = useState<GitFileStatus[]>([]);
+  const [isGitRepo, setIsGitRepo] = useState(false);
   const [gitLineStats, setGitLineStats] = useState({ additions: 0, deletions: 0 });
   const [gitActionError, setGitActionError] = useState<string | null>(null);
   const [uploadPhase, setUploadPhase] = useState<UploadPhase>("idle");
@@ -826,6 +1002,18 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSummary, setUploadSummary] = useState<UploadSummary | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
+  const [menu, setMenu] = useState<{ node: FileNode; anchor: SidebarMenuAnchor; opener: HTMLElement | null; askDelete?: boolean } | null>(null);
+  const menuPath = menu?.node.fullPath ?? null;
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [creatingIn, setCreatingIn] = useState<string | null>(null);
+  const [draggingPath, setDraggingPath] = useState<string | null>(null);
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const [manageToast, setManageToast] = useState<(SidebarToastData & { id: number }) | null>(null);
+  const toastIdRef = useRef(0);
+  const notifyManage = useCallback((toast: Omit<SidebarToastData, "id">) => {
+    const id = ++toastIdRef.current;
+    setManageToast({ ...toast, id });
+  }, []);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchPaths, setSearchPaths] = useState<string[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -938,14 +1126,6 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     return directories;
   }, [cwd, gitFiles]);
 
-  const handleToggleExpanded = useCallback((fullPath: string, open: boolean) => {
-    setExpandedPaths((prev) => {
-      const next = new Set(prev);
-      if (open) next.add(fullPath); else next.delete(fullPath);
-      return next;
-    });
-  }, []);
-
   const applyUploadResult = useCallback((data: UploadResponse) => {
     const uploaded = data.uploaded ?? [];
     const skipped = data.skipped ?? [];
@@ -1052,7 +1232,13 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     openUploadPicker() {
       if (!uploadBusy) uploadInputRef.current?.click();
     },
-  }), [uploadBusy]);
+    createFolder() {
+      if (!canManageFiles) return;
+      setSearchQuery("");
+      setRenamingPath(null);
+      setCreatingIn(cwd);
+    },
+  }), [canManageFiles, cwd, uploadBusy]);
 
   useEffect(() => {
     onUploadBusyChange?.(uploadBusy);
@@ -1075,6 +1261,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setUploadSummary(null);
       setPendingConflict(null);
       setUploadError(null);
+      setRenamingPath(null);
+      setCreatingIn(null);
+      setMenu(null);
+      setDraggingPath(null);
+      setDropTargetPath(null);
+      setManageToast(null);
     }
 
     setLoading(scopeChanged);
@@ -1092,6 +1284,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     fetchGitStatus(cwd, sessionId, executionEngine, connectionId)
       .then((status) => {
         if (!cancelled) {
+          setIsGitRepo(status.isGitRepository);
           setGitFiles(status.isGitRepository ? status.files : []);
           setGitLineStats(status.isGitRepository
             ? { additions: status.additions, deletions: status.deletions }
@@ -1100,6 +1293,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       })
       .catch(() => {
         if (!cancelled) {
+          setIsGitRepo(false);
           setGitFiles([]);
           setGitLineStats({ additions: 0, deletions: 0 });
         }
@@ -1127,6 +1321,187 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     }
   }, [cwd, onGitChanged]);
 
+  const handleToggleExpanded = useCallback((fullPath: string, open: boolean) => {
+    setExpandedPaths((prev) => {
+      const next = new Set(prev);
+      if (open) next.add(fullPath); else next.delete(fullPath);
+      return next;
+    });
+  }, []);
+
+  const remapExpanded = useCallback((from: string, to: string) => {
+    setExpandedPaths((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const p of prev) {
+        if (isSameOrInside(p, from)) {
+          next.add(to + p.slice(from.length));
+          changed = true;
+        } else {
+          next.add(p);
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const performMove = useCallback(async (from: string, directory: string, name: string, renamed: boolean, undo = false) => {
+    const to = joinFilePath(directory, name);
+    try {
+      await moveFileEntry(from, directory, name);
+      remapExpanded(from, to);
+      onEntryMoved?.(from, to);
+      setTreeRefreshKey((key) => key + 1);
+      if (undo) return;
+      notifyManage({
+        message: renamed
+          ? t("files.renamedTo", { name })
+          : t("files.movedTo", { name, directory: getRelativeFilePath(directory, cwd) || getFileName(cwd) || cwd }),
+        actions: [{
+          id: "undo",
+          label: t("files.undo"),
+          onClick: () => void performMoveRef.current(to, getFileDirectory(from), getFileName(from), renamed, true),
+        }],
+      });
+    } catch (failure) {
+      notifyManage({ message: errorMessage(failure), actions: [] });
+    }
+  }, [cwd, notifyManage, onEntryMoved, remapExpanded, t]);
+  const performMoveRef = useRef(performMove);
+  performMoveRef.current = performMove;
+
+  const manageApi = useMemo<FileManageApi | null>(() => {
+    if (!canManageFiles) return null;
+    return {
+      menuPath,
+      openMenu: (node, anchor, opener) => setMenu({ node, anchor, opener }),
+      mobile,
+      renamingPath,
+      creatingIn,
+      startRename: (targetPath) => { setCreatingIn(null); setRenamingPath(targetPath); },
+      startCreateFolder: (directory) => { setRenamingPath(null); setCreatingIn(directory); },
+      cancelEdit: () => { setRenamingPath(null); setCreatingIn(null); },
+      submitRename: (node, name) => {
+        setRenamingPath(null);
+        void performMove(node.fullPath, getFileDirectory(node.fullPath), name, true);
+      },
+      submitCreateFolder: (directory, name) => {
+        setCreatingIn(null);
+        createFolder(directory, name)
+          .then(() => {
+            if (directory !== cwd) handleToggleExpanded(directory, true);
+            setTreeRefreshKey((key) => key + 1);
+          })
+          .catch((failure) => notifyManage({ message: errorMessage(failure), actions: [] }));
+      },
+      draggingPath,
+      startDrag: (targetPath) => { setMenu(null); setDraggingPath(targetPath); },
+      endDrag: () => {
+        setDraggingPath(null);
+        setDropTargetPath(null);
+      },
+      canDropInto: (directory) => draggingPath !== null
+        && !isSameOrInside(directory, draggingPath)
+        && normalizeFilePathSlashes(directory) !== normalizeFilePathSlashes(getFileDirectory(draggingPath)),
+      moveInto: (directory) => {
+        const from = draggingPath;
+        setDraggingPath(null);
+        setDropTargetPath(null);
+        if (from) void performMove(from, directory, getFileName(from), false);
+      },
+    };
+  }, [canManageFiles, creatingIn, cwd, draggingPath, handleToggleExpanded, menuPath, mobile, notifyManage, performMove, renamingPath]);
+
+  const deleteNode = useCallback((node: FileNode) => {
+    deleteFileEntry(node.fullPath)
+      .then(() => {
+        onEntryDeleted?.(node.fullPath);
+        setTreeRefreshKey((key) => key + 1);
+        notifyManage({ message: t("files.deletedEntry", { name: node.name }), actions: [] });
+      })
+      .catch((failure) => notifyManage({ message: errorMessage(failure), actions: [] }));
+  }, [notifyManage, onEntryDeleted, t]);
+
+  const menuItems = useMemo<SidebarMenuItem[] | undefined>(() => {
+    if (!menu || !canManageFiles) return undefined;
+    const { node } = menu;
+    const items: SidebarMenuItem[] = [];
+    if (onAtMention) {
+      items.push({
+        type: "item",
+        id: "mention",
+        label: t("files.insertPath"),
+        icon: <MentionIcon size={14} />,
+        onSelect: () => onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir),
+      });
+    }
+    if (!node.isDir) {
+      items.push({
+        type: "item",
+        id: "download",
+        label: t("files.downloadItem"),
+        icon: <DownloadIcon />,
+        onSelect: () => {
+          const link = document.createElement("a");
+          link.href = `/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`;
+          link.download = node.name;
+          link.click();
+        },
+      });
+    }
+    if (fileManager) {
+      items.push({
+        type: "item",
+        id: "file-manager",
+        label: fileManager.label,
+        icon: <FolderOpenIcon />,
+        onSelect: () => {
+          void fileManager.reveal(node.fullPath).then((failure) => {
+            if (failure) notifyManage({ message: failure, actions: [] });
+          });
+        },
+      });
+    }
+    if (node.isDir) {
+      items.push({
+        type: "item",
+        id: "new-folder",
+        label: t("files.newFolder"),
+        icon: <FolderPlusIcon />,
+        onSelect: () => {
+          setSearchQuery("");
+          setRenamingPath(null);
+          setCreatingIn(node.fullPath);
+          handleToggleExpanded(node.fullPath, true);
+        },
+      });
+    }
+    items.push({
+      type: "item",
+      id: "rename",
+      label: t("files.rename"),
+      icon: <PencilIcon />,
+      onSelect: () => {
+        setCreatingIn(null);
+        setRenamingPath(node.fullPath);
+      },
+    });
+    items.push({ type: "separator", id: "sep-danger" });
+    items.push({
+      type: "item",
+      id: "delete",
+      label: t("files.delete"),
+      icon: <TrashIcon />,
+      danger: true,
+      onSelect: (event) => {
+        if (event.shiftKey) { deleteNode(node); return; }
+        event.keepOpen();
+        setMenu((current) => (current ? { ...current, askDelete: true } : current));
+      },
+    });
+    return items;
+  }, [canManageFiles, cwd, deleteNode, fileManager, handleToggleExpanded, menu, notifyManage, onAtMention, t]);
+
   const showUploadFeedback = uploadBusy || pendingConflict !== null || uploadError !== null || uploadSummary !== null;
 
   const addUploadedFilesToChat = useCallback(() => {
@@ -1137,7 +1512,30 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   }, [cwd, onAtMentions, uploadSummary]);
 
   return (
-    <div style={{ minHeight: "100%" }}>
+    <FileManageContext.Provider value={manageApi}>
+    <div
+      className={`file-tree${mobile ? " is-mobile" : ""}`}
+      style={{ display: "flex", flexDirection: "column", minHeight: "100%" }}
+      onDragOver={(event) => {
+        if (manageApi?.draggingPath && event.dataTransfer.types.includes(FILE_ENTRY_DRAG_MIME)) {
+          setDropTargetPath((prev) => (prev === null ? prev : null));
+          if (!manageApi.canDropInto(cwd)) {
+            event.dataTransfer.dropEffect = "none";
+            return;
+          }
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        }
+      }}
+      onDrop={(event) => {
+        if (manageApi?.draggingPath && event.dataTransfer.types.includes(FILE_ENTRY_DRAG_MIME)) {
+          event.preventDefault();
+          const target = dropTargetPath ?? cwd;
+          if (manageApi.canDropInto(target)) manageApi.moveInto(target);
+          else manageApi.endDrag();
+        }
+      }}
+    >
       <input ref={uploadInputRef} type="file" multiple hidden onChange={handleUploadInput} />
       {showUploadFeedback && (
         <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
@@ -1327,6 +1725,20 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       </div>
       )}
 
+      {!changesCollapsed && isGitRepo && !connectionId && (
+        <GitDeliveryPanel
+          cwd={cwd}
+          gitFiles={gitFiles}
+          refreshToken={treeRefreshKey + (refreshKey ?? 0)}
+          onDeliveryComplete={handleGitFileActionComplete}
+          onOpenDiffReview={() => {
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("pi:open-git-diff-modal"));
+            }
+          }}
+        />
+      )}
+
       {!changesCollapsed && gitFiles.length > 0 && (
         <div style={{ padding: "0 4px 2px" }}>
           <div
@@ -1402,6 +1814,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           ) : error ? (
             <div style={{ padding: "8px 12px", fontSize: 11, color: "#f87171" }}>{error}</div>
           ) : (
+            <NewFolderRow directory={cwd} depth={0} />
+          )}
+          {!loading && !error && (
             roots.map((node) => (
               <TreeNode
                 key={`${scopeKey}:${node.fullPath}`}
@@ -1419,6 +1834,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 highlightedPaths={highlightedPaths}
                 gitStatusByPath={gitStatusByPath}
                 changedDirectoryPaths={changedDirectoryPaths}
+                dropTargetPath={dropTargetPath}
+                onDropTargetChange={setDropTargetPath}
                 t={t}
               />
             ))
@@ -1430,6 +1847,71 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           )}
         </div>
       )}
+      {draggingPath && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "sticky",
+            bottom: 0,
+            zIndex: 1,
+            marginTop: "auto",
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "6px 8px",
+            borderTop: "1px solid var(--border)",
+            background: "var(--bg-panel)",
+            fontSize: 11,
+            color: "var(--accent)",
+            userSelect: "none",
+            pointerEvents: "none",
+          }}
+        >
+          {t("files.dropToMove", {
+            directory: dropTargetPath
+              ? (getRelativeFilePath(dropTargetPath, cwd) || dropTargetPath)
+              : (getFileName(cwd) || cwd),
+          })}
+        </div>
+      )}
+      <SidebarToast
+        toast={manageToast}
+        onDismiss={() => setManageToast(null)}
+        dismissLabel={t("files.dismissError")}
+        regionClassName="sidebar-files-toast-region"
+      />
+      <SidebarMenu
+        open={menu !== null}
+        anchor={menu?.anchor ?? null}
+        sheet={mobile}
+        ariaLabel={t("sidebar.fileActions")}
+        title={menu?.node.name}
+        items={menu?.askDelete ? undefined : menuItems}
+        cancelLabel={t("sidebar.cancel")}
+        focusCancel={Boolean(menu?.askDelete)}
+        focusKey={menu?.askDelete ? "ask-delete" : "items"}
+        onClose={() => setMenu(null)}
+        returnFocusTo={menu?.opener ?? null}
+      >
+        {menu?.askDelete && (
+          <SidebarMenuQuestion
+            heading={t("files.deleteHeading", { name: menu.node.name })}
+            headingTitle={menu.node.fullPath}
+            notes={[t(menu.node.isDir ? "files.deleteFolderNote" : "files.deleteNote")]}
+            confirmLabel={t("files.delete")}
+            cancelLabel={t("sidebar.cancel")}
+            sheet={mobile}
+            onConfirm={() => {
+              const { node } = menu;
+              setMenu(null);
+              deleteNode(node);
+            }}
+            onCancel={() => setMenu((current) => (current ? { ...current, askDelete: false } : current))}
+          />
+        )}
+      </SidebarMenu>
     </div>
+    </FileManageContext.Provider>
   );
 });

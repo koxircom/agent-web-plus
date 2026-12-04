@@ -1,8 +1,12 @@
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 /** Optional read-only capability; unsupported engines retain native pagination. */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return Response.json({ error: "Access denied" }, { status: 403 });
+  }
   if (!isCodexSessionId(id)) return new Response(null, { status: 204 });
   try {
     const { codexNavigationIndex } = await import("@/lib/execution-engines/codex-engine");

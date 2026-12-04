@@ -1,0 +1,219 @@
+:root {
+  --motion-hover-out: 150ms;
+  --motion-open: 140ms;
+  --motion-dialog: 180ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+  --row-height-compact: 24px;
+  --row-button: 24px;
+  --row-button-compact: 20px;
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  :root {
+    --row-height-compact: 36px;
+    --row-button: 32px;
+    --row-button-compact: 32px;
+  }
+}
+
+.file-tree-row {
+  transition: background-color var(--motion-hover-out) ease-out;
+}
+
+.file-tree-row:hover {
+  transition-duration: 0s;
+  background: var(--bg-hover);
+}
+
+.file-tree-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.file-tree-meta {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.file-tree-action,
+.file-tree-view-toggle {
+  --row-action-size: var(--row-button-compact);
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--row-action-size);
+  height: var(--row-action-size);
+  padding: 2px;
+  box-sizing: content-box;
+  border: 0;
+  border-radius: 8px;
+  background-color: transparent;
+  background-clip: content-box;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.file-tree-action:last-child,
+.file-tree-view-toggle {
+  margin-right: -2px;
+}
+
+.file-tree-view-toggle {
+  display: flex;
+}
+
+.file-tree-action:hover,
+.file-tree-action.is-active,
+.file-tree-view-toggle:hover {
+  background-color: var(--bg-selected);
+  color: var(--text);
+}
+
+.file-tree-row:hover .file-tree-action,
+.file-tree-row.is-menu-open .file-tree-more-action,
+.file-tree-row:has(:focus-visible) .file-tree-action {
+  display: flex;
+}
+
+.file-tree-row:hover .file-tree-meta,
+.file-tree-row.is-menu-open .file-tree-meta {
+  display: none;
+}
+
+.file-tree.is-mobile .file-tree-more-action,
+.file-tree.is-mobile .file-tree-change-mention {
+  display: flex;
+}
+
+.file-tree.is-mobile .file-tree-row:hover .file-tree-meta,
+.file-tree.is-mobile .file-tree-row.is-menu-open .file-tree-meta {
+  display: flex;
+}
+
+@media (hover: none) {
+  .file-tree-more-action,
+  .file-tree-change-mention {
+    display: flex;
+  }
+}
+
+.file-tree-action:focus-visible,
+.file-tree-view-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.file-tree-rename {
+  flex: 1;
+  min-width: 0;
+  height: var(--row-button-compact);
+  padding: 0 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  outline: none;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sidebar-toast-region {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.sidebar-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.sidebar-toast-action {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sidebar-toast-action:hover {
+  background: var(--bg-hover);
+}
+
+.sidebar-toast-dismiss {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.sidebar-toast-dismiss:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sidebar-files-toast-region {
+  flex: none;
+  padding: 0 8px;
+}
+
+.sidebar-files-toast-region .sidebar-toast {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 36px;
+  margin-bottom: 8px;
+  padding-block: 4px;
+}
+
+.sidebar-files-toast-region .sidebar-toast-message {
+  display: -webkit-box;
+  flex: 1 1 120px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.sidebar-files-toast-region .sidebar-toast-buttons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+@media (pointer: coarse) {
+  .sidebar-files-toast-region .sidebar-toast {
+    min-height: 44px;
+  }
+}

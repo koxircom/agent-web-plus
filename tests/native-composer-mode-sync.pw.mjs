@@ -88,6 +88,7 @@ try {
           if (url.pathname === '/api/agent/running') return reply({ runningSessionIds: [], completionNotificationSuppressedSessionIds: [], sessionListVersion: 1 });
           if (url.pathname === '/api/models') return reply({ models: {}, modelList: [], defaultModel: model });
           if (url.pathname === '/api/execution-engines') return reply({ defaultEngine: engine, codex: { enabled: true, url: origin + '/fixture' } });
+      if (url.pathname === '/api/execution-engines/connections') return reply({ registry: { revision: 1, selectedConnectionId: 'legacy', connections: [{ id: 'legacy', name: 'Local Codex', enabled: true, url: origin + '/fixture' }] } });
           if (url.pathname === '/api/execution-engines/check') return reply({ connected: true, projects: [{ cwd: '/workspace/work' }] });
           if (url.pathname === '/api/enhancement-state') return route.fulfill({ status: 200, headers: { 'x-pi-enhancement-state': 'absent' } });
           if (request.method() !== 'GET' && request.method() !== 'HEAD') return reply({ error: 'unexpected write' }, 403);

@@ -1,3 +1,4 @@
+import { isRestrictedMemberClient } from "./web-user-client.ts";
 export const DECORATION_OP_PREFIX = "pi-enh-decoration-op-v2:";
 export const DURABLE_STATE_REVISION_KEY = "pi-enh-durable-state-rev";
 export const CLIENT_ID_STORAGE_KEY = "pi-enh-client-id";
@@ -768,12 +769,14 @@ export async function persistDecorationsToServer(env: NativeDecorationsEnv): Pro
             currentResolvers.forEach((r) => r(false));
             return false;
           }
-          const { resp: getResp, json: data } = await fetchFn("/api/models-config", {
+          const useMemberState = await isRestrictedMemberClient();
+          const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+          const { resp: getResp, json: data } = await fetchFn(endpoint, {
             cache: "no-store",
             readJson: true,
           });
           const currentConfig =
-            getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && data.providers
+            getResp?.ok && data && typeof data === "object" && !Array.isArray(data) && (useMemberState || (data as Record<string, unknown>).providers)
               ? (data as DurableStatePayload)
               : null;
           if (!currentConfig || env.isDisposed?.()) {
@@ -800,11 +803,23 @@ export async function persistDecorationsToServer(env: NativeDecorationsEnv): Pro
             currentResolvers.forEach((r) => r(true));
             return true;
           }
-          const putPayload: DurableStatePayload = { ...updatedConfig };
           const now = Date.now();
-          if (hasColorChanges) putPayload.sessionColorsRevision = now;
-          if (hasTagChanges) putPayload.sessionTagsRevision = now;
-          const { resp: putResp } = await fetchFn("/api/models-config", {
+          const putPayload: DurableStatePayload = useMemberState ? {} : { ...updatedConfig };
+          if (useMemberState) {
+            if (hasColorChanges) {
+              putPayload.sessionColors = updatedConfig.sessionColors ?? {};
+              putPayload.sessionColorsRevision = now;
+            }
+            if (hasTagChanges) {
+              putPayload.sessionTagsDefinitions = updatedConfig.sessionTagsDefinitions ?? [];
+              putPayload.sessionTagMappings = updatedConfig.sessionTagMappings ?? {};
+              putPayload.sessionTagsRevision = now;
+            }
+          } else {
+            if (hasColorChanges) putPayload.sessionColorsRevision = now;
+            if (hasTagChanges) putPayload.sessionTagsRevision = now;
+          }
+          const { resp: putResp } = await fetchFn(endpoint, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(putPayload),
@@ -839,7 +854,8 @@ export function syncManifestSessionColors(
   if (activeColorsSyncPromise) return activeColorsSyncPromise;
   activeColorsSyncPromise = (async () => {
     try {
-      const resp = await fetch("/api/models-config", { cache: "no-store" });
+      const useMemberState = await isRestrictedMemberClient();
+      const resp = await fetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
       if (!resp?.ok) return;
       const data = (await resp.json()) as Record<string, any>;
       const remoteColors = data?.sessionColors;

@@ -7,6 +7,13 @@ export interface InitialNavigation {
   sidebarCollapsed: boolean;
 }
 
+export function withoutCwdParameter(search: string): string {
+  const params = new URLSearchParams(search);
+  if (!params.has("cwd")) return search.replace(/^\?/, "");
+  params.delete("cwd");
+  return params.toString();
+}
+
 export function getInitialNavigation(
   searchParams: Pick<URLSearchParams, "get">,
 ): InitialNavigation {

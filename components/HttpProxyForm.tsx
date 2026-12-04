@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { HttpProxySettingsResponse } from "@/lib/api-types";
+import { resolveWebUserCapabilities } from "@/lib/web-user-client";
 async function readJsonOrThrow<T>(response: Response): Promise<T> {
   const data = await response.json() as T & { error?: string };
   if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
@@ -35,14 +36,17 @@ export function HttpProxyForm({ label }: { label: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    void fetch("/api/http-proxy")
-      .then(async (response) => {
-        const data = await readJsonOrThrow<HttpProxySettingsResponse>(response);
-        if (!cancelled) setSettings(data);
-      })
-      .catch(() => {
-        if (!cancelled) setError("load");
-      });
+    void resolveWebUserCapabilities().then((caps) => {
+      if (cancelled || !caps.canManage) return;
+      return fetch("/api/http-proxy")
+        .then(async (response) => {
+          const data = await readJsonOrThrow<HttpProxySettingsResponse>(response);
+          if (!cancelled) setSettings(data);
+        })
+        .catch(() => {
+          if (!cancelled) setError("load");
+        });
+    });
     return () => { cancelled = true; };
   }, []);
 

@@ -1,0 +1,914 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
+import type { GitFileStatus } from "@/lib/git-types";
+import {
+  resolveGitQuickAction,
+  type GitDeliveryAction,
+  type GitDeliveryActionResult,
+  type GitDeliveryStatus,
+} from "@/lib/git-delivery-logic";
+
+export interface GitDeliveryPanelProps {
+  cwd: string;
+  gitFiles: GitFileStatus[];
+  refreshToken: number;
+  onDeliveryComplete: () => void;
+  variant?: "sidebar" | "topbar";
+  changedCount?: number;
+  onOpenDiffReview?: () => void;
+  initialStatus?: GitDeliveryStatus | null;
+  initialDrawerOpen?: boolean;
+}
+
+export function GitDeliveryPanel({
+  cwd,
+  gitFiles,
+  refreshToken,
+  onDeliveryComplete,
+  variant = "sidebar",
+  changedCount,
+  onOpenDiffReview,
+  initialStatus = null,
+  initialDrawerOpen = false,
+}: GitDeliveryPanelProps) {
+  const webUserCaps = useWebUserCapabilities();
+  const [status, setStatus] = useState<GitDeliveryStatus | null>(initialStatus);
+  const [loadingStatus, setLoadingStatus] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(initialDrawerOpen);
+  const [commitMessage, setCommitMessage] = useState("");
+  const [prTitle, setPrTitle] = useState("");
+  const [prBody, setPrBody] = useState("");
+  const [stageAll, setStageAll] = useState(true);
+  const [createFeatureBranch, setCreateFeatureBranch] = useState(false);
+  const [featureBranchHint, setFeatureBranchHint] = useState("");
+  const [draftPr, setDraftPr] = useState(false);
+  const [busyAction, setBusyAction] = useState<GitDeliveryAction | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: "success" | "error"; text: string; url?: string | null } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const loadDeliveryStatus = useCallback(async () => {
+    if (!cwd) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoadingStatus(true);
+    try {
+      const params = new URLSearchParams({ cwd });
+      const res = await fetch(`/api/git/deliver?${params.toString()}`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { status?: GitDeliveryStatus };
+      if (data.status) {
+        setStatus(data.status);
+        if (!data.status.isDefaultBranch) {
+          setCreateFeatureBranch(false);
+        }
+      }
+    } catch {
+      // Ignore abort or transient offline error in status poll
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingStatus(false);
+      }
+    }
+  }, [cwd]);
+
+  useEffect(() => {
+    if (!webUserCaps.loaded || !webUserCaps.permissions.allowGit) return;
+    void loadDeliveryStatus();
+    return () => abortRef.current?.abort();
+  }, [loadDeliveryStatus, refreshToken, gitFiles.length, webUserCaps.loaded, webUserCaps.permissions.allowGit]);
+
+  const prevCwdRef = useRef(cwd);
+  useEffect(() => {
+    if (prevCwdRef.current === cwd) return;
+    prevCwdRef.current = cwd;
+    setFeedback(null);
+    setCommitMessage("");
+    setPrTitle("");
+    setPrBody("");
+    setFeatureBranchHint("");
+    setDrawerOpen(false);
+  }, [cwd]);
+
+  // Dismiss topbar popover cleanly on Escape or outside click
+  useEffect(() => {
+    if (variant !== "topbar" || !drawerOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setDrawerOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [drawerOpen, variant]);
+
+  const quickAction = useMemo(
+    () => resolveGitQuickAction(status, busyAction !== null),
+    [status, busyAction],
+  );
+
+  const runAction = useCallback(async (action: GitDeliveryAction) => {
+    if (!cwd || busyAction) return;
+    setBusyAction(action);
+    setFeedback(null);
+    try {
+      const payload: Record<string, unknown> = {
+        cwd,
+        action,
+      };
+      if (status?.branch) payload.expectedBranch = status.branch;
+      if (commitMessage.trim()) payload.commitMessage = commitMessage.trim();
+      if (prTitle.trim()) payload.prTitle = prTitle.trim();
+      if (prBody.trim()) payload.prBody = prBody.trim();
+      if (action === "commit" || action === "commit_push" || action === "commit_push_pr") {
+        payload.stageAll = stageAll;
+      }
+      if (status?.isDefaultBranch && createFeatureBranch) {
+        payload.createFeatureBranch = true;
+        if (featureBranchHint.trim()) payload.featureBranchHint = featureBranchHint.trim();
+      }
+      if ((action === "create_pr" || action === "commit_push_pr") && draftPr) {
+        payload.draft = true;
+      }
+
+      const res = await fetch("/api/git/deliver", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<GitDeliveryActionResult> & { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || `Git 操作失败 (${res.status})`);
+      }
+
+      if (data.status) setStatus(data.status);
+
+      if (action === "suggest" && data.suggestion) {
+        setCommitMessage(data.suggestion.commitMessage);
+        if (!prTitle.trim()) setPrTitle(data.suggestion.prTitle);
+        if (!prBody.trim()) setPrBody(data.suggestion.prBody);
+        if (status?.isDefaultBranch && !featureBranchHint.trim()) {
+          setFeatureBranchHint(data.suggestion.suggestedBranch);
+        }
+        setDrawerOpen(true);
+        setFeedback({ kind: "success", text: "已根据改动生成提交说明与 PR 模板" });
+        return;
+      }
+
+      if (data.commit?.status === "created") {
+        setCommitMessage("");
+      }
+      setFeedback({
+        kind: "success",
+        text: data.summaryText || "已完成 Git 操作",
+        url: data.pr?.url ?? data.status?.pr?.url ?? null,
+      });
+      onDeliveryComplete();
+    } catch (err) {
+      setFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Git 交付执行失败",
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }, [
+    busyAction,
+    commitMessage,
+    createFeatureBranch,
+    cwd,
+    draftPr,
+    featureBranchHint,
+    onDeliveryComplete,
+    prBody,
+    prTitle,
+    stageAll,
+    status?.branch,
+    status?.isDefaultBranch,
+  ]);
+
+  const effectiveChangedCount = changedCount ?? gitFiles.length;
+  const hasChanges = Boolean(status?.hasWorkingTreeChanges) || effectiveChangedCount > 0;
+
+  const handlePrimaryClick = useCallback(() => {
+    if (!status || busyAction) return;
+    if (quickAction.kind === "open_pr" && status.pr?.url) {
+      window.open(status.pr.url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (quickAction.kind === "pull") {
+      void runAction("pull");
+      return;
+    }
+    if (quickAction.kind === "run_action" && quickAction.action) {
+      const needsCommit =
+        quickAction.action === "commit" ||
+        quickAction.action === "commit_push" ||
+        quickAction.action === "commit_push_pr";
+      if (needsCommit && !drawerOpen && !commitMessage.trim()) {
+        setDrawerOpen(true);
+        void runAction("suggest");
+        return;
+      }
+      void runAction(quickAction.action);
+    }
+  }, [busyAction, commitMessage, drawerOpen, quickAction, runAction, status]);
+
+  if (webUserCaps.loaded && !webUserCaps.permissions.allowGit) return null;
+  if (!status || !status.isGitRepository) return null;
+
+  const shouldShowBar = variant === "topbar"
+    ? true
+    : (
+        hasChanges ||
+        status.aheadCount > 0 ||
+        status.behindCount > 0 ||
+        status.aheadOfDefaultCount > 0 ||
+        Boolean(status.pr) ||
+        drawerOpen
+      );
+  if (!shouldShowBar) return null;
+
+  const canReviewDiff = Boolean(onOpenDiffReview) && (hasChanges || status.aheadOfDefaultCount > 0 || status.aheadCount > 0);
+
+  const drawerNode = drawerOpen && (
+    <div
+      data-git-delivery-drawer="true"
+      style={
+        variant === "topbar"
+          ? {
+              position: "absolute",
+              top: "calc(100% + 6px)",
+              right: 0,
+              width: 340,
+              maxWidth: "calc(100vw - 24px)",
+              padding: "10px 12px",
+              borderRadius: 8,
+              border: "1px solid var(--border)",
+              background: "var(--bg-panel)",
+              boxShadow: "0 12px 32px rgba(0,0,0,0.28)",
+              zIndex: 550,
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+              fontSize: 11,
+            }
+          : {
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              paddingTop: 4,
+              borderTop: "1px solid var(--border)",
+            }
+      }
+    >
+      {variant === "topbar" && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span style={{ fontWeight: 600, color: "var(--text)" }}>
+            Git 交付闭环 · <code style={{ fontFamily: "var(--font-mono)" }}>{status.branch ?? "Detached HEAD"}</code>
+          </span>
+          {onOpenDiffReview && (
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerOpen(false);
+                onOpenDiffReview();
+              }}
+              style={{
+                height: 20,
+                padding: "0 7px",
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "transparent",
+                color: "var(--accent)",
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              多文件 Diff 审阅
+            </button>
+          )}
+        </div>
+      )}
+
+      {hasChanges && (
+        <>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <span style={{ color: "var(--text-dim)" }}>提交说明（支持首行标题 + 空行正文）</span>
+            <button
+              type="button"
+              data-git-generate-message="true"
+              disabled={busyAction !== null}
+              onClick={() => void runAction("suggest")}
+              style={{
+                height: 20,
+                padding: "0 6px",
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "transparent",
+                color: "var(--accent)",
+                fontSize: 11,
+                cursor: busyAction ? "wait" : "pointer",
+              }}
+            >
+              {busyAction === "suggest" ? "生成中…" : "生成摘要"}
+            </button>
+          </div>
+          <textarea
+            data-git-commit-message="true"
+            value={commitMessage}
+            onChange={(e) => setCommitMessage(e.target.value)}
+            rows={3}
+            placeholder="feat: 描述本次代码改动..."
+            style={{
+              width: "100%",
+              resize: "vertical",
+              padding: "5px 7px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: "var(--bg)",
+              color: "var(--text)",
+              fontSize: 11,
+              fontFamily: "var(--font-mono)",
+              lineHeight: 1.4,
+            }}
+          />
+          <label style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--text-dim)", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={stageAll}
+              onChange={(e) => setStageAll(e.target.checked)}
+            />
+            <span>提交全部工作区改动（含未跟踪新文件）</span>
+          </label>
+        </>
+      )}
+
+      {status.isDefaultBranch && hasChanges && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--text-dim)", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={createFeatureBranch}
+              onChange={(e) => setCreateFeatureBranch(e.target.checked)}
+            />
+            <span>从 {status.defaultBranch ?? "main"} 自动新建特性分支后再提交</span>
+          </label>
+          {createFeatureBranch && (
+            <input
+              type="text"
+              value={featureBranchHint}
+              onChange={(e) => setFeatureBranchHint(e.target.value)}
+              placeholder="分支后缀或主题关键词（可选，如 fix-git-flow）"
+              style={{
+                width: "100%",
+                height: 24,
+                padding: "0 7px",
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "var(--bg)",
+                color: "var(--text)",
+                fontSize: 11,
+                fontFamily: "var(--font-mono)",
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {status.ghAvailable && (!status.isDefaultBranch || createFeatureBranch) && status.pr?.state !== "open" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <input
+            type="text"
+            data-git-pr-title="true"
+            value={prTitle}
+            onChange={(e) => setPrTitle(e.target.value)}
+            placeholder="PR 标题（留空则沿用提交标题）"
+            style={{
+              width: "100%",
+              height: 24,
+              padding: "0 7px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: "var(--bg)",
+              color: "var(--text)",
+              fontSize: 11,
+            }}
+          />
+          <label style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--text-dim)", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={draftPr}
+              onChange={(e) => setDraftPr(e.target.checked)}
+            />
+            <span>创建为 Draft PR</span>
+          </label>
+        </div>
+      )}
+
+      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
+        {hasChanges && (
+          <button
+            type="button"
+            data-git-action-commit="true"
+            disabled={busyAction !== null}
+            onClick={() => void runAction("commit")}
+            style={{
+              height: 22,
+              padding: "0 8px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: "var(--bg)",
+              color: "var(--text)",
+              fontSize: 11,
+              cursor: busyAction ? "wait" : "pointer",
+            }}
+          >
+            仅提交
+          </button>
+        )}
+        {hasChanges && status.hasRemote && status.behindCount === 0 && (
+          <button
+            type="button"
+            data-git-action-commit-push="true"
+            disabled={busyAction !== null}
+            onClick={() => void runAction("commit_push")}
+            style={{
+              height: 22,
+              padding: "0 8px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: "var(--bg-hover)",
+              color: "var(--text)",
+              fontSize: 11,
+              cursor: busyAction ? "wait" : "pointer",
+            }}
+          >
+            提交并推送
+          </button>
+        )}
+        {!hasChanges && status.aheadCount > 0 && status.hasRemote && status.behindCount === 0 && (
+          <button
+            type="button"
+            data-git-action-push="true"
+            disabled={busyAction !== null}
+            onClick={() => void runAction("push")}
+            style={{
+              height: 22,
+              padding: "0 8px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: "var(--bg-hover)",
+              color: "var(--text)",
+              fontSize: 11,
+              cursor: busyAction ? "wait" : "pointer",
+            }}
+          >
+            推送到远端
+          </button>
+        )}
+        {status.ghAvailable && status.pr?.state !== "open" && (!status.isDefaultBranch || createFeatureBranch) && (
+          <button
+            type="button"
+            data-git-action-pr="true"
+            disabled={busyAction !== null || (!hasChanges && status.aheadOfDefaultCount <= 0 && status.aheadCount <= 0)}
+            onClick={() => void runAction(hasChanges ? "commit_push_pr" : "create_pr")}
+            style={{
+              height: 22,
+              padding: "0 8px",
+              borderRadius: 4,
+              border: "1px solid var(--accent)",
+              background: "var(--accent)",
+              color: "#fff",
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: busyAction ? "wait" : "pointer",
+            }}
+          >
+            {hasChanges ? "提交、推送并创建 PR" : "推送并创建 PR"}
+          </button>
+        )}
+        {status.behindCount > 0 && (
+          <button
+            type="button"
+            data-git-action-pull="true"
+            disabled={busyAction !== null}
+            onClick={() => void runAction("pull")}
+            style={{
+              height: 22,
+              padding: "0 8px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: "transparent",
+              color: "#fbbf24",
+              fontSize: 11,
+              cursor: busyAction ? "wait" : "pointer",
+            }}
+          >
+            拉取更新 (↓{status.behindCount})
+          </button>
+        )}
+      </div>
+      {status.ghHint && !status.ghAvailable && (
+        <div style={{ color: "var(--text-dim)", fontSize: 10 }}>{status.ghHint}</div>
+      )}
+      {variant === "topbar" && feedback && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          style={{
+            padding: "4px 6px",
+            borderRadius: 4,
+            background: feedback.kind === "error" ? "rgba(239, 68, 68, 0.12)" : "rgba(34, 197, 94, 0.12)",
+            color: feedback.kind === "error" ? "#f87171" : "#4ade80",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 6,
+            wordBreak: "break-word",
+          }}
+        >
+          <span>{feedback.text}</span>
+          {feedback.url && (
+            <a
+              href={feedback.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: "#60a5fa", fontWeight: 600, whiteSpace: "nowrap" }}
+            >
+              打开 PR
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  if (variant === "topbar") {
+    const showQuickAction = hasChanges || status.aheadCount > 0 || status.behindCount > 0 || Boolean(status.pr);
+    return (
+      <div
+        ref={containerRef}
+        data-git-delivery-panel="true"
+        data-git-topbar-capsule="true"
+        style={{
+          position: "relative",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 5,
+          height: "100%",
+          padding: "0 8px",
+          borderLeft: "1px solid var(--border)",
+          fontSize: 11,
+          flexShrink: 0,
+        }}
+      >
+        <span
+          title={status.upstreamRef ? `上游分支：${status.upstreamRef}` : "当前 Git 分支"}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            maxWidth: 110,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            padding: "2px 6px",
+            borderRadius: 4,
+            background: "var(--bg-hover)",
+            color: status.branch ? "var(--text)" : "#f59e0b",
+            fontFamily: "var(--font-mono)",
+            fontSize: 11,
+            fontWeight: 500,
+          }}
+        >
+          {status.branch ?? "Detached HEAD"}
+        </span>
+
+        {status.aheadCount > 0 && (
+          <span title={`领先远端 ${status.aheadCount} 个提交`} style={{ color: "#4ade80", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+            ↑{status.aheadCount}
+          </span>
+        )}
+        {status.behindCount > 0 && (
+          <span title={`落后远端 ${status.behindCount} 个提交`} style={{ color: "#fbbf24", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+            ↓{status.behindCount}
+          </span>
+        )}
+        {status.pr && (
+          <a
+            href={status.pr.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={status.pr.title}
+            data-git-pr-link="true"
+            style={{
+              color: status.pr.state === "merged" ? "#c084fc" : status.pr.state === "closed" ? "var(--text-dim)" : "#60a5fa",
+              textDecoration: "none",
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+            }}
+          >
+            PR #{status.pr.number}
+          </a>
+        )}
+
+        {onOpenDiffReview && (
+          <button
+            type="button"
+            data-git-review-diff-btn="true"
+            disabled={!canReviewDiff}
+            onClick={onOpenDiffReview}
+            title={canReviewDiff ? "打开多文件 Diff 审阅视图" : "当前分支无待审阅改动"}
+            style={{
+              height: 22,
+              padding: "0 7px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: "transparent",
+              color: canReviewDiff ? "var(--text)" : "var(--text-dim)",
+              fontSize: 11,
+              fontWeight: 500,
+              cursor: canReviewDiff ? "pointer" : "default",
+              opacity: canReviewDiff ? 1 : 0.55,
+              whiteSpace: "nowrap",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+            }}
+          >
+            <span>Diff</span>
+            {hasChanges && (
+              <span style={{
+                minWidth: 14,
+                height: 14,
+                padding: "0 3px",
+                borderRadius: 7,
+                background: "var(--bg-selected)",
+                color: "var(--accent)",
+                fontSize: 10,
+                lineHeight: "14px",
+                textAlign: "center",
+                fontWeight: 700,
+              }}>
+                {effectiveChangedCount > 0 ? effectiveChangedCount : "*"}
+              </span>
+            )}
+          </button>
+        )}
+
+        {showQuickAction && (
+          <button
+            type="button"
+            data-git-quick-action="true"
+            disabled={quickAction.disabled || (loadingStatus && busyAction !== null)}
+            title={quickAction.hint ?? quickAction.label}
+            onClick={handlePrimaryClick}
+            style={{
+              height: 22,
+              padding: "0 8px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: quickAction.disabled ? "transparent" : "var(--accent)",
+              color: quickAction.disabled ? "var(--text-dim)" : "#fff",
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: quickAction.disabled ? "default" : "pointer",
+              whiteSpace: "nowrap",
+              opacity: quickAction.disabled ? 0.65 : 1,
+            }}
+          >
+            {busyAction && busyAction !== "suggest" ? "处理中…" : quickAction.label}
+          </button>
+        )}
+
+        <button
+          type="button"
+          data-git-delivery-toggle="true"
+          aria-expanded={drawerOpen}
+          aria-label={drawerOpen ? "收起提交与 PR 面板" : "展开提交与 PR 面板"}
+          title={drawerOpen ? "收起面板" : "展开提交说明与 PR 选项"}
+          onClick={() => {
+            const next = !drawerOpen;
+            setDrawerOpen(next);
+            if (next && !commitMessage.trim() && hasChanges) {
+              void runAction("suggest");
+            }
+          }}
+          style={{
+            width: 22,
+            height: 22,
+            borderRadius: 4,
+            border: "1px solid var(--border)",
+            background: drawerOpen ? "var(--bg-hover)" : "transparent",
+            color: "var(--text-dim)",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {drawerOpen ? "▾" : "▸"}
+        </button>
+
+        {drawerNode}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      data-git-delivery-panel="true"
+      style={{
+        margin: "4px 6px 6px",
+        padding: "6px 8px",
+        borderRadius: 6,
+        border: "1px solid var(--border)",
+        background: "var(--bg-panel)",
+        display: "flex",
+        flexDirection: "column",
+        gap: 6,
+        fontSize: 11,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
+        <span
+          title={status.upstreamRef ? `上游分支：${status.upstreamRef}` : "当前分支"}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            maxWidth: 130,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            padding: "1px 6px",
+            borderRadius: 4,
+            background: "var(--bg-hover)",
+            color: status.branch ? "var(--text)" : "#f59e0b",
+            fontFamily: "var(--font-mono)",
+            fontSize: 11,
+            fontWeight: 500,
+          }}
+        >
+          {status.branch ?? "Detached HEAD"}
+        </span>
+
+        {status.aheadCount > 0 && (
+          <span
+            title={`领先远端 ${status.aheadCount} 个提交`}
+            style={{ color: "#4ade80", fontFamily: "var(--font-mono)", fontWeight: 600 }}
+          >
+            ↑{status.aheadCount}
+          </span>
+        )}
+        {status.behindCount > 0 && (
+          <span
+            title={`落后远端 ${status.behindCount} 个提交`}
+            style={{ color: "#fbbf24", fontFamily: "var(--font-mono)", fontWeight: 600 }}
+          >
+            ↓{status.behindCount}
+          </span>
+        )}
+        {status.pr && (
+          <a
+            href={status.pr.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={status.pr.title}
+            data-git-pr-link="true"
+            style={{
+              color: status.pr.state === "merged" ? "#c084fc" : status.pr.state === "closed" ? "var(--text-dim)" : "#60a5fa",
+              textDecoration: "none",
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+            }}
+          >
+            PR #{status.pr.number}
+          </a>
+        )}
+
+        <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 4 }}>
+          {onOpenDiffReview && (
+            <button
+              type="button"
+              data-git-review-diff-btn="true"
+              onClick={onOpenDiffReview}
+              title="打开多文件聚合 Diff 审阅视图"
+              style={{
+                height: 22,
+                padding: "0 7px",
+                borderRadius: 4,
+                border: "1px solid var(--border)",
+                background: "transparent",
+                color: "var(--text)",
+                fontSize: 11,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Diff 审阅
+            </button>
+          )}
+          <button
+            type="button"
+            data-git-quick-action="true"
+            disabled={quickAction.disabled || (loadingStatus && busyAction !== null)}
+            title={quickAction.hint ?? quickAction.label}
+            onClick={handlePrimaryClick}
+            style={{
+              height: 22,
+              padding: "0 8px",
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: quickAction.disabled ? "transparent" : "var(--accent)",
+              color: quickAction.disabled ? "var(--text-dim)" : "#fff",
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: quickAction.disabled ? "default" : "pointer",
+              whiteSpace: "nowrap",
+              opacity: quickAction.disabled ? 0.65 : 1,
+            }}
+          >
+            {busyAction && busyAction !== "suggest" ? "处理中…" : quickAction.label}
+          </button>
+
+          <button
+            type="button"
+            data-git-delivery-toggle="true"
+            aria-expanded={drawerOpen}
+            aria-label={drawerOpen ? "收起提交与 PR 面板" : "展开提交与 PR 面板"}
+            title={drawerOpen ? "收起面板" : "展开提交说明与 PR 选项"}
+            onClick={() => {
+              const next = !drawerOpen;
+              setDrawerOpen(next);
+              if (next && !commitMessage.trim() && hasChanges) {
+                void runAction("suggest");
+              }
+            }}
+            style={{
+              width: 22,
+              height: 22,
+              borderRadius: 4,
+              border: "1px solid var(--border)",
+              background: drawerOpen ? "var(--bg-hover)" : "transparent",
+              color: "var(--text-dim)",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            {drawerOpen ? "▾" : "▸"}
+          </button>
+        </div>
+      </div>
+
+      {drawerNode}
+
+      {feedback && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          style={{
+            padding: "4px 6px",
+            borderRadius: 4,
+            background: feedback.kind === "error" ? "rgba(239, 68, 68, 0.12)" : "rgba(34, 197, 94, 0.12)",
+            color: feedback.kind === "error" ? "#f87171" : "#4ade80",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 6,
+            wordBreak: "break-word",
+          }}
+        >
+          <span>{feedback.text}</span>
+          {feedback.url && (
+            <a
+              href={feedback.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: "#60a5fa", fontWeight: 600, whiteSpace: "nowrap" }}
+            >
+              打开 PR
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

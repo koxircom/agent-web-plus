@@ -1,3 +1,4 @@
+import { isRestrictedMemberClient } from "./web-user-client.ts";
 export interface ModelScopeWarningPattern {
   modelRef: string;
   provider: string;
@@ -647,11 +648,13 @@ export function syncManifestSessionTags(force = false, deps: SidebarMetadataEngi
       let isAuthoritativeRemote = false;
 
       try {
-        const { resp, json } = await fetchModelsConfigBounded("/api/models-config", { cache: "no-store", readJson: true }, 15000, deps);
+        const useMemberState = await isRestrictedMemberClient();
+        const { resp, json } = await fetchModelsConfigBounded(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store", readJson: true }, 15000, deps);
         const data = json as Record<string, unknown> | null;
+        const hasProviderScope = useMemberState || (data?.providers && typeof data.providers === "object" && !Array.isArray(data.providers));
         if (
           resp?.ok && data && typeof data === "object" && !Array.isArray(data) &&
-          data.providers && typeof data.providers === "object" && !Array.isArray(data.providers) &&
+          hasProviderScope &&
           Array.isArray(data.sessionTagsDefinitions) &&
           data.sessionTagMappings && typeof data.sessionTagMappings === "object" && !Array.isArray(data.sessionTagMappings)
         ) {
@@ -1099,8 +1102,9 @@ export function refreshSessionOdooAddonsManifest(
 }
 
 export function setupSessionOdooAddonsAutoRefresh(
-  deps: Pick<SidebarMetadataEngineDeps, "isDisposed" | "isPluginEnabled" | "isLoginPage" | "activeCleanups">,
+  deps?: Pick<SidebarMetadataEngineDeps, "isDisposed" | "isPluginEnabled" | "isLoginPage" | "activeCleanups"> | null,
 ): () => void {
+  if (!deps) return () => {};
   const win = getWinRecord();
   const prevCtrl = win.__PI_ENH_ODOO_ADDONS_REFRESH_CONTROLLER__ as { cleanup?: () => void } | undefined;
   if (prevCtrl?.cleanup) {

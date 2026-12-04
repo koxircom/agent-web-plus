@@ -77,6 +77,7 @@ import { GeneralMaintenanceSection } from "./settings/GeneralMaintenanceSection"
 import { NotificationsSettingsPanel } from "./settings/NotificationsSettingsPanel";
 import { TagsSettingsPanel } from "./settings/TagsSettingsPanel";
 import { focusModalPanel, listenForPanelEscape } from "@/lib/stacked-dialog";
+import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import {
   loadModelsConfig,
   loadSkillsConfig,
@@ -85,6 +86,7 @@ import {
   loadMcpConfig,
   loadExecutionEngineSettings,
   loadCollaborationSettings,
+  loadUsersSettings,
   preloadSettingsSection,
   SettingsSectionIcon,
 } from "./SettingsSectionMeta";
@@ -126,6 +128,8 @@ const PluginsConfig = dynamic(loadPluginsConfig, { loading: (props) => <Settings
 const McpConfig = dynamic(loadMcpConfig, { loading: (props) => <SettingsSectionLoading section="mcp" {...props} /> });
 const ExecutionEngineSettings = dynamic(loadExecutionEngineSettings, { loading: (props) => <SettingsSectionLoading section="execution-engine" {...props} /> });
 const CollaborationSettings = dynamic(loadCollaborationSettings, { loading: (props) => <SettingsSectionLoading section="collaboration" {...props} /> });
+const UsersSettingsPanel = dynamic(loadUsersSettings, { ssr: false });
+const LspPolicySection = dynamic(() => import("./settings/LspPolicySection").then((m) => m.LspPolicySection), { ssr: false });
 
 
 interface Props {
@@ -231,6 +235,7 @@ const QUEUE_MODES = [
   ["one-at-a-time", "settings.queueModeOneAtATime"],
   ["all", "settings.queueModeAll"],
 ] as const;
+const MEMBER_ALLOWED_SETTINGS_SECTIONS = new Set<string>(["general", "help", "tags", "archived", "usage"]);
 
 function GeneralSettings({
   explorerVisible,
@@ -250,6 +255,8 @@ function GeneralSettings({
   cwd: string | null;
 }) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
+  const webUserCaps = useWebUserCapabilities();
+  const showAdminSettings = webUserCaps.loaded && webUserCaps.canManage;
   const { preference, setThemePreference } = useTheme();
   const dashboardEnabled = useSyncExternalStore(
     subscribeSettingsPreferences, readDashboardPreference, readDashboardPreference,
@@ -296,6 +303,7 @@ function GeneralSettings({
   };
 
   useEffect(() => {
+    if (!showAdminSettings) return;
     let cancelled = false;
     void fetch("/api/tools/settings")
       .then(async (response) => {
@@ -307,9 +315,10 @@ function GeneralSettings({
         if (!cancelled) setShellError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [showAdminSettings]);
 
   useEffect(() => {
+    if (!showAdminSettings) return;
     let cancelled = false;
     void fetch("/api/queue-modes")
       .then(async (response) => {
@@ -321,9 +330,10 @@ function GeneralSettings({
         if (!cancelled) setQueueModesError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [showAdminSettings]);
 
   useEffect(() => {
+    if (!showAdminSettings) return;
     let cancelled = false;
     void fetch("/api/notices")
       .then(async (response) => {
@@ -335,7 +345,7 @@ function GeneralSettings({
         if (!cancelled) setNoticesError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [showAdminSettings]);
 
   const toggleNotice = async (key: NoticeSettingKey, shown: boolean) => {
     setNoticeSaving(key);
@@ -631,7 +641,7 @@ function GeneralSettings({
             </div>
           </div>
 
-          {QUEUE_MODE_SETTINGS.map(([key, heading]) => (
+          {showAdminSettings && QUEUE_MODE_SETTINGS.map(([key, heading]) => (
             <div key={key} className="settings-row" role="radiogroup" aria-label={t(heading)}>
               <div className="settings-row-info">
                 <span className="settings-row-label">{t(heading)}</span>
@@ -656,7 +666,7 @@ function GeneralSettings({
               </div>
             </div>
           ))}
-          {queueModesError && <p role="alert" className="settings-general-error">{queueModesError}</p>}
+          {showAdminSettings && queueModesError && <p role="alert" className="settings-general-error">{queueModesError}</p>}
         </div>
       </SettingsGroup>
 
@@ -666,7 +676,7 @@ function GeneralSettings({
           <h3 className="settings-card-title">{t("settings.systemPermissions")}</h3>
         </div>
         <div className="settings-card-body">
-          {shellSettings?.isWindows && (
+          {shellSettings?.isWindows && showAdminSettings && (
             <div className="settings-row is-switch-row" data-settings-area="shell">
               <div className="settings-row-info">
                 <span className="settings-row-label">{t("settings.shellTool")}</span>
@@ -730,7 +740,7 @@ function GeneralSettings({
       </SettingsGroup>
 
       {/* 内置工具粒度开关 */}
-      {shellSettings && Array.isArray(shellSettings.builtinTools) && (
+      {showAdminSettings && shellSettings && Array.isArray(shellSettings.builtinTools) && (
         <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="builtin-tools">
           <div className="settings-card-header">
             <h3 className="settings-card-title">{t("settings.builtinTools")}</h3>
@@ -757,6 +767,7 @@ function GeneralSettings({
       )}
 
       {/* Pi 1.6.1+ 通知分类分组开关 */}
+      {showAdminSettings && (
       <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="notices">
         <div className="settings-card-header">
           <h3 className="settings-card-title">{t("settings.notices")}</h3>
@@ -783,22 +794,31 @@ function GeneralSettings({
           {noticesError && <p role="alert" className="settings-general-error">{noticesError}</p>}
         </div>
       </SettingsGroup>
+      )}
 
-      {/* 独立全局 HTTP 网络代理 */}
-      <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="http-proxy">
-        <div className="settings-card-body">
-          <HttpProxyForm label={t("settings.httpProxy")} />
-        </div>
-      </SettingsGroup>
+      {/* 轻量多用户账号与目录白名单管理 */}
+      <UsersSettingsPanel />
 
-      {/* 原生 General 提供的独占维护卡片宿主（React 拥有且无孩子） */}
-      <MaintenanceHost
-        onClose={onClose}
-        activateSection={activateSection}
-        availableSections={availableSections}
-        cwd={cwd}
-        sessionId={sessionId}
-      />
+      {/* 独立全局 HTTP 网络代理与维护宿主（仅管理员） */}
+      {showAdminSettings && (
+        <>
+          <LspPolicySection cwd={cwd} />
+          <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="http-proxy">
+            <div className="settings-card-body">
+              <HttpProxyForm label={t("settings.httpProxy")} />
+            </div>
+          </SettingsGroup>
+
+          {/* 原生 General 提供的独占维护卡片宿主（React 拥有且无孩子） */}
+          <MaintenanceHost
+            onClose={onClose}
+            activateSection={activateSection}
+            availableSections={availableSections}
+            cwd={cwd}
+            sessionId={sessionId}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -983,10 +1003,19 @@ export function SettingsPanel({
     ];
   }, [nativeSections, enabledExtensions, tagsSectionEnabled]);
 
+  const webUserCaps = useWebUserCapabilities();
+  const isRestrictedMember = webUserCaps.loaded && !webUserCaps.canManage;
+
+  const visibleSections = useMemo(() => {
+    return isRestrictedMember
+      ? sections.filter((item) => MEMBER_ALLOWED_SETTINGS_SECTIONS.has(item.id))
+      : sections;
+  }, [sections, isRestrictedMember]);
+
   // 三类分组结构（常规设置、Agent与扩展、数据与记录）
   const groupedSections = useMemo(() => {
     return SETTINGS_NAV_GROUPS.map((group) => {
-      const items = sections.filter((s) => {
+      const items = visibleSections.filter((s) => {
         if (group.sectionIds.includes(s.id)) return true;
         if (group.id === "agent") {
           const inOtherGroup = SETTINGS_NAV_GROUPS[0].sectionIds.includes(s.id) || SETTINGS_NAV_GROUPS[2].sectionIds.includes(s.id);
@@ -1000,7 +1029,7 @@ export function SettingsPanel({
         items,
       };
     }).filter((g) => g.items.length > 0);
-  }, [sections, t]);
+  }, [visibleSections, t]);
 
   // 3. 导航与激活状态
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -1010,10 +1039,11 @@ export function SettingsPanel({
 
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
-  const sectionsRef = useRef(sections);
-  sectionsRef.current = sections;
+  const sectionsRef = useRef(visibleSections);
+  sectionsRef.current = visibleSections;
 
   useEffect(() => setLastSettingsSection(initialSection), [initialSection]);
+
 
   const activateSection = useCallback(
     (nextSection: SettingsSection): boolean => {
@@ -1036,6 +1066,12 @@ export function SettingsPanel({
     },
     [activateSection],
   );
+
+  useEffect(() => {
+    if (isRestrictedMember && !MEMBER_ALLOWED_SETTINGS_SECTIONS.has(section)) {
+      activateSection("general");
+    }
+  }, [isRestrictedMember, section, activateSection]);
 
   // 4. 注册 Modal Runtime 到 ABI
   useEffect(() => {
@@ -1297,13 +1333,13 @@ export function SettingsPanel({
 
   // 9. 渲染 Section 宿主
   const sectionHost = (id: SettingsSection, content: ReactNode) =>
-    mountedSections.has(id) ? (
+    mountedSections.has(id) && (!isRestrictedMember || MEMBER_ALLOWED_SETTINGS_SECTIONS.has(id)) ? (
       <div key={id} hidden={section !== id} className="settings-section-host" data-section-id={id}>
         {content}
       </div>
     ) : null;
 
-  const availableSectionIds = useMemo(() => sections.map((s) => s.id), [sections]);
+  const availableSectionIds = useMemo(() => visibleSections.map((s) => s.id), [visibleSections]);
 
   const dialogStyle: CSSProperties = {
     "--settings-sidebar-width": `${sidebarCollapsed ? SETTINGS_SIDEBAR_WIDTH_COLLAPSED : layout.sidebarWidth}px`,

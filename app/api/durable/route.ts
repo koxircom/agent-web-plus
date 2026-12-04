@@ -395,6 +395,7 @@ export async function GET(req: Request): Promise<NextResponse> {
     ? allTasks.filter((task) => task.sessionId === sessionId)
     : [];
 
+  const includeEntries = url.searchParams.get("includeEntries") === "1";
   let conversationState: {
     exists: boolean;
     conversationId: number | null;
@@ -402,10 +403,37 @@ export async function GET(req: Request): Promise<NextResponse> {
     latestEntryId: number;
     runFailureReason?: string;
     runFailureDetail?: string;
+    entries?: Array<{ id: number; kind: string; role?: string; text: string }>;
   } | null = null;
   if (sessionId && worker.running && worker.healthy) {
-    const convState = await client.getConversationState(sessionId);
+    const convState = await client.getConversationState(sessionId, includeEntries ? 0 : undefined);
     if (convState?.ok) {
+      const rawEntries = includeEntries && Array.isArray(convState.entries) ? convState.entries.slice(-40) : undefined;
+      const parsedEntries = rawEntries?.map((entry) => {
+        const msg = Array.isArray(entry.model) ? entry.model[0] : undefined;
+        const role = typeof msg?.role === "string" ? msg.role : undefined;
+        let text = "";
+        if (typeof msg?.content === "string") {
+          text = msg.content;
+        } else if (Array.isArray(msg?.content)) {
+          text = msg.content
+            .map((part) => {
+              if (!part || typeof part !== "object") return "";
+              const rec = part as { type?: unknown; text?: unknown; name?: unknown };
+              if (rec.type === "text") return String(rec.text ?? "");
+              if (rec.type === "toolCall") return `[tool: ${String(rec.name ?? "tool")}]`;
+              return "";
+            })
+            .filter(Boolean)
+            .join("\n");
+        }
+        return {
+          id: entry.id,
+          kind: String(entry.kind ?? ""),
+          ...(role ? { role } : {}),
+          text: scrubPublicText(text, 1200) ?? "",
+        };
+      });
       conversationState = {
         exists: convState.exists,
         conversationId: convState.conversationId,
@@ -415,6 +443,7 @@ export async function GET(req: Request): Promise<NextResponse> {
         ...(convState.runFailure?.detail
           ? { runFailureDetail: scrubPublicText(convState.runFailure.detail, 200) }
           : {}),
+        ...(parsedEntries ? { entries: parsedEntries } : {}),
       };
     }
   }

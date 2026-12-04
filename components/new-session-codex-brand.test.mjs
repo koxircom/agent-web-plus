@@ -75,13 +75,26 @@ test('unknown Codex versions and runtime states are explicit without a fake Pi v
   assert.doesNotMatch(html, /等待当前任务空闲后切换/);
 });
 
-test('Pi keeps its engine symbol and installed Agent version under the Agent Web Plus brand', () => {
-  const html = render();
+test('Pi keeps its engine symbol, installed Agent version, and optional Durable version + update link', () => {
+  const html = render({
+    durableVersion: '1.7.0',
+    durableReleaseStatus: {
+      installedVersion: '1.7.0',
+      sidecarVersion: '1.6.9',
+      latestVersion: '1.8.0',
+      updateAvailable: true,
+      releaseUrl: 'https://www.npmjs.com/package/@earendil-works/pi-durable/v/1.8.0',
+    },
+  });
   assert.match(html, /Agent Web Plus/);
   assert.match(html, /data-pi-brand-engine="pi"/);
   assert.match(html, /id="symbol-pi"/);
   assert.doesNotMatch(html, /codex-symbol/);
   assert.match(html, /v1\.3\.0/);
+  assert.match(html, /data-pi-element="durable-version-row"/);
+  assert.match(html, /durable .*v1\.7\.0/);
+  assert.match(html, /data-pi-element="durable-latest-release"/);
+  assert.match(html, /v1\.8\.0/);
   assert.doesNotMatch(html, /Codex CLI/);
 });
 

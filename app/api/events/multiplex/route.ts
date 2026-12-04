@@ -49,11 +49,15 @@ import {
   type TerminalEvent,
 } from "@/lib/terminal-manager";
 import {
-  isValidBasicAuthorization,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
-} from "@/lib/web-auth";
+  canUserAccessSession,
+  canUserAccessTerminal,
+  filterRunningStatusPayloadForUser,
+} from "@/lib/web-session-access";
+import {
+  isAnyAuthEnabled,
+  resolveRequestWebUser,
+  type ResolvedWebUser,
+} from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -154,29 +158,11 @@ function getTestHooks(): MultiplexTestHooks | undefined {
   return (globalThis as Record<symbol, MultiplexTestHooks | undefined>)[TEST_HOOKS_SYMBOL];
 }
 
-function readCookieValue(cookieHeader: string | null, name: string): string | undefined {
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    const key = part.slice(0, eq).trim();
-    if (key === name) {
-      return part.slice(eq + 1).trim();
-    }
-  }
-  return undefined;
-}
-
-function isRequestAuthenticated(req: Request): boolean {
+function authenticateMultiplexRequest(req: Request): { ok: true; user: ResolvedWebUser | null } | { ok: false } {
   const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) return true;
-  const cookieToken = readCookieValue(req.headers.get("cookie"), PI_WEB_SESSION_COOKIE);
-  if (isValidWebSessionToken(cookieToken, password)) return true;
-  const authorization = req.headers.get("authorization");
-  if (authorization && /^Basic\s/i.test(authorization)) {
-    return isValidBasicAuthorization(authorization, password);
-  }
-  return false;
+  if (!isAnyAuthEnabled(password)) return { ok: true, user: null };
+  const user = resolveRequestWebUser(req, password);
+  return user ? { ok: true, user } : { ok: false };
 }
 
 function isValidSessionToken(value: string): boolean {
@@ -384,6 +370,7 @@ function fingerprintTitleSnapshot(snapshot: BrowserTitleSnapshot): string {
 async function readRunningStatusPayload(
   spec: ParsedChannelSpec,
   signal?: AbortSignal,
+  user?: ResolvedWebUser | null,
 ): Promise<Record<string, unknown>> {
   const engine: "pi" | "codex" = spec.connectionId
     ? "codex"
@@ -410,7 +397,7 @@ async function readRunningStatusPayload(
     authorityAvailable = false;
   }
 
-  return {
+  const raw = {
     ...getRpcProjectStatusSnapshot(),
     engine: "pi",
     sessionListVersion: getSessionListVersion(),
@@ -419,6 +406,7 @@ async function readRunningStatusPayload(
     collaborationWaitingSessions: waitingSessions,
     collaborationAuthorityAvailable: authorityAvailable,
   };
+  return await filterRunningStatusPayloadForUser(raw, user);
 }
 
 function attachBrowserTitleHub(
@@ -535,11 +523,13 @@ function attachBrowserTitleHub(
 function attachRunningHub(
   spec: ParsedChannelSpec,
   listener: ChannelStreamListener,
+  user?: ResolvedWebUser | null,
 ): {
   unsubscribe: () => void;
   ensureInitial: () => Promise<SequencedEvent<unknown> | null>;
 } {
-  const hubKey = `running:${spec.raw}:${spec.engine ?? "default"}:${spec.connectionId ?? ""}`;
+  const userScope = user && user.role === "member" ? `:user:${user.username}` : "";
+  const hubKey = `running:${spec.raw}:${spec.engine ?? "default"}:${spec.connectionId ?? ""}${userScope}`;
   const hubs = getSharedChannelHubMap();
   const registry = getSharedMultiplexSequenceRegistry();
 
@@ -574,7 +564,7 @@ function attachRunningHub(
       if (inFlight) return inFlight;
       inFlight = (async () => {
         try {
-          const payload = await readRunningStatusPayload(spec);
+          const payload = await readRunningStatusPayload(spec, undefined, user);
           if (stopped) return created.lastRecord;
           const fp = JSON.stringify(payload);
           if (created.lastFingerprint === fp && created.lastRecord) {
@@ -994,7 +984,8 @@ async function handleGet(req: Request): Promise<Response> {
     });
   }
 
-  if (!isRequestAuthenticated(req)) {
+  const auth = authenticateMultiplexRequest(req);
+  if (!auth.ok) {
     return new Response("Authentication required", {
       status: 401,
       headers: {
@@ -1003,6 +994,7 @@ async function handleGet(req: Request): Promise<Response> {
       },
     });
   }
+  const currentUser = auth.user;
 
   if (req.signal.aborted) {
     return new Response(null, { status: 204 });
@@ -1026,6 +1018,28 @@ async function handleGet(req: Request): Promise<Response> {
   }
 
   const channelSpecs = parsedChannels.channels;
+  if (currentUser && currentUser.role === "member") {
+    for (const spec of channelSpecs) {
+      if (spec.kind === "swarm") {
+        return new Response(JSON.stringify({ error: "Access denied" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+        });
+      }
+      if (spec.kind === "agent" && spec.sessionId && !(await canUserAccessSession(spec.sessionId, currentUser))) {
+        return new Response(JSON.stringify({ error: "Access denied" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+        });
+      }
+      if (spec.kind === "terminal" && spec.terminalId && !canUserAccessTerminal(spec.terminalId, currentUser)) {
+        return new Response(JSON.stringify({ error: "Access denied" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+        });
+      }
+    }
+  }
   const channelNames = channelSpecs.map((c) => c.raw);
   const afterSeq = parsedAfter.afterSeq;
   const registry = getSharedMultiplexSequenceRegistry();
@@ -1409,7 +1423,10 @@ async function handleGet(req: Request): Promise<Response> {
         }> = [];
 
         if (afterSeq !== null) {
-          const replay = registry.replayAfter(afterSeq, channelNames);
+          const replayChannelNames = currentUser && currentUser.role === "member"
+            ? channelNames.filter((ch) => ch !== "running" && !ch.startsWith("running:"))
+            : channelNames;
+          const replay = registry.replayAfter(afterSeq, replayChannelNames);
           for (const g of replay.gapChannels) {
             gappedChannels.add(g.channel);
             gapDescriptors.push(g);
@@ -1474,7 +1491,7 @@ async function handleGet(req: Request): Promise<Response> {
           }
 
           if (spec.kind === "running") {
-            const handle = attachRunningHub(spec, streamListener);
+            const handle = attachRunningHub(spec, streamListener, currentUser);
             channelCleanups.push(handle.unsubscribe);
             void handle.ensureInitial().then((record) => {
               if (closed || !record) return;

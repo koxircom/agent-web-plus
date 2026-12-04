@@ -11,11 +11,8 @@ import {
   readSessionHeader,
   resolveSessionPath,
 } from "@/lib/session-reader";
-import { SwarmStoreError, sanitizeSwarmText } from "@/lib/swarm-board-store";
-import {
-  SwarmOrchestratorError,
-  getSwarmOrchestrator,
-} from "@/lib/swarm-orchestrator";
+import { getSwarmHttpErrorInfo, sanitizeSwarmText } from "@/lib/swarm-board-store";
+import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
 import {
   listSwarmChainTemplates,
   listSwarmRolePresets,
@@ -24,16 +21,40 @@ import {
   SWARM_MAX_CONCURRENCY,
   SWARM_MAX_WORKERS,
   SWARM_MIN_CONCURRENCY,
+  SWARM_ROLE_MODEL_KEYS,
   type CreateSwarmWorkerInput,
   type SwarmExecutionBackend,
   type SwarmIsolationMode,
+  type SwarmRoleModels,
+  type SwarmWorkerExecutionEngine,
 } from "@/lib/swarm-types";
-import {
-  isValidBasicAuthorization,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
-} from "@/lib/web-auth";
+
+function parseRoleModelsInput(
+  raw: unknown,
+): { ok: true; roleModels?: SwarmRoleModels } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "roleModels 必须为对象" };
+  }
+  const obj = raw as Record<string, unknown>;
+  const allowedKeys = new Set<string>(SWARM_ROLE_MODEL_KEYS);
+  const out: SwarmRoleModels = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (!allowedKeys.has(key)) {
+      return { ok: false, error: `roleModels 包含不支持的角色键：${key}` };
+    }
+    if (val === undefined || val === null || val === "") continue;
+    if (typeof val !== "string" || /[\u0000-\u001f\u007f]/.test(val)) {
+      return { ok: false, error: `roleModels.${key} 模型格式无效` };
+    }
+    const trimmed = val.trim().slice(0, 160);
+    if (trimmed) {
+      out[key as keyof SwarmRoleModels] = trimmed;
+    }
+  }
+  return { ok: true, roleModels: Object.keys(out).length > 0 ? out : undefined };
+}
+import { authorizeAdminApiRequest } from "@/lib/web-access-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -45,28 +66,11 @@ function json(data: unknown, status = 200): NextResponse {
   return NextResponse.json(data, { status, headers: NO_STORE });
 }
 
-function readCookieValue(cookieHeader: string | null, name: string): string | undefined {
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    if (part.slice(0, eq).trim() === name) {
-      return part.slice(eq + 1).trim();
-    }
-  }
-  return undefined;
-}
-
-function isRequestAuthenticated(req: Request): boolean {
-  const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) return true;
-  const cookieToken = readCookieValue(req.headers.get("cookie"), PI_WEB_SESSION_COOKIE);
-  if (isValidWebSessionToken(cookieToken, password)) return true;
-  const authorization = req.headers.get("authorization");
-  if (authorization && /^Basic\s/i.test(authorization)) {
-    return isValidBasicAuthorization(authorization, password);
-  }
-  return false;
+function checkSwarmAuth(req: Request): NextResponse | null {
+  const denied = authorizeAdminApiRequest(req);
+  if (!denied) return null;
+  if (denied.status === 401) return unauthorizedResponse();
+  return json({ error: denied.error }, 403);
 }
 
 function unauthorizedResponse(): NextResponse {
@@ -190,6 +194,22 @@ function parseWorkerInputs(raw: unknown): { ok: true; workers?: CreateSwarmWorke
       workerBackend = obj.executionBackend;
     }
 
+    let workerEngine: SwarmWorkerExecutionEngine | undefined;
+    if (obj.executionEngine !== undefined) {
+      if (obj.executionEngine !== "pi" && obj.executionEngine !== "codex") {
+        return { ok: false, error: `workers[${i}].executionEngine 仅支持 pi 或 codex` };
+      }
+      workerEngine = obj.executionEngine;
+    }
+
+    let workerCodexConnectionId: string | undefined;
+    if (obj.codexConnectionId !== undefined && obj.codexConnectionId !== null && obj.codexConnectionId !== "") {
+      if (typeof obj.codexConnectionId !== "string" || /[\u0000-\u001f\u007f]/.test(obj.codexConnectionId)) {
+        return { ok: false, error: `workers[${i}].codexConnectionId 格式无效` };
+      }
+      workerCodexConnectionId = obj.codexConnectionId.trim().slice(0, 128) || undefined;
+    }
+
     let gateCommand: string | undefined;
     if (obj.gateCommand !== undefined) {
       if (typeof obj.gateCommand !== "string" || /\u0000/.test(obj.gateCommand)) {
@@ -214,6 +234,8 @@ function parseWorkerInputs(raw: unknown): { ok: true; workers?: CreateSwarmWorke
       ...(needs ? { needs } : {}),
       ...(onUpstreamFailure ? { onUpstreamFailure } : {}),
       ...(isolation ? { isolation } : {}),
+      ...(workerEngine ? { executionEngine: workerEngine } : {}),
+      ...(workerCodexConnectionId ? { codexConnectionId: workerCodexConnectionId } : {}),
       ...(workerBackend ? { executionBackend: workerBackend } : {}),
       ...(gateCommand ? { gateCommand } : {}),
       ...(gateExpect ? { gateExpect } : {}),
@@ -232,8 +254,9 @@ export async function GET(req: Request): Promise<NextResponse> {
   if (!isApiRequestAllowed(req)) {
     return json({ error: "请求来源不受信任" }, 403);
   }
-  if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+  const authError = checkSwarmAuth(req);
+  if (authError) {
+    return authError;
   }
 
   const url = new URL(req.url);
@@ -267,8 +290,9 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (!isApiRequestAllowed(req)) {
     return json({ error: "请求来源不受信任" }, 403);
   }
-  if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+  const authError = checkSwarmAuth(req);
+  if (authError) {
+    return authError;
   }
   if (!hasJsonContentType(req)) {
     return json({ error: "请使用 JSON 格式请求" }, 415);
@@ -332,12 +356,49 @@ export async function POST(req: Request): Promise<NextResponse> {
     isolation = body.isolation;
   }
 
+  let executionEngine: SwarmWorkerExecutionEngine | undefined;
+  if (body.executionEngine !== undefined) {
+    if (body.executionEngine !== "pi" && body.executionEngine !== "codex") {
+      return json({ error: "executionEngine 仅支持 pi 或 codex" }, 400);
+    }
+    executionEngine = body.executionEngine;
+  }
+
+  let codexConnectionId: string | undefined;
+  if (body.codexConnectionId !== undefined && body.codexConnectionId !== null && body.codexConnectionId !== "") {
+    if (typeof body.codexConnectionId !== "string" || /[\u0000-\u001f\u007f]/.test(body.codexConnectionId)) {
+      return json({ error: "codexConnectionId 格式无效" }, 400);
+    }
+    codexConnectionId = body.codexConnectionId.trim().slice(0, 128) || undefined;
+  }
+
+  let autoResume: boolean | undefined;
+  if (body.autoResume !== undefined) {
+    if (typeof body.autoResume !== "boolean") {
+      return json({ error: "autoResume 必须为布尔值" }, 400);
+    }
+    autoResume = body.autoResume;
+  }
+
+  let maxAutoResumes: number | undefined;
+  if (body.maxAutoResumes !== undefined && body.maxAutoResumes !== null) {
+    if (typeof body.maxAutoResumes !== "number" || !Number.isInteger(body.maxAutoResumes) || body.maxAutoResumes < 1 || body.maxAutoResumes > 10) {
+      return json({ error: "maxAutoResumes 必须为 1–10 的整数" }, 400);
+    }
+    maxAutoResumes = body.maxAutoResumes;
+  }
+
   let executionBackend: SwarmExecutionBackend | undefined;
   if (body.executionBackend !== undefined) {
     if (body.executionBackend !== "subagent" && body.executionBackend !== "durable") {
       return json({ error: "executionBackend 仅支持 subagent 或 durable" }, 400);
     }
     executionBackend = body.executionBackend;
+  }
+
+  const parsedRoleModels = parseRoleModelsInput(body.roleModels);
+  if (!parsedRoleModels.ok) {
+    return json({ error: parsedRoleModels.error }, 400);
   }
 
   const parsedWorkers = parseWorkerInputs(body.workers);
@@ -348,6 +409,22 @@ export async function POST(req: Request): Promise<NextResponse> {
   const workspace = await resolveOptionalWorkspaceCwd(body.cwd, parentSessionId);
   if (!workspace.ok) {
     return workspace.response;
+  }
+
+  let maxTotalCostUsd: number | undefined;
+  if (body.maxTotalCostUsd !== undefined && body.maxTotalCostUsd !== null) {
+    if (typeof body.maxTotalCostUsd !== "number" || !Number.isFinite(body.maxTotalCostUsd) || body.maxTotalCostUsd <= 0) {
+      return json({ error: "maxTotalCostUsd 必须为正数" }, 400);
+    }
+    maxTotalCostUsd = body.maxTotalCostUsd;
+  }
+
+  let maxTotalTokens: number | undefined;
+  if (body.maxTotalTokens !== undefined && body.maxTotalTokens !== null) {
+    if (typeof body.maxTotalTokens !== "number" || !Number.isInteger(body.maxTotalTokens) || body.maxTotalTokens <= 0) {
+      return json({ error: "maxTotalTokens 必须为正整数" }, 400);
+    }
+    maxTotalTokens = body.maxTotalTokens;
   }
 
   let autoPlan: boolean | undefined;
@@ -371,7 +448,14 @@ export async function POST(req: Request): Promise<NextResponse> {
       ...(workspace.cwd ? { cwd: workspace.cwd } : {}),
       ...(maxConcurrency !== undefined ? { maxConcurrency } : {}),
       ...(isolation ? { isolation } : {}),
+      ...(executionEngine ? { executionEngine } : {}),
+      ...(codexConnectionId ? { codexConnectionId } : {}),
+      ...(autoResume !== undefined ? { autoResume } : {}),
+      ...(maxAutoResumes !== undefined ? { maxAutoResumes } : {}),
       ...(executionBackend ? { executionBackend } : {}),
+      ...(maxTotalCostUsd !== undefined ? { maxTotalCostUsd } : {}),
+      ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+      ...(parsedRoleModels.roleModels ? { roleModels: parsedRoleModels.roleModels } : {}),
       ...(chain ? { chain } : {}),
       ...(parsedWorkers.workers ? { workers: parsedWorkers.workers } : {}),
       ...(autoPlan !== undefined ? { autoPlan } : {}),
@@ -379,10 +463,11 @@ export async function POST(req: Request): Promise<NextResponse> {
     });
     return json({ ok: true, swarm: created.swarm, started: created.started }, 201);
   } catch (error) {
-    if (error instanceof SwarmOrchestratorError || error instanceof SwarmStoreError) {
+    const info = getSwarmHttpErrorInfo(error);
+    if (info) {
       return json(
-        { error: sanitizeSwarmText(error.message, { preserveNewlines: false }) },
-        error.statusCode,
+        { error: sanitizeSwarmText(info.message, { preserveNewlines: false }) },
+        info.statusCode,
       );
     }
     return json({ error: "创建 Swarm 协作看板失败" }, 500);

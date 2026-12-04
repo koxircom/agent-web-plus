@@ -26,6 +26,10 @@ const SOURCE_FILES = Object.freeze({
   sessionModelLabel: "components/SessionModelLabel.tsx",
   chatWindow: "components/ChatWindow.tsx",
   messageView: "components/MessageView.tsx",
+  userMessageView: "components/message/UserMessageView.tsx",
+  messageDiffRenderers: "components/message/DiffRenderers.tsx",
+  messageToolBlocks: "components/message/ToolAndExecutionBlocks.tsx",
+  messageHelpers: "components/message/message-view-helpers.tsx",
   turnNumber: "lib/turn-number.ts",
   module01: "enhancements/modules/01-bootstrap-and-core-state.js",
   module02: "enhancements/modules/02-plugin-registry-and-settings-schema.js",
@@ -35,6 +39,12 @@ const SOURCE_FILES = Object.freeze({
   module06: "enhancements/modules/06-chat-view-and-tool-cards.js",
   module07: "enhancements/modules/07-kernel-scheduler-and-observers.js",
   module08: "enhancements/modules/08-settings-panels-and-lifecycle.js",
+  rtIndex: "lib/enhancements-runtime/index.ts",
+  rtCore: "lib/enhancements-runtime/core-lifecycle.ts",
+  rtRegistry: "lib/enhancements-runtime/registry-and-sidebar.ts",
+  rtSession: "lib/enhancements-runtime/session-and-cache.ts",
+  rtComposer: "lib/enhancements-runtime/composer-and-chat.ts",
+  rtSettings: "lib/enhancements-runtime/settings-bridge.ts",
   builder: "enhancements/build-pi-web-enhancements.cjs",
 });
 
@@ -127,7 +137,7 @@ function checkReleaseOwnership(sources) {
   const excelPreview = sources.excelPreview;
   const sessionModelLabel = sources.sessionModelLabel;
   const chatWindow = sources.chatWindow;
-  const messageView = sources.messageView;
+  const messageView = [sources.messageView, sources.userMessageView, sources.messageDiffRenderers, sources.messageToolBlocks, sources.messageHelpers].join("\n");
   const turnNumber = sources.turnNumber;
   const module01 = sources.module01;
   const module04 = sources.module04;
@@ -141,6 +151,13 @@ function checkReleaseOwnership(sources) {
   const sidebarBridge = sources.sidebarBridge;
   const brand = sources.brand;
   const builder = sources.builder;
+  const rtIndex = sources.rtIndex;
+  const rtCore = sources.rtCore;
+  const rtRegistry = sources.rtRegistry;
+  const rtSession = sources.rtSession;
+  const rtComposer = sources.rtComposer;
+  const rtSettings = sources.rtSettings;
+  const rtAll = [rtIndex, rtCore, rtRegistry, rtSession, rtComposer, rtSettings].join("\n");
 
   const textareaStart = chatInput.indexOf("<textarea");
   const textareaHead = textareaStart < 0 ? "" : chatInput.slice(textareaStart, textareaStart + 1800);
@@ -179,12 +196,12 @@ function checkReleaseOwnership(sources) {
     !/\bcontentEditable\s*=/i.test(chatInput) &&
     !/\brole\s*=\s*["']textbox["']/i.test(chatInput);
 
-  const composerFinder = functionBody(module05, "function findComposerTextarea()");
-  const composerSelectors = composerFinder
-    ? Array.from(composerFinder.matchAll(/document\.querySelector\(\s*(["'])(.*?)\1\s*\)/g), (match) => match[2])
+  const composerFinderMatch = rtComposer.match(/ctx\.fn\.findComposerTextarea\s*=\s*\(\)\s*=>[\s\S]{0,300}?;/);
+  const composerSelectors = composerFinderMatch
+    ? Array.from(composerFinderMatch[0].matchAll(/querySelector\?\.\(\s*(["'])(.*?)\1\s*\)/g), (match) => match[2])
     : [];
   const alternateEditorPatterns = [
-    /\bcontentEditable\s*=\s*(?:\{\s*true\s*\}|true|["']true["'])/i,
+    /(?:^|[^\[])\bcontentEditable\s*=\s*(?:\{\s*true\s*\}|true|["']true["'])/i,
     /\.contentEditable\s*=\s*["']true["']/i,
     /\.setAttribute\(\s*["']contenteditable["']\s*,\s*["']true["']\s*\)/i,
     /\brole\s*=\s*["']textbox["']/i,
@@ -192,17 +209,17 @@ function checkReleaseOwnership(sources) {
   ];
   const composerAdapterOk =
     composerSelectors[0] === "textarea.chat-input-textarea" &&
-    alternateEditorPatterns.every((pattern) => !pattern.test(module05));
+    alternateEditorPatterns.every((pattern) => !pattern.test(rtComposer + module05));
 
   const nativeSubmissionOwnerOk =
-    !/\bsyncComposerAttachmentSendability\s*\(/.test(module05 + module07) &&
+    !/\bsyncComposerAttachmentSendability\s*\(/.test(rtAll + module05 + module07) &&
     chatInput.includes("__PI_ENH_PREPARE_COMPOSER_SUBMISSION__") &&
     chatInput.includes("pi-enh-composer-submission-state-change") &&
-    module05.includes("__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__") &&
-    !/function (?:queueNativeComposerSubmission|invokeNativeComposerSubmit|installAnnotationSendBridge|handoffAnnotationsToNativeSend|syncAnnotationSendButtons)\(/.test(module04 + module05) &&
-    !/__reactProps|getReactProps\(/.test(module05) &&
+    rtComposer.includes("__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__") &&
+    !/function (?:queueNativeComposerSubmission|invokeNativeComposerSubmit|installAnnotationSendBridge|handoffAnnotationsToNativeSend|syncAnnotationSendButtons)\(/.test(rtAll + module04 + module05) &&
+    !/__reactProps|getReactProps\(/.test(rtAll + module05) &&
     ["function replaceButtonSendText(", "function restoreButtonSendText("].every((signature) => {
-      const body = functionBody(module05, signature);
+      const body = functionBody(rtAll + module05, signature);
       return body === null || !/\.disabled\s*=/.test(body);
     });
 
@@ -212,25 +229,25 @@ function checkReleaseOwnership(sources) {
     JSON.stringify(sectionIds) === JSON.stringify(NATIVE_SETTINGS_SECTIONS) &&
     /LEGACY_SETTINGS_EXTENSIONS\.filter\(\(ext\)\s*=>\s*isExtensionEnabled\(ext\)\)/.test(settings) &&
     /return\s*\[\s*\.\.\.nativeSections(?:\.filter\([^\n]+\))?\s*,\s*\.\.\.enabledExtensions\.map\(\(ext\)\s*=>\s*\(\{/.test(settings) &&
-    !/registerRenderer\(\s*["'](?:maintenance|notifications|tags)["']/.test(sources.module08 || "") &&
+    !/registerRenderer\(\s*["'](?:maintenance|notifications|tags)["']/.test((sources.rtSettings || "") + (sources.module08 || "")) &&
     countMatches(settings, /\brole="dialog"/g) === 1;
 
   const hiddenMinimapMarker = /if\s*\(\s*!visible\s*(?:&&\s*!overlay\s*)?\)\s*return\s*\(\s*<div[\s\S]{0,400}?data-minimap-native-owner="true"/.test(minimap);
   const minimapLoadingOwnerOk = hiddenMinimapMarker &&
     countMatches(minimap, /data-minimap-native-owner="true"/g) === 2;
-  const adapter = functionBody(module06, "function syncMinimapEnhancements()");
+  const adapter = functionBody(rtComposer, "const syncMinimapEnhancements = () =>") || functionBody(rtComposer, "syncMinimapEnhancements = () =>") || functionBody(rtComposer, "function syncMinimapEnhancements()");
   const minimapLegacyYieldOk = adapter !== null &&
     adapter.includes("pi:minimap-preferences-change") &&
-    module06.includes("window.__PI_ENH_OPEN_MINIMAP__") &&
-    !/function (?:attachMinimapInteractions|ensureMinimapStyles|renderMinimapPreview|createMinimapMobileNavigator)\(/.test(module06);
+    rtComposer.includes("win.__PI_ENH_OPEN_MINIMAP__") &&
+    !/function (?:attachMinimapInteractions|ensureMinimapStyles|renderMinimapPreview|createMinimapMobileNavigator)\(/.test(rtComposer + module06);
 
-  const mutationGate = functionBody(module07, "function isEditorLocalTextOrNodeMutation(m)");
+  const mutationGate = functionBody(rtComposer, "export function isEditorLocalTextOrNodeMutation(m: any)");
   const schedulerScopeOk =
     mutationGate !== null &&
     mutationGate.includes('textarea.chat-input-textarea') &&
     mutationGate.includes('[role="dialog"]') &&
     mutationGate.includes('[role="menu"]') &&
-    module07.includes("if (isEditorLocalTextOrNodeMutation(m)) continue;");
+    (rtComposer.includes("if (!m || isEditorLocalTextOrNodeMutation(m)) continue;") || rtComposer.includes("if (isEditorLocalTextOrNodeMutation(m)) continue;"));
 
   const wordmarkParts = /<tspan\b[^>]*>Agent Web <\/tspan>\s*<tspan\b[^>]*>Plus<\/tspan>/.test(brand);
   const inlineBrandOk =
@@ -239,63 +256,61 @@ function checkReleaseOwnership(sources) {
     wordmarkParts &&
     !/<(?:img|image)\b/i.test(brand);
 
-  const moduleFileEntries = Array.from(builder.matchAll(/\bfile:\s*["']([^"']+)["']/g), (match) => match[1]);
-  const bundledModuleEntriesOk = BUNDLED_MODULES.every((file) =>
-    moduleFileEntries.filter((entry) => entry === file).length === 1,
-  );
-  const modulePositions = BUNDLED_MODULES.map((file) => moduleFileEntries.indexOf(file));
-  const moduleOrderOk = modulePositions.every((position, index) =>
-    position >= 0 && (index === modulePositions.length - 1 || position < modulePositions[index + 1]),
+  const moduleEntriesInBuilder = Array.from(builder.matchAll(/"file":\s*["']([^"']+)["']/g), (match) => match[1]);
+  const retiredEntriesOk = BUNDLED_MODULES.every((file) =>
+    moduleEntriesInBuilder.filter((entry) => entry === file).length === 1,
   );
   const builderWritesOverwrite =
-    /const combinedBuffer\s*=\s*Buffer\.concat\(moduleBuffers\)\s*;/.test(builder) &&
-    countMatches(builder, /fs\.writeFileSync\(PRIMARY_BUNDLE_PATH,\s*combinedBuffer\)/g) === 1 &&
-    countMatches(builder, /fs\.writeFileSync\(MIRROR_BUNDLE_PATH,\s*buildPublicBundle\(bundleBuffer(?:,\s*true)?\)\)/g) === 1 &&
-    !/fs\.appendFile(?:Sync)?\s*\(\s*(?:PRIMARY_BUNDLE_PATH|MIRROR_BUNDLE_PATH)\b/.test(builder);
-  const verifyChecksDeterministicBundle =
-    /Buffer\.compare\(combinedBuffer,\s*primaryBuffer\)\s*!==\s*0/.test(builder) &&
-    /mirrorBuffer\.indexOf\(combinedBuffer,\s*rawOffset\s*\+\s*1\)\s*!==\s*-1/.test(builder);
-  const bundleOverwriteOk = bundledModuleEntriesOk && moduleOrderOk && builderWritesOverwrite && verifyChecksDeterministicBundle;
+    builder.includes("retired: true") &&
+    builder.includes('runtimeMode: "native-ts"') &&
+    builder.includes("runtimeAsset: null") &&
+    builder.includes("fs.writeFileSync(targetPath, expectedContent") &&
+    !/fs\.appendFile(?:Sync)?/.test(builder);
+  const verifyChecksRetiredBuilder =
+    builder.includes("inspectRetiredModules()") &&
+    builder.includes("prunePublicAssets(") &&
+    builder.includes("readManifest.retired !== true || readManifest.runtimeAsset !== null");
+  const bundleOverwriteOk = retiredEntriesOk && builderWritesOverwrite && verifyChecksRetiredBuilder;
 
   const nativeRowDecorationsOk =
     /data-pi-native-session-odoo-addons="true"/.test(sidebar) &&
     /className="pi-enh-session-tags-row"/.test(sidebar) &&
-    /window\.__PI_ENH_GET_SESSION_TAGS__\s*=\s*getSessionTags;/.test(module02) &&
-    !/function (?:syncSessionTagsRow|removeSessionTagsRowAll|applyInstantVirtualListLayout|syncSessionOdooAddonsRow|syncSessionOdooAddonsLayout|syncSessionOdooAddonsHeight|removeSessionOdooAddonsAll|ensureOdooAddonsLayoutStyle)\(/.test(module02) &&
-    !/hasSessionTagContentChange|\bsyncSessionTags\s*\(|\bsyncSessionOdooAddons\s*\(/.test(module07) &&
-    !/fn:\s*syncSessionTags/.test(module06);
+    /win\.__PI_ENH_GET_SESSION_TAGS__\s*=\s*getSessionTags;/.test(rtRegistry) &&
+    !/function (?:syncSessionTagsRow|removeSessionTagsRowAll|applyInstantVirtualListLayout|syncSessionOdooAddonsRow|syncSessionOdooAddonsLayout|syncSessionOdooAddonsHeight|removeSessionOdooAddonsAll|ensureOdooAddonsLayoutStyle)\(/.test(rtAll + module02) &&
+    !/hasSessionTagContentChange|\bsyncSessionTags\s*\(|\bsyncSessionOdooAddons\s*\(/.test(rtComposer + module07) &&
+    !/fn:\s*syncSessionTags/.test(rtAll + module06);
 
   const nativeHistoryLoadOk =
     sessionHook.includes("createSessionLoadDeadline(options?.signal)") &&
     sessionHook.includes("deadline.dispose()") &&
     sessionDeadline.includes("AbortSignal.any([callerSignal, timeout.signal])") &&
-    module03.includes("async function wrapSessionHistoryOrderGuard(") &&
-    !/Anti-Loading-Stuck Watchdog|stuckDetectCount|Detected stale error screen on DOM|Detected session loading stuck/.test(module03);
+    rtSession.includes("wrapSessionHistoryOrderGuard") &&
+    !/Anti-Loading-Stuck Watchdog|stuckDetectCount|Detected stale error screen on DOM|Detected session loading stuck/.test(rtAll + module03);
 
   const nativeTurnNumberOk =
     chatWindow.includes("computeUserTurnNumbers(") && chatWindow.includes("turnNumber={showTurnNumber ?") &&
     messageView.includes('className="pi-enh-turn-number-badge"') && turnNumber.includes("hasEarlierMessages") &&
-    module02.includes('new Event("pi-native-composer-preferences-change")') &&
-    !/syncAllTurnNumberBadges|clearAllTurnNumberBadges|__PI_ENH_(?:SYNC|CLEAR)_TURN_NUMBERS__/.test(module02 + module06);
+    rtAll.includes('new Event("pi-native-composer-preferences-change")') &&
+    !/syncAllTurnNumberBadges|clearAllTurnNumberBadges|__PI_ENH_(?:SYNC|CLEAR)_TURN_NUMBERS__/.test(rtAll + module02 + module06);
 
-  const safePromptBackupOwner = !/releaseRetainedPromptBackup|handleQueueBackupDelegation|indexedDB\.open\(["']pi-web-prompt-submissions-v1["']/.test(module05);
+  const safePromptBackupOwner = !/releaseRetainedPromptBackup|handleQueueBackupDelegation|indexedDB\.open\(["']pi-web-prompt-submissions-v1["']/.test(rtAll + module05);
 
   const nativeSessionModelOk =
     sidebar.includes("<SessionModelLabel sessionId={session.id}") &&
     sessionModelLabel.includes('data-pi-native-session-model="true"') &&
     sessionModelLabel.includes("__PI_ENH_SESSION_MODEL_STORE__") &&
-    module02.includes("const sessionModelStore = {") && module02.includes("recordSessionModelMetadataFromPayload") &&
-    !/syncSessionModelLabels|renderSessionModelLabel|removeSessionModelLabels|querySelector\(["']\.pi-enh-session-model-badge["']\)\?\.remove/.test(module02 + module04 + module06 + module07);
+    (rtRegistry.includes("export function createSessionModelStore(") && rtRegistry.includes("const sessionModelStore = createSessionModelStore(")) && rtRegistry.includes("recordSessionModelMetadataFromPayload") &&
+    !/syncSessionModelLabels|renderSessionModelLabel|removeSessionModelLabels|querySelector\(["']\.pi-enh-session-model-badge["']\)\?\.remove/.test(rtAll + module02 + module04 + module06 + module07);
 
   const nativeMarkdownViewerOk =
     fileViewer.includes("displayModes.map(") && fileViewer.includes("updateDisplayMode(") &&
     !fileViewer.includes("copyMarkdownSource") && !fileViewer.includes('title="复制源码全文"') &&
-    module06.includes("handleUniversalCrossPlatformFileFetch") &&
+    rtComposer.includes("handleUniversalCrossPlatformFileFetch") &&
     fileViewer.includes("<ExcelSheetPreview") && fileViewer.includes('getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)') &&
     excelPreview.includes("new AbortController()") && excelPreview.includes("requestGenerationRef") &&
-    module02.includes("pi:excel-sheet-preview-preferences-change") &&
-    !/syncExcelViewerMode|renderExcelViewer|loadExcelWorkbook|excelWorkbookCache/.test(module06) &&
-    !/syncMarkdownViewerMode|decorateMarkdownModeSwitcher|removeMarkdownViewerEnhancements|userExplicitSourcePaths|lastObsidianViewerPath|pi-enh-md-mode-switch/.test(module01 + module02 + module06);
+    rtAll.includes("pi:excel-sheet-preview-preferences-change") &&
+    !/syncExcelViewerMode|renderExcelViewer|loadExcelWorkbook|excelWorkbookCache/.test(rtAll + module06) &&
+    !/syncMarkdownViewerMode|decorateMarkdownModeSwitcher|removeMarkdownViewerEnhancements|userExplicitSourcePaths|lastObsidianViewerPath|pi-enh-md-mode-switch/.test(rtAll + module01 + module02 + module06);
 
   const nativeCollapsedTitleOk =
     statusBar.includes("const showCollapsedTitle = Boolean(") &&
@@ -310,7 +325,7 @@ function checkReleaseOwnership(sources) {
     svgCodeBlock.includes("URL.revokeObjectURL(") && !/dangerouslySetInnerHTML/.test(svgCodeBlock) &&
     !/function syncSvgCodeBlockPreviews\(|fn:\s*syncSvgCodeBlockPreviews|data-pi-enh-svg-rendered|pi-enh-svg-preview-card/.test(module06);
 
-  const titleModules = [module01, module02, module03, module04, module05, module06, module07, module08].join("\n");
+  const titleModules = [rtAll, module01, module02, module03, module04, module05, module06, module07, module08].join("\n");
   const nativeBrowserTabTitleOk =
     appShell.includes("formatBrowserTabTitle(browserTabAppearance") &&
     appShell.includes("document.title = customBrowserTabTitle") &&
@@ -333,8 +348,9 @@ function checkReleaseOwnership(sources) {
 
   const nativeStatusOwnerOk =
     sidebar.includes('data-pi-native-project-status="true"') &&
-    module04.includes('window.addEventListener("pi-web-project-status", projectStatusNativeListener)') &&
-    module04.includes("window.__PI_ENH_GET_PROJECT_ACTIVITY__ = getProjectActivity") &&
+    rtRegistry.includes("projectStatusNativeListener") &&
+    rtRegistry.includes("pi-web-project-status") &&
+    rtRegistry.includes("__PI_ENH_GET_PROJECT_ACTIVITY__: getProjectActivity") &&
     !/decorateProjectStatusRows|syncProjectStatusDots|refreshPendingAskUserSessions|projectStatusNextPoll|pi-web-status-observer-v2/.test(titleModules);
 
   const checks = [
@@ -501,7 +517,7 @@ function checkReleaseOwnership(sources) {
     createCheck(
       "no-legacy-code-scan-observer",
       "06 退役 codeBlockScanObserver（由 NativeCodeScanPre 原生持有）",
-      !module06.includes("codeBlockScanObserver"),
+      !(rtComposer + module06).includes("codeBlockScanObserver"),
       "06 已彻底移除 codeBlockScanObserver，代码块防翻译/拼写保护由 React 原生持有。",
       "06 不得重新引入 codeBlockScanObserver MutationObserver。",
       [SOURCE_FILES.module06],
@@ -509,7 +525,7 @@ function checkReleaseOwnership(sources) {
     createCheck(
       "no-idle-800ms-interval",
       "06 退役 800ms 空闲轮询定时器 mainSyncIntervalId",
-      !/mainSyncIntervalId\s*=\s*addManagedInterval/.test(module06),
+      !/mainSyncIntervalId\s*=\s*addManagedInterval/.test(rtComposer + module06),
       "06 已将 mainSyncIntervalId 替换为纯事件驱动监听，无空闲周期唤醒。",
       "06 不得重新引入 mainSyncIntervalId = addManagedInterval(...) 周期轮询。",
       [SOURCE_FILES.module06],
@@ -519,10 +535,10 @@ function checkReleaseOwnership(sources) {
       "06 ALL_SYNC_STEPS 无 chat-text 遗留 DOM 全树扫描",
       !/scope:\s*["']chat-text["']/.test(
         (() => {
-          const sIdx = module06.indexOf("const ALL_SYNC_STEPS");
+          const sIdx = rtComposer.indexOf("const ALL_SYNC_STEPS");
           if (sIdx < 0) return "";
-          const eIdx = module06.indexOf("];", sIdx);
-          return eIdx >= 0 ? module06.slice(sIdx, eIdx + 2) : "";
+          const eIdx = rtComposer.indexOf("];", sIdx);
+          return eIdx >= 0 ? rtComposer.slice(sIdx, eIdx + 2) : "";
         })()
       ),
       "06 ALL_SYNC_STEPS 中 scope: \"chat-text\" 步骤已清空，流式输出期间零 DOM 扫描。",
@@ -535,7 +551,17 @@ function checkReleaseOwnership(sources) {
       !/import\s+ReactMarkdown\s+from\s+["']react-markdown["']/.test(messageView),
       "MessageView 已移除静态 react-markdown 导入，首屏 JS chunk 不再静态打入 react-markdown。",
       "MessageView 不得重新引入静态 import ReactMarkdown from \"react-markdown\"。",
-      [SOURCE_FILES.messageView],
+      [SOURCE_FILES.messageView, SOURCE_FILES.userMessageView, SOURCE_FILES.messageDiffRenderers, SOURCE_FILES.messageToolBlocks, SOURCE_FILES.messageHelpers],
+    ),
+    createCheck(
+      "legacy-modules-retired",
+      "legacy enhancements/modules/01..08 已彻底退役为空注释",
+      [module01, module02, module03, module04, module05, module06, module07, module08].every(
+        (m) => m.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/[^\n]*/g, "").trim() === "",
+      ),
+      "enhancements/modules/01..08 均不包含任何可执行语句，运行时完全由 lib/enhancements-runtime/ 承载。",
+      "禁止向已退役的 enhancements/modules/01..08 重新写入可执行 JS 代码。",
+      [SOURCE_FILES.module01, SOURCE_FILES.module08],
     ),
     createCheck(
       "no-swarm-panel-state-in-chat-window",

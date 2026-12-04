@@ -1,27 +1,17 @@
-"use strict";
+'use strict';
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
+const { createJiti } = require("jiti");
 
-function section(file, start, end) {
-  const source = fs.readFileSync(path.join(__dirname, "../modules", file), "utf8");
-  const from = source.indexOf(start);
-  const to = source.indexOf(end, from + start.length);
-  assert.ok(from >= 0 && to > from, start);
-  return source.slice(from, to);
-}
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { cachedSessionFetch, createNativeSessionNavigationEngine } = jiti(path.join(__dirname, "../../lib/native-session-navigation-engine.ts"));
+const { createNativeRegistryHelpersEngine } = jiti(path.join(__dirname, "../../lib/native-registry-helpers-engine.ts"));
 
-const cache = "03-session-cache-and-sync-engine.js";
-const handlers = [
-  section("02-plugin-registry-and-settings-schema.js", "  async function deleteArchivedSession(", "  function getComposerMaxRows("),
-  section(cache, "  function extractSessionIdFromUrl(", "  let historySyncWarningTimer"),
-  section(cache, "  async function cachedSessionFetch(", "  function navigateSessionWithoutRsc("),
-  section("04-sidebar-and-session-management.js", "  function beginFastSessionDelete(", "  window.__PI_ENH_BEGIN_FAST_SESSION_DELETE__"),
-  "({ row: beginFastSessionDelete, settings: deleteArchivedSession, raw: cachedSessionFetch })",
-].join("\n");
+const { applyConfirmedSessionDeleteWith, extractSessionIdFromUrl } = jiti(path.join(__dirname, "../../lib/enhancements-runtime/session-and-cache.ts"));
 
 const origin = "https://offline.invalid";
 const id = "codex:offline-fixture";
@@ -40,10 +30,13 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
     clone: () => ({ json: async () => { calls.parse++; return JSON.parse(body); } }),
   };
   function effect(name, target) { assert.equal(target, id); effects.push(name); }
+  const regEngine = createNativeRegistryHelpersEngine();
+  const navEngine = createNativeSessionNavigationEngine();
   const location = new URL(origin + "/?session=" + encodeURIComponent(id));
   const bindings = {
+    getSessionNavigationEngine: () => navEngine,
     URL, URLSearchParams, sessionDeleteIcon: "",
-    window: { location,
+    window: { __PI_ENH_REGISTRY_HELPERS_ENGINE__: regEngine, __PI_ENH_SESSION_NAVIGATION_ENGINE__: navEngine, location,
       history: { replaceState(_s, _t, address) { location.href = new URL(address, location).href; } },
       __PI_ENH_SESSION_DELETED__: target => {
         effect("notify", target);
@@ -69,8 +62,58 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
     requestSessionListRefresh: () => effects.push("refresh"),
     getCurrentSessionId: () => location.searchParams.get("session"),
     showToast: text => toasts.push(text), escapeHtml: text => text,
+    knownSessionsMap: new Map(), getOrCreateSessionEntry: () => ({}),
   };
-  const api = vm.runInNewContext(handlers, bindings);
+  const activeSingleSessionDeletes = new Set();
+  const applyConfirmedSessionDelete = (deletedId) => applyConfirmedSessionDeleteWith(deletedId, bindings);
+  const ensureSessionIngestedBeforeDelete = (target) => bindings.ensureSessionIngestedBeforeDelete(target);
+  const executeSessionDelete = function (sessionId, input, init, transport) {
+    return navEngine.executeSessionDelete(this, sessionId, input, init, transport, {
+      activeSingleSessionDeletes,
+      ensureSessionIngestedBeforeDelete,
+      applyConfirmedSessionDelete,
+      win: bindings.window,
+    });
+  };
+  const deleteArchivedSession = (sessionId) => regEngine.deleteArchivedSession(sessionId, {
+    window: bindings.window,
+    baseFetch: bindings.baseFetch,
+    originalWindowFetch: bindings.originalWindowFetch,
+    isPluginEnabled: bindings.isPluginEnabled,
+    readArchivedSessionIds: () => new Set([sessionId]),
+    writeArchivedSessionIds() {},
+    setLocalArchivedRevision() {},
+    setHasPendingArchivedPush() {},
+    executeSessionDelete,
+    knownSessionsMap: bindings.knownSessionsMap,
+    requestSessionListRefresh: bindings.requestSessionListRefresh,
+    renderArchivedPanel() {},
+    rerenderArchivedPanelNow() {},
+    isArchivedPanelRendered: () => false,
+    archiveFenceCapabilities: new WeakMap(),
+    setArchiveDeleteInFlight() {},
+    escapeHtml: bindings.escapeHtml,
+    showToast: bindings.showToast,
+    sessionDeleteIcon: bindings.sessionDeleteIcon,
+  });
+  const row = (sid) => navEngine.beginFastSessionDelete(sid, {
+    win: bindings.window,
+    showToast: bindings.showToast,
+    sessionDeleteIcon: bindings.sessionDeleteIcon,
+    deleteArchivedSession,
+    escapeHtml: bindings.escapeHtml,
+  });
+  const api = {
+    row,
+    settings: deleteArchivedSession,
+    extractSessionIdFromUrl,
+    executeSessionDelete,
+    raw: (input, init) => cachedSessionFetch(input, init, {
+      ...bindings,
+      extractSessionIdFromUrl,
+      executeSessionDelete,
+    }),
+  };
   return { api, calls, effects, toasts, location, rawResponse, release };
 }
 

@@ -1,10 +1,17 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
+import {
+  flushFeishuWebhookNotifications,
+  isValidFeishuWebhookUrl,
+  notifyCodexAttentionNative,
+  readFeishuNotificationConfig,
+} from "./feishu-webhook-notifier";
 
 export type CodexAttentionKind = "question" | "manual-action";
 
@@ -119,8 +126,24 @@ function failureStatus(error: unknown): Pick<DeliveryRecord, "status" | "reason"
   return { status: "unknown", reason: "network_or_timeout" };
 }
 
+function hasLegacyFeishuHelper(agentDir: string): boolean {
+  return existsSync(join(agentDir, "extensions", "ask-user-feishu-notify", "notify.mjs"));
+}
+
 async function sendOne(input: CodexAttentionInput): Promise<void> {
   const agentDir = getAgentDir();
+  const nativeConfig = readFeishuNotificationConfig(agentDir);
+  if (nativeConfig.events.codexAttention === false) return;
+  if (!hasLegacyFeishuHelper(agentDir)) {
+    notifyCodexAttentionNative({
+      sessionId: input.sessionId,
+      requestId: `codex-request:${input.requestId}`,
+      kind: input.kind,
+      agentDir,
+    });
+    await flushFeishuWebhookNotifications();
+    return;
+  }
   const runtime = await loadFeishuRuntime(agentDir);
   const config = runtime.readConfig(join(agentDir, "ask-user-feishu-notify.json"));
   if (!config.valid || !config.enabled || !config.webhookUrl) return;
@@ -190,6 +213,11 @@ export function notifyCodexAttention(input: CodexAttentionInput): CodexAttention
 export async function codexAttentionNotificationsEnabled(): Promise<boolean> {
   try {
     const directory = getAgentDir();
+    const nativeConfig = readFeishuNotificationConfig(directory);
+    if (nativeConfig.events.codexAttention === false) return false;
+    if (!hasLegacyFeishuHelper(directory)) {
+      return nativeConfig.enabled && isValidFeishuWebhookUrl(nativeConfig.webhookUrl);
+    }
     const runtime = await loadFeishuRuntime(directory);
     const config = runtime.readConfig(join(directory, "ask-user-feishu-notify.json"));
     return config.valid && config.enabled && Boolean(config.webhookUrl);

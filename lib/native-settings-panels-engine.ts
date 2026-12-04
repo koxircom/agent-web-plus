@@ -1,3 +1,4 @@
+import { isRestrictedMemberClient } from "./web-user-client.ts";
 export interface ShortcutItem {
   id: string;
   label: string;
@@ -52,7 +53,28 @@ export interface ArchivedPanelDeps {
   getArchiveFenceCapabilities: () => WeakMap<Element, unknown>;
 }
 
+
+export const SECTION_SHORTCUT_METADATA: Record<string, { id: string; label: string; aliasId?: string }> = {
+  general: { id: "settings", label: "常规", aliasId: "general" },
+  settings: { id: "settings", label: "常规", aliasId: "general" },
+  "browser-tab": { id: "browser-tab", label: "浏览器标签页" },
+  help: { id: "help", label: "帮助" },
+  notifications: { id: "notifications", label: "通知管理" },
+  models: { id: "models", label: "模型" },
+  skills: { id: "skills", label: "技能" },
+  agents: { id: "agents", label: "子代理" },
+  plugins: { id: "plugins", label: "插件" },
+  mcp: { id: "mcp", label: "MCP" },
+  "execution-engine": { id: "execution-engine", label: "执行引擎" },
+  collaboration: { id: "collaboration", label: "协作接力" },
+  enhancements: { id: "enhancements", label: "增强插件" },
+  archived: { id: "archived", label: "已归档" },
+  usage: { id: "usage", label: "用量统计" },
+  tags: { id: "tags", label: "会话标签" },
+};
+
 export interface NativeSettingsPanelsEngineApi {
+  SECTION_SHORTCUT_METADATA: typeof SECTION_SHORTCUT_METADATA;
   SHORTCUT_ICONS: Record<string, string>;
   getLocalShortcutsRevision: () => number;
   setLocalShortcutsRevision: (rev: number) => void;
@@ -325,19 +347,26 @@ export async function persistQuickShortcutsToServer(list: ShortcutItem[], deps?:
           const activeFetch = getActiveFetch();
           if (!activeFetch) return;
 
-          const getResp = await activeFetch("/api/models-config", { cache: "no-store" });
+          const useMemberState = await isRestrictedMemberClient();
+          const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+          const getResp = await activeFetch(endpoint, { cache: "no-store" });
           if (!getResp?.ok) return;
           const currentConfig = await getResp.json();
           if (!currentConfig || typeof currentConfig !== "object" || Array.isArray(currentConfig)) return;
           if ((Number(currentConfig.shortcutsRevision) || 0) > request.revision) return;
 
-          const putPayload = {
-            ...currentConfig,
-            quickShortcuts: request.list,
-            shortcutsRevision: request.revision,
-          };
+          const putPayload = useMemberState
+            ? {
+                quickShortcuts: request.list,
+                shortcutsRevision: request.revision,
+              }
+            : {
+                ...currentConfig,
+                quickShortcuts: request.list,
+                shortcutsRevision: request.revision,
+              };
 
-          const putResp = await activeFetch("/api/models-config", {
+          const putResp = await activeFetch(endpoint, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(putPayload),
@@ -384,7 +413,8 @@ export async function syncManifestQuickShortcuts(force = false, deps?: SettingsP
       let remoteRevision = 0;
 
       try {
-        const resp = await activeFetch("/api/models-config", { cache: "no-store" });
+        const useMemberState = await isRestrictedMemberClient();
+        const resp = await activeFetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
         if (resp?.ok) {
           const data = await resp.json();
           if (Array.isArray(data?.quickShortcuts) && data.quickShortcuts.length > 0) {
@@ -1781,6 +1811,7 @@ export function cleanupEnhancementDomAndGlobals(deps: CleanupDomDeps): void {
 
 export function createNativeSettingsPanelsEngine(): NativeSettingsPanelsEngineApi {
   return {
+    SECTION_SHORTCUT_METADATA,
     SHORTCUT_ICONS,
     getLocalShortcutsRevision,
     setLocalShortcutsRevision,

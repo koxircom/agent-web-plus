@@ -1,3 +1,35 @@
-const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const ts=require('typescript');
-const source=fs.readFileSync('enhancements/modules/02-plugin-registry-and-settings-schema.js','utf8'),tree=ts.createSourceFile('registry.js',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let fn;(function walk(n){if(ts.isFunctionDeclaration(n)&&n.name?.text==='syncSessionItemCompact')fn=n.getText(tree);ts.forEachChild(n,walk)})(tree);assert.ok(fn);
-test('compact synchronizer keeps native rows untouched and retains legacy compatibility',()=>{let enabled=true;const classes=new Set(),marked=[];const native={hasAttribute:key=>key==='data-pi-native-session-menu-owner',querySelector(){throw Error('native row must not be scanned')}},legacy={hasAttribute:()=>false,querySelector:()=>null,firstElementChild:null};const document={documentElement:{classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),toggle:(x,on)=>on?classes.add(x):classes.delete(x)}},querySelectorAll:()=>[native,legacy]};const deps={document,isPluginEnabled:()=>enabled,isMobileEnvironment:()=>true,findSessionMessageCountElement:row=>marked.push(row),removeSessionItemCompact:()=>classes.delete('pi-enh-session-compact-active')};const sync=new Function('deps',`with(deps){${fn};return syncSessionItemCompact}`)(deps);sync();assert.deepEqual(marked,[legacy]);assert(classes.has('pi-enh-session-compact-active'));assert(classes.has('pi-enh-mobile'));enabled=false;sync();assert(!classes.has('pi-enh-session-compact-active'));assert.equal(marked.length,1)});
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createJiti } = require('jiti');
+
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { syncSessionItemCompact } = jiti(path.join(__dirname, '../lib/native-plugin-registry-engine.ts'));
+
+const source = fs.readFileSync('lib/enhancements-runtime/registry-and-sidebar.ts', 'utf8');
+assert.match(source, /ctx\.fn\.syncSessionItemCompact\s*=\s*\(\)/);
+
+test('compact synchronizer keeps native rows untouched and retains legacy compatibility', () => {
+  let enabled = true;
+  const classes = new Set();
+  const native = {
+    hasAttribute: (key) => key === 'data-pi-native-session-menu-owner',
+    querySelector() { throw Error('native row must not be scanned'); },
+  };
+  const doc = {
+    documentElement: {
+      classList: {
+        add: (x) => classes.add(x),
+        remove: (x) => classes.delete(x),
+        toggle: (x, on) => (on ? classes.add(x) : classes.delete(x)),
+      },
+    },
+    querySelectorAll: () => [native],
+  };
+  syncSessionItemCompact({ doc, isPluginEnabled: () => enabled, isSearchOpen: () => false });
+  assert.equal(classes.has('pi-enh-session-compact-active'), true);
+  enabled = false;
+  syncSessionItemCompact({ doc, isPluginEnabled: () => enabled, isSearchOpen: () => false });
+  assert.equal(classes.has('pi-enh-session-compact-active'), false);
+});

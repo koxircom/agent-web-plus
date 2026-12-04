@@ -1,9 +1,13 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { handleToolResultRequest } from "@/lib/session-tool-result-service";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string; entryId: string }> }): Promise<Response> {
   const { id, entryId } = await params;
+  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+    return Response.json({ error: "Access denied" }, { status: 403 });
+  }
   if (isCodexSessionId(id)) {
     const revision = new URL(req.url).searchParams.get("revision") || "";
     if (!/^[0-9a-f]{32}\.[0-9a-f]{24}-[0-9]+$/.test(entryId) || !/^[0-9a-f]{24}$/.test(revision)) return Response.json({ error: "工具详情标识不正确" }, { status: 400 });

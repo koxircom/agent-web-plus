@@ -423,10 +423,17 @@ test("postSessionCheckpointRestore sends mode when specified and AppShell wires 
     mode: "files_only",
   });
 
-  const appShellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+  const appShellSource = (
+    await Promise.all([
+      readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./app-shell/AppShellModals.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./app-shell/AppShellToolbar.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./app-shell/AppShellTopBar.tsx", import.meta.url), "utf8"),
+    ])
+  ).join("\n");
   assert.match(
     appShellSource,
-    /onRestored=\{\(info\) => \{[\s\S]*?setExplorerRefreshKey[\s\S]*?if \(info\.conversationRewound && selectedSession\)[\s\S]*?setRefreshKey[\s\S]*?setSessionRefreshKey[\s\S]*?hydrateSelectedSession\(selectedSession\.id\)/,
+    /onRestored=\{\(info[^)]*\) => \{[\s\S]*?setExplorerRefreshKey[\s\S]*?if \(info\.conversationRewound && selectedSession\)[\s\S]*?setRefreshKey[\s\S]*?setSessionRefreshKey[\s\S]*?hydrateSelectedSession\(selectedSession\.id\)/,
   );
   assert.match(
     appShellSource,

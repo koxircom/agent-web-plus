@@ -7,14 +7,16 @@ import {
 } from "@/lib/auth-throttle";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
-  createWebSessionToken,
-  isValidBasicAuthorization,
-  isValidWebPassword,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
   PI_WEB_SESSION_COOKIE,
   PI_WEB_SESSION_MAX_AGE,
 } from "@/lib/web-auth";
+import {
+  createWebSessionTokenForUser,
+  isAnyAuthEnabled,
+  isMultiUserConfigured,
+  resolveRequestWebUser,
+  verifyUserCredentials,
+} from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -54,12 +56,27 @@ export async function GET(request: NextRequest) {
   }
 
   const password = process.env.PI_WEB_PASSWORD;
-  const enabled = isWebPasswordEnabled(password);
-  const authenticated = !enabled
-    || isValidBasicAuthorization(request.headers.get("authorization"), password)
-    || isValidWebSessionToken(request.cookies.get(PI_WEB_SESSION_COOKIE)?.value, password);
+  const enabled = isAnyAuthEnabled(password);
+  const multiUserEnabled = isMultiUserConfigured();
+  const user = enabled ? resolveRequestWebUser(request, password) : null;
+  const authenticated = !enabled || Boolean(user);
   return NextResponse.json(
-    { enabled, authenticated },
+    {
+      enabled,
+      authenticated,
+      multiUserEnabled,
+      user: user
+        ? {
+            id: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            role: user.role,
+            allowedRoots: user.allowedRoots,
+            defaultCwd: user.defaultCwd,
+            isLegacyAdmin: Boolean(user.isLegacyAdmin),
+          }
+        : null,
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -73,7 +90,7 @@ export async function POST(request: NextRequest) {
   }
 
   const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) {
+  if (!isAnyAuthEnabled(password)) {
     return NextResponse.json({ error: "Password authentication is disabled" }, { status: 404 });
   }
 
@@ -82,21 +99,32 @@ export async function POST(request: NextRequest) {
     return tooManyAttempts(retryAfterMs);
   }
 
-  const body = await request.json().catch(() => null) as { password?: unknown } | null;
-  if (!body || typeof body.password !== "string" || !isValidWebPassword(body.password, password)) {
+  const body = await request.json().catch(() => null) as { username?: unknown; password?: unknown } | null;
+  const username = typeof body?.username === "string" ? body.username : undefined;
+  const suppliedPassword = typeof body?.password === "string" ? body.password : "";
+  const matchedUser = suppliedPassword ? verifyUserCredentials(username, suppliedPassword, password) : null;
+  if (!matchedUser) {
     const delayMs = recordAuthFailure();
     console.warn(`[web-auth] Password authentication failed; next attempt blocked for ${delayMs}ms`);
     return NextResponse.json(
-      { error: "Invalid password", retryAfterMs: delayMs },
+      { error: username?.trim() ? "Invalid credentials" : "Invalid password", retryAfterMs: delayMs },
       { status: 401, headers: { "Retry-After": String(retryAfterSeconds(delayMs)) } },
     );
   }
 
   recordAuthSuccess();
-  const response = NextResponse.json({ ok: true });
+  const response = NextResponse.json({
+    ok: true,
+    user: {
+      id: matchedUser.id,
+      username: matchedUser.username,
+      displayName: matchedUser.displayName,
+      role: matchedUser.role,
+    },
+  });
   response.cookies.set({
     name: PI_WEB_SESSION_COOKIE,
-    value: createWebSessionToken(password),
+    value: createWebSessionTokenForUser(matchedUser, password),
     httpOnly: true,
     sameSite: "lax",
     secure: isSecureRequest(request),

@@ -2,6 +2,8 @@ import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import { listAllSessions } from "@/lib/session-reader";
 import { searchSessionContents } from "@/lib/session-search";
+import { filterSessionsForUser } from "@/lib/web-session-owners";
+import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +25,9 @@ export async function GET(request: Request) {
     // Search the current catalog generation before applying newest-first file,
     // byte, result, and time caps. A stale catalog can omit sessions created
     // while its background rebuild is pending.
-    const sessions = query && !request.signal.aborted ? await listAllSessions() : [];
+    const webUser = resolveRequestWebUser(request);
+    const allSessions = query && !request.signal.aborted ? await listAllSessions() : [];
+    const sessions = webUser?.role === "member" ? filterSessionsForUser(allSessions, webUser) : allSessions;
     return NextResponse.json(await searchSessionContents(sessions, query, request.signal), { headers });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500, headers });

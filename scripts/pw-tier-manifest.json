@@ -1,0 +1,527 @@
+{
+  "schemaVersion": 1,
+  "totalSpecs": 72,
+  "tiers": {
+    "tier1": {
+      "name": "Core CI",
+      "executionMode": "Self-contained (< 60s)",
+      "notes": "Runs in CI `playwright-e2e` job; zero external server/LLM dependencies"
+    },
+    "tier2": {
+      "name": "On-Demand Feature / Regression",
+      "executionMode": "Nightly shards / local dev server",
+      "notes": "Requires running app server or feature-specific fixtures"
+    },
+    "tier3": {
+      "name": "Legacy / Historical Acceptance",
+      "executionMode": "Retired",
+      "notes": "Retired in v1.22.0 (0 legacy specs remaining)"
+    }
+  },
+  "specs": [
+    {
+      "file": "tests/ask-user-delivery.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "ask_user delivery contract & deduplication"
+    },
+    {
+      "file": "tests/ask-user-dismiss.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/at-mention-plugins.pw.mjs",
+      "tier": "tier1",
+      "runner": "direct",
+      "category": "core-ci",
+      "note": "@ mention plugin completion filtering"
+    },
+    {
+      "file": "tests/browser-tab-section.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/codex-ask-user.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "codex-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/codex-attention.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "codex-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/codex-single-archive-focused.pw.cjs",
+      "tier": "tier1",
+      "runner": "direct",
+      "category": "core-ci",
+      "note": "Single Codex session archive row state"
+    },
+    {
+      "file": "tests/codex-subagents-panel.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/codex-user-message-fork.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/compiled-math.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/composer-file-paste.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Composer file paste normalization & limits"
+    },
+    {
+      "file": "tests/composer-image-owner-race.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/composer-image-paste.pw.mjs",
+      "tier": "tier1",
+      "runner": "direct",
+      "category": "core-ci",
+      "note": "Composer image paste handling"
+    },
+    {
+      "file": "tests/directory-picker-hover.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/file-engine-context.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/file-engine-page.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/file-explorer-visibility.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/file-viewer-actions.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/file-viewer-image-preview.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/file-viewer-media-retry.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/hidden-projects-browser.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/history-image-add-flow.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/history-image-native-ownership.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/image-editor-export.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/interaction-read-stability.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/interaction-resize.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/learning-settings-page.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/menu-motion.pw.mjs",
+      "tier": "tier1",
+      "runner": "direct",
+      "category": "core-ci",
+      "note": "Menu motion geometry & reduced-motion transition"
+    },
+    {
+      "file": "tests/minimap-drag-stability.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/models-settings-layout.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Models settings layout structure"
+    },
+    {
+      "file": "tests/native-composer-add-menu-component.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-composer-add-menu.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-composer-format-owner.pw.mjs",
+      "tier": "tier1",
+      "runner": "direct",
+      "category": "core-ci",
+      "note": "Native composer formatting ownership"
+    },
+    {
+      "file": "tests/native-composer-image-dialog.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Native composer image preview dialog"
+    },
+    {
+      "file": "tests/native-composer-image-editor.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-composer-image-flow.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-composer-mode-sync.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-composer-rich-paste.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires full feature workspace fixture"
+    },
+    {
+      "file": "tests/native-disabled-mode-notice.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-image-annotation-editor.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-image-editor-render.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Native image editor rendering"
+    },
+    {
+      "file": "tests/native-model-menu-owner.pw.mjs",
+      "tier": "tier1",
+      "runner": "direct",
+      "category": "core-ci",
+      "note": "Native model selector menu ownership"
+    },
+    {
+      "file": "tests/native-stop-feedback.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-turn-usage-message.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-turn-usage-ui.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/native-user-image-alignment.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/pricing-cache.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Model pricing cache lookup & TTL"
+    },
+    {
+      "file": "tests/process-duration-inline.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/prompt-cross-client-recall.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/prompt-delivery-surface.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/prompt-durability.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/prompt-stop-admission-browser.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/queue-native-token-binding.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/queue-resize-e2e-current.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/queue-resize-sort-recall-current.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/saved-prompt-top-display.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/send-arrow-style.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/session-batch-touch-focused.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/session-search-stale.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/session-spinner-motion.pw.cjs",
+      "tier": "tier1",
+      "runner": "direct",
+      "category": "core-ci",
+      "note": "Session spinner animation ownership"
+    },
+    {
+      "file": "tests/settings-shortcut-focus.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/sidebar-header-layout.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/sidebar-many-tags.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/sidebar-running-error-markers.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/sidebar-status-recovery.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/staged-prompt-menu.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/suggestion-submission.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Suggestion pill submission flow"
+    },
+    {
+      "file": "tests/svg-code-preview.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/title-naming-feedback.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/ui-acceptance-81.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Native message alignment acceptance"
+    },
+    {
+      "file": "tests/user-message-identity.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/workgroup-sidebar-component.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Requires local app server / HTTP harness"
+    }
+  ]
+}

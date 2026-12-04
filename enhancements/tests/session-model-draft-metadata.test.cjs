@@ -3,15 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
+const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
+const { createModelMetadataController } = jiti('../../lib/native-model-metadata-engine.ts');
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
 const sidebar = fs.readFileSync(path.join(__dirname, '../../components/SessionSidebar.tsx'), 'utf8');
-const start = source.indexOf('  const SESSION_MODEL_STORAGE_KEY =');
-const end = source.indexOf('\n  const SESSION_COLOR_STORAGE_KEY =', start);
-assert.ok(start >= 0 && end > start, 'sessionModelStore section must exist in module 02');
-const modelMetadataSection = source.slice(start, end);
 const storageKey = 'pi-enh-session-model-meta-v1';
+
+assert.match(source, /getModelMetadataCtrl\(\)\?\./);
 
 function fixture({ responses = [], persisted = null } = {}) {
   let now = 1000;
@@ -21,54 +20,43 @@ function fixture({ responses = [], persisted = null } = {}) {
   const storage = new Map();
   if (persisted) storage.set(storageKey, JSON.stringify(persisted));
 
-  const context = {
-    isDisposed: false,
-    Date: { now: () => now },
-    AbortController,
-    AbortSignal,
-    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
-    Event: class Event { constructor(type) { this.type = type; } },
-    encodeURIComponent,
-    activeCleanups: [],
-    addManagedListener() {},
-    addManagedTimeout(fn) { return fn; },
-    isSessionDeleted: () => false,
+  const ctrl = createModelMetadataController({
     window: {
       dispatchEvent(ev) {
         if (ev.type === 'pi:session-model-metadata-change') published.push(ev.detail?.sessionId);
       },
     },
-    fetch: async (url, options) => {
-      requests.push({ url, options });
-      const response = responses.shift() || { ok: false };
-      return { ok: response.ok, json: async () => response.payload };
-    },
-    isPluginEnabled: () => true,
     localStorage: {
       getItem: (key) => storage.get(key) || null,
       setItem: (key, value) => storage.set(key, value),
     },
-    setTimeout(callback, delay) {
+    fetchFn: async (url, options) => {
+      requests.push({ url, options });
+      const response = responses.shift() || { ok: false };
+      return { ok: response.ok, json: async () => response.payload };
+    },
+    isDisposed: () => false,
+    isPluginEnabled: () => true,
+    isSessionDeleted: () => false,
+    addManagedTimeout(fn) { return fn; },
+    now: () => now,
+    setTimeoutFn(callback, delay) {
       if (delay === 600) timers.push(callback);
       else callback();
       return timers.length;
     },
-    clearTimeout() {},
-  };
-
-  vm.createContext(context);
-  vm.runInContext(`${modelMetadataSection}\nthis.api = {
-    store: sessionModelStore,
-    fetch: fetchSessionModelMetadata,
-    enqueue: enqueueSessionModelMetadata,
-    record: recordSessionModelMetadataFromPayload,
-    persist: persistSessionModelMetadata,
-    metadata: sessionModelMetadata,
-    pending: pendingModelMetadataQueue,
-  };`, context);
+  });
 
   return {
-    api: context.api,
+    api: {
+      store: ctrl.getStore(),
+      fetch: ctrl.fetchSessionModelMetadata,
+      enqueue: ctrl.enqueueSessionModelMetadata,
+      record: ctrl.recordSessionModelMetadataFromPayload,
+      persist: ctrl.persistSessionModelMetadata,
+      metadata: ctrl.getMetadataMap(),
+      pending: ctrl.getPendingQueue(),
+    },
     requests,
     published,
     storage,
