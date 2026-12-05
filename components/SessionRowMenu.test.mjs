@@ -26,8 +26,10 @@ test('menu keeps only requested sharing and confirms each destructive target sep
   assert.match(menu, /EXECUTE_BATCH_DELETE_SESSIONS/);
   assert.match(menu, /setConfirmation\(null\)/);
   assert.match(menu, /\[batchIdsKey, batch\.active, view, archiveCheckNeeded\]/);
-  assert.doesNotMatch(menu, /batch-enter|batch-toggle|选择此会话并批量管理|选择此会话进行批量操作/);
-  assert.match(row, /aria-label=\{batch\.active \? "退出批量选择" : "批量选择会话"\}/);
+  assert.match(menu, /item\("multi-select", "多选"/);
+  assert.match(menu, /item\("exit-multi-select", "退出多选"/);
+  assert.doesNotMatch(row, /批量选择会话/);
+  assert.match(row, /data-pi-native-batch-bar="true"/);
   assert.match(menu, /批量操作 · 所选/);
 });
 test('touch release guard covers all menu actions without delaying keyboard activation', () => {

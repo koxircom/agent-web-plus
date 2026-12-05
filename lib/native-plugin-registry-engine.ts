@@ -80,6 +80,44 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
   const modules = deps.modules ?? ENHANCEMENT_MODULES;
   const plugins = deps.plugins ?? ENHANCEMENT_PLUGINS;
   const pluginSettings = deps.pluginSettings ?? ENHANCEMENT_PLUGIN_SETTINGS;
+  const modulesById = new Map<string, EnhancementModuleEntry>();
+  const pluginsById = new Map<string, EnhancementPluginEntry>();
+  const moduleByPluginId = new Map<string, EnhancementModuleEntry>();
+  for (const mod of modules) {
+    modulesById.set(mod.id, mod);
+    if (Array.isArray(mod.features)) {
+      for (const fid of mod.features) {
+        if (!moduleByPluginId.has(fid)) moduleByPluginId.set(fid, mod);
+      }
+    }
+  }
+  for (const plugin of plugins) {
+    pluginsById.set(plugin.id, plugin);
+  }
+
+  const usesBrowserLocalStorage = typeof deps.storageGet !== "function";
+  let cachedHasRaw = false;
+  let cachedRawStr: string | null = null;
+  let cachedReadOnlyConfig: EnhancementConfig | null = null;
+  let cachedCheckedAt = 0;
+  const cachedPluginEnabled = new Map<string, boolean>();
+  const CACHE_FAST_WINDOW_MS = 250;
+
+  const invalidateConfigCache = (): void => {
+    cachedReadOnlyConfig = null;
+    cachedCheckedAt = 0;
+    cachedPluginEnabled.clear();
+  };
+
+  if (usesBrowserLocalStorage && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    try {
+      window.addEventListener("storage", (ev: StorageEvent) => {
+        if (!ev || ev.key === null || ev.key === ENHANCEMENT_SETTINGS_STORAGE_KEY || ev.key.startsWith("pi-enh-")) {
+          invalidateConfigCache();
+        }
+      });
+    } catch {}
+  }
 
   const readStorage = (key: string): string | null => {
     if (typeof deps.storageGet === "function") {
@@ -98,6 +136,7 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
   };
 
   const writeStorage = (key: string, value: string): void => {
+    invalidateConfigCache();
     if (typeof deps.storageSet === "function") {
       try {
         deps.storageSet(key, value);
@@ -110,11 +149,11 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
   };
 
   function getEnhancementModule(moduleId: string): EnhancementModuleEntry | null {
-    return modules.find((m) => m.id === moduleId) || null;
+    return modulesById.get(moduleId) || null;
   }
 
   function getModuleForPlugin(featureId: string): EnhancementModuleEntry | null {
-    return modules.find((m) => Array.isArray(m.features) && m.features.includes(featureId)) || null;
+    return moduleByPluginId.get(featureId) || null;
   }
 
   function getPluginSettingDefinition(featureId: string, key: string): PluginSettingDefinition | null {
@@ -220,7 +259,7 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
 
     if (raw.features && typeof raw.features === "object" && !Array.isArray(raw.features)) {
       for (const [featId, featVal] of Object.entries<any>(raw.features)) {
-        const pluginDef = plugins.find((p) => p.id === featId);
+        const pluginDef = pluginsById.get(featId);
         if (pluginDef?.alwaysOn) {
           out.features[featId] = { ...(featVal && typeof featVal === "object" ? featVal : {}), enabled: true };
         } else if (pluginDef?.alwaysOff) {
@@ -251,23 +290,81 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
     return out;
   }
 
-  function getEnhancementConfig(): EnhancementConfig {
-    const rawStr = readStorage(ENHANCEMENT_SETTINGS_STORAGE_KEY);
-    if (!rawStr) {
-      return createDefaultEnhancementConfig(true);
+  function cloneEnhancementConfig(cfg: EnhancementConfig): EnhancementConfig {
+    const nextModules: Record<string, { enabled: boolean; [key: string]: any }> = {};
+    for (const [k, v] of Object.entries(cfg.modules || {})) {
+      nextModules[k] = v && typeof v === "object" ? { ...v } : { enabled: Boolean(v) };
     }
-    try {
-      const parsed = JSON.parse(rawStr);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return normalizeEnhancementConfig(parsed);
+    const nextFeatures: Record<string, { enabled: boolean; [key: string]: any }> = {};
+    for (const [k, v] of Object.entries(cfg.features || {})) {
+      nextFeatures[k] = v && typeof v === "object" ? { ...v } : { enabled: Boolean(v) };
+    }
+    const nextSettings: Record<string, Record<string, any>> = {};
+    for (const [k, v] of Object.entries(cfg.settings || {})) {
+      nextSettings[k] = v && typeof v === "object" ? { ...v } : {};
+    }
+    return {
+      ...cfg,
+      modules: nextModules,
+      features: nextFeatures,
+      settings: nextSettings,
+    };
+  }
+
+  function getEnhancementConfigReadOnly(): EnhancementConfig {
+    const now = Date.now();
+    if (usesBrowserLocalStorage && cachedReadOnlyConfig !== null && now - cachedCheckedAt < CACHE_FAST_WINDOW_MS) {
+      return cachedReadOnlyConfig;
+    }
+    const rawStr = readStorage(ENHANCEMENT_SETTINGS_STORAGE_KEY);
+    if (rawStr !== null) {
+      if (cachedReadOnlyConfig !== null && cachedHasRaw && cachedRawStr === rawStr) {
+        cachedCheckedAt = now;
+        return cachedReadOnlyConfig;
       }
-    } catch {}
-    return createDefaultEnhancementConfig(true);
+      let next: EnhancementConfig | null = null;
+      if (rawStr) {
+        try {
+          const parsed = JSON.parse(rawStr);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            next = normalizeEnhancementConfig(parsed);
+          }
+        } catch {}
+      }
+      const computed = next ?? createDefaultEnhancementConfig(true);
+      cachedHasRaw = true;
+      cachedRawStr = rawStr;
+      cachedReadOnlyConfig = computed;
+      cachedCheckedAt = now;
+      cachedPluginEnabled.clear();
+      return computed;
+    }
+    if (cachedReadOnlyConfig !== null && !cachedHasRaw) {
+      cachedCheckedAt = now;
+      return cachedReadOnlyConfig;
+    }
+    const defaults = createDefaultEnhancementConfig(true);
+    cachedHasRaw = false;
+    cachedRawStr = null;
+    cachedReadOnlyConfig = defaults;
+    cachedCheckedAt = now;
+    cachedPluginEnabled.clear();
+    return defaults;
+  }
+
+  function getEnhancementConfig(): EnhancementConfig {
+    return cloneEnhancementConfig(getEnhancementConfigReadOnly());
   }
 
   function writeEnhancementConfig(config: EnhancementConfig): EnhancementConfig {
     const normalized = normalizeEnhancementConfig(config);
-    writeStorage(ENHANCEMENT_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    const serialized = JSON.stringify(normalized);
+    writeStorage(ENHANCEMENT_SETTINGS_STORAGE_KEY, serialized);
+    cachedHasRaw = true;
+    cachedRawStr = serialized;
+    cachedReadOnlyConfig = normalized;
+    cachedCheckedAt = Date.now();
+    cachedPluginEnabled.clear();
     try {
       deps.onSettingsChange?.(normalized);
     } catch {}
@@ -275,7 +372,7 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
   }
 
   function getPluginSetting(featureId: string, key: string): any {
-    const cfg = getEnhancementConfig();
+    const cfg = getEnhancementConfigReadOnly();
     const def = getPluginSettingDefinition(featureId, key);
     if (cfg.settings[featureId] && Object.prototype.hasOwnProperty.call(cfg.settings[featureId], key)) {
       return def ? normalizePluginSetting(def, cfg.settings[featureId][key]) : cfg.settings[featureId][key];
@@ -306,34 +403,48 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
     return normalizedVal;
   }
 
-  function isModuleEnabled(moduleId: string): boolean {
-    const mod = getEnhancementModule(moduleId);
-    if (!mod) return true;
+  function isModuleEnabledFromConfig(mod: EnhancementModuleEntry, cfg: EnhancementConfig): boolean {
     if (mod.alwaysOn) return true;
     if (mod.alwaysOff) return false;
-    const cfg = getEnhancementConfig();
-    const entry = cfg.modules?.[moduleId];
+    const entry = cfg.modules?.[mod.id];
     return entry && typeof entry.enabled === "boolean" ? entry.enabled : mod.defaultEnabled !== false;
   }
 
-  function isPluginSelected(id: string): boolean {
-    const plugin = plugins.find((p) => p.id === id);
-    if (!plugin) return true;
+  function isPluginSelectedFromConfig(plugin: EnhancementPluginEntry, cfg: EnhancementConfig): boolean {
     if (plugin.alwaysOn) return true;
     if (plugin.alwaysOff) return false;
-    const cfg = getEnhancementConfig();
-    const entry = cfg.features?.[id];
+    const entry = cfg.features?.[plugin.id];
     return entry && typeof entry.enabled === "boolean" ? entry.enabled : plugin.defaultEnabled !== false;
   }
 
+  function isModuleEnabled(moduleId: string): boolean {
+    const mod = modulesById.get(moduleId);
+    if (!mod) return true;
+    if (mod.alwaysOn) return true;
+    if (mod.alwaysOff) return false;
+    return isModuleEnabledFromConfig(mod, getEnhancementConfigReadOnly());
+  }
+
+  function isPluginSelected(id: string): boolean {
+    const plugin = pluginsById.get(id);
+    if (!plugin) return true;
+    if (plugin.alwaysOn) return true;
+    if (plugin.alwaysOff) return false;
+    return isPluginSelectedFromConfig(plugin, getEnhancementConfigReadOnly());
+  }
+
   function isPluginEnabled(id: string): boolean {
-    const plugin = plugins.find((p) => p.id === id);
+    const plugin = pluginsById.get(id);
     if (!plugin) return true;
     if (plugin.builtin || plugin.alwaysOn) return true;
     if (plugin.alwaysOff) return false;
-    const mod = getModuleForPlugin(id);
-    if (mod && !isModuleEnabled(mod.id)) return false;
-    return isPluginSelected(id);
+    const cfg = getEnhancementConfigReadOnly();
+    const cached = cachedPluginEnabled.get(id);
+    if (cached !== undefined) return cached;
+    const mod = moduleByPluginId.get(id);
+    const enabled = mod && !isModuleEnabledFromConfig(mod, cfg) ? false : isPluginSelectedFromConfig(plugin, cfg);
+    cachedPluginEnabled.set(id, enabled);
+    return enabled;
   }
 
   function setModuleEnabled(moduleId: string, enabled: boolean): void {
@@ -384,7 +495,7 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
     if (st.selected === 0 && mod.features.length > 0) {
       const cfg = getEnhancementConfig();
       for (const fid of mod.features) {
-        const pluginDef = plugins.find((p) => p.id === fid);
+        const pluginDef = pluginsById.get(fid);
         if (pluginDef?.defaultEnabled && !pluginDef?.alwaysOff) {
           cfg.features[fid] = { ...(cfg.features[fid] || {}), enabled: true };
           writeStorage(`pi-enh-plugin-${fid}`, "true");
@@ -398,7 +509,7 @@ export function createPluginRegistryController(deps: PluginRegistryControllerDep
   }
 
   function setPluginEnabled(id: string, enabled: boolean): void {
-    const plugin = plugins.find((p) => p.id === id);
+    const plugin = pluginsById.get(id);
     if (!plugin) return;
     if (plugin.alwaysOn && !enabled) return;
     if (plugin.alwaysOff && enabled) return;

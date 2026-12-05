@@ -45,7 +45,13 @@ import {
 import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionManagerCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { computeSessionStats, FORK_PROVENANCE_TYPE, prepareForkProvenance } from "./session-stats";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
-import { persistExplicitStartupPreferences } from "./startup-preferences";
+import {
+  persistExplicitStartupPreferences,
+  shouldPersistGlobalStartupPreferences,
+} from "./startup-preferences";
+import { buildUserSessionPromptAppendix } from "./web-user-prompt-context";
+import { isSkillAllowedByPermissions } from "./web-permissions";
+import { resolveEffectiveUserPermissionsForUser, type ResolvedWebUser } from "./web-users";
 import { notifySessionComplete } from "./web-push";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
@@ -366,6 +372,7 @@ export async function setRpcSessionTools(
   sessionId: string,
   sessionFile: string | undefined,
   requestedToolNames: unknown,
+  options?: { webUser?: ResolvedWebUser | null },
 ): Promise<SetRpcSessionToolsResult> {
   const toolNames = requestedToolNames === undefined
     ? undefined
@@ -389,7 +396,7 @@ export async function setRpcSessionTools(
     if (toolNames === undefined) appendClearedSessionToolSelection(manager);
     else appendSessionToolSelection(manager, toolNames);
     invalidateSessionListCache();
-    const started = await startRpcSession(sessionId, sessionFile, undefined);
+    const started = await startRpcSession(sessionId, sessionFile, undefined, options?.webUser ? { webUser: options.webUser } : undefined);
     return { session: started.session, sessionId: started.realSessionId, recreated: false };
   }
 
@@ -421,7 +428,7 @@ export async function setRpcSessionTools(
   await existing.shutdown();
 
   if (persistedFile) {
-    const started = await startRpcSession(sessionId, persistedFile, undefined);
+    const started = await startRpcSession(sessionId, persistedFile, undefined, options?.webUser ? { webUser: options.webUser } : undefined);
     return { session: started.session, sessionId: started.realSessionId, recreated: true };
   }
 
@@ -432,6 +439,7 @@ export async function setRpcSessionTools(
     ...(currentThinkingLevel && THINKING_LEVEL_NAMES.has(currentThinkingLevel as ThinkingLevel)
       ? { thinkingLevel: currentThinkingLevel as ThinkingLevel }
       : {}),
+    ...(options?.webUser ? { webUser: options.webUser } : {}),
   });
   return { session: started.session, sessionId: started.realSessionId, recreated: true };
 }
@@ -450,7 +458,7 @@ export async function startRpcSession(
   cwd: string | undefined,
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
-  const { initialModel, allowInitialModelFallback, thinkingLevel, newSessionId } = options;
+  const { initialModel, allowInitialModelFallback, thinkingLevel, newSessionId, webUser } = options;
   if (newSessionId !== undefined && (sessionFile || sessionId !== newSessionId ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(newSessionId))) {
     throw new Error("Invalid reserved worker session identity");
@@ -552,6 +560,17 @@ export async function startRpcSession(
     const builtins = subagentResources || chatOnly
       ? undefined
       : await createPiWebBuiltinExtensions({ agentDir });
+    const effectiveUserPerms = webUser ? resolveEffectiveUserPermissionsForUser(webUser) : null;
+    const userPromptAppendix = !subagentResources && webUser && effectiveUserPerms
+      ? buildUserSessionPromptAppendix(webUser, effectiveUserPerms, { agentDir })
+      : "";
+    const memberSkillsOverride =
+      !subagentResources && webUser?.role === "member" && effectiveUserPerms && !effectiveUserPerms.allSkills
+        ? ((base: { skills: Array<{ name: string } & Record<string, unknown>>; diagnostics: unknown[] }) => ({
+            skills: base.skills.filter((skill) => isSkillAllowedByPermissions(skill.name, effectiveUserPerms)),
+            diagnostics: base.diagnostics,
+          }))
+        : undefined;
     const eventBus = createEventBus();
     const webPlugins = new WebPluginHost(eventBus);
     const services = await createAgentSessionServices({
@@ -628,6 +647,13 @@ export async function startRpcSession(
                 isBuiltInSubagentsEnabled,
               ),
             ],
+            ...(userPromptAppendix
+              ? {
+                  appendSystemPromptOverride: (base: string[]) =>
+                    base.includes(userPromptAppendix) ? base : [...base, userPromptAppendix],
+                }
+              : {}),
+            ...(memberSkillsOverride ? { skillsOverride: memberSkillsOverride as never } : {}),
             extensionsOverride: (base) => preferLinuxComposerRuntime(preferWindowsComposerRuntime(preferUserShellExtensions(preferPiWebSubagentExtension(base)), agentDir), agentDir),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
@@ -684,21 +710,24 @@ export async function startRpcSession(
       ...(subagentResources ? { excludeTools: [...SUBAGENT_CONTROL_TOOL_NAMES] } : {}),
     });
 
-    const persistedPreferences = await persistExplicitStartupPreferences(
-      services.settingsManager,
-      {
-        ...(effectiveInitialModel ? { model: effectiveInitialModel } : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
-      },
-      {
-        ...(inner.model
-          ? { model: { provider: inner.model.provider, modelId: inner.model.id } }
-          : {}),
-        thinkingLevel: inner.thinkingLevel,
-        supportsThinking: inner.supportsThinking(),
-      },
-    );
-    if (persistedPreferences.modelDefaultChanged) invalidateModelsCache();
+    const allowGlobalSettingsPersist = shouldPersistGlobalStartupPreferences(webUser);
+    if (allowGlobalSettingsPersist) {
+      const persistedPreferences = await persistExplicitStartupPreferences(
+        services.settingsManager,
+        {
+          ...(effectiveInitialModel ? { model: effectiveInitialModel } : {}),
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+        },
+        {
+          ...(inner.model
+            ? { model: { provider: inner.model.provider, modelId: inner.model.id } }
+            : {}),
+          thinkingLevel: inner.thinkingLevel,
+          supportsThinking: inner.supportsThinking(),
+        },
+      );
+      if (persistedPreferences.modelDefaultChanged) invalidateModelsCache();
+    }
 
     // If specific tool names were requested (non-empty), set the active tools to the
     // requested builtin coding tools PLUS all extension/package tools, so installed
@@ -715,7 +744,12 @@ export async function startRpcSession(
       : chatOnly
         ? subagentResources
           ? () => subagentResources.appendSystemPrompt[0] ?? ""
-          : () => contextFilesSystemPrompt(inner.resourceLoader.getAgentsFiles().agentsFiles)
+          : () => {
+              const ctxPrompt = contextFilesSystemPrompt(inner.resourceLoader.getAgentsFiles().agentsFiles);
+              return userPromptAppendix
+                ? (ctxPrompt ? `${ctxPrompt}\n\n${userPromptAppendix}` : userPromptAppendix)
+                : ctxPrompt;
+            }
         : undefined;
     exactSystemPromptRef.current = exactSystemPrompt;
     const wrapper = new AgentSessionWrapper(inner, {

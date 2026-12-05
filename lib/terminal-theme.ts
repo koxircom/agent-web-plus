@@ -12,7 +12,7 @@ export function parseTerminalTheme(raw: string | null): TerminalTheme {
 
 export const TERMINAL_XTERM_THEMES: Record<TerminalTheme, ITheme> = {
   dark: {
-    background: "#111318", foreground: "#d7dce5", cursor: "#60a5fa",
+    background: "#111318", foreground: "#d7dce5", cursor: "#f4f4f5",
     selectionBackground: "#365b8a",
     black: "#1d222b", red: "#f87171", green: "#4ade80", yellow: "#facc15",
     blue: "#60a5fa", magenta: "#c084fc", cyan: "#22d3ee", white: "#e5e7eb",
@@ -21,7 +21,7 @@ export const TERMINAL_XTERM_THEMES: Record<TerminalTheme, ITheme> = {
     brightCyan: "#67e8f9", brightWhite: "#ffffff",
   },
   light: {
-    background: "#fbfbfc", foreground: "#24292f", cursor: "#2563eb",
+    background: "#fbfbfc", foreground: "#24292f", cursor: "#18181b",
     cursorAccent: "#fbfbfc", selectionBackground: "#bfd7fb",
     black: "#24292f", red: "#cf222e", green: "#116329", yellow: "#7d4e00",
     blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",

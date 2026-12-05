@@ -82,7 +82,7 @@ export interface EffectiveLspDecision {
   source:
     | "override_force_enable"
     | "override_force_disable"
-    | "global_disabled"
+    | "policy_bypassed"
     | "readonly_session"
     | "learned_block"
     | "binary_missing"
@@ -93,6 +93,7 @@ export interface EffectiveLspDecision {
   override: LspWorkspaceOverride;
   learnedBlock: LspLearnedBlock | null;
   fingerprintChanged: boolean;
+  autoRecovered?: boolean;
 }
 
 export interface LspDiagnosticLike {
@@ -107,6 +108,7 @@ export interface DiagnosticsNoiseEvaluation {
   noiseErrors: number;
   noiseRatio: number;
   isHighNoise: boolean;
+  severeNoise: boolean;
   sample: string;
 }
 
@@ -121,6 +123,9 @@ export interface RecordLspOutcomeInput {
 
 const MAX_RECENT_EVENTS = 30;
 const STORE_FILENAME = "lsp-auto-policy.json";
+export const AUTO_RECOVERY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const COMMAND_EXISTS_TTL_MS = 60_000;
+const commandExistsCache = new Map<string, { exists: boolean; expiresAt: number }>();
 
 const ODOO_SUBDIR_MARKERS = ["__manifest__.py", "__openerp__.py"];
 const ODOO_ROOT_MARKERS = ["odoo-bin", "odoo.conf", "odoo-server.conf"];
@@ -191,15 +196,28 @@ export function normalizeWorkspacePath(cwd: string): string {
   return path.resolve(trimmed);
 }
 
+export function clearCommandExistsCache(): void {
+  commandExistsCache.clear();
+}
+
 export function defaultCommandExists(binary: string): boolean {
   if (!binary || !/^[A-Za-z0-9._-]+$/.test(binary)) return false;
+  const cacheKey = `${process.env.PATH || ""}::${binary}`;
+  const now = Date.now();
+  const cached = commandExistsCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.exists;
+  }
   const cmd = process.platform === "win32" ? "where" : "which";
+  let exists = false;
   try {
     const res = spawnSync(cmd, [binary], { stdio: "ignore", timeout: 2000, shell: false });
-    return res.status === 0;
+    exists = res.status === 0;
   } catch {
-    return false;
+    exists = false;
   }
+  commandExistsCache.set(cacheKey, { exists, expiresAt: now + COMMAND_EXISTS_TTL_MS });
+  return exists;
 }
 
 export function loadLspAutoPolicyStore(agentDir?: string): LspAutoPolicyStore {
@@ -270,9 +288,23 @@ function hasAnyMarker(dirPath: string, markers: readonly string[]): string | nul
   return null;
 }
 
-function computeWorkspaceFingerprint(dirPath: string, entries: Array<{ name: string; isDirectory: boolean; isFile: boolean }>): string {
+function computeWorkspaceFingerprint(dirPath: string): string {
   const parts: string[] = [];
-  const relevant = ["odools.toml", "pyproject.toml", "pyrightconfig.json", "tsconfig.json", "go.mod", "Cargo.toml", "package.json", "mkdocs.yml", "docker-compose.yml"];
+  const relevant = [
+    "odools.toml",
+    "pyproject.toml",
+    "pyrightconfig.json",
+    "basedpyrightconfig.json",
+    "ty.toml",
+    "tsconfig.json",
+    "jsconfig.json",
+    "go.mod",
+    "go.work",
+    "Cargo.toml",
+    "package.json",
+    "mkdocs.yml",
+    "docker-compose.yml",
+  ];
   for (const name of relevant) {
     const full = path.join(dirPath, name);
     try {
@@ -284,7 +316,6 @@ function computeWorkspaceFingerprint(dirPath: string, entries: Array<{ name: str
       // ignore
     }
   }
-  parts.push(`entries:${entries.length}`);
   return parts.join("|");
 }
 
@@ -303,13 +334,25 @@ function detectOdooLayout(dirPath: string, entries: Array<{ name: string; isDire
       signals.push(`${entry.name}/${subMarker}`);
       if (signals.length >= 3) break;
     }
-    if (entry.name === "addons" || entry.name === "custom_addons" || entry.name === "extra-addons") {
-      for (const child of safeReadDir(sub).slice(0, 12)) {
-        if (!child.isDirectory) continue;
-        const addonMarker = hasAnyMarker(path.join(sub, child.name), ODOO_SUBDIR_MARKERS);
+    if (/addons|odoo/i.test(entry.name)) {
+      for (const child of safeReadDir(sub).slice(0, 24)) {
+        if (!child.isDirectory || child.name.startsWith(".")) continue;
+        const childPath = path.join(sub, child.name);
+        const addonMarker = hasAnyMarker(childPath, ODOO_SUBDIR_MARKERS);
         if (addonMarker) {
           signals.push(`${entry.name}/${child.name}/${addonMarker}`);
           break;
+        }
+        if (/addons|odoo/i.test(child.name)) {
+          for (const grand of safeReadDir(childPath).slice(0, 8)) {
+            if (!grand.isDirectory || grand.name.startsWith(".")) continue;
+            const grandMarker = hasAnyMarker(path.join(childPath, grand.name), ODOO_SUBDIR_MARKERS);
+            if (grandMarker) {
+              signals.push(`${entry.name}/${child.name}/${grand.name}/${grandMarker}`);
+              break;
+            }
+          }
+          if (signals.length > 0) break;
         }
       }
     }
@@ -342,7 +385,7 @@ export function classifyWorkspaceForLsp(
   }
 
   const entries = safeReadDir(normalized);
-  const fingerprint = computeWorkspaceFingerprint(normalized, entries);
+  const fingerprint = computeWorkspaceFingerprint(normalized);
   const hasOdooLsConfig = existsSync(path.join(normalized, "odools.toml"));
   const hasOdooLsBin = cmdExists("odoo-ls") || cmdExists("odoo_ls_server");
 
@@ -501,7 +544,7 @@ export function classifyWorkspaceForLsp(
 export function evaluateDiagnosticsNoise(diagnostics: readonly LspDiagnosticLike[]): DiagnosticsNoiseEvaluation {
   const errors = diagnostics.filter((d) => (d.severity ?? 1) === 1);
   if (errors.length === 0) {
-    return { totalErrors: 0, noiseErrors: 0, noiseRatio: 0, isHighNoise: false, sample: "" };
+    return { totalErrors: 0, noiseErrors: 0, noiseRatio: 0, isHighNoise: false, severeNoise: false, sample: "" };
   }
   let noiseErrors = 0;
   let sample = "";
@@ -513,12 +556,14 @@ export function evaluateDiagnosticsNoise(diagnostics: readonly LspDiagnosticLike
     }
   }
   const noiseRatio = noiseErrors / errors.length;
-  const isHighNoise = (errors.length >= 5 && noiseRatio >= 0.7) || (errors.length >= 12 && noiseRatio >= 0.85);
+  const severeNoise = errors.length >= 12 && noiseRatio >= 0.85;
+  const isHighNoise = (errors.length >= 5 && noiseRatio >= 0.7) || (errors.length >= 12 && noiseRatio >= 0.55);
   return {
     totalErrors: errors.length,
     noiseErrors,
     noiseRatio: Number(noiseRatio.toFixed(2)),
     isHighNoise,
+    severeNoise,
     sample: sample || String(errors[0]?.message || "").trim().slice(0, 140),
   };
 }
@@ -527,11 +572,29 @@ function blockKey(workspaceRoot: string, serverId: string): string {
   return `${normalizeWorkspacePath(workspaceRoot)}::${serverId.trim().toLowerCase()}`;
 }
 
+function isLearnedBlockStale(
+  block: LspLearnedBlock,
+  currentFingerprint: string,
+  nowMs: number,
+): { stale: boolean; reason: "fingerprint" | "ttl" | null } {
+  if (block.fingerprint && currentFingerprint && block.fingerprint !== currentFingerprint) {
+    return { stale: true, reason: "fingerprint" };
+  }
+  const ts = Date.parse(block.updatedAt || block.blockedAt || "");
+  if (Number.isFinite(ts) && nowMs - ts >= AUTO_RECOVERY_TTL_MS) {
+    return { stale: true, reason: "ttl" };
+  }
+  return { stale: false, reason: null };
+}
+
 export function evaluateEffectiveLspDecision(options: {
   cwd: string;
   serverId?: string;
   agentDir?: string;
   readOnlySession?: boolean;
+  settingsHookMode?: LspHookModeRecommendation;
+  nowMs?: number;
+  autoRecover?: boolean;
   commandExists?: (binary: string) => boolean;
 }): EffectiveLspDecision {
   const normalizedCwd = normalizeWorkspacePath(options.cwd);
@@ -539,10 +602,42 @@ export function evaluateEffectiveLspDecision(options: {
   const classification = classifyWorkspaceForLsp(normalizedCwd, { commandExists: options.commandExists });
   const override: LspWorkspaceOverride = (normalizedCwd && store.overrides[normalizedCwd]) || "auto";
   const serverKey = (options.serverId || "").trim().toLowerCase();
+  const nowMs = options.nowMs ?? Date.now();
+  let autoRecovered = false;
+
+  const findWorkspaceBlocks = (): LspLearnedBlock[] =>
+    Object.values(store.learnedBlocks).filter((b) => normalizeWorkspacePath(b.workspaceRoot) === normalizedCwd);
+
+  if (store.enabled && override === "auto" && !options.readOnlySession && options.autoRecover !== false && normalizedCwd) {
+    const candidates = serverKey
+      ? (store.learnedBlocks[blockKey(normalizedCwd, serverKey)] ? [store.learnedBlocks[blockKey(normalizedCwd, serverKey)]] : [])
+      : findWorkspaceBlocks();
+    let changed = false;
+    for (const blk of candidates) {
+      const check = isLearnedBlockStale(blk, classification.fingerprint, nowMs);
+      if (!check.stale) continue;
+      delete store.learnedBlocks[blk.key];
+      delete store.streaks[blk.key];
+      pushEvent(store, {
+        timestamp: new Date(nowMs).toISOString(),
+        workspaceRoot: normalizedCwd,
+        serverId: blk.serverId,
+        outcome: "cleared",
+        message:
+          check.reason === "fingerprint"
+            ? `检测到项目依赖/配置或语言服务器环境变化，已自动恢复 ${blk.serverId} 重试`
+            : `已超过 7 天自学习冷却期，自动恢复 ${blk.serverId} 重试`,
+      });
+      changed = true;
+      autoRecovered = true;
+    }
+    if (changed) {
+      saveLspAutoPolicyStore(store, options.agentDir);
+    }
+  }
+
   const specificBlock = serverKey ? store.learnedBlocks[blockKey(normalizedCwd, serverKey)] ?? null : null;
-  const anyWorkspaceBlock = specificBlock
-    ?? Object.values(store.learnedBlocks).find((b) => normalizeWorkspacePath(b.workspaceRoot) === normalizedCwd)
-    ?? null;
+  const anyWorkspaceBlock = specificBlock ?? findWorkspaceBlocks()[0] ?? null;
   const fingerprintChanged = Boolean(anyWorkspaceBlock && classification.fingerprint && anyWorkspaceBlock.fingerprint !== classification.fingerprint);
 
   if (override === "force_disable") {
@@ -555,32 +650,39 @@ export function evaluateEffectiveLspDecision(options: {
       override,
       learnedBlock: anyWorkspaceBlock,
       fingerprintChanged,
+      autoRecovered,
     };
   }
 
   if (override === "force_enable") {
     return {
       allowed: true,
-      effectiveHookMode: "agent_end",
+      effectiveHookMode: options.settingsHookMode && options.settingsHookMode !== "disabled" ? options.settingsHookMode : "agent_end",
       source: "override_force_enable",
       reason: "管理员已为该项目设置「强制开启 LSP」，忽略自动降级规则。",
       classification,
       override,
       learnedBlock: anyWorkspaceBlock,
       fingerprintChanged,
+      autoRecovered,
     };
   }
 
   if (!store.enabled) {
+    const fallbackMode: LspHookModeRecommendation = options.settingsHookMode ?? "agent_end";
     return {
-      allowed: false,
-      effectiveHookMode: "disabled",
-      source: "global_disabled",
-      reason: "全局智能策略已关闭，按手动停用处理。",
+      allowed: fallbackMode !== "disabled",
+      effectiveHookMode: fallbackMode,
+      source: "policy_bypassed",
+      reason:
+        fallbackMode === "disabled"
+          ? "场景自适应策略已关闭，当前按 settings.json 手动配置（disabled）停用。"
+          : `场景自适应策略已关闭，按 settings.json 手动配置（${fallbackMode}）直接运行。`,
       classification,
       override,
       learnedBlock: anyWorkspaceBlock,
       fingerprintChanged,
+      autoRecovered,
     };
   }
 
@@ -594,6 +696,7 @@ export function evaluateEffectiveLspDecision(options: {
       override,
       learnedBlock: anyWorkspaceBlock,
       fingerprintChanged,
+      autoRecovered,
     };
   }
 
@@ -602,12 +705,33 @@ export function evaluateEffectiveLspDecision(options: {
       allowed: false,
       effectiveHookMode: "disabled",
       source: "learned_block",
-      reason: `已通过错误自学习自动关闭 ${specificBlock.serverId}：${specificBlock.reason}${fingerprintChanged ? "（检测到项目环境变化，可在设置中一键恢复重试）" : ""}`,
+      reason: `已通过错误自学习自动关闭 ${specificBlock.serverId}：${specificBlock.reason}`,
       classification,
       override,
       learnedBlock: specificBlock,
       fingerprintChanged,
+      autoRecovered,
     };
+  }
+
+  if (!serverKey && classification.recommendedServers.length > 0) {
+    const blockedRecommended = classification.recommendedServers
+      .map((srv) => store.learnedBlocks[blockKey(normalizedCwd, srv)] ?? null)
+      .filter((blk): blk is LspLearnedBlock => Boolean(blk));
+    if (blockedRecommended.length === classification.recommendedServers.length) {
+      const firstBlock = blockedRecommended[0];
+      return {
+        allowed: false,
+        effectiveHookMode: "disabled",
+        source: "learned_block",
+        reason: `当前项目推荐的所有语言服务器均已触发自学习熔断（${blockedRecommended.map((b) => b.serverId).join(", ")}）：${firstBlock.reason}`,
+        classification,
+        override,
+        learnedBlock: firstBlock,
+        fingerprintChanged,
+        autoRecovered,
+      };
+    }
   }
 
   if (serverKey && classification.disabledServers.includes(serverKey)) {
@@ -620,6 +744,7 @@ export function evaluateEffectiveLspDecision(options: {
       override,
       learnedBlock: anyWorkspaceBlock,
       fingerprintChanged,
+      autoRecovered,
     };
   }
 
@@ -634,6 +759,7 @@ export function evaluateEffectiveLspDecision(options: {
       override,
       learnedBlock: anyWorkspaceBlock,
       fingerprintChanged,
+      autoRecovered,
     };
   }
 
@@ -646,6 +772,7 @@ export function evaluateEffectiveLspDecision(options: {
     override,
     learnedBlock: anyWorkspaceBlock,
     fingerprintChanged,
+    autoRecovered,
   };
 }
 
@@ -668,7 +795,7 @@ export function recordLspOutcome(
   if (input.outcome === "ok") {
     const noise = Array.isArray(input.diagnostics)
       ? evaluateDiagnosticsNoise(input.diagnostics)
-      : { totalErrors: 0, noiseErrors: 0, noiseRatio: 0, isHighNoise: false, sample: "" };
+      : { totalErrors: 0, noiseErrors: 0, noiseRatio: 0, isHighNoise: false, severeNoise: false, sample: "" };
 
     if (!noise.isHighNoise) {
       delete store.streaks[key];
@@ -679,7 +806,7 @@ export function recordLspOutcome(
     // Treat high false-positive noise as false_positive_noise failure
     const prev = store.streaks[key];
     const nextCount = (prev?.lastReasonCode === "false_positive_noise" ? prev.count : 0) + 1;
-    const immediateNoiseTrip = noise.totalErrors >= 12 && noise.noiseRatio >= 0.85;
+    const immediateNoiseTrip = noise.severeNoise;
     const shouldBlock = immediateNoiseTrip || nextCount >= 2;
     const reasonText = `检测到 ${noise.noiseErrors}/${noise.totalErrors} 条外部/框架未解析误报噪音（${Math.round(noise.noiseRatio * 100)}%）`;
     store.streaks[key] = {

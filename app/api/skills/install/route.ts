@@ -3,7 +3,9 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { runNpx } from "@/lib/npx";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
 import { getProjectTrustStatus } from "@/lib/project-trust";
+import { invalidateSkillsCache } from "@/lib/skills-service";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +53,8 @@ export async function POST(req: Request) {
     if (!success) {
       return NextResponse.json({ error: output.slice(-300) || "Install failed" }, { status: 500 });
     }
+    invalidateSkillsCache();
+    clearAdminSkillsCatalogCache();
     return NextResponse.json({ success: true, output });
   } catch (e: unknown) {
     const err = e as { stdout?: string; stderr?: string; message?: string };

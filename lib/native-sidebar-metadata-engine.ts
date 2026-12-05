@@ -1,3 +1,4 @@
+import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 export interface ModelScopeWarningPattern {
   modelRef: string;
@@ -486,10 +487,21 @@ export async function fetchModelsConfigBounded(
   try {
     const fetchPromise = (async () => {
       const { readJson, ...rest } = options;
+      const method = (rest.method || "GET").toUpperCase();
+      if (method === "GET" && (url === "/api/models-config" || url === "/api/user-ui-state")) {
+        const shared = await fetchSharedModelsConfig(url, { ...rest, signal: controller.signal }, activeFetch);
+        return readJson === false ? { resp: shared.resp, json: null } : shared;
+      }
+      if (method !== "GET" && (url === "/api/models-config" || url === "/api/user-ui-state")) {
+        invalidateSharedModelsConfigCache(url);
+      }
       const resp = await activeFetch(url, { ...rest, signal: controller.signal });
       let json: unknown = null;
       if (readJson !== false && resp && (resp.ok || resp.status === 200)) {
         json = await resp.json();
+      }
+      if (method !== "GET" && (url === "/api/models-config" || url === "/api/user-ui-state")) {
+        invalidateSharedModelsConfigCache(url);
       }
       return { resp, json };
     })();

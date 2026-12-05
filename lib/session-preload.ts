@@ -252,7 +252,7 @@ async function preload(sid: string, explicit = false, callerSignal?: AbortSignal
   const epoch = getSessionEpoch(sid), owner = generation, sourceFingerprint = fingerprint(sid);
   let baseline = getSessionWireBaseline(sid, false);
   for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await fetch(buildSessionSyncUrl({ sessionId: sid, baseRevision: baseline?.revision, force: explicit || (!status.get(sid)?.isRunning && !isSessionResidentFresh(sid)), treeFormat: "summary" }), { signal: callerSignal ? AbortSignal.any([callerSignal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) });
+    const response = await fetch(buildSessionSyncUrl({ sessionId: sid, baseRevision: baseline?.revision, force: explicit, treeFormat: "summary" }), { signal: callerSignal ? AbortSignal.any([callerSignal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) });
     if (callerSignal?.aborted || owner !== generation || !isEpochFresh(sid, epoch) || sourceFingerprint !== fingerprint(sid) || !isSessionMemoryCacheEnabled() || (explicit && sid === selected)) return false;
     if (response.status === 404) { deleteSessionViewSnapshot(sid); confirmed.delete(sid); return false; }
     if (response.status === 401 || response.status === 403) { clearSessionViewCache(); resetSessionPreloads(); return false; }
@@ -317,6 +317,7 @@ function pump(): void {
     flights.set(sid, flight);
   }
 }
+let idlePumpTimer: ReturnType<typeof setTimeout> | null = null;
 function schedule(): void {
   const order = getSessionViewCacheOrder();
   const ids = new Set([...order, ...status.keys()]);
@@ -330,6 +331,15 @@ function schedule(): void {
   const ranks = new Map(plan.map(item => [item.sessionId, item.priority]));
   for (const item of inputs) setSessionViewCachePriority(item.sessionId, ranks.get(item.sessionId) ?? "normal");
   queue = plan.map(item => item.sessionId).filter(needsPreload);
+  // In real browsers, defer background speculative reads past F5 initial hydration/idle.
+  if (typeof document !== "undefined" && typeof document.createElement === "function" && typeof window !== "undefined") {
+    if (idlePumpTimer !== null) return;
+    idlePumpTimer = setTimeout(() => {
+      idlePumpTimer = null;
+      pump();
+    }, 1500);
+    return;
+  }
   pump();
 }
 export function updateSessionPreloadCatalog(sessions: SessionInfo[], running: Set<string>, unread: Set<string>, activeSessionId: string | null): void {
@@ -400,5 +410,5 @@ export function registerSessionPreloadBridge(): () => void {
   window.addEventListener("pi:session-cache-change", reset);
   return () => { if (target.__PI_WEB_SESSION_PRELOAD__ === bridge) delete target.__PI_WEB_SESSION_PRELOAD__; window.removeEventListener("pi:session-cache-change", reset); resetSessionPreloads(); };
 }
-export function resetSessionPreloads(): void { generation++; queue = []; for (const controller of backgroundReads.values()) controller.abort(); confirmed.clear(); failures.clear(); }
+export function resetSessionPreloads(): void { generation++; queue = []; if (idlePumpTimer !== null) { clearTimeout(idlePumpTimer); idlePumpTimer = null; } for (const controller of backgroundReads.values()) controller.abort(); confirmed.clear(); failures.clear(); }
 export function resetSessionPreloadStateForTests(): void { resetSessionPreloads(); catalog.clear(); status.clear(); selected = null; }

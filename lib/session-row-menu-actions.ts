@@ -27,8 +27,23 @@ function subscribeBatch(callback: () => void) {
 export function useSessionBatchState(): BatchState {
   return JSON.parse(useSyncExternalStore(subscribeBatch, batchSnapshot, () => EMPTY)) as BatchState;
 }
-export function selectSessionBatch(id: string, selected: boolean, range = false, orderedIds?: readonly string[]) {
-  sessionMenuCall("SET_SESSION_BATCH_MODE", true);
+export function selectSessionBatch(
+  id: string,
+  selected: boolean,
+  range = false,
+  orderedIds?: readonly string[],
+  anchorId?: string | null,
+) {
+  const alreadyActive = (() => {
+    try { return sessionMenuCall<boolean>("IS_SESSION_BATCH_MODE"); }
+    catch { return false; }
+  })();
+  if (!alreadyActive) {
+    sessionMenuCall("SET_SESSION_BATCH_MODE", true);
+    if (range && anchorId && anchorId !== id && (!orderedIds || orderedIds.includes(anchorId))) {
+      sessionMenuCall("TOGGLE_SESSION_BATCH_SELECT", anchorId, true, false, orderedIds);
+    }
+  }
   sessionMenuCall("TOGGLE_SESSION_BATCH_SELECT", id, selected, range, orderedIds);
 }
 export interface SessionRowMenuState { pinned: boolean; unread: boolean; color: string }

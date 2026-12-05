@@ -71,7 +71,7 @@ export function NativeLiveStopwatch({
       data-pi-native-live-timer="true"
       style={{
         fontSize: 11,
-        color: "#38bdf8",
+        color: "var(--accent, #38bdf8)",
         display: "inline-flex",
         alignItems: "center",
         gap: 3,

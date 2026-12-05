@@ -16,14 +16,14 @@ declare global {
   var __piAllowedRootsCache: { roots: Set<string>; expiresAt: number } | undefined;
 }
 
-const ALLOWED_ROOTS_TTL_MS = 5_000;
+const ALLOWED_ROOTS_TTL_MS = 30_000;
 
 export async function getAllowedFileRoots(): Promise<Set<string>> {
   const now = Date.now();
   const cached = globalThis.__piAllowedRootsCache;
   if (cached && cached.expiresAt > now) return cached.roots;
 
-  const sessions = await listAllSessions();
+  const sessions = await listAllSessions({ allowStale: true });
   const roots = new Set<string>();
   for (const s of sessions) {
     if (s.cwd) roots.add(normalizeSlashes(s.cwd));

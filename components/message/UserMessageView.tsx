@@ -96,7 +96,7 @@ export const UserMessageView = memo(function UserMessageView({ message, liveTask
             <img
               src={src}
               alt=""
-              style={{ width: 120, height: 120, maxWidth: "100%", boxSizing: "border-box", borderRadius: 10, objectFit: "cover", display: "block", border: "1px solid rgba(59,130,246,0.15)" }}
+              style={{ width: 120, height: 120, maxWidth: "100%", boxSizing: "border-box", borderRadius: 10, objectFit: "cover", display: "block", border: "1px solid var(--ow-border, var(--border))" }}
             />
           </ImagePreview>
         );
@@ -250,9 +250,9 @@ export const UserMessageView = memo(function UserMessageView({ message, liveTask
             flex: 1,
             minWidth: 0,
             background: "var(--user-bg)",
-            border: "1px solid rgba(59,130,246,0.2)",
-            borderRadius: 12,
-            padding: "8px 12px",
+            border: "1px solid var(--ow-border, var(--border))",
+            borderRadius: 18,
+            padding: "10px 15px",
             fontSize: "calc(14px + var(--chat-font-size-offset, 0px))",
             lineHeight: 1.6,
             color: "var(--text)",
@@ -305,19 +305,8 @@ export const UserMessageView = memo(function UserMessageView({ message, liveTask
               onFocus={() => setCopyFocused(window.matchMedia("(hover: hover) and (pointer: fine)").matches)}
               onBlur={() => setCopyFocused(false)}
                title={t("i18n.copyMessage")}
-              style={{
-                display: "flex", alignItems: "center", gap: 4,
-                padding: "3px 8px", height: 22,
-                background: "none", border: "none",
-                borderRadius: 5,
-                color: copied ? "var(--accent)" : "var(--text-dim)",
-                cursor: "pointer",
-                fontSize: 11, fontWeight: 400,
-                whiteSpace: "nowrap",
-                transition: "color 0.12s",
-              }}
-              onMouseEnter={(e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; }}
-              onMouseLeave={(e) => { if (!copied) e.currentTarget.style.color = "var(--text-dim)"; }}
+              className="ow-msg-action-btn"
+              style={copied ? { color: "var(--text)" } : undefined}
             >
               {copied ? (
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -345,19 +334,7 @@ export const UserMessageView = memo(function UserMessageView({ message, liveTask
                     if (navigated) onEditContent?.(editTarget);
                   })}
                    title={t("i18n.editFromHereTitle")}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 4,
-                    padding: "3px 8px", height: 22,
-                    background: "none", border: "none",
-                    borderRadius: 5,
-                    color: "var(--text-dim)",
-                    cursor: "pointer",
-                    fontSize: 11, fontWeight: 400,
-                    whiteSpace: "nowrap",
-                    transition: "color 0.12s",
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; }}
+                  className="ow-msg-action-btn" 
                 >
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <polyline points="15 10 20 15 15 20" />
@@ -371,19 +348,11 @@ export const UserMessageView = memo(function UserMessageView({ message, liveTask
                   onClick={() => { onFork!(entryId!); }}
                   disabled={forking}
                    title={forking ? t("i18n.creatingSession") : t("i18n.newSessionTitle")}
+                  className="ow-msg-action-btn"
                   style={{
-                    display: "flex", alignItems: "center", gap: 4,
-                    padding: "3px 8px", height: 22,
-                    background: "none", border: "none",
-                    borderRadius: 5,
-                    color: forking ? "var(--accent)" : "var(--text-dim)",
+                    color: forking ? "var(--text)" : undefined,
                     cursor: forking ? "not-allowed" : "pointer",
-                    fontSize: 11, fontWeight: 400,
-                    whiteSpace: "nowrap",
-                    transition: "color 0.12s",
                   }}
-                  onMouseEnter={(e) => { if (!forking) e.currentTarget.style.color = "var(--accent)"; }}
-                  onMouseLeave={(e) => { if (!forking) e.currentTarget.style.color = "var(--text-dim)"; }}
                 >
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="6" y1="3" x2="6" y2="15" />

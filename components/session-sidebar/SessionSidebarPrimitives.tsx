@@ -387,7 +387,7 @@ export function UnreadSessionIndicator() {
  * the per-session indicators so the two stay visually consistent.
  */
 export function ProjectStatusDot({ activity, label = activity.label }: { activity: EnhancementProjectActivity; label?: string }) {
-  const color = { attention: "#f59e0b", interrupted: "#f87171", running: "#60a5fa", unknown: "#a1a1aa" }[activity.status || "unknown"];
+  const color = { attention: "#f59e0b", interrupted: "#f87171", running: "var(--accent)", unknown: "#a1a1aa" }[activity.status || "unknown"];
   return <span data-pi-native-project-status-dot={activity.status || undefined} title={label} aria-label={label}
     style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, marginLeft: 6, background: color }} />;
 }

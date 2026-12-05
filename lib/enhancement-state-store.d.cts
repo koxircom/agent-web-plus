@@ -137,6 +137,7 @@ export declare class EnhancementStateStore {
 }
 
 export function createStateStore(options: { agentDir: string }): EnhancementStateStoreInstance;
+export function getSharedStateStore(options: { agentDir: string }): EnhancementStateStoreInstance;
 
 export function withAgentStateLock<T>(
   agentDir: string,

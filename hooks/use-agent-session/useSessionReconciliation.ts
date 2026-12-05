@@ -479,10 +479,14 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
   const previousCatalogHistorySourceRef = useRef(catalogHistorySource);
   const catalogHistoryDirtyRef = useRef(false);
   useEffect(() => {
-    if (previousCatalogHistorySourceRef.current !== catalogHistorySource) {
+    const prevSource = previousCatalogHistorySourceRef.current;
+    if (prevSource !== catalogHistorySource) {
       previousCatalogHistorySourceRef.current = catalogHistorySource;
-      catalogHistoryDirtyRef.current = true;
-      if (sessionId) bumpSessionEpoch(sessionId);
+      const isInitialHydration = !prevSource || (Boolean(sessionId) && prevSource === `${sessionId}::`);
+      if (!isInitialHydration) {
+        catalogHistoryDirtyRef.current = true;
+        if (sessionId) bumpSessionEpoch(sessionId);
+      }
     }
     if (catalogHistoryDirtyRef.current && !agentRunning && !sessionRunning && sessionId) {
       catalogHistoryDirtyRef.current = false;

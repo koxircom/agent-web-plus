@@ -78,11 +78,23 @@ export function GitDeliveryPanel({
     }
   }, [cwd]);
 
+  const initialBootRef = useRef(true);
   useEffect(() => {
     if (!webUserCaps.loaded || !webUserCaps.permissions.allowGit) return;
-    void loadDeliveryStatus();
-    return () => abortRef.current?.abort();
-  }, [loadDeliveryStatus, refreshToken, gitFiles.length, webUserCaps.loaded, webUserCaps.permissions.allowGit]);
+    if (drawerOpen || !initialBootRef.current) {
+      initialBootRef.current = false;
+      void loadDeliveryStatus();
+      return () => abortRef.current?.abort();
+    }
+    const timer = window.setTimeout(() => {
+      initialBootRef.current = false;
+      void loadDeliveryStatus();
+    }, 1200);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
+    };
+  }, [loadDeliveryStatus, refreshToken, gitFiles.length, drawerOpen, webUserCaps.loaded, webUserCaps.permissions.allowGit]);
 
   const prevCwdRef = useRef(cwd);
   useEffect(() => {
@@ -257,11 +269,12 @@ export function GitDeliveryPanel({
               right: 0,
               width: 340,
               maxWidth: "calc(100vw - 24px)",
-              padding: "10px 12px",
-              borderRadius: 8,
-              border: "1px solid var(--border)",
-              background: "var(--bg-panel)",
-              boxShadow: "0 12px 32px rgba(0,0,0,0.28)",
+              padding: "12px 14px",
+              borderRadius: 13,
+              border: "1px solid var(--ow-menu-border, var(--border))",
+              background: "var(--ow-menu-bg, var(--bg-panel))",
+              boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.28))",
+              backdropFilter: "blur(14px)",
               zIndex: 550,
               display: "flex",
               flexDirection: "column",
@@ -549,7 +562,7 @@ export function GitDeliveryPanel({
               href={feedback.url}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ color: "#60a5fa", fontWeight: 600, whiteSpace: "nowrap" }}
+              style={{ color: "var(--accent)", fontWeight: 600, whiteSpace: "nowrap" }}
             >
               打开 PR
             </a>
@@ -571,10 +584,10 @@ export function GitDeliveryPanel({
           display: "inline-flex",
           alignItems: "center",
           gap: 5,
-          height: "100%",
+          height: 28,
           padding: "0 8px",
-          borderLeft: "1px solid var(--border)",
-          fontSize: 11,
+          borderRadius: 8,
+          fontSize: 11.5,
           flexShrink: 0,
         }}
       >
@@ -617,7 +630,7 @@ export function GitDeliveryPanel({
             title={status.pr.title}
             data-git-pr-link="true"
             style={{
-              color: status.pr.state === "merged" ? "#c084fc" : status.pr.state === "closed" ? "var(--text-dim)" : "#60a5fa",
+              color: status.pr.state === "merged" ? "#c084fc" : status.pr.state === "closed" ? "var(--text-dim)" : "var(--accent)",
               textDecoration: "none",
               fontWeight: 600,
               whiteSpace: "nowrap",
@@ -793,7 +806,7 @@ export function GitDeliveryPanel({
             title={status.pr.title}
             data-git-pr-link="true"
             style={{
-              color: status.pr.state === "merged" ? "#c084fc" : status.pr.state === "closed" ? "var(--text-dim)" : "#60a5fa",
+              color: status.pr.state === "merged" ? "#c084fc" : status.pr.state === "closed" ? "var(--text-dim)" : "var(--accent)",
               textDecoration: "none",
               fontWeight: 600,
               whiteSpace: "nowrap",
@@ -902,7 +915,7 @@ export function GitDeliveryPanel({
               href={feedback.url}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ color: "#60a5fa", fontWeight: 600, whiteSpace: "nowrap" }}
+              style={{ color: "var(--accent)", fontWeight: 600, whiteSpace: "nowrap" }}
             >
               打开 PR
             </a>

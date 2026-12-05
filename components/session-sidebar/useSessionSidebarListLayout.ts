@@ -247,8 +247,8 @@ export function useSessionSidebarListLayout(options: {
   }, [listMode, recentDateGroups, sessionFamilies]);
 
   const handleBatchSelect = useCallback((sessionId: string, selected: boolean, range: boolean) => {
-    selectSessionBatch(sessionId, selected, range, orderedBatchSessionIds);
-  }, [orderedBatchSessionIds]);
+    selectSessionBatch(sessionId, selected, range, orderedBatchSessionIds, selectedSessionId);
+  }, [orderedBatchSessionIds, selectedSessionId]);
 
   const handleCodexUnreadSync = useCallback((ids: string[], unread: boolean) => {
     const idSet = new Set(ids);
@@ -379,6 +379,7 @@ export function useSessionSidebarListLayout(options: {
     sectionLayout,
     itemTops,
     virtualIndices,
+    orderedBatchSessionIds,
     handleBatchSelect,
     handleCodexUnreadSync,
   };

@@ -125,6 +125,7 @@ export function useAgentLeaseAndVisibility(options: AgentLeaseAndVisibilityOptio
       clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
+      window.removeEventListener("online", onVisible);
       window.removeEventListener("pageshow", onVisible);
     };
   }, [sessionId, closeEvents, maintainEventsConnected, leaseDebugRef, dataRef, sessionIdRef, sessionPropIdRef]);

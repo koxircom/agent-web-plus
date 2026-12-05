@@ -17,6 +17,7 @@
 }
 
 .file-tree-row {
+  border-radius: 7px;
   transition: background-color var(--motion-hover-out) ease-out;
 }
 
@@ -68,8 +69,12 @@
 .file-tree-action:hover,
 .file-tree-action.is-active,
 .file-tree-view-toggle:hover {
-  background-color: var(--bg-selected);
+  background-color: var(--ow-selected, var(--bg-selected));
   color: var(--text);
+}
+.file-tree-action:active,
+.file-tree-view-toggle:active {
+  transform: scale(0.95);
 }
 
 .file-tree-row:hover .file-tree-action,
@@ -102,8 +107,7 @@
 
 .file-tree-action:focus-visible,
 .file-tree-view-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .file-tree-rename {

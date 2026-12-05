@@ -38,6 +38,7 @@ import {
   deleteSessionWireBaseline,
   getSessionViewSnapshot,
   getSessionWireBaseline,
+  peekSessionViewSnapshot,
   setSessionViewSnapshot,
   setSessionWireBaseline,
 } from "@/lib/session-view-cache";
@@ -53,6 +54,7 @@ import {
   viewMatchesBaseline,
 } from "@/lib/session-sync-client";
 
+import { waitForInFlightSessionPrefetch } from "@/lib/session-view-prefetch";
 import { claimCodexDiskReloadNotice, CODEX_DISK_RELOAD_NOTICE_EVENT, isSessionResidentFresh, markSessionResidentFresh, takePendingCodexDiskReloadNotices, cancelBackgroundSessionPreload, type CodexDiskReloadNotice } from "@/lib/session-preload";
 import { clampModelThinkingLevel } from "@/lib/model-thinking-level";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
@@ -624,7 +626,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     contextUsageUnavailable,
   }), [messages, sessionStatsOverride, contextUsage, contextUsageUnavailable, executionEngine, data, session?.id, session?.name]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; streamRetry?: boolean; streamRetryCount?: number; abortRetry?: boolean; signal?: AbortSignal; resident?: boolean }): Promise<unknown> => {
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; streamRetry?: boolean; streamRetryCount?: number; abortRetry?: boolean; signal?: AbortSignal; resident?: boolean; skipHistoryIfFresh?: boolean }): Promise<unknown> => {
     if (sessionIdRef.current === sid && (showLoading || options?.force)) {
       historyNoticeViewRef.current.generation += 1;
       setHistoryPageNotice(null);
@@ -679,6 +681,30 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return isCurrentRead(deadline.signal);
     };
     try {
+      const skipHistory = Boolean(options?.skipHistoryIfFresh && dataRef.current?.sessionId === sid);
+      if (skipHistory) {
+        const cachedData = dataRef.current;
+        if (cachedData) {
+          if (cachedData.usage !== undefined) setContextUsage(cachedData.usage.contextUsage);
+          sessionToolsPinnedRef.current = cachedData.toolNames !== undefined;
+          setToolPresetState(cachedData.toolNames !== undefined ? getPresetFromToolNames(cachedData.toolNames) : CONFIGURED_TOOL_PRESET);
+          if (syncEnabled && cachedData.snapshotRevision && cachedData.treeFormat === "summary") {
+            if (!getSessionWireBaseline(sid, false)) {
+              setSessionWireBaseline({
+                sessionId: sid,
+                revision: cachedData.snapshotRevision,
+                messages: cachedData.context.messages,
+                entryIds: cachedData.context.entryIds,
+                data: cachedData,
+              }, false);
+            }
+            markSessionResidentFresh(sid);
+          }
+        }
+        messagesLoaded = true;
+        if (ownsSyncPresentation()) setHistorySyncing(false);
+        setLoading(false);
+      } else {
       if (showLoading) setLoading(true);
       if (syncEnabled && !wireBaseline) {
         const restored = await deadline.waitFor(readSessionWireDisk(sid));
@@ -871,6 +897,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       // A silent replacement owns settlement of an earlier visible load too.
       setLoading(false);
+      }
       if (!includeState) return null;
 
       // A slow but valid history read must not consume the state query's whole
@@ -1165,6 +1192,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return () => window.removeEventListener(CODEX_DISK_RELOAD_NOTICE_EVENT, receive);
   }, [addNotice]);
 
+  const sseConnectedOnceRef = useRef<string | null>(null);
   const finishPromptWithoutStreamRef = useRef<(sid?: string | null, runId?: number) => Promise<void>>(async () => {});
   const {
     refreshPromptInbox,
@@ -1348,6 +1376,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setContextUsage,
       setData,
       refreshPromptInbox,
+      sseConnectedOnceRef,
       dispatch,
       setWebCardsRevision,
       setExtensionDialogs,
@@ -1902,17 +1931,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // and run state are never restored; the live queue remains authoritative.
       // The initial render already owns a resident snapshot. Only fill a cache
       // that arrived between render and this effect; never blank a visible view.
-      const preview = !dataRef.current ? getResidentSessionData(session.id) : null;
-      if (preview) {
+      let mountedPrefetchFresh = false;
+      const paintResidentPreview = (preview: SessionData | null): boolean => {
+        if (!preview) return false;
         dataRef.current = preview; messagesRef.current = preview.context.messages; entryIdsRef.current = preview.context.entryIds;
         historyCursorRef.current = preview.context.oldestEntryId; hasEarlierMessagesRef.current = preview.context.hasMore;
         setData(preview); setActiveLeafId(preview.leafId);
         setMessages(preview.context.messages); setEntryIds(preview.context.entryIds);
         setHistoryCursor(preview.context.oldestEntryId); setHasEarlierMessages(preview.context.hasMore);
         setError(null); setLoading(false);
-      }
-      const cached = Boolean(dataRef.current);
-      loadSession(session.id, !cached, true, { resident: true, signal: mountRead.signal }).then((loadedAgentState) => {
+        return true;
+      };
+      const startMountLoad = (skipHistoryIfFresh: boolean) => {
+        if (mountRead.signal.aborted || !sessionHookMountedRef.current || sessionIdRef.current !== session.id) return;
+        const cached = Boolean(dataRef.current);
+        loadSession(session.id, !cached, true, { resident: true, skipHistoryIfFresh, signal: mountRead.signal }).then((loadedAgentState) => {
         if (mountRead.signal.aborted || !sessionHookMountedRef.current || sessionIdRef.current !== session.id) return;
         const agentState = loadedAgentState as { running: boolean; state?: AgentStateResponse } | null;
         if (agentState?.running) {
@@ -1944,6 +1977,29 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (agentState.state.extensionWidgets !== undefined) setExtensionWidgets(agentState.state.extensionWidgets ?? []);
         }
       });
+      };
+      sseConnectedOnceRef.current = null;
+      const initialPreview = !dataRef.current ? getResidentSessionData(session.id) : null;
+      if (paintResidentPreview(initialPreview) || dataRef.current) {
+        const snap = peekSessionViewSnapshot(session.id);
+        const isJustPrefetched = Boolean(
+          (initialPreview || dataRef.current?.sessionId === session.id)
+          && snap
+          && !snap.livePreview
+          && Date.now() - snap.savedAt < 3000
+          && !opts.sessionRunning,
+        );
+        startMountLoad(isJustPrefetched);
+      } else {
+        void (async () => {
+          const waited = await waitForInFlightSessionPrefetch(session.id, 1500, mountRead.signal);
+          if (mountRead.signal.aborted || !sessionHookMountedRef.current || sessionIdRef.current !== session.id) return;
+          if (waited && !dataRef.current) {
+            mountedPrefetchFresh = paintResidentPreview(getResidentSessionData(session.id));
+          }
+          startMountLoad(Boolean(mountedPrefetchFresh && !opts.sessionRunning));
+        })();
+      }
     }
     return () => {
       mountRead.abort();

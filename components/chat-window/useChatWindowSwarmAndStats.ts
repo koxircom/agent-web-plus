@@ -78,6 +78,7 @@ export function useChatWindowSwarmHandlers({
   session,
   sessionIdRef,
   isCodexSession,
+  canAttachSwarmEvents = true,
   newSessionDraftKey,
   handleBuiltinSlashCommand,
   handleSend,
@@ -93,6 +94,7 @@ export function useChatWindowSwarmHandlers({
   session: SessionInfo | null;
   sessionIdRef: RefObject<string | null>;
   isCodexSession: boolean;
+  canAttachSwarmEvents?: boolean;
   newSessionDraftKey: string | null;
   handleBuiltinSlashCommand?: (text: string) => Promise<BuiltinSlashCommandResult>;
   handleSend: (message: string, images?: AttachedImage[], recovery?: ComposerFileRecovery) => Promise<void>;
@@ -117,7 +119,7 @@ export function useChatWindowSwarmHandlers({
     window.addEventListener("pi-web:swarm-panel-open", handleWindowSwarmOpen);
     let unsubMux: (() => void) | undefined;
     const activeSid = session?.id;
-    if (activeSid && !isCodexSession) {
+    if (activeSid && !isCodexSession && canAttachSwarmEvents) {
       try {
         unsubMux = getSharedClientEventMux().subscribe(`agent:${activeSid}`, {
           onEvent(delivered) {
@@ -137,7 +139,7 @@ export function useChatWindowSwarmHandlers({
       window.removeEventListener("pi-web:swarm-panel-open", handleWindowSwarmOpen);
       unsubMux?.();
     };
-  }, [isCodexSession, session?.id]);
+  }, [canAttachSwarmEvents, isCodexSession, session?.id]);
 
   const openSwarmForStartedCommand = useCallback(async (goal: string) => {
     try {

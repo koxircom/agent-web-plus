@@ -80,10 +80,11 @@ export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdo
         left: 0,
         right: 0,
         zIndex: 100,
-        background: "var(--bg)",
-        border: "1px solid var(--border)",
-        borderRadius: 8,
-        boxShadow: "0 6px 20px rgba(0,0,0,0.10)",
+        background: "var(--ow-menu-bg, var(--bg))",
+        border: "1px solid var(--ow-menu-border, var(--border))",
+        borderRadius: 13,
+        boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.22))",
+        backdropFilter: "blur(14px)",
         overflow: "hidden",
       }}
     >

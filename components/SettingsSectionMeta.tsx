@@ -1,6 +1,12 @@
 "use client";
 
 import type { SettingsSection } from "@/lib/settings-navigation";
+import {
+  prefetchModelsTabData,
+  prefetchPluginsTabData,
+  prefetchSkillsTabData,
+} from "@/lib/settings-tab-prefetch";
+import { preloadSettingsPanel } from "./app-shell/AppShellDynamicPanels";
 
 export const loadModelsConfig = () => import("./ModelsConfig").then((module) => module.ModelsConfig);
 export const loadSkillsConfig = () => import("./SkillsConfig").then((module) => module.SkillsConfig);
@@ -10,6 +16,7 @@ export const loadMcpConfig = () => import("./McpConfig").then((module) => module
 export const loadExecutionEngineSettings = () => import("./ExecutionEngineSettings").then((module) => module.ExecutionEngineSettings);
 export const loadCollaborationSettings = () => import("./CollaborationSettings").then((module) => module.CollaborationSettings);
 export const loadUsersSettings = () => import("./settings/UsersSettingsPanel").then((module) => module.UsersSettingsPanel);
+export const loadLspPolicySection = () => import("./settings/LspPolicySection").then((module) => module.LspPolicySection);
 
 const sectionLoaders = {
   models: loadModelsConfig,
@@ -21,10 +28,14 @@ const sectionLoaders = {
   collaboration: loadCollaborationSettings,
 };
 
-export function preloadSettingsSection(section: SettingsSection) {
+export function preloadSettingsSection(section: SettingsSection, cwd?: string | null, prefetchData = false) {
   const loader = sectionLoaders[section as keyof typeof sectionLoaders];
-  // Warm only the hovered/focused code chunk; no component/data request is mounted.
+  void preloadSettingsPanel().catch(() => {});
   if (loader) void loader().catch(() => {});
+  if (!prefetchData) return;
+  if (section === "models") prefetchModelsTabData(cwd);
+  else if (section === "plugins") prefetchPluginsTabData(cwd);
+  else if (section === "skills") prefetchSkillsTabData(cwd);
 }
 
 export function SettingsSectionIcon({ section, size = 16, strokeWidth = 1.8 }: { section: SettingsSection; size?: number; strokeWidth?: number }) {

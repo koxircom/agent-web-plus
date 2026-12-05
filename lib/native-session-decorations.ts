@@ -1,3 +1,4 @@
+import { fetchSharedModelsConfig } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 export const DECORATION_OP_PREFIX = "pi-enh-decoration-op-v2:";
 export const DURABLE_STATE_REVISION_KEY = "pi-enh-durable-state-rev";
@@ -731,6 +732,9 @@ export async function persistDecorationsToServer(env: NativeDecorationsEnv): Pro
                   applyDurableStateToLocal(result!.state, env);
                 }
               }
+              if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+                try { window.dispatchEvent(new CustomEvent("pi-enh-durable-state-mutated")); } catch {}
+              }
               if (env.pendingOperations.length > 0 && !env.isDisposed?.()) {
                 void persistDecorationsToServer(env);
               }
@@ -855,9 +859,10 @@ export function syncManifestSessionColors(
   activeColorsSyncPromise = (async () => {
     try {
       const useMemberState = await isRestrictedMemberClient();
-      const resp = await fetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
+      const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+      const { resp, json } = await fetchSharedModelsConfig(endpoint, { cache: "no-store" });
       if (!resp?.ok) return;
-      const data = (await resp.json()) as Record<string, any>;
+      const data = json as Record<string, any>;
       const remoteColors = data?.sessionColors;
       const remoteRevision = Number(data?.sessionColorsRevision) || 0;
       if (!remoteColors || typeof remoteColors !== "object" || Array.isArray(remoteColors)) {

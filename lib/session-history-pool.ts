@@ -120,6 +120,7 @@ export class SessionHistoryPool {
   private idleTimeoutMs: number;
   private slots: (WorkerSlot | null)[];
   private queue: PendingTask[] = [];
+  private detailInFlight = new Map<string, { promise: Promise<HistoryContextReadResult>; refs: number; controller: AbortController }>();
   private nextRequestId = 1;
   private workerScriptPath: string;
 
@@ -467,7 +468,85 @@ export class SessionHistoryPool {
     filePath: string,
     options: QuerySessionDetailWorkerOptions,
   ): Promise<HistoryContextReadResult> {
-    return this.enqueueTask("querySessionDetail", filePath, options);
+    if (options.signal?.aborted) {
+      return Promise.reject(new HistoryAbortedError());
+    }
+    const key = [
+      filePath,
+      options.sessionId,
+      options.sourceId,
+      options.summaryTree ? "1" : "0",
+      options.deferThinking ? "1" : "0",
+      options.deferToolResults ? "1" : "0",
+      options.deferToolResultImages ? "1" : "0",
+      String(options.tail),
+    ].join("\0");
+
+    let entry = this.detailInFlight.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const flight = this.enqueueTask("querySessionDetail", filePath, { ...options, signal: controller.signal });
+      const created = { promise: flight, refs: 0, controller };
+      this.detailInFlight.set(key, created);
+      void flight.then(
+        () => {
+          if (this.detailInFlight.get(key) === created) {
+            this.detailInFlight.delete(key);
+          }
+        },
+        () => {
+          if (this.detailInFlight.get(key) === created) {
+            this.detailInFlight.delete(key);
+          }
+        },
+      );
+      entry = created;
+    }
+
+    entry.refs += 1;
+    const activeEntry = entry;
+    const callerSignal = options.signal;
+    return new Promise<HistoryContextReadResult>((resolve, reject) => {
+      let settled = false;
+      const cleanupAbort = () => {
+        if (callerSignal && onAbort) callerSignal.removeEventListener("abort", onAbort);
+      };
+      const releaseRef = () => {
+        activeEntry.refs = Math.max(0, activeEntry.refs - 1);
+        if (activeEntry.refs === 0) {
+          if (this.detailInFlight.get(key) === activeEntry) {
+            this.detailInFlight.delete(key);
+          }
+          activeEntry.controller.abort();
+        }
+      };
+      const onAbort = callerSignal
+        ? () => {
+            if (settled) return;
+            settled = true;
+            cleanupAbort();
+            releaseRef();
+            reject(new HistoryAbortedError());
+          }
+        : null;
+      if (callerSignal && onAbort) {
+        callerSignal.addEventListener("abort", onAbort, { once: true });
+      }
+      activeEntry.promise.then(
+        (res) => {
+          if (settled) return;
+          settled = true;
+          cleanupAbort();
+          resolve(res);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanupAbort();
+          reject(err);
+        },
+      );
+    });
   }
 
   private enqueueTask(

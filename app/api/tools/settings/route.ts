@@ -2,19 +2,21 @@ import { NextResponse } from "next/server";
 import type { McpErrorResponse, McpRefusalReason, ToolSettingsResponse } from "@/lib/api-types";
 import {
   CODEMODE_INLINE_BUDGET_MAX,
+  codemodeInlineBudgetOf,
+  codemodeModeOf,
+  codemodePreferenceOf,
   isCodemodeInlineBudget,
   isCodemodeMode,
   isCodemodePreference,
-  readCodemodePreference,
-  readCodemodeSettings,
   writeCodemodeInlineBudget,
   writeCodemodeMode,
   writeCodemodePreference,
 } from "@/lib/codemode-settings";
+import { defaultToolEntries, getGlobalSettingsPath, readGlobalSettings } from "@/lib/global-settings-file";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
-  readBuiltinTools,
-  readPowerShellToolEnabled,
+  builtinToolsOf,
+  isPowerShellToolEnabled,
   writeBuiltinTools,
   writePowerShellToolEnabled,
 } from "@/lib/powershell-settings";
@@ -41,13 +43,18 @@ function errorResponse(error: unknown) {
 }
 
 async function readToolSettings(): Promise<ToolSettingsResponse> {
-  // One after the other: each takes the file lock, and a reader that finds it
-  // held backs off for about a second.
-  const powerShellEnabled = await readPowerShellToolEnabled();
-  const builtinTools = await readBuiltinTools();
-  const codemode = await readCodemodePreference();
-  const { mode: codemodeMode, inlineBudget: codemodeInlineBudget } = await readCodemodeSettings();
-  return { isWindows: process.platform === "win32", powerShellEnabled, builtinTools, codemode, codemodeMode, codemodeInlineBudget };
+  return readGlobalSettings(getGlobalSettingsPath(), (settings) => {
+    const rawEntries = defaultToolEntries(settings);
+    const shellPath = typeof settings.shellPath === "string" ? settings.shellPath : undefined;
+    return {
+      isWindows: process.platform === "win32",
+      powerShellEnabled: isPowerShellToolEnabled(rawEntries, { platform: process.platform, shellPath }),
+      builtinTools: builtinToolsOf(rawEntries, process.platform),
+      codemode: codemodePreferenceOf(rawEntries),
+      codemodeMode: codemodeModeOf(settings),
+      codemodeInlineBudget: codemodeInlineBudgetOf(settings),
+    };
+  });
 }
 
 export async function GET() {

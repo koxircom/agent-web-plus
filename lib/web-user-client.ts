@@ -1,3 +1,4 @@
+import { invalidateSettingsPrefetch } from "./settings-tab-prefetch.ts";
 import {
   DEFAULT_MEMBER_FEATURE_PERMISSIONS,
   FULL_ADMIN_FEATURE_PERMISSIONS,
@@ -88,12 +89,29 @@ export function canUseWebFeature(
   return caps.permissions[key] === true;
 }
 
-let cachedCapabilities: WebUserCapabilities | null = null;
-let inFlightPromise: Promise<WebUserCapabilities> | null = null;
-const listeners = new Set<(caps: WebUserCapabilities) => void>();
+interface WebUserClientStore {
+  cachedCapabilities: WebUserCapabilities | null;
+  inFlightPromise: Promise<WebUserCapabilities> | null;
+  listeners: Set<(caps: WebUserCapabilities) => void>;
+}
+
+declare global {
+  var __piWebUserClientStore: WebUserClientStore | undefined;
+}
+
+function getClientStore(): WebUserClientStore {
+  if (!globalThis.__piWebUserClientStore) {
+    globalThis.__piWebUserClientStore = {
+      cachedCapabilities: null,
+      inFlightPromise: null,
+      listeners: new Set(),
+    };
+  }
+  return globalThis.__piWebUserClientStore;
+}
 
 function notifyListeners(caps: WebUserCapabilities): void {
-  for (const listener of listeners) {
+  for (const listener of getClientStore().listeners) {
     try {
       listener(caps);
     } catch {
@@ -103,12 +121,13 @@ function notifyListeners(caps: WebUserCapabilities): void {
 }
 
 export function getCachedWebUserCapabilities(): WebUserCapabilities {
-  return cachedCapabilities ?? INITIAL_CAPABILITIES;
+  return getClientStore().cachedCapabilities ?? INITIAL_CAPABILITIES;
 }
 
 export function subscribeWebUserCapabilities(
   listener: (caps: WebUserCapabilities) => void,
 ): () => void {
+  const { listeners } = getClientStore();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -116,11 +135,13 @@ export function subscribeWebUserCapabilities(
 }
 
 export function resetWebUserCapabilitiesCache(): void {
-  cachedCapabilities = null;
-  inFlightPromise = null;
+  const store = getClientStore();
+  store.cachedCapabilities = null;
+  store.inFlightPromise = null;
+  invalidateSettingsPrefetch();
 }
 
-function normalizeCapabilitiesPayload(payload: unknown): WebUserCapabilities {
+export function normalizeWebUserCapabilitiesPayload(payload: unknown): WebUserCapabilities {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return FALLBACK_ADMIN_CAPABILITIES;
   }
@@ -144,14 +165,31 @@ function normalizeCapabilitiesPayload(payload: unknown): WebUserCapabilities {
   };
 }
 
+export function primeWebUserCapabilitiesSilent(payload: unknown): WebUserCapabilities {
+  const caps = normalizeWebUserCapabilitiesPayload(payload);
+  if (typeof window !== "undefined") {
+    getClientStore().cachedCapabilities = caps;
+  }
+  return caps;
+}
+
+export function primeWebUserCapabilitiesFromResponse(payload: unknown): WebUserCapabilities {
+  const caps = normalizeWebUserCapabilitiesPayload(payload);
+  if (typeof window !== "undefined") {
+    getClientStore().cachedCapabilities = caps;
+    notifyListeners(caps);
+  }
+  return caps;
+}
+
 async function fetchCapabilities(fetchFn: typeof fetch): Promise<WebUserCapabilities> {
   try {
-    const res = await fetchFn("/api/web-users", { cache: "no-store" });
+    const res = await fetchFn("/api/web-users?scope=self", { cache: "no-store" });
     if (!res) return FALLBACK_ADMIN_CAPABILITIES;
     if (res.status === 401) return UNAUTH_MEMBER_CAPABILITIES;
     if (!res.ok) return FALLBACK_ADMIN_CAPABILITIES;
     const payload = await res.json().catch(() => null);
-    return normalizeCapabilitiesPayload(payload);
+    return normalizeWebUserCapabilitiesPayload(payload);
   } catch {
     return FALLBACK_ADMIN_CAPABILITIES;
   }
@@ -164,11 +202,12 @@ export async function resolveWebUserCapabilities(
   const customFetch = typeof options === "object" ? options?.fetchImpl : undefined;
   const hasBrowserWindow = typeof window !== "undefined";
 
-  if (hasBrowserWindow && !force && cachedCapabilities) {
-    return cachedCapabilities;
+  const store = getClientStore();
+  if (hasBrowserWindow && !force && store.cachedCapabilities) {
+    return store.cachedCapabilities;
   }
-  if (hasBrowserWindow && !force && inFlightPromise) {
-    return inFlightPromise;
+  if (hasBrowserWindow && !force && store.inFlightPromise) {
+    return store.inFlightPromise;
   }
 
   const activeFetch =
@@ -189,17 +228,17 @@ export async function resolveWebUserCapabilities(
 
   const task = fetchCapabilities(activeFetch)
     .then((caps) => {
-      cachedCapabilities = caps;
+      store.cachedCapabilities = caps;
       notifyListeners(caps);
       return caps;
     })
     .finally(() => {
-      if (inFlightPromise === task) {
-        inFlightPromise = null;
+      if (store.inFlightPromise === task) {
+        store.inFlightPromise = null;
       }
     });
 
-  inFlightPromise = task;
+  store.inFlightPromise = task;
   return task;
 }
 

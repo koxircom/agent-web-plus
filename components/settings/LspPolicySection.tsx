@@ -95,7 +95,7 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
         <div className="settings-row is-switch-row">
           <div className="settings-row-info">
             <span className="settings-row-label">启用场景自适应与自学习熔断</span>
-            <div className="settings-row-description">开启后优先在强类型工程的回复收尾阶段按需诊断</div>
+            <div className="settings-row-description">开启后按工程类型和误报情况自适应启停；关闭则回退为下方 settings.json 手动触发模式</div>
           </div>
           <div className="settings-row-control">
             <ConfigSwitch
@@ -140,10 +140,15 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
                 <div className="lsp-policy-eval-path">{evalInfo.classification.cwd}</div>
               </div>
               <span className={`lsp-policy-badge ${evalInfo.allowed ? "is-on" : "is-off"}`}>
-                {evalInfo.allowed ? "允许开启" : "已自动关闭"}
+                {evalInfo.source === "policy_bypassed"
+                  ? (evalInfo.allowed ? "手动模式已启用" : "手动已停用")
+                  : (evalInfo.allowed ? "允许开启" : "已自动关闭")}
               </span>
             </div>
-            <p className="lsp-policy-eval-reason">{evalInfo.reason}</p>
+            <p className="lsp-policy-eval-reason">
+              {evalInfo.reason}
+              {evalInfo.autoRecovered ? "（已检测到环境变化或冷却到期，自动恢复重试）" : ""}
+            </p>
             <div className="lsp-policy-override-row">
               <span className="lsp-policy-override-label">当前项目策略：</span>
               <div className="lsp-policy-btn-group">

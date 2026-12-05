@@ -2,10 +2,9 @@
 
 import React from "react";
 import {
-  TOOL_SAFETY_LABELS,
   TOP_BAR_ICON_BUTTON_SIZE,
-  type ToolSafetyMode,
 } from "./app-shell-helpers";
+import { ToolSafetyModeMenu } from "../ToolSafetyModeMenu";
 import { useIsNarrowMobile } from "@/hooks/useIsMobile";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { BranchNavigator, SettingsShortcuts } from "./AppShellDynamicPanels";
@@ -32,7 +31,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     debugButtonRef,
     handleAutoName,
     handleBranchLeafChange,
-    handleCycleToolSafetyMode,
+    handleSelectToolSafetyMode,
     handleOpenTerminal,
     handleRightPanelToggle,
     hasSubagentSessions,
@@ -116,7 +115,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
   const renderChatToolbarActions = (mobile: boolean) => {
     if (!mobile && !showChat) return null;
     return (
-      <div style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: mobile ? 0 : 2, height: "100%" }}>
         {(() => {
           // 上下文压缩后当前消息可能不再包含 user 消息，需同时参考会话文件的消息总数。
           const hasMessages = Boolean(
@@ -154,27 +153,19 @@ export function useAppShellToolbarRenderers(ctx: any) {
               disabled={disabled}
               title={title}
               aria-label={label}
+              className={mobile ? undefined : "ow-topbar-btn"}
               style={{
                 display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
                 width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-                height: "100%", padding: mobile ? 0 : "0 12px",
+                height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
                 background: "none", border: "none",
-                borderTop: "2px solid transparent",
-                borderRight: "1px solid var(--border)",
-                color: isError ? "#dc2626" : isSuccess ? "var(--accent)" : disabled ? "var(--text-dim)" : "var(--text-muted)",
+                borderRadius: mobile ? 0 : 8,
+                ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
+                color: isError ? "#dc2626" : isSuccess ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)",
                 cursor: disabled ? "not-allowed" : "pointer",
                 opacity: disabled && autoNameStatus.kind !== "naming" ? 0.45 : 1,
-                flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
-                transition: "color 0.1s, background 0.1s, opacity 0.1s",
-              }}
-              onMouseEnter={(event) => {
-                if (disabled) return;
-                event.currentTarget.style.color = isError ? "#dc2626" : "var(--text)";
-                event.currentTarget.style.background = "var(--bg-hover)";
-              }}
-              onMouseLeave={(event) => {
-                event.currentTarget.style.color = isError ? "#dc2626" : isSuccess ? "var(--accent)" : disabled ? "var(--text-dim)" : "var(--text-muted)";
-                event.currentTarget.style.background = "none";
+                flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
+                transition: "color 0.14s, background-color 0.14s, opacity 0.14s",
               }}
               data-mobile-toolbar-action={mobile ? "name" : undefined}
             >
@@ -205,18 +196,19 @@ export function useAppShellToolbarRenderers(ctx: any) {
             title={translate("agentSwitcher.title")}
             aria-label={translate("agentSwitcher.title")}
             aria-pressed={activeTopPanel === "agents"}
+            className={mobile ? undefined : `ow-topbar-btn${activeTopPanel === "agents" ? " is-active" : ""}`}
             style={{
               position: "relative",
               display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
               width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-              height: "100%", padding: mobile ? 0 : "0 12px",
-              background: activeTopPanel === "agents" ? "var(--bg-selected)" : "none",
+              height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
+              background: activeTopPanel === "agents" ? "var(--ow-selected, var(--bg-selected))" : "none",
               border: "none",
-              borderTop: activeTopPanel === "agents" ? "2px solid var(--accent)" : "2px solid transparent",
-              borderRight: "1px solid var(--border)",
+              borderRadius: mobile ? 0 : 8,
+              ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
               color: activeTopPanel === "agents" ? "var(--text)" : "var(--text-muted)",
-              cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
-              transition: "color 0.1s, background 0.1s",
+              cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
+              transition: "color 0.14s, background-color 0.14s",
             }}
             data-mobile-toolbar-action={mobile ? "agents" : undefined}
           >
@@ -227,9 +219,9 @@ export function useAppShellToolbarRenderers(ctx: any) {
             <span
               aria-hidden="true"
               style={{
-                minWidth: 15, height: 15, padding: "0 4px", display: "grid", placeItems: "center",
-                borderRadius: 7, background: "var(--bg-selected)", color: "var(--accent)",
-                fontSize: 10, lineHeight: 1, fontVariantNumeric: "tabular-nums",
+                minWidth: 16, height: 15, padding: "0 5px", display: "grid", placeItems: "center",
+                borderRadius: 999, background: "var(--ow-selected, var(--bg-selected))", border: "1px solid var(--ow-border, transparent)", color: "var(--text)",
+                fontSize: 10, fontWeight: 600, lineHeight: 1, fontVariantNumeric: "tabular-nums",
                 ...(mobile ? { position: "absolute", top: 2, right: 2, minWidth: 13, height: 13, padding: "0 3px", fontSize: 9 } : {}),
               }}
             >
@@ -244,18 +236,19 @@ export function useAppShellToolbarRenderers(ctx: any) {
             title="Codex 子智能体"
             aria-label="Codex 子智能体"
             aria-pressed={activeTopPanel === "codex-subagents"}
+            className={mobile ? undefined : `ow-topbar-btn${activeTopPanel === "codex-subagents" ? " is-active" : ""}`}
             style={{
               position: "relative",
               display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
               width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-              height: "100%", padding: mobile ? 0 : "0 12px",
-              background: activeTopPanel === "codex-subagents" ? "var(--bg-selected)" : "none",
+              height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
+              background: activeTopPanel === "codex-subagents" ? "var(--ow-selected, var(--bg-selected))" : "none",
               border: "none",
-              borderTop: activeTopPanel === "codex-subagents" ? "2px solid var(--accent)" : "2px solid transparent",
-              borderRight: "1px solid var(--border)",
+              borderRadius: mobile ? 0 : 8,
+              ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
               color: activeTopPanel === "codex-subagents" ? "var(--text)" : "var(--text-muted)",
-              cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
-              transition: "color 0.1s, background 0.1s",
+              cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
+              transition: "color 0.14s, background-color 0.14s",
             }}
             data-mobile-toolbar-action={mobile ? "codex-subagents" : undefined}
           >
@@ -336,22 +329,21 @@ export function useAppShellToolbarRenderers(ctx: any) {
         aria-pressed={open}
         data-swarm-trigger="true"
         data-mobile-toolbar-action={mobile ? "swarm" : undefined}
+        className={mobile ? undefined : `ow-topbar-btn${open ? " is-active" : ""}`}
         style={{
           position: "relative",
           marginLeft: mobile ? 0 : "auto",
           display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
           width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-          height: "100%", padding: mobile ? 0 : "0 10px",
-          background: open ? "var(--bg-selected)" : "none",
+          height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 9px",
+          background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
           border: "none",
-          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
-          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          borderRadius: mobile ? 0 : 8,
+          ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
           color: open ? "var(--text)" : "var(--text-muted)",
-          cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
-          transition: "color 0.1s, background 0.1s",
+          cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
+          transition: "color 0.14s, background-color 0.14s",
         }}
-        onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
-        onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" />
@@ -362,9 +354,9 @@ export function useAppShellToolbarRenderers(ctx: any) {
           <span
             aria-hidden="true"
             style={{
-              minWidth: 15, height: 15, padding: "0 4px", display: "grid", placeItems: "center",
-              borderRadius: 7, background: "var(--bg-selected)", color: "var(--accent)",
-              fontSize: 10, lineHeight: 1, fontVariantNumeric: "tabular-nums",
+              minWidth: 16, height: 15, padding: "0 5px", display: "grid", placeItems: "center",
+              borderRadius: 999, background: "var(--ow-selected, var(--bg-selected))", border: "1px solid var(--ow-border, transparent)", color: "var(--text)",
+              fontSize: 10, fontWeight: 600, lineHeight: 1, fontVariantNumeric: "tabular-nums",
               ...(mobile ? { position: "absolute", top: 2, right: 2, minWidth: 13, height: 13, padding: "0 3px", fontSize: 9 } : {}),
             }}
           >
@@ -400,20 +392,19 @@ export function useAppShellToolbarRenderers(ctx: any) {
         aria-pressed={open}
         data-terminal-trigger="true"
         data-mobile-toolbar-action={mobile ? "terminal" : undefined}
+        className={mobile ? undefined : `ow-topbar-btn${open ? " is-active" : ""}`}
         style={{
           display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
           width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-          height: "100%", padding: mobile ? 0 : "0 10px",
-          background: open ? "var(--bg-selected)" : "none",
+          height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 9px",
+          background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
           border: "none",
-          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
-          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          borderRadius: mobile ? 0 : 8,
+          ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
           color: open ? "var(--text)" : "var(--text-muted)",
-          cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
-          transition: "color 0.1s, background 0.1s",
+          cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
+          transition: "color 0.14s, background-color 0.14s",
         }}
-        onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
-        onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <polyline points="4 17 10 11 4 5" />
@@ -438,20 +429,19 @@ export function useAppShellToolbarRenderers(ctx: any) {
         aria-pressed={open}
         data-checkpoint-trigger="true"
         data-mobile-toolbar-action={mobile ? "checkpoints" : undefined}
+        className={mobile ? undefined : `ow-topbar-btn${open ? " is-active" : ""}`}
         style={{
           display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
           width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-          height: "100%", padding: mobile ? 0 : "0 10px",
-          background: open ? "var(--bg-selected)" : "none",
+          height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 9px",
+          background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
           border: "none",
-          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
-          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          borderRadius: mobile ? 0 : 8,
+          ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
           color: open ? "var(--text)" : "var(--text-muted)",
-          cursor: "pointer", flexShrink: 0, fontSize: 11, whiteSpace: "nowrap",
-          transition: "color 0.1s, background 0.1s",
+          cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
+          transition: "color 0.14s, background-color 0.14s",
         }}
-        onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
-        onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" />
@@ -463,42 +453,20 @@ export function useAppShellToolbarRenderers(ctx: any) {
 
   const renderSafetyModeButton = (mobile: boolean) => {
     if (!piExecutionReady) return null;
-    const label = TOOL_SAFETY_LABELS[toolSafetyMode as ToolSafetyMode];
-    const active = toolSafetyMode !== "auto";
-    const accentColor = toolSafetyMode === "read_only"
-      ? "#60a5fa"
-      : toolSafetyMode === "confirm_destructive"
-        ? "#d6a84b"
-        : "var(--text-muted)";
     return (
-      <button
-        type="button"
-        onClick={() => { void handleCycleToolSafetyMode(); }}
-        disabled={toolSafetyUpdating}
-        title={`${label}（点击切换标准 / 高危审批 / 只读；实时拦截仅覆盖 Pi / Durable / Swarm 子任务，Codex 使用独立原生沙箱）`}
-        aria-label={label}
-        data-safety-mode-trigger="true"
-        data-safety-mode={toolSafetyMode}
-        data-mobile-toolbar-action={mobile ? "safety-mode" : undefined}
-        style={{
-          display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
-          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-          height: "100%", padding: mobile ? 0 : "0 10px",
-          background: active ? "var(--bg-selected)" : "none",
-          border: "none",
-          borderTop: active ? `2px solid ${accentColor}` : "2px solid transparent",
-          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
-          color: accentColor,
-          cursor: toolSafetyUpdating ? "wait" : "pointer",
-          flexShrink: 0, fontSize: 11, fontWeight: active ? 600 : 400, whiteSpace: "nowrap",
-          transition: "color 0.1s, background 0.1s",
+      <ToolSafetyModeMenu
+        mode={toolSafetyMode}
+        updating={toolSafetyUpdating}
+        mobile={mobile}
+        canManage={!webUserCaps.loaded || webUserCaps.canManage}
+        onOpen={() => {
+          setActiveTopPanel(null);
+          if (mobile) setMobileToolbarMoreOpen(false);
         }}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
-        </svg>
-        {!mobile && <span>{label}</span>}
-      </button>
+        onSelect={(mode) => {
+          void handleSelectToolSafetyMode(mode);
+        }}
+      />
     );
   };
 
@@ -514,17 +482,18 @@ export function useAppShellToolbarRenderers(ctx: any) {
         aria-label={translate("debug.title")}
         aria-pressed={open}
         data-mobile-toolbar-action={mobile ? "debug" : undefined}
+        className={mobile ? undefined : `ow-topbar-btn${open ? " is-active" : ""}`}
         style={{
           marginLeft: 0,
           display: "flex", alignItems: "center", justifyContent: "center",
-          width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
-          background: open ? "var(--bg-selected)" : "none",
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : 28, height: mobile ? "100%" : 28, padding: 0,
+          background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
           border: "none",
-          borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
-          ...(mobile ? { borderRight: "1px solid var(--border)" } : { borderLeft: "1px solid var(--border)" }),
+          borderRadius: mobile ? 0 : 8,
+          ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
           color: open ? "var(--text)" : "var(--text-muted)",
           cursor: "pointer", flexShrink: 0,
-          transition: "color 0.1s, background 0.1s",
+          transition: "color 0.14s, background-color 0.14s",
         }}
         onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
         onMouseLeave={(event) => { event.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
@@ -547,7 +516,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
       <button
         type="button"
         onClick={handleRightPanelToggle}
-        className={mobile ? undefined : "desktop-file-panel-toggle"}
+        className={mobile ? undefined : `desktop-file-panel-toggle ow-topbar-btn${rightPanelOpen ? " is-active" : ""}`}
         aria-controls="file-panel"
         aria-expanded={rightPanelOpen}
         title={rightPanelOpen ? translate("files.hidePanel") : translate("files.showPanel")}
@@ -556,11 +525,12 @@ export function useAppShellToolbarRenderers(ctx: any) {
         style={{
           marginLeft: 0,
           display: mobile ? "flex" : "var(--desktop-file-toggle-display, flex)", alignItems: "center", justifyContent: "center",
-          width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
-          background: rightPanelOpen ? "var(--bg-selected)" : "none",
-          border: "none", borderLeft: "1px solid var(--border)",
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : 28, height: mobile ? "100%" : 28, padding: 0,
+          background: rightPanelOpen ? "var(--ow-selected, var(--bg-selected))" : "none",
+          border: "none", borderRadius: mobile ? 0 : 8,
+          ...(mobile ? { borderLeft: "1px solid var(--ow-border, var(--border))" } : {}),
           color: rightPanelOpen ? "var(--text)" : "var(--text-muted)",
-          cursor: "pointer", flexShrink: 0, transition: "color 0.12s, background 0.12s",
+          cursor: "pointer", flexShrink: 0, transition: "color 0.14s, background-color 0.14s",
         }}
         onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
         onMouseLeave={(event) => { event.currentTarget.style.color = rightPanelOpen ? "var(--text)" : "var(--text-muted)"; }}

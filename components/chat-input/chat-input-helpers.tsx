@@ -15,18 +15,31 @@ import { ANCHORED_MENU_GAP } from "./NativeComposerModeControls";
 export function resizeChatInputTextarea(textarea: HTMLTextAreaElement): void {
   // Only an explicit lock or an active drag suspends automatic sizing.
   if (textarea.closest(".chat-composer-custom-height")) return;
-  textarea.style.height = "auto";
   const card = textarea.closest<HTMLElement>(".chat-composer-card");
   const minimum = Number(card?.dataset.composerMinHeight) || 0;
-  if (!textarea.value && !textarea.dataset?.piInlineSuggestion) {
-    if (minimum) textarea.style.height = `${minimum}px`;
+  const val = textarea.value;
+  const host = textarea as HTMLTextAreaElement & {
+    __piResizeCache?: {
+      len: number;
+      width: number;
+      min: number;
+      fontSig: string;
+      maxRows: number;
+      maxHeight: number;
+      border: number;
+      heightCss: string;
+    };
+  };
+  if (!val && !textarea.dataset?.piInlineSuggestion) {
+    const nextEmpty = minimum ? `${minimum}px` : "auto";
+    if (textarea.style.height !== nextEmpty) textarea.style.height = nextEmpty;
+    if (host.__piResizeCache) {
+      host.__piResizeCache.len = 0;
+      host.__piResizeCache.heightCss = nextEmpty;
+    }
     return;
   }
 
-  const style = getComputedStyle(textarea);
-  const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-  const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-  const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6;
   const configuredMaxRows = (() => {
     try {
       if (typeof readComposerMaxRowsPreference === "function") {
@@ -44,8 +57,62 @@ export function resizeChatInputTextarea(textarea: HTMLTextAreaElement): void {
     } catch {}
     return 4; // 默认 4 行，之前为 8 行
   })();
-  const maxHeight = textarea.closest(".chat-composer-card") ? lineHeight * configuredMaxRows + padding + border : 200;
-  textarea.style.height = `${Math.max(minimum, Math.min(textarea.scrollHeight + border, maxHeight))}px`;
+
+  const liveBox = typeof textarea.clientHeight === "number" && textarea.clientHeight > 0 && typeof textarea.clientWidth === "number";
+  const fontSig = typeof document !== "undefined" ? document.documentElement?.style?.getPropertyValue("--chat-content-font-size") || "" : "";
+  const cached = host.__piResizeCache;
+  // Single-line growth that stays within the already-sized box needs no "auto" height reset or reflow.
+  if (
+    liveBox
+    && cached
+    && textarea.style.height
+    && textarea.style.height === cached.heightCss
+    && cached.width === textarea.clientWidth
+    && cached.min === minimum
+    && cached.fontSig === fontSig
+    && cached.maxRows === configuredMaxRows
+    && val.length >= cached.len
+    && !val.includes("\n")
+    && textarea.scrollHeight <= textarea.clientHeight
+  ) {
+    cached.len = val.length;
+    return;
+  }
+
+  textarea.style.height = "auto";
+  let border: number;
+  let maxHeight: number;
+  if (
+    liveBox
+    && cached
+    && cached.fontSig === fontSig
+    && cached.width === textarea.clientWidth
+    && cached.min === minimum
+    && cached.maxRows === configuredMaxRows
+  ) {
+    border = cached.border;
+    maxHeight = cached.maxHeight;
+  } else {
+    const style = getComputedStyle(textarea);
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6;
+    maxHeight = card ? lineHeight * configuredMaxRows + padding + border : 200;
+  }
+  const heightCss = `${Math.max(minimum, Math.min(textarea.scrollHeight + border, maxHeight))}px`;
+  textarea.style.height = heightCss;
+  if (liveBox) {
+    host.__piResizeCache = {
+      len: val.length,
+      width: textarea.clientWidth,
+      min: minimum,
+      fontSig,
+      maxRows: configuredMaxRows,
+      maxHeight,
+      border,
+      heightCss,
+    };
+  }
 }
 
 export function getUpwardMenuMaxHeight(menuBottom: number, visibleTop: number, gap = ANCHORED_MENU_GAP): number {

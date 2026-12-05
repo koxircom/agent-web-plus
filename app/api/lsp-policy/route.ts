@@ -13,6 +13,7 @@ import {
   setGlobalLspPolicyEnabled,
   setWorkspaceLspOverride,
   type LspFailureReasonCode,
+  type LspHookModeRecommendation,
   type LspWorkspaceOverride,
 } from "@/lib/lsp-auto-policy";
 
@@ -75,8 +76,14 @@ function writeAgentLspHookMode(agentDir: string, hookMode: "agent_end" | "edit_w
 function buildSnapshot(cwd: string | null) {
   const agentDir = resolvePolicyAgentDir();
   const policy = loadLspAutoPolicyStore(agentDir);
-  const evaluation = cwd ? evaluateEffectiveLspDecision({ cwd, agentDir }) : null;
   const agentSettingsHookMode = readAgentLspHookMode(agentDir);
+  const evaluation = cwd
+    ? evaluateEffectiveLspDecision({
+        cwd,
+        agentDir,
+        settingsHookMode: agentSettingsHookMode as LspHookModeRecommendation,
+      })
+    : null;
   return { policy, evaluation, agentSettingsHookMode };
 }
 

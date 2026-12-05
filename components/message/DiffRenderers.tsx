@@ -555,7 +555,7 @@ const PatchTextView = memo(function PatchTextView({ text }: { text: string }) {
         const bg =
           kind === "added" ? "rgba(34,197,94,0.12)" :
           kind === "removed" ? "rgba(248,113,113,0.13)" :
-          kind === "hunk" ? "rgba(96,165,250,0.12)" :
+          kind === "hunk" ? "color-mix(in srgb, var(--accent) 10%, transparent)" :
           "transparent";
         const color =
           kind === "added" ? "#22c55e" :

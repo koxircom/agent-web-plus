@@ -317,14 +317,15 @@ export function ModelSelector({
               flexDirection: "column",
               maxHeight,
               overflow: "hidden",
-              border: "1px solid var(--border)",
-              borderRadius: 8,
-              background: "var(--bg)",
-              boxShadow: openAbove ? "0 -4px 16px rgba(0,0,0,0.10)" : "0 4px 16px rgba(0,0,0,0.10)",
+              border: "1px solid var(--ow-menu-border, var(--border))",
+              borderRadius: 13,
+              background: "var(--ow-menu-bg, var(--bg))",
+              boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.20))",
+              backdropFilter: "blur(14px)",
             }}
           >
             {showFilter && (
-              <div style={{ flexShrink: 0, padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
+              <div style={{ flexShrink: 0, padding: "6px 8px", borderBottom: "1px solid var(--ow-border, var(--border))" }}>
                 <input
                   value={filter}
                   onChange={(event) => setFilter(event.target.value)}
@@ -337,11 +338,11 @@ export function ModelSelector({
                     boxSizing: "border-box",
                     width: "100%",
                     minWidth: isMobile ? 0 : 220,
-                    padding: "5px 8px",
-                    border: "1px solid var(--border)",
-                    borderRadius: 5,
+                    padding: "6px 9px",
+                    border: "1px solid var(--ow-border, var(--border))",
+                    borderRadius: 8,
                     outline: "none",
-                    background: "var(--bg)",
+                    background: "var(--ow-input-bg, var(--bg))",
                     color: "var(--text)",
                     fontFamily: "var(--font-mono)",
                     fontSize: 11,
@@ -398,12 +399,12 @@ function ModelOptionButton({ active, disabled = false, label, children, onClick 
       aria-disabled={disabled || undefined}
       disabled={disabled}
       onClick={onClick}
-      style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", border: "none", background: active ? "var(--bg-selected)" : "none", color: active ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 400, textAlign: "left", whiteSpace: "nowrap" }}
-      onMouseEnter={(event) => { if (!active && !disabled) event.currentTarget.style.background = "var(--bg-hover)"; }}
-      onMouseLeave={(event) => { if (!active && !disabled) event.currentTarget.style.background = "none"; }}
+      style={{ display: "flex", alignItems: "center", gap: 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: "7px 9px", border: "none", borderRadius: 8, background: active ? "var(--ow-selected, var(--bg-selected))" : "none", color: active ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
+      onMouseEnter={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))"; event.currentTarget.style.color = "var(--text)"; } }}
+      onMouseLeave={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "none"; event.currentTarget.style.color = "var(--text-muted)"; } }}
     >
       {active
-        ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
+        ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
         : <span style={{ width: 10, flexShrink: 0 }} />}
       <span title={label} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
     </button>

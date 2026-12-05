@@ -86,9 +86,9 @@ function buttonStyle(active = false): React.CSSProperties {
   return {
     minHeight: 38,
     padding: "7px 11px",
-    border: "1px solid " + (active ? "#60a5fa" : "rgba(255,255,255,.2)"),
+    border: "1px solid " + (active ? "var(--accent, #f4f4f5)" : "rgba(255,255,255,.2)"),
     borderRadius: 7,
-    background: active ? "rgba(59,130,246,.22)" : "rgba(30,30,30,.9)",
+    background: active ? "rgba(255,255,255,.16)" : "rgba(30,30,30,.9)",
     color: "white",
     font: "inherit",
     cursor: "pointer",
@@ -188,7 +188,7 @@ export function NativeImageAnnotationEditor({
       context.fillRect(0, selection.y, selection.x, selection.h);
       context.fillRect(selection.x + selection.w, selection.y, canvas.width - selection.x - selection.w, selection.h);
       context.fillRect(0, selection.y + selection.h, canvas.width, canvas.height - selection.y - selection.h);
-      context.strokeStyle = "#60a5fa";
+      context.strokeStyle = "#f4f4f5";
       context.lineWidth = Math.max(1, (canvas.width / displayedWidth) * 2);
       context.setLineDash([8, 5]);
       context.strokeRect(selection.x, selection.y, selection.w, selection.h);
@@ -705,7 +705,7 @@ export function NativeImageAnnotationEditor({
               height: 36,
               padding: 0,
               borderRadius: "50%",
-              border: color === item.value ? "3px solid #60a5fa" : "2px solid rgba(255,255,255,.55)",
+              border: color === item.value ? "3px solid #f4f4f5" : "2px solid rgba(255,255,255,.55)",
               background: item.value,
               cursor: disabled ? "default" : "pointer",
               opacity: disabled ? 0.5 : 1,

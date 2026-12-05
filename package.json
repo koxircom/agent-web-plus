@@ -1,6 +1,6 @@
 {
   "name": "@agegr/pi-web",
-  "version": "1.29.0",
+  "version": "1.30.13",
   "capabilities": {
     "nativeSettingsHost": true,
     "nativeSettingsLayout": true,
@@ -16,7 +16,7 @@
   },
   "piWebEdition": "koxir-standalone",
   "standalone": true,
-  "description": "Agent Web Plus — Pi Agent 与 Codex 共用的浏览器工作台",
+  "description": "Agent Web Plus — Pi Agent 与 Codex 双引擎统一浏览器工作台（黑曜石内嵌界面、多用户四层 ACL、Swarm 协同、Git 交付闭环与全链路性能优化）",
   "homepage": "https://github.com/koxircom/agent-web-plus#readme",
   "repository": {
     "type": "git",
@@ -123,7 +123,9 @@
     "test:v126": "node --experimental-strip-types --test lib/web-auth.test.mjs lib/web-auth-proxy.test.mjs lib/web-route-policy.test.mjs lib/web-users.test.mjs app/api/web-users/route.test.mjs lib/terminal-manager.test.mjs lib/rpc-*.test.mjs hooks/useAgentSession*.test.mjs components/SessionSidebar*.test.mjs",
     "test:v127": "node --experimental-strip-types --test lib/member-ui-state.test.mjs lib/web-user-client.test.mjs lib/web-route-policy.test.mjs app/api/web-users/route.test.mjs components/SettingsPanel.test.mjs components/ModelsConfig.test.mjs lib/native-chat-view-engine.test.mjs tests/model-speed-inline.test.mjs components/ChatInput.streaming-thinking.test.mjs components/ChatInput.test.mjs",
     "test:v128": "node --experimental-strip-types --test lib/web-permissions.test.mjs lib/web-users.test.mjs app/api/web-users/route.test.mjs lib/web-route-policy.test.mjs lib/web-auth-proxy.test.mjs",
-    "test:v129": "node --experimental-strip-types --test lib/lsp-auto-policy.test.mjs"
+    "test:v129": "node --experimental-strip-types --test lib/lsp-auto-policy.test.mjs",
+    "test:v129-1": "node --experimental-strip-types --test lib/web-users-openwebui-import.test.mjs lib/web-permissions.test.mjs lib/web-users.test.mjs lib/web-route-policy.test.mjs lib/web-user-client.test.mjs",
+    "test:v130": "node --experimental-strip-types --test lib/lsp-auto-policy.test.mjs tests/v130-account-workbench-and-lsp.test.mjs tests/v130-2-performance.test.mjs tests/v130-4-openwebui-polish.test.mjs tests/v130-5-button-integrity.test.mjs tests/v130-6-multiselect-ux.test.mjs tests/v130-7-safety-menu.test.mjs tests/v130-8-no-focus-rings.test.mjs tests/v130-9-white-accent-monochrome.test.mjs tests/v130-10-frontend-performance.test.mjs tests/v130-11-frontend-performance.test.mjs tests/v130-12-auth-providers-and-audit-fixes.test.mjs tests/v130-13-google-antigravity-style.test.mjs"
   },
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
@@ -139,7 +141,9 @@
     "@jridgewell/trace-mapping": "0.3.31",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
+    "bcryptjs": "^3.0.3",
     "fast-sha256": "1.3.0",
+    "jiti": "^2.7.0",
     "js-yaml": "5.4.2",
     "next": "16.4.6",
     "node-pty": "1.2.0-beta.15",
@@ -149,11 +153,11 @@
     "semver": "7.8.5",
     "typebox": "1.3.27",
     "undici": "8.13.1",
-    "web-push": "3.6.7",
-    "jiti": "^2.7.0"
+    "web-push": "3.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.2.2",
+    "@types/bcryptjs": "^2.4.6",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^25",
     "@types/proper-lockfile": "4.1.4",

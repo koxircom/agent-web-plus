@@ -13,11 +13,16 @@ import {
   WRITE_AGENT_TOOLS,
 } from "@/lib/web-permissions";
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
-import { resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
+import { resolveEffectiveUserPermissionsForUser, resolveRequestWebUser, type ResolvedWebUser } from "@/lib/web-users";
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { acknowledgeRecalledPromptDelivery, commitPromptDelivery, matchesDurablePromptOriginal, getNativePromptAttempt, getClientPromptAttempt, isLegacyPromptAttempt, validClientPromptAttempt, getPromptReceipt, getUncommittedPromptSubmissions, isPromptCoordinationUncertain, isPromptDeliveryCommitting, runPromptDelivery, stagePromptDelivery, recallStagedPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
 
-async function executeCommand(id: string, body: Record<string, unknown>, forceReadOnlyTools = false): Promise<unknown> {
+async function executeCommand(
+  id: string,
+  body: Record<string, unknown>,
+  forceReadOnlyTools = false,
+  webUser: ResolvedWebUser | null = null,
+): Promise<unknown> {
 
   if (body.type === "acknowledge_recalled_prompts") {
     const requestIds = body.requestIds;
@@ -57,7 +62,7 @@ async function executeCommand(id: string, body: Record<string, unknown>, forceRe
   if (body.type === "set_tools") {
     const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
     if (!existing?.isAlive() && !filePath) throw new Error("Session not found");
-    const changed = await setRpcSessionTools(id, filePath, toolNames);
+    const changed = await setRpcSessionTools(id, filePath, toolNames, { webUser });
     return { sessionId: changed.sessionId, recreated: changed.recreated };
   }
   if (existing?.isAlive()) return await existing.send(body);
@@ -65,6 +70,7 @@ async function executeCommand(id: string, body: Record<string, unknown>, forceRe
   if (!filePath) throw new Error("Session not found");
   const { session } = await startRpcSession(id, filePath, undefined, {
     ...(toolNames !== undefined ? { toolNames } : {}),
+    ...(webUser ? { webUser } : {}),
   });
   return await session.send(body);
 }
@@ -169,9 +175,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const execute = (nativeAttemptId?: string) => {
       if (body.type === "prompt" && isCodexSessionId(id)) {
         if (!nativeAttemptId) throw Object.assign(new Error("Native prompt attempt is unavailable"), { deliveryUncertain: true });
-        return executeCommand(id, { ...body, nativeAttemptId }, forceReadOnlyTools);
+        return executeCommand(id, { ...body, nativeAttemptId }, forceReadOnlyTools, webUser);
       }
-      return executeCommand(id, body, forceReadOnlyTools);
+      return executeCommand(id, body, forceReadOnlyTools, webUser);
     };
     const result = body.type === "prompt" && validPromptRequestId(body.requestId)
       ? await runPromptDelivery(id, body.requestId, body, execute)

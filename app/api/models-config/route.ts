@@ -7,6 +7,7 @@ import {
   readModelsConfig,
   writeModelsConfig,
 } from "@/lib/models-config-store";
+import { invalidateModelsCache } from "@/lib/models-cache";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
@@ -55,6 +56,7 @@ export async function PUT(req: Request) {
     await retryOnLockBusy(() => {
       writeModelsConfig(body, undefined, { protectArchive: true });
     });
+    invalidateModelsCache();
     return NextResponse.json({ success: true });
   } catch (error) {
     if (error instanceof ModelsConfigConflictError) {

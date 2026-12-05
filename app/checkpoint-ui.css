@@ -13,8 +13,8 @@
     max(12px, env(safe-area-inset-bottom))
     max(12px, env(safe-area-inset-left));
   box-sizing: border-box;
-  background: rgba(0, 0, 0, 0.46);
-  backdrop-filter: blur(2px);
+  background: var(--ow-backdrop, rgba(0, 0, 0, 0.52));
+  backdrop-filter: blur(6px);
 }
 
 .cp-dialog {
@@ -25,11 +25,11 @@
   max-height: min(84dvh, 720px);
   overflow: hidden;
   box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-panel);
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 16px;
+  background: var(--ow-modal-bg, var(--bg-panel));
   color: var(--text);
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--ow-shadow, 0 20px 56px rgba(0, 0, 0, 0.36));
 }
 
 html[data-theme="black"] .cp-dialog,
@@ -49,7 +49,7 @@ html[data-theme="black"] .cp-dialog,
   justify-content: space-between;
   gap: 12px;
   padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--ow-border, var(--border));
   flex-shrink: 0;
   min-width: 0;
 }
@@ -124,16 +124,21 @@ html[data-theme="black"] .cp-dialog,
   vertical-align: middle;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+  border-radius: 9px;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 110ms ease;
+}
+
+.cp-btn:not(:disabled):active {
+  transform: scale(0.975);
 }
 
 .cp-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: var(--ow-hover, var(--bg-hover));
+  border-color: var(--ow-border-strong, var(--border));
 }
 
 .cp-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: none;
 }
 
 .cp-btn:disabled {
@@ -149,14 +154,14 @@ html[data-theme="black"] .cp-dialog,
 }
 
 .cp-btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--ow-cta-bg, var(--accent));
+  border-color: transparent;
+  color: var(--ow-cta-fg, var(--accent-contrast));
 }
 
 .cp-btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--ow-cta-hover, var(--accent-hover));
+  border-color: transparent;
 }
 
 .cp-btn-danger {
@@ -528,7 +533,7 @@ html[data-theme="black"] .cp-mode-option,
 
 .cp-mode-option input[type="radio"] {
   margin: 2px 0 0;
-  accent-color: var(--accent);
+  accent-color: var(--ow-cta-bg, var(--text));
   flex-shrink: 0;
 }
 
@@ -732,8 +737,7 @@ html[data-theme="black"] .durable-status-banner.is-circuit-open,
 }
 
 .durable-banner-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: none;
 }
 
 .durable-banner-btn:disabled {

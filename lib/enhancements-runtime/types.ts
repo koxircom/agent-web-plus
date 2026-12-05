@@ -163,7 +163,7 @@ export interface EnhancementsFnRegistry {
   markProjectCompletionRead: (id: string) => void;
   markProjectCompletionUnread: (id: string) => void;
   syncProjectStatusIndicators: () => void;
-  requestProjectStatusRefresh: () => any;
+  requestProjectStatusRefresh: (force?: boolean) => any;
   getProjectStatusCtrl: () => any;
   getCurrentProjectStatusKey: () => string | null;
   getSessionProjectStatusKey: ((sid: string) => string | null) | undefined;

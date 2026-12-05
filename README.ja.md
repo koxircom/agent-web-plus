@@ -14,6 +14,8 @@ Agent Web Plus は、**Pi Agent** と **Codex** の双方に対応した統合�
 
 ## 機能
 
+- **オブシディアン・インセット UI と操作性**：グラファイト外枠と丸角オブシディアンキャンバスの二層構成、モノクロ白アクセント、右クリック複数選択＆`Shift+Click` 連続選択、アイコン式ツール安全承認メニューを搭載。
+- **マルチユーザー 4 層 ACL・Git 納品・LSP 最適化**：メール/bcrypt 認証と権限ワークベンチ、Git Commit/Push/PR 配信カプセルと MultiDiff レビュー、Artifacts プレビュー、適応型 LSP 自動制御、高速プリウォームキャッシュに対応。
 - **セッションワークスペース**：プロジェクトごとに会話を閲覧、再開、名前変更、エクスポート、削除し、実行状態、コンテキスト使用量、コスト、コンパクション情報を確認できます。
 - **2 種類の分岐**：**New session** は以前のメッセージから独立したセッションファイルを作成し、**Edit from here** は現在のセッション内にブランチを作成します。
 - **プロジェクトファイルツール**：ファイルの閲覧とアップロード、Git Diff の確認、ソース、Markdown、画像、音声、PDF、DOCX のプレビューに対応し、変更時は自動更新されます。
@@ -26,7 +28,7 @@ Agent Web Plus は、**Pi Agent** と **Codex** の双方に対応した統合�
 Agent Web Plus には Node.js 22.19.0 以降（`node >=22.19`）が必要です。`node --version` でバージョンを確認してから、[`koxircom/agent-web-plus` GitHub Releases](https://github.com/koxircom/agent-web-plus/releases) の公式 `.tgz` パッケージをグローバルにインストールして推奨コマンド `agent-web` を起動します（互換コマンド `pi-web` も引き続き利用可能です）：
 
 ```bash
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.29.0/agent-web-plus-1.29.0.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.30.13/agent-web-plus-1.30.13.tgz
 agent-web
 ```
 
@@ -36,7 +38,7 @@ agent-web
 
 モデル Provider が未設定の場合は、**Models** パネルを開いてログインするか API Key を追加してください。
 
-上記のコマンドは `v1.29.0` のアセット（`agent-web-plus-1.29.0.tgz`）を例にしています。利用可能なパッケージは Releases で確認してください。特定バージョンのインストールやアップグレードを行う場合は、実行中のプロセスを `Ctrl+C` で停止し、URL 内のバージョンを [GitHub Releases](https://github.com/koxircom/agent-web-plus/releases) 上の対象バージョン `<version>` に置き換えて再実行してください：
+上記のコマンドは `v1.30.13` のアセット（`agent-web-plus-1.30.13.tgz`）を例にしています。利用可能なパッケージは Releases で確認してください。特定バージョンのインストールやアップグレードを行う場合は、実行中のプロセスを `Ctrl+C` で停止し、URL 内のバージョンを [GitHub Releases](https://github.com/koxircom/agent-web-plus/releases) 上の対象バージョン `<version>` に置き換えて再実行してください：
 
 ```bash
 npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v<version>/agent-web-plus-<version>.tgz
@@ -78,10 +80,10 @@ PI_WEB_PASSWORD='十分に長いランダムなパスワード' agent-web --host
 
 サーバー側のモデルリクエストと API リクエストは、標準の `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 環境変数を使用します。
 
-macOS または Linux（[GitHub Release の `.tgz` パッケージ](https://github.com/koxircom/agent-web-plus/releases/download/v1.29.0/agent-web-plus-1.29.0.tgz)からインストールして起動）：
+macOS または Linux（[GitHub Release の `.tgz` パッケージ](https://github.com/koxircom/agent-web-plus/releases/download/v1.30.13/agent-web-plus-1.30.13.tgz)からインストールして起動）：
 
 ```bash
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.29.0/agent-web-plus-1.29.0.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.30.13/agent-web-plus-1.30.13.tgz
 HTTP_PROXY=http://127.0.0.1:7890 \
 HTTPS_PROXY=http://127.0.0.1:7890 \
 NO_PROXY=localhost,127.0.0.1 \
@@ -91,7 +93,7 @@ agent-web
 Windows PowerShell：
 
 ```powershell
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.29.0/agent-web-plus-1.29.0.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.30.13/agent-web-plus-1.30.13.tgz
 $env:HTTP_PROXY = "http://127.0.0.1:7890"
 $env:HTTPS_PROXY = "http://127.0.0.1:7890"
 $env:NO_PROXY = "localhost,127.0.0.1"

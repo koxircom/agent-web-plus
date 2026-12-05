@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { settingsExtensionRegistry } from "@/lib/settings-extensions";
 import { getLastSettingsSection, settingsSectionRequiresProject, type SettingsSection } from "@/lib/settings-navigation";
@@ -25,7 +25,22 @@ export function SettingsShortcuts({ cwd, onOpen, gearOnly = false }: { cwd: stri
     settingsExtensionRegistry.getSidebarShortcuts,
     serverShortcuts,
   );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const warmup = () => preloadSettingsSection(getLastSettingsSection(cwd));
+    if (typeof win.requestIdleCallback === "function") {
+      const idleId = win.requestIdleCallback(warmup, { timeout: 1800 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(warmup, 1800);
+    return () => window.clearTimeout(timer);
+  }, [cwd]);
   if (gearOnly) {
+    const preloadTarget = () => preloadSettingsSection(getLastSettingsSection(cwd));
     return (
       <button
         type="button"
@@ -33,8 +48,8 @@ export function SettingsShortcuts({ cwd, onOpen, gearOnly = false }: { cwd: stri
         data-shortcut-id="general"
         aria-label={t("common.settings")}
         title={t("common.settings")}
-        onPointerEnter={() => preloadSettingsSection("general")}
-        onFocus={() => preloadSettingsSection("general")}
+        onPointerEnter={preloadTarget}
+        onFocus={preloadTarget}
         onClick={() => onOpen(getLastSettingsSection(cwd))}
       >
         <SettingsGearIcon />

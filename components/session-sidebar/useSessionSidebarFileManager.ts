@@ -5,20 +5,22 @@ import { FILE_MANAGER_ERROR_KEYS, type FileManagerAvailability } from "./Session
 export function useSessionSidebarFileManager(options: {
   selectedCwd: string | null;
   selectedCwdProp?: string | null;
+  initialFileManager?: FileManagerAvailability | null;
 }) {
-  const { selectedCwd, selectedCwdProp } = options;
+  const { selectedCwd, selectedCwdProp, initialFileManager = null } = options;
   const { t } = useI18n();
-  const [fileManager, setFileManager] = useState<FileManagerAvailability | null>(null);
+  const [fileManager, setFileManager] = useState<FileManagerAvailability | null>(initialFileManager);
   const [fileManagerError, setFileManagerError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (initialFileManager) return;
     let cancelled = false;
     fetch("/api/open-in-explorer", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() as Promise<FileManagerAvailability> : null))
       .then((data) => { if (!cancelled && data) setFileManager(data); })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, []);
+  }, [initialFileManager]);
 
   useEffect(() => {
     setFileManagerError(null);

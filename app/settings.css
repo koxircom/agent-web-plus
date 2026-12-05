@@ -17,7 +17,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--ow-backdrop, rgba(0, 0, 0, 0.45));
+  backdrop-filter: blur(6px);
 }
 
 .config-panel-surface {
@@ -27,7 +28,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--ow-modal-bg, var(--bg));
 }
 
 .config-panel-root.is-embedded > .config-panel-surface {
@@ -41,9 +42,9 @@
 .config-panel-root.is-modal > .config-panel-surface {
   width: min(var(--config-panel-width), calc(100vw - 16px));
   height: min(var(--config-panel-height), calc(100dvh - 16px));
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 16px;
+  box-shadow: var(--ow-shadow, 0 20px 60px rgba(0, 0, 0, 0.28));
 }
 
 .config-panel-header {
@@ -108,8 +109,8 @@
   flex-shrink: 0;
   width: 240px;
   min-height: 0;
-  border-right: 1px solid var(--border);
-  background: var(--bg-panel);
+  border-right: 1px solid var(--ow-border, var(--border));
+  background: var(--ow-rail-bg, var(--bg-panel));
 }
 
 .config-sidebar-list {
@@ -189,21 +190,26 @@
   height: 30px;
   padding: 0 8px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 8px;
   outline: none;
   background: transparent;
-  color: var(--text);
+  color: var(--text-muted);
   cursor: pointer;
   font-family: inherit;
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 450;
   text-align: left;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
 
 .config-sidebar-item:not(:disabled):hover,
 .config-sidebar-item:not(:disabled):focus-visible {
   background: var(--bg-hover);
+  color: var(--text);
+}
+
+.config-sidebar-item:not(:disabled):active {
+  transform: scale(0.985);
 }
 
 .config-sidebar-item:focus-visible {
@@ -212,7 +218,8 @@
 }
 
 .config-sidebar-item[aria-current="page"] {
-  background: var(--bg-selected);
+  background: var(--ow-selected, var(--bg-selected));
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -258,8 +265,7 @@
 }
 
 .models-sidebar-sort-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .models-sidebar-sort-button:disabled {
@@ -1205,46 +1211,50 @@
   gap: 6px;
   border-width: 1px;
   border-style: solid;
-  border-radius: 6px;
+  border-radius: 9px;
   cursor: pointer;
   font-family: inherit;
   font-weight: 500;
   letter-spacing: 0;
   line-height: 1;
   white-space: nowrap;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, transform 0.11s ease;
+}
+
+.config-button:not(:disabled):active {
+  transform: scale(0.975);
 }
 
 .config-button-default {
   height: 32px;
   padding: 0 14px;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .config-button-small {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 11px;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
 }
 
 .config-button-primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-contrast);
+  border-color: transparent;
+  background: var(--ow-cta-bg, var(--accent));
+  color: var(--ow-cta-fg, var(--accent-contrast));
   font-weight: 600;
 }
 
 .config-button-secondary {
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--text) 3%, var(--bg));
+  border-color: var(--ow-border-strong, var(--border));
+  background: var(--ow-card-bg, var(--bg));
   color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .config-button-danger {
-  border-color: rgba(239, 68, 68, 0.35);
-  background: rgba(239, 68, 68, 0.06);
-  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.3);
+  background: rgba(239, 68, 68, 0.08);
+  color: #f87171;
 }
 
 .config-button-ghost {
@@ -1254,14 +1264,13 @@
 }
 
 .config-button-primary:not(:disabled):hover {
-  border-color: var(--accent-hover);
-  background: var(--accent-hover);
+  background: var(--ow-cta-hover, var(--accent-hover));
 }
 
 .config-button-secondary:not(:disabled):hover,
 .config-button-ghost:not(:disabled):hover {
-  border-color: var(--border);
-  background: var(--bg-hover);
+  border-color: var(--ow-border-strong, var(--border));
+  background: var(--ow-hover, var(--bg-hover));
   color: var(--text);
 }
 
@@ -1271,8 +1280,7 @@
 }
 
 .config-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
 }
 
 .config-button:disabled {
@@ -1302,25 +1310,24 @@
   width: 32px;
   height: 18px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--bg-selected);
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 999px;
+  background: var(--ow-switch-off, var(--bg-selected));
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
 .config-switch[aria-checked="true"] {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: transparent;
+  background: var(--ow-switch-on, #10b981);
 }
 
 .config-switch:not(:disabled):hover {
-  border-color: var(--text-muted);
+  border-color: var(--ow-border-strong, var(--text-muted));
 }
 
 .config-switch[aria-checked="true"]:not(:disabled):hover {
-  border-color: var(--accent-hover);
-  background: var(--accent-hover);
+  filter: brightness(1.06);
 }
 
 .config-switch::before {
@@ -1345,24 +1352,25 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--text-muted);
-  transition: transform 0.15s, background 0.15s;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: transform 0.16s ease;
 }
 
 .config-switch[aria-checked="true"] .config-switch-knob {
   transform: translateX(14px);
-  background: var(--bg);
+  background: #ffffff;
 }
 
 .config-switch.is-small {
-  width: 24px;
-  height: 14px;
-  border-radius: 7px;
+  width: 26px;
+  height: 16px;
+  border-radius: 999px;
 }
 
 .config-switch.is-small .config-switch-knob {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 .config-switch.is-small[aria-checked="true"] .config-switch-knob {
@@ -1370,8 +1378,7 @@
 }
 
 .config-switch:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
 }
 
 .config-list-action {
@@ -1437,7 +1444,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.38);
+  background: var(--ow-backdrop, rgba(0, 0, 0, 0.5));
+  backdrop-filter: blur(6px);
 }
 
 /* Focus moves to the dialog itself when Settings opens (tabIndex -1); it is not a control, so no ring. */
@@ -1457,10 +1465,10 @@
   height: var(--settings-dialog-height, 860px);
   max-height: calc(100dvh - 32px);
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 16px;
+  background: var(--ow-modal-bg, var(--bg));
+  box-shadow: var(--ow-shadow, 0 20px 60px rgba(0, 0, 0, 0.35));
   box-sizing: border-box;
 }
 
@@ -1503,9 +1511,9 @@
   min-height: 100%;
   padding: 16px 8px 16px 10px;
   margin: 0;
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--ow-border, var(--border));
   border-bottom: none;
-  background: var(--bg-panel);
+  background: var(--ow-rail-bg, var(--bg-panel));
   box-sizing: border-box;
   overflow: hidden;
 }
@@ -1530,7 +1538,7 @@
   font-weight: 700;
   color: var(--text);
   letter-spacing: -0.01em;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--ow-border, var(--border));
   box-sizing: border-box;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1575,8 +1583,7 @@
 }
 
 .settings-sidebar-collapse-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: none;
 }
 
 .settings-dialog-surface.is-collapsed .settings-sidebar-collapse-btn {
@@ -1680,33 +1687,34 @@
   justify-content: flex-start;
   gap: 9px;
   width: 100%;
-  height: 36px;
-  min-height: 36px;
+  height: 34px;
+  min-height: 34px;
   padding: 0 10px;
-  border: none;
-  border-radius: 6px;
+  border: 1px solid transparent;
+  border-radius: 9px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   font-size: 13px;
-  font-weight: 400;
+  font-weight: 450;
   text-align: left;
   white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
   user-select: none;
   box-sizing: border-box;
 }
 
 .settings-section-tab:not(:disabled):hover {
-  background: var(--bg-hover);
+  background: var(--ow-hover, var(--bg-hover));
   color: var(--text);
 }
 
-/* T3 settings navigation: quiet surface hierarchy, not an extra accent rail. */
+/* T3 & Open WebUI settings navigation: quiet elevated surface hierarchy. */
 .settings-section-tab[aria-current="page"] {
-  background: var(--bg-selected);
+  background: var(--ow-selected, var(--bg-selected));
+  border-color: var(--ow-border, transparent);
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .settings-section-tab:disabled {
@@ -1807,13 +1815,12 @@
 .settings-sidebar-resizer:hover .settings-sidebar-resizer-line,
 .settings-sidebar-resizer.is-dragging .settings-sidebar-resizer-line {
   background: var(--accent);
-  box-shadow: 0 0 8px rgba(99, 102, 241, 0.6);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .settings-sidebar-resizer:focus-visible,
 .settings-dialog-resizer:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
+  outline: none;
 }
 
 .settings-dialog-resizer {
@@ -1909,7 +1916,7 @@
   height: 100%;
   max-height: 100%;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--ow-modal-bg, var(--bg));
 }
 
 .settings-section-host {
@@ -2013,11 +2020,56 @@
   flex-wrap: wrap;
 }
 
+.settings-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 11px;
+  border: 1px solid var(--ow-border-strong, var(--border));
+  border-radius: 10px;
+  background: var(--ow-input-bg, var(--bg));
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+input.settings-input,
+select.settings-input {
+  min-height: 36px;
+}
+
+textarea.settings-input {
+  min-height: 76px;
+  resize: vertical;
+}
+
+.settings-input::placeholder {
+  color: var(--text-dim);
+  opacity: 0.72;
+}
+
+.settings-input:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+.settings-input:focus:not(:disabled) {
+  border-color: color-mix(in srgb, var(--text) 46%, transparent);
+  box-shadow: 0 0 0 3px var(--ow-ring, rgba(255, 255, 255, 0.14));
+}
+
+.settings-input:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+  background: var(--ow-card-subtle, var(--bg-panel));
+}
+
 .settings-general {
   width: 100%;
   max-height: 100%;
   max-width: none;
-  padding: 20px clamp(16px, 3vw, 32px) 36px;
+  padding: 22px clamp(18px, 3vw, 34px) 40px;
   overflow-y: auto;
   box-sizing: border-box;
 }
@@ -2025,18 +2077,23 @@
 .settings-general-title {
   margin: 0 0 18px;
   color: var(--text);
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 
 .settings-general-section {
   min-width: 0;
 }
 
-/* T3 SettingsGroup owns the card border/radius/surface; native rows own dividers. */
+/* Open WebUI surface cards with crisp hairline borders */
 .settings-card {
-  margin-top: 18px;
+  margin-top: 16px;
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 14px;
+  background: var(--ow-card-bg, var(--bg-panel));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
   box-sizing: border-box;
 }
 
@@ -2045,19 +2102,18 @@
 }
 
 .settings-card-header {
-  padding: 10px 16px 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  padding: 13px 18px 11px;
+  border-bottom: 1px solid var(--ow-border, var(--border));
   background: transparent;
   box-sizing: border-box;
 }
 
 .settings-card-title {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: var(--text);
+  letter-spacing: -0.005em;
 }
 
 .settings-card-body {
@@ -2071,9 +2127,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 11px 16px;
-  min-height: 52px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  padding: 13px 18px;
+  min-height: 54px;
+  border-bottom: 1px solid var(--ow-border, var(--border));
   box-sizing: border-box;
 }
 
@@ -2096,7 +2152,7 @@
 }
 
 .settings-row-description {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-dim);
   line-height: 1.45;
   margin-top: 2px;
@@ -2117,25 +2173,24 @@
 }
 
 .settings-select {
-  height: 32px;
-  min-width: 150px;
-  max-width: 240px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
+  height: 34px;
+  min-width: 160px;
+  max-width: 260px;
+  padding: 0 11px;
+  border: 1px solid var(--ow-border-strong, var(--border));
+  border-radius: 9px;
+  background: var(--ow-input-bg, var(--bg));
   color: var(--text);
-  font-size: 12px;
+  font-size: 12.5px;
   outline: none;
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
   box-sizing: border-box;
 }
 
 .settings-select:focus-visible {
-  border-color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  border-color: color-mix(in srgb, var(--text) 45%, transparent);
+  box-shadow: 0 0 0 3px var(--ow-ring, rgba(255, 255, 255, 0.14));
 }
 
 .settings-appearance-row {
@@ -2160,16 +2215,17 @@
   gap: 7px;
   min-width: 0;
   min-height: 70px;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: transparent;
+  padding: 7px;
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 10px;
+  background: var(--ow-card-subtle, transparent);
   color: var(--text-muted);
   cursor: pointer;
   font-size: 11.5px;
-  font-weight: 400;
+  font-weight: 450;
   user-select: none;
   box-sizing: border-box;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
 .settings-theme-swatch {
@@ -2213,8 +2269,9 @@
 }
 
 .settings-theme-option:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--bg-selected);
+  border-color: var(--text);
+  background: var(--ow-selected, var(--bg-selected));
+  box-shadow: 0 0 0 1px var(--text);
   color: var(--text);
   font-weight: 600;
 }
@@ -2224,8 +2281,7 @@
 }
 
 .settings-theme-option:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: none;
 }
 
 .settings-theme-option-label {
@@ -2282,7 +2338,7 @@
   display: block;
   width: 100%;
   margin: 2px 0 0;
-  accent-color: var(--accent);
+  accent-color: var(--ow-cta-bg, var(--text));
   cursor: pointer;
 }
 
@@ -3275,8 +3331,9 @@
 }
 
 .settings-collaboration-status-badge.is-held {
-  background: rgba(59, 130, 246, 0.15);
-  color: #2563eb;
+  background: var(--ow-selected, var(--bg-selected));
+  color: var(--text);
+  border: 1px solid var(--ow-border, var(--border));
 }
 
 .settings-collaboration-status-badge.is-handoff {
@@ -3559,8 +3616,7 @@ html.dark,
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 .settings-segmented-tab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
 }
 
 /* Native General Maintenance & Version section */
@@ -3784,8 +3840,7 @@ html.dark,
 }
 .settings-tags-input:focus-visible {
   border-color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: none;
 }
 .settings-tags-palette-row {
   display: flex;
@@ -3823,8 +3878,7 @@ html.dark,
 .settings-tags-popover-dot:focus-visible,
 .settings-tags-row-color-btn:focus-visible,
 .settings-tags-rename-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
 }
 .settings-tags-notice {
   font-size: 12px;
@@ -4006,13 +4060,14 @@ html.dark,
   }
 }
 
-/* Queue modes segmented radio buttons */
+/* Queue modes segmented radio buttons (Open WebUI recessed pill track) */
 .settings-send-mode-options {
   display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--bg);
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 10px;
+  background: var(--ow-track-bg, var(--bg));
 }
 
 .settings-send-mode-option {
@@ -4021,28 +4076,25 @@ html.dark,
   cursor: pointer;
 }
 
-.settings-send-mode-option + .settings-send-mode-option {
-  border-left: 1px solid var(--border);
-}
-
 .settings-send-mode-label {
-  padding: 4px 10px;
+  padding: 5px 11px;
+  border-radius: 7px;
   font-size: 12px;
   line-height: 1.4;
   color: var(--text-muted);
-  transition: background-color 0.12s, color 0.12s;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
   white-space: nowrap;
 }
 
 .settings-send-mode-option:has(input:checked) .settings-send-mode-label {
-  background: var(--bg-selected);
+  background: var(--ow-card-bg, var(--bg-selected));
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .settings-send-mode-option:has(input:focus-visible) .settings-send-mode-label {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .settings-send-mode-option:has(input:disabled) {
@@ -4111,7 +4163,7 @@ html.dark,
 }
 
 .models-sidebar-indented-item.is-model-selected {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--ow-selected, var(--bg-selected));
   color: var(--text);
 }
 
@@ -4128,14 +4180,10 @@ html.dark,
 }
 
 .settings-builtin-tools .settings-send-mode-option {
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--ow-border, var(--border));
+  border-radius: 8px;
   overflow: hidden;
-  background: var(--bg);
-}
-
-.settings-builtin-tools .settings-send-mode-option + .settings-send-mode-option {
-  border-left: 1px solid var(--border);
+  background: var(--ow-card-subtle, var(--bg));
 }
 
 .settings-builtin-tools .settings-send-mode-label {
@@ -4151,4 +4199,23 @@ html.dark,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.settings-card-body > .settings-builtin-tools {
+  padding: 14px 18px;
+}
+
+.settings-card-header > .settings-general-description {
+  margin: 4px 0 0;
+}
+
+.settings-card-body > .settings-general-description,
+.settings-card-body > .settings-general-error {
+  padding: 12px 18px;
+  margin: 0;
+}
+
+.settings-card-body[style*="flex-direction: column"] > form,
+form.settings-card-body {
+  padding: 14px 18px;
 }

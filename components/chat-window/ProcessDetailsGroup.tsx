@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { cacheMissSummaryText, TRANSCRIPT_NOTICE_WARNING_COLOR } from "../TranscriptNotices";
 import type { CacheMissSummary } from "@/lib/transcript-notices";
 import {
@@ -17,7 +17,7 @@ export const PROCESS_SUBAGENT_DURATION_STYLE: React.CSSProperties = {
   gap: 3,
   fontSize: 11,
   fontWeight: 500,
-  color: "#38bdf8",
+  color: "var(--accent, #38bdf8)",
   fontVariantNumeric: "tabular-nums",
   fontFamily: 'var(--font-mono), "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif',
   whiteSpace: "nowrap",
@@ -69,7 +69,7 @@ function formatFoldedCost(cost: number | undefined): string | null {
   return `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`;
 }
 
-export function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, autoCollapse = true, cost, cacheMisses, children, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; autoCollapse?: boolean; cost?: number; cacheMisses?: CacheMissSummary; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
+export const ProcessDetailsGroup = memo(function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, autoCollapse = true, cost, cacheMisses, children, renderChildren, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; autoCollapse?: boolean; cost?: number; cacheMisses?: CacheMissSummary; children?: ReactNode; renderChildren?: () => ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
     if (reveal || !autoCollapse) setExpanded(true);
@@ -116,9 +116,9 @@ export function ProcessDetailsGroup({ toolStates, streamingThinking = false, rev
       </button>
       {(expanded || reveal) && (
         <div style={{ marginTop: 8 }}>
-          {children}
+          {renderChildren ? renderChildren() : children}
         </div>
       )}
     </div>
   );
-}
+});

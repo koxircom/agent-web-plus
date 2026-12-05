@@ -18,6 +18,15 @@ https://github.com/user-attachments/assets/e9a60ee1-a29c-447c-8a8f-9ac49dc8a0ca
 
 [可选：保存 MP4 到手机（1080p · 约8.8MB）](https://github.com/koxircom/agent-web-plus/releases/download/v1.4.2/Agent-Web-Plus-Introduction-1080p.mp4)
 
+## 核心特性与 v1.30 全面升级
+
+面向个人开发者、团队协同与跨设备远程开发场景，**v1.30.13** 在视觉体验、权限隔离、工程闭环与响应性能上完成全面升级：
+
+- **黑曜石内嵌画布视觉系统与极简交互**：借鉴桌面级深色工作台设计语言，采用深石墨外框（`#111114`）包裹圆角黑曜石主画布（`#070708`），配合胶囊式悬浮会话栏、白色单色主点缀、全局去粗焦点框以及浅色/暗黑/纯黑多主题平滑切换；会话列表支持右键多选与 `Shift+Click` 连续多选，顶栏工具安全审批改为纯图标触发弹出菜单（请求批准 / 帮我批准 / 完全访问权限）。
+- **企业级多用户隔离与四层 ACL 权限工作台**：支持邮箱/bcrypt 账号认证与独立「账户与权限管理」弹窗；管理员可维护账号与权限组（内置销售、采购、生产、财务、研发 5 套岗位预设），普通成员可清晰查看个人生效权限明细；服务端硬隔离读写路由与写工具降权，前端按有效权限自适应隐藏受限入口并消除冗余 403 探测。
+- **全链路前端与接口响应加速**：治理空闲轮询与本地存储高频写入，隔离大流式消息树样式重算，支持长会话流畅滚动、`/api/auth/providers` 启动预热与指纹化 SWR 缓存、`SessionHistoryPool` 会话切换单飞合流、设置页关键数据预取以及 SSR 首屏用户态注水，显著降低页面卡顿与切换延迟。
+- **工程交付闭环与多 Agent 协同**：配套 Pi Agent & Pi Durable `1.8.0` 运行时，内置顶栏单线程 Git Commit / Push / PR 交付胶囊与多文件 Diff 审阅、交互式 Artifacts 画布（HTML / React / Mermaid / PlantUML）、按回合工作区代码快照回滚、LSP 智能场景启停与错误自学习熔断、Swarm 多 Agent 分角色协同、飞书 Webhook 通知及自动复盘经验检索。
+
 ## 在 Pi Agent 与 Codex Agent 之间切换
 
 **左上角的 Agent 名称就是切换入口。** 点击名称旁的下拉箭头，在 **Pi Agent**（对应 Pi Web Plus 入口）与 **Codex**（对应 Codex Web Plus 入口）之间选择。手机和电脑使用同一个入口。
@@ -67,25 +76,26 @@ Codex 尚未对接 Pi 专用分支、工具预设、手动压缩、终端及 HTM
 | 场景 | 当前能力 |
 | --- | --- |
 | 两种 Agent，一个工作台 | 左上角切换 Pi Agent / Codex；公共界面与交互统一维护，执行能力按引擎显示；新会话字标与欢迎区域自适应响应式布局，避免视口溢出。 |
-| 管理长期任务 | 工作目录分组、会话置顶、原生归档多引擎管理（Pi Agent / Codex 切换、分页加载与手动刷新、原生回执确认还原、界面二次确认彻底删除）、彩色标签、正文搜索及长会话轮次导航。 |
-| 在手机上继续工作 | 自适应聊天界面、触控图片编辑、文件附件、草稿与阅读位置恢复。 |
+| 现代黑曜石视觉与低噪交互 | 石墨外框 + 圆角黑曜石内嵌画布（浅色/暗黑/纯黑多主题自适应）、胶囊式选中列表、白色单色主点缀、全局去粗焦点框，以及顶栏图标化工具安全审批菜单。 |
+| 管理长期任务 | 工作目录分组、会话置顶、右键多选与 `Shift+Click` 连续多选、原生归档多引擎管理（Pi Agent / Codex 切换、分页加载与手动刷新、回执确认还原与二次确认彻底删除）、彩色标签、正文搜索及长会话轮次导航。 |
+| 多用户与四层 ACL 权限 | 邮箱/bcrypt 登录与「账户与权限管理」控制台，支持账号、岗位权限组预设、个人生效权限查看、服务端读写边界隔离与工具安全降权。 |
+| Git 交付、快照与 Artifacts | 顶栏单线程 Git Commit / Push / PR 交付胶囊与多文件 Diff 审阅；按回合工作区代码快照回滚；HTML / React / Mermaid / PlantUML 交互式预览画布。 |
+| 智能 LSP 与多 Agent 协同 | 按工程类型智能启停语言服务器并自动熔断高频报错（[自适应 LSP 策略](docs/automatic-learning.md)）；支持 Swarm 多 Agent 分角色编排与 Durable 长任务续跑。 |
+| 在手机上继续工作 | 自适应聊天界面、触控图片编辑、文件附件、草稿与阅读位置恢复，配合全链路前端预热与单飞缓存保持秒开切换体验。 |
 | 排队和补充消息 | 查看后台队列、取回或删除条目、向进行中的任务补充内容；重连后核对后台状态。 |
-| 查看目标和计划 | Codex 支持原生目标状态与计划模式；已有目标显示在输入框上方。 |
 | 看清上下文与用量 | 顶栏显示上下文和 Token；用量统计可按 Pi、Codex 或全部筛选，展开子任务明细，并提供 Codex 参考费估算与 openai-codex 参考价目录按需更新。 |
-| 区分 CLI 版本 | 分别显示已安装与运行中版本；启用运行时更新后，在满足空闲条件时切换进程。 |
-| 复用项目经验 | 内置自动复盘与经验检索，技能候选经确认后采用，见 [自动复盘](docs/automatic-learning.md)。 |
-| 接续原有数据 | 兼容旧命令、配置目录、会话、置顶与设置；改名无需重新建立历史。 |
+| 复用项目经验与接续历史 | 内置自动复盘与经验检索（[自动复盘](docs/automatic-learning.md)）；完全兼容旧命令、配置目录、历史记录与置顶。 |
 
 ## 安装与启动
 
-项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.29.0**，已验证配套 Pi Agent **1.8.0** 四 SDK 与 CLI。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
+项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.30.13**，已验证配套 Pi Agent **1.8.0** 四 SDK 与 CLI。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
 
 从 **1.4.10** 起，官方 Release 规范安装包统一命名为 `agent-web-plus-<version>.tgz`；旧版历史命名的 `pi-web-plus-*.tgz` 仅供历史版本追溯。
 
-> 本页介绍 **1.29.0 单线程 Git Commit/Push/PR 交付闭环与双引擎工作台、Durable 版本展示与更新提示、飞书 Webhook 通知、Swarm 协同/Durable 原生工具、跨会话 # 引用、Slash 参数补全、PlantUML 图表及模型批量管理**。本发行配套已验证 Pi Agent 1.8.0 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
+> 本页介绍 **1.30.13 正式版：Google Antigravity 黑曜石内嵌画布视觉系统、多用户四层 ACL 权限与邮箱/bcrypt 认证、全链路前端与 `/api/auth/providers` 响应加速、右键与 `Shift+Click` 连续多选、单线程 Git Commit/Push/PR 交付闭环、Artifacts 画布、LSP 智能自学习、Swarm 协同与 Durable 原生工具**。本发行配套已验证 Pi Agent 1.8.0 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
 
 ```bash
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.29.0/agent-web-plus-1.29.0.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.30.13/agent-web-plus-1.30.13.tgz
 agent-web --no-open
 ```
 

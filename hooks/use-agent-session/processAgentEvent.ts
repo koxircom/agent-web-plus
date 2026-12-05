@@ -66,6 +66,7 @@ export interface AgentEventHandlerContext {
   setContextUsage: Dispatch<SetStateAction<{ percent: number | null; contextWindow: number; tokens: number | null } | null>>;
   setData: Dispatch<SetStateAction<SessionData | null>>;
   refreshPromptInbox: (sid: string) => Promise<void>;
+  sseConnectedOnceRef?: MutableRefObject<string | null>;
   dispatch: Dispatch<Parameters<typeof streamReducer>[1]>;
   setWebCardsRevision: Dispatch<SetStateAction<number>>;
   setExtensionDialogs: Dispatch<SetStateAction<ExtensionUiDialogRequest[]>>;
@@ -229,9 +230,12 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
         break;
       }
       case "connected": {
-        if (ctx.sessionIdRef.current) void ctx.refreshPromptInbox(ctx.sessionIdRef.current);
+        const sid = ctx.sessionIdRef.current;
+        const isInitialConnect = Boolean(sid && ctx.sseConnectedOnceRef && ctx.sseConnectedOnceRef.current !== sid);
+        if (sid && ctx.sseConnectedOnceRef) ctx.sseConnectedOnceRef.current = sid;
+        if (sid && !isInitialConnect) void ctx.refreshPromptInbox(sid);
         ctx.dispatch({ type: "end" });
-        ctx.setWebCardsRevision((revision) => revision + 1);
+        if (!isInitialConnect) ctx.setWebCardsRevision((revision) => revision + 1);
         if (Array.isArray(event.pendingExtensionUiIds)) {
           // The server replays what it still holds right after this event.
           const pending = new Set(event.pendingExtensionUiIds as string[]);

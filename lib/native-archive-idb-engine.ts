@@ -1,3 +1,4 @@
+import { fetchSharedModelsConfig } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
@@ -751,16 +752,16 @@ export function createArchiveIdbRuntime(deps: ArchiveIdbRuntimeDeps = {}) {
     const useMemberState = await isRestrictedMemberClient();
     const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
     let response: any;
+    let config: any;
     try {
-      response = await activeFetch(endpoint, { cache: "no-store" });
+      const result = await fetchSharedModelsConfig(endpoint, { cache: "no-store" }, activeFetch);
+      response = result.resp;
+      config = result.json;
     } catch {
       throw new Error("无法读取服务端归档状态");
     }
     if (!response?.ok) throw new Error(`服务端归档状态读取失败（HTTP ${response?.status || "未知"}）`);
-    let config: any;
-    try {
-      config = await response.json();
-    } catch {
+    if (config === null || config === undefined) {
       throw new Error("服务端归档状态格式无效");
     }
     const validGlobal = config.providers && typeof config.providers === "object" && !Array.isArray(config.providers);

@@ -8,6 +8,10 @@ import {
   setLastSettingsSelection,
 } from "@/lib/settings-navigation";
 import {
+  fetchCachedSettingsJson,
+  invalidateSettingsPrefetch,
+} from "@/lib/settings-tab-prefetch";
+import {
   collectModelRenames,
   extendModelSelection,
   modelDropIndex,
@@ -97,23 +101,24 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
   const selectAllModelsRef = useRef<HTMLButtonElement | null>(null);
   const selectingProviderRef = useRef<string | null>(null);
 
-  const refreshAuthProviders = useCallback(() => {
-    fetch("/api/auth/providers")
-      .then((r) => r.json())
-      .then((d: { oauthProviders?: OAuthProvider[]; apiKeyProviders?: ApiKeyProvider[] }) => {
+  const loadAuthProviders = useCallback((useCache: boolean) => {
+    fetchCachedSettingsJson<{ oauthProviders?: OAuthProvider[]; apiKeyProviders?: ApiKeyProvider[] }>(
+      "/api/auth/providers",
+      { bypassCache: !useCache },
+    )
+      .then((d) => {
         if (Array.isArray(d.oauthProviders)) setOauthProviders(d.oauthProviders);
         if (Array.isArray(d.apiKeyProviders)) setApiKeyProviders(d.apiKeyProviders);
       })
       .catch(() => {});
   }, []);
 
+  const refreshAuthProviders = useCallback(() => {
+    loadAuthProviders(false);
+  }, [loadAuthProviders]);
+
   useEffect(() => {
-    fetch("/api/models-config")
-      .then(async (r) => {
-        const d = await r.json() as ModelsJson & { error?: string };
-        if (!r.ok || d.error) throw new Error(d.error ?? `HTTP ${r.status}`);
-        return d;
-      })
+    fetchCachedSettingsJson<ModelsJson>("/api/models-config")
       .then((d) => {
         const normalized = d.providers ? d : { ...d, providers: {} };
         setConfig(normalized);
@@ -128,8 +133,8 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       })
       .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
-    refreshAuthProviders();
-  }, [refreshAuthProviders]);
+    loadAuthProviders(true);
+  }, [loadAuthProviders]);
 
   useEffect(() => {
     if (selection) setLastSettingsSelection("models", JSON.stringify(selection));
@@ -392,6 +397,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     setSaveError(null);
     setSavedOk(false);
     try {
+      invalidateSettingsPrefetch("/api/models-config");
       const res = await fetch("/api/models-config", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -415,6 +421,9 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     } catch (e) {
       setSaveError(String(e));
     } finally {
+      invalidateSettingsPrefetch("/api/models-config");
+      invalidateSettingsPrefetch("/api/auth/providers");
+      invalidateSettingsPrefetch("/api/models/enabled");
       setSaving(false);
     }
   }, [config, enabledModels, loadError]);

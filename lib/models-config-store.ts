@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -8,9 +9,18 @@ import { invalidateModelsCache } from "./models-cache";
 const require = createRequire(import.meta.url);
 const {
   createStateStore,
+  getSharedStateStore,
   withAgentStateLock,
   withAgentStateLockSync,
 } = require("./enhancement-state-store.cjs") as {
+  getSharedStateStore: (opts: { agentDir: string }) => {
+    read: () => {
+      ok: boolean;
+      revision: number;
+      state: Record<string, unknown>;
+      storageVersion: number;
+    };
+  };
   createStateStore: (opts: { agentDir: string }) => {
     ensureInitializedFromLegacyLocked: (opts?: { modelsConfigPath?: string }) => {
       ok: boolean;
@@ -126,26 +136,69 @@ function stripJsonComments(input: string): string {
 /**
  * Reads models.json from disk with SDK leniency.
  */
+declare global {
+  var __piModelsDiskConfigCache: Map<string, { sig: string; data: Record<string, unknown> }> | undefined;
+}
+
+function getModelsDiskConfigCache(): Map<string, { sig: string; data: Record<string, unknown> }> {
+  if (!globalThis.__piModelsDiskConfigCache) {
+    globalThis.__piModelsDiskConfigCache = new Map();
+  }
+  return globalThis.__piModelsDiskConfigCache;
+}
+
+export function clearModelsDiskConfigCache(): void {
+  globalThis.__piModelsDiskConfigCache?.clear();
+}
+
 function readDiskModelsConfig(modelsPath: string): Record<string, unknown> {
-  if (!existsSync(modelsPath)) return { providers: {} };
+  const absPath = path.resolve(modelsPath);
+  const cache = getModelsDiskConfigCache();
+  let sig = "";
+  try {
+    const st = statSync(absPath);
+    sig = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch (err) {
+    cache.delete(absPath);
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { providers: {} };
+    }
+    throw new ModelsConfigReadError(
+      `Failed to read ${modelsPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const cached = cache.get(absPath);
+  if (cached && cached.sig === sig) {
+    return structuredClone(cached.data);
+  }
+
   let parsed: unknown;
   try {
-    const content = readFileSync(modelsPath, "utf8").replace(/^\uFEFF/, "");
-    if (!content.trim()) return { providers: {} };
+    const content = readFileSync(absPath, "utf8").replace(/^\uFEFF/, "");
+    if (!content.trim()) {
+      const empty = { providers: {} };
+      cache.set(absPath, { sig, data: structuredClone(empty) });
+      return empty;
+    }
     parsed = JSON.parse(stripJsonComments(content));
   } catch (error) {
+    cache.delete(absPath);
     throw new ModelsConfigReadError(
       `Failed to read ${modelsPath}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   if (!isRecord(parsed)) {
+    cache.delete(absPath);
     throw new ModelsConfigReadError(`Failed to read ${modelsPath}: expected a JSON object`);
   }
   if (!isRecord(parsed.providers)) {
+    cache.delete(absPath);
     throw new ModelsConfigReadError(
       `Invalid models.json schema: providers must be present and be an object\n\nFile: ${modelsPath}`,
     );
   }
+  cache.set(absPath, { sig, data: structuredClone(parsed) });
   return parsed;
 }
 
@@ -167,7 +220,7 @@ export function readModelsConfig(
 
   const agentDir = dirname(modelsPath);
   try {
-    const store = createStateStore({ agentDir });
+    const store = getSharedStateStore({ agentDir });
     const canonical = store.read();
     if (canonical && canonical.ok && canonical.state) {
       result.sessionTagsDefinitions = structuredClone(canonical.state.sessionTagsDefinitions ?? []);
@@ -344,6 +397,7 @@ export function writeModelsConfig(
     }
 
     writePrivateFileAtomicSync(modelsPath, JSON.stringify(toWrite, null, 2));
+    getModelsDiskConfigCache().delete(path.resolve(modelsPath));
     invalidateModelsCache();
   });
 }

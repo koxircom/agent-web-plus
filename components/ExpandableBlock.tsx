@@ -24,7 +24,7 @@ export function ExpandableBlock({ label, title, details, children }: {
   return (
     <div
       style={{
-        border: "1px solid rgba(59,130,246,0.22)",
+        border: "1px solid var(--ow-border, var(--border))",
         borderRadius: 8,
         background: "color-mix(in srgb, var(--bg) 45%, var(--user-bg))",
         minWidth: 0,
@@ -78,7 +78,7 @@ export function ExpandableBlock({ label, title, details, children }: {
       {expanded && (
         <div
           style={{
-            borderTop: "1px solid rgba(59,130,246,0.18)",
+            borderTop: "1px solid var(--ow-border, var(--border))",
             maxHeight: 320,
             overflowY: "auto",
             padding: "7px 10px",

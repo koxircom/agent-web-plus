@@ -1,5 +1,6 @@
 "use client";
 
+import type { ComponentProps, ComponentType } from "react";
 import dynamic from "next/dynamic";
 import { useI18n } from "@/hooks/useI18n";
 
@@ -23,14 +24,36 @@ export const TabBar = dynamic(() => import("../TabBar").then((module) => module.
   ssr: false,
 });
 
-export const SettingsPanel = dynamic(() => import("../SettingsPanel").then((module) => module.SettingsPanel), {
+type SettingsPanelComponentType = typeof import("../SettingsPanel").SettingsPanel;
+let settingsPanelPreloadPromise: Promise<SettingsPanelComponentType> | null = null;
+let resolvedSettingsPanel: SettingsPanelComponentType | null = null;
+
+export function preloadSettingsPanel(): Promise<SettingsPanelComponentType> {
+  if (!settingsPanelPreloadPromise) {
+    void import("../settings/UsersSettingsPanel").catch(() => {});
+    void import("../settings/LspPolicySection").catch(() => {});
+    settingsPanelPreloadPromise = import("../SettingsPanel")
+      .then((module) => {
+        resolvedSettingsPanel = module.SettingsPanel;
+        return module.SettingsPanel;
+      })
+      .catch((err) => {
+        settingsPanelPreloadPromise = null;
+        throw err;
+      });
+  }
+  return settingsPanelPreloadPromise;
+}
+
+export function getResolvedSettingsPanel(): SettingsPanelComponentType | null {
+  return resolvedSettingsPanel;
+}
+
+export const SettingsPanel = dynamic(preloadSettingsPanel, {
   ssr: false,
 });
 
-export const SettingsShortcuts = dynamic(() => import("../SettingsShortcuts").then((module) => module.SettingsShortcuts), {
-  ssr: false,
-  loading: () => <div aria-hidden="true" style={{ height: 28, width: "100%" }} />,
-});
+export { SettingsShortcuts } from "../SettingsShortcuts";
 
 export const ProjectTrustDialog = dynamic(() => import("../ProjectTrustDialog").then((module) => module.ProjectTrustDialog), {
   ssr: false,
@@ -67,7 +90,30 @@ export const DurableStatusBanner = dynamic(
 );
 
 
+type AccountModalComponentType = ComponentType<ComponentProps<typeof import("../AccountPermissionsModal").AccountPermissionsModal>>;
+let accountModalPreloadPromise: Promise<AccountModalComponentType> | null = null;
+let resolvedAccountPermissionsModal: AccountModalComponentType | null = null;
+
+export function preloadAccountPermissionsModal(): Promise<AccountModalComponentType> {
+  if (!accountModalPreloadPromise) {
+    accountModalPreloadPromise = import("../AccountPermissionsModal")
+      .then((module) => {
+        resolvedAccountPermissionsModal = module.AccountPermissionsModal;
+        return module.AccountPermissionsModal;
+      })
+      .catch((err) => {
+        accountModalPreloadPromise = null;
+        throw err;
+      });
+  }
+  return accountModalPreloadPromise;
+}
+
+export function getResolvedAccountPermissionsModal(): AccountModalComponentType | null {
+  return resolvedAccountPermissionsModal;
+}
+
 export const AccountPermissionsModal = dynamic(
-  () => import("../AccountPermissionsModal").then((module) => module.AccountPermissionsModal),
+  preloadAccountPermissionsModal,
   { ssr: false },
 );

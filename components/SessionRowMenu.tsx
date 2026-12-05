@@ -655,6 +655,14 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
           }), { disabled: !canUseBatchActions })}
           {item("batch-delete", batchDeleteBlocked ? "永久删除（安全保护）" : confirmation === "batch" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : `删除所选会话（${batch.ids.length} 项）`, "delete", () => void confirmDelete("batch"), { danger: true, confirming: confirmation === "batch", disabled: batchDeleteBlocked || !canUseBatchActions, title: batchDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
           {item("batch-all", "全选会话", "batch", () => void perform(() => { sessionMenuCall("TOGGLE_SELECT_ALL_BATCH", true); return true; }))}
+          {item("exit-multi-select", "退出多选", "batch", () => {
+            try {
+              sessionMenuCall("SET_SESSION_BATCH_MODE", false);
+              onClose();
+            } catch (e) {
+              setError(e instanceof Error ? e.message : "无法退出多选");
+            }
+          })}
 
         </>)}
         {group("批量操作", <>
@@ -673,6 +681,15 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
           {item("archive", executionEngine === "codex" && archiveCheckNeeded ? "只读核对归档结果" : executionEngine === "codex" ? "归档（可恢复）" : "归档会话", "archive", () => void perform(archiveSingle, !(executionEngine === "codex" && archiveCheckNeeded)), {
             disabled: unsupportedArchiveTargets([id]),
             title: unsupportedArchiveTargets([id]) ? "会话来源与当前执行端不一致或格式无效；未发送归档请求" : executionEngine === "codex" && archiveCheckNeeded ? "只查询同一连接版本的归档列表，不发送新请求" : undefined,
+          })}
+          {item("multi-select", "多选", "batch", () => {
+            try {
+              sessionMenuCall("SET_SESSION_BATCH_MODE", true);
+              sessionMenuCall("TOGGLE_SESSION_BATCH_SELECT", id, true, false);
+              onClose();
+            } catch (e) {
+              setError(e instanceof Error ? e.message : "多选状态暂不可用");
+            }
           })}
         </>)}
         {group("分享", <>

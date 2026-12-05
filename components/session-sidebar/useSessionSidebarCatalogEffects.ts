@@ -24,6 +24,7 @@ export function useSessionSidebarCatalogEffects(options: {
   sidebarBridgeStateRef: MutableRefObject<SidebarBridgeMutableState>;
   setUnreadSessionIds: Dispatch<SetStateAction<Set<string>>>;
   setExplorerKey: Dispatch<SetStateAction<number>>;
+  initialHomeDir?: string;
   setHomeDir: Dispatch<SetStateAction<string>>;
   loadSessions: (showLoading?: boolean, force?: boolean, summary?: boolean) => Promise<void>;
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
@@ -49,6 +50,7 @@ export function useSessionSidebarCatalogEffects(options: {
     sidebarBridgeStateRef,
     setUnreadSessionIds,
     setExplorerKey,
+    initialHomeDir,
     setHomeDir,
     loadSessions,
     onRunningSessionIdsChange,
@@ -143,11 +145,14 @@ export function useSessionSidebarCatalogEffects(options: {
   }, [explorerRefreshKey, previousExplorerRefreshKeyRef, setExplorerKey]);
 
   useEffect(() => {
+    if (executionEngine === "pi" && (!connectionId || connectionId === "legacy") && initialHomeDir) {
+      return;
+    }
     fetch(`/api/home?engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`)
       .then((r) => r.json())
       .then((d: { home?: string }) => {
         if (d.home) setHomeDir(d.home);
       })
       .catch(() => {});
-  }, [executionEngine, connectionId, setHomeDir]);
+  }, [executionEngine, connectionId, initialHomeDir, setHomeDir]);
 }

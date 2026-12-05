@@ -9,7 +9,9 @@ import type {
 } from "@/lib/api-types";
 import { readProjectMcpServers } from "@/lib/mcp-config-read";
 import { isMcpEntryRefusal, validateMcpProject } from "@/lib/mcp-entry-request";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
 import { invalidateModelsCache } from "@/lib/models-cache";
+import { invalidateSkillsCache } from "@/lib/skills-service";
 import { getProjectTrustStatus, trustProject } from "@/lib/project-trust";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { destroyRpcSessionsForCwd, hasBusyRpcSessionForCwd } from "@/lib/rpc-manager";
@@ -92,6 +94,8 @@ export async function POST(req: Request) {
 
     const status = trustProject(result.cwd, agentDir);
     invalidateModelsCache();
+    invalidateSkillsCache();
+    clearAdminSkillsCatalogCache();
     await destroyRpcSessionsForCwd(result.cwd);
     return NextResponse.json(status);
   } catch (error) {

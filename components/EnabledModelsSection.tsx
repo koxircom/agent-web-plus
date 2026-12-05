@@ -10,6 +10,7 @@ import {
   findProviderView,
   isLastEnabledModel,
 } from "./enabled-models-helpers";
+import { fetchCachedSettingsJson, invalidateSettingsPrefetch } from "@/lib/settings-tab-prefetch";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
 
 /**
@@ -88,10 +89,11 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
     const controller = new AbortController();
     setLoading(true);
     const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
-    fetch(`/api/models/enabled${query}`, { signal: controller.signal })
-      .then(async (res) => {
-        const data = await res.json() as EnabledModelsView & { error?: string };
-        if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
+    fetchCachedSettingsJson<EnabledModelsView>(`/api/models/enabled${query}`, {
+      bypassCache: reloadKey > 0,
+    })
+      .then((data) => {
+        if (controller.signal.aborted) return;
         setView(data);
         setFailure(null);
       })
@@ -117,6 +119,7 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
     setFailure(null);
     void (async () => {
       try {
+        invalidateSettingsPrefetch("/api/models/enabled");
         const res = await fetch("/api/models/enabled", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -132,6 +135,7 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
       } catch (error) {
         setFailure({ message: error instanceof Error ? error.message : String(error) });
       } finally {
+        invalidateSettingsPrefetch("/api/models/enabled");
         pendingRef.current = null;
         setPending(null);
         const queued = queuedRef.current;

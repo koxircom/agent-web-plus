@@ -4,7 +4,8 @@ import { homedir } from "os";
 import path from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { SkillToggleResult } from "@/lib/api-types";
-import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
+import { invalidateSkillsCache, loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { isSkillAllowedByPermissions } from "@/lib/web-permissions";
@@ -112,12 +113,16 @@ export async function PATCH(req: Request) {
           results.push({ filePath: target, error: e instanceof Error ? e.message : String(e) });
         }
       }
+      invalidateSkillsCache();
+      clearAdminSkillsCatalogCache();
       return NextResponse.json({ results });
     }
 
     if (!filePath) return NextResponse.json({ error: "filePath required" }, { status: 400 });
     const refused = toggleSkillFile(filePath, disableModelInvocation, await getSkillEditRoots());
     if (refused) return NextResponse.json({ error: refused.error }, { status: refused.status });
+    invalidateSkillsCache();
+    clearAdminSkillsCatalogCache();
     return NextResponse.json({ success: true });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });

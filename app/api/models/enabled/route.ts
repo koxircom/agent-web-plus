@@ -22,7 +22,7 @@ import {
   type EnabledModelsView,
 } from "@/lib/enabled-models-runtime";
 import type { EnabledModelsInput } from "@/lib/enabled-models";
-import { createModelRuntimeWithExtensions } from "@/lib/model-runtime";
+import { createModelRuntimeWithExtensions, getCachedModelRuntimeWithExtensions } from "@/lib/model-runtime";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { invalidateModelsCache } from "@/lib/models-cache";
 
@@ -36,8 +36,10 @@ interface RequestContext {
   paths: { cwd: string; agentDir: string };
 }
 
-async function loadContext(cwd: string): Promise<RequestContext> {
-  const modelRuntime = await createModelRuntimeWithExtensions();
+async function loadContext(cwd: string, options?: { cachedRuntime?: boolean }): Promise<RequestContext> {
+  const modelRuntime = options?.cachedRuntime
+    ? await getCachedModelRuntimeWithExtensions()
+    : await createModelRuntimeWithExtensions();
   const agentDir = getAgentDir();
   return {
     modelRuntime,
@@ -94,7 +96,7 @@ export async function GET(req: Request) {
   if ("error" in resolved) return resolved.error;
 
   try {
-    return Response.json(await buildView(await loadContext(resolved.cwd)));
+    return Response.json(await buildView(await loadContext(resolved.cwd, { cachedRuntime: true })));
   } catch (error) {
     return Response.json({ error: String(error) }, { status: 500 });
   }

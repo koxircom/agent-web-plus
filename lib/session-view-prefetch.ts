@@ -123,6 +123,34 @@ export function selectWhenSessionViewReady(sessionId: string, select: () => void
   });
 }
 
+/**
+ * Waits up to maxWaitMs for an in-flight prefetch of sessionId to populate
+ * the view cache. Returns true if a snapshot is available in cache afterwards.
+ */
+export async function waitForInFlightSessionPrefetch(
+  sessionId: string,
+  maxWaitMs = 600,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (peekSessionViewSnapshot(sessionId)) return true;
+  const inflight = flights.get(sessionId);
+  if (!inflight) return false;
+  if (signal?.aborted) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, maxWaitMs);
+    if (signal) {
+      onAbort = () => resolve();
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+  await Promise.race([inflight, gate]);
+  clearTimeout(timer);
+  if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  return Boolean(!signal?.aborted && peekSessionViewSnapshot(sessionId));
+}
+
 /** Test seam: drop all module state. */
 export function resetSessionViewPrefetchForTests(): void {
   flights.clear();

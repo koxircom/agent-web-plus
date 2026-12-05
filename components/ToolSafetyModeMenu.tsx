@@ -1,0 +1,279 @@
+"use client";
+
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  TOOL_SAFETY_LABELS,
+  TOOL_SAFETY_MENU_ORDER,
+  TOP_BAR_ICON_BUTTON_SIZE,
+  type ToolSafetyMode,
+} from "./app-shell/app-shell-helpers";
+
+const SAFETY_MODE_DESCRIPTIONS: Record<ToolSafetyMode, string> = {
+  read_only: "仅允许查看与查询，自动拦截所有文件写入和修改",
+  confirm_destructive: "仅对检测到的高危或破坏性操作请求批准",
+  auto: "可直接读写工作区文件并执行命令，无需确认",
+};
+
+export function ToolSafetyModeIcon({ mode, size = 15 }: { mode: ToolSafetyMode; size?: number }) {
+  if (mode === "read_only") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2" />
+        <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2" />
+        <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8" />
+        <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+      </svg>
+    );
+  }
+  if (mode === "confirm_destructive") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+        <polyline points="8.5 10.5 10.75 12.75 8.5 15" />
+        <line x1="12.5" y1="15" x2="15.5" y2="15" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+      <line x1="12" y1="8" x2="12" y2="12.5" />
+      <line x1="12" y1="16" x2="12.01" y2="16" />
+    </svg>
+  );
+}
+
+interface ToolSafetyModeMenuProps {
+  mode: ToolSafetyMode;
+  updating?: boolean;
+  mobile?: boolean;
+  canManage?: boolean;
+  onOpen?: () => void;
+  onSelect: (mode: ToolSafetyMode) => void;
+}
+
+const MENU_WIDTH = 312;
+
+export function ToolSafetyModeMenu({
+  mode,
+  updating = false,
+  mobile = false,
+  canManage = true,
+  onOpen,
+  onSelect,
+}: ToolSafetyModeMenuProps) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; width: number }>({
+    left: 16,
+    top: 42,
+    width: MENU_WIDTH,
+  });
+
+  const label = TOOL_SAFETY_LABELS[mode];
+  const triggerColor = mode === "auto"
+    ? "var(--ow-safety-full-fg, #f97316)"
+    : mode === "read_only"
+      ? "var(--ow-safety-readonly-fg, #60a5fa)"
+      : open
+        ? "var(--text)"
+        : "var(--text-muted)";
+
+  const updatePosition = () => {
+    const btn = triggerRef.current;
+    if (!btn || typeof window === "undefined") return;
+    const rect = btn.getBoundingClientRect();
+    const width = Math.min(MENU_WIDTH, Math.max(240, window.innerWidth - 16));
+    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+    const estimatedHeight = menuRef.current?.offsetHeight || 228;
+    const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - estimatedHeight - 8));
+    setPos({ left, top, width });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onResize = () => updatePosition();
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => {
+          const next = !open;
+          if (next) onOpen?.();
+          setOpen(next);
+        }}
+        disabled={updating}
+        title={`当前：${label}（点击切换；覆盖 Pi / Durable / Swarm，Codex 使用独立沙箱）`}
+        aria-label={`当前操作权限：${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-safety-mode-trigger="true"
+        data-safety-mode={mode}
+        data-mobile-toolbar-action={mobile ? "safety-mode" : undefined}
+        className={mobile ? undefined : `ow-topbar-btn${open ? " is-active" : ""}`}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
+          height: mobile ? "100%" : 28,
+          padding: 0,
+          background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
+          border: "none",
+          borderRadius: mobile ? 0 : 8,
+          ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
+          color: triggerColor,
+          cursor: updating ? "wait" : "pointer",
+          flexShrink: 0,
+          transition: "color 0.14s, background-color 0.14s",
+        }}
+      >
+        <ToolSafetyModeIcon mode={mode} size={15} />
+      </button>
+
+      {open && typeof document !== "undefined" && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label="切换操作权限"
+          data-safety-mode-menu="true"
+          className="pi-native-menu-motion ow-safety-menu"
+          style={{ left: pos.left, top: pos.top, width: pos.width }}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+            const items = Array.from(
+              e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'),
+            );
+            if (items.length === 0) return;
+            e.preventDefault();
+            const activeIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+            let nextIdx = 0;
+            if (e.key === "ArrowDown") nextIdx = activeIdx < 0 ? 0 : (activeIdx + 1) % items.length;
+            else if (e.key === "ArrowUp") nextIdx = activeIdx < 0 ? items.length - 1 : (activeIdx - 1 + items.length) % items.length;
+            else if (e.key === "End") nextIdx = items.length - 1;
+            items[nextIdx]?.focus();
+          }}
+        >
+          <div className="ow-safety-menu-header">
+            <span className="ow-safety-menu-title">应如何批准 Agent 操作？</span>
+            <span className="ow-safety-menu-scope" title="实时拦截覆盖 Pi / Durable / Swarm；Codex 使用独立原生沙箱">
+              Pi / Durable / Swarm
+            </span>
+          </div>
+
+          <div className="ow-safety-menu-list">
+            {TOOL_SAFETY_MENU_ORDER.map((optMode) => {
+              const selected = mode === optMode;
+              const isDangerActive = selected && optMode === "auto";
+              return (
+                <button
+                  key={optMode}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  data-safety-option={optMode}
+                  disabled={!canManage || updating}
+                  className={`ow-safety-menu-item${selected ? " is-selected" : ""}${isDangerActive ? " is-danger-active" : ""}`}
+                  onClick={(event) => {
+                    setOpen(false);
+                    if (canManage && !updating && optMode !== mode) {
+                      onSelect(optMode);
+                    }
+                    if (event.detail === 0) {
+                      triggerRef.current?.focus({ preventScroll: true });
+                    }
+                  }}
+                >
+                  <span className="ow-safety-menu-icon">
+                    <ToolSafetyModeIcon mode={optMode} size={18} />
+                  </span>
+                  <span className="ow-safety-menu-copy">
+                    <span className="ow-safety-menu-label">{TOOL_SAFETY_LABELS[optMode]}</span>
+                    <span className="ow-safety-menu-desc">{SAFETY_MODE_DESCRIPTIONS[optMode]}</span>
+                  </span>
+                  {selected && (
+                    <span className="ow-safety-menu-check" aria-hidden="true">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {!canManage && (
+            <div className="ow-safety-menu-readonly-note" role="status">
+              仅管理员可调整全局权限策略
+            </div>
+          )}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}

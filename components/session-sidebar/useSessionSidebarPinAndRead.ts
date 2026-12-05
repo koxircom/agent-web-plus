@@ -234,9 +234,27 @@ export function useSessionSidebarPinAndRead(options: {
   useEffect(() => {
     if (!unreadHydrated) return;
     window.dispatchEvent(new Event("pi-web-unread-hydrated"));
-    if (isEnhancementPluginEnabled("session-pin-archive")) {
-      void syncManifestReadWatermarks();
+    if (!isEnhancementPluginEnabled("session-pin-archive")) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let cancelled = false;
+    const runSync = () => {
+      if (!cancelled) void syncManifestReadWatermarks();
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const idleId = win.requestIdleCallback(runSync, { timeout: 1200 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
     }
+    const timer = window.setTimeout(runSync, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [unreadHydrated]);
 
   useEffect(() => {

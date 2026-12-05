@@ -172,9 +172,28 @@ export function createDomMutationClassifier(deps: {
     return true;
   }
 
+  function isVirtualScrollSwapMutation(m: any): boolean {
+    if (!m || m.type !== "childList") return false;
+    const target = m.target;
+    const el = target?.nodeType === 1 ? target : target?.parentElement;
+    if (!el || (!el.matches?.('[data-pi-native-message-column="true"]') && !el.closest?.('[data-pi-native-message-column="true"]'))) {
+      return false;
+    }
+    if (isInteractiveOrUrgentMutation(m)) return false;
+    const nodes = [...(m.addedNodes || []), ...(m.removedNodes || [])];
+    if (nodes.length === 0) return false;
+    for (const n of nodes) {
+      if (n.nodeType !== 1) return false;
+      if (!n.hasAttribute?.("data-virtual-key") && !n.hasAttribute?.("data-virtual-spacer") && !n.hasAttribute?.("data-virtual-placeholder")) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function classifyChatMutations(mutations: any[], container?: any) {
     if (!mutations || mutations.length === 0) return { scope: "none", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
-    let sawFull = false, sawChatText = false, sawUrgent = false, sawStreamingMicro = false, sawAnyNonIgnored = false;
+    let sawFull = false, sawVirtualScroll = false, sawChatText = false, sawUrgent = false, sawStreamingMicro = false, sawAnyNonIgnored = false;
     const now = nowFn();
     for (let i = 0; i < mutations.length; i++) {
       const m = mutations[i];
@@ -183,6 +202,7 @@ export function createDomMutationClassifier(deps: {
       sawAnyNonIgnored = true;
       if (isInteractiveOrUrgentMutation(m)) { sawUrgent = true; sawFull = true; continue; }
       if (m.type === "characterData" || (m.type === "attributes" && !isInteractiveOrUrgentNode(m.target))) { sawStreamingMicro = true; continue; }
+      if (isVirtualScrollSwapMutation(m)) { sawVirtualScroll = true; continue; }
       if (isChatTextMutation(m, container)) {
         sawChatText = true;
         if (isPureStreamingNoiseMutation(m, container)) sawStreamingMicro = true;
@@ -201,6 +221,7 @@ export function createDomMutationClassifier(deps: {
     }
     const streamingNow = isChatStreamingActive(container);
     if (sawFull) return { scope: "full", urgent: sawUrgent || !streamingNow, streamingMicroOnly: false, filteredNoiseOnly: false };
+    if (sawVirtualScroll) return { scope: "full", urgent: false, streamingMicroOnly: false, filteredNoiseOnly: false };
     if (sawChatText) {
       if (streamingNow && sawStreamingMicro) return { scope: "none", urgent: false, streamingMicroOnly: true, filteredNoiseOnly: false };
       return { scope: "chat-text", urgent: false, streamingMicroOnly: sawStreamingMicro, filteredNoiseOnly: false };
@@ -283,6 +304,9 @@ export function syncCompactionCards(deps: {
   deps.syncCompactionActiveState();
   if (!deps.isPluginEnabled("compaction-auto-collapse")) {
     deps.removeCompactionEnhancements();
+    return;
+  }
+  if (typeof doc.querySelector === "function" && doc.querySelector('[data-pi-native-message-column="true"]')) {
     return;
   }
   for (const s of Array.from(doc.querySelectorAll("span") as any[])) {

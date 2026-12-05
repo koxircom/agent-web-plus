@@ -47,6 +47,7 @@ export function invalidateModelsCache(): void {
   state.generation += 1;
   state.entries.clear();
   state.inFlight.clear();
+  (globalThis as { __piOnModelsCacheInvalidate?: () => void }).__piOnModelsCacheInvalidate?.();
 }
 
 export function withModelRuntimeError(data: ModelsData, modelError: string | undefined): ModelsData {

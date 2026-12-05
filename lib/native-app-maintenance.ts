@@ -629,7 +629,7 @@ export async function executePiWebRestartWithProbe(
       <div class="pi-enh-probe-status">📡 正在向管理桥接服务发送重启信号…</div>
       <div class="pi-enh-probe-actions" style="margin-top: 10px; display: flex; gap: 8px;">
         <button type="button" class="pi-enh-restart-btn-cancel pi-enh-probe-close-btn" style="font-size: 11px; padding: 5px 12px;">关闭遮罩</button>
-        <button type="button" class="pi-enh-restart-btn-cancel pi-enh-probe-reload-btn" style="font-size: 11px; padding: 5px 12px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.3);">立即手动刷新</button>
+        <button type="button" class="pi-enh-restart-btn-cancel pi-enh-probe-reload-btn" style="font-size: 11px; padding: 5px 12px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent);">立即手动刷新</button>
       </div>
     `;
 

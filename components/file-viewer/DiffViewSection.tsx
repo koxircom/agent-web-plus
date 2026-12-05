@@ -309,7 +309,7 @@ function DiffCommentEditorBox({
           style={{
             ...DIFF_ACTION_BTN_STYLE,
             background: "var(--accent)",
-            color: "#fff",
+            color: "var(--accent-contrast)",
             borderColor: "var(--accent)",
             opacity: text.trim() ? 1 : 0.5,
           }}
@@ -338,7 +338,7 @@ function DiffCommentCard({
       style={{
         ...(gridSpan ? { gridColumn: "1 / -1" } : {}),
         padding: "6px 12px",
-        background: "rgba(59, 130, 246, 0.08)",
+        background: "color-mix(in srgb, var(--accent) 8%, transparent)",
         borderLeft: "3px solid var(--accent)",
         borderTop: "1px solid var(--border)",
         borderBottom: "1px solid var(--border)",
@@ -735,7 +735,7 @@ function DiffView({
               style={{
                 ...DIFF_ACTION_BTN_STYLE,
                 background: "var(--accent)",
-                color: "#fff",
+                color: "var(--accent-contrast)",
                 borderColor: "var(--accent)",
                 opacity: sendingReview ? 0.6 : 1,
               }}

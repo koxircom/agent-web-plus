@@ -4,10 +4,11 @@ import type { SessionTreeNode } from "@/lib/types";
 
 export type ToolSafetyMode = "auto" | "confirm_destructive" | "read_only";
 export const TOOL_SAFETY_ORDER: readonly ToolSafetyMode[] = ["auto", "confirm_destructive", "read_only"];
+export const TOOL_SAFETY_MENU_ORDER: readonly ToolSafetyMode[] = ["read_only", "confirm_destructive", "auto"];
 export const TOOL_SAFETY_LABELS: Record<ToolSafetyMode, string> = {
-  auto: "安全: 标准",
-  confirm_destructive: "安全: 高危审批",
-  read_only: "安全: 只读",
+  auto: "完全访问权限",
+  confirm_destructive: "帮我批准",
+  read_only: "只读模式",
 };
 
 export function hasSessionBranches(nodes: SessionTreeNode[]): boolean {

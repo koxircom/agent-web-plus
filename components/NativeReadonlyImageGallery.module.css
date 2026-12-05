@@ -79,7 +79,7 @@
 .closeButton:focus-visible,
 .navButton:focus-visible,
 .toolButton:focus-visible {
-  outline: 2px solid #60a5fa;
+  outline: none;
   outline-offset: 2px;
 }
 

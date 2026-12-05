@@ -242,9 +242,14 @@ export function createLiveStopwatchController(deps: {
   const win = deps.window ?? (typeof window !== "undefined" ? window : ({} as any));
   const doc = deps.document ?? (typeof document !== "undefined" ? document : ({} as any));
   let lastTrackedLiveSessionId: string | null = null;
+  let hasLiveStopwatchDom = false;
 
   function clearLiveStopwatchDom(): void {
-    if (!doc.querySelectorAll) return;
+    if (!hasLiveStopwatchDom || !doc.querySelectorAll) {
+      hasLiveStopwatchDom = false;
+      return;
+    }
+    hasLiveStopwatchDom = false;
     for (const timer of doc.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')) timer.remove();
   }
 
@@ -280,7 +285,9 @@ export function createLiveStopwatchController(deps: {
       const brandLogo = doc.querySelector?.('img[data-pi-brand-logo], img[src*="apple-touch-icon"]');
       if (brandLogo && isElementVisibleForLiveTimer(brandLogo)) return true;
       if (deps.findUserMessages().length > 0) return false;
-      if (doc.querySelectorAll && (doc.querySelectorAll('div[data-message-role="assistant"]').length > 0 || doc.querySelectorAll("div[data-message-role]").length > 0)) {
+      if (typeof doc.querySelector === "function"
+        ? doc.querySelector("div[data-message-role]")
+        : (doc.querySelectorAll && (doc.querySelectorAll('div[data-message-role="assistant"]').length > 0 || doc.querySelectorAll("div[data-message-role]").length > 0))) {
         return false;
       }
       return true;
@@ -319,7 +326,9 @@ export function createLiveStopwatchController(deps: {
         win.__PI_ENH_LAST_RUNNING_REASON__ = "composer running controls";
         return true;
       }
-      if (Array.from(doc.querySelectorAll?.(".animate-spin") || []).some((el: any) => Boolean(el.closest?.(".chat-content")))) {
+      if (typeof doc.querySelector === "function"
+        ? doc.querySelector(".chat-content .animate-spin")
+        : Array.from(doc.querySelectorAll?.(".animate-spin") || []).some((el: any) => Boolean(el.closest?.(".chat-content")))) {
         win.__PI_ENH_LAST_RUNNING_REASON__ = "animate-spin in chat";
         return true;
       }
@@ -347,6 +356,7 @@ export function createLiveStopwatchController(deps: {
   }
 
   function tickLiveDuration(): void {
+    if (doc.hidden) return;
     if (!deps.isPluginEnabled("live-stopwatch")) {
       clearLiveStopwatchDom();
       return;
@@ -356,11 +366,22 @@ export function createLiveStopwatchController(deps: {
       lastTrackedLiveSessionId = currentSessionId;
       handleSessionSwitchLiveCleanup();
     }
+    const st = deps.getState();
+    if (
+      !st.wasRunning &&
+      !hasLiveStopwatchDom &&
+      !deps.getActiveTurnStartTime(currentSessionId) &&
+      !(currentSessionId && deps.isServerRunningForSession(currentSessionId)) &&
+      !deps.findActiveStopButton() &&
+      !deps.isComposerIndicatingRunning() &&
+      !(typeof doc.querySelector === "function" && doc.querySelector(".chat-content .animate-spin"))
+    ) {
+      return;
+    }
     if (isCurrentEmptySession()) {
       handleSessionSwitchLiveCleanup();
       return;
     }
-    const st = deps.getState();
     if (isLiveRunning(currentSessionId)) {
       deps.setState({ notRunningConsecutiveTicks: 0 });
       let turnStartTime = deps.getActiveTurnStartTime(currentSessionId);
@@ -422,7 +443,7 @@ export function createLiveStopwatchController(deps: {
           liveBadge = doc.createElement("span");
           liveBadge.className = "pi-enh-live-timer";
           Object.assign(liveBadge.style, {
-            fontSize: "11px", color: "#38bdf8", display: "inline-flex", alignItems: "center", gap: "3px", whiteSpace: "nowrap", flexShrink: "0", fontWeight: "500",
+            fontSize: "11px", color: "var(--accent, #38bdf8)", display: "inline-flex", alignItems: "center", gap: "3px", whiteSpace: "nowrap", flexShrink: "0", fontWeight: "500",
           });
         }
         if (liveBadge.parentElement !== metricsHost) metricsHost.appendChild(liveBadge);
@@ -432,6 +453,7 @@ export function createLiveStopwatchController(deps: {
             : "0px";
         if (liveBadge.style.marginTop !== liveMarginTop) liveBadge.style.marginTop = liveMarginTop;
         const liveText = `⏱️ 运行中 ${timeStr}`;
+        hasLiveStopwatchDom = true;
         if (liveBadge.textContent !== liveText) liveBadge.textContent = liveText;
         for (const timer of doc.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')) {
           if (timer !== liveBadge) timer.remove();

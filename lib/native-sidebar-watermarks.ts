@@ -1,3 +1,4 @@
+import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-sidebar-bridge";
 
@@ -346,9 +347,8 @@ export function createSidebarWatermarksSync(options: {
             const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
             let currentConfig: Record<string, unknown> | null = null;
             try {
-              const getResp = await activeFetch(endpoint, { cache: "no-store" });
+              const { resp: getResp, json: data } = await fetchSharedModelsConfig(endpoint, { cache: "no-store" }, activeFetch);
               if (getResp?.ok) {
-                const data = await getResp.json() as unknown;
                 const rec = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
                 if (rec && (useMemberState || ("providers" in rec && rec.providers && typeof rec.providers === "object"))) {
                   currentConfig = rec;
@@ -391,11 +391,13 @@ export function createSidebarWatermarksSync(options: {
               putPayload.pinnedRevision = pinnedPatch.pinnedRevision;
             }
 
+            invalidateSharedModelsConfigCache(endpoint);
             const putResp = await activeFetch(endpoint, {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(putPayload),
             });
+            invalidateSharedModelsConfigCache(endpoint);
             const ok = Boolean(putResp?.ok) && !currentAdapter.isDisposed?.();
             resolvers.forEach((r) => r(ok));
             return ok;
@@ -420,9 +422,9 @@ export function createSidebarWatermarksSync(options: {
         let remoteData: Record<string, unknown> | null = null;
         try {
           const useMemberState = await isRestrictedMemberClient();
-          const resp = await activeFetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
+          const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+          const { resp, json: parsed } = await fetchSharedModelsConfig(endpoint, { cache: "no-store" }, activeFetch);
           if (resp?.ok) {
-            const parsed = await resp.json() as unknown;
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
               remoteData = parsed as Record<string, unknown>;
             }

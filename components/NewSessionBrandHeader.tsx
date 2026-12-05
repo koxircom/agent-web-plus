@@ -27,6 +27,48 @@ export interface NewSessionBrandHeaderProps {
 
 type NewSessionReleaseUpdate = Pick<AppUpdateResponse, "currentVersion" | "latestVersion" | "updateAvailable" | "releaseUrl">;
 
+const UPDATE_CHECK_CACHE_TTL_MS = 5 * 60 * 1000;
+const updateCheckCache = new Map<string, { data: unknown; at: number }>();
+
+function readCachedUpdateResponse<T>(key: string): T | null {
+  const entry = updateCheckCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at >= UPDATE_CHECK_CACHE_TTL_MS) {
+    updateCheckCache.delete(key);
+    return null;
+  }
+  return entry.data as T;
+}
+
+function writeCachedUpdateResponse(key: string, data: unknown): void {
+  updateCheckCache.set(key, { data, at: Date.now() });
+}
+
+function scheduleIdleUpdateWork(cb: () => void, delayMs = 2200): () => void {
+  if (typeof window === "undefined") return () => {};
+  const win = window as Window & {
+    requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  let idleId: number | null = null;
+  let cancelled = false;
+  const timer = window.setTimeout(() => {
+    if (cancelled) return;
+    if (typeof win.requestIdleCallback === "function") {
+      idleId = win.requestIdleCallback(() => {
+        if (!cancelled) cb();
+      }, { timeout: 1000 });
+    } else {
+      cb();
+    }
+  }, delayMs);
+  return () => {
+    cancelled = true;
+    window.clearTimeout(timer);
+    if (idleId !== null) win.cancelIdleCallback?.(idleId);
+  };
+}
+
 export function NewSessionUpdateLink({
   label,
   updateData,
@@ -41,23 +83,38 @@ export function NewSessionUpdateLink({
 
   useEffect(() => {
     if (updateData !== undefined) return;
+    const cached = readCachedUpdateResponse<AppUpdateResponse>("/api/app-update");
+    if (cached) {
+      if (cached.updateAvailable && cached.latestVersion && cached.releaseUrl) {
+        setFetchedUpdate(cached);
+      }
+      return;
+    }
     const controller = new AbortController();
     let cancelled = false;
-    void resolveWebUserCapabilities().then((caps) => {
-      if (cancelled || !caps.canManage) return;
-      void fetch("/api/app-update", { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return response.json() as Promise<AppUpdateResponse>;
-      })
-      .then((result) => {
-        if (result?.updateAvailable && result.latestVersion && result.releaseUrl) {
-          setFetchedUpdate(result);
-        }
-      })
-      .catch(() => {});
-    });
-    return () => { cancelled = true; controller.abort(); };
+    const cancelSchedule = scheduleIdleUpdateWork(() => {
+      void resolveWebUserCapabilities().then((caps) => {
+        if (cancelled || !caps.canManage) return;
+        void fetch("/api/app-update", { signal: controller.signal })
+          .then(async (response) => {
+            if (!response.ok) return null;
+            return response.json() as Promise<AppUpdateResponse>;
+          })
+          .then((result) => {
+            if (!result) return;
+            writeCachedUpdateResponse("/api/app-update", result);
+            if (!cancelled && result.updateAvailable && result.latestVersion && result.releaseUrl) {
+              setFetchedUpdate(result);
+            }
+          })
+          .catch(() => {});
+      });
+    }, 2200);
+    return () => {
+      cancelled = true;
+      cancelSchedule();
+      controller.abort();
+    };
   }, [updateData]);
 
   if (!update?.updateAvailable || !isNewerReleaseVersion(update.latestVersion, installedVersion)) return null;
@@ -155,33 +212,50 @@ export function NewSessionBrandHeader({
 
   useEffect(() => {
     if (executionEngine !== "pi") return;
+    const cachedPi = readCachedUpdateResponse<PiAgentReleaseStatus>("/api/pi-update");
+    const cachedDurable = durableReleaseStatus === undefined
+      ? readCachedUpdateResponse<DurableVersionStatus>("/api/durable-update")
+      : null;
+    if (cachedPi?.latestVersion && cachedPi.releaseUrl) setPiRelease(cachedPi);
+    if (cachedDurable) setFetchedDurableRelease(cachedDurable);
+    if (cachedPi && (durableReleaseStatus !== undefined || cachedDurable)) return;
+
     const controller = new AbortController();
     let active = true;
-    void resolveWebUserCapabilities().then((caps) => {
-      if (!active || !caps.canManage) return;
-      void fetch("/api/pi-update", { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return response.json() as Promise<PiAgentReleaseStatus>;
-      })
-      .then((result) => {
-        if (active && result?.latestVersion && result.releaseUrl) setPiRelease(result);
-      })
-      .catch(() => {});
-      if (durableReleaseStatus === undefined) {
-        void fetch("/api/durable-update", { signal: controller.signal })
-          .then(async (response) => {
-            if (!response.ok) return null;
-            return response.json() as Promise<DurableVersionStatus>;
-          })
-          .then((result) => {
-            if (active && result) setFetchedDurableRelease(result);
-          })
-          .catch(() => {});
-      }
-    });
+    const cancelSchedule = scheduleIdleUpdateWork(() => {
+      void resolveWebUserCapabilities().then((caps) => {
+        if (!active || !caps.canManage) return;
+        if (!cachedPi) {
+          void fetch("/api/pi-update", { signal: controller.signal })
+            .then(async (response) => {
+              if (!response.ok) return null;
+              return response.json() as Promise<PiAgentReleaseStatus>;
+            })
+            .then((result) => {
+              if (!result) return;
+              writeCachedUpdateResponse("/api/pi-update", result);
+              if (active && result.latestVersion && result.releaseUrl) setPiRelease(result);
+            })
+            .catch(() => {});
+        }
+        if (durableReleaseStatus === undefined && !cachedDurable) {
+          void fetch("/api/durable-update", { signal: controller.signal })
+            .then(async (response) => {
+              if (!response.ok) return null;
+              return response.json() as Promise<DurableVersionStatus>;
+            })
+            .then((result) => {
+              if (!result) return;
+              writeCachedUpdateResponse("/api/durable-update", result);
+              if (active) setFetchedDurableRelease(result);
+            })
+            .catch(() => {});
+        }
+      });
+    }, 2200);
     return () => {
       active = false;
+      cancelSchedule();
       controller.abort();
     };
   }, [executionEngine, durableReleaseStatus]);

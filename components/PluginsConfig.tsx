@@ -18,6 +18,10 @@ import {
   setLastSettingsSelection,
 } from "@/lib/settings-navigation";
 import {
+  fetchCachedSettingsJson,
+  invalidateSettingsPrefetch,
+} from "@/lib/settings-tab-prefetch";
+import {
   ConfigAddSourcePanel,
   ConfigButton,
   ConfigDetail,
@@ -611,14 +615,13 @@ export function PluginsConfig({
       .filter((group) => group.packages.length > 0);
   }, [packages]);
 
-  const loadPlugins = useCallback(async () => {
+  const loadPlugins = useCallback(async (bypassCache = true) => {
     setLoading(true);
     setError(null);
     setGroupStatus(null);
     try {
-      const res = await fetch(`/api/plugins?cwd=${encodeURIComponent(cwd)}`);
-      const next = (await res.json()) as PluginsResponse & { error?: string };
-      if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
+      const url = `/api/plugins?cwd=${encodeURIComponent(cwd)}`;
+      const next = await fetchCachedSettingsJson<PluginsResponse>(url, { bypassCache });
       setData(next);
       setAddMode((current) => (next.packages.length === 0 && next.standaloneExtensions.length === 0) || current);
       setSelected((current) => {
@@ -642,7 +645,7 @@ export function PluginsConfig({
   useEffect(() => {
     setUpdateStatuses({});
     setUpdateError(null);
-    void loadPlugins();
+    void loadPlugins(false);
   }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Whether project packages load, and the Project scope can be chosen, follows
@@ -710,7 +713,7 @@ export function PluginsConfig({
     setActionMessage(null);
     setUpdateError(null);
     try {
-      const res = await fetch("/api/plugins", {
+      invalidateSettingsPrefetch("/api/plugins"); const res = await fetch("/api/plugins", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "update", cwd }),
@@ -726,6 +729,7 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
+      invalidateSettingsPrefetch("/api/plugins");
       setUpdatingAll(false);
     }
   }, [cwd, sessionId, t]);
@@ -737,7 +741,7 @@ export function PluginsConfig({
     setActionMessage(null);
     setGroupStatus(null);
     try {
-      const res = await fetch("/api/plugins", {
+      invalidateSettingsPrefetch("/api/plugins"); const res = await fetch("/api/plugins", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, source: pkg.source, scope: pkg.scope, cwd }),
@@ -777,6 +781,7 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
+      invalidateSettingsPrefetch("/api/plugins");
       setBusyKey(null);
     }
   }, [cwd, t]);
@@ -800,7 +805,7 @@ export function PluginsConfig({
     const action = enabled ? "enable" : "disable";
     setBusyKey(`bulk:${scope}`);
     try {
-      const res = await fetch("/api/plugins", {
+      invalidateSettingsPrefetch("/api/plugins"); const res = await fetch("/api/plugins", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -831,6 +836,7 @@ export function PluginsConfig({
     } catch (err) {
       setGroupStatus({ scope, note, error: err instanceof Error ? err.message : String(err) });
     } finally {
+      invalidateSettingsPrefetch("/api/plugins");
       setBusyKey(null);
     }
   }, [cwd, sessionId, t]);
@@ -845,7 +851,7 @@ export function PluginsConfig({
     setActionMessage(null);
     setGroupStatus(null);
     try {
-      const res = await fetch("/api/plugins", {
+      invalidateSettingsPrefetch("/api/plugins"); const res = await fetch("/api/plugins", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "install", source, scope: installScope, cwd }),
@@ -861,6 +867,7 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
+      invalidateSettingsPrefetch("/api/plugins");
       setBusyKey(null);
     }
   }, [cwd, installScope, installSource, t]);
@@ -879,6 +886,7 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
+      invalidateSettingsPrefetch("/api/plugins");
       setBusyKey(null);
     }
   }, [loadPlugins, onReloaded, sessionId, t]);

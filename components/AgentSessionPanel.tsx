@@ -103,15 +103,15 @@ function AgentRow({
         gap: 9,
         padding: "7px 12px",
         border: "none",
-        borderBottom: "1px solid var(--border)",
-        borderLeft: selected ? "2px solid var(--accent)" : "2px solid transparent",
-        background: selected ? "var(--bg-selected)" : "transparent",
+        borderBottom: "1px solid var(--ow-border, var(--border))",
+        borderLeft: selected ? "2px solid var(--ow-cta-bg, var(--text))" : "2px solid transparent",
+        background: selected ? "var(--ow-selected, var(--bg-selected))" : "transparent",
         color: "var(--text)",
         cursor: "pointer",
         textAlign: "left",
       }}
       onMouseEnter={(event) => {
-        if (!selected) event.currentTarget.style.background = "var(--bg-hover)";
+        if (!selected) event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))";
       }}
       onMouseLeave={(event) => {
         if (!selected) event.currentTarget.style.background = "transparent";

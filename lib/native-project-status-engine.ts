@@ -559,6 +559,9 @@ export function createProjectStatusController(deps: any) {
   let projectStatusHiddenNotified = false;
   let isProjectStatusMonitoringActive = false;
   let projectStatusNativeListener: ((e: any) => void) | null = null;
+  let lastPersistedProjectStatusJson: string | null = null;
+  let lastPreloadTriggerSignature: string | null = null;
+  let lastProjectStatusRefreshAt = 0;
 
   const isProjectStatusHealthy = () => !projectStatusDisposed && projectStatusModel?.health?.().state === "live";
   const readNoticeSeen = (key: string) => {
@@ -625,7 +628,11 @@ export function createProjectStatusController(deps: any) {
     }
     projectStatusState.sessions = next;
     try {
-      storage?.setItem?.(PROJECT_STATUS_STORAGE_KEY_V1, JSON.stringify(projectStatusState));
+      const serialized = JSON.stringify(projectStatusState);
+      if (serialized !== lastPersistedProjectStatusJson) {
+        lastPersistedProjectStatusJson = serialized;
+        storage?.setItem?.(PROJECT_STATUS_STORAGE_KEY_V1, serialized);
+      }
     } catch {}
   }
 
@@ -1116,7 +1123,18 @@ export function createProjectStatusController(deps: any) {
       } catch {}
     }
     syncProjectStatusIndicators();
-    deps.schedulePrioritySessionPreloads?.();
+    const preloadSignature = [
+      engine,
+      ...(Array.isArray(reconciledPayload?.runningSessionIds) ? reconciledPayload.runningSessionIds : []),
+      "|",
+      ...(Array.isArray(reconciledPayload?.interactionState?.sessions)
+        ? reconciledPayload.interactionState.sessions.map((s: any) => `${s?.sessionId || ""}:${Array.isArray(s?.pendingRequests) ? s.pendingRequests.length : 0}`)
+        : []),
+    ].join(",");
+    if (preloadSignature !== lastPreloadTriggerSignature) {
+      lastPreloadTriggerSignature = preloadSignature;
+      deps.schedulePrioritySessionPreloads?.();
+    }
     return result.accepted;
   }
 
@@ -1172,8 +1190,11 @@ export function createProjectStatusController(deps: any) {
     }
   }
 
-  function requestProjectStatusRefresh() {
+  function requestProjectStatusRefresh(force = false) {
     if (projectStatusDisposed || !deps.isPluginEnabled("project-status-indicator")) return;
+    const now = Date.now();
+    if (!force && now - lastProjectStatusRefreshAt < 800) return;
+    lastProjectStatusRefreshAt = now;
     if (typeof win.__PI_WEB_REFRESH_PROJECT_STATUS__ === "function") void win.__PI_WEB_REFRESH_PROJECT_STATUS__();
     else {
       projectStatusModel.unavailable("unavailable");

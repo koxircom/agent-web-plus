@@ -412,6 +412,8 @@ import {
   getAgentDir as getAgentDir2,
   SettingsManager
 } from "@earendil-works/pi-coding-agent";
+var MODEL_RUNTIME_CACHE_TTL_MS = 10 * 60 * 1e3;
+var MODEL_RUNTIME_SWR_WINDOW_MS = 30 * 60 * 1e3;
 async function createModelRuntimeWithExtensions() {
   const agentDir = getAgentDir2();
   const services = await createAgentSessionServices({ cwd: agentDir, agentDir });
@@ -435,6 +437,7 @@ function invalidateModelsCache() {
   state.generation += 1;
   state.entries.clear();
   state.inFlight.clear();
+  globalThis.__piOnModelsCacheInvalidate?.();
 }
 
 // lib/model-catalog-refresh.ts

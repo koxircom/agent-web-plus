@@ -15,4 +15,4 @@
 .textLayer :global(:is(span, br)) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0 0; }
 .textLayer :global(span) { font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv)); }
 .textLayer :global(.markedContent) { display: contents; }
-.textLayer ::selection { background: #3b82f650; }
+.textLayer ::selection { background: color-mix(in srgb, var(--accent) 26%, transparent); }

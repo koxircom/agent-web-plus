@@ -71,19 +71,24 @@ export function AppShellTopBar({ ctx }: { ctx: any }) {
     translate
   } = ctx;
   return (
-        <div style={{ display: "flex", alignItems: "center", position: "relative", borderBottom: "1px solid var(--border)", height: "calc(36px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
+        <div className="ag-topbar-bar" style={{ display: "flex", alignItems: "center", gap: isMobile ? 0 : 2, paddingInline: isMobile ? 0 : 10, position: "relative", borderBottom: isMobile ? "1px solid var(--ow-border, var(--border))" : "none", height: isMobile ? "calc(36px + env(safe-area-inset-top))" : "calc(40px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
           <button
             onClick={handleSidebarToggle}
              title={sidebarOpen ? translate("sidebar.hide") : translate("sidebar.show")}
              aria-label={sidebarOpen ? translate("sidebar.hide") : translate("sidebar.show")}
+             className={isMobile ? undefined : "ow-topbar-btn"}
             style={{
               display: "flex", alignItems: "center", justifyContent: "center",
-              width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
-              background: "none", border: "none", borderRight: "1px solid var(--border)",
-              color: "var(--text-muted)", cursor: "pointer", flexShrink: 0, transition: "color 0.12s",
+              width: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
+              height: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
+              padding: 0,
+              background: "none",
+              border: "none",
+              borderRadius: isMobile ? 0 : 8,
+              ...(isMobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
+              color: "var(--text-muted)", cursor: "pointer", flexShrink: 0,
+              transition: "color 0.14s, background-color 0.14s",
             }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; }}
           >
             {sidebarOpen ? (
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -275,9 +280,12 @@ export function AppShellTopBar({ ctx }: { ctx: any }) {
               )}
               {activeTopPanel === "session" && activeExecutionEngine !== "codex" && (
                 <div className="session-info-popover" style={{
-                  background: "var(--bg-panel)",
-                  borderBottom: "1px solid var(--border)",
-                  boxShadow: "0 10px 28px rgba(0,0,0,0.10)",
+                  background: "var(--ow-menu-bg, var(--bg-panel))",
+                  border: "1px solid var(--ow-menu-border, var(--border))",
+                  borderTop: "none",
+                  borderRadius: "0 0 14px 14px",
+                  boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.2))",
+                  backdropFilter: "blur(14px)",
                   padding: "12px 16px",
                 }}>
                   {sessionStats ? (() => {

@@ -67,6 +67,9 @@ export function installNativeProcessCollapseFlag(
 ): void {
   if (!win) return;
   win.__PI_ENH_NATIVE_PROCESS_COLLAPSE__ = NATIVE_PROCESS_COLLAPSE_VERSION;
+  if (typeof document !== "undefined" && typeof document.documentElement?.setAttribute === "function") {
+    document.documentElement.setAttribute("data-pi-native-process-collapse", "true");
+  }
 }
 
 if (typeof window !== "undefined") {

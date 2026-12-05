@@ -5,9 +5,10 @@ export function useSessionSidebarHiddenProjects(options: {
   executionEngine: "pi" | "codex";
   connectionId?: string | null;
   dropdownOpen: boolean;
+  initialHiddenProjects?: HiddenProject[] | null;
 }) {
-  const { executionEngine, connectionId, dropdownOpen } = options;
-  const [hiddenProjects, setHiddenProjects] = useState<HiddenProject[] | null>(null);
+  const { executionEngine, connectionId, dropdownOpen, initialHiddenProjects = null } = options;
+  const [hiddenProjects, setHiddenProjects] = useState<HiddenProject[] | null>(initialHiddenProjects);
   const [hiddenProjectsError, setHiddenProjectsError] = useState(false);
   const [hiddenBusy, setHiddenBusy] = useState(false);
   const [showHiddenProjects, setShowHiddenProjects] = useState(false);
@@ -35,10 +36,15 @@ export function useSessionSidebarHiddenProjects(options: {
     }
   }, []);
 
+  const skippedInitialHiddenFetchRef = useRef(false);
   useEffect(() => {
+    if (!skippedInitialHiddenFetchRef.current && initialHiddenProjects !== null) {
+      skippedInitialHiddenFetchRef.current = true;
+      return;
+    }
     void refreshHiddenProjects();
     return () => { hiddenRequestRef.current++; };
-  }, [refreshHiddenProjects]);
+  }, [refreshHiddenProjects, initialHiddenProjects]);
 
   useEffect(() => {
     if (dropdownOpen) void refreshHiddenProjects();

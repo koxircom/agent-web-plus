@@ -18,6 +18,10 @@ import {
   setLastSettingsSelection,
 } from "@/lib/settings-navigation";
 import {
+  fetchCachedSettingsJson,
+  invalidateSettingsPrefetch,
+} from "@/lib/settings-tab-prefetch";
+import {
   ConfigAddSourceHeading,
   ConfigButton,
   ConfigDetail,
@@ -314,7 +318,7 @@ function AddSkillPanel({
       setInstalling(pkg);
       setInstallError(null);
       try {
-        const res = await fetch("/api/skills/install", {
+        invalidateSettingsPrefetch("/api/skills"); const res = await fetch("/api/skills/install", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ package: pkg, scope, cwd }),
@@ -553,13 +557,12 @@ export function SkillsConfig({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [projectResourcesLoaded, setProjectResourcesLoaded] = useState(true);
 
-  const loadSkills = useCallback(async () => {
+  const loadSkills = useCallback(async (bypassCache = true) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/skills?cwd=${encodeURIComponent(cwd)}`);
-      const d = (await res.json()) as Partial<SkillsResponse> & { error?: string };
-      if (!res.ok || d.error) throw new Error(d.error ?? `HTTP ${res.status}`);
+      const url = `/api/skills?cwd=${encodeURIComponent(cwd)}`;
+      const d = await fetchCachedSettingsJson<Partial<SkillsResponse>>(url, { bypassCache });
       const list = d.skills ?? [];
       setSkills(list);
       setProjectResourcesLoaded(d.projectResourcesLoaded ?? true);
@@ -580,7 +583,7 @@ export function SkillsConfig({
   useEffect(() => {
     setUpdateStatuses({});
     setUpdateError(null);
-    void loadSkills();
+    void loadSkills(false);
   }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Whether the project's skills load follows its trust, which can change while
@@ -651,7 +654,7 @@ export function SkillsConfig({
     setUpdatingSkill(key);
     setUpdateError(null);
     try {
-      const res = await fetch("/api/skills/update", {
+      invalidateSettingsPrefetch("/api/skills"); const res = await fetch("/api/skills/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -683,6 +686,7 @@ export function SkillsConfig({
     } catch (e) {
       setUpdateError(e instanceof Error ? e.message : String(e));
     } finally {
+      invalidateSettingsPrefetch("/api/skills");
       setUpdatingSkill(null);
     }
   }, [cwd, loadSkills]);
@@ -693,7 +697,7 @@ export function SkillsConfig({
     setSaveError(null);
     setGroupStatus(null);
     try {
-      const res = await fetch("/api/skills", {
+      invalidateSettingsPrefetch("/api/skills"); const res = await fetch("/api/skills", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -716,6 +720,7 @@ export function SkillsConfig({
     } catch (e) {
       setSaveError(String(e));
     } finally {
+      invalidateSettingsPrefetch("/api/skills");
       setToggling((s) => {
         const n = new Set(s);
         n.delete(skill.filePath);
@@ -737,7 +742,7 @@ export function SkillsConfig({
     setSaveError(null);
     setGroupStatus(null);
     try {
-      const res = await fetch("/api/skills", {
+      invalidateSettingsPrefetch("/api/skills"); const res = await fetch("/api/skills", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filePaths, disableModelInvocation }),
@@ -760,6 +765,7 @@ export function SkillsConfig({
     } catch (e) {
       setGroupStatus({ group, error: e instanceof Error ? e.message : String(e) });
     } finally {
+      invalidateSettingsPrefetch("/api/skills");
       setBulkGroup(null);
       setToggling((current) => {
         const next = new Set(current);

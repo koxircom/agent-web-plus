@@ -30,6 +30,72 @@ export const dynamic = "force-dynamic";
 
 type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
 
+const PLUGINS_CACHE_FRESH_MS = 5 * 60 * 1000;
+const PLUGINS_CACHE_SWR_MS = 15 * 60 * 1000;
+
+interface PluginsCacheEntry {
+  sig: string;
+  data: PluginsResponse;
+  fetchedAt: number;
+}
+
+interface PluginsCacheState {
+  entries: Map<string, PluginsCacheEntry>;
+  inFlight: Map<string, Promise<PluginsResponse>>;
+  generation: number;
+}
+
+declare global {
+  var __piPluginsRouteCacheState: PluginsCacheState | undefined;
+}
+
+function getPluginsCacheState(): PluginsCacheState {
+  if (!globalThis.__piPluginsRouteCacheState) {
+    globalThis.__piPluginsRouteCacheState = {
+      entries: new Map(),
+      inFlight: new Map(),
+      generation: 0,
+    };
+  }
+  return globalThis.__piPluginsRouteCacheState;
+}
+
+function invalidatePluginsCache(): void {
+  const state = getPluginsCacheState();
+  state.generation += 1;
+  state.entries.clear();
+  state.inFlight.clear();
+}
+
+function safeStatToken(filePath: string): string {
+  try {
+    const st = statSync(filePath);
+    return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    return "missing";
+  }
+}
+
+function computePluginsFingerprint(cwd: string, agentDir: string, trusted: boolean): string {
+  const parts = [
+    agentDir,
+    trusted ? "trusted" : "untrusted",
+    safeStatToken(join(agentDir, "settings.json")),
+    safeStatToken(join(agentDir, "extensions")),
+    safeStatToken(join(agentDir, "skills")),
+    safeStatToken(join(agentDir, "npm", "package.json")),
+  ];
+  if (trusted) {
+    parts.push(
+      safeStatToken(join(cwd, ".pi", "settings.json")),
+      safeStatToken(join(cwd, ".pi", "extensions")),
+      safeStatToken(join(cwd, ".pi", "skills")),
+      safeStatToken(join(cwd, ".pi", "npm", "package.json")),
+    );
+  }
+  return parts.join("|");
+}
+
 function emptyCounts(): PluginResourceCounts {
   return { extensions: 0, skills: 0, prompts: 0, themes: 0 };
 }
@@ -402,17 +468,63 @@ function readScope(scope: unknown): PluginScope {
   return scope === "project" ? "project" : "global";
 }
 
+async function getCachedPlugins(cwd: string, bypassCache: boolean): Promise<PluginsResponse> {
+  const agentDir = getAgentDir();
+  const projectTrust = getProjectTrustStatus(cwd, agentDir);
+  const sig = computePluginsFingerprint(cwd, agentDir, projectTrust.trusted);
+  const cacheKey = `${cwd}::${projectTrust.trusted ? 1 : 0}`;
+  const state = getPluginsCacheState();
+  const now = Date.now();
+  const cached = !bypassCache ? state.entries.get(cacheKey) : undefined;
+
+  if (cached && cached.sig === sig && now - cached.fetchedAt < PLUGINS_CACHE_FRESH_MS) {
+    return cached.data;
+  }
+
+  const startRefresh = (): Promise<PluginsResponse> => {
+    const existing = state.inFlight.get(cacheKey);
+    if (existing && !bypassCache) return existing;
+    const generation = state.generation;
+    const flight = readPlugins(cwd)
+      .then((data) => {
+        if (state.generation === generation) {
+          state.entries.set(cacheKey, {
+            sig: computePluginsFingerprint(cwd, agentDir, projectTrust.trusted),
+            data,
+            fetchedAt: Date.now(),
+          });
+        }
+        return data;
+      })
+      .finally(() => {
+        if (state.inFlight.get(cacheKey) === flight) {
+          state.inFlight.delete(cacheKey);
+        }
+      });
+    state.inFlight.set(cacheKey, flight);
+    return flight;
+  };
+
+  if (cached && cached.sig === sig && now - cached.fetchedAt < PLUGINS_CACHE_SWR_MS) {
+    void startRefresh().catch(() => {});
+    return cached.data;
+  }
+
+  return await startRefresh();
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const cwd = searchParams.get("cwd");
   if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
+  const bypassCache = searchParams.get("fresh") === "1" || searchParams.get("refresh") === "1";
 
   try {
     const allowedRoots = await getAllowedFileRoots();
     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
-    return NextResponse.json(await readPlugins(cwd));
+    return NextResponse.json(await getCachedPlugins(cwd, bypassCache));
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
@@ -464,6 +576,7 @@ export async function POST(req: Request) {
         body.action === "disable",
         projectTrust.trusted,
       );
+      invalidatePluginsCache();
       return NextResponse.json({ ...(await readPlugins(body.cwd)), results } satisfies PluginsBulkResponse);
     }
 
@@ -508,6 +621,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });
     }
 
+    invalidatePluginsCache();
     return NextResponse.json(await readPlugins(body.cwd));
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });

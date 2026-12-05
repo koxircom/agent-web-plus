@@ -10,7 +10,7 @@ import { userMessageRequestId } from "@/lib/prompt-recovery";
 import { SESSION_LOAD_TIMEOUT_ERROR, SESSION_LOAD_CHANGING_ERROR } from "@/lib/session-load-deadline";
 
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { isHiddenCustomMessage, isMessageGroupAnchor, sumCost } from "@/lib/message-display";
@@ -185,7 +185,9 @@ function phaseLabel(phase: AgentPhase, t: (key: string, params?: Record<string, 
 
 const CHAT_COLUMN_PADDING = 16;
 
-export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, modelsRefreshKey, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar }: Props) {
+const NOOP_PLAY_DONE_SOUND = () => {};
+
+export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, modelsRefreshKey, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = NOOP_PLAY_DONE_SOUND, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar }: Props) {
   const { t } = useI18n();
   const localChatInputRef = useRef<ChatInputHandle | null>(null);
   const imageComposerRef = chatInputRef ?? localChatInputRef;
@@ -309,6 +311,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     session,
     sessionIdRef,
     isCodexSession,
+    canAttachSwarmEvents: Boolean(data?.sessionId === session?.id || agentRunning || sessionRunning),
     newSessionDraftKey,
     handleBuiltinSlashCommand,
     handleSend,
@@ -356,8 +359,14 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     chatInputRef,
   });
 
-  const visibleMessages = messages.filter((m) => isMessageGroupAnchor(m) || m.role === "assistant");
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => isMessageGroupAnchor(m) || m.role === "assistant"),
+    [messages],
+  );
   const messageRefs = useMessageRefs(visibleMessages.length);
+  useEffect(() => {
+    installNativeProcessCollapseFlag();
+  }, []);
   const messageContentRefLocal = useRef<HTMLDivElement | null>(null);
 
   const {
@@ -506,6 +515,196 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     : null;
 
   // A visible interaction and a notice need separate space on short screens.
+  const memoDisplayMessages = useMemo(
+    () => (streamState.isStreaming && hasStreamingContent && streamState.streamingMessage
+      ? [...messages, streamState.streamingMessage]
+      : messages),
+    [messages, streamState.isStreaming, hasStreamingContent, streamState.streamingMessage],
+  );
+  const memoUserTurnMeta = useMemo(() => {
+    let lastUserIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === "user") { lastUserIdx = i; break; }
+    }
+    const visibleRefIndexByMessage = new Map<number, number>();
+    let refIdx = 0;
+    messages.forEach((msg, idx) => {
+      if (isMessageGroupAnchor(msg) || msg.role === "assistant") {
+        visibleRefIndexByMessage.set(idx, refIdx++);
+      }
+    });
+    return { lastUserIdx, visibleRefIndexByMessage };
+  }, [messages]);
+  const memoAttachVisibleRef = useCallback(
+    (idx: number, refIndex: number) => (el: HTMLDivElement | null) => {
+      messageRefs.current[refIndex] = el;
+      if (idx === memoUserTurnMeta.lastUserIdx) {
+        (lastUserMsgRef as { current: HTMLDivElement | null }).current = el;
+      }
+    },
+    [messageRefs, memoUserTurnMeta.lastUserIdx, lastUserMsgRef],
+  );
+  const memoRenderPlanState = useMemo(
+    () => buildChatRenderPlanState({
+      displayMessages: memoDisplayMessages,
+      messagesLength: messages.length,
+      entryIds,
+      toolResultsMap,
+      visibleRefIndexByMessage: memoUserTurnMeta.visibleRefIndexByMessage,
+      lastUserIdx: memoUserTurnMeta.lastUserIdx,
+      sessionActive: Boolean(agentRunning || streamState.isStreaming || sessionRunning),
+      isStreaming: streamState.isStreaming,
+      pendingSearchScroll,
+      searchBlock,
+      pendingScrollRestore,
+      visibleStartKey: visibleStartKeyRef.current,
+      visibleCount,
+      hasEarlierMessages,
+      searchTargetEntryId: searchTarget?.entryId ?? null,
+      quotedSourceEntryId: quotedSelection?.sourceEntryId ?? null,
+      selectionPinnedKeys: selectionPinnedKeysRef.current,
+    }),
+    [
+      memoDisplayMessages, messages.length, entryIds, toolResultsMap, memoUserTurnMeta,
+      agentRunning, streamState.isStreaming, sessionRunning, pendingSearchScroll, searchBlock,
+      pendingScrollRestore, visibleCount, hasEarlierMessages, searchTarget?.entryId,
+      quotedSelection?.sourceEntryId, visibleStartKeyRef, selectionPinnedKeysRef,
+    ],
+  );
+  const {
+    plans: memoPlans,
+    startIndex: memoStartIndex,
+    visiblePlans: memoVisiblePlans,
+    firstVisiblePlan: memoFirstVisiblePlan,
+    hasMore: memoHasMore,
+    virtualItems: memoVirtualItems,
+    basePinnedIndices: memoBasePinnedIndices,
+    messageKeyFor: memoMessageKeyFor,
+  } = memoRenderPlanState;
+  const memoLiveClockTarget: string | null = nativeTaskTiming && agentRunning
+    ? selectLiveClockTarget(memoVisiblePlans, messages.length, memoUserTurnMeta.lastUserIdx)
+    : null;
+  useLayoutEffect(() => {
+    visibleStartKeyRef.current = memoFirstVisiblePlan?.key ?? null;
+    restoredVisibleCountRef.current = memoPlans.length - memoStartIndex;
+    visibleStartIndexRef.current = memoStartIndex;
+  }, [memoFirstVisiblePlan?.key, memoPlans.length, memoStartIndex, restoredVisibleCountRef, visibleStartIndexRef, visibleStartKeyRef]);
+  const memoPinnedVirtualIndices = useMemo(
+    () => (memoLiveClockTarget
+      ? [...memoBasePinnedIndices, ...memoVisiblePlans.flatMap((plan, i) => (plan.key === memoLiveClockTarget ? [i] : []))]
+      : memoBasePinnedIndices),
+    [memoBasePinnedIndices, memoLiveClockTarget, memoVisiblePlans],
+  );
+  const renderMemoMessage = useCallback((plan: MessagePlan, attachRef = true): ReactNode => {
+    const { idx } = plan;
+    const msg = plan.messageOverride ?? memoDisplayMessages[idx];
+    const isStreaming = idx === messages.length && memoDisplayMessages !== messages;
+    const isVisible = isMessageGroupAnchor(msg) || msg.role === "assistant";
+    const currentRefIdx = memoUserTurnMeta.visibleRefIndexByMessage.get(idx);
+    const messageKey = memoMessageKeyFor(idx);
+    let writtenFiles: WrittenFile[] | undefined;
+    if (plan.writtenFilesTarget) {
+      const turnContent: AssistantContentBlock[] = [];
+      let start = idx;
+      while (start > 0 && !isMessageGroupAnchor(memoDisplayMessages[start - 1])) start -= 1;
+      for (let i = start; i <= idx; i += 1) {
+        if (memoDisplayMessages[i].role === "assistant") turnContent.push(...(memoDisplayMessages[i] as AssistantMessage).content);
+      }
+      writtenFiles = extractTurnWrittenFiles(turnContent, toolResultsMap, messageCwd);
+    }
+    const view = (
+      <MessageView
+        key={`${plan.keyPrefix}-view-${messageKey}`}
+        message={msg}
+        liveTaskTiming={plan.key === memoLiveClockTarget ? nativeTaskTiming : null}
+        turnDuration={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnDurations.get(entryIds[idx]) ?? null : null}
+        turnUsage={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnUsages.get(entryIds[idx]) ?? null : null}
+        speedSourceMessage={memoDisplayMessages[idx].role === "assistant" ? memoDisplayMessages[idx] as AssistantMessage : undefined}
+        isStreaming={isStreaming}
+        toolResults={toolResultsMap}
+        modelNames={modelNames}
+        cwd={messageCwd}
+        executionEngine={isCodexSession ? "codex" : "pi"}
+        connectionId={connectionId}
+        composerFilePasteEnabled={composerFilePasteEnabled}
+        onOpenFile={onOpenFile}
+        onOpenSession={onOpenSession}
+        onOpenCheckpoints={!isCodexSession ? onOpenCheckpoints : undefined}
+        onAddHistoryImage={addHistoryImage}
+        entryId={entryIds[idx]}
+        searchBlock={entryIds[idx] === pendingSearchScroll?.entryId ? searchBlock : undefined}
+        onFork={bashRunning || isNew ? undefined : handleFork}
+        forking={forkingEntryId === entryIds[idx]}
+        onNavigate={sessionBusy || isCodexSession ? undefined : handleNavigate}
+        onEditContent={isCodexSession ? undefined : handleEditContent}
+        compactProgress={plan.keyPrefix?.startsWith("public-") === true && plan.showTimestamp === false}
+        showTimestamp={plan.showTimestamp ?? (msg.role === "assistant")}
+        prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
+        sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+        writtenFiles={writtenFiles}
+        turnNumber={showTurnNumber ? turnNumbersMap.get(idx) : undefined}
+        toolCallsSettled={plan.toolCallsSettled}
+      />
+    );
+    const msgNotices = plan.withNotices !== false ? getTranscriptNotices(memoDisplayMessages[idx]) : [];
+    const noticeLines = msgNotices.length > 0 ? <TranscriptNoticeLines key={`${plan.keyPrefix}-notices-${messageKey}`} notices={msgNotices} /> : null;
+    if (!isVisible || currentRefIdx === undefined) {
+      if (!attachRef) return noticeLines ? <Fragment key={plan.key}>{view}{noticeLines}</Fragment> : view;
+      return (
+        <div key={plan.key} data-virtual-key={plan.key} data-entry-id={entryIds[idx]} style={{ display: "flow-root" }}>
+          {view}
+          {noticeLines}
+        </div>
+      );
+    }
+    const rowStyle = attachRef
+      ? (idx >= messages.length ? { display: "flow-root", overflowAnchor: "none" as const } : { display: "flow-root" })
+      : (idx >= messages.length ? { overflowAnchor: "none" as const } : undefined);
+    return (
+      <div key={plan.key} data-virtual-key={attachRef ? plan.key : undefined} data-entry-id={entryIds[idx]} data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`} style={rowStyle} ref={attachRef ? memoAttachVisibleRef(idx, currentRefIdx) : undefined}>
+        {view}
+        {noticeLines}
+      </div>
+    );
+  }, [
+    memoDisplayMessages, messages, memoUserTurnMeta, memoMessageKeyFor, toolResultsMap, messageCwd,
+    memoLiveClockTarget, nativeTaskTiming, entryIds, turnDurations, turnUsages, modelNames,
+    isCodexSession, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession,
+    onOpenCheckpoints, addHistoryImage, pendingSearchScroll?.entryId, searchBlock,
+    bashRunning, isNew, handleFork, forkingEntryId, sessionBusy, handleNavigate, handleEditContent,
+    session?.id, sessionIdRef, showTurnNumber, turnNumbersMap, memoAttachVisibleRef,
+  ]);
+  const memoGroupMetaMap = useMemo(() => {
+    const map = new Map<string, { cost: number | undefined; cacheMisses: ReturnType<typeof summarizeCacheMisses>; renderChildren: () => ReactNode }>();
+    for (const plan of memoVisiblePlans) {
+      if (plan.kind === "message") continue;
+      map.set(plan.key, {
+        cost: sumCost(plan.parts.map((part) => part.messageOverride)),
+        cacheMisses: summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => memoDisplayMessages[i])),
+        renderChildren: () => plan.parts.map((part) => renderMemoMessage({
+          kind: "message",
+          key: `${part.keyPrefix}-${memoMessageKeyFor(part.idx)}`,
+          idx: part.idx,
+          keyPrefix: part.keyPrefix,
+          messageOverride: part.messageOverride,
+          showTimestamp: false,
+          toolCallsSettled: part.toolCallsSettled,
+          withNotices: part.withNotices,
+        }, false)),
+      });
+    }
+    return map;
+  }, [memoVisiblePlans, memoDisplayMessages, renderMemoMessage, memoMessageKeyFor]);
+
+  const deliveredRequestIds = useMemo(
+    () => [
+      ...(isCodexSession
+        ? messages.map(userMessageRequestId).filter((id): id is string => Boolean(id))
+        : observedLivePiPromptRequestIds(unconfirmedSubmissions, messages, currentPromptSessionId, data?.observedPromptEntryIds)),
+      ...observedPromptRequestIds(unconfirmedSubmissions, data, currentPromptSessionId),
+    ],
+    [isCodexSession, messages, unconfirmedSubmissions, currentPromptSessionId, data],
+  );
   const reserveNoticeSpace = notices.length > 0 && Boolean(extensionDialog || extensionCustomUi);
   const chatInputElement = (
     <Fragment key="chat-input-element">
@@ -579,7 +778,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
       currentPromptSessionId={currentPromptSessionId ?? undefined}
       quickReplyEntryId={quickReplyEntryId}
       onConfirmSavedPrompt={confirmSavedPromptSubmission}
-      deliveredRequestIds={[...(isCodexSession ? messages.map(userMessageRequestId).filter((id): id is string => Boolean(id)) : observedLivePiPromptRequestIds(unconfirmedSubmissions, messages, currentPromptSessionId, data?.observedPromptEntryIds)), ...observedPromptRequestIds(unconfirmedSubmissions, data, currentPromptSessionId)]}
+      deliveredRequestIds={deliveredRequestIds}
       onRecallQueue={handleRecallQueue}
       onRestoreRecall={handleRestoreRecall}
       slashCommands={isCodexSession ? [] : slashCommands}
@@ -706,190 +905,56 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
           <div data-chat-navigation-blank="true" style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div ref={(el) => { messageContentRef.current = el; messageContentRefLocal.current = el; }} data-pi-native-message-column="true" style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             {(() => {
-              // Keep the grouping/index pass lightweight; only the selected
-              // render window below is allowed to allocate React message nodes.
-              const displayMessages = streamState.isStreaming && hasStreamingContent && streamState.streamingMessage
-                ? [...messages, streamState.streamingMessage]
-                : messages;
-              let lastUserIdx = -1;
-              for (let i = messages.length - 1; i >= 0; i -= 1) {
-                if (messages[i].role === "user") { lastUserIdx = i; break; }
-              }
-              const visibleRefIndexByMessage = new Map<number, number>();
-              let refIdx = 0;
-              messages.forEach((msg, idx) => {
-                if (isMessageGroupAnchor(msg) || msg.role === "assistant") {
-                  visibleRefIndexByMessage.set(idx, refIdx++);
-                }
-              });
-
-              const attachVisibleRef = (idx: number, refIndex: number) => (el: HTMLDivElement | null) => {
-                messageRefs.current[refIndex] = el;
-                if (idx === lastUserIdx) { (lastUserMsgRef as { current: HTMLDivElement | null }).current = el; }
-              };
-
-              const {
-                plans,
-                startIndex,
-                visiblePlans,
-                firstVisiblePlan,
-                hasMore,
-                virtualItems,
-                basePinnedIndices,
-                messageKeyFor,
-              } = buildChatRenderPlanState({
-                displayMessages,
-                messagesLength: messages.length,
-                entryIds,
-                toolResultsMap,
-                visibleRefIndexByMessage,
-                lastUserIdx,
-                sessionActive: Boolean(agentRunning || streamState.isStreaming || sessionRunning),
-                isStreaming: streamState.isStreaming,
-                pendingSearchScroll,
-                searchBlock,
-                pendingScrollRestore,
-                visibleStartKey: visibleStartKeyRef.current,
-                visibleCount,
-                hasEarlierMessages,
-                searchTargetEntryId: searchTarget?.entryId ?? null,
-                quotedSourceEntryId: quotedSelection?.sourceEntryId ?? null,
-                selectionPinnedKeys: selectionPinnedKeysRef.current,
-              });
-              const liveClockTarget: string | null = nativeTaskTiming && agentRunning
-                ? selectLiveClockTarget(visiblePlans, messages.length, lastUserIdx)
-                : null;
-              visibleStartKeyRef.current = firstVisiblePlan?.key ?? null;
-              restoredVisibleCountRef.current = plans.length - startIndex;
-              visibleStartIndexRef.current = startIndex;
-              const pinnedVirtualIndices = liveClockTarget
-                ? [...basePinnedIndices, ...visiblePlans.flatMap((plan, i) => (plan.key === liveClockTarget ? [i] : []))]
-                : basePinnedIndices;
-
-              const renderMessage = (plan: MessagePlan, attachRef = true): ReactNode => {
-                const { idx } = plan;
-                const msg = plan.messageOverride ?? displayMessages[idx];
-                const isStreaming = idx === messages.length && displayMessages !== messages;
-                const isVisible = isMessageGroupAnchor(msg) || msg.role === "assistant";
-                const currentRefIdx = visibleRefIndexByMessage.get(idx);
-                const messageKey = messageKeyFor(idx);
-                let writtenFiles: WrittenFile[] | undefined;
-                if (plan.writtenFilesTarget) {
-                  const turnContent: AssistantContentBlock[] = [];
-                  let start = idx;
-                  while (start > 0 && !isMessageGroupAnchor(displayMessages[start - 1])) start -= 1;
-                  for (let i = start; i <= idx; i += 1) {
-                    if (displayMessages[i].role === "assistant") turnContent.push(...(displayMessages[i] as AssistantMessage).content);
-                  }
-                  writtenFiles = extractTurnWrittenFiles(turnContent, toolResultsMap, messageCwd);
-                }
-                const view = (
-                  <MessageView
-                    key={`${plan.keyPrefix}-view-${messageKey}`}
-                    message={msg}
-                    liveTaskTiming={plan.key === liveClockTarget ? nativeTaskTiming : null}
-                    turnDuration={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnDurations.get(entryIds[idx]) ?? null : null}
-                    turnUsage={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnUsages.get(entryIds[idx]) ?? null : null}
-                    speedSourceMessage={displayMessages[idx].role === "assistant" ? displayMessages[idx] as AssistantMessage : undefined}
-                    isStreaming={isStreaming}
-                    toolResults={toolResultsMap}
-                    modelNames={modelNames}
-                    cwd={messageCwd}
-                    executionEngine={isCodexSession ? "codex" : "pi"}
-                    connectionId={connectionId}
-                    composerFilePasteEnabled={composerFilePasteEnabled}
-                    onOpenFile={onOpenFile}
-                    onOpenSession={onOpenSession}
-                    onOpenCheckpoints={!isCodexSession ? onOpenCheckpoints : undefined}
-                    onAddHistoryImage={addHistoryImage}
-                    entryId={entryIds[idx]}
-                    searchBlock={entryIds[idx] === pendingSearchScroll?.entryId ? searchBlock : undefined}
-                    onFork={bashRunning || isNew ? undefined : handleFork}
-                    forking={forkingEntryId === entryIds[idx]}
-                    onNavigate={sessionBusy || isCodexSession ? undefined : handleNavigate}
-                    onEditContent={isCodexSession ? undefined : handleEditContent}
-                    compactProgress={plan.keyPrefix?.startsWith("public-") === true && plan.showTimestamp === false}
-                    showTimestamp={plan.showTimestamp ?? (msg.role === "assistant")}
-                    prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
-                    sessionId={session?.id ?? sessionIdRef.current ?? undefined}
-                    writtenFiles={writtenFiles}
-                    turnNumber={showTurnNumber ? turnNumbersMap.get(idx) : undefined}
-                    toolCallsSettled={plan.toolCallsSettled}
-                  />
-                );
-                const msgNotices = plan.withNotices !== false ? getTranscriptNotices(displayMessages[idx]) : [];
-                const noticeLines = msgNotices.length > 0 ? <TranscriptNoticeLines key={`${plan.keyPrefix}-notices-${messageKey}`} notices={msgNotices} /> : null;
-                if (!isVisible || currentRefIdx === undefined) {
-                  if (!attachRef) return noticeLines ? <Fragment key={plan.key}>{view}{noticeLines}</Fragment> : view;
-                  return (
-                    <div key={plan.key} data-virtual-key={plan.key} data-entry-id={entryIds[idx]} style={{ display: "flow-root" }}>
-                      {view}
-                      {noticeLines}
-                    </div>
-                  );
-                }
-                const rowStyle = attachRef
-                  ? (idx >= messages.length ? { display: "flow-root", overflowAnchor: "none" as const } : { display: "flow-root" })
-                  : (idx >= messages.length ? { overflowAnchor: "none" as const } : undefined);
-                return (
-                  <div key={plan.key} data-virtual-key={attachRef ? plan.key : undefined} data-entry-id={entryIds[idx]} data-scroll-anchor={`${plan.keyPrefix}-${messageKey}`} style={rowStyle} ref={attachRef ? attachVisibleRef(idx, currentRefIdx) : undefined}>
-                    {view}
-                    {noticeLines}
-                  </div>
-                );
-              };
+              const renderMessage = renderMemoMessage;
+              const selectionPinned = selectionPinnedKeysRef.current;
+              const pinnedVirtualIndices = selectionPinned.size > 0
+                ? [...new Set([
+                    ...memoPinnedVirtualIndices,
+                    ...memoVisiblePlans.flatMap((plan, i) => (selectionPinned.has(plan.key) ? [i] : [])),
+                  ])]
+                : memoPinnedVirtualIndices;
 
               const virtualWindow = computeVirtualWindow(
-                virtualItems,
+                memoVirtualItems,
                 measuredHeightsRef.current,
                 virtualViewport,
                 {
                   threshold: VIRTUAL_WINDOW_THRESHOLD,
+                  overscanPx: 600,
                   pinnedIndices: pinnedVirtualIndices,
                   alignToTailWhenUninitialized: !pendingScrollRestore && !searchTarget,
                 },
               );
               virtualActiveRef.current = virtualWindow.active;
-              const renderPlan = (plan: RenderPlan): ReactNode => (
-                plan.kind === "message"
-                  ? renderMessage(plan)
-                  : (
-                    <div key={plan.key} data-virtual-key={plan.key} style={{ display: "flow-root" }} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
-                      <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} autoCollapse={chatViewEnhancements.taskToolAutoCollapseEnabled} cost={sumCost(plan.parts.map((part) => part.messageOverride))} cacheMisses={summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => displayMessages[i]))} t={t}>
-                        {plan.parts.map((part) => renderMessage({
-                          kind: "message",
-                          key: `${part.keyPrefix}-${messageKeyFor(part.idx)}`,
-                          idx: part.idx,
-                          keyPrefix: part.keyPrefix,
-                          messageOverride: part.messageOverride,
-                          showTimestamp: false,
-                          toolCallsSettled: part.toolCallsSettled,
-                          withNotices: part.withNotices,
-                        }, false))}
-                      </ProcessDetailsGroup>
-                    </div>
-                  )
-              );
+              const renderPlan = (plan: RenderPlan): ReactNode => {
+                if (plan.kind === "message") return renderMessage(plan);
+                const groupMeta = memoGroupMetaMap.get(plan.key);
+                return (
+                  <div key={plan.key} data-virtual-key={plan.key} style={{ display: "flow-root" }} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
+                    <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} autoCollapse={chatViewEnhancements.taskToolAutoCollapseEnabled} cost={groupMeta?.cost} cacheMisses={groupMeta?.cacheMisses} renderChildren={groupMeta?.renderChildren} t={t} />
+                  </div>
+                );
+              };
               const renderPlaceholder = (index: number, height: number): ReactNode => {
-                const plan = visiblePlans[index];
+                const plan = memoVisiblePlans[index];
                 if (!plan || plan.kind !== "message") {
                   return <ChatVirtualPlaceholder key={`virtual-placeholder-${index}`} height={height} />;
                 }
-                const currentRefIdx = visibleRefIndexByMessage.get(plan.idx);
+                const currentRefIdx = memoUserTurnMeta.visibleRefIndexByMessage.get(plan.idx);
                 return (
                   <ChatVirtualPlaceholder
                     key={plan.key}
                     planKey={plan.key}
                     entryId={entryIds[plan.idx]}
-                    scrollAnchor={`${plan.keyPrefix}-${messageKeyFor(plan.idx)}`}
-                    attachRef={currentRefIdx !== undefined ? attachVisibleRef(plan.idx, currentRefIdx) : undefined}
+                    scrollAnchor={`${plan.keyPrefix}-${memoMessageKeyFor(plan.idx)}`}
+                    attachRef={currentRefIdx !== undefined ? memoAttachVisibleRef(plan.idx, currentRefIdx) : undefined}
                     height={height}
                   />
                 );
               };
               return (
                 <>
-                  {hasMore && (
+                  {memoHasMore && (
                     <button
                       type="button"
                       ref={setSentinelElement}
@@ -911,7 +976,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                   {historyPageNotice && <p role="status" className="px-3 py-2 text-center text-xs text-text-muted">{historyPageNotice}</p>}
                   {virtualWindow.segments.map((segment) => {
                     if (segment.kind === "mounted") {
-                      return visiblePlans.slice(segment.startIndex, segment.endIndex).map(renderPlan);
+                      return memoVisiblePlans.slice(segment.startIndex, segment.endIndex).map(renderPlan);
                     }
                     if (segment.kind === "placeholder") {
                       return renderPlaceholder(segment.index, segment.height);
@@ -926,7 +991,7 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
                       />
                     );
                   })}
-                  {nativeTaskTiming && !liveClockTarget && (
+                  {nativeTaskTiming && !memoLiveClockTarget && (
                     <div data-pi-native-live-timer-fallback="true">
                       <NativeLiveStopwatch key={nativeTaskTiming.taskId} timing={nativeTaskTiming} />
                     </div>
@@ -1074,4 +1139,4 @@ export function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpe
     </div>
     </WebCardContext.Provider>
   );
-}
+});

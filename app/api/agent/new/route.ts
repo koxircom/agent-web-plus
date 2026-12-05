@@ -105,6 +105,7 @@ export async function POST(req: Request) {
       ...(effectiveToolNames ? { toolNames: effectiveToolNames } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
+      ...(webUser ? { webUser } : {}),
     });
     createdSessionId = realSessionId;
     if (webUser) recordSessionOwner(realSessionId, webUser.username);

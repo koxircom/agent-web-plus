@@ -244,7 +244,6 @@ export function useAppShellLayoutAndPanels(params: {
 
   // Single active panel — only one dropdown open at a time
   const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "session" | "codex-subagents" | "debug" | null>(null);
-  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [swarmPanelOpen, setSwarmPanelOpen] = useState(false);
   const [swarmInitialId, setSwarmInitialId] = useState<string | null>(null);
   const [activeSwarmCount, setActiveSwarmCount] = useState(0);
@@ -475,8 +474,6 @@ export function useAppShellLayoutAndPanels(params: {
     handleContextUsageChange,
     activeTopPanel,
     setActiveTopPanel,
-    accountModalOpen,
-    setAccountModalOpen,
     swarmPanelOpen,
     setSwarmPanelOpen,
     swarmInitialId,

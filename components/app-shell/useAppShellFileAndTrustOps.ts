@@ -26,6 +26,7 @@ import { codexSessionConnectionId, TOOL_SAFETY_ORDER, type ToolSafetyMode } from
 export function useAppShellFileAndTrustOps(params: {
   isMobile: boolean;
   piExecutionReady: boolean;
+  initialSafetyPolicyMode?: ToolSafetyMode;
   activeExecutionEngine: "pi" | "codex";
   selectedCodexConnectionId: string | null;
   selectedSession: SessionInfo | null;
@@ -60,6 +61,7 @@ export function useAppShellFileAndTrustOps(params: {
   const {
     isMobile,
     piExecutionReady,
+    initialSafetyPolicyMode,
     activeExecutionEngine,
     selectedCodexConnectionId,
     selectedSession,
@@ -482,12 +484,12 @@ export function useAppShellFileAndTrustOps(params: {
   }, [projectTrustCwd]);
 
   const activeFileTab = fileTabs.find((tab) => tab.id === activeFileTabId) ?? null;
-  const [toolSafetyMode, setToolSafetyMode] = useState<ToolSafetyMode>("auto");
+  const [toolSafetyMode, setToolSafetyMode] = useState<ToolSafetyMode>(initialSafetyPolicyMode ?? "auto");
   const [toolSafetyUpdating, setToolSafetyUpdating] = useState(false);
   const [gitDiffFilesByCwd, setGitDiffFilesByCwd] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
-    if (!piExecutionReady) return;
+    if (!piExecutionReady || initialSafetyPolicyMode !== undefined) return;
     let cancelled = false;
     void resolveWebUserCapabilities().then((caps) => {
       if (cancelled || !caps.canManage) return;
@@ -504,12 +506,10 @@ export function useAppShellFileAndTrustOps(params: {
     return () => { cancelled = true; };
   }, [piExecutionReady]);
 
-  const handleCycleToolSafetyMode = useCallback(async () => {
-    if (toolSafetyUpdating) return;
+  const handleSelectToolSafetyMode = useCallback(async (nextMode: ToolSafetyMode) => {
+    if (toolSafetyUpdating || nextMode === toolSafetyMode) return;
     const caps = getCachedWebUserCapabilities();
     if (caps.loaded && !caps.canManage) return;
-    const currentIndex = TOOL_SAFETY_ORDER.indexOf(toolSafetyMode);
-    const nextMode = TOOL_SAFETY_ORDER[(currentIndex + 1) % TOOL_SAFETY_ORDER.length]!;
     const prevMode = toolSafetyMode;
     setToolSafetyMode(nextMode);
     setToolSafetyUpdating(true);
@@ -533,6 +533,12 @@ export function useAppShellFileAndTrustOps(params: {
       setToolSafetyUpdating(false);
     }
   }, [toolSafetyMode, toolSafetyUpdating]);
+
+  const handleCycleToolSafetyMode = useCallback(async () => {
+    const currentIndex = TOOL_SAFETY_ORDER.indexOf(toolSafetyMode);
+    const nextMode = TOOL_SAFETY_ORDER[(currentIndex + 1) % TOOL_SAFETY_ORDER.length]!;
+    await handleSelectToolSafetyMode(nextMode);
+  }, [handleSelectToolSafetyMode, toolSafetyMode]);
 
   useEffect(() => {
     const onGitStatusFiles = (event: Event) => {
@@ -646,6 +652,7 @@ export function useAppShellFileAndTrustOps(params: {
     handleProjectTrustChanged,
     toolSafetyMode,
     toolSafetyUpdating,
+    handleSelectToolSafetyMode,
     handleCycleToolSafetyMode,
   };
 }

@@ -107,8 +107,8 @@
       color: var(--text) !important;
     }
     html.pi-enh-workspace-picker-hover-active div[style*="position: relative"]:not([data-pi-native-workspace-picker]) > div[style*="position: absolute"][style*="z-index: 100"] button:focus-visible {
-      outline: 2px solid var(--accent) !important;
-      outline-offset: -2px !important;
+      outline: none !important;
+      outline-offset: 0 !important;
     }
 
     /* 选择目录弹窗（DirectoryPicker）悬停与新建文件夹样式 */
@@ -481,9 +481,9 @@
       letter-spacing: 0.08em;
       padding: 2px 7px;
       border-radius: 4px;
-      background: rgba(56, 189, 248, 0.12);
-      color: #38bdf8;
-      border: 1px solid rgba(56, 189, 248, 0.25);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      color: var(--accent);
+      border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
     }
     .pi-enh-usage-sub-row {
       display: flex;
@@ -651,8 +651,8 @@
       color: #ffffff;
     }
     .pi-enh-dropdown-item.active {
-      background: rgba(56, 189, 248, 0.15);
-      color: #38bdf8;
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      color: var(--accent);
       font-weight: 600;
     }
     .pi-enh-dropdown-divider {
@@ -678,8 +678,8 @@
       border-color: rgba(255, 255, 255, 0.25);
     }
     .pi-enh-pro-select:focus {
-      border-color: #38bdf8;
-      box-shadow: 0 0 0 1px #38bdf8;
+      border-color: var(--ow-border-strong, var(--border));
+      box-shadow: none;
     }
     .pi-enh-pro-select option {
       background-color: #18181b;
@@ -688,7 +688,7 @@
     }
     .pi-enh-pro-select option:checked {
       background-color: #27272a;
-      color: #38bdf8;
+      color: var(--accent);
     }
     /* Usage 提示与刷新按钮横条布局 */
     .pi-enh-yesterday-notice,
@@ -724,14 +724,14 @@
       align-items: center;
       gap: 6px;
       padding: 6px 14px;
-      background: #2563eb;
-      color: #ffffff;
-      border: 1px solid #3b82f6;
+      background: var(--ow-cta-bg, var(--accent));
+      color: var(--ow-cta-fg, var(--accent-contrast));
+      border: 1px solid var(--ow-border-strong, var(--border));
       border-radius: 6px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      box-shadow: 0 2px 6px rgba(37,99,235,0.25);
+      box-shadow: none;
       transition: all 0.15s ease;
       box-sizing: border-box;
     }
@@ -881,16 +881,16 @@
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: #38bdf8;
-      box-shadow: 0 0 6px rgba(56, 189, 248, 0.6);
+      background: var(--accent);
+      box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 45%, transparent);
       flex-shrink: 0;
     }
     .pi-enh-model-card-badge {
       font-size: 11px;
       padding: 2px 7px;
       border-radius: 4px;
-      background: rgba(56, 189, 248, 0.12);
-      color: #38bdf8;
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      color: var(--accent);
       font-weight: 600;
     }
     .pi-enh-model-card-kpis {
@@ -924,10 +924,10 @@
       text-overflow: ellipsis;
     }
     .pi-enh-model-card-kpis .val.highlight {
-      color: #38bdf8;
+      color: var(--accent);
     }
     .pi-enh-model-card-kpis .val.cost {
-      color: #7dd3fc;
+      color: var(--text);
     }
 
     /* 容器查询：卡片本身可用宽度不足 370px（如窄屏手机外屏）时，KPI 自动流式单列防截断 */
@@ -1058,7 +1058,7 @@
     }
     .pi-enh-progress-fill {
       height: 100%;
-      background: linear-gradient(90deg, #22d3ee, #3b82f6);
+      background: var(--accent);
       border-radius: 2px;
     }
     /* 高消耗会话排行榜 */
@@ -1081,8 +1081,8 @@
       transition: all 0.15s ease;
     }
     .pi-enh-top-session-row:hover {
-      background: rgba(56, 189, 248, 0.06);
-      border-color: rgba(56, 189, 248, 0.3);
+      background: var(--ow-hover, var(--bg-hover));
+      border-color: var(--ow-border-strong, var(--border));
       transform: translateX(2px);
     }
     .pi-enh-session-rank-badge {
@@ -1100,8 +1100,8 @@
       flex-shrink: 0;
     }
     .pi-enh-top-session-row:hover .pi-enh-session-rank-badge {
-      background: rgba(56, 189, 248, 0.2);
-      color: #38bdf8;
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+      color: var(--accent);
     }
     .pi-enh-top-session-row .session-title {
       min-width: 0;
@@ -1124,7 +1124,7 @@
     .pi-enh-top-session-row .session-tokens {
       font-size: 12px;
       font-weight: 600;
-      color: #38bdf8;
+      color: var(--accent);
       font-variant-numeric: tabular-nums;
       display: flex;
       align-items: center;
@@ -1145,9 +1145,31 @@
       font-size: 11px;
       padding: 2px 6px;
       border-radius: 4px;
-      background: rgba(56, 189, 248, 0.12);
-      color: #7dd3fc;
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      color: var(--accent);
       font-weight: 600;
+    }
+
+    /* v1.30.9: Monochrome white overrides for inline usage-panel accents (preserves SRI JS) */
+    .pi-enh-usage-panel [style*="color:#38bdf8"],
+    .pi-enh-usage-panel [style*="color: #38bdf8"],
+    .pi-enh-usage-panel [style*="color:#7dd3fc"],
+    .pi-enh-usage-panel [style*="color: #7dd3fc"] {
+      color: var(--accent) !important;
+    }
+    .pi-enh-usage-panel [style*="background:#38bdf8"],
+    .pi-enh-usage-panel [style*="background: #38bdf8"] {
+      background: var(--ow-cta-bg, var(--accent)) !important;
+      color: var(--ow-cta-fg, var(--accent-contrast)) !important;
+    }
+    .pi-enh-usage-panel [style*="rgba(56,189,248"],
+    .pi-enh-usage-panel [style*="rgba(56, 189, 248"] {
+      background-color: color-mix(in srgb, var(--accent) 12%, transparent) !important;
+      border-color: color-mix(in srgb, var(--accent) 26%, transparent) !important;
+    }
+    .pi-enh-usage-panel .pi-enh-history-spinner[style] {
+      border-color: color-mix(in srgb, var(--accent) 22%, transparent) !important;
+      border-top-color: var(--accent) !important;
     }
 
     /* Usage & Cost Dashboard Light Mode (html:not(.dark)) */
@@ -1164,13 +1186,13 @@
       border-bottom-color: #e2e8f0 !important;
     }
     html:not(.dark) .pi-enh-usage-panel [data-pi-usage-top-sync-btn] {
-      background: rgba(37, 99, 235, 0.08) !important;
-      color: #1d4ed8 !important;
-      border-color: rgba(37, 99, 235, 0.3) !important;
+      background: var(--ow-hover, rgba(0, 0, 0, 0.05)) !important;
+      color: var(--accent) !important;
+      border-color: var(--ow-border-strong, var(--border)) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-usage-title-row div[style*="color:#38bdf8"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-usage-title-row div[style*="color: #38bdf8"] {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-segmented-control {
       background: #f1f5f9 !important;
@@ -1203,7 +1225,7 @@
     }
     html:not(.dark) .pi-enh-dropdown-item.active {
       background: rgba(3, 105, 161, 0.1) !important;
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-dropdown-divider {
       background: #e2e8f0 !important;
@@ -1227,8 +1249,8 @@
       color-scheme: light !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-pro-select:focus {
-      border-color: #0284c7 !important;
-      box-shadow: 0 0 0 1px #0284c7 !important;
+      border-color: var(--ow-border-strong, var(--border)) !important;
+      box-shadow: none !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-pro-select option {
       background-color: #ffffff !important;
@@ -1236,7 +1258,7 @@
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-pro-select option:checked {
       background-color: #f1f5f9 !important;
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel [data-usage-provenance],
     html:not(.dark) .pi-enh-usage-panel p {
@@ -1246,7 +1268,7 @@
       color: #0f172a !important;
     }
     html:not(.dark) .pi-enh-usage-panel [data-usage-refresh-status] {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-yesterday-notice,
     html:not(.dark) .pi-enh-usage-panel .pi-enh-incomplete-audit-notice {
@@ -1270,13 +1292,13 @@
     }
     html:not(.dark) .pi-enh-usage-panel div[style*="rgba(56,189,248,0.08)"],
     html:not(.dark) .pi-enh-usage-panel div[style*="rgba(56, 189, 248, 0.08)"] {
-      background: #f0f9ff !important;
-      border-color: #bae6fd !important;
-      color: #0369a1 !important;
+      background: var(--ow-card-subtle, #f7f7f8) !important;
+      border-color: var(--ow-border, var(--border)) !important;
+      color: var(--text) !important;
     }
     html:not(.dark) .pi-enh-usage-panel div[style*="rgba(56,189,248,0.08)"] strong,
     html:not(.dark) .pi-enh-usage-panel div[style*="rgba(56, 189, 248, 0.08)"] strong {
-      color: #0c4a6e !important;
+      color: var(--text) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-kpi-pro-card {
       background: #ffffff !important;
@@ -1293,7 +1315,7 @@
       color: #0f172a !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-kpi-pro-card .kpi-pro-value.highlight-cyan {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-kpi-pro-card .kpi-pro-value.highlight-green {
       color: #047857 !important;
@@ -1317,12 +1339,12 @@
       color: #0f172a !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-dot {
-      background: #0284c7 !important;
-      box-shadow: 0 0 4px rgba(2, 132, 199, 0.4) !important;
+      background: var(--accent) !important;
+      box-shadow: 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card-badge {
-      background: rgba(3, 105, 161, 0.1) !important;
-      color: #0369a1 !important;
+      background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card-kpis .lbl {
       color: #64748b !important;
@@ -1331,10 +1353,10 @@
       color: #0f172a !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card-kpis .val.highlight {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card-kpis .val.cost {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel [data-usage-roles] .pi-enh-model-card > div[style*="font-size:22px"],
     html:not(.dark) .pi-enh-usage-panel [data-usage-roles] .pi-enh-model-card > div[style*="font-size: 22px"],
@@ -1368,14 +1390,14 @@
     html:not(.dark) .pi-enh-usage-panel [data-usage-roles] .pi-enh-model-card > div[style*="color:#38bdf8"],
     html:not(.dark) .pi-enh-usage-panel [data-usage-roles] .pi-enh-model-card > div[style*="color: #38bdf8"],
     html:not(.dark) .pi-enh-role-card .role-cost-value {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-role-card .role-meta-text {
       color: #64748b !important;
     }
     html:not(.dark) .pi-enh-usage-panel [data-usage-models] .pi-enh-model-card > div[style*="color:#38bdf8"],
     html:not(.dark) .pi-enh-usage-panel [data-usage-models] .pi-enh-model-card > div[style*="color: #38bdf8"] {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card div[style*="rgba(255,255,255,0.025)"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card div[style*="rgba(255, 255, 255, 0.025)"] {
@@ -1392,12 +1414,12 @@
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color:#38bdf8"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color: #38bdf8"] {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="rgba(56,189,248,0.14)"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="rgba(56, 189, 248, 0.14)"] {
-      background: rgba(3, 105, 161, 0.1) !important;
-      color: #0369a1 !important;
+      background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color:#a78bfa"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color: #a78bfa"] {
@@ -1443,21 +1465,21 @@
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card div[style*="rgba(56,189,248,0.05)"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card div[style*="rgba(56, 189, 248, 0.05)"] {
-      background: #f0f9ff !important;
-      border-color: #bae6fd !important;
+      background: var(--ow-card-subtle, #f7f7f8) !important;
+      border-color: var(--ow-border, var(--border)) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color:#38bdf8"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color: #38bdf8"] {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color:#7dd3fc"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color: #7dd3fc"] {
-      color: #0369a1 !important;
-      border-color: #bae6fd !important;
+      color: var(--accent) !important;
+      border-color: var(--ow-border, var(--border)) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card div[style*="color:#7dd3fc"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card div[style*="color: #7dd3fc"] {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color:#71717a"],
     html:not(.dark) .pi-enh-usage-panel .pi-enh-model-card span[style*="color: #71717a"] {
@@ -1470,16 +1492,16 @@
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-top-session-row:hover {
-      background: #f0f9ff !important;
-      border-color: #7dd3fc !important;
+      background: var(--ow-hover, rgba(0, 0, 0, 0.04)) !important;
+      border-color: var(--ow-border-strong, var(--border)) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-session-rank-badge {
       background: #f1f5f9 !important;
       color: #475569 !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-top-session-row:hover .pi-enh-session-rank-badge {
-      background: rgba(3, 105, 161, 0.15) !important;
-      color: #0369a1 !important;
+      background: color-mix(in srgb, var(--accent) 12%, transparent) !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-top-session-row .session-title {
       color: #0f172a !important;
@@ -1488,11 +1510,11 @@
       color: #64748b !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-top-session-row .session-tokens {
-      color: #0369a1 !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel .pi-enh-cost-pill {
-      background: rgba(3, 105, 161, 0.1) !important;
-      color: #0369a1 !important;
+      background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
+      color: var(--accent) !important;
     }
     html:not(.dark) .pi-enh-usage-panel p[style*="color:#fbbf24"],
     html:not(.dark) .pi-enh-usage-panel p[style*="color: #fbbf24"] {
@@ -1500,27 +1522,27 @@
     }
 
     /* 会话压缩卡片默认折叠与交互样式（含首帧 0ms 原生结构直折，杜绝先展开再折叠造成的高度跳变） */
-    html.pi-enh-compaction-collapse-active .chat-content div[style*="border-radius: 8px"]:not([data-pi-native-compaction]):has(.markdown-compaction-message) > div:nth-child(2):not([data-user-expanded="true"]),
-    html.pi-enh-compaction-collapse-active .pi-enh-compaction-body:not([data-user-expanded="true"]) {
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-compaction-collapse-active .chat-content div[style*="border-radius: 8px"]:not([data-pi-native-compaction]):has(.markdown-compaction-message) > div:nth-child(2):not([data-user-expanded="true"]),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-compaction-collapse-active .pi-enh-compaction-body:not([data-user-expanded="true"]) {
       display: none !important;
     }
-    html.pi-enh-compaction-collapse-active .chat-content div[style*="border-radius: 8px"]:not([data-pi-native-compaction]):has(.markdown-compaction-message) > div:first-child:not([data-user-expanded="true"]),
-    html.pi-enh-compaction-collapse-active .pi-enh-compaction-header:not([data-user-expanded="true"]) {
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-compaction-collapse-active .chat-content div[style*="border-radius: 8px"]:not([data-pi-native-compaction]):has(.markdown-compaction-message) > div:first-child:not([data-user-expanded="true"]),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-compaction-collapse-active .pi-enh-compaction-header:not([data-user-expanded="true"]) {
       border-bottom: none !important;
     }
 
-    /* 孤立纯过程消息与前置过程块首帧 0ms 原生直折（加载即以折叠态出现，对齐原生 React eI() 过程块判定，杜绝先加载展开再异步折叠引发的往返跳动） */
-    html.pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] button):not(:has([data-message-text="true"])):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]),
-    html.pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:last-child:not([data-message-text="true"]):has(button)):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]),
-    html.pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] button):not(:has([data-message-text="true"])):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]):has(~ [data-entry-id] [data-message-text="true"], ~ [data-entry-id] .markdown-compaction-message, ~ [data-entry-id] [data-message-role="user"], ~ [data-entry-id] .markdown-user-message),
-    html.pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:last-child:not([data-message-text="true"]):has(button)):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]):has(~ [data-entry-id] [data-message-text="true"], ~ [data-entry-id] .markdown-compaction-message, ~ [data-entry-id] [data-message-role="user"], ~ [data-entry-id] .markdown-user-message),
-    html.pi-enh-tool-collapse-active .chat-content [data-pi-enh-orphan-grouped="true"]:not([data-pi-enh-orphan-expanded="true"]) {
+    /* 孤立纯过程消息与前置过程块首帧 0ms 原生直折（原生 ProcessDetailsGroup 启用时由 html[data-pi-native-process-collapse="true"] 跳过 :has() 遍历） */
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] button):not(:has([data-message-text="true"])):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:last-child:not([data-message-text="true"]):has(button)):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] button):not(:has([data-message-text="true"])):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]):has(~ [data-entry-id] [data-message-text="true"], ~ [data-entry-id] .markdown-compaction-message, ~ [data-entry-id] [data-message-role="user"], ~ [data-entry-id] .markdown-user-message),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(> div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:last-child:not([data-message-text="true"]):has(button)):not(:has([role="alert"])):not([data-pi-enh-orphan-expanded="true"]):has(~ [data-entry-id] [data-message-text="true"], ~ [data-entry-id] .markdown-compaction-message, ~ [data-entry-id] [data-message-role="user"], ~ [data-entry-id] .markdown-user-message),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active .chat-content [data-pi-enh-orphan-grouped="true"]:not([data-pi-enh-orphan-expanded="true"]) {
       display: none !important;
     }
-    html.pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:has(~ div:not([data-message-text="true"]) button):not([data-pi-enh-orphan-expanded="true"]),
-    html.pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:not([data-message-text="true"]):has(button):has(~ [data-message-text="true"]):not([data-pi-enh-orphan-expanded="true"]),
-    html.pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(~ [data-entry-id]) div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:has(~ div:not([data-message-text="true"]) button):not([data-pi-enh-orphan-expanded="true"]),
-    html.pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(~ [data-entry-id]) div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:not([data-message-text="true"]):has(button):has(~ [data-message-text="true"]):not([data-pi-enh-orphan-expanded="true"]) {
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:has(~ div:not([data-message-text="true"]) button):not([data-pi-enh-orphan-expanded="true"]),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active:not(.pi-enh-chat-running) .chat-content div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:not([data-message-text="true"]):has(button):has(~ [data-message-text="true"]):not([data-pi-enh-orphan-expanded="true"]),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(~ [data-entry-id]) div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:has(~ div:not([data-message-text="true"]) button):not([data-pi-enh-orphan-expanded="true"]),
+    html:not([data-pi-native-process-collapse="true"]).pi-enh-tool-collapse-active .chat-content [data-entry-id]:has(~ [data-entry-id]) div[data-message-role="assistant"] > div[style*="flex-direction: column"] > div:not([data-message-text="true"]):has(button):has(~ [data-message-text="true"]):not([data-pi-enh-orphan-expanded="true"]) {
       display: none !important;
     }
 
@@ -1869,7 +1891,7 @@
       font-variant-numeric: tabular-nums !important;
       line-height: 1.2 !important;
       padding: 2px 4px !important;
-      color: #38bdf8 !important;
+      color: var(--accent) !important;
       background: transparent !important;
       border: none !important;
       cursor: pointer !important;
@@ -1881,7 +1903,7 @@
     }
     .pi-enh-duration-badge:hover,
     .pi-enh-duration-badge:active {
-      color: #7dd3fc !important;
+      color: var(--accent-hover, var(--accent)) !important;
     }
     .pi-enh-duration-badge::after {
       content: "";
@@ -1904,7 +1926,7 @@
       font-variant-numeric: tabular-nums !important;
       line-height: 1.2 !important;
       padding: 2px 4px !important;
-      color: #38bdf8 !important;
+      color: var(--accent) !important;
       background: transparent !important;
       border: none !important;
       cursor: default !important;
@@ -2307,7 +2329,7 @@
        会话彩色标签 (Session Tags)
        ========================================== */
     /* 立即同步提升包含有标签行的外层绝对定位容器高度，绝不延迟溢出 */
-    div:has(> .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"])) {
+    [data-pi-native-session-scroll="true"] div:has(> .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"])) {
       height: 72px !important;
     }
     .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"]) {
@@ -2531,8 +2553,7 @@
       color: #ffffff;
     }
     .pi-enh-tag-filter-pill:focus-visible {
-      outline: 2px solid var(--accent, #60a5fa);
-      outline-offset: 2px;
+      outline: none;
     }
     /* 2. 「全部」标签选中状态：纯白细边、纯白字、微透提亮白底 */
     .pi-enh-tag-filter-pill[data-tag-filter-id="all"].is-active {
@@ -3681,13 +3702,13 @@
       content: ""; width: 8px; height: 4px; border-left: 1.8px solid #ffffff; border-bottom: 1.8px solid #ffffff;
       transform: rotate(-45deg) translate(0.5px, -0.5px); display: block;
     }
-    .pi-enh-annotation-checkbox:focus-visible { outline: 2px solid #d4d4d8; outline-offset: 2px; }
-    .pi-enh-annotation-badge-summary:focus-visible { outline: 2px solid #a1a1aa; outline-offset: 1px; }
+    .pi-enh-annotation-checkbox:focus-visible { outline: none; }
+    .pi-enh-annotation-badge-summary:focus-visible { outline: none; }
     .pi-enh-annotation-badge-remove { display: grid; flex: 0 0 0; place-items: center; box-sizing: border-box; width: 0; height: 20px; min-width: 0; margin: 0; padding: 0; border: 0 solid currentColor; border-radius: 50%; opacity: 0; overflow: hidden; transition: width 0.14s ease, flex-basis 0.14s ease, margin 0.14s ease, opacity 0.14s ease, background 0.14s ease; }
     .pi-enh-annotation-badge:hover .pi-enh-annotation-badge-remove,
     .pi-enh-annotation-badge:focus-within .pi-enh-annotation-badge-remove { flex-basis: 20px; width: 20px; margin: 0 2px 0 3px; border-width: 1px; opacity: 1; }
     .pi-enh-annotation-badge-remove:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-    .pi-enh-annotation-badge-remove:focus-visible { outline: 2px solid #a1a1aa; outline-offset: 2px; }
+    .pi-enh-annotation-badge-remove:focus-visible { outline: none; }
     .pi-enh-annotation-badge-remove svg { display: block; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linecap: round; }
     @media (hover: none), (pointer: coarse) {
       .pi-enh-annotation-badge[data-annotation-count]:not([data-annotation-count="1"]) .pi-enh-annotation-checkbox { margin-left: 0; opacity: 1; pointer-events: auto; transform: none; }
@@ -3744,7 +3765,7 @@
       box-shadow: none !important; cursor: pointer; transition: background 0.14s ease;
     }
     .pi-enh-annotation-save:hover { background: #f4f4f5 !important; }
-    .pi-enh-annotation-save:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.55); outline-offset: -4px; }
+    .pi-enh-annotation-save:focus-visible { outline: none; }
     .pi-enh-annotation-save svg { display: block; width: 15px; height: 15px; fill: none !important; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .pi-enh-annotation-list-delete:hover { color: #fca5a5 !important; }
     .pi-enh-annotation-list { width: min(390px, calc(100vw - 24px)); padding: 12px; border-radius: 14px; }
@@ -3789,7 +3810,7 @@
       transition: background 0.12s ease; touch-action: manipulation;
     }
     .pi-enh-quote-copy-btn:hover, .pi-enh-quote-btn:hover { background: rgba(255, 255, 255, 0.15); }
-    .pi-enh-quote-copy-btn:focus-visible, .pi-enh-quote-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.45); outline-offset: -3px; }
+    .pi-enh-quote-copy-btn:focus-visible, .pi-enh-quote-btn:focus-visible { outline: none; }
     .pi-enh-quote-divider { width: 1px; align-self: stretch; flex: 0 0 1px; background: rgba(255, 255, 255, 0.18); }
 
     /* Suppress Native Mobile Context Menu Callout in Chat Area */
@@ -3889,8 +3910,8 @@
       border-radius: 4px;
       font-family: var(--font-mono, monospace);
       font-size: 10.5px;
-      color: #93c5fd;
-      border: 1px solid rgba(147, 197, 253, 0.15);
+      color: var(--text);
+      border: 1px solid var(--ow-border, var(--border));
       white-space: nowrap;
       line-height: 1.5;
     }
@@ -4140,8 +4161,7 @@
     .pi-enh-plugin-search:focus-visible,
     .pi-enh-category-btn:focus-visible,
     .pi-enh-plugin-item .config-switch:focus-visible {
-      outline: 2px solid color-mix(in srgb, var(--accent) 72%, white);
-      outline-offset: 2px;
+      outline: none;
     }
     .pi-enh-btn-primary {
       border-color: color-mix(in srgb, var(--accent) 72%, var(--border));
@@ -4266,7 +4286,7 @@
     .pi-enh-module-toggle.config-switch[data-state="partial"] { background: #d9a441; border-color: #d9a441; }
     .pi-enh-module-toggle.config-switch[data-state="partial"] .config-switch-knob { transform: translateX(8px); background: #29200e; }
     .pi-enh-module-toggle.config-switch[data-state="partial"] .config-switch-knob::after { content: ""; position: absolute; width: 8px; height: 2px; left: 3px; top: 6px; background: #ffe4a3; border-radius: 1px; }
-    .pi-enh-module-toggle:focus-visible, .pi-enh-module-settings > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .pi-enh-module-toggle:focus-visible, .pi-enh-module-settings > summary:focus-visible { outline: none; }
     .pi-enh-module-settings {
       margin-top: 9px;
       border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
@@ -4517,9 +4537,9 @@
     }
     .pi-enh-sync-status-badge[data-state="LOCAL_NEWER"],
     .pi-enh-sync-status-badge[data-state="REMOTE_NEWER"] {
-      background: rgba(59, 130, 246, 0.15);
-      color: #60a5fa;
-      border: 1px solid rgba(59, 130, 246, 0.3);
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      color: var(--accent);
+      border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
     }
     .pi-enh-sync-status-badge[data-state="CONFLICT"] {
       background: rgba(239, 68, 68, 0.15);
@@ -5083,7 +5103,7 @@
     .pi-enh-ask-batch-dismiss:hover,
     .pi-enh-ask-batch-button:hover:not(:disabled) { border-color: var(--accent, #38bdf8); color: var(--accent, #7dd3fc); }
     .pi-enh-ask-batch-button:disabled { opacity: 0.45; cursor: default; }
-    .pi-enh-ask-batch-button-primary { margin-left: auto; border-color: var(--accent, #38bdf8); background: var(--accent, #38bdf8); color: #07131a; }
+    .pi-enh-ask-batch-button-primary { margin-left: auto; border-color: var(--accent); background: var(--accent); color: var(--accent-contrast, #111111); }
     .pi-enh-ask-batch-button-primary:hover:not(:disabled) { color: #07131a; filter: brightness(1.08); }
     .pi-enh-ask-batch-progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 16px; }
     .pi-enh-ask-batch-progress-step { height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--border, #3f3f46) 80%, transparent); }
@@ -5951,9 +5971,9 @@
       background: color-mix(in srgb, var(--accent, #3b82f6) 14%, var(--bg-panel, #27272a));
     }
     .pi-enh-image-editor-btn.is-primary {
-      border-color: var(--accent, #3b82f6);
-      background: var(--accent, #2563eb);
-      color: #ffffff;
+      border-color: var(--accent);
+      background: var(--accent);
+      color: var(--accent-contrast, #111111);
     }
     .pi-enh-image-editor-btn.is-crop-confirm {
       border-color: #10b981 !important;
@@ -6119,9 +6139,9 @@
       align-items: center;
       padding: 1px 5px;
       border-radius: 4px;
-      background: rgba(56, 189, 248, 0.16);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      color: #38bdf8;
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+      color: var(--accent);
       font-size: 10px;
       font-weight: 600;
       letter-spacing: -0.01em;
@@ -6142,7 +6162,7 @@
       gap: 4px;
     }
     .pi-enh-tips-highlight {
-      color: #38bdf8;
+      color: var(--accent);
       font-weight: 600;
     }
     .pi-enh-tips-close {
@@ -6272,12 +6292,12 @@
       touch-action: manipulation;
     }
     .pi-enh-image-confirm-btn.is-save {
-      background: var(--accent, #2563eb) !important;
-      color: #ffffff !important;
-      border: 1px solid var(--accent, #3b82f6) !important;
+      background: var(--accent) !important;
+      color: var(--accent-contrast, #111111) !important;
+      border: 1px solid var(--accent) !important;
     }
     .pi-enh-image-confirm-btn.is-save:hover {
-      background: #1d4ed8 !important;
+      background: var(--accent-hover) !important;
     }
     .pi-enh-image-confirm-btn.is-discard {
       background: rgba(239, 68, 68, 0.16) !important;
@@ -6490,13 +6510,13 @@
     .pi-enh-excel-td.num {
       text-align: right;
       font-family: var(--font-mono, monospace);
-      color: #1d4ed8;
+      color: var(--accent);
     }
     .pi-enh-excel-td.date {
       text-align: center;
       color: #be185d;
     }
-    html.dark .pi-enh-excel-td.num { color: #93c5fd; }
+    html.dark .pi-enh-excel-td.num { color: var(--accent); }
     html.dark .pi-enh-excel-td.date { color: #fbcfe8; }
     .pi-enh-excel-tr:hover .pi-enh-excel-td {
       background: rgba(255, 255, 255, 0.035);
@@ -6913,8 +6933,7 @@
     }
 
     /* 当队列面板可见展开时，动态提高 bottom 偏移，精确居于队列栏左上方 */
-    body:has(.pi-enh-queue-panel:not([hidden])) [data-session-sync-status="syncing"],
-    html:has(.pi-enh-queue-panel:not([hidden])) [data-session-sync-status="syncing"] {
+    .chat-content:has(.pi-enh-queue-panel:not([hidden])) [data-session-sync-status="syncing"] {
       bottom: calc(var(--pi-enh-composer-height, 120px) + 68px) !important;
     }
 
@@ -7022,9 +7041,9 @@ html:not(.dark) .pi-enh-usage-header-pro {
 }
 html:not(.dark) .pi-enh-cost-badge,
 html:not(.dark) .pi-enh-kpi-badge {
-  color: #0369a1 !important;
-  background: rgba(3, 105, 161, 0.1) !important;
-  border-color: rgba(3, 105, 161, 0.28) !important;
+  color: var(--accent) !important;
+  background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent) !important;
 }
 html:not(.dark) .pi-enh-usage-panel [data-usage-pricing-refresh-warning],
 html:not(.dark) .pi-enh-usage-panel .pi-enh-incomplete-audit-notice {

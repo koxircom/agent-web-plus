@@ -38,7 +38,7 @@ export async function bootNativeEnhancementsRuntime(
     options.standaloneVersion
     || win.__PI_WEB_STANDALONE_VERSION__
     || process.env.NEXT_PUBLIC_APP_VERSION
-    || "1.29.0";
+    || "1.30.9";
   const officialPiVersion =
     options.officialPiVersion
     || win.__PI_OFFICIAL_AGENT_VERSION__
@@ -90,7 +90,6 @@ export async function bootNativeEnhancementsRuntime(
   ctx.addManagedTimeout(() => {
     if (!ctx.isDisposed && !ctx.fn.isLoginPage()) {
       void ensureUsageLedgerCore(win).catch(() => {});
-      try { win.__PI_ENH_PRELOAD_MODELS_CACHE__?.(); } catch {}
     }
   }, 1200);
 

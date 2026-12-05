@@ -1,21 +1,134 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  getAccountModalOpen,
+  getSettingsSection,
+  setAccountModalOpen,
+  setSettingsSection,
+  subscribeAccountModalOpen,
+  subscribeSettingsSection,
+} from "@/lib/modal-open-controllers";
 import { GitMultiDiffModal } from "../GitMultiDiffModal";
 import {
-  AccountPermissionsModal,
   ArtifactCanvasDrawer,
   CheckpointRollbackModal,
+  getResolvedAccountPermissionsModal,
+  getResolvedSettingsPanel,
+  preloadAccountPermissionsModal,
+  preloadSettingsPanel,
   ProjectTrustDialog,
-  SettingsPanel,
   SwarmPanel,
 } from "./AppShellDynamicPanels";
+
+const serverFalse = () => false;
+const serverNull = () => null;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function SettingsPanelHost({ ctx }: { ctx: any }) {
+  const settingsSection = useSyncExternalStore(
+    subscribeSettingsSection,
+    getSettingsSection,
+    serverNull,
+  );
+  const [loadedPanel, setLoadedPanel] = useState(() => getResolvedSettingsPanel());
+  useEffect(() => {
+    if (!settingsSection || loadedPanel) return;
+    const cached = getResolvedSettingsPanel();
+    if (cached) {
+      setLoadedPanel(() => cached);
+      return;
+    }
+    let active = true;
+    void preloadSettingsPanel()
+      .then((mod) => {
+        if (active) setLoadedPanel(() => mod);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [settingsSection, loadedPanel]);
+
+  if (!settingsSection) return null;
+  const SettingsPanel = loadedPanel ?? getResolvedSettingsPanel();
+  if (!SettingsPanel) return null;
+
+  const {
+    activeCwd,
+    activeExecutionEngine,
+    explorerVisible,
+    handleExplorerVisibilityChange,
+    handleProjectTrustChanged,
+    handleQuoteSelectionChange,
+    openProjectTrustDialog,
+    piExecutionReady,
+    projectTrust,
+    projectTrustCwd,
+    quoteSelectionEnabled,
+    resolveSettingsReturnFocus,
+    selectedSession,
+    setModelsRefreshKey,
+    setSessionKey,
+  } = ctx;
+
+  return (
+    <SettingsPanel
+      resolveReturnFocus={resolveSettingsReturnFocus}
+      cwd={piExecutionReady ? projectTrustCwd : null}
+      sessionId={piExecutionReady ? selectedSession?.id ?? null : null}
+      browserTabContext={{ cwd: activeCwd, engine: activeExecutionEngine }}
+      initialSection={settingsSection}
+      explorerVisible={explorerVisible}
+      onExplorerVisibilityChange={handleExplorerVisibilityChange}
+      quoteSelectionEnabled={quoteSelectionEnabled}
+      onQuoteSelectionChange={handleQuoteSelectionChange}
+      onClose={() => {
+        setSettingsSection(null);
+        setModelsRefreshKey((key: number) => key + 1);
+      }}
+      onSessionReloaded={() => setSessionKey((key: number) => key + 1)}
+      projectTrust={piExecutionReady ? projectTrust : null}
+      onOpenTrustDialog={piExecutionReady ? openProjectTrustDialog : undefined}
+      onProjectTrustChanged={piExecutionReady ? handleProjectTrustChanged : undefined}
+    />
+  );
+}
+
+function AccountPermissionsModalHost({ activeCwd }: { activeCwd: string | null }) {
+  const accountModalOpen = useSyncExternalStore(
+    subscribeAccountModalOpen,
+    getAccountModalOpen,
+    serverFalse,
+  );
+  const [loadedModal, setLoadedModal] = useState(() => getResolvedAccountPermissionsModal());
+  useEffect(() => {
+    if (!accountModalOpen || loadedModal) return;
+    const cached = getResolvedAccountPermissionsModal();
+    if (cached) {
+      setLoadedModal(() => cached);
+      return;
+    }
+    let active = true;
+    void preloadAccountPermissionsModal()
+      .then((mod) => {
+        if (active) setLoadedModal(() => mod);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [accountModalOpen, loadedModal]);
+
+  if (!accountModalOpen) return null;
+  const AccountPermissionsModal = loadedModal ?? getResolvedAccountPermissionsModal();
+  if (!AccountPermissionsModal) return null;
+  return <AccountPermissionsModal cwd={activeCwd} onClose={() => setAccountModalOpen(false)} />;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function AppShellModals({ ctx }: { ctx: any }) {
   const {
-    accountModalOpen,
-    setAccountModalOpen,
     activeCwd,
     artifactCanvas,
     setArtifactCanvas,
@@ -24,66 +137,33 @@ export function AppShellModals({ ctx }: { ctx: any }) {
     handleExplorerRefresh,
     handleReviewDiffWithAi,
     setGitDiffModalOpen,
-    activeExecutionEngine,
     checkpointModal,
     ensureActiveSessionForSwarm,
-    explorerVisible,
-    handleExplorerVisibilityChange,
     handleOpenSession,
-    handleProjectTrustChanged,
-    handleQuoteSelectionChange,
     handleTrustProject,
     hydrateSelectedSession,
-    openProjectTrustDialog,
     piExecutionReady,
-    projectTrust,
     projectTrustBusy,
     projectTrustCwd,
     projectTrustDialogOpen,
     projectTrustError,
-    quoteSelectionEnabled,
-    resolveSettingsReturnFocus,
     runningSessionIds,
     selectedSession,
     setActiveSwarmCount,
     setCheckpointModal,
     setExplorerRefreshKey,
-    setModelsRefreshKey,
     setProjectTrust,
     setProjectTrustDialogOpen,
     setRefreshKey,
-    setSessionKey,
     setSessionRefreshKey,
-    setSettingsSection,
     setSwarmInitialId,
     setSwarmPanelOpen,
-    settingsSection,
     swarmInitialId,
-    swarmPanelOpen
+    swarmPanelOpen,
   } = ctx;
   return (
     <>
-    {settingsSection && (
-      <SettingsPanel
-        resolveReturnFocus={resolveSettingsReturnFocus}
-        cwd={piExecutionReady ? projectTrustCwd : null}
-        sessionId={piExecutionReady ? selectedSession?.id ?? null : null}
-        browserTabContext={{ cwd: activeCwd, engine: activeExecutionEngine }}
-        initialSection={settingsSection}
-        explorerVisible={explorerVisible}
-        onExplorerVisibilityChange={handleExplorerVisibilityChange}
-        quoteSelectionEnabled={quoteSelectionEnabled}
-        onQuoteSelectionChange={handleQuoteSelectionChange}
-        onClose={() => {
-          setSettingsSection(null);
-          setModelsRefreshKey((key: number) => key + 1);
-        }}
-        onSessionReloaded={() => setSessionKey((key: number) => key + 1)}
-        projectTrust={piExecutionReady ? projectTrust : null}
-        onOpenTrustDialog={piExecutionReady ? openProjectTrustDialog : undefined}
-        onProjectTrustChanged={piExecutionReady ? handleProjectTrustChanged : undefined}
-      />
-    )}
+    <SettingsPanelHost ctx={ctx} />
     {/* After Settings, so it opens above it (z-index 1100 over 1000) when Settings › MCP asks for it. */}
     {piExecutionReady && projectTrustDialogOpen && projectTrustCwd && (
       <ProjectTrustDialog
@@ -141,12 +221,7 @@ export function AppShellModals({ ctx }: { ctx: any }) {
         onSavedToWorkspace={handleExplorerRefresh}
       />
     )}
-    {accountModalOpen && (
-      <AccountPermissionsModal
-        cwd={activeCwd ?? null}
-        onClose={() => setAccountModalOpen(false)}
-      />
-    )}
+    <AccountPermissionsModalHost activeCwd={activeCwd ?? null} />
     {gitDiffModalOpen && activeCwd && (
       <GitMultiDiffModal
         open={gitDiffModalOpen}

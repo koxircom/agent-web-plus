@@ -24,7 +24,7 @@ const STATUS_META: Record<string, { badge: string; color: string }> = {
   untracked: { badge: "??", color: "#4ade80" },
   modified: { badge: "M", color: "#fbbf24" },
   deleted: { badge: "D", color: "#f87171" },
-  renamed: { badge: "R", color: "#60a5fa" },
+  renamed: { badge: "R", color: "var(--accent)" },
 };
 
 function renderUnifiedDiffLines(file: GitDiffBundleFile) {
@@ -69,14 +69,14 @@ function renderUnifiedDiffLines(file: GitDiffBundleFile) {
                 : isDel
                   ? "rgba(239, 68, 68, 0.10)"
                   : isHunk
-                    ? "rgba(96, 165, 250, 0.08)"
+                    ? "color-mix(in srgb, var(--accent) 10%, transparent)"
                     : "transparent",
               color: isAdd
                 ? "#4ade80"
                 : isDel
                   ? "#f87171"
                   : isHunk
-                    ? "#60a5fa"
+                    ? "var(--accent)"
                     : isMeta
                       ? "var(--text-dim)"
                       : "var(--text)",
@@ -358,7 +358,7 @@ export function GitMultiDiffModal({
                   borderRadius: 5,
                   border: "none",
                   background: "var(--accent)",
-                  color: "#fff",
+                  color: "var(--accent-contrast)",
                   fontSize: 11,
                   fontWeight: 600,
                   cursor: "pointer",

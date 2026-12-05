@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -24,10 +24,38 @@ export function getWebTerminalOwnersFilePath(): string {
   return configured || path.join(resolveAgentDir(), "web-terminal-owners.json");
 }
 
+declare global {
+  var __piWebOwnersCache: Map<string, { sig: string; owners: Record<string, string> }> | undefined;
+}
+
+function getWebOwnersCache(): Map<string, { sig: string; owners: Record<string, string> }> {
+  if (!globalThis.__piWebOwnersCache) {
+    globalThis.__piWebOwnersCache = new Map();
+  }
+  return globalThis.__piWebOwnersCache;
+}
+
+export function clearWebOwnersCache(): void {
+  globalThis.__piWebOwnersCache?.clear();
+}
+
 function readOwnersFile(filePath: string): Record<string, string> {
-  if (!existsSync(filePath)) return {};
+  const absPath = path.resolve(filePath);
+  const cache = getWebOwnersCache();
+  let sig = "";
   try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<OwnersStore>;
+    const st = statSync(absPath);
+    sig = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    cache.delete(absPath);
+    return {};
+  }
+  const cached = cache.get(absPath);
+  if (cached && cached.sig === sig) {
+    return { ...cached.owners };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(absPath, "utf8")) as Partial<OwnersStore>;
     if (!parsed || typeof parsed.owners !== "object" || parsed.owners === null || Array.isArray(parsed.owners)) {
       return {};
     }
@@ -37,17 +65,21 @@ function readOwnersFile(filePath: string): Record<string, string> {
         clean[id] = owner.trim().toLowerCase();
       }
     }
-    return clean;
+    cache.set(absPath, { sig, owners: clean });
+    return { ...clean };
   } catch {
+    cache.delete(absPath);
     return {};
   }
 }
 
 function writeOwnersFile(filePath: string, owners: Record<string, string>): void {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const absPath = path.resolve(filePath);
+  mkdirSync(path.dirname(absPath), { recursive: true });
+  const tmpPath = `${absPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   writeFileSync(tmpPath, JSON.stringify({ version: 1, owners }, null, 2) + "\n", "utf8");
-  renameSync(tmpPath, filePath);
+  renameSync(tmpPath, absPath);
+  getWebOwnersCache().delete(absPath);
 }
 
 function recordOwnerInFile(filePath: string, id: string, username: string): void {

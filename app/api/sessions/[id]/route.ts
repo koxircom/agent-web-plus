@@ -196,17 +196,29 @@ async function handleGet(
         }
       } else {
         const pool = getSessionHistoryPool();
-        const result = await pool.querySessionDetailResult(actualFilePath, {
-          sessionId: id,
-          sourceId: "disk",
-          summaryTree,
-          deferThinking,
-          deferToolResults,
-          deferToolResultImages,
-          tail,
-          signal: req.signal,
-        });
-        if (typeof result.fingerprint !== "string") {
+        let result: Awaited<ReturnType<typeof pool.querySessionDetailResult>> | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            result = await pool.querySessionDetailResult(actualFilePath, {
+              sessionId: id,
+              sourceId: "disk",
+              summaryTree,
+              deferThinking,
+              deferToolResults,
+              deferToolResultImages,
+              tail,
+              signal: req.signal,
+            });
+            break;
+          } catch (error) {
+            const statusCode = (error as { statusCode?: number })?.statusCode;
+            if (statusCode === 409 && attempt === 0 && !req.signal.aborted) {
+              continue;
+            }
+            throw error;
+          }
+        }
+        if (!result || typeof result.fingerprint !== "string") {
           throw sessionSnapshotChanged("读取会话详情时无法验证文件版本，请重试。");
         }
         diskFingerprint = result.fingerprint;

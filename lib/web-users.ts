@@ -5,12 +5,14 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
+import { compareSync as bcryptCompareSync } from "bcryptjs";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -41,6 +43,18 @@ import {
 
 export type WebUserRole = "admin" | "member";
 
+export interface OdooAccountBinding {
+  uid: number;
+  login: string;
+  partnerName: string;
+  email?: string;
+  department?: string;
+  jobTitle?: string;
+  db?: string;
+  openWebUiUserId?: string;
+  source?: "open-webui" | "manual";
+}
+
 export interface WebUserRecord {
   id: string;
   username: string;
@@ -51,6 +65,7 @@ export interface WebUserRecord {
   defaultCwd: string;
   department: string;
   externalAccount: string;
+  odooBinding?: OdooAccountBinding | null;
   groupIds: string[];
   allowedModels: string[];
   allowedSkills: string[];
@@ -71,6 +86,7 @@ export interface SanitizedWebUser {
   defaultCwd: string;
   department: string;
   externalAccount: string;
+  odooBinding?: OdooAccountBinding | null;
   groupIds: string[];
   allowedModels: string[];
   allowedSkills: string[];
@@ -94,7 +110,8 @@ interface WebUsersStoreData {
   legacyAdminPersonalRules?: string;
 }
 
-const USERNAME_RE = /^[a-zA-Z0-9._-]{2,32}$/;
+const USERNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._@-]{1,63}$/;
+const BCRYPT_HASH_RE = /^\$2[aby]\$\d{2}\$.{53}$/;
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PERSONAL_RULES_LENGTH = 4000;
 const V2_TOKEN_RE = /^(v2\.([A-Za-z0-9_-]+)\.(\d+)\.([a-f0-9]{32}))\.([a-f0-9]{64})$/;
@@ -142,6 +159,37 @@ function normalizePersonalRules(value: unknown): string {
   return value.trim().slice(0, MAX_PERSONAL_RULES_LENGTH);
 }
 
+export function normalizeOdooBinding(raw: unknown): OdooAccountBinding | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const uid = Number(obj.uid);
+  const login = normalizeShortText(obj.login, 120);
+  if (!Number.isInteger(uid) || uid <= 0 || !login) return null;
+  const partnerName = normalizeShortText(obj.partnerName, 120) || login;
+  const email = normalizeShortText(obj.email, 120);
+  const department = normalizeShortText(obj.department, 80);
+  const jobTitle = normalizeShortText(obj.jobTitle, 80);
+  const db = normalizeShortText(obj.db, 80);
+  const openWebUiUserId = normalizeShortText(obj.openWebUiUserId, 80);
+  const source = obj.source === "open-webui" || obj.source === "manual" ? obj.source : undefined;
+  return {
+    uid,
+    login,
+    partnerName,
+    ...(email ? { email } : {}),
+    ...(department ? { department } : {}),
+    ...(jobTitle ? { jobTitle } : {}),
+    ...(db ? { db } : {}),
+    ...(openWebUiUserId ? { openWebUiUserId } : {}),
+    ...(source ? { source } : {}),
+  };
+}
+
+function formatExternalAccountFromOdoo(binding: OdooAccountBinding | null, existingExternal: string): string {
+  if (existingExternal) return existingExternal;
+  return binding ? `${binding.login} (#${binding.uid})` : "";
+}
+
 function sanitizeUser(record: WebUserRecord, groups: readonly PermissionGroupRecord[] = []): SanitizedWebUser {
   const effectivePermissions = resolveEffectiveUserPermissions(record, groups);
   return {
@@ -153,6 +201,7 @@ function sanitizeUser(record: WebUserRecord, groups: readonly PermissionGroupRec
     defaultCwd: record.defaultCwd,
     department: record.department,
     externalAccount: record.externalAccount,
+    ...(record.odooBinding ? { odooBinding: { ...record.odooBinding } } : {}),
     groupIds: [...record.groupIds],
     allowedModels: [...record.allowedModels],
     allowedSkills: [...record.allowedSkills],
@@ -213,9 +262,70 @@ function normalizeGroupRecord(raw: unknown): PermissionGroupRecord | null {
   };
 }
 
+declare global {
+  var __piWebUsersStoreCache: Map<string, { sig: string; store: WebUsersStoreData }> | undefined;
+}
+
+function getWebUsersStoreCache(): Map<string, { sig: string; store: WebUsersStoreData }> {
+  if (!globalThis.__piWebUsersStoreCache) {
+    globalThis.__piWebUsersStoreCache = new Map();
+  }
+  return globalThis.__piWebUsersStoreCache;
+}
+
+export function clearWebUsersStoreCache(): void {
+  globalThis.__piWebUsersStoreCache?.clear();
+}
+
+function cloneWebUserRecord(u: WebUserRecord): WebUserRecord {
+  return {
+    ...u,
+    allowedRoots: [...u.allowedRoots],
+    ...(u.odooBinding ? { odooBinding: { ...u.odooBinding } } : {}),
+    groupIds: [...u.groupIds],
+    allowedModels: [...u.allowedModels],
+    allowedSkills: [...u.allowedSkills],
+    knowledgeScopes: [...u.knowledgeScopes],
+    permissions: { ...u.permissions },
+  };
+}
+
+function clonePermissionGroupRecord(g: PermissionGroupRecord): PermissionGroupRecord {
+  return {
+    ...g,
+    allowedRoots: [...g.allowedRoots],
+    allowedModels: [...g.allowedModels],
+    allowedSkills: [...g.allowedSkills],
+    knowledgeScopes: [...g.knowledgeScopes],
+    permissions: { ...g.permissions },
+  };
+}
+
+function cloneStoreData(store: WebUsersStoreData): WebUsersStoreData {
+  return {
+    version: store.version,
+    signingSecret: store.signingSecret,
+    users: store.users.map(cloneWebUserRecord),
+    groups: store.groups.map(clonePermissionGroupRecord),
+    legacyAdminPersonalRules: store.legacyAdminPersonalRules,
+  };
+}
+
 function readStoreRaw(): WebUsersStoreData | null {
-  const filePath = getWebUsersFilePath();
-  if (!existsSync(filePath)) return null;
+  const filePath = path.resolve(getWebUsersFilePath());
+  const cache = getWebUsersStoreCache();
+  let sig = "";
+  try {
+    const st = statSync(filePath);
+    sig = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    cache.delete(filePath);
+    return null;
+  }
+  const cached = cache.get(filePath);
+  if (cached && cached.sig === sig) {
+    return cloneStoreData(cached.store);
+  }
   try {
     const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<WebUsersStoreData>;
     const signingSecret = typeof parsed.signingSecret === "string" && parsed.signingSecret.length >= 32
@@ -241,6 +351,7 @@ function readStoreRaw(): WebUsersStoreData | null {
           defaultCwd: normalizeOptionalCwd(u.defaultCwd),
           department: normalizeShortText((u as Partial<WebUserRecord>).department, 80),
           externalAccount: normalizeShortText((u as Partial<WebUserRecord>).externalAccount, 120),
+          odooBinding: normalizeOdooBinding((u as Partial<WebUserRecord>).odooBinding),
           groupIds: normalizeStringIdList((u as Partial<WebUserRecord>).groupIds),
           allowedModels: normalizeStringIdList((u as Partial<WebUserRecord>).allowedModels),
           allowedSkills: normalizeStringIdList((u as Partial<WebUserRecord>).allowedSkills),
@@ -252,20 +363,23 @@ function readStoreRaw(): WebUsersStoreData | null {
           updatedAt: typeof u.updatedAt === "string" ? u.updatedAt : new Date().toISOString(),
         }))
       : [];
-    return {
+    const store: WebUsersStoreData = {
       version: 2,
       signingSecret,
       users,
       groups,
       legacyAdminPersonalRules: normalizePersonalRules(parsed.legacyAdminPersonalRules),
     };
+    cache.set(filePath, { sig, store: cloneStoreData(store) });
+    return store;
   } catch {
+    cache.delete(filePath);
     return null;
   }
 }
 
 function writeStore(data: WebUsersStoreData): void {
-  const filePath = getWebUsersFilePath();
+  const filePath = path.resolve(getWebUsersFilePath());
   const dir = path.dirname(filePath);
   mkdirSync(dir, { recursive: true });
   const payload: WebUsersStoreData = {
@@ -278,6 +392,7 @@ function writeStore(data: WebUsersStoreData): void {
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
   renameSync(tmpPath, filePath);
+  getWebUsersStoreCache().delete(filePath);
   try {
     chmodSync(filePath, 0o600);
   } catch {
@@ -304,7 +419,25 @@ export function hashUserPassword(password: string, salt = randomBytes(16).toStri
   return `scrypt$${salt}$${derived}`;
 }
 
+export function isSupportedStoredPasswordHash(storedHash: unknown): storedHash is string {
+  if (typeof storedHash !== "string" || !storedHash) return false;
+  if (BCRYPT_HASH_RE.test(storedHash)) return true;
+  const parts = storedHash.split("$");
+  return parts.length === 3 && parts[0] === "scrypt" && Boolean(parts[1]) && Boolean(parts[2]);
+}
+
 export function verifyUserPasswordHash(password: string, storedHash: string): boolean {
+  if (typeof password !== "string" || !password || typeof storedHash !== "string" || !storedHash) {
+    return false;
+  }
+  if (BCRYPT_HASH_RE.test(storedHash)) {
+    try {
+      const normalized = storedHash.startsWith("$2y$") ? `$2b$${storedHash.slice(4)}` : storedHash;
+      return bcryptCompareSync(password, normalized);
+    } catch {
+      return false;
+    }
+  }
   const parts = storedHash.split("$");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, salt, hexDigest] = parts;
@@ -662,8 +795,32 @@ export function applyPresetPermissionGroups(): PermissionGroupRecord[] {
 
 function validateUsername(raw: unknown): string {
   const username = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (!USERNAME_RE.test(username)) {
-    throw new Error("用户名需为 2-32 位字母、数字、点、下划线或短横线");
+  if (
+    !USERNAME_RE.test(username)
+    || username.endsWith(".")
+    || username.endsWith("@")
+    || username.includes("..")
+    || username.includes("@@")
+  ) {
+    throw new Error("用户名需为 2-64 位字母、数字、点、下划线、短横线或合法邮箱格式");
+  }
+  if (username.includes("@")) {
+    const parts = username.split("@");
+    if (parts.length !== 2) {
+      throw new Error("邮箱登录名格式不正确");
+    }
+    const [localPart, domainPart] = parts;
+    if (
+      !localPart
+      || !domainPart
+      || localPart.endsWith(".")
+      || domainPart.startsWith(".")
+      || domainPart.startsWith("-")
+      || domainPart.endsWith("-")
+      || !domainPart.includes(".")
+    ) {
+      throw new Error("邮箱登录名格式不正确");
+    }
   }
   if (username === "pi") {
     throw new Error("用户名 pi 为系统保留主管理员账号");
@@ -697,6 +854,7 @@ export function createWebUser(input: {
   defaultCwd?: unknown;
   department?: unknown;
   externalAccount?: unknown;
+  odooBinding?: unknown;
   groupIds?: unknown;
   allowedModels?: unknown;
   allowedSkills?: unknown;
@@ -722,6 +880,8 @@ export function createWebUser(input: {
     throw new Error(`用户名 ${username} 已存在`);
   }
   const now = new Date().toISOString();
+  const odooBinding = normalizeOdooBinding(input.odooBinding);
+  const externalAccount = formatExternalAccountFromOdoo(odooBinding, normalizeShortText(input.externalAccount, 120));
   const record: WebUserRecord = {
     id: `u_${randomBytes(8).toString("hex")}`,
     username,
@@ -730,8 +890,9 @@ export function createWebUser(input: {
     passwordHash: hashUserPassword(password),
     allowedRoots,
     defaultCwd,
-    department: normalizeShortText(input.department, 80),
-    externalAccount: normalizeShortText(input.externalAccount, 120),
+    department: normalizeShortText(input.department, 80) || odooBinding?.department || "",
+    externalAccount,
+    ...(odooBinding ? { odooBinding } : {}),
     groupIds,
     allowedModels: normalizeStringIdList(input.allowedModels),
     allowedSkills: normalizeStringIdList(input.allowedSkills),
@@ -739,6 +900,126 @@ export function createWebUser(input: {
     permissions: normalizePermissionOverrides(input.permissions),
     personalPromptRules: normalizePersonalRules(input.personalPromptRules),
     disabled: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.users.push(record);
+  writeStore(store);
+  return sanitizeUser(record, store.groups);
+}
+
+export function upsertImportedWebUser(input: {
+  username: unknown;
+  displayName?: unknown;
+  password?: unknown;
+  passwordHash?: unknown;
+  role?: unknown;
+  allowedRoots?: unknown;
+  defaultCwd?: unknown;
+  disabled?: unknown;
+  department?: unknown;
+  externalAccount?: unknown;
+  odooBinding?: unknown;
+  groupIds?: unknown;
+  allowedModels?: unknown;
+  allowedSkills?: unknown;
+  knowledgeScopes?: unknown;
+  permissions?: unknown;
+  personalPromptRules?: unknown;
+}): SanitizedWebUser {
+  const username = validateUsername(input.username);
+  const store = ensureStore();
+  const existing = store.users.find((u) => u.username === username);
+  const role: WebUserRole = input.role === "admin" || input.role === "member"
+    ? input.role
+    : (existing?.role ?? "member");
+
+  let nextHash = existing?.passwordHash ?? "";
+  if (input.passwordHash !== undefined) {
+    if (!isSupportedStoredPasswordHash(input.passwordHash)) {
+      throw new Error(`导入账号 ${username} 的 passwordHash 格式不支持`);
+    }
+    nextHash = input.passwordHash;
+  } else if (typeof input.password === "string" && input.password.length > 0) {
+    nextHash = hashUserPassword(validatePassword(input.password));
+  }
+  if (!nextHash) {
+    throw new Error(`导入账号 ${username} 缺少有效的 passwordHash 或 password`);
+  }
+
+  const allowedRoots = input.allowedRoots !== undefined
+    ? normalizeRootList(input.allowedRoots)
+    : (existing?.allowedRoots ?? []);
+  const defaultCwd = input.defaultCwd !== undefined
+    ? normalizeOptionalCwd(input.defaultCwd)
+    : (existing?.defaultCwd ?? "");
+  const groupIds = input.groupIds !== undefined
+    ? filterValidGroupIds(input.groupIds, store.groups)
+    : (existing?.groupIds ?? []);
+  const effectiveRootsFromGroups = store.groups
+    .filter((g) => groupIds.includes(g.id))
+    .flatMap((g) => g.allowedRoots);
+  const unionRoots = new Set([...allowedRoots, ...effectiveRootsFromGroups]);
+  if (role === "member" && defaultCwd && unionRoots.size > 0 && !isPathWithinRoots(defaultCwd, unionRoots)) {
+    throw new Error("默认工作区目录必须位于该成员允许的目录白名单内");
+  }
+
+  const odooBinding = input.odooBinding !== undefined
+    ? normalizeOdooBinding(input.odooBinding)
+    : (existing?.odooBinding ?? null);
+  const rawExternal = input.externalAccount !== undefined
+    ? normalizeShortText(input.externalAccount, 120)
+    : (existing?.externalAccount ?? "");
+  const externalAccount = formatExternalAccountFromOdoo(odooBinding, rawExternal);
+  const now = new Date().toISOString();
+
+  if (existing) {
+    existing.displayName = typeof input.displayName === "string" && input.displayName.trim()
+      ? input.displayName.trim()
+      : existing.displayName;
+    existing.role = role;
+    existing.passwordHash = nextHash;
+    existing.allowedRoots = allowedRoots;
+    existing.defaultCwd = defaultCwd;
+    existing.department = input.department !== undefined
+      ? (normalizeShortText(input.department, 80) || odooBinding?.department || "")
+      : existing.department;
+    existing.externalAccount = externalAccount;
+    existing.odooBinding = odooBinding;
+    existing.groupIds = groupIds;
+    if (input.allowedModels !== undefined) existing.allowedModels = normalizeStringIdList(input.allowedModels);
+    if (input.allowedSkills !== undefined) existing.allowedSkills = normalizeStringIdList(input.allowedSkills);
+    if (input.knowledgeScopes !== undefined) {
+      existing.knowledgeScopes = normalizeKnowledgeScopes(input.knowledgeScopes, role === "admin");
+    }
+    if (input.permissions !== undefined) existing.permissions = normalizePermissionOverrides(input.permissions);
+    if (input.personalPromptRules !== undefined) {
+      existing.personalPromptRules = normalizePersonalRules(input.personalPromptRules);
+    }
+    if (typeof input.disabled === "boolean") existing.disabled = input.disabled;
+    existing.updatedAt = now;
+    writeStore(store);
+    return sanitizeUser(existing, store.groups);
+  }
+
+  const record: WebUserRecord = {
+    id: `u_${randomBytes(8).toString("hex")}`,
+    username,
+    displayName: typeof input.displayName === "string" && input.displayName.trim() ? input.displayName.trim() : username,
+    role,
+    passwordHash: nextHash,
+    allowedRoots,
+    defaultCwd,
+    department: normalizeShortText(input.department, 80) || odooBinding?.department || "",
+    externalAccount,
+    ...(odooBinding ? { odooBinding } : {}),
+    groupIds,
+    allowedModels: normalizeStringIdList(input.allowedModels),
+    allowedSkills: normalizeStringIdList(input.allowedSkills),
+    knowledgeScopes: normalizeKnowledgeScopes(input.knowledgeScopes, role === "admin"),
+    permissions: normalizePermissionOverrides(input.permissions),
+    personalPromptRules: normalizePersonalRules(input.personalPromptRules),
+    disabled: Boolean(input.disabled),
     createdAt: now,
     updatedAt: now,
   };
@@ -758,6 +1039,7 @@ export function updateWebUser(
     disabled?: unknown;
     department?: unknown;
     externalAccount?: unknown;
+    odooBinding?: unknown;
     groupIds?: unknown;
     allowedModels?: unknown;
     allowedSkills?: unknown;
@@ -795,7 +1077,15 @@ export function updateWebUser(
     target.displayName = patch.displayName.trim();
   }
   if (patch.department !== undefined) target.department = normalizeShortText(patch.department, 80);
-  if (patch.externalAccount !== undefined) target.externalAccount = normalizeShortText(patch.externalAccount, 120);
+  if (patch.odooBinding !== undefined) target.odooBinding = normalizeOdooBinding(patch.odooBinding);
+  if (patch.externalAccount !== undefined) {
+    target.externalAccount = formatExternalAccountFromOdoo(
+      target.odooBinding ?? null,
+      normalizeShortText(patch.externalAccount, 120),
+    );
+  } else if (patch.odooBinding !== undefined && target.odooBinding && !target.externalAccount) {
+    target.externalAccount = formatExternalAccountFromOdoo(target.odooBinding, "");
+  }
   if (patch.allowedModels !== undefined) target.allowedModels = normalizeStringIdList(patch.allowedModels);
   if (patch.allowedSkills !== undefined) target.allowedSkills = normalizeStringIdList(patch.allowedSkills);
   if (patch.knowledgeScopes !== undefined) target.knowledgeScopes = normalizeKnowledgeScopes(patch.knowledgeScopes, nextRole === "admin");

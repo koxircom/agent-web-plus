@@ -10,7 +10,11 @@ import { projectIdentityKey } from "./project-identity";
 import { sessionPathKey } from "./session-path";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
-import { listSessionsIncremental, type ScannedSessionInfo } from "./session-list-scanner";
+import {
+  getScannedSessionFingerprint,
+  listSessionsIncremental,
+  type ScannedSessionInfo,
+} from "./session-list-scanner";
 
 export { getAgentDir };
 
@@ -182,6 +186,15 @@ export function mergeSessionLists(
 
 type ScannedSubagent = NonNullable<ReturnType<typeof readSubagentRun>>;
 
+const MAX_SESSION_RELATION_CACHE = 2000;
+
+function getRelationCache(): Map<string, { fp: string; subagent: ScannedSubagent | null }> {
+  if (!globalThis.__piSessionRelationCache) {
+    globalThis.__piSessionRelationCache = new Map();
+  }
+  return globalThis.__piSessionRelationCache;
+}
+
 function resolveScannedSessionRelation(
   scanned: ScannedSessionInfo,
   pathToId: Map<string, string>,
@@ -191,8 +204,26 @@ function resolveScannedSessionRelation(
     : undefined;
   if (!scanned.parentSessionPath) return { originSessionId, subagent: null };
 
+  const fp = scanned.detailsPending
+    ? `${scanned.modified.getTime()}:pending`
+    : getScannedSessionFingerprint(scanned.path);
+  const relCache = fp ? getRelationCache() : null;
+  if (relCache && fp) {
+    const hit = relCache.get(scanned.path);
+    if (hit && hit.fp === fp) {
+      return { originSessionId, subagent: hit.subagent };
+    }
+  }
+
   try {
     const subagent = readSubagentRun(readSessionRelationEntries(scanned.path), scanned.id, scanned.path);
+    if (relCache && fp) {
+      if (relCache.size >= MAX_SESSION_RELATION_CACHE) {
+        const oldest = relCache.keys().next().value;
+        if (oldest !== undefined) relCache.delete(oldest);
+      }
+      relCache.set(scanned.path, { fp, subagent });
+    }
     return { originSessionId, subagent };
   } catch {
     // Malformed or concurrently removed session.
@@ -247,7 +278,52 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
  * counts, names, and first messages afterwards.
  */
 export async function listSessionSummaries(): Promise<SessionInfo[]> {
-  return buildSessionList(await listSessionsIncremental({ deferDetails: true }));
+  const agentDir = getAgentDir();
+  const generation = globalThis.__piSessionListGeneration ?? 0;
+
+  // Reuse full session list cache first when still fresh.
+  const fullCache = globalThis.__piSessionListCache;
+  if (fullCache && fullCache.generation === generation && Date.now() - fullCache.ts < SESSION_LIST_CACHE_TTL_MS) {
+    return fullCache.data;
+  }
+
+  const summaryCache = globalThis.__piSessionSummaryCache;
+  if (
+    summaryCache
+    && summaryCache.agentDir === agentDir
+    && summaryCache.generation === generation
+    && Date.now() - summaryCache.ts < SESSION_LIST_CACHE_TTL_MS
+  ) {
+    return summaryCache.data;
+  }
+
+  if (
+    globalThis.__piSessionSummaryPromise
+    && globalThis.__piSessionSummaryPromiseGeneration === generation
+  ) {
+    return globalThis.__piSessionSummaryPromise;
+  }
+
+  const loadPromise = listSessionsIncremental({ deferDetails: true })
+    .then((scanned) => buildSessionList(scanned))
+    .then((data) => {
+      if ((globalThis.__piSessionListGeneration ?? 0) !== generation) {
+        return listSessionSummaries();
+      }
+      globalThis.__piSessionSummaryCache = { agentDir, data, ts: Date.now(), generation };
+      return data;
+    });
+
+  const trackedPromise = loadPromise.finally(() => {
+    if (globalThis.__piSessionSummaryPromise === trackedPromise) {
+      globalThis.__piSessionSummaryPromise = undefined;
+      globalThis.__piSessionSummaryPromiseGeneration = undefined;
+    }
+  });
+
+  globalThis.__piSessionSummaryPromise = trackedPromise;
+  globalThis.__piSessionSummaryPromiseGeneration = generation;
+  return trackedPromise;
 }
 
 export async function listAllSessions(options: { force?: boolean; allowStale?: boolean } = {}): Promise<SessionInfo[]> {
@@ -305,6 +381,10 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
   var __piPathToSessionIdCache: Map<string, string> | undefined;
+  var __piSessionRelationCache: Map<string, { fp: string; subagent: ScannedSubagent | null }> | undefined;
+  var __piSessionSummaryPromise: Promise<SessionInfo[]> | undefined;
+  var __piSessionSummaryPromiseGeneration: number | undefined;
+  var __piSessionSummaryCache: { agentDir: string; data: SessionInfo[]; ts: number; generation: number } | undefined;
   var __piSessionListPromise: Promise<SessionInfo[]> | undefined;
   var __piSessionListPromiseGeneration: number | undefined;
   var __piSessionListGeneration: number | undefined;
@@ -400,6 +480,9 @@ function findSessionIdByPath(filePath: string): string | undefined {
 
 export function invalidateSessionListCache(): void {
   globalThis.__piSessionListGeneration = (globalThis.__piSessionListGeneration ?? 0) + 1;
+  globalThis.__piSessionSummaryCache = undefined;
+  globalThis.__piSessionSummaryPromise = undefined;
+  globalThis.__piSessionSummaryPromiseGeneration = undefined;
   // The previous scan is kept, not discarded: it is no longer fresh, but it is
   // still a complete catalogue apart from sessions created moments ago. Callers
   // that pass `allowStale` read it instead of paying for a rebuild.

@@ -17,6 +17,9 @@ const STREAMING_DOM_SIGNAL_SELECTOR =
 
 export function hideQuickActionAnalysisCardsInDoc(doc: Document | undefined): void {
   if (!doc?.querySelectorAll) return;
+  if (typeof doc.querySelector === "function" && doc.querySelector('[data-pi-native-message-column="true"]')) {
+    return;
+  }
   for (const span of doc.querySelectorAll("span")) {
     if (span.closest?.("[data-pi-native-message-column]")) continue;
     if (String(span.textContent || "").trim() === "pi-quick-action-analysis") {
@@ -673,6 +676,19 @@ export function initComposerAndChat(ctx: EnhancementsKernelContext): void {
     if (ct) return ct.setSessionBatchMode(a);
     ctx.isSessionBatchMode = Boolean(a);
     if (!ctx.isSessionBatchMode) ctx.selectedSessionBatchIds.clear();
+    try {
+      const selectedIds = Array.from(ctx.selectedSessionBatchIds);
+      win?.dispatchEvent?.(
+        new CustomEvent("pi-web:session-batch-change", {
+          detail: {
+            active: ctx.isSessionBatchMode,
+            inFlight: batchDeleteInFlight,
+            selectedIds,
+            count: selectedIds.length,
+          },
+        }),
+      );
+    } catch {}
   };
   ctx.fn.syncSessionBatchActions = () => getBatchStateCtrl()?.syncSessionBatchActions?.();
   const toggleSessionBatchSelect = (s: string, c: boolean, sh: boolean, o: any) => {
@@ -684,6 +700,9 @@ export function initComposerAndChat(ctx: EnhancementsKernelContext): void {
   const executeBatchDeleteSessions = (ids: string[], btn: any = null) => getBatchDeleteCtrl()?.executeBatchDeleteSessions?.(ids, btn) ?? Promise.resolve(false);
   Object.assign(win, {
     __PI_ENH_SET_SESSION_BATCH_MODE__: ctx.fn.setSessionBatchMode,
+    __PI_ENH_IS_SESSION_BATCH_MODE__: () => Boolean(ctx.isSessionBatchMode),
+    __PI_ENH_IS_SESSION_BATCH_BUSY__: () => Boolean(batchDeleteInFlight),
+    __PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__: () => Array.from(ctx.selectedSessionBatchIds),
     __PI_ENH_TOGGLE_SESSION_BATCH_SELECT__: toggleSessionBatchSelect,
     __PI_ENH_TOGGLE_SELECT_ALL_BATCH__: toggleSelectAllBatch,
     __PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__: executeBatchDeleteSessions,

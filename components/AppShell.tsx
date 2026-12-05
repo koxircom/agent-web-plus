@@ -1,6 +1,7 @@
 "use client";
 
 import { useBrowserTabTitle } from "@/hooks/useBrowserTabTitle";
+import { hydrateBrowserTabTitleSnapshot } from "@/hooks/useBrowserTabTitle";
 import { useTabFavicon } from "@/hooks/useTabFavicon";
 import { shouldShowBrowserNotification } from "@/lib/browser-notifications";
 import { formatBrowserTabTitle } from "@/lib/browser-tab-appearance";
@@ -13,6 +14,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { CHAT_SCROLL_STORAGE_KEY, MAX_SAVED_CHAT_POSITIONS, readChatScrollPositions, serializeChatScrollPositions, type ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { useTheme } from "@/hooks/useTheme";
+import { WebUserCapabilitiesProvider } from "@/hooks/useWebUserCapabilities";
+import {
+  getSettingsSection,
+  setAccountModalOpen,
+  setSettingsSection,
+} from "@/lib/modal-open-controllers";
 import { BRAND_NAME } from "@/lib/branding";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile, useIsNarrowMobile } from "@/hooks/useIsMobile";
@@ -30,7 +37,7 @@ import { rekeyDraft } from "@/lib/draft-store";
 import { setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
 import type { SessionInfo } from "@/lib/types";
 import type { SettingsSection } from "@/lib/settings-navigation";
-import type { SidebarBootstrap } from "@/lib/sidebar-bootstrap";
+import type { SidebarBootstrap, WebUserBootSnapshot } from "@/lib/sidebar-bootstrap";
 import type { ChatInputHandle } from "./ChatInput";
 import {
   codexSessionConnectionId,
@@ -67,7 +74,18 @@ function forgetRequestedCwd(cwd: string, router: ReturnType<typeof useRouter>): 
   if (next !== search) router.replace(`${window.location.pathname}${next ? `?${next}` : ""}`, { scroll: false });
 }
 
-export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
+export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBootstrap; initialWebUser?: WebUserBootSnapshot } = {}) {
+  const bootHydratedRef = useRef(false);
+  if (!bootHydratedRef.current && typeof window !== "undefined") {
+    bootHydratedRef.current = true;
+    const win = window as unknown as { __PI_ENH_INITIAL_DURABLE_STATE__?: unknown };
+    if (bootstrap?.decorations && win.__PI_ENH_INITIAL_DURABLE_STATE__ === undefined) {
+      win.__PI_ENH_INITIAL_DURABLE_STATE__ = bootstrap.decorations;
+    }
+    if (bootstrap?.shellBoot?.browserTitle) {
+      hydrateBrowserTabTitleSnapshot(bootstrap.shellBoot.browserTitle);
+    }
+  }
   useExclusiveMediaPlayback();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -97,7 +115,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const [sessionKey, setSessionKey] = useState(0);
   const [sessionRefreshKey, setSessionRefreshKey] = useState(0);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
 
   const initialSessionId = initialNavigation.sessionId;
@@ -181,7 +198,6 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     openSessionStatsPanel, openSettingsSection, handleSidebarToggle, handleExpandSidebar,
     handleMobileToolbarMoreToggle, handleRightPanelExpandToggle, handleMobileNavigationOpenChange,
     shortcutsHostRef, resolveSettingsReturnFocus,
-    accountModalOpen, setAccountModalOpen,
   } = layout;
   autoNameTimerBridgeRef.current = autoNameTimerRef.current;
 
@@ -209,6 +225,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   hasSubagentSessionsRef.current = hasSubagentSessions;
 
   const engineOps = useAppShellExecutionEngine({
+    bootstrap,
     router,
     initialNavigation,
     initialNavigationRef,
@@ -278,6 +295,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   const fileOps = useAppShellFileAndTrustOps({
     isMobile,
     piExecutionReady,
+    initialSafetyPolicyMode: bootstrap?.shellBoot?.safetyPolicyMode,
     activeExecutionEngine,
     selectedCodexConnectionId,
     selectedSession,
@@ -318,7 +336,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     handleAtMentions, handleFileLineMention, handleFileEntryMoved, handleFileEntryDeleted,
     handleOpenLinkedFile, handleOpenTerminal, handleTerminalClosed, handleCloseFileTab,
     ensureActiveSessionForSwarm, handleTrustProject, openProjectTrustDialog,
-    handleProjectTrustChanged, toolSafetyMode, toolSafetyUpdating, handleCycleToolSafetyMode,
+    handleProjectTrustChanged, toolSafetyMode, toolSafetyUpdating, handleSelectToolSafetyMode, handleCycleToolSafetyMode,
   } = fileOps;
 
   const handleRightPanelToggle = useCallback(() => {
@@ -352,7 +370,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     allowWideTouch: true,
     threshold: 30,
     getThreshold: getDrawerSwipeThreshold,
-    shouldStart: (event) => !settingsSection && !rightPanelOpen && !mobileNavigationOpen && isEnhancementPluginEnabled("mobile-swipe-drawer")
+    shouldStart: (event) => !getSettingsSection() && !rightPanelOpen && !mobileNavigationOpen && isEnhancementPluginEnabled("mobile-swipe-drawer")
       && (sidebarOpen || event.touches[0].clientX <= getNativeSidebarSwipeStartLimit(window.innerWidth)),
     onSwipe: () => setSidebarOpen((open) => !open),
   });
@@ -810,7 +828,7 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
     renderProjectTrustWarning, renderChatToolbarActions, renderSessionStatsButton,
     renderSwarmButton, renderTerminalButton, renderCheckpointButton,
     renderSafetyModeButton, renderDebugButton, renderMainFileToggle,
-  } = useAppShellToolbarRenderers({ activeCwd, activeExecutionEngine, activeFileTabId, activeSessionFamily, activeSwarmCount, activeTopPanel, autoNameStatus, branchActiveLeafId, branchSwitchLocked, branchTree, checkpointModal, contextUsage, debugButtonRef, handleAutoName, handleBranchLeafChange, handleCycleToolSafetyMode, handleOpenTerminal, handleRightPanelToggle, hasSubagentSessions, locale, mobileToolbarMoreOpen, openCheckpointModal, openProjectTrustDialog, piExecutionReady, projectTrust, rightPanelOpen, selectedSession, sessionHasBranches, sessionStats, setActiveTopPanel, setCheckpointModal, setMobileToolbarMoreOpen, setRightPanelOpen, setSwarmInitialId, setSwarmPanelOpen, showChat, swarmPanelOpen, terminalTabs, toggleTopPanel, toolSafetyMode, toolSafetyUpdating, topBarRef, translate });
+  } = useAppShellToolbarRenderers({ activeCwd, activeExecutionEngine, activeFileTabId, activeSessionFamily, activeSwarmCount, activeTopPanel, autoNameStatus, branchActiveLeafId, branchSwitchLocked, branchTree, checkpointModal, contextUsage, debugButtonRef, handleAutoName, handleBranchLeafChange, handleSelectToolSafetyMode, handleCycleToolSafetyMode, handleOpenTerminal, handleRightPanelToggle, hasSubagentSessions, locale, mobileToolbarMoreOpen, openCheckpointModal, openProjectTrustDialog, piExecutionReady, projectTrust, rightPanelOpen, selectedSession, sessionHasBranches, sessionStats, setActiveTopPanel, setCheckpointModal, setMobileToolbarMoreOpen, setRightPanelOpen, setSwarmInitialId, setSwarmPanelOpen, showChat, swarmPanelOpen, terminalTabs, toggleTopPanel, toolSafetyMode, toolSafetyUpdating, topBarRef, translate });
   const [gitDiffModalOpen, setGitDiffModalOpen] = useState(false);
   const [artifactCanvas, setArtifactCanvas] = useState<import("@/lib/artifact-preview").ArtifactCanvasPayload | null>(null);
   useEffect(() => {
@@ -846,22 +864,23 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
   }, [handleOpenSession]);
 
   return (
+    <WebUserCapabilitiesProvider initialWebUser={initialWebUser ?? bootstrap?.webUserBoot}>
     <OpenSessionContext.Provider value={openSessionInApp}>
     <AppShellStyles />
-    <div ref={shellRef} {...filePanelActivation.props} style={{
+    <div ref={shellRef} className="ag-app-shell" {...filePanelActivation.props} style={{
       display: "flex",
       width: "100%",
       height: "var(--app-viewport-height, 100dvh)",
       paddingLeft: "env(safe-area-inset-left)",
       paddingRight: "env(safe-area-inset-right)",
       overflow: "hidden",
-      background: "var(--bg)",
+      background: "var(--ag-shell-bg, var(--bg-panel))",
     }}>
-      <AppShellSidebar ctx={{ catalogConnectionId, catalogEngine, codexEnabled, connectionRestoreError, executionEngine, executionEngineReady, explorerRefreshKey, explorerVisible, handleAtMention, handleAtMentions, handleBackgroundTaskDone, handleCwdChange, handleExplorerRefresh, handleFocusComposer, handleInsertSessionReference, handleInitialRestoreDone, handleNewSession, handleOpenFile, handleFileEntryMoved, handleFileEntryDeleted, handleOpenTerminal, handleRunningSessionIdsChange, handleSelectSession, handleSessionDeleted, handleSessionsChange, initialCwdEngineRef, initialNavigation, initialSessionId, localSessions, mobileSidebarReady, newSessionCwd, piExecutionReady, projectTrustCwd, refreshKey, rightPanelFullWidth, scopedCodexProjectCatalog, scopedLocalSessions, selectedSession, setAccountModalOpen, setSettingsSection, setSidebarOpen, shortcutsHostRef, sidebarCodexProjects, sidebarNewSessionRef, sidebarOpen, sidebarResizer, switchExecutionEngine, translate }} />
+      <AppShellSidebar ctx={{ bootstrap, catalogConnectionId, catalogEngine, codexEnabled, connectionRestoreError, executionEngine, executionEngineReady, explorerRefreshKey, explorerVisible, handleAtMention, handleAtMentions, handleBackgroundTaskDone, handleCwdChange, handleExplorerRefresh, handleFocusComposer, handleInsertSessionReference, handleInitialRestoreDone, handleNewSession, handleOpenFile, handleFileEntryMoved, handleFileEntryDeleted, handleOpenTerminal, handleRunningSessionIdsChange, handleSelectSession, handleSessionDeleted, handleSessionsChange, initialCwdEngineRef, initialNavigation, initialSessionId, localSessions, mobileSidebarReady, newSessionCwd, piExecutionReady, projectTrustCwd, refreshKey, rightPanelFullWidth, scopedCodexProjectCatalog, scopedLocalSessions, selectedSession, setAccountModalOpen, setSettingsSection, setSidebarOpen, shortcutsHostRef, sidebarCodexProjects, sidebarNewSessionRef, sidebarOpen, sidebarResizer, switchExecutionEngine, translate }} />
       {/* Center: chat */}
-      <div inert={rightPanelFullWidth || (isMobile && rightPanelOpen)} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, isolation: "isolate", position: "relative", zIndex: 0 }}>
+      <div className="ag-center-column" inert={rightPanelFullWidth || (isMobile && rightPanelOpen)} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, isolation: "isolate", position: "relative", zIndex: 0 }}>
         {/* Top bar with sidebar toggle */}
-        <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--bg-panel)" }}>
+        <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--ow-topbar-bg, transparent)" }}>
         <AppShellTopBar ctx={{ activeCwd, activeExecutionEngine, chatConnectionId, explorerRefreshKey, handleExplorerRefresh, openGitDiffModal, activeSessionFamily, activeTopPanel, branchActiveLeafId, branchSwitchLocked, branchTree, closeDebugPanel, contextUsage, copiedSessionField, debugSnapshotReaderRef, handleBranchLeafChange, handleCopySessionField, handleMobileNavigationOpenChange, handleMobileToolbarMoreToggle, handleSelectSession, handleSidebarToggle, locale, mobileNavigationOpen, mobileToolbarMoreOpen, mobileToolbarRef, piExecutionReady, renderChatToolbarActions, renderCheckpointButton, renderDebugButton, renderMainFileToggle, renderProjectTrustWarning, renderSafetyModeButton, renderSessionStatsButton, renderSwarmButton, renderTerminalButton, runningSessionIds, selectedSession, sessionHasBranches, sessionStats, sessionsWithSelection, setActiveTopPanel, showChat, sidebarOpen, toggleTopPanel, topBarRef, topPanelPos, translate }} />
         {isMobile && renderProjectTrustWarning(true)}
         {piExecutionReady && showChat && selectedSession && (
@@ -902,13 +921,13 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
           const target = event.target as Element;
           if (target.closest("[data-file-panel-header], .file-viewer-toolbar") && !target.closest("button, a, input, textarea, select, [role='tab']")) setRightPanelOpen(false);
         }}
-        className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
+        className={`right-panel-container ag-right-panel${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
         style={{
           "--right-panel-width": `${rightPanelResizer.width}px`,
           display: "flex",
           flexDirection: "column",
           borderLeft: "1px solid var(--border)",
-          background: "var(--bg)",
+          background: "var(--ag-canvas-bg, var(--bg))",
         } as React.CSSProperties}
       >
         <AppShellRightPanelTabs ctx={{ piExecutionReady, terminalTabs, fileTabs, panelTabs, setPanelTabOrder, rightPanelOpen, activeCwd, activeExecutionEngine, selectedSession, activeFileTabId, setActiveFileTabId, handleCloseFileTab, setRightPanelOpen, setFileTabs, setTerminalTabs, rightPanelFullWidth, handleRightPanelExpandToggle, translate, setSessionKey }} />
@@ -1007,7 +1026,8 @@ export function AppShell({ bootstrap }: { bootstrap?: SidebarBootstrap } = {}) {
         </div>
       </div>
     </div>
-    <AppShellModals ctx={{ activeCwd, artifactCanvas, setArtifactCanvas, explorerRefreshKey, gitDiffModalOpen, handleExplorerRefresh, handleReviewDiffWithAi, setGitDiffModalOpen, activeExecutionEngine, checkpointModal, ensureActiveSessionForSwarm, explorerVisible, handleExplorerVisibilityChange, handleOpenSession, handleProjectTrustChanged, handleQuoteSelectionChange, handleTrustProject, hydrateSelectedSession, openProjectTrustDialog, piExecutionReady, projectTrust, projectTrustBusy, projectTrustCwd, projectTrustDialogOpen, projectTrustError, quoteSelectionEnabled, resolveSettingsReturnFocus, runningSessionIds, accountModalOpen, setAccountModalOpen, selectedSession, setActiveSwarmCount, setCheckpointModal, setExplorerRefreshKey, setModelsRefreshKey, setProjectTrust, setProjectTrustDialogOpen, setRefreshKey, setSessionKey, setSessionRefreshKey, setSettingsSection, setSwarmInitialId, setSwarmPanelOpen, settingsSection, swarmInitialId, swarmPanelOpen }} />
+    <AppShellModals ctx={{ activeCwd, artifactCanvas, setArtifactCanvas, explorerRefreshKey, gitDiffModalOpen, handleExplorerRefresh, handleReviewDiffWithAi, setGitDiffModalOpen, activeExecutionEngine, checkpointModal, ensureActiveSessionForSwarm, explorerVisible, handleExplorerVisibilityChange, handleOpenSession, handleProjectTrustChanged, handleQuoteSelectionChange, handleTrustProject, hydrateSelectedSession, openProjectTrustDialog, piExecutionReady, projectTrust, projectTrustBusy, projectTrustCwd, projectTrustDialogOpen, projectTrustError, quoteSelectionEnabled, resolveSettingsReturnFocus, runningSessionIds, selectedSession, setActiveSwarmCount, setCheckpointModal, setExplorerRefreshKey, setModelsRefreshKey, setProjectTrust, setProjectTrustDialogOpen, setRefreshKey, setSessionKey, setSessionRefreshKey, setSwarmInitialId, setSwarmPanelOpen, swarmInitialId, swarmPanelOpen }} />
     </OpenSessionContext.Provider>
+    </WebUserCapabilitiesProvider>
   );
 }

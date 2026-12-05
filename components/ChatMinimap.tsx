@@ -1412,9 +1412,9 @@ export function ChatMinimap({
                 width: 8,
                 height: 8,
                 borderRadius: 2,
-                background: isBookmarked ? "#fff" : isActive ? "var(--accent, #a4c2f4)" : "rgba(128,128,128,0.16)",
-                border: `1.5px solid ${isBookmarked ? "#fff" : isActive ? "var(--accent, #a4c2f4)" : "rgba(128,128,128,0.58)"}`,
-                boxShadow: isActive ? "0 0 0 2px var(--bg-panel), 0 0 8px color-mix(in srgb, var(--accent, #a4c2f4) 55%, transparent)" : "none",
+                background: isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.18)",
+                border: `1.5px solid ${isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.58)"}`,
+                boxShadow: isActive ? "0 0 0 2px var(--bg), 0 0 8px var(--ow-ring, rgba(255,255,255,0.22))" : "none",
                 transition: "transform 0.1s, background 0.1s",
                 transform: isNearest ? "scale(1.25)" : "scale(1)",
               }}

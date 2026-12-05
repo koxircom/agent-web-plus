@@ -1021,7 +1021,6 @@ export function initRegistryAndSidebar(ctx: EnhancementsKernelContext): void {
   };
 
   let isProjectStatusMonitoringActive = false;
-  const projectStatusNativeListener = (event: any) => ctx.fn.getProjectStatusCtrl()?.consumeNativeProjectStatus?.(event?.detail);
 
   ctx.fn.getSessionIdFromCurrentUrl = () => { try { return new URLSearchParams(win.location.search).get("session"); } catch { return null; } };
   ctx.fn.getCurrentProjectStatusKey = () => ctx.fn.getProjectStatusCtrl()?.getCurrentProjectStatusKey?.() ?? null;
@@ -1041,13 +1040,9 @@ export function initRegistryAndSidebar(ctx: EnhancementsKernelContext): void {
 
   ctx.fn.setProjectStatusMonitoring = (enabled) => {
     isProjectStatusMonitoringActive = Boolean(enabled && !ctx.projectStatusDisposed && !ctx.fn.isLoginPage());
-    win.removeEventListener?.("pi-web-project-status", projectStatusNativeListener);
     ctx.fn.getProjectStatusCtrl()?.setProjectStatusMonitoring?.(enabled);
-    if (enabled && !ctx.projectStatusDisposed && !ctx.fn.isLoginPage()) {
-      win.addEventListener("pi-web-project-status", projectStatusNativeListener);
-    }
   };
-  ctx.fn.requestProjectStatusRefresh = () => ctx.fn.getProjectStatusCtrl()?.requestProjectStatusRefresh?.();
+  ctx.fn.requestProjectStatusRefresh = (force = false) => ctx.fn.getProjectStatusCtrl()?.requestProjectStatusRefresh?.(force);
   const refreshProjectInteractions = async () => { ctx.fn.requestProjectStatusRefresh(); };
   const getPendingAskUserRequests = (m: any) => (win.__PI_ENH_PROJECT_STATUS_ENGINE__ || projectStatusEng)?.getPendingAskUserRequests?.(m) ?? [];
   const hasPendingAskUser = (m: any) => getPendingAskUserRequests(m).length > 0;

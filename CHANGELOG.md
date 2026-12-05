@@ -3,6 +3,160 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.30.13] - 2026-12-05
+
+### Visual & UI Polish (Google Antigravity Inset-Sheet Theme)
+- **Google Antigravity Obsidian Inset-Sheet Architecture (`app/globals.css`, `components/AppShell.tsx`, `components/app-shell/AppShellSidebar.tsx`, `components/app-shell/AppShellTopBar.tsx`, `components/app-shell/AppShellChatWindowArea.tsx`, `components/SessionSidebar.tsx`)**:
+  - Introduced two-tier surface layering matching Google Antigravity: graphite outer shell (`#111114` dark / `#f3f4f6` light) framing a deep obsidian rounded conversation canvas (`#070708` dark / `#ffffff` light, `12px` radius, `8px` gutter, `1px` inset hairline rim) and seamless borderless topbar.
+  - Harmonized split right-hand file/terminal drawer on wide desktops to sit as a companion rounded inset sheet when open while resetting cleanly when closed.
+  - Upgraded sidebar session rows to floating pill items (`border-radius: 9px`, `6px` horizontal inset, `#1f1f24` active pill + crisp rim), softened sidebar header dividers, and polished project switcher triggers.
+  - Refined Markdown typography (`-0.015em` heading tracking), `#141418` rimmed inline code chips, flat hairline dividers, `10px` rounded tables and fenced code blocks, while keeping the `.chat-composer-card` input box, white monochrome primary accent, and focus-ring suppression strictly intact.
+
+## [1.30.12] - 2026-12-05
+
+### Performance & Regression Fixes
+- **Server `/api/auth/providers` Startup Warmup, Fingerprinted SWR Cache & O(M) Listing (`lib/auth-providers-cache.ts`, `lib/model-runtime.ts`, `lib/provider-listing-runtime.ts`, `app/api/auth/providers/route.ts`, `app/api/models-config/route.ts`, `instrumentation-node.ts`)**:
+  - Replaced O(P × M) provider model counting with a single O(M) `Map` pass.
+  - Added disk-fingerprinted 5m fresh / 15m SWR cache + singleflight coalescing for `/api/auth/providers`, wired automatic invalidation into `invalidateModelRuntimeCache()` / `PUT /api/models-config`, and scheduled non-blocking background server warmup after Node startup.
+- **Settings `Models` Tab Prefetch & Cache Coherence (`lib/settings-tab-prefetch.ts`, `components/EnabledModelsSection.tsx`, `components/SettingsPanel.tsx`, `components/SettingsSectionMeta.tsx`, `components/ModelsConfig.tsx`, `components/PluginsConfig.tsx`, `components/SkillsConfig.tsx`, `lib/web-user-client.ts`)**:
+  - Included `/api/models/enabled` in `prefetchModelsTabData(cwd)` and switched Settings open prewarm to `requestAnimationFrame`.
+  - Cleared `settings-tab-prefetch` in `finally` blocks of all Settings mutations and inside `resetWebUserCapabilitiesCache()` / logout.
+- **Audit Regression Fixes (`hooks/useAgentSession.ts`, `components/chat-input/chat-input-helpers.tsx`)**:
+  - Seeded `setSessionWireBaseline` and `markSessionResidentFresh` inside `loadSession`'s `skipHistory` path so switching back to a previously opened huge session stays a fast resident/delta hit instead of falling back to `force=1&sync=1`.
+  - Tracked `configuredMaxRows` and empty `heightCss` in `resizeChatInputTextarea` cache so composer max-row changes take effect immediately.
+
+## [1.30.11] - 2026-12-05
+
+### Frontend & API Performance (Wave 2)
+- **Typing Style Recalc & Layout Thrash Elimination (`components/chat-input/chat-input-helpers.tsx`, `app/globals.css`, `app/enhancements.css`)**:
+  - Added a self-contained single-line fast path + computed style cache in `resizeChatInputTextarea` to skip destructive `"auto"` height resets and `getComputedStyle` reflows during normal typing.
+  - Replaced global `body:has([data-pi-thinking-control] div[style*="position"])` and unscoped `body:has` / `html:has` rules with scoped `.chat-content:has(...)` / `[data-pi-native-session-scroll="true"]` selectors, and isolated `[data-pi-native-message-column]`, message entries, and sidebar scroll subtrees with CSS `contain: style`.
+- **Session Switch Prefetch Fix, Event Dedupe & Cold-Boot Singleflight (`hooks/useAgentSession.ts`, `hooks/use-agent-session/processAgentEvent.ts`, `lib/session-history-pool.ts`, `app/api/sessions/[id]/route.ts`)**:
+  - Fixed `isJustPrefetched` check when `dataRef` was already hydrated from resident cache and raised prefetch wait ceiling to `1500ms`.
+  - Skipped redundant initial-`connected` `refreshPromptInbox` and `setWebCardsRevision` refetches while preserving reconnect refreshes.
+  - Added reference-counted singleflight coalescing in `SessionHistoryPool.querySessionDetailResult` plus a bounded 409 retry in `GET /api/sessions/[id]`.
+- **Settings Tab Data Prefetch & Boot Deferral (`lib/settings-tab-prefetch.ts`, `components/SettingsSectionMeta.tsx`, `components/app-shell/AppShellDynamicPanels.tsx`, `components/SettingsPanel.tsx`, `components/ModelsConfig.tsx`, `components/PluginsConfig.tsx`, `components/SkillsConfig.tsx`, `lib/skills-service.ts`, `components/NewSessionBrandHeader.tsx`, `components/GitDeliveryPanel.tsx`, `lib/session-preload.ts`)**:
+  - Added 30s in-memory JSON prefetch & mutation invalidation for Models/Plugins/Skills Settings tabs, extended `skills-service.ts` cache to 5m fresh / 15m SWR, prewarmed heavy Settings chunks & data when opening Settings, deferred F5 secondary update/git-deliver/speculative catalog preloads past initial page idle, and removed unnecessary `force=1` from background preloads.
+
+## [1.30.10] - 2026-12-05
+
+### Frontend & API Performance
+- **Idle CPU & 1s Poll Storm Fix (`lib/native-plugin-registry-engine.ts`, `lib/native-session-cache-engine.ts`, `lib/native-project-status-engine.ts`, `lib/enhancements-runtime/registry-and-sidebar.ts`, `components/SessionSidebar.tsx`, `lib/native-chat-view/agent-update-and-media.ts`, `hooks/use-agent-session/useAgentLeaseAndVisibility.ts`)**:
+  - Added coherent in-memory config and `isPluginEnabled` lookup caching + `Map` indices to `createPluginRegistryController`, eliminating ~530k redundant synchronous `localStorage.getItem` calls during 3.2s idle/render cycles.
+  - Filtered passive `extension_ui_request` status/widget events (`setStatus`, `setWidget`, `notify`) out of `requestProjectStatusRefresh` / priority preloads, added an 800ms refresh cooldown, removed the duplicate `pi-web-project-status` window listener, added `waitingSessions` shallow equality & `localStorage.setItem` JSON dedupe, fast-exited `tickLiveDuration` when idle/hidden, and cleaned up the leaked `online` listener.
+- **Session Switch `409 Conflict` & Duplicate Fetch Elimination (`components/chat-window/useChatWindowSwarmAndStats.ts`, `lib/session-view-prefetch.ts`, `hooks/useAgentSession.ts`, `hooks/use-agent-session/useSessionReconciliation.ts`)**:
+  - Gated eager `agent:<sid>` swarm SSE subscription until session history loads (or session is running) to avoid premature live wrapper creation during disk reads, coalesced mount loads with in-flight `waitForInFlightSessionPrefetch`, and skipped initial empty-to-hydrated catalog reloads.
+- **Typing Recalc, Virtual Scroll & DOM Scan Optimization (`lib/enhancement-chat-bridge.ts`, `app/enhancements.css`, `components/ChatWindow.tsx`, `components/chat-window/ProcessDetailsGroup.tsx`, `components/chat-window/useChatWindowScrollAndHistory.ts`, `lib/native-chat-view/dom-mutation-classifier.ts`, `lib/enhancements-runtime/composer-and-chat.ts`)**:
+  - Guarded legacy `:has(~ ...)` process-collapse CSS selectors behind `html:not([data-pi-native-process-collapse="true"])`, memoized `ChatWindow`, `SessionSidebar`, `SessionItem`, and `buildChatRenderPlanState`, added lazy `renderChildren` + `React.memo` on `ProcessDetailsGroup`, set `overscanPx: 600`, switched to a persistent incremental `ResizeObserver`, skipped full-document `span` scans in native message columns, and debounced virtual-scroll DOM swaps.
+- **F5 Boot & Modal/Plugins Caching (`app/page.tsx`, `lib/sidebar-bootstrap.ts`, `components/AppShell.tsx`, `components/ExecutionEngineSwitcher.tsx`, `components/NewSessionBrandHeader.tsx`, `app/api/plugins/route.ts`, `lib/model-runtime.ts`, `components/SettingsShortcuts.tsx`)**:
+  - Deduplicated `decorations` serialization in SSR HTML, pre-hydrated 6 local boot fields via `shellBoot`, cached/idle-deferred update checks and watermark syncs, added stat-fingerprinted SWR cache + POST invalidation on `/api/plugins`, extended `lib/model-runtime.ts` cache to 10m + SWR, and prewarmed Settings/Account modal chunks.
+
+## [1.30.9] - 2026-12-05
+
+### Visual & Theme Polish
+- **Monochrome White Primary Accent (`app/globals.css`, `app/enhancements.css`, `components/*`, `lib/*`)**:
+  - Replaced the global blue primary accent (`--accent`) with crisp Open WebUI monochrome white (`#f4f4f5` / `#ffffff`, paired with dark ink `--accent-contrast: #111111` / `#0a0a0a`) in dark & pure-black themes, and high-contrast charcoal (`#18181b`) in light mode.
+  - Updated active plugin/extension status dots, "Loaded / 已加载" status labels, running/uploaded indicators, timer badges, usage panel inline highlights, and primary action contrast pairs across settings, files, diff, and chat views while keeping `.chat-composer-card` and user color-picker swatches unchanged.
+
+## [1.30.8] - 2026-12-05
+
+### UI Polish
+- **Focus Outline Suppression (`app/globals.css`, `app/settings.css`, `app/checkpoint-ui.css`, `app/ask-user.css`, `app/sidebar-files.css`, `app/sidebar-menu.css`, `app/swarm.css`, `app/enhancements.css`, `components/ToolSafetyModeMenu.tsx`)**:
+  - Removed thick browser/custom focus outlines (`outline: auto` / `outline: 2px solid ...`) left around top-bar triggers (`快照`, `协作`, `终端`, `安全`, `设置`), modal controls, sidebar buttons, switches, and menu items after mouse clicks or closing modals/popovers.
+  - Preserved `.chat-composer-card` (`app/composer.css`, `components/ChatInput.tsx`) and non-focus selection/drop states untouched.
+
+## [1.30.7] - 2026-12-05
+
+### UI & Safety Controls
+- **Icon-Only Safety Trigger & Approval Mode Popover (`components/ToolSafetyModeMenu.tsx`, `components/app-shell/AppShellToolbar.tsx`, `components/app-shell/app-shell-helpers.ts`, `components/app-shell/useAppShellFileAndTrustOps.ts`, `app/globals.css`)**:
+  - Replaced the top-bar inline text-cycling button with a compact `28×28` icon-only SVG trigger whose semantic glyph reflects the active mode (Hand for `只读模式`, Shield+Terminal for `帮我批准`, orange Warning Shield for `完全访问权限`).
+  - Added a portaled Open WebUI / ChatGPT-style floating approval menu (`应如何批准 Agent 操作？`) showing clear Chinese titles, one-line descriptions, checkmark state, orange highlight when `完全访问权限` is active, and direct mode switching with Escape/outside-click/arrow-key navigation.
+
+## [1.30.6] - 2026-12-05
+
+### Interaction & UX Improvements
+- **Move Session Multi-Select to Context Menu & Contextual Bar (`components/SessionSidebar.tsx`, `components/SessionRowMenu.tsx`, `app/globals.css`)**:
+  - Removed the redundant permanent batch-select button from the sidebar header toolbar, leaving a cleaner 3-button header (`+`, Search, List Mode).
+  - Added **多选** (`data-action="multi-select"`) to the single-session right-click context menu and **退出多选** (`data-action="exit-multi-select"`) to the batch-mode context menu, paired with a contextual `.ow-batch-toolbar` bar (`已选 N 项` + `全选`/`取消全选` + `退出`) and `Esc` exit support when multi-select is active.
+- **Direct `Shift + Click` Continuous Range Multi-Select (`lib/session-row-menu-actions.ts`, `components/session-sidebar/useSessionSidebarListLayout.ts`, `components/SessionSidebar.tsx`)**:
+  - Holding `Shift` and clicking any other session while viewing an active session now automatically enters multi-select mode and selects the entire contiguous visible range (downward or upward) without flashing browser text selection.
+
+## [1.30.5] - 2026-12-05
+
+### Bug Fixes & Interaction Integrity
+- **Restore Sidebar Batch-Selection Mode (`lib/enhancements-runtime/composer-and-chat.ts`)**:
+  - Exported the missing `__PI_ENH_IS_SESSION_BATCH_MODE__`, `__PI_ENH_IS_SESSION_BATCH_BUSY__`, and `__PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__` runtime bridge getters plus fallback `pi-web:session-batch-change` notification, unblocking the sidebar "批量选择会话" toggle and batch-delete completion checks.
+- **Prevent Settings & Account Workbench Mid-Open Remount (`components/app-shell/AppShellModals.tsx`)**:
+  - Standardized `SettingsPanelHost` and `AccountPermissionsModalHost` on a single preloaded module reference so async chunk preloading never swaps React component types or snaps active tabs back to `General`.
+- **Top-Bar Alignment, Unclipped Brand Label & Open WebUI Polish (`components/BranchNavigator.tsx`, `app/globals.css`, `AppShellTopBar.tsx`, `AppShellToolbar.tsx`, `app/settings.css`, `app/swarm.css`, `app/checkpoint-ui.css`)**:
+  - Centered inline `BranchNavigator` wrapper (`alignItems: "center"`), cleared inline hover JS overrides fighting `.ow-topbar-btn`, compacted sidebar action buttons to `26px` with `2px` spacing so `Pi Agent` displays unclipped, converted residual blue sliders/radios/badges (`is-held`, `Swarm`, `Checkpoints`, `Settings`, batch checkboxes) to Open WebUI monochrome tokens, and refined scrollbars across modal panes.
+
+## [1.30.4] - 2026-12-05
+
+### UI & Visual Design
+- **Open WebUI Monochrome Footer Avatar & Global Palette (`app/globals.css`)**:
+  - Updated `.sidebar-footer-avatar` to an 80% compact `27px` circle (`11.5px` bold letter) with crisp monochrome white fill and dark contrasting glyph (`--ow-cta-bg` / `--ow-cta-fg`) aligned with `.account-avatar.is-admin`.
+  - Refined Dark/Light surface hierarchy to Open WebUI matte graphite (`#171717` sidebar, `#212121` chat canvas, `#2f2f2f` user bubble, hairline borders) while explicitly pinning pre-change tokens inside `.chat-composer-card` so the composer input box remains visually untouched.
+- **Ghost Top Bar, Floating Menus, Tactile Clicks & Full-Page Polish**:
+  - Converted desktop top-bar and sidebar-header action buttons (`AppShellTopBar`, `AppShellToolbar`, `SessionSidebar`, `SessionSidebarItemHelpers`) into rounded ghost pills with monochrome active states and crisp `:active` press feedback.
+  - Polished floating menus/popovers (`.sidebar-menu`, `.pi-native-session-menu`, `ModelSelector`, `SessionSidebarProjectDropdown`, `BranchNavigator`, `.session-info-popover`, `GitDeliveryPanel` drawer), user message bubble (`UserMessageView`), minimap active indicator (`ChatMinimap`), terminal header (`.terminal-panel`), login card (`.web-login-shell`), Settings sub-panels (`app/settings.css`), Swarm drawer (`app/swarm.css`), Checkpoint dialog (`app/checkpoint-ui.css`), and AskUser card (`app/ask-user.css`).
+
+## [1.30.3] - 2026-12-05
+
+### Performance
+- **SSR User Capabilities Boot (`app/page.tsx`, `lib/sidebar-bootstrap.ts`, `lib/web-user-client.ts`, `hooks/useWebUserCapabilities.ts`)**:
+  - Injected authenticated `webUserBoot` into `AppShell` via `WebUserCapabilitiesProvider` after session validation, enabling `WebUserFooterBadge` to paint in SSR/first paint and removing the startup `/api/web-users?scope=self` waterfall blocking badge and `/api/git/deliver` readiness.
+- **Eliminate Boot `/api/enhancement-state` Storm (`components/SessionSidebar.tsx`, `lib/native-session-decorations.ts`, `lib/native-settings-panels-engine.ts`)**:
+  - Coalesced enhancement DOM `rerenderSessions()` calls onto `requestAnimationFrame` and gated `/api/enhancement-state` reloads behind explicit `pi-enh-durable-state-mutated` events or manual refreshes instead of re-fetching the 59KB journal 5 times during startup.
+- **Zero-Sidebar-Rerender Modal Hosts & Sync Preload (`lib/modal-open-controllers.ts`, `components/app-shell/AppShellDynamicPanels.tsx`, `components/app-shell/AppShellModals.tsx`, `components/WebUserFooterBadge.tsx`, `components/AccountPermissionsModal.tsx`)**:
+  - Isolated `accountModalOpen` and `settingsSection` into `useSyncExternalStore` controllers so opening Account Permissions or Settings never triggers synchronous re-renders across `AppShell` or 180+ `SessionSidebar` rows.
+  - Resolved preloaded modal components directly (bypassing extra `next/dynamic` async mount hops) and added hover/focus coalesced prefetching for `/api/web-users` and `/api/models`.
+
+## [1.30.2] - 2026-12-05
+
+### Performance
+- **Page Refresh (`F5`) & SSR Bootstrap Fast-Path (`app/page.tsx`, `components/AppShell.tsx`, `components/app-shell/useAppShellExecutionEngine.ts`, `components/SessionSidebar.tsx`)**:
+  - Enabled multi-user-safe SSR `SidebarBootstrap` delivery (cookie-verified, member-scoped session filtering and per-member enhancement state isolation) together with `executionEngineBoot`, allowing Pi-default startup to mount `<SessionSidebar>` immediately without blocking on sequential `/api/execution-engines` -> `/api/execution-engines/connections` waterfalls.
+  - Skipped redundant `/api/enhancement-state` and 750ms-delayed `/api/sessions?engine=pi&force=1` background rescans when SSR `bootstrap` already holds complete metadata.
+  - Stopped eager boot-time `/api/models/enabled` + `/api/auth/providers` preloading (`lib/enhancements-runtime/index.ts`) and eliminated 6× parallel `/api/models-config` / `/api/user-ui-state` storms via `lib/shared-models-config-fetch.ts`.
+- **Instant Account Workbench Opening (`app/api/web-users/route.ts`, `lib/web-user-client.ts`, `lib/admin-skills-catalog.ts`, `lib/skills-service.ts`, `components/WebUserFooterBadge.tsx`, `components/AccountPermissionsModal.tsx`)**:
+  - Split lightweight capability checks onto `GET /api/web-users?scope=self` (skipping admin user/group lists, `getAllowedFileRoots()`, and `SKILL.md` scanning on page load).
+  - Added `statSync`-invalidated in-memory caching for `lib/web-users.ts`, `lib/web-session-owners.ts`, `lib/models-config-store.ts`, `lib/enhancement-state-store.cjs` (`getSharedStateStore`), and 30s TTL caching for `lib/admin-skills-catalog.ts`, `lib/skills-service.ts`, `lib/session-reader.ts` (`listSessionSummaries` + relation memoization), `lib/file-access.ts`, and `lib/model-runtime.ts`.
+  - Preloaded the `AccountPermissionsModal` chunk on hover/focus/idle and added 60s client SWR caching, parallel `/api/models` loading, and elimination of redundant `/api/skills` calls.
+- **Global Settings Lock Contention Fix (`lib/global-settings-file.ts`, `app/api/tools/settings/route.ts`)**:
+  - Added in-process serialization queue, in-flight read coalescing, and 250ms stat-validated read caching for `settings.json`, plus single-pass reading in `/api/tools/settings`, eliminating multi-second `proper-lockfile` backoff stalls when opening Settings.
+
+## [1.30.1] - 2026-12-05
+
+### Changed & Polished
+- **Open WebUI Achromatic Design System & Settings Surface Overhaul (`app/globals.css`, `app/settings.css`, `components/AccountPermissionsModal.tsx`, `components/account-permissions/`)**:
+  - Introduced semantic theme-aware surface/border/input tokens (`--ow-*`) across all 6 themes (Light / Dark / Black / Mist / Rose / Pine), modeled after Open WebUI's neutral gray hierarchy (`#121212` / `#171717` / `#1e1e1e` / `#222222`) and crisp high-contrast monochrome CTAs (`#f5f5f5` on `#0d0d0d` in dark; `#171717` on `#ffffff` in light).
+  - Fixed unstyled `.settings-input` controls across all forms (`input`, `select`, `textarea`) with clean hairline borders, focus rings, and padding.
+  - Refined General Settings modal (`SettingsPanel`), cards, switches, segmented controls, theme selector rings, built-in tool chips, and LSP policy cards with matching Open WebUI depth and spacing.
+  - Prevented right-edge header button clipping in `AccountPermissionsModal` on laptop viewports (`1280px` / `<=1040px`) by tightening rail/list tracks, condensing subtab pill labels, adding Lucide-style navigation icons, and keeping 3-state permission inheritance visually calm (`跟随权限组`) vs semantic overrides (`强制开通`/`强制禁用`).
+
+## [1.30.0] - 2026-12-04
+
+### Added & Changed
+- **Account & Permissions Desktop Workbench Redesign (`components/AccountPermissionsModal.tsx`, `components/account-permissions/`, `lib/skill-presets.ts`)**:
+  - Upgraded the account management modal to a spacious 3-pane desktop workbench (`左栏一级导航 + 独立对象清单 + 右侧二级分区标签 + 固定底部保存栏`) with graceful mobile responsive collapse.
+  - Replaced flattened permission editing with explicit **3-state permission inheritance (`跟随权限组` / `强制开通` / `强制禁用`)**, preserving sparse overrides in `user.permissions` so updates to permission groups automatically cascade to members.
+  - Replaced the 24-item skill checkbox truncation with `SkillsCardPicker`, displaying the full `/api/skills` catalog alongside Open WebUI preset rule descriptions, real-time search, category/inheritance filters, and collapsible manual ID entry.
+- **LSP Smart Auto-Policy & Single-Server Circuit Breaker (`lib/lsp-auto-policy.ts`, `app/api/lsp-policy/route.ts`, `components/settings/LspPolicySection.tsx`, `scripts/sync-lsp-extension-policy.mjs`)**:
+  - Fixed global `enabled=false` auto-policy toggle to bypass into manual `settings.json` mode (`policy_bypassed`) rather than disabling all LSP hooks.
+  - Added per-server `stopServer()` / `shutdownServer()` circuit breaking in `pi-lsp-extension` so a single failing language server no longer shuts down healthy sibling servers in mixed repositories.
+  - Expanded custom Odoo addon layout detection (`myaddons`, `odoo_addons`, depth-2/3 manifest scan), stabilized workspace fingerprints, added 7-day TTL / config-fingerprint auto-recovery, cached `commandExists` lookups (60s TTL), and unified `lsp-auto-policy-bridge.ts` via a thin dynamic `jiti` loader.
+
+## [1.29.1] - 2026-12-04
+
+### Added & Improved
+- **Open WebUI Email Login & Bcrypt Hash Compatibility (`lib/web-users.ts`)**: Expanded username validation to accept standard email login identifiers alongside short usernames, added pure-JS `bcryptjs` (`$2a$` / `$2b$` / `$2y$`) verification alongside native `scrypt`, and added structured `odooBinding` metadata plus idempotent `upsertImportedWebUser()` support.
+- **Account & Permissions UI Odoo Binding Display (`components/account-permissions/`)**: Rendered structured Odoo login and UID badges in both user administration and "My Account" views while keeping credential hashes excluded from client responses.
+- **P0 Multi-User Runtime Isolation (`lib/web-user-prompt-context.ts`, `lib/rpc-manager.ts`, `lib/startup-preferences.ts`)**:
+  - Prevented `member` session startups from mutating shared global `settings.json` default model/thinking preferences.
+  - Enforced per-member `allowedSkills` filtering directly in SDK `resourceLoaderOptions.skillsOverride`.
+  - Injected per-user identity boundaries, `personalPromptRules`, and strictly scoped markdown knowledge (`public`, authorized `dept:*`, and current user `personal/<user>`) at session startup.
+
 ## [1.29.0] - 2026-12-04
 
 ### Changed

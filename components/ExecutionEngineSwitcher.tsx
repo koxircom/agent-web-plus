@@ -10,17 +10,18 @@ const renderAgentName = (label: string, id?: string) => <span className={`agent-
 const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION;
 
 /** The shell owns engine/navigation state; this control owns only its pending UI. */
-export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, version = APP_VERSION, actions, onChange }: {
+export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, version = APP_VERSION, initialServerVersion = null, actions, onChange }: {
   engine: Engine;
   connected: boolean;
   codexEnabled: boolean;
   version?: string;
+  initialServerVersion?: string | null;
   actions?: ReactNode;
   onChange?: (engine: Engine) => Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [serverVersion, setServerVersion] = useState<string | null>(null);
+  const [serverVersion, setServerVersion] = useState<string | null>(initialServerVersion);
   useEffect(() => {
     let controller: AbortController | undefined;
     let active = true;
@@ -35,7 +36,7 @@ export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, versi
         })
         .catch(() => {});
     };
-    refresh();
+    if (!initialServerVersion) refresh();
     window.addEventListener("focus", refresh);
     window.addEventListener("pageshow", refresh);
     document.addEventListener("visibilitychange", refresh);

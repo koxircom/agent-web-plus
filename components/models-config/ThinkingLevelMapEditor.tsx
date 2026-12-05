@@ -11,7 +11,7 @@ export type ThinkingLevel = typeof THINKING_LEVELS[number];
 export const LEVEL_COLORS: Record<ThinkingLevel, string> = {
   off:     "var(--text-dim)",
   minimal: "#6b7280",
-  low:     "#60a5fa",
+  low:     "var(--accent)",
   medium:  "#a78bfa",
   high:    "#f472b6",
   xhigh:   "#fb923c",

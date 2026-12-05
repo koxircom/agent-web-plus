@@ -44,7 +44,7 @@ export function insertDurationBadge(
     badge.className = "pi-enh-duration-badge";
     badge.setAttribute("title", "任务执行总耗时");
     badge.style.fontSize = "11px";
-    badge.style.color = "#38bdf8";
+    badge.style.color = "var(--accent, #38bdf8)";
     badge.style.fontWeight = "500";
     badge.style.display = "inline-flex";
     badge.style.alignItems = "center";

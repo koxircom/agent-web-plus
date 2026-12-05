@@ -491,6 +491,12 @@ export async function listSessionsIncremental(
 		.map(({ info }) => info);
 }
 
+/** Return `"size:mtimeMs"` fingerprint recorded for a scanned session file, if known. */
+export function getScannedSessionFingerprint(filePath: string): string | undefined {
+	const entry = globalThis.__piWebScanIndex?.get(filePath);
+	return entry ? `${entry.fp.size}:${entry.fp.mtimeMs}` : undefined;
+}
+
 /** Test seam: drop all in-memory index state. */
 export function resetSessionScanIndexForTests(): void {
 	globalThis.__piWebScanIndex = undefined;

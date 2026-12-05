@@ -87,9 +87,16 @@ import {
   loadExecutionEngineSettings,
   loadCollaborationSettings,
   loadUsersSettings,
+  loadLspPolicySection,
   preloadSettingsSection,
   SettingsSectionIcon,
 } from "./SettingsSectionMeta";
+import {
+  invalidateSettingsPrefetch,
+  prefetchModelsTabData,
+  prefetchPluginsTabData,
+  prefetchSkillsTabData,
+} from "@/lib/settings-tab-prefetch";
 
 function SettingsSectionLoading({ section, error, retry }: {
   section: SettingsSection;
@@ -129,7 +136,7 @@ const McpConfig = dynamic(loadMcpConfig, { loading: (props) => <SettingsSectionL
 const ExecutionEngineSettings = dynamic(loadExecutionEngineSettings, { loading: (props) => <SettingsSectionLoading section="execution-engine" {...props} /> });
 const CollaborationSettings = dynamic(loadCollaborationSettings, { loading: (props) => <SettingsSectionLoading section="collaboration" {...props} /> });
 const UsersSettingsPanel = dynamic(loadUsersSettings, { ssr: false });
-const LspPolicySection = dynamic(() => import("./settings/LspPolicySection").then((m) => m.LspPolicySection), { ssr: false });
+const LspPolicySection = dynamic(loadLspPolicySection, { ssr: false });
 
 
 interface Props {
@@ -292,6 +299,7 @@ function GeneralSettings({
     setLoggingOut(true);
     setLogoutError("");
     try {
+      invalidateSettingsPrefetch();
       const response = await fetch("/api/web-auth", { method: "DELETE" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       window.location.replace("/login");
@@ -1044,6 +1052,22 @@ export function SettingsPanel({
 
   useEffect(() => setLastSettingsSection(initialSection), [initialSection]);
 
+  // Warm heavy Settings sub-chunks & read-only GET payloads on next frame after Settings opens.
+  useEffect(() => {
+    if (isRestrictedMember) return;
+    const raf = window.requestAnimationFrame(() => {
+      void loadModelsConfig().catch(() => {});
+      prefetchModelsTabData(cwd);
+      if (cwd) {
+        void loadPluginsConfig().catch(() => {});
+        void loadSkillsConfig().catch(() => {});
+        prefetchPluginsTabData(cwd);
+        prefetchSkillsTabData(cwd);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [cwd, isRestrictedMember]);
+
 
   const activateSection = useCallback(
     (nextSection: SettingsSection): boolean => {
@@ -1440,8 +1464,8 @@ export function SettingsPanel({
                           data-pi-enh-tab={legacyTabAttr}
                           onClick={() => activateSection(item.id)}
                           onDoubleClick={() => settingsExtensionRegistry.invokeTabAction(item.id)}
-                          onPointerEnter={() => { if (!disabled) preloadSettingsSection(item.id); }}
-                          onFocus={() => { if (!disabled) preloadSettingsSection(item.id); }}
+                          onPointerEnter={() => { if (!disabled) preloadSettingsSection(item.id, cwd, !isRestrictedMember); }}
+                          onFocus={() => { if (!disabled) preloadSettingsSection(item.id, cwd, !isRestrictedMember); }}
                         >
                           <SettingsSectionIcon section={item.id} />
                           <span>{item.label}</span>

@@ -195,7 +195,7 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
           height: 7,
           borderRadius: "50%",
           flexShrink: 0,
-          background: isActive ? "var(--accent)" : isOnPath ? "var(--text-muted)" : "var(--border)",
+          background: isActive ? "var(--ow-cta-bg, var(--text))" : isOnPath ? "var(--text-muted)" : "var(--border)",
           border: isActive ? "none" : "1px solid var(--text-dim)",
           marginRight: 6,
           transition: "background 0.12s",
@@ -206,9 +206,9 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
           <span style={{
             fontSize: 9,
             fontFamily: "var(--font-mono)",
-            color: role === "user" ? "var(--accent)" : "var(--text-dim)",
-            background: role === "user" ? "rgba(37,99,235,0.08)" : "var(--bg-hover)",
-            border: `1px solid ${role === "user" ? "rgba(37,99,235,0.2)" : "var(--border)"}`,
+            color: role === "user" ? "var(--text)" : "var(--text-dim)",
+            background: role === "user" ? "var(--ow-selected, var(--bg-hover))" : "var(--bg-hover)",
+            border: `1px solid ${role === "user" ? "var(--ow-border-strong, var(--border))" : "var(--border)"}`,
             borderRadius: 3,
             padding: "0 4px",
             marginRight: 5,
@@ -304,7 +304,7 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
   const hasContent = !noBranchReason && topLevel.length > 0;
 
   const branchIcon = (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: hasContent ? "var(--accent)" : "var(--text-dim)", flexShrink: 0 }}>
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: hasContent ? "currentColor" : "var(--text-dim)", flexShrink: 0 }}>
       <line x1="6" y1="3" x2="6" y2="15" />
       <circle cx="18" cy="6" r="3" />
       <circle cx="6" cy="18" r="3" />
@@ -321,28 +321,26 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
 
   if (inline) {
     return (
-      <div style={{ height: "100%", display: "flex", alignItems: "stretch" }}>
+      <div style={{ height: "100%", display: "flex", alignItems: "center" }}>
         <button
           ref={btnRef}
           onClick={() => onToggle ? onToggle() : setOpenInternal((v) => !v)}
+          className={`ow-topbar-btn${open ? " is-active" : ""}`}
           style={{
             display: hideInlineButton ? "none" : "flex",
             alignItems: "center",
             gap: 6,
-            height: "100%",
-            padding: "0 12px",
-            background: open ? "var(--bg-selected)" : "none",
+            height: 28,
+            padding: "0 9px",
+            background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
             border: "none",
-            borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
-            borderRight: "1px solid var(--border)",
+            borderRadius: 8,
             cursor: "pointer",
             color: open ? "var(--text)" : "var(--text-muted)",
-            fontSize: 11,
+            fontSize: 11.5,
             whiteSpace: "nowrap",
-            transition: "color 0.1s, background 0.1s",
+            transition: "color 0.14s, background-color 0.14s",
           }}
-          onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; }}
-          onMouseLeave={(e) => { e.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
            title={t("i18n.branches")}
            aria-label={t("i18n.branches")}
           aria-pressed={open}
@@ -356,8 +354,12 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
             top: dropdownPos.top,
             left: dropdownPos.left,
             width: dropdownPos.width,
-            background: "var(--bg-panel)",
-            borderBottom: "1px solid var(--border)",
+            background: "var(--ow-menu-bg, var(--bg-panel))",
+            border: "1px solid var(--ow-menu-border, var(--border))",
+            borderTop: "none",
+            borderRadius: "0 0 14px 14px",
+            boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.2))",
+            backdropFilter: "blur(14px)",
             zIndex: 500,
           }}>
             {hasContent ? (

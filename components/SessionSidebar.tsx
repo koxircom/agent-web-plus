@@ -62,7 +62,7 @@ import { useTouchContextMenu, type TouchMenuOrigin } from "@/hooks/useTouchConte
 import { mergeLocalSessions } from "@/lib/session-catalog-client";
 import { reconcileOmittedCodexSession } from "@/lib/codex-session-membership";
 
-import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useId, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useId, type CSSProperties } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { cancelHoverPrefetch } from "@/lib/session-view-prefetch";
 import { getWorkgroupRoleTag, mergeWorkgroupRoleTag, groupWorkgroupSidebarFamilies } from "@/lib/workgroup-sidebar";
@@ -140,7 +140,7 @@ declare global {
   }
 }
 
-export function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
+export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
   const webUserCaps = useWebUserCapabilities();
   const compactSessionItems = useEnhancementPreference("session-item-compact");
   const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
@@ -163,9 +163,34 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   const [verifiedDecorations, setVerifiedDecorations] = useState(bootstrap?.decorations?.state);
   const workgroupRevisionRef = useRef(bootstrap?.decorations?.revision ?? 0);
   const [collapsedWorkgroups, setCollapsedWorkgroups] = useState<Set<string>>(() => new Set());
+  const lastDurableSyncAtRef = useRef<number>(bootstrap?.decorations ? Date.now() : 0);
+  const lastDurableRefreshKeyRef = useRef<number>(refreshKey);
+  const durableDirtyRef = useRef<boolean>(false);
+  const [durableSyncTick, setDurableSyncTick] = useState(0);
+  const rerenderRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onDurableMutated = () => {
+      durableDirtyRef.current = true;
+      setDurableSyncTick((v) => v + 1);
+    };
+    window.addEventListener("pi-enh-durable-state-mutated", onDurableMutated);
+    return () => window.removeEventListener("pi-enh-durable-state-mutated", onDurableMutated);
+  }, []);
   // The server journal is authoritative; this is only a revision-fenced view
   // snapshot. Errors preserve the last known relationship rather than guessing.
   useEffect(() => {
+    const refreshChanged = refreshKey !== lastDurableRefreshKeyRef.current;
+    if (decorationRevision === 0 && !refreshChanged && !durableDirtyRef.current && bootstrap?.decorations) return;
+    if (
+      !refreshChanged
+      && !durableDirtyRef.current
+      && verifiedDecorations
+      && Date.now() - lastDurableSyncAtRef.current < 5000
+    ) {
+      return;
+    }
+    lastDurableRefreshKeyRef.current = refreshKey;
     const controller = new AbortController();
     void fetch("/api/enhancement-state", { cache: "no-store", signal: controller.signal }).then(async response => {
       if (!response.ok) return;
@@ -175,11 +200,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       const next = data.state.workgroups;
       if (next !== undefined && (!next || typeof next !== "object" || Array.isArray(next))) return;
       workgroupRevisionRef.current = data.revision;
+      lastDurableSyncAtRef.current = Date.now();
+      durableDirtyRef.current = false;
       setWorkgroups(next ?? {});
       setVerifiedDecorations(data.state);
     }).catch(() => { /* Preserve the previous verified view. */ });
     return () => controller.abort();
-  }, [decorationRevision, refreshKey]);
+  }, [decorationRevision, refreshKey, durableSyncTick]);
   const allSessions = useMemo(() => mergeLocalSessions(serverSessions, localSessions), [serverSessions, localSessions]);
   const archiveMetaById = useMemo(() => new Map(allSessions.filter(session => !session.transient && !session.submissionPending).map(session => [session.id, {
     id: session.id,
@@ -218,7 +245,8 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     return sessions.find((session) => session.id === initialSessionId)?.cwd
       ?? (requested && sessions.some((session) => session.cwd === requested) ? requested : null);
   });
-  const [homeDir, setHomeDir] = useState<string>("");
+  const initialShellHomeDir = executionEngine === "pi" && !connectionId ? (bootstrap?.shellBoot?.homeDir ?? "") : "";
+  const [homeDir, setHomeDir] = useState<string>(initialShellHomeDir);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const {
     hiddenProjects,
@@ -228,7 +256,12 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     setShowHiddenProjects,
     hiddenScope,
     changeProjectVisibility,
-  } = useSessionSidebarHiddenProjects({ executionEngine, connectionId, dropdownOpen });
+  } = useSessionSidebarHiddenProjects({
+    executionEngine,
+    connectionId,
+    dropdownOpen,
+    initialHiddenProjects: bootstrap?.shellBoot?.hiddenProjects ?? null,
+  });
 
   const [projectFilter, setProjectFilter] = useState("");
   const [wtFilter, setWtFilter] = useState("");
@@ -281,7 +314,11 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     revealInFileManager,
     fileManagerUnavailable,
     fileManagerErrorMessage,
-  } = useSessionSidebarFileManager({ selectedCwd, selectedCwdProp });
+  } = useSessionSidebarFileManager({
+    selectedCwd,
+    selectedCwdProp,
+    initialFileManager: (bootstrap?.shellBoot?.openInExplorer as unknown as import("./session-sidebar/SessionSidebarPrimitives").FileManagerAvailability | undefined) ?? null,
+  });
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set(bootstrap?.runningSessionIds ?? []));
   const [waitingSessions, setWaitingSessions] = useState<Record<string, { status: "waiting" | "handoff"; ownerNode: string; ownerTitle: string; addon: string }>>({});
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
@@ -497,14 +534,22 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   }, [unreadSessionIds, unreadHydrated, executionEngine]);
 
   useEffect(() => {
-    return registerEnhancementSidebarBridge({
+    const unregister = registerEnhancementSidebarBridge({
       refreshSessions: (showLoading = false, force = false) =>
         sidebarBridgeStateRef.current.loadSessions(showLoading, force),
       getRawSessions: () => sidebarBridgeStateRef.current.allSessions.filter((session) => !session.submissionPending),
       getSessionGroups: () => sidebarBridgeStateRef.current.sessionFamilies || [],
       getExecutionEngine: () => sidebarBridgeStateRef.current.executionEngine,
       rerenderSessions: () => {
-        setDecorationRevision((revision) => revision + 1);
+        if (typeof requestAnimationFrame !== "function") {
+          setDecorationRevision((revision) => revision + 1);
+          return;
+        }
+        if (rerenderRafRef.current !== null) return;
+        rerenderRafRef.current = requestAnimationFrame(() => {
+          rerenderRafRef.current = null;
+          setDecorationRevision((revision) => revision + 1);
+        });
       },
       notifySessionDeleted: (sessionId: string) => {
         sidebarBridgeStateRef.current.onSessionDeleted?.(sessionId);
@@ -534,6 +579,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         Boolean(sessionId && sidebarBridgeStateRef.current.unreadSessionIds.has(sessionId)),
       toggleNativeSessionPin: (sessionId: string) => toggleNativeSessionPin(sessionId),
     });
+    return () => {
+      if (rerenderRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rerenderRafRef.current);
+        rerenderRafRef.current = null;
+      }
+      unregister();
+    };
   }, []);
 
   const initialLoadDone = useRef(false);
@@ -546,9 +598,10 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       // Header/stat metadata is enough to select the URL session and paint the
       // sidebar. Hydrate exact counts, names, and first messages once the
       // selected chat has had a chance to start loading.
+      const needsDetailsHydration = !bootstrap || bootstrap.sessions.some((session) => session.detailsPending === true);
       const initialRead = bootstrap ? Promise.resolve() : loadSessions(true, false, true);
       void initialRead.then(() => {
-        if (!active || executionEngine === "codex") return;
+        if (!active || executionEngine === "codex" || !needsDetailsHydration) return;
         detailsHydrationTimerRef.current = setTimeout(() => {
           detailsHydrationTimerRef.current = null;
           if (active) void loadSessions(false, true);
@@ -667,15 +720,28 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         }
         setUnreadSessionIds((prev) => (prev.size === nextNativeUnread.size && [...prev].every((id) => nextNativeUnread.has(id)) ? prev : nextNativeUnread));
       }
-      if (data.collaborationAuthorityAvailable === false) {
-        // 权威断线不能把 waiting{} 清成空闲，保留已知等待/unknown 橙色，绝不拖垮 native running 状态
-        if (data.collaborationWaitingSessions && typeof data.collaborationWaitingSessions === "object") {
-          setWaitingSessions(data.collaborationWaitingSessions);
-        }
-      } else if (data.collaborationWaitingSessions && typeof data.collaborationWaitingSessions === "object") {
-        setWaitingSessions(data.collaborationWaitingSessions);
-      } else {
-        setWaitingSessions({});
+      const nextWaiting: Record<string, { status: "waiting" | "handoff"; ownerNode: string; ownerTitle: string; addon: string }> | null =
+        data.collaborationAuthorityAvailable === false
+          ? (data.collaborationWaitingSessions && typeof data.collaborationWaitingSessions === "object"
+              ? data.collaborationWaitingSessions
+              : null)
+          : (data.collaborationWaitingSessions && typeof data.collaborationWaitingSessions === "object"
+              ? data.collaborationWaitingSessions
+              : {});
+      if (nextWaiting !== null) {
+        setWaitingSessions((prev) => {
+          const prevKeys = Object.keys(prev);
+          const nextKeys = Object.keys(nextWaiting);
+          if (prevKeys.length !== nextKeys.length) return nextWaiting;
+          for (const k of nextKeys) {
+            const a = prev[k];
+            const b = nextWaiting[k];
+            if (!a || !b || a.status !== b.status || a.ownerNode !== b.ownerNode || a.ownerTitle !== b.ownerTitle || a.addon !== b.addon) {
+              return nextWaiting;
+            }
+          }
+          return prev;
+        });
       }
       setRunningStatusHealthy(true);
       publish(data, catalog);
@@ -833,6 +899,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     sidebarBridgeStateRef,
     setUnreadSessionIds,
     setExplorerKey,
+    initialHomeDir: initialShellHomeDir,
     setHomeDir,
     loadSessions,
     onRunningSessionIdsChange,
@@ -1198,6 +1265,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     sectionLayout,
     itemTops,
     virtualIndices,
+    orderedBatchSessionIds,
     handleBatchSelect,
     handleCodexUnreadSync,
   } = useSessionSidebarListLayout({
@@ -1236,6 +1304,23 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
   useSessionBatchTouch(listScrollRef, batch, executionEngine + ":" + (connectionId || "") + ":" + (selectedCwd || ""));
   useScrollbarVisibility(listScrollRef);
   useScrollbarVisibility(explorerScrollRef, explorerVisible && explorerOpen && Boolean(selectedCwdProp || selectedCwd));
+
+  useEffect(() => {
+    if (!batch.active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (batch.busy || retainedBatchMenuSessionId !== null || openMenuSessionId) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.matches?.("input, textarea, select, [contenteditable='true']")) return;
+      if (document.querySelector('[role="dialog"], [role="menu"], [data-pi-native-session-menu="true"]')) return;
+      event.preventDefault();
+      setBatchModeError(null);
+      try { sessionMenuCall("SET_SESSION_BATCH_MODE", false); }
+      catch (error) { setBatchModeError(error instanceof Error ? error.message : "无法退出多选"); }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [batch.active, batch.busy, retainedBatchMenuSessionId, openMenuSessionId]);
 
   useEffect(() => {
     const shortcutsHost = sessionPaneResizer.panelRef.current?.nextElementSibling as HTMLElement | null;
@@ -1277,13 +1362,13 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
       {/* Header */}
       <div
         style={{
-          padding: "12px 10px 10px",
-          borderBottom: "1px solid var(--border)",
+          padding: "12px 10px 8px",
+          borderBottom: "none",
           flexShrink: 0,
         }}
       >
         <div className="pi-native-sidebar-header-toolbar">
-          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} onChange={onExecutionEngineChange} actions={
+          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} initialServerVersion={bootstrap?.shellBoot?.runtimeVersion ?? null} onChange={onExecutionEngineChange} actions={
           <div className="pi-native-sidebar-header-actions">
             <SidebarNewSessionButton newSessionCwd={newSessionCwd} onClick={handleNewSession} />
             <SidebarSearchToggleButton
@@ -1294,24 +1379,6 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
                 setWtDropdownOpen(false);
               }}
             />
-            <button
-              type="button"
-              onClick={() => {
-                setBatchModeError(null);
-                try { sessionMenuCall("SET_SESSION_BATCH_MODE", !batch.active); }
-                catch (error) { setBatchModeError(error instanceof Error ? error.message : "批量选择状态不可用"); }
-              }}
-              disabled={batch.busy || retainedBatchMenuSessionId !== null}
-              title={batch.active ? "退出批量选择" : "批量选择会话"}
-              aria-label={batch.active ? "退出批量选择" : "批量选择会话"}
-              aria-pressed={batch.active}
-              className={`flex h-[32px] w-[32px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] border border-border hover:bg-bg-selected focus-visible:outline-2 focus-visible:outline-accent ${batch.active ? "bg-bg-selected text-accent" : "bg-bg-hover text-text-muted"}`}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="3" y="3" width="7" height="7" rx="1" /><path d="m4.5 6.5 1.5 1.5 3-3" />
-                <path d="M14 5h7M14 12h7M14 19h7" /><rect x="3" y="15" width="7" height="7" rx="1" />
-              </svg>
-            </button>
             <SidebarListModeToggleButton listMode={listMode} onChangeMode={setListMode} />
           </div>} />
         </div>
@@ -1323,20 +1390,20 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
             onClick={() => setDropdownOpen((v) => !v)}
             title={selectedProject?.root ?? selectedCwd ?? ""}
             data-current-cwd={selectedCwd ?? selectedCwdProp ?? ""}
+            className="ow-cwd-trigger"
             style={{
               width: "100%",
               display: "flex",
               alignItems: "center",
               minWidth: 0,
-              padding: "6px 10px",
-              background: selectedCwd ? "var(--bg-hover)" : "rgba(37,99,235,0.06)",
-              border: selectedCwd ? "1px solid var(--border)" : "1px solid rgba(37,99,235,0.4)",
-              borderRadius: 7,
+              padding: "7px 11px",
+              background: selectedCwd ? "var(--ow-card-bg, var(--bg-hover))" : "var(--ow-hover, var(--bg-hover))",
+              border: "1px solid var(--ow-border, var(--border))",
+              borderRadius: 10,
               cursor: "pointer",
               fontSize: 12,
               color: "var(--text)",
               textAlign: "left",
-              transition: "border-color 0.15s, background 0.15s",
             }}
           >
             {selectedCwd ? (
@@ -1429,6 +1496,43 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
         <div data-pi-native-tag-filter-host="true">
           {(sessionSearchOpen || hasActiveSearchTagFilter) && <SessionSearchTagFilter open={sessionSearchOpen} />}
         </div>
+
+        {batch.active && (
+          <div className="ow-batch-toolbar" data-pi-native-batch-bar="true" role="region" aria-label="会话多选操作栏">
+            <span className="ow-batch-toolbar-count" title="按住 Shift 点击可连续多选，右键执行批量操作">
+              已选 {batch.ids.length} 项
+            </span>
+            <div className="ow-batch-toolbar-actions">
+              <button
+                type="button"
+                className="ow-batch-bar-btn"
+                disabled={batch.busy || orderedBatchSessionIds.length === 0}
+                onClick={() => {
+                  setBatchModeError(null);
+                  const allSelected = orderedBatchSessionIds.length > 0 && batch.ids.length >= orderedBatchSessionIds.length;
+                  try { sessionMenuCall("TOGGLE_SELECT_ALL_BATCH", !allSelected); }
+                  catch (error) { setBatchModeError(error instanceof Error ? error.message : "批量选择状态不可用"); }
+                }}
+              >
+                {orderedBatchSessionIds.length > 0 && batch.ids.length >= orderedBatchSessionIds.length ? "取消全选" : "全选"}
+              </button>
+              <button
+                type="button"
+                className="ow-batch-bar-btn is-exit"
+                disabled={batch.busy || retainedBatchMenuSessionId !== null}
+                aria-label="退出多选"
+                title="退出多选 (Esc)"
+                onClick={() => {
+                  setBatchModeError(null);
+                  try { sessionMenuCall("SET_SESSION_BATCH_MODE", false); }
+                  catch (error) { setBatchModeError(error instanceof Error ? error.message : "无法退出多选"); }
+                }}
+              >
+                退出
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Worktree switcher — shown only for git projects at a checkout top
             level (repo subdirs keep their own project identity, so switching
@@ -1597,7 +1701,7 @@ export function SessionSidebar({ bootstrap, explorerVisible = false, executionEn
     </div>
     </InsertSessionReferenceContext.Provider>
   );
-}
+});
 
 function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getEnhancementSessionStatus>): string | null {
   if (status?.status !== "interrupted" || status.unseenError !== true || !("id" in status) || status.id !== sessionId
@@ -1605,7 +1709,7 @@ function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getEnh
   return status.runId;
 }
 
-function SessionItem({
+const SessionItem = memo(function SessionItem({
   compactSessionItems,
   initialRenderTime,
   initialDecorations,
@@ -1748,7 +1852,7 @@ function SessionItem({
       tabIndex={renaming || session.submissionPending ? -1 : 0}
       aria-disabled={session.submissionPending || undefined}
       onMouseDown={event => {
-        if (batch.active && event.shiftKey) event.preventDefault();
+        if (event.shiftKey) event.preventDefault();
         if (
           event.detail >= 2
           && isEnhancementPluginEnabled("session-dblclick-rename")
@@ -1775,6 +1879,7 @@ function SessionItem({
         if (renaming || session.submissionPending || batch.busy) return;
         if (batch.active || event.ctrlKey || event.metaKey || event.shiftKey) {
           event.preventDefault();
+          if (event.shiftKey) window.getSelection()?.removeAllRanges();
           const trigger = onBatchSelect ?? selectSessionBatch;
           trigger(session.id, !batch.ids.includes(session.id), event.shiftKey);
         } else selectRow();
@@ -1954,4 +2059,4 @@ function SessionItem({
       )}
     </div>
   );
-}
+});

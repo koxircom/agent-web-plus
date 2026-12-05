@@ -7,6 +7,7 @@ import type { ExtensionUiRequest, ExtensionUiResponse, ExtensionWidgetItem } fro
 import type { HeadlessCustomUiTui } from "../custom-ui-terminal";
 import type { McpHost } from "../mcp-host";
 import type { WebPluginHost } from "../web-plugins";
+import type { ResolvedWebUser } from "../web-users";
 import { SUBAGENT_CONTROL_TOOL_NAMES } from "../subagents";
 import { resolveShellTools } from "../powershell-settings";
 
@@ -172,6 +173,8 @@ export interface RpcSessionStartOptions {
   thinkingLevel?: ThinkingLevel;
   /** Internal coordinator only: a durable, pre-reserved identity for a new worker. */
   newSessionId?: string;
+  /** Authenticated web user owning this session startup (enforces skill/prompt isolation and prevents member global settings writes). */
+  webUser?: ResolvedWebUser | null;
 }
 
 const CODING_TOOL_NAMES = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];

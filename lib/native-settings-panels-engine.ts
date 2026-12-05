@@ -1,3 +1,4 @@
+import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 export interface ShortcutItem {
   id: string;
@@ -349,9 +350,9 @@ export async function persistQuickShortcutsToServer(list: ShortcutItem[], deps?:
 
           const useMemberState = await isRestrictedMemberClient();
           const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
-          const getResp = await activeFetch(endpoint, { cache: "no-store" });
+          const { resp: getResp, json: currentConfigRaw } = await fetchSharedModelsConfig(endpoint, { cache: "no-store" }, activeFetch);
           if (!getResp?.ok) return;
-          const currentConfig = await getResp.json();
+          const currentConfig = currentConfigRaw as Record<string, any>;
           if (!currentConfig || typeof currentConfig !== "object" || Array.isArray(currentConfig)) return;
           if ((Number(currentConfig.shortcutsRevision) || 0) > request.revision) return;
 
@@ -366,11 +367,13 @@ export async function persistQuickShortcutsToServer(list: ShortcutItem[], deps?:
                 shortcutsRevision: request.revision,
               };
 
+          invalidateSharedModelsConfigCache(endpoint);
           const putResp = await activeFetch(endpoint, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(putPayload),
           });
+          invalidateSharedModelsConfigCache(endpoint);
 
           if (putResp?.ok) {
             if (typeof window !== "undefined") {
@@ -414,9 +417,10 @@ export async function syncManifestQuickShortcuts(force = false, deps?: SettingsP
 
       try {
         const useMemberState = await isRestrictedMemberClient();
-        const resp = await activeFetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
+        const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+        const { resp, json } = await fetchSharedModelsConfig(endpoint, { cache: "no-store" }, activeFetch);
         if (resp?.ok) {
-          const data = await resp.json();
+          const data = json as any;
           if (Array.isArray(data?.quickShortcuts) && data.quickShortcuts.length > 0) {
             remoteList = data.quickShortcuts;
             remoteRevision = Number(data?.shortcutsRevision) || 0;
@@ -1537,6 +1541,9 @@ export async function commitSubagentDispatchRemoteState(
 
   subagentDispatchGeneration++;
   deps.setModuleEnabled(deps.moduleId, enabled);
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try { window.dispatchEvent(new CustomEvent("pi-enh-durable-state-mutated")); } catch {}
+  }
   return true;
 }
 

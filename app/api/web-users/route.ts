@@ -1,4 +1,7 @@
+import { existsSync } from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
+import { discoverAdminSkillsCatalog } from "@/lib/admin-skills-catalog";
+import { getAllowedFileRoots } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   isWebPasswordEnabled,
@@ -73,6 +76,42 @@ export async function GET(request: NextRequest) {
   }
 
   const canManage = !authEnabled || currentUser?.role === "admin";
+  const scope = new URL(request.url).searchParams.get("scope");
+  const serializedCurrentUser = currentUser
+    ? {
+        id: currentUser.id,
+        username: currentUser.username,
+        displayName: currentUser.displayName,
+        role: currentUser.role,
+        allowedRoots: currentUser.allowedRoots,
+        defaultCwd: currentUser.defaultCwd,
+        department: currentUser.department,
+        externalAccount: currentUser.externalAccount,
+        odooBinding: currentUser.odooBinding ?? null,
+        groupIds: currentUser.groupIds,
+        allowedModels: currentUser.allowedModels,
+        allowedSkills: currentUser.allowedSkills,
+        knowledgeScopes: currentUser.knowledgeScopes,
+        permissions: currentUser.permissions,
+        personalPromptRules: currentUser.personalPromptRules,
+        effectivePermissions: resolveEffectiveUserPermissionsForUser(currentUser),
+        isLegacyAdmin: Boolean(currentUser.isLegacyAdmin),
+      }
+    : null;
+
+  if (scope === "self") {
+    return NextResponse.json(
+      {
+        authEnabled,
+        hasEnvPassword: isWebPasswordEnabled(password),
+        multiUserEnabled: isMultiUserConfigured(),
+        canManage,
+        currentUser: serializedCurrentUser,
+      },
+      { headers: NO_STORE },
+    );
+  }
+
   const allGroups = listPermissionGroups();
   const visibleGroups = canManage
     ? allGroups
@@ -80,32 +119,27 @@ export async function GET(request: NextRequest) {
       ? allGroups.filter((g) => currentUser.groupIds.includes(g.id))
       : [];
 
+  let catalogCwd: string | null = null;
+  let catalogSkills: Array<{ name: string; description: string }> = [];
+  if (canManage) {
+    try {
+      const allowedRoots = Array.from(await getAllowedFileRoots());
+      catalogCwd = allowedRoots.find((root) => existsSync(root)) ?? null;
+    } catch {
+      catalogCwd = null;
+    }
+    catalogSkills = discoverAdminSkillsCatalog({ cwd: catalogCwd });
+  }
+
   return NextResponse.json(
     {
       authEnabled,
       hasEnvPassword: isWebPasswordEnabled(password),
       multiUserEnabled: isMultiUserConfigured(),
       canManage,
-      currentUser: currentUser
-        ? {
-            id: currentUser.id,
-            username: currentUser.username,
-            displayName: currentUser.displayName,
-            role: currentUser.role,
-            allowedRoots: currentUser.allowedRoots,
-            defaultCwd: currentUser.defaultCwd,
-            department: currentUser.department,
-            externalAccount: currentUser.externalAccount,
-            groupIds: currentUser.groupIds,
-            allowedModels: currentUser.allowedModels,
-            allowedSkills: currentUser.allowedSkills,
-            knowledgeScopes: currentUser.knowledgeScopes,
-            permissions: currentUser.permissions,
-            personalPromptRules: currentUser.personalPromptRules,
-            effectivePermissions: resolveEffectiveUserPermissionsForUser(currentUser),
-            isLegacyAdmin: Boolean(currentUser.isLegacyAdmin),
-          }
-        : null,
+      catalogCwd,
+      catalogSkills,
+      currentUser: serializedCurrentUser,
       users: canManage ? listSanitizedWebUsers() : [],
       groups: visibleGroups,
       knowledgeScopes: KNOWLEDGE_SCOPE_CATALOG,
@@ -190,6 +224,7 @@ export async function POST(request: NextRequest) {
         defaultCwd: body.defaultCwd,
         department: body.department,
         externalAccount: body.externalAccount,
+        odooBinding: body.odooBinding,
         groupIds: body.groupIds,
         allowedModels: body.allowedModels,
         allowedSkills: body.allowedSkills,
@@ -212,6 +247,7 @@ export async function POST(request: NextRequest) {
         disabled: body.disabled,
         department: body.department,
         externalAccount: body.externalAccount,
+        odooBinding: body.odooBinding,
         groupIds: body.groupIds,
         allowedModels: body.allowedModels,
         allowedSkills: body.allowedSkills,

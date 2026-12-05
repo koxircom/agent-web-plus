@@ -850,18 +850,43 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
     };
   }, [isScrollAvailable, scrollContainerRef, session?.id]);
 
+  const persistentRowObserverRef = useRef<ResizeObserver | null>(null);
+  const observedRowElementsRef = useRef<Set<HTMLElement>>(new Set());
+  const rowResizeStateRef = useRef({
+    container: null as HTMLElement | null,
+    suspended: false,
+  });
+  rowResizeStateRef.current = {
+    container: scrollContainerRef.current,
+    suspended:
+      prevScrollDistanceRef.current !== null
+      || Boolean(pendingScrollRestore)
+      || Boolean(pendingSearchScroll)
+      || Date.now() < minimapNavUntilRef.current,
+  };
+
+  useEffect(() => () => {
+    persistentRowObserverRef.current?.disconnect();
+    persistentRowObserverRef.current = null;
+    observedRowElementsRef.current.clear();
+  }, [session?.id]);
+
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     const content = messageContentRef.current;
     if (!container || !content) return;
 
     const cache = measuredHeightsRef.current;
+    const activeElements = new Set<HTMLElement>();
     for (const child of Array.from(content.children)) {
       if (!(child instanceof HTMLElement)) continue;
       const key = child.dataset.virtualKey;
       if (!key || child.dataset.virtualPlaceholder === "true") continue;
-      const height = child.getBoundingClientRect().height;
-      if (height > 0) recordMeasuredHeight(cache, key, height);
+      activeElements.add(child);
+      if (!cache.has(key)) {
+        const height = child.getBoundingClientRect().height;
+        if (height > 0) recordMeasuredHeight(cache, key, height);
+      }
     }
 
     const anchor = virtualAnchorRef.current;
@@ -891,62 +916,74 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
     }
 
     if (typeof ResizeObserver === "undefined") return;
-    const rowObserver = new ResizeObserver((entries) => {
-      const samples: RowResizeSample[] = [];
-      let totalRawDelta = 0;
-      for (const entry of entries) {
-        const el = entry.target as HTMLElement;
-        const key = el.dataset.virtualKey;
-        if (!key || el.dataset.virtualPlaceholder === "true") continue;
-        const rect = el.getBoundingClientRect();
-        const height = rect.height;
-        if (height <= 0) continue;
-        const prevHeight = cache.get(key);
-        const nextHeight = Math.max(16, Math.round(height));
-        if (prevHeight !== undefined && prevHeight !== nextHeight) {
-          totalRawDelta += nextHeight - prevHeight;
+    if (!persistentRowObserverRef.current) {
+      persistentRowObserverRef.current = new ResizeObserver((entries) => {
+        const state = rowResizeStateRef.current;
+        const activeContainer = state.container;
+        if (!activeContainer || scrollContainerRef.current !== activeContainer) return;
+        const samples: RowResizeSample[] = [];
+        let totalRawDelta = 0;
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement;
+          const key = el.dataset.virtualKey;
+          if (!key || el.dataset.virtualPlaceholder === "true") continue;
+          const rect = el.getBoundingClientRect();
+          const height = rect.height;
+          if (height <= 0) continue;
+          const prevHeight = cache.get(key);
+          const nextHeight = Math.max(16, Math.round(height));
+          if (prevHeight !== undefined && prevHeight !== nextHeight) {
+            totalRawDelta += nextHeight - prevHeight;
+          }
+          samples.push({
+            key,
+            prevHeight,
+            nextHeight,
+            rectTop: rect.top,
+            rectBottom: rect.bottom,
+          });
+          recordMeasuredHeight(cache, key, height);
         }
-        samples.push({
-          key,
-          prevHeight,
-          nextHeight,
-          rectTop: rect.top,
-          rectBottom: rect.bottom,
+        if (samples.length === 0) return;
+        const preResizeScrollHeight = Math.max(activeContainer.clientHeight, activeContainer.scrollHeight - totalRawDelta);
+        const wasAtTail = isScrollAtTail(activeContainer.scrollTop, activeContainer.clientHeight, preResizeScrollHeight);
+        const delta = computeAsyncResizeScrollDelta(samples, {
+          viewportTop: activeContainer.getBoundingClientRect().top,
+          scrollTop: activeContainer.scrollTop,
+          atTail: wasAtTail,
+          suspended:
+            state.suspended
+            || prevScrollDistanceRef.current !== null
+            || Date.now() < minimapNavUntilRef.current,
         });
-        recordMeasuredHeight(cache, key, height);
-      }
-      if (samples.length === 0 || scrollContainerRef.current !== container) return;
-      const preResizeScrollHeight = Math.max(container.clientHeight, container.scrollHeight - totalRawDelta);
-      const wasAtTail = isScrollAtTail(container.scrollTop, container.clientHeight, preResizeScrollHeight);
-      const delta = computeAsyncResizeScrollDelta(samples, {
-        viewportTop: container.getBoundingClientRect().top,
-        scrollTop: container.scrollTop,
-        atTail: wasAtTail,
-        suspended:
-          prevScrollDistanceRef.current !== null
-          || Boolean(pendingScrollRestore)
-          || Boolean(pendingSearchScroll)
-          || Date.now() < minimapNavUntilRef.current,
-      });
-      if (delta !== 0) {
-        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-        const nextScrollTop = applyClampedScrollCompensation(container.scrollTop, delta, maxScrollTop);
-        if (Math.abs(nextScrollTop - container.scrollTop) >= 0.5) {
-          container.dataset.piSyncScrollTop = String(Math.round(nextScrollTop));
-          container.scrollTop = nextScrollTop;
-          virtualViewportRef.current = {
-            ...virtualViewportRef.current,
-            scrollTop: nextScrollTop,
-          };
+        if (delta !== 0) {
+          const maxScrollTop = Math.max(0, activeContainer.scrollHeight - activeContainer.clientHeight);
+          const nextScrollTop = applyClampedScrollCompensation(activeContainer.scrollTop, delta, maxScrollTop);
+          if (Math.abs(nextScrollTop - activeContainer.scrollTop) >= 0.5) {
+            activeContainer.dataset.piSyncScrollTop = String(Math.round(nextScrollTop));
+            activeContainer.scrollTop = nextScrollTop;
+            virtualViewportRef.current = {
+              ...virtualViewportRef.current,
+              scrollTop: nextScrollTop,
+            };
+          }
         }
-      }
-    });
-    for (const child of Array.from(content.children)) {
-      if (child instanceof HTMLElement && child.dataset.virtualKey && child.dataset.virtualPlaceholder !== "true") {
-        rowObserver.observe(child);
+      });
+    }
+    const rowObserver = persistentRowObserverRef.current;
+    const observed = observedRowElementsRef.current;
+    for (const prevEl of observed) {
+      if (!activeElements.has(prevEl) || !prevEl.isConnected) {
+        rowObserver.unobserve(prevEl);
+        observed.delete(prevEl);
       }
     }
-    return () => rowObserver.disconnect();
+    for (const el of activeElements) {
+      if (!observed.has(el)) {
+        observed.add(el);
+        rowObserver.observe(el);
+      }
+    }
   }, [messages.length, pendingScrollRestore, pendingSearchScroll, scrollContainerRef, virtualViewport, visibleCount]);
 
   // 原生实现手机竖屏聊天左滑打开会话导航（不限边缘，正文可滑；enabled严格映射渲染分支，有缓存不解绑）

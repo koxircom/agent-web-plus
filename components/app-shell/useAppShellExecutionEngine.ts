@@ -9,10 +9,34 @@ import { getTabOpen } from "@/lib/tab-session";
 import { replaceSessionUrl, newSessionUrl } from "@/lib/session-navigation";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
 import { getCodexRegisteredProjects, isCurrentCodexProjectCatalogGeneration } from "@/lib/project-groups";
+import type { SidebarBootstrap } from "@/lib/sidebar-bootstrap";
 import type { SessionInfo } from "@/lib/types";
 import { resolveStartupCodexConnection, connectionQuery, codexSessionConnectionId, parkedNewSessionDraftKey, type CodexProjectCatalogState } from "./app-shell-helpers";
 
+interface BootFastPath {
+  codexAvailable: boolean;
+  selectedConnectionId: string | null;
+}
+
+function resolveExecutionEngineBootFastPath(
+  bootstrap: SidebarBootstrap | undefined,
+  initialNavigation: InitialNavigation,
+  initialConnectionHint: string | null,
+): BootFastPath | null {
+  const boot = bootstrap?.executionEngineBoot;
+  if (!boot || boot.defaultEngine !== "pi") return null;
+  if (navigationEngine(initialNavigation) === "codex" || initialConnectionHint) return null;
+  const selectedId = boot.selectedConnectionId;
+  const selectedEnabled = boot.connections.some((c) => c.id === selectedId && c.enabled === true);
+  const codexAvailable = boot.codexEnabled || selectedEnabled;
+  if (initialNavigation.requestedCwd && !navigationEngine(initialNavigation) && codexAvailable) {
+    return null;
+  }
+  return { codexAvailable, selectedConnectionId: selectedId };
+}
+
 export function useAppShellExecutionEngine(params: {
+  bootstrap?: SidebarBootstrap;
   router: ReturnType<typeof useRouter>;
   initialNavigation: InitialNavigation;
   initialNavigationRef: React.MutableRefObject<InitialNavigation>;
@@ -49,6 +73,7 @@ export function useAppShellExecutionEngine(params: {
   setInitialNavigation: React.Dispatch<React.SetStateAction<InitialNavigation>>;
 }) {
   const {
+    bootstrap,
     router,
     initialNavigation,
     initialNavigationRef,
@@ -91,12 +116,18 @@ export function useAppShellExecutionEngine(params: {
   const [initialCwdError, setInitialCwdError] = useState<string | null>(null);
   const [initialCwdRetryGeneration, setInitialCwdRetryGeneration] = useState(0);
 
+  const [bootFastPath] = useState<BootFastPath | null>(() =>
+    resolveExecutionEngineBootFastPath(bootstrap, initialNavigation, initialConnectionHintRef.current),
+  );
+  const bootFastPathRef = useRef<BootFastPath | null>(bootFastPath);
   const [executionEngine, setExecutionEngine] = useState<"pi" | "codex">("pi");
-  const [executionEngineReady, setExecutionEngineReady] = useState(false);
-  const [codexEnabled, setCodexEnabled] = useState(false);
-  const [selectedCodexConnectionId, setSelectedCodexConnectionId] = useState<string | null>(null);
+  const [executionEngineReady, setExecutionEngineReady] = useState(() => Boolean(bootFastPath));
+  const [codexEnabled, setCodexEnabled] = useState(() => Boolean(bootFastPath?.codexAvailable));
+  const [selectedCodexConnectionId, setSelectedCodexConnectionId] = useState<string | null>(
+    () => bootFastPath?.selectedConnectionId ?? null,
+  );
   const [connectionRestoreError, setConnectionRestoreError] = useState<string | null>(null);
-  const selectedCodexConnectionIdRef = useRef<string | null>(null);
+  const selectedCodexConnectionIdRef = useRef<string | null>(bootFastPath?.selectedConnectionId ?? null);
   const activeExecutionEngine = selectedSession ? (selectedSession.id.startsWith("codex:") ? "codex" : "pi") : executionEngine;
   const piExecutionReady = executionEngineReady && activeExecutionEngine === "pi";
   const executionEngineRef = useRef<"pi" | "codex">("pi");
@@ -109,7 +140,7 @@ export function useAppShellExecutionEngine(params: {
     projects: [],
   });
   const codexProjectCatalogGenerationRef = useRef(0);
-  const initialCwdEngineRef = useRef<"pi" | "codex" | null>(null);
+  const initialCwdEngineRef = useRef<"pi" | "codex" | null>(bootFastPath ? "pi" : null);
   const lastPiCwdRef = useRef<string | null>(null);
   useEffect(() => {
     if (activeExecutionEngine === "codex" && activeCwd && codexProjectsRef.current.includes(activeCwd)) codexCwdRef.current = activeCwd;
@@ -387,14 +418,25 @@ export function useAppShellExecutionEngine(params: {
       !initialSessionIdRef.current && !initialNavigationRef.current.requestedCwd && navigationIntentRef.current === navigationIntent
     );
 
+    if (
+      typeof bootFastPathRef !== "undefined"
+      && bootFastPathRef.current
+      && navigationEngine(withTabOpen(initialNavigationRef.current, getTabOpen())) !== "codex"
+    ) {
+      applyExecutionEngine("pi", null, false);
+      return;
+    }
+
     void (async () => {
       try {
-        const response = await fetch("/api/execution-engines", { cache: "no-store", signal: controller.signal });
+        const [response, connectionsResponse] = await Promise.all([
+          fetch("/api/execution-engines", { cache: "no-store", signal: controller.signal }),
+          fetch("/api/execution-engines/connections", { cache: "no-store", signal: controller.signal }),
+        ]);
         const settings = await response.json() as { defaultEngine?: unknown; codex?: { enabled?: unknown } };
         if (!response.ok || (settings.defaultEngine !== "pi" && settings.defaultEngine !== "codex")) return;
         const navigation = withTabOpen(initialNavigationRef.current, getTabOpen());
         savedEngine = navigationEngine(navigation) ?? (initialConnectionHintRef.current ? "codex" : settings.defaultEngine);
-        const connectionsResponse = await fetch("/api/execution-engines/connections", { cache: "no-store", signal: controller.signal });
         const connectionsData = await connectionsResponse.json().catch(() => null) as { registry?: { selectedConnectionId?: unknown; connections?: Array<{ id?: unknown; enabled?: unknown }> } } | null;
         const selectedId = connectionsData?.registry?.selectedConnectionId;
         if (!connectionsResponse.ok || (selectedId !== null && typeof selectedId !== "string") || !Array.isArray(connectionsData?.registry?.connections)) {

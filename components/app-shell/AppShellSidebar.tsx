@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useCallback } from "react";
 import { SessionSidebar } from "../SessionSidebar";
 import { WebUserFooterBadge } from "../WebUserFooterBadge";
 import { SettingsShortcuts } from "./AppShellDynamicPanels";
@@ -8,6 +8,7 @@ import { SettingsShortcuts } from "./AppShellDynamicPanels";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function AppShellSidebar({ ctx }: { ctx: any }) {
   const {
+    bootstrap,
     catalogConnectionId,
     catalogEngine,
     codexEnabled,
@@ -58,11 +59,15 @@ export function AppShellSidebar({ ctx }: { ctx: any }) {
     translate
   } = ctx;
   const activeCwd = ctx.activeCwd;
+  const handleOpenUsers = useCallback(() => {
+    setAccountModalOpen(true);
+  }, [setAccountModalOpen]);
 
   const sidebarContent = (
     <>
       {connectionRestoreError && <div role="alert" className="p-3 text-sm text-red-600">{connectionRestoreError}</div>}
       {executionEngineReady && <SessionSidebar
+        bootstrap={catalogEngine === "pi" && !catalogConnectionId ? bootstrap : undefined}
         key={`${catalogEngine}:${catalogConnectionId ?? ""}`}
         explorerVisible={explorerVisible}
         executionEngine={catalogEngine}
@@ -101,7 +106,7 @@ export function AppShellSidebar({ ctx }: { ctx: any }) {
         localSessions={scopedLocalSessions}
       />}
       <div ref={shortcutsHostRef} data-pi-enh-shortcuts-host="true" className="sidebar-footer-bar">
-        <WebUserFooterBadge onOpenUsers={() => setAccountModalOpen(true)} />
+        <WebUserFooterBadge onOpenUsers={handleOpenUsers} />
         <SettingsShortcuts cwd={piExecutionReady ? projectTrustCwd : null} onOpen={setSettingsSection} gearOnly />
       </div>
     </>
@@ -134,8 +139,8 @@ export function AppShellSidebar({ ctx }: { ctx: any }) {
         className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`}
         style={{
           "--sidebar-width": `${sidebarResizer.width}px`,
-          background: "var(--bg-panel)",
-          borderRight: "1px solid var(--border)",
+          background: "var(--ag-shell-bg, var(--bg-panel))",
+          borderRight: "1px solid var(--ow-border, var(--border))",
           display: "flex",
           flexDirection: "column",
           flexShrink: 0,

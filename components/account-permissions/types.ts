@@ -18,6 +18,18 @@ export type {
   WebUserPermissionOverrides,
 };
 
+export interface OdooAccountBindingRow {
+  uid: number;
+  login: string;
+  partnerName: string;
+  email?: string;
+  department?: string;
+  jobTitle?: string;
+  db?: string;
+  openWebUiUserId?: string;
+  source?: "open-webui" | "manual";
+}
+
 export interface AccountUserRow {
   id: string;
   username: string;
@@ -27,6 +39,7 @@ export interface AccountUserRow {
   defaultCwd: string;
   department: string;
   externalAccount: string;
+  odooBinding?: OdooAccountBindingRow | null;
   groupIds: string[];
   allowedModels: string[];
   allowedSkills: string[];
@@ -45,6 +58,8 @@ export interface UsersPermissionsApiResponse {
   hasEnvPassword: boolean;
   multiUserEnabled: boolean;
   canManage: boolean;
+  catalogCwd?: string | null;
+  catalogSkills?: SelectableSkillOption[];
   currentUser: AccountUserRow | null;
   users: AccountUserRow[];
   groups: PermissionGroupRecord[];

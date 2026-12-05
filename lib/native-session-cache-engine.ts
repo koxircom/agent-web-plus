@@ -1048,7 +1048,11 @@ export async function preloadModelsFastCache(
   try {
     if (await isRestrictedMemberClient()) return;
     const cwd = customCwd || (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("cwd") : "");
-    const urls = ["/api/models-config", "/api/auth/providers", "/api/models/enabled", cwd ? `/api/models/enabled?cwd=${encodeURIComponent(cwd)}` : null].filter((x): x is string => Boolean(x));
+    const urls = [
+      "/api/models-config",
+      "/api/auth/providers",
+      cwd ? `/api/models/enabled?cwd=${encodeURIComponent(cwd)}` : "/api/models/enabled",
+    ];
     await Promise.allSettled(urls.map((u) => handleModelsFastCacheGet(u, { method: "GET" }, u, deps)));
   } catch {}
 }
@@ -1827,7 +1831,11 @@ export function handleSessionStreamEvent(sId: string, data: Record<string, unkno
   } else if (type === "extension_ui_response" || type === "extension_ui_closed") {
     getOrCreateSessionEntry(sId, deps).hasPendingAttention = false;
   }
-  if (["agent_start", "agent_settled", "prompt_done", "extension_ui_request", "extension_ui_response", "extension_ui_closed"].includes(String(type || "")) ||
+  const isInteractiveExtensionUiRequest =
+    type === "extension_ui_request" &&
+    (["select", "confirm", "input", "editor", "custom"].includes(String(data.method || "")) || data.closed === true);
+  if (["agent_start", "agent_settled", "prompt_done", "extension_ui_response", "extension_ui_closed"].includes(String(type || "")) ||
+      isInteractiveExtensionUiRequest ||
       (type === "tool_execution_end" && data.toolName === "ask_user")) {
     deps.requestProjectStatusRefresh?.(type === "extension_ui_request" && data.closed === true);
     schedulePrioritySessionPreloads(deps);

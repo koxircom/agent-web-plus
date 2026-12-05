@@ -13,6 +13,7 @@ import { startRuntimeTelemetry, stopRuntimeTelemetry } from "@/lib/runtime-telem
 import { startUsageLimitRecoveryWorker, stopUsageLimitRecoveryWorker } from "@/lib/usage-limit-recovery";
 import { startIdleCompactionService, stopIdleCompactionService } from "@/lib/idle-compaction";
 import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
+import { warmAuthProvidersCache } from "@/lib/auth-providers-cache";
 
 export function registerNodeInstrumentation(): void {
   applyCodemodeWorkerDefault();
@@ -57,7 +58,14 @@ export function registerNodeInstrumentation(): void {
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
   // for every connection to end, without a timeout. SSE streams only end when
   // the client disconnects, so close them here or the process never exits.
+  // Non-blocking background warmup for ModelRuntime + /api/auth/providers after boot.
+  const authWarmTimer = setTimeout(() => {
+    void warmAuthProvidersCache().catch(() => {});
+  }, 1500);
+  authWarmTimer.unref();
+
   const shutdownStreams = () => {
+    clearTimeout(authWarmTimer);
     logConnectionLifecycle("service_stop");
     closeAllAgentEventStreams();
     stopRuntimeTelemetry();

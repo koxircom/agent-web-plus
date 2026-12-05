@@ -1,3 +1,4 @@
+import { fetchSharedModelsConfig } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 export interface ArchiveEntryRecord {
   id: string;
@@ -510,9 +511,10 @@ export function syncManifestPinnedEntries(force = false, deps: ArchiveStateEngin
 
       try {
         const useMemberState = await isRestrictedMemberClient();
-        const resp = await activeFetch(useMemberState ? "/api/user-ui-state" : "/api/models-config", { cache: "no-store" });
+        const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+        const { resp, json } = await fetchSharedModelsConfig(endpoint, { cache: "no-store" }, activeFetch);
         if (resp?.ok) {
-          const data = await resp.json();
+          const data = json as any;
           if (Array.isArray(data?.pinnedSessions)) {
             remoteIds = data.pinnedSessions.map((e: unknown) => (typeof e === "string" ? e.trim() : (e as Record<string, string>)?.id?.trim())).filter(Boolean);
             remoteRevision = Number(data?.pinnedRevision) || 0;

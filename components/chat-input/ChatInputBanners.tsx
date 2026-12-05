@@ -194,7 +194,7 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
                 style={{
                   display: "flex", alignItems: "center", gap: 4,
                   maxWidth: 260, padding: "3px 4px 3px 7px",
-                  border: "1px solid rgba(59,130,246,0.28)", borderRadius: 6,
+                  border: "1px solid color-mix(in srgb, var(--accent) 30%, transparent)", borderRadius: 6,
                   background: "color-mix(in srgb, var(--accent) 8%, var(--bg-panel))",
                   color: "var(--text)", fontSize: 12,
                 }}

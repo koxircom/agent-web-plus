@@ -19,6 +19,12 @@ export interface EffectiveStartupPreferences {
  * level. Calling setModel()/setThinkingLevel() again would append duplicate
  * session entries and emit duplicate extension events.
  */
+export function shouldPersistGlobalStartupPreferences(
+  webUser?: { role?: string } | null,
+): boolean {
+  return !webUser || webUser.role === "admin";
+}
+
 export async function persistExplicitStartupPreferences(
   settingsManager: SettingsManager,
   explicit: ExplicitStartupPreferences,

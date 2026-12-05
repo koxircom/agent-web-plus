@@ -1,10 +1,35 @@
 "use client";
 
+import { useEffect } from "react";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
+import { prefetchAccountModalPayload } from "@/lib/modal-open-controllers";
+import { preloadAccountPermissionsModal } from "./app-shell/AppShellDynamicPanels";
 
 export function WebUserFooterBadge({ onOpenUsers }: { onOpenUsers: () => void }) {
   const capabilities = useWebUserCapabilities();
   const user = capabilities.authEnabled ? capabilities.currentUser : null;
+
+  useEffect(() => {
+    if (!user || typeof window === "undefined") return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(() => {
+        void preloadAccountPermissionsModal().catch(() => {});
+      }, { timeout: 2500 });
+      return () => {
+        win.cancelIdleCallback?.(id);
+      };
+    }
+    const timer = window.setTimeout(() => {
+      void preloadAccountPermissionsModal().catch(() => {});
+    }, 2500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [user]);
 
   if (!user) {
     return <div className="sidebar-footer-spacer" aria-hidden="true" />;
@@ -20,6 +45,14 @@ export function WebUserFooterBadge({ onOpenUsers }: { onOpenUsers: () => void })
       className="sidebar-footer-user-btn"
       data-web-user-footer-badge="true"
       data-web-user-role={user.role}
+      onPointerEnter={() => {
+        void preloadAccountPermissionsModal().catch(() => {});
+        void prefetchAccountModalPayload().catch(() => {});
+      }}
+      onFocus={() => {
+        void preloadAccountPermissionsModal().catch(() => {});
+        void prefetchAccountModalPayload().catch(() => {});
+      }}
       onClick={onOpenUsers}
       title={`${label} (@${user.username})`}
     >

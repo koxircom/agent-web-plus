@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useCallback } from "react";
 import { ChatWindow } from "../ChatWindow";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -62,8 +62,11 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
     translate,
     unlockAudio
   } = ctx;
+  const handleInitialPromptConsumed = useCallback(() => {
+    setPendingQuotePrompt(null);
+  }, [setPendingQuotePrompt]);
   return (
-        <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+        <div className={`ag-chat-canvas-sheet${sidebarOpen ? " has-sidebar-open" : " is-sidebar-closed"}`} style={{ flex: 1, overflow: "hidden", position: "relative" }}>
           {showChat ? (
             <ChatWindow
               key={sessionKey}
@@ -102,7 +105,7 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
               onAskInNewChat={handleAskInNewChat}
               quoteSelectionEnabled={quoteSelectionEnabled}
               initialPrompt={pendingQuotePrompt?.sessionId === selectedSession?.id ? pendingQuotePrompt?.text : undefined}
-              onInitialPromptConsumed={() => setPendingQuotePrompt(null)}
+              onInitialPromptConsumed={handleInitialPromptConsumed}
               soundEnabled={soundEnabled}
               onSoundToggle={onSoundToggle}
               playDoneSound={playDoneSound}

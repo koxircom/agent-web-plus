@@ -12,6 +12,7 @@ import {
 } from "./request-security";
 import {
   createStateStore,
+  getSharedStateStore,
   type EnhancementStateCommitResult,
   type EnhancementStateReadResult,
   type EnhancementStateStoreInstance,
@@ -468,7 +469,7 @@ export function getEnhancementStatePresence(agentDir = getAgentDir()): Enhanceme
 }
 
 export function readEnhancementState(agentDir = getAgentDir()): EnhancementStateReadResult {
-  return createEnhancementStateStore(agentDir).read();
+  return getSharedStateStore({ agentDir }).read();
 }
 
 export async function commitEnhancementOperations(
