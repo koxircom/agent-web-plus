@@ -5,6 +5,8 @@
  * extracted from enhancement module 05.
  */
 
+import { matchConservativeQuickReplyFromText as fallbackMatchConservativeQuickReplyFromText } from "./native-composer-enhancements.ts";
+
 export const QUICK_ACTIONS_BRIDGE_URL = "http://127.0.0.1:30149/quick-actions";
 export const QUICK_ACTIONS_STORAGE_KEY = "pi-enh-ai-quick-actions-v1";
 export const QUICK_ACTIONS_DRAFT_STORAGE_KEY = "pi-enh-ai-quick-actions-draft-v1";
@@ -87,8 +89,12 @@ export function extractNormalText(content: any): string {
 }
 
 export function matchConservativeQuickReplyFromText(rawText: string, config: any, options: any = {}) {
-  const fn = typeof window !== "undefined" ? (window as any).__PI_ENH_NATIVE_QUICK_REPLY__?.matchConservativeQuickReplyFromText : null;
-  return typeof fn === "function" ? fn(rawText, config, options) : null;
+  const win = typeof window !== "undefined" ? (window as any) : null;
+  const fn = win?.__PI_NATIVE_COMPOSER_ENHANCEMENTS__?.matchConservativeQuickReplyFromText
+    ?? win?.__PI_ENH_NATIVE_QUICK_REPLY__?.matchConservativeQuickReplyFromText;
+  return typeof fn === "function"
+    ? fn(rawText, config, options)
+    : fallbackMatchConservativeQuickReplyFromText(rawText, config, options);
 }
 
 export function parseQuickActionTurnMessages(messages: any[], entryIds: any[] = [], config: any = null, _currentSid: string | null = null) {

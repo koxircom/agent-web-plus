@@ -323,6 +323,17 @@ export function useChatWindowStatsAndMeta({
     if (!currentPromptSessionId || dataSessionId !== currentPromptSessionId || loading || historySyncing || error) return null;
     return latestQuickReplyEntryId(messages, entryIds);
   }, [currentPromptSessionId, dataSessionId, loading, historySyncing, error, messages, entryIds]);
+  useEffect(() => {
+    if (!currentPromptSessionId || !quickReplyEntryId || sessionBusy) return;
+    const win = window as Window & {
+      __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean;
+      __PI_ENH_REFRESH_QUICK_ACTION_SELECTION__?: () => Promise<unknown>;
+      __PI_ENH_GET_QUICK_ACTION_STATE__?: () => { selection?: { assistantEntryId?: string } | null } | null;
+    };
+    if (!win.__PI_ENH_IS_PLUGIN_ENABLED__?.("quick-action-buttons")) return;
+    if (win.__PI_ENH_GET_QUICK_ACTION_STATE__?.()?.selection?.assistantEntryId === quickReplyEntryId) return;
+    void win.__PI_ENH_REFRESH_QUICK_ACTION_SELECTION__?.();
+  }, [currentPromptSessionId, quickReplyEntryId, sessionBusy]);
   const statsKey = sessionStats
     ? [
       sessionStats.sessionId,

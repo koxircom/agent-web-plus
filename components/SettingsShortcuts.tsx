@@ -32,12 +32,18 @@ export function SettingsShortcuts({ cwd, onOpen, gearOnly = false }: { cwd: stri
       cancelIdleCallback?: (id: number) => void;
     };
     const warmup = () => preloadSettingsSection(getLastSettingsSection(cwd));
-    if (typeof win.requestIdleCallback === "function") {
-      const idleId = win.requestIdleCallback(warmup, { timeout: 1800 });
-      return () => win.cancelIdleCallback?.(idleId);
-    }
-    const timer = window.setTimeout(warmup, 1800);
-    return () => window.clearTimeout(timer);
+    let idleId: number | null = null;
+    const timer = window.setTimeout(() => {
+      if (typeof win.requestIdleCallback === "function") {
+        idleId = win.requestIdleCallback(warmup, { timeout: 1500 });
+      } else {
+        warmup();
+      }
+    }, 4000);
+    return () => {
+      window.clearTimeout(timer);
+      if (idleId !== null) win.cancelIdleCallback?.(idleId);
+    };
   }, [cwd]);
   if (gearOnly) {
     const preloadTarget = () => preloadSettingsSection(getLastSettingsSection(cwd));

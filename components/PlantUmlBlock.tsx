@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { plantUmlSvgUrl } from "@/lib/plantuml";
-import { CodeBlock, DiagramZoomDialog, PreviewFrame, PreviewToggleButton } from "./MermaidBlock";
+import { CodeBlock } from "./CodeBlock";
+import { DiagramZoomDialog, PreviewFrame, PreviewToggleButton } from "./DiagramPreviewPrimitives";
 
 /**
  * The sources the user chose to render on plantuml.com, for the page's life:

@@ -241,6 +241,8 @@ export function initComposerAndChat(ctx: EnhancementsKernelContext): void {
       window: win,
       document: doc,
       localStorage: win.localStorage,
+      fetch: typeof win.fetch === "function" ? win.fetch.bind(win) : undefined,
+      onSelectionChanged: () => notifyComposerSubmissionStateChange(),
       isPluginEnabled: ctx.fn.isPluginEnabled,
       getCurrentSessionId: ctx.fn.getCurrentSessionId,
       readNativeComposerDraft: ctx.fn.readNativeComposerDraft,
@@ -253,7 +255,7 @@ export function initComposerAndChat(ctx: EnhancementsKernelContext): void {
   ctx.fn.cloneQuickAction = (a) => ctx.fn.getQuickActionsCtrl()?.cloneQuickAction?.(a) ?? (a ? { ...a } : a);
   ctx.fn.loadQuickActionsConfig = async () => ctx.fn.getQuickActionsCtrl()?.loadQuickActionsConfig?.() ?? { schemaVersion: 1, revision: 1, enabled: true, actions: [] };
   ctx.fn.saveQuickActionsConfig = async (cfg) => ctx.fn.getQuickActionsCtrl()?.saveQuickActionsConfig?.(cfg) ?? true;
-  ctx.fn.refreshQuickActionSelection = async () => ctx.fn.getQuickActionsCtrl()?.refreshQuickActionSelection?.() ?? ctx.quickActionSelection;
+  ctx.fn.refreshQuickActionSelection = async (force?: boolean) => ctx.fn.getQuickActionsCtrl()?.refreshQuickActionSelection?.(force) ?? ctx.quickActionSelection;
 
   ctx.fn.findActiveStopButton = () => ctx.fn.getQuickActionsCtrl()?.findActiveStopButton?.() ?? null;
   ctx.fn.getComposerEffectivePlaceholder = (ta) =>
@@ -720,6 +722,10 @@ export function initComposerAndChat(ctx: EnhancementsKernelContext): void {
     ctx.fn.getQuickActionsCtrl()?.hideQuickActionToolCards?.();
     if (!win.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) void ctx.fn.refreshQuickActionSelection(false);
   };
+  ctx.fn.removeQuickActionButtons = () => {
+    ctx.fn.getQuickActionsCtrl()?.restoreQuickActionToolCards?.();
+    notifyComposerSubmissionStateChange();
+  };
   Object.assign(win, {
     __PI_ENH_REFRESH_QUICK_ACTION_SELECTION__: () => ctx.fn.refreshQuickActionSelection(true),
     __PI_ENH_LOAD_QUICK_ACTION_CONFIG__: () => ctx.fn.loadQuickActionsConfig(),
@@ -730,8 +736,10 @@ export function initComposerAndChat(ctx: EnhancementsKernelContext): void {
   addManagedListener(win, "pi-native-chat-messages-changed", () => {
     if (!win.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ && !ctx.fn.isChatSessionRunning()) void ctx.fn.refreshQuickActionSelection(false);
   });
-  addManagedListener(win, "pi-native-session-data-change", () => {
-    if (!win.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ && !ctx.fn.isChatSessionRunning()) void ctx.fn.refreshQuickActionSelection(false);
+  addManagedListener(win, "pi-native-session-data-change", (e: any) => {
+    if (!win.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__ && !ctx.fn.isChatSessionRunning()) {
+      void ctx.fn.refreshQuickActionSelection(Boolean(e?.detail?.streamingEnded));
+    }
   });
   if (!win.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) {
     void ctx.fn.loadQuickActionsConfig().then(() => ctx.fn.refreshQuickActionSelection(true));

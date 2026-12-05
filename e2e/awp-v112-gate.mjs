@@ -598,30 +598,56 @@ try {
   await page.getByText("AWP_V112_SAFETY_READY").waitFor({ state: "visible" });
   await waitEnhancementsReady(page);
 
+  const SAFETY_LABELS = {
+    auto: "完全访问权限",
+    confirm_destructive: "帮我批准",
+    read_only: "只读模式",
+  };
   const safetyBtn = page.locator('[data-safety-mode-trigger="true"]:visible').first();
-  await safetyBtn.waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(await safetyBtn.getAttribute("data-safety-mode"), "auto");
-  assert.ok((await safetyBtn.innerText()).includes("安全: 标准"));
 
-  // Toggle auto -> confirm_destructive
-  const confirmPolicyResp = page.waitForResponse(
-    (res) => new URL(res.url()).pathname === "/api/tools/safety-policy" && res.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await safetyBtn.click();
-  const confirmRes = await confirmPolicyResp;
-  assert.ok(confirmRes.ok(), `POST /api/tools/safety-policy failed: ${confirmRes.status()}`);
-  assert.equal((await confirmRes.json()).mode, "confirm_destructive");
-  assert.equal(await safetyBtn.getAttribute("data-safety-mode"), "confirm_destructive");
-  assert.ok((await safetyBtn.innerText()).includes("安全: 高危审批"));
+  async function assertSafetyTriggerState(expectedMode) {
+    await safetyBtn.waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(await safetyBtn.getAttribute("data-safety-mode"), expectedMode);
+    assert.equal(await safetyBtn.getAttribute("aria-label"), `当前操作权限：${SAFETY_LABELS[expectedMode]}`);
+    assert.equal(await safetyBtn.locator("svg").count(), 1);
+    assert.equal((await safetyBtn.innerText()).trim(), "");
+  }
+
+  async function selectSafetyMode(targetMode) {
+    await safetyBtn.waitFor({ state: "visible", timeout: 15_000 });
+    await safetyBtn.click();
+    const menu = page.locator('[data-safety-mode-menu="true"]').first();
+    await menu.waitFor({ state: "visible", timeout: 10_000 });
+    const option = menu.locator(`[data-safety-option="${targetMode}"]`);
+    await option.waitFor({ state: "visible", timeout: 10_000 });
+
+    const policyRespPromise = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === "/api/tools/safety-policy" && res.request().method() === "POST",
+      { timeout: 15_000 },
+    );
+    await option.click();
+    const res = await policyRespPromise;
+    assert.ok(res.ok(), `POST /api/tools/safety-policy failed: ${res.status()}`);
+    assert.equal((await res.json()).mode, targetMode);
+    await menu.waitFor({ state: "hidden", timeout: 10_000 });
+    await waitForCondition(
+      async () => (await safetyBtn.getAttribute("data-safety-mode").catch(() => null)) === targetMode,
+      10_000,
+      `Tool safety trigger did not update to ${targetMode}`,
+    );
+    await assertSafetyTriggerState(targetMode);
+  }
+
+  await assertSafetyTriggerState("auto");
+
+  // Switch auto -> confirm_destructive via popover menu
+  await selectSafetyMode("confirm_destructive");
 
   // Reload and verify persistence
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByText("AWP_V112_SAFETY_READY").waitFor({ state: "visible" });
   await waitEnhancementsReady(page);
-  await safetyBtn.waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(await safetyBtn.getAttribute("data-safety-mode"), "confirm_destructive");
-  assert.ok((await safetyBtn.innerText()).includes("安全: 高危审批"));
+  await assertSafetyTriggerState("confirm_destructive");
 
   // Trigger destructive bash tool in confirm_destructive mode -> expect approval dialog -> reject
   await composer.click();
@@ -637,25 +663,14 @@ try {
   await page.getByText("E2E_CONFIRM_REJECTED_OK").waitFor({ state: "visible", timeout: 20_000 });
   assert.equal(existsSync(join(projectDir, "e2e-never-should-run")), false);
 
-  // Toggle confirm_destructive -> read_only
-  const readOnlyPolicyResp = page.waitForResponse(
-    (res) => new URL(res.url()).pathname === "/api/tools/safety-policy" && res.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await safetyBtn.click();
-  const readOnlyRes = await readOnlyPolicyResp;
-  assert.ok(readOnlyRes.ok(), `POST /api/tools/safety-policy failed: ${readOnlyRes.status()}`);
-  assert.equal((await readOnlyRes.json()).mode, "read_only");
-  assert.equal(await safetyBtn.getAttribute("data-safety-mode"), "read_only");
-  assert.ok((await safetyBtn.innerText()).includes("安全: 只读"));
+  // Switch confirm_destructive -> read_only via popover menu
+  await selectSafetyMode("read_only");
 
   // Reload and verify read_only persistence
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByText("AWP_V112_SAFETY_READY").waitFor({ state: "visible" });
   await waitEnhancementsReady(page);
-  await safetyBtn.waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(await safetyBtn.getAttribute("data-safety-mode"), "read_only");
-  assert.ok((await safetyBtn.innerText()).includes("安全: 只读"));
+  await assertSafetyTriggerState("read_only");
 
   // Trigger mutating bash tool in read_only mode -> expect immediate block without dialog
   await composer.click();
@@ -668,17 +683,8 @@ try {
     "Mutating bash command must NOT execute in read_only mode",
   );
 
-  // Restore safety mode back to auto
-  const autoPolicyResp = page.waitForResponse(
-    (res) => new URL(res.url()).pathname === "/api/tools/safety-policy" && res.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await safetyBtn.click();
-  const autoRes = await autoPolicyResp;
-  assert.ok(autoRes.ok(), `POST /api/tools/safety-policy failed: ${autoRes.status()}`);
-  assert.equal((await autoRes.json()).mode, "auto");
-  assert.equal(await safetyBtn.getAttribute("data-safety-mode"), "auto");
-  assert.ok((await safetyBtn.innerText()).includes("安全: 标准"));
+  // Restore safety mode back to auto via popover menu
+  await selectSafetyMode("auto");
 
   assertCleanPage(pageErrors, http5xx, apiErrors, "Gate 3");
   console.log("[Gate 3] PASSED");
@@ -752,10 +758,10 @@ try {
 
   // 4.4 Open alpha.ts in Diff mode and navigate across changed files using [data-diff-next-file] / [data-diff-prev-file]
   await alphaRow.click();
-  const diffNextBtn = page.locator('[data-diff-next-file="true"]');
-  const diffPrevBtn = page.locator('[data-diff-prev-file="true"]');
-  const diffIndexEl = page.locator('[data-diff-file-index="true"]');
-  const viewerPathEl = page.locator(".file-viewer-path");
+  const diffNextBtn = page.locator('[data-diff-next-file="true"]:visible');
+  const diffPrevBtn = page.locator('[data-diff-prev-file="true"]:visible');
+  const diffIndexEl = page.locator('[data-diff-file-index="true"]:visible');
+  const viewerPathEl = page.locator(".file-viewer-path:visible");
 
   await diffNextBtn.waitFor({ state: "visible", timeout: 15_000 });
   await diffPrevBtn.waitFor({ state: "visible", timeout: 15_000 });

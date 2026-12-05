@@ -38,6 +38,8 @@ export interface QuickActionsControllerDeps {
   window?: any;
   document?: any;
   localStorage?: Storage | null;
+  fetch?: typeof fetch;
+  onSelectionChanged?: () => void;
   isPluginEnabled: (id: string) => boolean;
   getCurrentSessionId: () => string | null;
   readNativeComposerDraft: () => any;
@@ -49,6 +51,10 @@ export interface QuickActionsControllerDeps {
 export function createQuickActionsController(deps: QuickActionsControllerDeps) {
   let quickActionSelection: any = null;
   let quickActionSelectionSessionId: string | null = null;
+  let quickActionContextRequest: Promise<any> | null = null;
+  let quickActionLastContextScanAt = 0;
+  let quickActionLastScannedEntryId: string | null = null;
+  let quickActionRescanQueued = false;
   let quickActionsSyncStatus = "synced";
   const quickActionsConfigSource = "default";
   let quickActionsConfig: any = cloneQuickActionsConfig(DEFAULT_QUICK_ACTIONS_CONFIG);
@@ -158,8 +164,67 @@ export function createQuickActionsController(deps: QuickActionsControllerDeps) {
     return true;
   }
 
-  async function refreshQuickActionSelection(): Promise<any> {
-    return quickActionSelection;
+  async function refreshQuickActionSelection(force = false): Promise<any> {
+    const win = deps.window || (typeof window !== "undefined" ? window : null);
+    if (win?.__PI_ENH_DISABLE_QUICK_ACTION_CONTEXT_FETCH__) return quickActionSelection;
+    if (!deps.isPluginEnabled("quick-action-buttons") || !quickActionsConfig.enabled) return null;
+    const sessionId = deps.getCurrentSessionId();
+    if (!sessionId || isChatSessionRunning()) return null;
+    if (quickActionSelectionSessionId !== sessionId) {
+      quickActionSelectionSessionId = sessionId;
+      quickActionSelection = null;
+      quickActionLastScannedEntryId = null;
+    }
+    const latestEntryId = getLatestAssistantEntryId();
+    const hasNewAssistantEntry = Boolean(latestEntryId && latestEntryId !== quickActionLastScannedEntryId);
+    const now = Date.now();
+    if (quickActionContextRequest) {
+      if (force || hasNewAssistantEntry) quickActionRescanQueued = true;
+      return quickActionContextRequest;
+    }
+    if (!force && !hasNewAssistantEntry && now - quickActionLastContextScanAt < 1200) {
+      return quickActionSelection;
+    }
+    const fetchImpl = deps.fetch || win?.fetch?.bind?.(win) || (typeof fetch === "function" ? fetch : null);
+    if (typeof fetchImpl !== "function") return quickActionSelection;
+    quickActionLastContextScanAt = now;
+    const scanEntryId = latestEntryId;
+    quickActionContextRequest = (async () => {
+      try {
+        const response = await fetchImpl(
+          `/api/sessions/${encodeURIComponent(sessionId)}/context?deferThinking=1&deferMedia=1&tail=24`,
+          { cache: "no-store" },
+        );
+        if (!response?.ok) return null;
+        const payload = await response.json();
+        if (
+          sessionId !== deps.getCurrentSessionId()
+          || isChatSessionRunning()
+          || !deps.isPluginEnabled("quick-action-buttons")
+          || !quickActionsConfig.enabled
+        ) {
+          return null;
+        }
+        const messages = payload?.context?.messages || [];
+        const entryIds = payload?.context?.entryIds || [];
+        const nextSelection = parseQuickActionTurnMessages(messages, entryIds, quickActionsConfig, sessionId);
+        quickActionSelection = nextSelection;
+        quickActionSelectionSessionId = sessionId;
+        quickActionLastScannedEntryId = nextSelection?.assistantEntryId || scanEntryId || getLatestAssistantEntryId();
+        hideQuickActionToolCards();
+        deps.onSelectionChanged?.();
+        return quickActionSelection;
+      } catch {
+        return null;
+      } finally {
+        quickActionContextRequest = null;
+        if (quickActionRescanQueued) {
+          quickActionRescanQueued = false;
+          void refreshQuickActionSelection(true);
+        }
+      }
+    })();
+    return quickActionContextRequest;
   }
 
   function restoreQuickActionToolCards(): void {
