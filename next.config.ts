@@ -65,6 +65,15 @@ const nextConfig: NextConfig = {
       test: /[\\/]mdast-util-gfm-autolink-literal[\\/]lib[\\/]index\.js$/,
       loader: gfmAutolinkEmailLoader,
     });
+    const webpackCacheDir = process.env.AWP_WEBPACK_CACHE_DIR?.trim();
+    if (
+      webpackCacheDir &&
+      config.cache &&
+      typeof config.cache === "object" &&
+      config.cache.type === "filesystem"
+    ) {
+      config.cache.cacheDirectory = webpackCacheDir;
+    }
     return config;
   },
   // Node modules keep the syntax they ship unless listed here, and mermaid's

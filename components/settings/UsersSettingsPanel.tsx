@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
 import { SettingsGroup } from "../SettingsGroup";
 
@@ -50,11 +51,6 @@ export function UsersSettingsPanel() {
   const [newDefaultCwd, setNewDefaultCwd] = useState("");
   const [newAllowedRoots, setNewAllowedRoots] = useState("");
 
-  // Self-service password change state
-  const [selfCurrentPassword, setSelfCurrentPassword] = useState("");
-  const [selfNewPassword, setSelfNewPassword] = useState("");
-  const [selfConfirmPassword, setSelfConfirmPassword] = useState("");
-
   // Inline edit state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
@@ -62,6 +58,8 @@ export function UsersSettingsPanel() {
   const [editRole, setEditRole] = useState<WebUserRole>("member");
   const [editDefaultCwd, setEditDefaultCwd] = useState("");
   const [editAllowedRoots, setEditAllowedRoots] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const deleteConfirm = useInlineConfirm({ disabled: busy });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -204,85 +202,6 @@ export function UsersSettingsPanel() {
         </div>
       </SettingsGroup>
 
-      {data?.currentUser && !data.currentUser.isLegacyAdmin && (
-        <SettingsGroup divided={false} className="settings-general-section settings-card">
-          <div className="settings-card-header">
-            <h3 className="settings-card-title">修改我的密码</h3>
-          </div>
-          <form
-            data-web-user-change-password-form="true"
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              if (selfNewPassword.length < 6) {
-                setError("新密码至少需要 6 位");
-                return;
-              }
-              if (selfNewPassword !== selfConfirmPassword) {
-                setError("两次输入的新密码不一致");
-                return;
-              }
-              void postAction(
-                {
-                  action: "change_password",
-                  currentPassword: selfCurrentPassword,
-                  newPassword: selfNewPassword,
-                },
-                "密码已更新，旧登录会话已自动失效",
-              ).then((ok) => {
-                if (ok) {
-                  setSelfCurrentPassword("");
-                  setSelfNewPassword("");
-                  setSelfConfirmPassword("");
-                }
-              });
-            }}
-            className="settings-card-body"
-            style={{ display: "flex", flexDirection: "column", gap: 10 }}
-          >
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-              <input
-                type="password"
-                value={selfCurrentPassword}
-                onChange={(e) => setSelfCurrentPassword(e.target.value)}
-                placeholder="当前密码"
-                required
-                className="settings-input"
-              />
-              <input
-                type="password"
-                value={selfNewPassword}
-                onChange={(e) => setSelfNewPassword(e.target.value)}
-                placeholder="新密码（至少 6 位）"
-                required
-                minLength={6}
-                className="settings-input"
-              />
-              <input
-                type="password"
-                value={selfConfirmPassword}
-                onChange={(e) => setSelfConfirmPassword(e.target.value)}
-                placeholder="确认新密码"
-                required
-                minLength={6}
-                className="settings-input"
-              />
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <span className="settings-row-description" style={{ fontSize: 12 }}>
-                修改成功后会自动刷新当前登录凭据，并使其它设备上的旧 Cookie 立即失效。
-              </span>
-              <ConfigButton
-                type="submit"
-                variant="secondary"
-                disabled={busy || !selfCurrentPassword || selfNewPassword.length < 6 || !selfConfirmPassword}
-              >
-                更新密码
-              </ConfigButton>
-            </div>
-          </form>
-        </SettingsGroup>
-      )}
-
       {data?.canManage && (
         <>
           <SettingsGroup divided={false} className="settings-general-section settings-card">
@@ -340,9 +259,29 @@ export function UsersSettingsPanel() {
                           <ConfigButton variant="secondary" size="small" disabled={busy} onClick={() => (isEditing ? setEditingId(null) : startEdit(user))}>
                             {isEditing ? "取消" : "编辑"}
                           </ConfigButton>
-                          <ConfigButton variant="danger" size="small" disabled={busy} onClick={() => void postAction({ action: "delete", id: user.id }, `已删除 ${user.username}`)}>
-                            删除
-                          </ConfigButton>
+                          {(() => {
+                            const isDeleting = deletingId === user.id;
+                            const isConfirming = deleteConfirm.isConfirming(user.id);
+                            return (
+                              <ConfigButton
+                                variant="danger"
+                                size="small"
+                                data-inline-confirm-id={user.id}
+                                className={isConfirming || isDeleting ? "is-confirming" : undefined}
+                                disabled={busy || isDeleting}
+                                onClick={() => {
+                                  deleteConfirm.armOrConfirm(user.id, () => {
+                                    setDeletingId(user.id);
+                                    void postAction({ action: "delete", id: user.id }, `已删除 ${user.username}`).finally(() => {
+                                      setDeletingId(null);
+                                    });
+                                  });
+                                }}
+                              >
+                                {isDeleting ? "正在删除…" : isConfirming ? "确认删除" : "删除"}
+                              </ConfigButton>
+                            );
+                          })()}
                         </div>
                       </div>
 

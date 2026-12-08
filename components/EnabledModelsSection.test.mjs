@@ -13,11 +13,13 @@ const {
 } = await jiti.import("./enabled-models-helpers.ts");
 
 const source = await readFile(new URL("./EnabledModelsSection.tsx", import.meta.url), "utf8");
+const customSectionSource = await readFile(new URL("./models-config/CustomProviderModelsSection.tsx", import.meta.url), "utf8");
 const modelsConfigSource = (
   await Promise.all([
     readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8"),
     readFile(new URL("./models-config/ProviderDetail.tsx", import.meta.url), "utf8"),
     readFile(new URL("./models-config/ProviderAuthDetails.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./models-config/CustomProviderModelsSection.tsx", import.meta.url), "utf8"),
   ])
 ).join("\n");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
@@ -130,33 +132,27 @@ test("switches are locked while the scope is not editable", () => {
   assert.match(source, /disabled=\{busy \|\| !view\?\.editable \|\| lastOne\}/);
 });
 
-test("a custom provider is switched from its header, by one switch and no prose", () => {
-  assert.match(source, /export function EnabledModelsProviderSwitch\(\{/);
-  assert.match(source, /onChange=\{\(checked\) => controller\.setProvider\(provider\.id, checked\)\}/);
-  // It sits in the detail header, left of the provider's own buttons.
-  assert.match(
-    modelsConfigSource,
-    /<EnabledModelsProviderSwitch providerId=\{name\} controller=\{enabledModels\} noteId=\{switchNoteId\} \/>\s*\n\s*<ConfigButton variant="danger"/,
-  );
+test("custom providers render per-model switches and bulk actions inside ProviderDetail", () => {
+  assert.match(modelsConfigSource, /<CustomProviderModelsSection/);
+  assert.match(customSectionSource, /onChange=\{\(checked\) => enabledModels\.setModels\(runtimeModel\.ref, \[runtimeModel\.ref\], checked\)\}/);
+  assert.match(customSectionSource, /if \(filtered\) enabledModels\.setModels\(bulkKey, refs, enabled\);\s*\n\s*else enabledModels\.setProvider\(providerName, enabled\);/);
   // Nothing about it is explained in body text any more.
   assert.doesNotMatch(source, /enabledCustomHint/);
   assert.doesNotMatch(source, /provider\.kind === "custom"/);
 });
 
 test("why a switch cannot move is visible text it points at, never only its tooltip", () => {
-  // The provider switch keeps its name and points at the note under the detail header.
-  assert.match(source, /label=\{t\("models\.enabledProviderToggle", \{ provider: provider\.name \}\)\}\s*\n\s*describedBy=\{describedBy\}/);
-  assert.match(source, /return key \? <div id=\{id\} className="config-detail-heading-note">\{t\(key\)\}<\/div> : null;/);
-  assert.match(
-    modelsConfigSource,
-    /<\/ConfigDetailHeader>\s*\n\s*<EnabledModelsProviderSwitchNote providerId=\{name\} controller=\{enabledModels\} id=\{switchNoteId\} \/>/,
-  );
+  // Custom provider switches point at visible notes for unsaved, empty, project-scope, and last-model states.
+  assert.match(customSectionSource, /<div id=\{customEmptyNoteId\} className="enabled-models-note">\{t\("models\.enabledCustomEmpty"\)\}<\/div>/);
+  assert.match(customSectionSource, /<div id=\{unsavedNoteId\} className="enabled-models-note">\{t\("models\.enabledUnsavedHint"\)\}<\/div>/);
+  assert.match(customSectionSource, /describedBy=\{!runtimeProvider \? customEmptyNoteId : unsavedNoteId\}/);
   // A built-in provider's rows and Disable all point at the section's notes.
   assert.match(source, /\{showLastModelNote && <div id=\{lastModelNoteId\} className="enabled-models-note">\{t\("models\.enabledLastModel"\)\}<\/div>\}/);
   assert.match(source, /describedBy=\{!editable \? scopeNoteId : lastOne \? lastModelNoteId : undefined\}/);
   // No reason lives in a label or a title any more.
   assert.doesNotMatch(source, /title=\{[^}]*enabledLastModel/);
   assert.doesNotMatch(source, /label=\{[^}]*(enabledLastModel|enabledCustomEmpty|FAILURE_KEYS)/);
+  assert.doesNotMatch(customSectionSource, /label=\{[^}]*(enabledLastModel|enabledCustomEmpty|enabledUnsavedHint)/);
 });
 
 test("the provider switch is on only while every model of the provider is", () => {
@@ -195,7 +191,7 @@ test("the provider switch is locked when it would empty the scope or the file is
   );
 });
 
-test("the section is mounted for built-in and api-key providers", () => {
+test("the section is mounted for built-in, api-key, and custom providers", () => {
   assert.match(
     modelsConfigSource,
     /provider\.loggedIn && <EnabledModelsSection providerId=\{provider\.id\} controller=\{enabledModels\} \/>/,
@@ -205,8 +201,7 @@ test("the section is mounted for built-in and api-key providers", () => {
     /provider\.configured && <EnabledModelsSection providerId=\{provider\.id\} controller=\{enabledModels\} \/>/,
   );
   assert.match(modelsConfigSource, /<EnabledModelsBanner controller=\{enabledModels\} \/>/);
-  // A models.json provider gets the header switch instead of a section.
-  assert.doesNotMatch(modelsConfigSource, /<EnabledModelsSection providerId=\{name\}/);
+  assert.match(modelsConfigSource, /<CustomProviderModelsSection[\s\S]*?providerName=\{name\}/);
 });
 
 test("the banner offers to prune unmatched entries only when there are some", () => {

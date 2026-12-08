@@ -16,6 +16,7 @@ import {
   readSessionHeader,
 } from "@/lib/session-reader";
 import { getRpcSession, getRpcSessionInfos } from "@/lib/rpc-manager";
+import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
 import { getPromptEntryIds, getObservedPromptEntryIds } from "@/lib/prompt-delivery";
 import { startServerPerf } from "@/lib/perf";
 import { jsonResponse } from "@/lib/json-response";
@@ -156,9 +157,21 @@ async function handleGet(
         }
         return NextResponse.json({ sessionId: id, exists: true, info }, { headers: { "Cache-Control": "no-store" } });
       }
-      return NextResponse.json(exists ? { sessionId: id, exists: true, usageDeleteGuard: GUARD_VERSION } : { error: "Session not found" }, {
-        status: exists ? 200 : 404, headers: { "Cache-Control": "no-store" },
-      });
+      const includeRunning = searchParams.has("usageGuard");
+      return NextResponse.json(
+        exists
+          ? {
+              sessionId: id,
+              exists: true,
+              usageDeleteGuard: GUARD_VERSION,
+              ...(includeRunning ? { running: Boolean(liveWrapper?.isAlive() && liveWrapper.isRunning()) } : {}),
+            }
+          : { error: "Session not found" },
+        {
+          status: exists ? 200 : 404,
+          headers: { "Cache-Control": "no-store" },
+        },
+      );
     }
     const summaryTree = searchParams.get("tree") === "summary";
     const deferToolResults = searchParams.get("deferTools") === "1";
@@ -251,7 +264,7 @@ async function handleGet(
         firstMessage: snapshot.firstMessage,
         parentSessionId,
         ...(subagent
-          ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: liveRpc?.isRunning() ? "running" as const : subagent.status } }
+          ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: liveRpc?.isRunning() ? "running" as const : reconcileSubagentStatus(subagent.status, globalThis.__piSubagentRuns?.get(header.id)?.run?.status) } }
           : header.parentSession
             ? { relation: { kind: "fork" as const, ...(parentSessionId ? { originSessionId: parentSessionId } : {}) } }
             : {}),

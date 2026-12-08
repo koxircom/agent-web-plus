@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import { ConfigButton } from "../SettingsUi";
 import {
   DEFAULT_MEMBER_FEATURE_PERMISSIONS,
@@ -64,6 +65,9 @@ export function GroupsTab({
   const [permissions, setPermissions] = useState<WebUserFeaturePermissions>({
     ...DEFAULT_MEMBER_FEATURE_PERMISSIONS,
   });
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const deleteConfirm = useInlineConfirm({ disabled: busy });
+  const resetDeleteConfirm = deleteConfirm.reset;
 
   const lastLoadedStampRef = useRef<string>("");
 
@@ -93,6 +97,10 @@ export function GroupsTab({
     () => (isCreating ? null : groups.find((g) => g.id === selectedId) ?? groups[0] ?? null),
     [groups, selectedId, isCreating],
   );
+
+  useEffect(() => {
+    resetDeleteConfirm();
+  }, [selectedGroup?.id, isCreating, resetDeleteConfirm]);
 
   useEffect(() => {
     if (isCreating) return;
@@ -298,25 +306,40 @@ export function GroupsTab({
 
               {!isCreating && selectedGroup && (
                 <div className="account-user-actions">
-                  <ConfigButton
-                    type="button"
-                    variant="danger"
-                    size="small"
-                    disabled={busy}
-                    onClick={() => {
-                      void onAction(
-                        { action: "delete_group", id: selectedGroup.id },
-                        `已删除权限组「${selectedGroup.name}」`,
-                      ).then((ok) => {
-                        if (ok) {
-                          setSelectedId(null);
-                          lastLoadedStampRef.current = "";
-                        }
-                      });
-                    }}
-                  >
-                    删除
-                  </ConfigButton>
+                  {(() => {
+                    const isDeleting = deletingId === selectedGroup.id;
+                    const isConfirming = deleteConfirm.isConfirming(selectedGroup.id);
+                    return (
+                      <ConfigButton
+                        type="button"
+                        variant="danger"
+                        size="small"
+                        data-inline-confirm-id={selectedGroup.id}
+                        className={isConfirming || isDeleting ? "is-confirming" : undefined}
+                        disabled={busy || isDeleting}
+                        onClick={() => {
+                          deleteConfirm.armOrConfirm(selectedGroup.id, () => {
+                            setDeletingId(selectedGroup.id);
+                            void onAction(
+                              { action: "delete_group", id: selectedGroup.id },
+                              `已删除权限组「${selectedGroup.name}」`,
+                            )
+                              .then((ok) => {
+                                if (ok) {
+                                  setSelectedId(null);
+                                  lastLoadedStampRef.current = "";
+                                }
+                              })
+                              .finally(() => {
+                                setDeletingId(null);
+                              });
+                          });
+                        }}
+                      >
+                        {isDeleting ? "正在删除…" : isConfirming ? "确认删除" : "删除"}
+                      </ConfigButton>
+                    );
+                  })()}
                 </div>
               )}
             </div>

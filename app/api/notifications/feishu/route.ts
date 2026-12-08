@@ -5,39 +5,16 @@ import {
   sendFeishuTestNotification,
 } from "@/lib/feishu-webhook-notifier";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import {
-  isValidBasicAuthorization,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
-} from "@/lib/web-auth";
+import { isAnyAuthEnabled, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 
-function readCookieValue(cookieHeader: string | null, name: string): string | undefined {
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    if (part.slice(0, eq).trim() === name) {
-      return part.slice(eq + 1).trim();
-    }
-  }
-  return undefined;
-}
-
 function isRequestAuthenticated(req: Request): boolean {
   const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) return true;
-  const cookieToken = readCookieValue(req.headers.get("cookie"), PI_WEB_SESSION_COOKIE);
-  if (isValidWebSessionToken(cookieToken, password)) return true;
-  const authorization = req.headers.get("authorization");
-  if (authorization && /^Basic\s/i.test(authorization)) {
-    return isValidBasicAuthorization(authorization, password);
-  }
-  return false;
+  if (!isAnyAuthEnabled(password)) return true;
+  return Boolean(resolveRequestWebUser(req, password));
 }
 
 function unauthorizedResponse(): NextResponse {

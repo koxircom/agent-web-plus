@@ -187,9 +187,14 @@ try {
   await page.locator(".pi-enh-plugins-panel [data-module-row]").first().waitFor({ state: "visible", timeout: 15_000 });
   await page.keyboard.press("Escape").catch(() => {});
 
-  // Open Swarm panel cleanly if trigger button exists
-  const swarmTrigger = page.locator('button:has-text("协作"), button[aria-label*="Swarm" i], button[title*="Swarm" i], button:has-text("Swarm"), button:has-text("多智能体")').first();
-  if (await swarmTrigger.count()) {
+  // Open Swarm panel cleanly via unified Tasks & Collab popover or direct trigger if present
+  const tasksTrigger = page.locator('[data-topbar-panel-trigger="tasks"]:visible').first();
+  if ((await tasksTrigger.count()) > 0) {
+    await tasksTrigger.click();
+    await page.locator('[data-swarm-trigger="true"]').first().waitFor({ state: "visible", timeout: 10_000 });
+  }
+  const swarmTrigger = page.locator('[data-swarm-trigger="true"]').first();
+  if ((await swarmTrigger.count()) > 0) {
     await swarmTrigger.click();
     await page.locator('[data-swarm-panel="true"]').first().waitFor({ state: "visible", timeout: 10_000 });
   }

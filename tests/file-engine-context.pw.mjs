@@ -35,6 +35,8 @@ createRoot(document.getElementById('root')).render(<I18nProvider><App/></I18nPro
 const jsBundle = bundle.outputFiles.find(f=>f.path.endsWith('.js')).text;
 const cssBundle = bundle.outputFiles.filter(f=>f.path.endsWith('.css')).map(f=>f.text).join('\n');
 const requests=[], heldLists=[], heldChecks=[];
+const FILE_ENGINE_ENDPOINTS=new Set(['/api/file-index','/api/git/status','/api/git/diff','/api/git/file-action','/api/git/hunk']);
+const isFileEngineEndpoint=endpoint=>endpoint.startsWith('/api/files/')||FILE_ENGINE_ENDPOINTS.has(endpoint);
 let codexWatchRevision=1;
 let holdPiList=false,holdPiCheck=false;
 let heldListReady,heldCheckReady;
@@ -47,6 +49,9 @@ const server=http.createServer((req,res)=>{
  if(u.pathname==='/bundle.js'){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end(jsBundle);}
  if(u.pathname==='/bundle.css'){res.writeHead(200,{'Content-Type':'text/css'});return res.end(cssBundle);}
  if(u.pathname.startsWith('/api/')){
+  if(u.pathname==='/api/web-users')return json(res,{authEnabled:false,canManage:true,role:'admin',currentUser:null});
+  if(u.pathname==='/api/git/deliver')return json(res,{status:{isGitRepository:true,branch:'main',ahead:0,behind:0,staged:0,unstaged:0,untracked:0,conflicted:0,hasRemote:false,defaultBranch:'main',isDefaultBranch:true,ghAvailable:false,canCommit:false,canPush:false,canCreatePr:false}});
+  if(!isFileEngineEndpoint(u.pathname))return json(res,{error:'Unknown fixture endpoint'},404);
   if(!['pi','codex'].includes(engine))return json(res,{error:'Explicit engine required'},400);
   if(u.pathname.startsWith('/api/files/')){
    const p='/'+decodeURIComponent(u.pathname.slice('/api/files/'.length)).replace(/^\/+/,''),type=q.type;
@@ -134,7 +139,7 @@ try{
   checks.push({width,screenshot,samePathTabsIsolated:true,codexWatchMetaObserved:true,codexExternalUpdateObserved:true,lateSubtreeRejected:true,uploadABARejected:true,currentUploadPassed:true,boxes});await page.close();
  }
  assert.deepEqual(pageErrors,[]);
- for(const r of requests.filter(r=>r.endpoint.startsWith('/api/')))assert(['pi','codex'].includes(r.engine),'All fixture file API calls carry an engine');
+ for(const r of requests.filter(r=>isFileEngineEndpoint(r.endpoint)))assert(['pi','codex'].includes(r.engine),'All fixture file API calls carry an engine');
  assert(requests.some(r=>r.type==='download'&&r.engine==='codex'));assert(requests.some(r=>r.endpoint==='/api/git/diff'&&r.engine==='codex'));
  const receipt={status:'passed',checks,pageErrors,productionWrites:0,modelCalls:0,requests};
  writeFileSync(evidence+'/FILE_CONTEXT_BROWSER.json',JSON.stringify(receipt,null,2));console.log(JSON.stringify({status:'passed',checks,pageErrors,productionWrites:0,modelCalls:0},null,2));

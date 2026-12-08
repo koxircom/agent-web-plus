@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import {
   ConfigButton,
   ConfigDetail,
@@ -29,8 +30,14 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
   const [loginState, setLoginState] = useState<OAuthLoginState>({ phase: "idle" });
   const { t } = useI18n();
   const [inputValue, setInputValue] = useState("");
+  const [disconnecting, setDisconnecting] = useState(false);
   const eventSourceRef = useRef<EventSource | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const isWorking = loginState.phase === "connecting" || loginState.phase === "progress" ||
+    loginState.phase === "auth" || loginState.phase === "device_code" ||
+    loginState.phase === "prompt" || loginState.phase === "select";
+  const disconnectConfirm = useInlineConfirm({ disabled: disconnecting || isWorking });
+  const resetDisconnectConfirm = disconnectConfirm.reset;
 
   useEffect(() => {
     if (loginState.phase === "auth" || loginState.phase === "prompt") {
@@ -45,6 +52,10 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
     eventSourceRef.current?.close();
     eventSourceRef.current = null;
   }, [provider.id]);
+
+  useEffect(() => {
+    resetDisconnectConfirm();
+  }, [provider.id, provider.loggedIn, resetDisconnectConfirm]);
 
   useEffect(() => {
     return () => { eventSourceRef.current?.close(); };
@@ -102,10 +113,23 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
   }, [provider.id, onRefresh]);
 
   const handleLogout = useCallback(async () => {
-    await fetch(`/api/auth/logout/${encodeURIComponent(provider.id)}`, { method: "POST" });
-    setLoginState({ phase: "idle" });
-    onRefresh();
-  }, [provider.id, onRefresh]);
+    if (disconnecting) return;
+    setDisconnecting(true);
+    try {
+      const res = await fetch(`/api/auth/logout/${encodeURIComponent(provider.id)}`, { method: "POST" });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({})) as { error?: string };
+        setLoginState({ phase: "error", message: d.error ?? `HTTP ${res.status}` });
+        return;
+      }
+      setLoginState({ phase: "idle" });
+      onRefresh();
+    } catch (e) {
+      setLoginState({ phase: "error", message: e instanceof Error ? e.message : "Network error" });
+    } finally {
+      setDisconnecting(false);
+    }
+  }, [disconnecting, provider.id, onRefresh]);
 
   const submitCode = useCallback(async (token: string, code: string) => {
     if (!code.trim()) return;
@@ -145,10 +169,6 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
     }
   }, [provider.id]);
 
-  const isWorking = loginState.phase === "connecting" || loginState.phase === "progress" ||
-    loginState.phase === "auth" || loginState.phase === "device_code" ||
-    loginState.phase === "prompt" || loginState.phase === "select";
-
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: provider.loggedIn && loginState.phase === "idle" ? 0 : 16 }}>
       <ConfigDetailHeader>
@@ -178,15 +198,22 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
               >
                  {provider.loggedIn ? t("i18n.relogin") : t("i18n.login")}
               </ConfigButton>
-              {provider.loggedIn && (
-                <ConfigButton
-                  variant="danger"
-                  size="small"
-                  onClick={handleLogout}
-                >
-                   {t("i18n.disconnect")}
-                </ConfigButton>
-              )}
+              {provider.loggedIn && (() => {
+                const confirmKey = `oauth:${provider.id}`;
+                const isConfirming = disconnectConfirm.isConfirming(confirmKey);
+                return (
+                  <ConfigButton
+                    variant="danger"
+                    size="small"
+                    data-inline-confirm-id={confirmKey}
+                    className={isConfirming || disconnecting ? "is-confirming" : undefined}
+                    disabled={disconnecting}
+                    onClick={() => disconnectConfirm.armOrConfirm(confirmKey, () => { void handleLogout(); })}
+                  >
+                    {disconnecting ? t("i18n.removing") : isConfirming ? t("i18n.confirmDisconnect") : t("i18n.disconnect")}
+                  </ConfigButton>
+                );
+              })()}
             </>
           )}
         </ConfigDetailActions>
@@ -289,6 +316,8 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
   const [error, setError] = useState<string | null>(null);
   const [savedOk, setSavedOk] = useState(false);
   const { t } = useI18n();
+  const disconnectConfirm = useInlineConfirm({ disabled: removing });
+  const resetDisconnectConfirm = disconnectConfirm.reset;
 
   // Reset state when provider changes
   useEffect(() => {
@@ -296,6 +325,10 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
     setError(null);
     setSavedOk(false);
   }, [provider.id]);
+
+  useEffect(() => {
+    resetDisconnectConfirm();
+  }, [provider.id, provider.configured, resetDisconnectConfirm]);
 
   const handleSave = useCallback(async () => {
     if (!apiKey.trim()) return;
@@ -352,16 +385,22 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
                {provider.configured ? t("i18n.configured") : t("i18n.notConfigured")}
             </span>
           </div>
-          {provider.configured && (
-            <ConfigButton
-              variant="danger"
-              size="small"
-              onClick={handleRemove}
-              disabled={removing}
-            >
-               {removing ? t("i18n.removing") : t("i18n.disconnect")}
-            </ConfigButton>
-          )}
+          {provider.configured && (() => {
+            const confirmKey = `apikey:${provider.id}`;
+            const isConfirming = disconnectConfirm.isConfirming(confirmKey);
+            return (
+              <ConfigButton
+                variant="danger"
+                size="small"
+                data-inline-confirm-id={confirmKey}
+                className={isConfirming || removing ? "is-confirming" : undefined}
+                onClick={() => disconnectConfirm.armOrConfirm(confirmKey, () => { void handleRemove(); })}
+                disabled={removing}
+              >
+                {removing ? t("i18n.removing") : isConfirming ? t("i18n.confirmDisconnect") : t("i18n.disconnect")}
+              </ConfigButton>
+            );
+          })()}
         </ConfigDetailActions>
       </ConfigDetailHeader>
 

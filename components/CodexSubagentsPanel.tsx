@@ -14,6 +14,10 @@ interface Props {
   sessionTitle?: string;
   isMobile: boolean;
   onClose: () => void;
+  embedded?: boolean;
+  initialAgentId?: string | null;
+  parentRunning?: boolean;
+  onBackToTasks?: () => void;
 }
 
 export interface TreeAgentItem extends CodexSubagentItem {
@@ -46,8 +50,15 @@ function statusLabel(status: string): string {
   if (status === "inProgress") return "运行中";
   if (status === "failed") return "失败";
   if (status === "interrupted" || status === "aborted") return "已中断";
-  if (status === "unknown") return "未知状态";
-  return status || "未知状态";
+  if (status === "unknown") return "已中断 / 未知";
+  return status || "已中断 / 未知";
+}
+
+function normalizeCodexDisplayStatus(status: string, archived: boolean, parentRunning: boolean): string {
+  if (status === "inProgress" && (archived || !parentRunning)) {
+    return "interrupted";
+  }
+  return status;
 }
 
 function StatusBadge({ status, archived }: { status: string; archived?: boolean }) {
@@ -65,16 +76,26 @@ function StatusBadge({ status, archived }: { status: string; archived?: boolean 
   );
 }
 
-export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose }: Props) {
+export function CodexSubagentsPanel({
+  sessionId,
+  sessionTitle,
+  isMobile,
+  onClose,
+  embedded = false,
+  initialAgentId = null,
+  parentRunning = true,
+  onBackToTasks,
+}: Props) {
   // Session identity tracking for synchronous reset on parent switch
   const [activeSessionId, setActiveSessionId] = useState(sessionId);
+  const [prevInitialAgentId, setPrevInitialAgentId] = useState<string | null>(initialAgentId ?? null);
   const [agents, setAgents] = useState<CodexSubagentItem[]>([]);
   const [limited, setLimited] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
-  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(initialAgentId ?? null);
   const [detail, setDetail] = useState<CodexSubagentDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -87,10 +108,18 @@ export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose
     setLoading(true);
     setError(null);
     setSearchQuery("");
-    setSelectedAgentId(null);
+    setSelectedAgentId(initialAgentId ?? null);
+    setPrevInitialAgentId(initialAgentId ?? null);
     setDetail(null);
     setDetailLoading(false);
     setDetailError(null);
+  } else if ((initialAgentId ?? null) !== prevInitialAgentId) {
+    setPrevInitialAgentId(initialAgentId ?? null);
+    if (initialAgentId) {
+      setSelectedAgentId(initialAgentId);
+      setDetail(null);
+      setDetailError(null);
+    }
   }
 
   // Active requests tracked to cancel on unmount or session switch
@@ -268,7 +297,14 @@ export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose
     <div
       role="dialog"
       aria-label="Codex 子智能体列表"
-      style={{
+      style={embedded ? {
+        display: "flex",
+        flexDirection: "column",
+        background: "transparent",
+        overflow: "hidden",
+        width: "100%",
+        maxHeight: "inherit",
+      } : {
         display: "flex",
         flexDirection: "column",
         background: "var(--bg-panel)",
@@ -288,11 +324,35 @@ export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose
           justifyContent: "space-between",
           padding: "10px 14px",
           borderBottom: "1px solid var(--border)",
-          background: "var(--bg)",
-          minHeight: 46,
+          background: embedded ? "transparent" : "var(--bg)",
+          minHeight: 44,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          {onBackToTasks && (
+            <button
+              type="button"
+              data-codex-subagents-back="true"
+              onClick={onBackToTasks}
+              aria-label="返回任务与协作列表"
+              style={{
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+                padding: "3px 8px",
+                fontSize: 12,
+                borderRadius: 6,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                flexShrink: 0,
+                fontWeight: 500,
+              }}
+            >
+              ← 任务列表
+            </button>
+          )}
           <span style={{ display: "grid", placeItems: "center", color: "var(--accent)" }}>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
@@ -507,7 +567,10 @@ export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose
                       </div>
                     </div>
                     <div style={{ flexShrink: 0, textAlign: "right" }}>
-                      <StatusBadge status={agent.status} archived={agent.archived} />
+                      <StatusBadge
+                        status={normalizeCodexDisplayStatus(agent.status, agent.archived, parentRunning)}
+                        archived={agent.archived}
+                      />
                     </div>
                   </button>
                 );
@@ -586,7 +649,10 @@ export function CodexSubagentsPanel({ sessionId, sessionTitle, isMobile, onClose
                 <div style={{ paddingBottom: 12, marginBottom: 12, borderBottom: "1px solid var(--border)" }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                     <h4 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{detail.title}</h4>
-                    <StatusBadge status={detail.status} archived={detail.archived} />
+                    <StatusBadge
+                      status={normalizeCodexDisplayStatus(detail.status, Boolean(detail.archived), parentRunning)}
+                      archived={detail.archived}
+                    />
                   </div>
                   <div style={{ marginTop: 4, fontSize: 11, color: "var(--text-dim)", display: "flex", alignItems: "center", gap: 10 }}>
                     {detail.nickname && <span>昵称: {detail.nickname}</span>}

@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { useI18n } from "@/hooks/useI18n";
 import { composerModelLabel } from "@/lib/composer-model-label";
 import type { ModelSelectorOption } from "../ModelSelector";
+import { ModelLogo } from "../ModelLogo";
 
 export const LazyImagePreview = dynamic(
   () => import("../ImagePreview").then((mod) => mod.ImagePreview),
@@ -163,15 +164,19 @@ export function LazyToolbarModelSelector({
   const pendingOpenRef = useRef(false);
   const locked = busy;
 
+  const selectedOption = useMemo(
+    () => (value ? options.find((opt) => opt.modelId === value.modelId && opt.provider === value.provider) : undefined),
+    [value, options],
+  );
+
   const currentName = useMemo(() => {
     if (value) {
-      const found = options.find((opt) => opt.modelId === value.modelId && opt.provider === value.provider);
-      return composerModelLabel(found?.name ?? value.modelId);
+      return composerModelLabel(selectedOption?.name ?? value.modelId);
     }
     if (loading) return "加载模型…";
     if (options.length > 0) return t("chat.selectModel");
     return t("chat.noAvailableModels");
-  }, [value, options, loading, t]);
+  }, [value, selectedOption, options.length, loading, t]);
 
   useEffect(() => {
     if (!activated || !pendingOpenRef.current) return;
@@ -270,14 +275,12 @@ export function LazyToolbarModelSelector({
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           </svg>
         ) : (
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <rect x="4" y="4" width="16" height="16" rx="2" />
-            <rect x="9" y="9" width="6" height="6" />
-            <line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" />
-            <line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" />
-            <line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" />
-            <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
-          </svg>
+          <ModelLogo
+            provider={value?.provider}
+            modelId={value?.modelId}
+            name={value ? selectedOption?.name ?? currentName : undefined}
+            size={14}
+          />
         )}
         <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45 }}>{currentName}</span>
       </button>

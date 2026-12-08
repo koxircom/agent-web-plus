@@ -295,7 +295,10 @@ async function handleGet(req: Request, { params }: { params: Promise<{ id: strin
     const session = getRpcSession(id);
     if (!session || !session.isAlive()) return NextResponse.json({ running: false }, { headers: { "Cache-Control": "no-store" } });
     const state = await session.send({ type: "get_state" });
-    return NextResponse.json({ running: session.isRunning(), runtimeAlive: true, state }, { headers: { "Cache-Control": "no-store" } });
+    const running = typeof (session as { isForegroundRunning?: () => boolean }).isForegroundRunning === "function"
+      ? (session as { isForegroundRunning: () => boolean }).isForegroundRunning()
+      : session.isRunning();
+    return NextResponse.json({ running, runtimeAlive: true, state }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

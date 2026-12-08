@@ -62,7 +62,7 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false, inCanv
       if (!parsed) throw new Error("Invalid Mermaid diagram");
 
       const id =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? `mermaid-${crypto.randomUUID()}`
           : `mermaid-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const result = await mermaid.render(id, code);

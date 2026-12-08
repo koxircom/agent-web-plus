@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { selectWhenSessionViewReady, prefetchSessionView, prefetchSessionViewOnHover } from "@/lib/session-view-prefetch";
 import { SESSION_ROW_RENAME_EVENT } from "@/lib/session-row-context-menu";
 import { useI18n } from "@/hooks/useI18n";
@@ -239,16 +239,16 @@ export function SessionItemTagPills({
   return (
     <>
       {tags.slice(0, 2).map((tag) => {
-        const color = tag.color || "#9ca3af";
+        const color = tag.color?.trim() || "#9ca3af";
         return (
           <span
             key={tag.id}
             className="pi-enh-session-tag-pill"
             data-pi-native-workgroup-role={tag.id === roleTagId ? "true" : undefined}
             title={tag.name}
-            style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)`, border: `1px solid color-mix(in srgb, ${color} 35%, transparent)` }}
+            style={{ "--pi-tag-accent": color } as CSSProperties}
           >
-            <span className="pi-enh-tag-dot" style={{ background: color }} />
+            <span className="pi-enh-tag-dot" aria-hidden="true" />
             <span className="pi-enh-tag-name">{tag.name}</span>
           </span>
         );
@@ -256,7 +256,7 @@ export function SessionItemTagPills({
       {tags.length > 2 && (
         <span
           className="pi-enh-session-tag-pill pi-enh-session-tag-more"
-          style={{ color: "#9ca3af", background: "rgba(156,163,175,0.16)", border: "1px solid rgba(156,163,175,0.35)" }}
+          style={{ "--pi-tag-accent": "#a1a1aa" } as CSSProperties}
           title={`全部标签：${tags.map((tag) => tag.name).join("、")}`}
         >
           +{tags.length - 2}
@@ -386,7 +386,7 @@ export function useSessionSidebarNavigation(options: {
   } = options;
 
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
-    if (s.submissionPending) return;
+    if (s.submissionPending && s.id.startsWith("new:")) return;
     const select = () => {
       restoredRef.current = true;
       selectedGenerationRef.current += 1;
@@ -396,7 +396,7 @@ export function useSessionSidebarNavigation(options: {
       if (s.cwd) setSelectedCwd(s.cwd);
       onSelectSession(s, false, entryId, blockIndex);
     };
-    if (isCodexEngine || s.id === selectedSessionIdRef.current) select();
+    if (isCodexEngine || s.submissionPending || s.id === selectedSessionIdRef.current) select();
     else selectWhenSessionViewReady(s.id, select);
   }, [isCodexEngine, onSelectSession, restoredRef, selectedCatalogCandidateRef, selectedGenerationRef, selectedSessionIdRef, setAllSessions, setInitialRestoreError, setSelectedCwd]);
 

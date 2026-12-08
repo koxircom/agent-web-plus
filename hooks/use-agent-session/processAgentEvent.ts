@@ -615,12 +615,19 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
         break;
       case "auto_compaction_start":
       case "compaction_start":
+        if (event.background === true) break;
         ctx.setIsCompacting(true);
         ctx.setCompactError(null);
         ctx.setCompactResult(null);
         break;
       case "auto_compaction_end":
       case "compaction_end":
+        if (event.background === true) {
+          if (!event.errorMessage && !event.aborted && ctx.sessionIdRef.current) {
+            ctx.loadSession(ctx.sessionIdRef.current);
+          }
+          break;
+        }
         ctx.setIsCompacting(false);
         if (event.errorMessage) {
           ctx.setCompactError(event.errorMessage as string);

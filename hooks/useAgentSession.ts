@@ -164,10 +164,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const connectionId = opts.connectionId;
 
   const isNew = session === null && newSessionCwd !== null;
+  const isPendingLocalOnly = Boolean(session?.submissionPending && !session.path);
 
-  const [data, setData] = useState<SessionData | null>(() => session ? getResidentSessionData(session.id) : null);
-  const [loading, setLoading] = useState(!isNew && !data);
-  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<SessionData | null>(() => (session && !isPendingLocalOnly ? getResidentSessionData(session.id) : null));
+  const [loading, setLoading] = useState(!isNew && !isPendingLocalOnly && !data);
+  const [error, setError] = useState<string | null>(isPendingLocalOnly ? "Session not found" : null);
   const [historyPageNotice, setHistoryPageNotice] = useState<{sessionId:string; generation:number; leafId:string|null; before:string|null; message:string} | null>(null);
   const [historySyncing, setHistorySyncing] = useState(false);
   const historySyncOwnerRef = useRef<object | null>(null);
@@ -485,6 +486,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     sessionId: session?.id ?? null,
     sessionCwd: session?.cwd ?? null,
     modelsRefreshKey,
+    initialModelNames: opts.initialModelNames,
     externalSetToolPreset: opts.setToolPreset,
     sessionIdRef,
     sessionPropIdRef,
@@ -1268,6 +1270,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   useAgentLeaseAndVisibility({
     sessionId: session?.id ?? null,
+    sessionPending: isPendingLocalOnly,
     dataSessionId: data?.sessionId ?? null,
     agentRunning,
     sessionIdRef,
@@ -1573,8 +1576,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       } catch (e) {
         stopRequestedRef.current = false;
         setStopRequested(false);
-        console.error("Failed to abort:", e);
-        addNotice({ type: "error", message: "停止请求未确认，请重试。" });
+        if (!isAbortError(e)) {
+          console.error("Failed to abort:", e);
+          addNotice({ type: "error", message: "停止请求未确认，请重试。" });
+        }
       }
     })();
     stopInFlightRef.current = operation;
@@ -1652,7 +1657,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       });
       return true;
     } catch (e) {
-      console.error("Failed to submit streaming prompt:", e);
+      const isPreDispatchStop = Boolean((e as { preDispatchStop?: boolean })?.preDispatchStop);
+      if (!isPreDispatchStop) console.error("Failed to submit streaming prompt:", e);
       // A transport failure after dispatch is ambiguous: the server may have
       // accepted the queued prompt before the response was lost. Restoring in
       // that case would invite a duplicate turn.
@@ -1666,8 +1672,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         else if (!registeredRequestId) restore();
       }
       addNotice({
-        type: "error",
-        message: e instanceof Error ? e.message : String(e),
+        type: isPreDispatchStop ? "info" : "error",
+        message: isPreDispatchStop ? "已停止，排队消息已退回输入框" : (e instanceof Error ? e.message : String(e)),
       });
       return false;
     } finally {
@@ -1798,14 +1804,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [addNotice, composerDraftKey, handleRestoreRecall, restoreSubmission]);
 
 
-  const handleThinkingLevelChange = useCallback(async (requested: ThinkingLevelOption) => {
+  const handleThinkingLevelChange = useCallback(async (requested: ThinkingLevelOption, options?: { silent?: boolean }) => {
+    const silent = options?.silent === true;
     const requestScope = thinkingScope;
     const requestGeneration = ++thinkingRequestRef.current.generation;
     const isCurrentRequest = () => sessionHookMountedRef.current
       && thinkingRequestRef.current.scope === requestScope
       && thinkingRequestRef.current.generation === requestGeneration;
     if(requested!=="auto" && executionEngine==="codex" && !isNew && !thinkingNativeReadyRef.current){
-      addNotice({type:"warning",message:"思考深度尚未应用：正在等待此会话的原生实时快照。请在 Codex 桌面打开此会话并等待连接；输入内容不会重发。"});
+      if (!silent) addNotice({type:"warning",message:"思考深度尚未应用：正在等待此会话的原生实时快照。请在 Codex 桌面打开此会话并等待连接；输入内容不会重发。"});
       return;
     }
     const level = requested === "auto" ? "auto" : clampModelThinkingLevel(requested, displayModel
@@ -1829,8 +1836,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
         } catch (e) {
           if (!isCurrentRequest()) return;
-          console.error("Failed to set thinking level:", e);
-          addNotice({ type: "error", message: `设置思考深度未确认，输入已保留：${e instanceof Error ? e.message : String(e)}`, error: e });
+          if (silent) console.warn("Failed to restore thinking level:", e);
+          else {
+            console.error("Failed to set thinking level:", e);
+            addNotice({ type: "error", message: `设置思考深度未确认，输入已保留：${e instanceof Error ? e.message : String(e)}`, error: e });
+          }
         }
         return;
       }
@@ -1850,9 +1860,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
     } catch (e) {
       if (!isCurrentRequest() || sessionIdRef.current !== sid) return;
-      console.error("Failed to set thinking level:", e);
       setCurrentThinkingOverride(null);
-      addNotice({ type: "error", message: `设置思考深度失败：${e instanceof Error ? e.message : String(e)}` });
+      if (silent) console.warn("Failed to restore thinking level:", e);
+      else {
+        console.error("Failed to set thinking level:", e);
+        addNotice({ type: "error", message: `设置思考深度失败：${e instanceof Error ? e.message : String(e)}` });
+      }
     }
   }, [addNotice, displayModel, executionEngine, isNew, modelThinkingLevels, thinkingScope, updateNewCodexSettings]);
 
@@ -1881,7 +1894,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     });
     if (!decision) return;
     lastThinkingRestoreRef.current = decision.key;
-    if (decision.level) void handleThinkingLevelChange(decision.level);
+    if (decision.level) void handleThinkingLevelChange(decision.level, { silent: true });
   }, [thinkingNativeReady, thinkingPersistenceEnabled, thinkingScope, thinkingModelKey, session?.id,
     data?.sessionId, isNew, newSessionThinkingLevel, modelCatalogScope, modelsLoading, modelSwitching, modelThinkingLevels, displayThinkingLevel, handleThinkingLevelChange]);
 
@@ -1923,7 +1936,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (historyRecoveryPendingDirtySidRef.current !== session?.id) {
       historyRecoveryPendingDirtySidRef.current = null;
     }
-    if (session) {
+    if (session && isPendingLocalOnly) {
+      sessionIdRef.current = session.id;
+      setError("Session not found");
+      setLoading(false);
+    } else if (session) {
       sessionIdRef.current = session.id;
       // Paint a resident view immediately; list revisions and native events
       // invalidate it. Mounting a chat never forces wrapper reconstruction.

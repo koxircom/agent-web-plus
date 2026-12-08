@@ -193,6 +193,14 @@ test("does not expose disk-backed actions for transient sessions", () => {
   assert.match(sessionItemSource, /if \(session\.transient \|\| session\.submissionPending\) return false;/);
 });
 
+test("allows clicking non-draft submissionPending rows and exposes inline discard", async () => {
+  const helpersSource = await readFile(new URL("./session-sidebar/SessionSidebarItemHelpers.tsx", import.meta.url), "utf8");
+  assert.match(sessionItemSource, /const isUnselectablePending = Boolean\(session\.submissionPending && session\.id\.startsWith\("new:"\)\);/);
+  assert.match(sessionItemSource, /<PendingDiscardButton[\s\S]*?onConfirm=\{\(\) => onDiscardPendingSession\(session\)\}/);
+  assert.match(helpersSource, /if \(s\.submissionPending && s\.id\.startsWith\("new:"\)\) return;/);
+  assert.match(helpersSource, /if \(isCodexEngine \|\| s\.submissionPending \|\| s\.id === selectedSessionIdRef\.current\) select\(\);/);
+});
+
 test("Odoo addon session rows keep batch checkboxes beside the content flow", () => {
   const rowLayout = enhancementStyles.match(/\.pi-enh-session-row-host\[data-pi-enh-has-odoo-addons="true"\]\s*\{([^}]*)\}/)?.[1] ?? "";
   const addonLayout = enhancementStyles.match(/^[ \t]*\.pi-enh-session-odoo-addons[ \t]*\{([^}]*)\}/m)?.[1] ?? "";

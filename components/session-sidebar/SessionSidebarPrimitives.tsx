@@ -488,5 +488,6 @@ export interface SessionSidebarProps {
   onBackgroundTaskDone?: () => void;
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
   onSessionsChange?: (sessions: SessionInfo[]) => void;
+  onDiscardPendingSession?: (session: SessionInfo) => void;
   startNewSessionRef?: { current: (() => boolean) | null };
 }

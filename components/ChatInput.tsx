@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useRef, useState, useCallback, useMemo, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
-import { shouldRecommendHighContextCompaction, HIGH_CONTEXT_DISMISS_DELTA_TOKENS } from "@/lib/context-compaction-threshold";
 import type { UserMessage } from "@/lib/types";
 import { canAddSessionReference, withSessionReferences, type SessionReferenceTarget } from "@/lib/session-reference-target";
 import {
@@ -104,9 +103,9 @@ export {
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
-  contextUsage, durableModeEnabled = false, onDurableModeChange, durableSessionId = null, onCompact, isCompacting = false, compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
+  durableModeEnabled = false, onDurableModeChange, durableSessionId = null, isCompacting = false, compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, onThinkingLevelSelect, availableThinkingLevels, thinkingLevelMap,
-  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
+  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, onDiscardSavedPrompt, deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onGetArgumentCompletions,
   onBuiltinCommand,
  onAudioUnlock,
@@ -147,14 +146,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [imageWarningDismissed, setImageWarningDismissed] = useState(false);
   const [compactResultDismissed, setCompactResultDismissed] = useState(false);
   const [compactErrorDismissed, setCompactErrorDismissed] = useState(false);
-  const [highContextDismissedAtTokens, setHighContextDismissedAtTokens] = useState<number | null>(null);
   useEffect(() => { setCompactResultDismissed(false); }, [compactResult]);
   useEffect(() => { setCompactErrorDismissed(false); }, [compactError]);
-  useEffect(() => {
-    if (!shouldRecommendHighContextCompaction(contextUsage)) {
-      setHighContextDismissedAtTokens(null);
-    }
-  }, [contextUsage]);
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
   const builtinCommandPendingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1096,23 +1089,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     durableFeedback,
     durableStatusData,
     durableControlRef,
+    durablePopoverRef,
     loadDurableWorkerStatus,
     handleReloadDurableCapabilities,
     handleDurableRunAction,
   } = useDurableComposerControls(durableSessionId, t);
   const isCodexActive = codexLayoutEnabled && !compact;
-  const currentContextTokens = typeof contextUsage?.tokens === "number" && Number.isFinite(contextUsage.tokens) ? contextUsage.tokens : 0;
-  const showHighContextBanner = Boolean(
-    !compact
-    && executionEngine !== "codex"
-    && onCompact
-    && !isCompacting
-    && shouldRecommendHighContextCompaction(contextUsage)
-    && (
-      highContextDismissedAtTokens === null
-      || currentContextTokens - highContextDismissedAtTokens >= HIGH_CONTEXT_DISMISS_DELTA_TOKENS
-    )
-  );
   useLayoutEffect(resizeTextarea, [value, visibleSuggestion?.text, fontSize, isCodexActive, effectiveCustomHeight, fixedHeight, resizeTextarea]);
   const hasUserContent = Boolean(value && value.trim().length > 0);
 
@@ -1127,6 +1109,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     : "chat-composer-classic";
 
   const rootStyle: React.CSSProperties = {
+    width: "100%",
     maxWidth: "var(--chat-content-max-width, 820px)",
     marginTop: 0,
     marginLeft: "auto",
@@ -1155,8 +1138,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         margin: 0,
         border: 0,
         background: "transparent",
-        padding: compact ? 0 : "0 16px 8px",
-        paddingRight: compact ? 0 : 16 + (columnEndInset ?? (isMobile ? 0 : 36)),
+        padding: compact ? 0 : isMobile ? "0 8px 6px" : `0 ${16 + (columnEndInset ?? 0)}px 8px 16px`,
         opacity: builtinCommandPending ? 0.5 : 1,
         transition: "opacity 0.15s",
         outline: isFileDragActive ? "2px dashed var(--accent)" : undefined,
@@ -1227,7 +1209,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             onLostPointerCapture={handleResizerPointerCancel}
           />
         )}
-        <ChatInputBanners ctx={{ attachedFiles, attachedImages, attachedReferences, referenceTooltip, removeSessionReference, bashExcluded, bashMode, compact, compactError, compactErrorDismissed, compactResultDismissed, compactResultText, composerFilePasteEnabled, contextUsage, currentContextTokens, currentPromptSessionId, documentPickerError, draftKey, fontSize, handleImageEditSave, handleRemoveFile, handleRetryFile, isCodexActive, isImageProcessing, isStreaming, model, modelError, modelList, modesEnabled, onCompact, removeImage, retryInfo, setCompactErrorDismissed, setCompactResultDismissed, setDocumentPickerError, setHighContextDismissedAtTokens, setImageWarningDismissed, setVideoPreviewFile, showHighContextBanner, showImageUnsupportedWarning, t, tooManyImagesNotice }} />
+        <ChatInputBanners ctx={{ attachedFiles, attachedImages, attachedReferences, referenceTooltip, removeSessionReference, bashExcluded, bashMode, compact, compactError, compactErrorDismissed, compactResultDismissed, compactResultText, composerFilePasteEnabled, currentPromptSessionId, documentPickerError, draftKey, fontSize, handleImageEditSave, handleRemoveFile, handleRetryFile, isCodexActive, isImageProcessing, model, modelError, modelList, modesEnabled, removeImage, retryInfo, setCompactErrorDismissed, setCompactResultDismissed, setDocumentPickerError, setImageWarningDismissed, setVideoPreviewFile, showImageUnsupportedWarning, t, tooManyImagesNotice }} />
         {/* Main input */}
         <div
           className={isCodexActive ? "chat-composer-editor-container chat-composer-contents" : ""}
@@ -1363,17 +1345,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     width: "auto", minWidth: 48, maxWidth: "min(260px, 55vw)", height: 28,
                     padding: "0 10px", borderRadius: 8, fontSize: 12,
                     whiteSpace: "nowrap", gap: 4, overflow: "hidden",
-                  } : allowEmptyContinue ? {
-                    width: "auto", minWidth: 56, maxWidth: 84, height: 24,
-                    padding: "0 10px 0 8px", borderRadius: 999, fontSize: 12,
-                    lineHeight: 1, whiteSpace: "nowrap", gap: 3,
-                    display: "inline-flex", alignItems: "center", justifyContent: "center",
                   } : undefined)
                 : {
                     flexShrink: 0,
                     alignSelf: "flex-end",
                     display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-                    padding: allowEmptyContinue ? "7px 10px" : "7px 14px",
+                    padding: "7px 14px",
                     background: canSendMessage ? "var(--accent)" : "var(--bg-panel)",
                     border: "none",
                     borderRadius: 8,
@@ -1389,8 +1366,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M8 13V3M3 8l5-5 5 5" />
               </svg>
-              {displayedQuickReply ? <span className="chat-composer-send-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayedQuickReply.label}</span>
-                : allowEmptyContinue && <span className="chat-composer-send-label">继续</span>}
+              {displayedQuickReply && <span className="chat-composer-send-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayedQuickReply.label}</span>}
             </button>
           )}
           </div>
@@ -1415,7 +1391,20 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           >
             {isCodexActive && modesEnabled && (
               <div ref={handleModesHostReady} className="chat-composer-mode-host" data-pi-composer-mode-host="true">
-                <NativeComposerModeControls onModeChange={handleNativeComposerModeChange} goalHost={goalHost} onGoalVisibilityChange={setGoalVisible} onOpenFile={() => documentFileInputRef.current?.click()} />
+                <NativeComposerModeControls
+                  onModeChange={handleNativeComposerModeChange}
+                  goalHost={goalHost}
+                  onGoalVisibilityChange={setGoalVisible}
+                  onOpenFile={() => documentFileInputRef.current?.click()}
+                  durable={executionEngine !== "codex" && onDurableModeChange ? {
+                    enabled: Boolean(durableModeEnabled),
+                    onToggle: () => onDurableModeChange(!durableModeEnabled),
+                    onOpenStatus: () => {
+                      setDurablePopoverOpen(true);
+                      void loadDurableWorkerStatus();
+                    },
+                  } : undefined}
+                />
               </div>
             )}
             <div className="chat-composer-attachment-controls">
@@ -1425,7 +1414,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 title={t("chat.attachImage")}
                 onClick={() => imageFileInputRef.current?.click()}
               />
-              {onConfirmSavedPrompt && recoverableSubmissions.some(needsPromptRecovery) && <LazySavedPromptMenu submissions={recoverableSubmissions} currentSessionId={currentPromptSessionId ?? draftKey} onConfirm={onConfirmSavedPrompt} />}
+              {onConfirmSavedPrompt && recoverableSubmissions.some(needsPromptRecovery) && <LazySavedPromptMenu submissions={recoverableSubmissions} currentSessionId={currentPromptSessionId ?? draftKey} onConfirm={onConfirmSavedPrompt} onDiscard={onDiscardSavedPrompt} />}
             </div>
             {!isCodexActive && (modelsLoading || modelOptions.length > 0 || model || modelError) && onModelChange && (
               <LazyToolbarModelSelector
@@ -1440,7 +1429,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             )}
           </div>
 
-          <ChatInputDurableControl ctx={{ compact, durableActionBusyKey, durableControlRef, durableFeedback, durableLoading, durableModeEnabled, durablePopoverOpen, durableReloading, durableSessionId, durableStatusData, executionEngine, handleDurableRunAction, handleReloadDurableCapabilities, isCodexActive, loadDurableWorkerStatus, onDurableModeChange, setDurablePopoverOpen, t }} />
+          <ChatInputDurableControl ctx={{ compact, durableActionBusyKey, durableControlRef, durablePopoverRef, durableFeedback, durableLoading, durableModeEnabled, durablePopoverOpen, durableReloading, durableSessionId, durableStatusData, executionEngine, handleDurableRunAction, handleReloadDurableCapabilities, inlineTriggerVisible: !(isCodexActive && modesEnabled), isCodexActive, loadDurableWorkerStatus, onDurableModeChange, setDurablePopoverOpen, t }} />
           {!isMobile && !isCodexActive && <div style={{ flex: 1 }} />}
 
           <div

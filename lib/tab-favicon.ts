@@ -29,11 +29,17 @@ function orbitState(status?: TabStatusSnapshot): OrbitState {
 
 function brandSvg(engine: "pi" | "codex", logoColor: string): string {
   const c = BRAND_SVG_CONSTANTS;
-  const symbol = engine === "codex"
-    ? `<path data-brand-symbol="codex" d="${CODEX_BRAND_SYMBOL_PATH}" stroke="${c.symbolColor}" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>`
-    : `<path data-brand-symbol="pi" fill="${c.symbolColor}" d="${c.piPath}"/>`;
-  const plus = `<circle cx="167" cy="38" r="34" fill="${logoColor || c.plusDiscColor}" stroke="${c.symbolColor}" stroke-width="1.6"/><path fill="${c.symbolColor}" d="${c.plusPath}"/>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" data-brand-engine="${engine}"><title>${BRAND_NAME}</title><defs><linearGradient id="tab-disc" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${logoColor || "#4F5AE8"}"/><stop offset="100%" stop-color="${logoColor || "#7850E8"}"/></linearGradient></defs><g transform="${BRAND_ICON_SVG_CONSTANTS.transform}"><circle cx="91.2" cy="96" r="87.5" fill="url(#tab-disc)"/>${symbol}${plus}</g></svg>`;
+  if (logoColor) {
+    const symbol = engine === "codex"
+      ? `<path data-brand-symbol="codex" d="${CODEX_BRAND_SYMBOL_PATH}" stroke="${c.symbolColor}" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>`
+      : `<path data-brand-symbol="pi" fill="${c.symbolColor}" d="${c.piPath}"/>`;
+    const plus = `<circle cx="167" cy="38" r="34" fill="${logoColor}" stroke="${c.symbolColor}" stroke-width="1.6"/><path fill="${c.symbolColor}" d="${c.plusPath}"/>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" data-brand-engine="${engine}"><title>${BRAND_NAME}</title><defs><linearGradient id="tab-disc" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${logoColor}"/><stop offset="100%" stop-color="${logoColor}"/></linearGradient></defs><g transform="${BRAND_ICON_SVG_CONSTANTS.transform}"><circle cx="91.2" cy="96" r="87.5" fill="url(#tab-disc)"/>${symbol}${plus}</g></svg>`;
+  }
+  const symbolMask = engine === "codex"
+    ? `<path data-brand-symbol="codex" d="${CODEX_BRAND_SYMBOL_PATH}" fill="none" stroke="black" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>`
+    : `<path data-brand-symbol="pi" fill="black" d="${c.piPath}"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" data-brand-engine="${engine}"><title>${BRAND_NAME}</title><defs><mask id="tab-brand-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="220" height="200"><rect x="0" y="0" width="220" height="200" fill="black"/><circle cx="91.2" cy="96" r="87.5" fill="white"/>${symbolMask}<circle cx="167" cy="38" r="38" fill="black"/><circle cx="167" cy="38" r="34" fill="white"/><path fill="black" d="${c.plusPath}"/></mask></defs><g transform="${BRAND_ICON_SVG_CONSTANTS.transform}"><g mask="url(#tab-brand-mask)"><circle cx="91.2" cy="96" r="87.5" fill="#FFFFFF" stroke="rgba(0,0,0,0.22)" stroke-width="2"/><circle cx="167" cy="38" r="34" fill="#FFFFFF" stroke="rgba(0,0,0,0.22)" stroke-width="2"/></g></g></svg>`;
 }
 
 /** Independent static indicators: outer radius 22, center diameter 22.

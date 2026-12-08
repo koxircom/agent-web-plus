@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test, { after, before, beforeEach } from "node:test";
 import { createJiti } from "jiti";
 import { NextRequest } from "next/server.js";
 
 const originalPassword = process.env.PI_WEB_PASSWORD;
+const originalUsersFile = process.env.PI_WEB_USERS_FILE;
+const tempRoot = mkdtempSync(path.join(tmpdir(), "awp-web-auth-route-"));
+process.env.PI_WEB_USERS_FILE = path.join(tempRoot, "web-users.json");
+
 const jiti = createJiti(import.meta.url, {
   alias: { "@": process.cwd() },
   interopDefault: true,
@@ -18,6 +25,9 @@ after(() => {
   recordAuthSuccess();
   if (originalPassword === undefined) delete process.env.PI_WEB_PASSWORD;
   else process.env.PI_WEB_PASSWORD = originalPassword;
+  if (originalUsersFile === undefined) delete process.env.PI_WEB_USERS_FILE;
+  else process.env.PI_WEB_USERS_FILE = originalUsersFile;
+  rmSync(tempRoot, { recursive: true, force: true });
 });
 
 function request(method, body, headers = {}) {

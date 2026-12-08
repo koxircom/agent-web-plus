@@ -1,4 +1,5 @@
 import { stripAnsi } from "./ansi.ts";
+import { expandInlineThinkingBlocks } from "./inline-thinking.ts";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ThinkingContent, ToolCallContent } from "./types";
 
 interface DisplayOptions {
@@ -40,7 +41,13 @@ export function getDisplayableAssistantBlocks(
   message: AssistantMessage,
   options: DisplayOptions = {},
 ): AssistantContentBlock[] {
-  return (message.content ?? []).filter((block) => !isEmptyThinkingBlock(block, options));
+  return expandInlineThinkingBlocks(message.content ?? [], {
+    isStreaming: options.isStreaming,
+    displayBlockIndices: message.displayBlockIndices,
+  })
+    .map(({ block }) => block)
+    .filter((block) => !isEmptyThinkingBlock(block, options))
+    .filter((block) => block.type !== "text" || block.text.trim() !== "");
 }
 
 export function getAssistantErrorMessage(

@@ -25,6 +25,25 @@ export type SessionDeleteResult = { id: string; ok: boolean; missing?: boolean; 
 
 const SESSION_HEADER_READ_MAX_BYTES = 64 * 1024;
 const MAX_SELECTED_PARENT_HOPS = 128;
+const HEADER_SCAN_CONCURRENCY = 16;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex++;
+        await worker(items[index]!, index);
+      }
+    }),
+  );
+}
 
 async function readSessionHeaderAsync(filePath: string): Promise<SessionHeader | null> {
   const handle = await open(filePath, "r");
@@ -260,28 +279,34 @@ async function prepareSessionDelete(id: string, context: DeleteContext): Promise
   }
   const sessionPaths = new Map(sessions.map((session) => [session.id, session.path]));
   // Include local files even when the global catalogue is stale or incomplete.
-  for (const file of await directoryFiles(dir)) {
+  const dirFiles = await directoryFiles(dir);
+  const unindexedChildren = new Array<{ parentId: string; sessionId: string; path: string } | undefined>(dirFiles.length);
+  await runWithConcurrency(dirFiles, HEADER_SCAN_CONCURRENCY, async (file, index) => {
     const childPath = join(dir, file);
-    if (sessionPathKey(childPath) === targetPathKey) continue;
-    if (knownPaths.has(sessionPathKey(childPath))) continue; // Fresh catalogue already contains its relation metadata.
+    if (sessionPathKey(childPath) === targetPathKey) return;
+    if (knownPaths.has(sessionPathKey(childPath))) return; // Fresh catalogue already contains its relation metadata.
     let header: SessionHeader | null;
     try { header = await readSessionHeaderAsync(childPath); }
     catch (error) {
-      if (isMissingPath(error)) continue;
+      if (isMissingPath(error)) return;
       throw error;
     }
-    if (!header || typeof header.id !== "string") continue;
+    if (!header || typeof header.id !== "string") return;
     let parentId: string | null;
     try { parentId = await readSubagentParentId(childPath, header.id); }
     catch (error) {
-      if (isMissingPath(error)) continue;
+      if (isMissingPath(error)) return;
       throw error;
     }
-    if (!parentId) continue;
-    const children = childrenByParent.get(parentId) ?? [];
-    children.push(header.id);
-    childrenByParent.set(parentId, children);
-    sessionPaths.set(header.id, childPath);
+    if (!parentId) return;
+    unindexedChildren[index] = { parentId, sessionId: header.id, path: childPath };
+  });
+  for (const found of unindexedChildren) {
+    if (!found) continue;
+    const children = childrenByParent.get(found.parentId) ?? [];
+    children.push(found.sessionId);
+    childrenByParent.set(found.parentId, children);
+    sessionPaths.set(found.sessionId, found.path);
   }
   const deletedSessionIds = new Set<string>([id]);
   const pending = [id];
@@ -309,31 +334,32 @@ async function prepareSessionDelete(id: string, context: DeleteContext): Promise
   }
   const deletedPathKeys = new Set([...deletedPaths.values()].map((path) => sessionPathKey(path)));
 
-  const reparents: ChildReparent[] = [];
+  const reparentCandidates = new Array<ChildReparent | undefined>(dirFiles.length);
   // Re-attach surviving direct children to this session's parent. Only collect
   // plans here; all required rewrites must succeed before any target is deleted.
-  for (const file of await directoryFiles(dir)) {
+  await runWithConcurrency(dirFiles, HEADER_SCAN_CONCURRENCY, async (file, index) => {
     const childPath = join(dir, file);
-    if (deletedPathKeys.has(sessionPathKey(childPath))) continue;
+    if (deletedPathKeys.has(sessionPathKey(childPath))) return;
     let header: SessionHeader | null;
     try { header = await readSessionHeaderAsync(childPath); }
     catch (error) {
-      if (isMissingPath(error)) continue;
+      if (isMissingPath(error)) return;
       throw error;
     }
     if (
       typeof header?.parentSession === "string" && header.parentSession &&
       sessionPathKey(header.parentSession) === targetPathKey
     ) {
-      reparents.push({
+      reparentCandidates[index] = {
         sessionId: header.id,
         path: childPath,
         oldParentPath: filePath,
         ...(parentSessionPath ? { parentSessionPath } : {}),
         ...(parentSessionId ? { parentSessionId } : {}),
-      });
+      };
     }
-  }
+  });
+  const reparents = reparentCandidates.filter((item): item is ChildReparent => item !== undefined);
 
   return { paths: deletedPaths, reparents };
 }
@@ -353,7 +379,7 @@ export function deleteSessions(ids: string[], options: { origin?: SessionDeletio
 async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigin) {
   ensureSessionWriteGuardInstalled();
   const files = new Map<string, Promise<string[]>>();
-  const sessions = mergeSessionLists(await listAllSessions({ force: true }), getRpcSessionInfos({ includeTransient: true }));
+  const sessions = mergeSessionLists(await listAllSessions(), getRpcSessionInfos({ includeTransient: true }));
   const context: DeleteContext = {
     sessions, knownPaths: new Set(sessions.map((session) => sessionPathKey(session.path))),
     directoryFiles(dir) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { settingsExtensionRegistry } from "@/lib/settings-extensions";
 import { getLastSettingsSection, settingsSectionRequiresProject, type SettingsSection } from "@/lib/settings-navigation";
@@ -25,26 +25,6 @@ export function SettingsShortcuts({ cwd, onOpen, gearOnly = false }: { cwd: stri
     settingsExtensionRegistry.getSidebarShortcuts,
     serverShortcuts,
   );
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    const warmup = () => preloadSettingsSection(getLastSettingsSection(cwd));
-    let idleId: number | null = null;
-    const timer = window.setTimeout(() => {
-      if (typeof win.requestIdleCallback === "function") {
-        idleId = win.requestIdleCallback(warmup, { timeout: 1500 });
-      } else {
-        warmup();
-      }
-    }, 4000);
-    return () => {
-      window.clearTimeout(timer);
-      if (idleId !== null) win.cancelIdleCallback?.(idleId);
-    };
-  }, [cwd]);
   if (gearOnly) {
     const preloadTarget = () => preloadSettingsSection(getLastSettingsSection(cwd));
     return (

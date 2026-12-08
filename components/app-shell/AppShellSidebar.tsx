@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useCallback } from "react";
+import React, { memo, useCallback } from "react";
 import { SessionSidebar } from "../SessionSidebar";
 import { WebUserFooterBadge } from "../WebUserFooterBadge";
 import { SettingsShortcuts } from "./AppShellDynamicPanels";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function AppShellSidebar({ ctx }: { ctx: any }) {
+export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any }) {
   const {
     bootstrap,
     catalogConnectionId,
@@ -33,6 +33,7 @@ export function AppShellSidebar({ ctx }: { ctx: any }) {
     handleRunningSessionIdsChange,
     handleSelectSession,
     handleSessionDeleted,
+    handleDiscardPendingSession,
     handleSessionsChange,
     initialCwdEngineRef,
     initialNavigation,
@@ -103,6 +104,7 @@ export function AppShellSidebar({ ctx }: { ctx: any }) {
         onBackgroundTaskDone={handleBackgroundTaskDone}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
         onSessionsChange={handleSessionsChange}
+        onDiscardPendingSession={handleDiscardPendingSession}
         localSessions={scopedLocalSessions}
       />}
       <div ref={shortcutsHostRef} data-pi-enh-shortcuts-host="true" className="sidebar-footer-bar">
@@ -168,4 +170,4 @@ export function AppShellSidebar({ ctx }: { ctx: any }) {
 
     </>
   );
-}
+});

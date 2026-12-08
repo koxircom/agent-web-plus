@@ -70,7 +70,7 @@ export function NativeLiveStopwatch({
       className="pi-native-live-timer"
       data-pi-native-live-timer="true"
       style={{
-        fontSize: 11,
+        fontSize: 12,
         color: "var(--accent, #38bdf8)",
         display: "inline-flex",
         alignItems: "center",
@@ -78,6 +78,7 @@ export function NativeLiveStopwatch({
         whiteSpace: "nowrap",
         flexShrink: 0,
         fontWeight: 500,
+        fontVariantNumeric: "tabular-nums",
         marginTop: compactProgress ? 4 : 0,
       }}
     >

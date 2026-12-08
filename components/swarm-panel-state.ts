@@ -446,6 +446,8 @@ export interface SwarmBoardStats {
   total: number;
   waiting: number;
   working: number;
+  workingOnly: number;
+  waitingDecision: number;
   done: number;
   blocked: number;
   failed: number;
@@ -459,6 +461,7 @@ export interface SwarmBoardStats {
   totalInsertions: number;
   totalDeletions: number;
   mergeableCount: number;
+  unmergedArtifactCount: number;
   hasWorktrees: boolean;
   isActive: boolean;
 }
@@ -1217,6 +1220,10 @@ export function summarizeSwarmBoard(board: SwarmBoard): SwarmBoardSummary {
     ...(board.executionBackend ? { executionBackend: board.executionBackend } : {}),
     workerCount: stats.total,
     activeWorkers: stats.working,
+    waitingDecisionWorkers: stats.waitingDecision,
+    workingWorkers: stats.workingOnly,
+    unmergedWorkers: Math.max(stats.mergeableCount, stats.unmergedArtifactCount),
+    unverifiedWorkers: stats.outcomeUnverified + stats.verificationStale,
     completedWorkers: stats.done,
     failedWorkers: stats.failed + stats.outcomeFailed,
     messageCount: board.messages.length,
@@ -1485,6 +1492,8 @@ export function applySwarmRealtimeEvent(
 export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
   let waiting = 0;
   let working = 0;
+  let workingOnly = 0;
+  let waitingDecision = 0;
   let done = 0;
   let blocked = 0;
   let failed = 0;
@@ -1494,11 +1503,16 @@ export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
   let outcomeUnverified = 0;
   let outcomeFailed = 0;
   let verificationStale = 0;
+  let unmergedArtifactCount = 0;
   let hasWorktrees = false;
 
   for (const w of board.workers) {
     if (w.status === "waiting") waiting += 1;
-    else if (w.status === "working" || w.status === "waiting_decision") working += 1;
+    else if (w.status === "working" || w.status === "waiting_decision") {
+      working += 1;
+      if (w.status === "waiting_decision") waitingDecision += 1;
+      else workingOnly += 1;
+    }
     else if (w.status === "done") done += 1;
     else if (w.status === "blocked") blocked += 1;
     else if (w.status === "failed") failed += 1;
@@ -1510,6 +1524,18 @@ export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
     if (w.outcome === "unverified") outcomeUnverified += 1;
     if (w.outcome === "failed") outcomeFailed += 1;
     if (vState === "stale") verificationStale += 1;
+    const hasArtifactChanges = Boolean(
+      w.artifact && (w.artifact.changedFiles.length > 0 || w.artifact.commitCount > 0),
+    );
+    if (
+      !w.merged
+      && !w.cleanedUp
+      && w.status === "done"
+      && (w.outcome === "passed" || w.outcome === "unverified" || w.outcome === "pending")
+      && hasArtifactChanges
+    ) {
+      unmergedArtifactCount += 1;
+    }
     if (w.effectiveIsolation === "worktree" || w.isolation === "worktree" || Boolean(w.worktreeBranch)) {
       hasWorktrees = true;
     }
@@ -1542,6 +1568,8 @@ export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
     total: board.workers.length,
     waiting,
     working,
+    workingOnly,
+    waitingDecision,
     done,
     blocked,
     failed,
@@ -1555,6 +1583,7 @@ export function computeSwarmStats(board: SwarmBoard): SwarmBoardStats {
     totalInsertions,
     totalDeletions,
     mergeableCount,
+    unmergedArtifactCount,
     hasWorktrees,
     isActive,
   };
@@ -1662,14 +1691,76 @@ export function canResumeSwarmBoard(board: Pick<SwarmBoard, "status"> | null | u
   );
 }
 
-export function createDefaultSwarmDraft(t: Translate): SwarmCreateDraft {
+export type SwarmStrategyPresetId = "research" | "pipeline" | "parallel";
+
+export interface SwarmStrategyPreset {
+  id: SwarmStrategyPresetId;
+  chainId: string;
+  defaultIsolation: SwarmIsolationMode;
+}
+
+export const SWARM_STRATEGY_PRESETS: readonly SwarmStrategyPreset[] = [
+  { id: "research", chainId: "audit", defaultIsolation: "shared" },
+  { id: "pipeline", chainId: "feature", defaultIsolation: "worktree" },
+  { id: "parallel", chainId: "parallel-fix", defaultIsolation: "worktree" },
+];
+
+export function inferDraftStrategyId(draft: Pick<SwarmCreateDraft, "chain">): SwarmStrategyPresetId | "custom" {
+  const key = draft.chain?.trim().toLowerCase();
+  if (key === "audit") return "research";
+  if (key === "feature") return "pipeline";
+  if (key === "parallel-fix") return "parallel";
+  return "custom";
+}
+
+export function applyDraftIsolationToggle(
+  draft: SwarmCreateDraft,
+  useWorktree: boolean,
+  roles: readonly SwarmRolePreset[] = SWARM_BUILTIN_ROLE_PRESETS,
+): SwarmCreateDraft {
+  const nextIsolation: SwarmIsolationMode = useWorktree ? "worktree" : "shared";
+  const nextWorkers = draft.workers.map((worker) => {
+    const preset = worker.rolePreset
+      ? roles.find((r) => r.id === worker.rolePreset || r.name === worker.rolePreset)
+      : undefined;
+    if (!useWorktree) {
+      return { ...worker, isolation: "shared" as SwarmIsolationMode };
+    }
+    if (preset?.readOnly) {
+      return { ...worker, isolation: "shared" as SwarmIsolationMode };
+    }
+    return { ...worker, isolation: "worktree" as SwarmIsolationMode };
+  });
+  return {
+    ...draft,
+    isolation: nextIsolation,
+    workers: nextWorkers,
+  };
+}
+
+export function applyStrategyPresetToDraft(
+  draft: SwarmCreateDraft,
+  strategyId: SwarmStrategyPresetId,
+  chains: readonly SwarmChainTemplate[] = SWARM_BUILTIN_CHAINS,
+  roles: readonly SwarmRolePreset[] = SWARM_BUILTIN_ROLE_PRESETS,
+): SwarmCreateDraft {
+  const preset = SWARM_STRATEGY_PRESETS.find((item) => item.id === strategyId);
+  if (!preset) return draft;
+  const chained = applyChainTemplateToDraft(draft, preset.chainId, chains, roles);
+  return applyDraftIsolationToggle(chained, preset.defaultIsolation === "worktree", roles);
+}
+
+export function createDefaultSwarmDraft(
+  t: Translate,
+  options?: { executionEngine?: SwarmWorkerExecutionEngine },
+): SwarmCreateDraft {
   return {
     title: "",
     goal: "",
     autoPlan: true,
     maxConcurrency: 2,
     isolation: "worktree",
-    executionEngine: "pi",
+    executionEngine: options?.executionEngine ?? "pi",
     autoResume: true,
     executionBackend: "subagent",
     workers: [
@@ -1921,13 +2012,17 @@ export function buildCreateSwarmPayload(
   const title = draft.title.trim();
   const workers: SwarmCreatePayloadWorker[] = draft.workers.map((w) => {
     const name = w.name.trim().replace(/^@+/, "");
+    const rawTask = w.task.trim();
+    const resolvedTask = rawTask
+      ? (rawTask.includes("{goal}") ? renderChainTaskTemplate(rawTask, goal) : rawTask)
+      : goal;
     return {
       name,
       role: w.role.trim() || name,
       ...(w.rolePreset?.trim() ? { rolePreset: w.rolePreset.trim() } : {}),
       ...(w.profile?.trim() ? { profile: w.profile.trim() } : {}),
       ...(w.model?.trim() ? { model: w.model.trim() } : {}),
-      task: w.task.trim() || goal,
+      task: resolvedTask,
       needs: parseNeedsList(w.needsText),
       isolation: w.isolation,
       onUpstreamFailure: w.onUpstreamFailure,

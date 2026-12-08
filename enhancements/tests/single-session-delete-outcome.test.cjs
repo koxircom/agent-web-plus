@@ -128,7 +128,7 @@ test("row and settings share the in-flight guard; one confirmation owns all effe
   assert.equal(f.location.searchParams.get("session"), id);
   f.release();
   assert.equal(await pending, true);
-  assert.deepEqual(f.effects, [...confirmed, "notify", "refresh"]);
+  assert.deepEqual(f.effects, [...confirmed, "notify"]);
   assert.equal(f.location.searchParams.get("session"), null);
   assert.deepEqual(f.toasts, ["正在等待删除结果…", "已删除会话"]);
   assert.deepEqual(f.calls, { gate: 1, send: 1, parse: 1 });
@@ -139,7 +139,7 @@ test("confirmed deletion leaves a newly selected session in the address bar", as
   f.release();
   assert.equal(await f.api.settings(id), true);
   assert.equal(f.location.searchParams.get("session"), "other-session");
-  assert.deepEqual(f.effects, [...confirmed, "notify", "refresh"]);
+  assert.deepEqual(f.effects, [...confirmed, "notify"]);
   assert.deepEqual(f.calls, { gate: 1, send: 1, parse: 1 });
 });
 

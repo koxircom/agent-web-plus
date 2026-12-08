@@ -19,8 +19,10 @@ export {
   SUBAGENT_META_TYPE,
   SUBAGENT_RESULT_TYPE,
   SUBAGENT_STATUS_TYPE,
+  isSubagentActiveStatus,
   readSubagentRun,
   readSubagentSessionResources,
+  reconcileSubagentStatus,
 } from "./subagent-session-snapshot";
 export type { SubagentRunInfo, SubagentSessionResources } from "./subagent-session-snapshot";
 

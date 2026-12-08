@@ -22,7 +22,12 @@ interface Props {
 
 const MINIMAP_WIDTH = 36;
 const MAX_NODE_GAP = 50;
+const PREFERRED_NODE_GAP = 42;
+const MIN_SCROLL_NODE_GAP = 22;
 const MINIMAP_PADDING = 12;
+const MIN_RAIL_HEIGHT = 32;
+const COMPOSER_CLEARANCE = 14;
+const QUEUE_CLEARANCE = 32;
 const PREVIEW_HIDE_DELAY = 250;
 // Explicit selections remain stable until the user scrolls the chat again.
 const NAVIGATION_ACTIVE_LOCK_MS = Infinity;
@@ -116,6 +121,43 @@ export interface NodeLayout {
   nodes: NodeInfo[];
   gap: number;
   fillsHeight: boolean;
+}
+
+export interface MinimapRailMetrics {
+  railHeight: number;
+  trackHeight: number;
+  scrollable: boolean;
+  maxHeight: number;
+}
+
+/**
+ * Size the desktop minimap rail to fit its nodes without stretching down empty space,
+ * keep its bottom strictly above the composer (yielding further upward when a queue
+ * sits above the composer), and enable internal vertical scrolling for dense turns.
+ */
+export function computeMinimapRailMetrics(
+  nodeCount: number,
+  maxAvailableHeight: number,
+): MinimapRailMetrics {
+  const maxHeight = Math.max(MIN_RAIL_HEIGHT, Math.floor(maxAvailableHeight));
+  if (nodeCount <= 1) {
+    const compact = Math.min(MIN_RAIL_HEIGHT, maxHeight);
+    return { railHeight: compact, trackHeight: compact, scrollable: false, maxHeight };
+  }
+  const preferredHeight = MINIMAP_PADDING * 2 + (nodeCount - 1) * PREFERRED_NODE_GAP;
+  if (preferredHeight <= maxHeight) {
+    return { railHeight: preferredHeight, trackHeight: preferredHeight, scrollable: false, maxHeight };
+  }
+  const minTrackHeight = MINIMAP_PADDING * 2 + (nodeCount - 1) * MIN_SCROLL_NODE_GAP;
+  if (minTrackHeight <= maxHeight) {
+    return { railHeight: maxHeight, trackHeight: maxHeight, scrollable: false, maxHeight };
+  }
+  return {
+    railHeight: maxHeight,
+    trackHeight: minTrackHeight,
+    scrollable: true,
+    maxHeight,
+  };
 }
 
 export function layoutNodes(allNodes: NodeInfo[], minimapHeight: number): NodeLayout {
@@ -228,7 +270,10 @@ export function ChatMinimap({
   const [visible, setVisible] = useState(false);
   const [allNodes, setAllNodes] = useState<NodeInfo[]>([]);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const [minimapHeight, setMinimapHeight] = useState(600);
+  const [maxRailHeight, setMaxRailHeight] = useState(600);
+  const railScrollRef = useRef<HTMLDivElement>(null);
+  const railTrackRef = useRef<HTMLDivElement>(null);
+  const lastRailManualScrollAtRef = useRef(0);
   const [minimapHovered, setMinimapHovered] = useState(false);
   const initialLoadVisibleRef = useRef(visible || overlay || minimapHovered);
   initialLoadVisibleRef.current = visible || overlay || minimapHovered;
@@ -264,10 +309,11 @@ export function ChatMinimap({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const allNodesRef = useRef<NodeInfo[]>([]);
-  const nodeLayoutRef = useRef<NodeLayout>({
+  const nodeLayoutRef = useRef<NodeLayout & { trackHeight: number }>({
     nodes: [],
     gap: MAX_NODE_GAP,
     fillsHeight: false,
+    trackHeight: MIN_RAIL_HEIGHT,
   });
   const previewBoxRef = useRef<HTMLDivElement>(null);
 
@@ -296,6 +342,8 @@ export function ChatMinimap({
     startNode: NodeInfo | null;
     wasPreviewOpen: boolean;
     hasMoved: boolean;
+    touchScrollOnly?: boolean;
+    startScrollTop?: number;
   } | null>(null);
   const pendingNavigationNodeIndexRef = useRef<number | null>(null);
 
@@ -312,12 +360,18 @@ export function ChatMinimap({
     pendingNavigationOrdinalRef.current = null;
   }, [sessionId]);
 
+  const railMetrics = useMemo(
+    () => overlay
+      ? { railHeight: maxRailHeight, trackHeight: maxRailHeight, scrollable: false, maxHeight: maxRailHeight }
+      : computeMinimapRailMetrics(allNodes.length, maxRailHeight),
+    [allNodes.length, maxRailHeight, overlay],
+  );
   const nodeLayout = useMemo(
-    () => layoutNodes(allNodes, minimapHeight),
-    [allNodes, minimapHeight],
+    () => layoutNodes(allNodes, railMetrics.trackHeight),
+    [allNodes, railMetrics.trackHeight],
   );
   const { nodes: positionedNodes, gap: nodeGap } = nodeLayout;
-  nodeLayoutRef.current = nodeLayout;
+  nodeLayoutRef.current = { ...nodeLayout, trackHeight: railMetrics.trackHeight };
 
   const lockActiveNode = useCallback((index: number) => {
     const targetNode = allNodesRef.current.find((n) => n.index === index);
@@ -425,7 +479,6 @@ export function ChatMinimap({
       computeUserTurnNumbers(turns, Math.max(navigationIndexRef.current?.totalTurns ?? 0, readMinimapHistoryState(turns.length).totalTurns));
 
       const nextNodes = createTurnNodes(mergeNavigationTurns(turns, navigationIndexRef.current));
-      setMinimapHeight(minimapEl.clientHeight);
       allNodesRef.current = nextNodes;
       setAllNodes(nextNodes);
       setVisible(shouldShowMinimap(overlay, scrollEl.scrollHeight - scrollEl.clientHeight,
@@ -498,10 +551,60 @@ export function ChatMinimap({
     };
   }, [scrollContainer, updateScroll]);
 
+  const measureMaxRailHeight = useCallback(() => {
+    if (overlay) return;
+    const viewportEl = containerRef.current?.parentElement ?? scrollContainer.current?.parentElement;
+    const viewportRect = viewportEl?.getBoundingClientRect();
+    if (!viewportEl || !viewportRect || viewportRect.height <= 0) return;
+
+    let maxBottom = viewportRect.bottom - COMPOSER_CLEARANCE;
+    const chatRoot = viewportEl.closest(".chat-content");
+    if (chatRoot) {
+      const composerEl = chatRoot.querySelector<HTMLElement>(
+        '.chat-composer-card, .chat-composer-classic, [data-pi-native-composer-layout="true"]',
+      );
+      const composerRect = composerEl?.getBoundingClientRect();
+      if (composerRect && composerRect.height > 0) {
+        maxBottom = Math.min(maxBottom, composerRect.top - COMPOSER_CLEARANCE);
+      }
+
+      const queueEl = chatRoot.querySelector<HTMLElement>(
+        ".pi-enh-queue-panel, .chat-composer-stack-panel",
+      );
+      const queueRect = queueEl?.getBoundingClientRect();
+      if (queueRect && queueRect.height > 4) {
+        maxBottom = Math.min(maxBottom, queueRect.top - QUEUE_CLEARANCE);
+      }
+    }
+
+    const nextMax = Math.max(MIN_RAIL_HEIGHT, Math.floor(maxBottom - viewportRect.top));
+    setMaxRailHeight((prev) => (prev === nextMax ? prev : nextMax));
+  }, [overlay, scrollContainer]);
+
+  useLayoutEffect(() => {
+    if (overlay) return;
+    const viewportEl = containerRef.current?.parentElement ?? scrollContainer.current?.parentElement;
+    if (!viewportEl) return;
+    measureMaxRailHeight();
+    const chatRoot = viewportEl.closest(".chat-content");
+    const footerEl = chatRoot?.querySelector<HTMLElement>(".chat-composer-footer") ?? null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measureMaxRailHeight) : null;
+    ro?.observe(viewportEl);
+    if (footerEl) ro?.observe(footerEl);
+    window.addEventListener("resize", measureMaxRailHeight);
+    window.visualViewport?.addEventListener("resize", measureMaxRailHeight);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measureMaxRailHeight);
+      window.visualViewport?.removeEventListener("resize", measureMaxRailHeight);
+    };
+  }, [measureMaxRailHeight, overlay, scrollContainer, visible, allNodes.length]);
+
   useEffect(() => {
     const el = scrollContainer.current;
     if (!el) return;
     const syncLayout = () => {
+      measureMaxRailHeight();
       measureNodes();
       updateScroll();
     };
@@ -516,7 +619,7 @@ export function ChatMinimap({
         measureThrottleRef.current = null;
       }
     };
-  }, [measureNodes, scrollContainer, updateScroll]);
+  }, [measureMaxRailHeight, measureNodes, scrollContainer, updateScroll]);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -559,8 +662,8 @@ export function ChatMinimap({
   }, [overlay, onClose, lockActiveNode, onRevealHistory, scrollContainer]);
 
   const findNearestNode = useCallback((ratio: number, clamp = false): NodeInfo | null => {
-    const { nodes, gap, fillsHeight } = nodeLayoutRef.current;
-    const height = containerRef.current?.clientHeight ?? 0;
+    const { nodes, gap, fillsHeight, trackHeight } = nodeLayoutRef.current;
+    const height = trackHeight > 0 ? trackHeight : (containerRef.current?.clientHeight ?? 0);
     if (nodes.length === 0 || height <= 0) return null;
 
     const pointerY = Math.max(0, Math.min(height, ratio * height));
@@ -899,13 +1002,14 @@ export function ChatMinimap({
       return;
     }
 
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.height <= 0) return;
+    const trackRect = railTrackRef.current?.getBoundingClientRect() ?? event.currentTarget.getBoundingClientRect();
+    if (trackRect.height <= 0) return;
 
     const pointerId = event.pointerId;
     const clientY = event.clientY;
-    const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const ratio = Math.max(0, Math.min(1, (clientY - trackRect.top) / trackRect.height));
     const node = findNearestNode(ratio, true);
+    const touchScrollOnly = (event.pointerType === "touch") && railMetrics.scrollable;
 
     const wasPreviewOpen = minimapHovered;
     pointerDownStateRef.current = {
@@ -917,18 +1021,21 @@ export function ChatMinimap({
       startNode: node,
       wasPreviewOpen,
       hasMoved: false,
+      touchScrollOnly,
+      startScrollTop: railScrollRef.current?.scrollTop ?? 0,
     };
 
-    try {
-      event.currentTarget.setPointerCapture(pointerId);
-    } catch {}
-
-    setMouseYRatio(ratio);
-    if (node) {
-      setActiveIndex(node.index);
-      lockActiveNode(node.index);
+    if (!touchScrollOnly) {
+      try {
+        event.currentTarget.setPointerCapture(pointerId);
+      } catch {}
+      setMouseYRatio(ratio);
+      if (node) {
+        setActiveIndex(node.index);
+        lockActiveNode(node.index);
+      }
     }
-  }, [activeIndex, findNearestNode, lockActiveNode, minimapHovered, visible]);
+  }, [activeIndex, findNearestNode, lockActiveNode, minimapHovered, railMetrics.scrollable, visible]);
 
   const handlePointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!(event.nativeEvent as any)?.sourceCapabilities?.firesTouchEvents) {
@@ -938,7 +1045,7 @@ export function ChatMinimap({
       return;
     }
     const downState = pointerDownStateRef.current;
-    const rect = containerRef.current?.getBoundingClientRect();
+    const rect = railTrackRef.current?.getBoundingClientRect() ?? containerRef.current?.getBoundingClientRect();
     if (!rect || rect.height <= 0) return;
 
     const clientY = event.clientY;
@@ -947,6 +1054,14 @@ export function ChatMinimap({
     if (downState && downState.pointerId === event.pointerId) {
       const dy = Math.abs(event.clientY - downState.startY);
       const dx = Math.abs(event.clientX - downState.startX);
+      const scrollDelta = Math.abs((railScrollRef.current?.scrollTop ?? 0) - (downState.startScrollTop ?? 0));
+      if (downState.touchScrollOnly) {
+        if (dy > 4 || dx > 4 || scrollDelta > 1) {
+          downState.hasMoved = true;
+          lastRailManualScrollAtRef.current = Date.now();
+        }
+        return;
+      }
       if (dy > 3 || dx > 3) {
         downState.hasMoved = true;
         if (!minimapHovered) {
@@ -979,7 +1094,16 @@ export function ChatMinimap({
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {}
 
-    const rect = containerRef.current?.getBoundingClientRect();
+    const scrollMoved = Boolean(
+      downState.touchScrollOnly
+      && Math.abs((railScrollRef.current?.scrollTop ?? 0) - (downState.startScrollTop ?? 0)) > 2,
+    );
+    if (downState.touchScrollOnly && (downState.hasMoved || scrollMoved)) {
+      lastRailManualScrollAtRef.current = Date.now();
+      return;
+    }
+
+    const rect = railTrackRef.current?.getBoundingClientRect() ?? containerRef.current?.getBoundingClientRect();
     const ratio = rect && rect.height > 0
       ? Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))
       : null;
@@ -1052,6 +1176,10 @@ export function ChatMinimap({
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {}
+    if (downState.touchScrollOnly) {
+      lastRailManualScrollAtRef.current = Date.now();
+      return;
+    }
 
     setMouseYRatio(null);
     setActiveIndex(downState.startActiveIndex);
@@ -1119,6 +1247,83 @@ export function ChatMinimap({
 
   const triggerLoadEarlierRef = useRef(triggerLoadEarlier);
   triggerLoadEarlierRef.current = triggerLoadEarlier;
+
+  useEffect(() => {
+    if (overlay || !visible) return;
+    const railScroll = railScrollRef.current;
+    if (!railScroll) return;
+
+    const handleRailWheel = (e: WheelEvent) => {
+      lastRailManualScrollAtRef.current = Date.now();
+      const canScrollInternally = railScroll.scrollHeight > railScroll.clientHeight + 2;
+      if (canScrollInternally) {
+        const atTop = railScroll.scrollTop <= 1;
+        const atBottom = railScroll.scrollTop + railScroll.clientHeight >= railScroll.scrollHeight - 1;
+        if (atTop && e.deltaY < 0) {
+          if (triggerLoadEarlierRef.current("wheel")) {
+            e.preventDefault();
+            return;
+          }
+        }
+        // Keep wheel scrolling within the rail rather than scrolling the main chat behind it.
+        if (!((atTop && e.deltaY < 0) || (atBottom && e.deltaY > 0))) {
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (railScroll.scrollTop <= 1 && e.deltaY < 0 && triggerLoadEarlierRef.current("wheel")) {
+        e.preventDefault();
+      }
+    };
+
+    let railTouchStartY = 0;
+    let railTouchAtTop = false;
+    const handleRailTouchStart = (e: TouchEvent) => {
+      lastRailManualScrollAtRef.current = Date.now();
+      const touch = e.touches?.[0];
+      if (!touch) return;
+      railTouchStartY = touch.clientY;
+      railTouchAtTop = railScroll.scrollTop <= 1;
+    };
+    const handleRailTouchMove = (e: TouchEvent) => {
+      lastRailManualScrollAtRef.current = Date.now();
+      const touch = e.touches?.[0];
+      if (!touch) return;
+      if (railTouchAtTop && touch.clientY - railTouchStartY >= 32) {
+        railTouchAtTop = false;
+        if (triggerLoadEarlierRef.current("touch") && e.cancelable) {
+          e.preventDefault();
+        }
+      }
+    };
+
+    railScroll.addEventListener("wheel", handleRailWheel, { passive: false });
+    railScroll.addEventListener("touchstart", handleRailTouchStart, { passive: true });
+    railScroll.addEventListener("touchmove", handleRailTouchMove, { passive: false });
+    return () => {
+      railScroll.removeEventListener("wheel", handleRailWheel);
+      railScroll.removeEventListener("touchstart", handleRailTouchStart);
+      railScroll.removeEventListener("touchmove", handleRailTouchMove);
+    };
+  }, [overlay, visible, railMetrics.scrollable]);
+
+  useEffect(() => {
+    if (overlay || !visible || !railMetrics.scrollable || activeIndex === null || minimapHovered) return;
+    if (Date.now() - lastRailManualScrollAtRef.current < 1500) return;
+    const railScroll = railScrollRef.current;
+    const activeNode = positionedNodes.find((n) => n.index === activeIndex);
+    if (!railScroll || !activeNode) return;
+    const nodeY = activeNode.topRatio * railMetrics.trackHeight;
+    const viewTop = railScroll.scrollTop;
+    const viewHeight = railScroll.clientHeight;
+    if (viewHeight <= 0) return;
+    if (nodeY < viewTop + 20 || nodeY > viewTop + viewHeight - 20) {
+      railScroll.scrollTo({
+        top: Math.max(0, Math.min(railScroll.scrollHeight - viewHeight, nodeY - viewHeight / 2)),
+        behavior: "auto",
+      });
+    }
+  }, [activeIndex, minimapHovered, overlay, positionedNodes, railMetrics.scrollable, railMetrics.trackHeight, visible]);
 
   useEffect(() => {
     // Mobile overlays use native scrolling; desktop wheel/swipe history gestures
@@ -1318,112 +1523,140 @@ export function ChatMinimap({
   // 导航测量前保留固定宽度，避免消息先按全宽渲染后再次换行。
   if (!visible && !overlay) return (
     <div ref={containerRef} className="chat-desktop-minimap" data-minimap-native-owner="true" aria-hidden="true"
-      style={{ width: MINIMAP_WIDTH, flexShrink: 0, visibility: "hidden" }} />
+      style={{ width: MINIMAP_WIDTH, flexShrink: 0, alignSelf: "flex-start", height: 1, visibility: "hidden" }} />
   );
 
   const lastNodeTop = positionedNodes.length > 0
-    ? positionedNodes[positionedNodes.length - 1].topRatio * minimapHeight
+    ? positionedNodes[positionedNodes.length - 1].topRatio * railMetrics.trackHeight
     : MINIMAP_PADDING;
-  const railHeight = Math.max(1, lastNodeTop - MINIMAP_PADDING);
+  const railLineHeight = Math.max(1, lastNodeTop - MINIMAP_PADDING);
 
   return (
     <div
       ref={containerRef}
       data-minimap-native-owner="true"
       className={overlay ? undefined : "chat-desktop-minimap"}
-      onPointerDown={overlay ? undefined : handlePointerDown}
-      onPointerMove={overlay ? undefined : handlePointerMove}
-      onPointerUp={overlay ? undefined : handlePointerUp}
-      onPointerCancel={overlay ? undefined : handlePointerCancel}
-      onLostPointerCapture={overlay ? undefined : handlePointerCancel}
       onMouseEnter={overlay ? undefined : showPreview}
       onMouseLeave={overlay ? undefined : handleMouseLeave}
-      onMouseDown={(e) => {
-        // Prevent default text selection during pointer scrubbing
-        if (e.button === 0) e.preventDefault();
-      }}
       style={{
         width: overlay ? 0 : MINIMAP_WIDTH,
         flexShrink: 0,
         position: overlay ? "absolute" : "relative",
-        ...(overlay ? { top: 0, bottom: 0, right: 0, pointerEvents: "none" as const } : {}),
-        cursor: "pointer",
+        ...(overlay
+          ? { top: 0, bottom: 0, right: 0, pointerEvents: "none" as const }
+          : { alignSelf: "flex-start", height: railMetrics.railHeight }),
         userSelect: "none",
-        touchAction: "pan-y",
-        borderLeft: overlay ? "none" : "1px solid var(--border)",
-        background: overlay ? "transparent" : "var(--bg-panel)",
         overflow: "visible",
       }}
     >
-      {!overlay && <>
-      {/* 实际轨道独占 child hit surface */}
-      <div
-        data-minimap-rail-hit="true"
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          touchAction: "none",
-          zIndex: 1,
-        }}
-      />
-      <div
-        style={{
-          position: "absolute",
-          left: "50%",
-          top: MINIMAP_PADDING,
-          height: railHeight,
-          width: 1,
-          background: "var(--border)",
-          transform: "translateX(-50%)",
-          zIndex: 0,
-        }}
-      />
-
-      {positionedNodes.map((node) => {
-        const isNearest = minimapHovered && nearestNode?.index === node.index;
-        const isActive = activeIndex === node.index;
-        const isBookmarked = !!node.targetTurn.bookmarkEntryId && bookmarks.has(node.targetTurn.bookmarkEntryId);
-
-        return (
+      {!overlay && (
+        <div
+          ref={railScrollRef}
+          className={styles.rail}
+          data-minimap-rail-scroll="true"
+          data-minimap-rail-scrollable={railMetrics.scrollable ? "true" : undefined}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handlePointerCancel}
+          onMouseDown={(e) => {
+            // Prevent default text selection during pointer scrubbing
+            if (e.button === 0) e.preventDefault();
+          }}
+          style={{
+            position: "relative",
+            width: "100%",
+            height: "100%",
+            overflowY: railMetrics.scrollable ? "auto" : "hidden",
+            overflowX: "hidden",
+            overscrollBehavior: "contain",
+            touchAction: railMetrics.scrollable ? "pan-y" : "none",
+            cursor: "pointer",
+            background: "var(--bg-panel)",
+            borderLeft: "1px solid var(--border)",
+            borderBottom: "1px solid var(--border)",
+            borderBottomLeftRadius: 10,
+            boxSizing: "border-box",
+          }}
+        >
           <div
-            key={node.index}
-            data-minimap-node-index={node.index}
-            data-minimap-node-bookmarked={isBookmarked ? "true" : undefined}
-            data-minimap-node-active={isActive ? "" : undefined}
+            ref={railTrackRef}
             style={{
-              position: "absolute",
-              top: `${node.topRatio * 100}%`,
-              transform: "translateY(-50%)",
-              left: 0,
-              right: 0,
-              height: Math.max(1, nodeGap),
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              pointerEvents: "none",
-              zIndex: 2,
+              position: "relative",
+              width: "100%",
+              height: railMetrics.trackHeight,
             }}
           >
+            {/* 实际轨道独占 child hit surface */}
             <div
+              data-minimap-rail-hit="true"
               style={{
-                width: 8,
-                height: 8,
-                borderRadius: 2,
-                background: isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.18)",
-                border: `1.5px solid ${isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.58)"}`,
-                boxShadow: isActive ? "0 0 0 2px var(--bg), 0 0 8px var(--ow-ring, rgba(255,255,255,0.22))" : "none",
-                transition: "transform 0.1s, background 0.1s",
-                transform: isNearest ? "scale(1.25)" : "scale(1)",
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                touchAction: railMetrics.scrollable ? "pan-y" : "none",
+                zIndex: 1,
               }}
             />
-          </div>
-        );
-      })}
+            <div
+              style={{
+                position: "absolute",
+                left: "50%",
+                top: MINIMAP_PADDING,
+                height: railLineHeight,
+                width: 1,
+                background: "var(--border)",
+                transform: "translateX(-50%)",
+                zIndex: 0,
+              }}
+            />
 
-      </>}
+            {positionedNodes.map((node) => {
+              const isNearest = minimapHovered && nearestNode?.index === node.index;
+              const isActive = activeIndex === node.index;
+              const isBookmarked = !!node.targetTurn.bookmarkEntryId && bookmarks.has(node.targetTurn.bookmarkEntryId);
+
+              return (
+                <div
+                  key={node.index}
+                  data-minimap-node-index={node.index}
+                  data-minimap-node-bookmarked={isBookmarked ? "true" : undefined}
+                  data-minimap-node-active={isActive ? "" : undefined}
+                  style={{
+                    position: "absolute",
+                    top: `${node.topRatio * 100}%`,
+                    transform: "translateY(-50%)",
+                    left: 0,
+                    right: 0,
+                    height: Math.max(1, nodeGap),
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    pointerEvents: "none",
+                    zIndex: 2,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 2,
+                      background: isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.18)",
+                      border: `1.5px solid ${isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.58)"}`,
+                      boxShadow: isActive ? "0 0 0 2px var(--bg), 0 0 8px var(--ow-ring, rgba(255,255,255,0.22))" : "none",
+                      transition: "transform 0.1s, background 0.1s",
+                      transform: isNearest ? "scale(1.25)" : "scale(1)",
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {(overlay || minimapHovered) && (() => {
         const visibleTurnsCount = Math.min(allNodes.length, targetTurns);
         const hiddenCount = Math.max(0, allNodes.length - visibleTurnsCount);
@@ -1474,6 +1707,13 @@ export function ChatMinimap({
             aria-label={overlay ? "会话导航" : undefined}
             data-minimap-preview-box=""
             data-minimap-native-preview=""
+            style={overlay ? undefined : {
+              bottom: "auto",
+              height: "auto",
+              maxHeight: railMetrics.maxHeight,
+              borderBottom: "1px solid color-mix(in srgb, var(--border) 82%, transparent)",
+              borderBottomLeftRadius: 10,
+            }}
             onPointerDown={(event) => {
               cancelPreviewHide();
               lastPointerTypeRef.current = event.pointerType || "mouse";

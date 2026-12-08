@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useDeferredValue, useMemo, useRef, type ButtonHTMLAttributes, type DragEvent } from "react";
+import { useState, useEffect, useCallback, useDeferredValue, useMemo, useRef } from "react";
 import type { DiscoveredModel } from "@/lib/model-discovery";
 import { useI18n } from "@/hooks/useI18n";
 import {
@@ -13,14 +13,11 @@ import {
 } from "@/lib/settings-tab-prefetch";
 import {
   collectModelRenames,
-  extendModelSelection,
-  modelDropIndex,
-  modifierClickSelection,
+  discoveredModelToEntry,
   moveModelEntry,
   removeModelEntries,
   savedModelIds,
   sortModelEntries,
-  toggleModelSelection,
   trackAddedModels,
   type ModelOrderChange,
 } from "./models-config-helpers";
@@ -40,10 +37,11 @@ import {
 } from "./SettingsUi";
 import {
   EnabledModelsBanner,
-  EnabledModelsSection,
   useEnabledModels,
 } from "./EnabledModelsSection";
 import { providerBadgeLabel } from "./enabled-models-helpers";
+import { resolveProviderGroupBrand } from "@/lib/model-brand";
+import { ModelLogo } from "./ModelLogo";
 import { ProviderIcon } from "./ProviderIcon";
 import {
   customSelectionExists,
@@ -59,6 +57,7 @@ import { ProviderDetail } from "./models-config/ProviderDetail";
 import { ModelDetail } from "./models-config/ModelDetail";
 import { OAuthDetail, ApiKeyDetail } from "./models-config/ProviderAuthDetails";
 import { AddProviderPicker } from "./models-config/AddProviderPicker";
+import { ModelsProviderDropdown } from "./models-config/ModelsProviderDropdown";
 
 // ── Main component ────────────────────────────────────────────────────────────
 
@@ -90,16 +89,6 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
    * from an unrelated edit without guessing.
    */
   const savedModelIdsRef = useRef<Map<string, (string | null)[]>>(new Map());
-  /** Sidebar row keys by model object: a moved row stays mounted, and keeps focus. */
-  const modelKeysRef = useRef(new WeakMap<ModelEntry, string>());
-  const modelKeySequenceRef = useRef(0);
-  /** The model row being dragged, and the row its drop line is on. */
-  const draggedModelRef = useRef<{ providerName: string; index: number } | null>(null);
-  const [modelDrop, setModelDrop] = useState<{ providerName: string; index: number; after: boolean } | null>(null);
-  const [modelSelection, setModelSelection] = useState<{ providerName: string; indices: Set<number> } | null>(null);
-  const selectionAnchorRef = useRef<number | null>(null);
-  const selectAllModelsRef = useRef<HTMLButtonElement | null>(null);
-  const selectingProviderRef = useRef<string | null>(null);
 
   const loadAuthProviders = useCallback((useCache: boolean) => {
     fetchCachedSettingsJson<{ oauthProviders?: OAuthProvider[]; apiKeyProviders?: ApiKeyProvider[] }>(
@@ -226,7 +215,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       for (const discoveredModel of discovered) {
         if (existingIds.has(discoveredModel.id)) continue;
         existingIds.add(discoveredModel.id);
-        models.push({ id: discoveredModel.id, name: discoveredModel.name });
+        models.push(discoveredModelToEntry(discoveredModel));
       }
       return { ...prev, providers: { ...(prev.providers ?? {}), [providerName]: { ...provider, models } } };
     });
@@ -236,33 +225,10 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     setConfig((prev) => {
       const provider = prev.providers?.[providerName] ?? {};
       const models = [...(provider.models ?? [])];
-      // The edited model keeps its row key, so its sidebar row is not remounted on every keystroke.
-      const key = modelKeysRef.current.get(models[index]);
-      if (key) modelKeysRef.current.set(m, key);
       models[index] = m;
       return { ...prev, providers: { ...(prev.providers ?? {}), [providerName]: { ...provider, models } } };
     });
   }, []);
-
-  useEffect(() => {
-    if (!modelSelection) return;
-    if (selection?.type === "provider" && selection.name === modelSelection.providerName) return;
-    setModelSelection(null);
-    selectionAnchorRef.current = null;
-    draggedModelRef.current = null;
-    setModelDrop(null);
-  }, [modelSelection, selection]);
-
-  useEffect(() => {
-    const providerName = modelSelection?.providerName ?? null;
-    if (providerName && providerName !== selectingProviderRef.current) {
-      const active = document.activeElement;
-      if (!active || active === document.body || !active.isConnected) {
-        selectAllModelsRef.current?.focus({ preventScroll: true });
-      }
-    }
-    selectingProviderRef.current = providerName;
-  }, [modelSelection]);
 
   const applyModelOrder = useCallback((change: ModelOrderChange<ModelsJson> | null) => {
     if (!change) return;
@@ -278,53 +244,6 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     if (saving || loadError) return;
     applyModelOrder(moveModelEntry(config, savedModelIdsRef.current, providerName, from, to));
   }, [applyModelOrder, config, loadError, saving]);
-
-  /**
-   * Native drag and drop of a model row within its provider, as the right
-   * panel's tabs do: desktop only, with edge scrolling.
-   */
-  const modelDragProps = (providerName: string, index: number, modelId: string): ButtonHTMLAttributes<HTMLButtonElement> => {
-    if (modelSelection) return {};
-    const target = (event: DragEvent<HTMLButtonElement>) => {
-      const dragged = draggedModelRef.current;
-      if (dragged?.providerName !== providerName) return null;
-      const rect = event.currentTarget.getBoundingClientRect();
-      const after = event.clientY >= rect.top + rect.height / 2;
-      return { from: dragged.index, to: modelDropIndex(dragged.index, index, after), after };
-    };
-    const endDrag = () => {
-      draggedModelRef.current = null;
-      setModelDrop(null);
-    };
-    return {
-      draggable: !saving && !loadError,
-      onDragStart: (event) => {
-        draggedModelRef.current = { providerName, index };
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", modelId);
-      },
-      onDragOver: (event) => {
-        const drop = target(event);
-        if (!drop) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        const next = drop.to === drop.from ? null : { providerName, index, after: drop.after };
-        setModelDrop((prev) => prev?.providerName === next?.providerName && prev?.index === next?.index && prev?.after === next?.after ? prev : next);
-      },
-      onDragLeave: (event) => {
-        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-        setModelDrop((prev) => prev?.providerName === providerName && prev.index === index ? null : prev);
-      },
-      onDrop: (event) => {
-        const drop = target(event);
-        if (!drop) return;
-        event.preventDefault();
-        moveModel(providerName, drop.from, drop.to);
-        endDrag();
-      },
-      onDragEnd: endDrag,
-    };
-  };
 
   const sortModels = useCallback((providerName: string) => {
     if (saving || loadError) return;
@@ -342,54 +261,14 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     setSelection({ type: "provider", name: providerName });
   }, []);
 
-  const startModelSelection = useCallback((providerName: string, indices: Iterable<number> = [], anchor: number | null = null) => {
-    setSelection({ type: "provider", name: providerName });
-    setModelSelection({ providerName, indices: new Set(indices) });
-    selectionAnchorRef.current = anchor;
-    draggedModelRef.current = null;
-    setModelDrop(null);
-  }, []);
-
-  const exitModelSelection = useCallback(() => {
-    setModelSelection(null);
-    selectionAnchorRef.current = null;
-    draggedModelRef.current = null;
-    setModelDrop(null);
-  }, []);
-
-  const toggleSelectedModel = (providerName: string, index: number, shiftKey: boolean) => {
-    if (!modelSelection || modelSelection.providerName !== providerName) return;
-    const anchor = selectionAnchorRef.current;
-    if (shiftKey && anchor !== null) {
-      setModelSelection({ providerName, indices: extendModelSelection(modelSelection.indices, anchor, index) });
-      return;
-    }
-    selectionAnchorRef.current = index;
-    setModelSelection({ providerName, indices: toggleModelSelection(modelSelection.indices, index) });
-  };
-
-  const selectAllModels = (providerName: string) => {
-    const count = config.providers?.[providerName]?.models?.length ?? 0;
-    setModelSelection({ providerName, indices: new Set(Array.from({ length: count }, (_, index) => index)) });
-    selectionAnchorRef.current = null;
-  };
-
-  const clearModelSelection = () => {
-    setModelSelection((current) => current ? { ...current, indices: new Set() } : current);
-    selectionAnchorRef.current = null;
-  };
-
-  const deleteSelectedModels = useCallback((providerName: string) => {
-    if (saving || loadError || !modelSelection || modelSelection.providerName !== providerName) return;
-    const next = removeModelEntries(config, savedModelIdsRef.current, providerName, [...modelSelection.indices]);
+  const deleteModels = useCallback((providerName: string, indices: number[]) => {
+    if (saving || loadError || indices.length === 0) return;
+    const next = removeModelEntries(config, savedModelIdsRef.current, providerName, indices);
     if (!next) return;
     setConfig(next);
-    setModelSelection({ providerName, indices: new Set() });
-    selectionAnchorRef.current = null;
     setSavedOk(false);
     setSaveError(null);
-    selectAllModelsRef.current?.focus({ preventScroll: true });
-  }, [config, loadError, modelSelection, saving]);
+  }, [config, loadError, saving]);
 
   const handleSave = useCallback(async () => {
     if (loadError) return;
@@ -464,6 +343,12 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
           onDelete={() => deleteProvider(selection.name)}
           onAddModels={(models) => addDiscoveredModels(selection.name, models)}
           enabledModels={enabledModels}
+          disabled={saving || loadError !== null}
+          onAddModel={() => addModel(selection.name)}
+          onSelectModel={(index) => setSelection({ type: "model", providerName: selection.name, index })}
+          onMoveModel={(from, to) => moveModel(selection.name, from, to)}
+          onSortModels={() => sortModels(selection.name)}
+          onDeleteModels={(indices) => deleteModels(selection.name, indices)}
         />
       );
     }
@@ -478,6 +363,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
         model={model}
         onChange={(m) => updateModel(selection.providerName, selection.index, m)}
         onDelete={() => removeModel(selection.providerName, selection.index)}
+        onBack={() => setSelection({ type: "provider", name: selection.providerName })}
       />
     );
   })();
@@ -485,19 +371,21 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
   return (
     <>
     <ConfigPanelShell embedded={embedded} title={t("common.models")} subtitle="~/.pi/agent/models.json" closeLabel={t("i18n.close")} onClose={onClose}>
-      <div
-        className="models-config-layout"
-        onKeyDown={(event) => {
-          if (!modelSelection || event.key !== "Escape" || event.defaultPrevented) return;
-          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-          event.preventDefault();
-          exitModelSelection();
-        }}
-      >
+      <div className="models-config-layout has-provider-dropdown">
         <EnabledModelsBanner controller={enabledModels} />
 
         {/* Body */}
         <ConfigSplitView>
+          <ModelsProviderDropdown
+            activeOAuth={activeOAuth}
+            activeApiKey={activeApiKey}
+            customProviders={deferredProviders}
+            selection={selection}
+            loading={loading}
+            enabledModelsView={enabledModels.view}
+            onSelect={setSelection}
+            onAddProvider={() => setPickerOpen(true)}
+          />
 
           {/* Left: tree */}
           <ConfigSidebar>
@@ -543,148 +431,30 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
               {loading ? (
                  <div style={{ padding: "10px 8px", fontSize: 12, color: "var(--text-muted)" }}>{t("i18n.loading")}</div>
               ) : deferredProviders.map(([pName, pData]) => {
-                const isProviderSelected = selection?.type === "provider" && selection.name === pName;
+                const isProviderSelected = (selection?.type === "provider" && selection.name === pName)
+                  || (selection?.type === "model" && selection.providerName === pName);
                 const models = pData.models ?? [];
-                const selecting = modelSelection?.providerName === pName;
-                const selectedCount = selecting ? modelSelection.indices.size : 0;
+                const customProviderBrand = resolveProviderGroupBrand(
+                  pName,
+                  models.map((m) => ({ provider: pName, modelId: m.id, name: m.name })),
+                );
                 return (
-                  <div key={pName} style={{ marginBottom: 2 }}>
-                    {/* Provider row */}
-                    <ConfigSidebarItem
-                      onClick={() => setSelection({ type: "provider", name: pName })}
-                      active={isProviderSelected}
-                    >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-dim)", flexShrink: 0 }}>
-                        <rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" />
-                        <line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" />
-                        <line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" />
-                        <line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" />
-                        <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
-                      </svg>
-                      <ConfigSidebarText className="is-grow">
-                        {pName}
-                      </ConfigSidebarText>
-                      {scopeBadge(pName)}
-                    </ConfigSidebarItem>
-
-                    {/* Model rows */}
-                    {models.map((m, i) => {
-                      const isModelSelected = selection?.type === "model" && selection.providerName === pName && selection.index === i;
-                      const isChecked = selecting && modelSelection.indices.has(i);
-                      let modelKey = modelKeysRef.current.get(m);
-                      if (!modelKey) {
-                        modelKey = `model-${++modelKeySequenceRef.current}`;
-                        modelKeysRef.current.set(m, modelKey);
-                      }
-                      const drop = modelDrop?.providerName === pName && modelDrop.index === i ? modelDrop : null;
-                      return (
-                        <ConfigSidebarItem
-                          key={modelKey}
-                          active={!selecting && isModelSelected}
-                          aria-pressed={selecting ? isChecked : undefined}
-                          className={`models-sidebar-indented-item${isChecked ? " is-model-selected" : ""}`}
-                          style={drop ? { boxShadow: `inset 0 ${drop.after ? "-2px" : "2px"} 0 var(--accent)` } : undefined}
-                          aria-keyshortcuts={selecting ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
-                          onClick={(event) => {
-                            if (selecting) {
-                              event.preventDefault();
-                              toggleSelectedModel(pName, i, event.shiftKey);
-                              return;
-                            }
-                            const openModel = selection?.type === "model" && selection.providerName === pName ? selection.index : null;
-                            if (openModel !== null && (event.shiftKey || event.ctrlKey || event.metaKey)) {
-                              event.preventDefault();
-                              startModelSelection(pName, modifierClickSelection(openModel, i, event.shiftKey), i);
-                              return;
-                            }
-                            setSelection({ type: "model", providerName: pName, index: i });
-                          }}
-                          onKeyDown={(event) => {
-                            if (modelSelection || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-                            const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : null;
-                            if (direction === null) return;
-                            event.preventDefault();
-                            moveModel(pName, i, i + direction);
-                          }}
-                          {...modelDragProps(pName, i, m.id)}
-                        >
-                          <ConfigSidebarText className="is-grow" style={{ color: m.id ? "var(--text-muted)" : "var(--text-dim)" }}>
-                             {m.id || t("i18n.newModel")}
-                          </ConfigSidebarText>
-                          {isChecked && (
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: "var(--accent)", flexShrink: 0 }}>
-                              <polyline points="20 6 9 17 4 12" />
-                            </svg>
-                          )}
-                          {m.reasoning && (
-                            <span style={{ fontSize: 9, padding: "1px 4px", background: "rgba(99,102,241,0.12)", color: "rgba(99,102,241,0.8)", borderRadius: 3, flexShrink: 0 }}>T</span>
-                          )}
-                        </ConfigSidebarItem>
-                      );
-                    })}
-
-                    {selecting ? (
-                      <div key="selecting" className="models-sidebar-model-footer models-sidebar-selection-footer">
-                        <button
-                          type="button"
-                          ref={selectAllModelsRef}
-                          className="models-sidebar-selection-action is-grow"
-                          onClick={() => selectAllModels(pName)}
-                        >
-                          {t("models.selectAll")}
-                        </button>
-                        <button
-                          type="button"
-                          className="models-sidebar-selection-action"
-                          onClick={clearModelSelection}
-                        >
-                          {t("models.clearSelection")}
-                        </button>
-                        <button
-                          type="button"
-                          className="models-sidebar-selection-action is-danger"
-                          disabled={saving || loadError !== null || selectedCount === 0}
-                          onClick={() => deleteSelectedModels(pName)}
-                        >
-                          {t("models.deleteSelected", { count: selectedCount })}
-                        </button>
-                        <button
-                          type="button"
-                          className="models-sidebar-selection-action"
-                          onClick={exitModelSelection}
-                        >
-                          {t("models.done")}
-                        </button>
-                      </div>
-                    ) : (
-                      <div key="footer" className="models-sidebar-model-footer">
-                        <ConfigSidebarItem
-                          className="models-sidebar-indented-item models-sidebar-add-item"
-                          onClick={(e) => { e.stopPropagation(); addModel(pName); }}
-                        >
-                           <ConfigSidebarText>+ {t("i18n.model")}</ConfigSidebarText>
-                        </ConfigSidebarItem>
-                        <button
-                          type="button"
-                          className="models-sidebar-sort-button"
-                          aria-label={t("models.sortByName")}
-                          title={t("models.sortByName")}
-                          disabled={saving || loadError !== null || models.length < 2}
-                          onClick={() => sortModels(pName)}
-                        >
-                          A–Z
-                        </button>
-                        <button
-                          type="button"
-                          className="models-sidebar-select-button"
-                          disabled={saving || loadError !== null || models.length === 0}
-                          onClick={() => startModelSelection(pName)}
-                        >
-                          {t("models.select")}
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <ConfigSidebarItem
+                    key={pName}
+                    onClick={() => setSelection({ type: "provider", name: pName })}
+                    active={isProviderSelected}
+                  >
+                    <ModelLogo
+                      brand={customProviderBrand}
+                      provider={pName}
+                      size={14}
+                      style={{ color: "var(--text-dim)" }}
+                    />
+                    <ConfigSidebarText className="is-grow">
+                      {pName}
+                    </ConfigSidebarText>
+                    {scopeBadge(pName)}
+                  </ConfigSidebarItem>
                 );
               })}
             </ConfigSidebarList>

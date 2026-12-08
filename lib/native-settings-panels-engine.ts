@@ -614,6 +614,38 @@ export function formatCwdShort(cwd?: string): string {
   return s.slice(0, 20) + "…";
 }
 
+type ArchivedConfirmButton = HTMLButtonElement & { _confirmTimer?: ReturnType<typeof setTimeout> | null };
+const ARCHIVED_DELETE_BTN_SELECTOR = '[data-action="delete-archived-session"], [data-action="batch-delete-selected"], [data-action="delete-before-date"]';
+const archivedPanelCleanupMap = new WeakMap<HTMLElement, () => void>();
+
+function resetArchivedConfirmBtn(targetBtn: ArchivedConfirmButton | null): void {
+  if (!targetBtn) return;
+  if (targetBtn._confirmTimer) {
+    clearTimeout(targetBtn._confirmTimer);
+    targetBtn._confirmTimer = null;
+  }
+  targetBtn.setAttribute("data-stage", "init");
+  targetBtn.classList.remove("pi-enh-archived-delete-confirming");
+  const action = targetBtn.getAttribute("data-action");
+  if (action === "delete-archived-session") {
+    targetBtn.title = "彻底删除此会话";
+    targetBtn.innerHTML = `
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>
+      <span>删除</span>
+    `;
+  } else if (typeof targetBtn.dataset.defaultHtml === "string") {
+    targetBtn.innerHTML = targetBtn.dataset.defaultHtml;
+  }
+}
+
+function resetAllArchivedConfirmBtns(scopePanel: ParentNode, exceptBtn?: HTMLButtonElement | null): void {
+  for (const btn of scopePanel.querySelectorAll<ArchivedConfirmButton>(ARCHIVED_DELETE_BTN_SELECTOR)) {
+    if (btn !== exceptBtn && btn.getAttribute("data-stage") === "confirm") {
+      resetArchivedConfirmBtn(btn);
+    }
+  }
+}
+
 export async function executeBatchDeleteArchived(
   targetIds: string[],
   panel: HTMLElement | null,
@@ -633,16 +665,26 @@ export async function executeBatchDeleteArchived(
   }>) | undefined;
 
   if (typeof readArchiveState !== "function") {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      resetArchivedConfirmBtn(triggerBtn);
+    }
     showToast("归档状态存储不可用，已停止删除", deps.sessionDeleteIcon, 6500);
     return;
   }
   const initialArchiveState = await readArchiveState();
   if (initialArchiveState.invalid || initialArchiveState.legacy?.blocked || initialArchiveState.operations?.length) {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      resetArchivedConfirmBtn(triggerBtn);
+    }
     showToast("归档状态待核对，已停止删除；本地意图仍保留", deps.sessionDeleteIcon, 6500);
     return;
   }
-  const initialBtnHtml = triggerBtn ? triggerBtn.innerHTML : "";
+  const initialBtnHtml = triggerBtn ? (triggerBtn.dataset.defaultHtml ?? triggerBtn.innerHTML) : "";
   if (triggerBtn) {
+    triggerBtn.setAttribute("data-stage", "init");
+    triggerBtn.classList.remove("pi-enh-archived-delete-confirming");
     triggerBtn.disabled = true;
     triggerBtn.innerHTML = `<span style="font-size: 11.5px;">正在删除 (0/${targetIds.length})...</span>`;
   }
@@ -957,20 +999,44 @@ export function renderArchivedPanelBody(
     }
   }
 
-  function resetDeleteBtn(targetBtn: (HTMLButtonElement & { _confirmTimer?: ReturnType<typeof setTimeout> | null }) | null): void {
-    if (!targetBtn) return;
-    if (targetBtn._confirmTimer) {
-      clearTimeout(targetBtn._confirmTimer);
-      targetBtn._confirmTimer = null;
+  archivedPanelCleanupMap.get(panel)?.();
+  const handlePanelClick = (e: Event) => {
+    const target = e.target as Element | null;
+    if (!target?.closest || !target.closest(ARCHIVED_DELETE_BTN_SELECTOR)) {
+      resetAllArchivedConfirmBtns(panel);
     }
-    targetBtn.setAttribute("data-stage", "init");
-    targetBtn.classList.remove("pi-enh-archived-delete-confirming");
-    targetBtn.title = "彻底删除此会话";
-    targetBtn.innerHTML = `
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>
-      <span>删除</span>
-    `;
+  };
+  const handlePanelEscape = (event: KeyboardEvent) => {
+    if (!panel.isConnected) {
+      archivedPanelCleanupMap.get(panel)?.();
+      return;
+    }
+    if (event.key !== "Escape" || event.isComposing) return;
+    const hasArmed = Array.from(panel.querySelectorAll<ArchivedConfirmButton>(ARCHIVED_DELETE_BTN_SELECTOR))
+      .some((btn) => btn.getAttribute("data-stage") === "confirm");
+    if (!hasArmed) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    resetAllArchivedConfirmBtns(panel);
+  };
+  panel.addEventListener("click", handlePanelClick);
+  if (typeof document !== "undefined") {
+    document.addEventListener("keydown", handlePanelEscape, true);
   }
+  archivedPanelCleanupMap.set(panel, () => {
+    panel.removeEventListener("click", handlePanelClick);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("keydown", handlePanelEscape, true);
+    }
+    for (const btn of panel.querySelectorAll<ArchivedConfirmButton>(ARCHIVED_DELETE_BTN_SELECTOR)) {
+      if (btn._confirmTimer) {
+        clearTimeout(btn._confirmTimer);
+        btn._confirmTimer = null;
+      }
+    }
+    archivedPanelCleanupMap.delete(panel);
+  });
 
   function bindArchivedRowActions(scopeEl: Element): void {
     for (const btn of scopeEl.querySelectorAll<HTMLButtonElement>('[data-action="restore-archived-session"]')) {
@@ -995,17 +1061,13 @@ export function renderArchivedPanelBody(
       });
     }
 
-    const deleteButtons = scopeEl.querySelectorAll<HTMLButtonElement & { _confirmTimer?: ReturnType<typeof setTimeout> | null }>('[data-action="delete-archived-session"]');
+    const deleteButtons = scopeEl.querySelectorAll<ArchivedConfirmButton>('[data-action="delete-archived-session"]');
     for (const btn of deleteButtons) {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const stage = btn.getAttribute("data-stage") || "init";
         if (stage !== "confirm") {
-          for (const otherBtn of deleteButtons) {
-            if (otherBtn !== btn && otherBtn.getAttribute("data-stage") === "confirm") {
-              resetDeleteBtn(otherBtn);
-            }
-          }
+          resetAllArchivedConfirmBtns(panel, btn);
           btn.setAttribute("data-stage", "confirm");
           btn.classList.add("pi-enh-archived-delete-confirming");
           btn.title = "再次点击彻底删除此会话";
@@ -1014,7 +1076,7 @@ export function renderArchivedPanelBody(
             <span>确认</span>
           `;
           if (btn._confirmTimer) clearTimeout(btn._confirmTimer);
-          btn._confirmTimer = setTimeout(() => resetDeleteBtn(btn), 4000);
+          btn._confirmTimer = setTimeout(() => resetArchivedConfirmBtn(btn), 4500);
           return;
         }
 
@@ -1027,7 +1089,11 @@ export function renderArchivedPanelBody(
 
         let sessionId = "";
         try { sessionId = decodeURIComponent(btn.getAttribute("data-session-id") || ""); } catch {}
-        if (!sessionId) return;
+        if (!sessionId) {
+          btn.disabled = false;
+          resetArchivedConfirmBtn(btn);
+          return;
+        }
 
         const readArchiveState = win.__PI_ENH_READ_ARCHIVE_STATE__ as (() => Promise<{
           invalid?: boolean;
@@ -1038,12 +1104,14 @@ export function renderArchivedPanelBody(
         }>) | undefined;
         if (typeof readArchiveState !== "function") {
           btn.disabled = false;
+          resetArchivedConfirmBtn(btn);
           showToast("归档状态存储不可用，已停止删除", deps.sessionDeleteIcon, 6500);
           return;
         }
         const archiveState = await readArchiveState();
         if (archiveState.invalid || archiveState.legacy?.blocked || archiveState.operations?.length) {
           btn.disabled = false;
+          resetArchivedConfirmBtn(btn);
           showToast("归档状态待核对，已停止删除；本地意图仍保留", deps.sessionDeleteIcon, 6500);
           return;
         }
@@ -1051,6 +1119,7 @@ export function renderArchivedPanelBody(
         const saved = await deps.writeStoredArchivedEntries(nextEntries, archiveState.generation);
         if (!saved) {
           btn.disabled = false;
+          resetArchivedConfirmBtn(btn);
           showToast("归档状态已并发更新，已停止删除；原意图仍保留", deps.sessionDeleteIcon, 6500);
           return;
         }
@@ -1075,17 +1144,6 @@ export function renderArchivedPanelBody(
         }
       });
     }
-
-    panel.addEventListener("click", (e) => {
-      const target = e.target as Element | null;
-      if (!target?.closest || !target.closest('[data-action="delete-archived-session"]')) {
-        for (const b of panel.querySelectorAll<HTMLButtonElement & { _confirmTimer?: ReturnType<typeof setTimeout> | null }>('[data-action="delete-archived-session"]')) {
-          if (b.getAttribute("data-stage") === "confirm") {
-            resetDeleteBtn(b);
-          }
-        }
-      }
-    });
 
     panel.querySelector('[data-action="restore-all-archived"]')?.addEventListener("click", async (event) => {
       const all = deps.readStoredArchivedEntries();
@@ -1221,12 +1279,16 @@ export function renderArchivedPanelBody(
     });
   }
 
-  const batchDeleteBtn = panel.querySelector<HTMLButtonElement & { _confirmTimer?: ReturnType<typeof setTimeout> | null }>('[data-action="batch-delete-selected"]');
+  const batchDeleteBtn = panel.querySelector<ArchivedConfirmButton>('[data-action="batch-delete-selected"]');
   if (batchDeleteBtn) {
     batchDeleteBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const stage = batchDeleteBtn.getAttribute("data-stage") || "init";
       if (stage !== "confirm") {
+        resetAllArchivedConfirmBtns(panel, batchDeleteBtn);
+        if (typeof batchDeleteBtn.dataset.defaultHtml !== "string") {
+          batchDeleteBtn.dataset.defaultHtml = batchDeleteBtn.innerHTML;
+        }
         batchDeleteBtn.setAttribute("data-stage", "confirm");
         batchDeleteBtn.classList.add("pi-enh-archived-delete-confirming");
         batchDeleteBtn.innerHTML = `
@@ -1234,14 +1296,13 @@ export function renderArchivedPanelBody(
           <span>确认彻底删除 (${selectedArchivedIds.size}) 项？</span>
         `;
         if (batchDeleteBtn._confirmTimer) clearTimeout(batchDeleteBtn._confirmTimer);
-        batchDeleteBtn._confirmTimer = setTimeout(() => {
-          batchDeleteBtn.setAttribute("data-stage", "init");
-          batchDeleteBtn.classList.remove("pi-enh-archived-delete-confirming");
-          deps.renderArchivedPanel(panel, nav);
-        }, 5000);
+        batchDeleteBtn._confirmTimer = setTimeout(() => resetArchivedConfirmBtn(batchDeleteBtn), 4500);
         return;
       }
-      if (batchDeleteBtn._confirmTimer) clearTimeout(batchDeleteBtn._confirmTimer);
+      if (batchDeleteBtn._confirmTimer) {
+        clearTimeout(batchDeleteBtn._confirmTimer);
+        batchDeleteBtn._confirmTimer = null;
+      }
       void executeBatchDeleteArchived([...selectedArchivedIds], panel, nav, batchDeleteBtn, deps);
     });
   }
@@ -1284,7 +1345,7 @@ export function renderArchivedPanelBody(
     showToast(`已勾选 ${ids.length} 个早于 ${effectiveDateValue} 的会话`, deps.sessionArchiveIcon);
   });
 
-  const deleteBeforeDateBtn = panel.querySelector<HTMLButtonElement & { _confirmTimer?: ReturnType<typeof setTimeout> | null }>('[data-action="delete-before-date"]');
+  const deleteBeforeDateBtn = panel.querySelector<ArchivedConfirmButton>('[data-action="delete-before-date"]');
   if (deleteBeforeDateBtn) {
     deleteBeforeDateBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1293,6 +1354,10 @@ export function renderArchivedPanelBody(
       if (ids.length === 0) return;
 
       if (stage !== "confirm") {
+        resetAllArchivedConfirmBtns(panel, deleteBeforeDateBtn);
+        if (typeof deleteBeforeDateBtn.dataset.defaultHtml !== "string") {
+          deleteBeforeDateBtn.dataset.defaultHtml = deleteBeforeDateBtn.innerHTML;
+        }
         deleteBeforeDateBtn.setAttribute("data-stage", "confirm");
         deleteBeforeDateBtn.classList.add("pi-enh-archived-delete-confirming");
         deleteBeforeDateBtn.innerHTML = `
@@ -1300,14 +1365,13 @@ export function renderArchivedPanelBody(
           <span>确认彻底删除这 ${ids.length} 个会话？</span>
         `;
         if (deleteBeforeDateBtn._confirmTimer) clearTimeout(deleteBeforeDateBtn._confirmTimer);
-        deleteBeforeDateBtn._confirmTimer = setTimeout(() => {
-          deleteBeforeDateBtn.setAttribute("data-stage", "init");
-          deleteBeforeDateBtn.classList.remove("pi-enh-archived-delete-confirming");
-          deps.renderArchivedPanel(panel, nav);
-        }, 5000);
+        deleteBeforeDateBtn._confirmTimer = setTimeout(() => resetArchivedConfirmBtn(deleteBeforeDateBtn), 4500);
         return;
       }
-      if (deleteBeforeDateBtn._confirmTimer) clearTimeout(deleteBeforeDateBtn._confirmTimer);
+      if (deleteBeforeDateBtn._confirmTimer) {
+        clearTimeout(deleteBeforeDateBtn._confirmTimer);
+        deleteBeforeDateBtn._confirmTimer = null;
+      }
       void executeBatchDeleteArchived(ids, panel, nav, deleteBeforeDateBtn, deps);
     });
   }

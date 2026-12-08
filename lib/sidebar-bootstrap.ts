@@ -39,6 +39,7 @@ export interface ShellBootSnapshot {
     appearance: import("./browser-tab-appearance").BrowserTabAppearance | null;
   };
   safetyPolicyMode?: import("./tool-safety-policy").ToolSafetyMode;
+  initialModelNames?: Record<string, string>;
 }
 
 export interface SidebarBootstrap {

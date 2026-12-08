@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { openStackedDialog } from "@/lib/stacked-dialog";
+import { listenForStackedDialogEscape, openStackedDialog } from "@/lib/stacked-dialog";
 import type { Translate } from "@/lib/i18n/types";
 import { createCheckpointTranslator, resolveCheckpointLocale } from "./checkpoint-messages";
 import "../app/checkpoint-ui.css";
@@ -50,6 +50,10 @@ export interface CheckpointRollbackModalProps {
   onClose: () => void;
   onRestored?: (result: CheckpointRestoredInfo) => void;
   /** Optional fetch override for unit tests. */
+  /** Presentation mode: standalone modal backdrop (default) or embedded inside unified topbar popover. */
+  presentation?: "modal" | "topbar";
+  /** Notifies parent coordinator while rollback or undo is running so outside clicks do not dismiss mid-operation. */
+  onBusyChange?: (busy: boolean) => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -65,6 +69,7 @@ export interface CheckpointRollbackModalViewProps {
   actionError: string | null;
   lastRestore: CheckpointRestoredInfo | null;
   nowMs?: number;
+  presentation?: "modal" | "topbar";
   onRefresh: () => void;
   onClose: () => void;
   onSelectRollback: (entry: CheckpointEntry) => void;
@@ -369,6 +374,7 @@ export function CheckpointRollbackModalView({
   actionError,
   lastRestore,
   nowMs,
+  presentation = "modal",
   onRefresh,
   onClose,
   onSelectRollback,
@@ -384,15 +390,31 @@ export function CheckpointRollbackModalView({
   const busy = restoring || undoing;
 
   const busyRef = useRef(busy);
+  const confirmTargetRef = useRef(confirmTarget);
   const onCloseRef = useRef(onClose);
+  const onCancelConfirmRef = useRef(onCancelConfirm);
   useEffect(() => {
     busyRef.current = busy;
+    confirmTargetRef.current = confirmTarget;
     onCloseRef.current = onClose;
-  }, [busy, onClose]);
+    onCancelConfirmRef.current = onCancelConfirm;
+  }, [busy, confirmTarget, onClose, onCancelConfirm]);
 
-  useEffect(() => openStackedDialog(document, dialogRef.current, () => {
-    if (!busyRef.current) onCloseRef.current();
-  }), []);
+  useEffect(() => {
+    if (presentation === "topbar") {
+      return listenForStackedDialogEscape(document, () => {
+        if (busyRef.current) return;
+        if (confirmTargetRef.current) {
+          onCancelConfirmRef.current();
+          return;
+        }
+        onCloseRef.current();
+      });
+    }
+    return openStackedDialog(document, dialogRef.current, () => {
+      if (!busyRef.current) onCloseRef.current();
+    });
+  }, [presentation]);
 
   const checkpoints = useMemo(
     () => (listState.status === "loaded" ? listState.checkpoints : []),
@@ -436,23 +458,16 @@ export function CheckpointRollbackModalView({
     onRollbackModeChange?.(nextMode);
   };
 
-  return (
-    <div
-      role="presentation"
-      className="cp-backdrop"
-      data-checkpoint-modal-backdrop="true"
-      onClick={(event) => {
-        if (!busy && event.target === event.currentTarget) onClose();
-      }}
-    >
+  const isTopbar = presentation === "topbar";
+  const dialogNode = (
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={isTopbar ? undefined : true}
         aria-labelledby="cp-modal-title"
         aria-describedby="cp-modal-subtitle"
         tabIndex={-1}
-        className="cp-dialog"
+        className={isTopbar ? "cp-dialog is-topbar-popover" : "cp-dialog"}
         data-checkpoint-modal="true"
       >
         <div className="cp-header">
@@ -755,6 +770,18 @@ export function CheckpointRollbackModalView({
           <span>{t("checkpoint.modal.footerHint")}</span>
         </div>
       </div>
+  );
+  if (isTopbar) return dialogNode;
+  return (
+    <div
+      role="presentation"
+      className="cp-backdrop"
+      data-checkpoint-modal-backdrop="true"
+      onClick={(event) => {
+        if (!busy && event.target === event.currentTarget) onClose();
+      }}
+    >
+      {dialogNode}
     </div>
   );
 }
@@ -766,6 +793,8 @@ export function CheckpointRollbackModal({
   isSessionRunning = false,
   onClose,
   onRestored,
+  presentation = "modal",
+  onBusyChange,
   fetchImpl,
 }: CheckpointRollbackModalProps) {
   const { locale } = useI18n();
@@ -785,6 +814,11 @@ export function CheckpointRollbackModal({
   useEffect(() => {
     onRestoredRef.current = onRestored;
   }, [onRestored]);
+
+  useEffect(() => {
+    onBusyChange?.(restoring || undoing);
+    return () => onBusyChange?.(false);
+  }, [restoring, undoing, onBusyChange]);
 
   const fetchRef = useRef(fetchImpl);
   useEffect(() => {
@@ -898,6 +932,7 @@ export function CheckpointRollbackModal({
   return (
     <CheckpointRollbackModalView
       listState={listState}
+      presentation={presentation}
       targetTurnId={targetTurnId}
       isSessionRunning={isSessionRunning}
       confirmTarget={confirmTarget}

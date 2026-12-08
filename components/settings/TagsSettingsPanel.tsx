@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import {
   SESSION_TAG_PALETTE,
   SESSION_TAGS_CHANGE_EVENT,
@@ -18,11 +19,10 @@ import {
 } from "@/lib/session-tags";
 import { ConfigButton } from "../SettingsUi";
 
-function TagColorSwatchStyle(color: string) {
+function TagColorSwatchStyle(color: string): CSSProperties {
   return {
-    backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
-    borderColor: `color-mix(in srgb, ${color} 42%, var(--border))`,
-  };
+    "--pi-tag-accent": color?.trim() || "#9ca3af",
+  } as CSSProperties;
 }
 
 export function TagsSettingsPanel() {
@@ -34,7 +34,7 @@ export function TagsSettingsPanel() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const deleteConfirm = useInlineConfirm();
   const [pickerState, setPickerState] = useState<{ tagId: string; left: number; top: number } | null>(null);
 
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -66,12 +66,6 @@ export function TagsSettingsPanel() {
       window.removeEventListener("storage", onStorage);
     };
   }, [refresh]);
-
-  useEffect(() => {
-    if (!confirmDeleteId) return;
-    const timer = window.setTimeout(() => setConfirmDeleteId(null), 3500);
-    return () => window.clearTimeout(timer);
-  }, [confirmDeleteId]);
 
   useEffect(() => {
     if (!pickerState) return;
@@ -144,14 +138,11 @@ export function TagsSettingsPanel() {
   };
 
   const handleDeleteClick = (tag: SessionTagDefinition) => {
-    if (confirmDeleteId !== tag.id) {
-      setConfirmDeleteId(tag.id);
-      return;
-    }
-    deleteSessionTag(tag.id);
-    setConfirmDeleteId(null);
-    refresh();
-    setNotice({ kind: "ok", text: `已删除标签「${tag.name}」及其会话关联` });
+    deleteConfirm.armOrConfirm(tag.id, () => {
+      deleteSessionTag(tag.id);
+      refresh();
+      setNotice({ kind: "ok", text: `已删除标签「${tag.name}」及其会话关联` });
+    });
   };
 
   const openColorPicker = (tagId: string, anchor: HTMLButtonElement) => {
@@ -269,7 +260,7 @@ export function TagsSettingsPanel() {
                 {tags.map((tag) => {
                   const usage = countSessionTagUsage(tag.id, mappings);
                   const isEditing = editingId === tag.id;
-                  const isConfirmingDelete = confirmDeleteId === tag.id;
+                  const isConfirmingDelete = deleteConfirm.isConfirming(tag.id);
                   return (
                     <tr key={tag.id} data-tag-row-id={tag.id}>
                       <td className="col-color" data-label="颜色">
@@ -314,7 +305,7 @@ export function TagsSettingsPanel() {
                         ) : (
                           <div className="settings-tags-name-cell">
                             <span className="settings-tags-pill" style={TagColorSwatchStyle(tag.color)}>
-                              <span className="settings-tags-dot" style={{ backgroundColor: tag.color }} aria-hidden="true" />
+                              <span className="settings-tags-dot" aria-hidden="true" />
                               <span className="settings-tags-pill-name">{tag.name}</span>
                             </span>
                             <button
@@ -341,6 +332,7 @@ export function TagsSettingsPanel() {
                       <td className="col-actions" data-label="操作">
                         <button
                           type="button"
+                          data-inline-confirm-id={tag.id}
                           className={`config-button config-button-small ${isConfirmingDelete ? "config-button-danger is-confirming" : "config-button-danger"}`}
                           onClick={() => handleDeleteClick(tag)}
                         >

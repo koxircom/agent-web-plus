@@ -50,6 +50,10 @@ export interface SwarmBoardSummary {
   autoResumeCount?: number;
   workerCount: number;
   activeWorkers: number;
+  waitingDecisionWorkers?: number;
+  workingWorkers?: number;
+  unmergedWorkers?: number;
+  unverifiedWorkers?: number;
   completedWorkers: number;
   failedWorkers: number;
   messageCount: number;
@@ -117,6 +121,10 @@ function summarizeWorkersAndMessages(item: Record<string, unknown>) {
   const workersRaw = Array.isArray(item.workers) ? item.workers : null;
   let workerCount = 0;
   let activeWorkers = 0;
+  let waitingDecisionWorkers = 0;
+  let workingWorkers = 0;
+  let unmergedWorkers = 0;
+  let unverifiedWorkers = 0;
   let completedWorkers = 0;
   let failedWorkers = 0;
 
@@ -126,9 +134,29 @@ function summarizeWorkersAndMessages(item: Record<string, unknown>) {
       workerCount += 1;
       const rawStatus = asString(worker.status, "waiting").toLowerCase();
       const rawOutcome = asString(worker.outcome, "pending").toLowerCase();
+      const rawVerificationState = asString(worker.verificationState).toLowerCase();
       if (rawStatus === "working" || rawStatus === "waiting_decision") activeWorkers += 1;
       else if (rawStatus === "done") completedWorkers += 1;
       else if (rawStatus === "failed") failedWorkers += 1;
+      if (rawStatus === "waiting_decision") waitingDecisionWorkers += 1;
+      if (rawStatus === "working") workingWorkers += 1;
+      if (rawOutcome === "unverified" || rawVerificationState === "stale") unverifiedWorkers += 1;
+      const artifact = isRecord(worker.artifact) ? worker.artifact : null;
+      const hasArtifactChanges = Boolean(
+        artifact && (
+          (Array.isArray(artifact.changedFiles) && artifact.changedFiles.length > 0)
+          || asNonNegativeInt(artifact.commitCount, 0) > 0
+        ),
+      );
+      if (
+        worker.merged !== true
+        && worker.cleanedUp !== true
+        && rawStatus === "done"
+        && (rawOutcome === "passed" || rawOutcome === "unverified" || rawOutcome === "pending")
+        && hasArtifactChanges
+      ) {
+        unmergedWorkers += 1;
+      }
       if (rawOutcome === "failed") failedWorkers += 1;
     }
   }
@@ -149,10 +177,98 @@ function summarizeWorkersAndMessages(item: Record<string, unknown>) {
   return {
     workerCount: workersRaw ? workerCount : asNonNegativeInt(item.workerCount, 0),
     activeWorkers: workersRaw ? activeWorkers : asNonNegativeInt(item.activeWorkers ?? item.workingCount, 0),
+    waitingDecisionWorkers: workersRaw
+      ? waitingDecisionWorkers
+      : (typeof item.waitingDecisionWorkers === "number" ? asNonNegativeInt(item.waitingDecisionWorkers, 0) : undefined),
+    workingWorkers: workersRaw
+      ? workingWorkers
+      : (typeof item.workingWorkers === "number" ? asNonNegativeInt(item.workingWorkers, 0) : undefined),
+    unmergedWorkers: workersRaw
+      ? unmergedWorkers
+      : (typeof item.unmergedWorkers === "number" ? asNonNegativeInt(item.unmergedWorkers, 0) : undefined),
+    unverifiedWorkers: workersRaw
+      ? unverifiedWorkers
+      : (typeof item.unverifiedWorkers === "number" ? asNonNegativeInt(item.unverifiedWorkers, 0) : undefined),
     completedWorkers: workersRaw ? completedWorkers : asNonNegativeInt(item.completedWorkers ?? item.doneCount, 0),
     failedWorkers: workersRaw ? failedWorkers : asNonNegativeInt(item.failedWorkers ?? item.failedCount, 0),
     messageCount: messagesRaw ? messageCount : asNonNegativeInt(item.messageCount, 0),
     lastSeq: asNonNegativeInt(item.lastSeq, maxMessageSeq),
+  };
+}
+
+export function normalizeSwarmBoardSummary(rawItem: unknown): SwarmBoardSummary | null {
+  if (!isRecord(rawItem)) return null;
+  const item = isRecord(rawItem.swarm)
+    ? rawItem.swarm
+    : isRecord(rawItem.board)
+      ? rawItem.board
+      : rawItem;
+  const id = asString(item.id).trim();
+  if (!id) return null;
+
+  const goal = asString(item.goal || item.prompt || item.description).trim();
+  const title = asString(item.title || item.name).trim() || goal.slice(0, 48) || id;
+  const rawStatus = asString(item.status, "idle").toLowerCase();
+  const status: SwarmBoardStatus = VALID_BOARD_STATUSES.has(rawStatus as SwarmBoardStatus)
+    ? (rawStatus as SwarmBoardStatus)
+    : "idle";
+  const counts = summarizeWorkersAndMessages(item);
+  const parentSessionId = item.parentSessionId !== undefined
+    ? (asString(item.parentSessionId) || null)
+    : item.sessionId !== undefined
+      ? (asString(item.sessionId) || null)
+      : undefined;
+  const completedAt = item.completedAt !== undefined
+    ? (asTimestamp(item.completedAt) || null)
+    : item.finishedAt !== undefined
+      ? (asTimestamp(item.finishedAt) || null)
+      : undefined;
+
+  return {
+    id,
+    title,
+    goal,
+    ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+    ...(asString(item.workspaceLabel) ? { workspaceLabel: asString(item.workspaceLabel) } : {}),
+    isGitRepo: typeof item.isGitRepo === "boolean" ? item.isGitRepo : true,
+    ...(asString(item.baseBranch) ? { baseBranch: asString(item.baseBranch) } : {}),
+    status,
+    ...(item.planMode === "auto" || item.planMode === "chain" || item.planMode === "manual"
+      ? { planMode: item.planMode }
+      : {}),
+    ...(asString(item.interruptedAt) ? { interruptedAt: asString(item.interruptedAt) } : {}),
+    ...(asString(item.interruptedReason) ? { interruptedReason: asString(item.interruptedReason) } : {}),
+    ...(asString(item.resumedAt) ? { resumedAt: asString(item.resumedAt) } : {}),
+    ...(typeof item.resumeCount === "number" && Number.isFinite(item.resumeCount)
+      ? { resumeCount: Math.max(0, Math.floor(item.resumeCount)) }
+      : {}),
+    maxConcurrency: clampConcurrency(
+      typeof item.maxConcurrency === "number"
+        ? item.maxConcurrency
+        : typeof item.concurrency === "number"
+          ? item.concurrency
+          : (Array.isArray(item.workers) ? item.workers.length : 0) || 2,
+    ),
+    defaultIsolation:
+      item.defaultIsolation === "shared" || item.isolation === "shared"
+        ? "shared"
+        : "worktree",
+    ...(item.executionBackend === "durable" || item.executionBackend === "subagent"
+      ? { executionBackend: item.executionBackend }
+      : {}),
+    workerCount: counts.workerCount,
+    activeWorkers: counts.activeWorkers,
+    ...(counts.waitingDecisionWorkers !== undefined ? { waitingDecisionWorkers: counts.waitingDecisionWorkers } : {}),
+    ...(counts.workingWorkers !== undefined ? { workingWorkers: counts.workingWorkers } : {}),
+    ...(counts.unmergedWorkers !== undefined ? { unmergedWorkers: counts.unmergedWorkers } : {}),
+    ...(counts.unverifiedWorkers !== undefined ? { unverifiedWorkers: counts.unverifiedWorkers } : {}),
+    completedWorkers: counts.completedWorkers,
+    failedWorkers: counts.failedWorkers,
+    messageCount: counts.messageCount,
+    lastSeq: counts.lastSeq,
+    createdAt: asTimestamp(item.createdAt, ""),
+    updatedAt: asTimestamp(item.updatedAt ?? item.createdAt, ""),
+    ...(completedAt !== undefined ? { completedAt } : {}),
   };
 }
 
@@ -169,75 +285,8 @@ export function normalizeSwarmListResponse(raw: unknown): SwarmBoardSummary[] {
 
   const summaries: SwarmBoardSummary[] = [];
   for (const rawItem of list) {
-    if (!isRecord(rawItem)) continue;
-    const item = isRecord(rawItem.swarm)
-      ? rawItem.swarm
-      : isRecord(rawItem.board)
-        ? rawItem.board
-        : rawItem;
-    const id = asString(item.id).trim();
-    if (!id) continue;
-
-    const goal = asString(item.goal || item.prompt || item.description).trim();
-    const title = asString(item.title || item.name).trim() || goal.slice(0, 48) || id;
-    const rawStatus = asString(item.status, "idle").toLowerCase();
-    const status: SwarmBoardStatus = VALID_BOARD_STATUSES.has(rawStatus as SwarmBoardStatus)
-      ? (rawStatus as SwarmBoardStatus)
-      : "idle";
-    const counts = summarizeWorkersAndMessages(item);
-    const parentSessionId = item.parentSessionId !== undefined
-      ? (asString(item.parentSessionId) || null)
-      : item.sessionId !== undefined
-        ? (asString(item.sessionId) || null)
-        : undefined;
-    const completedAt = item.completedAt !== undefined
-      ? (asTimestamp(item.completedAt) || null)
-      : item.finishedAt !== undefined
-        ? (asTimestamp(item.finishedAt) || null)
-        : undefined;
-
-    summaries.push({
-      id,
-      title,
-      goal,
-      ...(parentSessionId !== undefined ? { parentSessionId } : {}),
-      ...(asString(item.workspaceLabel) ? { workspaceLabel: asString(item.workspaceLabel) } : {}),
-      isGitRepo: typeof item.isGitRepo === "boolean" ? item.isGitRepo : true,
-      ...(asString(item.baseBranch) ? { baseBranch: asString(item.baseBranch) } : {}),
-      status,
-      ...(item.planMode === "auto" || item.planMode === "chain" || item.planMode === "manual"
-        ? { planMode: item.planMode }
-        : {}),
-      ...(asString(item.interruptedAt) ? { interruptedAt: asString(item.interruptedAt) } : {}),
-      ...(asString(item.interruptedReason) ? { interruptedReason: asString(item.interruptedReason) } : {}),
-      ...(asString(item.resumedAt) ? { resumedAt: asString(item.resumedAt) } : {}),
-      ...(typeof item.resumeCount === "number" && Number.isFinite(item.resumeCount)
-        ? { resumeCount: Math.max(0, Math.floor(item.resumeCount)) }
-        : {}),
-      maxConcurrency: clampConcurrency(
-        typeof item.maxConcurrency === "number"
-          ? item.maxConcurrency
-          : typeof item.concurrency === "number"
-            ? item.concurrency
-            : (Array.isArray(item.workers) ? item.workers.length : 0) || 2,
-      ),
-      defaultIsolation:
-        item.defaultIsolation === "shared" || item.isolation === "shared"
-          ? "shared"
-          : "worktree",
-      ...(item.executionBackend === "durable" || item.executionBackend === "subagent"
-        ? { executionBackend: item.executionBackend }
-        : {}),
-      workerCount: counts.workerCount,
-      activeWorkers: counts.activeWorkers,
-      completedWorkers: counts.completedWorkers,
-      failedWorkers: counts.failedWorkers,
-      messageCount: counts.messageCount,
-      lastSeq: counts.lastSeq,
-      createdAt: asTimestamp(item.createdAt, ""),
-      updatedAt: asTimestamp(item.updatedAt ?? item.createdAt, ""),
-      ...(completedAt !== undefined ? { completedAt } : {}),
-    });
+    const summary = normalizeSwarmBoardSummary(rawItem);
+    if (summary) summaries.push(summary);
   }
 
   return summaries.sort((a, b) => toEpochMs(b.updatedAt) - toEpochMs(a.updatedAt));

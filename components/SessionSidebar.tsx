@@ -130,6 +130,7 @@ const SessionSearchTagFilter = dynamic(
   { ssr: false },
 );
 import { ExecutionEngineSwitcher } from "./ExecutionEngineSwitcher";
+import { PendingDiscardButton } from "./PendingDiscardButton";
 
 // Base row height; decorations extend it through the shared layout owner.
 declare global {
@@ -140,7 +141,7 @@ declare global {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
+export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, onDiscardPendingSession, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
   const webUserCaps = useWebUserCapabilities();
   const compactSessionItems = useEnhancementPreference("session-item-compact");
   const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
@@ -255,6 +256,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     showHiddenProjects,
     setShowHiddenProjects,
     hiddenScope,
+    refreshHiddenProjects,
     changeProjectVisibility,
   } = useSessionSidebarHiddenProjects({
     executionEngine,
@@ -1455,6 +1457,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
             setCustomPathOpen={setCustomPathOpen}
             setCustomPathError={setCustomPathError}
             projectActivity={projectActivity}
+            hiddenProjectsError={hiddenProjectsError}
+            refreshHiddenProjects={refreshHiddenProjects}
             hiddenBusy={hiddenBusy}
             hiddenScope={hiddenScope}
             changeProjectVisibility={changeProjectVisibility}
@@ -1628,6 +1632,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
             isPinBusy={inFlightPinSessionIds.has(itemProps.session.id)}
             openMenuSessionId={openMenuSessionId}
             onMenuSessionChange={updateOpenMenuSession}
+            onDiscardPendingSession={onDiscardPendingSession}
           />
         )}
       />
@@ -1731,6 +1736,7 @@ const SessionItem = memo(function SessionItem({
   isPinBusy = false,
   openMenuSessionId = null,
   onMenuSessionChange,
+  onDiscardPendingSession,
   depth = 0,
   showProjectName = false,
   hasChildren = false,
@@ -1758,12 +1764,14 @@ const SessionItem = memo(function SessionItem({
   isPinBusy?: boolean;
   openMenuSessionId?: string | null;
   onMenuSessionChange?: (sessionId: string, open: boolean, anchor?: SessionRowMenuAnchor) => void;
+  onDiscardPendingSession?: (session: SessionInfo) => void;
   depth?: number;
   showProjectName?: boolean;
   hasChildren?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
 }) {
+  const isUnselectablePending = Boolean(session.submissionPending && session.id.startsWith("new:"));
   const { locale, t } = useI18n();
   const batchTitleId = useId();
   const checkboxShiftRef = useRef(false);
@@ -1847,10 +1855,11 @@ const SessionItem = memo(function SessionItem({
       className={`pi-enh-session-row-host pi-native-session-row${rowStatus === "attention" ? " pi-enh-session-needs-attention" : ""}${isSelected ? " is-selected" : ""}${batch.active && batch.ids.includes(session.id) ? " is-batch-selected" : ""}`}
       data-pi-native-session-menu-owner="true"
       data-pi-native-session-compact={compactSessionItems ? "true" : "false"}
+      data-pi-submission-pending={session.submissionPending ? "true" : undefined}
       aria-current={isSelected ? "page" : undefined}
       aria-label={title}
-      tabIndex={renaming || session.submissionPending ? -1 : 0}
-      aria-disabled={session.submissionPending || undefined}
+      tabIndex={renaming || isUnselectablePending ? -1 : 0}
+      aria-disabled={isUnselectablePending || undefined}
       onMouseDown={event => {
         if (event.shiftKey) event.preventDefault();
         if (
@@ -1876,8 +1885,10 @@ const SessionItem = memo(function SessionItem({
         startRename();
       }}
       onClick={event => {
-        if (renaming || session.submissionPending || batch.busy) return;
-        if (batch.active || event.ctrlKey || event.metaKey || event.shiftKey) {
+        if (renaming || isUnselectablePending || batch.busy) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest?.("button")) return;
+        if (!session.submissionPending && (batch.active || event.ctrlKey || event.metaKey || event.shiftKey)) {
           event.preventDefault();
           if (event.shiftKey) window.getSelection()?.removeAllRanges();
           const trigger = onBatchSelect ?? selectSessionBatch;
@@ -1885,15 +1896,16 @@ const SessionItem = memo(function SessionItem({
         } else selectRow();
       }}
       onKeyDown={event => {
-        if ((event.target as HTMLElement).matches("input")) return;
+        if ((event.target as HTMLElement).matches("input, button")) return;
         if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
           const rect = event.currentTarget.getBoundingClientRect();
           if (openContextMenu(rect.left + 16, rect.top + 16)) { event.preventDefault(); event.stopPropagation(); }
         } else if (event.key === "Escape" && batch.active) {
           event.preventDefault(); sessionMenuCall("SET_SESSION_BATCH_MODE", false);
         } else if (event.key === "Enter" || event.key === " ") {
+          if (isUnselectablePending) return;
           event.preventDefault();
-          if (batch.active) (onBatchSelect ?? selectSessionBatch)(session.id, !batch.ids.includes(session.id), event.shiftKey);
+          if (batch.active && !session.submissionPending) (onBatchSelect ?? selectSessionBatch)(session.id, !batch.ids.includes(session.id), event.shiftKey);
           else selectRow();
         }
       }}
@@ -1932,7 +1944,7 @@ const SessionItem = memo(function SessionItem({
         alignItems: "center",
         paddingLeft: depth > 0 ? depth * 12 + 14 : 14,
         paddingRight: 10,
-        cursor: renaming || session.submissionPending ? "default" : "pointer",
+        cursor: renaming || isUnselectablePending ? "default" : "pointer",
 
         gap: 6,
         overflow: "hidden",
@@ -1950,7 +1962,7 @@ const SessionItem = memo(function SessionItem({
       ) : (
         /* ── Normal view ── */
         <>
-          {batch.active && <input type="checkbox" className="pi-native-session-batch-checkbox"
+          {batch.active && !session.submissionPending && <input type="checkbox" className="pi-native-session-batch-checkbox"
             aria-label={`选择会话 ${title}`} checked={batch.ids.includes(session.id)} disabled={batch.busy}
             onMouseDown={event => { if (event.shiftKey) event.preventDefault(); }}
             onClick={event => { event.stopPropagation(); checkboxShiftRef.current = event.shiftKey; }}
@@ -1970,11 +1982,21 @@ const SessionItem = memo(function SessionItem({
             <div
               className="pi-native-session-title pi-enh-session-title"
               style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, fontSize: 12, lineHeight: 1.4 }}
-              title={title}
+              title={session.submissionPending && displayFirstMessage ? `${title} · ${displayFirstMessage}` : title}
             >
               <span id={batchTitleId} style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, wordBreak: "break-all", overflowWrap: "anywhere" }}>
                 {title}
               </span>
+              {session.submissionPending && !isUnselectablePending && !batch.active && onDiscardPendingSession && (
+                <PendingDiscardButton
+                  variant="icon"
+                  ariaLabel={`移除 ${title}`}
+                  confirmAriaLabel={`确认移除 ${title}`}
+                  title="移除这条待核实记录"
+                  className="pi-pending-session-remove-btn"
+                  onConfirm={() => onDiscardPendingSession(session)}
+                />
+              )}
               {session.titleNaming?.status === "failed" && (
                 <span role="status" aria-label="自动命名失败" data-pi-native-title-naming="failed"
                   title={session.titleNaming.message}

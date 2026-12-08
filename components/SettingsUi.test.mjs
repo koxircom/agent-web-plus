@@ -60,12 +60,10 @@ test("provides one template for config layout and controls", () => {
   assert.match(cssSource, /@container config-panel \(max-width: 720px\)[\s\S]*?\.config-detail \{[\s\S]*?padding: 14px/);
 });
 
-test("loads settings presentation from its dedicated stylesheet", () => {
-  const globalCssImport = layoutSource.indexOf('import "./globals.css";');
-  const settingsCssImport = layoutSource.indexOf('import "./settings.css";');
-  assert.notEqual(globalCssImport, -1);
-  assert.notEqual(settingsCssImport, -1);
-  assert.ok(globalCssImport < settingsCssImport);
+test("loads settings presentation lazily from dynamic modal entrypoints", async () => {
+  const dynamicPanelsSource = await readFile(new URL("./app-shell/AppShellDynamicPanels.tsx", import.meta.url), "utf8");
+  assert.equal(layoutSource.indexOf('import "./settings.css";'), -1);
+  assert.match(dynamicPanelsSource, /import\(["']\.\.\/\.\.\/app\/settings\.css["']\)/);
   assert.match(cssSource, /\.config-panel-root \{/);
   assert.match(cssSource, /\.settings-dialog-backdrop \{/);
   assert.doesNotMatch(globalCssSource, /\.config-panel-root \{/);

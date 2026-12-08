@@ -275,6 +275,16 @@ export async function sendAgentCommand<T = unknown>(
   } catch (error) {
     if (requestId) {
       if (error instanceof AgentCommandError && (error.code === "prompt_recalled" || error.code === "prompt_cancelled_unstored" || error.code === "prompt_attempt_mismatch")) throw error;
+      if ((error as { preDispatchStop?: boolean })?.preDispatchStop === true) {
+        markPromptSubmissionUncertain(requestId, sessionId, clientAttemptId ?? undefined);
+        const stopped = new AgentCommandError("消息已在启动前停止", 0, "prompt_rejected", false);
+        Object.defineProperty(stopped, "preDispatchStop", { value: true, configurable: true });
+        throw stopped;
+      }
+      if ((error as { preDispatchRejected?: boolean })?.preDispatchRejected === true) {
+        markPromptSubmissionUncertain(requestId, sessionId, clientAttemptId ?? undefined);
+        throw new AgentCommandError(error instanceof Error ? error.message : "消息未启动", 500, "prompt_rejected", false);
+      }
       if (!dispatched) { markPromptSubmissionUncertain(requestId, sessionId, clientAttemptId ?? undefined); throw error; }
       if (isPromptRejectedError(error)) markPromptSubmissionUncertain(requestId, sessionId, clientAttemptId ?? undefined);
       else {

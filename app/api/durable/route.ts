@@ -23,12 +23,7 @@ import {
   isUsageLimitAutoResumeEnabled,
   type UsageLimitRecoveryPlan,
 } from "@/lib/usage-limit-recovery";
-import {
-  isValidBasicAuthorization,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
-} from "@/lib/web-auth";
+import { isAnyAuthEnabled, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -46,32 +41,15 @@ function json(data: unknown, status = 200, extraHeaders?: Record<string, string>
   });
 }
 
-function readCookieValue(cookieHeader: string | null, name: string): string | undefined {
-  if (!cookieHeader) return undefined;
-  const prefix = `${name}=`;
-  for (const part of cookieHeader.split(";")) {
-    const trimmed = part.trim();
-    if (trimmed.startsWith(prefix)) {
-      return trimmed.slice(prefix.length).trim();
-    }
-  }
-  return undefined;
-}
-
 function verifyRequestAuthAndOrigin(req: Request): NextResponse | null {
   if (!isApiRequestAllowed(req)) {
     return json({ ok: false, error: "请求来源不受信任" }, 403);
   }
   const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) {
+  if (!isAnyAuthEnabled(password)) {
     return null;
   }
-  const cookieToken = readCookieValue(req.headers.get("cookie"), PI_WEB_SESSION_COOKIE);
-  if (isValidWebSessionToken(cookieToken, password)) {
-    return null;
-  }
-  const authorization = req.headers.get("authorization");
-  if (authorization && /^Basic\s/i.test(authorization) && isValidBasicAuthorization(authorization, password)) {
+  if (resolveRequestWebUser(req, password)) {
     return null;
   }
   return json(

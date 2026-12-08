@@ -20,7 +20,7 @@ test('batch mode retains native model metadata while inline rename branch replac
   const normalViewStart = native.indexOf('/* ── Normal view ── */');
   assert.ok(normalViewStart >= 0, 'SessionSidebar normal view branch must exist');
   const normalView = native.slice(normalViewStart, normalViewStart + 9000);
-  assert.match(normalView, /batch\.active && <input type="checkbox" className="pi-native-session-batch-checkbox"/);
+  assert.match(normalView, /batch\.active && !session\.submissionPending && <input type="checkbox" className="pi-native-session-batch-checkbox"/);
   assert.match(normalView, /<SessionModelLabel sessionId=\{session\.id\} \/>/);
 });
 

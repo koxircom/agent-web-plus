@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
 import type { SessionInfo, SubagentSessionStatus } from "@/lib/types";
 
 interface Props {
@@ -10,6 +11,8 @@ interface Props {
   selectedSessionId: string;
   runningSessionIds: ReadonlySet<string>;
   onSelectSession: (session: SessionInfo) => void;
+  embedded?: boolean;
+  onClose?: () => void;
 }
 
 function sessionTitle(session: SessionInfo): string {
@@ -82,7 +85,10 @@ function AgentRow({
 }) {
   const { locale, t } = useI18n();
   const relation = session.relation?.kind === "subagent" ? session.relation : null;
-  const status: SubagentSessionStatus = running ? "running" : relation?.status ?? "completed";
+  const status: SubagentSessionStatus = reconcileSubagentStatus(
+    relation?.status ?? "completed",
+    running ? "running" : null,
+  );
   const primary = main ? t("agentSwitcher.main") : relation?.description || sessionTitle(session);
   const secondary = main
     ? sessionTitle(session)
@@ -150,7 +156,7 @@ function AgentRow({
   );
 }
 
-export function AgentSessionPanel({ rootSession, subagents, selectedSessionId, runningSessionIds, onSelectSession }: Props) {
+export function AgentSessionPanel({ rootSession, subagents, selectedSessionId, runningSessionIds, onSelectSession, embedded = false, onClose }: Props) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const sortedSubagents = useMemo(() => [...subagents].sort((a, b) => {
@@ -173,7 +179,10 @@ export function AgentSessionPanel({ rootSession, subagents, selectedSessionId, r
     <div
       role="listbox"
       aria-label={t("agentSwitcher.title")}
-      style={{
+      style={embedded ? {
+        background: "transparent",
+        overflow: "hidden",
+      } : {
         background: "var(--bg-panel)",
         borderLeft: "1px solid var(--border)",
         borderRight: "1px solid var(--border)",
@@ -189,11 +198,26 @@ export function AgentSessionPanel({ rootSession, subagents, selectedSessionId, r
           <span style={{ color: "var(--text-dim)", fontSize: 11 }}>
             {t("agentSwitcher.count", { count: subagents.length })}
           </span>
-          {runningCount > 0 && (
-            <span style={{ marginLeft: "auto", color: "var(--accent)", fontSize: 11 }}>
-              {t("agentSwitcher.runningCount", { count: runningCount })}
-            </span>
-          )}
+          <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
+            {runningCount > 0 && (
+              <span style={{ color: "var(--accent)", fontSize: 11 }}>
+                {t("agentSwitcher.runningCount", { count: runningCount })}
+              </span>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                className="ag-topbar-popover-close"
+                onClick={onClose}
+                aria-label="关闭"
+                title="关闭"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
         {subagents.length > 8 && (
           <div style={{ padding: 8, borderBottom: "1px solid var(--border)" }}>

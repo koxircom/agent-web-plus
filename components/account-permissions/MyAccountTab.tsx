@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { ChangePasswordForm } from "../settings/ChangePasswordForm";
 import { ConfigButton } from "../SettingsUi";
 import { FEATURE_PERMISSION_LABELS } from "@/lib/web-permissions";
 import type { AccountUserRow, KnowledgeScopeDefinition } from "./types";
@@ -21,10 +22,6 @@ export function MyAccountTab({
   onAction,
 }: Props) {
   const [rules, setRules] = useState(currentUser?.personalPromptRules || "");
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [localError, setLocalError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
@@ -33,29 +30,10 @@ export function MyAccountTab({
 
   const handleSaveRules = async (e: FormEvent) => {
     e.preventDefault();
-    setLocalError(null);
     await onAction(
-      { action: "update_self_rules", personalPromptRules: rules.trim() },
+      { action: "update_personal_rules", personalPromptRules: rules.trim() },
       "个人规则与偏好已保存",
     );
-  };
-
-  const handleChangePassword = async (e: FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    if (newPassword !== confirmPassword) {
-      setLocalError("两次输入的新密码不一致");
-      return;
-    }
-    const ok = await onAction(
-      { action: "change_self_password", currentPassword, newPassword },
-      "登录密码已更新",
-    );
-    if (ok) {
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
-    }
   };
 
   const handleLogout = async () => {
@@ -189,22 +167,10 @@ export function MyAccountTab({
           </div>
         </form>
 
-        {!currentUser.isLegacyAdmin && (
-          <form className="account-card account-form-card" onSubmit={(e) => void handleChangePassword(e)}>
-            <div className="account-card-title">修改本人登录密码</div>
-            <div className="account-grid-3">
-              <input type="password" className="settings-input" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="当前密码" required />
-              <input type="password" className="settings-input" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="新密码（至少 6 位）" minLength={6} required />
-              <input type="password" className="settings-input" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="确认新密码" minLength={6} required />
-            </div>
-            {localError && <div role="alert" className="account-alert error">{localError}</div>}
-            <div className="account-form-actions">
-              <ConfigButton type="submit" variant="primary" size="small" disabled={busy}>
-                更新密码
-              </ConfigButton>
-            </div>
-          </form>
-        )}
+        <div className="account-card account-form-card">
+          <div className="account-card-title">修改本人登录密码</div>
+          <ChangePasswordForm />
+        </div>
       </div>
     </div>
   );

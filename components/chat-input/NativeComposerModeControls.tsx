@@ -82,7 +82,7 @@ export function formatComposerGoalDuration(totalMs: number): string {
  * the subscription in this leaf prevents mode/goal updates from rerendering the
  * controlled textarea while the user is typing or composing IME text.
  */
-export function NativeComposerModeControls({ onModeChange, goalHost = null, onGoalVisibilityChange, onOpenFile }: { onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null; onGoalVisibilityChange?: (visible: boolean) => void; onOpenFile: () => void }) {
+export function NativeComposerModeControls({ onModeChange, goalHost = null, onGoalVisibilityChange, onOpenFile, durable }: { onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null; onGoalVisibilityChange?: (visible: boolean) => void; onOpenFile: () => void; durable?: { enabled: boolean; onToggle: () => void; onOpenStatus: () => void } }) {
   const [snapshot, setSnapshot] = useState<ComposerModeSnapshot>(() => ({ sessionId: null, mode: "normal", goal: null }));
   const [goalClockNow, setGoalClockNow] = useState(0);
   const [goalExpanded, setGoalExpanded] = useState(false);
@@ -144,13 +144,33 @@ export function NativeComposerModeControls({ onModeChange, goalHost = null, onGo
   ]);
 
   const [deleteConfirming, setDeleteConfirming] = useState(false);
-  const deleteConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [deletingGoal, setDeletingGoal] = useState(false);
+  const deletingGoalRef = useRef(false);
+  const goalDeleteBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    return () => {
-      if (deleteConfirmTimerRef.current) clearTimeout(deleteConfirmTimerRef.current);
+    if (!deleteConfirming) return;
+    const timer = window.setTimeout(() => setDeleteConfirming(false), 4500);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && goalDeleteBtnRef.current?.contains(target)) return;
+      setDeleteConfirming(false);
     };
-  }, []);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      setDeleteConfirming(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [deleteConfirming]);
 
   useEffect(() => setAddMenuOpen(false), [snapshot.sessionId]);
   const closeAddMenu = useCallback((restoreFocus = false) => {
@@ -186,12 +206,18 @@ export function NativeComposerModeControls({ onModeChange, goalHost = null, onGo
 
   const handleGoalDelete = useCallback(async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    if (deleteConfirmTimerRef.current) clearTimeout(deleteConfirmTimerRef.current);
-    if (deleteConfirming) {
-      setDeleteConfirming(false);
-      const { goal, sessionId } = snapshot;
-      const targetSessionId = goal?.sessionId || sessionId;
-      const handleAction = (window as any).__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__;
+    if (deletingGoalRef.current) return;
+    if (!deleteConfirming) {
+      setDeleteConfirming(true);
+      return;
+    }
+    deletingGoalRef.current = true;
+    setDeletingGoal(true);
+    setDeleteConfirming(false);
+    const { goal, sessionId } = snapshot;
+    const targetSessionId = goal?.sessionId || sessionId;
+    const handleAction = (window as any).__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__;
+    try {
       if (typeof handleAction === "function") {
         try {
           await handleAction("delete", targetSessionId ?? undefined, event.currentTarget);
@@ -200,9 +226,9 @@ export function NativeComposerModeControls({ onModeChange, goalHost = null, onGo
         return;
       }
       exitMode();
-    } else {
-      setDeleteConfirming(true);
-      deleteConfirmTimerRef.current = setTimeout(() => setDeleteConfirming(false), 3500);
+    } finally {
+      deletingGoalRef.current = false;
+      setDeletingGoal(false);
     }
   }, [deleteConfirming, snapshot, exitMode]);
 
@@ -210,7 +236,10 @@ export function NativeComposerModeControls({ onModeChange, goalHost = null, onGo
   const modePending = !snapshot.sessionId && Boolean(modeLabel);
   const goal = snapshot.goal;
   const goalText = goal?.goal?.trim() || "";
-  useEffect(() => setGoalExpanded(false), [snapshot.sessionId, goalText]);
+  useEffect(() => {
+    setGoalExpanded(false);
+    setDeleteConfirming(false);
+  }, [snapshot.sessionId, goalText]);
   const hasGoalSummary = Boolean(goal && goalText);
   const goalDurationMs = goal && typeof goal.goalElapsedMs === "number"
     ? goal.goalElapsedMs + (
@@ -251,10 +280,13 @@ export function NativeComposerModeControls({ onModeChange, goalHost = null, onGo
                 </span>
               )}
               <button
+                ref={goalDeleteBtnRef}
                 type="button"
                 className={`chat-composer-goal-action chat-composer-goal-delete-btn${deleteConfirming ? " chat-composer-goal-delete-confirming" : ""}`}
                 aria-label={deleteConfirming ? "再次点击确认删除目标" : "删除目标"}
+                aria-busy={deletingGoal || undefined}
                 title={deleteConfirming ? "再次点击确认删除目标" : "删除当前目标并退出目标模式"}
+                disabled={deletingGoal}
                 onClick={handleGoalDelete}
               >
                 <ComposerQueueIcon kind="delete" />
@@ -315,7 +347,7 @@ export function NativeComposerModeControls({ onModeChange, goalHost = null, onGo
           <path d="M8 3v10M3 8h10" />
         </svg>
       </button>
-      {addMenuOpen && <LazyNativeComposerAddMenu anchor={addButtonRef} mode={snapshot.mode} onClose={closeAddMenu} onFile={onOpenFile} onMode={selectAddMenuMode} />}
+      {addMenuOpen && <LazyNativeComposerAddMenu anchor={addButtonRef} mode={snapshot.mode} durable={durable} onClose={closeAddMenu} onFile={onOpenFile} onMode={selectAddMenuMode} />}
       {modeLabel && (
         <div className="chat-composer-mode-status" data-mode={snapshot.mode} data-pending={modePending || undefined}>
           <button

@@ -2,14 +2,16 @@
 
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NativeHistoryImageContext } from "./NativeHistoryImageContext";
+import { ModelLogo } from "./ModelLogo";
 import { useI18n } from "@/hooks/useI18n";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled, completedModelSpeed, modelSpeedColor } from "@/lib/native-model-speed";
 import { getAssistantErrorMessage, isAssistantTruncated, isEmptyThinkingBlock, isHiddenCustomMessage } from "@/lib/message-display";
+import { expandInlineThinkingBlocks } from "@/lib/inline-thinking";
 import { stripAnsi } from "@/lib/ansi";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { TurnWrittenFiles } from "./TurnWrittenFiles";
-import { NativeLiveStopwatch, type LiveTaskTiming } from "./NativeLiveStopwatch";
+import type { LiveTaskTiming } from "./NativeLiveStopwatch";
 import { NativeTurnDuration as NativeTurnDurationBadge } from "./NativeTurnDuration";
 import type { NativeTurnDuration } from "@/lib/native-turn-duration";
 import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
@@ -65,14 +67,14 @@ export {
   getToolCallInputText,
 };
 
-export const MessageView = memo(function MessageView({ message, liveTaskTiming, turnDuration, turnUsage, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onOpenCheckpoints, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: MessageViewProps) {
+export const MessageView = memo(function MessageView({ message, turnDuration, turnUsage, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onOpenCheckpoints, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: MessageViewProps) {
   const imageOwnerContext = useMemo(() => ({ addImage: onAddHistoryImage }), [onAddHistoryImage]);
   const withImageOwner = (node: ReactNode) => <NativeHistoryImageContext.Provider value={imageOwnerContext}>{node}</NativeHistoryImageContext.Provider>;
   if (message.role === "user") {
-    return withImageOwner(<UserMessageView message={message as UserMessage} liveTaskTiming={liveTaskTiming} cwd={cwd} sessionId={sessionId} executionEngine={executionEngine} connectionId={connectionId} composerFilePasteEnabled={composerFilePasteEnabled ?? isEnhancementPluginEnabled("composer-file-paste")} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} onEditContent={onEditContent} turnNumber={turnNumber} />);
+    return withImageOwner(<UserMessageView message={message as UserMessage} cwd={cwd} sessionId={sessionId} executionEngine={executionEngine} connectionId={connectionId} composerFilePasteEnabled={composerFilePasteEnabled ?? isEnhancementPluginEnabled("composer-file-paste")} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} onEditContent={onEditContent} turnNumber={turnNumber} />);
   }
   if (message.role === "assistant") {
-    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} liveTaskTiming={liveTaskTiming} turnDuration={turnDuration} turnUsage={turnUsage} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} onOpenCheckpoints={onOpenCheckpoints} showTimestamp={showTimestamp} compactProgress={compactProgress} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
+    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} turnDuration={turnDuration} turnUsage={turnUsage} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} onOpenCheckpoints={onOpenCheckpoints} showTimestamp={showTimestamp} compactProgress={compactProgress} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -139,7 +141,6 @@ const NativeModelSpeed = memo(function NativeModelSpeed({ message }: { message?:
 
 const AssistantMessageView = memo(function AssistantMessageView({
   message,
-  liveTaskTiming,
   turnDuration,
   turnUsage,
   speedSourceMessage,
@@ -182,9 +183,10 @@ const AssistantMessageView = memo(function AssistantMessageView({
 }) {
   const { locale, t } = useI18n();
   const time = showTimestamp ? formatTime(message.timestamp) : null;
-  const blockItems = useMemo(() => (message.content ?? [])
-    .map((block, index) => ({ block, originalIndex: message.displayBlockIndices?.[index] ?? index }))
-    .filter(({ block }) => !isEmptyThinkingBlock(block, { isStreaming })), [message.content, message.displayBlockIndices, isStreaming]);
+  const blockItems = useMemo(() => expandInlineThinkingBlocks(message.content ?? [], {
+    isStreaming,
+    displayBlockIndices: message.displayBlockIndices,
+  }).filter(({ block }) => !isEmptyThinkingBlock(block, { isStreaming }) && (block.type !== "text" || block.text.trim() !== "")), [message.content, message.displayBlockIndices, isStreaming]);
   const blocks = useMemo(() => blockItems.map(({ block }) => block), [blockItems]);
   const providerError = getAssistantErrorMessage(message, { isStreaming });
   const retryAttempt = Boolean(message.retryAttempt && !isStreaming);
@@ -193,19 +195,20 @@ const AssistantMessageView = memo(function AssistantMessageView({
   const turnUsageRef = useRef<NativeTurnUsageHandle | null>(null);
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
-  const tokenEstimateCacheRef = useRef<Map<number, TokenEstimateCacheEntry>>(new Map());
+  const tokenEstimateCacheRef = useRef<Map<string, TokenEstimateCacheEntry>>(new Map());
   const estimatedTokens = useMemo(() => {
     if (!isStreaming) {
       tokenEstimateCacheRef.current = new Map();
       return 0;
     }
-    const nextCache = new Map<number, TokenEstimateCacheEntry>();
+    const nextCache = new Map<string, TokenEstimateCacheEntry>();
     let total = 0;
-    for (const { block, originalIndex } of blockItems) {
+    for (const { block, originalIndex, subIndex } of blockItems) {
       const text = getTokenEstimateText(block);
       if (text === null) continue;
-      const tokens = estimateUpdatedTokens(tokenEstimateCacheRef.current.get(originalIndex), text);
-      nextCache.set(originalIndex, { text, tokens });
+      const itemKey = `${originalIndex}:${subIndex}`;
+      const tokens = estimateUpdatedTokens(tokenEstimateCacheRef.current.get(itemKey), text);
+      nextCache.set(itemKey, { text, tokens });
       total += tokens;
     }
     tokenEstimateCacheRef.current = nextCache;
@@ -213,8 +216,8 @@ const AssistantMessageView = memo(function AssistantMessageView({
   }, [blockItems, isStreaming]);
 
   // Streaming-based timing for thinking blocks
-  const blockStartTimesRef = useRef<Map<number, number>>(new Map());
-  const [streamingDurations, setStreamingDurations] = useState<Map<number, number>>(new Map());
+  const blockStartTimesRef = useRef<Map<string, number>>(new Map());
+  const [streamingDurations, setStreamingDurations] = useState<Map<string, number>>(new Map());
 
   // Thinking duration derived from file timestamps: time from prev message end to this message end
   // This is the total generation time (thinking + any text before first tool call)
@@ -250,10 +253,10 @@ const AssistantMessageView = memo(function AssistantMessageView({
     if (!isStreaming) {
       // Finalise any un-finished thinking block durations on stream end
       const now = new Date().getTime();
-      setStreamingDurations((prev: Map<number, number>) => {
+      setStreamingDurations((prev: Map<string, number>) => {
         const next = new Map(prev);
-        for (const [idx, start] of blockStartTimesRef.current) {
-          if (!next.has(idx)) next.set(idx, Math.round((now - start) / 1000));
+        for (const [key, start] of blockStartTimesRef.current) {
+          if (!next.has(key)) next.set(key, Math.round((now - start) / 1000));
         }
         return next;
       });
@@ -264,21 +267,22 @@ const AssistantMessageView = memo(function AssistantMessageView({
       const now = Date.now();
 
       // Record start time for each block the first time we see it
-      items.forEach(({ originalIndex }) => {
-        if (!blockStartTimesRef.current.has(originalIndex)) blockStartTimesRef.current.set(originalIndex, now);
+      items.forEach(({ originalIndex, subIndex }) => {
+        const itemKey = `${originalIndex}:${subIndex}`;
+        if (!blockStartTimesRef.current.has(itemKey)) blockStartTimesRef.current.set(itemKey, now);
       });
 
       // When a non-last block has a successor already started, finalise its duration
-      setStreamingDurations((prev: Map<number, number>) => {
+      setStreamingDurations((prev: Map<string, number>) => {
         let changed = false;
         const next = new Map(prev);
         for (let i = 0; i < items.length - 1; i++) {
-          const originalIndex = items[i].originalIndex;
-          const nextOriginalIndex = items[i + 1].originalIndex;
-          if (!next.has(originalIndex) && blockStartTimesRef.current.has(originalIndex)) {
-            const start = blockStartTimesRef.current.get(originalIndex)!;
-            const nextStart = blockStartTimesRef.current.get(nextOriginalIndex) ?? now;
-            next.set(originalIndex, Math.round((nextStart - start) / 1000));
+          const itemKey = `${items[i].originalIndex}:${items[i].subIndex}`;
+          const nextItemKey = `${items[i + 1].originalIndex}:${items[i + 1].subIndex}`;
+          if (!next.has(itemKey) && blockStartTimesRef.current.has(itemKey)) {
+            const start = blockStartTimesRef.current.get(itemKey)!;
+            const nextStart = blockStartTimesRef.current.get(nextItemKey) ?? now;
+            next.set(itemKey, Math.round((nextStart - start) / 1000));
             changed = true;
           }
         }
@@ -356,6 +360,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
                 minWidth: 0,
               }}
             >
+              <ModelLogo provider={message.provider} modelId={message.model} name={modelDisplayName} size={12} />
               <span
                 title={modelDisplayName}
                 style={{
@@ -396,17 +401,18 @@ const AssistantMessageView = memo(function AssistantMessageView({
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {blockItems.map(({ block, originalIndex }) => {
+        {blockItems.map(({ block, originalIndex, subIndex, sourceBlock }) => {
+          const itemKey = `${originalIndex}:${subIndex}`;
           const toolResult = block.type === "toolCall" ? toolResults?.get(block.toolCallId) : undefined;
           const toolDuration = block.type === "toolCall" ? toolCallDurations?.get(block.toolCallId) : undefined;
           return (
             <BlockView
-              key={`${entryId ?? "stream"}-${originalIndex}`}
+              key={`${entryId ?? "stream"}-${originalIndex}-${subIndex}`}
               block={block}
-              searchTarget={block === searchBlock}
+              searchTarget={block === searchBlock || sourceBlock === searchBlock}
               toolResult={toolResult}
               isStreaming={isStreaming}
-              streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)}
+              streamingDuration={streamingDurations.get(itemKey) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)}
               toolDuration={toolDuration}
               cwd={cwd}
               onOpenFile={onOpenFile}
@@ -584,7 +590,6 @@ const AssistantMessageView = memo(function AssistantMessageView({
         />
         {turnUsage && <NativeTurnUsage ref={turnUsageRef} key={`${sessionId ?? ""}:${entryId ?? ""}`} usage={turnUsage} />}
         {turnDuration && <NativeTurnDurationBadge metric={turnDuration} />}
-        {liveTaskTiming && <NativeLiveStopwatch key={liveTaskTiming.taskId} timing={liveTaskTiming} compactProgress={compactProgress} />}
         {!compactProgress && time && !isStreaming && (
           <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: 0, flexShrink: 0, whiteSpace: "nowrap" }}>{time}</span>
         )}

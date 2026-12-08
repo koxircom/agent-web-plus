@@ -154,6 +154,17 @@ const COMMANDS_ALLOWED_DURING_CLOSING = new Set([
   "get_state", "get_session_stats", "get_last_assistant_text", "get_tools", "get_commands",
   "get_argument_completions",
 ]);
+export const READ_ONLY_ACTIVITY_EXEMPT_COMMANDS = new Set([
+  "get_state",
+  "get_session_stats",
+  "get_last_assistant_text",
+  "get_tools",
+  "get_commands",
+  "get_argument_completions",
+  "get_queue_actions",
+  "get_queued_message",
+  "get_queue_handoff_candidates",
+]);
 const COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT = new Set([
   "get_state",
   "get_session_stats",

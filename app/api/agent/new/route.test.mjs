@@ -18,7 +18,8 @@ const { createPromptDeliveryStore, validPromptRequestId, isPromptCoordinationUnc
 const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
 const routeSource = readFileSync(new URL("./route.ts", import.meta.url), "utf8")
-  .replace(/^import .*;\n/gm, "")
+  .replace(/^import[\s\S]*?from\s+["'][^"']+["'];\r?\n/gm, "")
+  .replace(/^import\s+["'][^"']+["'];\r?\n/gm, "")
   .replace("export async function POST", "async function POST")
   .replace(
     'await (await import("@/lib/execution-engines/codex-engine")).createCodexSession',
@@ -79,6 +80,10 @@ test("BUG-3 regression: ensure_session with persist=true flushes 0-message .json
     allowFileRoot: () => {},
     resolveRequestWebUser: () => null,
     isCwdAllowedForUser: () => true,
+    isModelAllowedByPermissions: () => true,
+    READ_ONLY_AGENT_TOOLS: [],
+    WRITE_AGENT_TOOLS: new Set(),
+    resolveEffectiveUserPermissionsForUser: async () => null,
     recordSessionOwner: () => {},
     cacheSessionPath: (sid, fp) => cachedPaths.push({ sid, fp }),
     invalidateSessionListCache: () => {
@@ -189,6 +194,10 @@ test("BUG-3 regression: ensure_session without persist=true keeps 0-message sess
     allowFileRoot: () => {},
     resolveRequestWebUser: () => null,
     isCwdAllowedForUser: () => true,
+    isModelAllowedByPermissions: () => true,
+    READ_ONLY_AGENT_TOOLS: [],
+    WRITE_AGENT_TOOLS: new Set(),
+    resolveEffectiveUserPermissionsForUser: async () => null,
     recordSessionOwner: () => {},
     cacheSessionPath: () => {},
     invalidateSessionListCache: () => {},

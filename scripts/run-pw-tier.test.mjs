@@ -10,15 +10,18 @@ import {
   detectSpecRunner,
   parseShard,
   renderInventoryMarkdown,
+  detectPlaywrightDependency,
+  isHeadlessUnitTestScriptName,
   sliceShard,
   validateManifest,
+  validateNoBrowserSpecsInUnitScripts,
 } from "./run-pw-tier.mjs";
 
-test("pw-tier-manifest covers all 72 on-disk specs and matches pw-inventory.md with 0 tier3 specs", () => {
+test("pw-tier-manifest covers all 80 on-disk specs and matches pw-inventory.md with 0 tier3 specs", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(DEFAULT_ROOT, MANIFEST_REL), "utf8"));
   const errors = validateManifest(manifest, DEFAULT_ROOT, { checkDocSync: true });
   assert.deepEqual(errors, []);
-  assert.equal(manifest.totalSpecs, 72);
+  assert.equal(manifest.totalSpecs, 80);
   assert.equal(manifest.specs.filter((s) => s.tier === "tier3").length, 0);
   const imgEditor = manifest.specs.find((s) => s.file === "tests/native-image-editor-render.pw.mjs");
   assert.equal(imgEditor?.runner, "test");
@@ -76,4 +79,83 @@ test("buildChildEnv injects PI_WEB_DISABLE_FEISHU_NOTIFICATIONS=1 and detectSpec
   assert.equal(env.PATH, "/bin");
   assert.equal(detectSpecRunner("const test = require('node:test');"), "test");
   assert.equal(detectSpecRunner("import { chromium } from 'playwright';"), "direct");
+});
+
+test("isHeadlessUnitTestScriptName separates headless unit scripts from browser/E2E runners", () => {
+  assert.equal(isHeadlessUnitTestScriptName("test"), true);
+  assert.equal(isHeadlessUnitTestScriptName("test:stability"), true);
+  assert.equal(isHeadlessUnitTestScriptName("test:contracts"), true);
+  assert.equal(isHeadlessUnitTestScriptName("test:v130"), true);
+  assert.equal(isHeadlessUnitTestScriptName("qa:windows:contract"), true);
+
+  assert.equal(isHeadlessUnitTestScriptName("test:contracts:browser"), false);
+  assert.equal(isHeadlessUnitTestScriptName("test:pw:core"), false);
+  assert.equal(isHeadlessUnitTestScriptName("test:pw:tier2"), false);
+  assert.equal(isHeadlessUnitTestScriptName("test:e2e"), false);
+  assert.equal(isHeadlessUnitTestScriptName("test:e2e:v120"), false);
+  assert.equal(isHeadlessUnitTestScriptName("test:terminal"), false);
+  assert.equal(isHeadlessUnitTestScriptName("build"), false);
+});
+
+test("detectPlaywrightDependency distinguishes real Playwright imports/launches from string mentions", () => {
+  assert.equal(detectPlaywrightDependency("tests/x.pw.mjs", "").match, true);
+  assert.equal(detectPlaywrightDependency("tests/a.test.mjs", "import { chromium } from 'playwright';").match, true);
+  assert.equal(detectPlaywrightDependency("tests/a.test.cjs", 'const { chromium } = require("playwright-core");').match, true);
+  assert.equal(detectPlaywrightDependency("tests/a.test.mjs", "const { chromium } = require(process.env.X || 'playwright');").match, true);
+  assert.equal(detectPlaywrightDependency("tests/a.test.mjs", "const b = await chromium.launch({ headless: true });").match, true);
+
+  // String literals or fixture code inside assertions must not trigger false positives.
+  assert.equal(detectPlaywrightDependency("lib/mcp.test.mjs", 'assert.equal(x.name, "playwright"); const k = ["npx @playwright/mcp@latest", "playwright"];').match, false);
+  assert.equal(detectPlaywrightDependency("lib/plugins.test.mjs", 'const items = ["@playwright ", "@subagent "];').match, false);
+  assert.equal(detectPlaywrightDependency("scripts/sample.test.mjs", 'assert.equal(fn("import { chromium } from \'playwright\';"), "direct");').match, false);
+  assert.equal(detectPlaywrightDependency("scripts/sample.test.mjs", 'const re = /[\'"]/;\nassert.ok(re);').match, false);
+});
+
+test("validateNoBrowserSpecsInUnitScripts flags Playwright specs inside unit globs and scripts while allowing browser scripts", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "awp-pw-boundary-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(tmp, "components"), { recursive: true });
+  fs.mkdirSync(path.join(tmp, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(tmp, "tests"), { recursive: true });
+
+  fs.writeFileSync(path.join(tmp, "lib/pure.test.mjs"), 'import assert from "node:assert/strict";\nconst tag = "@playwright ";\nassert.ok(tag);\n', "utf8");
+  fs.writeFileSync(path.join(tmp, "tests/browser.pw.mjs"), ['import { chromium }', 'from "playwright";'].join(" ") + "\n", "utf8");
+  fs.writeFileSync(path.join(tmp, "tests/contract-browser.test.mjs"), ['const pw = require(', '"playwright");'].join("") + "\n", "utf8");
+
+  const pkgPath = path.join(tmp, "package.json");
+  fs.writeFileSync(
+    pkgPath,
+    JSON.stringify({
+      scripts: {
+        test: 'node --experimental-strip-types --test "components/**/*.test.mjs" "lib/**/*.test.mjs"',
+        "test:v130": "node --experimental-strip-types --test lib/pure.test.mjs",
+        "test:contracts:browser": "node --test tests/contract-browser.test.mjs",
+        "test:pw:core": "node scripts/run-pw-core.mjs",
+      },
+    }),
+    "utf8",
+  );
+  assert.deepEqual(validateNoBrowserSpecsInUnitScripts(tmp), []);
+
+  // Inject a Playwright-dependent test matched by "components/**/*.test.mjs" AND an explicit *.pw.mjs in test:v130
+  fs.writeFileSync(path.join(tmp, "components/leak.test.mjs"), ['import { chromium }', 'from "playwright";'].join(" ") + "\n", "utf8");
+  fs.writeFileSync(
+    pkgPath,
+    JSON.stringify({
+      scripts: {
+        test: 'node --experimental-strip-types --test "components/**/*.test.mjs" "lib/**/*.test.mjs"',
+        "test:v130": "node --experimental-strip-types --test lib/pure.test.mjs tests/browser.pw.mjs",
+        "test:contracts": "node --test tests/contract-browser.test.mjs",
+        "test:contracts:browser": "node --test tests/contract-browser.test.mjs",
+      },
+    }),
+    "utf8",
+  );
+
+  const errs = validateNoBrowserSpecsInUnitScripts(tmp);
+  assert.equal(errs.some((e) => e.includes('"test"') && e.includes("components/leak.test.mjs")), true);
+  assert.equal(errs.some((e) => e.includes('"test:v130"') && e.includes("tests/browser.pw.mjs")), true);
+  assert.equal(errs.some((e) => e.includes('"test:contracts"') && e.includes("tests/contract-browser.test.mjs")), true);
+  assert.equal(errs.some((e) => e.includes('"test:contracts:browser"')), false);
 });

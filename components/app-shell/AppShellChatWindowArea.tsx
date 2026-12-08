@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useCallback } from "react";
+import React, { memo, useCallback } from "react";
 import { ChatWindow } from "../ChatWindow";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
+export const AppShellChatWindowArea = memo(function AppShellChatWindowArea({ ctx }: { ctx: any }) {
   const {
     activeCwd,
     activeExecutionEngine,
@@ -24,6 +24,7 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
     handleOpenLinkedFile,
     handleOpenSession,
     handleRetryInitialCwd,
+    handleReturnToParentSession,
     handleSearchTargetHandled,
     handleStartNewSessionFromStaleCwd,
     handleSessionCreated,
@@ -31,8 +32,11 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
     handleSessionScrollPositionChange,
     handleSessionStatsChange,
     handleSessionSubmissionChange,
+    handleDiscardPendingSession,
+    handleDiscardSavedPrompt,
     initialCwdError,
     initialCwdStatus,
+    initialModelNames,
     initialNavigation,
     locale,
     mobileNavigationOpen,
@@ -44,6 +48,7 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
     openSessionStatsPanel,
     openSettingsSection,
     openSwarmPanel,
+    parentSessionForSubagent,
     pendingQuotePrompt,
     piExecutionReady,
     playDoneSound,
@@ -74,6 +79,8 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
               session={selectedSession}
               sidebarCollapsed={!sidebarOpen}
               onExpandSidebar={handleExpandSidebar}
+              parentSession={parentSessionForSubagent}
+              onReturnToParent={handleReturnToParentSession}
               executionEngine={executionEngineReady ? activeExecutionEngine : "codex"}
               connectionId={chatConnectionId}
               mobileNavigationOpen={mobileNavigationOpen}
@@ -89,8 +96,11 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
               onSessionSubmissionChange={handleSessionSubmissionChange}
+              onDiscardPendingSession={handleDiscardPendingSession}
+              onDiscardSavedPrompt={handleDiscardSavedPrompt}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
+              initialModelNames={initialModelNames}
               chatInputRef={chatInputRef}
               onBranchDataChange={piExecutionReady ? handleBranchDataChange : undefined}
               onDebugSnapshotReaderChange={handleDebugSnapshotReaderChange}
@@ -190,4 +200,4 @@ export function AppShellChatWindowArea({ ctx }: { ctx: any }) {
           ) : null}
         </div>
   );
-}
+});

@@ -735,6 +735,31 @@ function ChangeRow({
   const [hovered, setHovered] = useState(false);
   const [busyAction, setBusyAction] = useState<"stage" | "unstage" | "discard" | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const actionsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!confirmDiscard || busyAction === "discard") return;
+    const timer = window.setTimeout(() => setConfirmDiscard(false), 4500);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && actionsRef.current?.contains(target)) return;
+      setConfirmDiscard(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      setConfirmDiscard(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [confirmDiscard, busyAction]);
   const isFullyStaged = status.indexStatus !== " " && status.indexStatus !== "?" && status.worktreeStatus === " ";
   const runFileAction = useCallback(async (action: "stage" | "unstage" | "discard") => {
     if (busyAction) return;
@@ -832,6 +857,7 @@ function ChangeRow({
         </span>
       </span>
       <div
+        ref={actionsRef}
         onClick={(e) => e.stopPropagation()}
         style={{
           display: "inline-flex",

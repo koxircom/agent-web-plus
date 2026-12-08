@@ -6,6 +6,7 @@ import {
   createNoticeId,
   NOTICE_EXIT_ANIMATION_MS,
   NOTICE_VISIBLE_MS,
+  WARNING_NOTICE_VISIBLE_MS,
   noticeReducer,
   type NoticeType,
 } from "./session-types-and-utils";
@@ -56,9 +57,11 @@ export function useNoticeQueueController() {
     if (!oldest) return;
     if (noticeOldestIdRef.current !== oldest.id) {
       noticeOldestIdRef.current = oldest.id;
-      noticeRemainingMsRef.current = oldest.type === "error" || oldest.type === "warning" || oldest.recovery
+      noticeRemainingMsRef.current = oldest.recovery
         ? ACTION_NOTICE_VISIBLE_MS
-        : NOTICE_VISIBLE_MS;
+        : (oldest.type === "error" || oldest.type === "warning")
+          ? WARNING_NOTICE_VISIBLE_MS
+          : NOTICE_VISIBLE_MS;
     }
     if (noticeState.visible.some((notice) => notice.id === pausedNoticeId)) return;
     noticeTimerStartedAtRef.current = Date.now();

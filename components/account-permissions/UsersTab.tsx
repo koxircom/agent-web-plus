@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
 import {
   type WebUserPermissionOverrides,
@@ -78,6 +79,9 @@ export function UsersTab({
   const [knowledgeScopes, setKnowledgeScopes] = useState<string[]>(["public", "personal"]);
   const [permissions, setPermissions] = useState<WebUserPermissionOverrides>({});
   const [personalRules, setPersonalRules] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const deleteConfirm = useInlineConfirm({ disabled: busy });
+  const resetDeleteConfirm = deleteConfirm.reset;
 
   const lastLoadedStampRef = useRef<string>("");
 
@@ -122,6 +126,10 @@ export function UsersTab({
     () => (isCreating ? null : users.find((u) => u.id === selectedId) ?? users[0] ?? null),
     [users, selectedId, isCreating],
   );
+
+  useEffect(() => {
+    resetDeleteConfirm();
+  }, [selectedUser?.id, isCreating, resetDeleteConfirm]);
 
   useEffect(() => {
     if (isCreating) return;
@@ -424,25 +432,40 @@ export function UsersTab({
                           )
                         }
                       />
-                      <ConfigButton
-                        type="button"
-                        variant="danger"
-                        size="small"
-                        disabled={busy}
-                        onClick={() => {
-                          void onAction(
-                            { action: "delete", id: selectedUser.id },
-                            `已删除账号 ${selectedUser.username}`,
-                          ).then((ok) => {
-                            if (ok) {
-                              setSelectedId(null);
-                              lastLoadedStampRef.current = "";
-                            }
-                          });
-                        }}
-                      >
-                        删除
-                      </ConfigButton>
+                      {(() => {
+                        const isDeleting = deletingId === selectedUser.id;
+                        const isConfirming = deleteConfirm.isConfirming(selectedUser.id);
+                        return (
+                          <ConfigButton
+                            type="button"
+                            variant="danger"
+                            size="small"
+                            data-inline-confirm-id={selectedUser.id}
+                            className={isConfirming || isDeleting ? "is-confirming" : undefined}
+                            disabled={busy || isDeleting}
+                            onClick={() => {
+                              deleteConfirm.armOrConfirm(selectedUser.id, () => {
+                                setDeletingId(selectedUser.id);
+                                void onAction(
+                                  { action: "delete", id: selectedUser.id },
+                                  `已删除账号 ${selectedUser.username}`,
+                                )
+                                  .then((ok) => {
+                                    if (ok) {
+                                      setSelectedId(null);
+                                      lastLoadedStampRef.current = "";
+                                    }
+                                  })
+                                  .finally(() => {
+                                    setDeletingId(null);
+                                  });
+                              });
+                            }}
+                          >
+                            {isDeleting ? "正在删除…" : isConfirming ? "确认删除" : "删除"}
+                          </ConfigButton>
+                        );
+                      })()}
                     </>
                   )}
                 </div>

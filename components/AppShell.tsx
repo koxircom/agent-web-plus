@@ -6,7 +6,7 @@ import { useTabFavicon } from "@/hooks/useTabFavicon";
 import { shouldShowBrowserNotification } from "@/lib/browser-notifications";
 import { formatBrowserTabTitle } from "@/lib/browser-tab-appearance";
 import { useExclusiveMediaPlayback } from "@/hooks/useExclusiveMediaPlayback";
-import { useState, useCallback, useRef, useEffect, useLayoutEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { getNativeSidebarSwipeStartLimit, useMobileHorizontalSwipe } from "@/hooks/useMobileHorizontalSwipe";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
@@ -27,6 +27,7 @@ import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useAudio } from "@/hooks/useAudio";
 import { noteSessionNavigation } from "@/lib/session-view-prefetch";
 import { sendAgentCommand } from "@/lib/agent-client";
+import { discardPromptSubmission, discardPromptSubmissionsForSession, getPendingPromptSubmissions, type PendingPromptSubmission } from "@/lib/prompt-submissions";
 import { getFileName } from "@/lib/file-paths";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { replaceSessionUrl, newSessionUrl } from "@/lib/session-navigation";
@@ -53,6 +54,7 @@ import { AppShellChatWindowArea } from "./app-shell/AppShellChatWindowArea";
 import { AppShellModals } from "./app-shell/AppShellModals";
 import { AppShellRightPanelTabs } from "./app-shell/AppShellRightPanelTabs";
 import { useAppShellLayoutAndPanels } from "./app-shell/useAppShellLayoutAndPanels";
+import { useUnifiedTasksSync } from "./app-shell/useUnifiedTasksSync";
 import { useAppShellSessionLists, deriveAppShellCatalogScope } from "./app-shell/useAppShellSessionLists";
 import { useAppShellExecutionEngine } from "./app-shell/useAppShellExecutionEngine";
 import { useAppShellFileAndTrustOps } from "./app-shell/useAppShellFileAndTrustOps";
@@ -182,19 +184,21 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   });
   const {
     filePanelActivation, explorerVisible, handleExplorerVisibilityChange,
+    topbarGitVisible, handleTopbarGitVisibilityChange,
     quoteSelectionEnabled, handleQuoteSelectionChange, shellRef, sidebarOpen, setSidebarOpen,
     rightPanelOpen, setRightPanelOpen, rightPanelFullWidth, mobileToolbarMoreOpen,
     setMobileToolbarMoreOpen, mobileNavigationOpen, setMobileNavigationOpen, mobileSidebarReady,
     sidebarResizer, rightPanelResizer, pendingQuotePrompt, setPendingQuotePrompt, topBarRef,
-    mobileToolbarRef, branchTree, setBranchTree, branchActiveLeafId, setBranchActiveLeafId,
+    mobileToolbarRef, overflowTriggerRef, overflowMenuRef, overflowMenuRect, branchTree, setBranchTree, branchActiveLeafId, setBranchActiveLeafId,
     branchSwitchLocked, setBranchSwitchLocked, branchLeafChangeFnRef, sessionHasBranches,
     handleBranchDataChange, handleBranchLeafChange, sessionStats, setSessionStats,
     autoNameStatus, setAutoNameStatus, autoNameTimerRef, activeSessionIdRef,
     handleSessionStatsChange, copiedSessionField, handleCopySessionField, debugSnapshotReaderRef,
     handleDebugSnapshotReaderChange, contextUsage, handleContextUsageChange, activeTopPanel,
     setActiveTopPanel, swarmPanelOpen, setSwarmPanelOpen, swarmInitialId, setSwarmInitialId,
-    activeSwarmCount, setActiveSwarmCount, openSwarmPanel, checkpointModal, setCheckpointModal,
-    openCheckpointModal, topPanelPos, debugButtonRef, closeDebugPanel, toggleTopPanel,
+    swarmInitialCreate, setSwarmInitialCreate, codexInitialAgentId, setCodexInitialAgentId,
+    activeSwarmCount, setActiveSwarmCount, openSwarmPanel, openCodexSubagentsPanel, checkpointModal, setCheckpointModal,
+    openCheckpointModal, setCheckpointBusy, topPanelPos, debugButtonRef, closeDebugPanel, toggleTopPanel,
     openSessionStatsPanel, openSettingsSection, handleSidebarToggle, handleExpandSidebar,
     handleMobileToolbarMoreToggle, handleRightPanelExpandToggle, handleMobileNavigationOpenChange,
     shortcutsHostRef, resolveSettingsReturnFocus,
@@ -217,7 +221,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     translate,
   });
   const {
-    sessionCatalog, localSessions, handleSessionSubmissionChange, handleSessionsChange,
+    sessionCatalog, localSessions, handleSessionSubmissionChange, clearLocalSessionSubmissionsForSession, handleSessionsChange,
     sessionsWithSelection, activeSessionFamily, hasSubagentSessions, runningSessionIds,
     handleRunningSessionIdsChange, searchTarget, setSearchTarget, handleSearchTargetHandled,
     deliverSessionNotification, handleAttentionNeeded, handleAutoName,
@@ -610,7 +614,10 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
       ));
     };
 
+    if (providedSession?.submissionPending && !providedSession.path) return;
+
     const catalogued = sessionCatalog.find((session) => session.id === sessionId);
+    if (catalogued && (catalogued.submissionPending && !catalogued.path)) return;
     if (catalogued && !catalogued.detailsPending) {
       apply(catalogued);
       return;
@@ -764,6 +771,26 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     }
   }, [invalidateWorkspaceRestore, selectedSession]);
 
+  const handleDiscardPendingSession = useCallback((sessionOrId: SessionInfo | string) => {
+    const sessionId = typeof sessionOrId === "string" ? sessionOrId : sessionOrId.id;
+    if (!sessionId) return;
+    discardPromptSubmissionsForSession(sessionId);
+    clearLocalSessionSubmissionsForSession(sessionId);
+    if (selectedSession?.id === sessionId && (selectedSession.submissionPending || selectedSession.transient)) {
+      handleSessionDeleted(sessionId);
+    }
+  }, [clearLocalSessionSubmissionsForSession, handleSessionDeleted, selectedSession]);
+
+  const handleDiscardSavedPrompt = useCallback((submission: PendingPromptSubmission) => {
+    discardPromptSubmission(submission.requestId, submission.sessionId);
+    if (!getPendingPromptSubmissions().some((row) => row.sessionId === submission.sessionId)) {
+      clearLocalSessionSubmissionsForSession(submission.sessionId);
+      if (selectedSession?.id === submission.sessionId && (selectedSession.submissionPending || selectedSession.transient)) {
+        handleSessionDeleted(submission.sessionId);
+      }
+    }
+  }, [clearLocalSessionSubmissionsForSession, handleSessionDeleted, selectedSession]);
+
   const handleOpenFile = fileOps.handleOpenFile;
   selectSessionBridgeRef.current = handleSelectSession;
   newSessionBridgeRef.current = handleNewSession;
@@ -824,11 +851,60 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     codexProjectCatalog,
   });
 
+  const unifiedTasksSync = useUnifiedTasksSync({
+    selectedSession,
+    activeSessionFamily,
+    activeExecutionEngine,
+    runningSessionIds,
+    activeTopPanel,
+    locale,
+  });
+
+  useEffect(() => {
+    const activeCount =
+      unifiedTasksSync.snapshot.counts.running + unifiedTasksSync.snapshot.counts.waitingDecision;
+    setActiveSwarmCount(activeCount);
+  }, [
+    setActiveSwarmCount,
+    unifiedTasksSync.snapshot.counts.running,
+    unifiedTasksSync.snapshot.counts.waitingDecision,
+  ]);
+
+  const parentSessionForSubagent = useMemo(() => {
+    if (selectedSession?.relation?.kind !== "subagent" || !selectedSession.relation.parentSessionId) {
+      return null;
+    }
+    const parentId = selectedSession.relation.parentSessionId;
+    if (activeSessionFamily?.root.id === parentId) {
+      return {
+        id: parentId,
+        title: activeSessionFamily.root.name || activeSessionFamily.root.firstMessage || parentId,
+      };
+    }
+    const found = sessionsWithSelection.find((s) => s.id === parentId);
+    return {
+      id: parentId,
+      title: found ? (found.name || found.firstMessage || parentId) : "主对话",
+    };
+  }, [selectedSession, activeSessionFamily, sessionsWithSelection]);
+
+  const handleReturnToParentSession = useCallback((parentId: string) => {
+    const target = activeSessionFamily?.root.id === parentId
+      ? activeSessionFamily.root
+      : sessionsWithSelection.find((s) => s.id === parentId);
+    if (target) {
+      handleSelectSession(target);
+      return;
+    }
+    void handleOpenSession(parentId);
+  }, [activeSessionFamily, handleOpenSession, handleSelectSession, sessionsWithSelection]);
+
   const {
-    renderProjectTrustWarning, renderChatToolbarActions, renderSessionStatsButton,
-    renderSwarmButton, renderTerminalButton, renderCheckpointButton,
-    renderSafetyModeButton, renderDebugButton, renderMainFileToggle,
-  } = useAppShellToolbarRenderers({ activeCwd, activeExecutionEngine, activeFileTabId, activeSessionFamily, activeSwarmCount, activeTopPanel, autoNameStatus, branchActiveLeafId, branchSwitchLocked, branchTree, checkpointModal, contextUsage, debugButtonRef, handleAutoName, handleBranchLeafChange, handleSelectToolSafetyMode, handleCycleToolSafetyMode, handleOpenTerminal, handleRightPanelToggle, hasSubagentSessions, locale, mobileToolbarMoreOpen, openCheckpointModal, openProjectTrustDialog, piExecutionReady, projectTrust, rightPanelOpen, selectedSession, sessionHasBranches, sessionStats, setActiveTopPanel, setCheckpointModal, setMobileToolbarMoreOpen, setRightPanelOpen, setSwarmInitialId, setSwarmPanelOpen, showChat, swarmPanelOpen, terminalTabs, toggleTopPanel, toolSafetyMode, toolSafetyUpdating, topBarRef, translate });
+    renderProjectTrustWarning, renderChatToolbarActions, renderTitleActionButton,
+    renderTasksButton, renderBranchesButton, renderSessionStatsButton,
+    renderTerminalButton, renderCheckpointButton,
+    renderSafetyModeButton, renderDebugButton, renderMainFileToggle, buildOverflowItems,
+  } = useAppShellToolbarRenderers({ activeCwd, activeExecutionEngine, chatConnectionId, activeFileTabId, activeSessionFamily, activeSwarmCount, activeTopPanel, autoNameStatus, branchActiveLeafId, branchSwitchLocked, branchTree, checkpointModal, contextUsage, debugButtonRef, handleAutoName, handleBranchLeafChange, handleSelectToolSafetyMode, handleCycleToolSafetyMode, handleOpenTerminal, handleRightPanelToggle, hasSubagentSessions, locale, mobileToolbarMoreOpen, openCheckpointModal, openProjectTrustDialog, piExecutionReady, projectTrust, rightPanelOpen, selectedSession, sessionHasBranches, sessionStats, setActiveTopPanel, setCheckpointModal, setMobileToolbarMoreOpen, setRightPanelOpen, setSwarmInitialId, setSwarmPanelOpen, showChat, swarmPanelOpen, tasksSnapshot: unifiedTasksSync.snapshot, terminalTabs, toggleTopPanel, toolSafetyMode, toolSafetyUpdating, topBarRef, translate });
   const [gitDiffModalOpen, setGitDiffModalOpen] = useState(false);
   const [artifactCanvas, setArtifactCanvas] = useState<import("@/lib/artifact-preview").ArtifactCanvasPayload | null>(null);
   useEffect(() => {
@@ -863,6 +939,117 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     return true;
   }, [handleOpenSession]);
 
+  const sidebarCtx = useMemo(() => ({
+    bootstrap, catalogConnectionId, catalogEngine, codexEnabled, connectionRestoreError,
+    executionEngine, executionEngineReady, explorerRefreshKey, explorerVisible,
+    handleAtMention, handleAtMentions, handleBackgroundTaskDone, handleCwdChange,
+    handleDiscardPendingSession, handleExplorerRefresh, handleFocusComposer,
+    handleInsertSessionReference, handleInitialRestoreDone, handleNewSession,
+    handleOpenFile, handleFileEntryMoved, handleFileEntryDeleted, handleOpenTerminal,
+    handleRunningSessionIdsChange, handleSelectSession, handleSessionDeleted,
+    handleSessionsChange, initialCwdEngineRef, initialNavigation, initialSessionId,
+    localSessions, mobileSidebarReady, newSessionCwd, piExecutionReady, projectTrustCwd,
+    refreshKey, rightPanelFullWidth, scopedCodexProjectCatalog, scopedLocalSessions,
+    selectedSession, setAccountModalOpen, setSettingsSection, setSidebarOpen,
+    shortcutsHostRef, sidebarCodexProjects, sidebarNewSessionRef, sidebarOpen,
+    sidebarResizer, switchExecutionEngine, translate,
+  }), [
+    bootstrap, catalogConnectionId, catalogEngine, codexEnabled, connectionRestoreError,
+    executionEngine, executionEngineReady, explorerRefreshKey, explorerVisible,
+    handleAtMention, handleAtMentions, handleBackgroundTaskDone, handleCwdChange,
+    handleDiscardPendingSession, handleExplorerRefresh, handleFocusComposer,
+    handleInsertSessionReference, handleInitialRestoreDone, handleNewSession,
+    handleOpenFile, handleFileEntryMoved, handleFileEntryDeleted, handleOpenTerminal,
+    handleRunningSessionIdsChange, handleSelectSession, handleSessionDeleted,
+    handleSessionsChange, initialCwdEngineRef, initialNavigation, initialSessionId,
+    localSessions, mobileSidebarReady, newSessionCwd, piExecutionReady, projectTrustCwd,
+    refreshKey, rightPanelFullWidth, scopedCodexProjectCatalog, scopedLocalSessions,
+    selectedSession, setSidebarOpen, shortcutsHostRef, sidebarCodexProjects,
+    sidebarNewSessionRef, sidebarOpen, sidebarResizer, switchExecutionEngine, translate,
+  ]);
+
+  const topBarCtx = useMemo(() => ({
+    activeCwd, activeExecutionEngine, activeSessionFamily, activeSwarmCount, chatConnectionId,
+    checkpointModal, codexInitialAgentId, ensureActiveSessionForSwarm, explorerRefreshKey,
+    handleExplorerRefresh, handleOpenSession, hydrateSelectedSession, openCodexSubagentsPanel,
+    openGitDiffModal, openSwarmPanel, parentSession: parentSessionForSubagent,
+    refreshTasksNow: unifiedTasksSync.refreshNow, setActiveSwarmCount, setCheckpointBusy,
+    setCheckpointModal, setCodexInitialAgentId, setExplorerRefreshKey, setRefreshKey,
+    setSessionRefreshKey, setSwarmBoardsFromPanel: unifiedTasksSync.setSwarmBoardsFromPanel,
+    setSwarmInitialCreate, setSwarmInitialId, swarmBoardsCount: unifiedTasksSync.swarmBoards.length,
+    swarmInitialCreate, swarmInitialId, tasksLoading: unifiedTasksSync.loading,
+    tasksSnapshot: unifiedTasksSync.snapshot, activeTopPanel, branchActiveLeafId,
+    branchSwitchLocked, branchTree, closeDebugPanel, contextUsage, copiedSessionField,
+    debugSnapshotReaderRef, handleBranchLeafChange, handleCopySessionField,
+    handleMobileNavigationOpenChange, handleMobileToolbarMoreToggle, handleSelectSession,
+    handleSidebarToggle, locale, mobileNavigationOpen, mobileToolbarMoreOpen, mobileToolbarRef,
+    overflowMenuRect, overflowMenuRef, overflowTriggerRef, piExecutionReady, projectTrust,
+    renderBranchesButton, renderChatToolbarActions, renderCheckpointButton, renderDebugButton,
+    renderMainFileToggle, renderProjectTrustWarning, renderSafetyModeButton, renderSessionStatsButton,
+    renderTasksButton, renderTerminalButton, renderTitleActionButton, buildOverflowItems,
+    runningSessionIds, selectedSession, sessionHasBranches, sessionStats, sessionsWithSelection,
+    setActiveTopPanel, setMobileToolbarMoreOpen, showChat, sidebarOpen, toggleTopPanel,
+    toolSafetyMode, toolSafetyUpdating, handleSelectToolSafetyMode, topBarRef, topPanelPos,
+    topbarGitVisible, translate,
+  }), [
+    activeCwd, activeExecutionEngine, activeSessionFamily, activeSwarmCount, chatConnectionId,
+    checkpointModal, codexInitialAgentId, ensureActiveSessionForSwarm, explorerRefreshKey,
+    handleExplorerRefresh, handleOpenSession, hydrateSelectedSession, openCodexSubagentsPanel,
+    openGitDiffModal, openSwarmPanel, parentSessionForSubagent, unifiedTasksSync.refreshNow,
+    setActiveSwarmCount, setCheckpointBusy, setCheckpointModal, setCodexInitialAgentId,
+    setExplorerRefreshKey, setRefreshKey, setSessionRefreshKey,
+    unifiedTasksSync.setSwarmBoardsFromPanel, setSwarmInitialCreate, setSwarmInitialId,
+    unifiedTasksSync.swarmBoards.length, swarmInitialCreate, swarmInitialId,
+    unifiedTasksSync.loading, unifiedTasksSync.snapshot, activeTopPanel, branchActiveLeafId,
+    branchSwitchLocked, branchTree, closeDebugPanel, contextUsage, copiedSessionField,
+    debugSnapshotReaderRef, handleBranchLeafChange, handleCopySessionField,
+    handleMobileNavigationOpenChange, handleMobileToolbarMoreToggle, handleSelectSession,
+    handleSidebarToggle, locale, mobileNavigationOpen, mobileToolbarMoreOpen, mobileToolbarRef,
+    overflowMenuRect, overflowMenuRef, overflowTriggerRef, piExecutionReady, projectTrust,
+    renderBranchesButton, renderChatToolbarActions, renderCheckpointButton, renderDebugButton,
+    renderMainFileToggle, renderProjectTrustWarning, renderSafetyModeButton, renderSessionStatsButton,
+    renderTasksButton, renderTerminalButton, renderTitleActionButton, buildOverflowItems,
+    runningSessionIds, selectedSession, sessionHasBranches, sessionStats, sessionsWithSelection,
+    setActiveTopPanel, setMobileToolbarMoreOpen, showChat, sidebarOpen, toggleTopPanel,
+    toolSafetyMode, toolSafetyUpdating, handleSelectToolSafetyMode, topBarRef, topPanelPos,
+    topbarGitVisible, translate,
+  ]);
+
+  const initialModelNames = bootstrap?.shellBoot?.initialModelNames;
+  const chatWindowCtx = useMemo(() => ({
+    activeCwd, activeExecutionEngine, chatConnectionId, chatInputRef, effectiveNewSessionCwd,
+    executionEngine, executionEngineReady, handleAgentEnd, handleAskInNewChat,
+    handleAttentionNeeded, handleBranchDataChange, handleContextUsageChange,
+    handleDebugSnapshotReaderChange, handleDiscardPendingSession, handleDiscardSavedPrompt,
+    handleExpandSidebar, handleMobileNavigationOpenChange, handleOpenLinkedFile,
+    handleOpenSession, handleRetryInitialCwd, handleReturnToParentSession,
+    handleSearchTargetHandled, handleStartNewSessionFromStaleCwd, handleSessionCreated,
+    handleSessionForked, handleSessionScrollPositionChange, handleSessionStatsChange,
+    handleSessionSubmissionChange, initialCwdError, initialCwdStatus,
+    initialModelNames, initialNavigation, locale, mobileNavigationOpen,
+    modelsRefreshKey, newSessionCwd, newSessionDraftKey, onSoundToggle, openCheckpointModal,
+    openSessionStatsPanel, openSettingsSection, openSwarmPanel, parentSessionForSubagent,
+    pendingQuotePrompt, piExecutionReady, playDoneSound, quoteSelectionEnabled, runningSessionIds,
+    searchTarget, selectedSession, sessionKey, sessionRefreshKey, sessionScrollPositionsRef,
+    setPendingQuotePrompt, showChat, showPlaceholder, sidebarOpen, soundEnabled, translate, unlockAudio,
+  }), [
+    activeCwd, activeExecutionEngine, chatConnectionId, chatInputRef, effectiveNewSessionCwd,
+    executionEngine, executionEngineReady, handleAgentEnd, handleAskInNewChat,
+    handleAttentionNeeded, handleBranchDataChange, handleContextUsageChange,
+    handleDebugSnapshotReaderChange, handleDiscardPendingSession, handleDiscardSavedPrompt,
+    handleExpandSidebar, handleMobileNavigationOpenChange, handleOpenLinkedFile,
+    handleOpenSession, handleRetryInitialCwd, handleReturnToParentSession,
+    handleSearchTargetHandled, handleStartNewSessionFromStaleCwd, handleSessionCreated,
+    handleSessionForked, handleSessionScrollPositionChange, handleSessionStatsChange,
+    handleSessionSubmissionChange, initialCwdError, initialCwdStatus,
+    initialModelNames, initialNavigation, locale, mobileNavigationOpen,
+    modelsRefreshKey, newSessionCwd, newSessionDraftKey, onSoundToggle, openCheckpointModal,
+    openSessionStatsPanel, openSettingsSection, openSwarmPanel, parentSessionForSubagent,
+    pendingQuotePrompt, piExecutionReady, playDoneSound, quoteSelectionEnabled, runningSessionIds,
+    searchTarget, selectedSession, sessionKey, sessionRefreshKey, sessionScrollPositionsRef,
+    setPendingQuotePrompt, showChat, showPlaceholder, sidebarOpen, soundEnabled, translate, unlockAudio,
+  ]);
+
   return (
     <WebUserCapabilitiesProvider initialWebUser={initialWebUser ?? bootstrap?.webUserBoot}>
     <OpenSessionContext.Provider value={openSessionInApp}>
@@ -876,14 +1063,14 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
       overflow: "hidden",
       background: "var(--ag-shell-bg, var(--bg-panel))",
     }}>
-      <AppShellSidebar ctx={{ bootstrap, catalogConnectionId, catalogEngine, codexEnabled, connectionRestoreError, executionEngine, executionEngineReady, explorerRefreshKey, explorerVisible, handleAtMention, handleAtMentions, handleBackgroundTaskDone, handleCwdChange, handleExplorerRefresh, handleFocusComposer, handleInsertSessionReference, handleInitialRestoreDone, handleNewSession, handleOpenFile, handleFileEntryMoved, handleFileEntryDeleted, handleOpenTerminal, handleRunningSessionIdsChange, handleSelectSession, handleSessionDeleted, handleSessionsChange, initialCwdEngineRef, initialNavigation, initialSessionId, localSessions, mobileSidebarReady, newSessionCwd, piExecutionReady, projectTrustCwd, refreshKey, rightPanelFullWidth, scopedCodexProjectCatalog, scopedLocalSessions, selectedSession, setAccountModalOpen, setSettingsSection, setSidebarOpen, shortcutsHostRef, sidebarCodexProjects, sidebarNewSessionRef, sidebarOpen, sidebarResizer, switchExecutionEngine, translate }} />
+      <AppShellSidebar ctx={sidebarCtx} />
       {/* Center: chat */}
       <div className="ag-center-column" inert={rightPanelFullWidth || (isMobile && rightPanelOpen)} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, isolation: "isolate", position: "relative", zIndex: 0 }}>
         {/* Top bar with sidebar toggle */}
         <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--ow-topbar-bg, transparent)" }}>
-        <AppShellTopBar ctx={{ activeCwd, activeExecutionEngine, chatConnectionId, explorerRefreshKey, handleExplorerRefresh, openGitDiffModal, activeSessionFamily, activeTopPanel, branchActiveLeafId, branchSwitchLocked, branchTree, closeDebugPanel, contextUsage, copiedSessionField, debugSnapshotReaderRef, handleBranchLeafChange, handleCopySessionField, handleMobileNavigationOpenChange, handleMobileToolbarMoreToggle, handleSelectSession, handleSidebarToggle, locale, mobileNavigationOpen, mobileToolbarMoreOpen, mobileToolbarRef, piExecutionReady, renderChatToolbarActions, renderCheckpointButton, renderDebugButton, renderMainFileToggle, renderProjectTrustWarning, renderSafetyModeButton, renderSessionStatsButton, renderSwarmButton, renderTerminalButton, runningSessionIds, selectedSession, sessionHasBranches, sessionStats, sessionsWithSelection, setActiveTopPanel, showChat, sidebarOpen, toggleTopPanel, topBarRef, topPanelPos, translate }} />
+        <AppShellTopBar ctx={topBarCtx} />
         {isMobile && renderProjectTrustWarning(true)}
-        {piExecutionReady && showChat && selectedSession && (
+        {piExecutionReady && showChat && selectedSession && !(selectedSession.submissionPending && !selectedSession.path) && (
           <DurableStatusBanner
             sessionId={selectedSession.id}
             refreshKey={sessionRefreshKey}
@@ -892,7 +1079,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
         )}
         </div>
 
-        <AppShellChatWindowArea ctx={{ activeCwd, activeExecutionEngine, chatConnectionId, chatInputRef, effectiveNewSessionCwd, executionEngine, executionEngineReady, handleAgentEnd, handleAskInNewChat, handleAttentionNeeded, handleBranchDataChange, handleContextUsageChange, handleDebugSnapshotReaderChange, handleExpandSidebar, handleMobileNavigationOpenChange, handleOpenLinkedFile, handleOpenSession, handleRetryInitialCwd, handleSearchTargetHandled, handleStartNewSessionFromStaleCwd, handleSessionCreated, handleSessionForked, handleSessionScrollPositionChange, handleSessionStatsChange, handleSessionSubmissionChange, initialCwdError, initialCwdStatus, initialNavigation, locale, mobileNavigationOpen, modelsRefreshKey, newSessionCwd, newSessionDraftKey, onSoundToggle, openCheckpointModal, openSessionStatsPanel, openSettingsSection, openSwarmPanel, pendingQuotePrompt, piExecutionReady, playDoneSound, quoteSelectionEnabled, runningSessionIds, searchTarget, selectedSession, sessionKey, sessionRefreshKey, sessionScrollPositionsRef, setPendingQuotePrompt, showChat, showPlaceholder, sidebarOpen, soundEnabled, translate, unlockAudio }} />
+        <AppShellChatWindowArea ctx={chatWindowCtx} />
       </div>
 
       <div
@@ -1026,7 +1213,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
         </div>
       </div>
     </div>
-    <AppShellModals ctx={{ activeCwd, artifactCanvas, setArtifactCanvas, explorerRefreshKey, gitDiffModalOpen, handleExplorerRefresh, handleReviewDiffWithAi, setGitDiffModalOpen, activeExecutionEngine, checkpointModal, ensureActiveSessionForSwarm, explorerVisible, handleExplorerVisibilityChange, handleOpenSession, handleProjectTrustChanged, handleQuoteSelectionChange, handleTrustProject, hydrateSelectedSession, openProjectTrustDialog, piExecutionReady, projectTrust, projectTrustBusy, projectTrustCwd, projectTrustDialogOpen, projectTrustError, quoteSelectionEnabled, resolveSettingsReturnFocus, runningSessionIds, selectedSession, setActiveSwarmCount, setCheckpointModal, setExplorerRefreshKey, setModelsRefreshKey, setProjectTrust, setProjectTrustDialogOpen, setRefreshKey, setSessionKey, setSessionRefreshKey, setSwarmInitialId, setSwarmPanelOpen, swarmInitialId, swarmPanelOpen }} />
+    <AppShellModals ctx={{ activeCwd, artifactCanvas, setArtifactCanvas, explorerRefreshKey, gitDiffModalOpen, handleExplorerRefresh, handleReviewDiffWithAi, setGitDiffModalOpen, activeExecutionEngine, checkpointModal, ensureActiveSessionForSwarm, explorerVisible, handleExplorerVisibilityChange, topbarGitVisible, handleTopbarGitVisibilityChange, handleOpenSession, handleProjectTrustChanged, handleQuoteSelectionChange, handleTrustProject, hydrateSelectedSession, openProjectTrustDialog, piExecutionReady, projectTrust, projectTrustBusy, projectTrustCwd, projectTrustDialogOpen, projectTrustError, quoteSelectionEnabled, resolveSettingsReturnFocus, runningSessionIds, selectedSession, setActiveSwarmCount, setCheckpointModal, setExplorerRefreshKey, setModelsRefreshKey, setProjectTrust, setProjectTrustDialogOpen, setRefreshKey, setSessionKey, setSessionRefreshKey, setSwarmInitialId, setSwarmPanelOpen, swarmInitialId, swarmPanelOpen }} />
     </OpenSessionContext.Provider>
     </WebUserCapabilitiesProvider>
   );

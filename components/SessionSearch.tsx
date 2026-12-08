@@ -49,6 +49,7 @@ export function SessionSearchTagFilter({ open }: { open: boolean }) {
     {filterState.tags.map((tag) => {
       const active = filterState.activeTagId === tag.id;
       const style = {
+        "--pi-tag-accent": tag.color,
         "--filter-pill-bg": tag.bg,
         "--filter-pill-border": tag.border,
         "--filter-pill-color": tag.color,
@@ -56,7 +57,7 @@ export function SessionSearchTagFilter({ open }: { open: boolean }) {
       return <button key={tag.id} type="button" className={`pi-enh-tag-filter-pill${active ? " is-active" : ""}`}
         data-tag-filter-id={tag.id} aria-pressed={active} title={tag.name} style={style}
         onClick={() => setSearchTagFilter(tag.id)}>
-        <span className="pi-enh-tag-dot" style={{ background: tag.color }} aria-hidden="true" />
+        <span className="pi-enh-tag-dot" aria-hidden="true" />
         <span>{tag.name}</span>
       </button>;
     })}

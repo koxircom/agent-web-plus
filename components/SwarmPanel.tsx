@@ -16,6 +16,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { listenForPanelEscape } from "@/lib/stacked-dialog";
 import type { Translate } from "@/lib/i18n/types";
 import { createSwarmTranslator } from "./swarm-messages";
+import { notifySwarmBoardsChanged } from "./app-shell/useUnifiedTasksSync";
 import {
   SWARM_BUILTIN_CHAINS,
   SWARM_BUILTIN_ROLE_PRESETS,
@@ -28,7 +29,12 @@ import {
   SWARM_MAX_CONCURRENCY,
   SWARM_MIN_CONCURRENCY,
   applyChainTemplateToDraft,
+  applyDraftIsolationToggle,
   applyPlannedDagToDraft,
+  applyStrategyPresetToDraft,
+  SWARM_STRATEGY_PRESETS,
+  inferDraftStrategyId,
+  type SwarmStrategyPresetId,
   aggregateSwarmWorktreeDiffs,
   applyRolePresetToWorkerDraft,
   applySwarmRealtimeEvent,
@@ -85,8 +91,18 @@ export interface SwarmPanelProps {
   cwd?: string | null;
   /** Optional swarm ID to preselect when opening the panel. */
   initialSwarmId?: string | null;
+  /** Optional flag to open the new-swarm form directly when opening the panel. */
+  initialCreate?: boolean;
+  /** Default execution engine seeded into newly opened drafts. */
+  defaultExecutionEngine?: SwarmWorkerExecutionEngine;
   /** Presentation mode: adaptive drawer overlay (default) or inline split pane. */
-  mode?: "drawer" | "inline";
+  mode?: "drawer" | "inline" | "topbar";
+  /** Optional callback to return to the unified Tasks & Collab popover. */
+  onBackToTasks?: () => void;
+  /** Optional shortcut opening the workspace Git multi-diff review modal. */
+  onOpenGitDiffReview?: () => void;
+  /** Optional callback syncing fresh swarm summaries back to AppShell. */
+  onBoardsChange?: (boards: SwarmBoardSummary[]) => void;
   /** Invoked when closing the panel via button, backdrop, or Escape key. */
   onClose?: () => void;
   /** Optional callback reporting active swarm count for top-bar badges. */
@@ -105,7 +121,7 @@ export interface SwarmPanelViewProps {
   loadingBoard: boolean;
   refreshing: boolean;
   syncIndicator: SwarmSyncIndicator;
-  mode: "drawer" | "inline";
+  mode: "drawer" | "inline" | "topbar";
   createOpen: boolean;
   createDraft: SwarmCreateDraft;
   createError: string | null;
@@ -182,6 +198,12 @@ export interface SwarmPanelViewProps {
   onRequestRollbackConfirm?: (checkpointRef: string | null) => void;
   onConfirmRollbackCheckpoint?: (checkpointRef: string) => void;
   onInspectWorkerSession?: (worker: SwarmWorker) => void;
+  createAdvancedOpen?: boolean;
+  onToggleCreateAdvanced?: () => void;
+  messagesExpanded?: boolean;
+  onToggleMessagesExpanded?: () => void;
+  onBackToTasks?: () => void;
+  onOpenGitDiffReview?: () => void;
 }
 
 import {
@@ -202,7 +224,12 @@ export function SwarmPanel({
   sessionId = null,
   cwd = null,
   initialSwarmId = null,
+  initialCreate = false,
+  defaultExecutionEngine = "pi",
   mode = "drawer",
+  onBackToTasks,
+  onOpenGitDiffReview,
+  onBoardsChange,
   onClose,
   onActiveCountChange,
   onEnsureSession,
@@ -219,8 +246,12 @@ export function SwarmPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [syncIndicator, setSyncIndicator] = useState<SwarmSyncIndicator>("idle");
 
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createDraft, setCreateDraft] = useState<SwarmCreateDraft>(() => createDefaultSwarmDraft(t));
+  const [createOpen, setCreateOpen] = useState(Boolean(initialCreate));
+  const [createAdvancedOpen, setCreateAdvancedOpen] = useState(false);
+  const [messagesExpanded, setMessagesExpanded] = useState(false);
+  const [createDraft, setCreateDraft] = useState<SwarmCreateDraft>(() =>
+    createDefaultSwarmDraft(t, { executionEngine: defaultExecutionEngine }),
+  );
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [planningDraft, setPlanningDraft] = useState(false);
@@ -280,8 +311,20 @@ export function SwarmPanel({
   useEffect(() => {
     if (open && initialSwarmId) {
       setSelectedBoardId(initialSwarmId);
+      setMessagesExpanded(false);
     }
   }, [open, initialSwarmId]);
+
+  useEffect(() => {
+    if (open && initialCreate) {
+      setCreateError(null);
+      setPlanFeedback(null);
+      setAutoPlanPopulated(false);
+      setCreateAdvancedOpen(false);
+      setCreateDraft(createDefaultSwarmDraft(t, { executionEngine: defaultExecutionEngine }));
+      setCreateOpen(true);
+    }
+  }, [open, initialCreate, defaultExecutionEngine, t]);
 
   const loadBoardDetail = useCallback(async (swarmId: string, silent = false) => {
     if (!swarmId) return;
@@ -355,6 +398,8 @@ export function SwarmPanel({
       }
       const list = normalizeSwarmListResponse(json);
       setBoards(list);
+      onBoardsChange?.(list);
+      notifySwarmBoardsChanged({ boards: list });
       const activeCount =
         typeof json.activeCount === "number"
           ? json.activeCount
@@ -380,7 +425,7 @@ export function SwarmPanel({
     } finally {
       if (!silent) setLoadingList(false);
     }
-  }, [cwd, onActiveCountChange, t]);
+  }, [cwd, onActiveCountChange, onBoardsChange, t]);
 
   // Initial list load when opened
   useEffect(() => {
@@ -483,11 +528,12 @@ export function SwarmPanel({
     setAutoPlanPopulated(false);
     setCreateOpen((prev) => {
       if (!prev) {
-        setCreateDraft(createDefaultSwarmDraft(t));
+        setCreateAdvancedOpen(false);
+        setCreateDraft(createDefaultSwarmDraft(t, { executionEngine: defaultExecutionEngine }));
       }
       return !prev;
     });
-  }, [t]);
+  }, [defaultExecutionEngine, t]);
 
   const handleAutoPlan = useCallback(async () => {
     const goalText = createDraft.goal.trim();
@@ -599,9 +645,11 @@ export function SwarmPanel({
         ]);
       }
       setCreateOpen(false);
+      setCreateAdvancedOpen(false);
       setPlanFeedback(null);
       setAutoPlanPopulated(false);
       setFeedback(null);
+      notifySwarmBoardsChanged();
       void loadBoards(true);
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : t("swarm.error.network"));
@@ -1147,9 +1195,16 @@ export function SwarmPanel({
           setSelectedBoardId(id);
           setSteerWorkerName(null);
           setConfirmAction(null);
+          setMessagesExpanded(false);
         }}
         onRefresh={() => void handleRefresh()}
         onToggleCreate={handleToggleCreate}
+        createAdvancedOpen={createAdvancedOpen}
+        onToggleCreateAdvanced={() => setCreateAdvancedOpen((v) => !v)}
+        messagesExpanded={messagesExpanded}
+        onToggleMessagesExpanded={() => setMessagesExpanded((v) => !v)}
+        onBackToTasks={onBackToTasks}
+        onOpenGitDiffReview={onOpenGitDiffReview}
         onUpdateCreateDraft={setCreateDraft}
         onSubmitCreate={handleSubmitCreate}
         onStopSwarm={() => void handleStopSwarm()}
@@ -1164,7 +1219,10 @@ export function SwarmPanel({
         }}
         onSteerTextChange={setSteerText}
         onSubmitSteer={(worker) => void handleSubmitSteer(worker)}
-        onPickMessageTarget={(target) => setMessageTarget(target)}
+        onPickMessageTarget={(target) => {
+          setMessageTarget(target);
+          setMessagesExpanded(true);
+        }}
         onMessageTextChange={setMessageText}
         onSubmitMessage={handleSubmitMessage}
         onToggleDiffWorker={handleToggleDiffWorker}
@@ -1322,9 +1380,42 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
     conflictManualContent = "",
     conflictResolving = false,
     rerunningWorker = null,
+    createAdvancedOpen = false,
+    onToggleCreateAdvanced,
+    messagesExpanded = false,
+    onToggleMessagesExpanded,
+    onBackToTasks,
+    onOpenGitDiffReview,
   } = props;
   const uiLocale = detectSwarmUiLocale(t);
   const selectedChain = chainTemplates.find((c) => c.id === createDraft.chain || c.name === createDraft.chain) ?? null;
+  const activeStrategyId = inferDraftStrategyId(createDraft);
+  const strategyCardOptions: ReadonlyArray<{
+    id: SwarmStrategyPresetId;
+    badge: string;
+    title: string;
+    desc: string;
+  }> = useMemo(() => {
+    if (uiLocale === "en") {
+      return [
+        { id: "research", badge: "Read-only", title: "Parallel Research", desc: "Analyze and inspect in parallel without editing files" },
+        { id: "pipeline", badge: "Worktree", title: "Dev & Verify", desc: "Code in isolated branch, gate-check, then deliver" },
+        { id: "parallel", badge: "Branches", title: "Compare Approaches", desc: "Run parallel Worktree attempts and review diffs" },
+      ];
+    }
+    if (uiLocale === "zh-TW") {
+      return [
+        { id: "research", badge: "唯讀", title: "並行調研分析", desc: "多角度唯讀分析與巡檢，不改寫工作區" },
+        { id: "pipeline", badge: "流水線", title: "開發並驗收", desc: "獨立分支編碼與門禁驗證串聯，安全合併交付" },
+        { id: "parallel", badge: "多分支", title: "多方案對比", desc: "多 Worktree 獨立試探對比，擇優合併" },
+      ];
+    }
+    return [
+      { id: "research", badge: "只读", title: "并行调研分析", desc: "多角度只读分析与巡检，不改写工作区" },
+      { id: "pipeline", badge: "推荐", title: "开发并验收流水线", desc: "隔离编码与门禁验证串联，安全合并交付" },
+      { id: "parallel", badge: "多分支", title: "多方案对比隔离", desc: "多 Worktree 独立试探对比，择优合并" },
+    ];
+  }, [uiLocale]);
 
   const sortedWorkers = useMemo(
     () => (board ? sortSwarmWorkers(board.workers) : []),
@@ -1418,16 +1509,26 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
 
   return (
     <aside
-      role={mode === "drawer" ? "dialog" : "region"}
+      role={mode === "inline" ? "region" : "dialog"}
       aria-modal={mode === "drawer" ? true : undefined}
       aria-label={t("swarm.panelLabel")}
-      className={`swarm-panel${mode === "inline" ? " is-inline" : ""}`}
+      className={`swarm-panel${mode === "inline" ? " is-inline" : mode === "topbar" ? " is-topbar" : ""}`}
       data-swarm-panel="true"
     >
       {/* 1. Top Control Bar */}
       <header className="swarm-header">
         <div className="swarm-header-row">
           <div className="swarm-header-brand">
+            {onBackToTasks && (
+              <button
+                type="button"
+                className="swarm-btn is-sm swarm-back-btn"
+                onClick={onBackToTasks}
+                data-swarm-action="back-to-tasks"
+              >
+                {uiLocale === "en" ? "← All Tasks" : uiLocale === "zh-TW" ? "← 任務列表" : "← 任务列表"}
+              </button>
+            )}
             <span className="swarm-title-icon">
               <SwarmIcon size={14} />
             </span>
@@ -1540,46 +1641,12 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
 
             <div className="swarm-form-grid">
               <label className="swarm-field is-full">
-                <span className="swarm-field-label">{t("swarm.create.chainLabel")}</span>
-                <select
-                  className="swarm-select"
-                  data-swarm-chain-select="true"
-                  value={createDraft.chain ?? ""}
-                  onChange={(event) =>
-                    props.onUpdateCreateDraft(
-                      applyChainTemplateToDraft(createDraft, event.target.value, chainTemplates, rolePresets),
-                    )
-                  }
-                >
-                  <option value="">{t("swarm.create.chainCustom")}</option>
-                  {chainTemplates.map((chain) => (
-                    <option key={chain.id} value={chain.id}>
-                      {chain.label}
-                    </option>
-                  ))}
-                </select>
-                {selectedChain?.description && (
-                  <span className="swarm-chain-hint">{selectedChain.description}</span>
-                )}
-              </label>
-
-              <label className="swarm-field is-full">
-                <span className="swarm-field-label">{t("swarm.create.titleLabel")}</span>
-                <input
-                  type="text"
-                  className="swarm-input"
-                  value={createDraft.title}
-                  placeholder={t("swarm.create.titlePlaceholder")}
-                  onChange={(event) =>
-                    props.onUpdateCreateDraft({ ...createDraft, title: event.target.value })
-                  }
-                />
-              </label>
-
-              <label className="swarm-field is-full">
-                <span className="swarm-field-label">{t("swarm.create.goalLabel")}</span>
+                <span className="swarm-field-label">
+                  {uiLocale === "en" ? "1. What should the agents do?" : uiLocale === "zh-TW" ? "1. 想讓多代理共同完成什麼目標？" : "1. 想让多代理协同完成什么目标？"}
+                </span>
                 <textarea
                   className="swarm-textarea"
+                  data-swarm-goal-input="true"
                   value={createDraft.goal}
                   placeholder={t("swarm.create.goalPlaceholder")}
                   onChange={(event) =>
@@ -1589,167 +1656,288 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
               </label>
 
               <div className="swarm-field is-full">
-                <div className="swarm-auto-plan-row">
-                  <label className="swarm-auto-plan-check">
-                    <input
-                      type="checkbox"
-                      data-swarm-auto-plan-toggle="true"
-                      checked={createDraft.autoPlan}
-                      onChange={(event) =>
-                        props.onUpdateCreateDraft({ ...createDraft, autoPlan: event.target.checked })
-                      }
-                    />
-                    <span>{t("swarm.create.autoPlanToggle")}</span>
-                  </label>
-                  <button
-                    type="button"
-                    className="swarm-btn is-sm"
-                    onClick={props.onAutoPlan}
-                    disabled={creating || planningDraft || !createDraft.goal.trim()}
-                    data-swarm-action="auto-plan"
-                  >
-                    {planningDraft ? t("swarm.create.autoPlanning") : t("swarm.create.autoPlanButton")}
-                  </button>
+                <span className="swarm-field-label">
+                  {uiLocale === "en" ? "2. Collaboration Strategy" : uiLocale === "zh-TW" ? "2. 選擇協作策略" : "2. 选择协作策略"}
+                </span>
+                <div className="swarm-strategy-grid" role="radiogroup" aria-label={uiLocale === "en" ? "Collaboration Strategy" : "协作策略"}>
+                  {strategyCardOptions.map((option) => {
+                    const selected = activeStrategyId === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        data-swarm-strategy={option.id}
+                        className={`swarm-strategy-card${selected ? " is-selected" : ""}`}
+                        onClick={() =>
+                          props.onUpdateCreateDraft(
+                            applyStrategyPresetToDraft(createDraft, option.id, chainTemplates, rolePresets),
+                          )
+                        }
+                      >
+                        <div className="swarm-strategy-card-top">
+                          <span className="swarm-strategy-card-title">{option.title}</span>
+                          <span className="swarm-strategy-card-badge">{option.badge}</span>
+                        </div>
+                        <span className="swarm-strategy-card-desc">{option.desc}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <span className="swarm-chain-hint">{t("swarm.create.autoPlanHint")}</span>
-                {planFeedback && (
-                  <div
-                    role={planFeedback.tone === "error" ? "alert" : "status"}
-                    className={`swarm-banner is-${planFeedback.tone}`}
-                    style={{ margin: "4px 0 0" }}
-                    data-swarm-plan-feedback={planFeedback.tone}
-                  >
-                    <span className="swarm-banner-text">{planFeedback.text}</span>
-                  </div>
-                )}
-              </div>
-
-              <label className="swarm-field">
-                <span className="swarm-field-label">{t("swarm.create.concurrency")}</span>
-                <div className="swarm-range-row">
-                  <input
-                    type="range"
-                    min={SWARM_MIN_CONCURRENCY}
-                    max={SWARM_MAX_CONCURRENCY}
-                    step={1}
-                    value={createDraft.maxConcurrency}
-                    onChange={(event) =>
-                      props.onUpdateCreateDraft({
-                        ...createDraft,
-                        maxConcurrency: clampConcurrency(Number(event.target.value)),
-                      })
-                    }
-                  />
-                  <span className="swarm-range-value">{createDraft.maxConcurrency}</span>
-                </div>
-              </label>
-
-              <label className="swarm-field">
-                <span className="swarm-field-label">{t("swarm.create.isolation")}</span>
-                <select
-                  className="swarm-select"
-                  value={createDraft.isolation}
-                  onChange={(event) =>
-                    props.onUpdateCreateDraft({
-                      ...createDraft,
-                      isolation: event.target.value as SwarmIsolationMode,
-                    })
-                  }
-                >
-                  <option value="worktree">{t("swarm.isolation.worktree")}</option>
-                  <option value="shared">{t("swarm.isolation.shared")}</option>
-                </select>
-              </label>
-
-              <label className="swarm-field">
-                <span className="swarm-field-label">{t("swarm.create.engineLabel")}</span>
-                <select
-                  className="swarm-select"
-                  data-swarm-engine-select="true"
-                  value={createDraft.executionEngine ?? "pi"}
-                  onChange={(event) => {
-                    const engine = event.target.value as SwarmWorkerExecutionEngine;
-                    props.onUpdateCreateDraft({
-                      ...createDraft,
-                      executionEngine: engine,
-                      ...(engine === "codex" ? { executionBackend: "subagent" } : {}),
-                    });
-                  }}
-                >
-                  <option value="pi">{t("swarm.engine.pi")}</option>
-                  <option value="codex">{t("swarm.engine.codex")}</option>
-                </select>
-              </label>
-
-              <div className="swarm-field is-full">
-                <label className="swarm-auto-plan-check">
-                  <input
-                    type="checkbox"
-                    data-swarm-durable-toggle="true"
-                    disabled={createDraft.executionEngine === "codex"}
-                    checked={createDraft.executionBackend === "durable" && createDraft.executionEngine !== "codex"}
-                    onChange={(event) =>
-                      props.onUpdateCreateDraft({
-                        ...createDraft,
-                        executionBackend: event.target.checked ? "durable" : "subagent",
-                      })
-                    }
-                  />
-                  <span>{t("swarm.create.durableToggle")}</span>
-                </label>
-                <span className="swarm-chain-hint">{t("swarm.create.durableHint")}</span>
               </div>
 
               <div className="swarm-field is-full">
-                <label className="swarm-auto-plan-check">
+                <label className="swarm-worktree-toggle-card">
                   <input
                     type="checkbox"
-                    data-swarm-auto-resume-toggle="true"
-                    checked={createDraft.autoResume !== false}
+                    data-swarm-worktree-toggle="true"
+                    checked={createDraft.isolation === "worktree"}
                     onChange={(event) =>
-                      props.onUpdateCreateDraft({
-                        ...createDraft,
-                        autoResume: event.target.checked,
-                      })
+                      props.onUpdateCreateDraft(
+                        applyDraftIsolationToggle(createDraft, event.target.checked, rolePresets),
+                      )
                     }
                   />
-                  <span>{t("swarm.create.autoResumeToggle")}</span>
+                  <span className="swarm-worktree-toggle-copy">
+                    <strong>
+                      {uiLocale === "en"
+                        ? "Git Worktree Isolation (recommended for code edits)"
+                        : uiLocale === "zh-TW"
+                          ? "Git Worktree 獨立分支隔離（寫碼推薦）"
+                          : "Git Worktree 独立分支隔离（写代码推荐）"}
+                    </strong>
+                    <span className="swarm-chain-hint">
+                      {uiLocale === "en"
+                        ? "Each write worker edits in its own branch; inspect diff before merging into workspace."
+                        : uiLocale === "zh-TW"
+                          ? "每位寫碼成員於獨立 Worktree 工作，產出 Diff 審閱後再合入主工作區。"
+                          : "每位写码成员在独立 Worktree 工作，产出 Diff 审阅后再安全合入主工作区。"}
+                    </span>
+                  </span>
                 </label>
-                <span className="swarm-chain-hint">{t("swarm.create.autoResumeHint")}</span>
               </div>
             </div>
 
-            <div className="swarm-draft-workers" data-swarm-role-models-section="true">
-              <div className="swarm-draft-workers-head">
-                <span className="swarm-field-label">{t("swarm.create.roleModelsTitle")}</span>
-              </div>
-              <div className="swarm-form-grid">
-                {SWARM_ROLE_MODEL_KEYS.map((roleKey) => (
-                  <label key={roleKey} className="swarm-field">
-                    <span className="swarm-field-label">{t(`swarm.create.roleModel.${roleKey}`)}</span>
+            <button
+              type="button"
+              className="swarm-collapsible-trigger"
+              data-swarm-action="toggle-create-advanced"
+              aria-expanded={createAdvancedOpen}
+              onClick={() => onToggleCreateAdvanced?.()}
+            >
+              <span>{createAdvancedOpen ? "▾" : "▸"}</span>
+              <span>
+                {uiLocale === "en"
+                  ? "Advanced parameters & custom DAG"
+                  : uiLocale === "zh-TW"
+                    ? "高級參數與自訂編排（引擎 / 範本 / 並行數 / DAG）"
+                    : "高级参数与自定义编排（引擎 / 编排链 / 并发 / DAG）"}
+              </span>
+            </button>
+
+            {createAdvancedOpen && (
+              <div className="swarm-advanced-collapse" data-swarm-create-advanced="true">
+                <div className="swarm-form-grid">
+                  <label className="swarm-field is-full">
+                    <span className="swarm-field-label">{t("swarm.create.chainLabel")}</span>
+                    <select
+                      className="swarm-select"
+                      data-swarm-chain-select="true"
+                      value={createDraft.chain ?? ""}
+                      onChange={(event) =>
+                        props.onUpdateCreateDraft(
+                          applyChainTemplateToDraft(createDraft, event.target.value, chainTemplates, rolePresets),
+                        )
+                      }
+                    >
+                      <option value="">{t("swarm.create.chainCustom")}</option>
+                      {chainTemplates.map((chain) => (
+                        <option key={chain.id} value={chain.id}>
+                          {chain.label}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedChain?.description && (
+                      <span className="swarm-chain-hint">{selectedChain.description}</span>
+                    )}
+                  </label>
+
+                  <label className="swarm-field is-full">
+                    <span className="swarm-field-label">{t("swarm.create.titleLabel")}</span>
                     <input
                       type="text"
                       className="swarm-input"
-                      data-swarm-role-model={roleKey}
-                      value={createDraft.roleModels?.[roleKey] ?? ""}
-                      placeholder={t("swarm.create.roleModelsPlaceholder")}
-                      onChange={(event) => {
-                        const nextRoleModels: SwarmRoleModels = {
-                          ...(createDraft.roleModels ?? {}),
-                          [roleKey]: event.target.value,
-                        };
-                        props.onUpdateCreateDraft({
-                          ...createDraft,
-                          roleModels: nextRoleModels,
-                        });
-                      }}
+                      value={createDraft.title}
+                      placeholder={t("swarm.create.titlePlaceholder")}
+                      onChange={(event) =>
+                        props.onUpdateCreateDraft({ ...createDraft, title: event.target.value })
+                      }
                     />
                   </label>
-                ))}
-              </div>
-            </div>
 
-            <div className="swarm-draft-workers">
+                  <div className="swarm-field is-full">
+                    <div className="swarm-auto-plan-row">
+                      <label className="swarm-auto-plan-check">
+                        <input
+                          type="checkbox"
+                          data-swarm-auto-plan-toggle="true"
+                          checked={createDraft.autoPlan}
+                          onChange={(event) =>
+                            props.onUpdateCreateDraft({ ...createDraft, autoPlan: event.target.checked })
+                          }
+                        />
+                        <span>{t("swarm.create.autoPlanToggle")}</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="swarm-btn is-sm"
+                        onClick={props.onAutoPlan}
+                        disabled={creating || planningDraft || !createDraft.goal.trim()}
+                        data-swarm-action="auto-plan"
+                      >
+                        {planningDraft ? t("swarm.create.autoPlanning") : t("swarm.create.autoPlanButton")}
+                      </button>
+                    </div>
+                    <span className="swarm-chain-hint">{t("swarm.create.autoPlanHint")}</span>
+                    {planFeedback && (
+                      <div
+                        role={planFeedback.tone === "error" ? "alert" : "status"}
+                        className={`swarm-banner is-${planFeedback.tone}`}
+                        style={{ margin: "4px 0 0" }}
+                        data-swarm-plan-feedback={planFeedback.tone}
+                      >
+                        <span className="swarm-banner-text">{planFeedback.text}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <label className="swarm-field">
+                    <span className="swarm-field-label">{t("swarm.create.concurrency")}</span>
+                    <div className="swarm-range-row">
+                      <input
+                        type="range"
+                        min={SWARM_MIN_CONCURRENCY}
+                        max={SWARM_MAX_CONCURRENCY}
+                        step={1}
+                        value={createDraft.maxConcurrency}
+                        onChange={(event) =>
+                          props.onUpdateCreateDraft({
+                            ...createDraft,
+                            maxConcurrency: clampConcurrency(Number(event.target.value)),
+                          })
+                        }
+                      />
+                      <span className="swarm-range-value">{createDraft.maxConcurrency}</span>
+                    </div>
+                  </label>
+
+                  <label className="swarm-field">
+                    <span className="swarm-field-label">{t("swarm.create.isolation")}</span>
+                    <select
+                      className="swarm-select"
+                      value={createDraft.isolation}
+                      onChange={(event) =>
+                        props.onUpdateCreateDraft({
+                          ...createDraft,
+                          isolation: event.target.value as SwarmIsolationMode,
+                        })
+                      }
+                    >
+                      <option value="worktree">{t("swarm.isolation.worktree")}</option>
+                      <option value="shared">{t("swarm.isolation.shared")}</option>
+                    </select>
+                  </label>
+
+                  <label className="swarm-field">
+                    <span className="swarm-field-label">{t("swarm.create.engineLabel")}</span>
+                    <select
+                      className="swarm-select"
+                      data-swarm-engine-select="true"
+                      value={createDraft.executionEngine ?? "pi"}
+                      onChange={(event) => {
+                        const engine = event.target.value as SwarmWorkerExecutionEngine;
+                        props.onUpdateCreateDraft({
+                          ...createDraft,
+                          executionEngine: engine,
+                          ...(engine === "codex" ? { executionBackend: "subagent" } : {}),
+                        });
+                      }}
+                    >
+                      <option value="pi">{t("swarm.engine.pi")}</option>
+                      <option value="codex">{t("swarm.engine.codex")}</option>
+                    </select>
+                  </label>
+
+                  <div className="swarm-field is-full">
+                    <label className="swarm-auto-plan-check">
+                      <input
+                        type="checkbox"
+                        data-swarm-durable-toggle="true"
+                        disabled={createDraft.executionEngine === "codex"}
+                        checked={createDraft.executionBackend === "durable" && createDraft.executionEngine !== "codex"}
+                        onChange={(event) =>
+                          props.onUpdateCreateDraft({
+                            ...createDraft,
+                            executionBackend: event.target.checked ? "durable" : "subagent",
+                          })
+                        }
+                      />
+                      <span>{t("swarm.create.durableToggle")}</span>
+                    </label>
+                    <span className="swarm-chain-hint">{t("swarm.create.durableHint")}</span>
+                  </div>
+
+                  <div className="swarm-field is-full">
+                    <label className="swarm-auto-plan-check">
+                      <input
+                        type="checkbox"
+                        data-swarm-auto-resume-toggle="true"
+                        checked={createDraft.autoResume !== false}
+                        onChange={(event) =>
+                          props.onUpdateCreateDraft({
+                            ...createDraft,
+                            autoResume: event.target.checked,
+                          })
+                        }
+                      />
+                      <span>{t("swarm.create.autoResumeToggle")}</span>
+                    </label>
+                    <span className="swarm-chain-hint">{t("swarm.create.autoResumeHint")}</span>
+                  </div>
+                </div>
+
+                <div className="swarm-draft-workers" data-swarm-role-models-section="true">
+                  <div className="swarm-draft-workers-head">
+                    <span className="swarm-field-label">{t("swarm.create.roleModelsTitle")}</span>
+                  </div>
+                  <div className="swarm-form-grid">
+                    {SWARM_ROLE_MODEL_KEYS.map((roleKey) => (
+                      <label key={roleKey} className="swarm-field">
+                        <span className="swarm-field-label">{t(`swarm.create.roleModel.${roleKey}`)}</span>
+                        <input
+                          type="text"
+                          className="swarm-input"
+                          data-swarm-role-model={roleKey}
+                          value={createDraft.roleModels?.[roleKey] ?? ""}
+                          placeholder={t("swarm.create.roleModelsPlaceholder")}
+                          onChange={(event) => {
+                            const nextRoleModels: SwarmRoleModels = {
+                              ...(createDraft.roleModels ?? {}),
+                              [roleKey]: event.target.value,
+                            };
+                            props.onUpdateCreateDraft({
+                              ...createDraft,
+                              roleModels: nextRoleModels,
+                            });
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="swarm-draft-workers">
               <div className="swarm-draft-workers-head">
                 <span className="swarm-field-label">{t("swarm.create.workersHeading")}</span>
                 <button
@@ -1895,7 +2083,9 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                   </div>
                 </div>
               ))}
-            </div>
+                </div>
+              </div>
+            )}
 
             <div className="swarm-btn-group" style={{ justifyContent: "flex-end" }}>
               <button
@@ -2107,15 +2297,31 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
               )}
             </section>
 
-            {/* 3. Shared Message Board Timeline */}
+            {/* 3. Shared Message Board Timeline (Collapsible, lazy rendered by default) */}
             <section className="swarm-section" aria-label={t("swarm.messages.title")} data-swarm-section="messages">
-              <div className="swarm-section-head">
-                <h3 className="swarm-section-title">{t("swarm.messages.title")}</h3>
-                <span className="swarm-section-meta">
-                  {t("swarm.messages.count", { count: board.messages.length })}
+              <button
+                type="button"
+                className="swarm-collapsible-trigger is-section"
+                data-swarm-action="toggle-messages"
+                aria-expanded={messagesExpanded}
+                onClick={() => onToggleMessagesExpanded?.()}
+              >
+                <span>{messagesExpanded ? "▾" : "▸"}</span>
+                <span>
+                  {uiLocale === "en"
+                    ? `Internal Collaboration Log (${board.messages.length})`
+                    : uiLocale === "zh-TW"
+                      ? `內部協同日誌 (${board.messages.length})`
+                      : `内部协同日志 (${board.messages.length})`}
                 </span>
-              </div>
+                <span className="swarm-section-meta" style={{ marginLeft: "auto" }}>
+                  {messagesExpanded
+                    ? (uiLocale === "en" ? "Hide" : "收起")
+                    : (uiLocale === "en" ? "Expand" : "展开查看")}
+                </span>
+              </button>
 
+              {messagesExpanded && (
               <div className="swarm-messages-card">
                 <div className="swarm-messages-list">
                   {board.messages.length === 0 ? (
@@ -2192,6 +2398,7 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                   </div>
                 </form>
               </div>
+              )}
             </section>
 
             {/* 4. Worktree Diff Summary & Controlled Merge Area */}
@@ -2199,6 +2406,16 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
               <div className="swarm-section-head">
                 <h3 className="swarm-section-title">{t("swarm.diff.title")}</h3>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {onOpenGitDiffReview && (stats?.hasWorktrees || board.diffSummaries.length > 0) && (
+                    <button
+                      type="button"
+                      className="swarm-btn is-sm"
+                      data-swarm-action="open-git-diff"
+                      onClick={onOpenGitDiffReview}
+                    >
+                      {uiLocale === "en" ? "Git Delivery / Diff Review" : uiLocale === "zh-TW" ? "Git 交付 / Diff 審閱" : "Git 交付 / Diff 审阅"}
+                    </button>
+                  )}
                   {stats && stats.totalFiles > 0 && (
                     <span className="swarm-section-meta">
                       {t("swarm.diff.summaryStats", {

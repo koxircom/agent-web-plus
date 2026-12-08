@@ -108,6 +108,7 @@ interface WebUsersStoreData {
   users: WebUserRecord[];
   groups: PermissionGroupRecord[];
   legacyAdminPersonalRules?: string;
+  legacyAdminPasswordHash?: string;
 }
 
 const USERNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._@-]{1,63}$/;
@@ -308,6 +309,7 @@ function cloneStoreData(store: WebUsersStoreData): WebUsersStoreData {
     users: store.users.map(cloneWebUserRecord),
     groups: store.groups.map(clonePermissionGroupRecord),
     legacyAdminPersonalRules: store.legacyAdminPersonalRules,
+    ...(store.legacyAdminPasswordHash ? { legacyAdminPasswordHash: store.legacyAdminPasswordHash } : {}),
   };
 }
 
@@ -369,6 +371,9 @@ function readStoreRaw(): WebUsersStoreData | null {
       users,
       groups,
       legacyAdminPersonalRules: normalizePersonalRules(parsed.legacyAdminPersonalRules),
+      ...(isSupportedStoredPasswordHash(parsed.legacyAdminPasswordHash)
+        ? { legacyAdminPasswordHash: parsed.legacyAdminPasswordHash }
+        : {}),
     };
     cache.set(filePath, { sig, store: cloneStoreData(store) });
     return store;
@@ -388,6 +393,7 @@ function writeStore(data: WebUsersStoreData): void {
     users: data.users,
     groups: data.groups,
     ...(data.legacyAdminPersonalRules ? { legacyAdminPersonalRules: data.legacyAdminPersonalRules } : {}),
+    ...(data.legacyAdminPasswordHash ? { legacyAdminPasswordHash: data.legacyAdminPasswordHash } : {}),
   };
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
@@ -409,6 +415,7 @@ function ensureStore(): WebUsersStoreData {
     users: existing?.users || [],
     groups: existing?.groups || [],
     legacyAdminPersonalRules: existing?.legacyAdminPersonalRules || "",
+    ...(existing?.legacyAdminPasswordHash ? { legacyAdminPasswordHash: existing.legacyAdminPasswordHash } : {}),
   };
   writeStore(fresh);
   return fresh;
@@ -452,13 +459,17 @@ export function verifyUserPasswordHash(password: string, storedHash: string): bo
   }
 }
 
+export function hasLegacyAdminPasswordOverride(): boolean {
+  return Boolean(readStoreRaw()?.legacyAdminPasswordHash);
+}
+
 export function isMultiUserConfigured(): boolean {
   const store = readStoreRaw();
   return Boolean(store && store.users.some((u) => !u.disabled));
 }
 
 export function isAnyAuthEnabled(envPassword = process.env.PI_WEB_PASSWORD): boolean {
-  return isWebPasswordEnabled(envPassword) || isMultiUserConfigured();
+  return isWebPasswordEnabled(envPassword) || hasLegacyAdminPasswordOverride() || isMultiUserConfigured();
 }
 
 function deriveMultiUserSigningKey(envPassword: string | undefined, storeSecret: string): string {
@@ -482,10 +493,17 @@ export function verifyUserCredentials(
 ): ResolvedWebUser | null {
   const username = (usernameInput ?? "").trim().toLowerCase();
   const store = readStoreRaw();
-  if ((!username || username === "pi") && isValidWebPassword(password, envPassword)) {
-    return legacyAdminUser(store?.legacyAdminPersonalRules ?? "");
+  if (!username || username === "pi") {
+    if (store?.legacyAdminPasswordHash) {
+      return verifyUserPasswordHash(password, store.legacyAdminPasswordHash)
+        ? legacyAdminUser(store.legacyAdminPersonalRules ?? "")
+        : null;
+    }
+    if (isValidWebPassword(password, envPassword)) {
+      return legacyAdminUser(store?.legacyAdminPersonalRules ?? "");
+    }
+    return null;
   }
-  if (!username || username === "pi") return null;
   if (!store) return null;
   const user = store.users.find((u) => u.username === username && !u.disabled);
   if (!user) return null;
@@ -499,12 +517,15 @@ export function createWebSessionTokenForUser(
   now = Date.now(),
   nonce = randomBytes(16).toString("hex"),
 ): string {
-  if (user.isLegacyAdmin && isWebPasswordEnabled(envPassword)) {
+  const existingStore = readStoreRaw();
+  if (user.isLegacyAdmin && !existingStore?.legacyAdminPasswordHash && isWebPasswordEnabled(envPassword)) {
     return createWebSessionToken(envPassword, now, nonce);
   }
   const store = ensureStore();
-  const stored = store.users.find((u) => u.id === user.id);
-  const pv = stored ? computePasswordVersion(stored.passwordHash) : "";
+  const stored = user.isLegacyAdmin ? null : store.users.find((u) => u.id === user.id);
+  const pv = user.isLegacyAdmin
+    ? (store.legacyAdminPasswordHash ? computePasswordVersion(store.legacyAdminPasswordHash) : "")
+    : (stored ? computePasswordVersion(stored.passwordHash) : "");
   const key = deriveMultiUserSigningKey(envPassword, store.signingSecret);
   const claims = Buffer.from(JSON.stringify({ id: user.id, u: user.username, r: user.role, pv }), "utf8").toString("base64url");
   const expiresAt = Math.floor(now / 1000) + PI_WEB_SESSION_MAX_AGE;
@@ -519,7 +540,7 @@ export function verifyWebSessionTokenForUser(
 ): ResolvedWebUser | null {
   if (!token) return null;
   const store = readStoreRaw();
-  if (isValidWebSessionToken(token, envPassword, now)) {
+  if (!store?.legacyAdminPasswordHash && isValidWebSessionToken(token, envPassword, now)) {
     return legacyAdminUser(store?.legacyAdminPersonalRules ?? "");
   }
   const match = V2_TOKEN_RE.exec(token);
@@ -551,6 +572,13 @@ export function verifyWebSessionTokenForUser(
     return null;
   }
   if (typeof claims.id !== "string" || typeof claims.u !== "string") return null;
+  if (claims.id === "pi" && claims.u === "pi" && claims.r === "admin") {
+    if (!store.legacyAdminPasswordHash) return null;
+    if (typeof claims.pv !== "string" || claims.pv !== computePasswordVersion(store.legacyAdminPasswordHash)) {
+      return null;
+    }
+    return legacyAdminUser(store.legacyAdminPersonalRules ?? "");
+  }
   const user = store.users.find((u) => u.id === claims.id && u.username === claims.u && !u.disabled);
   if (!user || user.role !== claims.r) return null;
   if (typeof claims.pv !== "string" || claims.pv !== computePasswordVersion(user.passwordHash)) return null;
@@ -563,7 +591,7 @@ export function verifyAnyBasicAuthorization(
 ): ResolvedWebUser | null {
   if (!authorization) return null;
   const store = readStoreRaw();
-  if (isValidBasicAuthorization(authorization, envPassword)) {
+  if (!store?.legacyAdminPasswordHash && isValidBasicAuthorization(authorization, envPassword)) {
     return legacyAdminUser(store?.legacyAdminPersonalRules ?? "");
   }
   const match = /^Basic\s+(\S+)$/i.exec(authorization);
@@ -580,7 +608,13 @@ export function verifyAnyBasicAuthorization(
   if (separator === -1) return null;
   const username = credentials.slice(0, separator);
   const password = credentials.slice(separator + 1);
-  if (!username || username === "pi") return null;
+  if (!username) return null;
+  if (username === "pi") {
+    return store?.legacyAdminPasswordHash && verifyUserPasswordHash(password, store.legacyAdminPasswordHash)
+      ? legacyAdminUser(store.legacyAdminPersonalRules ?? "")
+      : null;
+  }
+  if (username.trim().toLowerCase() === "pi") return null;
   return verifyUserCredentials(username, password, envPassword);
 }
 
@@ -836,7 +870,7 @@ function validatePassword(raw: unknown): string {
 }
 
 function hasOtherEnabledAdmin(users: WebUserRecord[], excludeId: string, envPassword = process.env.PI_WEB_PASSWORD): boolean {
-  if (isWebPasswordEnabled(envPassword)) return true;
+  if (isWebPasswordEnabled(envPassword) || hasLegacyAdminPasswordOverride()) return true;
   return users.some((u) => u.id !== excludeId && !u.disabled && u.role === "admin");
 }
 
@@ -1115,10 +1149,35 @@ export function changeOwnWebUserPassword(
     throw new Error("当前密码不正确");
   }
   validatePassword(newPassword);
+  if (currentPassword === newPassword) {
+    throw new Error("新密码不能与当前密码相同");
+  }
   target.passwordHash = hashUserPassword(newPassword);
   target.updatedAt = new Date().toISOString();
   writeStore(store);
   return sanitizeUser(target, store.groups);
+}
+
+/** Persist a password change for the legacy `pi` main admin account (`PI_WEB_PASSWORD`). */
+export function changeLegacyAdminPassword(
+  currentPassword: string,
+  newPassword: string,
+  envPassword = process.env.PI_WEB_PASSWORD,
+): ResolvedWebUser {
+  const store = ensureStore();
+  const currentValid = store.legacyAdminPasswordHash
+    ? verifyUserPasswordHash(currentPassword, store.legacyAdminPasswordHash)
+    : isValidWebPassword(currentPassword, envPassword);
+  if (!currentValid) {
+    throw new Error("当前密码不正确");
+  }
+  validatePassword(newPassword);
+  if (currentPassword === newPassword) {
+    throw new Error("新密码不能与当前密码相同");
+  }
+  store.legacyAdminPasswordHash = hashUserPassword(newPassword);
+  writeStore(store);
+  return legacyAdminUser(store.legacyAdminPersonalRules ?? "");
 }
 
 export function updateOwnPersonalRules(

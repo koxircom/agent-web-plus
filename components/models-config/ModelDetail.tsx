@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useId, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "@/lib/model-catalog";
 import {
+  fillEmptyModelFields,
   hasModelCostDraftValue,
   modelCostToDraft,
   parseCompleteModelCost,
@@ -40,51 +41,7 @@ import {
 } from "./ModelsConfigFields";
 import { ThinkingLevelMapEditor } from "./ThinkingLevelMapEditor";
 
-export function fillEmptyModelFields(
-  model: ModelEntry,
-  preset: ModelCatalogPreset,
-): { model: ModelEntry; appliedCount: number } {
-  const next = { ...model };
-  let appliedCount = 0;
-  if (!model.name?.trim() && preset.name) {
-    next.name = preset.name;
-    appliedCount += 1;
-  }
-  if (model.reasoning === undefined && preset.reasoning === true) {
-    next.reasoning = true;
-    appliedCount += 1;
-  }
-  if (!model.input?.length && preset.input?.length) {
-    next.input = [...preset.input];
-    appliedCount += 1;
-  }
-  if (model.contextWindow === undefined && preset.contextWindow !== undefined) {
-    next.contextWindow = preset.contextWindow;
-    appliedCount += 1;
-  }
-  if (model.maxTokens === undefined && preset.maxTokens !== undefined) {
-    next.maxTokens = preset.maxTokens;
-    appliedCount += 1;
-  }
-
-  if (preset.cost) {
-    const cost = { ...(model.cost ?? {}) };
-    let filledCostCount = 0;
-    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-      if (cost[key] === undefined && preset.cost[key] !== undefined) {
-        cost[key] = preset.cost[key];
-        filledCostCount += 1;
-      }
-    }
-    const completeCost = parseCompleteModelCost(modelCostToDraft(cost));
-    if (filledCostCount > 0 && completeCost) {
-      const tiers = (preset.cost as { tiers?: unknown })?.tiers;
-      next.cost = { ...cost, ...completeCost, ...(Array.isArray(tiers) ? { tiers: structuredClone(tiers) } : {}) };
-      appliedCount += filledCostCount;
-    }
-  }
-  return { model: next, appliedCount };
-}
+export { fillEmptyModelFields } from "../models-config-helpers";
 
 export function ModelDetail({
   providerName,
@@ -92,12 +49,14 @@ export function ModelDetail({
   model,
   onChange,
   onDelete,
+  onBack,
 }: {
   providerName: string;
   provider: ProviderEntry;
   model: ModelEntry;
   onChange: (m: ModelEntry) => void;
   onDelete: () => void;
+  onBack?: () => void;
 }) {
   const [testState, setTestState] = useState<ModelTestState>({ phase: "idle" });
   const { t } = useI18n();
@@ -423,7 +382,19 @@ export function ModelDetail({
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <ConfigDetailHeader>
         <ConfigDetailHeaderInfo>
-          <SectionTitle>{t("i18n.model")}</SectionTitle>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {onBack && (
+              <ConfigButton
+                size="small"
+                className="models-detail-back-button"
+                onClick={onBack}
+                title={t("models.backToProvider", { provider: providerName })}
+              >
+                ← {providerName}
+              </ConfigButton>
+            )}
+            <SectionTitle>{t("i18n.model")}</SectionTitle>
+          </div>
         </ConfigDetailHeaderInfo>
         <ConfigDetailActions>
           {testSummary && (

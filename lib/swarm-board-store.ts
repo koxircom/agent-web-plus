@@ -592,12 +592,31 @@ export function toPublicSwarmBoard(record: StoredSwarmBoardRecord): SwarmBoard {
 
 export function summarizeSwarmBoard(board: SwarmBoard): SwarmBoardSummary {
   let activeWorkers = 0;
+  let waitingDecisionWorkers = 0;
+  let workingWorkers = 0;
+  let unmergedWorkers = 0;
+  let unverifiedWorkers = 0;
   let completedWorkers = 0;
   let failedWorkers = 0;
   for (const w of board.workers) {
     if (w.status === "working" || w.status === "waiting" || w.status === "waiting_decision") activeWorkers += 1;
+    if (w.status === "waiting_decision") waitingDecisionWorkers += 1;
+    if (w.status === "working") workingWorkers += 1;
     if (w.status === "done" && (w.outcome === "passed" || w.outcome === "unverified")) completedWorkers += 1;
     if (w.outcome === "failed" || w.status === "failed" || w.status === "blocked") failedWorkers += 1;
+    if (w.outcome === "unverified" || w.verificationState === "stale") unverifiedWorkers += 1;
+    const hasArtifactChanges = Boolean(
+      w.artifact && (w.artifact.changedFiles.length > 0 || w.artifact.commitCount > 0),
+    );
+    if (
+      !w.merged
+      && !w.cleanedUp
+      && w.status === "done"
+      && (w.outcome === "passed" || w.outcome === "unverified")
+      && hasArtifactChanges
+    ) {
+      unmergedWorkers += 1;
+    }
   }
   return {
     id: board.id,
@@ -625,6 +644,10 @@ export function summarizeSwarmBoard(board: SwarmBoard): SwarmBoardSummary {
     ...(typeof board.maxTotalTokens === "number" && board.maxTotalTokens > 0 ? { maxTotalTokens: board.maxTotalTokens } : {}),
     workerCount: board.workers.length,
     activeWorkers,
+    waitingDecisionWorkers,
+    workingWorkers,
+    unmergedWorkers,
+    unverifiedWorkers,
     completedWorkers,
     failedWorkers,
     messageCount: board.messages.length,

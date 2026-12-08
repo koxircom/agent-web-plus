@@ -6,7 +6,6 @@ import { BRAND_NAME } from "@/lib/branding";
 import "./globals.css";
 import "../components/NativeTurnUsage.css";
 import "../components/ComposerQueue.css";
-import "./settings.css";
 import "./composer.css";
 import "./enhancements.css";
 import "./ask-user.css";

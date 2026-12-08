@@ -5,12 +5,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getRpcSessionDebugSnapshots } from "@/lib/rpc-manager";
 import { getRuntimeTelemetrySnapshot } from "@/lib/runtime-telemetry";
 import { getTerminalStats } from "@/lib/terminal-manager";
-import {
-  isValidBasicAuthorization,
-  isValidWebSessionToken,
-  isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
-} from "@/lib/web-auth";
+import { isAnyAuthEnabled, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -56,16 +51,10 @@ function readSdkVersions(): Record<string, string> {
 
 function isAuthorizedForDetail(request: NextRequest): boolean {
   const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) return true;
+  if (!isAnyAuthEnabled(password)) return true;
 
-  const sessionToken = request.cookies.get(PI_WEB_SESSION_COOKIE)?.value;
-  if (isValidWebSessionToken(sessionToken, password)) return true;
-
-  const authorization = request.headers.get("authorization");
-  if (authorization && /^Basic\s/i.test(authorization)) {
-    return isValidBasicAuthorization(authorization, password);
-  }
-  return false;
+  const user = resolveRequestWebUser(request, password);
+  return Boolean(user && user.role === "admin");
 }
 
 function checkDataDirWritable(): boolean {

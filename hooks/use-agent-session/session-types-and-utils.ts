@@ -148,6 +148,7 @@ export type NoticeItem = {
   type: NoticeType;
   recovery?: NoticeRecovery;
   exiting?: boolean;
+  count?: number;
 };
 
 export type NoticeState = {
@@ -205,6 +206,7 @@ export interface UseAgentSessionOptions {
   onSessionSubmissionChange?: (sourceDraftKey: string, session: SessionInfo | null) => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
+  initialModelNames?: Record<string, string>;
   /** Explicitly re-check the selected conversation without remounting its view. */
   sessionRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
@@ -249,15 +251,26 @@ export const EVENT_STREAM_RECONNECT_DELAY_MS = 1_000;
 export const SESSION_LEASE_RENEW_INTERVAL_MS = 30_000;
 // Retry temporary model-list failures without requiring a page refresh.
 export const MODELS_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
-export const MAX_NOTICES = 5;
+export const MAX_NOTICES = 3;
 export const NOTICE_VISIBLE_MS = 5000;
-export const ACTION_NOTICE_VISIBLE_MS = 30000;
+export const WARNING_NOTICE_VISIBLE_MS = 8000;
+export const ACTION_NOTICE_VISIBLE_MS = 15000;
 export const NOTICE_EXIT_ANIMATION_MS = 180;
-export function createNoticeId(): string {
+export function createClientUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+export function createNoticeId(): string {
+  return createClientUuid();
 }
 
 export function delay(ms: number): Promise<void> {
@@ -286,9 +299,53 @@ export function fillPendingNotices(visible: NoticeItem[], pending: NoticeItem[])
   return { visible: nextVisible, pending: nextPending };
 }
 
+function noticeSeverityRank(type: NoticeType): number {
+  switch (type) {
+    case "error": return 3;
+    case "warning": return 2;
+    case "info": return 1;
+    case "success": return 0;
+  }
+}
+
+function mergeNoticeItems(existing: NoticeItem, incoming: NoticeItem): NoticeItem {
+  const nextType = noticeSeverityRank(incoming.type) > noticeSeverityRank(existing.type)
+    ? incoming.type
+    : existing.type;
+  return {
+    ...existing,
+    type: nextType,
+    recovery: existing.recovery ?? incoming.recovery,
+    count: (existing.count ?? 1) + (incoming.count ?? 1),
+  };
+}
+
 export function noticeReducer(state: NoticeState, action: NoticeAction): NoticeState {
   switch (action.type) {
     case "add": {
+      const normalized = action.notice.message.trim();
+      const visibleDupIndex = state.visible.findIndex(
+        (notice) => !notice.exiting && notice.message.trim() === normalized,
+      );
+      if (visibleDupIndex !== -1) {
+        return {
+          ...state,
+          visible: state.visible.map((notice, index) => (
+            index === visibleDupIndex ? mergeNoticeItems(notice, action.notice) : notice
+          )),
+        };
+      }
+      const pendingDupIndex = state.pending.findIndex(
+        (notice) => notice.message.trim() === normalized,
+      );
+      if (pendingDupIndex !== -1) {
+        return {
+          ...state,
+          pending: state.pending.map((notice, index) => (
+            index === pendingDupIndex ? mergeNoticeItems(notice, action.notice) : notice
+          )),
+        };
+      }
       if (state.visible.some((notice) => notice.exiting) || state.visible.length >= MAX_NOTICES) {
         return {
           visible: state.visible.some((notice) => notice.exiting)

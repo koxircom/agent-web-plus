@@ -1,4 +1,4 @@
-import type { SessionEntry, SubagentSessionStatus } from "./types";
+import type { SessionEntry, SessionInfo, SubagentSessionStatus } from "./types";
 
 export const SUBAGENT_META_TYPE = "pi-web:subagent";
 export const SUBAGENT_STATUS_TYPE = "pi-web:subagent-status";
@@ -85,6 +85,42 @@ export function readSubagentSessionResources(
     };
   }
   return null;
+}
+
+export function isSubagentActiveStatus(status: SubagentSessionStatus | undefined): boolean {
+  return status === "running" || status === "queued" || status === "starting";
+}
+
+/** Reconcile persisted subagent status against live in-memory execution state. */
+export function reconcileSubagentStatus(
+  status: SubagentSessionStatus,
+  liveStatus?: SubagentSessionStatus | null,
+): SubagentSessionStatus {
+  if (liveStatus) return liveStatus;
+  return isSubagentActiveStatus(status) ? "interrupted" : status;
+}
+
+export function reconcileListedSubagentSessions(
+  sessions: readonly SessionInfo[],
+  runningIds: readonly string[],
+  liveSubagentRuns?: ReadonlyMap<string, { run?: { status?: SubagentSessionStatus } }>,
+): SessionInfo[] {
+  const runningSet = new Set(runningIds);
+  return sessions.map((session) => {
+    if (session.relation?.kind !== "subagent") return session;
+    const liveStatus = runningSet.has(session.id)
+      ? "running"
+      : liveSubagentRuns?.get(session.id)?.run?.status ?? null;
+    const nextStatus = reconcileSubagentStatus(session.relation.status, liveStatus);
+    if (nextStatus === session.relation.status) return session;
+    return {
+      ...session,
+      relation: {
+        ...session.relation,
+        status: nextStatus,
+      },
+    };
+  });
 }
 
 /** Read persisted subagent lifecycle metadata without opening any runtime state. */

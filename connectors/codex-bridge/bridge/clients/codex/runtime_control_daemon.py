@@ -6,6 +6,8 @@ import hashlib
 import json
 import logging
 import os
+import re
+import shutil
 import signal
 import socket
 import stat
@@ -39,6 +41,67 @@ IN_PROGRESS_STATES = ("checking", "downloading", "checking_idle", "restarting")
 def _version_tuple(text: str) -> tuple[int, ...]:
     core = text.split("-", 1)[0]
     return tuple(int(part) for part in core.split("."))
+
+
+def _prune_codex_auto_update_dir(keep_versions: int = 2, temp_max_age_sec: int = 86400) -> None:
+    try:
+        agent_dir = os.environ.get("PI_CODING_AGENT_DIR", "").strip() or str(Path.home() / ".pi" / "agent")
+        root = Path(agent_dir) / "codex-auto-update"
+        if not root.exists() or not root.is_dir():
+            return
+        protected: set[str] = set()
+        for ptr_name in ("current", "active", "latest"):
+            ptr = root / ptr_name
+            if ptr.is_symlink():
+                try:
+                    target = ptr.resolve()
+                    if target == root or root in target.parents:
+                        rel = target.relative_to(root).parts
+                        if rel:
+                            protected.add(rel[0])
+                except OSError:
+                    pass
+        semver_re = re.compile(r"^v?(\d+(?:\.\d+){1,3})$", re.IGNORECASE)
+        now = time.time()
+        candidates: list[tuple[tuple[int, ...], Path]] = []
+        for entry in root.iterdir():
+            if entry.is_symlink():
+                continue
+            name = entry.name
+            if name.endswith(".tmp") or name.endswith(".part") or name.startswith(".tmp"):
+                try:
+                    if now - entry.stat().st_mtime >= temp_max_age_sec:
+                        if entry.is_dir():
+                            shutil.rmtree(entry, ignore_errors=True)
+                        else:
+                            entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
+            if entry.is_dir():
+                m = semver_re.match(name)
+                if m:
+                    ver_t = tuple(int(p) for p in m.group(1).split("."))
+                    candidates.append((ver_t, entry))
+        for base_name in ("versions", "releases"):
+            base_dir = root / base_name
+            if base_dir.is_dir() and not base_dir.is_symlink():
+                nested: list[tuple[tuple[int, ...], Path]] = []
+                for sub in base_dir.iterdir():
+                    if sub.is_dir() and not sub.is_symlink():
+                        m = semver_re.match(sub.name)
+                        if m:
+                            nested.append((tuple(int(p) for p in m.group(1).split(".")), sub))
+                nested.sort(key=lambda item: item[0], reverse=True)
+                for idx, (_, path) in enumerate(nested):
+                    if idx >= keep_versions and path.name not in protected:
+                        shutil.rmtree(path, ignore_errors=True)
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for idx, (_, path) in enumerate(candidates):
+            if idx >= keep_versions and path.name not in protected:
+                shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        logging.debug("Failed to prune codex-auto-update directory", exc_info=True)
 
 
 def _sanitize_error(error: BaseException | str) -> str:
@@ -200,6 +263,7 @@ class RuntimeControlService:
                 return
 
             if running and installed == running:
+                _prune_codex_auto_update_dir()
                 self._set_upgrade_state("completed", f"当前运行端已是最新 v{running}", installed)
                 return
 
@@ -208,6 +272,7 @@ class RuntimeControlService:
                 try:
                     self.runtime_updates.command(["app-server", "daemon", "start"], timeout=30)
                 except Exception as exc:
+                    _prune_codex_auto_update_dir()
                     self._set_upgrade_state(
                         "completed",
                         f"磁盘已就绪 v{installed}（运行端尚未启动：{_sanitize_error(exc)}）",
@@ -215,6 +280,7 @@ class RuntimeControlService:
                     )
                     return
                 restarted = self.runtime_updates.probe()
+                _prune_codex_auto_update_dir()
                 if restarted.get("running") == installed:
                     self._set_upgrade_state("completed", f"已更新并启动 v{installed}", installed)
                 else:
@@ -250,6 +316,7 @@ class RuntimeControlService:
                 time.sleep(0.4)
 
             if actual_running == installed:
+                _prune_codex_auto_update_dir()
                 self._set_upgrade_state("completed", f"已成功升级并切换至 v{installed}", installed)
             else:
                 self._set_upgrade_state(

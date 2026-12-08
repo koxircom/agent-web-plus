@@ -10,6 +10,7 @@ import { readCodexConnectionServiceSnapshot, readExecutionEngineSettings } from 
 import { readHiddenProjects } from "@/lib/hidden-projects-store";
 import { getMemberStateDir } from "@/lib/member-ui-state";
 import { isFileManagerSupported, isLoopbackHost } from "@/lib/open-in-file-manager";
+import { readBootstrapModelNames } from "@/lib/model-names-bootstrap";
 import { readSessionList } from "@/lib/session-list";
 import type { ExecutionEngineBootSnapshot, ShellBootSnapshot, SidebarBootstrap, WebUserBootSnapshot } from "@/lib/sidebar-bootstrap";
 import { readToolSafetyPolicy } from "@/lib/tool-safety-policy";
@@ -69,6 +70,7 @@ export default async function Home() {
     : !isFileManagerSupported(process.platform)
       ? "unsupported-platform"
       : null;
+  const initialModelNames = settings?.defaultEngine === "codex" ? {} : readBootstrapModelNames();
   const shellBoot: ShellBootSnapshot = {
     runtimeVersion: process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
     hiddenProjects: Array.isArray(hiddenProjects) ? hiddenProjects : [],
@@ -86,6 +88,7 @@ export default async function Home() {
         }
       : {}),
     ...(safetyPolicy?.mode ? { safetyPolicyMode: safetyPolicy.mode } : {}),
+    ...(Object.keys(initialModelNames).length > 0 ? { initialModelNames } : {}),
   };
 
   const executionEngineBoot: ExecutionEngineBootSnapshot | undefined =

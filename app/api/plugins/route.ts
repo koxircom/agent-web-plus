@@ -13,6 +13,7 @@ import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-acces
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getProjectTrustStatus } from "@/lib/project-trust";
 import { isPluginSourceCheckable } from "@/lib/plugin-updates";
+import { resolveRecommendedPlugins } from "@/lib/recommended-plugins";
 import type {
   PluginDiagnostic,
   PluginPackageInfo,
@@ -83,6 +84,7 @@ function computePluginsFingerprint(cwd: string, agentDir: string, trusted: boole
     safeStatToken(join(agentDir, "settings.json")),
     safeStatToken(join(agentDir, "extensions")),
     safeStatToken(join(agentDir, "skills")),
+    safeStatToken(join(agentDir, "local-packages")),
     safeStatToken(join(agentDir, "npm", "package.json")),
   ];
   if (trusted) {
@@ -461,6 +463,7 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
     totals,
     diagnostics,
     projectResourcesLoaded: projectTrust.trusted,
+    recommended: resolveRecommendedPlugins(packages, agentDir),
   };
 }
 

@@ -91,38 +91,9 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
     [pendingSubmissions, currentPromptSessionId],
   );
 
-  useEffect(() => {
-    if (!currentPromptSessionId || !pendingCheckSignature) return;
-    let active = true;
-    let checking = false;
-    const check = async () => {
-      if (!active || checking) return;
-      checking = true;
-      try {
-        const rows = getPendingPromptSubmissions()
-          .filter((row) => row.sessionId === currentPromptSessionId
-            && !sameRetainedOriginal(persistedDeliveriesRef.current.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true)
-            && !isPromptSubmissionDispatching(row.requestId, row.sessionId))
-          .sort((a, b) => b.createdAt - a.createdAt);
-        for (let offset = 0; offset < rows.length; offset += 6) {
-          if (!active) break;
-          await Promise.all(rows.slice(offset, offset + 6).map((row) => confirmUncertainSubmission(row)));
-        }
-      } finally {
-        checking = false;
-      }
-    };
-    void check();
-    const interval = setInterval(() => { if (document.visibilityState === "visible") void check(); }, 8000);
-    const onOnline = () => { void check(); };
-    const onVisible = () => { if (document.visibilityState === "visible") void check(); };
-    window.addEventListener("online", onOnline);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { active = false; clearInterval(interval); window.removeEventListener("online", onOnline); document.removeEventListener("visibilitychange", onVisible); };
-  }, [currentPromptSessionId, pendingCheckSignature, confirmUncertainSubmission]);
-
   const otherReceiptCursorRef = useRef<string | null>(null);
   const hasOtherPendingSubmissions = pendingSubmissions.some((row) => row.sessionId !== currentPromptSessionId);
+  const hasAnyPendingSubmissions = pendingSubmissions.length > 0;
   const checkOtherPendingSubmissions = useEffectEvent(async () => {
     const rows = getPendingPromptSubmissions()
       .filter((row) => row.sessionId !== sessionIdRef.current
@@ -148,24 +119,6 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
     }));
   });
 
-  useEffect(() => {
-    if (!hasOtherPendingSubmissions) return;
-    let active = true;
-    let checking = false;
-    const check = async () => {
-      if (!active || checking) return;
-      checking = true;
-      try { await checkOtherPendingSubmissions(); }
-      finally { checking = false; }
-    };
-    void check();
-    const onVisible = () => { if (document.visibilityState === "visible") void check(); };
-    const interval = setInterval(onVisible, 8000);
-    window.addEventListener("online", check);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { active = false; clearInterval(interval); window.removeEventListener("online", check); document.removeEventListener("visibilitychange", onVisible); };
-  }, [hasOtherPendingSubmissions]);
-
   const proofCursorRef = useRef(0);
   const checkDurableOwnership = useEffectEvent(async () => {
     const rows = getPendingPromptSubmissions();
@@ -176,20 +129,101 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
     await Promise.all(batch.map((r) => reconcileDurableHandoff(r.sessionId, r.requestId)));
   });
 
+  const checkCurrentPendingSubmissions = useEffectEvent(async () => {
+    if (!currentPromptSessionId || !pendingCheckSignature) return;
+    const rows = getPendingPromptSubmissions()
+      .filter((row) => row.sessionId === currentPromptSessionId
+        && !sameRetainedOriginal(persistedDeliveriesRef.current.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true)
+        && !isPromptSubmissionDispatching(row.requestId, row.sessionId))
+      .sort((a, b) => b.createdAt - a.createdAt);
+    for (let offset = 0; offset < rows.length; offset += 6) {
+      await Promise.all(rows.slice(offset, offset + 6).map((row) => confirmUncertainSubmission(row)));
+    }
+  });
+
+  const recoverySignature = pendingSubmissions
+    .map((row) => `${row.sessionId}:${row.requestId}:${row.status}:${row.createdAt}`)
+    .sort()
+    .join("|");
+
+  // Single adaptive visibility-gated polling scheduler for current session receipts,
+  // cross-session receipts, and durable handoff ownership (8s -> 24s -> 60s).
   useEffect(() => {
-    if (!pendingSubmissions.length) return;
+    if (!hasAnyPendingSubmissions && !pendingCheckSignature) return;
     let active = true;
-    let busy = false;
-    const check = async () => {
-      if (!active || busy) return;
-      busy = true;
-      try { await checkDurableOwnership(); }
-      finally { busy = false; }
+    let checking = false;
+    let backoffIndex = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const BACKOFF_DELAYS_MS = [8_000, 24_000, 60_000];
+    let lastSig = recoverySignature;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
     };
-    void check();
-    const timer = setInterval(() => { if (document.visibilityState === "visible") void check(); }, 8000);
-    return () => { active = false; clearInterval(timer); };
-  }, [pendingSubmissions.length]);
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (!active || document.visibilityState !== "visible") return;
+      const delayMs = BACKOFF_DELAYS_MS[Math.min(backoffIndex, BACKOFF_DELAYS_MS.length - 1)]!;
+      timer = setTimeout(() => {
+        timer = null;
+        void runCycle(false);
+      }, delayMs);
+    };
+
+    const runCycle = async (resetBackoff: boolean) => {
+      if (!active || checking) return;
+      if (resetBackoff) backoffIndex = 0;
+      checking = true;
+      try {
+        const tasks: Array<Promise<unknown>> = [];
+        if (currentPromptSessionId && pendingCheckSignature) tasks.push(checkCurrentPendingSubmissions());
+        if (hasOtherPendingSubmissions) tasks.push(checkOtherPendingSubmissions());
+        if (hasAnyPendingSubmissions) tasks.push(checkDurableOwnership());
+        if (tasks.length > 0) await Promise.all(tasks);
+      } finally {
+        checking = false;
+        const currentSig = getPendingPromptSubmissions()
+          .map((row) => `${row.sessionId}:${row.requestId}:${row.status}:${row.createdAt}`)
+          .sort()
+          .join("|");
+        if (currentSig !== lastSig) {
+          lastSig = currentSig;
+          backoffIndex = 0;
+        } else if (!resetBackoff && backoffIndex < BACKOFF_DELAYS_MS.length - 1) {
+          backoffIndex += 1;
+        }
+        scheduleNext();
+      }
+    };
+
+    const onTrigger = () => {
+      if (document.visibilityState === "visible") void runCycle(true);
+      else clearTimer();
+    };
+    const onOnline = () => {
+      if (document.visibilityState === "visible") void runCycle(true);
+    };
+
+    void runCycle(true);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onTrigger);
+    return () => {
+      active = false;
+      clearTimer();
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onTrigger);
+    };
+  }, [
+    currentPromptSessionId,
+    hasAnyPendingSubmissions,
+    hasOtherPendingSubmissions,
+    pendingCheckSignature,
+    recoverySignature,
+  ]);
 
   return {
     mountTimeRef,

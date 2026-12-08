@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { copyText } from "@/lib/clipboard";
 import { getFileName } from "@/lib/file-paths";
 
 interface ExcelMerge {
@@ -263,7 +264,7 @@ export function ExcelSheetPreview({ filePath, downloadUrl, onShowSource }: Props
           style={buttonStyle}
           onClick={() => {
             try {
-              void navigator.clipboard.writeText(tsv).then(
+              void copyText(tsv).then(
                 () => setCopyMessage("已复制当前工作表数据"),
                 () => setCopyMessage("复制失败"),
               );

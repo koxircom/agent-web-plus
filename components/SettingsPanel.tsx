@@ -74,6 +74,7 @@ import {
 import { IsolatedSettingsHost } from "./IsolatedSettingsHost";
 import { CodexArchivedPanel } from "./CodexArchivedPanel";
 import { GeneralMaintenanceSection } from "./settings/GeneralMaintenanceSection";
+import { ChangePasswordForm } from "./settings/ChangePasswordForm";
 import { NotificationsSettingsPanel } from "./settings/NotificationsSettingsPanel";
 import { TagsSettingsPanel } from "./settings/TagsSettingsPanel";
 import { focusModalPanel, listenForPanelEscape } from "@/lib/stacked-dialog";
@@ -151,6 +152,8 @@ interface Props {
   onQuoteSelectionChange: (enabled: boolean) => void;
   explorerVisible: boolean;
   onExplorerVisibilityChange: (visible: boolean) => void;
+  topbarGitVisible?: boolean;
+  onTopbarGitVisibilityChange?: (visible: boolean) => void;
   /** The page's trust status for `cwd`; Settings › MCP reloads when it changes. */
   projectTrust?: ProjectTrustStatus | null;
   /** Opens the page's trust dialog for `cwd`. */
@@ -247,6 +250,8 @@ const MEMBER_ALLOWED_SETTINGS_SECTIONS = new Set<string>(["general", "help", "ta
 function GeneralSettings({
   explorerVisible,
   onExplorerVisibilityChange,
+  topbarGitVisible = false,
+  onTopbarGitVisibilityChange,
   sessionId,
   onSessionReloaded,
   quoteSelectionEnabled,
@@ -255,7 +260,7 @@ function GeneralSettings({
   activateSection,
   availableSections,
   cwd,
-}: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "explorerVisible" | "onExplorerVisibilityChange"> & {
+}: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "explorerVisible" | "onExplorerVisibilityChange" | "topbarGitVisible" | "onTopbarGitVisibilityChange"> & {
   onClose: () => void;
   activateSection: (id: string) => boolean;
   availableSections: readonly string[];
@@ -281,6 +286,12 @@ function GeneralSettings({
   const [pushRegistering, setPushRegistering] = useState(false);
   const [pushStatus, setPushStatus] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
   const [webAuthEnabled, setWebAuthEnabled] = useState(false);
+  const [webAuthUser, setWebAuthUser] = useState<{
+    username: string;
+    displayName: string;
+    role: "admin" | "member";
+    isLegacyAdmin?: boolean;
+  } | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const [queueModes, setQueueModes] = useState<QueueModes | null>(null);
@@ -291,7 +302,18 @@ function GeneralSettings({
     setThinkingExpanded(isThinkingExpandedByDefault());
     void fetch("/api/web-auth")
       .then((response) => response.ok ? response.json() : null)
-      .then((data: { enabled?: boolean } | null) => setWebAuthEnabled(data?.enabled === true))
+      .then((data: {
+        enabled?: boolean;
+        user?: {
+          username: string;
+          displayName: string;
+          role: "admin" | "member";
+          isLegacyAdmin?: boolean;
+        } | null;
+      } | null) => {
+        setWebAuthEnabled(data?.enabled === true);
+        setWebAuthUser(data?.user ?? null);
+      })
       .catch(() => {});
   }, []);
 
@@ -533,6 +555,14 @@ function GeneralSettings({
           <SettingsRow label={t("settings.showFileExplorer")} isSwitch>
             <ConfigSwitch checked={explorerVisible} label={t("settings.showFileExplorer")} onChange={onExplorerVisibilityChange} />
           </SettingsRow>
+
+          <SettingsRow label={t("settings.showTopbarGitDelivery")} isSwitch>
+            <ConfigSwitch
+              checked={Boolean(topbarGitVisible)}
+              label={t("settings.showTopbarGitDelivery")}
+              onChange={(checked) => onTopbarGitVisibilityChange?.(checked)}
+            />
+          </SettingsRow>
         </div>
       </SettingsGroup>
 
@@ -727,8 +757,32 @@ function GeneralSettings({
               </button>
             </div>
           </div>
+        </div>
+      </SettingsGroup>
 
-          {webAuthEnabled && (
+      {/* 账号与密码卡片 */}
+      {webAuthEnabled && (
+        <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="account-security">
+          <div className="settings-card-header settings-account-card-header">
+            <h3 className="settings-card-title">{t("settings.accountSecurity")}</h3>
+            {webAuthUser && (
+              <span
+                className="settings-account-identity-badge"
+                title={`${webAuthUser.displayName} (@${webAuthUser.username})`}
+              >
+                {webAuthUser.displayName} · @{webAuthUser.username}
+              </span>
+            )}
+          </div>
+          <div className="settings-card-body">
+            <div className="settings-password-block" data-settings-area="change-password">
+              <div className="settings-row-info">
+                <span className="settings-row-label">{t("auth.changePassword")}</span>
+                <div className="settings-row-description">{t("auth.changePasswordDescription")}</div>
+              </div>
+              <ChangePasswordForm />
+            </div>
+
             <div className="settings-row" data-settings-area="signout">
               <div className="settings-row-info">
                 <span className="settings-row-label">{t("auth.logOut")}</span>
@@ -743,9 +797,9 @@ function GeneralSettings({
                 </ConfigButton>
               </div>
             </div>
-          )}
-        </div>
-      </SettingsGroup>
+          </div>
+        </SettingsGroup>
+      )}
 
       {/* 内置工具粒度开关 */}
       {showAdminSettings && shellSettings && Array.isArray(shellSettings.builtinTools) && (
@@ -888,6 +942,8 @@ export function SettingsPanel({
   browserTabContext,
   explorerVisible,
   onExplorerVisibilityChange,
+  topbarGitVisible = false,
+  onTopbarGitVisibilityChange,
   resolveReturnFocus,
   cwd,
   sessionId,
@@ -1520,6 +1576,8 @@ export function SettingsPanel({
             <GeneralSettings
               explorerVisible={explorerVisible}
               onExplorerVisibilityChange={onExplorerVisibilityChange}
+              topbarGitVisible={topbarGitVisible}
+              onTopbarGitVisibilityChange={onTopbarGitVisibilityChange}
               sessionId={sessionId}
               onSessionReloaded={onSessionReloaded}
               quoteSelectionEnabled={quoteSelectionEnabled}

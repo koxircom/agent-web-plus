@@ -1,3 +1,4 @@
+import type { TopPanelKind } from "./topbar-popover-geometry";
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -68,7 +69,7 @@ export function useAppShellExecutionEngine(params: {
   setBranchActiveLeafId: React.Dispatch<React.SetStateAction<string | null>>;
   setBranchSwitchLocked: React.Dispatch<React.SetStateAction<boolean>>;
   setInitialSessionRestored: React.Dispatch<React.SetStateAction<boolean>>;
-  setActiveTopPanel: React.Dispatch<React.SetStateAction<"agents" | "branches" | "session" | "codex-subagents" | "debug" | null>>;
+  setActiveTopPanel: React.Dispatch<React.SetStateAction<TopPanelKind | null>>;
   setRefreshKey: React.Dispatch<React.SetStateAction<number>>;
   setInitialNavigation: React.Dispatch<React.SetStateAction<InitialNavigation>>;
 }) {

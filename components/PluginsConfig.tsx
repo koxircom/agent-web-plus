@@ -9,6 +9,7 @@ import type {
   PluginsBulkResponse,
   PluginsResponse,
   ProjectTrustStatus,
+  RecommendedPluginInfo,
 } from "@/lib/api-types";
 import { useI18n } from "@/hooks/useI18n";
 import { shortenPath } from "@/lib/display-path";
@@ -256,20 +257,30 @@ function AddPluginPanel({
   scope,
   projectResourcesLoaded,
   busy,
+  busyKey,
   actionError,
+  recommended,
   onSourceChange,
   onScopeChange,
   onInstall,
+  onInstallRecommended,
+  onEnableRecommended,
+  onViewRecommended,
 }: {
   cwd: string;
   source: string;
   scope: PluginScope;
   projectResourcesLoaded: boolean;
   busy: boolean;
+  busyKey: string | null;
   actionError: string | null;
+  recommended: readonly RecommendedPluginInfo[];
   onSourceChange: (value: string) => void;
   onScopeChange: (scope: PluginScope) => void;
   onInstall: () => void;
+  onInstallRecommended: (item: RecommendedPluginInfo) => void;
+  onEnableRecommended: (item: RecommendedPluginInfo) => void;
+  onViewRecommended: (item: RecommendedPluginInfo) => void;
 }) {
   const { t } = useI18n();
 
@@ -323,6 +334,64 @@ function AddPluginPanel({
       >
         {busy ? t("i18n.installing") : t("i18n.install")}
       </ConfigButton>
+      {recommended.length > 0 && (
+        <div className="config-recommended-section">
+          <div className="config-add-source-examples-label">{t("plugins.recommendedTitle")}</div>
+          <div className="config-recommended-list">
+            {recommended.map((item) => {
+              const actionBusy = busyKey === `rec:${item.id}` || busy;
+              return (
+                <div key={item.id} className="config-recommended-row" data-recommended-plugin={item.id}>
+                  <div className="config-recommended-main">
+                    <div className="config-recommended-header">
+                      <span className="config-recommended-name">{item.name}</span>
+                      {item.installedVersion ? (
+                        <span className="config-recommended-badge">v{item.installedVersion}</span>
+                      ) : item.localPackageAvailable ? (
+                        <span className="config-recommended-badge">{t("plugins.recommendedLocalBadge")}</span>
+                      ) : null}
+                      {item.status === "installed" && (
+                        <span className="config-recommended-badge">{t("i18n.installed")}</span>
+                      )}
+                    </div>
+                    <div className="config-recommended-desc">
+                      {t(item.descriptionKey as Parameters<Translate>[0])}
+                    </div>
+                  </div>
+                  <div className="config-recommended-actions">
+                    {item.status === "installed" ? (
+                      <ConfigButton onClick={() => onViewRecommended(item)} disabled={busyKey !== null}>
+                        {t("plugins.recommendedView")}
+                      </ConfigButton>
+                    ) : item.status === "disabled" ? (
+                      <>
+                        <ConfigButton
+                          variant="primary"
+                          onClick={() => onEnableRecommended(item)}
+                          disabled={actionBusy || busyKey !== null}
+                        >
+                          {actionBusy ? t("i18n.loading") : t("plugins.recommendedEnable")}
+                        </ConfigButton>
+                        <ConfigButton onClick={() => onViewRecommended(item)} disabled={busyKey !== null}>
+                          {t("plugins.recommendedView")}
+                        </ConfigButton>
+                      </>
+                    ) : (
+                      <ConfigButton
+                        variant="primary"
+                        onClick={() => onInstallRecommended(item)}
+                        disabled={actionBusy || busyKey !== null}
+                      >
+                        {actionBusy ? t("i18n.installing") : t("plugins.recommendedInstall")}
+                      </ConfigButton>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </ConfigAddSourcePanel>
   );
 }
@@ -604,6 +673,7 @@ export function PluginsConfig({
   const [updatingAll, setUpdatingAll] = useState(false);
 
   const packages = useMemo(() => data?.packages ?? [], [data?.packages]);
+  const recommended = useMemo(() => data?.recommended ?? [], [data?.recommended]);
   const standaloneExtensions = useMemo(() => data?.standaloneExtensions ?? [], [data?.standaloneExtensions]);
   const selectedPackage = packages.find((pkg) => packageKey(pkg) === selected) ?? null;
   const selectedExtension = standaloneExtensions.find((extension) => extensionKey(extension) === selected) ?? null;
@@ -841,10 +911,10 @@ export function PluginsConfig({
     }
   }, [cwd, sessionId, t]);
 
-  const installPlugin = useCallback(async () => {
-    const source = normalizePluginSourceInput(installSource).trim();
+  const installPluginFromSource = useCallback(async (rawSource: string, clearInput: boolean) => {
+    const source = normalizePluginSourceInput(rawSource).trim();
     if (!source) return;
-    setInstallSource(source);
+    if (clearInput) setInstallSource(source);
     const key = `${installScope}\0${source}`;
     setBusyKey(`install:${key}`);
     setActionError(null);
@@ -862,7 +932,7 @@ export function PluginsConfig({
       const installed = findInstalledPackage(next.packages, source, installScope);
       setSelected(installed ? packageKey(installed) : key);
       setAddMode(false);
-      setInstallSource("");
+      if (clearInput) setInstallSource("");
       setActionMessage(t("i18n.packageInstalled"));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -870,7 +940,57 @@ export function PluginsConfig({
       invalidateSettingsPrefetch("/api/plugins");
       setBusyKey(null);
     }
-  }, [cwd, installScope, installSource, t]);
+  }, [cwd, installScope, t]);
+
+  const installPlugin = useCallback(async () => {
+    await installPluginFromSource(installSource, true);
+  }, [installPluginFromSource, installSource]);
+
+  const installRecommendedPlugin = useCallback(async (item: RecommendedPluginInfo) => {
+    await installPluginFromSource(item.installSource, false);
+  }, [installPluginFromSource]);
+
+  const enableRecommendedPlugin = useCallback(async (item: RecommendedPluginInfo) => {
+    const source = item.installedSource ?? item.installSource;
+    const scope = item.installedScope ?? "global";
+    setBusyKey(`rec:${item.id}`);
+    setActionError(null);
+    setActionMessage(null);
+    setGroupStatus(null);
+    try {
+      invalidateSettingsPrefetch("/api/plugins");
+      const res = await fetch("/api/plugins", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "enable", source, scope, cwd }),
+      });
+      const next = (await res.json()) as PluginsResponse & { error?: string };
+      if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
+      setData(next);
+      const enabled = findInstalledPackage(next.packages, source, scope);
+      if (enabled) setSelected(packageKey(enabled));
+      setAddMode(false);
+      setActionMessage(t("i18n.packageEnabled"));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      invalidateSettingsPrefetch("/api/plugins");
+      setBusyKey(null);
+    }
+  }, [cwd, t]);
+
+  const viewRecommendedPlugin = useCallback((item: RecommendedPluginInfo) => {
+    const matched = packages.find(
+      (pkg) =>
+        (item.installedSource && pkg.source === item.installedSource && (!item.installedScope || pkg.scope === item.installedScope))
+        || pkg.packageName === item.packageName,
+    );
+    if (!matched) return;
+    setSelected(packageKey(matched));
+    setAddMode(false);
+    setActionError(null);
+    setActionMessage(null);
+  }, [packages]);
 
   const reloadSession = useCallback(async () => {
     if (!sessionId) return;
@@ -1022,10 +1142,15 @@ export function PluginsConfig({
                 scope={installScope}
                 projectResourcesLoaded={projectResourcesLoaded}
                 busy={addBusy}
+                busyKey={busyKey}
                 actionError={actionError}
+                recommended={recommended}
                 onSourceChange={setInstallSource}
                 onScopeChange={setInstallScope}
                 onInstall={installPlugin}
+                onInstallRecommended={installRecommendedPlugin}
+                onEnableRecommended={enableRecommendedPlugin}
+                onViewRecommended={viewRecommendedPlugin}
               />
             ) : loading ? null : selectedExtension ? (
               <StandaloneExtensionDetail extension={selectedExtension} />

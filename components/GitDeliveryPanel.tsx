@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import type { GitFileStatus } from "@/lib/git-types";
 import {
@@ -20,6 +21,12 @@ export interface GitDeliveryPanelProps {
   onOpenDiffReview?: () => void;
   initialStatus?: GitDeliveryStatus | null;
   initialDrawerOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean, anchorEl?: HTMLElement | null) => void;
+  topBarBottom?: number | null;
+  hideTrigger?: boolean;
+  externalAnchorEl?: HTMLElement | null;
+  onStatusChange?: (status: GitDeliveryStatus | null) => void;
 }
 
 export function GitDeliveryPanel({
@@ -32,11 +39,25 @@ export function GitDeliveryPanel({
   onOpenDiffReview,
   initialStatus = null,
   initialDrawerOpen = false,
+  open: openProp,
+  onOpenChange,
+  topBarBottom = null,
+  hideTrigger = false,
+  externalAnchorEl = null,
+  onStatusChange,
 }: GitDeliveryPanelProps) {
   const webUserCaps = useWebUserCapabilities();
   const [status, setStatus] = useState<GitDeliveryStatus | null>(initialStatus);
   const [loadingStatus, setLoadingStatus] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(initialDrawerOpen);
+  const [internalDrawerOpen, setInternalDrawerOpen] = useState(initialDrawerOpen);
+  const controlled = variant === "topbar" && openProp !== undefined;
+  const drawerOpen = controlled ? openProp : internalDrawerOpen;
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [topbarMenuRect, setTopbarMenuRect] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  const setDrawerOpen = useCallback((next: boolean, anchorEl?: HTMLElement | null) => {
+    if (!controlled) setInternalDrawerOpen(next);
+    onOpenChange?.(next, anchorEl ?? containerRef.current);
+  }, [controlled, onOpenChange]);
   const [commitMessage, setCommitMessage] = useState("");
   const [prTitle, setPrTitle] = useState("");
   const [prBody, setPrBody] = useState("");
@@ -96,6 +117,10 @@ export function GitDeliveryPanel({
     };
   }, [loadDeliveryStatus, refreshToken, gitFiles.length, drawerOpen, webUserCaps.loaded, webUserCaps.permissions.allowGit]);
 
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
+
   const prevCwdRef = useRef(cwd);
   useEffect(() => {
     if (prevCwdRef.current === cwd) return;
@@ -106,28 +131,56 @@ export function GitDeliveryPanel({
     setPrBody("");
     setFeatureBranchHint("");
     setDrawerOpen(false);
-  }, [cwd]);
+  }, [cwd, setDrawerOpen]);
 
-  // Dismiss topbar popover cleanly on Escape or outside click
-  useEffect(() => {
-    if (variant !== "topbar" || !drawerOpen) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setDrawerOpen(false);
+  useLayoutEffect(() => {
+    if (variant !== "topbar" || !drawerOpen || typeof window === "undefined") {
+      setTopbarMenuRect(null);
+      return;
+    }
+    const update = () => {
+      const anchor = containerRef.current ?? externalAnchorEl;
+      const width = Math.min(360, Math.max(240, window.innerWidth - 16));
+      if (!anchor || !anchor.isConnected) {
+        const left = Math.max(8, window.innerWidth - width - 8);
+        const top = Math.max(8, Math.round(typeof topBarBottom === "number" ? topBarBottom + 6 : 46));
+        const maxHeight = Math.max(200, window.innerHeight - top - 12);
+        setTopbarMenuRect({ top, left, width, maxHeight });
+        return;
       }
+      const rect = anchor.getBoundingClientRect();
+      const left = Math.max(8, Math.min(Math.round(rect.right - width), window.innerWidth - width - 8));
+      const desiredTop = typeof topBarBottom === "number" ? topBarBottom + 6 : rect.bottom + 6;
+      const top = Math.max(8, Math.round(desiredTop));
+      const maxHeight = Math.max(200, window.innerHeight - top - 12);
+      setTopbarMenuRect({ top, left, width, maxHeight });
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [variant, drawerOpen, topBarBottom, externalAnchorEl]);
+
+  // Dismiss uncontrolled topbar popover cleanly on Escape or outside click
+  useEffect(() => {
+    if (variant !== "topbar" || !drawerOpen || controlled) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (containerRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setDrawerOpen(false);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setDrawerOpen(false);
       }
     };
-    window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
-      window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [drawerOpen, variant]);
+  }, [drawerOpen, variant, controlled, setDrawerOpen]);
 
   const quickAction = useMemo(
     () => resolveGitQuickAction(status, busyAction !== null),
@@ -258,24 +311,23 @@ export function GitDeliveryPanel({
 
   const canReviewDiff = Boolean(onOpenDiffReview) && (hasChanges || status.aheadOfDefaultCount > 0 || status.aheadCount > 0);
 
-  const drawerNode = drawerOpen && (
+  const rawDrawerNode = drawerOpen && (
     <div
+      ref={variant === "topbar" ? popoverRef : undefined}
       data-git-delivery-drawer="true"
+      data-ag-topbar-popover={variant === "topbar" ? "true" : undefined}
+      className={variant === "topbar" ? "pi-native-menu-motion ag-topbar-popover" : undefined}
       style={
         variant === "topbar"
           ? {
-              position: "absolute",
-              top: "calc(100% + 6px)",
-              right: 0,
-              width: 340,
-              maxWidth: "calc(100vw - 24px)",
+              position: "fixed",
+              top: topbarMenuRect?.top ?? 46,
+              left: topbarMenuRect?.left ?? 8,
+              width: topbarMenuRect?.width ?? 360,
+              maxHeight: topbarMenuRect?.maxHeight ?? "calc(100dvh - 58px)",
+              overflowY: "auto",
               padding: "12px 14px",
-              borderRadius: 13,
-              border: "1px solid var(--ow-menu-border, var(--border))",
-              background: "var(--ow-menu-bg, var(--bg-panel))",
-              boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.28))",
-              backdropFilter: "blur(14px)",
-              zIndex: 550,
+              zIndex: 650,
               display: "flex",
               flexDirection: "column",
               gap: 8,
@@ -317,6 +369,18 @@ export function GitDeliveryPanel({
               多文件 Diff 审阅
             </button>
           )}
+          <button
+            type="button"
+            className="ag-topbar-popover-close"
+            style={{ width: 22, height: 22 }}
+            onClick={() => setDrawerOpen(false)}
+            aria-label="关闭"
+            title="关闭"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
         </div>
       )}
 
@@ -508,7 +572,7 @@ export function GitDeliveryPanel({
               borderRadius: 4,
               border: "1px solid var(--accent)",
               background: "var(--accent)",
-              color: "#fff",
+              color: "var(--accent-contrast)",
               fontSize: 11,
               fontWeight: 600,
               cursor: busyAction ? "wait" : "pointer",
@@ -572,6 +636,14 @@ export function GitDeliveryPanel({
     </div>
   );
 
+  const drawerNode = variant === "topbar" && rawDrawerNode && typeof document !== "undefined"
+    ? createPortal(rawDrawerNode, document.body)
+    : rawDrawerNode;
+
+  if (variant === "topbar" && hideTrigger) {
+    return <>{drawerNode}</>;
+  }
+
   if (variant === "topbar") {
     const showQuickAction = hasChanges || status.aheadCount > 0 || status.behindCount > 0 || Boolean(status.pr);
     return (
@@ -596,7 +668,7 @@ export function GitDeliveryPanel({
           style={{
             display: "inline-flex",
             alignItems: "center",
-            maxWidth: 110,
+            maxWidth: 96,
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -697,7 +769,7 @@ export function GitDeliveryPanel({
               borderRadius: 4,
               border: "1px solid var(--border)",
               background: quickAction.disabled ? "transparent" : "var(--accent)",
-              color: quickAction.disabled ? "var(--text-dim)" : "#fff",
+              color: quickAction.disabled ? "var(--text-dim)" : "var(--accent-contrast)",
               fontSize: 11,
               fontWeight: 600,
               cursor: quickAction.disabled ? "default" : "pointer",
@@ -712,12 +784,13 @@ export function GitDeliveryPanel({
         <button
           type="button"
           data-git-delivery-toggle="true"
+          data-topbar-panel-trigger="git"
           aria-expanded={drawerOpen}
           aria-label={drawerOpen ? "收起提交与 PR 面板" : "展开提交与 PR 面板"}
           title={drawerOpen ? "收起面板" : "展开提交说明与 PR 选项"}
-          onClick={() => {
+          onClick={(event) => {
             const next = !drawerOpen;
-            setDrawerOpen(next);
+            setDrawerOpen(next, event.currentTarget);
             if (next && !commitMessage.trim() && hasChanges) {
               void runAction("suggest");
             }
@@ -728,7 +801,7 @@ export function GitDeliveryPanel({
             borderRadius: 4,
             border: "1px solid var(--border)",
             background: drawerOpen ? "var(--bg-hover)" : "transparent",
-            color: "var(--text-dim)",
+            color: "var(--text-muted)",
             cursor: "pointer",
             display: "inline-flex",
             alignItems: "center",
@@ -850,7 +923,7 @@ export function GitDeliveryPanel({
               borderRadius: 4,
               border: "1px solid var(--border)",
               background: quickAction.disabled ? "transparent" : "var(--accent)",
-              color: quickAction.disabled ? "var(--text-dim)" : "#fff",
+              color: quickAction.disabled ? "var(--text-dim)" : "var(--accent-contrast)",
               fontSize: 11,
               fontWeight: 600,
               cursor: quickAction.disabled ? "default" : "pointer",

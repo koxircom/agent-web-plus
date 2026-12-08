@@ -41,15 +41,21 @@ export function ThinkingSelector({ levels, value, displayLabel, levelMap, descri
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   useEffect(() => {
     if (!open) return;
-    const outside = (event: MouseEvent) => {
-      if (!trigger.current?.contains(event.target as Node) && !panel.current?.contains(event.target as Node)) setOpen(false);
+    const outside = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (target && !target.isConnected) return;
+      if (!trigger.current?.contains(target) && !panel.current?.contains(target)) setOpen(false);
     };
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); setOpen(false); trigger.current?.focus(); }
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
     };
     const reposition = () => updateAnchor();
-    document.addEventListener("mousedown", outside);
-    document.addEventListener("keydown", escape);
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", escape, true);
     window.addEventListener("resize", reposition);
     window.addEventListener("scroll", reposition, true);
     window.visualViewport?.addEventListener("resize", reposition);
@@ -57,8 +63,8 @@ export function ThinkingSelector({ levels, value, displayLabel, levelMap, descri
     const selected = panel.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
     if (!isMobile || keyboardOpen.current) (selected ?? panel.current?.querySelector<HTMLButtonElement>("button"))?.focus();
     return () => {
-      document.removeEventListener("mousedown", outside);
-      document.removeEventListener("keydown", escape);
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", escape, true);
       window.removeEventListener("resize", reposition);
       window.removeEventListener("scroll", reposition, true);
       window.visualViewport?.removeEventListener("resize", reposition);

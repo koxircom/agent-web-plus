@@ -840,3 +840,14 @@ html[data-theme="pine"] .durable-banner-btn.is-danger,
     width: 100%;
   }
 }
+
+
+.cp-dialog.is-topbar-popover {
+  width: 100%;
+  max-width: 100%;
+  max-height: inherit;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}

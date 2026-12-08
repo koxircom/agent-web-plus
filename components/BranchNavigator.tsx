@@ -14,8 +14,12 @@ interface Props {
   containerRef?: React.RefObject<HTMLElement | null>;
   /** Controlled open state for inline mode */
   open?: boolean;
+  /** Presentation mode for unified topbar embedding (defaults to standalone). */
+  mode?: "standalone" | "trigger" | "panel";
+  /** Optional close callback when mounted inside the unified topbar popover. */
+  onClose?: () => void;
   /** Called when the button is clicked in inline mode */
-  onToggle?: () => void;
+  onToggle?: (anchorEl?: HTMLElement | null) => void;
   /** Whether a session is currently active (used to show appropriate empty reason) */
   hasSession?: boolean;
   /** When inline, render icon-only (no text label) to save horizontal space */
@@ -257,7 +261,7 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
   );
 }
 
-export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, containerRef, open: openProp, onToggle, hasSession, compact, hideInlineButton, locked = false }: Props) {
+export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, containerRef, open: openProp, onToggle, hasSession, compact, hideInlineButton, locked = false, mode = "standalone", onClose }: Props) {
   const { t } = useI18n();
   const [openInternal, setOpenInternal] = useState(false);
   const open = openProp !== undefined ? openProp : openInternal;
@@ -319,12 +323,61 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
   );
 
 
+  const branchTreeBody = hasContent ? (
+    <div style={{ padding: "8px 12px 10px", maxHeight: "min(56dvh, 420px)", overflowY: "auto" }}>
+      {lockedNotice}
+      {topLevel.map((child, idx) => (
+        <TreeNodeView
+          key={child.entry.id}
+          node={child}
+          activePathIds={activePathIds}
+          depth={0}
+          isLast={idx === topLevel.length - 1}
+          parentLines={[]}
+          onSelect={selectBranch}
+        />
+      ))}
+    </div>
+  ) : (
+    <div style={{ padding: "14px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
+      {noBranchReason ?? t("i18n.noBranches")}
+    </div>
+  );
+
+  if (mode === "panel") {
+    return (
+      <div role="region" aria-label={t("i18n.branches")} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+        <div className="ag-topbar-popover-header">
+          <div className="ag-topbar-popover-title">
+            {branchIcon}
+            <span>{t("i18n.branches")}</span>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              className="ag-topbar-popover-close"
+              onClick={onClose}
+              aria-label="关闭"
+              title="关闭"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />
+              </svg>
+            </button>
+          )}
+        </div>
+        {branchTreeBody}
+      </div>
+    );
+  }
+
   if (inline) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center" }}>
         <button
           ref={btnRef}
-          onClick={() => onToggle ? onToggle() : setOpenInternal((v) => !v)}
+          data-topbar-panel-trigger="branches"
+          onClick={(event) => onToggle ? onToggle(event.currentTarget) : setOpenInternal((v) => !v)}
           className={`ow-topbar-btn${open ? " is-active" : ""}`}
           style={{
             display: hideInlineButton ? "none" : "flex",
@@ -348,19 +401,18 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
           {branchIcon}
            {!compact && <span>{t("i18n.branches")}</span>}
         </button>
-        {open && dropdownPos && (
+        {mode === "standalone" && open && dropdownPos && (
           <div className="pi-native-menu-motion" style={{
             position: "fixed",
-            top: dropdownPos.top,
+            top: dropdownPos.top + 6,
             left: dropdownPos.left,
-            width: dropdownPos.width,
+            width: Math.min(dropdownPos.width, 360),
             background: "var(--ow-menu-bg, var(--bg-panel))",
             border: "1px solid var(--ow-menu-border, var(--border))",
-            borderTop: "none",
-            borderRadius: "0 0 14px 14px",
-            boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.2))",
-            backdropFilter: "blur(14px)",
-            zIndex: 500,
+            borderRadius: 14,
+            boxShadow: "var(--ow-menu-shadow, 0 18px 44px -8px rgba(0,0,0,0.78))",
+            backdropFilter: "blur(16px)",
+            zIndex: 650,
           }}>
             {hasContent ? (
               <div style={{ padding: "4px 12px 8px 12px", maxHeight: 260, overflowY: "auto" }}>

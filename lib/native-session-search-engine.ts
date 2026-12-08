@@ -550,8 +550,8 @@ export function syncSessionSearchTagFilterBar(deps: SearchUiDeps & { doc?: any }
     ...allTags.map((tag) => {
       const isActive = activeTagId === tag.id;
       const palette = deps.getTagPaletteItem(tag.color);
-      return `<button type="button" class="pi-enh-tag-filter-pill${isActive ? " is-active" : ""}" data-tag-filter-id="${tag.id}" style="--filter-pill-bg:${palette.bg};--filter-pill-border:${palette.border};--filter-pill-color:${palette.color};">
-          <span class="pi-enh-tag-dot" style="background:${tag.color};"></span>
+      return `<button type="button" class="pi-enh-tag-filter-pill${isActive ? " is-active" : ""}" data-tag-filter-id="${tag.id}" style="--pi-tag-accent:${tag.color};--filter-pill-bg:${palette.bg};--filter-pill-border:${palette.border};--filter-pill-color:${palette.color};">
+          <span class="pi-enh-tag-dot" aria-hidden="true"></span>
           <span>${deps.escapeHtml(tag.name)}</span>
         </button>`;
     }),

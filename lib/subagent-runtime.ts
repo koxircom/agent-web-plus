@@ -20,6 +20,7 @@ import {
 } from "./subagent-extension";
 import {
   readSubagentRun,
+  reconcileSubagentStatus,
   resolveSubagentProfile,
   SUBAGENT_CONTROL_TOOL_NAMES,
   SUBAGENT_META_TYPE,
@@ -34,6 +35,7 @@ import {
 import type { SessionEntry } from "./types";
 import { buildSubagentPromptPlan } from "./subagent-prompt";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
+import { createThinkingLeakSanitizerExtension } from "./thinking-leak-sanitizer";
 import { appendSubagentInputFiles, loadSubagentInputFiles } from "./subagent-input";
 import { projectTrustReloadOptions } from "./project-trust";
 import { resolveShellTools, type ShellAvailability } from "./powershell-settings";
@@ -437,6 +439,7 @@ export function createSubagentController(
             ...(promptPlan.exactSystemPrompt !== undefined
               ? [createExactSystemPromptExtension(() => promptPlan.exactSystemPrompt)]
               : []),
+            createThinkingLeakSanitizerExtension(),
           ],
           extensionsOverride: (base) => preferUserShellExtensions(base),
         },
@@ -778,12 +781,13 @@ export function createSubagentController(
         wrapper.sessionFile,
       );
       if (run && wrapper.isRunning()) return { ...run, status: "running" };
-      if (run) return run;
+      if (run) return { ...run, status: reconcileSubagentStatus(run.status) };
     }
     const sessionPath = await dependencies.resolveSessionPath(sessionId);
     if (!sessionPath) return null;
     const manager = SessionManager.open(sessionPath);
-    return readSubagentRun(manager.getEntries() as unknown as SessionEntry[], sessionId, sessionPath);
+    const run = readSubagentRun(manager.getEntries() as unknown as SessionEntry[], sessionId, sessionPath);
+    return run ? { ...run, status: reconcileSubagentStatus(run.status) } : null;
   }
 
   async function steer(sessionId: string, message: string): Promise<void> {

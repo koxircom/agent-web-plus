@@ -131,7 +131,7 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
   const totalTokens = formatTokens(usage.totalTokens);
   const cost = formatCost(usage.cost);
   const triggerText = usage.stepCount > 1
-    ? `主会话 ${totalTokens} tokens${usage.cost !== null ? ` · ${cost}` : ""} · ${formatCount(usage.stepCount)}步`
+    ? `主会话 ${totalTokens} tokens${usage.cost !== null && usage.cost > 0 ? ` · ${cost}` : ""} · ${formatCount(usage.stepCount)}步`
     : "用量明细";
   const hasData = hasTurnData(usage);
   const deepSeekTotal = getDeepSeekTurnReference(usage);

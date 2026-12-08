@@ -27,6 +27,7 @@ import {
   type PiSettledRunState,
 } from "./pi-completion-review-store";
 import { createProgressCommentaryExtension } from "./progress-commentary";
+import { createThinkingLeakSanitizerExtension } from "./thinking-leak-sanitizer";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, createEventBus, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
@@ -610,17 +611,19 @@ export async function startRpcSession(
                   ]
                 : []),
               ...(usesExactSystemPrompt ? [exactSystemPromptExtension] : []),
+              createThinkingLeakSanitizerExtension(),
             ],
             ...(!chatOnly ? { extensionsOverride: (base) => preferUserShellExtensions(base) } : {}),
           }
         : chatOnly
-          ? { ...CHAT_ONLY_RESOURCE_LOADER_OPTIONS, eventBus, extensionFactories: [exactSystemPromptExtension] }
+          ? { ...CHAT_ONLY_RESOURCE_LOADER_OPTIONS, eventBus, extensionFactories: [exactSystemPromptExtension, createThinkingLeakSanitizerExtension()] }
         : {
             eventBus,
             extensionFactories: [
               ...windowsComposerFactory(),
               ...linuxComposerFactory(),
               createProgressCommentaryExtension(),
+              createThinkingLeakSanitizerExtension(),
               createLearningRecallExtension(sessionCwd),
               ...(builtins?.extensions ?? []),
               createReadOnlyMcpPolicyExtension(),

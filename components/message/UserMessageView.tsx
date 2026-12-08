@@ -6,7 +6,7 @@ import { ExpandableBlock, EXPANDABLE_TITLE_STYLE } from "../ExpandableBlock";
 import { SessionReferenceBlock } from "../SessionReferenceBlock";
 import { ImagePreview } from "../ImagePreview";
 import { AttachmentVideoThumbnail } from "../AttachmentVideoThumbnail";
-import { NativeLiveStopwatch, type LiveTaskTiming } from "../NativeLiveStopwatch";
+import type { LiveTaskTiming } from "../NativeLiveStopwatch";
 import { useI18n } from "@/hooks/useI18n";
 import { splitSessionReferences } from "@/lib/session-reference-block";
 import { getFileApiUrl } from "@/lib/file-paths";
@@ -26,7 +26,7 @@ import {
   useMessageCopy,
 } from "./message-view-helpers";
 
-export const UserMessageView = memo(function UserMessageView({ message, liveTaskTiming, cwd, sessionId, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, entryId, onFork, forking, onNavigate, onEditContent, turnNumber }: {
+export const UserMessageView = memo(function UserMessageView({ message, cwd, sessionId, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, entryId, onFork, forking, onNavigate, onEditContent, turnNumber }: {
   message: UserMessage;
   liveTaskTiming?: LiveTaskTiming | null;
   cwd?: string;
@@ -286,7 +286,6 @@ export const UserMessageView = memo(function UserMessageView({ message, liveTask
           display: "flex", alignItems: "center", justifyContent: "flex-end",
           gap: 6, marginTop: 3,
         }}>
-          {liveTaskTiming && <NativeLiveStopwatch key={liveTaskTiming.taskId} timing={liveTaskTiming} />}
           {/* The enhancement owns descendants of this intentionally empty host. */}
           <div
             data-pi-enh-message-metrics-host="true"

@@ -495,14 +495,54 @@ function rekeyDraftLegacy(
 
 // Identified rejected recovery is opt-in. Every legacy writer of an activated
 // owner participates in this serial CAS chain; conflict keeps the original backup.
-type RecoveryState = { revision: number; blocked: boolean; chain: Promise<void> };
+type RecoveryState = { revision: number; blocked: boolean; storageUnavailable?: boolean; chain: Promise<void> };
 const recoveryOwners = new Map<string, RecoveryState>();
 const draftMutations = new Map<string, number>();
 function changed(key:string) {draftMutations.set(key,(draftMutations.get(key)??0)+1);}
+function toDurableRecoveryDraft(draft: ChatDraft): ChatDraft {
+  const value = typeof draft.value === "string" ? draft.value : "";
+  const images = Array.isArray(draft.images)
+    ? draft.images.filter(isBase64ImageWithinLimits).slice(0, MAX_PERSISTED_IMAGES).map(({ data, mimeType }) => ({ data, mimeType }))
+    : [];
+  const durableFiles = Array.isArray(draft.files)
+    ? draft.files
+        .filter((file) => (
+          Boolean(file)
+          && typeof file.id === "string" && file.id.trim().length > 0 && file.id.length <= 4096
+          && typeof file.name === "string"
+          && Number.isFinite(file.size)
+          && file.kind !== "inline-text"
+          && file.textContent === undefined
+          && file.inlineLanguage === undefined
+        ))
+        .map((file) => {
+          const clean: ChatDraftFile = {
+            id: file.id,
+            name: file.name,
+            size: file.size,
+            type: file.type,
+            status: file.status,
+          };
+          if (file.kind !== undefined) clean.kind = file.kind;
+          if (file.serverRelativePath !== undefined) clean.serverRelativePath = file.serverRelativePath;
+          if (file.serverAbsPath !== undefined) clean.serverAbsPath = file.serverAbsPath;
+          if (file.error !== undefined) clean.error = file.error;
+          return clean;
+        })
+    : [];
+  return {
+    value,
+    images,
+    ...(durableFiles.length ? { files: durableFiles } : {}),
+  };
+}
 function mirrorChange(key:string,action:{type:"set";draft:ChatDraft}|{type:"clear"}) {
  const state=recoveryOwners.get(key);if(!state)return;
- const copy=structuredClone(action);
- state.chain=state.chain.then(async()=>{if(state.blocked)return;const api=await import("./draft-recovery-transaction");const result=await api.changeDraft(key,state.revision,copy);if(!result.ok){state.blocked=true;return;}state.revision=result.row.revision;}).catch(()=>{state.blocked=true;});
+ const normalized = action.type === "set"
+   ? { type: "set" as const, draft: toDurableRecoveryDraft(action.draft) }
+   : { type: "clear" as const };
+ const copy=structuredClone(normalized);
+ state.chain=state.chain.then(async()=>{if(state.blocked)return;const api=await import("./draft-recovery-transaction");const result=await api.changeDraft(key,state.revision,copy);if(!result.ok){if(result.reason==="storage_unavailable")state.storageUnavailable=true;state.blocked=true;return;}state.revision=result.row.revision;}).catch(()=>{state.blocked=true;});
 }
 export function setDraft(key:string,draft:ChatDraft):boolean {if(!sameDraft(getDraft(key)??{value:"",images:[]},draft))changed(key);const ok=setDraftLegacy(key,draft);mirrorChange(key,{type:"set",draft});return ok;}
 export function clearDraft(key:string):boolean {if(!isEmptyDraft(getDraft(key)??{value:"",images:[]}))changed(key);const ok=clearDraftLegacy(key);mirrorChange(key,{type:"clear"});return ok;}
@@ -524,17 +564,61 @@ async function activateRecoveryOwner(key:string):Promise<RecoveryState>{
  let state=recoveryOwners.get(key);
  if(!state){
   state={revision:0,blocked:false,chain:Promise.resolve()};recoveryOwners.set(key,state);
-  const initial=cloneDraft(getDraft(key)??{value:"",images:[]}),mutation=draftMutations.get(key)??0;
   const captured=state;
-  captured.chain=(async()=>{const api=await import("./draft-recovery-transaction");let row=await api.readDraftRecord(key);
-   if((draftMutations.get(key)??0)!==mutation){captured.blocked=true;return;}
-   if(row){if(!sameDraft(initial,row.draft)){
-     // An empty legacy cache is not authoritative over a committed recovery.
-     // Only untouched pages may hydrate; a user edit or nonempty disagreement fails closed.
-     if(mutation===0 && isEmptyDraft(initial) && row.operations.length>0){setDraftLegacy(key,row.draft);if(!isEmptyDraft(row.draft)&&!persistDraftNow(key)){captured.blocked=true;return;}}
-     else {captured.blocked=true;return;}
-    }captured.revision=row.revision;}
-   else {const seeded=await api.changeDraft(key,0,{type:"set",draft:initial});if(!seeded.ok){captured.blocked=true;return;}captured.revision=seeded.row.revision;}
+  const provisional=isNewSessionDraftOwnerKey(key);
+  captured.chain=(async()=>{
+   const api=await import("./draft-recovery-transaction");
+   const maxAttempts=provisional?3:1;
+   for(let attempt=0;attempt<maxAttempts;attempt++){
+    const mutation=draftMutations.get(key)??0;
+    const initial=toDurableRecoveryDraft(getDraft(key)??{value:"",images:[]});
+    let row:Awaited<ReturnType<typeof api.readDraftRecord>>|null=null;
+    try{
+     row=await api.readDraftRecord(key);
+    }catch(err){
+     if(err instanceof Error && err.message==="invalid_or_aborted"){captured.blocked=true;return;}
+     captured.storageUnavailable=true;captured.blocked=true;return;
+    }
+    if((draftMutations.get(key)??0)!==mutation){
+     if(provisional && attempt+1<maxAttempts)continue;
+     captured.blocked=true;return;
+    }
+    if(row){
+     if(!sameDraft(initial,row.draft)){
+      // An empty legacy cache is not authoritative over a committed recovery.
+      // Only untouched pages may hydrate; a user edit or nonempty disagreement fails closed,
+      // unless this is a reused provisional new-session key without committed operations.
+      if(mutation===0 && isEmptyDraft(initial) && row.operations.length>0){
+       setDraftLegacy(key,row.draft);
+       if(!isEmptyDraft(row.draft)&&isDraftPersistenceEnabled()){persistDraftNow(key);}
+      }else if(provisional && row.operations.length===0){
+       const synced=await api.changeDraft(key,row.revision,{type:"set",draft:initial});
+       if(!synced.ok){
+        if(synced.reason==="revision_conflict"&&attempt+1<maxAttempts)continue;
+        if(synced.reason==="storage_unavailable")captured.storageUnavailable=true;
+        captured.blocked=true;return;
+       }
+       captured.revision=synced.row.revision;
+       if((draftMutations.get(key)??0)!==mutation&&attempt+1<maxAttempts)continue;
+       return;
+      }else{
+       captured.blocked=true;return;
+      }
+     }
+     captured.revision=row.revision;return;
+    }else{
+     const seeded=await api.changeDraft(key,0,{type:"set",draft:initial});
+     if(!seeded.ok){
+      if(provisional && seeded.reason==="revision_conflict"&&attempt+1<maxAttempts)continue;
+      if(seeded.reason==="storage_unavailable")captured.storageUnavailable=true;
+      captured.blocked=true;return;
+     }
+     captured.revision=seeded.row.revision;
+     if(provisional && (draftMutations.get(key)??0)!==mutation&&attempt+1<maxAttempts)continue;
+     return;
+    }
+   }
+   captured.blocked=true;
   })().catch(()=>{captured.blocked=true;});
  }
  await state.chain; return state;
@@ -549,32 +633,83 @@ export async function hydrateCommittedRecoveryDraft(key:string):Promise<ChatDraf
 }
 const completedDraftMoves = new Map<string, { previousMutation:number; nextMutation:number }>();
 export async function migrateIdentifiedDraft(previousKey:string,nextKey:string):Promise<ChatDraft|null>{
- if(!previousKey || !nextKey || previousKey===nextKey || nextKey.startsWith("new:") || nextKey.startsWith("parked-new:"))return null;
- const previous=await activateRecoveryOwner(previousKey),next=await activateRecoveryOwner(nextKey);
- await Promise.all([previous.chain,next.chain]);if(previous.blocked||next.blocked)return null;
- const a=draftMutations.get(previousKey)??0,b=draftMutations.get(nextKey)??0;
- const api=await import("./draft-recovery-transaction");const result=await api.moveDraft(previousKey,nextKey,previous.revision,next.revision);
- if(!result.ok){previous.blocked=true;next.blocked=true;return null;}
+ if(!previousKey || !nextKey || previousKey===nextKey || isNewSessionDraftOwnerKey(nextKey))return null;
+ const provisional=isNewSessionDraftOwnerKey(previousKey);
+ const prevSnapshot=getDraft(previousKey);
+ const memoryOnlyFiles=prevSnapshot?.files?.filter((file)=>file.kind==="inline-text"||typeof file.textContent==="string")??[];
+ const prevReferences=prevSnapshot?.references??[];
+ if(provisional && recoveryOwners.get(previousKey)?.blocked){recoveryOwners.delete(previousKey);}
+ let previous=await activateRecoveryOwner(previousKey),next=await activateRecoveryOwner(nextKey);
+ await Promise.all([previous.chain,next.chain]);
+ const fallbackMove=()=>{
+  const fallback=rekeyDraftLegacy(previousKey,nextKey)??{value:"",images:[]};
+  completedDraftMoves.set(JSON.stringify([previousKey,nextKey]),{previousMutation:draftMutations.get(previousKey)??0,nextMutation:draftMutations.get(nextKey)??0});
+  return cloneDraft(fallback);
+ };
+ if(provisional && (previous.storageUnavailable||next.storageUnavailable))return fallbackMove();
+ if(previous.blocked||next.blocked)return null;
+ let a=draftMutations.get(previousKey)??0,b=draftMutations.get(nextKey)??0;
+ const api=await import("./draft-recovery-transaction");
+ let result=await api.moveDraft(previousKey,nextKey,previous.revision,next.revision);
+ if(!result.ok && result.reason==="revision_conflict" && provisional){
+  recoveryOwners.delete(previousKey);
+  recoveryOwners.delete(nextKey);
+  previous=await activateRecoveryOwner(previousKey);
+  next=await activateRecoveryOwner(nextKey);
+  await Promise.all([previous.chain,next.chain]);
+  if(previous.storageUnavailable||next.storageUnavailable)return fallbackMove();
+  if(!previous.blocked && !next.blocked){
+   a=draftMutations.get(previousKey)??0;b=draftMutations.get(nextKey)??0;
+   result=await api.moveDraft(previousKey,nextKey,previous.revision,next.revision);
+  }
+ }
+ if(!result.ok){
+  if(provisional && result.reason==="storage_unavailable")return fallbackMove();
+  previous.blocked=true;next.blocked=true;return null;
+ }
  previous.revision++;next.revision=result.row.revision;
- if((draftMutations.get(previousKey)??0)!==a||(draftMutations.get(nextKey)??0)!==b){previous.blocked=true;next.blocked=true;return null;}
- clearDraftLegacy(previousKey);setDraftLegacy(nextKey,result.row.draft);
- if(!isEmptyDraft(result.row.draft)&&!persistDraftNow(nextKey)){previous.blocked=true;next.blocked=true;return null;}
- completedDraftMoves.set(JSON.stringify([previousKey,nextKey]),{previousMutation:a,nextMutation:b});
- return cloneDraft(result.row.draft);
+ const livePrevChanged=(draftMutations.get(previousKey)??0)!==a;
+ const liveNextChanged=(draftMutations.get(nextKey)??0)!==b;
+ let finalDraft:ChatDraft=cloneDraft(result.row.draft);
+ const latestPrev=livePrevChanged?getDraft(previousKey):null;
+ const latestNext=liveNextChanged?getDraft(nextKey):null;
+ clearDraftLegacy(previousKey);
+ if(latestPrev && !isEmptyDraft(latestPrev)){
+  finalDraft=mergeRestoredSubmissionDraft(finalDraft.value,finalDraft.images,latestPrev.value,latestPrev.images,finalDraft.files,latestPrev.files);
+ }
+ if(latestNext && !isEmptyDraft(latestNext)){
+  finalDraft=mergeRestoredSubmissionDraft(finalDraft.value,finalDraft.images,latestNext.value,latestNext.images,finalDraft.files,latestNext.files);
+ }
+ if(memoryOnlyFiles.length){
+  const existingIds=new Set((finalDraft.files??[]).map((file)=>file.id));
+  finalDraft={...finalDraft,files:[...(finalDraft.files??[]),...memoryOnlyFiles.filter((file)=>!existingIds.has(file.id))]};
+ }
+ if(prevReferences.length){
+  const existingRefs=new Set((finalDraft.references??[]).map((ref)=>ref.id));
+  finalDraft={...finalDraft,references:[...(finalDraft.references??[]),...prevReferences.filter((ref)=>!existingRefs.has(ref.id))]};
+ }
+ if(livePrevChanged||liveNextChanged){
+  setDraft(nextKey,finalDraft);
+ }else{
+  setDraftLegacy(nextKey,finalDraft);
+  if(!isEmptyDraft(finalDraft)&&isDraftPersistenceEnabled()){persistDraftNow(nextKey);}
+ }
+ completedDraftMoves.set(JSON.stringify([previousKey,nextKey]),{previousMutation:draftMutations.get(previousKey)??0,nextMutation:draftMutations.get(nextKey)??0});
+ return cloneDraft(finalDraft);
 }
 
 export async function recoverIdentifiedDraft(key:string,identity:import("./draft-recovery-transaction").RecoveryIdentity,draft:ChatDraft):Promise<ChatDraft|null>{
  // Receipt recovery is only ever the actual owning session, never workspace alias.
  if(!identity || identity.session!==key || key.startsWith("new:") || key.startsWith("parked-new:"))return null;
- const original=structuredClone(draft),binding=structuredClone(identity);
+ const original=toDurableRecoveryDraft(draft),binding=structuredClone(identity);
  const state=await activateRecoveryOwner(key);
  const owner=state;let recovered:ChatDraft|null=null;
  owner.chain=owner.chain.then(async()=>{if(owner.blocked)return;const mutation=draftMutations.get(key)??0;const api=await import("./draft-recovery-transaction");const result=await api.changeDraft(key,owner.revision,{type:"recover",identity:binding,draft:original});
-  if(!result.ok){owner.blocked=true;return;}
+  if(!result.ok){if(result.reason==="storage_unavailable")owner.storageUnavailable=true;owner.blocked=true;return;}
   owner.revision=result.row.revision;
   if((draftMutations.get(key)??0)!==mutation){owner.blocked=true;return;}
   // Commit/readback happened before presentation. Do not replay on uncertain result.
-  setDraftLegacy(key,result.row.draft);if(!isEmptyDraft(result.row.draft)&&!persistDraftNow(key)){owner.blocked=true;return;}
+  setDraftLegacy(key,result.row.draft);if(!isEmptyDraft(result.row.draft)&&isDraftPersistenceEnabled()){persistDraftNow(key);}
   recovered=cloneDraft(result.row.draft);
  }).catch(()=>{owner.blocked=true;});
  await owner.chain;return recovered;

@@ -5,6 +5,11 @@ import {
   shouldRecommendHighContextCompaction,
 } from "./context-compaction-threshold";
 import type { ContextUsage } from "./pi-types";
+import {
+  DEFAULT_DISK_HYGIENE_INTERVAL_MS,
+  INITIAL_DISK_HYGIENE_DELAY_MS,
+  pruneCodexAutoUpdateDir,
+} from "./runtime-disk-hygiene";
 import { hasPendingUsageLimitRecovery } from "./usage-limit-recovery";
 
 export {
@@ -12,11 +17,11 @@ export {
   HIGH_CONTEXT_WARNING_MIN_TOKENS,
   shouldRecommendHighContextCompaction,
 };
-export const DEFAULT_IDLE_COMPACTION_THRESHOLD_MS = 5 * 60 * 1_000;
+export const DEFAULT_IDLE_COMPACTION_THRESHOLD_MS = 2 * 60 * 1_000;
 export const DEFAULT_IDLE_COMPACTION_MIN_PERCENT = 75;
 export const DEFAULT_IDLE_COMPACTION_MIN_TOKENS = 350_000;
 export const DEFAULT_IDLE_COMPACTION_COOLDOWN_MS = 30 * 60 * 1_000;
-export const DEFAULT_IDLE_COMPACTION_INTERVAL_MS = 60 * 1_000;
+export const DEFAULT_IDLE_COMPACTION_INTERVAL_MS = 30 * 1_000;
 export const DEFAULT_IDLE_COMPACTION_AUTH_BACKOFF_MS = 6 * 60 * 60 * 1_000;
 
 export function isNonTransientBillingOrAuthError(error: unknown): boolean {
@@ -63,7 +68,7 @@ export interface IdleCompactionConfig {
 }
 
 export type IdleCompactionEvaluation =
-  | { eligible: true; percent: number; idleMs: number }
+  | { eligible: true; percent: number; tokens: number; idleMs: number }
   | { eligible: false; reason: string };
 
 export interface IdleCompactionSweepResult {
@@ -185,7 +190,7 @@ export function evaluateIdleCompactionCandidate(
     return { eligible: false, reason: "below_context_threshold" };
   }
 
-  return { eligible: true, percent: metrics.percent ?? 0, idleMs };
+  return { eligible: true, percent: metrics.percent ?? 0, tokens: metrics.tokens ?? 0, idleMs };
 }
 
 function defaultListIdleCompactionSessions(): IdleCompactionSessionHandle[] {
@@ -260,6 +265,8 @@ export function createIdleCompactionService(
   let alive = false;
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let hygieneTimeout: ReturnType<typeof setTimeout> | null = null;
+  let hygieneTimer: ReturnType<typeof setInterval> | null = null;
   let sweepInFlight: Promise<IdleCompactionSweepResult> | null = null;
   let activeCompaction: { sessionId: string; epoch: number; abort: () => void } | null = null;
   const lastAttemptBySession = new Map<string, number>();
@@ -334,7 +341,7 @@ export function createIdleCompactionService(
       result.skippedReasons.billing_or_auth_backoff = sessions.length;
       return result;
     }
-    const eligible: Array<{ handle: IdleCompactionSessionHandle; percent: number }> = [];
+    const eligible: Array<{ handle: IdleCompactionSessionHandle; percent: number; tokens: number }> = [];
 
     for (const handle of sessions) {
       const effectiveLastActivity = Math.max(
@@ -351,7 +358,7 @@ export function createIdleCompactionService(
         },
       );
       if (evaluated.eligible) {
-        eligible.push({ handle, percent: evaluated.percent });
+        eligible.push({ handle, percent: evaluated.percent, tokens: evaluated.tokens });
       } else {
         result.skippedReasons[evaluated.reason] = (result.skippedReasons[evaluated.reason] ?? 0) + 1;
       }
@@ -360,7 +367,7 @@ export function createIdleCompactionService(
     if (eligible.length === 0) return result;
 
     // Prioritize the session with the highest context pressure; compact at most one per sweep.
-    eligible.sort((a, b) => b.percent - a.percent);
+    eligible.sort((a, b) => (b.percent - a.percent) || (b.tokens - a.tokens));
     const chosen = eligible[0]!.handle;
     const epochBefore = getEpoch(chosen.sessionId);
 
@@ -424,6 +431,23 @@ export function createIdleCompactionService(
       if (alive && !stopped) void sweepNow();
     }, intervalMs);
     timer.unref?.();
+    if (!hygieneTimeout) {
+      hygieneTimeout = setTimeout(() => {
+        hygieneTimeout = null;
+        if (alive && !stopped) {
+          try { pruneCodexAutoUpdateDir(); } catch { /* ignore */ }
+        }
+      }, INITIAL_DISK_HYGIENE_DELAY_MS);
+      hygieneTimeout.unref?.();
+    }
+    if (!hygieneTimer) {
+      hygieneTimer = setInterval(() => {
+        if (alive && !stopped) {
+          try { pruneCodexAutoUpdateDir(); } catch { /* ignore */ }
+        }
+      }, DEFAULT_DISK_HYGIENE_INTERVAL_MS);
+      hygieneTimer.unref?.();
+    }
   };
 
   const stop = () => {
@@ -432,6 +456,14 @@ export function createIdleCompactionService(
     if (timer !== null) {
       clearInterval(timer);
       timer = null;
+    }
+    if (hygieneTimeout !== null) {
+      clearTimeout(hygieneTimeout);
+      hygieneTimeout = null;
+    }
+    if (hygieneTimer !== null) {
+      clearInterval(hygieneTimer);
+      hygieneTimer = null;
     }
     if (activeCompaction) {
       const current = activeCompaction;

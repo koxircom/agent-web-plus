@@ -51,11 +51,16 @@ export type ProcessPlan = {
 export type RenderPlan = MessagePlan | ProcessPlan;
 
 const splitRunsCache = new WeakMap<AssistantMessage, ReturnType<typeof splitAssistantDisplayRuns>>();
-export function getCachedAssistantDisplayRuns(message: AssistantMessage): ReturnType<typeof splitAssistantDisplayRuns> {
-  const cached = splitRunsCache.get(message);
+const streamingSplitRunsCache = new WeakMap<AssistantMessage, ReturnType<typeof splitAssistantDisplayRuns>>();
+export function getCachedAssistantDisplayRuns(
+  message: AssistantMessage,
+  isStreaming = false,
+): ReturnType<typeof splitAssistantDisplayRuns> {
+  const cache = isStreaming ? streamingSplitRunsCache : splitRunsCache;
+  const cached = cache.get(message);
   if (cached) return cached;
-  const computed = splitAssistantDisplayRuns(message);
-  splitRunsCache.set(message, computed);
+  const computed = splitAssistantDisplayRuns(message, { isStreaming });
+  cache.set(message, computed);
   return computed;
 }
 
@@ -148,7 +153,8 @@ export function buildChatRenderPlanState(params: {
     }
 
     const finalInTurn = finalAssistantIndices.has(idx);
-    const runs = getCachedAssistantDisplayRuns(message);
+    const messageIsStreaming = idx === messagesLength && isStreaming;
+    const runs = getCachedAssistantDisplayRuns(message, messageIsStreaming);
     runs.forEach((run, runIndex) => {
       const key = `${idx}-${run.message.displayBlockIndices?.[0] ?? runIndex}`;
       if (run.kind === "public") {

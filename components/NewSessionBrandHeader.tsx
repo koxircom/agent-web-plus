@@ -448,7 +448,9 @@ export function NewSessionBrandHeader({
         inFlight = false;
       }
     };
-    const refreshTimer = window.setInterval(() => { void refreshCodexStatus(); }, 30_000);
+    const refreshTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshCodexStatus();
+    }, 30_000);
     const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") void refreshCodexStatus();
     };
@@ -477,19 +479,19 @@ export function NewSessionBrandHeader({
     <div
       data-pi-element="new-session-brand-header"
       data-pi-native-version-header="true"
-      className="mb-3 w-full"
+      className="w-full"
       style={{
-        paddingLeft: 16,
-        paddingRight: isMobile ? 16 : 52,
+        paddingInline: isMobile ? 12 : 24,
         boxSizing: "border-box",
       }}
     >
       <div
         style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(0, 1fr) auto",
-          alignItems: "end",
-          gap: 12,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          textAlign: "center",
+          gap: 14,
           maxWidth: "var(--chat-content-max-width, 820px)",
           margin: "0 auto",
           fontFamily: "var(--font-mono)",
@@ -500,8 +502,10 @@ export function NewSessionBrandHeader({
           data-pi-element="brand-and-update-row"
           style={{
             display: "flex",
-            alignItems: "end",
+            justifyContent: "center",
+            alignItems: "center",
             minWidth: 0,
+            maxWidth: "100%",
           }}
         >
           {executionEngine === "codex" ? (
@@ -511,14 +515,14 @@ export function NewSessionBrandHeader({
               rel="noopener noreferrer"
               aria-label="打开 Agent Web Plus GitHub 仓库"
               title={`打开 Agent Web Plus GitHub 仓库 (${BRAND_GITHUB_URL})`}
-              style={{ display: "block", width: "100%", minWidth: 0, color: "var(--text)", textDecoration: "none" }}
+              style={{ display: "inline-flex", justifyContent: "center", minWidth: 0, maxWidth: "100%", color: "var(--pi-brand-fg, var(--text))", textDecoration: "none" }}
             >
               <PiWebBrand
                 variant="codex"
                 presentation="welcome"
                 width={300}
                 height={300 * 186 / 1080}
-                style={{ width: "clamp(215px, 42cqw, 300px)", height: "auto", maxWidth: "100%", flexShrink: 1 }}
+                style={{ width: "clamp(215px, 46cqw, 300px)", height: "auto", maxWidth: "100%", flexShrink: 1, objectPosition: "center" }}
               />
             </a>
           ) : (
@@ -526,7 +530,7 @@ export function NewSessionBrandHeader({
               presentation="welcome"
               width={300}
               height={300 * 186 / 1080}
-              style={{ width: "clamp(215px, 42cqw, 300px)", height: "auto", maxWidth: "100%", flexShrink: 1 }}
+              style={{ width: "clamp(215px, 46cqw, 300px)", height: "auto", maxWidth: "100%", flexShrink: 1, objectPosition: "center" }}
             />
           )}
         </div>
@@ -534,15 +538,15 @@ export function NewSessionBrandHeader({
           data-pi-element="version-info-col"
           style={{
             display: "flex",
-            flexDirection: "column",
-            alignItems: "flex-end",
-            gap: 2,
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "6px 14px",
             minWidth: 0,
             maxWidth: "100%",
-            justifySelf: "end",
           }}
         >
-          <div data-pi-element="web-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+          <div data-pi-element="web-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, minWidth: 0, maxWidth: "100%" }}>
           <a
             href={BRAND_GITHUB_URL}
             target="_blank"
@@ -676,7 +680,7 @@ export function NewSessionBrandHeader({
             </>
           ) : (
           <>
-          <div data-pi-element="pi-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+          <div data-pi-element="pi-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, minWidth: 0, maxWidth: "100%" }}>
             <a
               href="https://pi.dev/"
               target="_blank"
@@ -705,7 +709,7 @@ export function NewSessionBrandHeader({
             ) : null}
           </div>
           {effectiveDurableVersion ? (
-            <div data-pi-element="durable-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+            <div data-pi-element="durable-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, minWidth: 0, maxWidth: "100%" }}>
               <a
                 href={`https://www.npmjs.com/package/@earendil-works/pi-durable/v/${encodeURIComponent(effectiveDurableVersion)}`}
                 target="_blank"

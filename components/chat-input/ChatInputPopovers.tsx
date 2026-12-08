@@ -103,10 +103,10 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                   right: 0,
                   bottom: "calc(100% + 8px)",
                   zIndex: 120,
-                  background: "var(--bg)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 8,
-                  boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
+                  background: "var(--ow-menu-bg, var(--bg))",
+                  border: "1px solid var(--ow-menu-border, var(--border))",
+                  borderRadius: 13,
+                  boxShadow: "var(--ow-menu-shadow, 0 -6px 20px rgba(0,0,0,0.18))",
                   overflow: "hidden",
                   boxSizing: "border-box",
                   display: "flex",
@@ -204,10 +204,10 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                 right: 0,
                 bottom: "calc(100% + 8px)",
                 zIndex: 120,
-                background: "var(--bg)",
-                border: "1px solid var(--border)",
-                borderRadius: 8,
-                boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
+                background: "var(--ow-menu-bg, var(--bg))",
+                border: "1px solid var(--ow-menu-border, var(--border))",
+                borderRadius: 13,
+                boxShadow: "var(--ow-menu-shadow, 0 -6px 20px rgba(0,0,0,0.18))",
                 overflow: "hidden",
                 maxHeight: "min(44vh, 360px)",
               }}
@@ -329,10 +329,10 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                 right: 0,
                 bottom: "calc(100% + 8px)",
                 zIndex: 120,
-                background: "var(--bg)",
-                border: "1px solid var(--border)",
-                borderRadius: 8,
-                boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
+                background: "var(--ow-menu-bg, var(--bg))",
+                border: "1px solid var(--ow-menu-border, var(--border))",
+                borderRadius: 13,
+                boxShadow: "var(--ow-menu-shadow, 0 -6px 20px rgba(0,0,0,0.18))",
                 overflow: "hidden",
                 boxSizing: "border-box",
                 display: "flex",
@@ -389,7 +389,7 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                       <div
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(min(200px, 100%), 1fr))",
                           gap: 8,
                         }}
                       >
@@ -483,10 +483,10 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                   right: 0,
                   bottom: "calc(100% + 8px)",
                   zIndex: 130,
-                  background: "var(--bg)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 12,
-                  boxShadow: "0 -8px 24px rgba(0, 0, 0, 0.16)",
+                  background: "var(--ow-menu-bg, var(--bg))",
+                  border: "1px solid var(--ow-menu-border, var(--border))",
+                  borderRadius: 13,
+                  boxShadow: "var(--ow-menu-shadow, 0 -8px 24px rgba(0, 0, 0, 0.22))",
                   overflow: "hidden",
                   boxSizing: "border-box",
                   display: "flex",
@@ -571,7 +571,7 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                                   </span>
                                 </span>
                               </span>
-                              <span style={{ flexShrink: 0, fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)", background: "var(--bg-panel)", padding: "2px 6px", borderRadius: 4, border: "1px solid var(--border)" }}>
+                              <span style={{ flexShrink: 1, maxWidth: "35%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)", background: "var(--bg-panel)", padding: "2px 6px", borderRadius: 4, border: "1px solid var(--border)" }}>
                                 {item.insertText.trim()}
                               </span>
                             </button>
@@ -601,10 +601,10 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                   right: 0,
                   bottom: "calc(100% + 8px)",
                   zIndex: 120,
-                  background: "var(--bg)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 8,
-                  boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
+                  background: "var(--ow-menu-bg, var(--bg))",
+                  border: "1px solid var(--ow-menu-border, var(--border))",
+                  borderRadius: 13,
+                  boxShadow: "var(--ow-menu-shadow, 0 -6px 20px rgba(0,0,0,0.18))",
                   overflow: "hidden",
                   boxSizing: "border-box",
                   display: "flex",

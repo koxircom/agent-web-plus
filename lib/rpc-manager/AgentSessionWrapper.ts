@@ -239,6 +239,8 @@ export class AgentSessionWrapper {
   private lastCommandAt: number | null = null;
   private lastActivityAt: number = Date.now();
   private backgroundCompacting = false;
+  private backgroundCompactionSawEndEvent = false;
+  private backgroundCompactionAborted = false;
 
   private nextTurnSettings: NextTurnSettings = {};
   private nextTurnUserEntryId: string | null = null;
@@ -353,6 +355,16 @@ export class AgentSessionWrapper {
   isRunning(): boolean {
     const retrying = (this.inner as unknown as { isRetrying?: boolean }).isRetrying === true;
     return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning || this.durableRunActive || retrying);
+  }
+
+  isBackgroundCompacting(): boolean {
+    return this.backgroundCompacting;
+  }
+
+  isForegroundRunning(): boolean {
+    const retrying = (this.inner as unknown as { isRetrying?: boolean }).isRetrying === true;
+    const foregroundCompacting = Boolean(this.inner.isCompacting) && !this.backgroundCompacting;
+    return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || foregroundCompacting || this.inner.isBashRunning || this.durableRunActive || retrying);
   }
 
   getContextUsage(): { tokens?: number | null; contextWindow?: number | null; percent?: number | null } | null {
@@ -744,6 +756,7 @@ export class AgentSessionWrapper {
 
   private abortBackgroundCompaction(): void {
     if (!this.backgroundCompacting) return;
+    this.backgroundCompactionAborted = true;
     try { this.inner.abortCompaction?.(); } catch { /* ignore */ }
   }
 
@@ -783,10 +796,28 @@ export class AgentSessionWrapper {
       compact: async () => {
         if (typeof compactFn !== "function") return;
         this.backgroundCompacting = true;
+        this.backgroundCompactionSawEndEvent = false;
+        this.backgroundCompactionAborted = false;
         try {
-          await compactFn.call(this.inner);
+          const result = await compactFn.call(this.inner);
+          if (
+            this._alive
+            && !this.backgroundCompactionAborted
+            && !this.backgroundCompactionSawEndEvent
+          ) {
+            this.emit({
+              type: "compaction_end",
+              background: true,
+              reason: "idle",
+              aborted: false,
+              ...(result && typeof result === "object" ? { result } : {}),
+            } as AgentEvent);
+          }
+          return result;
         } finally {
           this.backgroundCompacting = false;
+          this.backgroundCompactionSawEndEvent = false;
+          this.backgroundCompactionAborted = false;
           invalidateSessionListCache();
         }
       },
@@ -1265,6 +1296,11 @@ export class AgentSessionWrapper {
         this.emit({ ...event, ...(this.currentTaskTiming ? { taskTiming: this.currentTaskTiming } : {}) } as AgentEvent);
       } else if (event.type === "message_end" && (event.message as { role?: string } | undefined)?.role === "user") {
         this.emitUserMessageEnd({ ...event, ...(deliveredRequestId ? { requestId: deliveredRequestId } : {}), queuedMessages: this.clientQueuedMessages() } as AgentEvent, deliveryToConfirm);
+      } else if (this.backgroundCompacting && (event.type === "compaction_start" || event.type === "auto_compaction_start")) {
+        // Silent background compaction: suppress start banner and UI lock events.
+      } else if (this.backgroundCompacting && (event.type === "compaction_end" || event.type === "auto_compaction_end")) {
+        this.backgroundCompactionSawEndEvent = true;
+        this.emit({ ...event, background: true } as AgentEvent);
       } else {
         this.emit(event.type === "message_end" ? this.withTranscriptNotices(event) : event);
       }

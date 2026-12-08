@@ -12,13 +12,11 @@ import {
 import { GitMultiDiffModal } from "../GitMultiDiffModal";
 import {
   ArtifactCanvasDrawer,
-  CheckpointRollbackModal,
   getResolvedAccountPermissionsModal,
   getResolvedSettingsPanel,
   preloadAccountPermissionsModal,
   preloadSettingsPanel,
   ProjectTrustDialog,
-  SwarmPanel,
 } from "./AppShellDynamicPanels";
 
 const serverFalse = () => false;
@@ -61,6 +59,7 @@ function SettingsPanelHost({ ctx }: { ctx: any }) {
     handleExplorerVisibilityChange,
     handleProjectTrustChanged,
     handleQuoteSelectionChange,
+    handleTopbarGitVisibilityChange,
     openProjectTrustDialog,
     piExecutionReady,
     projectTrust,
@@ -70,6 +69,7 @@ function SettingsPanelHost({ ctx }: { ctx: any }) {
     selectedSession,
     setModelsRefreshKey,
     setSessionKey,
+    topbarGitVisible,
   } = ctx;
 
   return (
@@ -81,6 +81,8 @@ function SettingsPanelHost({ ctx }: { ctx: any }) {
       initialSection={settingsSection}
       explorerVisible={explorerVisible}
       onExplorerVisibilityChange={handleExplorerVisibilityChange}
+      topbarGitVisible={Boolean(topbarGitVisible)}
+      onTopbarGitVisibilityChange={handleTopbarGitVisibilityChange}
       quoteSelectionEnabled={quoteSelectionEnabled}
       onQuoteSelectionChange={handleQuoteSelectionChange}
       onClose={() => {
@@ -175,41 +177,6 @@ export function AppShellModals({ ctx }: { ctx: any }) {
         }}
         onConfirm={() => void handleTrustProject()}
         onStatus={setProjectTrust}
-      />
-    )}
-    {swarmPanelOpen && (
-      <SwarmPanel
-        open={swarmPanelOpen}
-        sessionId={selectedSession?.id ?? null}
-        cwd={activeCwd ?? null}
-        initialSwarmId={swarmInitialId}
-        onClose={() => {
-          setSwarmPanelOpen(false);
-          setSwarmInitialId(null);
-        }}
-        onActiveCountChange={setActiveSwarmCount}
-        onEnsureSession={ensureActiveSessionForSwarm}
-        onOpenWorkerSession={handleOpenSession ? (sid: string) => {
-          setSwarmPanelOpen(false);
-          void handleOpenSession(sid);
-        } : undefined}
-      />
-    )}
-    {checkpointModal.open && (
-      <CheckpointRollbackModal
-        open={checkpointModal.open}
-        sessionId={selectedSession?.id ?? null}
-        targetTurnId={checkpointModal.targetTurnId}
-        isSessionRunning={Boolean(selectedSession && runningSessionIds.has(selectedSession.id))}
-        onClose={() => setCheckpointModal({ open: false, targetTurnId: null })}
-        onRestored={(info: { conversationRewound?: boolean }) => {
-          setExplorerRefreshKey((k: number) => k + 1);
-          if (info.conversationRewound && selectedSession) {
-            setRefreshKey((k: number) => k + 1);
-            setSessionRefreshKey((k: number) => k + 1);
-            hydrateSelectedSession(selectedSession.id);
-          }
-        }}
       />
     )}
     {artifactCanvas && (

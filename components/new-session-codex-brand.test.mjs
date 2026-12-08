@@ -40,8 +40,8 @@ test('Codex shows installed and running versions separately with official links'
   assert.doesNotMatch(wordmark, /<tspan[^>]* [xy]=/);
   assert.match(wordmark, /letter-spacing="normal"/);
   assert.match(html, /data-pi-brand-part="codex-symbol"/);
-  assert.match(html, /#4F5AE8/);
-  assert.match(html, /#7850E8/);
+  assert.match(html, /#FFFFFF/);
+  assert.doesNotMatch(html, /#4F5AE8|#7850E8/);
   assert.match(html, /CLI 已安装/);
   assert.match(html, /data-pi-element="codex-cli-running-version-row"/);
   assert.match(html, /运行中 v0\.162\.0/);
@@ -103,22 +103,21 @@ test('the native welcome version subtree rejects old enhancement ownership', () 
   assert.doesNotMatch(source, /syncStandaloneVersionDom|syncPiAgentUpdateBadge/);
 });
 
-test('both engines share a bottom-aligned two-column header with a shrinking SVG', () => {
+test('both engines share a centered monochrome hero header with a shrinking SVG', () => {
   for (const executionEngine of ['pi', 'codex']) {
     const html = render({ executionEngine });
-    assert.match(html, /display:grid;grid-template-columns:minmax\(0, 1fr\) auto;align-items:end/);
-    assert.match(html, /width:100%/);
+    assert.match(html, /display:flex;flex-direction:column;align-items:center/);
     assert.match(html, /height:auto/);
-    assert.match(html, /width:clamp\(215px, 42cqw, 300px\)/);
+    assert.match(html, /width:clamp\(215px, 46cqw, 300px\)/);
     assert.match(html, /viewBox="0 0 1080 186"/);
     assert.match(html, /font-size="94"/);
-    assert.doesNotMatch(html, /1 1 200px/);
+    assert.doesNotMatch(html, /#4F5AE8|#7850E8/);
   }
 });
 
 test('Codex status polling refreshes visibly and shares one effect-owned request controller', () => {
   assert.match(componentSource, /if \(!active \|\| document\.visibilityState === "hidden" \|\| inFlight\) return/);
-  assert.match(componentSource, /setInterval\(\(\) => \{ void refreshCodexStatus\(\); \}, 30_000\)/);
+  assert.match(componentSource, /setInterval\(\(\) => \{\s*if \(document\.visibilityState === "visible"\) void refreshCodexStatus\(\);\s*\}, 30_000\)/);
   assert.match(componentSource, /addEventListener\("visibilitychange", refreshWhenVisible\)/);
   assert.match(componentSource, /removeEventListener\("visibilitychange", refreshWhenVisible\)/);
   assert.match(componentSource, /controller\.abort\(\)/);

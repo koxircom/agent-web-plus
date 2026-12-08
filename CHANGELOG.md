@@ -3,6 +3,236 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.32.7] - 2026-12-08
+
+### Added
+- **插件管理支持“推荐扩展 (`LLM Wiki`)”一键安装与启用（`lib/api-types.ts`、`lib/recommended-plugins.ts`、`app/api/plugins/route.ts`、`components/PluginsConfig.tsx`、`app/settings.css`、`lib/i18n/messages/{zh-CN,en,zh-TW}.ts`）**：
+  - `/api/plugins` 返回 `recommended` 列表，自动检测 `packages` 中是否已安装/禁用 `@zosmaai/pi-llm-wiki`，并优先扫描 `local-packages/pi-llm-wiki*`（按自然数字版本号降序选用最新本地包）；未检测到本地包时回退 `npm:@zosmaai/pi-llm-wiki`。
+  - 在 `computePluginsFingerprint` 中纳入 `local-packages` 目录指纹，确保本地包变更后实时刷新插件状态。
+  - 在「设置 → 插件 → 添加插件」底部提供精简的「推荐扩展」单行列表，按状态展示「一键安装」「启用」「查看」与版本/本地包徽标。
+  - 补充 `lib/recommended-plugins.test.mjs` 单测覆盖本地包数字序优先级、npm 回退、已安装与禁用状态识别。
+
+## [1.32.6] - 2026-12-07
+
+### Fixed
+- **彻底修复模型发现与目录填充丢失图片输入及能力参数问题（`lib/model-discovery.ts`、`components/models-config-helpers.ts`、`components/ModelsConfig.tsx`、`components/models-config/ModelDetail.tsx`）**：
+  - `parseDiscoveredModels` 新增多格式能力解析（`modalities.input`、`input_modalities`、`architecture.input_modalities`/`modality`、`supports_images`/`supports_vision`/`capabilities.vision`、`context_length`/对象型 `context_window: { default, supported }`、`max_output_tokens`/`limit`、`reasoning`/`supports_reasoning`/`only_reasoning` 与 `reasoning_supported_efforts`/`supported_reasoning_levels` → `compat.supportsReasoningEffort`），并支持两遍扫描解析 `paid_variant_of` / `base_model` 父模型继承；对未返回能力字段的极简列表保持无额外键向后兼容。
+  - 新增 `discoveredModelToEntry` 并在 `ModelsConfig.addDiscoveredModels` 中使用，自动保留发现模型的多模态输入、上下文窗口、最大输出与推理能力配置，不再落盘成默认纯文本条目触发“图片可能无法发送”。
+  - 修复 `fillEmptyModelFields`：当目录预设包含 `"image"` 而现有配置仅含 `["text"]` 时，点击「从目录填充」也会合并补全 `"image"` 能力。
+- **补充单测（`lib/model-discovery.test.mjs`、`components/ModelsConfig.test.mjs`）**：
+  - 覆盖 `workbuddy2api`（含 `paid_variant_of` 继承）、OpenRouter/vLLM 多模态与推理字段解析，以及目录填充从 `["text"]` 升级为 `["text", "image"]` 场景。
+
+## [1.32.5] - 2026-12-07
+
+### Added & Fixed
+- **泄露进正文的 `<thinking>`/`<think>` 思考段落自动折叠归位（`lib/inline-thinking.ts`、`lib/message-display.ts`、`lib/enhancement-chat-bridge.ts`、`components/chat-window/chat-render-plans.ts`、`components/MessageView.tsx`、`lib/rpc/rpc-command-handler.ts`）**：
+  - 新增线性扫描器 `splitInlineThinkingText` 与 `expandInlineThinkingBlocks`，自动识别助手公开 `text` 块中混入的 `<thinking>...</thinking>` 和 `<think>...</think>` 段落（含流式输出中的未闭合前导思考段），保留代码块与行内反引号中的字面标签不被误拆，并将提取出的思考内容归入进程分组折叠为「思考记录」。
+  - `AssistantMessageView` 使用 `${entryId ?? "stream"}-${originalIndex}-${subIndex}` 隔离同源拆分块的 React Key 与耗时计时缓存，确保复制消息、`get_last_assistant_text` 与最终回答摘要只包含干净的公开正文，同时同步过滤仅含空格（`" "`）的占位思考块。
+- **上下文回传思考泄露清洗扩展（`lib/thinking-leak-sanitizer.ts`、`lib/rpc-manager.ts`、`lib/subagent-runtime.ts`）**：
+  - 新增内置隐藏扩展 `pi-web-thinking-leak-sanitizer`，在 `context` 钩子阶段仅对存在正文泄露标签的助手历史消息做原地重归类，将 `<thinking>`/`<think>` 转回带 `thinkingSignature` 的结构化 `thinking` 块并清除空白占位块，干净会话零改写以保持提示词缓存，切断多轮工具调用中的上下文模仿链。
+
+## [1.32.4] - 2026-12-07
+
+### Changed & Fixed
+- **移除高上下文黄色提醒横幅，改为静默可靠的后台自动压缩（`components/ChatInput.tsx`、`components/chat-input/ChatInputBanners.tsx`、`app/composer.css`、`lib/idle-compaction.ts`、`lib/rpc/rpc-types.ts`、`lib/rpc/rpc-command-handler.ts`、`lib/rpc-manager/AgentSessionWrapper.ts`、`lib/rpc/rpc-session-queries.ts`、`app/api/agent/[id]/route.ts`、`hooks/use-agent-session/processAgentEvent.ts`）**：
+  - 移除输入框上方“上下文偏高（…）· 建议压缩上下文 [压缩上下文] ×”黄色提醒横幅及相关样式，保留手动 `/compact` 指令能力。
+  - 新增 `READ_ONLY_ACTIVITY_EXEMPT_COMMANDS`（`get_state`、`get_session_stats`、`get_last_assistant_text`、`get_tools`、`get_commands`、`get_argument_completions`、`get_queue_actions`、`get_queued_message`、`get_queue_handoff_candidates`），避免只读状态/元数据查询不断重置 `lastActivityAt` 而饿死空闲压缩计时器。
+  - 将空闲压缩默认闲置阈值从 `5 分钟` 收敛为 `2 分钟`、轮询间隔从 `60 秒` 收敛为 `30 秒`，同百分比压力时优先压缩 Token 更高的会话；并让后台压缩全程静默执行（屏蔽 `compaction_start`/`auto_compaction_start` 弹窗与状态锁、`isForegroundRunning()` / `get_state.isCompacting` 不点亮前台运行态、仅在静默完成时发出 `compaction_end` + `background: true` 刷新上下文计数而不弹出结果横幅或错误条）。
+- **运行中计时器移至输出内容下方左对齐（`components/ChatWindow.tsx`、`components/MessageView.tsx`、`components/message/UserMessageView.tsx`、`components/NativeLiveStopwatch.tsx`）**：
+  - 将 `⏱️ 运行中 ...` 从用户气泡下方及消息右对齐脚注中移除，统一固定渲染在消息流底部 `[data-pi-native-agent-status="true"]` 行左侧（`justifyContent: flex-start`、`tabular-nums`），随输出内容增长持续紧贴并对齐最新输出左下角，同时保留 `data-pi-native-live-timer-owner="true"` 防止旧版增强脚手架重复注入。
+
+## [1.32.3] - 2026-12-07
+
+### Fixed
+- **全量功能按键、二次确认与交互防抖专项修复（`hooks/useInlineConfirm.ts`、`app/settings.css`、`lib/native-settings-panels-engine.ts`、`components/CodexArchivedPanel.tsx`、`components/settings/TagsSettingsPanel.tsx`、`components/AgentsConfig.tsx`、`components/models-config/ProviderAuthDetails.tsx`、`components/account-permissions/{UsersTab,GroupsTab}.tsx`、`components/settings/UsersSettingsPanel.tsx`、`components/ComposerQueue.tsx`、`components/chat-input/NativeComposerModeControls.tsx`、`components/ThinkingSelector.tsx`、`components/SavedPromptMenu.tsx`、`components/SessionRowMenu.tsx`、`components/FileExplorer.tsx`）**：
+  - 新增统一非阻塞原地二次确认 Hook `useInlineConfirm`（`4500ms` 自动复位、捕获阶段外部点击复位、捕获阶段 `Escape` 取消确认而不关闭上层设置弹窗或中止生成），并在 `app/settings.css` 补全 `.config-button-danger.is-confirming` 实心红色高亮样式。
+  - 移除 `AgentsConfig` 删除子代理的阻塞式 `window.confirm()`，并与 `TagsSettingsPanel`、`ProviderAuthDetails`（OAuth / API Key 断开连接）、`UsersTab`、`GroupsTab`、`UsersSettingsPanel` 统一改为“点击变红确认 → 再点执行 → 执行期显示删除/移除中”。
+  - 修复原生已归档面板（`lib/native-settings-panels-engine.ts`）校验失败早退导致按钮卡死「正在删除...」、搜索/重绘重复绑定 `panel` 点击监听泄漏，以及单条/批量/按日期清理按钮的互斥、外部点击与 `Escape` 复位；拆分 `CodexArchivedPanel` 还原与删除的独立忙碌态。
+  - 为 `ComposerQueue` 删除队列项、`NativeComposerModeControls` 删除目标（补防连点 `deletingGoalRef`）、`SessionRowMenu` 删除标签（补 `4500ms` 自动复位与「正在删除…」态）与 `FileExplorer` 放弃文件更改补全 `Escape` 拦截与外部点击自动取消，避免误中止正在运行的 AI 回复；同步增强 `ThinkingSelector` 与 `SavedPromptMenu` 弹出层的 `Escape`/外部点击隔离。
+
+## [1.32.2] - 2026-12-07
+
+### Fixed
+- **修复会话右键菜单「删除会话」首次点红后二次点击无响应问题（`components/SessionRowMenu.tsx`、`components/SessionRowMenu.test.mjs`、`tests/ui-acceptance-81.pw.mjs`）**：
+  - 移除会随浏览器连击 `event.detail` 递增（`500ms` 内每次点击重置计时、`detail` 累积至 `2/3/4...`）而吞掉正常二次确认点击的 `event.detail > 1` 拦截，保留键盘 `event.repeat` 防抖。
+  - 将误触双击防抖窗口 `deleteArmedAt` 由偏长的 `800ms` 收敛至 `DELETE_CONFIRM_MIN_ARM_MS = 180`（仅过滤硬件抖动/瞬时双击），首次点红后的正常确认点击可立即触发删除。
+  - 新增 `deletingKind` 状态：异步删除执行期间保持红色高亮并显示「正在删除…」，防止点击确认后按钮瞬间闪回灰色默认文案造成“没点上”错觉。
+
+## [1.32.1] - 2026-12-07
+
+### Fixed
+- **补全本地保留会话事件通道门禁，彻底消除最后一处 `/api/agent/[id]/events?format=batch` 404 噪声（`hooks/use-agent-session/useAgentLeaseAndVisibility.ts`）**：
+  - 在 `useAgentLeaseAndVisibility` 的可见性重连与租约续期 Effect 依赖和入口补齐 `sessionPending` 守卫，点击尚未落盘的「待核实的提交」会话时不再触发后台事件长轮询或 `/events?format=batch` 探测。
+- **扩展 Codex 通知监控未连接/不可达模式静默范围（`lib/codex-attention-monitor.ts`）**：
+  - 将中英文断线、未配置与网络不可达特征纳入预期断开过滤，避免未接入 Codex Bridge 时周期性输出冗余警告。
+
+## [1.32.0] - 2026-12-07
+
+### Fixed & Optimized
+- **彻底清零「待核实的提交」本地会话点击产生的 404 请求噪音（`hooks/useAgentSession.ts`、`hooks/use-agent-session/useAgentLeaseAndVisibility.ts`、`components/AppShell.tsx`、`components/ChatWindow.tsx`）**：
+  - 点击尚未落盘（`submissionPending && !path`）的本地保留会话时，跳过 `/api/sessions/[id]`、`hydrateSelectedSession`、`/api/agent/[id]/lease`、`<DurableStatusBanner>`（`/api/durable`）、`useWebCards` 与 `<SessionUploadRecords>` 的无意义请求，实现 0 个 HTTP 404 静默切入恢复面板。
+- **修复全量单测套件全部 15 个历史失败用例（`app/api/agent/new/route.test.mjs`、`lib/new-session-start.test.mjs`、`components/AgentSessionPanel.test.mjs`、`components/CheckpointRollbackModal.test.mjs`、`components/SettingsPanel.test.mjs`）**：
+  - 修复多行 `import` 正则剥离与权限/工具白名单 Mock，以及重构后组件源码断言漂移，全量 `npm test` 3,070+ 用例恢复 100% 通过。
+- **首屏 JS/CSS 体积深度瘦身（`lib/swarm-list-lite.ts`、`components/app-shell/useUnifiedTasksSync.ts`、`app/layout.tsx`、`components/SettingsPanel.tsx`、`components/AccountPermissionsModal.tsx`、`components/ProjectTrustDialog.tsx`、`app/enhancements.css`）**：
+  - 首屏任务同步切换至轻量 `lib/swarm-list-lite.ts`，避免将 2,384 行的 `swarm-panel-state.ts` 打包进主外壳首屏 chunk，并移除切换会话时对 `/api/swarm` 的重复请求。
+  - 将 `app/settings.css`（99 KB）从根布局 `app/layout.tsx` 拆分为设置与授权弹窗动态懒加载 CSS；并清理 `app/enhancements.css` 中已废弃无引用的 134 组死样式规则（-31 KB），大幅削减首屏 CSS 下载与解析耗时。
+- **前端渲染隔离与后台轮询退避优化（`components/AppShell.tsx`、`components/app-shell/AppShellSidebar.tsx`、`components/app-shell/AppShellTopBar.tsx`、`components/app-shell/AppShellChatWindowArea.tsx`、`hooks/use-agent-session/usePendingSubmissionRecovery.ts`、`components/NewSessionBrandHeader.tsx`）**：
+  - 为主外壳三大区域包装 `React.memo` 并将对应 `ctx` 回调聚合对象以 `useMemo` 稳定引用，避免输入或弹窗状态变化触发兄弟面板全树重渲染。
+  - 将 `usePendingSubmissionRecovery` 的 3 个独立 8s `setInterval` 合并为单个页面可见性感知的指数退避调度器（`8s → 24s → 60s`）；`NewSessionBrandHeader` 的 30s Codex 状态轮询亦新增 `visibilityState === "visible"` 门禁。
+- **服务端内存 TTL 自动回收、Codex 升级缓存磁盘清理与日志降噪（`lib/session-reader.ts`、`lib/runtime-disk-hygiene.ts`、`lib/idle-compaction.ts`、`connectors/codex-bridge/bridge/clients/codex/runtime_control_daemon.py`、`lib/codex-attention-monitor.ts`、`lib/http-dispatcher.ts`）**：
+  - 为 `SessionManager` LRU 缓存增加 `15 分钟`空闲 TTL 驱逐与 5 分钟 `.unref()` 后台清扫定时器（同步清理过期会话列表缓存），抑制长时间运行后的 Node RSS 增长。
+  - 新增 `pruneCodexAutoUpdateDir` 与 `runtime_control_daemon.py` 升级后自动修剪机制，保留最新 2 个版本并清理超过 24 小时的 `.tmp`/`.part` 残留（同时通过 `idle-compaction.ts` 每 6 小时定期巡检，并保持保护软链目标）。
+  - 为 Codex 通知监控增加 45 秒冷启动宽限并静默未连接/断线期预期错误；在未配置 HTTP 代理时改为原生 `undici.Agent`，消除启动日志中的 `UNDICI-EHPA` 刷屏告警。
+
+## [1.31.10] - 2026-12-07
+
+### Fixed & Improved
+- **彻底解决侧边栏遗留「待核实的提交」会话无法点击、无法删除的问题（`lib/prompt-submissions.ts`、`components/PendingDiscardButton.tsx`、`components/SessionSidebar.tsx`、`components/SavedPromptMenu.tsx`、`components/chat-window/PendingSessionRecoveryCard.tsx`、`components/AppShell.tsx`）**：
+  - 新增显式人工移除能力 `discardPromptSubmission` 与 `discardPromptSubmissionsForSession`：无论 Pi 还是 Codex（含缺失 `clientAttemptId` 的旧版异常记录），确认移除后均会立即从内存、IndexedDB（`pi-web-prompt-submissions-v1`）与 `sessionStorage` 兜底副本中彻底清除，且刷新后不会再被服务端快照复活；同时保持自动回执核对 `releasePromptSubmission` 原有安全护栏不变。
+  - 在「待核实的提交」行右侧提供极简两步原地确认移除按钮（`.is-confirming`「确认移除」，支持点外重置、`Escape` 仅取消确认与 4.5s 自动复位，零弹窗干扰），并在 `SavedPromptMenu` 每条「已保留消息」旁同步补充「移除 / 确认移除」按钮。
+  - 解除非 `new:` 草稿阶段的 `submissionPending` 会话行点击限制（保留右键磁盘菜单屏蔽契约与零 404 悬停预取）：点击「待核实的提交」后直接在主视图展示极简 `PendingSessionRecoveryCard`，可展开原文、一键复制、核对回执状态、下载保留图片，或直接移除该记录并回到正常新建会话状态。
+
+## [1.31.9] - 2026-12-07
+
+### Fixed & Improved
+- **消除窄屏「账号与密码」改密表单底部空白间距（`app/settings.css`、`tests/settings-change-password.pw.mjs`）**：
+  - 将 `.settings-password-status-slot` 基础规则由 `flex: 1 1 180px` 调整为 `flex: 1 1 auto`，并在 `@container settings-main (max-width: 580px)` 与 `@media (max-width: 720px)` 竖向堆叠断点中显式设为 `flex: 0 0 auto` 且 `:empty` 隐藏，彻底消除空提示状态下纵向 `flex-basis: 180px` 造成的空白高度。
+  - 在 `tests/settings-change-password.pw.mjs` 增加折叠屏与手机端「确认新密码输入框底部到更新密码按钮顶部间距 `<= 40px`」回归断言。
+
+## [1.31.8] - 2026-12-07
+
+### Fixed & Improved
+- **支持直接在「设置 › 常规」修改登录密码，并打通环境变量主管理员 `Pi Admin (@pi)` 改密持久化（`lib/web-users.ts`、`app/api/web-users/route.ts`、`components/settings/ChangePasswordForm.tsx`、`components/SettingsPanel.tsx`）**：
+  - 在 `设置 › 常规` 新增极简「账号与密码」卡片，集中展示当前登录身份徽章、修改登录密码表单（三项带显隐开关输入框、前端校验及行内状态提示）与「退出登录」按钮；保留所有端宽自适应（宽屏 3 列、窄屏/折叠屏/手机端自动单列堆叠）。
+  - 新增 `changeLegacyAdminPassword` 与 `legacyAdminPasswordHash` 持久化覆盖：当主管理员 `@pi` 修改密码后，立即以 scrypt 哈希保存新密码、拒收旧的 `PI_WEB_PASSWORD`、使旧 `v1` Cookie 全部失效，并为当前浏览器自动签发平滑续期的 `v2` Cookie（同时同步升级 `/api/health?detail=1`、`/api/durable`、`/api/notifications/feishu` 鉴权）。
+  - 收口重复与损坏入口：移除 `UsersSettingsPanel` 中的重复改密卡片，让「我的账户与权限」弹窗统一复用 `ChangePasswordForm` 与对齐后的 `update_personal_rules` / `change_password` 动作，覆盖主管理员、子管理员与普通成员全角色。
+
+## [1.31.7] - 2026-12-07
+
+### Fixed & Improved
+- **设置 › 模型窄屏供应商切换优化为紧凑下拉菜单（`components/models-config/ModelsProviderDropdown.tsx`、`components/ModelsConfig.tsx`、`app/settings.css`）**：
+  - 在窄屏、折叠屏与竖屏容器（`@container config-panel (max-width: 580px)`）下，将原本占用上方大面积纵向高度的供应商平铺列表自动收起为单行紧凑下拉切换栏（展示当前供应商图标、名称、模型后代标识、`已启用/总数` 角标与独立「添加」按钮），将上方纵向占用由 ~280px 压减至 ~50px，为下方的参数配置与「可用模型」开关列表腾出最大浏览操作空间。
+  - 宽屏与桌面视图（`> 580px`）保持原有的双栏布局与树状导航不变；下拉菜单支持点击外部自动收起与 `Escape` 精准关闭（不误关外层设置面板），并同步适配深色/浅色主题。
+  - 补充 `components/ModelsConfig.test.mjs` 与 `tests/v131-2-custom-provider-models.pw.mjs` 桌面/折叠屏/手机端多视口自动化回归测试。
+
+## [1.31.6] - 2026-12-07
+
+### Fixed & Improved
+- **新增应用级中文异常兜底边界与静态分片更新自动自愈（`app/error.tsx`、`lib/chunk-load-recovery.ts`）**：
+  - 针对浏览器长期打开跨版本部署页切换视图时可能触发未捕获 `ChunkLoadError` 并落入英文 `"This page couldn't load"` 死胡同的问题，新增 `lib/chunk-load-recovery.ts`（带 15 秒冷却防死循环的 `shouldAutoReloadForChunkError` 与嵌套错误识别 `isChunkLoadError`）与极简中文 `app/error.tsx` 边界，检测到分片失效时自动刷新加载新版，其余异常提供「重试 / 刷新页面」恢复入口。
+- **全面优化 Pi 会话删除耗时与客户端刷新去重（`app/api/sessions/[id]/route.ts`、`lib/native-session-navigation-engine.ts`、`lib/session-delete.ts`、`bin/usage-guard/pi-usage-seal-worker.cjs`、`bin/usage-guard/generate-usage-ledger.js`、`lib/native-registry-helpers-engine.ts`、`components/SessionRowMenu.tsx`）**：
+  - 客户端删除前置校验：当 `GET /api/sessions/[id]?lookup=1&usageGuard=...` 返回 `running: false` 且 `usageDeleteGuard >= 1` 时直接放行，跳过全量 `GET /api/sessions?engine=pi&force=1` 与 `tail=1` 解析；`running === true` 时精准拦截。
+  - 服务端删除规划：`executeDeleteSessions` 复用增量目录缓存代替强制全量重建（未索引文件仍由 `prepareSessionDelete` 兜底识别），并将子会话归属与 surviving-child `parentSession` 头扫描改为 16 并发读取。
+  - 用量封存 Worker 极速通道：`pi-usage-seal-worker.cjs` 为已封存且文件未变更会话新增 Fast Path A（直接校验 `stat`/`sha256` 跳过 80MB+ 状态解析与 90MB 重写），为新会话/追加会话新增 `patchLedgerForSessions` 增量账本补丁（仅重算受影响会话分桶并在异常时回退全量重建）。
+  - 删除成功后移除重复的全量列表刷新与冗余 `onRefresh()` 调用。
+- **HTTP 局域网 `randomUUID` 细节加固（`lib/prompt-submissions.ts`、`components/MermaidBlock.tsx`）**：将仅残留的 `"randomUUID" in crypto` 判断收口为 `typeof crypto.randomUUID === "function"`。
+
+## [1.31.5] - 2026-12-07
+
+### Fixed & Improved
+- **全面修复 HTTP 局域网非安全上下文（`!window.isSecureContext`）下的加密与剪贴板崩溃（`hooks/use-agent-session/session-types-and-utils.ts`、`hooks/use-agent-session/useSessionTreeActions.ts`、`hooks/use-agent-session/runSessionSend.ts`、`lib/prompt-submissions.ts`、`hooks/use-agent-session/runBuiltinSlashCommand.ts`、`components/ExcelSheetPreview.tsx`）**：
+  - 新增并统一使用 `createClientUuid()`（按 `crypto.randomUUID` → `crypto.getRandomValues` RFC 4122 v4 → 随机时间戳回退），彻底修复通过局域网 HTTP 地址访问时点击消息分支「新会话」（Fork）以及新建会话发送前按停止保存草稿触发 `crypto.randomUUID is not a function` 未捕获异常的问题；`runSessionSend.ts` 同步采用内联兼容实现，兼容测试沙箱环境。
+  - 将 `lib/prompt-submissions.ts` 中 `reconcileDurableHandoff` 依赖仅 HTTPS 可用的 `crypto.subtle.digest` 替换为仓库内置纯 JS `fast-sha256`，保证在 HTTP 局域网环境下也能一致生成 256 位内容指纹并正常对账恢复状态。
+  - 将 `/copy` 内置指令（`runBuiltinSlashCommand.ts`）与表格预览「复制数据」（`ExcelSheetPreview.tsx`）由裸 `navigator.clipboard.writeText` 迁移至带 `execCommand("copy")` 自动回退的 `@/lib/clipboard` `copyText()`。
+- **修复启动前停止被误判为「发送结果待确认」与错误弹窗问题（`lib/native-session-cache-engine.ts`、`lib/agent-client.ts`、`hooks/use-agent-session/runSessionSend.ts`、`hooks/useAgentSession.ts`）**：
+  - 为 `prepareStopRuntimeForPromptImpl` 在真正发出网络请求前被用户停止或重载保护失败标记显式语义（`preDispatchStop` / `preDispatchRejected`），由 `sendAgentCommand` 转为明确拒收（`prompt_rejected`, `accepted: false`），不再误走 `readPromptReceipt` 不确定恢复兜底或弹出红色错误卡片；发送区与排队发送链路在主动停止后改为温和 info 提示、自动退回输入框并立即恢复空闲状态。
+- **无障碍与自动化回归（`components/chat-input/ChatInputBanners.tsx`、`lib/http-lan-compat.test.mjs`）**：
+  - 为输入框图片附件缩略图移除按钮补充 `aria-label="移除图片"` 与 `title="移除图片"`，并新增覆盖无 `crypto.randomUUID`/`crypto.subtle`/`navigator.clipboard` 与启动前停止分类的回归单测。
+
+## [1.31.4] - 2026-12-07
+
+### Fixed & Improved
+- **根治新会话复用 `new:initial:...` 草稿键误报阻断发送（`lib/draft-store.ts`、`components/chat-input/chatInputImperativeOps.ts`）**：
+  - 修复静态复用键 `new:initial:<cwd>` 在多次刷新、跨标签或 `rekeyDraft` 后因 IndexedDB 残留记录版本/内容差异或用户关闭 `composer-draft-cache`、携带仅内存 `inline-text` 文件/预览 URL、在迁移期间继续输入而永久标记 `blocked` 并中止发送的缺陷；新增 `toDurableRecoveryDraft` 过滤仅内存字段，对无已提交恢复操作（`operations.length === 0`）的临时新会话键自动完成版本对账与重试，并在浏览器 `storage_unavailable` 场景安全回退至内存与 legacy 迁移。
+- **消除「草稿迁移未确认」三连叠加弹窗与停止按钮假死（`hooks/use-agent-session/runSessionSend.ts`、`hooks/useAgentSession.ts`、`hooks/use-agent-session/useSessionModelsAndTools.ts`）**：
+  - 修复 `beforeDispatch` 先弹橙色警告再抛出同一异常被 `catch` 二次红错上报，随后又对未切换成功的 `sid` 调用 `restoreRejectedIdentity` 触发第三张「草稿恢复尚未确认」弹窗的级联放大缺陷；改由单一清晰提示退回原文并释放未发出本地记录，同时同步清除 `preparationRef` 与新会话未发出场景下的 `agentRunning` 状态，彻底消除输入框卡在「立即引导 / 排队」与红色停止按钮的问题。
+  - 将后台自动恢复持久思考深度的 `handleThinkingLevelChange` 标记为 `silent`，并屏蔽 `handleAbort` 的 `AbortError` 噪音弹窗与卸载竞态提示。
+- **通知去重合并、紧凑化 `NoticeShelf` 与防遮挡视口限高（`hooks/use-agent-session/session-types-and-utils.ts`、`hooks/use-agent-session/useNoticeQueueController.ts`、`components/NoticeShelf.tsx`、`components/ChatWindow.tsx`）**：
+  - 在 `noticeReducer` 中对相同提示文案就地去重合并（递增 `×N` 计数并保留更高严重级别）并将同时可见上限由 5 条收紧为 3 条、收敛警告/操作提示驻留时长（8s / 15s）。
+  - 重构 `NoticeShelf` 卡片为紧凑风格，移除重复的右上角文字复制按钮与默认铺开的「复制问题信息」大按钮墙，将排障操作与「查看处理方式」统一收纳至错误/可恢复通知的折叠区域；同步为浮动通知容器增加高度上限，防止在折叠屏或手机端遮挡底部输入框。
+- **单元与多视口 Playwright 回归（`tests/v131-4-draft-migration-and-notices.test.mjs`、`tests/v131-4-draft-migration-and-notices.pw.mjs`、`scripts/pw-tier-manifest.json`）**：补充真实 IndexedDB 重建对账、关闭草稿缓存迁移/恢复、预发送回滚、`noticeReducer` 去重及 `1280×800` / `760×844` / `390×844` 零遮挡浏览器验收，并同步 `pw-tier-manifest.json`（83 项）。
+
+## [1.31.3] - 2026-12-06
+
+### Fixed & Improved
+- **桌面端底部输入框与消息内容区严格对齐（`components/ChatInput.tsx`、`components/ChatWindow.tsx`、`components/ComposerQueue.css`、`app/composer.css`）**：取消桌面端 `+ 96px` 越界加宽，同步消费包含 minimap 导览轨道与经典滚动条槽位在内的 `columnEndInset` 与 `16px` 水平内边距，使消息气泡与底部输入框（含上方队列与新会话上下文胶囊）左右边缘在桌面端像素级对齐。
+- **修复暗黑单色主题 `提交` 按钮白底白字 + 新增顶栏 Git 交付显隐开关（`components/GitDeliveryPanel.tsx`、`lib/topbar-git-state.ts`、`components/app-shell/useAppShellLayoutAndPanels.ts`、`components/app-shell/AppShellTopBar.tsx`、`components/app-shell/AppShellModals.tsx`、`components/SettingsPanel.tsx`）**：将 3 处 `background: var(--accent)` 按钮前景色由硬编码 `#fff` 修正为 `var(--accent-contrast)` 并提亮下拉箭头；同时在「设置 › 常规」新增默认关闭的「顶栏显示 Git 交付（分支 / Diff / 提交）」开关（`pi-web:topbar-git:visible`），保持默认顶栏清爽并保留侧边栏 Git 与 Swarm Diff 审阅能力。
+- **模型友好显示名 SSR 首屏注水消除刷新闪烁（`lib/models-cache.ts`、`lib/model-names-bootstrap.ts`、`lib/sidebar-bootstrap.ts`、`app/page.tsx`、`hooks/use-agent-session/useSessionModelsAndTools.ts`、`components/chat-input/useChatInputUndoAndEffects.ts`）**：通过 `readBootstrapModelNames` 在 `app/page.tsx` SSR 首屏阶段直读 `models.json` 与暖缓存并通过 `ShellBootSnapshot.initialModelNames` 透传给会话 Hook，结合客户端 `pi-awp-model-names-v1` 与 `provider:modelId` 键拆分回退，使消息头与底部模型选择器首帧即显示友好名称（如 `Deepseek-V4.1-Flash (x0.00)`），告别刷新瞬间闪烁原始 slug。
+- **免费模型回合摘要去噪 & 测试同步（`components/NativeTurnUsage.tsx`、`tests/v131-3-chat-polish.test.mjs`、`tests/v131-3-chat-polish.pw.mjs`、`tests/v130-16-*`、`tests/v130-18-*`、`tests/v130-20-*`、`tests/v130-9-*`）**：0 费用回合不再展示 `$0.0000` 尾缀，补充单测与 Playwright 视觉/对比度回归测试并同步 `pw-tier-manifest.json`（82 项）。
+
+## [1.31.2] - 2026-12-06
+
+### Changed & Improved
+- **设置 › 模型自定义 Provider 交互收口与右侧开关列表统一（`components/ModelsConfig.tsx`、`components/models-config/ProviderDetail.tsx`、`components/models-config/CustomProviderModelsSection.tsx`、`components/models-config/ModelDetail.tsx`、`app/settings.css`）**：左侧导航树对自定义 Provider（如 `workbuddy2api`）统一收口为单级 Provider 节点，不再将全部子模型与多选/排序操作条直接铺在侧栏下方；点击自定义 Provider 后在右侧呈现紧凑连接配置表单与对齐内置/API Key Provider 视觉一致的「可用模型」列表（含 `已启用 X/Y`、全部开启/关闭、按筛选范围开关、关键词过滤、导入模型、`+ 模型`、`A–Z` 排序、多选批量删除、拖拽与 `Alt+↑/↓` 调序、未保存提示以及逐模型独立开关）；点击模型行进入 `ModelDetail` 参数详情并支持顶部 `← {provider}` 一键返回，同时保持左侧对应 Provider 节点高亮。
+- **多语言、单测与 Playwright 多视口回归同步（`lib/i18n/messages/{zh-CN,zh-TW,en}.ts`、`components/ModelsConfig.test.mjs`、`components/EnabledModelsSection.test.mjs`、`tests/v131-2-custom-provider-models.pw.mjs`）**：补齐三语提示文案与 `buildCustomModelRows` 纯函数单测，并新增覆盖 `1280×800`（深/浅色）与 `390×844` 移动端的 Playwright 核心交互验收用例。
+
+## [1.31.1] - 2026-12-06
+
+### Changed & Improved
+- **会话标签视觉重构：字节跳动 Semi Design `square-light` 极简扁平风格（`app/globals.css`、`app/enhancements.css`、`app/settings.css`）**：彻底移除 v1.30.19 起使用的多层级渐变、亮白内描边、`::before` 反光条、`backdrop-filter` 模糊投影及冗余圆点；侧边栏会话标签、顶部搜索标签筛选条及「设置 → 标签」预览统一收敛为 `3px` 小方角、无边框、`15%` 轻柔同色底与清晰浅/深对比文字（深色采用柔和粉彩高可读字色，浅色保持清晰深墨字色），同时保留标签选择浮层内的清晰色块标识与多标签 `+N` 紧凑计数。
+- **视觉与契约回归同步（`tests/v130-19-liquid-glass-tags.test.mjs`、`tests/v130-19-liquid-glass-tags.pw.mjs`）**：同步切换契约与多主题 Playwright 断言至 `3px` 无框无点扁平规范并复核暗/亮双主题渲染表现。
+
+## [1.31.0] - 2026-12-06
+
+### Changed & Improved
+- **顶栏三入口合并为统一「任务与协作」及真实状态对账（`lib/unified-tasks.ts`、`components/app-shell/useUnifiedTasksSync.ts`、`components/app-shell/UnifiedTasksPopover.tsx`、`components/app-shell/AppShellToolbar.tsx`、`components/app-shell/AppShellTopBar.tsx`、`components/app-shell/topbar-overflow.ts`、`components/app-shell/topbar-popover-geometry.ts`）**：将原先分散在顶栏的 `Agents`（Pi 子会话）、`子Agent`（Codex 原生子智能体）与 `协作`（Swarm）收口为单一动态入口「任务与协作」，点击展开统一浮层，默认将进行中/待拍板/待审阅任务置顶并把历史任务折叠至最近 5 条（支持按需展开全部与直达 `+ 发起并行协作` / Codex 任务树 / 协作看板）；采用 `reconcileSubagentStatus`、实时运行会话集合、Codex 父运行态/归档态与 Swarm `waitingDecisionWorkers`/`unmergedWorkers` 严格对账，顶栏徽章仅统计真正活跃、待拍板与待合入数，无活跃任务时保持轻量图标态并在窄屏自动收入 `⋮` 溢出菜单；同步保持事件驱动与按需拉取（零空闲 `setInterval` 轮询）。
+- **SwarmPanel 极简默认创建态与 100% 全能力可折叠保留（`components/SwarmPanel.tsx`、`components/swarm-panel-state.ts`、`app/swarm.css`）**：新建协作默认呈三步极简表单（① 一句话目标 ② 并行调研只读 / 开发并验收 / 多方案对比三策略卡片 ③ Git Worktree 隔离开关），原有 `chain` 模板、自动规划、并发度、引擎切换、`Durable`、自动续跑、角色模型及逐成员 DAG 编排等全部高级能力完整收纳至按需懒渲染的 `▸ 高级参数与自定义编排` 折叠区；运行看板重点突出成员进度、请示拍板与纠偏，`Shared Message Board` 默认折叠为 `▸ 内部协同日志 (N)` 且含 Worktree 变更的任务可一键直达 `Git 交付 / Diff 审阅`。
+- **子会话平滑返回主对话导航（`components/ChatWindow.tsx`、`components/CodexSubagentsPanel.tsx`、`components/AgentSessionPanel.tsx`、`components/AppShell.tsx`、`app/globals.css`）**：切入 Pi 子会话查看细节时顶部呈现粘性 `← 返回主对话` 面包屑栏（含父会话标题、实时/对账状态及运行中快捷中止按钮），桌面与 390px 手机均无需再去顶栏深层翻找；Codex 子智能体面板与 Swarm 看板补齐 `← 任务列表` 返回跳转，并修复历史状态残留与未知状态显示问题。
+- **测试矩阵与多视口浏览器验收（`lib/unified-tasks.test.mjs`、`tests/v131-0-unified-tasks-and-swarm.test.mjs`、`tests/v131-0-unified-tasks-and-swarm.pw.mjs`、`components/SwarmPanel.test.mjs`、`tests/v130-18-topbar-unification.pw.mjs`）**：新增统一任务对账单测、组件契约与覆盖 `1280x800`、`760x844`、`390x844` 三视口的 Playwright 视觉/交互回归，并同步更新 `scripts/pw-tier-manifest.json`（80 项：`tier1` 22 / `tier2` 58 / `tier3` 0）。
+
+## [1.30.20] - 2026-12-06
+
+### Fixed & Improved
+- **顶栏动态优先级溢出收纳与 Antigravity 风格 `⋮` 三点下拉菜单（`components/app-shell/topbar-overflow.ts`、`components/app-shell/TopbarOverflowMenu.tsx`、`components/app-shell/AppShellTopBar.tsx`、`components/app-shell/AppShellToolbar.tsx`、`components/app-shell/useAppShellLayoutAndPanels.ts`、`components/GitDeliveryPanel.tsx`、`app/globals.css`）**：彻底移除顶栏横向溢出隐形滚屏裁切（`.ag-topbar-bar { overflow: hidden }`），改以 `ResizeObserver` 实时测算可用宽度并按优先级自动将放不下的功能收口至右侧 Antigravity 风格竖排三点 `⋮` 下拉菜单（桌面宽松视口下全量展示、窄屏/折叠屏/打开右侧面板或手机端自动收起为 `⋮` 菜单），菜单支持按动作组与面板 `›` 组分组、状态徽章展示（分支、Agent 数、权限模式、上下文占比）、直接触发统一顶栏浮层，并彻底消除手机端横条遮挡顶部状态栏的体验问题。
+- **单测与多视口浏览器验收（`components/app-shell/topbar-overflow.test.mjs`、`tests/v130-20-topbar-overflow-menu.test.mjs`、`tests/v130-20-topbar-overflow-menu.pw.mjs`）**：新增溢出优先级算法与定位单测、顶栏三点菜单契约测试及覆盖折叠屏 `760x844`（含拉宽回弹至 `1440px` 自动展开）与手机 `390x844` 的 Playwright 实测，并同步更新 `scripts/pw-tier-manifest.json`（79 项：`tier1` 21 / `tier2` 58 / `tier3` 0）。
+
+## [1.30.19] - 2026-12-06
+
+### Fixed & Improved
+- **会话标签内敛液态玻璃视觉升级（`app/globals.css`、`app/enhancements.css`、`app/settings.css`、`components/session-sidebar/SessionSidebarItemHelpers.tsx`、`components/SessionSearch.tsx`、`lib/native-session-search-engine.ts`、`components/settings/TagsSettingsPanel.tsx`、`components/NativeSessionTagsPopover.tsx`）**：将原先 4px 直角偏暗浑浊的标签徽章与筛选胶囊统一重构为与 Google Antigravity 黑曜石风格融为一体的内敛液态玻璃胶囊（`9999px` 圆润轮廓、`blur(12px) saturate(135%)`、上下弯月面折射渐变与细微顶部高光丝带 `::before`、柔化珍珠质感色点与低饱和染色文字，并补齐浅色主题清透晶玻对应配色）。
+- **单测与浏览器视觉验收（`tests/v130-19-liquid-glass-tags.test.mjs`、`tests/v130-19-liquid-glass-tags.pw.mjs`）**：新增 3 项契约/SSR 单测与覆盖深/浅双主题侧边栏标签、筛选栏、设置标签表格及零重叠行高的浏览器实测，并同步更新 `scripts/pw-tier-manifest.json`（78 项：`tier1` 20 / `tier2` 58 / `tier3` 0）。
+
+## [1.30.18] - 2026-12-06
+
+### Fixed & Improved
+- **顶栏全部下拉菜单与浮层统一规范（`components/app-shell/topbar-popover-geometry.ts`、`components/app-shell/useAppShellLayoutAndPanels.ts`、`components/app-shell/AppShellTopBar.tsx`、`components/app-shell/AppShellToolbar.tsx`、`app/globals.css`）**：将顶栏所有弹出层（`Agents`、`Codex 子Agent`、`分支`、`协作 Swarm`、`快照回滚`、`🛡 安全权限`、`Git 交付`、`🐛 调试`、`上下文 / Token`）统一收口为 `document.body` Portal 下滑的 Antigravity 悬浮卡片（`#17171b` `--ow-menu-bg`、`14px` 圆角、统一边框投影与 `.pi-native-menu-motion`），由单一互斥协调器控制并全面支持点外点击关闭、`Escape` 收起、桌面两档宽就近锚定（列表 `320-400px` / 协作调试信息 `720-860px`）以及折叠屏/手机端视口自适应防裁切。
+- **协作与快照从抽屉/模态框收口为顶栏下拉卡片（`components/SwarmPanel.tsx`、`app/swarm.css`、`components/CheckpointRollbackModal.tsx`、`app/checkpoint-ui.css`）**：取消 `SwarmPanel` 侧滑全高黑底遮罩与 `CheckpointRollbackModal` 全屏居中黑框，改以平滑顶栏下拉浮层呈现且不遮挡或隐藏底部输入框，同时保留快照危险回滚前防误触机制与原 `E2E` 测试契约。
+- **去除会话统计斜向扫光遮罩与补全关闭交互（`components/app-shell/AppShellStyles.tsx`、`components/AgentSessionPanel.tsx`、`components/CodexSubagentsPanel.tsx`、`components/DebugPanel.tsx`、`components/BranchNavigator.tsx`、`components/ToolSafetyModeMenu.tsx`、`components/GitDeliveryPanel.tsx`）**：删除 `.session-info-popover::after` 导致斜向亮暗分界的 `session-info-light-wash` 动画与背景色覆盖，全系列面板补齐统一顶部标题栏与右上角 `×` 关闭按钮，并将 `GitDeliveryPanel` 从易被横滚裁切的 `position: absolute` 升级为顶栏 Portal 菜单。
+- **单测与多视口浏览器验收（`components/app-shell/topbar-popover-geometry.test.mjs`、`tests/v130-18-topbar-unification.test.mjs`、`tests/v130-18-topbar-unification.pw.mjs`）**：新增 3 项几何算法单测、4 项顶栏统一架构契约测试与覆盖 `1280x800`、`760x844`（折叠屏分屏）及 `390x844`（手机）视口的浏览器互斥/对齐/动效实测，并同步更新 `scripts/pw-tier-manifest.json`（77 项：`tier1` 19 / `tier2` 58 / `tier3` 0）。
+
+## [1.30.17] - 2026-12-06
+
+### Fixed & Improved
+- **纯白单色品牌标识与 Antigravity 深黑曜石输入框配色（`components/PiWebBrand.tsx`、`lib/branding.ts`、`lib/tab-favicon.ts`、`app/icon.svg`、`public/icons/*`、`public/offline.html`、`app/globals.css`、`app/composer.css`、`components/ComposerQueue.css`）**：将蓝紫渐变图标统一替换为纯白单色镂空设计（浅色主题保持高对比度深色）；深色模式 `--chat-composer-bg` 由 `#363636` 调整为贴近 Antigravity 输入框的 `#16161a`，并修复 `html.dark` 对 `black` 主题输入框的误覆盖。
+- **新会话居中英雄区与贴底输入框布局（`components/ChatWindow.tsx`、`components/NewSessionBrandHeader.tsx`）**：将新建会话品牌标志与版本信息居中呈现于画布上方开阔区域，将输入框稳定锚定在页面底部并附带简洁工作区/引擎上下文胶囊，消除大面积底部悬空。
+- **Durable 功能收纳至 `+` 菜单并加固移动端/分屏浮层防溢出（`components/NativeComposerAddMenu.tsx`、`components/chat-input/NativeComposerModeControls.tsx`、`components/chat-input/ChatInputDurableControl.tsx`、`components/chat-input/useDurableComposerControls.ts`、`components/ModelSelector.tsx`、`components/chat-input/ChatInputPopovers.tsx`、`components/app-shell/useAppShellLayoutAndPanels.ts`）**：默认不在输入栏常驻 `🛡 Durable` 按钮，统一收纳入 `+` 菜单的“持久化模式”与“Sidecar 状态”条目（开启持久模式时仍显示激活胶囊提示）；将 `Pi Durable Sidecar 状态` 弹窗重构为 `createPortal` 视口边界自适应定位并添加关闭按钮，同步修复窄分屏下 `ModelSelector` 右侧挤压、顶栏横向溢出及斜杠菜单网格自适应。
+- **单测与 Playwright 全景回归（`tests/v130-17-layout-and-popovers.test.mjs`、`tests/v130-17-layout-and-popovers.pw.mjs`）**：新增 4 项单测及覆盖 `1280x800`、`760x844`（含侧边栏分屏）与 `390x844` 手机视口的浏览器验收，同步更新 `scripts/pw-tier-manifest.json`（76 项：`tier1` 18 / `tier2` 58 / `tier3` 0）与 `docs/testing/pw-inventory.md`。
+## [1.30.16] - 2026-12-06
+
+### Fixed & Improved
+- **右侧会话导航自适应收缩、队列避让优先与内部滚动（`components/ChatMinimap.tsx`、`components/ChatMinimap.module.css`）**：对话轮次较少时右侧导航栏不再僵硬拉伸铺满全屏高度，而是仅按已加载节点实际所需高度收缩并圆角收尾；最大底部严格限定在输入框上方，且当输入框上方出现排队队列时优先为队列让路、进一步向上退让留白；轮次过多超出可用高度时，支持通过鼠标滚轮与触屏竖向拖动顺畅上下滚动浏览。
+- **输入框加宽对齐与“继续”图标化精简（`components/ChatInput.tsx`、`app/composer.css`、`components/ComposerQueue.css`）**：移除输入框外层对右侧迷你栏的冗余 `36px` 额外内缩、改为更紧凑对称的左右留白并放宽桌面端最大宽度（同步对齐上方队列容器），带来接近 Antigravity 的舒展输入空间；去掉空闲恢复按钮上的“继续”两字，改为 `24×24px` 极简圆形向上箭头图标，点击仍保持原有一键发送“继续”功能。
+- **修复子 Agent 面板陈旧“运行中”误显示 Bug（`lib/subagent-session-snapshot.ts`、`lib/session-list.ts`、`lib/subagent-runtime.ts`、`lib/rpc/rpc-session-queries.ts`、`app/api/sessions/[id]/route.ts`）**：历史子会话若因进程重启或异常中断未写入终态 `pi-web:subagent-result`、磁盘残留 `status: "running"` / `"queued"`，现在会在会话列表汇总、RPC 会话读取、子 Agent 详情查询与单会话接口统一与内存活跃运行态对账，无活跃执行实例时自动纠正为 `interrupted`（“已中断”）而非永久卡在“运行中”。
+- **单测与浏览器回归（`tests/v130-16-ui-and-subagent-fixes.test.mjs`、`tests/v130-16-minimap-composer.pw.mjs`）**：新增 4 项单元/契约测试及 Playwright 全流程浏览器验收（覆盖短对话导航贴合收缩、队列避让优先级、滚轮与 CDP 触摸滚动、宽输入框点击无字继续按钮发送及子 Agent 状态纠偏），并同步更新 `scripts/pw-tier-manifest.json`（75 项：`tier1` 17 / `tier2` 58 / `tier3` 0）与 `docs/testing/pw-inventory.md`。
+
+## [1.30.15] - 2026-12-06
+
+### Added & Improved
+- **各家模型/供应商独立品牌小图标系统（`lib/model-brand.ts`、`components/ModelLogo.tsx`）**：将底栏输入框（`components/chat-input/ChatInputLazyControls.tsx`）、模型选择器触发按钮/分组头部/下拉列表选项（`components/ModelSelector.tsx`）、设置页自定义供应商与模型列表（`components/ModelsConfig.tsx`）及助手回复模型头部（`components/MessageView.tsx`）中原先通用的芯片占位图标替换为按模型家族与供应商自动匹配的品牌矢量小图标（支持 Gemini 四色星芒、Claude 星爆、OpenAI/GPT/Codex 花结、DeepSeek、Qwen、GLM/Z.AI、Kimi、MiniMax、Grok/xAI、Mistral、Meta Llama、Xiaomi MiMo 等 29+ 品牌及未选模型的极简线框星标）。
+- **中转网关模型名优先解析（`resolveModelBrand` / `resolveProviderGroupBrand`）**：支持对 `sub2api`、`sub2api_cpa`、OpenRouter 等代理网关下的 `gpt-6.1-sol`、`gemini-3.8-flash-high` 等模型优先按真实模型家族识别品牌，避免全部回退成单调占位符；并在所有内联渐变/裁剪定义中使用 `React.useId()`，消除 DOM ID 冲突并修复 Kimi 图标在浅色主题下的可见性。
+- **单测与 Playwright 浏览器验收（`lib/model-brand.test.mjs`、`tests/v130-15-model-logos.pw.mjs`）**：新增品牌解析规则与 SSR 渲染单测、桌面（`1280x800` 深色）/移动端（`390x844` 浅色）交互切换与全图标尺寸浏览器测试，并同步 `scripts/pw-tier-manifest.json`（74 项：`tier1` 16 / `tier2` 58 / `tier3` 0）与 `docs/testing/pw-inventory.md`。
+
+## [1.30.14] - 2026-12-06
+
+### Fixed & Improved
+- **插件开关变更与 React 视图事件同步修复（`lib/enhancements-runtime/registry-and-sidebar.ts`、`lib/enhancements-runtime/index.test.mjs`）**：修复 `onSettingsChange` 仅派发单数事件名 `pi-enh-settings-change` 而 React 订阅方监听 `pi-enh-settings-changed` 的命名不一致缺陷；在 `onPluginStateChanged` 切换 `task-tool-auto-collapse`、`compaction-auto-collapse`、`model-generation-speed` 时同步派发 `pi-enh-process-collapse-change`、`pi:compaction-preferences-change`、`pi:native-model-speed-change` 并调用 `syncAllTaskToolAutoCollapse()`，确保禁用后重新开启可即时生效（解决 `test:e2e:v113` Gate 5 重新开启折叠回归），并在 `lib/enhancements-runtime/index.test.mjs` 新增事件回归测试。
+- **隐藏项目读取/保存失败提示与重试接线恢复（`components/SessionSidebar.tsx`、`components/session-sidebar/SessionSidebarProjectDropdown.tsx`、`components/session-sidebar/useSessionSidebarHiddenProjects.ts`）**：补回 v1.26.0 模块拆分时遗漏的 `hiddenProjectsError` 传入与 `refreshHiddenProjects` 导出，在项目下拉面板恢复展示 `[role="alert"]` 失败告警与重试按钮，修复 `tests/hidden-projects-browser.pw.mjs` 回归失败。
+- **Tier 2 Playwright 全量 58 项回归清零（`tests/file-engine-context.pw.mjs`、`tests/prompt-stop-admission-browser.pw.mjs`、`tests/native-turn-duration-popover.pw.mjs`、`tests/workgroup-sidebar-component.pw.mjs`）**：
+  - `tests/file-engine-context.pw.mjs` 补充处理 `/api/web-users` 与 `/api/git/deliver` 全局端点并将引擎上下文断言精确限定在文件/Git 上下文接口。
+  - `tests/prompt-stop-admission-browser.pw.mjs` 同步 `hooks/use-agent-session/runSessionSend.ts` 拆分与 `draftStore` 映射，消除浏览器评测夹具 `ReferenceError: draftStore is not defined`。
+  - 将误置于 `components/NativeTurnDuration.test.mjs`（会被无 Chromium 的 `npm test` glob 捕获）的真实浏览器测试迁移为 `tests/native-turn-duration-popover.pw.mjs` 并纳入 `scripts/pw-tier-manifest.json`（73 项：`tier1` 15 / `tier2` 58 / `tier3` 0）；并为 `tests/workgroup-sidebar-component.pw.mjs` 点击切换会话补充 `page.waitForFunction` 异步预取对齐等待，消除高并发下竞态偶发失败。
+- **无头单测 vs Playwright 静态边界门禁（`scripts/run-pw-tier.mjs`、`scripts/run-pw-tier.test.mjs`）**：新增 `isHeadlessUnitTestScriptName`、`detectPlaywrightDependency`、`validateNoBrowserSpecsInUnitScripts`，接入 `validateManifest` 与 `npm run test:pw:check-manifest`，在 CI 无 Chromium 阶段静态拦截任何混入 `npm test`、`test:stability`、`test:contracts`、`test:v*`（含 glob 模式）的 Playwright/`*.pw.*` 用例并配套 7 项单元测试。
+
 ## [1.30.13] - 2026-12-05
 
 ### Visual & UI Polish (Google Antigravity Inset-Sheet Theme)

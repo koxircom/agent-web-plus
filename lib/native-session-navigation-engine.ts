@@ -159,6 +159,13 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
       seal.size >= 0 && !seal.pendingToolCalls && !seal.pendingSubagentCalls;
   };
   try {
+    const lookup = await request(`/api/sessions/${encodeURIComponent(sessionId)}?lookup=1&usageGuard=${Date.now()}`);
+    if (lookup?.running === true) {
+      throw new Error("会话仍在运行，待用量回传后再删除");
+    }
+    if (lookup?.exists === true && typeof lookup.usageDeleteGuard === "number" && lookup.usageDeleteGuard >= 1) {
+      return true;
+    }
     let meta = await freshMeta();
     if (meta.usageDeleteGuard >= 1) {
       deps.knownSessionsMap.set(sessionId, meta);

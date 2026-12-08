@@ -64,6 +64,7 @@ const [durableStatusData, setDurableStatusData] = useState<{
   }>;
 } | null>(null);
 const durableControlRef = useRef<HTMLDivElement | null>(null);
+const durablePopoverRef = useRef<HTMLDivElement | null>(null);
 
 const loadDurableWorkerStatus = useCallback(async () => {
   setDurableLoading(true);
@@ -193,9 +194,10 @@ useEffect(() => {
   if (!durablePopoverOpen) return;
   const onPointerDown = (ev: PointerEvent) => {
     const target = ev.target as Node | null;
-    if (target && durableControlRef.current && !durableControlRef.current.contains(target)) {
-      setDurablePopoverOpen(false);
-    }
+    if (!target) return;
+    if (durableControlRef.current?.contains(target)) return;
+    if (durablePopoverRef.current?.contains(target)) return;
+    setDurablePopoverOpen(false);
   };
   const onKeyDown = (ev: globalThis.KeyboardEvent) => {
     if (ev.key === "Escape") setDurablePopoverOpen(false);
@@ -217,6 +219,7 @@ useEffect(() => {
     durableFeedback,
     durableStatusData,
     durableControlRef,
+    durablePopoverRef,
     loadDurableWorkerStatus,
     handleReloadDurableCapabilities,
     handleDurableRunAction,

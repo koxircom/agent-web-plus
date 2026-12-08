@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { needsPromptRecovery, type PendingPromptSubmission } from "@/lib/prompt-submissions";
 import { isBase64ImageWithinLimits } from "@/lib/image-attachments";
+import { PendingDiscardButton } from "./PendingDiscardButton";
 
 const buttonStyle: CSSProperties = {
   display: "inline-flex", alignItems: "center", justifyContent: "center",
@@ -12,10 +13,11 @@ const buttonStyle: CSSProperties = {
   border: 0, borderRadius: 8, background: "transparent", color: "var(--text-muted)", cursor: "pointer",
 };
 
-function SavedPrompt({ submission, currentSessionId, onConfirm }: {
+function SavedPrompt({ submission, currentSessionId, onConfirm, onDiscard }: {
   submission: PendingPromptSubmission;
   currentSessionId?: string;
   onConfirm: (submission: PendingPromptSubmission) => Promise<void>;
+  onDiscard?: (submission: PendingPromptSubmission) => void;
 }) {
   const { t } = useI18n();
   const [checking, setChecking] = useState(false);
@@ -28,17 +30,30 @@ function SavedPrompt({ submission, currentSessionId, onConfirm }: {
         <span data-pi-saved-prompt-session={isCurrentSession ? "current" : "other"} title={submission.sessionId} style={{ minWidth: 0, overflowWrap: "anywhere", color: "var(--text-muted)" }}>
           {isCurrentSession ? "当前会话" : `其他会话 · ${submission.sessionId}`}
         </span>
-        <button type="button" disabled={checking} className="rounded-md border border-border px-2 py-1 text-text-muted hover:bg-bg-hover disabled:opacity-50"
-          onClick={async () => {
-            if (checking) return;
-            setChecking(true);
-            try { await onConfirm(submission); }
-            finally { setChecking(false); }
-          }}>
-          {checking ? "正在核对…" : isCurrentSession
-            ? submission.status === "staged" ? "恢复未发送消息" : t(submission.status === "recalled" ? (submission.recallRestored ? "chat.recalledConfirm" : "chat.recalledRestore") : "chat.pendingCheck")
-            : "核对状态"}
-        </button>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <button type="button" disabled={checking} className="rounded-md border border-border px-2 py-1 text-text-muted hover:bg-bg-hover disabled:opacity-50"
+            onClick={async () => {
+              if (checking) return;
+              setChecking(true);
+              try { await onConfirm(submission); }
+              finally { setChecking(false); }
+            }}>
+            {checking ? "正在核对…" : isCurrentSession
+              ? submission.status === "staged" ? "恢复未发送消息" : t(submission.status === "recalled" ? (submission.recallRestored ? "chat.recalledConfirm" : "chat.recalledRestore") : "chat.pendingCheck")
+              : "核对状态"}
+          </button>
+          {onDiscard && (
+            <PendingDiscardButton
+              variant="text"
+              idleLabel="移除"
+              confirmLabel="确认移除"
+              ariaLabel="移除这条已保留消息"
+              confirmAriaLabel="确认移除这条已保留消息"
+              disabled={checking}
+              onConfirm={() => onDiscard(submission)}
+            />
+          )}
+        </div>
       </div>
       {!isCurrentSession && <p style={{ margin: "8px 0 0", color: "var(--text-muted)", overflowWrap: "anywhere" }}>这是其他会话的消息。核对不会重新发送；如确认未发送，请切回该会话后恢复。</p>}
       <details open={showOriginal} style={{ marginTop: 8 }} onToggle={(event) => setShowOriginal(event.currentTarget.open)}>
@@ -62,10 +77,11 @@ function SavedPrompt({ submission, currentSessionId, onConfirm }: {
 
 /** Receipts own delivery, not presentation. Backups never mount a chat alert or
  * replay a prompt. The original is available only after opening this menu. */
-export function SavedPromptMenu({ submissions, currentSessionId, onConfirm }: {
+export function SavedPromptMenu({ submissions, currentSessionId, onConfirm, onDiscard }: {
   submissions: PendingPromptSubmission[];
   currentSessionId?: string;
   onConfirm: (submission: PendingPromptSubmission) => Promise<void>;
+  onDiscard?: (submission: PendingPromptSubmission) => void;
 }) {
   const rows = submissions.filter(needsPromptRecovery);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -84,7 +100,8 @@ export function SavedPromptMenu({ submissions, currentSessionId, onConfirm }: {
       if (!panelRef.current?.contains(event.target as Node) && !triggerRef.current?.contains(event.target as Node)) setAnchor(null);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
       event.stopPropagation();
       setAnchor(null);
       triggerRef.current?.focus({ preventScroll: true });
@@ -112,13 +129,13 @@ export function SavedPromptMenu({ submissions, currentSessionId, onConfirm }: {
         </svg>
       </button>
       {open && createPortal(
-        <div ref={panelRef} role="dialog" aria-label="已保留消息" onKeyDown={(event) => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); close(true); } }}
+        <div ref={panelRef} role="dialog" aria-label="已保留消息" onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); close(true); } }}
           style={{ position: "fixed", zIndex: 160, left: anchor.left, bottom: anchor.bottom, width: "min(420px, calc(100vw - 24px))", maxHeight: `min(60dvh, ${anchor.maxHeight}px)`, overflowY: "auto", overscrollBehavior: "contain", boxSizing: "border-box", padding: "10px 14px", border: "1px solid var(--border)", borderRadius: 12, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 8px 24px rgba(0,0,0,0.18)", fontSize: 13 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: 8 }}>
             <span>已保留消息</span>
             <button ref={closeRef} type="button" aria-label="关闭已保留消息" style={buttonStyle} onClick={() => close(true)}>×</button>
           </div>
-          {rows.map(row => <SavedPrompt key={`${row.sessionId}:${row.requestId}`} submission={row} currentSessionId={currentSessionId} onConfirm={onConfirm} />)}
+          {rows.map(row => <SavedPrompt key={`${row.sessionId}:${row.requestId}`} submission={row} currentSessionId={currentSessionId} onConfirm={onConfirm} onDiscard={onDiscard} />)}
         </div>, document.body,
       )}
     </>

@@ -167,6 +167,247 @@ export function validateManifest(manifest, rootDir = DEFAULT_ROOT, { checkDocSyn
     }
   }
 
+  if (fs.existsSync(path.join(rootDir, "package.json"))) {
+    errors.push(...validateNoBrowserSpecsInUnitScripts(rootDir));
+  }
+
+  return errors;
+}
+
+const SCRIPT_TOKEN_RE = /"([^"]*)"|'([^']*)'|(\S+)/g;
+const IGNORED_WALK_DIRS = new Set([".git", ".next", ".cache", "node_modules", "tmp", "data", "backups", "dist", "out"]);
+const UNIT_IMPORT_KEYWORDS_RE = /(?:\bimport\b|\bfrom\b|\brequire\b|\bload\b|\bprojectRequire\b|\bof\b)/;
+const CHROMIUM_LAUNCH_RE = /\bchromium\s*\.\s*(?:launch|launchPersistentContext|connectOverCDP|connect)\b/;
+const REGEX_PREFIX_CHARS = new Set(["(", "=", ",", ":", "!", "?", "&", "|", ";", "{", "[", "\n", ""]);
+
+export function isHeadlessUnitTestScriptName(scriptName) {
+  if (scriptName === "test" || scriptName === "qa:windows:contract") return true;
+  if (!scriptName.startsWith("test:")) return false;
+  if (
+    scriptName === "test:terminal"
+    || scriptName === "test:e2e"
+    || scriptName.startsWith("test:e2e:")
+    || scriptName.startsWith("test:pw:")
+    || scriptName.endsWith(":browser")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function globToRegExp(pattern) {
+  const normalized = pattern.split("\\").join("/").replace(/^\.\//, "");
+  let regex = "^";
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (ch === "*") {
+      if (normalized[i + 1] === "*") {
+        if (normalized[i + 2] === "/") {
+          regex += "(?:.+/)?";
+          i += 2;
+        } else {
+          regex += ".*";
+          i += 1;
+        }
+      } else {
+        regex += "[^/]*";
+      }
+    } else if (ch === "?") {
+      regex += "[^/]";
+    } else {
+      regex += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  regex += "$";
+  return new RegExp(regex);
+}
+
+function walkRepoFiles(dir, rootDir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (IGNORED_WALK_DIRS.has(entry.name)) continue;
+      walkRepoFiles(path.join(dir, entry.name), rootDir, out);
+    } else if (entry.isFile()) {
+      out.push(path.relative(rootDir, path.join(dir, entry.name)).split(path.sep).join("/"));
+    }
+  }
+  return out;
+}
+
+function resolveScriptTestFiles(command, rootDir, cachedFiles) {
+  const matches = new Set();
+  const tokens = [];
+  for (const m of String(command || "").matchAll(SCRIPT_TOKEN_RE)) {
+    const tok = m[1] ?? m[2] ?? m[3];
+    if (tok) tokens.push(tok);
+  }
+  const allFiles = cachedFiles();
+  for (const raw of tokens) {
+    if (raw === "node" || raw === "npm" || raw === "npx" || raw === "&&" || raw === "||" || raw === ";") continue;
+    if (raw.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) continue;
+    const normalized = raw.split("\\").join("/").replace(/^\.\//, "");
+    if (!/[*?]/.test(normalized) && !/\.(?:[cm]?js|[cm]?ts)$/i.test(normalized)) continue;
+    if (/[*?]/.test(normalized)) {
+      const re = globToRegExp(normalized);
+      for (const file of allFiles) {
+        if (re.test(file)) matches.add(file);
+      }
+    } else {
+      const abs = path.join(rootDir, normalized);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        matches.add(normalized);
+      }
+    }
+  }
+  return [...matches].sort();
+}
+
+export function detectPlaywrightDependency(relPath, source) {
+  const normalizedPath = String(relPath || "").split("\\").join("/");
+  if (/\.pw\.[^/]+$/.test(normalizedPath)) {
+    return { match: true, reason: "matches *.pw.* naming convention" };
+  }
+  const text = String(source || "");
+  let codeBuf = "";
+  let prevSignificant = "";
+  let mode = "code";
+  let strValue = "";
+  let strStartContext = "";
+  let inRegexClass = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (mode === "lineComment") {
+      if (ch === "\n") {
+        codeBuf += "\n";
+        mode = "code";
+      }
+      continue;
+    }
+    if (mode === "blockComment") {
+      if (ch === "*" && next === "/") {
+        codeBuf += " ";
+        i += 1;
+        mode = "code";
+      }
+      continue;
+    }
+    if (mode === "regex") {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === "[" && !inRegexClass) {
+        inRegexClass = true;
+        continue;
+      }
+      if (ch === "]" && inRegexClass) {
+        inRegexClass = false;
+        continue;
+      }
+      if (ch === "/" && !inRegexClass) {
+        mode = "code";
+        prevSignificant = ")";
+      } else if (ch === "\n") {
+        inRegexClass = false;
+        mode = "code";
+      }
+      continue;
+    }
+    if (mode === "single" || mode === "double" || mode === "template") {
+      const quoteChar = mode === "single" ? "'" : (mode === "double" ? '"' : "`");
+      if (ch === "\\") {
+        i += 1;
+        strValue += text[i] || "";
+        continue;
+      }
+      if ((mode === "single" || mode === "double") && ch === "\n") {
+        mode = "code";
+        strValue = "";
+        continue;
+      }
+      if (ch === quoteChar) {
+        if ((strValue === "playwright" || strValue === "playwright-core") && UNIT_IMPORT_KEYWORDS_RE.test(strStartContext)) {
+          return { match: true, reason: `imports/requires "${strValue}"` };
+        }
+        codeBuf += " ";
+        prevSignificant = '"';
+        mode = "code";
+        strValue = "";
+        continue;
+      }
+      strValue += ch;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      i += 1;
+      mode = "lineComment";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 1;
+      mode = "blockComment";
+      continue;
+    }
+    if (ch === "/" && REGEX_PREFIX_CHARS.has(prevSignificant)) {
+      mode = "regex";
+      inRegexClass = false;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const lastSemi = codeBuf.lastIndexOf(";");
+      strStartContext = codeBuf.slice(Math.max(0, lastSemi + 1, codeBuf.length - 120));
+      strValue = "";
+      mode = ch === "'" ? "single" : (ch === '"' ? "double" : "template");
+      continue;
+    }
+    codeBuf += ch;
+    if (!/\s/.test(ch)) {
+      prevSignificant = ch;
+    }
+  }
+
+  if (CHROMIUM_LAUNCH_RE.test(codeBuf)) {
+    return { match: true, reason: "calls chromium.launch()" };
+  }
+  return { match: false, reason: null };
+}
+
+export function validateNoBrowserSpecsInUnitScripts(rootDir = DEFAULT_ROOT) {
+  const pkgPath = path.join(rootDir, "package.json");
+  if (!fs.existsSync(pkgPath)) return [];
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  const scripts = pkg && typeof pkg.scripts === "object" && pkg.scripts ? pkg.scripts : {};
+
+  let walkedFiles = null;
+  const cachedFiles = () => {
+    if (!walkedFiles) walkedFiles = walkRepoFiles(rootDir, rootDir).sort();
+    return walkedFiles;
+  };
+  const fileAnalysisCache = new Map();
+  const errors = [];
+
+  for (const [scriptName, command] of Object.entries(scripts)) {
+    if (!isHeadlessUnitTestScriptName(scriptName) || typeof command !== "string") continue;
+    const files = resolveScriptTestFiles(command, rootDir, cachedFiles);
+    for (const relFile of files) {
+      let check = fileAnalysisCache.get(relFile);
+      if (!check) {
+        const source = fs.readFileSync(path.join(rootDir, relFile), "utf8");
+        check = detectPlaywrightDependency(relFile, source);
+        fileAnalysisCache.set(relFile, check);
+      }
+      if (check.match) {
+        errors.push(
+          `Headless unit script "${scriptName}" includes Playwright-dependent spec ${relFile} (${check.reason}); move it to *.pw.* or a :browser script.`,
+        );
+      }
+    }
+  }
   return errors;
 }
 

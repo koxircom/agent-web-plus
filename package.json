@@ -1,6 +1,6 @@
 {
   "name": "@agegr/pi-web",
-  "version": "1.30.13",
+  "version": "1.32.7",
   "capabilities": {
     "nativeSettingsHost": true,
     "nativeSettingsLayout": true,
@@ -125,7 +125,8 @@
     "test:v128": "node --experimental-strip-types --test lib/web-permissions.test.mjs lib/web-users.test.mjs app/api/web-users/route.test.mjs lib/web-route-policy.test.mjs lib/web-auth-proxy.test.mjs",
     "test:v129": "node --experimental-strip-types --test lib/lsp-auto-policy.test.mjs",
     "test:v129-1": "node --experimental-strip-types --test lib/web-users-openwebui-import.test.mjs lib/web-permissions.test.mjs lib/web-users.test.mjs lib/web-route-policy.test.mjs lib/web-user-client.test.mjs",
-    "test:v130": "node --experimental-strip-types --test lib/lsp-auto-policy.test.mjs tests/v130-account-workbench-and-lsp.test.mjs tests/v130-2-performance.test.mjs tests/v130-4-openwebui-polish.test.mjs tests/v130-5-button-integrity.test.mjs tests/v130-6-multiselect-ux.test.mjs tests/v130-7-safety-menu.test.mjs tests/v130-8-no-focus-rings.test.mjs tests/v130-9-white-accent-monochrome.test.mjs tests/v130-10-frontend-performance.test.mjs tests/v130-11-frontend-performance.test.mjs tests/v130-12-auth-providers-and-audit-fixes.test.mjs tests/v130-13-google-antigravity-style.test.mjs"
+    "test:v130": "node --experimental-strip-types --test lib/lsp-auto-policy.test.mjs tests/v130-account-workbench-and-lsp.test.mjs tests/v130-2-performance.test.mjs tests/v130-4-openwebui-polish.test.mjs tests/v130-5-button-integrity.test.mjs tests/v130-6-multiselect-ux.test.mjs tests/v130-7-safety-menu.test.mjs tests/v130-8-no-focus-rings.test.mjs tests/v130-9-white-accent-monochrome.test.mjs tests/v130-10-frontend-performance.test.mjs tests/v130-11-frontend-performance.test.mjs tests/v130-12-auth-providers-and-audit-fixes.test.mjs tests/v130-13-google-antigravity-style.test.mjs lib/model-brand.test.mjs tests/v130-16-ui-and-subagent-fixes.test.mjs tests/v130-17-layout-and-popovers.test.mjs components/app-shell/topbar-popover-geometry.test.mjs tests/v130-18-topbar-unification.test.mjs tests/v130-19-liquid-glass-tags.test.mjs components/app-shell/topbar-overflow.test.mjs tests/v130-20-topbar-overflow-menu.test.mjs",
+    "test:v131": "node --experimental-strip-types --test lib/unified-tasks.test.mjs tests/v131-0-unified-tasks-and-swarm.test.mjs components/SwarmPanel.test.mjs components/swarm-panel-state.test.mjs components/app-shell/topbar-overflow.test.mjs components/app-shell/topbar-popover-geometry.test.mjs tests/v130-18-topbar-unification.test.mjs tests/v131-3-chat-polish.test.mjs tests/v131-4-draft-migration-and-notices.test.mjs"
   },
   "dependencies": {
     "@earendil-works/chord": "1.8.0",

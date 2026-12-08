@@ -66,8 +66,10 @@ test('concise menu removes verbose paragraphs and explicitly confirms native chi
  assert.match(menu,/确认永久删除（不可撤销）/);
  assert.match(menu,/aria-label=/);
  assert.match(menu,/删除含子会话（不可撤销）/);
- assert.match(menu,/performance.now\(\) - deleteArmedAt.current < 800/);
- assert.match(menu,/event.detail > 1/);
+ assert.match(menu,/const DELETE_CONFIRM_MIN_ARM_MS = 180;/);
+ assert.match(menu,/performance.now\(\) - deleteArmedAt.current < DELETE_CONFIRM_MIN_ARM_MS/);
+ assert.doesNotMatch(menu,/event.detail > 1/);
+ assert.match(menu,/正在删除…/);
  assert.match(menu,/event.repeat/);
  assert.doesNotMatch(menu,/return executionEngine === "codex" \|\| ids.some/);
  assert.match(menu,/setCodexNativeUnread/);

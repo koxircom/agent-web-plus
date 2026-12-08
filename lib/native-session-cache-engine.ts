@@ -1938,7 +1938,11 @@ export async function prepareStopRuntimeForPromptImpl(target: any, input: any, i
   entries.add(entry);
   const signal = init?.signal || input?.signal;
   const checkCancelled = () => {
-    if (entry.cancelled || signal?.aborted) throw new DOMException("消息已在启动前停止", "AbortError");
+    if (entry.cancelled || signal?.aborted) {
+      const err = new DOMException("消息已在启动前停止", "AbortError");
+      Object.defineProperty(err, "preDispatchStop", { value: true, configurable: true });
+      throw err;
+    }
   };
   try {
     checkCancelled();
@@ -1965,7 +1969,11 @@ export async function prepareStopRuntimeForPromptImpl(target: any, input: any, i
     if (state?.stopRuntimeVersion === "1.0.0" && ["1.0.0", "not-applicable"].includes(state?.subagentCancellationVersion)) return;
     const reload = await call("reload");
     checkCancelled();
-    if (!reload.ok) throw new Error("停止保护更新失败，消息未启动");
+    if (!reload.ok) {
+      const err = new Error("停止保护更新失败，消息未启动");
+      Object.defineProperty(err, "preDispatchRejected", { value: true, configurable: true });
+      throw err;
+    }
   } finally {
     entries.delete(entry);
     if (!entries.size) deps.pendingStopRuntimePreparations.delete(target.sessionId);

@@ -559,6 +559,11 @@ try {
   await swarmPanel.locator('[data-swarm-action="toggle-create"]').click();
   const createForm = swarmPanel.locator('[data-swarm-create-form="true"]');
   await createForm.waitFor({ state: "visible" });
+  const advToggle = createForm.locator('[data-swarm-action="toggle-create-advanced"]');
+  if ((await advToggle.count()) > 0 && (await advToggle.getAttribute("aria-expanded")) !== "true") {
+    await advToggle.click();
+  }
+  await createForm.locator('[data-swarm-create-advanced="true"]').waitFor({ state: "visible" });
   await createForm.locator('input[type="text"]').first().fill("AWP_E2E_SWARM_BOARD");
   await createForm.locator("textarea").first().fill("Verify multiplex live sync and persistence");
   await createForm.locator(".swarm-draft-worker-item input[type='text']").nth(2).fill("Inspect E2E workspace");
@@ -591,6 +596,10 @@ try {
     },
   });
   assert.ok(msgPostRes.ok(), "POST /api/swarm/:id post_message should succeed");
+  const msgToggle1 = swarmPanel.locator('[data-swarm-action="toggle-messages"]');
+  if ((await msgToggle1.count()) > 0 && (await msgToggle1.getAttribute("aria-expanded")) !== "true") {
+    await msgToggle1.click();
+  }
   await swarmPanel.getByText("AWP_E2E_SWARM_LIVE_MSG").waitFor({ state: "visible", timeout: 15_000 });
   assertCleanPage(pageErrors, http5xx, "Case 3 (live sync)");
 
@@ -600,6 +609,11 @@ try {
   await page.locator("textarea.chat-input-textarea").fill("/swarm");
   await page.locator("textarea.chat-input-textarea").press("Enter");
   await swarmPanel.waitFor({ state: "visible" });
+  const msgToggle2 = swarmPanel.locator('[data-swarm-action="toggle-messages"]');
+  await msgToggle2.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await msgToggle2.getAttribute("aria-expanded")) !== "true") {
+    await msgToggle2.click();
+  }
   await swarmPanel.getByText("AWP_E2E_SWARM_LIVE_MSG").waitFor({ state: "visible", timeout: 15_000 });
 
   // Write a persisted `running` board with 1 completed worker & 1 working worker, then restart server to verify recovery + resume
@@ -751,6 +765,11 @@ try {
   const resumedAlpha = resumedJson.swarm?.workers?.find((w) => w.name === "alpha");
   assert.equal(resumedAlpha?.status, "done", "Completed worker alpha must NOT be reset on resume");
   assert.equal(resumedAlpha?.outcome, "passed", "Completed worker alpha outcome must remain passed on resume");
+  const resumeMsgToggle = swarmPanel.locator('[data-swarm-action="toggle-messages"]');
+  await resumeMsgToggle.waitFor({ state: "visible", timeout: 10_000 });
+  if ((await resumeMsgToggle.getAttribute("aria-expanded")) !== "true") {
+    await resumeMsgToggle.click();
+  }
   await swarmPanel.getByText("保留 1 个已完成节点").waitFor({ state: "visible", timeout: 10_000 });
   await swarmPanel.locator('[data-swarm-action="close"]').click();
   await swarmPanel.waitFor({ state: "hidden" });

@@ -35,15 +35,26 @@ export function createCodexAttentionMonitor(options: MonitorOptions = {}) {
 const key = Symbol.for("agent-web:codex-attention-monitor");
 type RunningMonitor = { triggerSoon: () => void; stop: () => Promise<void> };
 const globals = globalThis as unknown as Record<symbol, RunningMonitor | undefined>;
+const CODEX_ATTENTION_BOOT_GRACE_MS = 45_000;
+const EXPECTED_DISCONNECTED_RE = /codex_connection_required|not connected|ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|ENOENT|socket|fetch failed|未连接|无法连接|不可用|未配置|超时/i;
+
 export function startCodexAttentionMonitor(): void {
   if (globals[key]) return;
   const monitor = createCodexAttentionMonitor();
+  const startedAt = Date.now();
   let stopped = false, warned = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let triggerTimer: ReturnType<typeof setTimeout> | undefined;
   const run = async () => {
     try { await monitor.tick(); warned = false; }
-    catch { if (!warned && !stopped) console.warn("Codex 飞书待处理通知暂时无法读取，将在下次检查恢复。"); warned = true; }
+    catch (error) {
+      const msg = error instanceof Error ? error.message : String(error ?? "");
+      const inGrace = Date.now() - startedAt < CODEX_ATTENTION_BOOT_GRACE_MS;
+      if (!warned && !stopped && !inGrace && !EXPECTED_DISCONNECTED_RE.test(msg)) {
+        console.warn("Codex 飞书待处理通知暂时无法读取，将在下次检查恢复。");
+        warned = true;
+      }
+    }
     finally { if (!stopped) { timer = setTimeout(run, 15_000); timer.unref(); } }
   };
   const triggerSoon = () => {

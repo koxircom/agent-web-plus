@@ -10,6 +10,8 @@ import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { BranchNavigator, SettingsShortcuts } from "./AppShellDynamicPanels";
 import { SessionUsageSummary } from "../SessionUsageSummary";
 import type { TerminalTab } from "../terminal-tab-state";
+import type { TopbarOverflowMenuItem } from "./TopbarOverflowMenu";
+import type { TopbarOverflowItemId } from "./topbar-overflow";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function useAppShellToolbarRenderers(ctx: any) {
@@ -26,6 +28,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     branchActiveLeafId,
     branchSwitchLocked,
     branchTree,
+    chatConnectionId,
     checkpointModal,
     contextUsage,
     debugButtonRef,
@@ -53,6 +56,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     setSwarmPanelOpen,
     showChat,
     swarmPanelOpen,
+    tasksSnapshot,
     terminalTabs,
     toggleTopPanel,
     toolSafetyMode,
@@ -112,235 +116,148 @@ export function useAppShellToolbarRenderers(ctx: any) {
     );
   };
 
-  const renderChatToolbarActions = (mobile: boolean) => {
-    if (!mobile && !showChat) return null;
-    return (
-      <div style={{ display: "flex", alignItems: "center", gap: mobile ? 0 : 2, height: "100%" }}>
-        {(() => {
-          // 上下文压缩后当前消息可能不再包含 user 消息，需同时参考会话文件的消息总数。
-          const hasMessages = Boolean(
-            selectedSession
-            && ((sessionStats?.userMessages ?? 0) > 0 || selectedSession.messageCount > 0),
-          );
-          const unsupportedCodexAutoName = selectedSession?.id.startsWith("codex:") === true;
-          const disabled = !selectedSession || selectedSession.transient || !hasMessages || autoNameStatus.kind === "naming" || unsupportedCodexAutoName;
-          const isSuccess = autoNameStatus.kind === "success";
-          const isError = autoNameStatus.kind === "error";
-          const label = autoNameStatus.kind === "naming"
-            ? translate("title.generating")
-            : isSuccess
-              ? translate("title.updated")
-              : isError
-                ? translate("title.failed")
-                : translate("title.generate");
-          const title = !selectedSession || selectedSession.transient
-            ? translate("title.unsaved")
-            : !hasMessages
-              ? translate("title.noMessages")
-              : unsupportedCodexAutoName
-                ? "Codex 会话暂不支持自动命名"
-                : isError
-                  ? autoNameStatus.message
-                  : translate("title.generateSession");
+  const getTitleActionMeta = () => {
+    // 上下文压缩后当前消息可能不再包含 user 消息，需同时参考会话文件的消息总数。
+    const hasMessages = Boolean(
+      selectedSession
+      && ((sessionStats?.userMessages ?? 0) > 0 || selectedSession.messageCount > 0),
+    );
+    const unsupportedCodexAutoName = selectedSession?.id.startsWith("codex:") === true;
+    const disabled = !selectedSession || selectedSession.transient || !hasMessages || autoNameStatus.kind === "naming" || unsupportedCodexAutoName;
+    const isSuccess = autoNameStatus.kind === "success";
+    const isError = autoNameStatus.kind === "error";
+    const label = autoNameStatus.kind === "naming"
+      ? translate("title.generating")
+      : isSuccess
+        ? translate("title.updated")
+        : isError
+          ? translate("title.failed")
+          : translate("title.generate");
+    const title = !selectedSession || selectedSession.transient
+      ? translate("title.unsaved")
+      : !hasMessages
+        ? translate("title.noMessages")
+        : unsupportedCodexAutoName
+          ? "Codex 会话暂不支持自动命名"
+          : isError
+            ? autoNameStatus.message
+            : translate("title.generateSession");
+    return { disabled, isSuccess, isError, label, title };
+  };
 
-          return (
-            <button
-              type="button"
-              onClick={() => {
-                void handleAutoName();
-                if (mobile && isNarrowMobile) setMobileToolbarMoreOpen(true);
-              }}
-              disabled={disabled}
-              title={title}
-              aria-label={label}
-              className={mobile ? undefined : "ow-topbar-btn"}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-                width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-                height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
-                background: "none", border: "none",
-                borderRadius: mobile ? 0 : 8,
-                ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
-                color: isError ? "#dc2626" : isSuccess ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)",
-                cursor: disabled ? "not-allowed" : "pointer",
-                opacity: disabled && autoNameStatus.kind !== "naming" ? 0.45 : 1,
-                flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
-                transition: "color 0.14s, background-color 0.14s, opacity 0.14s",
-              }}
-              data-mobile-toolbar-action={mobile ? "name" : undefined}
-            >
-              {autoNameStatus.kind === "naming" ? (
-                <svg className="animate-spin" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-                  <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-              ) : isSuccess ? (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              ) : (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m15 4 5 5L7 22l-5-5Z" />
-                  <path d="m14 5 5 5" />
-                  <path d="M6 4V2M5 3H3M19 19v3M17.5 20.5h3" />
-                </svg>
-              )}
-              {!mobile && <span>{label}</span>}
-            </button>
-          );
-        })()}
-        {hasSubagentSessions && (
-          <button
-            type="button"
-            onClick={() => toggleTopPanel("agents", mobile)}
-            title={translate("agentSwitcher.title")}
-            aria-label={translate("agentSwitcher.title")}
-            aria-pressed={activeTopPanel === "agents"}
-            className={mobile ? undefined : `ow-topbar-btn${activeTopPanel === "agents" ? " is-active" : ""}`}
-            style={{
-              position: "relative",
-              display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-              width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-              height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
-              background: activeTopPanel === "agents" ? "var(--ow-selected, var(--bg-selected))" : "none",
-              border: "none",
-              borderRadius: mobile ? 0 : 8,
-              ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
-              color: activeTopPanel === "agents" ? "var(--text)" : "var(--text-muted)",
-              cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
-              transition: "color 0.14s, background-color 0.14s",
-            }}
-            data-mobile-toolbar-action={mobile ? "agents" : undefined}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
-            </svg>
-            {!mobile && <span>{translate("agentSwitcher.title")}</span>}
-            <span
-              aria-hidden="true"
-              style={{
-                minWidth: 16, height: 15, padding: "0 5px", display: "grid", placeItems: "center",
-                borderRadius: 999, background: "var(--ow-selected, var(--bg-selected))", border: "1px solid var(--ow-border, transparent)", color: "var(--text)",
-                fontSize: 10, fontWeight: 600, lineHeight: 1, fontVariantNumeric: "tabular-nums",
-                ...(mobile ? { position: "absolute", top: 2, right: 2, minWidth: 13, height: 13, padding: "0 3px", fontSize: 9 } : {}),
-              }}
-            >
-              {activeSessionFamily!.subagents.length}
-            </span>
-          </button>
-        )}
-        {Boolean(selectedSession && activeExecutionEngine === "codex") && (
-          <button
-            type="button"
-            onClick={() => toggleTopPanel("codex-subagents", mobile)}
-            title="Codex 子智能体"
-            aria-label="Codex 子智能体"
-            aria-pressed={activeTopPanel === "codex-subagents"}
-            className={mobile ? undefined : `ow-topbar-btn${activeTopPanel === "codex-subagents" ? " is-active" : ""}`}
-            style={{
-              position: "relative",
-              display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-              width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-              height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
-              background: activeTopPanel === "codex-subagents" ? "var(--ow-selected, var(--bg-selected))" : "none",
-              border: "none",
-              borderRadius: mobile ? 0 : 8,
-              ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
-              color: activeTopPanel === "codex-subagents" ? "var(--text)" : "var(--text-muted)",
-              cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
-              transition: "color 0.14s, background-color 0.14s",
-            }}
-            data-mobile-toolbar-action={mobile ? "codex-subagents" : undefined}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
-            </svg>
-            {!mobile && <span>子Agent</span>}
-          </button>
-        )}
-        {piExecutionReady && sessionHasBranches && (mobile ? (
-          <button
-            type="button"
-            onClick={() => toggleTopPanel("branches", true)}
-            title={translate("i18n.branches")}
-            aria-label={translate("i18n.branches")}
-            aria-pressed={activeTopPanel === "branches"}
-            style={{
-              display: "flex", alignItems: "center", justifyContent: "center",
-              width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
-              background: activeTopPanel === "branches" ? "var(--bg-selected)" : "none",
-              border: "none",
-              borderTop: activeTopPanel === "branches" ? "2px solid var(--accent)" : "2px solid transparent",
-              borderRight: "1px solid var(--border)",
-              color: activeTopPanel === "branches" ? "var(--text)" : "var(--text-muted)",
-              cursor: "pointer", flexShrink: 0,
-            }}
-            data-mobile-toolbar-action="branches"
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: branchTree.length > 0 ? "var(--accent)" : "var(--text-dim)" }} aria-hidden="true">
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
-          </button>
-        ) : (
-          <BranchNavigator
-            tree={branchTree}
-            activeLeafId={branchActiveLeafId}
-            onLeafChange={handleBranchLeafChange}
-            locked={branchSwitchLocked}
-            inline
-            containerRef={topBarRef}
-            open={activeTopPanel === "branches"}
-            onToggle={() => toggleTopPanel("branches")}
-            hasSession
-          />
-        ))}
-      </div>
+  const renderTitleIcon = () => {
+    const { isSuccess } = getTitleActionMeta();
+    if (autoNameStatus.kind === "naming") {
+      return (
+        <svg className="animate-spin" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" opacity="0.25" />
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+    }
+    if (isSuccess) {
+      return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+      );
+    }
+    return (
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="m15 4 5 5L7 22l-5-5Z" />
+        <path d="m14 5 5 5" />
+        <path d="M6 4V2M5 3H3M19 19v3M17.5 20.5h3" />
+      </svg>
     );
   };
 
-  const renderSessionStatsButton = (mobile: boolean) => {
-    if (!showChat || activeExecutionEngine === "codex") return null;
-    return <SessionUsageSummary mobile={mobile} covered={mobile && mobileToolbarMoreOpen} pushRight={false}
-      active={activeTopPanel === "session"} locale={locale} onClick={() => toggleTopPanel("session")}
-      usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
-      contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
-      cost={sessionStats?.cost??0}/>;
-  };
-
-  const renderSwarmButton = (mobile: boolean) => {
-    const open = swarmPanelOpen;
-    const fullLabel = locale === "zh-TW" ? "多代理協作" : locale.startsWith("zh") ? "多代理协作" : "Swarm";
-    const shortLabel = locale === "zh-TW" ? "協作" : locale.startsWith("zh") ? "协作" : "Swarm";
+  const renderTitleActionButton = (mobile: boolean) => {
+    if (!mobile && !showChat) return null;
+    const { disabled, isSuccess, isError, label, title } = getTitleActionMeta();
     return (
       <button
         type="button"
         onClick={() => {
-          setActiveTopPanel(null);
-          setCheckpointModal({ open: false, targetTurnId: null });
-          if (mobile) setMobileToolbarMoreOpen(false);
-          setSwarmInitialId(null);
-          setSwarmPanelOpen((prev: boolean) => !prev);
+          void handleAutoName();
+          if (mobile && isNarrowMobile) setMobileToolbarMoreOpen(true);
         }}
+        disabled={disabled}
+        title={title}
+        aria-label={label}
+        className={mobile ? undefined : "ow-topbar-btn"}
+        style={{
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
+          height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
+          background: "none", border: "none",
+          borderRadius: mobile ? 0 : 8,
+          ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
+          color: isError ? "#dc2626" : isSuccess ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)",
+          cursor: disabled ? "not-allowed" : "pointer",
+          opacity: disabled && autoNameStatus.kind !== "naming" ? 0.45 : 1,
+          flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
+          transition: "color 0.14s, background-color 0.14s, opacity 0.14s",
+        }}
+        data-mobile-toolbar-action={mobile ? "name" : undefined}
+      >
+        {renderTitleIcon()}
+        {!mobile && <span>{label}</span>}
+      </button>
+    );
+  };
+
+  const tasksBadgeCount = typeof tasksSnapshot?.badgeCount === "number"
+    ? tasksSnapshot.badgeCount
+    : activeSwarmCount;
+  const tasksWaitingCount = tasksSnapshot?.counts?.waitingDecision ?? 0;
+  const tasksReviewCount = tasksSnapshot?.counts?.needsReview ?? 0;
+  const tasksRunningCount = tasksSnapshot?.counts?.running ?? 0;
+
+  const renderTasksButton = (mobile: boolean) => {
+    const open = activeTopPanel === "tasks"
+      || activeTopPanel === "agents"
+      || activeTopPanel === "codex-subagents"
+      || activeTopPanel === "swarm";
+    const fullLabel = locale === "zh-TW" ? "任務與協作" : locale.startsWith("zh") ? "任务与协作" : "Tasks & Collab";
+    const shortLabel = locale === "zh-TW" ? "任務" : locale.startsWith("zh") ? "任务" : "Tasks";
+    const showLabel = !mobile && (open || tasksBadgeCount > 0);
+    const badgeColor = tasksWaitingCount > 0
+      ? "#d97706"
+      : tasksRunningCount > 0
+        ? "var(--accent)"
+        : tasksReviewCount > 0
+          ? "#16a34a"
+          : "var(--text)";
+    const badgeBg = tasksWaitingCount > 0
+      ? "color-mix(in srgb, #f59e0b 16%, var(--bg-panel))"
+      : tasksRunningCount > 0
+        ? "color-mix(in srgb, var(--accent) 14%, var(--bg-panel))"
+        : tasksReviewCount > 0
+          ? "color-mix(in srgb, #22c55e 14%, var(--bg-panel))"
+          : "var(--ow-selected, var(--bg-selected))";
+    return (
+      <button
+        type="button"
+        data-topbar-panel-trigger="tasks"
+        data-tasks-idle={tasksBadgeCount === 0 && !open ? "true" : "false"}
+        data-mobile-toolbar-action={mobile ? "tasks" : undefined}
+        onClick={(event) => toggleTopPanel("tasks", false, event.currentTarget)}
         title={fullLabel}
-        aria-label={fullLabel}
+        aria-label={tasksBadgeCount > 0 ? `${fullLabel} (${tasksBadgeCount})` : fullLabel}
         aria-pressed={open}
-        data-swarm-trigger="true"
-        data-mobile-toolbar-action={mobile ? "swarm" : undefined}
         className={mobile ? undefined : `ow-topbar-btn${open ? " is-active" : ""}`}
         style={{
           position: "relative",
-          marginLeft: mobile ? 0 : "auto",
+          marginLeft: 0,
           display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
           width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-          height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 9px",
+          height: mobile ? "100%" : 28,
+          padding: mobile ? 0 : showLabel ? "0 9px" : "0 7px",
           background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
           border: "none",
           borderRadius: mobile ? 0 : 8,
           ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
-          color: open ? "var(--text)" : "var(--text-muted)",
+          color: open ? "var(--text)" : tasksBadgeCount > 0 ? badgeColor : "var(--text-muted)",
           cursor: "pointer", flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
           transition: "color 0.14s, background-color 0.14s",
         }}
@@ -349,22 +266,93 @@ export function useAppShellToolbarRenderers(ctx: any) {
           <circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" />
           <path d="M10.7 7.1 6.3 15.8M13.3 7.1l4.4 8.7M7.5 18h9" />
         </svg>
-        {!mobile && <span>{shortLabel}</span>}
-        {activeSwarmCount > 0 && (
+        {showLabel && <span>{shortLabel}</span>}
+        {tasksBadgeCount > 0 && (
           <span
+            data-topbar-tasks-badge="true"
             aria-hidden="true"
             style={{
               minWidth: 16, height: 15, padding: "0 5px", display: "grid", placeItems: "center",
-              borderRadius: 999, background: "var(--ow-selected, var(--bg-selected))", border: "1px solid var(--ow-border, transparent)", color: "var(--text)",
+              borderRadius: 999,
+              background: badgeBg,
+              border: `1px solid ${tasksWaitingCount > 0 || tasksReviewCount > 0 ? badgeColor : "var(--ow-border, transparent)"}`,
+              color: badgeColor,
               fontSize: 10, fontWeight: 600, lineHeight: 1, fontVariantNumeric: "tabular-nums",
               ...(mobile ? { position: "absolute", top: 2, right: 2, minWidth: 13, height: 13, padding: "0 3px", fontSize: 9 } : {}),
             }}
           >
-            {activeSwarmCount}
+            {tasksBadgeCount}
           </span>
         )}
       </button>
     );
+  };
+
+  const renderBranchesButton = (mobile: boolean) => {
+    if ((!mobile && !showChat) || !piExecutionReady || !sessionHasBranches) return null;
+    if (mobile) {
+      return (
+        <button
+          type="button"
+          data-topbar-panel-trigger="branches"
+          onClick={(event) => toggleTopPanel("branches", false, event.currentTarget)}
+          title={translate("i18n.branches")}
+          aria-label={translate("i18n.branches")}
+          aria-pressed={activeTopPanel === "branches"}
+          style={{
+            display: "flex", alignItems: "center", justifyContent: "center",
+            width: TOP_BAR_ICON_BUTTON_SIZE, height: "100%", padding: 0,
+            background: activeTopPanel === "branches" ? "var(--bg-selected)" : "none",
+            border: "none",
+            borderTop: activeTopPanel === "branches" ? "2px solid var(--accent)" : "2px solid transparent",
+            borderRight: "1px solid var(--border)",
+            color: activeTopPanel === "branches" ? "var(--text)" : "var(--text-muted)",
+            cursor: "pointer", flexShrink: 0,
+          }}
+          data-mobile-toolbar-action="branches"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: branchTree.length > 0 ? "var(--accent)" : "var(--text-dim)" }} aria-hidden="true">
+            <line x1="6" y1="3" x2="6" y2="15" />
+            <circle cx="18" cy="6" r="3" />
+            <circle cx="6" cy="18" r="3" />
+            <path d="M18 9a9 9 0 0 1-9 9" />
+          </svg>
+        </button>
+      );
+    }
+    return (
+      <BranchNavigator
+        mode="trigger"
+        tree={branchTree}
+        activeLeafId={branchActiveLeafId}
+        onLeafChange={handleBranchLeafChange}
+        locked={branchSwitchLocked}
+        inline
+        containerRef={topBarRef}
+        open={activeTopPanel === "branches"}
+        onToggle={(anchorEl) => toggleTopPanel("branches", false, anchorEl)}
+        hasSession
+      />
+    );
+  };
+
+  const renderChatToolbarActions = (mobile: boolean) => {
+    if (!mobile && !showChat) return null;
+    return (
+      <div style={{ display: "flex", alignItems: "center", gap: mobile ? 0 : 2, height: "100%" }}>
+        {renderTitleActionButton(mobile)}
+        {renderBranchesButton(mobile)}
+      </div>
+    );
+  };
+
+  const renderSessionStatsButton = (mobile: boolean) => {
+    if (!showChat || activeExecutionEngine === "codex") return null;
+    return <SessionUsageSummary mobile={mobile} covered={false} pushRight={false}
+      active={activeTopPanel === "session"} locale={locale} onClick={(event) => toggleTopPanel("session", false, event?.currentTarget ?? null)}
+      usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
+      contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
+      cost={sessionStats?.cost??0}/>;
   };
 
   const renderTerminalButton = (mobile: boolean) => {
@@ -417,13 +405,14 @@ export function useAppShellToolbarRenderers(ctx: any) {
 
   const renderCheckpointButton = (mobile: boolean) => {
     if (!showChat || activeExecutionEngine === "codex") return null;
-    const open = checkpointModal.open;
+    const open = activeTopPanel === "checkpoints";
     const fullLabel = locale === "zh-TW" ? "程式碼快照回滾" : locale.startsWith("zh") ? "代码快照回滚" : "Code Checkpoint Rollback";
     const shortLabel = locale === "zh-TW" ? "快照" : locale.startsWith("zh") ? "快照" : "Checkpoints";
     return (
       <button
         type="button"
-        onClick={() => openCheckpointModal(null)}
+        data-topbar-panel-trigger="checkpoints"
+        onClick={(event) => openCheckpointModal(null, event.currentTarget)}
         title={fullLabel}
         aria-label={fullLabel}
         aria-pressed={open}
@@ -455,13 +444,14 @@ export function useAppShellToolbarRenderers(ctx: any) {
     if (!piExecutionReady) return null;
     return (
       <ToolSafetyModeMenu
+        renderMode="trigger"
         mode={toolSafetyMode}
         updating={toolSafetyUpdating}
         mobile={mobile}
         canManage={!webUserCaps.loaded || webUserCaps.canManage}
-        onOpen={() => {
-          setActiveTopPanel(null);
-          if (mobile) setMobileToolbarMoreOpen(false);
+        open={activeTopPanel === "safety"}
+        onOpenChange={(_next, anchorEl) => {
+          toggleTopPanel("safety", false, anchorEl);
         }}
         onSelect={(mode) => {
           void handleSelectToolSafetyMode(mode);
@@ -477,7 +467,8 @@ export function useAppShellToolbarRenderers(ctx: any) {
       <button
         ref={debugButtonRef}
         type="button"
-        onClick={() => toggleTopPanel("debug", mobile)}
+        data-topbar-panel-trigger="debug"
+        onClick={(event) => toggleTopPanel("debug", mobile, event.currentTarget)}
         title={translate("debug.title")}
         aria-label={translate("debug.title")}
         aria-pressed={open}
@@ -543,15 +534,298 @@ export function useAppShellToolbarRenderers(ctx: any) {
   };
 
 
+  const buildOverflowItems = (opts: {
+    ids: TopbarOverflowItemId[];
+    isMobile: boolean;
+    includeNavigation?: boolean;
+    mobileNavigationOpen?: boolean;
+    onToggleNavigation?: () => void;
+    anchorEl: HTMLElement | null;
+    gitBranch?: string | null;
+    gitChangedCount?: number;
+    onCloseOverflow: () => void;
+  }): TopbarOverflowMenuItem[] => {
+    const items: TopbarOverflowMenuItem[] = [];
+    const {
+      ids,
+      isMobile: mobileMenu,
+      includeNavigation = false,
+      mobileNavigationOpen = false,
+      onToggleNavigation,
+      anchorEl,
+      gitBranch,
+      gitChangedCount = 0,
+      onCloseOverflow,
+    } = opts;
+    const safetyLabels: Record<string, string> = locale === "en"
+      ? { request_approval: "Ask", auto_approve_safe: "Safe", full_access: "Full", read_only: "Read-only" }
+      : locale === "zh-TW"
+        ? { request_approval: "請求批准", auto_approve_safe: "安全自動", full_access: "完全權限", read_only: "只讀模式" }
+        : { request_approval: "请求批准", auto_approve_safe: "安全自动", full_access: "完全权限", read_only: "只读模式" };
+    const ctxPercent = contextUsage?.percent ?? sessionStats?.contextUsage?.percent;
+
+    if (includeNavigation && selectedSession && onToggleNavigation) {
+      items.push({
+        id: "navigation",
+        label: locale === "en" ? "Navigation" : locale === "zh-TW" ? "會話導航" : "会话导航",
+        section: "actions",
+        active: mobileNavigationOpen,
+        dataAttributes: { "data-mobile-toolbar-navigation": "true" },
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 5h16M4 12h10M4 19h7" /><circle cx="18" cy="12" r="3" /><circle cx="15" cy="19" r="2" />
+          </svg>
+        ),
+        onSelect: () => {
+          onCloseOverflow();
+          onToggleNavigation();
+        },
+      });
+    }
+
+    for (const id of ids) {
+      if (id === "trust") {
+        if (!piExecutionReady || !showChat || !projectTrust?.requiresTrust || projectTrust.trusted) continue;
+        items.push({
+          id: "trust",
+          label: translate("trust.resourcesNotLoaded"),
+          section: "actions",
+          warning: true,
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" /><path d="M12 8v4" /><path d="M12 16h.01" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            openProjectTrustDialog();
+          },
+        });
+      } else if (id === "title") {
+        if (!showChat && !mobileMenu) continue;
+        const { disabled, isSuccess, label, title } = getTitleActionMeta();
+        items.push({
+          id: "title",
+          label,
+          title,
+          section: "actions",
+          disabled,
+          active: isSuccess,
+          dataAttributes: { "data-mobile-toolbar-action": mobileMenu ? "name" : undefined },
+          icon: renderTitleIcon(),
+          onSelect: () => {
+            onCloseOverflow();
+            void handleAutoName();
+          },
+        });
+      } else if (id === "terminal") {
+        if (!piExecutionReady || !activeCwd || (webUserCaps.loaded && !webUserCaps.permissions.allowTerminal)) continue;
+        const activeTerminalTab = rightPanelOpen
+          ? terminalTabs.find((tab: TerminalTab) => tab.id === activeFileTabId && tab.cwd === activeCwd)
+          : undefined;
+        const open = Boolean(activeTerminalTab);
+        items.push({
+          id: "terminal",
+          label: translate("terminal.title"),
+          title: translate("terminal.open"),
+          section: "actions",
+          active: open,
+          dataAttributes: {
+            "data-terminal-trigger": "true",
+            "data-mobile-toolbar-action": mobileMenu ? "terminal" : undefined,
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            setActiveTopPanel(null);
+            if (open) setRightPanelOpen(false);
+            else handleOpenTerminal(activeCwd);
+          },
+        });
+      } else if (id === "tasks") {
+        const shortLabel = locale === "zh-TW" ? "任務與協作" : locale.startsWith("zh") ? "任务与协作" : "Tasks & Collab";
+        items.push({
+          id: "tasks",
+          label: shortLabel,
+          title: shortLabel,
+          section: "panels",
+          opensPanel: true,
+          active: activeTopPanel === "tasks" || activeTopPanel === "agents" || activeTopPanel === "codex-subagents" || activeTopPanel === "swarm",
+          badge: tasksBadgeCount > 0 ? String(tasksBadgeCount) : null,
+          dataAttributes: {
+            "data-topbar-panel-trigger": "tasks",
+            "data-mobile-toolbar-action": mobileMenu ? "tasks" : undefined,
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" />
+              <path d="M10.7 7.1 6.3 15.8M13.3 7.1l4.4 8.7M7.5 18h9" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            setSwarmInitialId(null);
+            toggleTopPanel("tasks", false, anchorEl);
+          },
+        });
+      } else if (id === "branches") {
+        if ((!mobileMenu && !showChat) || !piExecutionReady || !sessionHasBranches) continue;
+        items.push({
+          id: "branches",
+          label: translate("i18n.branches"),
+          section: "panels",
+          opensPanel: true,
+          active: activeTopPanel === "branches",
+          dataAttributes: {
+            "data-topbar-panel-trigger": "branches",
+            "data-mobile-toolbar-action": mobileMenu ? "branches" : undefined,
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            toggleTopPanel("branches", false, anchorEl);
+          },
+        });
+      } else if (id === "checkpoints") {
+        if (!showChat || activeExecutionEngine === "codex") continue;
+        const shortLabel = locale === "zh-TW" ? "快照" : locale.startsWith("zh") ? "快照" : "Checkpoints";
+        const fullLabel = locale === "zh-TW" ? "程式碼快照回滾" : locale.startsWith("zh") ? "代码快照回滚" : "Code Checkpoint Rollback";
+        items.push({
+          id: "checkpoints",
+          label: shortLabel,
+          title: fullLabel,
+          section: "panels",
+          opensPanel: true,
+          active: activeTopPanel === "checkpoints",
+          dataAttributes: {
+            "data-topbar-panel-trigger": "checkpoints",
+            "data-checkpoint-trigger": "true",
+            "data-mobile-toolbar-action": mobileMenu ? "checkpoints" : undefined,
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            openCheckpointModal(null, anchorEl);
+          },
+        });
+      } else if (id === "git") {
+        if (!activeCwd || chatConnectionId) continue;
+        items.push({
+          id: "git",
+          label: locale === "en" ? "Git Delivery" : "Git 交付",
+          section: "panels",
+          opensPanel: true,
+          active: activeTopPanel === "git",
+          badge: gitBranch ? (gitChangedCount > 0 ? `${gitBranch} · ${gitChangedCount}` : gitBranch) : null,
+          dataAttributes: { "data-topbar-panel-trigger": "git" },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="3" /><line x1="3" y1="12" x2="9" y2="12" /><line x1="15" y1="12" x2="21" y2="12" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            toggleTopPanel("git", false, anchorEl);
+          },
+        });
+      } else if (id === "safety") {
+        if (!piExecutionReady) continue;
+        items.push({
+          id: "safety",
+          label: locale === "en" ? "Tool Safety" : "安全权限",
+          section: "panels",
+          opensPanel: true,
+          active: activeTopPanel === "safety",
+          badge: safetyLabels[toolSafetyMode] ?? null,
+          dataAttributes: {
+            "data-topbar-panel-trigger": "safety",
+            "data-mobile-toolbar-action": mobileMenu ? "safety-mode" : undefined,
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            toggleTopPanel("safety", false, anchorEl);
+          },
+        });
+      } else if (id === "debug") {
+        if (!showChat) continue;
+        items.push({
+          id: "debug",
+          label: translate("debug.title"),
+          section: "panels",
+          opensPanel: true,
+          active: activeTopPanel === "debug",
+          dataAttributes: {
+            "data-topbar-panel-trigger": "debug",
+            "data-mobile-toolbar-action": mobileMenu ? "debug" : undefined,
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 7a4 4 0 0 1 8 0v2H8V7Z" />
+              <path d="M6 12h12v3a6 6 0 0 1-12 0v-3Z" />
+              <path d="M12 12v9" />
+              <path d="M19 8l-3 2" /><path d="M5 8l3 2" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            toggleTopPanel("debug", false, anchorEl);
+          },
+        });
+      } else if (id === "session") {
+        if (!showChat || activeExecutionEngine === "codex") continue;
+        items.push({
+          id: "session",
+          label: translate("session.infoSection"),
+          section: "panels",
+          opensPanel: true,
+          active: activeTopPanel === "session",
+          badge: typeof ctxPercent === "number" ? `${ctxPercent.toFixed(0)}%` : null,
+          dataAttributes: { "data-topbar-panel-trigger": "session" },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9" /><path d="M12 10v6" /><path d="M12 7h.01" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            toggleTopPanel("session", false, anchorEl);
+          },
+        });
+      }
+    }
+
+    return items;
+  };
+
   return {
     renderProjectTrustWarning,
     renderChatToolbarActions,
+    renderTitleActionButton,
+    renderTasksButton,
+    renderBranchesButton,
     renderSessionStatsButton,
-    renderSwarmButton,
     renderTerminalButton,
     renderCheckpointButton,
     renderSafetyModeButton,
     renderDebugButton,
     renderMainFileToggle,
+    buildOverflowItems,
   };
 }

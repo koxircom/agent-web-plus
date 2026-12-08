@@ -130,7 +130,17 @@ export function initRegistryAndSidebar(ctx: EnhancementsKernelContext): void {
       else ctx.fn.removeLocalPathLauncher();
     }
     if (id === "session-memory-cache" && !enabled) ctx.fn.clearSessionMemoryCache();
-    if (id === "model-generation-speed") ctx.fn.syncAllModelSpeedBadges();
+    if (id === "model-generation-speed") {
+      ctx.fn.syncAllModelSpeedBadges();
+      try { win.dispatchEvent(new Event("pi:native-model-speed-change")); } catch {}
+    }
+    if (id === "task-tool-auto-collapse") {
+      ctx.fn.syncAllTaskToolAutoCollapse?.();
+      try { win.dispatchEvent(new Event("pi-enh-process-collapse-change")); } catch {}
+    }
+    if (id === "compaction-auto-collapse") {
+      try { win.dispatchEvent(new Event("pi:compaction-preferences-change")); } catch {}
+    }
     if (id === "subagent-model-override") {
       ctx.fn.stopSessionModelRequests();
       if (enabled) ctx.fn.scheduleDomSync("full");
@@ -209,7 +219,9 @@ export function initRegistryAndSidebar(ctx: EnhancementsKernelContext): void {
       enforceCacheLru: () => { win.__PI_ENH_ENFORCE_CACHE_LRU__?.(); },
       onSettingsChange: (cfg: any) => {
         ctx.hasStoredEnhancementConfigInitially = true;
-        try { win.dispatchEvent(new CustomEvent("pi-enh-settings-change", { detail: cfg })); } catch {}
+        for (const eventName of ["pi-enh-settings-change", "pi-enh-settings-changed"]) {
+          try { win.dispatchEvent(new CustomEvent(eventName, { detail: cfg })); } catch {}
+        }
       },
       modules: ENHANCEMENT_MODULES.length ? ENHANCEMENT_MODULES : undefined,
       plugins: ENHANCEMENT_PLUGINS.length ? ENHANCEMENT_PLUGINS : undefined,

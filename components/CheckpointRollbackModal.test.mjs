@@ -439,6 +439,6 @@ test("postSessionCheckpointRestore sends mode when specified and AppShell wires 
     appShellSource,
     /const renderTerminalButton = \(mobile: boolean\) => \{[\s\S]*?!piExecutionReady \|\| !activeCwd[\s\S]*?setRightPanelOpen\(false\)[\s\S]*?handleOpenTerminal\(activeCwd\)[\s\S]*?aria-pressed=\{open\}[\s\S]*?data-terminal-trigger="true"/,
   );
-  assert.match(appShellSource, /\{renderCheckpointButton\(true\)\}\s*\{renderTerminalButton\(true\)\}/);
-  assert.match(appShellSource, /\{renderCheckpointButton\(false\)\}\s*\{renderTerminalButton\(false\)\}/);
+  assert.match(appShellSource, /renderDesktopSlot\("checkpoints",\s*renderCheckpointButton\(false\)\)/);
+  assert.match(appShellSource, /renderDesktopSlot\("terminal",\s*renderTerminalButton\(false\)\)/);
 });

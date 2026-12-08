@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -349,7 +350,7 @@ export function NativeSessionTagsPopover() {
           >
             <span
               className="pi-enh-tag-dot"
-              style={{ background: recommended.color }}
+              style={{ "--pi-tag-accent": recommended.color } as CSSProperties}
             />
             <span className="pi-enh-tag-name">+ 创建新标签 &quot;{trimmed}&quot;</span>
           </div>
@@ -376,7 +377,7 @@ export function NativeSessionTagsPopover() {
               >
                 <span
                   className="pi-enh-tag-dot"
-                  style={{ background: tag.color }}
+                  style={{ "--pi-tag-accent": tag.color } as CSSProperties}
                 />
                 <span className="pi-enh-tag-name">{tag.name}</span>
                 <span className="pi-enh-tag-check">{selected ? "✓" : ""}</span>

@@ -530,10 +530,12 @@ interface SmCacheEntry {
   fingerprint: string;
   /** On-disk size, the proxy for this entry's retained heap. */
   bytes: number;
+  lastAccessedAt: number;
 }
 
 declare global {
   var __piSmCache: Map<string, SmCacheEntry> | undefined;
+  var __piSmCacheSweepTimer: ReturnType<typeof setInterval> | undefined;
 }
 
 /**
@@ -547,10 +549,50 @@ export const SM_CACHE_LIMITS = {
   maxTotalBytes: 256 * 1024 * 1024,
   /** A session larger than this is never cached — it would evict everything else. */
   maxFileBytes: 64 * 1024 * 1024,
+  /** Evict parsed SessionManagers that have not been accessed within this idle window. */
+  maxIdleMs: 15 * 60 * 1000,
 };
+
+const SM_CACHE_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+
+export function pruneIdleSessionManagerCache(nowMs: number = Date.now()): number {
+  let evicted = 0;
+  const cache = globalThis.__piSmCache;
+  const maxIdleMs = Math.max(0, SM_CACHE_LIMITS.maxIdleMs);
+  if (cache && maxIdleMs > 0) {
+    for (const [key, entry] of cache.entries()) {
+      if (nowMs - entry.lastAccessedAt >= maxIdleMs) {
+        cache.delete(key);
+        evicted += 1;
+      }
+    }
+  }
+  const staleListThresholdMs = Math.max(SESSION_LIST_CACHE_TTL_MS * 4, 60_000);
+  if (globalThis.__piSessionListCache && nowMs - globalThis.__piSessionListCache.ts >= staleListThresholdMs) {
+    globalThis.__piSessionListCache = undefined;
+  }
+  if (globalThis.__piSessionSummaryCache && nowMs - globalThis.__piSessionSummaryCache.ts >= staleListThresholdMs) {
+    globalThis.__piSessionSummaryCache = undefined;
+  }
+  return evicted;
+}
+
+function ensureSmCacheSweepTimer(): void {
+  if (globalThis.__piSmCacheSweepTimer) return;
+  const timer = setInterval(() => {
+    try {
+      pruneIdleSessionManagerCache();
+    } catch {
+      /* ignore background cache sweep errors */
+    }
+  }, SM_CACHE_SWEEP_INTERVAL_MS);
+  timer.unref?.();
+  globalThis.__piSmCacheSweepTimer = timer;
+}
 
 function getSmCache(): Map<string, SmCacheEntry> {
   if (!globalThis.__piSmCache) globalThis.__piSmCache = new Map();
+  ensureSmCacheSweepTimer();
   return globalThis.__piSmCache;
 }
 
@@ -618,6 +660,7 @@ export function openSessionManager(
   const cached = cache.get(pathKey);
   if (cached && cached.fingerprint === statsBefore.fingerprint) {
     // LRU touch.
+    cached.lastAccessedAt = Date.now();
     cache.delete(pathKey);
     cache.set(pathKey, cached);
     return cached.sm as SessionManager;
@@ -636,7 +679,7 @@ export function openSessionManager(
     cache.delete(pathKey);
     return sm;
   }
-  cache.set(pathKey, { sm, fingerprint: statsAfter.fingerprint, bytes: statsAfter.bytes });
+  cache.set(pathKey, { sm, fingerprint: statsAfter.fingerprint, bytes: statsAfter.bytes, lastAccessedAt: Date.now() });
   evictSmCache(cache);
   return sm;
 }

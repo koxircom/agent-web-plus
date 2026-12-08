@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 
 const PAGE_SIZE = 100;
 
@@ -111,8 +112,10 @@ export function CodexArchivedPanel() {
   const [fetchedCount, setFetchedCount] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [search, setSearch] = useState("");
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<{ id: string; kind: "restore" | "delete" } | null>(null);
+  const busyId = busyAction?.id ?? null;
+  const deleteConfirm = useInlineConfirm({ disabled: busyId !== null });
+  const resetDeleteConfirm = deleteConfirm.reset;
   const [unknownIds, setUnknownIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -167,6 +170,7 @@ export function CodexArchivedPanel() {
   }, [sessions]);
 
   const refresh = useCallback(async () => {
+    resetDeleteConfirm();
     const request = startRequest();
     setLoading(true);
     setError("");
@@ -231,6 +235,7 @@ export function CodexArchivedPanel() {
 
   const selectConnection = useCallback(async (connectionId: string) => {
     if (!registry) return;
+    resetDeleteConfirm();
     const connection = registry.connections.find((row) => row.id === connectionId && row.enabled);
     if (!connection) return;
     const request = startRequest();
@@ -273,7 +278,7 @@ export function CodexArchivedPanel() {
     const activeSource = sourceRef.current;
     if (!activeSource || busyId || unknownIds.has(session.id)) return;
     const actionRequestId = requestId.current;
-    setBusyId(session.id);
+    setBusyAction({ id: session.id, kind: "restore" });
     setError("");
     let dispatched = false;
     try {
@@ -338,20 +343,15 @@ export function CodexArchivedPanel() {
       }
     } finally {
       if (mounted.current && sourceRef.current?.connectionId === activeSource.connectionId
-          && sourceRef.current?.registryRevision === activeSource.registryRevision) setBusyId(null);
+          && sourceRef.current?.registryRevision === activeSource.registryRevision) setBusyAction(null);
     }
   }, [busyId, unknownIds]);
 
   const removeArchived = useCallback(async (session: ArchivedSession) => {
     const activeSource = sourceRef.current;
     if (!activeSource || busyId || unknownIds.has(session.id)) return;
-    if (confirmDeleteId !== session.id) {
-      setConfirmDeleteId(session.id);
-      return;
-    }
     const actionRequestId = requestId.current;
-    setConfirmDeleteId(null);
-    setBusyId(session.id);
+    setBusyAction({ id: session.id, kind: "delete" });
     setError("");
     let dispatched = false;
     try {
@@ -388,9 +388,9 @@ export function CodexArchivedPanel() {
       }
     } finally {
       if (mounted.current && sourceRef.current?.connectionId === activeSource.connectionId
-          && sourceRef.current?.registryRevision === activeSource.registryRevision) setBusyId(null);
+          && sourceRef.current?.registryRevision === activeSource.registryRevision) setBusyAction(null);
     }
-  }, [busyId, confirmDeleteId, unknownIds]);
+  }, [busyId, unknownIds]);
 
   const enabledConnections = registry?.connections.filter((row) => row.enabled) ?? [];
   const visibleSessions = useMemo(() => {
@@ -428,7 +428,7 @@ export function CodexArchivedPanel() {
           aria-label="搜索 Codex 已归档会话"
           placeholder="搜索标题、ID 或工作目录"
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => { resetDeleteConfirm(); setSearch(event.target.value); }}
           style={{ flex: "1 1 220px", minWidth: 0 }}
         />
         <span data-archived-count style={{ fontSize: 12, color: "var(--text-muted)" }}>
@@ -449,25 +449,42 @@ export function CodexArchivedPanel() {
               {uncertain && <div role="status" style={{ color: "var(--text-muted)", fontSize: 12 }}>上次还原结果未知；不会自动重发。</div>}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              <button
-                type="button"
-                data-action="restore-archived-session"
-                data-session-id={encodeURIComponent(session.id)}
-                disabled={busyId !== null || uncertain}
-                onClick={() => { setConfirmDeleteId(null); void restore(session); }}
-              >
-                {busyId === session.id ? "处理中…" : uncertain ? "待刷新核对" : "还原"}
-              </button>
-              <button
-                type="button"
-                data-action="delete-archived-session"
-                data-session-id={encodeURIComponent(session.id)}
-                disabled={busyId !== null || uncertain}
-                style={{ color: confirmDeleteId === session.id ? "var(--danger, #dc2626)" : undefined, fontWeight: confirmDeleteId === session.id ? 600 : undefined }}
-                onClick={() => void removeArchived(session)}
-              >
-                {confirmDeleteId === session.id ? "确认删除" : "删除"}
-              </button>
+              {(() => {
+                const isRestoring = busyAction?.id === session.id && busyAction.kind === "restore";
+                const isDeleting = busyAction?.id === session.id && busyAction.kind === "delete";
+                const isConfirmingDelete = deleteConfirm.isConfirming(session.id);
+                const highlightDelete = isConfirmingDelete || isDeleting;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      data-action="restore-archived-session"
+                      data-session-id={encodeURIComponent(session.id)}
+                      disabled={busyId !== null || uncertain}
+                      onClick={() => { resetDeleteConfirm(); void restore(session); }}
+                    >
+                      {isRestoring ? "还原中…" : uncertain ? "待刷新核对" : "还原"}
+                    </button>
+                    <button
+                      type="button"
+                      data-action="delete-archived-session"
+                      data-session-id={encodeURIComponent(session.id)}
+                      data-inline-confirm-id={session.id}
+                      className={highlightDelete ? "is-confirming" : undefined}
+                      disabled={busyId !== null || uncertain}
+                      style={highlightDelete ? {
+                        background: "#dc2626",
+                        borderColor: "#dc2626",
+                        color: "#ffffff",
+                        fontWeight: 600,
+                      } : undefined}
+                      onClick={() => deleteConfirm.armOrConfirm(session.id, () => { void removeArchived(session); })}
+                    >
+                      {isDeleting ? "删除中…" : isConfirmingDelete ? "确认删除" : "删除"}
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           </article>
         );

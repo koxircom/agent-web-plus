@@ -214,7 +214,7 @@ function visibleText(html) {
 }
 
 test("renders full zh-CN SwarmPanelView with all 4 sections, separated status/outcome, @mentions, and zero untranslated English labels", () => {
-  const html = renderToStaticMarkup(h(SwarmPanelView, baseProps("zh-CN")));
+  const html = renderToStaticMarkup(h(SwarmPanelView, baseProps("zh-CN", { messagesExpanded: true })));
   const text = visibleText(html);
 
   // 1. Top control bar
@@ -251,7 +251,7 @@ test("renders full zh-CN SwarmPanelView with all 4 sections, separated status/ou
   );
 
   // 3. Shared message board timeline & @mention highlighting
-  assert.ok(text.includes("共享消息板"));
+  assert.ok(text.includes("内部协同日志 (4)"));
   assert.ok(text.includes("#1") && text.includes("#4"));
   assert.ok(text.includes("全体成员 (@all)"));
   assert.match(html, /class="swarm-mention is-all">@all<\/span>/);
@@ -287,6 +287,7 @@ test("renders inline steer form, create swarm form, and checkpoint merge confirm
       SwarmPanelView,
       baseProps("zh-CN", {
         createOpen: true,
+        createAdvancedOpen: true,
         steerWorkerName: "ui-worker",
         steerText: "请先对齐类型字段",
         confirmAction: "merge",
@@ -408,6 +409,7 @@ test("renders neutral idle indicator when no board is selected, and wires blank-
       readFile(new URL("./app-shell/AppShellModals.tsx", import.meta.url), "utf8"),
       readFile(new URL("./app-shell/AppShellChatWindowArea.tsx", import.meta.url), "utf8"),
       readFile(new URL("./app-shell/AppShellToolbar.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./app-shell/AppShellTopBar.tsx", import.meta.url), "utf8"),
     ])
   ).join("\n");
   assert.match(appShellSource, /ensureActiveSessionForSwarm/);
@@ -426,6 +428,7 @@ test("renders Chain selector, Role Preset selector, and waiting_decision prompt 
       SwarmPanelView,
       baseProps("zh-CN", {
         createOpen: true,
+        createAdvancedOpen: true,
       }),
     ),
   );
@@ -505,6 +508,7 @@ test("renders Durable Sidecar toggle in create form and Chinese Durable/spawned 
       SwarmPanelView,
       baseProps("zh-CN", {
         createOpen: true,
+        createAdvancedOpen: true,
         createDraft: { ...createDefaultSwarmDraft(t), executionBackend: "durable" },
       }),
     ),
@@ -900,6 +904,7 @@ test("SwarmPanelView renders roleModels inputs, worker model badges, rerun butto
       syncIndicator: "live",
       mode: "drawer",
       createOpen: true,
+      createAdvancedOpen: true,
       createDraft: draft,
       createError: null,
       creating: false,
@@ -1002,4 +1007,44 @@ test("SwarmPanelView renders inspect live session button and rollback checkpoint
   );
   assert.match(html, /data-swarm-action="open-worker-session"/);
   assert.match(html, /data-swarm-action="rollback-checkpoint"/);
+});
+
+test("v1.31.0 SwarmPanelView defaults to minimal 3-step create form, collapsed collab log, back button, and Git Diff shortcut", () => {
+  const minimalCreateHtml = renderToStaticMarkup(
+    h(
+      SwarmPanelView,
+      baseProps("zh-CN", {
+        createOpen: true,
+        createAdvancedOpen: false,
+        messagesExpanded: false,
+        onBackToTasks: () => {},
+        onOpenGitDiffReview: () => {},
+      }),
+    ),
+  );
+  const minimalText = visibleText(minimalCreateHtml);
+
+  assert.match(minimalCreateHtml, /data-swarm-action="back-to-tasks"/);
+  assert.match(minimalCreateHtml, /data-swarm-goal-input="true"/);
+  assert.match(minimalCreateHtml, /data-swarm-strategy="research"/);
+  assert.match(minimalCreateHtml, /data-swarm-strategy="pipeline"/);
+  assert.match(minimalCreateHtml, /data-swarm-strategy="parallel"/);
+  assert.match(minimalCreateHtml, /data-swarm-worktree-toggle="true"/);
+  assert.match(minimalCreateHtml, /data-swarm-action="toggle-create-advanced"/);
+
+  // Advanced controls & draft worker matrix stay lazy-unmounted when collapsed
+  assert.doesNotMatch(minimalCreateHtml, /data-swarm-create-advanced="true"/);
+  assert.doesNotMatch(minimalCreateHtml, /data-swarm-chain-select="true"/);
+  assert.doesNotMatch(minimalCreateHtml, /data-swarm-durable-toggle="true"/);
+  assert.doesNotMatch(minimalCreateHtml, /data-swarm-role-models-section="true"/);
+  assert.doesNotMatch(minimalCreateHtml, /swarm-draft-worker-item/);
+
+  // Collab message log defaults collapsed without mounting DOM list until expanded
+  assert.match(minimalCreateHtml, /data-swarm-action="toggle-messages"/);
+  assert.ok(minimalText.includes("内部协同日志 (4)"));
+  assert.doesNotMatch(minimalCreateHtml, /class="swarm-messages-card"/);
+
+  // Worktree diffs expose shortcut into workspace Git Diff Review
+  assert.match(minimalCreateHtml, /data-swarm-action="open-git-diff"/);
+  assert.ok(minimalText.includes("Git 交付 / Diff 审阅"));
 });

@@ -126,9 +126,10 @@ interface Props {
   sessions: readonly SessionInfo[];
   /** Escape; `restoreFocus`: focus was inside the panel, so it goes back to the Debug button. */
   onClose(restoreFocus: boolean): void;
+  embedded?: boolean;
 }
 
-export function DebugPanel({ readerRef, selectedSessionId, sessions, onClose }: Props) {
+export function DebugPanel({ readerRef, selectedSessionId, sessions, onClose, embedded = false }: Props) {
   const { t: baseT, locale } = useI18n();
   const t = useMemo(() => createDebugTranslator(locale, baseT), [locale, baseT]);
   const selectedRef = useRef(selectedSessionId);
@@ -265,6 +266,8 @@ export function DebugPanel({ readerRef, selectedSessionId, sessions, onClose }: 
       sessions={sessions}
       copied={copied}
       onCopy={handleCopy}
+      onClose={() => onCloseRef.current(false)}
+      embedded={embedded}
       t={t}
       sectionRef={sectionRef}
     />
@@ -286,6 +289,8 @@ interface ViewProps {
   sessions: readonly SessionInfo[];
   copied: boolean;
   onCopy(): void;
+  onClose?: () => void;
+  embedded?: boolean;
   t: Translate;
   /** The panel's element, for the Escape that closes it to tell whether focus was inside. */
   sectionRef?: Ref<HTMLElement>;
@@ -304,7 +309,7 @@ interface Ctx {
 }
 
 /** The panel itself, from what DebugPanel read; pure, so tests render it from fixtures. */
-export function DebugPanelView({ page, server, samples = EMPTY_DEBUG_SAMPLES, selectedSessionId, sessions, copied, onCopy, t, sectionRef }: ViewProps) {
+export function DebugPanelView({ page, server, samples = EMPTY_DEBUG_SAMPLES, selectedSessionId, sessions, copied, onCopy, onClose, embedded = false, t, sectionRef }: ViewProps) {
   const now = page?.at ?? server.receivedAt ?? 0;
   const client = page?.client ?? null;
   const targetSessionId = debugTargetSessionId(client, selectedSessionId);
@@ -325,7 +330,7 @@ export function DebugPanelView({ page, server, samples = EMPTY_DEBUG_SAMPLES, se
   const ctx: Ctx = { t, now, clock, myHolder, titleOf };
 
   return (
-    <section ref={sectionRef} className="debug-panel" aria-label={t("debug.panelLabel")}>
+    <section ref={sectionRef} className={`debug-panel${embedded ? " is-topbar-popover" : ""}`} aria-label={t("debug.panelLabel")}>
       <div className="debug-panel-header">
         <span className="debug-panel-heading" title={t("debug.readOnly")}>{t("debug.title")}</span>
         {/* Plain text, no live region: a screen reader would read out every change. */}
@@ -333,6 +338,19 @@ export function DebugPanelView({ page, server, samples = EMPTY_DEBUG_SAMPLES, se
         <button type="button" className="debug-panel-copy" onClick={onCopy} title={t("debug.copyTitle")}>
           {copied ? t("debug.copied") : t("debug.copyJson")}
         </button>
+        {onClose && (
+          <button
+            type="button"
+            className="ag-topbar-popover-close"
+            onClick={onClose}
+            aria-label={t("debug.title") === "调试" ? "关闭" : "Close"}
+            title={t("debug.title") === "调试" ? "关闭" : "Close"}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
+        )}
       </div>
       {page !== null && (
         <div className="debug-panel-scroll">
@@ -1623,6 +1641,12 @@ const DEBUG_PANEL_CSS = `
     border-bottom: 1px solid var(--border);
     box-shadow: 0 10px 28px rgba(0,0,0,0.10);
     color: var(--text);
+  }
+  .debug-panel.is-topbar-popover {
+    max-height: inherit;
+    background: transparent;
+    border-bottom: none;
+    box-shadow: none;
   }
   .debug-panel .is-ok { color: var(--dbg-ok); }
   .debug-panel .is-warning { color: var(--dbg-warn); }

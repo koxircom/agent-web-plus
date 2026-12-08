@@ -77,6 +77,7 @@ export interface Props {
   /** Persisted assistant entry that currently owns an eligible quick reply. */
   quickReplyEntryId?: string | null;
   onConfirmSavedPrompt?: (submission: PendingPromptSubmission) => Promise<void>;
+  onDiscardSavedPrompt?: (submission: PendingPromptSubmission) => void;
   deliveredRequestIds?: readonly string[];
   onRecallQueue?: () => void;
   onRestoreRecall?: (payload: RecalledPromptRestoration) => Promise<boolean>;

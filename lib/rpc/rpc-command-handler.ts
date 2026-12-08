@@ -27,6 +27,7 @@ import {
   type PiSettledRunState,
 } from "../pi-completion-review-store";
 import { createProgressCommentaryExtension } from "../progress-commentary";
+import { stripInlineThinkingText } from "../inline-thinking";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
@@ -121,6 +122,7 @@ import {
   UNSAVED_SESSION_FORK_ERROR,
   COMMANDS_ALLOWED_DURING_CLOSING,
   COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT,
+  READ_ONLY_ACTIVITY_EXEMPT_COMMANDS,
   THINKING_LEVEL_NAMES,
   CHECKPOINT_REWIND_CUSTOM_TYPE,
   MCP_WAIT_STOPPED_MESSAGE,
@@ -155,18 +157,8 @@ export async function executeRpcCommand(
     const commandNow = Date.now();
     host.lastCommandType = typeof type === "string" ? type : null;
     host.lastCommandAt = commandNow;
-    host.lastActivityAt = commandNow;
-    if (
-      type === "prompt"
-      || type === "steer"
-      || type === "follow_up"
-      || type === "bash"
-      || type === "compact"
-      || type === "fork"
-      || type === "fork_branch"
-      || type === "clone"
-      || type === "navigate_tree"
-    ) {
+    if (!READ_ONLY_ACTIVITY_EXEMPT_COMMANDS.has(type)) {
+      host.lastActivityAt = commandNow;
       try {
         noteIdleCompactionActivity(host.sessionId, () => host.abortBackgroundCompaction());
       } catch { /* ignore */ }
@@ -884,7 +876,7 @@ export async function executeRpcCommand(
         isStreaming: host.inner.isStreaming || host.durableRunActive,
         isPromptRunning: host.pendingPromptCount > 0 || host.durableRunActive,
         isBashRunning: host.inner.isBashRunning,
-        isCompacting: host.inner.isCompacting,
+        isCompacting: Boolean(host.inner.isCompacting) && !host.backgroundCompacting,
         isRetrying: (host.inner as unknown as { isRetrying?: boolean }).isRetrying === true,
         taskTiming: host.getCurrentTaskTiming(),
         autoCompactionEnabled: host.inner.autoCompactionEnabled,
@@ -1169,7 +1161,7 @@ export async function executeRpcCommand(
     }
 
     case "get_last_assistant_text": {
-      return { text: host.inner.getLastAssistantText() ?? "" };
+      return { text: stripInlineThinkingText(host.inner.getLastAssistantText() ?? "") };
     }
 
     case "set_auto_compaction": {

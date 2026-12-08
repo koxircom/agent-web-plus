@@ -140,6 +140,7 @@ export async function runSessionSendAction(
     const piImages = images?.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
     let sentSessionId: string | null = null;
     let promptRequestStarted = false;
+    let migrationFailedBeforeDispatch = false;
     const preparation = new AbortController();
     ctx.preparationRef.current = preparation;
     ctx.stopRequestedRef.current = false;
@@ -198,7 +199,8 @@ export async function runSessionSendAction(
           preparation.signal.throwIfAborted();
           const input = ctx.chatInputRef?.current;
           if (!sourceDraftKey || !input || !await input.migrateDraft(sourceDraftKey, sid)) {
-            ctx.addNotice({type:"warning",message:"会话草稿迁移尚未确认；原始提交已保留，未发送。请勿重复发送。"});throw new Error("会话草稿迁移尚未确认；原始提交已保留，未发送。请勿重复发送。");
+            migrationFailedBeforeDispatch = true;
+            throw new Error("会话草稿迁移尚未确认；原始提交已保留，未发送。请勿重复发送。");
           }
           // The move is atomic but cannot be cancelled halfway through. Wait
           // for it to settle, then fence a Stop before admitting the prompt.
@@ -235,7 +237,8 @@ export async function runSessionSendAction(
       }
     } catch (e) {
       const cancelledBeforeDispatch = preparation.signal.aborted && !promptRequestStarted;
-      if (!cancelledBeforeDispatch) console.error("Failed to send message:", e);
+      const isPreDispatchStop = Boolean((e as { preDispatchStop?: boolean })?.preDispatchStop);
+      if (!cancelledBeforeDispatch && !isPreDispatchStop) console.error("Failed to send message:", e);
       if (e instanceof AgentCommandError && e.code === "prompt_cancelled_unstored") {
         const retained = registeredRequestId && sentSessionId && getPendingPromptSubmissions().some(row => row.sessionId === sentSessionId && row.requestId === registeredRequestId);
         if (retained) {
@@ -320,8 +323,19 @@ export async function runSessionSendAction(
         try {
           const sid = sentSessionId ?? ctx.sessionIdRef.current ?? await ctx.ensuringNewSessionRef.current;
           if (!sid) throw new Error("尚未建立会话，消息已退回输入框。");
+          const retainRequestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function"
+              ? (() => {
+                  const b = crypto.getRandomValues(new Uint8Array(16));
+                  b[6] = (b[6] & 0x0f) | 0x40;
+                  b[8] = (b[8] & 0x3f) | 0x80;
+                  const h = Array.from(b, (v) => v.toString(16).padStart(2, "0")).join("");
+                  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+                })()
+              : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
           await sendAgentCommand(sid, {
-            type: "retain_stopped_prompt", requestId: crypto.randomUUID(), message,
+            type: "retain_stopped_prompt", requestId: retainRequestId, message,
             ...(piImages?.length ? { images: piImages } : {}),
           });
           if (ctx.optimisticUserMessageRef.current?.message === userMsg) ctx.optimisticUserMessageRef.current = null;
@@ -340,6 +354,7 @@ export async function runSessionSendAction(
           ctx.addNotice({ type: "error", message: `停止后保存消息失败，内容已退回输入框：${saveError instanceof Error ? saveError.message : String(saveError)}` });
         }
       }
+      if (ctx.preparationRef.current === preparation) ctx.preparationRef.current = null;
       if (sourceDraftKey) ctx.onSessionSubmissionChange?.(sourceDraftKey, null);
       ctx.rpcPromptPendingRef.current = false;
       ctx.setMessages((prev) => {
@@ -348,18 +363,47 @@ export async function runSessionSendAction(
           ? prev
           : [...prev.slice(0, optimisticIndex), ...prev.slice(optimisticIndex + 1)];
       });
-      if (!cancelledBeforeDispatch) ctx.addNotice({ type: "error", message: e instanceof Error ? e.message : String(e), error: e });
       const retainedOriginal = registeredRequestId && sentSessionId
         ? getPendingPromptSubmissions().find(row => row.requestId === registeredRequestId && row.sessionId === sentSessionId) : undefined;
-      if (retainedOriginal) {
-        if (await ctx.restoreRejectedIdentity(retainedOriginal)) releasePromptSubmission(retainedOriginal.requestId, retainedOriginal.sessionId, retainedOriginal.clientAttemptId);
-      } else if (!registeredRequestId) restoreOriginal();
-      else ctx.addNotice({ type: "warning", message: "原始提交状态尚未核实，未重复恢复或发送。" });
+      if (migrationFailedBeforeDispatch && !promptRequestStarted && !cancelledBeforeDispatch) {
+        if (retainedOriginal && retainedOriginal.status !== "staged") {
+          restoreOriginal();
+          releasePromptSubmission(retainedOriginal.requestId, retainedOriginal.sessionId, retainedOriginal.clientAttemptId);
+          ctx.addNotice({ type: "warning", message: "新建会话初始化未完成，内容已退回输入框，请重试发送。" });
+        } else {
+          if (!retainedOriginal) restoreOriginal();
+          ctx.addNotice({ type: "warning", message: "会话草稿迁移尚未确认；原始提交已保留，未发送。请勿重复发送。" });
+        }
+      } else {
+        if (isPreDispatchStop) {
+          ctx.addNotice({ type: "info", message: "已停止发送，内容已退回输入框" });
+        } else if (!cancelledBeforeDispatch) {
+          ctx.addNotice({ type: "error", message: e instanceof Error ? e.message : String(e), error: e });
+        }
+        if (retainedOriginal) {
+          if (await ctx.restoreRejectedIdentity(retainedOriginal)) releasePromptSubmission(retainedOriginal.requestId, retainedOriginal.sessionId, retainedOriginal.clientAttemptId);
+        } else if (!registeredRequestId) restoreOriginal();
+        else ctx.addNotice({ type: "warning", message: "原始提交状态尚未核实，未重复恢复或发送。" });
+      }
       ctx.optimisticUserMessageRef.current = null;
+      if (isPreDispatchStop) {
+        ctx.agentRunningRef.current = false;
+        ctx.setAgentRunning(false);
+        ctx.stopRequestedRef.current = false;
+        ctx.setStopRequested(false);
+        ctx.setAgentPhase(null);
+        ctx.dispatch({ type: "end" });
+        if (sentSessionId) {
+          void ctx.reconcileAgentState(sentSessionId);
+        } else {
+          ctx.closeEvents();
+        }
+        return;
+      }
       // Rejection only describes this submission. Another tab or an event we
       // missed may still have a real run active for the same session, so keep
       // its SSE connection until server state says the wrapper is idle.
-      if (sentSessionId && !cancelledBeforeDispatch) {
+      if (sentSessionId && !cancelledBeforeDispatch && (promptRequestStarted || !ctx.isNew)) {
         void ctx.reconcileAgentState(sentSessionId);
         return;
       }

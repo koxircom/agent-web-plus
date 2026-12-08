@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createJiti } from "jiti";
 
@@ -74,22 +75,32 @@ test("memo comparison tracks live task identity, start time, and precision", () 
   assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming, approximate: false } }), false);
 });
 
-test("renders the live timer beside each empty message metrics host", () => {
+test("keeps message metrics hosts timer-free and renders the live timer left-aligned below streaming output", () => {
   const liveTaskTiming = { taskId: "task-live", startedAt: Date.now() - 1250 };
   const userHtml = renderMessage({ role: "user", content: "running" }, { liveTaskTiming });
-  assert.match(userHtml, /<span class="pi-native-live-timer"[^>]*>⏱️ 运行中 [0-9]+\.[0-9]s<\/span><div data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="user" data-pi-native-live-timer-owner="true"[^>]*><\/div>/);
-  assert.match(userHtml, /⏱️ 运行中 [0-9]+\.[0-9]s/);
+  assert.match(userHtml, /<div data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="user" data-pi-native-live-timer-owner="true"[^>]*><\/div>/);
+  assert.doesNotMatch(userHtml, /class="pi-native-live-timer"|data-pi-native-live-timer="true"|class="pi-enh-live-timer"|⏱️ 运行中/);
   assert.doesNotMatch(userHtml, /data-pi-enh-message-metrics-host="true"[^>]*>[^<]/);
 
   const assistantHtml = renderMessage({
     role: "assistant",
     content: [{ type: "text", text: "answer" }],
   }, { liveTaskTiming });
-  assert.match(assistantHtml, /data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="assistant" data-pi-enh-message-compact="false" data-pi-native-live-timer-owner="true"[^>]*><\/div><span class="pi-native-live-timer"/);
-  assert.match(assistantHtml, /⏱️ 运行中 [0-9]+\.[0-9]s/);
+  assert.match(assistantHtml, /data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="assistant" data-pi-enh-message-compact="false" data-pi-native-live-timer-owner="true"[^>]*><\/div>/);
+  assert.doesNotMatch(assistantHtml, /class="pi-native-live-timer"|data-pi-native-live-timer="true"|class="pi-enh-live-timer"|⏱️ 运行中/);
 
   const inactiveHtml = renderMessage({ role: "user", content: "idle" });
-  assert.doesNotMatch(inactiveHtml, /pi-enh-live-timer/);
+  assert.doesNotMatch(inactiveHtml, /class="pi-native-live-timer"|data-pi-native-live-timer="true"|class="pi-enh-live-timer"/);
+
+  const chatWindowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(chatWindowSrc, /<MessageView[\s\S]{0,400}liveTaskTiming=/);
+  const statusIdx = chatWindowSrc.indexOf('data-pi-native-agent-status="true"');
+  const uploadIdx = chatWindowSrc.indexOf("<SessionUploadRecords");
+  assert.ok(statusIdx > uploadIdx && uploadIdx > -1, "running timer status row must appear after output content and SessionUploadRecords");
+  const statusBlock = chatWindowSrc.slice(statusIdx, chatWindowSrc.indexOf("{bashRunning && !pendingBash", statusIdx));
+  assert.match(statusBlock, /data-pi-native-live-timer-row="true"/);
+  assert.match(statusBlock, /justifyContent:\s*"flex-start"/);
+  assert.match(statusBlock, /<NativeLiveStopwatch\s+key=\{nativeTaskTiming\.taskId\}\s+timing=\{nativeTaskTiming\}/);
 });
 
 test("matches response model aliases and otherwise includes the provider", () => {

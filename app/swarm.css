@@ -56,6 +56,24 @@
   box-shadow: none;
 }
 
+.swarm-panel.is-topbar {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: inherit;
+  border-left: none;
+  background: transparent;
+  box-shadow: none;
+}
+.swarm-panel.is-topbar .swarm-header {
+  background: transparent;
+}
+
 html.dark .swarm-panel,
 [data-theme="dark"] .swarm-panel,
 [data-theme="pine"] .swarm-panel {
@@ -1256,4 +1274,146 @@ html[data-theme="black"] .swarm-panel,
 
 .swarm-diff-patch-line.is-hunk {
   color: var(--accent);
+}
+
+/* ── Simplified Swarm Create Flow & Collapsible Sections ── */
+
+.swarm-back-btn {
+  flex-shrink: 0;
+}
+
+.swarm-strategy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.swarm-strategy-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--swarm-card-bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
+  min-width: 0;
+}
+
+.swarm-strategy-card:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--swarm-card-bg));
+}
+
+.swarm-strategy-card.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--swarm-card-bg));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.swarm-strategy-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.swarm-strategy-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-strategy-card-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--swarm-surface);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.swarm-strategy-card.is-selected .swarm-strategy-card-badge {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent);
+}
+
+.swarm-strategy-card-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.swarm-worktree-toggle-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--swarm-surface);
+  cursor: pointer;
+}
+
+.swarm-worktree-toggle-card input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.swarm-worktree-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.swarm-collapsible-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--swarm-surface);
+  color: var(--text-secondary, var(--text-muted));
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s, color 0.14s, background-color 0.14s;
+}
+
+.swarm-collapsible-trigger:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.swarm-collapsible-trigger.is-section {
+  border-style: solid;
+}
+
+.swarm-advanced-collapse {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+@media (max-width: 640px) {
+  .swarm-strategy-grid {
+    grid-template-columns: 1fr;
+  }
 }

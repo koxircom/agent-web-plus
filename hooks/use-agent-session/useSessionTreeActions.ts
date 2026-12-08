@@ -8,7 +8,7 @@ import { bumpSessionEpoch, isSessionMemoryCacheEnabled } from "@/lib/session-syn
 import type { NoticeRecovery } from "@/lib/notice-recovery";
 import type { LiveAssistantRunIdentity } from "@/lib/prompt-recovery";
 import type { AgentMessage } from "@/lib/types";
-import type { NoticeType, SessionData } from "./session-types-and-utils";
+import { createClientUuid, type NoticeType, type SessionData } from "./session-types-and-utils";
 
 export interface SessionTreeActionsOptions {
   sessionIdRef: MutableRefObject<string | null>;
@@ -200,7 +200,7 @@ export function useSessionTreeActions(options: SessionTreeActionsOptions) {
     if (!sid) return;
     forkInFlightRef.current = true;
     setForkingEntryId(entryId);
-    const clientRequestId = crypto.randomUUID();
+    const clientRequestId = createClientUuid();
     try {
       const result = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string }>(sid, {
         type: "fork",

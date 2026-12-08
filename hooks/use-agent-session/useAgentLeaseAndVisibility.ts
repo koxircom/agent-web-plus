@@ -7,6 +7,7 @@ import type { SessionData } from "./session-types-and-utils";
 
 export interface AgentLeaseAndVisibilityOptions {
   sessionId: string | null;
+  sessionPending?: boolean;
   dataSessionId: string | null;
   agentRunning: boolean;
   sessionIdRef: MutableRefObject<string | null>;
@@ -24,6 +25,7 @@ export interface AgentLeaseAndVisibilityOptions {
 export function useAgentLeaseAndVisibility(options: AgentLeaseAndVisibilityOptions) {
   const {
     sessionId,
+    sessionPending = false,
     dataSessionId,
     agentRunning,
     sessionIdRef,
@@ -40,18 +42,18 @@ export function useAgentLeaseAndVisibility(options: AgentLeaseAndVisibilityOptio
 
   useEffect(() => {
     const sid = sessionId;
-    if (!sid || dataSessionId !== sid) return;
+    if (!sid || sessionPending || dataSessionId !== sid) return;
     sessionHookMountedRef.current = true;
     maintainEventsConnected(sid);
     return () => {
       if (typeof window !== "undefined") initializeNativeComposerModeStore(window).invalidateReads(sid);
       if (sessionIdRef.current === sid) eventConnectionRef.current?.close();
     };
-  }, [maintainEventsConnected, sessionId, dataSessionId, sessionHookMountedRef, sessionIdRef, eventConnectionRef]);
+  }, [maintainEventsConnected, sessionId, sessionPending, dataSessionId, sessionHookMountedRef, sessionIdRef, eventConnectionRef]);
 
   useEffect(() => {
     const sid = sessionId;
-    if (!sid) return;
+    if (!sid || sessionPending) return;
     let disposed = false;
     let renewing = false;
 
@@ -128,9 +130,13 @@ export function useAgentLeaseAndVisibility(options: AgentLeaseAndVisibilityOptio
       window.removeEventListener("online", onVisible);
       window.removeEventListener("pageshow", onVisible);
     };
-  }, [sessionId, closeEvents, maintainEventsConnected, leaseDebugRef, dataRef, sessionIdRef, sessionPropIdRef]);
+  }, [sessionId, sessionPending, closeEvents, maintainEventsConnected, leaseDebugRef, dataRef, sessionIdRef, sessionPropIdRef]);
 
   useEffect(() => {
+    if (sessionPending) {
+      closeEvents();
+      return;
+    }
     const syncConnectionForVisibility = () => {
       const sid = sessionIdRef.current;
       const hidden = pageHiddenRef.current || (typeof document !== "undefined" && document.visibilityState === "hidden");
@@ -166,5 +172,5 @@ export function useAgentLeaseAndVisibility(options: AgentLeaseAndVisibilityOptio
       window.removeEventListener("pagehide", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [agentRunning, closeEvents, maintainEventsConnected, pageHiddenRef, reconcileRunningAgent, sessionHookMountedRef, sessionIdRef, sessionPropIdRef]);
+  }, [agentRunning, sessionPending, closeEvents, maintainEventsConnected, pageHiddenRef, reconcileRunningAgent, sessionHookMountedRef, sessionIdRef, sessionPropIdRef]);
 }

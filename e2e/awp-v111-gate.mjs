@@ -887,6 +887,11 @@ try {
   await swarmPanel.locator('[data-swarm-action="toggle-create"]').click();
   const createForm = swarmPanel.locator('[data-swarm-create-form="true"]');
   await createForm.waitFor({ state: "visible" });
+  const advToggle = createForm.locator('[data-swarm-action="toggle-create-advanced"]');
+  if ((await advToggle.count()) > 0 && (await advToggle.getAttribute("aria-expanded")) !== "true") {
+    await advToggle.click();
+  }
+  await createForm.locator('[data-swarm-create-advanced="true"]').waitFor({ state: "visible" });
 
   const durableToggle = createForm.locator('[data-swarm-durable-toggle="true"]');
   await durableToggle.waitFor({ state: "visible" });
@@ -947,6 +952,11 @@ try {
   const spawnedBoard = boardsListRes.found;
 
   await swarmPanel.locator("select.swarm-board-select").selectOption(spawnedBoard.id).catch(() => {});
+  const msgToggle = swarmPanel.locator('[data-swarm-action="toggle-messages"]');
+  await msgToggle.waitFor({ state: "visible", timeout: 25_000 });
+  if ((await msgToggle.getAttribute("aria-expanded")) !== "true") {
+    await msgToggle.click();
+  }
   await swarmPanel.getByText("AWP_V111_TOOL_POST_OK").first().waitFor({ state: "visible", timeout: 25_000 });
   await swarmPanel.locator('[data-swarm-worker="helper-node"]').waitFor({ state: "visible", timeout: 25_000 });
   await swarmPanel.locator('[data-swarm-spawned-by]').first().waitFor({ state: "visible", timeout: 25_000 });

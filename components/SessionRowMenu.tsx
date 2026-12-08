@@ -17,6 +17,8 @@ import { copyText } from "@/lib/clipboard";
 import { archiveCodexBatch, isCodexArchiveSessionId, reconcileCodexArchiveIntents } from "@/lib/codex-archive-batch";
 import { clampSessionMenu, readSessionRowMenuState, readSessionRowMenuStateStrict, sessionMenuCall, sessionRowCommand, SESSION_MENU_DELETE_CONFIRM_MS, useSessionBatchState } from "@/lib/session-row-menu-actions";
 
+const DELETE_CONFIRM_MIN_ARM_MS = 180;
+
 interface Tag { id: string; name: string; color: string }
 type BatchActionOutcome = true | { ok: false; message: string };
 interface Props {
@@ -56,6 +58,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
   const deleteArmedAt = useRef(0);
   const actionInFlight = useRef(false);
   const [confirmation, setConfirmation] = useState<"single" | "batch" | null>(null);
+  const [deletingKind, setDeletingKind] = useState<"single" | "batch" | "tag" | null>(null);
   const [busy, setBusy] = useState(false);
   const [syntheticDeleteAllowedId, setSyntheticDeleteAllowedId] = useState<string | null>(null);
   useEffect(() => {
@@ -110,6 +113,11 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     const timer = setTimeout(() => setConfirmation(null), SESSION_MENU_DELETE_CONFIRM_MS);
     return () => clearTimeout(timer);
   }, [confirmation]);
+  useEffect(() => {
+    if (!removeTag) return;
+    const timer = setTimeout(() => setRemoveTag(null), SESSION_MENU_DELETE_CONFIRM_MS);
+    return () => clearTimeout(timer);
+  }, [removeTag]);
   useLayoutEffect(() => {
     const node = root.current;
     if (!node) return;
@@ -286,7 +294,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       if (close) onClose();
     }
     catch (e) { setError(e instanceof Error ? e.message : "操作未完成，请重试"); }
-    finally { actionInFlight.current = false; setBusy(false); }
+    finally { actionInFlight.current = false; setDeletingKind(null); setBusy(false); }
   }
   function loadTags() {
     const definitions = readTagDefinitions();
@@ -551,13 +559,14 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       return;
     }
     if (confirmation !== kind) { deleteArmedAt.current = performance.now(); setConfirmation(kind); return; }
-    if (performance.now() - deleteArmedAt.current < 800) return;
+    if (performance.now() - deleteArmedAt.current < DELETE_CONFIRM_MIN_ARM_MS) return;
+    setDeletingKind(kind);
     setConfirmation(null);
     if (kind === "single") {
       void perform(async () => {
         if (executionEngine === "codex" && isSyntheticDeleteFixtureId(id) && !await readSyntheticDeleteCapability(id)) { setSyntheticDeleteAllowedId(null); throw new Error("合成会话删除能力已变化或未确认，未发送删除请求。"); }
         if (await sessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
-        onRefresh?.();
+        if (executionEngine === "codex") onRefresh?.();
         return true;
       });
       return;
@@ -587,7 +596,6 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       onKeyDown={event => { if ((action === "delete" || action === "batch-delete") && event.repeat) { event.preventDefault(); return; } if (event.key === "ArrowRight" && (action === "tags")) { event.preventDefault(); handler(); requestAnimationFrame(() => entryFocusTarget(".pi-native-session-submenu input, .pi-native-session-submenu button:not(:disabled)")?.focus()); } }}
       className={`pi-native-session-menu-item${options.danger ? " is-danger" : ""}${options.confirming ? " is-confirming" : ""}`}
       disabled={busy || batch.busy || options.disabled} onClick={event => {
-        if ((action === "delete" || action === "batch-delete") && event.detail > 1) return;
         if (action === "tags" && event.detail === 0) soleTagButton.current?.focus({ preventScroll: true });
         handler();
       }}>
@@ -653,7 +661,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
             await copyText(batchTargets().map(sessionId => `${location.origin}/?session=${encodeURIComponent(sessionId)}`).join("\n"));
             return true;
           }), { disabled: !canUseBatchActions })}
-          {item("batch-delete", batchDeleteBlocked ? "永久删除（安全保护）" : confirmation === "batch" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : `删除所选会话（${batch.ids.length} 项）`, "delete", () => void confirmDelete("batch"), { danger: true, confirming: confirmation === "batch", disabled: batchDeleteBlocked || !canUseBatchActions, title: batchDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
+          {item("batch-delete", batchDeleteBlocked ? "永久删除（安全保护）" : deletingKind === "batch" ? "正在删除…" : confirmation === "batch" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : `删除所选会话（${batch.ids.length} 项）`, "delete", () => void confirmDelete("batch"), { danger: true, confirming: confirmation === "batch" || deletingKind === "batch", disabled: batchDeleteBlocked || !canUseBatchActions, title: batchDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
           {item("batch-all", "全选会话", "batch", () => void perform(() => { sessionMenuCall("TOGGLE_SELECT_ALL_BATCH", true); return true; }))}
           {item("exit-multi-select", "退出多选", "batch", () => {
             try {
@@ -674,7 +682,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
           {item("pin", isPinned ? "取消置顶" : "置顶会话", "pin", () => void perform(toggleSinglePin))}
           {item("toggle-unread", singleIsUnread ? "标为已读" : "标为未读", "read", () => void perform(setSingleUnread))}
           {item("rename", "重命名会话", "rename", () => { onClose(); onRename(); })}
-          {item("delete", singleDeleteBlocked ? "永久删除（安全保护）" : confirmation === "single" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : "删除会话", "delete", () => void confirmDelete("single"), { danger: true, confirming: confirmation === "single", disabled: singleDeleteBlocked, title: singleDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
+          {item("delete", singleDeleteBlocked ? "永久删除（安全保护）" : deletingKind === "single" ? "正在删除…" : confirmation === "single" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : "删除会话", "delete", () => void confirmDelete("single"), { danger: true, confirming: confirmation === "single" || deletingKind === "single", disabled: singleDeleteBlocked, title: singleDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
         </>)}
         {group("整理", <>
           {item("tags", "会话标签", "tags", () => { try { loadTags(); setView("tags"); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); } })}
@@ -746,14 +754,16 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       </form>
       {editingTag && !batch.active && <>
         {item("tag-edit-cancel", "取消编辑", "tags", () => { setEditingTag(null); setTagName(""); editTrigger.current?.focus({ preventScroll: true }); })}
-        {item("tag-delete", removeTag === editingTag.id ? "确认删除标签（所有会话）" : "删除此标签（所有会话）", "delete", () => {
+        {item("tag-delete", deletingKind === "tag" ? "正在删除…" : removeTag === editingTag.id ? "确认删除标签（所有会话）" : "删除此标签（所有会话）", "delete", () => {
           if (removeTag !== editingTag.id) { setRemoveTag(editingTag.id); return; }
+          setDeletingKind("tag");
+          setRemoveTag(null);
           void perform(() => {
             const result = sessionMenuCall<boolean>("DELETE_SESSION_TAG", editingTag.id);
             if (result !== true) throw new Error("标签未能删除");
             return true;
           }, true, "tags");
-        }, { danger: true, confirming: removeTag === editingTag.id })}
+        }, { danger: true, confirming: removeTag === editingTag.id || deletingKind === "tag" })}
       </>}
     </div>}
   </div>, document.body);

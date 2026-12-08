@@ -9,6 +9,7 @@ import {
   getAssistantErrorMessage,
   isAssistantTruncated,
 } from "./message-display.ts";
+import { expandInlineThinkingBlocks } from "./inline-thinking.ts";
 
 export const PROCESS_COLLAPSE_CHANGE_EVENT = "pi-enh-process-collapse-change";
 export const NATIVE_PROCESS_COLLAPSE_VERSION = 1;
@@ -108,9 +109,16 @@ export function subscribeProcessCollapseChange(
 }
 
 /** Preserve public commentary in place; only technical blocks enter disclosure groups. */
-export function splitAssistantDisplayRuns(message: AssistantMessage): { kind: "public" | "process"; message: AssistantMessage }[] {
+export function splitAssistantDisplayRuns(
+  message: AssistantMessage,
+  options: { isStreaming?: boolean } = {},
+): { kind: "public" | "process"; message: AssistantMessage }[] {
   const runs: { kind: "public" | "process"; blocks: AssistantContentBlock[]; indices: number[] }[] = [];
-  for (const [originalIndex, block] of (message.content ?? []).entries()) {
+  const expanded = expandInlineThinkingBlocks(message.content ?? [], {
+    isStreaming: options.isStreaming,
+    displayBlockIndices: message.displayBlockIndices,
+  });
+  for (const { block, originalIndex } of expanded) {
     if (block.type === "text" && !block.text.trim()) continue;
     if (block.type === "thinking" && !block.deferred && !block.thinking.trim()) continue;
     const kind = block.type === "thinking" || block.type === "toolCall" ? "process" : "public";

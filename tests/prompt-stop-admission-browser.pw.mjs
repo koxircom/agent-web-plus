@@ -8,9 +8,11 @@ const require = createRequire(import.meta.url);
 const { build } = require('esbuild'), { chromium } = require('playwright');
 const root = fileURLToPath(new URL('..', import.meta.url));
 const hook = readFileSync(root + '/hooks/useAgentSession.ts', 'utf8');
+const sendSource = readFileSync(root + '/hooks/use-agent-session/runSessionSend.ts', 'utf8');
+const sendActionSource = sendSource.slice(sendSource.indexOf('export async function runSessionSendAction')).replace('export async function runSessionSendAction', 'async function runSessionSendAction');
 const preparation = readFileSync(root + '/lib/prompt-preparation.ts', 'utf8').replace('export function', 'function');
 const extract = (a, b) => hook.slice(hook.indexOf(a), hook.indexOf(b, hook.indexOf(a)));
-const code = stripTypeScriptTypes(preparation + '\n' + extract('  const handleSend = useCallback', '  const executeBash = useCallback') + '\n' + extract('  const executeBash = useCallback', '  const handleFork = useCallback')) + '\nreturn {handleSend,handleAbort};';
+const code = stripTypeScriptTypes(preparation + '\n' + sendActionSource + '\n' + extract('  const handleSend = useCallback', '  const executeBash = useCallback') + '\n' + extract('  const executeBash = useCallback', '  const handleFork = useCallback')) + '\nreturn {handleSend,handleAbort};';
 const testSource = readFileSync(root + '/hooks/prompt-stop-draft.test.mjs', 'utf8');
 let harness = testSource.slice(testSource.indexOf('function harness('), testSource.indexOf("for (const engine of ['pi', 'codex']) test("));
 harness = harness.replace('crypto: webcrypto', 'crypto: window.crypto').replace('vm.runInNewContext(code, scope)', "Function('scope', 'with(scope){' + code + '}')(scope)");
@@ -20,6 +22,7 @@ const bundle = await build({ stdin: { resolveDir: root, loader: 'ts', contents: 
   import * as draft from './lib/draft-store';
   import * as draftTransaction from './lib/draft-recovery-transaction';
   import { pendingSessionInfo } from './lib/session-catalog-client';
+  const draftStore = draft;
   const code = ${JSON.stringify(code)};
   ${harness}
   window.fixture = { harness, outbox, draft, draftTransaction };

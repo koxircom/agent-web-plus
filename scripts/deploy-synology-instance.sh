@@ -156,6 +156,7 @@ docker exec "$CONTAINER" rm -f /var/tmp/*.sh /var/tmp/*.mjs >/dev/null 2>&1 || t
 tar -cf "$TAR_PATH" -C "$SRC" \
   --exclude='.git' \
   --exclude='node_modules' \
+  --exclude='.next/cache' \
   --exclude='.env' \
   --exclude='.env.*' \
   --exclude='test-results' \

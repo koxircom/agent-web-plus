@@ -1842,7 +1842,7 @@ test("handleKeyDown guards undo/redo against IME composition and delegates Ctrl+
   assert.equal(undoCalls, 1, "Ctrl+Z outside composition triggers undo/redo handler");
 });
 
-test("continue pill centers icon and label and model selector preserves descender clearance", () => {
+test("continue icon button omits visible label while centering icon and model selector preserves descender clearance", () => {
   const input = [
     readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
     readFileSync(new URL("./chat-input/ChatInputLazyControls.tsx", import.meta.url), "utf8"),
@@ -1852,6 +1852,7 @@ test("continue pill centers icon and label and model selector preserves descende
 
   assert.match(input, /data-pi-continue-button=\{allowEmptyContinue \? "true" : undefined\}/);
   assert.match(input, /chat-composer-send--continue/);
+  assert.doesNotMatch(input, /<span className="chat-composer-send-label">继续<\/span>/);
   assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*\{[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/);
   assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*>\s*svg\s*\{[^}]*width:\s*13px;[^}]*height:\s*13px;/);
   assert.match(composerCss, /\.chat-composer-card \.chat-composer-model-controls \.model-selector > button,\s*\.chat-composer-card \.chat-composer-model-controls \.thinking-selector > button\s*\{[^}]*line-height:\s*1\.45;/);
@@ -1859,31 +1860,31 @@ test("continue pill centers icon and label and model selector preserves descende
   assert.match(selector, /lineHeight:\s*1\.45[^>]*>\{renderLabel\?\.\(currentName, value\?\.modelId\) \?\? currentName\}</);
 });
 
-test("high-context warning banner and one-click compact contract", () => {
+test("high-context warning banner removed in favor of silent background compaction", () => {
   const input = [
     readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
     readFileSync(new URL("./chat-input/ChatInputBanners.tsx", import.meta.url), "utf8"),
   ].join("\n");
   const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8") + "\n" + readFileSync(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8");
   const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
+  const eventHandlerSrc = readFileSync(new URL("../hooks/use-agent-session/processAgentEvent.ts", import.meta.url), "utf8");
 
-  assert.match(windowSrc, /contextUsage=\{!isCodexSession \? contextUsage : null\}/);
-  assert.match(input, /data-pi-high-context-banner="true"/);
-  assert.match(input, /data-pi-high-context-compact-btn="true"/);
-  assert.match(input, /shouldRecommendHighContextCompaction\(contextUsage\)/);
-  const bannerExpr = input.slice(
-    input.indexOf("const showHighContextBanner = Boolean("),
-    input.indexOf("useLayoutEffect(resizeTextarea", input.indexOf("const showHighContextBanner = Boolean(")),
-  );
-  assert.match(bannerExpr, /executionEngine !== "codex"/);
-  assert.doesNotMatch(bannerExpr, /!isCodexActive/);
-  assert.match(composerCss, /\.chat-high-context-banner\s*\{/);
-  assert.match(composerCss, /\.chat-high-context-compact-btn\s*\{/);
+  assert.match(windowSrc, /onCompact=\{!isCodexSession && \(session \|\| isNew\) \? handleCompact : undefined\}/);
+  assert.doesNotMatch(input, /data-pi-high-context-banner/);
+  assert.doesNotMatch(input, /data-pi-high-context-compact-btn/);
+  assert.doesNotMatch(input, /chat-high-context-banner/);
+  assert.doesNotMatch(input, /showHighContextBanner/);
+  assert.doesNotMatch(composerCss, /\.chat-high-context-banner\s*\{/);
+  assert.doesNotMatch(composerCss, /\.chat-high-context-compact-btn\s*\{/);
+  assert.match(eventHandlerSrc, /if \(event\.background === true\) break;/);
+  assert.match(eventHandlerSrc, /if \(event\.background === true\) \{\s*if \(!event\.errorMessage && !event\.aborted && ctx\.sessionIdRef\.current\) \{\s*ctx\.loadSession\(ctx\.sessionIdRef\.current\);\s*\}\s*break;/);
 });
 
-test("Pi Durable composer toggle & on-demand popover contract keeps zero idle polling", () => {
+test("Pi Durable composer toggle & on-demand popover contract keeps zero idle polling and lives in add menu when idle", () => {
   const input = [
     readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./NativeComposerAddMenu.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/NativeComposerModeControls.tsx", import.meta.url), "utf8"),
     readFileSync(new URL("./chat-input/ChatInputDurableControl.tsx", import.meta.url), "utf8"),
     readFileSync(new URL("./chat-input/useDurableComposerControls.ts", import.meta.url), "utf8"),
   ].join("\n");
@@ -1893,7 +1894,8 @@ test("Pi Durable composer toggle & on-demand popover contract keeps zero idle po
   assert.match(input, /data-pi-durable-toggle="true"/);
   assert.match(input, /data-pi-durable-status-btn="true"/);
   assert.match(input, /data-pi-durable-reload-btn="true"/);
+  assert.match(input, /createPortal\(/);
   assert.match(input, /executionEngine !== "codex" && onDurableModeChange/);
   assert.match(windowSrc, /wrapPromptForDurableMode\(message, true\)/);
-  assert.match(composerCss, /\.chat-composer-card \.chat-composer-durable-control\s*\{[^}]*grid-column:\s*4;/);
+  assert.match(composerCss, /\.chat-composer-durable-popover\s*\{[^}]*position:\s*fixed;/);
 });

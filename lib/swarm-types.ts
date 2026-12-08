@@ -383,6 +383,10 @@ export interface SwarmBoardSummary {
   maxTotalTokens?: number;
   workerCount: number;
   activeWorkers: number;
+  waitingDecisionWorkers?: number;
+  workingWorkers?: number;
+  unmergedWorkers?: number;
+  unverifiedWorkers?: number;
   completedWorkers: number;
   failedWorkers: number;
   messageCount: number;

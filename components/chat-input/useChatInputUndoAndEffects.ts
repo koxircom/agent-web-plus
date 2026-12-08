@@ -445,11 +445,14 @@ export function useChatInputUndoAndEffects(args: {
     if (modelList && modelList.length > 0) {
       return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name }));
     }
-    return Object.entries(modelNames ?? {}).map(([modelId, name]) => ({
-      provider: model?.provider ?? "unknown",
-      modelId,
-      name,
-    }));
+    return Object.entries(modelNames ?? {}).map(([key, name]) => {
+      const sep = key.indexOf(":");
+      return {
+        provider: sep > 0 ? key.slice(0, sep) : (model?.provider ?? "unknown"),
+        modelId: sep > 0 ? key.slice(sep + 1) : key,
+        name,
+      };
+    });
   })();
 
   const compactSavedTokens = compactResult

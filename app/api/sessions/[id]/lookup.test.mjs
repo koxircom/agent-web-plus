@@ -136,12 +136,12 @@ function makeHarness() {
   return { state, calls, GET };
 }
 
-function lookupRequest(id) {
-  return new Request(`http://localhost/api/sessions/${encodeURIComponent(id)}?lookup=1`);
+function lookupRequest(id, query = "lookup=1") {
+  return new Request(`http://localhost/api/sessions/${encodeURIComponent(id)}?${query}`);
 }
 
-async function invoke(harness, id) {
-  return harness.GET(lookupRequest(id), { params: Promise.resolve({ id }) });
+async function invoke(harness, id, query = "lookup=1") {
+  return harness.GET(lookupRequest(id, query), { params: Promise.resolve({ id }) });
 }
 
 function assertLookupHeaders(response) {
@@ -249,4 +249,32 @@ test("lookup returns 404 for an idle retained wrapper whose file disappeared", a
   assert.equal(harness.calls.resolvePath, 1);
   assert.equal(wrapper.evictions, 0, "lookup must not evict an idle wrapper");
   assertNoHeavyReads(harness.calls);
+});
+
+test("lookup with usageGuard=1 includes running flag for active and idle sessions", async () => {
+  const activeHarness = makeHarness();
+  activeHarness.state.rpc = makeWrapper({ running: true });
+
+  const activeRes = await invoke(activeHarness, "active-id", "lookup=1&usageGuard=1");
+  assert.equal(activeRes.status, 200);
+  assert.deepEqual(await activeRes.json(), {
+    sessionId: "active-id",
+    exists: true,
+    usageDeleteGuard: "test-guard",
+    running: true,
+  });
+
+  const diskHarness = makeHarness();
+  diskHarness.state.resolvedPath = "/sessions/disk.jsonl";
+  diskHarness.state.fingerprint = "dev:ino:size:mtime:ctime";
+  diskHarness.state.header = { type: "session", id: "disk-id" };
+
+  const diskRes = await invoke(diskHarness, "disk-id", "lookup=1&usageGuard=1");
+  assert.equal(diskRes.status, 200);
+  assert.deepEqual(await diskRes.json(), {
+    sessionId: "disk-id",
+    exists: true,
+    usageDeleteGuard: "test-guard",
+    running: false,
+  });
 });

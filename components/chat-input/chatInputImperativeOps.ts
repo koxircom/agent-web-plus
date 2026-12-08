@@ -5,6 +5,7 @@ import type { UserMessage } from "@/lib/types";
 import type { ChatDraftFile } from "@/lib/draft-store";
 import {
   getDraft,
+  mergeRestoredSubmissionDraft,
   migrateIdentifiedDraft,
   recoverIdentifiedDraft,
   persistDraftNow as persistStoredDraftNow,
@@ -185,19 +186,54 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
       });
     },
     async migrateDraft(previousKey: string, nextKey: string) {
+      if (draftKeyRef.current === nextKey) return true;
+      if (!draftKeyRef.current && previousKey.startsWith("new:")) {
+        draftKeyRef.current = previousKey;
+      }
       if (draftKeyRef.current !== previousKey) return false;
-      const before = JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current]);
-      setDraft(previousKey, { value: valueRef.current, images: attachedImagesRef.current.map(imageToDraftImage), files: attachedFilesRef.current });
+      const snapshotImages = attachedImagesRef.current.map(imageToDraftImage);
+      const snapshotFiles = attachedFilesRef.current;
+      const before = JSON.stringify([valueRef.current, snapshotImages, snapshotFiles]);
+      setDraft(previousKey, {
+        value: valueRef.current,
+        images: snapshotImages,
+        ...(snapshotFiles.length ? { files: snapshotFiles } : {}),
+      });
       const moved = await migrateIdentifiedDraft(previousKey, nextKey);
-      if (!moved || draftKeyRef.current !== previousKey || before !== JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current])) return false;
+      if (!moved || draftKeyRef.current !== previousKey) return false;
+      const liveImages = attachedImagesRef.current.map(imageToDraftImage);
+      const liveFiles = attachedFilesRef.current;
+      const changedWhileMoving = before !== JSON.stringify([valueRef.current, liveImages, liveFiles]);
       rekeyComposerHeight(previousKey, nextKey);
       for (const owner of pendingImageOwnersRef.current) if (owner.key === previousKey) owner.key = nextKey;
       draftKeyRef.current = nextKey;
       pendingImageCountRef.current = pendingImagesForOwner(nextKey);
+      if (changedWhileMoving) {
+        const baseHasContent = Boolean(moved.value || moved.images.length || moved.files?.length);
+        const liveHasContent = Boolean(valueRef.current || liveImages.length || liveFiles.length);
+        const merged = baseHasContent && liveHasContent
+          ? mergeRestoredSubmissionDraft(moved.value, moved.images, valueRef.current, liveImages, moved.files, liveFiles)
+          : baseHasContent
+            ? moved
+            : { value: valueRef.current, images: liveImages, ...(liveFiles.length ? { files: liveFiles } : {}) };
+        setDraft(nextKey, merged);
+        if (merged.value !== valueRef.current || merged.images.length !== liveImages.length || (merged.files?.length ?? 0) !== liveFiles.length) {
+          const images = draftImagesToAttachedImages(merged.images);
+          attachedImagesRef.current.forEach(revokeImagePreview);
+          valueRef.current = merged.value;
+          attachedImagesRef.current = images;
+          attachedFilesRef.current = merged.files ?? [];
+          setValue(merged.value);
+          setAttachedImages(images);
+          setAttachedFiles(merged.files ?? []);
+        }
+        return true;
+      }
       const images = draftImagesToAttachedImages(moved.images);
+      const nextFiles = moved.files?.length ? moved.files : snapshotFiles.filter((file) => file.kind === "inline-text" || typeof file.textContent === "string");
       attachedImagesRef.current.forEach(revokeImagePreview);
-      valueRef.current = moved.value; attachedImagesRef.current = images; attachedFilesRef.current = moved.files ?? [];
-      setValue(moved.value); setAttachedImages(images); setAttachedFiles(moved.files ?? []);
+      valueRef.current = moved.value; attachedImagesRef.current = images; attachedFilesRef.current = nextFiles;
+      setValue(moved.value); setAttachedImages(images); setAttachedFiles(nextFiles);
       return true;
     },
     rekeyDraft(previousKey: string, nextKey: string) {

@@ -562,7 +562,11 @@ try {
   assert.match(readFileSync(join(projectDir, "shared.txt"), "utf8"), /resolved-v117/);
 
   // Open SwarmPanel and verify v1.17 controls render with 0 errors
-  await page.locator('[data-swarm-trigger="true"]').click();
+  const tasksTrigger = page.locator('[data-topbar-panel-trigger="tasks"]:visible').first();
+  if ((await tasksTrigger.count()) > 0) {
+    await tasksTrigger.click();
+  }
+  await page.locator('[data-swarm-trigger="true"]').first().click();
   const boardSelect = page.locator("select.swarm-board-select").first();
   await boardSelect.waitFor({ state: "visible", timeout: 10_000 });
   await boardSelect.selectOption("swarm-v117-gate");

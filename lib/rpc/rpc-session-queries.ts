@@ -78,6 +78,7 @@ import {
   readSubagentSessionResources,
   SUBAGENT_CONTROL_TOOL_NAMES,
 } from "../subagents";
+import { reconcileSubagentStatus } from "../subagent-session-snapshot";
 import { createSubagentController } from "../subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "../subagent-settings";
 import { resolveShellTools } from "../powershell-settings";
@@ -201,7 +202,7 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
           parentSessionId: subagent.parentSessionId,
           profile: subagent.profile,
           description: subagent.description,
-          status: session.isRunning() ? "running" as const : subagent.status,
+          status: session.isRunning() ? "running" as const : reconcileSubagentStatus(subagent.status, globalThis.__piSubagentRuns?.get(header?.id ?? session.sessionId)?.run?.status),
         },
       } : {}),
       transient: !persisted,
@@ -286,7 +287,10 @@ export async function getRpcWaitingSessionsSnapshot(): Promise<{
 export function getRunningRpcSessionIds(): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning()) ids.add(session.sessionId || sessionId);
+    const isFgRunning = typeof (session as { isForegroundRunning?: () => boolean }).isForegroundRunning === "function"
+      ? (session as { isForegroundRunning: () => boolean }).isForegroundRunning()
+      : session.isRunning();
+    if (isFgRunning) ids.add(session.sessionId || sessionId);
   }
   return [...ids];
 }
@@ -294,7 +298,10 @@ export function getRunningRpcSessionIds(): string[] {
 export function getCompletionNotificationSuppressedRpcSessionIds(): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning() && session.hasSuppressedCompletionNotifications()) {
+    const isFgRunning = typeof (session as { isForegroundRunning?: () => boolean }).isForegroundRunning === "function"
+      ? (session as { isForegroundRunning: () => boolean }).isForegroundRunning()
+      : session.isRunning();
+    if (isFgRunning && session.hasSuppressedCompletionNotifications()) {
       ids.add(session.sessionId || sessionId);
     }
   }

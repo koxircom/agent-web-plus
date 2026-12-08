@@ -1,3 +1,4 @@
+import type { TopPanelKind } from "./topbar-popover-geometry";
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -45,7 +46,7 @@ export function useAppShellFileAndTrustOps(params: {
   setRightPanelOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setMobileNavigationOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setActiveTopPanel: React.Dispatch<React.SetStateAction<"agents" | "branches" | "session" | "codex-subagents" | "debug" | null>>;
+  setActiveTopPanel: React.Dispatch<React.SetStateAction<TopPanelKind | null>>;
   setMobileToolbarMoreOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setExplorerRefreshKey: React.Dispatch<React.SetStateAction<number>>;
   setModelsRefreshKey: React.Dispatch<React.SetStateAction<number>>;

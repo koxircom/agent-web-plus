@@ -158,4 +158,90 @@ test("admin creates member account, member logs in via /api/web-auth, and member
     headers: { Cookie: rotatedCookie },
   }));
   assert.equal(newCookieRes.status, 200);
+
+  // Member aliases change_self_password & update_self_rules also work cleanly
+  const selfRuleRes = await usersRoute.POST(nextReq("http://localhost/api/web-users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: rotatedCookie },
+    body: JSON.stringify({
+      action: "update_self_rules",
+      personalPromptRules: "Prefer concise diffs",
+    }),
+  }));
+  assert.equal(selfRuleRes.status, 200);
+
+  const aliasChangeRes = await usersRoute.POST(nextReq("http://localhost/api/web-users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: rotatedCookie },
+    body: JSON.stringify({
+      action: "change_self_password",
+      currentPassword: "alice-new-password-456",
+      newPassword: "alice-new-password-789",
+    }),
+  }));
+  assert.equal(aliasChangeRes.status, 200);
+  const aliasRotatedCookie = aliasChangeRes.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(aliasRotatedCookie?.startsWith("pi_web_session=v2."));
+  assert.equal((await usersRoute.GET(nextReq("http://localhost/api/web-users", { headers: { Cookie: rotatedCookie } }))).status, 401);
+  assert.equal((await usersRoute.GET(nextReq("http://localhost/api/web-users", { headers: { Cookie: aliasRotatedCookie } }))).status, 200);
+});
+
+test("legacy pi admin can change password via /api/web-users, rotating v1 to v2 cookie and revoking env password", async () => {
+  recordAuthSuccess();
+  const initialLogin = await authRoute.POST(nextReq("http://localhost/api/web-auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: "env-master-secret" }),
+  }));
+  assert.equal(initialLogin.status, 200);
+  const v1Cookie = initialLogin.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(v1Cookie?.startsWith("pi_web_session=v1."));
+
+  const changeRes = await usersRoute.POST(nextReq("http://localhost/api/web-users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: v1Cookie },
+    body: JSON.stringify({
+      action: "change_password",
+      currentPassword: "env-master-secret",
+      newPassword: "rotated-master-secret-2",
+    }),
+  }));
+  assert.equal(changeRes.status, 200);
+  const changeJson = await changeRes.json();
+  assert.equal(changeJson.ok, true);
+  assert.equal(changeJson.user?.username, "pi");
+  assert.equal(changeJson.user?.isLegacyAdmin, true);
+
+  const rotatedV2Cookie = changeRes.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(rotatedV2Cookie?.startsWith("pi_web_session=v2."));
+
+  // Old v1 cookie is immediately rejected
+  assert.equal((await usersRoute.GET(nextReq("http://localhost/api/web-users", { headers: { Cookie: v1Cookie } }))).status, 401);
+
+  // Rotated v2 cookie stays authenticated and GET reports hasLegacyPasswordOverride: true
+  const selfRes = await usersRoute.GET(nextReq("http://localhost/api/web-users?scope=self", {
+    headers: { Cookie: rotatedV2Cookie },
+  }));
+  assert.equal(selfRes.status, 200);
+  const selfJson = await selfRes.json();
+  assert.equal(selfJson.hasLegacyPasswordOverride, true);
+  assert.equal(selfJson.currentUser?.username, "pi");
+
+  // Old env password fails login, new password succeeds
+  recordAuthSuccess();
+  const oldLoginRes = await authRoute.POST(nextReq("http://localhost/api/web-auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: "env-master-secret" }),
+  }));
+  assert.equal(oldLoginRes.status, 401);
+
+  recordAuthSuccess();
+  const newLoginRes = await authRoute.POST(nextReq("http://localhost/api/web-auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: "rotated-master-secret-2" }),
+  }));
+  assert.equal(newLoginRes.status, 200);
+  assert.ok(newLoginRes.headers.get("set-cookie")?.startsWith("pi_web_session=v2."));
 });

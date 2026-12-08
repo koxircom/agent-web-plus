@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import { formatWorkspaceConfigError } from "@/lib/workspace-error-message";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type { ProjectTrustStatus, SubagentProfilesResponse, SubagentSettingsResponse } from "@/lib/api-types";
@@ -172,8 +173,11 @@ export function AgentsConfig({
   const [targetScope, setTargetScope] = useState<SubagentWritableScope>("global");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const deleteConfirm = useInlineConfirm({ disabled: saving || toggling || deleting });
+  const resetDeleteConfirm = deleteConfirm.reset;
   const [error, setError] = useState<string | null>(null);
   const [builtInEnabled, setBuiltInEnabled] = useState(false);
   const [maxConcurrent, setMaxConcurrent] = useState(10);
@@ -254,6 +258,10 @@ export function AgentsConfig({
   useEffect(() => {
     if (selectedKey) setLastSettingsSelection("agents", selectedKey, cwd);
   }, [cwd, selectedKey]);
+
+  useEffect(() => {
+    resetDeleteConfirm();
+  }, [selectedKey, mode, resetDeleteConfirm]);
 
   // The model list follows the folder's trust: GET /api/models leaves out an
   // untrusted project's extensions, which can register providers. Trust can
@@ -338,9 +346,8 @@ export function AgentsConfig({
   };
 
   const remove = async () => {
-    if (!selected || !isWritableScope(selected.scope)) return;
-    if (!window.confirm(t("agents.deleteConfirm", { name: selected.displayName }))) return;
-    setSaving(true);
+    if (!selected || !isWritableScope(selected.scope) || deleting) return;
+    setDeleting(true);
     setError(null);
     try {
       const response = await fetch("/api/subagents/profiles", {
@@ -354,13 +361,13 @@ export function AgentsConfig({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setSaving(false);
+      setDeleting(false);
     }
   };
 
   const editing = mode !== "view";
   const creating = mode === "create";
-  const disabled = !editing || saving || toggling;
+  const disabled = !editing || saving || toggling || deleting;
   const displayedScope = creating ? targetScope : selected?.scope;
   const displayedPath = creating
     ? targetScope === "global"
@@ -381,7 +388,7 @@ export function AgentsConfig({
   const controlStyle = disabled ? { ...inputStyle, ...disabledInputStyle } : inputStyle;
   const switchDisabled = creating
     ? disabled
-    : !selected || !isTogglableScope(selected.scope) || saving || toggling;
+    : !selected || !isTogglableScope(selected.scope) || saving || toggling || deleting;
   const update = <K extends keyof EditableProfile>(key: K, value: EditableProfile[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
   };
@@ -572,8 +579,23 @@ export function AgentsConfig({
                       )}
                     </ConfigDetailHeaderInfo>
                     <ConfigDetailActions>
-                      {selected && (mode === "view" || mode === "edit") && <ConfigButton size="small" onClick={beginDuplicate} disabled={saving || toggling}>{t("agents.duplicate")}</ConfigButton>}
-                      {selected && isWritableScope(selected.scope) && mode === "edit" && <ConfigButton variant="danger" size="small" onClick={() => void remove()} disabled={saving || toggling}>{t("agents.delete")}</ConfigButton>}
+                      {selected && (mode === "view" || mode === "edit") && <ConfigButton size="small" onClick={beginDuplicate} disabled={saving || toggling || deleting}>{t("agents.duplicate")}</ConfigButton>}
+                      {selected && isWritableScope(selected.scope) && mode === "edit" && (() => {
+                        const agentConfirmKey = profileKey(selected);
+                        const isConfirmingDelete = deleteConfirm.isConfirming(agentConfirmKey);
+                        return (
+                          <ConfigButton
+                            variant="danger"
+                            size="small"
+                            data-inline-confirm-id={agentConfirmKey}
+                            className={isConfirmingDelete || deleting ? "is-confirming" : undefined}
+                            onClick={() => deleteConfirm.armOrConfirm(agentConfirmKey, () => { void remove(); })}
+                            disabled={saving || toggling || deleting}
+                          >
+                            {deleting ? t("i18n.deleting") : isConfirmingDelete ? t("i18n.confirmDelete") : t("agents.delete")}
+                          </ConfigButton>
+                        );
+                      })()}
                       <ConfigSwitch checked={draft.enabled} disabled={switchDisabled} label={draft.enabled ? t("agents.disable") : t("agents.enable")} onChange={(checked) => void toggleEnabled(checked)} />
                     </ConfigDetailActions>
                   </ConfigDetailHeader>

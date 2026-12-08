@@ -335,7 +335,8 @@ test("UI wiring contracts for bootstrap fast-path, chunk preload, and boot quiet
     ]);
 
   assert.match(appShellSrc, /useAppShellExecutionEngine\(\{\s*bootstrap,/);
-  assert.match(appShellSrc, /<AppShellSidebar\s+ctx=\{\{\s*bootstrap,/);
+  assert.match(appShellSrc, /const sidebarCtx = useMemo\(\(\) => \(\{\s*bootstrap,/);
+  assert.match(appShellSrc, /<AppShellSidebar\s+ctx=\{sidebarCtx\}/);
   assert.match(sidebarWrapperSrc, /bootstrap=\{catalogEngine === "pi" && !catalogConnectionId \? bootstrap : undefined\}/);
   assert.match(badgeSrc, /preloadAccountPermissionsModal/);
   assert.doesNotMatch(enhancementsIdxSrc, /__PI_ENH_PRELOAD_MODELS_CACHE__\?\.\(\)/);

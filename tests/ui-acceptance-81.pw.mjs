@@ -109,6 +109,49 @@ test("#81 concise delete menu keeps the confirm control anchored and sends no de
       });
       await page.close();
     }
+    // Also verify the two-click confirmation flow inside the same Chromium instance:
+    // click #1 arms red confirm -> 50ms accidental bounce ignored -> ~260ms click (even inside browser 500ms dblclick window) triggers deletion immediately.
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const pageErrors = [];
+      page.on("pageerror", error => pageErrors.push(error.message));
+      await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div><script>
+        window.__MENU_FIXTURE__ = { id: ${JSON.stringify(sessionId)}, x: 24, y: 200, closeCalls: 0 };
+        window.__DELETE_COMMAND_CALLS__ = [];
+        window.__PI_ENH_GET_SESSION_ROW_STATE__ = () => ({ pinned: false, unread: false, color: "" });
+        window.__PI_ENH_SESSION_ROW_COMMAND__ = (...args) => new Promise((resolve) => {
+          window.__DELETE_COMMAND_CALLS__.push(args);
+          window.__RESOLVE_DELETE__ = () => resolve(true);
+        });
+      </script><script>${bundle.outputFiles[0].text}</script></body></html>`);
+
+      const deleteItem = page.locator('[data-action="delete"]');
+      await deleteItem.waitFor({ state: "visible" });
+      const box = await deleteItem.boundingBox();
+      assert.ok(box);
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+
+      await page.mouse.click(cx, cy);
+      await page.waitForFunction(() => document.querySelector('[data-action="delete"]')?.classList.contains("is-confirming"));
+      assert.deepEqual(await page.evaluate(() => window.__DELETE_COMMAND_CALLS__), []);
+
+      await page.waitForTimeout(50);
+      await page.mouse.click(cx, cy);
+      assert.deepEqual(await page.evaluate(() => window.__DELETE_COMMAND_CALLS__), []);
+
+      await page.waitForTimeout(240);
+      await page.mouse.click(cx, cy);
+      await page.waitForFunction(() => Array.isArray(window.__DELETE_COMMAND_CALLS__) && window.__DELETE_COMMAND_CALLS__.length === 1);
+      assert.deepEqual(await page.evaluate(() => window.__DELETE_COMMAND_CALLS__), [[sessionId, "delete"]]);
+      assert.match(await deleteItem.textContent(), /正在删除…/);
+      assert.equal(await deleteItem.evaluate(el => el.classList.contains("is-confirming")), true);
+
+      await page.evaluate(() => window.__RESOLVE_DELETE__?.());
+      await page.waitForFunction(() => window.__MENU_FIXTURE__.closeCalls === 1);
+      assert.deepEqual(pageErrors, []);
+      await page.close();
+    }
     process.stdout.write(`${JSON.stringify({ status: "passed", fixture: "synthetic Pi session", results })}\n`);
   } finally {
     await browser.close();

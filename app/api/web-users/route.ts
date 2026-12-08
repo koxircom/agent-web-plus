@@ -14,12 +14,14 @@ import {
 } from "@/lib/web-permissions";
 import {
   applyPresetPermissionGroups,
+  changeLegacyAdminPassword,
   changeOwnWebUserPassword,
   createPermissionGroup,
   createWebSessionTokenForUser,
   createWebUser,
   deletePermissionGroup,
   deleteWebUser,
+  hasLegacyAdminPasswordOverride,
   isAnyAuthEnabled,
   isMultiUserConfigured,
   listPermissionGroups,
@@ -104,6 +106,7 @@ export async function GET(request: NextRequest) {
       {
         authEnabled,
         hasEnvPassword: isWebPasswordEnabled(password),
+        hasLegacyPasswordOverride: hasLegacyAdminPasswordOverride(),
         multiUserEnabled: isMultiUserConfigured(),
         canManage,
         currentUser: serializedCurrentUser,
@@ -135,6 +138,7 @@ export async function GET(request: NextRequest) {
     {
       authEnabled,
       hasEnvPassword: isWebPasswordEnabled(password),
+      hasLegacyPasswordOverride: hasLegacyAdminPasswordOverride(),
       multiUserEnabled: isMultiUserConfigured(),
       canManage,
       catalogCwd,
@@ -162,7 +166,7 @@ export async function POST(request: NextRequest) {
   }
 
   const password = process.env.PI_WEB_PASSWORD;
-  if (body.action === "change_password") {
+  if (body.action === "change_password" || body.action === "change_self_password") {
     if (!isAnyAuthEnabled(password)) {
       return NextResponse.json({ error: "当前未开启账号认证" }, { status: 400, headers: NO_STORE });
     }
@@ -170,17 +174,13 @@ export async function POST(request: NextRequest) {
     if (!currentUser) {
       return NextResponse.json({ error: "请先登录" }, { status: 401, headers: NO_STORE });
     }
-    if (currentUser.isLegacyAdmin) {
-      return NextResponse.json(
-        { error: "环境变量单密码账号请在 PI_WEB_PASSWORD 中修改，或切换为独立管理员账号" },
-        { status: 400, headers: NO_STORE },
-      );
-    }
     if (typeof body.currentPassword !== "string" || typeof body.newPassword !== "string") {
       return NextResponse.json({ error: "请输入当前密码和新密码" }, { status: 400, headers: NO_STORE });
     }
     try {
-      const updated = changeOwnWebUserPassword(currentUser.id, body.currentPassword, body.newPassword);
+      const updated = currentUser.isLegacyAdmin
+        ? changeLegacyAdminPassword(body.currentPassword, body.newPassword, password)
+        : changeOwnWebUserPassword(currentUser.id, body.currentPassword, body.newPassword);
       const response = NextResponse.json({ ok: true, user: updated }, { headers: NO_STORE });
       attachSessionCookie(response, request, updated, password);
       return response;
@@ -190,7 +190,7 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  if (body.action === "update_personal_rules") {
+  if (body.action === "update_personal_rules" || body.action === "update_self_rules") {
     if (!isAnyAuthEnabled(password)) {
       return NextResponse.json({ error: "当前未开启账号认证" }, { status: 400, headers: NO_STORE });
     }

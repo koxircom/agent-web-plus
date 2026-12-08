@@ -69,12 +69,15 @@ let legacyHasInvalidRows = false;
 let writeQueue: Promise<void> = Promise.resolve();
 const settledRequestIds = new Set<string>();
 const settledCodexAttempts = new Set<string>();
+const discardedRequestKeys = new Set<string>();
 export const isClientAttemptId = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 const codexSession = (sessionId: string) => sessionId.startsWith("codex:");
 const attemptKey = (sessionId: string, requestId: string, clientAttemptId: string) => JSON.stringify([sessionId, requestId, clientAttemptId]);
-const isSettled = (row: PendingPromptSubmission) => codexSession(row.sessionId)
-  ? isClientAttemptId(row.clientAttemptId) && settledCodexAttempts.has(attemptKey(row.sessionId, row.requestId, row.clientAttemptId))
-  : settledRequestIds.has(rowKey(row));
+const isSettled = (row: PendingPromptSubmission) =>
+  discardedRequestKeys.has(rowKey(row))
+  || (codexSession(row.sessionId)
+    ? isClientAttemptId(row.clientAttemptId) && settledCodexAttempts.has(attemptKey(row.sessionId, row.requestId, row.clientAttemptId))
+    : settledRequestIds.has(rowKey(row)));
 // Every in-memory identity includes the session, even when IDs happen to match.
 const identityKey = (sessionId: string, requestId: string): string => JSON.stringify([sessionId, requestId]);
 const rowKey = (row: PendingPromptSubmission): string => identityKey(row.sessionId, row.requestId);
@@ -93,6 +96,8 @@ export const promptSubmissionOwnership = (row:PendingPromptSubmission) => hasDur
 // Mutations can arrive while IndexedDB is restoring. Preserve them as small
 // per-ID overlays, then apply them after the disk snapshot is read.
 const pendingDeletes = new Set<string>();
+const pendingForceDeletes = new Set<string>();
+const pendingSessionForceDeletes = new Set<string>();
 const pendingCodexDeletes = new Map<string, string>();
 const pendingRows = new Map<string, PendingPromptSubmission>();
 const statusCompoundKey = identityKey;
@@ -158,7 +163,7 @@ function getTabId(store: Storage | null): string | null {
   try {
     const existing = store.getItem(TAB_KEY);
     if (existing) return existing;
-    const generated = typeof crypto !== "undefined" && "randomUUID" in crypto
+    const generated = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     store.setItem(TAB_KEY, generated);
@@ -325,6 +330,22 @@ function deleteEntry(db: IDBDatabase, id: string, identity: string, expected: Pe
     const existing = store.get(key);
     existing.onsuccess = () => {
       if (existing.result !== undefined && sameOriginal(existing.result as Record<string, unknown>, id, expected)) {
+        store.delete(key);
+        store.delete(observationKey(id, sessionId, requestId));
+      }
+    };
+  }).then(() => undefined);
+}
+
+function forceDeleteEntry(db: IDBDatabase, id: string, identity: string): Promise<void> {
+  const [sessionId, requestId] = JSON.parse(identity) as [string, string];
+  return runTransaction(db, "readwrite", (tx) => {
+    const store = tx.objectStore(STORE_NAME);
+    const key = entryKey(id, sessionId, requestId);
+    const existing = store.get(key);
+    existing.onsuccess = () => {
+      const current = existing.result as Record<string, unknown> | undefined;
+      if (current && current.tabId === id) {
         store.delete(key);
         store.delete(observationKey(id, sessionId, requestId));
       }
@@ -500,6 +521,7 @@ function commit(next: PendingPromptSubmission[]): void {
 function applyOverlays(rows: PendingPromptSubmission[]): PendingPromptSubmission[] {
   const merged = new Map(rows.map((row) => [rowKey(row), row]));
   for (const id of pendingDeletes) merged.delete(id);
+  for (const id of pendingForceDeletes) merged.delete(id);
   for (const [id, clientAttemptId] of pendingCodexDeletes) {
     if (merged.get(id)?.clientAttemptId === clientAttemptId) merged.delete(id);
   }
@@ -520,7 +542,9 @@ function applyOverlays(rows: PendingPromptSubmission[]): PendingPromptSubmission
     }
   }
   for (const [id, row] of pendingRows) if (!merged.has(id)) merged.set(id, row);
-  for (const row of [...merged.values()]) if (isSettled(row)) merged.delete(rowKey(row));
+  for (const row of [...merged.values()]) {
+    if (isSettled(row) || pendingSessionForceDeletes.has(row.sessionId)) merged.delete(rowKey(row));
+  }
   return [...merged.values()];
 }
 
@@ -573,19 +597,26 @@ function startRestore(): void {
       if (legacy.raw && !legacyHasInvalidRows) {
         try { legacyStorage?.removeItem(STORAGE_KEY); } catch { /* IDB now owns the complete rows. */ }
       }
-      if (backend === "indexeddb" && (pendingDeletes.size || pendingCodexDeletes.size || pendingRows.size || pendingStatuses.size)) {
+      if (backend === "indexeddb" && (pendingDeletes.size || pendingForceDeletes.size || pendingSessionForceDeletes.size || pendingCodexDeletes.size || pendingRows.size || pendingStatuses.size)) {
         const removals = [...pendingDeletes];
+        const forceRemovals = new Set<string>(pendingForceDeletes);
+        for (const row of diskRows) {
+          if (pendingSessionForceDeletes.has(row.sessionId)) forceRemovals.add(rowKey(row));
+        }
         const codexRemovals = [...pendingCodexDeletes];
         // A server snapshot may arrive before the local IDB restore finishes.
         // Never replace an existing disk original with that snapshot's copy.
         const diskIds = new Set(diskRows.map(rowKey));
         const writes = [...pendingRows.values()].filter((row) => !diskIds.has(rowKey(row)));
         const statuses = [...pendingStatuses.values()];
-        pendingDeletes.clear(); pendingCodexDeletes.clear(); pendingRows.clear(); pendingStatuses.clear();
+        pendingDeletes.clear(); pendingForceDeletes.clear(); pendingSessionForceDeletes.clear(); pendingCodexDeletes.clear(); pendingRows.clear(); pendingStatuses.clear();
         try {
           for (const id of removals) {
             const expected = diskRows.find((row) => rowKey(row) === id);
             if (expected) await deleteEntry(db, tabId!, id, expected);
+          }
+          for (const id of forceRemovals) {
+            await forceDeleteEntry(db, tabId!, id);
           }
           for (const [id, clientAttemptId] of codexRemovals) {
             const expected = diskRows.find((row) => rowKey(row) === id && row.clientAttemptId === clientAttemptId);
@@ -867,6 +898,91 @@ export function releasePromptSubmission(requestId: string, sessionId?: string, c
   try { commit(next); } catch { submissions = next; notify(); }
 }
 
+function removeFromLegacyFallback(removedKeys: Set<string>): void {
+  if (!removedKeys.size) return;
+  const store = legacyStorage ?? storage();
+  if (!store) return;
+  const legacy = readLegacy(store);
+  if (!legacy.rows.length) return;
+  const filtered = legacy.rows.filter((row) => !removedKeys.has(rowKey(row)));
+  if (filtered.length === legacy.rows.length) return;
+  try {
+    if (filtered.length) store.setItem(STORAGE_KEY, JSON.stringify(filtered));
+    else store.removeItem(STORAGE_KEY);
+  } catch { /* Best-effort fallback cleanup on user discard. */ }
+}
+
+function recordDiscardedRow(row: PendingPromptSubmission | null, key: string): void {
+  discardedRequestKeys.add(key);
+  if (discardedRequestKeys.size > 512) discardedRequestKeys.delete(discardedRequestKeys.values().next().value!);
+  if (row && codexSession(row.sessionId) && isClientAttemptId(row.clientAttemptId)) {
+    settledCodexAttempts.add(attemptKey(row.sessionId, row.requestId, row.clientAttemptId));
+    if (settledCodexAttempts.size > 512) settledCodexAttempts.delete(settledCodexAttempts.values().next().value!);
+  } else if (row && !codexSession(row.sessionId)) {
+    settledRequestIds.add(key);
+    if (settledRequestIds.size > 512) settledRequestIds.delete(settledRequestIds.values().next().value!);
+  }
+  serverRetainedRequestIds.delete(key);
+  pendingRows.delete(key);
+  pendingStatuses.delete(key);
+  certifiedHandoffs.delete(key);
+  fallbackOwnedRequestIds.delete(key);
+  if (backend === "opening") pendingForceDeletes.add(key);
+}
+
+function discardMatchedSubmissions(
+  matches: (row: PendingPromptSubmission) => boolean,
+  explicitKey?: string,
+): number {
+  startRestore();
+  const matchedRows = submissions.filter(matches);
+  const removedKeys = new Set<string>(matchedRows.map(rowKey));
+  for (const row of matchedRows) recordDiscardedRow(row, rowKey(row));
+  if (explicitKey && !removedKeys.has(explicitKey)) {
+    removedKeys.add(explicitKey);
+    recordDiscardedRow(null, explicitKey);
+  }
+  const next = submissions.filter((row) => !removedKeys.has(rowKey(row)));
+  const removedCount = submissions.length - next.length;
+  if (!removedKeys.size && removedCount === 0) return 0;
+  if (backend === "storage") {
+    try { writeFallback(next); } catch { removeFromLegacyFallback(removedKeys); }
+  } else {
+    removeFromLegacyFallback(removedKeys);
+  }
+  if (database && tabId && (backend === "indexeddb" || backend === "blocked")) {
+    const db = database;
+    const id = tabId;
+    const keysToDelete = [...removedKeys];
+    writeQueue = writeQueue.catch(() => {}).then(async () => {
+      for (const key of keysToDelete) await forceDeleteEntry(db, id, key);
+    }).catch(() => {});
+  }
+  if (next.length !== submissions.length) {
+    submissions = next;
+    notify();
+  }
+  return removedCount;
+}
+
+/** Explicit user-confirmed removal of a single locally retained submission record. */
+export function discardPromptSubmission(requestId: string, sessionId: string): boolean {
+  const trimmedRequestId = requestId.trim();
+  if (!trimmedRequestId || !sessionId) return false;
+  const explicitKey = identityKey(sessionId, trimmedRequestId);
+  return discardMatchedSubmissions(
+    (row) => row.sessionId === sessionId && row.requestId === trimmedRequestId,
+    explicitKey,
+  ) > 0;
+}
+
+/** Explicit user-confirmed removal of all locally retained submissions for a session. */
+export function discardPromptSubmissionsForSession(sessionId: string): number {
+  if (!sessionId) return 0;
+  if (backend === "opening") pendingSessionForceDeletes.add(sessionId);
+  return discardMatchedSubmissions((row) => row.sessionId === sessionId);
+}
+
 export function markPromptSubmissionsRecalled(requestIds: string[], restored = false, sessionId?: string, clientAttempts?: Array<{requestId:string;clientAttemptId:string}>): void {
   startRestore();
   const attempts = new Map((clientAttempts ?? []).filter(item => isClientAttemptId(item.clientAttemptId)).map(item => [item.requestId,item.clientAttemptId]));
@@ -1025,8 +1141,8 @@ export async function reconcileDurableHandoff(sessionId:string,requestId:string)
    if(!response.ok)return false;snapshot=await response.json();
   } finally { clearTimeout(timeout); }
   if(snapshot.state!=='snapshot')return false;
-  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([original.message,original.images??[],original.streamingBehavior??null,original.toolNames??null])));
-  const hash=Array.from(new Uint8Array(bytes)).map(b=>b.toString(16).padStart(2,'0')).join('');
+  const bytes=sha256(new TextEncoder().encode(JSON.stringify([original.message,original.images??[],original.streamingBehavior??null,original.toolNames??null])));
+  const hash=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
   const checker=createLandedChecker({snapshot:async()=>snapshot,history:async()=>{throw Error('history_unavailable')}});
   const result=await checker({server:snapshot.server,epoch:snapshot.epoch,session:sessionId,id:requestId,hash});
   if(result.state!=='pending')return false;

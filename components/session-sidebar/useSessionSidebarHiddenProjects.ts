@@ -88,6 +88,7 @@ export function useSessionSidebarHiddenProjects(options: {
     showHiddenProjects,
     setShowHiddenProjects,
     hiddenScope,
+    refreshHiddenProjects,
     changeProjectVisibility,
   };
 }

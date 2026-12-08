@@ -29,7 +29,7 @@ test("v1.30.13 defines Google Antigravity obsidian inset-sheet tokens across dar
   // Composer pins strictly preserved
   assert.match(
     globalsCss,
-    /html\.dark \.chat-composer-card,[\s\S]*?--bg: #1a1a1a;[\s\S]*?--chat-composer-bg: #363636;[\s\S]*?--border: #454545;[\s\S]*?--accent: #a4c2f4;/,
+    /html\.dark:not\(\[data-theme="black"\]\):not\(\[data-theme="pine"\]\) \.chat-composer-card,[\s\S]*?--bg: #121215;[\s\S]*?--chat-composer-bg: #16161a;[\s\S]*?--accent: #a4c2f4;/,
   );
 });
 

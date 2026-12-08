@@ -5,7 +5,10 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
+  buildCustomModelRows,
   collectModelRenames,
+  discoveredModelToEntry,
+  fillEmptyModelFields,
   hasModelCostDraftValue,
   modelCostToDraft,
   parseCompleteModelCost,
@@ -18,19 +21,22 @@ const {
 
 const source = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
 const providerDetailSource = await readFile(new URL("./models-config/ProviderDetail.tsx", import.meta.url), "utf8");
+const customSectionSource = await readFile(new URL("./models-config/CustomProviderModelsSection.tsx", import.meta.url), "utf8");
 const modelDetailSource = await readFile(new URL("./models-config/ModelDetail.tsx", import.meta.url), "utf8");
 const thinkingEditorSource = await readFile(new URL("./models-config/ThinkingLevelMapEditor.tsx", import.meta.url), "utf8");
 const pickerSource = await readFile(new URL("./models-config/AddProviderPicker.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 
-test("uses shared sidebar sizing for providers and matching indented model rows", () => {
+test("uses unified single-level provider rows in sidebar and mounts custom models list in ProviderDetail", () => {
   const sidebar = source.slice(source.indexOf("<ConfigSidebar>"), source.indexOf("</ConfigSidebar>"));
 
   assert.match(sidebar, /<ConfigSidebarItem[\s\S]*?active=\{isSelected\}/);
   assert.match(sidebar, /<ConfigSidebarItem[\s\S]*?active=\{isProviderSelected\}/);
-  assert.match(sidebar, /className=\{`models-sidebar-indented-item/);
-  assert.match(sidebar, /className="models-sidebar-indented-item models-sidebar-add-item"/);
+  assert.doesNotMatch(sidebar, /models-sidebar-indented-item/);
+  assert.doesNotMatch(sidebar, /models-sidebar-add-item/);
   assert.match(cssSource, /\.models-sidebar-indented-item \{[\s\S]*?padding-left: 26px/);
+  assert.match(providerDetailSource, /<CustomProviderModelsSection[\s\S]*?providerName=\{name\}/);
+  assert.match(modelDetailSource, /className="models-detail-back-button"/);
 });
 
 test("ignores malformed auth provider responses", () => {
@@ -265,3 +271,109 @@ test("ModelsConfig exposes manual refresh-latest-official-pricing button alongsi
   assert.match(modelDetailSource, /pricing:\s*"1"/);
   assert.match(modelDetailSource, /refresh:\s*"1"/);
 });
+
+test("buildCustomModelRows joins draft models with runtime enabledModels state and preserves draft indices", async () => {
+  assert.match(customSectionSource, /useDeferredValue\(query\)/);
+
+  const draftModels = [
+    { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
+    { id: "gpt-6-astra", name: "GPT-6 Astra" },
+    { id: "draft-unsaved-model" },
+  ];
+  const runtimeProvider = {
+    id: "workbuddy2api",
+    name: "workbuddy2api",
+    kind: "custom",
+    enabledCount: 1,
+    models: [
+      { id: "gpt-6-astra", name: "GPT-6 Astra", ref: "workbuddy2api/gpt-6-astra", enabled: false },
+      { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", ref: "workbuddy2api/gpt-6.1-sol", enabled: true },
+    ],
+  };
+
+  const full = buildCustomModelRows(draftModels, runtimeProvider, "");
+  assert.equal(full.totalCount, 3);
+  assert.equal(full.enabledCount, 1);
+  assert.equal(full.unsavedCount, 1);
+  assert.deepEqual(full.rows.map((row) => [row.index, row.model.id, row.runtimeModel?.enabled ?? null]), [
+    [0, "gpt-6.1-sol", true],
+    [1, "gpt-6-astra", false],
+    [2, "draft-unsaved-model", null],
+  ]);
+
+  const filtered = buildCustomModelRows(draftModels, runtimeProvider, "astra");
+  assert.equal(filtered.enabledCount, 1);
+  assert.equal(filtered.totalCount, 3);
+  assert.deepEqual(filtered.rows.map((row) => [row.index, row.model.id]), [[1, "gpt-6-astra"]]);
+  assert.deepEqual(filtered.runtimeRows.map((model) => model.id), ["gpt-6-astra"]);
+
+  const withoutRuntime = buildCustomModelRows(draftModels, undefined, "");
+  assert.equal(withoutRuntime.totalCount, 3);
+  assert.equal(withoutRuntime.enabledCount, 0);
+  assert.equal(withoutRuntime.unsavedCount, 3);
+  assert.ok(withoutRuntime.rows.every((row) => row.runtimeModel === undefined));
+});
+
+test("narrow ModelsConfig view mounts compact ModelsProviderDropdown scoped under has-provider-dropdown", () => {
+  assert.match(source, /models-config-layout has-provider-dropdown/);
+  assert.match(source, /<ModelsProviderDropdown[\s\S]*?onAddProvider=\{\(\) => setPickerOpen\(true\)\}/);
+  assert.match(cssSource, /\.models-provider-dropdown-bar\s*\{[\s\S]*?display:\s*none;/);
+  assert.match(
+    cssSource,
+    /@container config-panel \(max-width:\s*580px\)\s*\{[\s\S]*?\.models-config-layout\.has-provider-dropdown\s*>\s*\.config-split-view\s*>\s*\.config-sidebar\s*\{\s*display:\s*none;/,
+  );
+  assert.match(
+    cssSource,
+    /@container config-panel \(max-width:\s*580px\)\s*\{[\s\S]*?\.models-config-layout\.has-provider-dropdown\s*>\s*\.config-split-view\s*>\s*\.models-provider-dropdown-bar\s*\{\s*display:\s*flex;/,
+  );
+});
+
+test("discoveredModelToEntry preserves discovered capabilities and ModelsConfig uses it", () => {
+  assert.match(source, /models\.push\(discoveredModelToEntry\(discoveredModel\)\)/);
+
+  const full = discoveredModelToEntry({
+    id: "deepseek-v4.1-flash-sg",
+    name: "Deepseek-V4.1-Flash（付费）",
+    input: ["text", "image"],
+    reasoning: true,
+    contextWindow: 1000000,
+    maxTokens: 128000,
+    compat: { supportsReasoningEffort: true },
+  });
+  assert.deepEqual(full, {
+    id: "deepseek-v4.1-flash-sg",
+    name: "Deepseek-V4.1-Flash（付费）",
+    input: ["text", "image"],
+    reasoning: true,
+    contextWindow: 1000000,
+    maxTokens: 128000,
+    compat: { supportsReasoningEffort: true },
+  });
+
+  const minimal = discoveredModelToEntry({ id: "gpt-5" });
+  assert.deepEqual(minimal, { id: "gpt-5" });
+});
+
+test("fillEmptyModelFields upgrades text-only input to image when catalog preset supports image", () => {
+  const upgraded = fillEmptyModelFields(
+    { id: "qwen4-35b", input: ["text"] },
+    { id: "qwen4-35b", input: ["text", "image"] },
+  );
+  assert.equal(upgraded.appliedCount, 1);
+  assert.deepEqual(upgraded.model.input, ["text", "image"]);
+
+  const alreadyMultimodal = fillEmptyModelFields(
+    { id: "qwen4-35b", input: ["text", "image"] },
+    { id: "qwen4-35b", input: ["text", "image"] },
+  );
+  assert.equal(alreadyMultimodal.appliedCount, 0);
+  assert.deepEqual(alreadyMultimodal.model.input, ["text", "image"]);
+
+  const stillTextOnly = fillEmptyModelFields(
+    { id: "deepseek-pro", input: ["text"] },
+    { id: "deepseek-pro", input: ["text"] },
+  );
+  assert.equal(stillTextOnly.appliedCount, 0);
+  assert.deepEqual(stillTextOnly.model.input, ["text"]);
+});
+

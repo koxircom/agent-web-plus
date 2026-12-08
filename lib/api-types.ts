@@ -950,12 +950,28 @@ export interface PluginPackageInfo {
   status: "loaded" | "installed" | "missing" | "disabled";
 }
 
+export type RecommendedPluginStatus = "installed" | "disabled" | "not_installed";
+
+export interface RecommendedPluginInfo {
+  id: string;
+  name: string;
+  descriptionKey: string;
+  packageName: string;
+  installSource: string;
+  localPackageAvailable: boolean;
+  status: RecommendedPluginStatus;
+  installedSource?: string;
+  installedScope?: PluginScope;
+  installedVersion?: string;
+}
+
 export interface PluginsResponse {
   packages: PluginPackageInfo[];
   standaloneExtensions: PluginStandaloneExtensionInfo[];
   totals: PluginResourceCounts;
   diagnostics: PluginDiagnostic[];
   projectResourcesLoaded: boolean;
+  recommended?: RecommendedPluginInfo[];
 }
 
 /** One package of a bulk enable/disable; `error` means it was left as it was. */

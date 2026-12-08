@@ -29,6 +29,8 @@ export interface SessionSidebarProjectDropdownProps {
   setCustomPathOpen: Dispatch<SetStateAction<boolean>>;
   setCustomPathError: Dispatch<SetStateAction<string | null>>;
   projectActivity: Map<string, ProjectActivity>;
+  hiddenProjectsError?: boolean;
+  refreshHiddenProjects?: () => Promise<void>;
   hiddenBusy: boolean;
   hiddenScope: Pick<HiddenProject, "engine" | "connectionId">;
   changeProjectVisibility: (project: HiddenProject, hidden: boolean) => Promise<void>;
@@ -59,6 +61,8 @@ export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdo
     setCustomPathOpen,
     setCustomPathError,
     projectActivity,
+    hiddenProjectsError = false,
+    refreshHiddenProjects,
     hiddenBusy,
     hiddenScope,
     changeProjectVisibility,
@@ -124,6 +128,32 @@ export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdo
       )}
       {isCodexEngine && codexProjectCatalogStatus === "ready" && recentProjects.length === 0 && (
         <div role="status" style={{ padding: "8px 10px", fontSize: 11, color: "var(--text-dim)" }}>当前连接没有可显示的登记项目。</div>
+      )}
+      {hiddenProjectsError && (
+        <div
+          role="alert"
+          style={{
+            padding: "8px 10px",
+            fontSize: 11,
+            color: "var(--text-muted)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            borderBottom: "1px solid var(--border)",
+          }}
+        >
+          <span>{t("sidebar.hiddenProjectsError")}</span>
+          {refreshHiddenProjects && (
+            <button
+              type="button"
+              onClick={() => void refreshHiddenProjects()}
+              style={{ border: 0, background: "none", color: "var(--text)", cursor: "pointer", fontSize: 11, padding: 0 }}
+            >
+              {t("sidebar.retryHiddenProjects")}
+            </button>
+          )}
+        </div>
       )}
       <div style={{ maxHeight: "min(50vh, 380px)", overflowY: "auto" }}>
         {visibleProjects.map((project) => (

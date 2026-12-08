@@ -201,15 +201,6 @@
       background: var(--bg-panel);
       box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
     }
-    .directory-picker-new-folder-inner {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .directory-picker-new-folder-icon {
-      stroke: var(--accent);
-      flex-shrink: 0;
-    }
     .directory-picker-new-folder-input {
       flex: 1;
       min-width: 0;
@@ -227,54 +218,11 @@
     .directory-picker-new-folder-input:focus {
       border-color: var(--accent);
     }
-    .directory-picker-new-folder-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
-    }
-    .directory-picker-new-folder-btn-submit {
-      padding: 4px 10px;
-      border: 0;
-      border-radius: 4px;
-      background: var(--accent);
-      color: var(--accent-contrast);
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: filter 0.12s ease;
-    }
-    .directory-picker-new-folder-btn-submit:hover:not(:disabled) {
-      filter: brightness(1.12);
-    }
-    .directory-picker-new-folder-btn-cancel {
-      padding: 4px 8px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      background: none;
-      color: var(--text-muted);
-      font-size: 12px;
-      cursor: pointer;
-      transition: background-color 0.12s ease, color 0.12s ease;
-    }
-    .directory-picker-new-folder-btn-cancel:hover:not(:disabled) {
-      background: var(--bg-hover);
-      color: var(--text);
-    }
-    .directory-picker-new-folder-error {
-      color: #ef4444;
-      font-size: 11px;
-      line-height: 1.35;
-      padding: 4px 0 2px 24px;
-    }
 
     @keyframes pi-enh-pulse-highlight {
       0% { outline: 2px solid var(--accent); background: var(--bg-selected); }
       50% { outline: 2px solid var(--accent); background: var(--bg-selected); }
       100% { outline: 2px solid transparent; background: none; }
-    }
-    .pi-enh-newly-created-pulse {
-      animation: pi-enh-pulse-highlight 2s ease-out !important;
     }
 
     /* 任务运行时由插件恢复模型选择器的可点击视觉状态 */
@@ -285,10 +233,6 @@
     }
 
     /* 历史消息无按钮自动加载：仅在插件启用的实际聊天滚动容器上生效 */
-    .pi-enh-history-scroll-container {
-      overscroll-behavior-y: contain;
-      -webkit-overflow-scrolling: touch;
-    }
     [data-pi-enh-history-sentinel] {
       min-height: 32px;
       display: flex !important;
@@ -298,46 +242,11 @@
       padding: 8px 0 !important;
       color: var(--text-dim, #71717a) !important;
     }
-    .pi-enh-history-scroll-container.pi-enh-history-pulling > :first-child {
-      translate: 0 var(--pi-history-pull, 0px);
-    }
-    .pi-enh-history-status {
-      position: fixed;
-      z-index: 45;
-      transform: translateX(-50%);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 14px;
-      border-radius: 20px;
-      background: var(--bg-panel, #27272a);
-      color: var(--text-muted, #a1a1aa);
-      box-shadow: 0 2px 12px #0002;
-      font-size: 13px;
-      line-height: 20px;
-      pointer-events: none;
-    }
     .pi-enh-history-status[hidden] { display: none; }
     /* Keep the native observer target and its geometry; only one visible prompt. */
-    .pi-enh-history-scroll-container.pi-enh-history-feedback-active [data-pi-enh-history-sentinel] {
-      visibility: hidden;
-    }
     .pi-enh-history-status[data-state="pull"]::before { content: "↓"; }
     .pi-enh-history-status[data-state="armed"]::before { content: "↑"; color: var(--accent); }
     .pi-enh-history-status[data-state="error"] { color: var(--text, #f4f4f5); }
-    .pi-enh-history-status[data-state="loading"]::before,
-    .pi-enh-history-status[data-state="waiting"]::before,
-    .pi-enh-history-status[data-state="slow"]::before,
-    [data-pi-enh-history-sentinel][aria-busy="true"]::before {
-      content: "";
-      width: 12px;
-      height: 12px;
-      flex: 0 0 12px;
-      border: 2px solid color-mix(in srgb, var(--text-dim, #71717a) 35%, transparent);
-      border-top-color: var(--accent, #60a5fa);
-      border-radius: 50%;
-      animation: pi-enh-history-spin 0.8s linear infinite;
-    }
     @keyframes pi-enh-history-spin { to { transform: rotate(360deg); } }
 
     /* Usage & Cost Dashboard (Vercel / Linear / Gemini 极简暗色科技美学规范) */
@@ -474,16 +383,6 @@
       flex-wrap: wrap;
       gap: 12px;
       margin-bottom: 10px;
-    }
-    .pi-enh-usage-tag {
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      padding: 2px 7px;
-      border-radius: 4px;
-      background: color-mix(in srgb, var(--accent) 12%, transparent);
-      color: var(--accent);
-      border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
     }
     .pi-enh-usage-sub-row {
       display: flex;
@@ -712,12 +611,6 @@
     .pi-enh-incomplete-audit-notice [data-pi-usage-audit-sync-btn] {
       flex-shrink: 0;
       box-sizing: border-box;
-    }
-    .pi-enh-usage-sync-row {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
     }
     .pi-enh-usage-sync-btn {
       display: inline-flex;
@@ -1140,14 +1033,6 @@
         min-width: 0;
         overflow-wrap: anywhere;
       }
-    }
-    .pi-enh-cost-pill {
-      font-size: 11px;
-      padding: 2px 6px;
-      border-radius: 4px;
-      background: color-mix(in srgb, var(--accent) 12%, transparent);
-      color: var(--accent);
-      font-weight: 600;
     }
 
     /* v1.30.9: Monochrome white overrides for inline usage-panel accents (preserves SRI JS) */
@@ -1608,20 +1493,6 @@
     html.pi-enh-streaming-thinking-guard-active [data-pi-enh-thinking-folded="true"] {
       display: none !important;
     }
-    .pi-enh-thinking-aggregate-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      line-height: 1.4;
-      padding: 3px 8px;
-      margin: 4px 0;
-      border-radius: 6px;
-      background: color-mix(in srgb, var(--accent, #60a5fa) 12%, transparent);
-      color: var(--accent, #60a5fa);
-      border: 1px solid color-mix(in srgb, var(--accent, #60a5fa) 25%, transparent);
-      animation: pi-enh-thinking-pulse 2s ease-in-out infinite;
-    }
     @keyframes pi-enh-thinking-pulse {
       0%, 100% { opacity: 0.85; }
       50% { opacity: 1; }
@@ -1697,16 +1568,6 @@
     }
 
     /* 子 Agent 省钱摘要卡片（独立全宽紧凑区域） */
-    .pi-enh-subagent-savings-box {
-      margin: 0 0 10px 0 !important;
-      padding: 9px 12px !important;
-      background: rgba(255, 255, 255, 0.03) !important;
-      border: 1px solid rgba(255, 255, 255, 0.1) !important;
-      border-radius: 6px !important;
-      box-sizing: border-box !important;
-      max-width: 100% !important;
-      flex-shrink: 0 !important;
-    }
 
     /* 降本统计区域语义配色体系：中性深色卡面 + 冷蓝(实际) + 琥珀(假设/调度) + 青色(节省结果) */
     .pi-enh-subagent-savings-panel {
@@ -1811,15 +1672,6 @@
       overflow-y: hidden !important;
       box-sizing: border-box !important;
     }
-    .pi-enh-usage-detail-scroll {
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      overflow-y: auto !important;
-      overscroll-behavior: contain !important;
-      padding-right: 2px !important;
-      padding-bottom: 6px !important;
-      scrollbar-width: thin !important;
-    }
 
     /* 回合消耗明细表格：严格 3 列网格对齐体系 */
     .pi-enh-usage-grid {
@@ -1853,30 +1705,6 @@
       .pi-enh-usage-tooltip .pi-enh-grid-col-right {
         font-size: 10px !important;
       }
-    }
-    .pi-enh-grid-header {
-      font-weight: 600 !important;
-      color: var(--text-dim, #a1a1aa) !important;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
-      padding-bottom: 5px !important;
-      margin-bottom: 2px !important;
-    }
-    .pi-enh-grid-col-left {
-      text-align: left !important;
-      white-space: nowrap !important;
-      overflow: hidden !important;
-      text-overflow: ellipsis !important;
-    }
-    .pi-enh-grid-col-right {
-      text-align: right !important;
-      font-variant-numeric: tabular-nums !important;
-      white-space: nowrap !important;
-    }
-    .pi-enh-grid-divider {
-      grid-column: 1 / -1 !important;
-      height: 1px !important;
-      background: rgba(255, 255, 255, 0.05) !important;
-      margin: 1px 0 !important;
     }
 
     /* 任务总耗时徽章：靠右锚定在时间戳左侧，与时间戳组成稳定的右侧信息群 */
@@ -2047,22 +1875,6 @@
     .pi-enh-menu-item svg {
       flex-shrink: 0;
       opacity: 0.85;
-    }
-    .pi-enh-menu-sep {
-      height: 1px;
-      background: var(--border, #27272a);
-      margin: 4px 6px;
-      opacity: 0.7;
-    }
-    .pi-enh-menu-header {
-      padding: 6px 10px 4px 10px;
-      font-size: 11px;
-      color: var(--text-muted, #71717a);
-      font-weight: 500;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      max-width: 240px;
     }
 
     /* 会话置顶与最近分组小标题 (Session Section Headers) */
@@ -2296,27 +2108,6 @@
     .pi-enh-session-row-host[data-pi-enh-session-color="orange"] { --pi-enh-session-color: #fb923c; }
     .pi-enh-session-row-host[data-pi-enh-session-color="red"] { --pi-enh-session-color: #fb7185; }
     .pi-enh-session-row-host[data-pi-enh-session-color="purple"] { --pi-enh-session-color: #a78bfa; }
-    .pi-enh-session-color-label {
-      margin: 5px 10px 3px;
-      color: var(--text-muted, #a1a1aa);
-      font-size: 10px;
-      font-weight: 600;
-    }
-    .pi-enh-session-color-grid {
-      display: grid;
-      grid-template-columns: repeat(6, 1fr);
-      gap: 6px;
-      padding: 2px 10px 8px;
-    }
-    .pi-enh-session-color-choice {
-      width: 20px;
-      height: 20px;
-      padding: 0;
-      border: 2px solid transparent;
-      border-radius: 50%;
-      background: var(--pi-enh-session-color-choice);
-      cursor: pointer;
-    }
     .pi-enh-session-color-choice:hover,
     .pi-enh-session-color-choice:focus-visible,
     .pi-enh-session-color-choice.is-selected {
@@ -2348,9 +2139,9 @@
       display: flex;
       align-items: center;
       gap: 5px;
-      margin-top: 6px;
-      margin-bottom: 1px;
-      padding: 0;
+      margin-top: 5px;
+      margin-bottom: 0;
+      padding: 1px 0;
       flex-wrap: nowrap;
       width: 100%;
       min-width: 0;
@@ -2359,27 +2150,58 @@
       overflow: hidden;
     }
     .pi-enh-session-tag-pill {
+      --pi-tag-accent: #9ca3af;
+      --pi-tag-dot-tone: color-mix(
+        in srgb,
+        var(--pi-tag-accent) var(--pi-tag-dot-mix-pct, 72%),
+        var(--pi-tag-dot-mix-base, #d4d4d8)
+      );
+      position: relative;
+      overflow: hidden;
       height: 19px;
-      line-height: 17px;
+      line-height: 19px;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 0 6px;
-      border-radius: 4px;
+      padding: 0 7px;
+      border-radius: 3px;
       font-size: 11px;
-      font-weight: 500;
+      font-weight: 400;
+      letter-spacing: 0.01em;
       white-space: nowrap;
-      max-width: 110px;
+      max-width: 116px;
       min-width: 0;
       flex: 0 1 auto;
       box-sizing: border-box;
       user-select: none;
+      border: none;
+      background-color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-bg-alpha, 15%), transparent);
+      background-image: none;
+      color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-fg-mix, 20%), var(--pi-tag-fg-base, #f5f5f7));
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      transition: background-color 0.14s ease, color 0.14s ease;
     }
-    .pi-enh-session-tag-pill .pi-enh-tag-dot {
-      width: 5.5px;
-      height: 5.5px;
-      border-radius: 50%;
+    .pi-enh-session-row-host:hover .pi-enh-session-tag-pill,
+    .pi-enh-session-row-host.is-selected .pi-enh-session-tag-pill {
+      background-color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-bg-hover-alpha, 22%), transparent);
+    }
+    .pi-enh-session-tag-pill .pi-enh-tag-dot,
+    .pi-enh-tag-filter-pill .pi-enh-tag-dot {
+      display: none;
+    }
+    .pi-enh-tag-option .pi-enh-tag-dot {
+      --pi-tag-dot-tone: color-mix(
+        in srgb,
+        var(--pi-tag-accent, #9ca3af) var(--pi-tag-dot-mix-pct, 72%),
+        var(--pi-tag-dot-mix-base, #d4d4d8)
+      );
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
       flex-shrink: 0;
+      background: var(--pi-tag-dot-tone);
+      box-shadow: none;
     }
     .pi-enh-session-tag-pill .pi-enh-tag-name {
       overflow: hidden;
@@ -2389,10 +2211,13 @@
     }
     .pi-enh-session-tag-more {
       cursor: default;
-      font-weight: 600;
-      padding: 0 5px;
+      font-weight: 400;
+      font-variant-numeric: tabular-nums;
+      padding: 0 6px;
       flex-shrink: 0;
       max-width: none;
+      background-color: var(--pi-tag-more-bg, rgba(136, 141, 146, 0.15));
+      color: var(--pi-tag-more-fg, #e6e8ea);
     }
 
     /* ==========================================
@@ -2499,15 +2324,6 @@
       white-space: nowrap;
       letter-spacing: 0;
     }
-    .pi-enh-odoo-addon-tech {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-      font-size: 10.5px;
-      color: rgba(255, 255, 255, 0.85);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      flex-shrink: 1;
-    }
 
     /* 搜索栏下方标签一键过滤胶囊条 (Session Tag Filter Bar) */
     .pi-enh-session-tag-filter-bar {
@@ -2525,15 +2341,17 @@
     .pi-enh-session-tag-filter-bar::-webkit-scrollbar {
       display: none;
     }
-    /* 1. 基础胶囊（未选中状态）：白边框 1px 细线、白字不加粗、微透白底（与全部底纹一致） */
+    /* 1. 基础筛选块：Semi Design 3px 轻柔扁平块 */
     .pi-enh-tag-filter-pill {
-      height: 19px;
-      line-height: 17px;
+      --pi-tag-accent: #9ca3af;
+      position: relative;
+      overflow: hidden;
+      height: 21px;
+      line-height: 21px;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 0 6px;
-      border-radius: 4px;
+      padding: 0 8px;
+      border-radius: 3px;
       font-size: 11px;
       font-weight: 400;
       cursor: pointer;
@@ -2541,42 +2359,50 @@
       user-select: none;
       flex-shrink: 0;
       outline: none;
-      transition: all 0.12s ease;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.25);
-      color: #ffffff;
-      box-shadow: none !important;
+      border: none;
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      background-image: none;
+      transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease;
     }
-    .pi-enh-tag-filter-pill:hover {
-      background: rgba(255, 255, 255, 0.12);
-      border-color: rgba(255, 255, 255, 0.55);
-      color: #ffffff;
+    .pi-enh-tag-filter-pill[data-tag-filter-id="all"] {
+      background-color: var(--pi-tag-filter-idle-bg, rgba(255, 255, 255, 0.06));
+      color: var(--pi-tag-filter-idle-fg, #b4b7bf);
+    }
+    .pi-enh-tag-filter-pill[data-tag-filter-id="all"]:hover {
+      background-color: var(--pi-tag-filter-idle-hover-bg, rgba(255, 255, 255, 0.11));
+      color: var(--pi-tag-filter-all-active-fg, #f4f4f5);
+    }
+    .pi-enh-tag-filter-pill:not([data-tag-filter-id="all"]) {
+      background-color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-filter-tint-alpha, 12%), transparent);
+      color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-fg-mix, 20%), var(--pi-tag-fg-base, #f5f5f7));
+      opacity: 0.84;
+    }
+    .pi-enh-tag-filter-pill:not([data-tag-filter-id="all"]):hover {
+      background-color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-filter-tint-hover-alpha, 18%), transparent);
+      opacity: 1;
     }
     .pi-enh-tag-filter-pill:focus-visible {
-      outline: none;
+      outline: 2px solid color-mix(in srgb, var(--pi-tag-accent, #38bdf8) 55%, transparent);
+      outline-offset: 1px;
     }
-    /* 2. 「全部」标签选中状态：纯白细边、纯白字、微透提亮白底 */
+    /* 2. 「全部」选中态 */
     .pi-enh-tag-filter-pill[data-tag-filter-id="all"].is-active {
-      background: rgba(255, 255, 255, 0.2) !important;
-      border: 1px solid #ffffff !important;
-      color: #ffffff !important;
+      background-color: var(--pi-tag-filter-all-active-bg, rgba(255, 255, 255, 0.16)) !important;
+      color: var(--pi-tag-filter-all-active-fg, #f4f4f5) !important;
       font-weight: 500 !important;
+      border: none !important;
       box-shadow: none !important;
     }
-    /* 3. 业务标签选中状态：字体颜色变化、边框变化、底色变化，完全等于会话卡片下面的胶囊样式！ */
+    /* 3. 业务标签选中态：24% 柔底 + 1px 内环高亮，保持零重框零阴影 */
     .pi-enh-tag-filter-pill:not([data-tag-filter-id="all"]).is-active {
-      background: var(--filter-pill-bg) !important;
-      border: 1px solid var(--filter-pill-border) !important;
-      color: var(--filter-pill-color) !important;
+      background-color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-filter-tint-active-alpha, 24%), transparent) !important;
+      color: color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-fg-mix, 20%), var(--pi-tag-fg-base, #f5f5f7)) !important;
+      opacity: 1 !important;
       font-weight: 500 !important;
-      box-shadow: none !important;
-    }
-    /* 色点：始终保持鲜艳的自身颜色 */
-    .pi-enh-tag-filter-pill .pi-enh-tag-dot {
-      width: 5.5px;
-      height: 5.5px;
-      border-radius: 50%;
-      flex-shrink: 0;
+      border: none !important;
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pi-tag-accent) var(--pi-tag-filter-active-ring-alpha, 42%), transparent) !important;
     }
 
     /* 搜索结果关键词高亮 (Search Highlight) */
@@ -2708,10 +2534,8 @@
       background: var(--bg-hover, rgba(125, 125, 125, 0.1));
     }
     .pi-enh-tag-option .pi-enh-tag-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      flex-shrink: 0;
+      width: 7px;
+      height: 7px;
     }
     .pi-enh-tag-option .pi-enh-tag-name {
       flex: 1 1 0;
@@ -2770,80 +2594,9 @@
     }
 
     /* 设置面板 - 会话标签管理 */
-    .pi-enh-tags-panel {
-      display: block;
-      flex: 1 1 auto;
-      width: 100%;
-      max-width: 100%;
-      min-height: 0;
-      box-sizing: border-box;
-      padding: 24px 28px 40px;
-      overflow-x: hidden;
-      overflow-y: auto;
-      color: var(--text, #f4f4f5);
-    }
-    .pi-enh-tags-panel[style*="display: none"],
-    .pi-enh-tags-panel[hidden] {
-      display: none !important;
-    }
-    .pi-enh-tags-card {
-      background: var(--bg-subtle, rgba(125, 125, 125, 0.05));
-      border: 1px solid var(--border, #27272a);
-      border-radius: 8px;
-      padding: 18px 20px;
-      margin-bottom: 20px;
-      box-sizing: border-box;
-      width: 100%;
-    }
-    .pi-enh-tag-color-palette-grid {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .pi-enh-tag-color-dot-choice {
-      width: 22px;
-      height: 22px;
-      border-radius: 50%;
-      border: 2px solid transparent;
-      cursor: pointer;
-      padding: 0;
-      transition: transform 0.1s ease, border-color 0.1s ease;
-    }
-    .pi-enh-tag-color-dot-choice:hover {
-      transform: scale(1.15);
-    }
     .pi-enh-tag-color-dot-choice.is-active {
       border-color: var(--text, #ffffff);
       box-shadow: 0 0 0 2px var(--border, rgba(0, 0, 0, 0.5));
-    }
-    .pi-enh-tag-table-wrap {
-      width: 100%;
-      overflow-x: auto;
-    }
-    .pi-enh-tag-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
-    }
-    .pi-enh-tag-table th {
-      text-align: left;
-      padding: 10px 14px;
-      color: var(--text-muted, #71717a);
-      font-size: 11.5px;
-      font-weight: 600;
-      border-bottom: 1px solid var(--border, #27272a);
-      white-space: nowrap !important;
-    }
-    .pi-enh-tag-table td {
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--border, #27272a);
-      vertical-align: middle;
-      color: var(--text, #f4f4f5);
-      white-space: nowrap !important;
-    }
-    .pi-enh-tag-table tr:hover td {
-      background: var(--bg-hover, rgba(125, 125, 125, 0.05));
     }
 
             .pi-enh-session-menu {
@@ -3135,109 +2888,18 @@
     }
 
     /* 会话列表批量管理与删除 (Session Batch Actions) */
-    .pi-enh-session-batch-trigger {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 32px;
-      height: 32px;
-      flex-shrink: 0;
-      background: var(--bg-hover);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      color: var(--text-muted);
-      cursor: pointer;
-      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-    }
-    .pi-enh-session-batch-trigger:hover {
-      background: var(--bg-selected, #27272a);
-      color: var(--text);
-      border-color: var(--text-muted);
-    }
     .pi-enh-session-batch-trigger.is-active {
       background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent) !important;
       border-color: var(--accent, #3b82f6) !important;
       color: var(--accent, #3b82f6) !important;
     }
 
-    .pi-enh-session-batch-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 10px;
-      background: color-mix(in srgb, var(--bg-selected, #27272a) 40%, transparent);
-      border-bottom: 1px solid var(--border);
-      flex-shrink: 0;
-      user-select: none;
-      animation: piEnhBatchBarSlide 0.12s ease-out;
-    }
     @keyframes piEnhBatchBarSlide {
       from { opacity: 0; transform: translateY(-4px); }
       to { opacity: 1; transform: translateY(0); }
     }
 
-    .pi-enh-session-batch-select-all {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      cursor: pointer;
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--text);
-      user-select: none;
-    }
-    .pi-enh-session-batch-select-all input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      cursor: pointer;
-      accent-color: var(--accent, #3b82f6);
-      border-radius: 3px;
-      margin: 0;
-    }
 
-    .pi-enh-session-batch-actions {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .pi-enh-session-batch-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 8px;
-      font-size: 11.5px;
-      font-weight: 500;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text);
-      cursor: pointer;
-      line-height: 1.2;
-      transition: background 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
-    }
-    .pi-enh-session-batch-btn:hover:not(:disabled) {
-      background: var(--bg-hover);
-      border-color: var(--text-muted);
-    }
-    .pi-enh-session-batch-btn:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-    .pi-enh-session-batch-btn-danger {
-      color: #ef4444;
-      border-color: color-mix(in srgb, #ef4444 35%, var(--border));
-    }
-    .pi-enh-session-batch-btn-danger:hover:not(:disabled) {
-      background: color-mix(in srgb, #ef4444 14%, transparent);
-      border-color: #ef4444;
-    }
-    .pi-enh-session-batch-btn-exit {
-      color: var(--text-muted);
-    }
-    .pi-enh-session-batch-btn-exit:hover {
-      color: var(--text);
-    }
 
     /* 列表项复选框容器 */
     .pi-enh-session-batch-checkbox-wrap {
@@ -3278,73 +2940,6 @@
     }
 
     /* 批量删除确认模态框 */
-    .pi-enh-batch-modal-backdrop {
-      position: fixed;
-      inset: 0;
-      z-index: 100002;
-      background: rgba(0, 0, 0, 0.65);
-      backdrop-filter: blur(4px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      animation: piEnhFadeIn 0.15s ease-out;
-    }
-    .pi-enh-batch-modal {
-      width: 100%;
-      max-width: 440px;
-      background: var(--bg, #18181b);
-      border: 1px solid var(--border, #27272a);
-      border-radius: 12px;
-      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      box-sizing: border-box;
-    }
-    .pi-enh-batch-modal-header {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 16px 18px 12px;
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--text);
-      border-bottom: 1px solid var(--border);
-    }
-    .pi-enh-batch-modal-body {
-      padding: 16px 18px;
-      font-size: 13px;
-      line-height: 1.5;
-      color: var(--text);
-    }
-    .pi-enh-batch-modal-list {
-      margin-top: 10px;
-      max-height: 150px;
-      overflow-y: auto;
-      background: var(--bg-hover);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .pi-enh-batch-modal-item {
-      font-size: 12px;
-      color: var(--text-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .pi-enh-batch-modal-footer {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 10px;
-      padding: 12px 18px 16px;
-      border-top: 1px solid var(--border);
-    }
 
     /* Search Results Grouping for Archived Chats: React owns the first-row
        marker, so rapid query updates cannot accumulate duplicate dividers. */
@@ -3647,19 +3242,6 @@
     .settings-section-tab {
       position: relative;
     }
-    .pi-enh-tab-pin-indicator {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 6px;
-      height: 6px;
-      margin-left: 4px;
-      border-radius: 50%;
-      background: var(--accent, #38bdf8);
-      box-shadow: 0 0 6px var(--accent, #38bdf8);
-      flex-shrink: 0;
-      animation: pi-enh-pin-pop 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-    }
     @keyframes pi-enh-pin-pop {
       from { transform: scale(0); opacity: 0; }
       to { transform: scale(1); opacity: 1; }
@@ -3847,87 +3429,6 @@
       max-width: 420px;
       animation: piEnhFadeIn 0.12s ease-out;
     }
-    .pi-enh-tt-title {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      font-weight: 600;
-      font-size: 13px;
-      margin-bottom: 8px;
-      color: #fafafa;
-      white-space: nowrap;
-    }
-    .pi-enh-tt-bar {
-      display: flex;
-      height: 6px;
-      border-radius: 3px;
-      overflow: hidden;
-      background: rgba(255, 255, 255, 0.1);
-      margin-bottom: 10px;
-    }
-    .pi-enh-tt-bar-seg {
-      height: 100%;
-    }
-    .pi-enh-tt-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11.5px;
-      padding: 2.5px 0;
-      color: #a1a1aa;
-    }
-    .pi-enh-tt-row span:last-child {
-      font-variant-numeric: tabular-nums;
-      font-weight: 500;
-      color: #e4e4e7;
-    }
-    .pi-enh-tt-tools-detail {
-      margin-top: 6px;
-      padding-top: 6px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
-      font-size: 11px;
-      color: #71717a;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-      max-height: 140px;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      scrollbar-width: thin;
-      scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
-    }
-    .pi-enh-tt-tools-detail::-webkit-scrollbar {
-      width: 4px;
-    }
-    .pi-enh-tt-tools-detail::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.2);
-      border-radius: 2px;
-    }
-    .pi-enh-tt-tool-tag {
-      background: rgba(255, 255, 255, 0.06);
-      padding: 1px 6px;
-      border-radius: 4px;
-      font-family: var(--font-mono, monospace);
-      font-size: 10.5px;
-      color: var(--text);
-      border: 1px solid var(--ow-border, var(--border));
-      white-space: nowrap;
-      line-height: 1.5;
-    }
-    .pi-enh-tt-timestamps {
-      margin-top: 8px;
-      padding-top: 7px;
-      border-top: 1px solid rgba(255, 255, 255, 0.1);
-      font-size: 11px;
-      color: #a1a1aa;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-variant-numeric: tabular-nums;
-      flex-wrap: wrap;
-      gap: 4px 8px;
-    }
 
     /* Toast Notification */
     .pi-enh-toast {
@@ -3997,17 +3498,6 @@
       overscroll-behavior: contain;
       scrollbar-gutter: stable;
     }
-    .pi-enh-notification-group {
-      display: grid;
-      gap: 8px;
-      padding: 14px 20px 0;
-    }
-    .pi-enh-notification-group-title {
-      margin: 0;
-      color: var(--text);
-      font-size: 13px;
-      font-weight: 650;
-    }
     .pi-enh-notification-history {
       margin: 14px 20px 0;
       padding: 14px;
@@ -4015,50 +3505,8 @@
       border-radius: 8px;
       background: color-mix(in srgb, var(--bg-selected) 24%, transparent);
     }
-    .pi-enh-notification-history-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 8px;
-    }
-    .pi-enh-notification-history-list {
-      display: grid;
-      gap: 6px;
-      max-height: 330px;
-      overflow: auto;
-    }
-    .pi-enh-notification-history-item {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr);
-      gap: 8px;
-      padding: 7px 8px;
-      border-bottom: 1px solid color-mix(in srgb, var(--border) 58%, transparent);
-      font-size: 11.5px;
-    }
     .pi-enh-notification-history-item:last-child { border-bottom: 0; }
-    .pi-enh-notification-history-meta {
-      color: var(--text-dim);
-      white-space: nowrap;
-      font-variant-numeric: tabular-nums;
-    }
-    .pi-enh-notification-history-message {
-      min-width: 0;
-      color: var(--text);
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-    .pi-enh-notification-history-status {
-      color: var(--text-muted);
-      font-size: 10.5px;
-    }
     .pi-enh-notification-history-status.is-suppressed { color: #f59e0b; }
-    .pi-enh-notification-history-empty {
-      padding: 18px 4px 4px;
-      color: var(--text-muted);
-      font-size: 12px;
-      text-align: center;
-    }
     .pi-enh-plugins-shell {
       min-height: 100%;
       padding-bottom: 18px;
@@ -4976,18 +4424,6 @@
       font-size: 11px;
       font-weight: 600;
     }
-    .pi-enh-minimap-header-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: color-mix(in srgb, var(--accent, #38bdf8) 14%, transparent);
-      color: var(--accent, #38bdf8);
-      font-size: 11px;
-      font-weight: 600;
-      white-space: nowrap;
-    }
     .pi-enh-minimap-load-earlier {
       box-sizing: border-box;
       width: 100%;
@@ -5060,46 +4496,9 @@
     .pi-enh-attention-notice-kind { display: block; margin-top: 4px; font-size: 12px; color: #fbbf24; }
 
     /* ask_user 四题批量原型（仅演示，不连接 Agent） */
-    .pi-enh-ask-batch-prototype {
-      position: fixed;
-      z-index: 96;
-      left: 50%;
-      bottom: 106px;
-      transform: translateX(-50%);
-      box-sizing: border-box;
-      width: min(920px, calc(100vw - 32px));
-      max-height: min(560px, calc(100vh - 156px));
-      overflow: auto;
-      padding: 16px;
-      border: 1px solid color-mix(in srgb, var(--text, #f4f4f5) 30%, var(--border, #3f3f46));
-      border-radius: 12px;
-      background: #20252f;
-      background: color-mix(in srgb, var(--bg, #18181b) 84%, #52637d);
-      color: var(--text, #f8fafc);
-      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.42), inset 0 1px rgba(255, 255, 255, 0.1);
-      font-family: var(--font-sans, system-ui, sans-serif);
-      animation: piEnhFadeIn 0.16s ease-out;
-    }
-    .pi-enh-ask-batch-header,
-    .pi-enh-ask-batch-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
     .pi-enh-ask-batch-header { justify-content: space-between; margin-bottom: 14px; }
     .pi-enh-ask-batch-kicker { color: var(--accent, #7dd3fc); font-size: 12px; font-weight: 750; }
     .pi-enh-ask-batch-title { margin: 2px 0 0; font-size: 16px; letter-spacing: 0.01em; }
-    .pi-enh-ask-batch-dismiss,
-    .pi-enh-ask-batch-button {
-      padding: 8px 12px;
-      border: 1px solid color-mix(in srgb, var(--text, #f4f4f5) 24%, var(--border, #3f3f46));
-      border-radius: 7px;
-      background: color-mix(in srgb, var(--bg-panel, #27272a) 82%, #334155);
-      color: var(--text, #f8fafc);
-      font-size: 12px;
-      font-weight: 650;
-      cursor: pointer;
-    }
     .pi-enh-ask-batch-dismiss:hover,
     .pi-enh-ask-batch-button:hover:not(:disabled) { border-color: var(--accent, #38bdf8); color: var(--accent, #7dd3fc); }
     .pi-enh-ask-batch-button:disabled { opacity: 0.45; cursor: default; }
@@ -5112,12 +4511,6 @@
     .pi-enh-ask-batch-question { margin: 0 0 12px; color: color-mix(in srgb, var(--text, #f4f4f5) 82%, white); font-size: 14px; line-height: 1.55; }
     .pi-enh-ask-batch-context { margin: -5px 0 14px; color: color-mix(in srgb, var(--text, #f4f4f5) 64%, #94a3b8); font-size: 12px; line-height: 1.5; }
     .pi-enh-ask-batch-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(220px, 0.92fr); gap: 12px; }
-    .pi-enh-ask-batch-options { display: grid; gap: 8px; }
-    .pi-enh-ask-batch-option {
-      width: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px;
-      border: 1px solid color-mix(in srgb, var(--text, #f4f4f5) 23%, var(--border, #3f3f46)); border-radius: 9px;
-      background: color-mix(in srgb, var(--bg-panel, #27272a) 82%, #334155); color: var(--text, #f8fafc); text-align: left; cursor: pointer;
-    }
     .pi-enh-ask-batch-option:hover, .pi-enh-ask-batch-option:focus-visible, .pi-enh-ask-batch-option.is-selected { border-color: var(--accent, #38bdf8); outline: none; }
     .pi-enh-ask-batch-option-index { display: grid; flex: 0 0 auto; place-items: center; width: 20px; height: 20px; border: 1px solid #64748b; border-radius: 50%; color: #cbd5e1; font-size: 11px; }
     .pi-enh-ask-batch-option.is-selected .pi-enh-ask-batch-option-index { border-color: var(--accent, #38bdf8); color: var(--accent, #7dd3fc); }
@@ -5166,29 +4559,6 @@
       display: none !important;
       content: none !important;
     }
-    .pi-enh-quick-start-button {
-      flex: 0 0 auto;
-      align-self: center;
-      margin-left: 4px;
-      padding: 5px 9px;
-      border: 1px solid var(--border, #52525b);
-      border-radius: 6px;
-      background: transparent;
-      color: var(--text-muted, #a1a1aa);
-      font-size: 12px;
-      font-weight: 600;
-      line-height: 1.35;
-      white-space: nowrap;
-      cursor: pointer;
-      transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
-    }
-    .pi-enh-quick-start-button:hover,
-    .pi-enh-quick-start-button:focus-visible {
-      border-color: var(--accent, #38bdf8);
-      background: color-mix(in srgb, var(--accent, #38bdf8) 8%, transparent);
-      color: var(--accent, #38bdf8);
-      outline: none;
-    }
     .pi-enh-quick-start-button:active { background: color-mix(in srgb, var(--accent, #38bdf8) 14%, transparent); }
     .pi-enh-quick-start-button:disabled { cursor: default; opacity: 0.55; }
 
@@ -5204,54 +4574,9 @@
       visibility: hidden !important;
       opacity: 0 !important;
     }
-    .pi-enh-quick-fallback-trigger:hover,
-    .pi-enh-quick-fallback-trigger:focus-visible {
-      border-color: var(--accent, #38bdf8);
-      background: color-mix(in srgb, var(--accent, #38bdf8) 10%, transparent);
-      color: var(--accent, #38bdf8);
-      outline: none;
-    }
     .pi-enh-quick-fallback-trigger:active { transform: scale(0.95); }
 
     /* 快捷动作暗色气泡菜单 */
-    .pi-enh-quick-menu {
-      position: absolute;
-      right: 0;
-      bottom: calc(100% + 6px);
-      z-index: 1000;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      min-width: 146px;
-      padding: 5px;
-      border: 1px solid color-mix(in srgb, var(--border, #3f3f46) 80%, rgba(255,255,255,0.15));
-      border-radius: 9px;
-      background: color-mix(in srgb, var(--bg, #18181b) 88%, #27272a);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      box-shadow: 0 10px 28px rgba(0,0,0,0.5), 0 2px 8px rgba(0,0,0,0.3);
-      animation: piEnhFadeIn 0.12s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    .pi-enh-quick-menu-item {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px 11px;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--text, #f4f4f5);
-      font-size: 12px;
-      font-weight: 550;
-      text-align: left;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 0.1s ease, color 0.1s ease;
-    }
-    .pi-enh-quick-menu-item:hover {
-      background: color-mix(in srgb, var(--accent, #38bdf8) 15%, transparent);
-      color: var(--accent, #38bdf8);
-    }
 
     .pi-enh-quick-config-editor {
       margin-top: 10px;
@@ -5335,12 +4660,6 @@
     }
 
     /* Composer File Paste & Drop */
-    .pi-enh-composer-drop-active {
-      outline: 2px dashed var(--accent, #3b82f6) !important;
-      outline-offset: -2px !important;
-      background: color-mix(in srgb, var(--accent, #3b82f6) 12%, transparent) !important;
-      transition: outline 0.15s ease, background 0.15s ease !important;
-    }
     .pi-enh-attachments-bar {
       display: flex;
       flex-wrap: wrap;
@@ -5367,194 +4686,8 @@
     .pi-enh-attachment-card:hover {
       border-color: color-mix(in srgb, var(--accent, #3b82f6) 40%, var(--border));
     }
-    .pi-enh-attachment-card-video {
-      cursor: pointer;
-    }
-    .pi-enh-attachment-card-video:hover {
-      border-color: color-mix(in srgb, #8b5cf6 55%, var(--border));
-      transform: translateY(-1px);
-    }
-    .pi-enh-attachment-icon-wrap {
-      position: relative;
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      overflow: hidden;
-    }
-    .pi-enh-attachment-icon-video {
-      width: 36px;
-      height: 36px;
-      background: #09090b;
-      border: 1px solid rgba(139, 92, 246, 0.38);
-    }
-    .pi-enh-attachment-video-thumb {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      border-radius: 7px;
-      display: block;
-      background: #09090b;
-      pointer-events: none;
-    }
-    .pi-enh-attachment-video-play-badge {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(9, 9, 11, 0.38);
-      color: #ffffff;
-      border-radius: 7px;
-      pointer-events: none;
-    }
-    .pi-enh-attachment-meta {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      overflow: hidden;
-    }
-    .pi-enh-attachment-name {
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--text, #f4f4f5);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.35;
-      max-width: 220px;
-    }
-    .pi-enh-attachment-desc {
-      font-size: 11px;
-      color: var(--text-dim, #a1a1aa);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.3;
-    }
-    .pi-enh-attachment-remove {
-      position: absolute;
-      top: -5px;
-      right: -5px;
-      width: 17px;
-      height: 17px;
-      border-radius: 50%;
-      background: var(--bg-panel, #27272a);
-      border: 1px solid var(--border, rgba(255, 255, 255, 0.25));
-      color: var(--text-muted, #94a3b8);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      padding: 0;
-      font-size: 12px;
-      line-height: 1;
-      transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
-      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
-    }
-    .pi-enh-attachment-remove:hover {
-      background: #ef4444;
-      border-color: #ef4444;
-      color: #ffffff;
-      transform: scale(1.1);
-    }
 
     /* 用户消息气泡内全生命周期附件卡片 */
-    .pi-enh-message-attachments {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 8px;
-      width: 100%;
-    }
-    .pi-enh-msg-attachment-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      padding: 7px 12px 7px 10px;
-      background: color-mix(in srgb, var(--bg-panel, #27272a) 90%, transparent);
-      border: 1px solid var(--border, rgba(255, 255, 255, 0.15));
-      border-radius: 12px;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
-      max-width: 100%;
-      cursor: pointer;
-      user-select: none;
-      transition: all 0.15s ease;
-      text-decoration: none;
-      box-sizing: border-box;
-    }
-    .pi-enh-msg-attachment-pill:hover {
-      background: color-mix(in srgb, var(--bg-panel, #27272a) 95%, var(--accent, #3b82f6) 10%);
-      border-color: color-mix(in srgb, var(--accent, #3b82f6) 50%, var(--border, rgba(255, 255, 255, 0.2)));
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
-    }
-    .pi-enh-msg-attachment-icon {
-      position: relative;
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      overflow: hidden;
-    }
-    .pi-enh-msg-attachment-meta {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      flex: 1;
-    }
-    .pi-enh-msg-attachment-name {
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--text, #f4f4f5);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 240px;
-      line-height: 1.3;
-    }
-    .pi-enh-msg-attachment-desc {
-      font-size: 11px;
-      color: var(--text-dim, #a1a1aa);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.25;
-    }
-    .pi-enh-msg-attachment-actions {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      margin-left: 4px;
-      flex-shrink: 0;
-    }
-    .pi-enh-msg-attachment-btn {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 24px;
-      border-radius: 5px;
-      background: transparent;
-      border: none;
-      color: var(--text-dim, #a1a1aa);
-      cursor: pointer;
-      transition: all 0.12s ease;
-      padding: 0;
-    }
-    .pi-enh-msg-attachment-btn:hover {
-      background: color-mix(in srgb, var(--text, #fff) 10%, transparent);
-      color: var(--accent, #3b82f6);
-    }
-    .pi-enh-msg-attachment-hidden-mark {
-      display: none !important;
-    }
 
     /* 内嵌高清视频播放器模态预览弹窗 */
     .pi-enh-video-preview-backdrop {
@@ -5573,103 +4706,6 @@
     .pi-enh-video-preview-backdrop[style*="display: none"],
     .pi-enh-video-preview-backdrop[hidden] {
       display: none !important;
-    }
-    .pi-enh-video-preview-modal {
-      width: min(960px, 94vw);
-      max-height: 90vh;
-      background: var(--bg-panel, #18181b);
-      border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
-      border-radius: 14px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-    .pi-enh-video-preview-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-      background: color-mix(in srgb, var(--bg-panel, #18181b) 92%, #000000);
-    }
-    .pi-enh-video-preview-title-wrap {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      flex: 1;
-    }
-    .pi-enh-video-preview-title {
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--text, #f4f4f5);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.35;
-    }
-    .pi-enh-video-preview-subtitle {
-      font-size: 11.5px;
-      color: var(--text-dim, #a1a1aa);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.25;
-    }
-    .pi-enh-video-preview-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-    .pi-enh-video-preview-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      height: 30px;
-      padding: 0 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
-      background: color-mix(in srgb, var(--bg-panel, #27272a) 80%, transparent);
-      color: var(--text, #f4f4f5);
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 0.14s ease;
-    }
-    .pi-enh-video-preview-btn:hover {
-      background: color-mix(in srgb, var(--accent, #8b5cf6) 22%, var(--bg-panel, #27272a));
-      border-color: color-mix(in srgb, var(--accent, #8b5cf6) 55%, var(--border));
-      color: #ffffff;
-    }
-    .pi-enh-video-preview-close {
-      width: 30px;
-      padding: 0;
-      font-size: 18px;
-      line-height: 1;
-    }
-    .pi-enh-video-preview-close:hover {
-      background: #ef4444;
-      border-color: #ef4444;
-      color: #ffffff;
-    }
-    .pi-enh-video-preview-body {
-      position: relative;
-      background: #000000;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 260px;
-      max-height: calc(90vh - 60px);
-      overflow: hidden;
-    }
-    .pi-enh-video-preview-player {
-      width: 100%;
-      max-height: calc(90vh - 60px);
-      outline: none;
-      display: block;
-      background: #000000;
     }
 
     /* 底栏“压缩上下文”按钮显隐控制（默认隐藏，可在增强插件中开启） */
@@ -6161,10 +5197,6 @@
       align-items: center;
       gap: 4px;
     }
-    .pi-enh-tips-highlight {
-      color: var(--accent);
-      font-weight: 600;
-    }
     .pi-enh-tips-close {
       display: inline-flex;
       align-items: center;
@@ -6585,30 +5617,6 @@
     }
 
     /* 运维按钮操作组 */
-    .pi-enh-service-actions-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-top: 12px;
-    }
-    .pi-enh-force-reload-btn {
-      flex: 1 1 auto;
-      min-width: 170px;
-      padding: 8px 16px;
-      font-size: 13px;
-      background: color-mix(in srgb, #ef4444 12%, transparent) !important;
-      color: #dc2626 !important;
-      border: 1px solid color-mix(in srgb, #ef4444 36%, transparent) !important;
-      border-radius: 8px !important;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      font-weight: 600;
-      transition: all 0.15s ease;
-    }
     :root:is([data-theme="dark"], .dark, [class*="dark"]) .pi-enh-force-reload-btn,
     @media (prefers-color-scheme: dark) {
       .pi-enh-force-reload-btn {
@@ -6617,28 +5625,6 @@
         border-color: rgba(239, 68, 68, 0.4) !important;
       }
     }
-    .pi-enh-force-reload-btn:hover {
-      background: color-mix(in srgb, #ef4444 22%, transparent) !important;
-      border-color: color-mix(in srgb, #ef4444 55%, transparent) !important;
-      transform: translateY(-1px);
-    }
-    .pi-enh-restart-service-btn {
-      flex: 1 1 auto;
-      min-width: 170px;
-      padding: 8px 16px;
-      font-size: 13px;
-      background: color-mix(in srgb, #d97706 12%, transparent) !important;
-      color: #b45309 !important;
-      border: 1px solid color-mix(in srgb, #d97706 36%, transparent) !important;
-      border-radius: 8px !important;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      font-weight: 600;
-      transition: all 0.15s ease;
-    }
     :root:is([data-theme="dark"], .dark, [class*="dark"]) .pi-enh-restart-service-btn,
     @media (prefers-color-scheme: dark) {
       .pi-enh-restart-service-btn {
@@ -6646,11 +5632,6 @@
         background: rgba(245, 158, 11, 0.14) !important;
         border-color: rgba(245, 158, 11, 0.4) !important;
       }
-    }
-    .pi-enh-restart-service-btn:hover {
-      background: color-mix(in srgb, #d97706 22%, transparent) !important;
-      border-color: color-mix(in srgb, #d97706 55%, transparent) !important;
-      transform: translateY(-1px);
     }
 
     /* 移动端与窄屏响应式 */
@@ -6945,10 +5926,6 @@
 
 
 /* Unified light/dark support and mobile overflow guards for Usage & Enhancement Modules */
-.pi-enh-btn-danger {
-  color: var(--settings-danger, #dc2626);
-  border-color: color-mix(in srgb, var(--settings-danger, #dc2626) 42%, var(--border));
-}
 .pi-enh-plugins-title.settings-general-title {
   font-size: 16px;
 }

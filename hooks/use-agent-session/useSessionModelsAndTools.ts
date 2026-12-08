@@ -39,6 +39,7 @@ export interface SessionModelsAndToolsOptions {
   sessionId: string | null;
   sessionCwd: string | null;
   modelsRefreshKey?: number;
+  initialModelNames?: Record<string, string>;
   externalSetToolPreset?: (preset: ToolPreset) => void;
   sessionIdRef: MutableRefObject<string | null>;
   sessionPropIdRef: MutableRefObject<string | null>;
@@ -61,6 +62,50 @@ export interface SessionModelsAndToolsOptions {
   clearSlashCommandsRef: MutableRefObject<() => void>;
 }
 
+const MODEL_NAMES_CACHE_STORAGE_KEY = "pi-awp-model-names-v1";
+const MAX_CACHED_MODEL_NAMES = 2000;
+
+function readCachedModelNames(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(MODEL_NAMES_CACHE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const names: Record<string, string> = {};
+    let count = 0;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (count >= MAX_CACHED_MODEL_NAMES) break;
+      if (typeof key === "string" && key && typeof value === "string" && value.trim()) {
+        names[key] = value.trim();
+        count += 1;
+      }
+    }
+    return names;
+  } catch {
+    return {};
+  }
+}
+
+let lastWrittenModelNamesJson: string | null = null;
+
+function writeCachedModelNames(names: Record<string, string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const bounded = Object.fromEntries(
+      Object.entries(names)
+        .filter(([k, v]) => k && typeof v === "string" && v.trim())
+        .slice(-MAX_CACHED_MODEL_NAMES),
+    );
+    const serialized = JSON.stringify(bounded);
+    if (serialized === lastWrittenModelNamesJson) return;
+    lastWrittenModelNamesJson = serialized;
+    window.localStorage.setItem(MODEL_NAMES_CACHE_STORAGE_KEY, serialized);
+  } catch {
+    // Best-effort client cache only.
+  }
+}
+
 export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) {
   const {
     executionEngine,
@@ -71,6 +116,7 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
     sessionId,
     sessionCwd,
     modelsRefreshKey,
+    initialModelNames,
     externalSetToolPreset,
     sessionIdRef,
     sessionPropIdRef,
@@ -95,7 +141,39 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
 
   const modelCatalogScope = JSON.stringify([executionEngine, connectionId ?? null, isNew, newSessionCwd, sessionCwd ?? null, sessionId ?? null]);
 
-  const [modelNames, setModelNames] = useState<Record<string, string>>({});
+  const [modelNames, setModelNames] = useState<Record<string, string>>(() => ({ ...(initialModelNames ?? {}) }));
+  useLayoutEffect(() => {
+    const cached = readCachedModelNames();
+    const cachedKeys = Object.keys(cached);
+    if (cachedKeys.length === 0) return;
+    setModelNames((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const key of cachedKeys) {
+        if (!(key in next)) {
+          next[key] = cached[key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+  useLayoutEffect(() => {
+    if (!initialModelNames) return;
+    const keys = Object.keys(initialModelNames);
+    if (keys.length === 0) return;
+    setModelNames((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const key of keys) {
+        if (!(key in next) && initialModelNames[key]) {
+          next[key] = initialModelNames[key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [initialModelNames]);
   const [modelList, setModelList] = useState<ModelEntry[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
@@ -221,6 +299,7 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
           if (sid) await sendAgentCommand(sid, { type: "set_model", provider, modelId });
         }
       } catch (e) {
+        if (!sessionHookMountedRef.current) return;
         console.error("Failed to set model:", e);
         addNotice({ type: "error", message: `切换模型未确认，输入已保留：${e instanceof Error ? e.message : String(e)}`, error: e });
       }
@@ -323,7 +402,12 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
       }
       throw e;
     }
-    setModelNames(d.models);
+    setModelNames((prev) => {
+      const incoming = d.models ?? {};
+      const next = { ...prev, ...incoming };
+      writeCachedModelNames(next);
+      return next;
+    });
     setModelError(d.modelError ?? null);
     setModelScopeWarnings(d.modelScopeWarnings ?? []);
     setModelThinkingLevels(d.thinkingLevels ?? {});

@@ -227,6 +227,35 @@ export function ComposerQueue({
   const badgeRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(() => {
+    if (!confirmation) return;
+    const clearConfirm = () => {
+      if (confirmTimer.current) {
+        clearTimeout(confirmTimer.current);
+        confirmTimer.current = null;
+      }
+      setConfirmation(null);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(".pi-enh-queue-delete-confirming")) return;
+      clearConfirm();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      clearConfirm();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [confirmation]);
+
   const releaseOwnedCapture = (pointerId?: number) => {
     const cap = activeCaptureRef.current;
     if (cap && (pointerId === undefined || cap.pointerId === pointerId)) {
@@ -517,7 +546,7 @@ export function ComposerQueue({
       void bridge.action("delete", originalIdx);
     } else {
       setConfirmation({ signature, index: originalIdx });
-      confirmTimer.current = setTimeout(() => setConfirmation(null), 3500);
+      confirmTimer.current = setTimeout(() => setConfirmation(null), 4500);
     }
   };
 
@@ -831,7 +860,7 @@ export function ComposerQueue({
                   <button
                     type="button"
                     className={`pi-enh-queue-delete${confirming ? " pi-enh-queue-delete-confirming" : ""}`}
-                    aria-label={`删除第 ${renderIndex + 1} 条排队消息`}
+                    aria-label={confirming ? `再次点击确认删除第 ${renderIndex + 1} 条排队消息` : `删除第 ${renderIndex + 1} 条排队消息`}
                     title={confirming ? "再次点击确认删除" : "删除此排队消息"}
                     disabled={!canDeleteOrRecall}
                     onClick={() => remove(originalIndex)}
@@ -845,7 +874,11 @@ export function ComposerQueue({
                     aria-expanded={menu === originalIndex}
                     aria-haspopup="menu"
                     disabled={disabled}
-                    onClick={() => setMenu(menu === originalIndex ? null : originalIndex)}
+                    onClick={() => {
+                      if (confirmTimer.current) clearTimeout(confirmTimer.current);
+                      setConfirmation(null);
+                      setMenu(menu === originalIndex ? null : originalIndex);
+                    }}
                   >
                     <QueueIcon kind="more" />
                   </button>

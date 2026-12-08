@@ -9,7 +9,7 @@ export const DEFAULT_HTTP_IDLE_TIMEOUT_MS = 300_000;
 
 type DispatcherGlobal = typeof globalThis & {
   __piWebHttpDispatcher?: {
-    dispatcher: undici.EnvHttpProxyAgent;
+    dispatcher: undici.Dispatcher;
     timeoutMs: number;
     httpProxy?: string;
     httpsProxy?: string;
@@ -195,25 +195,33 @@ function installHttpDispatcher(normalizedTimeoutMs: number, proxyUrl?: string): 
   const previous = dispatcherGlobal.__piWebHttpDispatcher;
   if (previous && previous.httpProxy === httpProxy && previous.httpsProxy === httpsProxy) return;
 
-  const dispatcher = withUndiciErrorListener(
-    new undici.EnvHttpProxyAgent({
-      httpProxy,
-      httpsProxy,
-      allowH2: false,
-      // Reach an http:// origin through a CONNECT tunnel, as the pi SDK's own
-      // dispatcher does. A forwarded request is carried by a client that keeps
-      // undici's own 300 s bodyTimeout, so `httpIdleTimeoutMs` would not apply
-      // and a provider stream that stalls cannot be cut at the configured time.
-      proxyTunnel: true,
-      bodyTimeout: normalizedTimeoutMs,
-      // Node's 250 ms default can terminate valid connection attempts on
-      // high-latency routes; the pi CLI's dispatcher waits two seconds here.
-      connect: { autoSelectFamilyAttemptTimeout: 2_000 },
-      headersTimeout: normalizedTimeoutMs,
-      clientFactory: createUndiciClient,
-      factory: createUndiciOriginDispatcher,
-    }),
-  );
+  const hasProxy = Boolean(httpProxy?.trim() || httpsProxy?.trim());
+  const rawDispatcher: undici.Dispatcher = hasProxy
+    ? new undici.EnvHttpProxyAgent({
+        httpProxy,
+        httpsProxy,
+        allowH2: false,
+        // Reach an http:// origin through a CONNECT tunnel, as the pi SDK's own
+        // dispatcher does. A forwarded request is carried by a client that keeps
+        // undici's own 300 s bodyTimeout, so `httpIdleTimeoutMs` would not apply
+        // and a provider stream that stalls cannot be cut at the configured time.
+        proxyTunnel: true,
+        bodyTimeout: normalizedTimeoutMs,
+        // Node's 250 ms default can terminate valid connection attempts on
+        // high-latency routes; the pi CLI's dispatcher waits two seconds here.
+        connect: { autoSelectFamilyAttemptTimeout: 2_000 },
+        headersTimeout: normalizedTimeoutMs,
+        clientFactory: createUndiciClient,
+        factory: createUndiciOriginDispatcher,
+      })
+    : new undici.Agent({
+        allowH2: false,
+        bodyTimeout: normalizedTimeoutMs,
+        connect: { autoSelectFamilyAttemptTimeout: 2_000 },
+        headersTimeout: normalizedTimeoutMs,
+        factory: createUndiciOriginDispatcher,
+      });
+  const dispatcher = withUndiciErrorListener(rawDispatcher);
   undici.setGlobalDispatcher(dispatcher);
 
   // Keep fetch and the dispatcher on the same undici implementation. Preserve

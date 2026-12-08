@@ -1161,7 +1161,11 @@ export async function deleteArchivedSessionImpl(sessionId: string, opts: any): P
   try {
     const currentId = opts.getCurrentSessionId?.() || (win?.location ? new URLSearchParams(win.location.search).get("session") : null);
     const notifyNativeDeletion = win ? win.__PI_ENH_SESSION_DELETED__ : null;
-    if (typeof notifyNativeDeletion === "function") notifyNativeDeletion(sessionId);
+    if (typeof notifyNativeDeletion === "function") {
+      notifyNativeDeletion(sessionId);
+    } else {
+      opts.requestSessionListRefresh?.(false, false);
+    }
     if (currentId === sessionId && win?.location) {
       const url = new URL(win.location.href);
       if (url.searchParams.get("session") === sessionId) {
@@ -1169,7 +1173,6 @@ export async function deleteArchivedSessionImpl(sessionId: string, opts: any): P
         win.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
       }
     }
-    opts.requestSessionListRefresh?.(false, true);
   } catch {}
   return true;
 }

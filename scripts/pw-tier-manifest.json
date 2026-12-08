@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "totalSpecs": 72,
+  "totalSpecs": 85,
   "tiers": {
     "tier1": {
       "name": "Core CI",
@@ -321,6 +321,13 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/native-turn-duration-popover.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "NativeTurnDuration detail popover mouse, keyboard, and touch layout"
+    },
+    {
       "file": "tests/native-turn-usage-message.pw.mjs",
       "tier": "tier2",
       "runner": "test",
@@ -340,6 +347,13 @@
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/pending-session-recovery.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Pending submission sidebar click, recovery card copy, two-click inline removal across IDB and reload"
     },
     {
       "file": "tests/pricing-cache.pw.mjs",
@@ -440,6 +454,13 @@
       "note": "Session spinner animation ownership"
     },
     {
+      "file": "tests/settings-change-password.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Settings General account-security change password validation, eye toggle, and responsive multi-viewport layout"
+    },
+    {
       "file": "tests/settings-shortcut-focus.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
@@ -515,6 +536,76 @@
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/v130-15-model-logos.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Per-vendor model brand logos in lazy composer, portal dropdown, and mobile viewports"
+    },
+    {
+      "file": "tests/v130-16-minimap-composer.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Compact minimap sizing, queue priority avoidance, wheel/touch rail scroll, wide composer, icon-only continue, and subagent status reconciliation"
+    },
+    {
+      "file": "tests/v130-17-layout-and-popovers.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Pure-white brand logo, bottom obsidian dark composer, Durable folded in add menu, and clamped popovers"
+    },
+    {
+      "file": "tests/v130-18-topbar-unification.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Unified topbar popovers (Swarm, Checkpoints, Agents, Branches, Safety, Git, Debug, SessionStats) chrome, exclusivity, and viewport bounds"
+    },
+    {
+      "file": "tests/v130-19-liquid-glass-tags.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Restrained Liquid Glass tag pills across sidebar, filter bar, settings table, dark and light themes"
+    },
+    {
+      "file": "tests/v130-20-topbar-overflow-menu.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Dynamic priority-based topbar overflow into Antigravity 3-dot vertical menu across foldable, narrow desktop, and mobile viewports"
+    },
+    {
+      "file": "tests/v131-0-unified-tasks-and-swarm.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Unified Tasks & Collab popover, truthful badge reconciliation, minimal/advanced Swarm create, collapsed collab log, and Pi subagent sticky return bar"
+    },
+    {
+      "file": "tests/v131-2-custom-provider-models.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Custom provider single-level sidebar rows with right-pane Available Models switches, search filter, ModelDetail back navigation, and multi-select"
+    },
+    {
+      "file": "tests/v131-3-chat-polish.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Desktop composer flush alignment with message column, zero-flash SSR model names, hidden zero-cost pill, and topbar Git button contrast + settings toggle"
+    },
+    {
+      "file": "tests/v131-4-draft-migration-and-notices.pw.mjs",
+      "tier": "tier1",
+      "runner": "test",
+      "category": "core-ci",
+      "note": "Real Chromium IndexedDB draft migration reconciliation on reused initial keys and compact deduplicated NoticeShelf across viewports"
     },
     {
       "file": "tests/workgroup-sidebar-component.pw.mjs",

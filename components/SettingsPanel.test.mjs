@@ -4,6 +4,9 @@ import test from "node:test";
 
 const tabSettingsSource = await readFile(new URL("./BrowserTabSettings.tsx", import.meta.url), "utf8");
 const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+const changePasswordSource = await readFile(new URL("./settings/ChangePasswordForm.tsx", import.meta.url), "utf8");
+const usersPanelSource = await readFile(new URL("./settings/UsersSettingsPanel.tsx", import.meta.url), "utf8");
+const myAccountTabSource = await readFile(new URL("./account-permissions/MyAccountTab.tsx", import.meta.url), "utf8");
 const sectionMetaSource = await readFile(new URL("./SettingsSectionMeta.tsx", import.meta.url), "utf8");
 const isolatedHostSource = await readFile(new URL("./IsolatedSettingsHost.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
@@ -20,6 +23,7 @@ const shellSource = (
 ).join("\n");
 const shortcutSource = await readFile(new URL("./SettingsShortcuts.tsx", import.meta.url), "utf8");
 const sidebarSource = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+const agentSessionPanelSource = await readFile(new URL("./AgentSessionPanel.tsx", import.meta.url), "utf8");
 const themeSource = await readFile(new URL("../hooks/useTheme.ts", import.meta.url), "utf8");
 const themeOptionsSource = await readFile(new URL("../lib/theme.ts", import.meta.url), "utf8");
 const enSource = await readFile(new URL("../lib/i18n/messages/en.ts", import.meta.url), "utf8");
@@ -231,7 +235,7 @@ test("labels agent profiles as sub-agents", () => {
 test("uses the child-session robot glyph for the sub-agents tab", () => {
   const robotGlyph = /<rect x="5" y="7" width="14" height="11" rx="2" \/>\s*<path d="M9 11h\.01M15 11h\.01M9 15h6M12 7V4M10 4h4" \/>/;
   assert.match(sectionMetaSource, robotGlyph);
-  assert.match(shellSource, robotGlyph);
+  assert.match(agentSessionPanelSource, robotGlyph);
   assert.match(sectionMetaSource, /section === "agents"[\s\S]*?className="settings-section-icon is-agent"/);
   assert.match(cssSource, /\.settings-section-icon\.is-agent \{[\s\S]*?transform: scale\(1\.25\)/);
 });
@@ -351,4 +355,20 @@ test("Browser tab settings has a dedicated native section with the shared editor
   assert.match(tabSettingsSource, /id="settings-browser-tab-title"/);
   assert.match(tabSettingsSource, /id="settings-browser-tab-template"/);
   for(const label of ["Logo 颜色","标签页主题色","恢复默认","保存标签页设置"]) assert.ok(tabSettingsSource.includes(label));
+});
+
+test("General settings hosts the shared account-security and change-password card without duplicating in UsersSettingsPanel", () => {
+  assert.match(panelSource, /data-settings-area="account-security"/);
+  assert.match(panelSource, /data-settings-area="change-password"/);
+  assert.match(panelSource, /t\("settings\.accountSecurity"\)/);
+  assert.match(panelSource, /<ChangePasswordForm \/>/);
+  assert.match(changePasswordSource, /data-web-user-change-password-form="true"/);
+  assert.match(changePasswordSource, /action:\s*"change_password"/);
+  assert.doesNotMatch(usersPanelSource, /action:\s*"change_password"|data-web-user-change-password-form/);
+
+  // MyAccountTab reuses ChangePasswordForm for all users (including legacy pi admin) and aligns update_personal_rules
+  assert.match(myAccountTabSource, /<ChangePasswordForm \/>/);
+  assert.doesNotMatch(myAccountTabSource, /!currentUser\.isLegacyAdmin/);
+  assert.match(myAccountTabSource, /action:\s*"update_personal_rules"/);
+  assert.doesNotMatch(myAccountTabSource, /change_self_password|update_self_rules/);
 });

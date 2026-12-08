@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { focusIfLost } from "@/lib/stacked-dialog";
+import { focusIfLost, listenForPanelEscape } from "@/lib/stacked-dialog";
+import { computeTopbarPopoverRect, type TopPanelKind, type TopbarPopoverRect } from "./topbar-popover-geometry";
+import { computeTopbarOverflowMenuRect, type TopbarOverflowMenuRect } from "./topbar-overflow";
 import { startPageVisibilityTracking } from "@/lib/page-debug";
 import type { DebugClientSession } from "@/lib/debug-types";
 import { EXPLORER_VISIBLE_STORAGE_KEY, loadExplorerVisible, saveExplorerVisible } from "@/lib/file-explorer-state";
+import { TOPBAR_GIT_VISIBLE_STORAGE_KEY, loadTopbarGitVisible, saveTopbarGitVisible } from "@/lib/topbar-git-state";
 import { hasNativeTextSelection, isTouchCapableFilePanelEnvironment, useFilePanelActivation } from "@/hooks/useFilePanelActivation";
 import { readSessionFilePanelState, saveSessionFilePanelState } from "@/lib/file-panel-state";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
@@ -66,6 +69,20 @@ export function useAppShellLayoutAndPanels(params: {
   const handleExplorerVisibilityChange = useCallback((visible: boolean) => {
     setExplorerVisible(visible);
     saveExplorerVisible(visible);
+  }, []);
+
+  const [topbarGitVisible, setTopbarGitVisible] = useState(false);
+  useEffect(() => {
+    setTopbarGitVisible(loadTopbarGitVisible());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === TOPBAR_GIT_VISIBLE_STORAGE_KEY || event.key === null) setTopbarGitVisible(loadTopbarGitVisible());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  const handleTopbarGitVisibilityChange = useCallback((visible: boolean) => {
+    setTopbarGitVisible(visible);
+    saveTopbarGitVisible(visible);
   }, []);
 
   const [quoteSelectionEnabled, setQuoteSelectionEnabled] = useState(false);
@@ -242,65 +259,202 @@ export function useAppShellLayoutAndPanels(params: {
     setContextUsage(usage);
   }, []);
 
-  // Single active panel — only one dropdown open at a time
-  const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "session" | "codex-subagents" | "debug" | null>(null);
-  const [swarmPanelOpen, setSwarmPanelOpen] = useState(false);
+  // Single active topbar overlay — strictly mutually exclusive across every topbar menu/panel
+  const [activeTopPanel, setActiveTopPanelState] = useState<TopPanelKind | null>(null);
   const [swarmInitialId, setSwarmInitialId] = useState<string | null>(null);
+  const [swarmInitialCreate, setSwarmInitialCreate] = useState(false);
+  const [codexInitialAgentId, setCodexInitialAgentId] = useState<string | null>(null);
   const [activeSwarmCount, setActiveSwarmCount] = useState(0);
-  const openSwarmPanel = useCallback((swarmId?: string | null) => {
-    setActiveTopPanel(null);
-    setCheckpointModal({ open: false, targetTurnId: null });
+  const [checkpointTargetTurnId, setCheckpointTargetTurnId] = useState<string | null>(null);
+  const [topPanelPos, setTopPanelPos] = useState<TopbarPopoverRect | null>(null);
+  const [overflowMenuRect, setOverflowMenuRect] = useState<TopbarOverflowMenuRect | null>(null);
+  const topPanelAnchorRef = useRef<HTMLElement | null>(null);
+  const overflowTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
+  const checkpointBusyRef = useRef(false);
+  const debugButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const setActiveTopPanel = useCallback<React.Dispatch<React.SetStateAction<TopPanelKind | null>>>((nextOrUpdater) => {
+    setActiveTopPanelState((cur) => {
+      const next = typeof nextOrUpdater === "function" ? nextOrUpdater(cur) : nextOrUpdater;
+      if (next === null) {
+        if (cur === "checkpoints" && checkpointBusyRef.current) return cur;
+        topPanelAnchorRef.current = null;
+      }
+      return next;
+    });
+  }, []);
+
+  const swarmPanelOpen = activeTopPanel === "swarm";
+  const setSwarmPanelOpen = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((nextOrUpdater) => {
+    setActiveTopPanel((cur) => {
+      const prevOpen = cur === "swarm";
+      const nextOpen = typeof nextOrUpdater === "function" ? nextOrUpdater(prevOpen) : nextOrUpdater;
+      if (nextOpen) {
+        if (isMobile) setSidebarOpen(false);
+        setMobileToolbarMoreOpen(false);
+        return "swarm";
+      }
+      return prevOpen ? null : cur;
+    });
+  }, [isMobile, setActiveTopPanel]);
+
+  const openSwarmPanel = useCallback((
+    swarmId?: string | null,
+    anchorEl?: HTMLElement | null,
+    options?: { openCreate?: boolean },
+  ) => {
+    if (anchorEl !== undefined) {
+      topPanelAnchorRef.current = anchorEl ?? null;
+    }
+    if (isMobile) setSidebarOpen(false);
     setMobileToolbarMoreOpen(false);
     setSwarmInitialId(swarmId ?? null);
-    setSwarmPanelOpen(true);
-  }, []);
-  const [checkpointModal, setCheckpointModal] = useState<{ open: boolean; targetTurnId: string | null }>({
-    open: false,
-    targetTurnId: null,
-  });
-  const openCheckpointModal = useCallback((targetTurnId?: string | null) => {
-    setActiveTopPanel(null);
-    setSwarmPanelOpen(false);
+    setSwarmInitialCreate(Boolean(options?.openCreate));
+    setActiveTopPanel("swarm");
+  }, [isMobile, setActiveTopPanel]);
+
+  const openCodexSubagentsPanel = useCallback((
+    agentId?: string | null,
+    anchorEl?: HTMLElement | null,
+  ) => {
+    if (anchorEl !== undefined) {
+      topPanelAnchorRef.current = anchorEl ?? null;
+    }
+    if (isMobile) setSidebarOpen(false);
     setMobileToolbarMoreOpen(false);
-    setCheckpointModal({ open: true, targetTurnId: targetTurnId ?? null });
+    setCodexInitialAgentId(agentId ?? null);
+    setActiveTopPanel("codex-subagents");
+  }, [isMobile, setActiveTopPanel]);
+
+  useEffect(() => {
+    if (activeTopPanel !== "swarm") setSwarmInitialCreate(false);
+    if (activeTopPanel !== "codex-subagents") setCodexInitialAgentId(null);
+  }, [activeTopPanel]);
+
+  const checkpointModal = {
+    open: activeTopPanel === "checkpoints",
+    targetTurnId: checkpointTargetTurnId,
+  };
+
+  const setCheckpointModal = useCallback<React.Dispatch<React.SetStateAction<{ open: boolean; targetTurnId: string | null }>>>((nextOrUpdater) => {
+    setActiveTopPanel((cur) => {
+      const prev = { open: cur === "checkpoints", targetTurnId: checkpointTargetTurnId };
+      const next = typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
+      if (next.open) {
+        setCheckpointTargetTurnId(next.targetTurnId ?? null);
+        if (isMobile) setSidebarOpen(false);
+        setMobileToolbarMoreOpen(false);
+        return "checkpoints";
+      }
+      if (cur === "checkpoints") {
+        if (checkpointBusyRef.current) return cur;
+        setCheckpointTargetTurnId(null);
+        return null;
+      }
+      return cur;
+    });
+  }, [checkpointTargetTurnId, isMobile, setActiveTopPanel]);
+
+  const openCheckpointModal = useCallback((targetTurnId?: string | null, anchorEl?: HTMLElement | null) => {
+    if (isMobile) setSidebarOpen(false);
+    setMobileToolbarMoreOpen(false);
+    setCheckpointTargetTurnId(targetTurnId ?? null);
+    setActiveTopPanelState((cur) => {
+      if (anchorEl && cur === "checkpoints" && !targetTurnId) {
+        if (checkpointBusyRef.current) return cur;
+        topPanelAnchorRef.current = null;
+        return null;
+      }
+      topPanelAnchorRef.current = anchorEl ?? null;
+      return "checkpoints";
+    });
+  }, [isMobile]);
+
+  const setCheckpointBusy = useCallback((busy: boolean) => {
+    checkpointBusyRef.current = busy;
   }, []);
-  const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
-  const debugButtonRef = useRef<HTMLButtonElement | null>(null);
+
   const closeDebugPanel = useCallback((restoreFocus: boolean) => {
     setActiveTopPanel((panel) => panel === "debug" ? null : panel);
     if (restoreFocus) requestAnimationFrame(() => focusIfLost(document, debugButtonRef.current));
-  }, []);
+  }, [setActiveTopPanel]);
 
   useEffect(() => {
     if (!sessionHasBranches) {
       setActiveTopPanel((panel) => panel === "branches" ? null : panel);
     }
-  }, [sessionHasBranches]);
+  }, [sessionHasBranches, setActiveTopPanel]);
 
   useEffect(() => {
     if (!hasSubagentSessions) {
       setActiveTopPanel((panel) => panel === "agents" ? null : panel);
     }
-  }, [hasSubagentSessions]);
+  }, [hasSubagentSessions, setActiveTopPanel]);
 
   useEffect(() => {
     if (rightPanelFullWidth) setActiveTopPanel(null);
-  }, [rightPanelFullWidth]);
+  }, [rightPanelFullWidth, setActiveTopPanel]);
 
   const toggleTopPanel = useCallback((
-    panel: "agents" | "branches" | "session" | "codex-subagents" | "debug",
-    keepMobileToolbarOpen = false,
+    panel: TopPanelKind,
+    _keepMobileToolbarOpen = false,
+    anchorEl?: HTMLElement | null,
   ) => {
     if (isMobile) setSidebarOpen(false);
-    setActiveTopPanel((cur) => cur === panel ? null : panel);
-    if (isMobile && isNarrowMobile && keepMobileToolbarOpen) setMobileToolbarMoreOpen(true);
-  }, [isMobile, isNarrowMobile]);
+    setMobileToolbarMoreOpen(false);
+    setActiveTopPanelState((cur) => {
+      if (cur === panel) {
+        if (panel === "checkpoints" && checkpointBusyRef.current) return cur;
+        topPanelAnchorRef.current = null;
+        return null;
+      }
+      topPanelAnchorRef.current = anchorEl ?? null;
+      return panel;
+    });
+  }, [isMobile]);
 
-  const openSessionStatsPanel = useCallback(() => {
+  const openSessionStatsPanel = useCallback((anchorEl?: HTMLElement | null) => {
+    topPanelAnchorRef.current = anchorEl ?? null;
     if (isMobile) setSidebarOpen(false);
     setMobileToolbarMoreOpen(false);
     setActiveTopPanel("session");
-  }, [isMobile]);
+  }, [isMobile, setActiveTopPanel]);
+
+  // Unified outside-click & Escape dismiss for active topbar popover
+  useEffect(() => {
+    if (!activeTopPanel) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (activeTopPanel === "checkpoints" && checkpointBusyRef.current) return;
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest?.('[data-ag-topbar-popover="true"]')) return;
+      if (target.closest?.('[data-topbar-panel-trigger]')) return;
+      if (target.closest?.('.settings-dialog-backdrop, .settings-dialog-surface, [role="dialog"][aria-modal="true"]')) return;
+      setActiveTopPanel(null);
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    const shouldHandleEscapeHere =
+      activeTopPanel !== "debug"
+      && activeTopPanel !== "swarm"
+      && activeTopPanel !== "checkpoints";
+    const stopEscape = shouldHandleEscapeHere
+      ? listenForPanelEscape(document, () => {
+          const anchor = topPanelAnchorRef.current;
+          setActiveTopPanel(null);
+          if (anchor && anchor.isConnected) {
+            requestAnimationFrame(() => anchor.focus({ preventScroll: true }));
+          }
+        })
+      : () => {};
+
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      stopEscape();
+    };
+  }, [activeTopPanel, setActiveTopPanel]);
 
   // The composer opens Settings too: a bare /mcp opens Settings › MCP (useAgentSession).
   const openSettingsSection = useCallback((section: SettingsSection) => {
@@ -310,10 +464,10 @@ export function useAppShellLayoutAndPanels(params: {
   const handleSidebarToggle = useCallback(() => {
     if (isMobile) {
       setActiveTopPanel(null);
-      setMobileToolbarMoreOpen(false);
     }
+    setMobileToolbarMoreOpen(false);
     setSidebarOpen((open) => !open);
-  }, [isMobile]);
+  }, [isMobile, setActiveTopPanel]);
 
   const handleExpandSidebar = useCallback(() => {
     setSidebarOpen(true);
@@ -327,14 +481,14 @@ export function useAppShellLayoutAndPanels(params: {
 
   const handleRightPanelToggle = useCallback(() => {
     if (!rightPanelOpen && !filePanelActivation.consume()) return;
+    setMobileToolbarMoreOpen(false);
     if (isMobile) {
       setSidebarOpen(false);
       setActiveTopPanel(null);
-      setMobileToolbarMoreOpen(false);
       if (!rightPanelOpen) setMobileNavigationOpen(false);
     }
     setRightPanelOpen((open) => !open);
-  }, [filePanelActivation, isMobile, rightPanelOpen]);
+  }, [filePanelActivation, isMobile, rightPanelOpen, setActiveTopPanel]);
 
   useEffect(() => {
     if (!rightPanelOpen) return;
@@ -367,8 +521,10 @@ export function useAppShellLayoutAndPanels(params: {
     if (!mobileToolbarMoreOpen) return;
 
     const handlePointerDown = (event: PointerEvent) => {
-      const toolbar = mobileToolbarRef.current;
-      if (toolbar && event.composedPath().includes(toolbar)) return;
+      const target = event.target as HTMLElement | null;
+      if (overflowMenuRef.current && target && overflowMenuRef.current.contains(target)) return;
+      if (overflowTriggerRef.current && target && overflowTriggerRef.current.contains(target)) return;
+      if (target?.closest?.('[data-topbar-overflow-trigger="true"], [data-topbar-overflow-menu="true"]')) return;
       setMobileToolbarMoreOpen(false);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -376,6 +532,7 @@ export function useAppShellLayoutAndPanels(params: {
       event.preventDefault();
       event.stopPropagation();
       setMobileToolbarMoreOpen(false);
+      requestAnimationFrame(() => overflowTriggerRef.current?.focus({ preventScroll: true }));
     };
 
     document.addEventListener("pointerdown", handlePointerDown, true);
@@ -386,6 +543,35 @@ export function useAppShellLayoutAndPanels(params: {
     };
   }, [mobileToolbarMoreOpen]);
 
+  useLayoutEffect(() => {
+    if (!mobileToolbarMoreOpen || !topBarRef.current) {
+      setOverflowMenuRect(null);
+      return;
+    }
+    const update = () => {
+      if (!topBarRef.current) return;
+      const topBarRect = topBarRef.current.getBoundingClientRect();
+      const trigger = overflowTriggerRef.current;
+      const anchorRect = trigger && trigger.isConnected ? trigger.getBoundingClientRect() : null;
+      setOverflowMenuRect(
+        computeTopbarOverflowMenuRect({
+          topBarRect,
+          anchorRect,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+        }),
+      );
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(topBarRef.current);
+    window.addEventListener("resize", update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [mobileToolbarMoreOpen, isMobile]);
+
   useEffect(() => {
     setMobileToolbarMoreOpen(false);
   }, [isMobile, isNarrowMobile, selectedSession?.id, newSessionDraftId]);
@@ -395,32 +581,38 @@ export function useAppShellLayoutAndPanels(params: {
   }, [isMobile, selectedSession?.id, newSessionDraftId]);
 
 
-  useEffect(() => {
-    if (!activeTopPanel || !topBarRef.current) return;
+  useLayoutEffect(() => {
+    if (!activeTopPanel || !topBarRef.current) {
+      setTopPanelPos(null);
+      return;
+    }
     const update = () => {
-      const topBarRect = topBarRef.current!.getBoundingClientRect();
-      if (activeTopPanel === "agents") {
-        setTopPanelPos({
-          top: topBarRect.bottom,
-          left: topBarRect.left,
-          width: Math.min(AGENT_PANEL_WIDTH, topBarRect.width),
-        });
-        return;
-      }
-      if (activeTopPanel === "codex-subagents") {
-        setTopPanelPos({
-          top: topBarRect.bottom,
-          left: isMobile ? topBarRect.left : Math.max(topBarRect.left, Math.min(topBarRect.left, window.innerWidth - 760)),
-          width: isMobile ? topBarRect.width : Math.min(760, topBarRect.width),
-        });
-        return;
-      }
-      setTopPanelPos({ top: topBarRect.bottom, left: topBarRect.left, width: topBarRect.width });
+      if (!topBarRef.current) return;
+      const topBarRect = topBarRef.current.getBoundingClientRect();
+      const anchor = topPanelAnchorRef.current;
+      const anchorRect = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null;
+      setTopPanelPos(
+        computeTopbarPopoverRect({
+          kind: activeTopPanel,
+          topBarRect,
+          anchorRect,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          isMobile,
+        }),
+      );
     };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(topBarRef.current);
-    return () => ro.disconnect();
+    const barEl = topBarRef.current.querySelector<HTMLElement>(".ag-topbar-bar");
+    barEl?.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      ro.disconnect();
+      barEl?.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
   }, [activeTopPanel, isMobile]);
 
   const shortcutsHostRef = useRef<HTMLDivElement>(null);
@@ -430,6 +622,8 @@ export function useAppShellLayoutAndPanels(params: {
     filePanelActivation,
     explorerVisible,
     handleExplorerVisibilityChange,
+    topbarGitVisible,
+    handleTopbarGitVisibilityChange,
     quoteSelectionEnabled,
     handleQuoteSelectionChange,
     shellRef,
@@ -449,6 +643,9 @@ export function useAppShellLayoutAndPanels(params: {
     setPendingQuotePrompt,
     topBarRef,
     mobileToolbarRef,
+    overflowTriggerRef,
+    overflowMenuRef,
+    overflowMenuRect,
     branchTree,
     setBranchTree,
     branchActiveLeafId,
@@ -478,12 +675,18 @@ export function useAppShellLayoutAndPanels(params: {
     setSwarmPanelOpen,
     swarmInitialId,
     setSwarmInitialId,
+    swarmInitialCreate,
+    setSwarmInitialCreate,
+    codexInitialAgentId,
+    setCodexInitialAgentId,
     activeSwarmCount,
     setActiveSwarmCount,
     openSwarmPanel,
+    openCodexSubagentsPanel,
     checkpointModal,
     setCheckpointModal,
     openCheckpointModal,
+    setCheckpointBusy,
     topPanelPos,
     debugButtonRef,
     closeDebugPanel,

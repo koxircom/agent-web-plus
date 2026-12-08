@@ -491,13 +491,22 @@ try {
   assert.ok(Array.isArray(durGetJson.recentRuns), "GET /api/durable must return recentRuns");
   assert.ok(durGetJson.recentRuns.some((r) => r.runId === "run-v116-gate"), "Seeded run-v116-gate must be in recentRuns");
 
-  await page.locator('[data-pi-durable-status-btn="true"]').click();
+  const durableStatusBtn = page.locator('[data-pi-durable-status-btn="true"]').first();
+  if (!(await durableStatusBtn.isVisible({ timeout: 1000 }).catch(() => false))) {
+    await page.locator(".chat-composer-add-btn").first().click();
+  }
+  await durableStatusBtn.click();
   const durablePopover = page.locator('[data-pi-durable-history-body="true"]');
   await durablePopover.waitFor({ state: "visible", timeout: 10_000 });
   await durablePopover.locator('[data-pi-durable-tab="history"]').click();
   await durablePopover.locator('[data-pi-durable-run-id="run-v116-gate"]').waitFor({ state: "visible", timeout: 10_000 });
   await durablePopover.locator('[data-pi-durable-run-id="run-v116-gate"]').getByText("E2E Durable 历史重跑验证任务").waitFor({ state: "visible" });
-  await page.locator('[data-pi-durable-status-btn="true"]').click();
+  if (await durableStatusBtn.isVisible().catch(() => false)) {
+    await durableStatusBtn.click();
+  } else {
+    await page.keyboard.press("Escape");
+  }
+  await durablePopover.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => {});
   assertCleanPage(pageErrors, http5xx, "Case 3");
   console.log("[Case 3] PASSED");
 
@@ -505,7 +514,11 @@ try {
   // Case 4: Swarm Aggregated Diff, Patch Preview, Single-Worker Merge & Usage Summary
   // -------------------------------------------------------------------------
   console.log("[Case 4] Checking Swarm aggregated diff, patch preview, single-worker merge & usage summary...");
-  await page.locator('[data-swarm-trigger="true"]').click();
+  const tasksTrigger = page.locator('[data-topbar-panel-trigger="tasks"]:visible').first();
+  if ((await tasksTrigger.count()) > 0) {
+    await tasksTrigger.click();
+  }
+  await page.locator('[data-swarm-trigger="true"]').first().click();
   const boardSelect = page.locator("select.swarm-board-select").first();
   await boardSelect.waitFor({ state: "visible", timeout: 10_000 });
   await boardSelect.selectOption("swarm-v116-gate");

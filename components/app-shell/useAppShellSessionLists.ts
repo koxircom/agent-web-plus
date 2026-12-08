@@ -1,3 +1,4 @@
+import type { TopPanelKind } from "./topbar-popover-geometry";
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,7 +23,7 @@ export function useAppShellSessionLists(params: {
   setInitialSessionRestored: React.Dispatch<React.SetStateAction<boolean>>;
   selectSessionRef: React.MutableRefObject<(session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void>;
   setRefreshKey: React.Dispatch<React.SetStateAction<number>>;
-  setActiveTopPanel: React.Dispatch<React.SetStateAction<"agents" | "branches" | "session" | "codex-subagents" | "debug" | null>>;
+  setActiveTopPanel: React.Dispatch<React.SetStateAction<TopPanelKind | null>>;
   setSessionStats: React.Dispatch<React.SetStateAction<SessionStatsInfo | null>>;
   autoNameStatus: AutoNameStatus;
   setAutoNameStatus: React.Dispatch<React.SetStateAction<AutoNameStatus>>;
@@ -57,6 +58,14 @@ export function useAppShellSessionLists(params: {
       if (session) next[key] = session;
       else delete next[key];
       return next;
+    });
+  }, []);
+  const clearLocalSessionSubmissionsForSession = useCallback((sessionId: string) => {
+    setLocalSessionSubmissions((current) => {
+      const entries = Object.entries(current).filter(
+        ([key, local]) => key !== `retained:${sessionId}` && local.id !== sessionId,
+      );
+      return entries.length === Object.keys(current).length ? current : Object.fromEntries(entries);
     });
   }, []);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
@@ -213,6 +222,7 @@ export function useAppShellSessionLists(params: {
     sessionCatalog,
     localSessions,
     handleSessionSubmissionChange,
+    clearLocalSessionSubmissionsForSession,
     handleSessionsChange,
     sessionsWithSelection,
     activeSessionFamily,

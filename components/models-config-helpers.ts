@@ -1,3 +1,8 @@
+import type { EnabledModelsModelView, EnabledModelsProviderView } from "@/lib/enabled-models";
+import type { ModelCatalogPreset } from "@/lib/model-catalog";
+import type { DiscoveredModel } from "@/lib/model-discovery";
+import type { ModelEntry } from "./models-config/models-config-types";
+
 export interface CompatEntry {
   compat?: Record<string, unknown>;
 }
@@ -237,4 +242,130 @@ export function collectModelRenames(
     });
   }
   return renames;
+}
+
+export interface CustomModelRow {
+  model: ModelEntry;
+  index: number;
+  runtimeModel?: EnabledModelsModelView;
+}
+
+export interface CustomModelRowsResult {
+  rows: CustomModelRow[];
+  runtimeRows: EnabledModelsModelView[];
+  enabledCount: number;
+  totalCount: number;
+  unsavedCount: number;
+}
+
+/** Match draft models in models.json against runtime `enabledModels` state and filter by query. */
+export function buildCustomModelRows(
+  draftModels: readonly ModelEntry[],
+  runtimeProvider: EnabledModelsProviderView | undefined,
+  query: string,
+): CustomModelRowsResult {
+  const byId = new Map<string, EnabledModelsModelView>();
+  for (const runtimeModel of runtimeProvider?.models ?? []) {
+    byId.set(runtimeModel.id, runtimeModel);
+  }
+
+  let enabledCount = 0;
+  let unsavedCount = 0;
+  const allRows: CustomModelRow[] = draftModels.map((model, index) => {
+    const runtimeModel = byId.get(model.id);
+    if (runtimeModel?.enabled) enabledCount += 1;
+    if (!runtimeModel) unsavedCount += 1;
+    return { model, index, runtimeModel };
+  });
+
+  const needle = query.trim().toLowerCase();
+  const rows = needle
+    ? allRows.filter(({ model }) => (
+        model.id.toLowerCase().includes(needle)
+        || (model.name?.toLowerCase().includes(needle) ?? false)
+      ))
+    : allRows;
+
+  const runtimeRows: EnabledModelsModelView[] = [];
+  for (const row of rows) {
+    if (row.runtimeModel) runtimeRows.push(row.runtimeModel);
+  }
+
+  return {
+    rows,
+    runtimeRows,
+    enabledCount,
+    totalCount: draftModels.length,
+    unsavedCount,
+  };
+}
+
+/** Convert a discovered upstream model into a full ModelEntry, preserving parsed capabilities. */
+export function discoveredModelToEntry(discovered: DiscoveredModel): ModelEntry {
+  const entry: ModelEntry = { id: discovered.id };
+  if (discovered.name) entry.name = discovered.name;
+  if (discovered.input?.length) entry.input = [...discovered.input];
+  if (discovered.reasoning !== undefined) entry.reasoning = discovered.reasoning;
+  if (discovered.contextWindow !== undefined) entry.contextWindow = discovered.contextWindow;
+  if (discovered.maxTokens !== undefined) entry.maxTokens = discovered.maxTokens;
+  if (discovered.compat && Object.keys(discovered.compat).length > 0) {
+    entry.compat = { ...discovered.compat };
+  }
+  return entry;
+}
+
+/** Merge catalog metadata into empty fields on a custom ModelEntry, also upgrading stale text-only input when the preset supports images. */
+export function fillEmptyModelFields(
+  model: ModelEntry,
+  preset: ModelCatalogPreset,
+): { model: ModelEntry; appliedCount: number } {
+  const next = { ...model };
+  let appliedCount = 0;
+  if (!model.name?.trim() && preset.name) {
+    next.name = preset.name;
+    appliedCount += 1;
+  }
+  if (model.reasoning === undefined && preset.reasoning === true) {
+    next.reasoning = true;
+    appliedCount += 1;
+  }
+  if (preset.input?.length) {
+    if (!model.input?.length) {
+      next.input = [...preset.input];
+      appliedCount += 1;
+    } else if (preset.input.includes("image") && !model.input.includes("image")) {
+      const merged = [...model.input];
+      for (const modality of preset.input) {
+        if (!merged.includes(modality)) merged.push(modality);
+      }
+      next.input = merged;
+      appliedCount += 1;
+    }
+  }
+  if (model.contextWindow === undefined && preset.contextWindow !== undefined) {
+    next.contextWindow = preset.contextWindow;
+    appliedCount += 1;
+  }
+  if (model.maxTokens === undefined && preset.maxTokens !== undefined) {
+    next.maxTokens = preset.maxTokens;
+    appliedCount += 1;
+  }
+
+  if (preset.cost) {
+    const cost = { ...(model.cost ?? {}) };
+    let filledCostCount = 0;
+    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+      if (cost[key] === undefined && preset.cost[key] !== undefined) {
+        cost[key] = preset.cost[key];
+        filledCostCount += 1;
+      }
+    }
+    const completeCost = parseCompleteModelCost(modelCostToDraft(cost));
+    if (filledCostCount > 0 && completeCost) {
+      const tiers = (preset.cost as { tiers?: unknown })?.tiers;
+      next.cost = { ...cost, ...completeCost, ...(Array.isArray(tiers) ? { tiers: structuredClone(tiers) } : {}) };
+      appliedCount += filledCostCount;
+    }
+  }
+  return { model: next, appliedCount };
 }

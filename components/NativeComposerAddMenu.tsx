@@ -6,9 +6,16 @@ import composerModeIcons from "../lib/composer-mode-icons.json";
 
 type ComposerMode = "normal" | "plan" | "goal";
 
-export function NativeComposerAddMenu({ anchor, mode, onClose, onFile, onMode }: {
+export interface ComposerAddMenuDurableOption {
+  enabled: boolean;
+  onToggle: () => void;
+  onOpenStatus: () => void;
+}
+
+export function NativeComposerAddMenu({ anchor, mode, durable, onClose, onFile, onMode }: {
   anchor: React.RefObject<HTMLButtonElement | null>;
   mode: ComposerMode;
+  durable?: ComposerAddMenuDurableOption;
   onClose: (restoreFocus?: boolean) => void;
   onFile: () => void;
   onMode: (mode: "plan" | "goal") => void;
@@ -26,13 +33,16 @@ export function NativeComposerAddMenu({ anchor, mode, onClose, onFile, onMode }:
     const place = () => {
       if (!button.isConnected || !card.isConnected) { onClose(); return; }
       const bounds = card.getBoundingClientRect();
+      const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
       const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
       if (bounds.bottom <= 0 || bounds.top >= viewportHeight) { onClose(); return; }
-      const width = Math.min(menu.getBoundingClientRect().width, bounds.width, window.innerWidth - 16);
-      const left = Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8));
+      const measuredWidth = menu.getBoundingClientRect().width;
+      const maxWidth = Math.max(180, Math.min(bounds.width, viewportWidth - 16));
+      const width = Math.min(measuredWidth || maxWidth, maxWidth);
+      const left = Math.max(8, Math.min(bounds.left, viewportWidth - width - 8));
       const height = menu.getBoundingClientRect().height;
       const top = Math.max(8, bounds.top >= height + 16 ? bounds.top - height - 8 : Math.min(bounds.bottom + 8, viewportHeight - height - 8));
-      setPosition({ left, top, maxWidth: Math.max(0, Math.min(bounds.right - left, bounds.width, window.innerWidth - left - 8)) });
+      setPosition({ left, top, maxWidth: Math.min(maxWidth, viewportWidth - left - 8) });
     };
     const resize = () => { if (window.innerWidth !== openingWidth) onClose(); else place(); };
     const outside = (event: PointerEvent) => {
@@ -72,7 +82,7 @@ export function NativeComposerAddMenu({ anchor, mode, onClose, onFile, onMode }:
   };
 
   return createPortal(<div ref={menuRef} role="menu" aria-label="输入框模式与附件菜单"
-    data-pi-native-composer-add-menu="true" className="native-composer-add-menu"
+    data-pi-native-composer-add-menu="true" className="native-composer-add-menu pi-native-menu-motion"
     style={position ? { left: position.left, top: position.top, maxWidth: position.maxWidth } : { visibility: "hidden", left: 0, top: 0 }}
     onKeyDown={keyDown}>
     <button type="button" role="menuitem" className="native-composer-menu-item" title="添加任意类型的文件"
@@ -90,5 +100,43 @@ export function NativeComposerAddMenu({ anchor, mode, onClose, onFile, onMode }:
       {item === "plan" && <kbd>Shift+Tab</kbd>}
       {mode === item && <span className="native-composer-menu-check" aria-hidden="true">✓</span>}
     </button>)}
+    {durable && (
+      <>
+        <div className="native-composer-menu-divider" role="separator" />
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={durable.enabled}
+          data-pi-durable-toggle="true"
+          className={`native-composer-menu-item${durable.enabled ? " active" : ""}`}
+          title="开启后直接发送的任务将自动走 Pi Durable Sidecar 持久化运行，Web 重启不中断"
+          onClick={() => { durable.onToggle(); onClose(); }}
+        >
+          <span className="native-composer-menu-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              {durable.enabled && <polyline points="9 12 11 14 15 10" />}
+            </svg>
+          </span>
+          <span className="native-composer-menu-label">持久化模式 <span>{durable.enabled ? "已开启 · Sidecar 续跑" : "断线重启断点续跑"}</span></span>
+          {durable.enabled && <span className="native-composer-menu-check" aria-hidden="true">✓</span>}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          data-pi-durable-status-btn="true"
+          className="native-composer-menu-item"
+          title="查看 Pi Durable Sidecar 状态、队列、运行历史与热重载能力"
+          onClick={() => { onClose(); durable.onOpenStatus(); }}
+        >
+          <span className="native-composer-menu-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+            </svg>
+          </span>
+          <span className="native-composer-menu-label">Sidecar 状态 <span>队列 · 运行历史</span></span>
+        </button>
+      </>
+    )}
   </div>, document.body);
 }

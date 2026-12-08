@@ -7,7 +7,7 @@ import { LazyAttachmentImagePreview } from "./ChatInputLazyControls";
 import { isVideoAttachmentFile } from "./ChatInputMediaHelpers";
 import { NativeDisabledComposerModeNotice } from "./NativeComposerModeControls";
 import { referenceTitle } from "@/lib/session-reference-target";
-import { ModelErrorBanner, ModelNoticeBanner, formatTokenCount } from "./chat-input-helpers";
+import { ModelErrorBanner, ModelNoticeBanner } from "./chat-input-helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function ChatInputBanners({ ctx }: { ctx: any }) {
@@ -25,8 +25,6 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
     compactResultDismissed,
     compactResultText,
     composerFilePasteEnabled,
-    contextUsage,
-    currentContextTokens,
     currentPromptSessionId,
     documentPickerError,
     draftKey,
@@ -36,21 +34,17 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
     handleRetryFile,
     isCodexActive,
     isImageProcessing,
-    isStreaming,
     model,
     modelError,
     modelList,
     modesEnabled,
-    onCompact,
     removeImage,
     retryInfo,
     setCompactErrorDismissed,
     setCompactResultDismissed,
     setDocumentPickerError,
-    setHighContextDismissedAtTokens,
     setImageWarningDismissed,
     setVideoPreviewFile,
-    showHighContextBanner,
     showImageUnsupportedWarning,
     t,
     tooManyImagesNotice
@@ -82,42 +76,6 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
             />
           );
         })()}
-        {showHighContextBanner && (
-          <div className="chat-high-context-banner" data-pi-high-context-banner="true" role="status">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
-              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-              <line x1="12" y1="9" x2="12" y2="13" />
-              <line x1="12" y1="17" x2="12.01" y2="17" />
-            </svg>
-            <span className="chat-high-context-banner-text">
-              <strong>
-                {t("chat.highContextTitle", {
-                  tokens: formatTokenCount(currentContextTokens),
-                })}
-                {typeof contextUsage?.percent === "number" && Number.isFinite(contextUsage.percent)
-                  ? ` (${Math.round(contextUsage.percent)}%)`
-                  : ""}
-              </strong>
-              <span> · {t("chat.highContextBody")}</span>
-            </span>
-            <button
-              type="button"
-              className="chat-high-context-compact-btn"
-              data-pi-high-context-compact-btn="true"
-              disabled={isStreaming}
-              title={isStreaming ? t("chat.highContextWaitRunning") : t("chat.compactContext")}
-              onClick={() => onCompact?.()}
-            >
-              {t("chat.compactContext")}
-            </button>
-            <button
-              type="button"
-              className="chat-high-context-dismiss-btn"
-              onClick={() => setHighContextDismissedAtTokens(currentContextTokens)}
-              aria-label={t("i18n.close")}
-            >×</button>
-          </div>
-        )}
         {/* Retry banner */}
         {retryInfo && (
           <div style={{
@@ -273,6 +231,8 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
                 </LazyAttachmentImagePreview>
                 <button
                   type="button"
+                  aria-label="移除图片"
+                  title="移除图片"
                   onClick={() => removeImage(i)}
                   style={{
                     position: "absolute", top: -4, right: -4,

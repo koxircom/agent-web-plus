@@ -1,11 +1,11 @@
 # Playwright Spec Inventory (`tests/*.pw.*`)
 
-Total classified specs: **72**
+Total classified specs: **85**
 
 | Tier | Name | Count | Execution Mode | Notes |
 | :--- | :--- | ---: | :--- | :--- |
-| Tier 1 | Core CI (`npm run test:pw:core`) | 15 | Self-contained (< 60s) | Runs in CI `playwright-e2e` job; zero external server/LLM dependencies |
-| Tier 2 | On-Demand Feature / Regression | 57 | Nightly shards / local dev server | Requires running app server or feature-specific fixtures |
+| Tier 1 | Core CI (`npm run test:pw:core`) | 27 | Self-contained (< 60s) | Runs in CI `playwright-e2e` job; zero external server/LLM dependencies |
+| Tier 2 | On-Demand Feature / Regression | 58 | Nightly shards / local dev server | Requires running app server or feature-specific fixtures |
 | Tier 3 | Legacy / Historical Acceptance | 0 | Retired | Retired in v1.22.0 (0 legacy specs remaining) |
 
 ## Tier 1 — Core CI (`npm run test:pw:core`)
@@ -23,10 +23,22 @@ Total classified specs: **72**
 | `native-composer-image-dialog.pw.mjs` | `test` | Native composer image preview dialog |
 | `native-image-editor-render.pw.mjs` | `test` | Native image editor rendering |
 | `native-model-menu-owner.pw.mjs` | `direct` | Native model selector menu ownership |
+| `pending-session-recovery.pw.mjs` | `test` | Pending submission sidebar click, recovery card copy, two-click inline removal across IDB and reload |
 | `pricing-cache.pw.mjs` | `test` | Model pricing cache lookup & TTL |
 | `session-spinner-motion.pw.cjs` | `direct` | Session spinner animation ownership |
+| `settings-change-password.pw.mjs` | `test` | Settings General account-security change password validation, eye toggle, and responsive multi-viewport layout |
 | `suggestion-submission.pw.mjs` | `test` | Suggestion pill submission flow |
 | `ui-acceptance-81.pw.mjs` | `test` | Native message alignment acceptance |
+| `v130-15-model-logos.pw.mjs` | `test` | Per-vendor model brand logos in lazy composer, portal dropdown, and mobile viewports |
+| `v130-16-minimap-composer.pw.mjs` | `test` | Compact minimap sizing, queue priority avoidance, wheel/touch rail scroll, wide composer, icon-only continue, and subagent status reconciliation |
+| `v130-17-layout-and-popovers.pw.mjs` | `test` | Pure-white brand logo, bottom obsidian dark composer, Durable folded in add menu, and clamped popovers |
+| `v130-18-topbar-unification.pw.mjs` | `test` | Unified topbar popovers (Swarm, Checkpoints, Agents, Branches, Safety, Git, Debug, SessionStats) chrome, exclusivity, and viewport bounds |
+| `v130-19-liquid-glass-tags.pw.mjs` | `test` | Restrained Liquid Glass tag pills across sidebar, filter bar, settings table, dark and light themes |
+| `v130-20-topbar-overflow-menu.pw.mjs` | `test` | Dynamic priority-based topbar overflow into Antigravity 3-dot vertical menu across foldable, narrow desktop, and mobile viewports |
+| `v131-0-unified-tasks-and-swarm.pw.mjs` | `test` | Unified Tasks & Collab popover, truthful badge reconciliation, minimal/advanced Swarm create, collapsed collab log, and Pi subagent sticky return bar |
+| `v131-2-custom-provider-models.pw.mjs` | `test` | Custom provider single-level sidebar rows with right-pane Available Models switches, search filter, ModelDetail back navigation, and multi-select |
+| `v131-3-chat-polish.pw.mjs` | `test` | Desktop composer flush alignment with message column, zero-flash SSR model names, hidden zero-cost pill, and topbar Git button contrast + settings toggle |
+| `v131-4-draft-migration-and-notices.pw.mjs` | `test` | Real Chromium IndexedDB draft migration reconciliation on reused initial keys and compact deduplicated NoticeShelf across viewports |
 
 ## Tier 2 — On-Demand Feature / Regression
 
@@ -64,6 +76,7 @@ Total classified specs: **72**
 | `native-disabled-mode-notice.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `native-image-annotation-editor.pw.mjs` | `test` | Requires local app server / HTTP harness |
 | `native-stop-feedback.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `native-turn-duration-popover.pw.mjs` | `test` | NativeTurnDuration detail popover mouse, keyboard, and touch layout |
 | `native-turn-usage-message.pw.mjs` | `test` | Requires local app server / HTTP harness |
 | `native-turn-usage-ui.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `native-user-image-alignment.pw.mjs` | `direct` | Requires local app server / HTTP harness |

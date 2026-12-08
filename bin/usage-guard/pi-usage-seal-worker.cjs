@@ -3,7 +3,14 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { scanSession, readState, buildLedger, atomicWrite } = require("./generate-usage-ledger.js");
+const {
+  scanSession,
+  readState,
+  buildLedger,
+  patchLedgerForSessions,
+  isLedgerSnapshotValid,
+  atomicWrite,
+} = require("./generate-usage-ledger.js");
 const {
   resolveAgentDir,
   resolveDefaultScriptsDir,
@@ -174,16 +181,84 @@ async function main() {
   let locked = true;
   const sealForDelete = payload.sealForDelete !== undefined ? Boolean(payload.sealForDelete) : true;
   try {
-    const state = readState(stateFile);
-    const fingerprints = {};
-
-    for (const t of rawTargets) {
+    const preTargets = rawTargets.map((t) => {
       const resolvedPath = path.resolve(t.path);
       const statBefore = fs.statSync(resolvedPath);
       const shaBefore = getHash(resolvedPath);
+      return { sessionId: t.sessionId, resolvedPath, statBefore, shaBefore };
+    });
+
+    let existingLedger = null;
+    if (fs.existsSync(outputFile)) {
+      try {
+        const parsedLedger = JSON.parse(fs.readFileSync(outputFile, "utf8"));
+        if (isLedgerSnapshotValid(parsedLedger)) {
+          existingLedger = parsedLedger;
+        }
+      } catch (_) {
+        existingLedger = null;
+      }
+    }
+
+    const canSkipReseal =
+      Boolean(existingLedger) &&
+      fs.existsSync(stateFile) &&
+      preTargets.every((pre) => {
+        const ing = existingLedger.sessions?.[pre.sessionId]?.ingestion;
+        return (
+          ing &&
+          ing.complete === true &&
+          ing.source === source &&
+          ing.mtimeMs === pre.statBefore.mtimeMs &&
+          ing.size === pre.statBefore.size
+        );
+      });
+
+    if (canSkipReseal) {
+      const fingerprints = {};
+      for (const pre of preTargets) {
+        const statAfter = fs.statSync(pre.resolvedPath);
+        const shaAfter = getHash(pre.resolvedPath);
+        if (pre.shaBefore !== shaAfter) {
+          throw new Error(`File hash changed during seal check: ${pre.resolvedPath}`);
+        }
+        if (
+          pre.statBefore.dev !== statAfter.dev ||
+          pre.statBefore.ino !== statAfter.ino ||
+          pre.statBefore.size !== statAfter.size ||
+          pre.statBefore.mtimeMs !== statAfter.mtimeMs
+        ) {
+          throw new Error(`File stat changed during seal check: ${pre.resolvedPath}`);
+        }
+        fingerprints[pre.sessionId] = {
+          path: pre.resolvedPath,
+          sha256: pre.shaBefore,
+          dev: pre.statBefore.dev,
+          ino: pre.statBefore.ino,
+          size: pre.statBefore.size,
+          mtimeMs: pre.statBefore.mtimeMs,
+        };
+      }
+
+      releaseLock(lockFile, lockFd);
+      locked = false;
+      lockFd = null;
+
+      process.stdout.write(JSON.stringify({ ok: true, version: GUARD_VERSION, targets: fingerprints }));
+      process.exit(0);
+    }
+
+    const state = readState(stateFile);
+    const fingerprints = {};
+    const touchedSessionIds = new Set(preTargets.map((pre) => pre.sessionId));
+
+    for (const pre of preTargets) {
+      const resolvedPath = pre.resolvedPath;
+      const statBefore = pre.statBefore;
+      const shaBefore = pre.shaBefore;
 
       const audit = { assistant: 0, subagentResults: 0, system: 0, partialLines: 0, aggregateOnlyTasks: 0 };
-      await scanSession(resolvedPath, state, source, audit, { sealForDelete });
+      await scanSession(resolvedPath, state, source, audit, { sealForDelete, touchedSessionIds });
 
       const statAfter = fs.statSync(resolvedPath);
       const shaAfter = getHash(resolvedPath);
@@ -202,12 +277,12 @@ async function main() {
       }
 
       // 要求 ingestion.complete === true（无挂起 toolCalls，无未结算嵌套使用，无截断行）
-      const sessionRec = state.sessions[t.sessionId];
+      const sessionRec = state.sessions[pre.sessionId];
       if (!sessionRec || !sessionRec.ingestion || sessionRec.ingestion.complete !== true) {
-        throw new Error(`Session ingestion incomplete or pending tool calls: ${t.sessionId} in ${resolvedPath}`);
+        throw new Error(`Session ingestion incomplete or pending tool calls: ${pre.sessionId} in ${resolvedPath}`);
       }
 
-      fingerprints[t.sessionId] = {
+      fingerprints[pre.sessionId] = {
         path: resolvedPath,
         sha256: shaBefore,
         dev: statBefore.dev,
@@ -217,8 +292,18 @@ async function main() {
       };
     }
 
-    // 构建账本并原子持久化
-    const ledger = buildLedger(state);
+    // 增量更新受影响会话账本（无效时自动回退全量重建）并原子持久化
+    let ledger = null;
+    if (existingLedger) {
+      try {
+        ledger = patchLedgerForSessions(existingLedger, state, touchedSessionIds);
+      } catch (_) {
+        ledger = null;
+      }
+    }
+    if (!ledger) {
+      ledger = buildLedger(state);
+    }
     atomicWrite(stateFile, state);
     atomicWrite(outputFile, ledger);
 

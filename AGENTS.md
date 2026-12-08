@@ -326,5 +326,9 @@ Location: `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`
 --font-mono
 ```
 
+---
 
+## Synology SSD Build & Deploy Cache Policy
 
+- Set `AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache` when running `npm run build` / `next build --webpack` (pre-configured in `pi-agent-awp-test` with a `4g` `/tmp` `tmpfs` mount) so the ~1.1 GB Webpack persistent cache stays in RAM rather than burning `/volume5` NVMe endurance.
+- Always deploy via `scripts/deploy-synology-instance.sh` (or pass `--exclude='.next/cache'` when packaging `.next`) so only the ~58 MB runtime bundle (`.next/server` + `.next/static`) is written to the host target directory.

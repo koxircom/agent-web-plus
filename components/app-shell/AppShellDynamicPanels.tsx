@@ -32,8 +32,11 @@ export function preloadSettingsPanel(): Promise<SettingsPanelComponentType> {
   if (!settingsPanelPreloadPromise) {
     void import("../settings/UsersSettingsPanel").catch(() => {});
     void import("../settings/LspPolicySection").catch(() => {});
-    settingsPanelPreloadPromise = import("../SettingsPanel")
-      .then((module) => {
+    settingsPanelPreloadPromise = Promise.all([
+      import("../../app/settings.css").catch(() => {}),
+      import("../SettingsPanel"),
+    ])
+      .then(([, module]) => {
         resolvedSettingsPanel = module.SettingsPanel;
         return module.SettingsPanel;
       })
@@ -55,7 +58,13 @@ export const SettingsPanel = dynamic(preloadSettingsPanel, {
 
 export { SettingsShortcuts } from "../SettingsShortcuts";
 
-export const ProjectTrustDialog = dynamic(() => import("../ProjectTrustDialog").then((module) => module.ProjectTrustDialog), {
+export const ProjectTrustDialog = dynamic(async () => {
+  const [, mod] = await Promise.all([
+    import("../../app/settings.css").catch(() => {}),
+    import("../ProjectTrustDialog"),
+  ]);
+  return mod.ProjectTrustDialog;
+}, {
   ssr: false,
 });
 
@@ -79,6 +88,10 @@ export const SwarmPanel = dynamic(() => import("../SwarmPanel").then((module) =>
   ssr: false,
 });
 
+export const UnifiedTasksPopover = dynamic(() => import("./UnifiedTasksPopover").then((module) => module.UnifiedTasksPopover), {
+  ssr: false,
+});
+
 export const CheckpointRollbackModal = dynamic(
   () => import("../CheckpointRollbackModal").then((module) => module.CheckpointRollbackModal),
   { ssr: false },
@@ -96,8 +109,11 @@ let resolvedAccountPermissionsModal: AccountModalComponentType | null = null;
 
 export function preloadAccountPermissionsModal(): Promise<AccountModalComponentType> {
   if (!accountModalPreloadPromise) {
-    accountModalPreloadPromise = import("../AccountPermissionsModal")
-      .then((module) => {
+    accountModalPreloadPromise = Promise.all([
+      import("../../app/settings.css").catch(() => {}),
+      import("../AccountPermissionsModal"),
+    ])
+      .then(([, module]) => {
         resolvedAccountPermissionsModal = module.AccountPermissionsModal;
         return module.AccountPermissionsModal;
       })
