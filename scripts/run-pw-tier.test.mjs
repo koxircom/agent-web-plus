@@ -17,11 +17,12 @@ import {
   validateNoBrowserSpecsInUnitScripts,
 } from "./run-pw-tier.mjs";
 
-test("pw-tier-manifest covers all 80 on-disk specs and matches pw-inventory.md with 0 tier3 specs", () => {
+test("pw-tier-manifest covers all on-disk specs and matches pw-inventory.md with 0 tier3 specs", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(DEFAULT_ROOT, MANIFEST_REL), "utf8"));
   const errors = validateManifest(manifest, DEFAULT_ROOT, { checkDocSync: true });
   assert.deepEqual(errors, []);
-  assert.equal(manifest.totalSpecs, 80);
+  assert.equal(manifest.totalSpecs, manifest.specs.length);
+  assert.ok(manifest.totalSpecs >= 85);
   assert.equal(manifest.specs.filter((s) => s.tier === "tier3").length, 0);
   const imgEditor = manifest.specs.find((s) => s.file === "tests/native-image-editor-render.pw.mjs");
   assert.equal(imgEditor?.runner, "test");
