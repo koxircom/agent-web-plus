@@ -422,7 +422,7 @@ try {
     await page.getByText("AWP v1.16 Main Gate").first().click();
   }
   await msgLocator.waitFor({ state: "visible", timeout: 20_000 });
-  const usageTrigger = page.locator('[data-pi-inline-usage-trigger="true"]').first();
+  const usageTrigger = page.locator('[data-pi-native-turn-usage="true"], [data-pi-inline-usage-trigger="true"]').first();
   await usageTrigger.scrollIntoViewIfNeeded();
   await usageTrigger.click();
   await page.locator('[data-pi-native-turn-usage-details="true"]').first().waitFor({ state: "visible", timeout: 10_000 });
@@ -458,7 +458,14 @@ try {
   if (!(await refreshPricingBtn.isVisible({ timeout: 2500 }).catch(() => false))) {
     const modelItem = settingsDialog.getByText(/claude-sonnet-4-5|Claude Sonnet 4\.5/).first();
     if (!(await modelItem.isVisible({ timeout: 2000 }).catch(() => false))) {
-      await settingsDialog.getByText(/anthropic/i).first().click().catch(() => {});
+      const providerTrigger = settingsDialog.locator('[data-models-provider-dropdown-trigger="true"]').first();
+      if (await providerTrigger.isVisible({ timeout: 1000 }).catch(() => false)) {
+        await providerTrigger.click().catch(() => {});
+        const providerMenu = settingsDialog.locator('[data-models-provider-dropdown-menu="true"]').first();
+        await providerMenu.getByText(/anthropic/i).first().click().catch(() => {});
+      } else {
+        await settingsDialog.getByText(/anthropic/i).first().click().catch(() => {});
+      }
     }
     await modelItem.click().catch(() => {});
   }
@@ -526,7 +533,7 @@ try {
   await swarmDialog.waitFor({ state: "visible", timeout: 10_000 });
   await page.locator('[data-swarm-usage-summary="true"]').waitFor({ state: "visible", timeout: 10_000 });
   const usageText = await page.locator('[data-swarm-usage-summary="true"]').innerText();
-  assert.match(usageText, /5,600|5600/, "Swarm usage summary must aggregate 3300+2300=5600 tokens");
+  assert.match(usageText, /5\.6K|5,600|5600/i, "Swarm usage summary must aggregate 3300+2300=5600 tokens");
 
   // Switch to aggregated diff view and verify conflict badge on shared.txt
   await page.locator('[data-swarm-diff-view="aggregated"]').click();
