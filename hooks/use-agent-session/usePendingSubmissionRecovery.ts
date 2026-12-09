@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
-import { isPromptRejectedError, isPromptSubmissionDispatching, readPromptReceipt, sendAgentCommand } from "@/lib/agent-client";
+import { isPromptRejectedError, isPromptSubmissionDispatching, isSessionDeletedError, readPromptReceipt, sendAgentCommand } from "@/lib/agent-client";
 type PromptReceipt = Awaited<ReturnType<typeof readPromptReceipt>>;
 import { deliveryObservationKey, sameRetainedOriginal } from "@/lib/codex-persisted-delivery";
 import { selectQueueRetainedSubmissions } from "@/lib/prompt-observation";
 import { reconcileObservedPromptSubmission } from "@/lib/prompt-observer-reconciliation";
 import {
   certifyDeliveredPromptCapacity,
+  discardPromptSubmissionsForSession,
+  markObservedPromptTerminal,
   markPromptSubmissionsRecalled,
   releasePromptSubmission,
   getPendingPromptSubmissions,
@@ -25,10 +27,11 @@ export interface PendingSubmissionRecoveryOptions {
   sessionIdRef: MutableRefObject<string | null>;
   sessionHookMountedRef: MutableRefObject<boolean>;
   confirmUncertainSubmission: (row: PendingPromptSubmission) => Promise<unknown>;
+  onSessionDeleted?: (sessionId: string) => void;
 }
 
 export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryOptions) {
-  const { currentPromptSessionId, sessionIdRef, sessionHookMountedRef, confirmUncertainSubmission } = options;
+  const { currentPromptSessionId, sessionIdRef, sessionHookMountedRef, confirmUncertainSubmission, onSessionDeleted } = options;
 
   const pendingSubmissions = useSyncExternalStore(
     subscribePendingPromptSubmissions,
@@ -111,11 +114,21 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
         const receipt = await readPromptReceipt(row.sessionId, row.requestId);
         if ((row.sessionId.startsWith("codex:") && receipt.persistedUserConfirmed === true)
             || (!row.sessionId.startsWith("codex:") && receipt.status === "committed")) {
-          if (!await observePersistedDelivery(row)) reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
+          if (await observePersistedDelivery(row)) {
+            releasePromptSubmission(row.requestId, row.sessionId, receipt.clientAttemptId ?? row.clientAttemptId);
+          } else {
+            markObservedPromptTerminal(row.requestId, row.sessionId, receipt.clientAttemptId);
+          }
         } else {
           reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
         }
-      } catch { /* unknown/offline originals remain retained for the next pass */ }
+      } catch (error) {
+        if (isSessionDeletedError(error)) {
+          discardPromptSubmissionsForSession(row.sessionId);
+          onSessionDeleted?.(row.sessionId);
+        }
+        /* unknown/offline originals remain retained for the next pass */
+      }
     }));
   });
 
@@ -292,6 +305,9 @@ export async function settleNonUnknownPendingReceipt(params: {
   }
   if (row.sessionId.startsWith("codex:") && receipt.persistedUserConfirmed === true) {
     const verified = await observePersistedDelivery(row);
+    if (verified) {
+      releasePromptSubmission(row.requestId, row.sessionId, row.clientAttemptId);
+    }
     if (manualCheck) addNotice(verified
       ? { type: "info", message: "已确认消息发送到会话。" }
       : { type: "warning", message: "消息身份仍需核对；原文已保留，本次未恢复或重新发送。" });
@@ -327,8 +343,12 @@ export async function settleNonUnknownPendingReceipt(params: {
   }
   if (receipt.status === "committed") {
     const verified = !row.sessionId.startsWith("codex:") && await observePersistedDelivery(row);
-    reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
-    if (manualCheck) addNotice({ type: "info", message: verified ? "已确认消息发送到会话，原件仍保留。" : "已观察到提交回执；原文和附件仍保留，请核对会话内容，本次未重新发送。" });
+    if (verified) {
+      releasePromptSubmission(row.requestId, row.sessionId, receipt.clientAttemptId ?? row.clientAttemptId);
+    } else {
+      markObservedPromptTerminal(row.requestId, row.sessionId, receipt.clientAttemptId);
+    }
+    if (manualCheck) addNotice({ type: "info", message: verified ? "已确认消息发送到会话，原件已释放。" : "已观察到提交回执；原文和附件仍保留，请核对会话内容，本次未重新发送。" });
     const skipInitialReload = verified && !manualCheck && row.createdAt < mountTimeMs;
     if (!skipInitialReload && sessionHookMountedRef.current && sessionIdRef.current === row.sessionId) {
       maintainEventsConnected(row.sessionId);
@@ -383,9 +403,15 @@ export async function handleConfirmPendingSubmissionError(params: {
   manualCheck: boolean;
   sessionIdRef: MutableRefObject<string | null>;
   restoreRejectedIdentity: (row: PendingPromptSubmission) => Promise<boolean>;
+  onSessionDeleted?: (sessionId: string) => void;
   addNotice: (notice: { id?: string; message: string; type?: NoticeType; recovery?: NoticeRecovery; error?: unknown }) => void;
 }) {
-  const { error, row, manualCheck, sessionIdRef, restoreRejectedIdentity, addNotice } = params;
+  const { error, row, manualCheck, sessionIdRef, restoreRejectedIdentity, onSessionDeleted, addNotice } = params;
+  if (isSessionDeletedError(error)) {
+    discardPromptSubmissionsForSession(row.sessionId);
+    onSessionDeleted?.(row.sessionId);
+    return;
+  }
   if (isPromptRejectedError(error) && !row.sessionId.startsWith("codex:")) {
     if (row.sessionId === sessionIdRef.current) {
       if (!await restoreRejectedIdentity(row)) return;

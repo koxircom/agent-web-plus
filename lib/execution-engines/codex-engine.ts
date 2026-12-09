@@ -2146,11 +2146,45 @@ export async function searchCodexSessions(query: string, signal: AbortSignal, co
       for (let index = 0; index < messages.length; index++) {
         const message = messages[index];
         if (message.role !== "user" && message.role !== "assistant") continue;
-        const text = typeof message.content === "string" ? message.content : message.content.filter(b => b.type === "text").map(b => b.type === "text" ? b.text : "").join("\n");
-        const at = text.toLocaleLowerCase().indexOf(needle);
-        if (at < 0) continue;
-        response.results.push({ session, searchTimestamp: codexSearchTimestamp(row), entryId: projected.context.entryIds[index], blockIndex: 0,
-          before: text.slice(Math.max(0, at - 80), at), match: text.slice(at, at + query.length), after: text.slice(at + query.length, at + query.length + 80) });
+        let matchedText = "";
+        let matchedAt = -1;
+        let matchedBlockIndex = 0;
+        if (typeof message.content === "string") {
+          matchedText = message.content;
+          matchedAt = matchedText.toLocaleLowerCase().indexOf(needle);
+        } else {
+          for (let blockIdx = 0; blockIdx < message.content.length; blockIdx++) {
+            const block = message.content[blockIdx];
+            if (block.type !== "text") continue;
+            const at = block.text.toLocaleLowerCase().indexOf(needle);
+            if (at >= 0) {
+              matchedText = block.text;
+              matchedAt = at;
+              matchedBlockIndex = blockIdx;
+              break;
+            }
+          }
+          if (matchedAt < 0) {
+            const joined = message.content.filter((b) => b.type === "text").map((b) => b.type === "text" ? b.text : "").join("\n");
+            const at = joined.toLocaleLowerCase().indexOf(needle);
+            if (at >= 0) {
+              matchedText = joined;
+              matchedAt = at;
+              const firstTextIdx = message.content.findIndex((b) => b.type === "text");
+              matchedBlockIndex = firstTextIdx >= 0 ? firstTextIdx : 0;
+            }
+          }
+        }
+        if (matchedAt < 0) continue;
+        response.results.push({
+          session,
+          searchTimestamp: codexSearchTimestamp(row),
+          entryId: projected.context.entryIds[index],
+          blockIndex: matchedBlockIndex,
+          before: matchedText.slice(Math.max(0, matchedAt - 80), matchedAt),
+          match: matchedText.slice(matchedAt, matchedAt + query.length),
+          after: matchedText.slice(matchedAt + query.length, matchedAt + query.length + 80),
+        });
         if (response.results.length >= CODEX_SEARCH_MAX_RESULTS && i < candidates.length - 1) incompleteReasons.add("history_or_source_incomplete");
         found = true; break;
       }

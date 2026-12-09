@@ -15,6 +15,8 @@ import type { DebugClientSession } from "@/lib/debug-types";
 import type { ChatDraftFile } from "@/lib/draft-store";
 import type { SessionFileStats } from "@/lib/session-stats";
 import type { SessionUsageSnapshot } from "@/lib/session-usage";
+import type { NativeTurnDuration } from "@/lib/native-turn-duration";
+import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
 import type {
   AgentMessage,
   BlockingExtensionUiRequest,
@@ -49,6 +51,8 @@ export interface SessionData {
     hasMore: boolean;
     thinkingLevel: string;
     model: { provider: string; modelId: string } | null;
+    turnUsages?: Record<string, NativeTurnUsageValue>;
+    turnDurations?: Record<string, NativeTurnDuration>;
   };
   /** Cumulative usage over ALL session-file entries (incl. compacted history). */
   stats?: SessionFileStats;
@@ -435,6 +439,8 @@ export function getResidentSessionData(sessionId: string): SessionData | null {
             hasMore: cached.hasMore,
             thinkingLevel: cached.thinkingLevel,
             model: cached.model,
+            ...(exact?.context?.turnUsages ? { turnUsages: exact.context.turnUsages } : {}),
+            ...(exact?.context?.turnDurations ? { turnDurations: exact.context.turnDurations } : {}),
           },
           stats: cached.stats as SessionData["stats"],
           navigationTotalTurns: cached.navigationTotalTurns,

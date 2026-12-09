@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { EnabledModelsView } from "@/lib/enabled-models";
 import { resolveProviderGroupBrand } from "@/lib/model-brand";
@@ -37,13 +37,19 @@ export function ModelsProviderDropdown({
 }: ModelsProviderDropdownProps) {
   const { locale, t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const barRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
-  const addShortLabel = locale.startsWith("zh") ? "添加" : "Add";
+  const isZh = locale.startsWith("zh");
+  const addShortLabel = isZh ? "添加" : "Add";
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setQuery("");
+      return;
+    }
     const onPointerDown = (event: PointerEvent) => {
       if (!barRef.current?.contains(event.target as Node)) {
         setOpen(false);
@@ -75,6 +81,40 @@ export function ModelsProviderDropdown({
         return { name, data, models, brand };
       }),
     [customProviders],
+  );
+
+  const totalProviderCount =
+    activeOAuth.length + activeApiKey.length + customProviderEntries.length;
+  const showSearch = totalProviderCount >= 8;
+  const needle = showSearch ? deferredQuery.trim().toLowerCase() : "";
+
+  const filteredOAuth = useMemo(
+    () =>
+      needle
+        ? activeOAuth.filter(
+            (p) => p.name.toLowerCase().includes(needle) || p.id.toLowerCase().includes(needle),
+          )
+        : activeOAuth,
+    [activeOAuth, needle],
+  );
+
+  const filteredApiKey = useMemo(
+    () =>
+      needle
+        ? activeApiKey.filter(
+            (p) =>
+              p.displayName.toLowerCase().includes(needle) || p.id.toLowerCase().includes(needle),
+          )
+        : activeApiKey,
+    [activeApiKey, needle],
+  );
+
+  const filteredCustom = useMemo(
+    () =>
+      needle
+        ? customProviderEntries.filter((entry) => entry.name.toLowerCase().includes(needle))
+        : customProviderEntries,
+    [customProviderEntries, needle],
   );
 
   const activeSummary = useMemo(() => {
@@ -121,8 +161,8 @@ export function ModelsProviderDropdown({
     setOpen(false);
   };
 
-  const hasManaged = activeOAuth.length > 0 || activeApiKey.length > 0;
-  const hasCustom = customProviderEntries.length > 0;
+  const hasManaged = filteredOAuth.length > 0 || filteredApiKey.length > 0;
+  const hasCustom = filteredCustom.length > 0;
 
   return (
     <div ref={barRef} className="models-provider-dropdown-bar">
@@ -217,80 +257,112 @@ export function ModelsProviderDropdown({
           className="models-provider-dropdown-menu"
           data-models-provider-dropdown-menu="true"
         >
-          {activeOAuth.map((p) => {
-            const isSelected = selection?.type === "oauth" && selection.providerId === p.id;
-            const badge = providerBadgeLabel(enabledModelsView, p.id);
-            return (
-              <button
-                key={`oauth:${p.id}`}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                className={`models-provider-dropdown-option${isSelected ? " is-active" : ""}`}
-                onClick={() => handleChoose({ type: "oauth", providerId: p.id })}
+          {showSearch && (
+            <div className="config-entity-picker-search-wrap">
+              <svg
+                className="config-entity-picker-search-icon"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
               >
-                <ProviderIcon id={p.id} size={15} />
-                <span className="models-provider-dropdown-option-name">{p.name}</span>
-                {badge && <span className="models-sidebar-badge">{badge}</span>}
-                {isSelected && <OptionCheckIcon />}
-              </button>
-            );
-          })}
-
-          {activeApiKey.map((p) => {
-            const isSelected = selection?.type === "apikey" && selection.providerId === p.id;
-            const badge = providerBadgeLabel(enabledModelsView, p.id);
-            return (
-              <button
-                key={`apikey:${p.id}`}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                className={`models-provider-dropdown-option${isSelected ? " is-active" : ""}`}
-                onClick={() => handleChoose({ type: "apikey", providerId: p.id })}
-              >
-                <ProviderIcon id={p.id} size={15} />
-                <span className="models-provider-dropdown-option-name">{p.displayName}</span>
-                {badge && <span className="models-sidebar-badge">{badge}</span>}
-                {isSelected && <OptionCheckIcon />}
-              </button>
-            );
-          })}
-
-          {hasManaged && hasCustom && <div className="models-provider-dropdown-divider" />}
-
-          {loading ? (
-            <div className="models-provider-dropdown-empty">{t("i18n.loading")}</div>
-          ) : !hasManaged && !hasCustom ? (
-            <div className="models-provider-dropdown-empty">{t("i18n.selectProviderModel")}</div>
-          ) : (
-            customProviderEntries.map(({ name, brand }) => {
-              const isSelected =
-                (selection?.type === "provider" && selection.name === name) ||
-                (selection?.type === "model" && selection.providerName === name);
-              const badge = providerBadgeLabel(enabledModelsView, name);
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <input
+                type="search"
+                data-config-entity-picker-filter="true"
+                className="config-entity-picker-search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={isZh ? "筛选 Provider…" : "Filter providers…"}
+                aria-label={isZh ? "筛选 Provider" : "Filter providers"}
+              />
+            </div>
+          )}
+          <div className="models-provider-dropdown-list">
+            {filteredOAuth.map((p) => {
+              const isSelected = selection?.type === "oauth" && selection.providerId === p.id;
+              const badge = providerBadgeLabel(enabledModelsView, p.id);
               return (
                 <button
-                  key={`custom:${name}`}
+                  key={`oauth:${p.id}`}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
                   className={`models-provider-dropdown-option${isSelected ? " is-active" : ""}`}
-                  onClick={() => handleChoose({ type: "provider", name })}
+                  onClick={() => handleChoose({ type: "oauth", providerId: p.id })}
                 >
-                  <ModelLogo
-                    brand={brand}
-                    provider={name}
-                    size={14}
-                    style={{ color: "var(--text-dim)" }}
-                  />
-                  <span className="models-provider-dropdown-option-name">{name}</span>
+                  <ProviderIcon id={p.id} size={15} />
+                  <span className="models-provider-dropdown-option-name">{p.name}</span>
                   {badge && <span className="models-sidebar-badge">{badge}</span>}
                   {isSelected && <OptionCheckIcon />}
                 </button>
               );
-            })
-          )}
+            })}
+
+            {filteredApiKey.map((p) => {
+              const isSelected = selection?.type === "apikey" && selection.providerId === p.id;
+              const badge = providerBadgeLabel(enabledModelsView, p.id);
+              return (
+                <button
+                  key={`apikey:${p.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`models-provider-dropdown-option${isSelected ? " is-active" : ""}`}
+                  onClick={() => handleChoose({ type: "apikey", providerId: p.id })}
+                >
+                  <ProviderIcon id={p.id} size={15} />
+                  <span className="models-provider-dropdown-option-name">{p.displayName}</span>
+                  {badge && <span className="models-sidebar-badge">{badge}</span>}
+                  {isSelected && <OptionCheckIcon />}
+                </button>
+              );
+            })}
+
+            {hasManaged && hasCustom && <div className="models-provider-dropdown-divider" />}
+
+            {loading ? (
+              <div className="models-provider-dropdown-empty">{t("i18n.loading")}</div>
+            ) : !hasManaged && !hasCustom ? (
+              <div className="models-provider-dropdown-empty">
+                {needle ? (isZh ? "无匹配 Provider" : "No matching providers") : t("i18n.selectProviderModel")}
+              </div>
+            ) : (
+              filteredCustom.map(({ name, brand }) => {
+                const isSelected =
+                  (selection?.type === "provider" && selection.name === name) ||
+                  (selection?.type === "model" && selection.providerName === name);
+                const badge = providerBadgeLabel(enabledModelsView, name);
+                return (
+                  <button
+                    key={`custom:${name}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`models-provider-dropdown-option${isSelected ? " is-active" : ""}`}
+                    onClick={() => handleChoose({ type: "provider", name })}
+                  >
+                    <ModelLogo
+                      brand={brand}
+                      provider={name}
+                      size={14}
+                      style={{ color: "var(--text-dim)" }}
+                    />
+                    <span className="models-provider-dropdown-option-name">{name}</span>
+                    {badge && <span className="models-sidebar-badge">{badge}</span>}
+                    {isSelected && <OptionCheckIcon />}
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
     </div>

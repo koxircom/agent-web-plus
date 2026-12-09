@@ -140,6 +140,7 @@ function parseConnectionSnapshot(value: unknown): ConnectionSnapshot {
 
 export function ExecutionEngineSettings() {
   const [settings, setSettings] = useState(INITIAL_SETTINGS);
+  const [savedLegacy, setSavedLegacy] = useState<{ url: string; username: string } | null>(null);
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -147,6 +148,7 @@ export function ExecutionEngineSettings() {
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [checkResult, setCheckResult] = useState<ExecutionEngineCheckResult | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
 
@@ -210,6 +212,7 @@ export function ExecutionEngineSettings() {
       .then((data) => {
         if (controller.signal.aborted || !mountedRef.current) return;
         setSettings(data);
+        setSavedLegacy({ url: data.codex.url, username: data.codex.username });
         setLoaded(true);
       })
       .catch((error: unknown) => {
@@ -310,16 +313,22 @@ export function ExecutionEngineSettings() {
     }
   }, []);
 
-  const save = useCallback(async () => {
+  const save = useCallback(async (options?: {
+    overrideSettings?: typeof INITIAL_SETTINGS;
+    rollbackOnError?: typeof INITIAL_SETTINGS;
+    autoSavedLabel?: string;
+  }) => {
     if (!mountedRef.current) return;
+    const target = options?.overrideSettings ?? settings;
     setSaveError(null);
+    setSaveNotice(null);
     setCheckError(null);
-    if (settings.defaultEngine === "codex" && !settings.codex.enabled
+    if (target.defaultEngine === "codex" && !target.codex.enabled
       && !(connectionSnapshot?.registry.selectedConnectionId && connectionSnapshot.registry.selectedConnectionId !== "legacy")) {
       setSaveError("请先启用 Codex 或选择一个已启用的 Codex 连接，再将其设为默认执行引擎。");
       return;
     }
-    if (settings.defaultEngine === "codex" && (!connectionsReady || connectionsLoading || connectionsPending)) {
+    if (target.defaultEngine === "codex" && (!connectionsReady || connectionsLoading || connectionsPending)) {
       setSaveError("请先读取并确认 Codex 连接选择，再切换默认执行引擎。");
       return;
     }
@@ -327,16 +336,16 @@ export function ExecutionEngineSettings() {
     setSaving(true);
     try {
       const codex: Record<string, unknown> = {
-        enabled: settings.codex.enabled,
-        url: settings.codex.url.trim(),
-        username: settings.codex.username,
+        enabled: target.codex.enabled,
+        url: target.codex.url.trim(),
+        username: target.codex.username,
         ...(password ? { password } : {}),
         ...(clearPassword ? { clearPassword: true } : {}),
       };
       const response = await fetch("/api/execution-engines", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ defaultEngine: settings.defaultEngine, codex }),
+        body: JSON.stringify({ defaultEngine: target.defaultEngine, codex }),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) throw new Error(getErrorMessage(data, `保存执行引擎设置失败（HTTP ${response.status}）。`));
@@ -344,9 +353,11 @@ export function ExecutionEngineSettings() {
       const saved = parseSettings(data);
       if (mountedRef.current) {
         setSettings(saved);
+        setSavedLegacy({ url: saved.codex.url, username: saved.codex.username });
         setPassword("");
         setClearPassword(false);
         setCheckResult(null);
+        setSaveNotice(options?.autoSavedLabel ?? "执行引擎设置已保存。");
       }
       const activeConnectionId = connectionSnapshot?.registry.selectedConnectionId ?? undefined;
       const check = saved.defaultEngine === "codex" ? await checkSavedConfiguration(activeConnectionId) : null;
@@ -355,7 +366,10 @@ export function ExecutionEngineSettings() {
         detail: { engine: saved.defaultEngine, cwd, projects: check?.projects, codexEnabled: saved.codex.enabled || Boolean(activeConnectionId && activeConnectionId !== "legacy"), connectionId: activeConnectionId },
       }));
     } catch (error) {
-      if (mountedRef.current) setSaveError(error instanceof Error ? error.message : "保存执行引擎设置失败。");
+      if (mountedRef.current) {
+        if (options?.rollbackOnError) setSettings(options.rollbackOnError);
+        setSaveError(error instanceof Error ? error.message : "保存执行引擎设置失败。");
+      }
     } finally {
       if (mountedRef.current) setSaving(false);
     }
@@ -450,12 +464,22 @@ export function ExecutionEngineSettings() {
   }, [connectionSnapshot, connectionsBusy, connectionsLoading, connectionsPending, settings.codex.enabled]);
 
   const setCodexEnabled = (enabled: boolean) => {
-    setSettings((current) => {
-      const codex = { ...current.codex, enabled };
-      return !enabled && current.defaultEngine === "codex"
-        ? { defaultEngine: "pi", codex }
-        : { ...current, codex };
-    });
+    const prev = settings;
+    const codex = { ...prev.codex, enabled };
+    const nextSettings: typeof INITIAL_SETTINGS = !enabled && prev.defaultEngine === "codex"
+      ? { defaultEngine: "pi", codex }
+      : { ...prev, codex };
+    setSettings(nextSettings);
+    setSaveError(null);
+    if (!enabled || nextSettings.codex.url.trim()) {
+      void save({
+        overrideSettings: nextSettings,
+        rollbackOnError: prev,
+        autoSavedLabel: enabled ? "默认 Codex 连接已启用（已自动保存）" : "默认 Codex 连接已停用（已自动保存）",
+      });
+    } else {
+      setSaveNotice("请填写服务地址后保存");
+    }
   };
 
   const selectedConnection = connectionSnapshot?.registry.connections.find((connection) => connection.id === editingConnectionId) ?? null;
@@ -483,6 +507,13 @@ export function ExecutionEngineSettings() {
     setConfirmPasswordClear(false);
   }, [selectedConnection?.id, connectionSnapshot?.registry.revision]);
 
+  const hasUnsavedLegacyInputs = savedLegacy !== null && (
+    settings.codex.url !== savedLegacy.url
+    || settings.codex.username !== savedLegacy.username
+    || password.length > 0
+    || clearPassword
+  );
+
   const inputStyle = (disabled: boolean): CSSProperties => ({ ...INPUT_STYLE, opacity: disabled ? 0.65 : 1 });
 
   return (
@@ -499,10 +530,20 @@ export function ExecutionEngineSettings() {
           aria-label="默认执行引擎"
           value={settings.defaultEngine}
           disabled={!loaded || saving}
-          onChange={(event) => setSettings((current) => ({
-            ...current,
-            defaultEngine: event.target.value === "codex" ? "codex" : "pi",
-          }))}
+          onChange={(event) => {
+            const nextEngine = event.target.value === "codex" ? "codex" : "pi";
+            if (nextEngine === settings.defaultEngine) return;
+            const prev = settings;
+            const nextSettings: typeof INITIAL_SETTINGS = { ...prev, defaultEngine: nextEngine };
+            setSettings(nextSettings);
+            void save({
+              overrideSettings: nextSettings,
+              rollbackOnError: prev,
+              autoSavedLabel: nextEngine === "codex"
+                ? "默认执行引擎已切换为 Codex（已自动保存）"
+                : "默认执行引擎已切换为 Pi Agent（已自动保存）",
+            });
+          }}
           style={{ width: "100%", maxWidth: 420, minHeight: 36, padding: "6px 9px", color: "var(--text)", background: "var(--bg-panel)", border: "1px solid var(--border)", borderRadius: 6 }}
         >
           <option value="pi">Pi Agent</option>
@@ -567,6 +608,7 @@ export function ExecutionEngineSettings() {
             <strong style={{ fontSize: 14 }}>Codex 默认连接</strong>
             <ConfigSwitch
               checked={settings.codex.enabled}
+              loading={saving}
               disabled={!loaded || saving}
               label="启用默认 Codex 连接"
               onChange={setCodexEnabled}
@@ -634,6 +676,11 @@ export function ExecutionEngineSettings() {
           {saveError || checkError}
         </div>
       )}
+      {saveNotice && !saveError && (
+        <div role="status" data-pi-execution-engine-save-status="true" style={{ marginTop: 10, color: "var(--settings-success, #15803d)", fontSize: 12 }}>
+          {saveNotice}
+        </div>
+      )}
       {checkResult?.connected && (
         <div role="status" style={{ marginTop: 14, color: "var(--text-muted)", fontSize: 13 }}>
           <div>Codex 连接已连接。</div>
@@ -654,9 +701,11 @@ export function ExecutionEngineSettings() {
       )}
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 18 }}>
-        <ConfigButton variant="primary" disabled={!loaded || saving || checking} onClick={() => void save()}>
-          {saving ? "保存中…" : "保存默认执行引擎"}
-        </ConfigButton>
+        {(hasUnsavedLegacyInputs || saving || Boolean(saveError)) && (
+          <ConfigButton variant="primary" disabled={!loaded || saving || checking} onClick={() => void save()}>
+            {saving ? "保存中…" : "保存默认执行引擎"}
+          </ConfigButton>
+        )}
         <ConfigButton
           disabled={!loaded || checking || (selectedDefaultConnection
             ? !connectionsReady || connectionsPending

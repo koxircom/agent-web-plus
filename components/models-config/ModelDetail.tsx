@@ -68,6 +68,8 @@ export function ModelDetail({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const catalogRequestIdRef = useRef(0);
   const catalogUndoRef = useRef<ModelEntry | null>(null);
+  const pricingRequestIdRef = useRef(0);
+  const pricingAbortRef = useRef<AbortController | null>(null);
   const costTemplateRef = useRef(model.cost);
   const set = <K extends keyof ModelEntry>(k: K, v: ModelEntry[K]) => onChange({ ...model, [k]: v });
   const setCost = (key: ModelCostKey, value: string) => {
@@ -105,6 +107,10 @@ export function ModelDetail({
   const handleRefreshOfficialPricing = useCallback(async () => {
     const query = model.id.trim();
     if (!query || builtinPricingState.phase === "loading") return;
+    const requestId = ++pricingRequestIdRef.current;
+    pricingAbortRef.current?.abort();
+    const controller = new AbortController();
+    pricingAbortRef.current = controller;
     setBuiltinPricingState({ phase: "loading" });
     try {
       const params = new URLSearchParams({
@@ -114,7 +120,7 @@ export function ModelDetail({
         provider: providerName,
         ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
       });
-      const res = await fetch(`/api/models-config/catalog?${params}`);
+      const res = await fetch(`/api/models-config/catalog?${params}`, { signal: controller.signal });
       const data = await res.json() as {
         source?: string;
         match?: {
@@ -127,6 +133,7 @@ export function ModelDetail({
         remoteError?: string;
         error?: string;
       };
+      if (controller.signal.aborted || requestId !== pricingRequestIdRef.current) return;
       if (!res.ok || data.error) {
         setBuiltinPricingState({ phase: "error", message: data.error ?? `HTTP ${res.status}` });
         return;
@@ -146,17 +153,24 @@ export function ModelDetail({
         }),
       });
     } catch (error) {
+      if (controller.signal.aborted || requestId !== pricingRequestIdRef.current) return;
       setBuiltinPricingState({ phase: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (pricingAbortRef.current === controller) pricingAbortRef.current = null;
     }
   }, [applyPricingMatch, builtinPricingState.phase, model.id, provider.baseUrl, providerName, t]);
 
   const handleApplyBuiltinPricing = useCallback(async () => {
     const query = model.id.trim();
     if (!query || builtinPricingState.phase === "loading") return;
+    const requestId = ++pricingRequestIdRef.current;
+    pricingAbortRef.current?.abort();
+    const controller = new AbortController();
+    pricingAbortRef.current = controller;
     setBuiltinPricingState({ phase: "loading" });
     try {
       const params = new URLSearchParams({ builtin: "1", q: query, provider: providerName });
-      const res = await fetch(`/api/models-config/catalog?${params}`);
+      const res = await fetch(`/api/models-config/catalog?${params}`, { signal: controller.signal });
       const data = await res.json() as {
         match?: {
           provider: string;
@@ -167,6 +181,7 @@ export function ModelDetail({
         } | null;
         error?: string;
       };
+      if (controller.signal.aborted || requestId !== pricingRequestIdRef.current) return;
       if (!res.ok || data.error) {
         setBuiltinPricingState({ phase: "error", message: data.error ?? `HTTP ${res.status}` });
         return;
@@ -175,17 +190,7 @@ export function ModelDetail({
         setBuiltinPricingState({ phase: "error", message: t("models.builtinPricingNotFound") });
         return;
       }
-      const nextModel: ModelEntry = {
-        ...model,
-        cost: structuredClone(data.match.cost),
-        ...(model.contextWindow === undefined && data.match.contextWindow !== undefined ? { contextWindow: data.match.contextWindow } : {}),
-        ...(model.maxTokens === undefined && data.match.maxTokens !== undefined ? { maxTokens: data.match.maxTokens } : {}),
-      };
-      onChange(nextModel);
-      const nextDraft = modelCostToDraft(nextModel.cost);
-      costDraftRef.current = nextDraft;
-      setCostDraft(nextDraft);
-      setCostEditing(false);
+      applyPricingMatch(data.match);
       setBuiltinPricingState({
         phase: "done",
         message: t("models.builtinPricingApplied", {
@@ -195,9 +200,12 @@ export function ModelDetail({
         }),
       });
     } catch (error) {
+      if (controller.signal.aborted || requestId !== pricingRequestIdRef.current) return;
       setBuiltinPricingState({ phase: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (pricingAbortRef.current === controller) pricingAbortRef.current = null;
     }
-  }, [builtinPricingState.phase, model, onChange, providerName, t]);
+  }, [applyPricingMatch, builtinPricingState.phase, model.id, providerName, t]);
 
   const toggleCostEditing = () => {
     if (costEditing) {
@@ -224,8 +232,14 @@ export function ModelDetail({
   })();
 
   useEffect(() => {
+    pricingRequestIdRef.current += 1;
+    pricingAbortRef.current?.abort();
+    pricingAbortRef.current = null;
     setTestState({ phase: "idle" });
     setBuiltinPricingState({ phase: "idle" });
+    return () => {
+      pricingAbortRef.current?.abort();
+    };
   }, [providerName, provider.baseUrl, provider.api, provider.apiKey, model.id, model.api]);
 
   useEffect(() => {

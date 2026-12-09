@@ -23,13 +23,36 @@ export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine
   const rgb = hex ? [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) : null;
   const previewColor = rgb ? (rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722 > .179 ? "#111111" : "#ffffff") : "var(--text)";
   const preview = formatBrowserTabTitle(value.appearance, { project, agent: engine === "codex" ? "Codex" : "Pi Agent", text: value.text, app: BRAND_NAME });
-  const update = (patch: Partial<BrowserTabAppearance>) => { setDraft({ ...value, appearance: { ...value.appearance, ...patch } }); setFeedback(""); };
-  const save = async (reset = false) => {
-    if (saving || isLoading) return;
+  const persistDraft = async (nextDraft: Draft, auto = false) => {
+    if (saving || isLoading || !isBrowserTabAppearance(nextDraft.appearance)) return;
     setSaving(true); setFeedback("");
     try {
-      const result = reset ? await resetTitle() : await saveTitle(value.text, value.appearance, value.baseRevision);
-      if (result.success) { setDraft(null); setFeedback(reset ? "已恢复默认标签页" : "已保存，同一服务的其他页面会自动同步"); }
+      const result = await saveTitle(nextDraft.text, nextDraft.appearance, nextDraft.baseRevision);
+      if (result.success) {
+        setDraft(null);
+        setFeedback(auto ? "已自动保存，同一服务的其他页面会自动同步" : "已保存，同一服务的其他页面会自动同步");
+      } else {
+        if (result.conflict) setDraft(current => current ? { ...current, baseRevision: getBrowserTabTitleSnapshot().revision } : current);
+        setFeedback(result.conflict ? "设置已被其他页面修改。你的草稿已保留，请核对后再次保存。" : `保存失败：${result.error || "请稍后重试"}`);
+      }
+    } finally { setSaving(false); }
+  };
+  const update = (patch: Partial<BrowserTabAppearance>) => { setDraft({ ...value, appearance: { ...value.appearance, ...patch } }); setFeedback(""); };
+  const updateAndAutoSave = (patch: Partial<BrowserTabAppearance>) => {
+    const nextDraft: Draft = { ...value, appearance: { ...value.appearance, ...patch } };
+    setDraft(nextDraft);
+    void persistDraft(nextDraft, true);
+  };
+  const save = async (reset = false) => {
+    if (saving || isLoading) return;
+    if (!reset) {
+      await persistDraft(value, false);
+      return;
+    }
+    setSaving(true); setFeedback("");
+    try {
+      const result = await resetTitle();
+      if (result.success) { setDraft(null); setFeedback("已恢复默认标签页"); }
       else {
         if (result.conflict) setDraft(current => current ? { ...current, baseRevision: getBrowserTabTitleSnapshot().revision } : current);
         setFeedback(result.conflict ? "设置已被其他页面修改。你的草稿已保留，请核对后再次保存。" : `保存失败：${result.error || "请稍后重试"}`);
@@ -46,7 +69,7 @@ export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine
       <input id="settings-browser-tab-template" className="settings-select" value={value.appearance.titleTemplate} disabled={saving || isLoading} maxLength={320} onChange={e => update({ titleTemplate: e.target.value })} aria-describedby="settings-tab-template-help" />
       <div id="settings-tab-template-help" className="settings-row-description">支持 {'{project}'} 项目、{'{agent}'} Pi Agent/Codex、{'{text}'} 自定义文本、{'{app}'} 应用名。可自由调整顺序和分隔符。</div>
       <div className="settings-browser-tab-presets" aria-label="标题组合预设">
-        {[["项目 + Agent", "{project} · {agent}"], ["项目 + 自定义", "{project} · {text}"], ["仅自定义", "{text}"], ["默认", DEFAULT_TAB_APPEARANCE.titleTemplate]].map(([label, template]) => <ConfigButton key={label} size="small" variant="ghost" disabled={saving || isLoading} onClick={() => update({ titleTemplate: template })}>{label}</ConfigButton>)}
+        {[["项目 + Agent", "{project} · {agent}"], ["项目 + 自定义", "{project} · {text}"], ["仅自定义", "{text}"], ["默认", DEFAULT_TAB_APPEARANCE.titleTemplate]].map(([label, template]) => <ConfigButton key={label} size="small" variant="ghost" disabled={saving || isLoading} onClick={() => updateAndAutoSave({ titleTemplate: template })}>{label}</ConfigButton>)}
       </div>
       <label htmlFor="settings-browser-tab-title">自定义文本</label>
       <input id="settings-browser-tab-title" className="settings-select" value={value.text} disabled={saving || isLoading} maxLength={160} placeholder="例如：开发环境、正式环境" onChange={e => { setDraft({ ...value, text: sanitizeRawBrowserTabTitle(e.target.value) }); setFeedback(""); }} />
@@ -56,7 +79,7 @@ export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine
           <div className="settings-browser-tab-color-controls">
             <input id={`settings-tab-${key}`} type="color" value={value.appearance[key] || "#6250e9"} disabled={saving || isLoading} onChange={e => update({ [key]: e.target.value })} />
             <span>{value.appearance[key] || "自动"}</span>
-            <ConfigButton size="small" variant="ghost" disabled={saving || isLoading || !value.appearance[key]} onClick={() => update({ [key]: "" })}>自动</ConfigButton>
+            <ConfigButton size="small" variant="ghost" disabled={saving || isLoading || !value.appearance[key]} onClick={() => updateAndAutoSave({ [key]: "" })}>自动</ConfigButton>
           </div>
         </div>)}
       </div>
@@ -68,7 +91,9 @@ export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine
       </div>
       {!valid && <p role="alert" className="settings-row-description">请输入非空模板（最多 160 个字符），仅使用上方支持的变量。</p>}
       <div className="settings-browser-tab-actions">
-        <ConfigButton size="small" variant="primary" aria-label="保存标签页设置" disabled={saving || isLoading || !changed || !valid} onClick={() => void save()}>{saving ? "保存中…" : "保存标签页设置"}</ConfigButton>
+        {(changed || saving) && (
+          <ConfigButton size="small" variant="primary" aria-label="保存标签页设置" disabled={saving || isLoading || !changed || !valid} onClick={() => void save()}>{saving ? "保存中…" : "保存标签页设置"}</ConfigButton>
+        )}
         <ConfigButton size="small" variant="ghost" disabled={saving || isLoading || (!rawTitle && !appearance && !draft)} onClick={() => void save(true)}>恢复默认</ConfigButton>
       </div>
       {(feedback || error) && <p role="status" className="settings-row-description">{feedback || `设置读取失败：${error}`}</p>}

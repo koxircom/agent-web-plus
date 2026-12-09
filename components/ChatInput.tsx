@@ -9,6 +9,7 @@ import {
   mergeRestoredSubmissionDraft,
   mergeRestoredSubmissionText,
   setDraft,
+  type ChatDraft,
   type ChatDraftFile,
   type ChatDraftImage,
 } from "@/lib/draft-store";
@@ -334,6 +335,25 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     } else lastSuggestionTapRef.current = next;
   }, [visibleSuggestion, suggestionKey, acceptInlineSuggestion, cancelSuggestionTouch]);
 
+  const buildCurrentDraft = useCallback((overrides?: Partial<ChatDraft>): ChatDraft => {
+    const nextValue = overrides && "value" in overrides ? (overrides.value ?? "") : valueRef.current;
+    const nextImages = overrides && "images" in overrides
+      ? (overrides.images ?? [])
+      : attachedImagesRef.current.map(imageToDraftImage);
+    const nextFiles = overrides && "files" in overrides
+      ? (overrides.files ?? [])
+      : attachedFilesRef.current;
+    const nextReferences = overrides && "references" in overrides
+      ? (overrides.references ?? [])
+      : attachedReferencesRef.current;
+    return {
+      value: nextValue,
+      images: nextImages,
+      ...(nextFiles.length > 0 ? { files: nextFiles } : {}),
+      ...(nextReferences.length > 0 ? { references: nextReferences } : {}),
+    };
+  }, []);
+
   const replaceAttachedImage = useCallback<ChatInputHandle["replaceAttachedImage"]>((index, expectedImage, replacement) => {
     const current = attachedImagesRef.current;
     if (!Number.isInteger(index) || index < 0 || index >= current.length
@@ -353,13 +373,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return next;
     });
     const owner = draftKeyRef.current;
-    if (owner) setDraft(owner, {
-      value: valueRef.current,
-      images: next.map(imageToDraftImage),
-      ...(attachedFilesRef.current.length ? { files: attachedFilesRef.current } : {}),
-    });
+    if (owner) setDraft(owner, typeof buildCurrentDraft === "function"
+      ? buildCurrentDraft({ images: next.map(imageToDraftImage) })
+      : {
+          value: valueRef.current,
+          images: next.map(imageToDraftImage),
+          ...(attachedFilesRef.current.length ? { files: attachedFilesRef.current } : {}),
+          ...(typeof attachedReferencesRef !== "undefined" && attachedReferencesRef.current.length
+            ? { references: attachedReferencesRef.current }
+            : {}),
+        });
     return true;
-  }, []);
+  }, [buildCurrentDraft]);
 
   const handleImageEditSave = useCallback(async (
     index: number,
@@ -387,7 +412,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     value, attachedImages, attachedFiles, attachedReferences,
     textareaRef, documentFileInputRef, documentPickerGenerationRef, isMountedRef, undoStackRef, undoDebounceTimerRef,
     draftKeyRef, draftHydratedKeyRef, draftHydrationPromiseRef,
-    valueRef, attachedImagesRef, attachedFilesRef, attachedReferencesRef, rawComposerFilesMapRef,
+    valueRef, attachedImagesRef, attachedFilesRef, attachedReferencesRef, buildCurrentDraft, rawComposerFilesMapRef,
     pendingImagesForOwner, pendingImageOwnersRef, pendingImageCountRef, setImageProcessingRevision,
     committedImageOwnerRef, composerContextApiRef,
     argumentCompletionRequestRef, argumentCompletionAbortRef, argumentCompletionRequestSnapshotRef,
@@ -398,9 +423,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   useImperativeHandle(ref, () => {
     const ops = createImperativeComposerHelpers({
-      textareaRef, valueRef, value, draftKeyRef, attachedImagesRef, attachedFilesRef,
+      textareaRef, valueRef, value, draftKeyRef, attachedImagesRef, attachedFilesRef, attachedReferencesRef, buildCurrentDraft,
       pendingImageCountRef, draftHydrationPromiseRef, pendingImageOwnersRef, pendingImagesForOwner,
-      setValue, setAtQuery, setHistoryMenuOpen, setAttachedImages, setAttachedFiles,
+      setValue, setAtQuery, setHistoryMenuOpen, setAttachedImages, setAttachedFiles, setAttachedReferences,
       consumeDocumentFiles, processImageFiles,
     });
     const handle: ChatInputHandle = {
@@ -429,6 +454,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const storedFiles = (typeof attachedFilesRef !== "undefined" && targetsCurrentComposer)
         ? (attachedFilesRef?.current ?? [])
         : (storedDraft?.files ?? []);
+      const storedReferences = (typeof attachedReferencesRef !== "undefined" && targetsCurrentComposer)
+        ? (attachedReferencesRef?.current ?? [])
+        : (storedDraft?.references ?? []);
       const restoredDraft = mergeRestoredSubmissionDraft(
         text,
         images,
@@ -438,6 +466,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           : (storedDraft?.images ?? []),
         files,
         storedFiles.length > 0 ? storedFiles : undefined,
+        undefined,
+        storedReferences.length > 0 ? storedReferences : undefined,
       );
       // The first optimistic message switches ChatWindow out of its empty-state
       // layout and remounts this component. Persist synchronously so recovery is

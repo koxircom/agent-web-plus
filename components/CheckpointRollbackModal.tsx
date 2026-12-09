@@ -412,7 +412,12 @@ export function CheckpointRollbackModalView({
       });
     }
     return openStackedDialog(document, dialogRef.current, () => {
-      if (!busyRef.current) onCloseRef.current();
+      if (busyRef.current) return;
+      if (confirmTargetRef.current) {
+        onCancelConfirmRef.current();
+        return;
+      }
+      onCloseRef.current();
     });
   }, [presentation]);
 

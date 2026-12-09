@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import { GitDeliveryPanel } from "./GitDeliveryPanel";
 import {
   buildMultiDiffReviewPrompt,
@@ -90,7 +91,88 @@ function renderUnifiedDiffLines(file: GitDiffBundleFile) {
   );
 }
 
-export function GitMultiDiffModal({
+class GitMultiDiffErrorBoundary extends Component<
+  { onClose: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error("GitMultiDiffModal render error:", error);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="多文件代码 Diff 审阅与交付"
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 1050,
+          background: "rgba(0, 0, 0, 0.55)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 16,
+        }}
+      >
+        <div
+          role="alert"
+          style={{
+            padding: "16px 20px",
+            borderRadius: 16,
+            border: "1px solid var(--border)",
+            background: "var(--bg-panel)",
+            color: "var(--text)",
+            fontSize: 12,
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <span>多文件 Diff 视图渲染失败，请重试。</span>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ failed: false });
+              this.props.onClose();
+            }}
+            style={{
+              height: 26,
+              padding: "0 10px",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              background: "var(--bg-hover)",
+              color: "var(--text)",
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
+
+export function GitMultiDiffModal(props: GitMultiDiffModalProps) {
+  if (!props.open) return null;
+  return (
+    <GitMultiDiffErrorBoundary onClose={props.onClose}>
+      <GitMultiDiffModalInner {...props} />
+    </GitMultiDiffErrorBoundary>
+  );
+}
+
+function GitMultiDiffModalInner({
   open,
   cwd,
   refreshToken,
@@ -158,14 +240,13 @@ export function GitMultiDiffModal({
     return () => abortRef.current?.abort();
   }, [open, cwd, refreshToken, scope, loadBundle, initialBundle]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+    return listenForStackedDialogEscape(document, () => onCloseRef.current());
+  }, [open]);
 
   const filteredFiles = useMemo(() => {
     const files = bundle?.files ?? [];
@@ -214,7 +295,7 @@ export function GitMultiDiffModal({
         style={{
           width: "min(1120px, 100%)",
           height: "min(88vh, 860px)",
-          borderRadius: 10,
+          borderRadius: 16,
           border: "1px solid var(--border)",
           background: "var(--bg-panel)",
           display: "flex",

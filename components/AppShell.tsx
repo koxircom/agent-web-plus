@@ -34,8 +34,9 @@ import { replaceSessionUrl, newSessionUrl } from "@/lib/session-navigation";
 import { getInitialNavigation, withTabOpen, navigationEngine, withoutCwdParameter } from "@/lib/initial-navigation";
 import { clearTabOpenNewSession, clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
 import { OpenSessionContext } from "./open-session-context";
-import { rekeyDraft } from "@/lib/draft-store";
-import { setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
+import { clearDraft, rekeyDraft } from "@/lib/draft-store";
+import { deleteSessionViewSnapshot } from "@/lib/session-view-cache";
+import { clearLastOpen, setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
 import type { SessionInfo } from "@/lib/types";
 import type { SettingsSection } from "@/lib/settings-navigation";
 import type { SidebarBootstrap, WebUserBootSnapshot } from "@/lib/sidebar-bootstrap";
@@ -631,7 +632,11 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     // repeating the full sidebar catalogue request for this same transition.
     void fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" })
       .then(async (response) => {
-        const data = await response.json() as { info?: SessionInfo };
+        const data = await response.json().catch(() => ({})) as { info?: SessionInfo; code?: string };
+        if (response.status === 410 || data.code === "session_deleted") {
+          handleSessionDeleted(sessionId);
+          return;
+        }
         if (!response.ok || !data.info) return;
         apply(data.info);
       })
@@ -650,7 +655,11 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     }
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
-      const data = await response.json() as { info?: SessionInfo; error?: string };
+      const data = await response.json().catch(() => ({})) as { info?: SessionInfo; error?: string; code?: string };
+      if (response.status === 410 || data.code === "session_deleted") {
+        handleSessionDeleted(sessionId);
+        return;
+      }
       if (!response.ok || !data.info) throw new Error(data.error ?? `HTTP ${response.status}`);
       if (intent !== navigationIntentRef.current) return;
       handleSelectSession(data.info);
@@ -743,11 +752,54 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     setInitialSessionRestored(true);
   }, []);
 
+  const clearDeletedWorkspaceMemory = useCallback((sessionId: string, selected: SessionInfo | null) => {
+    if (!sessionId) return;
+    if (selected?.id === sessionId) {
+      clearLastOpen(workspaceKeyOf(selected));
+      if (selected.cwd) clearLastOpen(selected.cwd);
+    }
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        const raw = window.localStorage.getItem("pi-web:last-open-by-workspace");
+        if (raw) {
+          const parsed = JSON.parse(raw) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const [workspaceKey, rememberedId] of Object.entries(parsed as Record<string, unknown>)) {
+              if (rememberedId === sessionId) clearLastOpen(workspaceKey);
+            }
+          }
+        }
+      }
+    } catch {
+      // Storage unavailable — best-effort cleanup.
+    }
+  }, []);
+
+  const cleanupDeletedSessionLocalArtifacts = useCallback((sessionId: string, selected: SessionInfo | null) => {
+    if (!sessionId) return;
+    discardPromptSubmissionsForSession(sessionId);
+    clearLocalSessionSubmissionsForSession(sessionId);
+    clearDraft(sessionId);
+    deleteSessionViewSnapshot(sessionId);
+    clearTabOpenSession(sessionId);
+    clearDeletedWorkspaceMemory(sessionId, selected);
+  }, [clearDeletedWorkspaceMemory, clearLocalSessionSubmissionsForSession]);
+
+  const replaceClearedSessionUrl = useCallback((sessionId: string, cwd?: string | null) => {
+    if (sessionId.startsWith("codex:")) {
+      const deletedConnectionId = codexSessionConnectionId(sessionId);
+      const destination = cwd ? newSessionUrl(cwd, "codex") : "?engine=codex";
+      replaceSessionUrl(destination + connectionQuery(deletedConnectionId));
+    } else {
+      replaceSessionUrl(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"));
+    }
+  }, []);
+
   const handleSessionDeleted = useCallback((sessionId: string) => {
     invalidateWorkspaceRestore();
     setRefreshKey((k) => k + 1);
+    cleanupDeletedSessionLocalArtifacts(sessionId, selectedSession);
     if (selectedSession?.id === sessionId) {
-      clearTabOpenSession(sessionId);
       const cwd = selectedSession.cwd;
       const draftId = typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
@@ -761,25 +813,21 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
       setBranchActiveLeafId(null);
       setBranchSwitchLocked(false);
       setActiveTopPanel((panel) => panel === "debug" ? panel : null);
-      if (sessionId.startsWith("codex:")) {
-        const deletedConnectionId = codexSessionConnectionId(sessionId);
-        const destination = cwd ? newSessionUrl(cwd, "codex") : "?engine=codex";
-        replaceSessionUrl(destination + connectionQuery(deletedConnectionId));
-      } else {
-        replaceSessionUrl(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"));
-      }
+      replaceClearedSessionUrl(sessionId, cwd);
+    } else if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("session") === sessionId) {
+      const fallbackCwd = new URLSearchParams(window.location.search).get("cwd");
+      replaceClearedSessionUrl(sessionId, fallbackCwd);
     }
-  }, [invalidateWorkspaceRestore, selectedSession]);
+  }, [cleanupDeletedSessionLocalArtifacts, invalidateWorkspaceRestore, replaceClearedSessionUrl, selectedSession]);
 
   const handleDiscardPendingSession = useCallback((sessionOrId: SessionInfo | string) => {
     const sessionId = typeof sessionOrId === "string" ? sessionOrId : sessionOrId.id;
     if (!sessionId) return;
-    discardPromptSubmissionsForSession(sessionId);
-    clearLocalSessionSubmissionsForSession(sessionId);
-    if (selectedSession?.id === sessionId && (selectedSession.submissionPending || selectedSession.transient)) {
+    cleanupDeletedSessionLocalArtifacts(sessionId, selectedSession);
+    if (selectedSession?.id === sessionId) {
       handleSessionDeleted(sessionId);
     }
-  }, [clearLocalSessionSubmissionsForSession, handleSessionDeleted, selectedSession]);
+  }, [cleanupDeletedSessionLocalArtifacts, handleSessionDeleted, selectedSession]);
 
   const handleDiscardSavedPrompt = useCallback((submission: PendingPromptSubmission) => {
     discardPromptSubmission(submission.requestId, submission.sessionId);

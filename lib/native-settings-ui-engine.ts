@@ -66,6 +66,8 @@ export interface ModulesPanelDeps {
 
 export function formatTokenNumber(num: unknown): string {
   if (typeof num !== "number" || Number.isNaN(num) || num <= 0) return "0";
+  if (num >= 1_000_000_000_000) return `${(num / 1_000_000_000_000).toFixed(2)}T`;
+  if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(2)}B`;
   if (num >= 1000000) return `${(num / 1000000).toFixed(2)}M`;
   if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
   return num.toLocaleString();

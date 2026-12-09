@@ -33,12 +33,13 @@ import {
 } from "./web-permissions";
 import {
   createWebSessionToken,
+  getSessionCookieCandidates,
   isValidBasicAuthorization,
   isValidWebPassword,
   isValidWebSessionToken,
   isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
   PI_WEB_SESSION_MAX_AGE,
+  resolveSessionCookieName,
 } from "./web-auth";
 
 export type WebUserRole = "admin" | "member";
@@ -640,16 +641,80 @@ function readCookieFromRequest(request: Request, cookieName: string): string | u
   return undefined;
 }
 
+export interface ResolvedSessionCookieUser {
+  user: ResolvedWebUser;
+  cookieName: string;
+  token: string;
+  primaryCookieName: string;
+  fromLegacyFallback: boolean;
+}
+
+export function resolveSessionCookieUser(
+  request: Request | null | undefined,
+  envPassword = process.env.PI_WEB_PASSWORD,
+  now = Date.now(),
+): ResolvedSessionCookieUser | null {
+  if (!request) return null;
+  const primaryCookieName = resolveSessionCookieName(request);
+  const candidates = getSessionCookieCandidates(request);
+  for (const cookieName of candidates) {
+    const token = readCookieFromRequest(request, cookieName);
+    if (!token) continue;
+    const user = verifyWebSessionTokenForUser(token, envPassword, now);
+    if (user) {
+      return {
+        user,
+        cookieName,
+        token,
+        primaryCookieName,
+        fromLegacyFallback: cookieName !== primaryCookieName,
+      };
+    }
+  }
+  return null;
+}
+
+export function hasExpiredSessionCookie(
+  request: Request | null | undefined,
+  envPassword = process.env.PI_WEB_PASSWORD,
+): boolean {
+  if (!request) return false;
+  for (const cookieName of getSessionCookieCandidates(request)) {
+    const token = readCookieFromRequest(request, cookieName);
+    if (token && verifyWebSessionTokenForUser(token, envPassword, 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveSessionUserFromCookieStore(
+  cookieStore: { get(name: string): { value?: string } | undefined } | null | undefined,
+  headerStore: { get(name: string): string | null } | null | undefined,
+  envPassword = process.env.PI_WEB_PASSWORD,
+): ResolvedWebUser | null {
+  if (!cookieStore) return null;
+  const candidates = getSessionCookieCandidates(
+    headerStore ? { headers: headerStore } : null,
+    { includeSecureVariant: true },
+  );
+  for (const cookieName of candidates) {
+    const token = cookieStore.get(cookieName)?.value;
+    if (!token) continue;
+    const user = verifyWebSessionTokenForUser(token, envPassword);
+    if (user) return user;
+  }
+  return null;
+}
+
 export function resolveRequestWebUser(
   request: Request | null | undefined,
   envPassword = process.env.PI_WEB_PASSWORD,
 ): ResolvedWebUser | null {
   if (!request) return null;
-  const basicUser = verifyAnyBasicAuthorization(request.headers.get("authorization"), envPassword);
-  if (basicUser) return basicUser;
-  const cookieToken = readCookieFromRequest(request, PI_WEB_SESSION_COOKIE);
-  if (!cookieToken) return null;
-  return verifyWebSessionTokenForUser(cookieToken, envPassword);
+  const cookieMatch = resolveSessionCookieUser(request, envPassword);
+  if (cookieMatch) return cookieMatch.user;
+  return verifyAnyBasicAuthorization(request.headers.get("authorization"), envPassword);
 }
 
 export function resolveEffectiveUserPermissionsForUser(

@@ -44,3 +44,9 @@ test("a bulk run confirms like the package switch and asks for a reload in an op
   assert.match(source, /setActionMessage\(sessionId \? `\$\{message\} \$\{t\("agents\.reloadRequired"\)\}` : message\)/);
   assert.match(source, /t\("plugins\.bulkFailed", \{ count: failures\.length, total: results\.length \}\)/);
 });
+
+test("invalidates both plugins and skills prefetch caches and enforces AddPluginPanel busy lock", () => {
+  assert.match(source, /invalidateSettingsPrefetch\("\/api\/plugins"\);\s*invalidateSettingsPrefetch\("\/api\/skills"\);/);
+  assert.match(source, /const addBusy = busyKey !== null \|\| updatingAll;/);
+  assert.match(source, /if \(mutationBusyRef\.current\) return;/);
+});

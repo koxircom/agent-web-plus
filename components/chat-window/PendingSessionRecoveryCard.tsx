@@ -66,6 +66,8 @@ export function PendingSessionRecoveryCard({
   const badgeLabel = error === "Session not found" ? "未生成服务端会话" : "会话暂未就绪";
   const createdLabel = session.modified ? formatRelativeTime(session.modified, locale) : "";
 
+  if (error === "Session deleted") return null;
+
   const handleCopy = (key: string, text: string) => {
     if (!copyTextFallback(text)) return;
     setCopiedKey(key);
@@ -78,14 +80,16 @@ export function PendingSessionRecoveryCard({
     <div
       key="pending-session-recovery-center"
       data-pi-pending-session-recovery="true"
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto p-5"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto p-5"
     >
       <div
         style={{
           width: "min(520px, 100%)",
-          border: "1px solid var(--border)",
-          borderRadius: 12,
-          background: "var(--bg-panel)",
+          margin: "auto 0",
+          flexShrink: 0,
+          border: "1px solid var(--ow-border-strong, var(--border))",
+          borderRadius: 16,
+          background: "var(--ow-card-bg, var(--bg-panel))",
           padding: "16px 18px",
           display: "flex",
           flexDirection: "column",
@@ -101,7 +105,8 @@ export function PendingSessionRecoveryCard({
                 fontSize: 11,
                 padding: "2px 8px",
                 borderRadius: 999,
-                border: "1px solid var(--border)",
+                border: "1px solid var(--ow-border-strong, var(--border))",
+                background: "var(--ow-card-subtle, var(--bg))",
                 color: "var(--text-muted)",
               }}
             >
@@ -123,10 +128,10 @@ export function PendingSessionRecoveryCard({
                   key={row.requestId}
                   data-pi-pending-recovery-item={row.requestId}
                   style={{
-                    border: "1px solid var(--border)",
+                    border: "1px solid var(--ow-border-strong, var(--border))",
                     borderRadius: 8,
                     padding: "10px 12px",
-                    background: "var(--bg)",
+                    background: "var(--ow-card-subtle, var(--bg))",
                   }}
                 >
                   <details open={items.length === 1}>
@@ -173,8 +178,8 @@ export function PendingSessionRecoveryCard({
                       style={{
                         padding: "4px 10px",
                         borderRadius: 6,
-                        border: "1px solid var(--border)",
-                        background: "transparent",
+                        border: "1px solid var(--ow-border-strong, var(--border))",
+                        background: "var(--ow-card-subtle, transparent)",
                         color: "var(--text-muted)",
                         fontSize: 12,
                         cursor: "pointer",
@@ -197,8 +202,8 @@ export function PendingSessionRecoveryCard({
                       style={{
                         padding: "4px 10px",
                         borderRadius: 6,
-                        border: "1px solid var(--border)",
-                        background: "transparent",
+                        border: "1px solid var(--ow-border-strong, var(--border))",
+                        background: "var(--ow-card-subtle, transparent)",
                         color: "var(--text-muted)",
                         fontSize: 12,
                         cursor: rowChecking ? "default" : "pointer",
@@ -215,10 +220,10 @@ export function PendingSessionRecoveryCard({
         ) : session.firstMessage ? (
           <div
             style={{
-              border: "1px solid var(--border)",
+              border: "1px solid var(--ow-border-strong, var(--border))",
               borderRadius: 8,
               padding: "10px 12px",
-              background: "var(--bg)",
+              background: "var(--ow-card-subtle, var(--bg))",
               fontSize: 13,
               lineHeight: 1.5,
               whiteSpace: "pre-wrap",
@@ -238,8 +243,8 @@ export function PendingSessionRecoveryCard({
               minHeight: 28,
               padding: "4px 11px",
               borderRadius: 6,
-              border: "1px solid var(--border)",
-              background: "var(--bg-hover)",
+              border: "1px solid var(--ow-border-strong, var(--border))",
+              background: "var(--ow-hover, var(--bg-hover))",
               color: "var(--text)",
               fontSize: 12,
               fontWeight: 500,

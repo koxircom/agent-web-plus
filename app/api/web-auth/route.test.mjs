@@ -99,3 +99,83 @@ test("rejects cross-origin login attempts", async () => {
   ));
   assert.equal(response.status, 403);
 });
+
+test("issues distinct port- and scheme-scoped cookies across 30140, 30141, and 30441", async () => {
+  const login30140 = await POST(new NextRequest("http://10.0.0.2:30140/api/web-auth", {
+    method: "POST",
+    headers: {
+      Host: "10.0.0.2:30140",
+      Origin: "http://10.0.0.2:30140",
+      "Sec-Fetch-Site": "same-origin",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ password: "correct horse battery staple" }),
+  }));
+  assert.equal(login30140.status, 200);
+  const c30140 = login30140.headers.get("set-cookie");
+  assert.match(c30140, /^pi_web_session_30140=v1\./);
+  assert.doesNotMatch(c30140, /;\s*Secure\b/i);
+
+  const login30141 = await POST(new NextRequest("http://10.0.0.2:30141/api/web-auth", {
+    method: "POST",
+    headers: {
+      Host: "10.0.0.2:30141",
+      Origin: "http://10.0.0.2:30141",
+      "Sec-Fetch-Site": "same-origin",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ password: "correct horse battery staple" }),
+  }));
+  assert.equal(login30141.status, 200);
+  const c30141 = login30141.headers.get("set-cookie");
+  assert.match(c30141, /^pi_web_session_30141=v1\./);
+
+  const login30441 = await POST(new NextRequest("http://10.0.0.2:30141/api/web-auth", {
+    method: "POST",
+    headers: {
+      Host: "10.0.0.2:30441",
+      Origin: "https://10.0.0.2:30441",
+      "x-forwarded-proto": "https",
+      "Sec-Fetch-Site": "same-origin",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ password: "correct horse battery staple" }),
+  }));
+  assert.equal(login30441.status, 200);
+  const c30441 = login30441.headers.get("set-cookie");
+  assert.match(c30441, /^pi_web_session_s30441=v1\./);
+  assert.match(c30441, /;\s*Secure\b/i);
+});
+
+test("logout on 30140 clears pi_web_session_30140 and only clears legacy cookie if valid for this instance", async () => {
+  const foreignRes = await DELETE(new NextRequest("http://10.0.0.2:30140/api/web-auth", {
+    method: "DELETE",
+    headers: {
+      Host: "10.0.0.2:30140",
+      Origin: "http://10.0.0.2:30140",
+      "Sec-Fetch-Site": "same-origin",
+      Cookie: "pi_web_session_30140=some; pi_web_session=foreign_invalid_from_30141",
+    },
+  }));
+  assert.equal(foreignRes.status, 200);
+  const foreignSetCookies = foreignRes.headers.getSetCookie();
+  assert.equal(foreignSetCookies.some((c) => c.startsWith("pi_web_session_30140=;")), true);
+  assert.equal(foreignSetCookies.some((c) => c.startsWith("pi_web_session=;")), false);
+
+  // Now test with a valid legacy cookie for this instance
+  const validLogin = await POST(request("POST", { password: "correct horse battery staple" }));
+  const validLegacyPair = validLogin.headers.get("set-cookie").split(";", 1)[0];
+  const ownLegacyRes = await DELETE(new NextRequest("http://10.0.0.2:30140/api/web-auth", {
+    method: "DELETE",
+    headers: {
+      Host: "10.0.0.2:30140",
+      Origin: "http://10.0.0.2:30140",
+      "Sec-Fetch-Site": "same-origin",
+      Cookie: validLegacyPair,
+    },
+  }));
+  assert.equal(ownLegacyRes.status, 200);
+  const ownSetCookies = ownLegacyRes.headers.getSetCookie();
+  assert.equal(ownSetCookies.some((c) => c.startsWith("pi_web_session_30140=;")), true);
+  assert.equal(ownSetCookies.some((c) => c.startsWith("pi_web_session=;")), true);
+});

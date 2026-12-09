@@ -385,6 +385,12 @@ export function createSidebarShortcutsFallbackHandler(
   };
 }
 
+export function hasEnhancementSessionGroupProcessor(
+  win: WindowRecord | undefined = getDefaultWindow(),
+): boolean {
+  return typeof win?.__PI_ENH_PROCESS_SESSION_GROUPS__ === "function";
+}
+
 export function processEnhancementSessionGroups<T>(
   groups: T[],
   win: WindowRecord | undefined = getDefaultWindow(),

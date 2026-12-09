@@ -27,22 +27,13 @@ import {
   ConfigDetailStack,
   ConfigEmptyState,
   ConfigFooter,
-  ConfigListAction,
   ConfigPanelShell,
-  ConfigSidebar,
-  ConfigSidebarItem,
-  ConfigSidebarList,
-  ConfigSidebarText,
   ConfigSplitView,
 } from "./SettingsUi";
 import {
   EnabledModelsBanner,
   useEnabledModels,
 } from "./EnabledModelsSection";
-import { providerBadgeLabel } from "./enabled-models-helpers";
-import { resolveProviderGroupBrand } from "@/lib/model-brand";
-import { ModelLogo } from "./ModelLogo";
-import { ProviderIcon } from "./ProviderIcon";
 import {
   customSelectionExists,
   readRememberedSelection,
@@ -59,6 +50,12 @@ import { OAuthDetail, ApiKeyDetail } from "./models-config/ProviderAuthDetails";
 import { AddProviderPicker } from "./models-config/AddProviderPicker";
 import { ModelsProviderDropdown } from "./models-config/ModelsProviderDropdown";
 
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function hasEmptyModelId(cfg: ModelsJson): boolean {
+  return Object.values(cfg.providers ?? {}).some((p) => (p.models ?? []).some((m) => !m.id || !m.id.trim()));
+}
+
 // ── Main component ────────────────────────────────────────────────────────────
 
 export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
@@ -69,7 +66,10 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
   // apply immediately instead of waiting for this panel's Save button.
   const enabledModels = useEnabledModels(cwd);
   const [config, setConfig] = useState<ModelsJson>({ providers: {} });
+  const configRef = useRef(config);
+  configRef.current = config;
   const [loading, setLoading] = useState(true);
+  const [savedConfigJson, setSavedConfigJson] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // Set when models.json could not be read. Saving stays disabled: the draft
@@ -111,6 +111,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       .then((d) => {
         const normalized = d.providers ? d : { ...d, providers: {} };
         setConfig(normalized);
+        setSavedConfigJson(JSON.stringify(normalized));
         savedProvidersRef.current = new Set(Object.keys(normalized.providers ?? {}));
         savedModelIdsRef.current = savedModelIds(normalized);
         const keys = Object.keys(normalized.providers ?? {});
@@ -175,30 +176,24 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
 
   const deleteProvider = useCallback((name: string) => {
     savedModelIdsRef.current.delete(name);
+    const remaining = Object.keys(configRef.current.providers ?? {}).filter((key) => key !== name);
     setConfig((prev) => {
       const providers = { ...(prev.providers ?? {}) };
       delete providers[name];
       return { ...prev, providers };
     });
-    setConfig((prev) => {
-      const remaining = Object.keys(prev.providers ?? {});
-      setSelection(remaining.length > 0 ? { type: "provider", name: remaining[0] } : null);
-      return prev;
-    });
+    setSelection(remaining.length > 0 ? { type: "provider", name: remaining[0] } : null);
   }, []);
 
   const addModel = useCallback((providerName: string) => {
     trackAddedModels(savedModelIdsRef.current, providerName, 1);
+    const nextIndex = configRef.current.providers?.[providerName]?.models?.length ?? 0;
     setConfig((prev) => {
       const provider = prev.providers?.[providerName] ?? {};
       const models = [...(provider.models ?? []), { id: "" }];
       return { ...prev, providers: { ...(prev.providers ?? {}), [providerName]: { ...provider, models } } };
     });
-    setConfig((prev) => {
-      const idx = (prev.providers?.[providerName]?.models?.length ?? 1) - 1;
-      setSelection({ type: "model", providerName, index: idx });
-      return prev;
-    });
+    setSelection({ type: "model", providerName, index: nextIndex });
   }, []);
 
   const addDiscoveredModels = useCallback((providerName: string, discovered: DiscoveredModel[]) => {
@@ -221,14 +216,71 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     });
   }, []);
 
+  const persistConfigSnapshot = useCallback(async (config: ModelsJson) => {
+    if (loadError) return;
+    setSaving(true);
+    setSaveError(null);
+    setSavedOk(false);
+    try {
+      invalidateSettingsPrefetch("/api/models-config");
+      const res = await fetch("/api/models-config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(config),
+      });
+      const d = await res.json() as { success?: boolean; error?: string };
+      if (!res.ok || d.error) setSaveError(d.error ?? `HTTP ${res.status}`);
+      else {
+        setSavedConfigJson(JSON.stringify(config));
+        setSavedOk(true);
+        setTimeout(() => setSavedOk(false), 2000);
+        // models.json just changed under the switches: providers may have been
+        // renamed, models added, deleted or renamed. Re-verify the stored
+        // patterns against the new catalog and re-read.
+        const renames = [...renamesRef.current].map(([from, to]) => ({ from, to }));
+        const modelRenames = collectModelRenames(config, savedModelIdsRef.current, renamesRef.current);
+        savedProvidersRef.current = new Set(Object.keys(config.providers ?? {}));
+        savedModelIdsRef.current = savedModelIds(config);
+        renamesRef.current.clear();
+        enabledModels.resync(renames, modelRenames);
+      }
+    } catch (e) {
+      setSaveError(String(e));
+    } finally {
+      invalidateSettingsPrefetch("/api/models-config");
+      invalidateSettingsPrefetch("/api/auth/providers");
+      invalidateSettingsPrefetch("/api/models/enabled");
+      setSaving(false);
+    }
+  }, [enabledModels, loadError]);
+
+  const handleSave = useCallback(() => persistConfigSnapshot(configRef.current), [persistConfigSnapshot]);
+
   const updateModel = useCallback((providerName: string, index: number, m: ModelEntry) => {
-    setConfig((prev) => {
-      const provider = prev.providers?.[providerName] ?? {};
-      const models = [...(provider.models ?? [])];
-      models[index] = m;
-      return { ...prev, providers: { ...(prev.providers ?? {}), [providerName]: { ...provider, models } } };
-    });
-  }, []);
+    const prevConfig = configRef.current;
+    const prevProvider = prevConfig.providers?.[providerName] ?? {};
+    const prevModels = [...(prevProvider.models ?? [])];
+    const prevModel = prevModels[index];
+    prevModels[index] = m;
+    const nextConfig: ModelsJson = {
+      ...prevConfig,
+      providers: { ...(prevConfig.providers ?? {}), [providerName]: { ...prevProvider, models: prevModels } },
+    };
+    setConfig(nextConfig);
+    const isDiscreteChange = Boolean(
+      prevModel
+      && prevModel.id === m.id
+      && prevModel.name === m.name
+      && prevModel.contextWindow === m.contextWindow
+      && prevModel.maxTokens === m.maxTokens
+      && prevModel.cost === m.cost
+      && prevModel.headers === m.headers
+      && (prevModel.reasoning !== m.reasoning || prevModel.input !== m.input || prevModel.api !== m.api || prevModel.compat !== m.compat),
+    );
+    if (isDiscreteChange && !loading && !saving && !loadError && !hasEmptyModelId(nextConfig)) {
+      void persistConfigSnapshot(nextConfig);
+    }
+  }, [loadError, loading, persistConfigSnapshot, saving]);
 
   const applyModelOrder = useCallback((change: ModelOrderChange<ModelsJson> | null) => {
     if (!change) return;
@@ -238,7 +290,10 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     setSelection((current) => current?.type === "model" && current.providerName === change.providerName
       ? { ...current, index: change.order.indexOf(current.index) }
       : current);
-  }, []);
+    if (!loading && !loadError && !hasEmptyModelId(change.config)) {
+      void persistConfigSnapshot(change.config);
+    }
+  }, [loadError, loading, persistConfigSnapshot]);
 
   const moveModel = useCallback((providerName: string, from: number, to: number) => {
     if (saving || loadError) return;
@@ -268,52 +323,13 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     setConfig(next);
     setSavedOk(false);
     setSaveError(null);
-  }, [config, loadError, saving]);
-
-  const handleSave = useCallback(async () => {
-    if (loadError) return;
-    setSaving(true);
-    setSaveError(null);
-    setSavedOk(false);
-    try {
-      invalidateSettingsPrefetch("/api/models-config");
-      const res = await fetch("/api/models-config", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(config),
-      });
-      const d = await res.json() as { success?: boolean; error?: string };
-      if (!res.ok || d.error) setSaveError(d.error ?? `HTTP ${res.status}`);
-      else {
-        setSavedOk(true);
-        setTimeout(() => setSavedOk(false), 2000);
-        // models.json just changed under the switches: providers may have been
-        // renamed, models added, deleted or renamed. Re-verify the stored
-        // patterns against the new catalog and re-read.
-        const renames = [...renamesRef.current].map(([from, to]) => ({ from, to }));
-        const modelRenames = collectModelRenames(config, savedModelIdsRef.current, renamesRef.current);
-        savedProvidersRef.current = new Set(Object.keys(config.providers ?? {}));
-        savedModelIdsRef.current = savedModelIds(config);
-        renamesRef.current.clear();
-        enabledModels.resync(renames, modelRenames);
-      }
-    } catch (e) {
-      setSaveError(String(e));
-    } finally {
-      invalidateSettingsPrefetch("/api/models-config");
-      invalidateSettingsPrefetch("/api/auth/providers");
-      invalidateSettingsPrefetch("/api/models/enabled");
-      setSaving(false);
+    if (!loading && !hasEmptyModelId(next)) {
+      void persistConfigSnapshot(next);
     }
-  }, [config, enabledModels, loadError]);
+  }, [config, loadError, loading, persistConfigSnapshot, saving]);
 
   const providers = useMemo(() => Object.entries(config.providers ?? {}), [config.providers]);
   const deferredProviders = useDeferredValue(providers);
-  // `12/40` next to a provider makes a narrowed selector visible at a glance.
-  const scopeBadge = (providerId: string) => {
-    const label = providerBadgeLabel(enabledModels.view, providerId);
-    return label ? <span className="models-sidebar-badge">{label}</span> : null;
-  };
   const activeOAuth = useMemo(() => oauthProviders.filter((p) => p.loggedIn), [oauthProviders]);
   const activeApiKey = useMemo(() => apiKeyProviders.filter((p) => p.configured), [apiKeyProviders]);
 
@@ -368,6 +384,10 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
     );
   })();
 
+  const hasUnsavedConfigChanges = !loading && loadError === null && savedConfigJson !== null && JSON.stringify(config) !== savedConfigJson;
+  const showSaveButton = hasUnsavedConfigChanges || saving || savedOk;
+  const showFooter = !embedded || showSaveButton || Boolean(loadError || saveError);
+
   return (
     <>
     <ConfigPanelShell embedded={embedded} title={t("common.models")} subtitle="~/.pi/agent/models.json" closeLabel={t("i18n.close")} onClose={onClose}>
@@ -375,7 +395,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
         <EnabledModelsBanner controller={enabledModels} />
 
         {/* Body */}
-        <ConfigSplitView>
+        <ConfigSplitView className="has-entity-picker">
           <ModelsProviderDropdown
             activeOAuth={activeOAuth}
             activeApiKey={activeApiKey}
@@ -387,83 +407,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
             onAddProvider={() => setPickerOpen(true)}
           />
 
-          {/* Left: tree */}
-          <ConfigSidebar>
-            <ConfigSidebarList>
-              {/* Active OAuth subscriptions */}
-              {activeOAuth.map((p) => {
-                const isSelected = selection?.type === "oauth" && selection.providerId === p.id;
-                return (
-                  <ConfigSidebarItem
-                    key={p.id}
-                    active={isSelected}
-                    onClick={() => setSelection({ type: "oauth", providerId: p.id })}
-                  >
-                    <ProviderIcon id={p.id} size={16} />
-                    <ConfigSidebarText className="is-grow">{p.name}</ConfigSidebarText>
-                    {scopeBadge(p.id)}
-                  </ConfigSidebarItem>
-                );
-              })}
-
-              {/* Active API key providers */}
-              {activeApiKey.map((p) => {
-                const isSelected = selection?.type === "apikey" && selection.providerId === p.id;
-                return (
-                  <ConfigSidebarItem
-                    key={p.id}
-                    active={isSelected}
-                    onClick={() => setSelection({ type: "apikey", providerId: p.id })}
-                  >
-                    <ProviderIcon id={p.id} size={16} />
-                    <ConfigSidebarText className="is-grow">{p.displayName}</ConfigSidebarText>
-                    {scopeBadge(p.id)}
-                  </ConfigSidebarItem>
-                );
-              })}
-
-              {/* Divider before custom providers, only when there are active managed providers */}
-              {(activeOAuth.length > 0 || activeApiKey.length > 0) && providers.length > 0 && (
-                <div style={{ margin: "4px 8px", borderTop: "1px solid var(--border)" }} />
-              )}
-
-              {/* Custom providers */}
-              {loading ? (
-                 <div style={{ padding: "10px 8px", fontSize: 12, color: "var(--text-muted)" }}>{t("i18n.loading")}</div>
-              ) : deferredProviders.map(([pName, pData]) => {
-                const isProviderSelected = (selection?.type === "provider" && selection.name === pName)
-                  || (selection?.type === "model" && selection.providerName === pName);
-                const models = pData.models ?? [];
-                const customProviderBrand = resolveProviderGroupBrand(
-                  pName,
-                  models.map((m) => ({ provider: pName, modelId: m.id, name: m.name })),
-                );
-                return (
-                  <ConfigSidebarItem
-                    key={pName}
-                    onClick={() => setSelection({ type: "provider", name: pName })}
-                    active={isProviderSelected}
-                  >
-                    <ModelLogo
-                      brand={customProviderBrand}
-                      provider={pName}
-                      size={14}
-                      style={{ color: "var(--text-dim)" }}
-                    />
-                    <ConfigSidebarText className="is-grow">
-                      {pName}
-                    </ConfigSidebarText>
-                    {scopeBadge(pName)}
-                  </ConfigSidebarItem>
-                );
-              })}
-            </ConfigSidebarList>
-
-            {/* Add provider */}
-            <ConfigListAction onClick={() => setPickerOpen(true)}>{t("i18n.addProvider")}</ConfigListAction>
-          </ConfigSidebar>
-
-          {/* Right: detail */}
+          {/* Detail */}
           <ConfigDetail>
             <ConfigDetailStack className="is-fill">
               {loading ? null : detailContent ?? (
@@ -475,27 +419,31 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       </div>
 
         {/* Footer */}
-        <ConfigFooter status={(loadError || saveError) && (
-          <span style={{ color: "#f87171" }}>
-            {loadError ? t("models.configUnreadable", { error: loadError }) : saveError}
-          </span>
-        )}>
-          {!embedded && <ConfigButton onClick={onClose}>{t("i18n.cancel")}</ConfigButton>}
-          <ConfigButton
-            variant="primary"
-            onClick={handleSave}
-            disabled={saving || savedOk || loadError !== null}
-            className={savedOk ? "is-success" : undefined}
-          >
-            {savedOk && (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"
-                className="config-button-success-icon">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
+        {showFooter && (
+          <ConfigFooter status={(loadError || saveError) && (
+            <span style={{ color: "#f87171" }}>
+              {loadError ? t("models.configUnreadable", { error: loadError }) : saveError}
+            </span>
+          )}>
+            {!embedded && <ConfigButton onClick={onClose}>{t("i18n.cancel")}</ConfigButton>}
+            {showSaveButton && (
+              <ConfigButton
+                variant="primary"
+                onClick={handleSave}
+                disabled={saving || savedOk || loadError !== null}
+                className={savedOk ? "is-success" : undefined}
+              >
+                {savedOk && (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"
+                    className="config-button-success-icon">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                )}
+                 <span>{savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}</span>
+              </ConfigButton>
             )}
-             <span>{savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}</span>
-          </ConfigButton>
-        </ConfigFooter>
+          </ConfigFooter>
+        )}
     </ConfigPanelShell>
     {pickerOpen && (
       <AddProviderPicker

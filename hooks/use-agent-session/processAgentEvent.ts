@@ -246,7 +246,7 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
           ctx.cancelEventStreamGrace();
           const streamingActive = event.isStreaming === true;
           ctx.sdkAgentActiveRef.current = streamingActive;
-          if (!streamingActive) ctx.rpcPromptPendingRef.current = true;
+          if (event.isPromptRunning === true) ctx.rpcPromptPendingRef.current = true;
           ctx.agentRunningRef.current = true;
           ctx.assistantRunIdentityRef.current = assistantRunIdentityFor(ctx.sessionIdRef.current, ctx.dataRef.current, ctx.activeLeafIdRef.current, ctx.promptRunIdRef.current);
           ctx.setAgentRunning(true);

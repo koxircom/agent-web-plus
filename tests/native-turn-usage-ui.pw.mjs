@@ -132,22 +132,24 @@ try {
     await page.goto(origin);
     const trigger = page.locator('[data-pi-native-turn-usage="true"]');
     await trigger.waitFor({ state: "visible" });
-    assert.match(await trigger.innerText(), /13,125 tokens/);
+    assert.match(await trigger.innerText(), /13\.1K tokens/);
     assert.match(await trigger.innerText(), /3步/);
     await trigger.focus();
     await page.keyboard.press("Enter");
     const details = page.locator('[data-pi-native-turn-usage-details="true"]');
     await details.waitFor({ state: "visible" });
-    assert.match(await details.innerText(), /回合总计/);
+    const cardRadius = await details.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+    assert.ok(cardRadius >= 14, `${theme}: usage details popover must render as a rounded card (got ${cardRadius}px)`);
+    assert.match(await details.innerText(), /回合用量明细/);
+    assert.match(await details.innerText(), /13\.1K/);
+    assert.match(await details.innerText(), /输入 Tokens\s+12K/);
+    assert.match(await details.innerText(), /费用\s+\$0\.0123/);
+    await details.locator("summary").click();
     assert.match(await details.innerText(), /最终单步/);
-    assert.match(await details.innerText(), /输入 Tokens\s+12,000/);
-    assert.match(await details.innerText(), /总计 Tokens\s+13,125/);
-    assert.match(await details.innerText(), /主会话费用\s+\$0\.0123/);
     assert.match(await details.innerText(), /子任务用量未完整提供/);
-    assert.match(await details.innerText(), /子任务费用\s+不可用/);
+    assert.match(await details.innerText(), /子任务[\s\S]*580 · 不可用/);
     assert.match(await details.innerText(), /主\+子任务参考费（不含缓存写入）\s+不可用/);
     assert.match(await details.innerText(), /实记费用包含缓存写入，参考折算不含缓存写入，倍数不可比/);
-    assert.match(await details.innerText(), /节省估算：不可用（缺少对应模型价格）/);
     assert.match(await details.innerText(), /DeepSeek-V4\.1 Flash 低峰参考折算/);
     assert.match(await details.innerText(), /不含缓存写入/);
     assert.doesNotMatch(await details.innerText(), /参考估算|免费\s*\/\s*未计费/);
@@ -192,7 +194,7 @@ try {
   await singlePage.goto(`${origin}/?single=1`);
   const singleTrigger = singlePage.locator('[data-pi-native-turn-usage="true"]');
   await singleTrigger.waitFor({ state: "visible" });
-  assert.equal(await singleTrigger.innerText(), "用量明细");
+  assert.match(await singleTrigger.innerText(), /13\.1K tokens/);
   await singleTrigger.click();
   const singleDetails = singlePage.locator('[data-pi-native-turn-usage-details="true"]');
   await singleDetails.waitFor({ state: "visible" });
@@ -205,6 +207,7 @@ try {
   await completePage.locator('[data-pi-native-turn-usage="true"]').click();
   const completeDetails = completePage.locator('[data-pi-native-turn-usage-details="true"]');
   await completeDetails.waitFor({ state: "visible" });
+  await completeDetails.locator("summary").click();
   assert.match(await completeDetails.innerText(), /主\+子任务参考费（不含缓存写入）\s+\$0\.0021/);
   assert.match(await completeDetails.innerText(), /主\+子任务实记费用\s+\$0\.0129/);
   assert.match(await completeDetails.innerText(), /实记费用 \/ 参考费\s+不可用/);
@@ -212,7 +215,6 @@ try {
   assert.match(await completeDetails.innerText(), /worker/);
   assert.match(await completeDetails.innerText(), /fixture\/child-model/);
   assert.match(await completeDetails.innerText(), /子任务费用\s+\$0\.0006/);
-  assert.match(await completeDetails.innerText(), /节省估算：不可用（缺少对应模型价格）/);
   assert.doesNotMatch(await completeDetails.innerText(), /子任务用量未完整提供/);
   await completePage.close();
 

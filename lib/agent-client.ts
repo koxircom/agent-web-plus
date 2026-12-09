@@ -47,6 +47,12 @@ export function isPromptRejectedError(error: unknown): error is AgentCommandErro
     && error.accepted === false;
 }
 
+export function isSessionDeletedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { status?: unknown; code?: unknown };
+  return err.status === 410 || err.code === "session_deleted";
+}
+
 // A receipt alone does not authorize deleting the original. Explicit queue
 // deletion still retires it through cancelledPromptRequestIds below.
 async function cancelledPromptError(sessionId: string, requestId: string, clientAttemptId?: string): Promise<AgentCommandError> {
@@ -322,6 +328,15 @@ export async function sendAgentCommand<T = unknown>(
 
 export async function readPromptReceipt(sessionId: string, requestId: string): Promise<{ status: "staged" | "committed" | "accepted" | "unconfirmed" | "pending" | "unknown" | "rejected" | "cancelled" | "recalled" | "handoff"; error?: string; inFlight?: boolean; reason?: "runtime_exit"; persistedUserConfirmed?: boolean; clientAttemptId?: string }> {
   const response = await fetch(`/api/agent/${encodeURIComponent(sessionId)}?requestId=${encodeURIComponent(requestId)}`, { signal: AbortSignal.timeout(8000), cache: "no-store" });
+  if (response.status === 410) {
+    const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+    throw new AgentCommandError(
+      typeof body?.error === "string" && body.error.trim() ? body.error.trim() : "Session deleted",
+      410,
+      typeof body?.code === "string" && body.code.trim() ? body.code.trim() : "session_deleted",
+      false,
+    );
+  }
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const receipt = await response.json();
   if (!["staged", "committed", "accepted", "unconfirmed", "pending", "unknown", "rejected", "cancelled", "recalled", "handoff"].includes(receipt.status)) throw new Error("Invalid prompt receipt");

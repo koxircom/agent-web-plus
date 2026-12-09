@@ -103,7 +103,7 @@ test("NativeTurnUsage hides $0.0000 in inline trigger while keeping nonzero cost
       },
     }),
   );
-  assert.match(zeroCostHtml, /主会话 48,448 tokens · 2步/);
+  assert.match(zeroCostHtml, /48\.4K tokens · 2步/);
   assert.doesNotMatch(zeroCostHtml, /\$0\.0000/);
 
   const paidHtml = renderToStaticMarkup(

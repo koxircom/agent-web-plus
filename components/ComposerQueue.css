@@ -52,7 +52,7 @@ dialog[data-pi-queue-gallery] .pi-enh-zoom-btn { flex-shrink: 0; min-width: max-
           z-index: 1000;
           background: color-mix(in srgb, var(--bg-panel, #1e1e24) 95%, black);
           border: 1px solid color-mix(in srgb, var(--border, #3f3f46) 75%, transparent);
-          border-radius: 10px;
+          border-radius: 13px;
           padding: 6px;
           box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
           pointer-events: none;
@@ -68,7 +68,7 @@ dialog[data-pi-queue-gallery] .pi-enh-zoom-btn { flex-shrink: 0; min-width: max-
           max-width: 220px;
           max-height: 160px;
           object-fit: contain;
-          border-radius: 6px;
+          border-radius: 8px;
           display: block;
         }
         .pi-enh-queue-hover-preview span {

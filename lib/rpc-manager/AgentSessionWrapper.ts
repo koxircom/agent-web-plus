@@ -241,6 +241,7 @@ export class AgentSessionWrapper {
   private backgroundCompacting = false;
   private backgroundCompactionSawEndEvent = false;
   private backgroundCompactionAborted = false;
+  private backgroundCompactionPromise: Promise<unknown> | null = null;
 
   private nextTurnSettings: NextTurnSettings = {};
   private nextTurnUserEntryId: string | null = null;
@@ -754,10 +755,26 @@ export class AgentSessionWrapper {
     return this.mcpHost.debugSnapshot();
   }
 
-  private abortBackgroundCompaction(): void {
-    if (!this.backgroundCompacting) return;
-    this.backgroundCompactionAborted = true;
-    try { this.inner.abortCompaction?.(); } catch { /* ignore */ }
+  async abortBackgroundCompaction(timeoutMs = 5000): Promise<void> {
+    if (!this.backgroundCompacting && !this.backgroundCompactionPromise) return;
+    if (this.backgroundCompacting) {
+      this.backgroundCompactionAborted = true;
+      try { this.inner.abortCompaction?.(); } catch { /* ignore */ }
+    }
+    const pending = this.backgroundCompactionPromise;
+    if (!pending) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        pending.then(() => undefined, () => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, timeoutMs));
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   getIdleCompactionHandle(): IdleCompactionSessionHandle | null {
@@ -798,31 +815,39 @@ export class AgentSessionWrapper {
         this.backgroundCompacting = true;
         this.backgroundCompactionSawEndEvent = false;
         this.backgroundCompactionAborted = false;
-        try {
-          const result = await compactFn.call(this.inner);
-          if (
-            this._alive
-            && !this.backgroundCompactionAborted
-            && !this.backgroundCompactionSawEndEvent
-          ) {
-            this.emit({
-              type: "compaction_end",
-              background: true,
-              reason: "idle",
-              aborted: false,
-              ...(result && typeof result === "object" ? { result } : {}),
-            } as AgentEvent);
+        let compactionRun!: Promise<unknown>;
+        compactionRun = (async () => {
+          try {
+            const result = await compactFn.call(this.inner);
+            if (
+              this._alive
+              && !this.backgroundCompactionAborted
+              && !this.backgroundCompactionSawEndEvent
+            ) {
+              this.emit({
+                type: "compaction_end",
+                background: true,
+                reason: "idle",
+                aborted: false,
+                ...(result && typeof result === "object" ? { result } : {}),
+              } as AgentEvent);
+            }
+            return result;
+          } finally {
+            this.backgroundCompacting = false;
+            this.backgroundCompactionSawEndEvent = false;
+            this.backgroundCompactionAborted = false;
+            if (this.backgroundCompactionPromise === compactionRun) {
+              this.backgroundCompactionPromise = null;
+            }
+            invalidateSessionListCache();
           }
-          return result;
-        } finally {
-          this.backgroundCompacting = false;
-          this.backgroundCompactionSawEndEvent = false;
-          this.backgroundCompactionAborted = false;
-          invalidateSessionListCache();
-        }
+        })();
+        this.backgroundCompactionPromise = compactionRun;
+        return await compactionRun;
       },
       abortCompaction: () => {
-        this.abortBackgroundCompaction();
+        void this.abortBackgroundCompaction();
       },
     };
   }
@@ -1989,6 +2014,10 @@ export class AgentSessionWrapper {
     this.promptReceiptMessages = new WeakMap();
     this.queuedDeliveries.clear();
     try { cancelIdleCompactionSession(this.sessionId); } catch { /* ignore */ }
+    if (this.backgroundCompacting) {
+      this.backgroundCompactionAborted = true;
+      try { this.inner.abortCompaction?.(); } catch { /* ignore */ }
+    }
     this.disposeMcpHost();
     // Tell attached SSE listeners to drop this instance so the browser
     // EventSource errors and reconnects instead of staying OPEN on a dead wrapper.

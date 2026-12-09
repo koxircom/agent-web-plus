@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { useI18n } from "@/hooks/useI18n";
@@ -26,7 +26,60 @@ interface Props {
   onCloseError: () => void;
 }
 
-export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }: Props) {
+class TerminalPanelErrorBoundary extends Component<
+  { onRestart: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error("TerminalPanel render error:", error);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section className="terminal-panel" aria-label="终端异常">
+        <div className="terminal-panel-error" role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span>终端面板渲染失败，请尝试重启终端标签。</span>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ failed: false });
+              this.props.onRestart();
+            }}
+            style={{
+              height: 24,
+              padding: "0 10px",
+              borderRadius: 5,
+              border: "1px solid var(--border)",
+              background: "var(--bg-hover)",
+              color: "var(--text)",
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
+            重启终端
+          </button>
+        </div>
+      </section>
+    );
+  }
+}
+
+export function TerminalPanel(props: Props) {
+  return (
+    <TerminalPanelErrorBoundary onRestart={props.onRestart}>
+      <TerminalPanelInner {...props} />
+    </TerminalPanelErrorBoundary>
+  );
+}
+
+function TerminalPanelInner({ tab, active, onRestart, onClosed, onCloseError }: Props) {
   const { t } = useI18n();
   const { id, cwd, restored } = tab;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -36,6 +89,8 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
   const callbacksRef = useRef({ onClosed, onCloseError });
   callbacksRef.current = { onClosed, onCloseError };
   const [status, setStatus] = useState<"connecting" | "ready" | "exited" | "error">("connecting");
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const [error, setError] = useState<string | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const theme = useTerminalTheme();
@@ -349,6 +404,10 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
       if (!cancelled) callbacksRef.current.onClosed();
     })().catch((reason: Error) => {
       if (cancelled) return;
+      if (tab.closing === "restart" && statusRef.current === "error") {
+        callbacksRef.current.onClosed();
+        return;
+      }
       setError(reason.message);
       setStatus("error");
       callbacksRef.current.onCloseError();

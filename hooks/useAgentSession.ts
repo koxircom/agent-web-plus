@@ -31,7 +31,7 @@ import {
   isStreamingPromptDispatchingForSession,
   sendAgentCommand,
 } from "@/lib/agent-client";
-import { getPendingPromptSubmissions, confirmPromptRecoveryStored, markPromptSubmissionsRecalled, reconcilePromptSubmission, mergeServerPromptSubmissions, releasePromptSubmission, recordObservedPiUserEntry, type PendingPromptSubmission, type PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
+import { discardPromptSubmissionsForSession, getPendingPromptSubmissions, confirmPromptRecoveryStored, markPromptSubmissionsRecalled, reconcilePromptSubmission, mergeServerPromptSubmissions, releasePromptSubmission, recordObservedPiUserEntry, type PendingPromptSubmission, type PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import {
   clearSessionViewCache,
   deleteSessionViewSnapshot,
@@ -154,12 +154,20 @@ export {
   type AttachedImage,
 };
 
-export function useAgentSession(opts: UseAgentSessionOptions) {
+function isSessionDeletedFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { status?: unknown; code?: unknown };
+  return record.status === 410 || record.code === "session_deleted";
+}
+
+export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDeleted?: (sessionId: string) => void }) {
   const {
-    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked,
+    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionDeleted, onSessionForked,
     modelsRefreshKey, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
   } = opts;
+  const onSessionDeletedRef = useRef(onSessionDeleted);
+  onSessionDeletedRef.current = onSessionDeleted;
   const executionEngine = resolveExecutionEngine(opts.executionEngine, "pi", session?.id);
   const connectionId = opts.connectionId;
 
@@ -741,6 +749,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // during a handoff. Retry only its read, never the submitted prompt.
         const prior = dataRef.current;
         const hasCurrentHistory = prior?.sessionId === sid && prior.context.messages.length > 0;
+        if (res.status === 410) {
+          readDiagnostic.fail(null, { status: res.status });
+          deleteSessionViewSnapshot(sid);
+          discardPromptSubmissionsForSession(sid);
+          setData(null); setActiveLeafId(null); setMessages([]); setEntryIds([]);
+          dataRef.current = null; messagesRef.current = []; entryIdsRef.current = [];
+          setHistoryCursor(null); setHasEarlierMessages(false);
+          setError("Session deleted");
+          onSessionDeletedRef.current?.(sid);
+          return null;
+        }
         if (res.status === 404 || res.status === 401 || res.status === 403) {
           readDiagnostic.fail(null, { status: res.status });
           if (res.status === 404 && attempt === 0 && hasCurrentHistory) {
@@ -936,7 +955,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               eventStreamGraceTimerRef.current = null;
             }
             sdkAgentActiveRef.current = Boolean(liveState?.isStreaming);
-            rpcPromptPendingRef.current = Boolean(liveState?.isPromptRunning || liveState?.isRetrying || !liveState?.isStreaming);
+            rpcPromptPendingRef.current = Boolean(liveState?.isPromptRunning);
             agentRunningRef.current = true;
             assistantRunIdentityRef.current = assistantRunIdentityFor(sid, dataRef.current, activeLeafIdRef.current, promptRunIdRef.current);
             setAgentRunning(true);
@@ -1205,6 +1224,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     reconcileAgentState,
   } = useSessionReconciliation({
     sessionId: session?.id ?? null,
+    sessionPending: isPendingLocalOnly,
     sessionPath: session?.path,
     sessionModified: session?.modified,
     sessionRefreshKey: opts.sessionRefreshKey,
@@ -1257,6 +1277,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   });
 
   const reconcileRunningAgent = useEffectEvent(() => {
+    if (isPendingLocalOnly) return;
     const sid = sessionIdRef.current;
     if (sid) {
       void reconcileAgentState(sid);
@@ -1742,6 +1763,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (manualCheck) addNotice({ type: "info", message: "服务器仍将这条消息标记为待确认；原文已保留，本次未重新发送。" });
       }
     } catch (error) {
+      if (isSessionDeletedFailure(error)) {
+        deleteSessionViewSnapshot(row.sessionId);
+        discardPromptSubmissionsForSession(row.sessionId);
+        if (sessionIdRef.current === row.sessionId) {
+          setError("Session deleted");
+        }
+        onSessionDeletedRef.current?.(row.sessionId);
+        return;
+      }
       await handleConfirmPendingSubmissionError({ error, row, manualCheck, sessionIdRef, restoreRejectedIdentity, addNotice });
     } finally {
       markInitialCheckSettled(row.sessionId, row.requestId);

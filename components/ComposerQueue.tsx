@@ -170,6 +170,10 @@ export function ComposerQueue({
   const errorMessage = (reorderError || bridge.errorMessage || "").trim();
 
   const [confirmation, setConfirmation] = useState<{ signature: string; index: number } | null>(null);
+  const [menuConfirmDelete, setMenuConfirmDelete] = useState(false);
+  const menuConfirmDeleteRef = useRef(false);
+  menuConfirmDeleteRef.current = menuConfirmDelete;
+  const menuConfirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hover, setHover] = useState<{ src: string; left: number; bottom: number; count: number } | null>(null);
   const [gallery, setGallery] = useState<{
     items: Array<{ src: string; alt: string }>;
@@ -339,6 +343,11 @@ export function ComposerQueue({
   }, [hover]);
 
   useLayoutEffect(() => {
+    if (menuConfirmTimer.current) {
+      clearTimeout(menuConfirmTimer.current);
+      menuConfirmTimer.current = null;
+    }
+    setMenuConfirmDelete(false);
     if (menu === null) return;
     const trigger = host.current
       ?.querySelector<HTMLDivElement>(`[data-queue-original-index="${menu}"]`)
@@ -355,7 +364,17 @@ export function ComposerQueue({
           : Math.max(8, rect.top - bounds.height - 4),
     });
     popup.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
-    const close = () => setMenu(null);
+    const clearMenuConfirm = () => {
+      if (menuConfirmTimer.current) {
+        clearTimeout(menuConfirmTimer.current);
+        menuConfirmTimer.current = null;
+      }
+      setMenuConfirmDelete(false);
+    };
+    const close = () => {
+      clearMenuConfirm();
+      setMenu(null);
+    };
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !popup.contains(event.target) && !trigger.contains(event.target)) close();
     };
@@ -363,6 +382,11 @@ export function ComposerQueue({
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
+      if (menuConfirmDeleteRef.current) {
+        event.stopImmediatePropagation?.();
+        clearMenuConfirm();
+        return;
+      }
       close();
       trigger.focus({ preventScroll: true });
     };
@@ -372,6 +396,7 @@ export function ComposerQueue({
     window.addEventListener("blur", close);
     window.addEventListener("scroll", close, { capture: true, passive: true });
     return () => {
+      clearMenuConfirm();
       window.removeEventListener("pointerdown", outside);
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("resize", close);
@@ -479,6 +504,7 @@ export function ComposerQueue({
       releaseOwnedCapture();
       if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
       if (confirmTimer.current) clearTimeout(confirmTimer.current);
+      if (menuConfirmTimer.current) clearTimeout(menuConfirmTimer.current);
       if (pendingReorderTimer.current) clearTimeout(pendingReorderTimer.current);
     },
     [],
@@ -933,6 +959,11 @@ export function ComposerQueue({
               type="button"
               role="menuitem"
               onClick={() => {
+                if (menuConfirmTimer.current) {
+                  clearTimeout(menuConfirmTimer.current);
+                  menuConfirmTimer.current = null;
+                }
+                setMenuConfirmDelete(false);
                 setMenu(null);
                 void bridge.action("recall", menu);
               }}
@@ -943,13 +974,30 @@ export function ComposerQueue({
             <button
               type="button"
               role="menuitem"
+              className={menuConfirmDelete ? "pi-enh-queue-delete-confirming" : undefined}
+              style={menuConfirmDelete ? { color: "#ef4444", background: "color-mix(in srgb, #ef4444 12%, transparent)" } : undefined}
               onClick={() => {
-                setMenu(null);
-                void bridge.action("delete", menu);
+                if (!actionsEnabled || !bridge.enabled || bridge.busy) return;
+                if (menuConfirmDelete) {
+                  if (menuConfirmTimer.current) {
+                    clearTimeout(menuConfirmTimer.current);
+                    menuConfirmTimer.current = null;
+                  }
+                  setMenuConfirmDelete(false);
+                  setMenu(null);
+                  void bridge.action("delete", menu);
+                } else {
+                  if (menuConfirmTimer.current) clearTimeout(menuConfirmTimer.current);
+                  setMenuConfirmDelete(true);
+                  menuConfirmTimer.current = setTimeout(() => {
+                    menuConfirmTimer.current = null;
+                    setMenuConfirmDelete(false);
+                  }, 4500);
+                }
               }}
             >
-              <QueueIcon kind="sort" />
-              关闭排队
+              <QueueIcon kind="delete" />
+              {menuConfirmDelete ? "确认删除排队消息" : "删除排队消息"}
             </button>
           </div>,
           document.body,

@@ -1,5 +1,7 @@
 import type { NoticeRecovery } from "./notice-recovery";
 import type { TranscriptNotice } from "./transcript-notices";
+import type { NativeTurnDuration } from "./native-turn-duration";
+import type { NativeTurnUsageValue } from "./native-turn-usage";
 
 // Types mirrored from pi-mono coding-agent session-manager
 
@@ -457,4 +459,6 @@ export interface SessionContext {
   hasMore: boolean;
   thinkingLevel: string;
   model: { provider: string; modelId: string } | null;
+  turnUsages?: Record<string, NativeTurnUsageValue>;
+  turnDurations?: Record<string, NativeTurnDuration>;
 }

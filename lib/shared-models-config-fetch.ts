@@ -110,14 +110,14 @@ export async function fetchSharedModelsConfig(
 
   const state = getSharedFetchState();
   const cached = state.entries.get(url);
-  if (cached && Date.now() - cached.ts < ttlMs) {
+  if (ttlMs > 0 && cached && Date.now() - cached.ts < ttlMs) {
     return {
       resp: responseFromEntry(cached),
       json: cloneJsonValue(cached.json),
     };
   }
 
-  const existing = state.inFlight.get(url);
+  const existing = ttlMs > 0 ? state.inFlight.get(url) : undefined;
   if (existing) {
     const entry = await existing;
     if (entry) {

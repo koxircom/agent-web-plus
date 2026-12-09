@@ -14,7 +14,10 @@ export function useSessionItemRename(options: {
   const { session, title, onRenamed, rowRef } = options;
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const renameActiveRef = useRef(false);
+  const renameSavingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -32,6 +35,9 @@ export function useSessionItemRename(options: {
       return true;
     }
     renameActiveRef.current = true;
+    renameSavingRef.current = false;
+    setRenameSaving(false);
+    setRenameError(null);
     setRenameValue(title);
     setRenaming(true);
     return true;
@@ -49,33 +55,61 @@ export function useSessionItemRename(options: {
 
   const cancelRename = useCallback(() => {
     renameActiveRef.current = false;
+    renameSavingRef.current = false;
+    setRenameSaving(false);
+    setRenameError(null);
     setRenaming(false);
   }, []);
 
   const commitRename = useCallback(async () => {
-    if (!renameActiveRef.current) return;
-    renameActiveRef.current = false;
+    if (!renameActiveRef.current || renameSavingRef.current) return;
     const name = renameValue.trim();
-    setRenaming(false);
-    if (renameValue === title || name === (session.name ?? "")) return;
-    if (!name) return;
+    if (!name) {
+      cancelRename();
+      return;
+    }
+    if (renameValue === title || name === (session.name ?? "")) {
+      cancelRename();
+      return;
+    }
+    renameSavingRef.current = true;
+    setRenameSaving(true);
+    setRenameError(null);
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       });
-      if (!response.ok) throw new Error((await response.json()).error || "重命名未保存");
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(body?.error || "重命名未保存");
+      }
+      renameActiveRef.current = false;
+      setRenameError(null);
+      setRenaming(false);
       onRenamed?.();
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : "重命名未保存");
+      renameActiveRef.current = true;
+      setRenameError(error instanceof Error ? error.message : "重命名未保存");
+      requestAnimationFrame(() => inputRef.current?.focus());
+    } finally {
+      renameSavingRef.current = false;
+      setRenameSaving(false);
     }
-  }, [renameValue, session.id, session.name, onRenamed, title]);
+  }, [cancelRename, renameValue, session.id, session.name, onRenamed, title]);
+
+  const handleRenameValueChange = useCallback((value: string) => {
+    setRenameValue(value);
+    setRenameError(null);
+  }, []);
 
   return {
     renaming,
     renameValue,
-    setRenameValue,
+    setRenameValue: handleRenameValueChange,
+    renameSaving,
+    renameError,
     inputRef,
     startRename,
     cancelRename,
@@ -87,6 +121,8 @@ export function SessionItemRenameInput({
   inputRef,
   renameValue,
   setRenameValue,
+  renameSaving = false,
+  renameError = null,
   title,
   cancelRename,
   commitRename,
@@ -94,55 +130,79 @@ export function SessionItemRenameInput({
   inputRef: MutableRefObject<HTMLInputElement | null>;
   renameValue: string;
   setRenameValue: (v: string) => void;
+  renameSaving?: boolean;
+  renameError?: string | null;
   title: string;
   cancelRename: () => void;
   commitRename: () => Promise<void>;
 }) {
   return (
-    <input
-      ref={inputRef}
-      value={renameValue}
-      onChange={(e) => setRenameValue(e.target.value)}
-      onBlur={() => {
-        if (!renameValue.trim()) {
-          cancelRename();
-          return;
-        }
-        void commitRename();
-      }}
-      onKeyDown={(e) => {
-        if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && !e.shiftKey) {
-          if (renameValue !== title) {
-            e.preventDefault();
-            e.stopPropagation();
-            setRenameValue(title);
-            requestAnimationFrame(() => inputRef.current?.select());
-          }
-          return;
-        }
-        if (e.key === "Enter") {
-          e.preventDefault();
+    <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+      <input
+        ref={inputRef}
+        value={renameValue}
+        readOnly={renameSaving}
+        aria-invalid={renameError ? true : undefined}
+        onChange={(e) => setRenameValue(e.target.value)}
+        onBlur={() => {
+          if (renameSaving || renameError) return;
           if (!renameValue.trim()) {
             cancelRename();
             return;
           }
           void commitRename();
-        }
-        if (e.key === "Escape") { e.preventDefault(); cancelRename(); }
-      }}
-      autoFocus
-      style={{
-        flex: 1,
-        fontSize: 12,
-        padding: "5px 8px",
-        border: "1px solid var(--accent)",
-        borderRadius: 5,
-        outline: "none",
-        background: "var(--bg)",
-        color: "var(--text)",
-        height: 30,
-      }}
-    />
+        }}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && !e.shiftKey) {
+            if (renameValue !== title) {
+              e.preventDefault();
+              e.stopPropagation();
+              setRenameValue(title);
+              requestAnimationFrame(() => inputRef.current?.select());
+            }
+            return;
+          }
+          if (e.key === "Enter") {
+            e.preventDefault();
+            if (!renameValue.trim()) {
+              cancelRename();
+              return;
+            }
+            void commitRename();
+          }
+          if (e.key === "Escape") { e.preventDefault(); cancelRename(); }
+        }}
+        autoFocus
+        style={{
+          width: "100%",
+          fontSize: 12,
+          padding: renameError ? "2px 8px" : "5px 8px",
+          border: `1px solid ${renameError ? "#ef4444" : "var(--accent)"}`,
+          borderRadius: 5,
+          outline: "none",
+          background: "var(--bg)",
+          color: "var(--text)",
+          height: renameError ? 24 : 30,
+          opacity: renameSaving ? 0.72 : 1,
+        }}
+      />
+      {renameError && (
+        <div
+          role="alert"
+          title={renameError}
+          style={{
+            fontSize: 10,
+            lineHeight: 1.2,
+            color: "#ef4444",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {renameError}
+        </div>
+      )}
+    </div>
   );
 }
 

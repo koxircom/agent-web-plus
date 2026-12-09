@@ -240,6 +240,11 @@ export function CustomProviderModelsSection({
         <span className="enabled-models-count">
           {t("models.enabledCount", { enabled: enabledCount, total: totalCount })}
         </span>
+        {enabledModels.justSaved && (
+          <span className="enabled-models-saved-badge" role="status" data-pi-enabled-models-autosaved="true">
+            ✓ 已自动保存
+          </span>
+        )}
 
         {selecting ? (
           <>

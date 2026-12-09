@@ -65,6 +65,8 @@ export function withTranscriptNotices<T extends object>(message: T, notices: rea
 
 /** pi's TUI `formatTokens()`: 950, 8.5k, 85k, 1.2M (these notices and a reply's usage line). */
 export function formatNoticeTokens(count: number): string {
+  if (count >= 1_000_000_000_000) return `${(count / 1_000_000_000_000).toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1")}T`;
+  if (count >= 1_000_000_000) return `${(count / 1_000_000_000).toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1")}B`;
   if (count < 1000) return count.toString();
   if (count < 10_000) return `${(count / 1000).toFixed(1)}k`;
   if (count < 1_000_000) return `${Math.round(count / 1000)}k`;

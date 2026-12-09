@@ -64,6 +64,7 @@ function makeHarness() {
     resolvedPath: null,
     fingerprint: null,
     header: null,
+    tombstone: null,
   };
   const calls = {
     resolvePath: 0,
@@ -94,6 +95,7 @@ function makeHarness() {
       calls.resolvePath += 1;
       return state.resolvedPath;
     },
+    findSessionDeletionTombstone: () => state.tombstone,
     resolveSessionIdByPath: () => unsupported("resolveSessionIdByPath"),
     invalidateSessionListCache: () => unsupported("invalidateSessionListCache"),
     invalidateSessionManagerCache: () => unsupported("invalidateSessionManagerCache"),
@@ -184,6 +186,22 @@ test("lookup returns 404 when the session path cannot be resolved", async () => 
   assert.equal(harness.calls.resolvePath, 1);
   assert.deepEqual(harness.calls.fingerprint, []);
   assert.deepEqual(harness.calls.header, []);
+  assertNoHeavyReads(harness.calls);
+});
+
+test("lookup returns 410 session_deleted when session has an explicit deletion tombstone", async () => {
+  const harness = makeHarness();
+  harness.state.tombstone = { sessionId: "deleted-id", deletedAt: "2026-12-08T00:00:00.000Z" };
+
+  const response = await invoke(harness, "deleted-id");
+
+  assert.equal(response.status, 410);
+  assertLookupHeaders(response);
+  assert.deepEqual(await response.json(), {
+    error: "Session deleted",
+    code: "session_deleted",
+    deletedAt: "2026-12-08T00:00:00.000Z",
+  });
   assertNoHeavyReads(harness.calls);
 });
 

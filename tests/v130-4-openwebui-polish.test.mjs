@@ -45,9 +45,21 @@ test("v1.30.4 bottom-left footer avatar is 80% scale monochrome white/ink and pr
 
   // Elevated floating menus & Open WebUI modal surfaces
   assert.match(globalsCss, /\.pi-native-session-menu \{[\s\S]*?border-radius: 13px;[\s\S]*?var\(--ow-menu-bg/);
+  assert.match(globalsCss, /--ow-radius-menu:\s*13px;[\s\S]*--ow-radius-menu-item:\s*8px;[\s\S]*--ow-radius-modal:\s*16px;/);
+  assert.match(globalsCss, /\.ow-safety-menu \{[\s\S]*?border-radius: 13px;/);
+  assert.match(globalsCss, /\.ow-safety-menu-item \{[\s\S]*?border-radius: 8px;/);
   assert.match(sidebarMenuCss, /\.sidebar-menu \{[\s\S]*?border-radius: 13px;[\s\S]*?var\(--ow-menu-bg/);
   assert.match(settingsCss, /\.config-panel-root\.is-modal > \.config-panel-surface \{[\s\S]*?border-radius: 16px;/);
+  assert.match(settingsCss, /\.project-trust-dialog \{[\s\S]*?border-radius: 16px;/);
+  assert.match(settingsCss, /\.models-provider-dropdown-menu \{[\s\S]*?border-radius: 13px;/);
   assert.match(swarmCss, /\.swarm-btn\.is-primary \{[\s\S]*?var\(--ow-cta-bg/);
   assert.match(cpCss, /\.cp-dialog \{[\s\S]*?border-radius: 16px;[\s\S]*?var\(--ow-modal-bg/);
   assert.match(askCss, /\.pi-native-ask-submit \{[\s\S]*?var\(--ow-cta-bg/);
+
+  const [dirPickerSrc, diffModalSrc] = await Promise.all([
+    readFile(path.join(root, "components/DirectoryPicker.tsx"), "utf8"),
+    readFile(path.join(root, "components/GitMultiDiffModal.tsx"), "utf8"),
+  ]);
+  assert.match(dirPickerSrc, /borderRadius: 16/);
+  assert.match(diffModalSrc, /borderRadius: 16/);
 });

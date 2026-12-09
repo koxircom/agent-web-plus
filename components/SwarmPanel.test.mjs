@@ -765,7 +765,7 @@ test("renders aggregated file diffs with potential conflict badge, usage bar, pa
   );
 
   assert.match(aggHtml, /data-swarm-usage-summary="true"/);
-  assert.match(aggHtml, /1,750 tokens/);
+  assert.match(aggHtml, /1\.8K tokens/);
   assert.match(aggHtml, /\$0\.0125/);
   assert.match(aggHtml, /data-swarm-diff-conflict="true"/);
   assert.match(aggHtml, /data-swarm-patch-preview="true"/);
@@ -1047,4 +1047,15 @@ test("v1.31.0 SwarmPanelView defaults to minimal 3-step create form, collapsed c
   // Worktree diffs expose shortcut into workspace Git Diff Review
   assert.match(minimalCreateHtml, /data-swarm-action="open-git-diff"/);
   assert.ok(minimalText.includes("Git 交付 / Diff 审阅"));
+});
+
+test("SwarmPanel syncs board changes, protects confirmRollback and busy states on Escape, and locks submit/Enter handlers", () => {
+  assert.match(panelSource, /const publishBoards = useCallback/);
+  assert.match(panelSource, /onBoardsChange\?\.\(nextList\)/);
+  assert.match(panelSource, /onActiveCountChange\?\.\(activeCount\)/);
+  assert.match(panelSource, /notifySwarmBoardsChanged\(\{ boards: nextList, activeCount \}\)/);
+  assert.match(panelSource, /if \(confirmBusyRef\.current\) return;\s*if \(confirmRollbackRefState\.current\)/);
+  assert.match(panelSource, /if \(!board \|\| mergeBusy \|\| cleanupBusy\) return;/);
+  assert.match(panelSource, /!event\.nativeEvent\.isComposing && !resolvingDecision && decisionInput\.trim\(\)/);
+  assert.match(panelSource, /!event\.nativeEvent\.isComposing && !steering && steerText\.trim\(\)/);
 });

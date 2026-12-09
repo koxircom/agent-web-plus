@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
+import { ConfigEntityOption, ConfigEntityPicker } from "../ConfigEntityPicker";
 import {
   type WebUserPermissionOverrides,
 } from "@/lib/web-permissions";
@@ -290,98 +291,104 @@ export function UsersTab({
 
   return (
     <div className="account-wb-split">
-      {/* Middle Pane: Object List */}
-      <aside className="account-wb-list-pane" aria-label="账号列表">
-        <div className="account-wb-list-top">
-          <div className="account-wb-list-head">
-            <span className="account-wb-list-title">账号清单 ({filteredUsers.length})</span>
-            <ConfigButton
-              type="button"
-              variant="primary"
-              size="small"
-              disabled={busy}
-              onClick={resetForCreate}
-            >
-              + 新增账号
-            </ConfigButton>
-          </div>
-          <div className="account-search-input-wrap">
-            <svg className="account-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
-            <input
-              type="search"
-              className="settings-input has-search-icon account-wb-search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索姓名、邮箱、部门或 UID..."
-              aria-label="搜索账号"
-            />
-          </div>
-        </div>
-
-        <div className="account-wb-list-scroll">
-          {filteredUsers.length === 0 ? (
-            <div className="account-empty-hint" style={{ margin: 8 }}>
-              未找到匹配账号。点击右上角「+ 新增账号」添加团队成员。
-            </div>
-          ) : (
-            filteredUsers.map((user) => {
-              const eff = user.effectivePermissions;
-              const isSelected = !isCreating && selectedUser?.id === user.id;
-              const avatarText = (user.displayName || user.username).slice(0, 1).toUpperCase();
-              const skillLabel = user.role === "admin"
+      {/* Top User Dropdown Picker */}
+      <ConfigEntityPicker
+        pickerId="account-users"
+        ariaLabel="账号列表"
+        triggerLeading={selectedUser && !isCreating ? (
+          <span className={`account-avatar is-sm${selectedUser.role === "admin" ? " is-admin" : ""}`}>
+            {(selectedUser.displayName || selectedUser.username).slice(0, 1).toUpperCase()}
+          </span>
+        ) : undefined}
+        triggerLabel={isCreating ? "新增账号" : selectedUser?.displayName}
+        triggerSublabel={isCreating ? undefined : selectedUser ? `@${selectedUser.username}` : undefined}
+        triggerBadge={isCreating ? undefined : selectedUser ? (
+          <>
+            <span className={`account-role-tag${selectedUser.role === "admin" ? " is-admin" : ""}`}>
+              {selectedUser.role === "admin" ? "管理员" : "成员"}
+            </span>
+            {selectedUser.disabled && <span className="account-disabled-inline">已停用</span>}
+            <span>{users.length}人</span>
+          </>
+        ) : undefined}
+        placeholder={users.length === 0 ? "暂无账号" : "选择或搜索账号"}
+        searchable
+        searchValue={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="搜索姓名、邮箱、部门或 UID..."
+        searchAriaLabel="搜索账号"
+        actions={
+          <button
+            type="button"
+            className={`config-entity-picker-action is-primary${isCreating ? " is-active" : ""}`}
+            disabled={busy}
+            onClick={resetForCreate}
+          >
+            + 新增账号
+          </button>
+        }
+      >
+        {({ close }) => {
+          if (filteredUsers.length === 0) {
+            return (
+              <div className="config-entity-picker-empty">
+                未找到匹配账号。点击右侧「+ 新增账号」添加团队成员。
+              </div>
+            );
+          }
+          return filteredUsers.map((user) => {
+            const eff = user.effectivePermissions;
+            const isSelected = !isCreating && selectedUser?.id === user.id;
+            const avatarText = (user.displayName || user.username).slice(0, 1).toUpperCase();
+            const skillLabel = user.role === "admin"
+              ? "全技能"
+              : eff?.allSkills
                 ? "全技能"
-                : eff?.allSkills
-                  ? "全技能"
-                  : `${eff?.allowedSkills?.length || 0} 技能`;
-              return (
-                <button
-                  key={user.id}
-                  type="button"
-                  data-account-user-row={user.id}
-                  className={`account-wb-list-item${isSelected ? " is-active" : ""}${user.disabled ? " is-disabled" : ""}`}
-                  onClick={() => {
-                    setIsCreating(false);
-                    setSelectedId(user.id);
-                    lastLoadedStampRef.current = `${user.id}:${user.updatedAt}`;
-                    loadFromUser(user);
-                  }}
-                >
+                : `${eff?.allowedSkills?.length || 0} 技能`;
+            const groupLabel = eff?.groupNames?.length
+              ? `${eff.groupNames.length} 个岗位组`
+              : user.role === "admin"
+                ? "全量权限"
+                : "未分组";
+            return (
+              <ConfigEntityOption
+                key={user.id}
+                active={isSelected}
+                muted={user.disabled}
+                leading={
                   <span className={`account-avatar is-sm${user.role === "admin" ? " is-admin" : ""}`}>
                     {avatarText}
                   </span>
-                  <div className="account-wb-list-meta">
-                    <div className="account-wb-list-name-row">
-                      <strong className="account-wb-list-name">{user.displayName}</strong>
-                      <span className={`account-role-tag${user.role === "admin" ? " is-admin" : ""}`}>
-                        {user.role === "admin" ? "管理员" : "成员"}
-                      </span>
-                    </div>
-                    <div className="account-wb-list-sub">
-                      <span>@{user.username}</span>
-                      {user.odooBinding?.uid && <span>· UID #{user.odooBinding.uid}</span>}
-                    </div>
-                    <div className="account-wb-list-tags">
-                      <span>{eff?.groupNames?.length ? `${eff.groupNames.length} 个岗位组` : user.role === "admin" ? "全量权限" : "未分组"}</span>
-                      <span>· {skillLabel}</span>
-                      {user.disabled && <span className="account-disabled-inline">已停用</span>}
-                    </div>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
+                }
+                label={user.displayName}
+                sublabel={`@${user.username}${user.odooBinding?.uid ? ` · UID #${user.odooBinding.uid}` : ""} · ${groupLabel} · ${skillLabel}`}
+                badge={
+                  <>
+                    <span className={`account-role-tag${user.role === "admin" ? " is-admin" : ""}`}>
+                      {user.role === "admin" ? "管理员" : "成员"}
+                    </span>
+                    {user.disabled && <span className="account-disabled-inline">已停用</span>}
+                  </>
+                }
+                onSelect={() => {
+                  setIsCreating(false);
+                  setSelectedId(user.id);
+                  lastLoadedStampRef.current = `${user.id}:${user.updatedAt}`;
+                  loadFromUser(user);
+                  close();
+                }}
+              />
+            );
+          });
+        }}
+      </ConfigEntityPicker>
 
-      {/* Right Pane: Detail Workbench */}
+      {/* Detail Workbench */}
       <section className="account-wb-detail-pane">
         {!isCreating && !selectedUser ? (
           <div className="account-wb-empty-center">
             <div className="account-empty-hint">
-              当前暂无成员账号，点击左侧「+ 新增账号」即可创建。
+              当前暂无成员账号，点击右上角「+ 新增账号」即可创建。
             </div>
           </div>
         ) : (

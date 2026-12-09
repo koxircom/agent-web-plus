@@ -264,8 +264,18 @@ function mapScannedSession(
 
 async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionInfo[]> {
   const pathToId = new Map<string, string>();
-  for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
+  const parentPathCache = new Map<string, string | null>();
+  for (const session of scanned) {
+    const key = sessionPathKey(session.path);
+    pathToId.set(key, session.id);
+    parentPathCache.set(key, session.parentSessionPath ?? null);
+  }
+  globalThis.__piSessionParentPathCache = parentPathCache;
   return attachSessionProjectInfo(scanned.map((session) => mapScannedSession(session, pathToId)));
+}
+
+export function getCachedParentSessionPath(filePath: string): string | null | undefined {
+  return globalThis.__piSessionParentPathCache?.get(sessionPathKey(filePath));
 }
 
 async function loadAllSessions(): Promise<SessionInfo[]> {
@@ -381,6 +391,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
   var __piPathToSessionIdCache: Map<string, string> | undefined;
+  var __piSessionParentPathCache: Map<string, string | null> | undefined;
   var __piSessionRelationCache: Map<string, { fp: string; subagent: ScannedSubagent | null }> | undefined;
   var __piSessionSummaryPromise: Promise<SessionInfo[]> | undefined;
   var __piSessionSummaryPromiseGeneration: number | undefined;
@@ -633,9 +644,12 @@ export function invalidateSessionManagerCache(filePath?: string): void {
   const cache = getSmCache();
   if (filePath === undefined) {
     cache.clear();
+    globalThis.__piSessionParentPathCache?.clear();
     return;
   }
-  cache.delete(sessionPathKey(filePath));
+  const key = sessionPathKey(filePath);
+  cache.delete(key);
+  globalThis.__piSessionParentPathCache?.delete(key);
 }
 
 /**

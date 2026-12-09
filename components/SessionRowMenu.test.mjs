@@ -76,4 +76,23 @@ test('concise menu removes verbose paragraphs and explicitly confirms native chi
  assert.match(menu,/toggleBatchUnread/);
  assert.match(menu,/尚不能锁定完整子会话范围，可先归档/);
  assert.match(menu,/isSyntheticDeleteFixtureId\(id\) && !await readSyntheticDeleteCapability/);
+ assert.match(menu,/setConfirmation\(null\); try \{ loadTags\(\)/);
+ assert.match(menu,/setDeletingKind\(kind\);\s*setConfirmation\(null\);\s*onArchiveStarted\?\.\(id\);/);
+});
+
+test('instant session delete removes row optimistically on confirm and restores on backend failure', () => {
+  const actions = read('../lib/session-row-menu-actions.ts');
+  const sessionDeleteSrc = read('../lib/session-delete.ts');
+  const sessionReaderSrc = read('../lib/session-reader.ts');
+
+  assert.match(actions, /export const SESSION_OPTIMISTIC_DELETE_EVENT = "pi-web:session-delete-optimistic"/);
+  assert.match(actions, /export function dispatchOptimisticSessionDelete\(/);
+  assert.match(menu, /dispatchOptimisticSessionDelete\(\[id\], true\);[\s\S]*onClose\(\);/);
+  assert.match(menu, /dispatchOptimisticSessionDelete\(\[id\], false\)/);
+  assert.match(menu, /dispatchOptimisticSessionDelete\(ids, true\);[\s\S]*onClose\(\);/);
+  assert.match(row, /SESSION_OPTIMISTIC_DELETE_EVENT/);
+  assert.match(row, /optimisticDeletingIds/);
+  assert.match(row, /notifySessionDeleted:[\s\S]*setAllSessions\(/);
+  assert.match(sessionReaderSrc, /export function getCachedParentSessionPath\(/);
+  assert.match(sessionDeleteSrc, /getCachedParentSessionPath\(childPath\)/);
 });

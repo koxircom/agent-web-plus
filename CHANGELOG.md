@@ -3,6 +3,98 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.33.0] - 2026-12-09
+
+### Changed & Improved
+- **7 大设置与权限二级面板全端统一升级为「顶部紧凑下拉选择器 + 全宽详情区」（`components/ConfigEntityPicker.tsx`、`app/globals.css`、`app/settings.css`）**：
+  - 在「模型」、「子代理」、「技能」、「插件」、「MCP」、「账号管理」及「权限组」全部 7 个主从面板移除占用横向空间的 240px 中间嵌套次级侧栏（`.config-sidebar` / `.account-wb-list-pane`），桌面端、平板窄窗及手机端统一保持两层清爽架构与自适应详情区空间；
+  - 新建可复用 `ConfigEntityPicker` / `ConfigEntityOption` 控件（严格延续 `13px/8px` 同心圆角、capture 阶段 `Escape` 仅关闭自身菜单、点击开关事件隔离、且严禁对菜单内搜索框自动聚焦以避免移动端误弹输入法键盘）；
+  - 「技能（`SkillsConfig`）」、「插件（`PluginsConfig`）」与「子代理（`AgentsConfig`）」顶部下拉菜单内置手动筛选、作用域分组总开关与行内即时启停开关（点击行内开关不关闭菜单，支持连续切换多个条目）；「账号管理（`UsersTab`）」与「权限组（`GroupsTab`）」顶部下拉内置搜索筛选、角色/成员计数摘要与行内新增入口。
+- **精简 `ModelsConfig` 顶部 `EnabledModelsBanner` 状态条（`components/EnabledModelsSection.tsx`、`app/settings.css`）**：
+  - 将原先包含冗长路径的提示横幅压缩为 32px 单行紧凑胶囊条（悬浮提示保留完整配置文件路径），配合统一顶部 Provider 下拉条显著提升首屏模型开关可视行数。
+
+## [1.32.15] - 2026-12-09
+
+### Fixed & Improved
+- **子代理页面模型编辑彻底清理陈旧 `subagentOverrides` 并支持全局设置即时自动保存（`app/api/subagents/profiles/route.ts`、`components/AgentsConfig.tsx`、`components/ExecutionEngineSettings.tsx`、`components/BrowserTabSettings.tsx`、`components/ModelsConfig.tsx`）**：
+  - `PUT / DELETE /api/subagents/profiles` 保存或删除子代理档案时自动清理同名残留 `subagentOverrides` 记录，确保在「设置 → 子代理」页面手动设置的模型与思考深度始终生效不被旧配置遮蔽；
+  - `AgentsConfig` 编辑已有子代理时，切换模型、思考等级、工具集、资源开关、继承上下文、后台运行选项即时自动保存，文本与步数字段失焦/防抖自动保存（支持串行防乱序与 `✓ 已自动保存` 轻提示），且非新建/报错状态下自动隐藏底部冗余主保存按钮；
+  - 同步优化「执行引擎」（切换默认执行引擎下拉即时自动保存并隐藏未改动的旧版保存按钮）、「浏览器标签页」（预设组合与「自动」配色按钮即时保存，无未保存草稿时隐藏保存按钮）及「模型」（模型重排、多选删除、推理/视觉/API/兼容开关切换自动落盘）的设置自动保存体验。
+
+## [1.32.14] - 2026-12-08
+
+### Fixed
+- **彻底消除新登录/无本地缓存场景下增强运行时接管前的侧边栏分组短暂闪回问题（`components/SessionSidebar.tsx`、`lib/native-registry-helpers-engine.ts`）**：
+  - `SessionSidebar` 在首屏客户端渲染阶段若尚未写入 `__PI_ENH_PINNED_MANIFEST__` / `__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__`，同步注入服务端 SSR 下发的 `pinnedSessionIds` 与 `archivedSessionIds`；
+  - `readStoredSessionIds` 在读取归档列表时，若本地 IndexedDB 尚未生成权威快照（`!rawArchive.exists`），兜底读取 `__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__`，待 IDB 快照或异步清单一就绪即切换为客户端权威状态，确保 `Pinned`/`Recents` 分组与归档过滤在首帧（`t≈200ms`）至运行时接管全过程保持零闪回、零行数跳变、零位移。
+
+## [1.32.13] - 2026-12-08
+
+### Added & Improved
+- **实现左侧栏置顶（`Pinned` / `Recents`）与归档状态服务端 SSR 首屏直出，彻底消除刷新后先闪现未分组列表再重排的问题（`app/page.tsx`、`lib/sidebar-bootstrap.ts`、`lib/enhancement-sidebar-bridge.ts`、`components/SessionSidebar.tsx`、`components/session-sidebar/useSessionSidebarListLayout.ts`）**：
+  - `app/page.tsx` 在服务端直读当前成员或全局 `models.json` 中的 `pinnedSessions` 与 `archivedSessions` 持久化清单并随 `SidebarBootstrap` 下发首屏 HTML；
+  - 新增 `extractBootstrapPinArchiveIds`、`applyBootstrapSessionPinArchive` 与 `computeBootstrapSessionLayout`，在扩展运行时接管前使用与客户端一致的分组排序和像素坐标算法（`Pinned` 表头 `28px`、`Recents` 表头 `34px`），使登录和刷新首帧直接呈现分组后位置且运行时接管零位移。
+- **自动折叠多步工具调用中的常规摸索播报，突出关键节点与最终结论（`components/chat-window/chat-render-plans.ts`）**：
+  - 新增 `shouldKeepIntermediatePublicRun`，将包含工具调用/思考块的探索回合中简短的常规探测与试探性旁白自动归并进可展开的 `<ProcessDetailsGroup>` 折叠条（展开后仍按时序完整可查），而卡住/WAF/403/失败/报错/超时/权限受阻、`ask_user` 确认、超长结构化输出与最终结论继续在主对话流外显。
+
+## [1.32.12] - 2026-12-08
+
+### Fixed & Improved
+- **实现会话删除「秒删」体验并加速后端父路径索引（`lib/session-reader.ts`、`lib/session-delete.ts`、`lib/session-row-menu-actions.ts`、`components/SessionRowMenu.tsx`、`components/SessionSidebar.tsx`、`lib/native-session-navigation-engine.ts`）**：
+  - 修复二次确认删除会话后菜单停留在 `正在删除…` 等待服务端封存落盘才移除列表行的延迟问题：二次确认后立即关闭右键菜单、在侧边栏零延迟隐藏目标会话及关联子会话并在后台完成封存校验与删盘；若后端失败或部分未确认，自动撤销乐观隐藏恢复列表显示并提示真实状态。
+  - `lib/session-reader.ts` 维护基于文件路径键的 `parentSessionPath` 内存索引，并在 `lib/session-delete.ts` 重挂子会话目录扫描阶段优先复用缓存判断跳过无关文件磁盘读取，显著缩短大量会话目录的删除耗时。
+- **统一全站菜单与弹窗圆角规范（`app/globals.css`、`app/settings.css`、`app/enhancements.css`、`components/ComposerQueue.css`、`components/DirectoryPicker.tsx`、`components/GitMultiDiffModal.tsx`、`components/SavedPromptMenu.tsx`、`components/CodexUpgradeControl.tsx`、`components/models-config/AddProviderPicker.tsx`、`components/chat-input/ChatInputPopovers.tsx`、`components/chat-input/ChatInputMediaHelpers.tsx`、`components/chat-window/ExtensionPanels.tsx`、`components/chat-window/PendingSessionRecoveryCard.tsx`、`components/NativeImageAnnotationEditor.tsx`）**：
+  - 在 `app/globals.css` 定义 `--ow-radius-menu: 13px`、`--ow-radius-menu-item: 8px`、`--ow-radius-modal: 16px`，将安全权限菜单、模型供应商下拉、标签 Popover/取色浮层、保留消息浮层、队列图片预览、补全菜单项统一为 `13px / 8px` 同心圆角；将工作区目录选择器、多文件 Diff 审查弹窗、供应商选择器、Codex 升级弹窗、视频预览、扩展交互弹窗、图片标注确认框、项目信任弹窗、待核实提交卡片等弹窗表面统一为 `16px` 圆角。
+- **统一设置开关即时自动保存并消除冗余手动保存按钮（`components/EnabledModelsSection.tsx`、`components/models-config/CustomProviderModelsSection.tsx`、`components/ModelsConfig.tsx`、`components/settings/NotificationsSettingsPanel.tsx`、`components/ExecutionEngineSettings.tsx`、`components/HttpProxyForm.tsx`、`app/settings.css`）**：
+  - 修复模型配置等面板切换可用开关时右下角仍常驻独立「保存 / 已保存」按钮造成交互误导的问题：开关切换后在头部就地展示轻量化 `✓ 已自动保存` 状态提示，且仅当 `models.json` 存在未落盘文本/结构变更时才显示底部保存按钮。
+  - 将同一自动保存语义推广到其余切换类控件：飞书通知总开关（已配置或已填写凭据时）及 7 项事件复选框勾选即自动调用 `/api/notifications/feishu` 持久化并在失败时回滚；执行引擎旧版默认连接开关与 HTTP 代理开关（已有有效地址时）在切换开启或关闭时均立即自动保存。
+- **修复超长单回合首屏截断后页脚 Token 用量统计不可点击问题（`lib/types.ts`、`lib/session-context.ts`、`lib/native-turn-usage.ts`、`components/chat-window/useChatWindowSwarmAndStats.ts`、`components/ChatWindow.tsx`、`components/MessageView.tsx`、`components/NativeTurnUsage.tsx`）**：
+  - 当单轮对话工具调用超过 `tail=50` 窗口、起始 `user` 消息被截断时，`buildSessionContext` 基于完整活动分支计算精确的 `turnUsages` 与 `turnDurations` 并随上下文仅返回可见消息的聚合指标；前端在不覆盖流式未完结当前回合的前提下按 `entryId` 自动补齐，恢复完整多步回合用量胶囊与回合明细卡片。
+  - 新增 `buildSingleStepTurnUsage` 兜底构造器：对于确实缺少多步回合边界但拥有合法单步 `usage` 的助手消息，`MessageView` 渲染可点击触发器并以「单步用量明细」卡片展示输入/输出/缓存与参考费用，彻底消除无法点击的纯文本死态。
+- **取消模型选择器筛选框自动聚焦（`components/ModelSelector.tsx`）**：
+  - 移除当可选模型数量较多（`> 8`）时搜索输入框上的 `autoFocus={!isMobile}` 属性，避免折叠屏、平板、横屏手机或浏览器桌面视图因视口超过 `640px` 而误判为桌面端并在点击模型切换时自动拉起搜索与系统软键盘；搜索框仍保持可见，需要检索时手动点击即可输入筛选。
+
+## [1.32.11] - 2026-12-08
+
+### Fixed
+- **按端口与协议隔离登录态 Cookie 并兼容旧 Cookie 自动迁移（`lib/web-auth.ts`、`lib/web-users.ts`、`proxy.ts`、`app/api/web-auth/route.ts`、`app/api/web-users/route.ts`、`app/page.tsx`）**：
+  - 修复同一 LAN 主机多实例（如 `10.0.0.2:30140` / `30141` / `30142`）及 HTTPS 反向代理（如 `30441` / `30442`）共用同名 `pi_web_session` Cookie 导致跨端口互相覆盖及 `Secure` Cookie 互锁覆盖、进而频繁弹出登录页的问题；改为按访问端口与协议自动区分 Cookie 名称（如 `pi_web_session_30140`、`pi_web_session_s30441`，支持 `PI_WEB_SESSION_COOKIE_NAME` 覆写），同时保持 `http://localhost` 兼容性。
+  - 登录校验优先读取作用域匹配 Cookie，并兼容旧 `pi_web_session` 自动向当前端口/协议 Cookie 平滑迁移；登出仅清理当前实例 Cookie 与属于当前实例的旧 Cookie，避免误伤同主机其他实例登录态；`resolveRequestWebUser` 优先采信有效会话 Cookie，避免过期 Basic 头反向覆盖会话。
+- **消除浏览器后台轮询触发原生 Basic Auth 弹窗及后续 429 风暴（`lib/web-auth.ts`、`proxy.ts`、`app/api/events/multiplex/route.ts`、`app/api/durable/route.ts`、`app/api/swarm/**`、`app/api/notifications/feishu/route.ts`）**：
+  - 统一通过 `shouldSendBasicAuthChallenge` / `buildUnauthorizedHeaders` 对浏览器 `fetch` / XHR / SSE 请求省略 `WWW-Authenticate: Basic` 响应头，避免会话失效时频繁弹出浏览器原生登录弹窗与触发全局限流，同时完整保留 `curl` 等非浏览器 CLI 的 Basic Auth 质询兼容性。
+
+## [1.32.10] - 2026-12-08
+
+### Changed & Fixed
+- **统一全站前端 Token `K / M / B / T` 单位换算（`lib/format-tokens.ts`、`lib/session-usage.ts`、`components/SessionUsageSummary.tsx`、`components/app-shell/AppShellTopBar.tsx`、`components/chat-input/chat-input-helpers.tsx`、`components/SwarmPanel.tsx`、`components/swarm-panel/SwarmWorkerAndDiffCards.tsx`、`components/message/message-view-helpers.tsx`、`lib/native-chat-view/chat-metrics-runtime.ts`、`lib/transcript-notices.ts`、`lib/native-settings-ui-engine.ts`、`enhancements/pi-usage-panel.js`）**：
+  - 新增 `formatCompactTokens` / `formatExactTokens` 工具，对消息页脚、回合用量明细、顶栏上下文与 Token 统计/悬浮提示、Swarm 团队与 Worker 卡片、压缩省流提示、通知与用量统计面板全面支持 `K / M / B / T` 紧凑单位显示，同时在悬浮 `title` 中保留千分位精确数值。
+- **合并消息底部重复 Token 统计并重排页脚布局（`components/MessageView.tsx`、`components/NativeTurnDuration.tsx`）**：
+  - 启用 `turn-usage-total` 时合并消除左侧冗余 `in / out / cache R` 文本，仅保留唯一统一紧凑胶囊（如 `2.76M tokens · $0.2654 · 35步`）；页脚左侧依次排布「Token 胶囊 · 耗时 · 复制 · 回滚代码快照」，右侧自动贴齐消息时间，单行齐整且窄屏平滑折行。
+- **「回合用量明细」弹窗升级为重点突出的精简圆角卡片（`components/NativeTurnUsage.tsx`、`components/NativeTurnUsage.css`、`components/NativeTurnDuration.tsx`）**：
+  - 采用 `16px` 圆角高对比卡片，顶部紧凑展示标题 + 模型徽标 + 步数/工具胶囊；核心区以 3 枚圆角 KPI 块高亮「总计 Tokens」「费用」「缓存命中」，下方双列展示核心读写构成并隐藏 `0` 项噪音；「最终单步」与「DeepSeek 参考折算」收拢为默认折叠的 `更多明细` 展开块。
+
+## [1.32.9] - 2026-12-08
+
+### Fixed
+- **修复单条归档因 2 秒共享配置缓存未失效误报「归档状态未能确认」的 P1 缺陷（`lib/shared-models-config-fetch.ts`、`lib/native-archive-idb-engine.ts`、`lib/native-archive-idb-engine.test.mjs`）**：
+  - 当 `ttlMs <= 0` 时在 `fetchSharedModelsConfig` 中同时跳过 `state.entries` 与 `state.inFlight` 复用；在 `postArchiveOperations` 完成/失败后调用 `invalidateSharedModelsConfigCache()` 失效 `/api/models-config` 与 `/api/user-ui-state` 缓存，并在 `readArchiveServerSnapshot({ bypassCache: true })`（用于写后校验与待确认重试）中显式绕过 TTL 缓存，确保单条归档后立即确认服务端状态。
+- **完善直达已删会话 URL（`?session=<deletedSid>`）的 `410 session_deleted` 自动清理边界（`components/SessionSidebar.tsx`、`components/AppShell.tsx`）**：
+  - `SessionSidebar` 的 Pi 与 Codex URL 恢复链路在 `?lookup=1&restore=1` 返回 `410` 时不再弹出「会话恢复失败，请刷新后重试。」，而是立即触发 `onSessionDeleted` 清理遗留本地/IndexedDB 记录；`AppShell.handleSessionDeleted` 同步清理未挂载 `selectedSession` 时地址栏仍保留的 `?session=` 参数。
+
+## [1.32.8] - 2026-12-08
+
+### Fixed
+- **彻底修复已删除会话以「待核实的提交 / 未生成服务端会话」复活的 P0 生命周期缺陷（`lib/prompt-submissions.ts`、`lib/session-deletion-audit.ts`、`lib/session-catalog-client.ts`、`hooks/usePendingSubmissionRecovery.ts`、`hooks/useAppShellSessionLists.ts`、`components/AppShellSidebar.tsx`、`components/PendingSessionRecoveryCard.tsx`、`app/api/sessions/[id]/route.ts`、`app/api/sessions/batch-delete/route.ts`、`app/api/agent/[id]/route.ts` 等）**：
+  - 修复 `reconcileObservedPromptSubmission` 与 `usePendingSubmissionRecovery` 验证会话落盘后未及时释放 `pi-web-prompt-submissions-v1` IndexedDB 记录的问题。
+  - 删除与批量删除接口统一返回级联删除后的完整 `deletedSessionIds` 并清理 `state/prompt-deliveries-v1/<sha256(sid)>`，配合服务端删除 tombstone（`410 { code: "session_deleted" }`）与 `BroadcastChannel("pi-web:prompt-submissions-v1")` 跨标签同步，阻断多标签/平板/重连后的本地僵尸恢复。
+  - 修复 `AppShellSidebar` 中 Codex 会话列表未绑定 `onSessionDeleted`、纯黑主题下恢复卡片文案对比度不足及容器滚动边界问题。
+- **修复聊天流、后台压缩竞态与草稿完整性缺陷（`lib/rpc/AgentSessionWrapper.ts`、`lib/rpc/rpc-command-handler.ts`、`hooks/useAgentSession.ts`、`hooks/useSessionReconciliation.ts`、`components/NativeLiveStopwatch.tsx`、`components/composer/ComposerQueue.tsx`、`lib/draft-store.ts` 等）**：
+  - 在 `prompt`/`bash`/`compact`/`fork`/`clone` 前等待 `abortBackgroundCompaction()` 完成，避免后台压缩并发冲突。
+  - 修复 `NativeLiveStopwatch` 在 `59.5s–59.99s` 区间四舍五入显示 `1分60秒`、`ComposerQueue` 菜单文案误作「关闭排队」及草稿保存丢失 `#session` 引用的问题，并在拖放附件时遵守粘贴附件开关设置。
+- **修复侧边栏分类过滤、搜索高亮、移动端触控与设置/协作面板交互问题（`hooks/useSessionSidebarListLayout.ts`、`components/SessionSidebar.tsx`、`components/SessionRowMenu.tsx`、`lib/native-ui/codex-engine.ts`、`hooks/useViewportHeight.ts`、`components/SettingsPanel.tsx`、`components/PluginsConfig.tsx`、`components/ModelsConfig.tsx`、`components/SwarmPanel.tsx`、`components/GitDeliveryPanel.tsx`、`components/TerminalPanel.tsx` 等）**：
+  - 修复 `recent` 列表标签过滤与更多菜单状态、Pi 会话右键菜单与批量模式冲突、搜索定位真实 `blockIndex` 计算及浅色主题高亮对比度。
+  - 完善移动端/平板端软键盘视口适配（`html[data-keyboard-open]`）、待核实移除与批量复选框触控热区（`>=36px`）、设置面板默认 fail-closed ACL 与插件/技能缓存双向失效、`Escape` 键与异步繁忙锁统一，以及终端/回滚面板错误边界和状态恢复。
+
 ## [1.32.7] - 2026-12-08
 
 ### Added

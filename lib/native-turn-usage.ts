@@ -1,4 +1,4 @@
-import type { AgentMessage, AssistantMessage, ToolResultMessage, UserMessage } from "@/lib/types";
+import type { AgentMessage, AssistantMessage, ToolResultMessage, UserMessage } from "./types";
 
 export interface NativeTurnUsageValue {
   input: number;
@@ -10,6 +10,7 @@ export interface NativeTurnUsageValue {
   stepCount: number;
   toolStepCount: number;
   model: string | null;
+  singleStepOnly?: boolean;
   groupingInferred?: boolean;
   lastStep: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null } | null;
   subagent: { callCount: number; input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: number | null; items?: Array<Omit<Counts, "totalTokens"> & { agent: string; model: string | null }> } | null;
@@ -132,4 +133,26 @@ export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryId
   }
   finalize();
   return output;
+}
+
+export function buildSingleStepTurnUsage(message: AssistantMessage): NativeTurnUsageValue | null {
+  const raw = message?.usage;
+  if (!raw || typeof raw !== "object") return null;
+  const source = raw as unknown as Record<string, unknown>;
+  const parsed = counts({
+    ...source,
+    cacheRead: source.cacheRead === undefined ? 0 : source.cacheRead,
+    cacheWrite: source.cacheWrite === undefined ? 0 : source.cacheWrite,
+  });
+  if (!parsed || (parsed.totalTokens === 0 && parsed.cost === null)) return null;
+  return {
+    ...parsed,
+    stepCount: 1,
+    toolStepCount: 0,
+    model: typeof message.model === "string" && message.model.trim() ? message.model.trim() : null,
+    singleStepOnly: true,
+    lastStep: null,
+    subagent: null,
+    subagentIncomplete: false,
+  };
 }

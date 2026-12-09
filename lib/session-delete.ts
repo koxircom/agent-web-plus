@@ -1,10 +1,11 @@
-import { randomUUID } from "crypto";
-import { createReadStream, type Stats } from "fs";
-import { open, lstat, readFile, readdir, rename, unlink } from "fs/promises";
+import { createHash, randomUUID } from "crypto";
+import { createReadStream, existsSync, realpathSync, type Stats } from "fs";
+import { open, lstat, readFile, readdir, rename, rm, unlink } from "fs/promises";
 import { createInterface } from "readline";
 import { basename, dirname, join, resolve as resolvePath } from "path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { listAllSessions, mergeSessionLists, resolveSessionPath,
-  invalidateSessionPathCache, invalidateSessionManagerCache, invalidateSessionListCache } from "./session-reader";
+  getCachedParentSessionPath, invalidateSessionPathCache, invalidateSessionManagerCache, invalidateSessionListCache } from "./session-reader";
 import { sessionPathKey } from "./session-path";
 import { abortSubagent, getRpcSession, getRpcSessionInfos, forgetRpcProjectStatus } from "./rpc-manager";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
@@ -339,7 +340,13 @@ async function prepareSessionDelete(id: string, context: DeleteContext): Promise
   // plans here; all required rewrites must succeed before any target is deleted.
   await runWithConcurrency(dirFiles, HEADER_SCAN_CONCURRENCY, async (file, index) => {
     const childPath = join(dir, file);
-    if (deletedPathKeys.has(sessionPathKey(childPath))) return;
+    const childKey = sessionPathKey(childPath);
+    if (deletedPathKeys.has(childKey)) return;
+    if (knownPaths.has(childKey)) {
+      const cachedParent = getCachedParentSessionPath(childPath);
+      if (cachedParent === null) return;
+      if (typeof cachedParent === "string" && sessionPathKey(cachedParent) !== targetPathKey) return;
+    }
     let header: SessionHeader | null;
     try { header = await readSessionHeaderAsync(childPath); }
     catch (error) {
@@ -374,6 +381,43 @@ export function deleteSessions(ids: string[], options: { origin?: SessionDeletio
     if (globalThis.__piSessionDeleteQueue === pending) globalThis.__piSessionDeleteQueue = undefined;
   }).catch(() => undefined);
   return pending;
+}
+
+async function cleanupDeletedPromptDeliveries(deletedIds: Iterable<string>): Promise<void> {
+  const ids = [...deletedIds].filter((sid) => typeof sid === "string" && sid.length > 0);
+  if (ids.length === 0) return;
+  let agentDir: string;
+  try {
+    agentDir = getAgentDir();
+  } catch {
+    return;
+  }
+  const privateRoot = process.env.PI_WEB_PROMPT_STATE_DIR;
+  let privateBase: string | null = null;
+  if (privateRoot) {
+    try {
+      const agentKey = `pi-web-prompt-deliveries-v1-${createHash("sha256").update(realpathSync(agentDir)).digest("hex").slice(0, 24)}`;
+      privateBase = join(privateRoot, agentKey);
+    } catch {
+      privateBase = null;
+    }
+  }
+  await Promise.all(ids.map(async (sid) => {
+    const hashed = createHash("sha256").update(sid).digest("hex");
+    const candidates = [
+      join(agentDir, "state", "prompt-deliveries-v1", hashed),
+      ...(privateBase ? [join(privateBase, hashed)] : []),
+      ...(!/[\/\\\0]/.test(sid) && sid !== "." && sid !== ".." ? [join(agentDir, "prompt-delivery", sid)] : []),
+    ];
+    for (const dir of candidates) {
+      if (!existsSync(dir)) continue;
+      try {
+        await rm(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of stale delivery receipts after confirmed session deletion.
+      }
+    }
+  }));
 }
 
 async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigin) {
@@ -466,6 +510,7 @@ async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigi
     for (const [id, path] of unpersisted) { tombstones.add(resolvePath(path)); confirm(id, path); }
   } catch (error) { deleteError = String(error); }
   if (targets.size > 0) invalidateSessionListCache();
+  await cleanupDeletedPromptDeliveries(deleted);
   for (const [id, paths] of planned) {
     const ok = [...paths.paths.keys()].every((deletedId) => deleted.has(deletedId));
     results.set(id, { id, ok, ...(ok ? {} : { error: deleteError ?? "会话未能完全删除" }) });

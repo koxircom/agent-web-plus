@@ -9,13 +9,14 @@ const TRIGGER_STYLE: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  gap: 3,
-  minHeight: 32,
-  padding: "2px 6px",
+  gap: 4,
+  height: 24,
+  minHeight: 24,
+  padding: "0 8px",
   border: 0,
-  borderRadius: 5,
+  borderRadius: 999,
   background: "transparent",
-  color: "var(--accent, #38bdf8)",
+  color: "var(--text-dim, #a1a1aa)",
   font: '500 11px/1.2 var(--font-mono), "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif',
   fontVariantNumeric: "tabular-nums",
   whiteSpace: "nowrap",
@@ -28,17 +29,17 @@ const POPOVER_STYLE: CSSProperties = {
   position: "fixed",
   zIndex: 100002,
   boxSizing: "border-box",
-  width: "min(360px, calc(100vw - 24px))",
+  width: "min(352px, calc(100vw - 24px))",
   minWidth: "min(260px, calc(100vw - 24px))",
-  maxWidth: "min(420px, calc(100vw - 24px))",
-  maxHeight: "min(420px, calc(100vh - 24px))",
+  maxWidth: "min(400px, calc(100vw - 24px))",
+  maxHeight: "min(440px, calc(100vh - 24px))",
   overflowY: "auto",
-  padding: "12px 15px",
-  border: "1px solid rgba(255, 255, 255, 0.18)",
-  borderRadius: 10,
-  background: "rgba(24, 24, 27, 0.96)",
-  color: "#f4f4f5",
-  boxShadow: "0 12px 36px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3)",
+  padding: "14px 16px",
+  border: "1px solid var(--ow-border-strong, var(--border, rgba(255, 255, 255, 0.16)))",
+  borderRadius: 16,
+  background: "var(--ow-card-bg, var(--bg-panel, rgba(24, 24, 27, 0.96)))",
+  color: "var(--text, #f4f4f5)",
+  boxShadow: "0 16px 40px rgba(0, 0, 0, 0.34), 0 2px 10px rgba(0, 0, 0, 0.16)",
   backdropFilter: "blur(18px)",
   fontSize: 12,
   lineHeight: 1.45,
@@ -48,7 +49,7 @@ const POPOVER_STYLE: CSSProperties = {
 
 const HEADING_STYLE: CSSProperties = {
   margin: "0 0 8px",
-  color: "#fafafa",
+  color: "var(--text, #fafafa)",
   fontSize: 13,
   fontWeight: 600,
 };
@@ -56,23 +57,24 @@ const HEADING_STYLE: CSSProperties = {
 const GRID_STYLE: CSSProperties = {
   display: "grid",
   gridTemplateColumns: "minmax(0, 1fr) auto",
-  gap: "3px 12px",
+  gap: "4px 12px",
   margin: 0,
 };
 
-const LABEL_STYLE: CSSProperties = { color: "#a1a1aa" };
+const LABEL_STYLE: CSSProperties = { color: "var(--text-dim, #a1a1aa)" };
 const VALUE_STYLE: CSSProperties = {
   margin: 0,
-  color: "#e4e4e7",
+  color: "var(--text, #e4e4e7)",
   fontVariantNumeric: "tabular-nums",
   textAlign: "right",
 };
 
 const SECTION_STYLE: CSSProperties = {
-  margin: "9px 0 4px",
-  paddingTop: 7,
-  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#d4d4d8",
+  margin: "10px 0 6px",
+  paddingTop: 8,
+  borderTop: "1px solid color-mix(in srgb, var(--border, #71717a) 35%, transparent)",
+  color: "var(--text-muted, #d4d4d8)",
+  fontSize: 11.5,
   fontWeight: 600,
 };
 
@@ -276,11 +278,11 @@ export function NativeTurnDuration({ metric }: { metric: NativeTurnDurationMetri
           </dl>
           <h3 style={SECTION_STYLE}>工具调用次数</h3>
           {toolEntries.length > 0 ? (
-            <ul style={{ margin: 0, paddingLeft: 18, color: "#d4d4d8" }}>
+            <ul style={{ margin: 0, paddingLeft: 18, color: "var(--text-muted, #d4d4d8)" }}>
               {toolEntries.map(([name, count]) => <li key={name}>{name} × {count}</li>)}
             </ul>
           ) : (
-            <p style={{ margin: 0, color: "#a1a1aa" }}>无工具调用记录</p>
+            <p style={{ margin: 0, color: "var(--text-dim, #a1a1aa)" }}>无工具调用记录</p>
           )}
         </div>,
         document.body,

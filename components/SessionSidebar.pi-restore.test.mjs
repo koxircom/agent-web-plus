@@ -5,7 +5,7 @@ import vm from "node:vm";
 import { transform } from "esbuild";
 
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-const start = source.indexOf("  // Restore an explicit Pi URL or per-tab session");
+const start = source.indexOf("  const restoreExplicitSessionByLookup =");
 const end = source.indexOf("  // Restore an explicit Codex link", start);
 assert.ok(start >= 0 && end > start, "Pi restore effect is present");
 const effectSource = source.slice(start, end);
@@ -32,7 +32,10 @@ function harness(fetchImpl, search = `?session=${encodeURIComponent(id)}`) {
     selectedSessionId: null,
     selectedCatalogCandidateRef: { current: null },
     fetch: fetchImpl,
+    useCallback(fn) { return fn; },
     useEffect(effect) { context.restoreEffect = effect; },
+    onSessionDeleted() {},
+    onInitialRestoreDone() {},
     setInitialRestoreError(value) { events.push(["error", value]); },
     setAllSessions(update) { events.push(["catalog", update([odoo]).map((session) => session.id)]); },
     setSelectedCwd(cwd) { events.push(["cwd", cwd]); },

@@ -223,7 +223,7 @@ export function CodexUpgradeControl({
           background: "var(--bg-panel)",
           color: "var(--text)",
           border: "1px solid var(--border)",
-          borderRadius: 10,
+          borderRadius: 16,
           boxShadow: "0 16px 40px rgba(0, 0, 0, 0.28)",
           padding: 18,
           fontFamily: "var(--font-sans, inherit)",

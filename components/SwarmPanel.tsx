@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { formatCompactTokens } from "@/lib/format-tokens";
 import { listenForPanelEscape } from "@/lib/stacked-dialog";
 import type { Translate } from "@/lib/i18n/types";
 import { createSwarmTranslator } from "./swarm-messages";
@@ -302,11 +303,38 @@ export function SwarmPanel({
   selectedBoardIdRef.current = selectedBoardId;
   const boardRef = useRef(board);
   boardRef.current = board;
+  const boardsRef = useRef(boards);
+  boardsRef.current = boards;
   const confirmActionRef = useRef(confirmAction);
   confirmActionRef.current = confirmAction;
+  const confirmRollbackRefState = useRef(confirmRollbackRef);
+  confirmRollbackRefState.current = confirmRollbackRef;
+  const confirmBusyRef = useRef(false);
+  confirmBusyRef.current = mergeBusy || cleanupBusy || rollingBackCheckpoint;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const subRef = useRef<SwarmChannelSubscriptionHandle | null>(null);
+
+  const publishBoards = useCallback((nextList: SwarmBoardSummary[], explicitActiveCount?: number) => {
+    boardsRef.current = nextList;
+    setBoards(nextList);
+    onBoardsChange?.(nextList);
+    const activeCount = typeof explicitActiveCount === "number"
+      ? explicitActiveCount
+      : nextList.filter((item) => item.status === "running" || item.activeWorkers > 0).length;
+    onActiveCountChange?.(activeCount);
+    notifySwarmBoardsChanged({ boards: nextList, activeCount });
+  }, [onActiveCountChange, onBoardsChange]);
+
+  const upsertBoardSummary = useCallback((nextBoard: SwarmBoard) => {
+    const summary = summarizeSwarmBoard(nextBoard);
+    const current = boardsRef.current;
+    const idx = current.findIndex((item) => item.id === summary.id);
+    const nextList = idx === -1
+      ? [summary, ...current]
+      : current.map((item, i) => (i === idx ? summary : item));
+    publishBoards(nextList);
+  }, [publishBoards]);
 
   useEffect(() => {
     if (open && initialSwarmId) {
@@ -346,16 +374,10 @@ export function SwarmPanel({
       const normalized = normalizeSwarmBoard(json);
       const nextUsage = normalizeSwarmUsageSummary(json);
       if (normalized && selectedBoardIdRef.current === swarmId) {
+        boardRef.current = normalized;
         setBoard(normalized);
         setUsageSummary(nextUsage);
-        setBoards((prev) => {
-          const summary = summarizeSwarmBoard(normalized);
-          const idx = prev.findIndex((item) => item.id === summary.id);
-          if (idx === -1) return [summary, ...prev];
-          const copy = [...prev];
-          copy[idx] = summary;
-          return copy;
-        });
+        upsertBoardSummary(normalized);
       }
     } catch (err) {
       if (!silent) {
@@ -367,7 +389,7 @@ export function SwarmPanel({
     } finally {
       if (!silent) setLoadingBoard(false);
     }
-  }, [t]);
+  }, [t, upsertBoardSummary]);
 
   const loadBoards = useCallback(async (silent = false) => {
     if (!silent) setLoadingList(true);
@@ -397,14 +419,11 @@ export function SwarmPanel({
         setChainTemplates(normalizedPresets.chains);
       }
       const list = normalizeSwarmListResponse(json);
-      setBoards(list);
-      onBoardsChange?.(list);
-      notifySwarmBoardsChanged({ boards: list });
       const activeCount =
         typeof json.activeCount === "number"
           ? json.activeCount
           : list.filter((item) => item.status === "running" || item.activeWorkers > 0).length;
-      onActiveCountChange?.(activeCount);
+      publishBoards(list, activeCount);
 
       const currentId = selectedBoardIdRef.current;
       if (!currentId && list.length > 0) {
@@ -425,7 +444,7 @@ export function SwarmPanel({
     } finally {
       if (!silent) setLoadingList(false);
     }
-  }, [cwd, onActiveCountChange, onBoardsChange, t]);
+  }, [cwd, publishBoards, t]);
 
   // Initial list load when opened
   useEffect(() => {
@@ -452,14 +471,7 @@ export function SwarmPanel({
         if (next === null && prev !== null) {
           void loadBoards(true);
         } else if (next) {
-          setBoards((list) => {
-            const summary = summarizeSwarmBoard(next);
-            const idx = list.findIndex((item) => item.id === summary.id);
-            if (idx === -1) return [summary, ...list];
-            const copy = [...list];
-            copy[idx] = summary;
-            return copy;
-          });
+          upsertBoardSummary(next);
         }
         // Refresh diff summary when board or worker reaches a terminal milestone
         if (payload && typeof payload === "object") {
@@ -476,6 +488,7 @@ export function SwarmPanel({
         if (selectedBoardIdRef.current !== activeId) return;
         boardRef.current = snapshotBoard;
         setBoard(snapshotBoard);
+        upsertBoardSummary(snapshotBoard);
       },
       onTransportChange: (_transport, indicator) => {
         setSyncIndicator(indicator);
@@ -489,7 +502,7 @@ export function SwarmPanel({
         subRef.current = null;
       }
     };
-  }, [open, selectedBoardId, loadBoardDetail, loadBoards]);
+  }, [open, selectedBoardId, loadBoardDetail, loadBoards, upsertBoardSummary]);
 
   // Keep relative timestamps fresh while visible
   useEffect(() => {
@@ -502,6 +515,11 @@ export function SwarmPanel({
   useEffect(() => {
     if (!open) return;
     return listenForPanelEscape(document, () => {
+      if (confirmBusyRef.current) return;
+      if (confirmRollbackRefState.current) {
+        setConfirmRollbackRef(null);
+        return;
+      }
       if (confirmActionRef.current) {
         setConfirmAction(null);
         return;
@@ -536,6 +554,7 @@ export function SwarmPanel({
   }, [defaultExecutionEngine, t]);
 
   const handleAutoPlan = useCallback(async () => {
+    if (creating || planningDraft) return;
     const goalText = createDraft.goal.trim();
     if (!goalText) {
       setCreateError(t("swarm.create.errGoalRequired"));
@@ -597,10 +616,11 @@ export function SwarmPanel({
     } finally {
       setPlanningDraft(false);
     }
-  }, [createDraft, sessionId, cwd, rolePresets, t]);
+  }, [createDraft, creating, planningDraft, sessionId, cwd, rolePresets, t]);
 
   const handleSubmitCreate = useCallback(async (event: FormEvent) => {
     event.preventDefault();
+    if (creating) return;
     const validationErr = validateCreateSwarmDraft(createDraft);
     if (validationErr) {
       setCreateError(formatSwarmValidationError(validationErr, t));
@@ -637,29 +657,28 @@ export function SwarmPanel({
       const json = await res.json();
       const created = normalizeSwarmBoard(json);
       if (created) {
+        boardRef.current = created;
         setBoard(created);
         setSelectedBoardId(created.id);
-        setBoards((prev) => [
-          summarizeSwarmBoard(created),
-          ...prev.filter((item) => item.id !== created.id),
-        ]);
+        upsertBoardSummary(created);
+      } else {
+        notifySwarmBoardsChanged();
       }
       setCreateOpen(false);
       setCreateAdvancedOpen(false);
       setPlanFeedback(null);
       setAutoPlanPopulated(false);
       setFeedback(null);
-      notifySwarmBoardsChanged();
       void loadBoards(true);
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : t("swarm.error.network"));
     } finally {
       setCreating(false);
     }
-  }, [createDraft, autoPlanPopulated, sessionId, cwd, onEnsureSession, t, loadBoards]);
+  }, [createDraft, creating, autoPlanPopulated, sessionId, cwd, onEnsureSession, t, loadBoards, upsertBoardSummary]);
 
   const handleResumeSwarm = useCallback(async () => {
-    if (!board) return;
+    if (!board || resuming || stopping) return;
     setResuming(true);
     setFeedback(null);
     try {
@@ -677,6 +696,7 @@ export function SwarmPanel({
       if (updated) {
         boardRef.current = updated;
         setBoard(updated);
+        upsertBoardSummary(updated);
       }
       setFeedback({ tone: "ok", text: t("swarm.resume.success") });
       void loadBoards(true);
@@ -686,10 +706,10 @@ export function SwarmPanel({
     } finally {
       setResuming(false);
     }
-  }, [board, t, loadBoards, loadBoardDetail]);
+  }, [board, resuming, stopping, t, loadBoards, loadBoardDetail, upsertBoardSummary]);
 
   const handleStopSwarm = useCallback(async () => {
-    if (!board) return;
+    if (!board || stopping || resuming) return;
     setStopping(true);
     setFeedback(null);
     try {
@@ -704,17 +724,21 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       void loadBoards(true);
     } catch (err) {
       setFeedback({ tone: "error", text: err instanceof Error ? err.message : t("swarm.error.network") });
     } finally {
       setStopping(false);
     }
-  }, [board, t, loadBoards]);
+  }, [board, stopping, resuming, t, loadBoards, upsertBoardSummary]);
 
   const handleSubmitSteer = useCallback(async (worker: SwarmWorker) => {
-    if (!board) return;
+    if (!board || steering) return;
     const instruction = steerText.trim();
     if (!instruction) return;
     setSteering(true);
@@ -737,7 +761,11 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setSteerWorkerName(null);
       setSteerText("");
       setFeedback({ tone: "ok", text: t("swarm.fleet.steerSuccess", { name: worker.name }) });
@@ -746,10 +774,10 @@ export function SwarmPanel({
     } finally {
       setSteering(false);
     }
-  }, [board, steerText, t]);
+  }, [board, steering, steerText, t, upsertBoardSummary]);
 
   const handleResolveDecision = useCallback(async (worker: SwarmWorker, answer: string) => {
-    if (!board) return;
+    if (!board || resolvingDecisionWorker) return;
     const cleanAnswer = answer.trim();
     if (!cleanAnswer) return;
     setResolvingDecisionWorker(worker.name);
@@ -772,7 +800,11 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setDecisionInputs((prev) => {
         const next = { ...prev };
         delete next[worker.name];
@@ -784,11 +816,11 @@ export function SwarmPanel({
     } finally {
       setResolvingDecisionWorker(null);
     }
-  }, [board, t]);
+  }, [board, resolvingDecisionWorker, t, upsertBoardSummary]);
 
   const handleSubmitMessage = useCallback(async (event: FormEvent) => {
     event.preventDefault();
-    if (!board) return;
+    if (!board || sendingMessage) return;
     const text = composeTargetedMessage(messageTarget, messageText);
     if (!text) return;
     setSendingMessage(true);
@@ -810,17 +842,21 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setMessageText("");
     } catch (err) {
       setFeedback({ tone: "error", text: err instanceof Error ? err.message : t("swarm.error.network") });
     } finally {
       setSendingMessage(false);
     }
-  }, [board, messageTarget, messageText, t]);
+  }, [board, sendingMessage, messageTarget, messageText, t, upsertBoardSummary]);
 
   const handleConfirmMerge = useCallback(async () => {
-    if (!board) return;
+    if (!board || mergeBusy || cleanupBusy) return;
     setMergeBusy(true);
     setFeedback(null);
     try {
@@ -843,7 +879,11 @@ export function SwarmPanel({
         skipped?: Array<{ workerId: string; reason: string }>;
       };
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setConfirmAction(null);
       setMergeTargetWorkerId(null);
       const skippedText = Array.isArray(json.skipped) && json.skipped.length > 0 && (!json.merges || json.merges.length === 0)
@@ -863,10 +903,10 @@ export function SwarmPanel({
     } finally {
       setMergeBusy(false);
     }
-  }, [board, mergeTargetWorkerId, t, loadBoardDetail]);
+  }, [board, mergeBusy, cleanupBusy, mergeTargetWorkerId, t, loadBoardDetail, upsertBoardSummary]);
 
   const handleConfirmCleanup = useCallback(async () => {
-    if (!board) return;
+    if (!board || cleanupBusy || mergeBusy) return;
     setCleanupBusy(true);
     setFeedback(null);
     try {
@@ -881,7 +921,11 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setConfirmAction(null);
       setFeedback({ tone: "ok", text: t("swarm.diff.cleanupSuccess") });
       void loadBoardDetail(board.id, true);
@@ -890,7 +934,7 @@ export function SwarmPanel({
     } finally {
       setCleanupBusy(false);
     }
-  }, [board, t, loadBoardDetail]);
+  }, [board, cleanupBusy, mergeBusy, t, loadBoardDetail, upsertBoardSummary]);
 
   const handleToggleDiffWorker = useCallback((workerId: string) => {
     setExpandedDiffWorkers((prev) => {
@@ -988,7 +1032,7 @@ export function SwarmPanel({
     strategy: SwarmConflictResolutionStrategy,
     workerId?: string,
   ) => {
-    if (!board || !conflictFile) return;
+    if (!board || !conflictFile || conflictResolving) return;
     setConflictResolving(true);
     setFeedback(null);
     try {
@@ -1010,7 +1054,11 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setFeedback({ tone: "ok", text: t("swarm.conflict.resolvedOk", { file: conflictFile }) });
       setConflictFile(null);
       setConflictDetail(null);
@@ -1020,7 +1068,7 @@ export function SwarmPanel({
     } finally {
       setConflictResolving(false);
     }
-  }, [board, conflictFile, conflictManualContent, loadBoardDetail, t]);
+  }, [board, conflictFile, conflictManualContent, conflictResolving, loadBoardDetail, t, upsertBoardSummary]);
 
   const loadDurablePreview = useCallback(async (worker: SwarmWorker) => {
     const sid = worker.durableSessionId?.trim();
@@ -1069,7 +1117,7 @@ export function SwarmPanel({
   }, [loadDurablePreview, onOpenWorkerSession]);
 
   const handleConfirmRollbackCheckpoint = useCallback(async (checkpointRef: string) => {
-    if (!board) return;
+    if (!board || rollingBackCheckpoint) return;
     setRollingBackCheckpoint(true);
     setFeedback(null);
     try {
@@ -1091,7 +1139,11 @@ export function SwarmPanel({
         restoredFilesCount?: number;
       };
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setConfirmRollbackRef(null);
       setFeedback({
         tone: "ok",
@@ -1106,13 +1158,13 @@ export function SwarmPanel({
     } finally {
       setRollingBackCheckpoint(false);
     }
-  }, [board, loadBoardDetail, t]);
+  }, [board, loadBoardDetail, rollingBackCheckpoint, t, upsertBoardSummary]);
 
   const handleRerunWorker = useCallback(async (
     worker: SwarmWorker,
     params: { instruction?: string; model?: string; cascadeDownstream: boolean },
   ) => {
-    if (!board) return;
+    if (!board || rerunningWorker) return;
     setRerunningWorker(worker.name);
     setFeedback(null);
     try {
@@ -1135,7 +1187,11 @@ export function SwarmPanel({
       }
       const json = await res.json();
       const updated = normalizeSwarmBoard(json);
-      if (updated) setBoard(updated);
+      if (updated) {
+        boardRef.current = updated;
+        setBoard(updated);
+        upsertBoardSummary(updated);
+      }
       setFeedback({ tone: "ok", text: t("swarm.rerun.startedOk", { name: worker.name }) });
       void loadBoards(true);
     } catch (err) {
@@ -1143,7 +1199,7 @@ export function SwarmPanel({
     } finally {
       setRerunningWorker(null);
     }
-  }, [board, loadBoards, t]);
+  }, [board, loadBoards, rerunningWorker, t, upsertBoardSummary]);
 
   if (!open) return null;
 
@@ -1501,7 +1557,7 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
   };
 
   const handleMessageKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && !sendingMessage && messageText.trim()) {
       event.preventDefault();
       props.onSubmitMessage(event as unknown as FormEvent);
     }
@@ -2239,10 +2295,10 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
                 <div className="swarm-usage-bar" data-swarm-usage-summary="true">
                   <span>
                     {t("swarm.usage.summary", {
-                      tokens: computedUsageSummary.totalTokens.toLocaleString(),
-                      input: computedUsageSummary.totalInput.toLocaleString(),
-                      output: computedUsageSummary.totalOutput.toLocaleString(),
-                      cacheRead: computedUsageSummary.totalCacheRead.toLocaleString(),
+                      tokens: formatCompactTokens(computedUsageSummary.totalTokens),
+                      input: formatCompactTokens(computedUsageSummary.totalInput),
+                      output: formatCompactTokens(computedUsageSummary.totalOutput),
+                      cacheRead: formatCompactTokens(computedUsageSummary.totalCacheRead),
                     })}
                     {computedUsageSummary.totalCost !== null
                       ? t("swarm.usage.cost", { cost: `$${computedUsageSummary.totalCost.toFixed(4)}` })

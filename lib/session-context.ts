@@ -2,6 +2,8 @@ import type { AgentMessage, ImageContent, SessionEntry, SessionContext } from ".
 import { deferLargeToolResult } from "./session-tool-result";
 import { normalizeToolCalls } from "./normalize";
 import { getThinkingPreview } from "./message-display";
+import { buildNativeTurnDurations } from "./native-turn-duration";
+import { buildNativeTurnUsages } from "./native-turn-usage";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 
 export interface BuildSessionContextOptions {
@@ -321,12 +323,49 @@ export function buildSessionContext(
   // Settings are always resolved from effectiveCursor itself, regardless of whether excludeLeaf empties the page.
   const settings = getSessionSettings(entries, effectiveCursor, byId);
 
+  // Compute turn metrics on the full active branch when tail slicing clips older turns or opening prompts.
+  let turnUsages: SessionContext["turnUsages"];
+  let turnDurations: SessionContext["turnDurations"];
+  if (hasMore && entryIds.length > 0 && effectiveCursor !== null) {
+    const fullBranch = sliceActiveBranch(
+      entries,
+      effectiveCursor ?? null,
+      entries.length,
+      excludeLeaf,
+      byId,
+    );
+    const fullMessages: AgentMessage[] = [];
+    const fullEntryIds: string[] = [];
+    for (const branchEntry of fullBranch) {
+      const metricMessage = entryToTurnMetricMessage(branchEntry);
+      if (metricMessage) {
+        fullMessages.push(metricMessage);
+        fullEntryIds.push(branchEntry.id);
+      }
+    }
+    const visibleIds = new Set(entryIds);
+    const computedUsages = buildNativeTurnUsages(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false });
+    const computedDurations = buildNativeTurnDurations(fullMessages, fullEntryIds, { engine: "pi", hasEarlier: false, isRunning: false });
+    const filteredUsages: NonNullable<SessionContext["turnUsages"]> = {};
+    for (const [id, value] of computedUsages) {
+      if (visibleIds.has(id)) filteredUsages[id] = value;
+    }
+    const filteredDurations: NonNullable<SessionContext["turnDurations"]> = {};
+    for (const [id, value] of computedDurations) {
+      if (visibleIds.has(id)) filteredDurations[id] = value;
+    }
+    if (Object.keys(filteredUsages).length > 0) turnUsages = filteredUsages;
+    if (Object.keys(filteredDurations).length > 0) turnDurations = filteredDurations;
+  }
+
   return {
     messages,
     entryIds,
     oldestEntryId: sliced[0]?.id ?? null,
     hasMore,
     ...settings,
+    ...(turnUsages ? { turnUsages } : {}),
+    ...(turnDurations ? { turnDurations } : {}),
   };
 }
 
@@ -432,6 +471,42 @@ export function deferToolResultBase64Images(
     text: `[${omitted} tool result image${omitted === 1 ? "" : "s"} omitted from initial history payload${mimeText}, ~${bytes} bytes]`,
   });
   return { ...message, content };
+}
+
+export function entryToTurnMetricMessage(entry: SessionEntry): AgentMessage | null {
+  switch (entry.type) {
+    case "message": {
+      if (entry.message.role === "system") return null;
+      if (entry.message.role === "toolResult") {
+        return { ...entry.message, content: [] };
+      }
+      if (entry.message.role === "user") {
+        if (typeof entry.message.content === "string") return entry.message;
+        return {
+          ...entry.message,
+          content: entry.message.content.filter((block) => block.type === "text"),
+        };
+      }
+      const message = normalizeToolCalls(entry.message);
+      if (message.role !== "assistant") return message;
+      const rawContent = Array.isArray(message.content) ? message.content : [];
+      const lightContent = rawContent
+        .filter((block) => block.type === "toolCall")
+        .map((block) => ({ ...block, arguments: {} }));
+      const completedAt = resolveAssistantCompletedAt(entry.timestamp, message.timestamp);
+      return {
+        ...message,
+        content: lightContent,
+        ...(completedAt !== undefined ? { completedAt } : {}),
+      };
+    }
+    case "compaction":
+    case "branch_summary":
+    case "custom_message":
+      return entryToUiMessage(entry, {});
+    default:
+      return null;
+  }
 }
 
 // Convert a session entry on the active branch into a UI message.

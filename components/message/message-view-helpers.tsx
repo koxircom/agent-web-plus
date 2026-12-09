@@ -7,6 +7,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { isEnhancementPluginEnabled, PROCESS_COLLAPSE_CHANGE_EVENT } from "@/lib/enhancement-chat-bridge";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { stripUserMessageDimensionNotes } from "@/lib/message-file-attachments";
+import { formatCompactTokens } from "@/lib/format-tokens";
 import { copyText } from "@/lib/clipboard";
 import type { NativeTurnDuration } from "@/lib/native-turn-duration";
 import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
@@ -457,10 +458,10 @@ export function formatUsage(usage: {
   cost: { total: number };
 }): string {
   const parts = [];
-  if (usage.input) parts.push(`${usage.input.toLocaleString()} in`);
-  if (usage.output) parts.push(`${usage.output.toLocaleString()} out`);
-  if (usage.cacheRead) parts.push(`${usage.cacheRead.toLocaleString()} cache R`);
-  if (usage.cacheWrite) parts.push(`${usage.cacheWrite.toLocaleString()} cache W`);
+  if (usage.input) parts.push(`${formatCompactTokens(usage.input)} in`);
+  if (usage.output) parts.push(`${formatCompactTokens(usage.output)} out`);
+  if (usage.cacheRead) parts.push(`${formatCompactTokens(usage.cacheRead)} cache R`);
+  if (usage.cacheWrite) parts.push(`${formatCompactTokens(usage.cacheWrite)} cache W`);
   if (usage.cost?.total) parts.push(`$${usage.cost.total.toFixed(4)}`);
   return parts.join(" · ");
 }

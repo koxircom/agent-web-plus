@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { upsertModelSpeedBadge } from "../native-chat-view-engine.ts";
+import { formatCompactTokens } from "../format-tokens.ts";
 
 export const MAX_KNOWN_STEP_SPEEDS = 500;
 export const MAX_LIVE_STEP_SPEEDS = 50;
@@ -151,10 +152,10 @@ export function formatModelDisplayName(rawModel: any): string {
 
 export function formatTurnUsageText(u: any, stepCount: number): string {
   const q: string[] = [];
-  if (u.input) q.push(`${u.input.toLocaleString()} in`);
-  if (u.output) q.push(`${u.output.toLocaleString()} out`);
-  if (u.cacheRead) q.push(`${u.cacheRead.toLocaleString()} cache R`);
-  if (u.cacheWrite) q.push(`${u.cacheWrite.toLocaleString()} cache W`);
+  if (u.input) q.push(`${formatCompactTokens(u.input)} in`);
+  if (u.output) q.push(`${formatCompactTokens(u.output)} out`);
+  if (u.cacheRead) q.push(`${formatCompactTokens(u.cacheRead)} cache R`);
+  if (u.cacheWrite) q.push(`${formatCompactTokens(u.cacheWrite)} cache W`);
   if (typeof u.cost === "number" && u.cost > 0) q.push(`$${u.cost.toFixed(4)}`);
   const partsText = q.join(" · ");
   return stepCount > 1 ? `总计 ${partsText} (${stepCount}步)` : partsText;

@@ -50,6 +50,7 @@ export function visiblePromptSubmissions(
 
 const STORAGE_KEY = "pi-web:unconfirmed-prompts-v1";
 const TAB_KEY = "pi-web:prompt-submissions-tab-v1";
+const BROADCAST_CHANNEL_NAME = "pi-web:prompt-submissions-v1";
 const DB_NAME = "pi-web-prompt-submissions-v1";
 const STORE_NAME = "submissions";
 // Version 3 is an ownership fence: a live v2 page must close before new pages
@@ -67,6 +68,11 @@ let database: IDBDatabase | null = null;
 let legacyStorage: Storage | null = null;
 let legacyHasInvalidRows = false;
 let writeQueue: Promise<void> = Promise.resolve();
+const broadcastInstanceId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+  ? crypto.randomUUID()
+  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+let broadcastChannel: BroadcastChannel | null = null;
+let broadcastBoundCtor: unknown = null;
 const settledRequestIds = new Set<string>();
 const settledCodexAttempts = new Set<string>();
 const discardedRequestKeys = new Set<string>();
@@ -155,6 +161,16 @@ function readLegacy(store: Storage | null): { raw: string | null; rows: PendingP
     return { raw, rows, invalid: rows.length !== parsed.length };
   } catch {
     return { raw, rows: [], invalid: true };
+  }
+}
+
+function readTabIdReadOnly(store: Storage | null): string | null {
+  if (!store) return null;
+  try {
+    const existing = store.getItem(TAB_KEY);
+    return typeof existing === "string" && existing ? existing : null;
+  } catch {
+    return null;
   }
 }
 
@@ -433,6 +449,135 @@ function writeFallback(rows: PendingPromptSubmission[]): void {
 
 function notify(): void { for (const listener of listeners) listener(); }
 
+type PromptSubmissionBroadcastMessage =
+  | { type: "retain"; sender: string; tabId: string | null; row: PendingPromptSubmission }
+  | { type: "release"; sender: string; tabId: string | null; sessionId: string; requestId: string; clientAttemptId?: string }
+  | { type: "discard"; sender: string; tabId: string | null; sessionId?: string; keys: string[] };
+
+function resolveBroadcastChannelCtor(): (new (name: string) => BroadcastChannel) | null {
+  if (typeof BroadcastChannel === "function") return BroadcastChannel;
+  const globalCtor = (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel;
+  return typeof globalCtor === "function" ? (globalCtor as new (name: string) => BroadcastChannel) : null;
+}
+
+async function refreshIndexedDbFromBroadcast(expectedDb: IDBDatabase, expectedTabId: string): Promise<void> {
+  try {
+    await waitForPromptSubmissionRestore();
+    await writeQueue;
+    if (backend !== "indexeddb" || database !== expectedDb || tabId !== expectedTabId) return;
+    const diskRows = await readEntries(expectedDb, expectedTabId);
+    if (backend !== "indexeddb" || database !== expectedDb || tabId !== expectedTabId) return;
+    const next = applyOverlays(diskRows);
+    submissions = next;
+    notify();
+  } catch {
+    // Best-effort cross-tab refresh; local state remains authoritative for this tab.
+  }
+}
+
+function effectiveBroadcastTabId(): string | null {
+  return tabId ?? readTabIdReadOnly(legacyStorage ?? storage());
+}
+
+function handleBroadcastMessage(raw: unknown): void {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const msg = raw as Partial<PromptSubmissionBroadcastMessage>;
+  if (msg.sender === broadcastInstanceId || typeof msg.type !== "string") return;
+
+  if (msg.type === "discard") {
+    const keys = Array.isArray(msg.keys) ? msg.keys.filter((k): k is string => typeof k === "string") : [];
+    const sessionId = typeof msg.sessionId === "string" && msg.sessionId ? msg.sessionId : undefined;
+    if (sessionId) {
+      if (backend === "opening") pendingSessionForceDeletes.add(sessionId);
+      discardMatchedSubmissions((row) => row.sessionId === sessionId, undefined, false);
+    }
+    for (const key of keys) {
+      try {
+        const parsed = JSON.parse(key) as unknown;
+        if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === "string" && typeof parsed[1] === "string") {
+          const [sid, rid] = parsed as [string, string];
+          discardMatchedSubmissions((row) => row.sessionId === sid && row.requestId === rid, key, false);
+        }
+      } catch {
+        // Ignore malformed broadcast key.
+      }
+    }
+    return;
+  }
+
+  if (msg.type === "release") {
+    const sessionId = typeof msg.sessionId === "string" ? msg.sessionId : "";
+    const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+    const clientAttemptId = typeof msg.clientAttemptId === "string" ? msg.clientAttemptId : undefined;
+    if (requestId) {
+      releasePromptSubmissionInternal(requestId, sessionId || undefined, clientAttemptId, false);
+    }
+    if (msg.tabId && tabId && msg.tabId === tabId && backend === "indexeddb" && database) {
+      void refreshIndexedDbFromBroadcast(database, tabId);
+    }
+    return;
+  }
+
+  if (msg.type === "retain") {
+    const currentTabId = effectiveBroadcastTabId();
+    const sameTabScope = Boolean(msg.tabId && currentTabId && msg.tabId === currentTabId);
+    if (!sameTabScope) return;
+    const row = validRow(msg.row);
+    if (!row || isSettled(row)) return;
+    if (backend === "opening") {
+      if (!submissions.some((item) => rowKey(item) === rowKey(row)) && !pendingDeletes.has(rowKey(row))) {
+        pendingRows.set(rowKey(row), row);
+        submissions = [...submissions, row];
+        notify();
+      }
+      return;
+    }
+    if (!submissions.some((item) => rowKey(item) === rowKey(row))) {
+      submissions = [...submissions, row];
+      notify();
+    }
+    if (backend === "indexeddb" && database && tabId) {
+      void refreshIndexedDbFromBroadcast(database, tabId);
+    }
+  }
+}
+
+function ensureBroadcastChannel(): BroadcastChannel | null {
+  if (typeof window === "undefined") return null;
+  const Ctor = resolveBroadcastChannelCtor();
+  if (!Ctor) return null;
+  if (broadcastChannel && broadcastBoundCtor === Ctor) return broadcastChannel;
+  try {
+    broadcastChannel?.close?.();
+  } catch {
+    // Ignore close errors on stale channel instances.
+  }
+  try {
+    const channel = new Ctor(BROADCAST_CHANNEL_NAME);
+    (channel as unknown as { unref?: () => void }).unref?.();
+    channel.onmessage = (event: MessageEvent) => {
+      handleBroadcastMessage(event?.data);
+    };
+    broadcastChannel = channel;
+    broadcastBoundCtor = Ctor;
+    return channel;
+  } catch {
+    broadcastChannel = null;
+    broadcastBoundCtor = null;
+    return null;
+  }
+}
+
+function postBroadcast(message: PromptSubmissionBroadcastMessage): void {
+  const channel = ensureBroadcastChannel();
+  if (!channel) return;
+  try {
+    channel.postMessage(message);
+  } catch {
+    // Degrade gracefully when BroadcastChannel posting fails.
+  }
+}
+
 function rememberChanges(previous: PendingPromptSubmission[], next: PendingPromptSubmission[]): void {
   const oldRows = new Map(previous.map((row) => [rowKey(row), row]));
   const nextRows = new Map(next.map((row) => [rowKey(row), row]));
@@ -549,6 +694,7 @@ function applyOverlays(rows: PendingPromptSubmission[]): PendingPromptSubmission
 }
 
 function startRestore(): void {
+  ensureBroadcastChannel();
   if (restored) return;
   restored = true;
   retryableOpenFailure = false;
@@ -762,6 +908,7 @@ export async function retainPromptSubmission(row: PendingPromptSubmission): Prom
     writeFallback(next);
     submissions = next;
     notify();
+    postBroadcast({ type: "retain", sender: broadcastInstanceId, tabId: effectiveBroadcastTabId(), row });
     return;
   }
 
@@ -778,6 +925,7 @@ export async function retainPromptSubmission(row: PendingPromptSubmission): Prom
     fallbackOwnedRequestIds.add(rowKey(row));
     submissions = [...submissions, row];
     notify();
+    postBroadcast({ type: "retain", sender: broadcastInstanceId, tabId, row });
     return;
   }
 
@@ -785,6 +933,7 @@ export async function retainPromptSubmission(row: PendingPromptSubmission): Prom
   // Add this exact row onto the latest snapshot instead of restoring an old array.
   if (!submissions.some((item) => rowKey(item) === rowKey(row))) submissions = [...submissions, row];
   notify();
+  postBroadcast({ type: "retain", sender: broadcastInstanceId, tabId, row });
 }
 
 function resolveIdentity(requestId: string, sessionId?: string): string | null {
@@ -875,7 +1024,7 @@ export async function certifyDeliveredPromptCapacity(row: PendingPromptSubmissio
   } catch { return { verified, capacityCertified: false }; }
 }
 
-export function releasePromptSubmission(requestId: string, sessionId?: string, clientAttemptId?: string): void {
+function releasePromptSubmissionInternal(requestId: string, sessionId?: string, clientAttemptId?: string, broadcast = true): void {
   startRestore();
   const key = resolveIdentity(requestId, sessionId);
   if (!key) return;
@@ -893,9 +1042,19 @@ export function releasePromptSubmission(requestId: string, sessionId?: string, c
   const next = submissions.filter((row) => rowKey(row) !== key);
   if (next.length === submissions.length) {
     if (backend === "opening") pendingDeletes.add(key);
+    if (broadcast && ownerSessionId) {
+      postBroadcast({ type: "release", sender: broadcastInstanceId, tabId, sessionId: ownerSessionId, requestId, clientAttemptId });
+    }
     return;
   }
   try { commit(next); } catch { submissions = next; notify(); }
+  if (broadcast && ownerSessionId) {
+    postBroadcast({ type: "release", sender: broadcastInstanceId, tabId, sessionId: ownerSessionId, requestId, clientAttemptId });
+  }
+}
+
+export function releasePromptSubmission(requestId: string, sessionId?: string, clientAttemptId?: string): void {
+  releasePromptSubmissionInternal(requestId, sessionId, clientAttemptId, true);
 }
 
 function removeFromLegacyFallback(removedKeys: Set<string>): void {
@@ -933,6 +1092,8 @@ function recordDiscardedRow(row: PendingPromptSubmission | null, key: string): v
 function discardMatchedSubmissions(
   matches: (row: PendingPromptSubmission) => boolean,
   explicitKey?: string,
+  broadcast = true,
+  broadcastSessionId?: string,
 ): number {
   startRestore();
   const matchedRows = submissions.filter(matches);
@@ -944,7 +1105,12 @@ function discardMatchedSubmissions(
   }
   const next = submissions.filter((row) => !removedKeys.has(rowKey(row)));
   const removedCount = submissions.length - next.length;
-  if (!removedKeys.size && removedCount === 0) return 0;
+  if (!removedKeys.size && removedCount === 0) {
+    if (broadcast && broadcastSessionId) {
+      postBroadcast({ type: "discard", sender: broadcastInstanceId, tabId, sessionId: broadcastSessionId, keys: [] });
+    }
+    return 0;
+  }
   if (backend === "storage") {
     try { writeFallback(next); } catch { removeFromLegacyFallback(removedKeys); }
   } else {
@@ -962,6 +1128,15 @@ function discardMatchedSubmissions(
     submissions = next;
     notify();
   }
+  if (broadcast) {
+    postBroadcast({
+      type: "discard",
+      sender: broadcastInstanceId,
+      tabId,
+      ...(broadcastSessionId ? { sessionId: broadcastSessionId } : {}),
+      keys: [...removedKeys],
+    });
+  }
   return removedCount;
 }
 
@@ -973,6 +1148,7 @@ export function discardPromptSubmission(requestId: string, sessionId: string): b
   return discardMatchedSubmissions(
     (row) => row.sessionId === sessionId && row.requestId === trimmedRequestId,
     explicitKey,
+    true,
   ) > 0;
 }
 
@@ -980,7 +1156,7 @@ export function discardPromptSubmission(requestId: string, sessionId: string): b
 export function discardPromptSubmissionsForSession(sessionId: string): number {
   if (!sessionId) return 0;
   if (backend === "opening") pendingSessionForceDeletes.add(sessionId);
-  return discardMatchedSubmissions((row) => row.sessionId === sessionId);
+  return discardMatchedSubmissions((row) => row.sessionId === sessionId, undefined, true, sessionId);
 }
 
 export function markPromptSubmissionsRecalled(requestIds: string[], restored = false, sessionId?: string, clientAttempts?: Array<{requestId:string;clientAttemptId:string}>): void {

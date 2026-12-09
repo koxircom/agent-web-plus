@@ -253,6 +253,12 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   const [revealedScrollRestore, setRevealedScrollRestore] = useState<Extract<ChatScrollPosition, { atBottom: false }> | null>(null);
   const [restoreAnchorReady, setRestoreAnchorReady] = useState(false);
 
+  const handleSessionDeletedFromHook = useCallback((deletedId: string) => {
+    if (!deletedId) return;
+    discardPromptSubmissionsForSession(deletedId);
+    onDiscardPendingSession?.(deletedId);
+  }, [onDiscardPendingSession]);
+
   const {
     data, loading, historySyncing, error, historyPageNotice, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, nativeTaskTiming, bashRunning, pendingBash, modelNames, modelList, modelError, modelsLoading, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
@@ -279,7 +285,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   } = useAgentSession({
     executionEngine: isCodexSession ? "codex" : "pi",
     connectionId,
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked,
+    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, onSessionDeleted: handleSessionDeletedFromHook,
     modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef,
     onBranchDataChange: isCodexSession ? undefined : onBranchDataChange,
     onDebugSnapshotReaderChange,
@@ -306,6 +312,12 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     }
     discardPromptSubmissionsForSession(session.id);
   }, [onDiscardPendingSession, session?.id]);
+
+  useEffect(() => {
+    if (error !== "Session deleted" || !session?.id) return;
+    discardPromptSubmissionsForSession(session.id);
+    onDiscardPendingSession?.(session.id);
+  }, [error, onDiscardPendingSession, session?.id]);
 
   const chatViewEnhancements = useChatViewEnhancements({
     isRunning: Boolean(agentRunning || streamState.isStreaming || sessionRunning || bashRunning),
@@ -375,6 +387,8 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     messages,
     entryIds,
     hasEarlierMessages,
+    serverTurnDurations: data?.sessionId === session?.id ? data?.context?.turnDurations : undefined,
+    serverTurnUsages: data?.sessionId === session?.id ? data?.context?.turnUsages : undefined,
     agentRunning,
     sessionBusy,
     currentPromptSessionId: currentPromptSessionId ?? null,
@@ -912,7 +926,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         {subagentReturnBar}
-        {session?.submissionPending ? (
+        {error === "Session deleted" ? null : session?.submissionPending ? (
           <PendingSessionRecoveryCard
             session={session}
             error={displayLoadError || error}

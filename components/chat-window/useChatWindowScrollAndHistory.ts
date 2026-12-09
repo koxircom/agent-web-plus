@@ -467,7 +467,10 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
   useLayoutEffect(() => {
     if (!pendingSearchScroll || pendingSearchScroll !== searchTarget) return;
     const selector = `[data-entry-id="${CSS.escape(pendingSearchScroll.entryId)}"]`;
-    const element = scrollContainerRef.current?.querySelector<HTMLElement>(searchMessage?.role === "user" ? selector : `${selector} [data-search-target]`);
+    const container = scrollContainerRef.current;
+    const element = (searchMessage?.role === "user"
+      ? container?.querySelector<HTMLElement>(selector)
+      : container?.querySelector<HTMLElement>(`${selector} [data-search-target]`) ?? container?.querySelector<HTMLElement>(selector)) ?? null;
     if (element) {
       scrollToMessage(element);
       element.animate([

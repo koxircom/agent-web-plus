@@ -8,6 +8,7 @@ import {
 import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
 import type { SwarmConflictResolutionStrategy, SwarmMessageKind } from "@/lib/swarm-types";
 import { authorizeAdminApiRequest } from "@/lib/web-access-guards";
+import { buildUnauthorizedHeaders } from "@/lib/web-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -29,19 +30,16 @@ function json(data: unknown, status = 200): NextResponse {
 function checkSwarmAuth(req: Request): NextResponse | null {
   const denied = authorizeAdminApiRequest(req);
   if (!denied) return null;
-  if (denied.status === 401) return unauthorizedResponse();
+  if (denied.status === 401) return unauthorizedResponse(req);
   return json({ error: denied.error }, 403);
 }
 
-function unauthorizedResponse(): NextResponse {
+function unauthorizedResponse(req: Request): NextResponse {
   return NextResponse.json(
     { error: "需要身份验证" },
     {
       status: 401,
-      headers: {
-        ...NO_STORE,
-        "WWW-Authenticate": 'Basic realm="Pi Web", charset="UTF-8"',
-      },
+      headers: buildUnauthorizedHeaders(req, NO_STORE),
     },
   );
 }

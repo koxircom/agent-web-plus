@@ -12,14 +12,15 @@ export interface LiveTaskTiming {
 export function formatLiveTaskElapsed(startedAt: number, now: number): string {
   const seconds = Math.max(0, (now - startedAt) / 1000);
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  if (seconds < 3600) {
-    const minutes = Math.floor(seconds / 60);
-    const remainder = Math.round(seconds % 60);
+  const totalSeconds = Math.round(seconds);
+  if (totalSeconds < 3600) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const remainder = totalSeconds % 60;
     return `${minutes}分${remainder}秒`;
   }
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const remainder = Math.round(seconds % 60);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const remainder = totalSeconds % 60;
   return remainder > 0
     ? `${hours}小时${minutes}分${remainder}秒`
     : `${hours}小时${minutes}分`;

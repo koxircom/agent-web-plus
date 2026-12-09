@@ -5,6 +5,15 @@
 
 | 版本 (Tag) | 发行名称 | 发布日期 | 详细说明 | 线上 Release 页面 |
 | :--- | :--- | :--- | :--- | :--- |
+| `v1.33.0` | v1.33.0 | 2026-12-09 | [v1.33.0说明](v1.33.0.md) | [GitHub Release](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.15` | v1.32.15 | 2026-12-09 | [v1.32.15说明](v1.32.15.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.14` | v1.32.14 | 2026-12-08 | [v1.32.14说明](v1.32.14.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.13` | v1.32.13 | 2026-12-08 | [v1.32.13说明](v1.32.13.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.12` | v1.32.12 | 2026-12-08 | [v1.32.12说明](v1.32.12.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.11` | v1.32.11 | 2026-12-08 | [v1.32.11说明](v1.32.11.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.10` | v1.32.10 | 2026-12-08 | [v1.32.10说明](v1.32.10.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.9` | v1.32.9 | 2026-12-08 | [v1.32.9说明](v1.32.9.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
+| `v1.32.8` | v1.32.8 | 2026-12-08 | [v1.32.8说明](v1.32.8.md) | [合入 v1.33.0 发布](https://github.com/koxircom/agent-web-plus/releases/tag/v1.33.0) |
 | `v1.32.7` | v1.32.7 | 2026-12-08 | [v1.32.7说明](v1.32.7.md) | [GitHub Release](https://github.com/koxircom/agent-web-plus/releases/tag/v1.32.7) |
 | `v1.30.13` | v1.30.13 | 2026-12-05 | [v1.30.13说明](v1.30.13.md) | [GitHub Release](https://github.com/koxircom/agent-web-plus/releases/tag/v1.30.13) |
 | `v1.30.9` | v1.30.9 | 2026-12-05 | [v1.30.9说明](v1.30.9.md) | 暂存发布中（内部验证） |

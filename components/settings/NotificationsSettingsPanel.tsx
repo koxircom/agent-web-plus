@@ -201,6 +201,102 @@ export function NotificationsSettingsPanel() {
     refresh();
   };
 
+  const buildFullFeishuPayload = (enabledOverride?: boolean): Record<string, unknown> => ({
+    action: "save",
+    enabled: enabledOverride ?? feishuEnabled,
+    deliveryMode: feishuDeliveryMode,
+    ...(feishuWebhookInput.trim() ? { webhookUrl: feishuWebhookInput.trim() } : {}),
+    ...(feishuSecretInput.trim() ? { secret: feishuSecretInput.trim() } : {}),
+    ...(feishuAppIdInput.trim() ? { appId: feishuAppIdInput.trim() } : {}),
+    ...(feishuAppSecretInput.trim() ? { appSecret: feishuAppSecretInput.trim() } : {}),
+    receiveIdType: feishuReceiveIdType,
+    ...(feishuReceiveIdInput.trim() ? { receiveId: feishuReceiveIdInput.trim() } : {}),
+    ...(feishuCallbackTokenInput.trim() ? { callbackVerificationToken: feishuCallbackTokenInput.trim() } : {}),
+    ...(feishuCallbackEncryptKeyInput.trim() ? { callbackEncryptKey: feishuCallbackEncryptKeyInput.trim() } : {}),
+    messageFormat: feishuMessageFormat,
+    baseUrl: feishuBaseUrlInput.trim(),
+    events: feishuEvents,
+  });
+
+  const submitFeishuSave = async (
+    payload: Record<string, unknown>,
+    options: { successMessage: string; clearInputs?: boolean; onRollback?: () => void },
+  ) => {
+    if (feishuBusy !== "idle") return;
+    setFeishuBusy("saving");
+    setFeishuStatusMessage("");
+    setFeishuStatusError(false);
+    try {
+      const res = await fetch("/api/notifications/feishu", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { ok?: boolean; summary?: FeishuNotificationSummary; error?: string };
+      if (!res.ok || !data.ok) throw new Error(data.error || "保存失败");
+      if (data.summary) setFeishuSummary(data.summary);
+      if (options.clearInputs) {
+        setFeishuWebhookInput("");
+        setFeishuSecretInput("");
+        setFeishuAppIdInput("");
+        setFeishuAppSecretInput("");
+        setFeishuReceiveIdInput("");
+        setFeishuCallbackTokenInput("");
+        setFeishuCallbackEncryptKeyInput("");
+      }
+      setFeishuStatusMessage(options.successMessage);
+    } catch (err) {
+      options.onRollback?.();
+      setFeishuStatusError(true);
+      setFeishuStatusMessage(err instanceof Error ? err.message : "保存飞书配置失败");
+    } finally {
+      setFeishuBusy("idle");
+    }
+  };
+
+  const handleFeishuToggle = (next: boolean) => {
+    if (feishuBusy !== "idle") return;
+    const prev = feishuEnabled;
+    setFeishuEnabled(next);
+    if (!next || feishuSummary?.configured) {
+      void submitFeishuSave(
+        { action: "save", enabled: next },
+        {
+          onRollback: () => setFeishuEnabled(prev),
+          successMessage: next ? "飞书通知已启用（已自动保存）" : "飞书通知已停用（已自动保存）",
+        },
+      );
+      return;
+    }
+    const hasPendingCredentials = feishuDeliveryMode === "app"
+      ? Boolean(feishuAppIdInput.trim() && feishuAppSecretInput.trim() && feishuReceiveIdInput.trim())
+      : Boolean(feishuWebhookInput.trim());
+    if (hasPendingCredentials) {
+      void submitFeishuSave(buildFullFeishuPayload(true), {
+        clearInputs: true,
+        onRollback: () => setFeishuEnabled(prev),
+        successMessage: "飞书通知已启用（已自动保存）",
+      });
+      return;
+    }
+    setFeishuStatusError(false);
+    setFeishuStatusMessage("请先填写下方配置后点击「保存飞书配置」");
+  };
+
+  const handleFeishuEventToggle = (key: keyof FeishuNotificationEventsConfig, checked: boolean) => {
+    if (feishuBusy !== "idle") return;
+    const prevEvents = feishuEvents;
+    const nextEvents: FeishuNotificationEventsConfig = { ...feishuEvents, [key]: checked };
+    setFeishuEvents(nextEvents);
+    void submitFeishuSave(
+      { action: "save", events: nextEvents },
+      {
+        onRollback: () => setFeishuEvents(prevEvents),
+        successMessage: "飞书事件订阅已自动保存",
+      },
+    );
+  };
+
   const handleRequestDesktopPermission = async () => {
     if (typeof Notification === "undefined" || typeof Notification.requestPermission !== "function") return;
     try {
@@ -300,8 +396,10 @@ export function NotificationsSettingsPanel() {
           </div>
           <ConfigSwitch
             checked={feishuEnabled}
+            loading={feishuBusy === "saving"}
+            disabled={feishuBusy !== "idle"}
             label="启用飞书通知"
-            onChange={(next) => setFeishuEnabled(next)}
+            onChange={handleFeishuToggle}
           />
         </div>
         <div className="settings-card-body" style={{ display: "grid", gap: 10 }}>
@@ -496,7 +594,8 @@ export function NotificationsSettingsPanel() {
                 <input
                   type="checkbox"
                   checked={feishuEvents[key] !== false}
-                  onChange={(e) => setFeishuEvents((prev) => ({ ...prev, [key]: e.target.checked }))}
+                  disabled={feishuBusy !== "idle"}
+                  onChange={(e) => handleFeishuEventToggle(key, e.target.checked)}
                 />
                 <span>{label}</span>
               </label>
@@ -508,49 +607,7 @@ export function NotificationsSettingsPanel() {
               variant="primary"
               data-pi-feishu-save="true"
               disabled={feishuBusy !== "idle"}
-              onClick={async () => {
-                setFeishuBusy("saving");
-                setFeishuStatusMessage("");
-                setFeishuStatusError(false);
-                try {
-                  const res = await fetch("/api/notifications/feishu", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      action: "save",
-                      enabled: feishuEnabled,
-                      deliveryMode: feishuDeliveryMode,
-                      ...(feishuWebhookInput.trim() ? { webhookUrl: feishuWebhookInput.trim() } : {}),
-                      ...(feishuSecretInput.trim() ? { secret: feishuSecretInput.trim() } : {}),
-                      ...(feishuAppIdInput.trim() ? { appId: feishuAppIdInput.trim() } : {}),
-                      ...(feishuAppSecretInput.trim() ? { appSecret: feishuAppSecretInput.trim() } : {}),
-                      receiveIdType: feishuReceiveIdType,
-                      ...(feishuReceiveIdInput.trim() ? { receiveId: feishuReceiveIdInput.trim() } : {}),
-                      ...(feishuCallbackTokenInput.trim() ? { callbackVerificationToken: feishuCallbackTokenInput.trim() } : {}),
-                      ...(feishuCallbackEncryptKeyInput.trim() ? { callbackEncryptKey: feishuCallbackEncryptKeyInput.trim() } : {}),
-                      messageFormat: feishuMessageFormat,
-                      baseUrl: feishuBaseUrlInput.trim(),
-                      events: feishuEvents,
-                    }),
-                  });
-                  const data = (await res.json()) as { ok?: boolean; summary?: FeishuNotificationSummary; error?: string };
-                  if (!res.ok || !data.ok) throw new Error(data.error || "保存失败");
-                  if (data.summary) setFeishuSummary(data.summary);
-                  setFeishuWebhookInput("");
-                  setFeishuSecretInput("");
-                  setFeishuAppIdInput("");
-                  setFeishuAppSecretInput("");
-                  setFeishuReceiveIdInput("");
-                  setFeishuCallbackTokenInput("");
-                  setFeishuCallbackEncryptKeyInput("");
-                  setFeishuStatusMessage("飞书配置已保存");
-                } catch (err) {
-                  setFeishuStatusError(true);
-                  setFeishuStatusMessage(err instanceof Error ? err.message : "保存飞书配置失败");
-                } finally {
-                  setFeishuBusy("idle");
-                }
-              }}
+              onClick={() => void submitFeishuSave(buildFullFeishuPayload(), { clearInputs: true, successMessage: "飞书配置已保存" })}
             >
               {feishuBusy === "saving" ? "保存中…" : "保存飞书配置"}
             </ConfigButton>

@@ -1,4 +1,4 @@
-import { fetchSharedModelsConfig } from "./shared-models-config-fetch.ts";
+import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
@@ -744,17 +744,25 @@ export function createArchiveIdbRuntime(deps: ArchiveIdbRuntimeDeps = {}) {
       && typeof record.id === "string" && Boolean(record.id) && record.id.length <= 512 && record.id.trim() === record.id);
   }
 
-  async function readArchiveServerSnapshot() {
+  async function readArchiveServerSnapshot(options: { bypassCache?: boolean } = {}) {
     const activeFetch = win && typeof win.fetch === "function"
       ? win.fetch.bind(win)
       : (typeof fetch === "function" ? fetch : null);
     if (!activeFetch) throw new Error("当前环境无法读取服务端归档状态");
     const useMemberState = await isRestrictedMemberClient();
     const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
+    if (options.bypassCache) {
+      invalidateSharedModelsConfigCache(endpoint);
+    }
     let response: any;
     let config: any;
     try {
-      const result = await fetchSharedModelsConfig(endpoint, { cache: "no-store" }, activeFetch);
+      const result = await fetchSharedModelsConfig(
+        endpoint,
+        { cache: "no-store" },
+        activeFetch,
+        options.bypassCache ? 0 : undefined,
+      );
       response = result.resp;
       config = result.json;
     } catch {
@@ -795,6 +803,8 @@ export function createArchiveIdbRuntime(deps: ArchiveIdbRuntimeDeps = {}) {
       });
     } catch {
       throw new Error("归档操作结果待确认");
+    } finally {
+      invalidateSharedModelsConfigCache();
     }
     if (!response?.ok) {
       const error: any = new Error(response?.status === 503 ? "归档服务响应待核对" : "归档操作结果待确认");
@@ -859,7 +869,7 @@ export function createArchiveIdbRuntime(deps: ArchiveIdbRuntimeDeps = {}) {
       return { ok: false, count: 0, checked: false, error: "当前没有待确认操作" };
     }
     try {
-      const current = await readArchiveServerSnapshot();
+      const current = await readArchiveServerSnapshot({ bypassCache: true });
       let matchedCount = 0;
       const matched = new Map<string, string>();
       for (const operation of operations) {
@@ -969,7 +979,7 @@ export function createArchiveIdbRuntime(deps: ArchiveIdbRuntimeDeps = {}) {
         await postArchiveOperations(operations);
       }
 
-      const after = operations.length ? await readArchiveServerSnapshot() : before;
+      const after = operations.length ? await readArchiveServerSnapshot({ bypassCache: true }) : before;
       if (!specs.every((spec) => archiveOperationStateMatches(spec.action, spec.id, after.rawEntries))) {
         throw new Error("服务端尚未确认归档状态");
       }

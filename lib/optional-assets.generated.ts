@@ -19,9 +19,9 @@ export const OPTIONAL_ASSETS_MANIFEST: Record<string, OptionalAssetEntry> = {
     "bytes": 279670
   },
   "usage-panel": {
-    "path": "/pi-web-assets/usage-panel-64dbbe03f9754e97.js",
-    "integrity": "sha256-ZNu+A/l1TpeDZKZBw0PRfF7PmDlbb7/r4YS4XFRHGJk=",
-    "bytes": 81551
+    "path": "/pi-web-assets/usage-panel-5c7720d93bbf08ab.js",
+    "integrity": "sha256-XHcg2Tu/CKuSUNV5/fxx88P909n2OZzaTuWo16CDgVU=",
+    "bytes": 81633
   },
   "image-editor": {
     "path": "/pi-web-assets/image-editor-f36306f7ea9c3df6.js",

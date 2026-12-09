@@ -11,7 +11,10 @@ import {
 } from "@/lib/request-security";
 import { pageFramingHeaders } from "@/lib/frame-ancestors";
 import {
-  PI_WEB_SESSION_COOKIE,
+  buildUnauthorizedHeaders,
+  extractSessionTokenExpirySeconds,
+  isSecureRequest,
+  PI_WEB_SESSION_MAX_AGE,
 } from "@/lib/web-auth";
 import {
   extractScopedSessionIdFromApiPath,
@@ -23,11 +26,13 @@ import {
   getTerminalOwner,
 } from "@/lib/web-session-owners";
 import {
+  hasExpiredSessionCookie,
   isAnyAuthEnabled,
+  type ResolvedSessionCookieUser,
   resolveEffectiveUserPermissionsForUser,
+  resolveSessionCookieUser,
   type ResolvedWebUser,
   verifyAnyBasicAuthorization,
-  verifyWebSessionTokenForUser,
 } from "@/lib/web-users";
 
 function tooManyAttempts(retryAfterMs: number): NextResponse {
@@ -42,6 +47,31 @@ function tooManyAttempts(retryAfterMs: number): NextResponse {
 
 function isApiPath(pathname: string): boolean {
   return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+function attachMigratedSessionCookie(
+  response: NextResponse,
+  request: NextRequest,
+  cookieMatch: ResolvedSessionCookieUser | null,
+): NextResponse {
+  if (!cookieMatch?.fromLegacyFallback || request.nextUrl.pathname === "/api/web-auth") {
+    return response;
+  }
+  const expiresAtSec = extractSessionTokenExpirySeconds(cookieMatch.token);
+  const remaining = expiresAtSec !== null
+    ? expiresAtSec - Math.floor(Date.now() / 1000)
+    : PI_WEB_SESSION_MAX_AGE;
+  const maxAge = Math.max(1, Math.min(PI_WEB_SESSION_MAX_AGE, remaining));
+  response.cookies.set({
+    name: cookieMatch.primaryCookieName,
+    value: cookieMatch.token,
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isSecureRequest(request),
+    path: "/",
+    maxAge,
+  });
+  return response;
 }
 
 function handleProxy(request: NextRequest) {
@@ -65,10 +95,8 @@ function handleProxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  let resolvedUser: ResolvedWebUser | null = verifyWebSessionTokenForUser(
-    request.cookies.get(PI_WEB_SESSION_COOKIE)?.value,
-    password,
-  );
+  const cookieMatch = resolveSessionCookieUser(request, password);
+  let resolvedUser: ResolvedWebUser | null = cookieMatch?.user ?? null;
   const authorization = isApiRequest ? request.headers.get("authorization") : null;
   if (!resolvedUser && authorization && /^Basic\s/i.test(authorization)) {
     // Every Basic header is a password guess, so it shares the login form's
@@ -85,11 +113,15 @@ function handleProxy(request: NextRequest) {
   const authenticated = Boolean(resolvedUser);
   if (request.nextUrl.pathname === "/login") {
     return authenticated
-      ? NextResponse.redirect(new URL("/", request.url))
+      ? attachMigratedSessionCookie(NextResponse.redirect(new URL("/", request.url)), request, cookieMatch)
       : NextResponse.next();
   }
   if (request.nextUrl.pathname === "/api/web-auth") return NextResponse.next();
-  if (request.nextUrl.pathname === "/api/health" && request.method === "GET") return NextResponse.next();
+  if (request.nextUrl.pathname === "/api/health" && request.method === "GET") {
+    return authenticated
+      ? attachMigratedSessionCookie(NextResponse.next(), request, cookieMatch)
+      : NextResponse.next();
+  }
   if (request.nextUrl.pathname === "/api/notifications/feishu/callback" && request.method === "POST") {
     return NextResponse.next();
   }
@@ -104,10 +136,7 @@ function handleProxy(request: NextRequest) {
     }
     return new NextResponse("Authentication required", {
       status: 401,
-      headers: {
-        "Cache-Control": "no-store",
-        "WWW-Authenticate": 'Basic realm="Pi Web", charset="UTF-8"',
-      },
+      headers: buildUnauthorizedHeaders(request, { "Cache-Control": "no-store" }),
     });
   }
 
@@ -166,18 +195,16 @@ function handleProxy(request: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  return attachMigratedSessionCookie(NextResponse.next(), request, cookieMatch);
 }
 
 export function proxy(request: NextRequest) {
   const response = handleProxy(request);
   if (response.status === 401 || response.status === 403 || response.status === 429) {
-    const cookie = request.cookies.get(PI_WEB_SESSION_COOKIE)?.value;
     // Verify the original signature at an earlier clock only to classify an
     // already rejected cookie. This never grants access or changes throttling.
     const expired = response.status === 401
-      && cookie
-      && Boolean(verifyWebSessionTokenForUser(cookie, process.env.PI_WEB_PASSWORD, 0));
+      && hasExpiredSessionCookie(request, process.env.PI_WEB_PASSWORD);
     logConnectionRequestFailure(request, response.status, expired ? "authentication_expired" : undefined);
   }
   if (!isApiPath(request.nextUrl.pathname)) {

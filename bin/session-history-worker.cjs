@@ -120,9 +120,9 @@ function normalizeToolCalls(msg) {
 // lib/ansi.ts
 var ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g;
 var TUI_CURSOR_MARKER_RE = /\x1B_pi:c\x07/g;
-function stripAnsi(text) {
-  if (!text.includes("\x1B")) return text;
-  return text.replace(TUI_CURSOR_MARKER_RE, "").replace(ANSI_ESCAPE_RE, "");
+function stripAnsi(text2) {
+  if (!text2.includes("\x1B")) return text2;
+  return text2.replace(TUI_CURSOR_MARKER_RE, "").replace(ANSI_ESCAPE_RE, "");
 }
 
 // lib/message-display.ts
@@ -130,6 +130,320 @@ var THINKING_PREVIEW_SOURCE_CHARS = 4e3;
 function getThinkingPreview(thinking) {
   const head = stripAnsi(thinking.trimStart().slice(0, THINKING_PREVIEW_SOURCE_CHARS)).trimStart();
   return head.match(/^[^\r\n]{0,240}/u)?.[0].trimEnd() ?? "";
+}
+
+// lib/native-turn-duration.ts
+function time(value) {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function text(message) {
+  return typeof message.content === "string" ? message.content : Array.isArray(message.content) ? message.content.map((item) => item.type === "text" ? item.text : "").join(" ").trim() : "";
+}
+function resumeInstruction(value) {
+  const t = value.trim();
+  return /^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(t) || /^继续|^接着/i.test(t) && t.length <= 25;
+}
+function completedTime(message) {
+  const started = time(message.timestamp);
+  const completed = time(message.completedAt);
+  return completed && (!started || completed >= started) ? completed : 0;
+}
+function isTerminal(message) {
+  if (message.stopReason && message.stopReason !== "toolUse") return true;
+  if (!Array.isArray(message.content)) return !message.stopReason;
+  const calls = message.content.filter((block) => block.type === "toolCall");
+  return message.content.length > 0 && (!calls.some((block) => block.toolName !== "select_quick_action" && block.toolName !== "ask_user") || calls.some((block) => block.toolName === "select_quick_action" || block.toolName === "ask_user"));
+}
+function elapsedToolSeconds(tools, turnStart, turnEnd, activeSec) {
+  if (!tools.size) return 0;
+  const ranges = [...tools.values()];
+  if (ranges.some((item) => item.ambiguous || !item.start || item.end === null || item.end < item.start || item.start < turnStart || item.end > turnEnd)) return null;
+  const sorted = ranges.map((item) => [item.start, item.end]).sort((a, b) => a[0] - b[0]);
+  let sum = 0, start = sorted[0][0], end = sorted[0][1];
+  for (const [nextStart, nextEnd] of sorted.slice(1)) {
+    if (nextStart <= end) end = Math.max(end, nextEnd);
+    else {
+      sum += end - start;
+      start = nextStart;
+      end = nextEnd;
+    }
+  }
+  const seconds = Math.round((sum + end - start) / 1e3);
+  return seconds <= activeSec ? seconds : null;
+}
+function buildNativeTurnDurations(messages, entryIds, options) {
+  const output = /* @__PURE__ */ new Map();
+  const idCounts = /* @__PURE__ */ new Map();
+  for (const id of entryIds) if (typeof id === "string" && id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+  let current = null;
+  let firstGroup = true;
+  let lastUserIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i].role === "user") {
+    lastUserIndex = i;
+    break;
+  }
+  const finalize = (atBoundary) => {
+    if (!current || options.isRunning && current.lastUserIndex === lastUserIndex) return;
+    const target = current.terminalAssistant ?? (atBoundary ? current.latestAssistant : null);
+    const targetId = current.terminalAssistant ? current.terminalEntryId : atBoundary ? current.latestEntryId : null;
+    if (!target || !targetId || idCounts.get(targetId) !== 1) return;
+    const uTime = time(current.user.timestamp), started = time(target.timestamp), completed = completedTime(target);
+    if (options.engine === "codex" && !completed) return;
+    const aTime = completed || started;
+    if (!uTime || !aTime || aTime < uTime) return;
+    const totalSec = Math.max(1, Math.round((aTime - uTime) / 1e3));
+    const pausedSec = Math.max(0, Math.min(totalSec, Math.round(current.pausedMs / 1e3)));
+    const activeSec = Math.max(1, totalSec - pausedSec);
+    const firstAt = time(current.firstAssistant?.timestamp) || started;
+    const queueSec = Math.max(0, Math.min(totalSec, Math.round((firstAt - uTime) / 1e3)));
+    const measuredTools = elapsedToolSeconds(current.tools, uTime, aTime, activeSec);
+    output.set(targetId, {
+      totalSec,
+      activeSec,
+      pausedSec,
+      queueSec,
+      steerCount: current.steerCount,
+      interruptCount: current.interruptCount,
+      uTime,
+      aTime,
+      toolCounts: Object.fromEntries(current.toolCounts),
+      toolSec: measuredTools,
+      thinkingSec: null,
+      approximate: current.approximate || !completed || !started || !firstAt || !current.terminalAssistant
+    });
+  };
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    const id = typeof entryIds[index] === "string" && entryIds[index] ? entryIds[index] : null;
+    if (message.role === "user") {
+      const msgTime = time(message.timestamp), lastTime = time(current?.latestAssistant?.timestamp);
+      const longGap = lastTime > 0 && msgTime > lastTime && msgTime - lastTime > 45e3;
+      const steer = current && !current.hasTerminal && !current.aborted && !longGap;
+      const resume = current && current.aborted && (resumeInstruction(text(message)) || !current.hasTerminal);
+      if (steer && current) {
+        current.steerCount += 1;
+        current.lastUserIndex = index;
+        current.approximate = true;
+      } else if (resume && current?.aborted) {
+        const abortAt = completedTime(current.aborted) || time(current.aborted.timestamp);
+        if (msgTime > abortAt && abortAt > 0) current.pausedMs += msgTime - abortAt;
+        current.aborted = null;
+        current.hasTerminal = false;
+        current.interruptCount += 1;
+        current.lastUserIndex = index;
+        current.approximate = true;
+      } else {
+        finalize(true);
+        current = {
+          user: message,
+          firstAssistant: null,
+          latestAssistant: null,
+          latestEntryId: null,
+          terminalAssistant: null,
+          terminalEntryId: null,
+          aborted: null,
+          hasTerminal: false,
+          steerCount: 0,
+          interruptCount: 0,
+          pausedMs: 0,
+          toolCounts: /* @__PURE__ */ new Map(),
+          tools: /* @__PURE__ */ new Map(),
+          approximate: Boolean(options.hasEarlier && firstGroup),
+          lastUserIndex: index
+        };
+        firstGroup = false;
+      }
+    } else if (message.role === "assistant" && current) {
+      current.firstAssistant ??= message;
+      current.latestAssistant = message;
+      current.latestEntryId = id;
+      for (const block of message.content ?? []) {
+        if (block.type !== "toolCall") continue;
+        const name = block.toolName || "tool";
+        current.toolCounts.set(name, (current.toolCounts.get(name) ?? 0) + 1);
+        const callId = block.toolCallId;
+        if (typeof callId === "string" && callId) {
+          if (current.tools.has(callId)) current.tools.get(callId).ambiguous = true;
+          else current.tools.set(callId, { start: completedTime(message), end: null, ambiguous: false });
+        } else current.tools.set(`missing:${index}:${current.tools.size}`, { start: 0, end: null, ambiguous: true });
+      }
+      if (message.stopReason === "aborted" || message.stopReason === "error") current.aborted = message;
+      else if (isTerminal(message)) {
+        current.terminalAssistant = message;
+        current.terminalEntryId = id;
+        current.hasTerminal = true;
+        current.aborted = null;
+      }
+    } else if (message.role === "toolResult" && current) {
+      const result = message;
+      const interval = current.tools.get(result.toolCallId);
+      if (interval && !result.inProgress) {
+        if (interval.end !== null) interval.ambiguous = true;
+        else interval.end = time(result.timestamp) || null;
+      }
+    }
+  }
+  finalize(false);
+  return output;
+}
+
+// lib/native-turn-usage.ts
+function counts(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const source = raw;
+  const values = [source.input, source.output, source.cacheRead, source.cacheWrite];
+  if (values.some((v) => typeof v !== "number" || !Number.isSafeInteger(v) || v < 0)) return null;
+  const total = source.totalTokens === void 0 ? values.reduce((sum, value) => sum + value, 0) : source.totalTokens;
+  if (typeof total !== "number" || !Number.isSafeInteger(total) || total < Math.max(...values)) return null;
+  const rawCost = typeof source.cost === "number" ? source.cost : source.cost && typeof source.cost === "object" ? source.cost.total : null;
+  const cost = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
+  return { input: values[0], output: values[1], cacheRead: values[2], cacheWrite: values[3], totalTokens: total, cost };
+}
+function isTerminal2(message) {
+  if (message.stopReason && message.stopReason !== "toolUse") return true;
+  if (!Array.isArray(message.content)) return !message.stopReason;
+  const calls = message.content.filter((block) => block.type === "toolCall");
+  return message.content.length > 0 && (!calls.some((block) => block.toolName !== "select_quick_action" && block.toolName !== "ask_user") || calls.some((block) => block.toolName === "select_quick_action" || block.toolName === "ask_user"));
+}
+function time2(value) {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function messageText(message) {
+  return typeof message.content === "string" ? message.content : Array.isArray(message.content) ? message.content.map((item) => item.type === "text" ? item.text : "").join(" ").trim() : "";
+}
+function resumes(value) {
+  const t = value.trim();
+  return /^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(t) || /^继续|^接着/i.test(t) && t.length <= 25;
+}
+function buildNativeTurnUsages(messages, entryIds, options) {
+  const output = /* @__PURE__ */ new Map();
+  const ids = /* @__PURE__ */ new Map();
+  for (const id of entryIds) if (typeof id === "string" && id) ids.set(id, (ids.get(id) ?? 0) + 1);
+  let group = null;
+  let first = true;
+  let lastUser = -1;
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") {
+    lastUser = i;
+    break;
+  }
+  const finalize = () => {
+    if (!group || group.partial || group.ambiguous || group.aborted || !group.terminal || group.terminal !== group.latest || !group.terminalId || ids.get(group.terminalId) !== 1 || options.isRunning && group.lastUserIndex === lastUser) return;
+    const stepValues = group.steps.map((step) => counts(step.usage));
+    if (!stepValues.length || stepValues.some((value) => !value)) return;
+    const valid = stepValues;
+    const sum = (key) => valid.reduce((total, value) => total + value[key], 0);
+    const modelSet = new Set(group.steps.map((step) => step.model).filter(Boolean));
+    const input = sum("input"), outputTokens = sum("output"), cacheRead = sum("cacheRead"), cacheWrite = sum("cacheWrite");
+    const totalTokens = sum("totalTokens");
+    if (![input, outputTokens, cacheRead, cacheWrite, totalTokens].every(Number.isSafeInteger)) return;
+    let subagent = null;
+    let subagentIncomplete = group.unmatchedChild;
+    for (const child of group.children.values()) {
+      if (child.ambiguous || !child.result) {
+        subagentIncomplete = true;
+        continue;
+      }
+      const details = child.result.details;
+      if (!details || !Array.isArray(details.results) || !details.results.length) {
+        subagentIncomplete = true;
+        continue;
+      }
+      for (const item of details.results) {
+        const record = item && typeof item === "object" ? item : null;
+        const value = counts(record?.usage);
+        if (!value) {
+          subagentIncomplete = true;
+          continue;
+        }
+        if (value.cost === null && typeof record?.cost === "number" && Number.isFinite(record.cost) && record.cost >= 0) value.cost = record.cost;
+        subagent ??= { callCount: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0, items: [] };
+        subagent.items.push({ ...value, agent: typeof record?.agent === "string" && record.agent ? record.agent : "\u5B50\u4EFB\u52A1", model: typeof record?.model === "string" && record.model ? record.model : null });
+        subagent.callCount++;
+        subagent.input += value.input;
+        subagent.output += value.output;
+        subagent.cacheRead += value.cacheRead;
+        subagent.cacheWrite += value.cacheWrite;
+        subagent.totalTokens += value.totalTokens;
+        subagent.cost = subagent.cost === null || value.cost === null ? null : subagent.cost + value.cost;
+        if (subagent.cost !== null && !Number.isFinite(subagent.cost)) subagent.cost = null;
+        if (![subagent.input, subagent.output, subagent.cacheRead, subagent.cacheWrite, subagent.totalTokens].every(Number.isSafeInteger)) {
+          subagent = null;
+          subagentIncomplete = true;
+        }
+      }
+    }
+    const cost = valid.some((value) => value.cost === null) ? null : valid.reduce((total, value) => total + value.cost, 0);
+    output.set(group.terminalId, {
+      input,
+      output: outputTokens,
+      cacheRead,
+      cacheWrite,
+      totalTokens,
+      cost: cost !== null && Number.isFinite(cost) ? cost : null,
+      stepCount: valid.length,
+      toolStepCount: group.steps.filter((step) => step.content?.some((block) => block.type === "toolCall")).length,
+      model: modelSet.size === 1 && group.steps.every((step) => step.model) ? [...modelSet][0] : null,
+      groupingInferred: group.groupingInferred,
+      lastStep: counts(group.terminal.usage),
+      subagent,
+      subagentIncomplete
+    });
+  };
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role === "user") {
+      const msgTime = time2(message.timestamp), lastTime = time2(group?.latest?.timestamp);
+      const longGap = lastTime > 0 && msgTime > lastTime && msgTime - lastTime > 45e3;
+      const steering = group && !group.terminal && !group.aborted && !longGap;
+      const resume = group && group.aborted && (resumes(messageText(message)) || !group.terminal);
+      if (steering || resume) {
+        if (group) {
+          group.lastUserIndex = index;
+          group.groupingInferred = true;
+          if (resume) {
+            group.aborted = null;
+            group.terminal = null;
+            group.terminalId = null;
+          }
+        }
+      } else {
+        finalize();
+        group = { partial: Boolean(options.hasEarlier && first), lastUserIndex: index, latest: null, terminal: null, terminalId: null, aborted: null, steps: [], children: /* @__PURE__ */ new Map(), ambiguous: false, unmatchedChild: false, groupingInferred: false };
+        first = false;
+      }
+    } else if (message.role === "assistant" && group) {
+      group.latest = message;
+      group.steps.push(message);
+      const entryId = entryIds[index];
+      if (!entryId || ids.get(entryId) !== 1) group.ambiguous = true;
+      for (const block of message.content ?? []) if (block.type === "toolCall" && (block.toolName === "Agent" || block.toolName === "subagent")) {
+        const id = block.toolCallId;
+        if (!id) {
+          group.children.set(`missing:${index}:${group.children.size}`, { ambiguous: true });
+          continue;
+        }
+        const previous = group.children.get(id);
+        if (previous) previous.ambiguous = true;
+        else group.children.set(id, { ambiguous: false });
+      }
+      if (message.stopReason === "aborted" || message.stopReason === "error") group.aborted = message;
+      else if (isTerminal2(message)) {
+        group.terminal = message;
+        group.terminalId = entryIds[index] || null;
+        group.aborted = null;
+      }
+    } else if (message.role === "toolResult" && group) {
+      const child = group.children.get(message.toolCallId);
+      if (child && !message.inProgress) {
+        if (child.result) child.ambiguous = true;
+        else child.result = message;
+      } else if (!child && (message.toolName === "Agent" || message.toolName === "subagent")) group.unmatchedChild = true;
+    }
+  }
+  finalize();
+  return output;
 }
 
 // lib/tool-result-images.ts
@@ -325,12 +639,47 @@ function buildSessionContext(entries, leafId, options = {}) {
     }
   }
   const settings = getSessionSettings(entries, effectiveCursor, byId);
+  let turnUsages;
+  let turnDurations;
+  if (hasMore && entryIds.length > 0 && effectiveCursor !== null) {
+    const fullBranch = sliceActiveBranch(
+      entries,
+      effectiveCursor ?? null,
+      entries.length,
+      excludeLeaf,
+      byId
+    );
+    const fullMessages = [];
+    const fullEntryIds = [];
+    for (const branchEntry of fullBranch) {
+      const metricMessage = entryToTurnMetricMessage(branchEntry);
+      if (metricMessage) {
+        fullMessages.push(metricMessage);
+        fullEntryIds.push(branchEntry.id);
+      }
+    }
+    const visibleIds = new Set(entryIds);
+    const computedUsages = buildNativeTurnUsages(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false });
+    const computedDurations = buildNativeTurnDurations(fullMessages, fullEntryIds, { engine: "pi", hasEarlier: false, isRunning: false });
+    const filteredUsages = {};
+    for (const [id, value] of computedUsages) {
+      if (visibleIds.has(id)) filteredUsages[id] = value;
+    }
+    const filteredDurations = {};
+    for (const [id, value] of computedDurations) {
+      if (visibleIds.has(id)) filteredDurations[id] = value;
+    }
+    if (Object.keys(filteredUsages).length > 0) turnUsages = filteredUsages;
+    if (Object.keys(filteredDurations).length > 0) turnDurations = filteredDurations;
+  }
   return {
     messages,
     entryIds,
     oldestEntryId: sliced[0]?.id ?? null,
     hasMore,
-    ...settings
+    ...settings,
+    ...turnUsages ? { turnUsages } : {},
+    ...turnDurations ? { turnDurations } : {}
   };
 }
 function parseEntryTimestamp(timestamp) {
@@ -406,6 +755,39 @@ function deferToolResultBase64Images(message, sessionId, entryId) {
     text: `[${omitted} tool result image${omitted === 1 ? "" : "s"} omitted from initial history payload${mimeText}, ~${bytes} bytes]`
   });
   return { ...message, content };
+}
+function entryToTurnMetricMessage(entry) {
+  switch (entry.type) {
+    case "message": {
+      if (entry.message.role === "system") return null;
+      if (entry.message.role === "toolResult") {
+        return { ...entry.message, content: [] };
+      }
+      if (entry.message.role === "user") {
+        if (typeof entry.message.content === "string") return entry.message;
+        return {
+          ...entry.message,
+          content: entry.message.content.filter((block) => block.type === "text")
+        };
+      }
+      const message = normalizeToolCalls(entry.message);
+      if (message.role !== "assistant") return message;
+      const rawContent = Array.isArray(message.content) ? message.content : [];
+      const lightContent = rawContent.filter((block) => block.type === "toolCall").map((block) => ({ ...block, arguments: {} }));
+      const completedAt = resolveAssistantCompletedAt(entry.timestamp, message.timestamp);
+      return {
+        ...message,
+        content: lightContent,
+        ...completedAt !== void 0 ? { completedAt } : {}
+      };
+    }
+    case "compaction":
+    case "branch_summary":
+    case "custom_message":
+      return entryToUiMessage(entry, {});
+    default:
+      return null;
+  }
 }
 function entryToUiMessage(entry, options) {
   switch (entry.type) {
@@ -516,25 +898,25 @@ function previewForEntry(entry) {
   }
   if (entry.message.role === "system") return void 0;
   const content = entry.message.content;
-  let text = "";
+  let text2 = "";
   let hasImage = false;
   if (typeof content === "string") {
-    text = appendPreviewText(text, content);
+    text2 = appendPreviewText(text2, content);
   } else if (Array.isArray(content)) {
     for (const block of content) {
       if (!isRecord2(block)) continue;
       if (block.type === "image") hasImage = true;
-      if (block.type === "text") text = appendPreviewText(text, block.text);
-      if (text.length > MAX_BRANCH_PREVIEW_LENGTH) break;
+      if (block.type === "text") text2 = appendPreviewText(text2, block.text);
+      if (text2.length > MAX_BRANCH_PREVIEW_LENGTH) break;
     }
   }
-  if (text.length > MAX_BRANCH_PREVIEW_LENGTH) {
-    text = text.slice(0, MAX_BRANCH_PREVIEW_LENGTH) + "\u2026";
-  } else if (!text) {
-    text = hasImage ? "[image]" : entry.message.role === "assistant" ? "[assistant]" : "message";
+  if (text2.length > MAX_BRANCH_PREVIEW_LENGTH) {
+    text2 = text2.slice(0, MAX_BRANCH_PREVIEW_LENGTH) + "\u2026";
+  } else if (!text2) {
+    text2 = hasImage ? "[image]" : entry.message.role === "assistant" ? "[assistant]" : "message";
   }
   const role = entry.message.role === "user" || entry.message.role === "assistant" ? entry.message.role : void 0;
-  return { ...role ? { role } : {}, text };
+  return { ...role ? { role } : {}, text: text2 };
 }
 function projectTreeForResponse(nodes) {
   const keep = /* @__PURE__ */ new Set();

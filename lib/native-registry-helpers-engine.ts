@@ -1,4 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { discardPromptSubmissionsForSession } from "./prompt-submissions";
+import { clearDraft } from "./draft-store";
+import { deleteSessionViewSnapshot } from "./session-view-cache";
+import { clearTabOpenSession } from "./tab-session";
+import { clearLastOpen } from "./workspace-memory";
 /**
  * Lazy-loaded registry helpers controller extracted from enhancement module 02:
  * durable decorations sync, models config locking, session tags CRUD/popover wiring,
@@ -723,7 +728,19 @@ export function createRegistryHelpersController(deps: {
 
   function readStoredSessionIds(storageKey: string): Set<string> {
     if (storageKey === deps.archivedSessionStorageKey) {
-      return new Set(readStoredArchivedEntries().map((e: any) => e.id));
+      const stored = readStoredArchivedEntries();
+      if (stored.length > 0) return new Set(stored.map((e: any) => e.id));
+      const rawArchive = withArchiveIdbRuntime(
+        (rt) => (typeof rt.readRawStoredArchivedState === "function" ? rt.readRawStoredArchivedState() : { exists: true }),
+        { exists: false },
+      );
+      if (!rawArchive?.exists) {
+        const bootstrapArchived = win?.__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__;
+        if (Array.isArray(bootstrapArchived) && bootstrapArchived.length > 0) {
+          return new Set(bootstrapArchived.filter((id: unknown): id is string => typeof id === "string" && id.length > 0));
+        }
+      }
+      return new Set();
     }
     let localParsed: string[] = [];
     let hasLocalRecord = false;
@@ -850,6 +867,22 @@ export function createRegistryHelpersController(deps: {
         });
       }
       try { clearSessionTags(sessionId); } catch {}
+      try { discardPromptSubmissionsForSession(sessionId); } catch {}
+      try { clearDraft(sessionId); } catch {}
+      try { deleteSessionViewSnapshot(sessionId); } catch {}
+      try { clearTabOpenSession(sessionId); } catch {}
+      try {
+        const storage = deps.localStorage ?? win?.localStorage ?? null;
+        const raw = storage?.getItem?.("pi-web:last-open-by-workspace");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const [workspaceKey, rememberedId] of Object.entries(parsed as Record<string, unknown>)) {
+              if (rememberedId === sessionId) clearLastOpen(workspaceKey, storage);
+            }
+          }
+        }
+      } catch {}
       try {
         const uIds = deps.readUnreadSessionIds();
         if (uIds.has(sessionId)) {
@@ -1158,17 +1191,20 @@ export async function deleteArchivedSessionImpl(sessionId: string, opts: any): P
   const path = `/api/sessions/${encodeURIComponent(sessionId)}`;
   const receipt = await opts.executeSessionDelete.call(win, sessionId, path, { method: "DELETE" }, opts.baseFetch);
   if (receipt.state !== "confirmed") throw receipt.error;
+  const deletedIds: string[] = Array.isArray(receipt.deletedSessionIds) && receipt.deletedSessionIds.length > 0
+    ? Array.from(new Set([sessionId, ...receipt.deletedSessionIds.filter((id: unknown) => typeof id === "string" && id)]))
+    : [sessionId];
   try {
     const currentId = opts.getCurrentSessionId?.() || (win?.location ? new URLSearchParams(win.location.search).get("session") : null);
     const notifyNativeDeletion = win ? win.__PI_ENH_SESSION_DELETED__ : null;
     if (typeof notifyNativeDeletion === "function") {
-      notifyNativeDeletion(sessionId);
+      for (const sid of deletedIds) notifyNativeDeletion(sid);
     } else {
       opts.requestSessionListRefresh?.(false, false);
     }
-    if (currentId === sessionId && win?.location) {
+    if (currentId && deletedIds.includes(currentId) && win?.location) {
       const url = new URL(win.location.href);
-      if (url.searchParams.get("session") === sessionId) {
+      if (url.searchParams.get("session") === currentId) {
         url.searchParams.delete("session");
         win.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
       }

@@ -25,6 +25,7 @@ import {
 } from "@/lib/execution-engine-settings";
 import { subscribePromptDeliveries } from "@/lib/prompt-delivery";
 import { isApiRequestAllowed } from "@/lib/request-security";
+import { buildUnauthorizedHeaders } from "@/lib/web-auth";
 import {
   getCompletionNotificationSuppressedRpcSessionIds,
   getRpcProjectStatusSnapshot,
@@ -988,10 +989,7 @@ async function handleGet(req: Request): Promise<Response> {
   if (!auth.ok) {
     return new Response("Authentication required", {
       status: 401,
-      headers: {
-        "Cache-Control": "no-store",
-        "WWW-Authenticate": 'Basic realm="Pi Web", charset="UTF-8"',
-      },
+      headers: buildUnauthorizedHeaders(req, { "Cache-Control": "no-store" }),
     });
   }
   const currentUser = auth.user;

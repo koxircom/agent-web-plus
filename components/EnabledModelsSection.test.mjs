@@ -205,6 +205,7 @@ test("the section is mounted for built-in, api-key, and custom providers", () =>
 });
 
 test("the banner offers to prune unmatched entries only when there are some", () => {
+  assert.match(source, /className="enabled-models-banner-pill"[\s\S]*?title=\{view\.settingsPath\}/);
   assert.match(source, /view\.editable && stale > 0 && \(/);
   assert.match(source, /onClick=\{controller\.pruneStale\}/);
   assert.match(source, /const pruneStale = useCallback\(\(\) => mutate\("prune", \{ op: "prune" \}\)/);
@@ -240,12 +241,10 @@ test("a save landing mid-toggle is queued, not dropped", () => {
   assert.match(source, /if \(queued\) mutateRef\.current\?\.\(queued\.key, queued\.body\);/);
 });
 
-test("provider rows carry the scope badge", () => {
-  const sidebar = modelsConfigSource.slice(
-    modelsConfigSource.indexOf("<ConfigSidebar>"),
-    modelsConfigSource.indexOf("</ConfigSidebar>"),
-  );
-  assert.equal(sidebar.match(/\{scopeBadge\(/g)?.length, 3);
+test("provider options carry the scope badge", async () => {
+  const dropdownSource = await readFile(new URL("./models-config/ModelsProviderDropdown.tsx", import.meta.url), "utf8");
+  const menuSection = dropdownSource.slice(dropdownSource.indexOf('data-models-provider-dropdown-menu="true"'));
+  assert.equal(menuSection.match(/providerBadgeLabel\(enabledModelsView,/g)?.length, 3);
   assert.match(cssSource, /\.models-sidebar-badge \{/);
   assert.match(cssSource, /\.enabled-models-row \+ \.enabled-models-row \{/);
 });
@@ -257,4 +256,30 @@ test("the saved-model slots mirror every move the draft makes", () => {
   assert.match(modelsConfigSource, /savedModelIdsRef\.current\.get\(providerName\)\?\.splice\(index, 1\)/);
   assert.match(modelsConfigSource, /savedModelIdsRef\.current\.delete\(name\)/);
   assert.match(modelsConfigSource, /savedModelIdsRef\.current\.set\(newName, slots\)/);
+});
+
+test("model switches show inline auto-saved indicator and ModelsConfig hides footer Save when config is clean", () => {
+  assert.match(source, /data-pi-enabled-models-autosaved="true"/);
+  assert.match(customSectionSource, /data-pi-enabled-models-autosaved="true"/);
+  assert.match(cssSource, /\.enabled-models-saved-badge\s*\{/);
+  assert.match(modelsConfigSource, /const hasUnsavedConfigChanges =/);
+  assert.match(modelsConfigSource, /const showSaveButton = hasUnsavedConfigChanges \|\| saving \|\| savedOk;/);
+  assert.match(modelsConfigSource, /\{showFooter && \(/);
+  assert.match(modelsConfigSource, /\{showSaveButton && \(/);
+});
+
+test("settings switches across Notifications, ExecutionEngine, and HttpProxy persist automatically on toggle", async () => {
+  const notifications = await readFile(new URL("./settings/NotificationsSettingsPanel.tsx", import.meta.url), "utf8");
+  const engine = await readFile(new URL("./ExecutionEngineSettings.tsx", import.meta.url), "utf8");
+  const proxy = await readFile(new URL("./HttpProxyForm.tsx", import.meta.url), "utf8");
+
+  assert.match(notifications, /const handleFeishuToggle =/);
+  assert.match(notifications, /const handleFeishuEventToggle =/);
+  assert.match(notifications, /submitFeishuSave\(\s*\{\s*action:\s*"save",\s*enabled:\s*next\s*\}/);
+  assert.match(notifications, /submitFeishuSave\(\s*\{\s*action:\s*"save",\s*events:\s*nextEvents\s*\}/);
+
+  assert.match(engine, /autoSavedLabel:\s*enabled \? "默认 Codex 连接已启用（已自动保存）"/);
+  assert.match(engine, /overrideSettings:\s*nextSettings/);
+
+  assert.match(proxy, /const candidate = address\.trim\(\);[\s\S]*saveProxy\(\{\s*enabled:\s*true,\s*httpProxy:\s*candidate\s*\}\)/);
 });

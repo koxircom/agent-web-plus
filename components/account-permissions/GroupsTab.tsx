@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import { ConfigButton } from "../SettingsUi";
+import { ConfigEntityOption, ConfigEntityPicker } from "../ConfigEntityPicker";
 import {
   DEFAULT_MEMBER_FEATURE_PERMISSIONS,
   type WebUserFeaturePermissions,
@@ -195,33 +196,34 @@ export function GroupsTab({
 
   return (
     <div className="account-wb-split">
-      {/* Middle Pane: Group List */}
-      <aside className="account-wb-list-pane" aria-label="权限组清单">
-        <div className="account-wb-list-top">
-          <div className="account-wb-list-head">
-            <span className="account-wb-list-title">岗位权限组 ({filteredGroups.length})</span>
-            <ConfigButton type="button" variant="primary" size="small" disabled={busy} onClick={resetForCreate}>
-              + 新建组
-            </ConfigButton>
-          </div>
-          <div className="account-wb-list-subactions">
-            <div className="account-search-input-wrap">
-              <svg className="account-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="8" />
-                <path d="m21 21-4.3-4.3" />
-              </svg>
-              <input
-                type="search"
-                className="settings-input has-search-icon account-wb-search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索岗位组名称或说明..."
-                aria-label="搜索权限组"
-              />
-            </div>
-            <ConfigButton
+      {/* Top Group Dropdown Picker */}
+      <ConfigEntityPicker
+        pickerId="account-groups"
+        ariaLabel="权限组清单"
+        triggerLeading={selectedGroup && !isCreating ? (
+          <span className="account-avatar is-sm">{selectedGroup.name.slice(0, 1)}</span>
+        ) : undefined}
+        triggerLabel={isCreating ? "新建岗位权限组" : selectedGroup?.name}
+        triggerSublabel={isCreating ? undefined : selectedGroup ? (
+          `${selectedGroup.allowedSkills.length ? `${selectedGroup.allowedSkills.length} Skills` : "Skills 不限"} · ${selectedGroup.knowledgeScopes.length} 层知识`
+        ) : undefined}
+        triggerBadge={isCreating ? undefined : selectedGroup ? (
+          <>
+            <span className="account-meta-tag">{users.filter((u) => (u.groupIds || []).includes(selectedGroup.id)).length} 人</span>
+            <span>{groups.length}组</span>
+          </>
+        ) : undefined}
+        placeholder={groups.length === 0 ? "暂无岗位组" : "选择或搜索岗位权限组"}
+        searchable
+        searchValue={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="搜索岗位组名称或说明..."
+        searchAriaLabel="搜索权限组"
+        actions={
+          <>
+            <button
               type="button"
-              size="small"
+              className="config-entity-picker-action"
               disabled={busy}
               onClick={() =>
                 void onAction(
@@ -231,56 +233,56 @@ export function GroupsTab({
               }
             >
               一键导入预设岗位组
-            </ConfigButton>
-          </div>
-        </div>
+            </button>
+            <button
+              type="button"
+              className={`config-entity-picker-action is-primary${isCreating ? " is-active" : ""}`}
+              disabled={busy}
+              onClick={resetForCreate}
+            >
+              + 新建组
+            </button>
+          </>
+        }
+      >
+        {({ close }) => {
+          if (filteredGroups.length === 0) {
+            return (
+              <div className="config-entity-picker-empty">
+                暂无岗位组，点击右侧「一键导入预设岗位组」或「+ 新建组」创建。
+              </div>
+            );
+          }
+          return filteredGroups.map((g) => {
+            const memberCount = users.filter((u) => (u.groupIds || []).includes(g.id)).length;
+            const isSelected = !isCreating && selectedGroup?.id === g.id;
+            return (
+              <ConfigEntityOption
+                key={g.id}
+                active={isSelected}
+                leading={<span className="account-avatar is-sm">{g.name.slice(0, 1)}</span>}
+                label={g.name}
+                sublabel={`${g.allowedSkills.length ? `${g.allowedSkills.length} 项 Skills` : "Skills 不限"} · ${g.knowledgeScopes.length} 层知识`}
+                badge={<span className="account-meta-tag">{memberCount} 人</span>}
+                onSelect={() => {
+                  setIsCreating(false);
+                  setSelectedId(g.id);
+                  lastLoadedStampRef.current = `${g.id}:${g.updatedAt}`;
+                  loadFromGroup(g);
+                  close();
+                }}
+              />
+            );
+          });
+        }}
+      </ConfigEntityPicker>
 
-        <div className="account-wb-list-scroll">
-          {filteredGroups.length === 0 ? (
-            <div className="account-empty-hint" style={{ margin: 8 }}>
-              暂无岗位组，点击上方「一键导入预设岗位组」或「+ 新建组」创建。
-            </div>
-          ) : (
-            filteredGroups.map((g) => {
-              const memberCount = users.filter((u) => (u.groupIds || []).includes(g.id)).length;
-              const isSelected = !isCreating && selectedGroup?.id === g.id;
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  data-account-group-row={g.id}
-                  className={`account-wb-list-item${isSelected ? " is-active" : ""}`}
-                  onClick={() => {
-                    setIsCreating(false);
-                    setSelectedId(g.id);
-                    lastLoadedStampRef.current = `${g.id}:${g.updatedAt}`;
-                    loadFromGroup(g);
-                  }}
-                >
-                  <span className="account-avatar is-sm">{g.name.slice(0, 1)}</span>
-                  <div className="account-wb-list-meta">
-                    <div className="account-wb-list-name-row">
-                      <strong className="account-wb-list-name">{g.name}</strong>
-                      <span className="account-meta-tag">{memberCount} 人</span>
-                    </div>
-                    <div className="account-wb-list-sub">
-                      <span>{g.allowedSkills.length ? `${g.allowedSkills.length} 项 Skills` : "Skills 不限"}</span>
-                      <span>· {g.knowledgeScopes.length} 层知识</span>
-                    </div>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
-      {/* Right Pane: Group Detail Workbench */}
+      {/* Group Detail Workbench */}
       <section className="account-wb-detail-pane">
         {!isCreating && !selectedGroup ? (
           <div className="account-wb-empty-center">
             <div className="account-empty-hint">
-              请先在左侧选择或创建一个岗位权限组。
+              请先在上方选择或创建一个岗位权限组。
             </div>
           </div>
         ) : (

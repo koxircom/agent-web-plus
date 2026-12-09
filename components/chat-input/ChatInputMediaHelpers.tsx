@@ -151,7 +151,7 @@ export function VideoAttachmentPreview({
       onClick={onClose}
       style={{ position: "fixed", inset: 0, zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.72)" }}
     >
-      <div onClick={(event) => event.stopPropagation()} style={{ width: "min(960px, 100%)", maxHeight: "100%", display: "flex", flexDirection: "column", gap: 10, background: "var(--bg-panel)", color: "var(--text)", border: "1px solid var(--border)", borderRadius: 12, padding: 12 }}>
+      <div onClick={(event) => event.stopPropagation()} style={{ width: "min(960px, 100%)", maxHeight: "100%", display: "flex", flexDirection: "column", gap: 10, background: "var(--bg-panel)", color: "var(--text)", border: "1px solid var(--border)", borderRadius: 16, padding: 12 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <strong style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={file.name}>{file.name}</strong>
           <button type="button" onClick={onClose} aria-label="关闭视频预览" title="关闭视频预览（Esc）">×</button>

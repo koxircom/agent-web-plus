@@ -7,8 +7,10 @@ import {
 } from "@/lib/auth-throttle";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
+  isSecureRequest,
   PI_WEB_SESSION_COOKIE,
   PI_WEB_SESSION_MAX_AGE,
+  resolveSessionCookieName,
 } from "@/lib/web-auth";
 import {
   createWebSessionTokenForUser,
@@ -16,14 +18,10 @@ import {
   isMultiUserConfigured,
   resolveRequestWebUser,
   verifyUserCredentials,
+  verifyWebSessionTokenForUser,
 } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
-
-function isSecureRequest(request: Request): boolean {
-  return new URL(request.url).protocol === "https:"
-    || request.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim() === "https";
-}
 
 function tooManyAttempts(retryAfterMs: number): NextResponse {
   return NextResponse.json(
@@ -38,16 +36,32 @@ function tooManyAttempts(retryAfterMs: number): NextResponse {
   );
 }
 
-function clearSessionCookie(response: NextResponse, request: Request): void {
+function clearSessionCookie(response: NextResponse, request: NextRequest): void {
+  const scopedName = resolveSessionCookieName(request);
+  const secure = isSecureRequest(request);
   response.cookies.set({
-    name: PI_WEB_SESSION_COOKIE,
+    name: scopedName,
     value: "",
     httpOnly: true,
     sameSite: "lax",
-    secure: isSecureRequest(request),
+    secure,
     path: "/",
     maxAge: 0,
   });
+  if (scopedName !== PI_WEB_SESSION_COOKIE) {
+    const legacyVal = request.cookies.get(PI_WEB_SESSION_COOKIE)?.value;
+    if (legacyVal && verifyWebSessionTokenForUser(legacyVal, process.env.PI_WEB_PASSWORD)) {
+      response.cookies.set({
+        name: PI_WEB_SESSION_COOKIE,
+        value: "",
+        httpOnly: true,
+        sameSite: "lax",
+        secure,
+        path: "/",
+        maxAge: 0,
+      });
+    }
+  }
 }
 
 export async function GET(request: NextRequest) {
@@ -123,7 +137,7 @@ export async function POST(request: NextRequest) {
     },
   });
   response.cookies.set({
-    name: PI_WEB_SESSION_COOKIE,
+    name: resolveSessionCookieName(request),
     value: createWebSessionTokenForUser(matchedUser, password),
     httpOnly: true,
     sameSite: "lax",

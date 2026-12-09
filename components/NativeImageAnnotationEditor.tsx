@@ -803,7 +803,7 @@ export function NativeImageAnnotationEditor({
             width: "min(100%, 430px)",
             padding: 20,
             border: "1px solid rgba(255,255,255,.18)",
-            borderRadius: 12,
+            borderRadius: 16,
             background: "#202124",
             boxShadow: "0 16px 48px rgba(0,0,0,.65)",
             color: "white",

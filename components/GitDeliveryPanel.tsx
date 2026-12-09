@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import type { GitFileStatus } from "@/lib/git-types";
@@ -29,7 +29,68 @@ export interface GitDeliveryPanelProps {
   onStatusChange?: (status: GitDeliveryStatus | null) => void;
 }
 
-export function GitDeliveryPanel({
+class GitDeliveryErrorBoundary extends Component<
+  { variant?: "sidebar" | "topbar"; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error("GitDeliveryPanel render error:", error);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div
+        role="alert"
+        style={{
+          padding: this.props.variant === "topbar" ? "2px 8px" : "6px 8px",
+          borderRadius: 6,
+          border: "1px solid var(--border)",
+          background: "var(--bg-panel)",
+          color: "#f87171",
+          fontSize: 11,
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+        }}
+      >
+        <span>Git 交付面板渲染异常</span>
+        <button
+          type="button"
+          onClick={() => this.setState({ failed: false })}
+          style={{
+            height: 20,
+            padding: "0 6px",
+            borderRadius: 4,
+            border: "1px solid var(--border)",
+            background: "transparent",
+            color: "var(--text)",
+            fontSize: 11,
+            cursor: "pointer",
+          }}
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+}
+
+export function GitDeliveryPanel(props: GitDeliveryPanelProps) {
+  return (
+    <GitDeliveryErrorBoundary variant={props.variant}>
+      <GitDeliveryPanelInner {...props} />
+    </GitDeliveryErrorBoundary>
+  );
+}
+
+function GitDeliveryPanelInner({
   cwd,
   gitFiles,
   refreshToken,
@@ -48,6 +109,7 @@ export function GitDeliveryPanel({
 }: GitDeliveryPanelProps) {
   const webUserCaps = useWebUserCapabilities();
   const [status, setStatus] = useState<GitDeliveryStatus | null>(initialStatus);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [internalDrawerOpen, setInternalDrawerOpen] = useState(initialDrawerOpen);
   const controlled = variant === "topbar" && openProp !== undefined;
@@ -82,16 +144,23 @@ export function GitDeliveryPanel({
         signal: controller.signal,
         cache: "no-store",
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setStatusError(body.error || `Git 状态读取失败 (${res.status})`);
+        return;
+      }
       const data = (await res.json()) as { status?: GitDeliveryStatus };
+      setStatusError(null);
       if (data.status) {
         setStatus(data.status);
         if (!data.status.isDefaultBranch) {
           setCreateFeatureBranch(false);
         }
       }
-    } catch {
-      // Ignore abort or transient offline error in status poll
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setStatusError(err instanceof Error ? err.message : "Git 状态读取失败");
+      }
     } finally {
       if (!controller.signal.aborted) {
         setLoadingStatus(false);
@@ -126,6 +195,7 @@ export function GitDeliveryPanel({
     if (prevCwdRef.current === cwd) return;
     prevCwdRef.current = cwd;
     setFeedback(null);
+    setStatusError(null);
     setCommitMessage("");
     setPrTitle("");
     setPrBody("");
@@ -295,7 +365,49 @@ export function GitDeliveryPanel({
   }, [busyAction, commitMessage, drawerOpen, quickAction, runAction, status]);
 
   if (webUserCaps.loaded && !webUserCaps.permissions.allowGit) return null;
-  if (!status || !status.isGitRepository) return null;
+  if (!status) {
+    if (!statusError || (variant === "topbar" && hideTrigger)) return null;
+    return (
+      <div
+        role="alert"
+        data-git-delivery-error="true"
+        style={{
+          margin: variant === "topbar" ? 0 : "4px 6px 6px",
+          padding: variant === "topbar" ? "2px 8px" : "6px 8px",
+          borderRadius: 6,
+          border: "1px solid var(--border)",
+          background: "var(--bg-panel)",
+          color: "#f87171",
+          fontSize: 11,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 6,
+        }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{statusError}</span>
+        <button
+          type="button"
+          disabled={loadingStatus}
+          onClick={() => void loadDeliveryStatus()}
+          style={{
+            height: 20,
+            padding: "0 6px",
+            borderRadius: 4,
+            border: "1px solid var(--border)",
+            background: "transparent",
+            color: "var(--text)",
+            fontSize: 11,
+            cursor: loadingStatus ? "wait" : "pointer",
+            flexShrink: 0,
+          }}
+        >
+          {loadingStatus ? "加载中…" : "重试"}
+        </button>
+      </div>
+    );
+  }
+  if (!status.isGitRepository) return null;
 
   const shouldShowBar = variant === "topbar"
     ? true
@@ -760,7 +872,7 @@ export function GitDeliveryPanel({
           <button
             type="button"
             data-git-quick-action="true"
-            disabled={quickAction.disabled || (loadingStatus && busyAction !== null)}
+            disabled={quickAction.disabled || loadingStatus || busyAction !== null}
             title={quickAction.hint ?? quickAction.label}
             onClick={handlePrimaryClick}
             style={{
@@ -914,7 +1026,7 @@ export function GitDeliveryPanel({
           <button
             type="button"
             data-git-quick-action="true"
-            disabled={quickAction.disabled || (loadingStatus && busyAction !== null)}
+            disabled={quickAction.disabled || loadingStatus || busyAction !== null}
             title={quickAction.hint ?? quickAction.label}
             onClick={handlePrimaryClick}
             style={{
@@ -966,6 +1078,21 @@ export function GitDeliveryPanel({
       </div>
 
       {drawerNode}
+
+      {statusError && (
+        <div
+          role="alert"
+          style={{
+            padding: "4px 6px",
+            borderRadius: 4,
+            background: "rgba(239, 68, 68, 0.12)",
+            color: "#f87171",
+            wordBreak: "break-word",
+          }}
+        >
+          {statusError}
+        </div>
+      )}
 
       {feedback && (
         <div

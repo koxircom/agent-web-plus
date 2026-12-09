@@ -16,6 +16,7 @@ import {
   type ReloadDurableCapabilitiesResult,
 } from "@/lib/durable-worker-client";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { buildUnauthorizedHeaders } from "@/lib/web-auth";
 import { getRpcSession } from "@/lib/rpc-manager";
 import {
   cancelUsageLimitRecovery,
@@ -55,7 +56,7 @@ function verifyRequestAuthAndOrigin(req: Request): NextResponse | null {
   return json(
     { ok: false, error: "需要身份验证" },
     401,
-    { "WWW-Authenticate": 'Basic realm="Pi Web", charset="UTF-8"' },
+    buildUnauthorizedHeaders(req, {}),
   );
 }
 

@@ -2,6 +2,7 @@
 
 import { Fragment, useState } from "react";
 import type { Translate } from "@/lib/i18n/types";
+import { formatCompactTokens } from "@/lib/format-tokens";
 import {
   deriveWorkerGateDisplayState,
   detectSwarmUiLocale,
@@ -200,7 +201,7 @@ export function WorkerCard({
         )}
         {worker.usage && worker.usage.totalTokens > 0 && (
           <span className="swarm-badge is-muted" data-swarm-worker-usage={worker.name}>
-            {t("swarm.usage.workerCompact", { tokens: worker.usage.totalTokens.toLocaleString() })}
+            {t("swarm.usage.workerCompact", { tokens: formatCompactTokens(worker.usage.totalTokens) })}
             {typeof worker.usage.cost === "number" ? ` · $${worker.usage.cost.toFixed(4)}` : ""}
           </span>
         )}
@@ -316,7 +317,7 @@ export function WorkerCard({
               placeholder={t("swarm.decision.placeholder")}
               onChange={(event) => onDecisionInputChange?.(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && decisionInput.trim()) {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing && !resolvingDecision && decisionInput.trim()) {
                   event.preventDefault();
                   onResolveDecision?.(decisionInput);
                 }
@@ -348,7 +349,7 @@ export function WorkerCard({
             placeholder={t("swarm.fleet.steerPlaceholder")}
             onChange={(event) => onSteerTextChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && steerText.trim()) {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing && !steering && steerText.trim()) {
                 event.preventDefault();
                 onSubmitSteer();
               }

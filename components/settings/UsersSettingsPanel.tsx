@@ -216,6 +216,7 @@ export function UsersSettingsPanel() {
               ) : (
                 data.users.map((user) => {
                   const isEditing = editingId === user.id;
+                  const isCurrentUser = Boolean(data.currentUser?.id && data.currentUser.id === user.id);
                   return (
                     <div
                       key={user.id}
@@ -249,7 +250,7 @@ export function UsersSettingsPanel() {
                         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                           <ConfigSwitch
                             checked={!user.disabled}
-                            disabled={busy}
+                            disabled={busy || isCurrentUser}
                             label={`启用 ${user.username}`}
                             onChange={(enabled) => void postAction(
                               { action: "update", id: user.id, disabled: !enabled },
@@ -268,8 +269,9 @@ export function UsersSettingsPanel() {
                                 size="small"
                                 data-inline-confirm-id={user.id}
                                 className={isConfirming || isDeleting ? "is-confirming" : undefined}
-                                disabled={busy || isDeleting}
+                                disabled={busy || isDeleting || isCurrentUser}
                                 onClick={() => {
+                                  if (isCurrentUser) return;
                                   deleteConfirm.armOrConfirm(user.id, () => {
                                     setDeletingId(user.id);
                                     void postAction({ action: "delete", id: user.id }, `已删除 ${user.username}`).finally(() => {
@@ -292,7 +294,7 @@ export function UsersSettingsPanel() {
                         </div>
                       ) : (
                         <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 6, borderTop: "1px dashed var(--border)" }}>
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                          <div className="users-settings-grid-2">
                             <input
                               type="text"
                               value={editDisplayName}
@@ -309,7 +311,7 @@ export function UsersSettingsPanel() {
                               <option value="admin">管理员（全局访问）</option>
                             </select>
                           </div>
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                          <div className="users-settings-grid-2">
                             <input
                               type="password"
                               value={editPassword}
@@ -354,7 +356,7 @@ export function UsersSettingsPanel() {
               <h3 className="settings-card-title">新增账号</h3>
             </div>
             <form className="settings-card-body" onSubmit={handleCreate} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+              <div className="users-settings-grid-3">
                 <input
                   type="text"
                   value={newUsername}
@@ -380,7 +382,7 @@ export function UsersSettingsPanel() {
                   className="settings-input"
                 />
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: 8 }}>
+              <div className="users-settings-grid-role">
                 <select
                   value={newRole}
                   onChange={(e) => setNewRole(e.target.value as WebUserRole)}

@@ -748,3 +748,35 @@ test("assistant reply strips stray terminal escape sequences", () => {
   assert.doesNotMatch(html, /\x1b|\[1m|\[0m/);
   assert.match(html, /Done:/);
 });
+
+test("assistant footer consolidates into one compact token trigger when turnUsage is present", () => {
+  const html = renderMessage(
+    {
+      role: "assistant",
+      timestamp: Date.now(),
+      usage: { input: 262, output: 646, cacheRead: 89600, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.008 } },
+      content: [{ type: "text", text: "Done" }],
+    },
+    {
+      entryId: "entry-1",
+      turnUsage: {
+        input: 86422,
+        output: 9196,
+        cacheRead: 2660096,
+        cacheWrite: 0,
+        totalTokens: 2755714,
+        cost: 0.2654,
+        stepCount: 35,
+        toolStepCount: 34,
+        model: "gpt-6.1-terra",
+        lastStep: { input: 262, output: 646, cacheRead: 89600, cacheWrite: 0, cost: 0.008 },
+        subagent: null,
+        subagentIncomplete: false,
+      },
+    },
+  );
+  assert.match(html, /data-pi-native-turn-usage="true"/);
+  assert.match(html, /2\.76M tokens · \$0\.2654 · 35步/);
+  assert.doesNotMatch(html, /data-pi-inline-usage-trigger="true"/);
+  assert.doesNotMatch(html, /cache R/);
+});

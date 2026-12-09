@@ -8,18 +8,18 @@ import { normalizeBrowserTabTitle, readAgentWebSettings } from "@/lib/browser-ta
 import { getEnhancementStatePresence, readEnhancementState } from "@/lib/enhancement-state-api";
 import { readCodexConnectionServiceSnapshot, readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { readHiddenProjects } from "@/lib/hidden-projects-store";
-import { getMemberStateDir } from "@/lib/member-ui-state";
+import { getMemberStateDir, readMemberUiState } from "@/lib/member-ui-state";
+import { readModelsConfig } from "@/lib/models-config-store";
 import { isFileManagerSupported, isLoopbackHost } from "@/lib/open-in-file-manager";
 import { readBootstrapModelNames } from "@/lib/model-names-bootstrap";
 import { readSessionList } from "@/lib/session-list";
-import type { ExecutionEngineBootSnapshot, ShellBootSnapshot, SidebarBootstrap, WebUserBootSnapshot } from "@/lib/sidebar-bootstrap";
+import { extractBootstrapPinArchiveIds, type ExecutionEngineBootSnapshot, type ShellBootSnapshot, type SidebarBootstrap, type WebUserBootSnapshot } from "@/lib/sidebar-bootstrap";
 import { readToolSafetyPolicy } from "@/lib/tool-safety-policy";
-import { PI_WEB_SESSION_COOKIE } from "@/lib/web-auth";
 import { filterSessionsForUser } from "@/lib/web-session-owners";
 import {
   isAnyAuthEnabled,
   resolveEffectiveUserPermissionsForUser,
-  verifyWebSessionTokenForUser,
+  resolveSessionUserFromCookieStore,
 } from "@/lib/web-users";
 
 // User-specific state must never become a static or shared page snapshot.
@@ -29,9 +29,13 @@ export const revalidate = 0;
 export default async function Home() {
   const password = process.env.PI_WEB_PASSWORD;
   const authEnabled = isAnyAuthEnabled(password);
-  const cookieStore = await cookies().catch(() => null);
-  const sessionToken = cookieStore?.get(PI_WEB_SESSION_COOKIE)?.value;
-  const webUser = authEnabled ? verifyWebSessionTokenForUser(sessionToken, password) : null;
+  const [cookieStore, headerStore] = await Promise.all([
+    cookies().catch(() => null),
+    headers().catch(() => null),
+  ]);
+  const webUser = authEnabled
+    ? resolveSessionUserFromCookieStore(cookieStore, headerStore, password)
+    : null;
 
   if (authEnabled && !webUser) {
     return (
@@ -47,11 +51,8 @@ export default async function Home() {
   const isMember = webUser?.role === "member";
   const stateDir = isMember && webUser ? getMemberStateDir(webUser.username) : undefined;
 
-  const [settings, headerStore] = await Promise.all([
-    readExecutionEngineSettings().catch(() => null),
-    headers().catch(() => null),
-  ]);
-  const [registrySnap, catalog, decorations, browserTitleSettings, hiddenProjects, safetyPolicy] = await Promise.all([
+  const settings = await readExecutionEngineSettings().catch(() => null);
+  const [registrySnap, catalog, decorations, uiPinArchiveState, browserTitleSettings, hiddenProjects, safetyPolicy] = await Promise.all([
     readCodexConnectionServiceSnapshot().catch(() => null),
     settings?.defaultEngine === "codex"
       ? Promise.resolve(null)
@@ -59,10 +60,14 @@ export default async function Home() {
     Promise.resolve()
       .then(() => (stateDir ? readEnhancementState(stateDir) : readEnhancementState()))
       .catch(() => null),
+    Promise.resolve()
+      .then(() => (isMember && webUser ? readMemberUiState(webUser.username) : readModelsConfig()))
+      .catch(() => null),
     readAgentWebSettings().catch(() => null),
     Promise.resolve().then(() => readHiddenProjects(stateDir)).catch(() => null),
     isMember ? Promise.resolve(null) : Promise.resolve().then(() => readToolSafetyPolicy()).catch(() => null),
   ]);
+  const { pinnedSessionIds, archivedSessionIds } = extractBootstrapPinArchiveIds(uiPinArchiveState);
   const requestHost = headerStore?.get("host") ?? null;
   const explorerSupported = Boolean(isLoopbackHost(requestHost) && isFileManagerSupported(process.platform));
   const explorerReason = !isLoopbackHost(requestHost)
@@ -134,6 +139,8 @@ export default async function Home() {
       ...catalog,
       sessions: visibleSessions,
       decorations,
+      pinnedSessionIds,
+      archivedSessionIds,
       renderedAt: Date.now(),
       webUserBoot,
       shellBoot,

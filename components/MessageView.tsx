@@ -4,6 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type 
 import { NativeHistoryImageContext } from "./NativeHistoryImageContext";
 import { ModelLogo } from "./ModelLogo";
 import { useI18n } from "@/hooks/useI18n";
+import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled, completedModelSpeed, modelSpeedColor } from "@/lib/native-model-speed";
 import { getAssistantErrorMessage, isAssistantTruncated, isEmptyThinkingBlock, isHiddenCustomMessage } from "@/lib/message-display";
@@ -14,7 +15,7 @@ import { TurnWrittenFiles } from "./TurnWrittenFiles";
 import type { LiveTaskTiming } from "./NativeLiveStopwatch";
 import { NativeTurnDuration as NativeTurnDurationBadge } from "./NativeTurnDuration";
 import type { NativeTurnDuration } from "@/lib/native-turn-duration";
-import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
+import { buildSingleStepTurnUsage, type NativeTurnUsageValue } from "@/lib/native-turn-usage";
 import { NativeTurnUsage, type NativeTurnUsageHandle } from "./NativeTurnUsage";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import type {
@@ -193,6 +194,11 @@ const AssistantMessageView = memo(function AssistantMessageView({
   const truncated = isAssistantTruncated(message, { isStreaming });
   const [copied, copyMessageText] = useMessageCopy();
   const turnUsageRef = useRef<NativeTurnUsageHandle | null>(null);
+  const effectiveTurnUsage = useMemo(
+    () => turnUsage ?? (!compactProgress && !isStreaming && message.usage ? buildSingleStepTurnUsage(message) : null),
+    [compactProgress, isStreaming, message, turnUsage],
+  );
+  const turnUsageSummaryEnabled = useEnhancementPreference("turn-usage-total");
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
   const tokenEstimateCacheRef = useRef<Map<string, TokenEstimateCacheEntry>>(new Map());
@@ -302,19 +308,19 @@ const AssistantMessageView = memo(function AssistantMessageView({
       onClick={copyContent}
        title={t("i18n.copyMessage")}
       style={{
-        display: "flex", alignItems: "center", gap: 4,
-        padding: "3px 8px", height: 22,
+        display: "inline-flex", alignItems: "center", gap: 4,
+        padding: "0 8px", height: 24,
         background: "none", border: "none",
-        borderRadius: 5,
+        borderRadius: 6,
         color: copied ? "var(--accent)" : "var(--text-dim)",
         cursor: "pointer",
         fontSize: 11, fontWeight: 400,
         whiteSpace: "nowrap",
         marginLeft: compactProgress ? "auto" : undefined,
-        transition: "opacity 0.12s, color 0.12s",
+        transition: "opacity 0.12s, color 0.12s, background-color 0.12s",
       }}
-      onMouseEnter={(e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; }}
-      onMouseLeave={(e) => { if (!copied) e.currentTarget.style.color = "var(--text-dim)"; }}
+      onMouseEnter={(e) => { if (!copied) { e.currentTarget.style.color = "var(--accent)"; e.currentTarget.style.backgroundColor = "color-mix(in srgb, var(--text) 6%, transparent)"; } }}
+      onMouseLeave={(e) => { if (!copied) { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.backgroundColor = "transparent"; } }}
     >
       {copied ? (
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -498,101 +504,133 @@ const AssistantMessageView = memo(function AssistantMessageView({
         style={{
           display: "flex",
           alignItems: "center",
+          justifyContent: "space-between",
           gap: 8,
-          rowGap: 4,
+          rowGap: 6,
           flexWrap: "wrap",
           minWidth: 0,
-          marginTop: compactProgress ? 0 : 4,
+          marginTop: compactProgress ? 0 : 8,
         }}
       >
-        {!compactProgress && message.usage && !isStreaming && (
-          turnUsage ? (
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            rowGap: 4,
+            flexWrap: "wrap",
+            minWidth: 0,
+            flex: "1 1 auto",
+          }}
+        >
+          {!compactProgress && message.usage && !isStreaming && (!effectiveTurnUsage || !turnUsageSummaryEnabled) && (
+            effectiveTurnUsage ? (
+              <button
+                type="button"
+                data-pi-inline-usage-trigger="true"
+                title={effectiveTurnUsage.singleStepOnly
+                  ? (locale === "zh-TW" ? "點擊查看單步用量明細" : locale.startsWith("zh") ? "点击查看单步用量明细" : "Inspect step usage breakdown")
+                  : (locale === "zh-TW" ? "點擊查看回合用量明細" : locale.startsWith("zh") ? "点击查看回合用量明细" : "Inspect turn usage breakdown")}
+                aria-label={effectiveTurnUsage.singleStepOnly
+                  ? (locale === "zh-TW" ? "點擊查看單步用量明細" : locale.startsWith("zh") ? "点击查看单步用量明细" : "Inspect step usage breakdown")
+                  : (locale === "zh-TW" ? "點擊查看回合用量明細" : locale.startsWith("zh") ? "点击查看回合用量明细" : "Inspect turn usage breakdown")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  turnUsageRef.current?.toggleFromElement(event.currentTarget);
+                }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  height: 24,
+                  background: "color-mix(in srgb, var(--text) 4%, transparent)",
+                  border: "1px solid color-mix(in srgb, var(--border) 55%, transparent)",
+                  borderRadius: 999,
+                  padding: "0 9px",
+                  fontSize: 11,
+                  fontFamily: "var(--font-mono), ui-monospace, sans-serif",
+                  fontVariantNumeric: "tabular-nums",
+                  color: "var(--text-dim)",
+                  minWidth: 0,
+                  flex: "0 1 auto",
+                  overflowWrap: "anywhere",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  transition: "color 0.12s, background-color 0.12s",
+                }}
+                onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; event.currentTarget.style.backgroundColor = "color-mix(in srgb, var(--text) 8%, transparent)"; }}
+                onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; event.currentTarget.style.backgroundColor = "color-mix(in srgb, var(--text) 4%, transparent)"; }}
+              >
+                {formatUsage(message.usage)}
+              </button>
+            ) : (
+              <div style={{ fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", minWidth: 0, flex: "0 1 auto", overflowWrap: "anywhere" }}>
+                {formatUsage(message.usage)}
+              </div>
+            )
+          )}
+          {effectiveTurnUsage && <NativeTurnUsage ref={turnUsageRef} key={`${sessionId ?? ""}:${entryId ?? ""}`} usage={effectiveTurnUsage} />}
+          {turnDuration && <NativeTurnDurationBadge metric={turnDuration} />}
+          {!compactProgress && copyButton}
+          {!compactProgress && !isStreaming && onOpenCheckpoints && entryId && (
             <button
               type="button"
-              data-pi-inline-usage-trigger="true"
-              title={locale === "zh-TW" ? "點擊查看回合用量明細" : locale.startsWith("zh") ? "点击查看回合用量明细" : "Inspect turn usage breakdown"}
-              aria-label={locale === "zh-TW" ? "點擊查看回合用量明細" : locale.startsWith("zh") ? "点击查看回合用量明细" : "Inspect turn usage breakdown"}
-              onClick={(event) => {
-                event.stopPropagation();
-                turnUsageRef.current?.toggleFromElement(event.currentTarget);
-              }}
+              onClick={() => onOpenCheckpoints(entryId)}
+              title={locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
+              aria-label={locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
+              data-turn-checkpoint-btn="true"
               style={{
-                background: "none",
-                border: "none",
-                padding: 0,
-                fontSize: 11,
-                fontFamily: "inherit",
-                color: "var(--text-dim)",
-                minWidth: 0,
-                flex: "0 1 auto",
-                overflowWrap: "anywhere",
-                textAlign: "left",
-                cursor: "pointer",
-                textDecoration: "underline dotted",
-                textUnderlineOffset: 3,
+                display: "inline-flex", alignItems: "center", gap: 4,
+                padding: "0 8px", height: 24,
+                background: "none", border: "none", borderRadius: 6,
+                color: "var(--text-dim)", cursor: "pointer",
+                fontSize: 11, fontWeight: 400, whiteSpace: "nowrap",
+                transition: "color 0.12s, background-color 0.12s",
               }}
-              onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
-              onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; }}
+              onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; event.currentTarget.style.backgroundColor = "color-mix(in srgb, var(--text) 6%, transparent)"; }}
+              onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; event.currentTarget.style.backgroundColor = "transparent"; }}
             >
-              {formatUsage(message.usage)}
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
+              </svg>
+              {locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
             </button>
-          ) : (
-            <div style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 0, flex: "0 1 auto", overflowWrap: "anywhere" }}>
-              {formatUsage(message.usage)}
-            </div>
-          )
-        )}
-        {!compactProgress && copyButton}
-        {!compactProgress && !isStreaming && onOpenCheckpoints && entryId && (
-          <button
-            type="button"
-            onClick={() => onOpenCheckpoints(entryId)}
-            title={locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
-            aria-label={locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
-            data-turn-checkpoint-btn="true"
-            style={{
-              display: "flex", alignItems: "center", gap: 4,
-              padding: "3px 8px", height: 22,
-              background: "none", border: "none", borderRadius: 5,
-              color: "var(--text-dim)", cursor: "pointer",
-              fontSize: 11, fontWeight: 400, whiteSpace: "nowrap",
-              transition: "color 0.12s",
-            }}
-            onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
-            onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; }}
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
-            </svg>
-            {locale === "zh-TW" ? "回滾程式碼快照" : locale.startsWith("zh") ? "回滚代码快照" : "Rollback snapshot"}
-          </button>
-        )}
-        {/* React provides this empty host; the enhancement owns only its descendants. */}
+          )}
+        </div>
         <div
-          key={`assistant-message-metrics-host-${sessionId ?? ""}-${entryId ?? ""}`}
-          data-pi-enh-message-metrics-host="true"
-          data-pi-enh-message-role="assistant"
-          data-pi-enh-message-compact={compactProgress ? "true" : "false"}
-          data-pi-native-live-timer-owner="true"
-          data-pi-native-duration-owner="true"
-          data-pi-native-usage-owner="true"
           style={{
             display: "inline-flex",
             alignItems: "center",
             justifyContent: "flex-end",
-            gap: 6,
-            flexWrap: "wrap",
-            flex: "0 1 auto",
-            minWidth: 0,
-            maxWidth: "100%",
+            gap: 8,
+            flexShrink: 0,
             marginLeft: "auto",
+            maxWidth: "100%",
           }}
-        />
-        {turnUsage && <NativeTurnUsage ref={turnUsageRef} key={`${sessionId ?? ""}:${entryId ?? ""}`} usage={turnUsage} />}
-        {turnDuration && <NativeTurnDurationBadge metric={turnDuration} />}
-        {!compactProgress && time && !isStreaming && (
-          <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: 0, flexShrink: 0, whiteSpace: "nowrap" }}>{time}</span>
-        )}
+        >
+          {/* React provides this empty host; the enhancement owns only its descendants. */}
+          <div
+            key={`assistant-message-metrics-host-${sessionId ?? ""}-${entryId ?? ""}`}
+            data-pi-enh-message-metrics-host="true"
+            data-pi-enh-message-role="assistant"
+            data-pi-enh-message-compact={compactProgress ? "true" : "false"}
+            data-pi-native-live-timer-owner="true"
+            data-pi-native-duration-owner="true"
+            data-pi-native-usage-owner="true"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              gap: 6,
+              flexWrap: "wrap",
+              flex: "0 1 auto",
+              minWidth: 0,
+              maxWidth: "100%",
+            }}
+          />
+          {!compactProgress && time && !isStreaming && (
+            <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{time}</span>
+          )}
+        </div>
       </div>
     </div>
   );

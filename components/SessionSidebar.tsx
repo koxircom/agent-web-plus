@@ -83,7 +83,7 @@ const NativeSessionTagsPopover = dynamic(
   { ssr: false },
 );
 import { SessionModelLabel } from "./SessionModelLabel";
-import { selectSessionBatch, sessionMenuCall, useSessionBatchState } from "@/lib/session-row-menu-actions";
+import { selectSessionBatch, sessionMenuCall, SESSION_OPTIMISTIC_DELETE_EVENT, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
 import { newSessionCwdOf } from "@/lib/new-session-context";
@@ -208,7 +208,40 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     }).catch(() => { /* Preserve the previous verified view. */ });
     return () => controller.abort();
   }, [decorationRevision, refreshKey, durableSyncTick]);
-  const allSessions = useMemo(() => mergeLocalSessions(serverSessions, localSessions), [serverSessions, localSessions]);
+  const [optimisticDeletingIds, setOptimisticDeletingIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOptimisticDelete = (event: Event) => {
+      const detail = (event as CustomEvent<{ ids?: unknown; pending?: unknown }>).detail;
+      const ids = Array.isArray(detail?.ids) ? detail.ids.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+      if (ids.length === 0) return;
+      const pending = Boolean(detail?.pending);
+      setOptimisticDeletingIds((prev) => {
+        const next = new Set(prev);
+        let changed = false;
+        for (const sid of ids) {
+          if (pending) {
+            if (!next.has(sid)) { next.add(sid); changed = true; }
+          } else if (next.delete(sid)) {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+    window.addEventListener(SESSION_OPTIMISTIC_DELETE_EVENT, onOptimisticDelete);
+    return () => window.removeEventListener(SESSION_OPTIMISTIC_DELETE_EVENT, onOptimisticDelete);
+  }, []);
+  const allSessions = useMemo(() => {
+    const merged = mergeLocalSessions(serverSessions, localSessions);
+    if (optimisticDeletingIds.size === 0) return merged;
+    return merged.filter((session) => {
+      if (optimisticDeletingIds.has(session.id)) return false;
+      if (session.relation?.kind === "subagent" && optimisticDeletingIds.has(session.relation.parentSessionId)) return false;
+      if (session.parentSessionId && optimisticDeletingIds.has(session.parentSessionId)) return false;
+      return true;
+    });
+  }, [serverSessions, localSessions, optimisticDeletingIds]);
   const archiveMetaById = useMemo(() => new Map(allSessions.filter(session => !session.transient && !session.submissionPending).map(session => [session.id, {
     id: session.id,
     name: (session.name?.trim() || session.firstMessage?.trim() || session.id.slice(0, 12)).slice(0, 120),
@@ -554,6 +587,15 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         });
       },
       notifySessionDeleted: (sessionId: string) => {
+        if (sessionId) {
+          setAllSessions((prev) => prev.filter((session) => session.id !== sessionId && !(session.relation?.kind === "subagent" && session.relation.parentSessionId === sessionId)));
+          setOptimisticDeletingIds((prev) => {
+            if (!prev.has(sessionId)) return prev;
+            const next = new Set(prev);
+            next.delete(sessionId);
+            return next;
+          });
+        }
         sidebarBridgeStateRef.current.onSessionDeleted?.(sessionId);
       },
       isUnreadReady: () => sidebarBridgeStateRef.current.unreadHydrated,
@@ -995,6 +1037,47 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     }
   }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, executionEngine, isCodexEngine, registeredCodexProjects, onSelectSession, onInitialRestoreDone, hiddenProjects, hiddenScope, recentProjects]);
 
+  const restoreExplicitSessionByLookup = useCallback(async (
+    targetSessionId: string,
+    signal: AbortSignal,
+    stillOwnsRestore: () => boolean,
+  ) => {
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(targetSessionId)}?lookup=1&restore=1`, {
+        cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      });
+      if (response.status === 410) {
+        if (!stillOwnsRestore()) return;
+        restoredRef.current = true;
+        setInitialRestoreError(null);
+        onSessionDeleted?.(targetSessionId);
+        onInitialRestoreDone?.();
+        return;
+      }
+      if (!response.ok) throw new Error(response.status === 404 ? "会话不存在或已归档，请检查会话链接。" : "会话恢复失败，请刷新后重试。");
+      const data = await response.json() as { info?: SessionInfo };
+      if (!data.info || data.info.id !== targetSessionId || typeof data.info.cwd !== "string" || !data.info.cwd) {
+        throw new Error("会话信息不完整，请刷新后重试。");
+      }
+      if (!stillOwnsRestore()) return;
+      restoredRef.current = true;
+      setInitialRestoreError(null);
+      const info = data.info;
+      selectedCatalogCandidateRef.current = info;
+      setAllSessions((current) => current.some((session) => session.id === info.id) ? current : [info, ...current]);
+      setSelectedCwd(info.cwd);
+      onSelectSession(info, true);
+    } catch (error) {
+      if (!stillOwnsRestore()) return;
+      // A failed read is not restoration. Keep the explicit source and URL
+      // owned by this request; a later catalogue result or refresh can recover.
+      const message = error instanceof Error && ["会话不存在或已归档，请检查会话链接。", "会话信息不完整，请刷新后重试。"].includes(error.message)
+        ? error.message : "会话恢复失败，请刷新后重试。";
+      setInitialRestoreError(message);
+    }
+  }, [onInitialRestoreDone, onSelectSession, onSessionDeleted]);
+
   // Restore an explicit Pi URL or per-tab session when the first catalogue is
   // incomplete. A missing row is not evidence that the session is gone.
   useEffect(() => {
@@ -1003,33 +1086,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     const initialSearch = window.location.search;
     const stillOwnsRestore = () => !controller.signal.aborted && !restoredRef.current && !selectedSessionId
       && window.location.search === initialSearch;
-    void (async () => {
-      try {
-        const response = await fetch(`/api/sessions/${encodeURIComponent(initialSessionId)}?lookup=1&restore=1`, {
-          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
-        });
-        if (!response.ok) throw new Error(response.status === 404 ? "会话不存在或已归档，请检查会话链接。" : "会话恢复失败，请刷新后重试。");
-        const data = await response.json() as { info?: SessionInfo };
-        if (!data.info || data.info.id !== initialSessionId || typeof data.info.cwd !== "string" || !data.info.cwd) {
-          throw new Error("会话信息不完整，请刷新后重试。");
-        }
-        if (!stillOwnsRestore()) return;
-        restoredRef.current = true;
-        setInitialRestoreError(null);
-        const info = data.info;
-        selectedCatalogCandidateRef.current = info;
-        setAllSessions((current) => current.some((session) => session.id === info.id) ? current : [info, ...current]);
-        setSelectedCwd(info.cwd);
-        onSelectSession(info, true);
-      } catch (error) {
-        if (!stillOwnsRestore()) return;
-        const message = error instanceof Error && ["会话不存在或已归档，请检查会话链接。", "会话信息不完整，请刷新后重试。"].includes(error.message)
-          ? error.message : "会话恢复失败，请刷新后重试。";
-        setInitialRestoreError(message);
-      }
-    })();
+    void restoreExplicitSessionByLookup(initialSessionId, controller.signal, stillOwnsRestore);
     return () => controller.abort();
-  }, [executionEngine, initialSessionId, onSelectSession, selectedSessionId, skipInitialProjectSelection]);
+  }, [executionEngine, initialSessionId, restoreExplicitSessionByLookup, selectedSessionId, skipInitialProjectSelection]);
 
   // Restore an explicit Codex link without waiting for the full catalogue.
   // The server validates both the immutable source and the returned metadata.
@@ -1038,36 +1097,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     const controller = new AbortController();
     const stillOwnsRestore = () => !controller.signal.aborted && !restoredRef.current
       && new URLSearchParams(window.location.search).get("session") === initialSessionId;
-    void (async () => {
-      try {
-        const response = await fetch(`/api/sessions/${encodeURIComponent(initialSessionId)}?lookup=1&restore=1`, {
-          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
-        });
-        if (!response.ok) throw new Error(response.status === 404 ? "会话不存在或已归档，请检查会话链接。" : "会话恢复失败，请刷新后重试。");
-        const data = await response.json() as { info?: SessionInfo };
-        if (!data.info || data.info.id !== initialSessionId || typeof data.info.cwd !== "string" || !data.info.cwd) {
-          throw new Error("会话信息不完整，请刷新后重试。");
-        }
-        if (!stillOwnsRestore()) return;
-        restoredRef.current = true;
-        setInitialRestoreError(null);
-        const info = data.info;
-        selectedCatalogCandidateRef.current = info;
-        setAllSessions((current) => current.some((session) => session.id === info.id) ? current : [info, ...current]);
-        setSelectedCwd(info.cwd);
-        onSelectSession(info, true);
-      } catch (error) {
-        if (!stillOwnsRestore()) return;
-        // A failed read is not restoration. Keep the explicit source and URL
-        // owned by this request; a later catalogue result or refresh can recover.
-        const message = error instanceof Error && ["会话不存在或已归档，请检查会话链接。", "会话信息不完整，请刷新后重试。"].includes(error.message)
-          ? error.message : "会话恢复失败，请刷新后重试。";
-        setInitialRestoreError(message);
-
-      }
-    })();
+    void restoreExplicitSessionByLookup(initialSessionId, controller.signal, stillOwnsRestore);
     return () => controller.abort();
-  }, [executionEngine, initialSessionId, onInitialRestoreDone, onSelectSession, selectedSessionId, skipInitialProjectSelection]);
+  }, [executionEngine, initialSessionId, restoreExplicitSessionByLookup, selectedSessionId, skipInitialProjectSelection]);
 
   // Prefer an exact UI selection while a refetch is in flight. Once the
   // response catches up, the server-resolved path handles Windows case and
@@ -1255,6 +1287,19 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   }, [isCodexEngine]);
 
   const initialDecorations = verifiedDecorations;
+  const initialPinArchive = useMemo(
+    () => (bootstrap ? { pinnedSessionIds: bootstrap.pinnedSessionIds, archivedSessionIds: bootstrap.archivedSessionIds } : null),
+    [bootstrap],
+  );
+  if (typeof window !== "undefined" && initialPinArchive) {
+    const win = window as unknown as Record<string, unknown>;
+    if (win.__PI_ENH_PINNED_MANIFEST__ == null && Array.isArray(initialPinArchive.pinnedSessionIds) && initialPinArchive.pinnedSessionIds.length > 0) {
+      win.__PI_ENH_PINNED_MANIFEST__ = initialPinArchive.pinnedSessionIds;
+    }
+    if (win.__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__ == null && Array.isArray(initialPinArchive.archivedSessionIds) && initialPinArchive.archivedSessionIds.length > 0) {
+      win.__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__ = initialPinArchive.archivedSessionIds;
+    }
+  }
   const {
     listScrollRef,
     sessionPaneRef,
@@ -1285,6 +1330,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     collapsedWorkgroups,
     verifiedDecorations,
     initialDecorations,
+    initialPinArchive,
     initialRenderTime,
     decorationRevision,
     openMenuSessionId,
@@ -1493,7 +1539,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
                 }
               }
             }}
-            className="mt-[6px] block h-[29px] w-full min-w-0 rounded-[7px] border border-border bg-bg px-[10px] text-xs text-text focus:border-text focus:outline-none"
+            className="mt-[6px] block min-h-[29px] w-full min-w-0 rounded-[7px] border border-border bg-bg px-[10px] text-xs text-text focus:border-text focus:outline-none"
           />
         )}
 
@@ -1615,7 +1661,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         sessionPaneResizerIsResizing={sessionPaneResizer.isResizing}
         sessionPaneSeparatorProps={sessionPaneResizer.separatorProps as unknown as Record<string, unknown>}
         renderSessionItem={({ key, ...itemProps }) => (
-          <SessionItem
+            <SessionItem
             key={key}
             {...itemProps}
             initialRenderTime={initialRenderTime}
@@ -1681,8 +1727,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       />
       <NativeQuoteAnnotations sessionId={selectedSessionId} />
       <NativeSessionTagsPopover />
-      {openMenuAnchor && openMenuAnchor.executionEngine === "codex" && openMenuSessionId === openMenuAnchor.sessionId
-        && (batch.active || retainedBatchMenuSessionId === openMenuAnchor.sessionId) && (
+      {openMenuAnchor && openMenuSessionId === openMenuAnchor.sessionId && (
         <SessionRowMenu
           key={openMenuAnchor.sessionId}
           id={openMenuAnchor.sessionId}
@@ -1696,9 +1741,20 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           nativePinStateById={nativePinStateById}
           archiveMetaById={archiveMetaById}
           onClose={() => closeBatchMenu(openMenuAnchor.sessionId)}
-          onRename={() => {}}
+          onRename={() => {
+            if (openMenuAnchor.executionEngine !== "codex") {
+              const row = document.querySelector<HTMLElement>(`[data-pi-enh-session-id="${CSS.escape(openMenuAnchor.sessionId)}"]`);
+              row?.dispatchEvent(new CustomEvent(SESSION_ROW_RENAME_EVENT, { cancelable: true }));
+            }
+          }}
           onRefresh={() => void loadSessions(false, true)}
           onTogglePin={toggleNativeSessionPin}
+          onInsertIntoChat={onInsertSessionReference && openMenuAnchor.executionEngine !== "codex"
+            ? (() => {
+                const target = allSessions.find((session) => session.id === openMenuAnchor.sessionId);
+                if (target && !target.transient) onInsertSessionReference(target);
+              })
+            : undefined}
           onArchiveStarted={retainBatchMenuOwner}
           onCodexUnreadSync={handleCodexUnreadSync}
         />
@@ -1782,6 +1838,8 @@ const SessionItem = memo(function SessionItem({
     renaming,
     renameValue,
     setRenameValue,
+    renameSaving,
+    renameError,
     inputRef,
     startRename,
     cancelRename,
@@ -1955,6 +2013,8 @@ const SessionItem = memo(function SessionItem({
           inputRef={inputRef}
           renameValue={renameValue}
           setRenameValue={setRenameValue}
+          renameSaving={renameSaving}
+          renameError={renameError}
           title={title}
           cancelRename={cancelRename}
           commitRename={commitRename}
@@ -2072,10 +2132,6 @@ const SessionItem = memo(function SessionItem({
               </div>
             )}
           </div>
-
-          {menuPoint && openMenuSessionId === session.id && (!batch.active || executionEngine !== "codex") && <SessionRowMenu key={session.id} id={session.id} title={title}
-            x={menuPoint.x} y={menuPoint.y} openingPointerId={menuPoint.openingPointerId} executionEngine={executionEngine} pinned={session.pinned} unread={isUnread}
-            nativePinStateById={nativePinStateById} archiveMetaById={archiveMetaById} onClose={closeRowMenu} onRename={startRename} onRefresh={() => onRenamed?.()} onTogglePin={onTogglePin} onInsertIntoChat={onInsertSessionReference && executionEngine !== "codex" && !session.transient ? () => onInsertSessionReference(session) : undefined} onCodexUnreadSync={onCodexUnreadSync} />}
 
         </>
       )}

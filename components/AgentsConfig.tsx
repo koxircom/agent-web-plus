@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
 import { formatWorkspaceConfigError } from "@/lib/workspace-error-message";
@@ -25,19 +25,15 @@ import {
   ConfigEmptyState,
   ConfigField,
   ConfigFooter,
-  ConfigListAction,
   ConfigPanelShell,
   ConfigSaveTarget,
   ConfigScopeTag,
-  ConfigSidebar,
   ConfigSidebarGroupLabel,
-  ConfigSidebarItem,
-  ConfigSidebarList,
-  ConfigSidebarText,
   ConfigSplitView,
   ConfigStatusDot,
   ConfigSwitch,
 } from "./SettingsUi";
+import { ConfigEntityOption, ConfigEntityPicker } from "./ConfigEntityPicker";
 import { ModelSelector } from "./ModelSelector";
 import { projectTrustReloadKey } from "./settings-ui-helpers";
 
@@ -162,8 +158,10 @@ export function AgentsConfig({
   trust?: ProjectTrustStatus | null;
 }) {
   const isMobile = useIsMobile();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [profiles, setProfiles] = useState<SubagentProfile[]>([]);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const deferredPickerQuery = useDeferredValue(pickerQuery);
   const [modelOptions, setModelOptions] = useState<ModelsData["modelList"]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -187,6 +185,14 @@ export function AgentsConfig({
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [reloading, setReloading] = useState(false);
 
+  const editSeqRef = useRef(0);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingEditRef = useRef<{ profile: EditableProfile; scope: SubagentWritableScope; seq: number } | null>(null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const draftRef = useRef<EditableProfile>(EMPTY_PROFILE);
+  draftRef.current = draft;
+
   const selected = useMemo(
     () => profiles.find((profile) => profileKey(profile) === selectedKey) ?? null,
     [profiles, selectedKey],
@@ -198,6 +204,11 @@ export function AgentsConfig({
   })), [modelOptions]);
 
   const loadProfiles = useCallback(async (preferredKey?: string) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingEditRef.current = null;
     setLoading(true);
     setError(null);
     try {
@@ -290,15 +301,66 @@ export function AgentsConfig({
     return () => controller.abort();
   }, [cwd, trustKey]);
 
+  const persistEditProfile = useCallback((profileSnapshot: EditableProfile, scope: SubagentWritableScope, seq: number) => {
+    saveQueueRef.current = saveQueueRef.current.then(async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const response = await fetch("/api/subagents/profiles", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cwd, scope, profile: profileSnapshot }),
+        });
+        const data = await response.json() as { profile?: SubagentProfile; error?: string };
+        if (!response.ok || data.error || !data.profile) throw new Error(data.error ?? `HTTP ${response.status}`);
+        const saved = data.profile;
+        setProfiles((current) => current.map((item) => (profileKey(item) === profileKey(saved) ? saved : item)));
+        if (seq === editSeqRef.current) {
+          setSavedOk(true);
+          if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+          savedTimerRef.current = setTimeout(() => setSavedOk(false), 2000);
+        }
+      } catch (cause) {
+        if (seq === editSeqRef.current) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
+      } finally {
+        if (seq === editSeqRef.current) {
+          setSaving(false);
+        }
+      }
+    });
+    return saveQueueRef.current;
+  }, [cwd]);
+
+  const flushPendingEdit = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingEditRef.current;
+    if (!pending) return;
+    pendingEditRef.current = null;
+    void persistEditProfile(pending.profile, pending.scope, pending.seq);
+  }, [persistEditProfile]);
+
+  useEffect(() => () => {
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    flushPendingEdit();
+  }, [flushPendingEdit]);
+
   const selectProfile = (profile: SubagentProfile) => {
+    flushPendingEdit();
     setSelectedKey(profileKey(profile));
     setDraft(editableProfile(profile));
     setMode(isWritableScope(profile.scope) ? "edit" : "view");
     if (isWritableScope(profile.scope)) setTargetScope(profile.scope);
+    setSavedOk(false);
     setError(null);
   };
 
   const beginCreate = () => {
+    flushPendingEdit();
     let name = "custom-agent";
     let suffix = 2;
     while (profiles.some((profile) => profile.name === name)) name = `custom-agent-${suffix++}`;
@@ -306,11 +368,13 @@ export function AgentsConfig({
     setDraft({ ...EMPTY_PROFILE, name, displayName: name });
     setMode("create");
     setTargetScope("global");
+    setSavedOk(false);
     setError(null);
   };
 
   const beginDuplicate = () => {
     if (!selected) return;
+    flushPendingEdit();
     const name = duplicateProfileName(selected.name, profiles);
     setSelectedKey(null);
     setDraft({
@@ -320,6 +384,7 @@ export function AgentsConfig({
     });
     setMode("create");
     setTargetScope(isWritableScope(selected.scope) ? selected.scope : "global");
+    setSavedOk(false);
     setError(null);
   };
 
@@ -367,7 +432,7 @@ export function AgentsConfig({
 
   const editing = mode !== "view";
   const creating = mode === "create";
-  const disabled = !editing || saving || toggling || deleting;
+  const disabled = !editing || (creating && saving) || toggling || deleting;
   const displayedScope = creating ? targetScope : selected?.scope;
   const displayedPath = creating
     ? targetScope === "global"
@@ -388,35 +453,70 @@ export function AgentsConfig({
   const controlStyle = disabled ? { ...inputStyle, ...disabledInputStyle } : inputStyle;
   const switchDisabled = creating
     ? disabled
-    : !selected || !isTogglableScope(selected.scope) || saving || toggling || deleting;
-  const update = <K extends keyof EditableProfile>(key: K, value: EditableProfile[K]) => {
-    setDraft((current) => ({ ...current, [key]: value }));
-  };
-
-  const toggleEnabled = async (enabled: boolean) => {
-    if (creating) {
-      update("enabled", enabled);
+    : !selected || !isTogglableScope(selected.scope) || toggling || deleting;
+  const update = <K extends keyof EditableProfile>(
+    key: K,
+    value: EditableProfile[K],
+    options?: { immediate?: boolean },
+  ) => {
+    const nextDraft = { ...draftRef.current, [key]: value };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    if (mode !== "edit" || !nextDraft.name.trim()) return;
+    const seq = ++editSeqRef.current;
+    setSavedOk(false);
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (options?.immediate) {
+      pendingEditRef.current = null;
+      void persistEditProfile(nextDraft, targetScope, seq);
       return;
     }
-    if (!selected || !isTogglableScope(selected.scope)) return;
+    pendingEditRef.current = { profile: nextDraft, scope: targetScope, seq };
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      if (pendingEditRef.current?.seq === seq) {
+        pendingEditRef.current = null;
+        void persistEditProfile(nextDraft, targetScope, seq);
+      }
+    }, 600);
+  };
+
+  const toggleProfileEnabled = useCallback(async (profile: SubagentProfile, enabled: boolean) => {
+    if (!isTogglableScope(profile.scope)) return;
     setToggling(true);
     setError(null);
     try {
       const response = await fetch("/api/subagents/profiles", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd, scope: selected.scope, name: selected.name, enabled }),
+        body: JSON.stringify({ cwd, scope: profile.scope, name: profile.name, enabled }),
       });
       const data = await response.json() as { profile?: SubagentProfile; error?: string };
       if (!response.ok || data.error || !data.profile) throw new Error(data.error ?? `HTTP ${response.status}`);
       const saved = data.profile;
-      setProfiles((current) => current.map((profile) => profileKey(profile) === profileKey(saved) ? saved : profile));
-      setDraft((current) => ({ ...current, enabled: saved.enabled }));
+      const savedKey = profileKey(saved);
+      setProfiles((current) => current.map((item) => profileKey(item) === savedKey ? saved : item));
+      if (selectedKey === savedKey && mode !== "create") {
+        draftRef.current = { ...draftRef.current, enabled: saved.enabled };
+        setDraft((current) => ({ ...current, enabled: saved.enabled }));
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setToggling(false);
     }
+  }, [cwd, mode, selectedKey]);
+
+  const toggleEnabled = async (enabled: boolean) => {
+    if (creating) {
+      update("enabled", enabled);
+      return;
+    }
+    if (!selected) return;
+    await toggleProfileEnabled(selected, enabled);
   };
 
   const toggleBuiltInSubagents = async (enabled: boolean) => {
@@ -509,42 +609,83 @@ export function AgentsConfig({
           />
         </div>
       </div>
-      <ConfigSplitView>
-        <ConfigSidebar>
-          <ConfigSidebarList>
-              {loading ? (
-                <div style={{ padding: 10, color: "var(--text-dim)", fontSize: 12 }}>{t("agents.loading")}</div>
-              ) : (["project", "global", "workspace", "builtin"] as const).map((scope) => {
-                const scopedProfiles = profiles.filter((profile) => profile.scope === scope);
-                if (scopedProfiles.length === 0) return null;
-                return (
-                  <div key={scope} className="config-sidebar-group">
-                    <ConfigSidebarGroupLabel>{t(`agents.scope.${scope}`)}</ConfigSidebarGroupLabel>
-                    {scopedProfiles.map((profile) => {
-                      const overridden = isSubagentProfileOverridden(profile, profiles);
-                      return (
-                        <ConfigSidebarItem
-                          key={profileKey(profile)}
-                          active={selectedKey === profileKey(profile) && !creating}
-                          onClick={() => selectProfile(profile)}
-                        >
-                          <ConfigStatusDot active={profile.enabled} />
-                          <ConfigSidebarText className={`is-grow${profile.enabled ? "" : " is-muted"}`}>{profile.displayName}</ConfigSidebarText>
-                          {overridden && <span className="agents-overridden-label">{t("agents.overridden")}</span>}
-                        </ConfigSidebarItem>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-          </ConfigSidebarList>
-          <ConfigListAction
-                active={creating}
-                onClick={beginCreate}
-              >
-                {t("agents.new")}
-          </ConfigListAction>
-        </ConfigSidebar>
+      <ConfigSplitView className="has-entity-picker">
+        <ConfigEntityPicker
+          pickerId="agents"
+          ariaLabel={t("common.agents")}
+          triggerLeading={creating ? undefined : selected ? <ConfigStatusDot active={selected.enabled} /> : undefined}
+          triggerLabel={creating ? t("agents.new") : selected?.displayName}
+          triggerSublabel={creating ? undefined : selected ? t(`agents.scope.${selected.scope}`) : undefined}
+          triggerBadge={!creating && selected && isSubagentProfileOverridden(selected, profiles)
+            ? <span className="agents-overridden-label">{t("agents.overridden")}</span>
+            : undefined}
+          placeholder={loading ? t("agents.loading") : t("agents.empty")}
+          searchable={profiles.length >= 8}
+          searchValue={pickerQuery}
+          onSearchChange={setPickerQuery}
+          searchPlaceholder={locale.startsWith("zh") ? "筛选子代理…" : "Filter subagents…"}
+          actions={
+            <button
+              type="button"
+              className={`config-entity-picker-action${creating ? " is-active" : ""}`}
+              onClick={beginCreate}
+            >
+              {t("agents.new")}
+            </button>
+          }
+        >
+          {({ close }) => {
+            if (loading) {
+              return <div className="config-entity-picker-empty">{t("agents.loading")}</div>;
+            }
+            const needle = deferredPickerQuery.trim().toLowerCase();
+            const filtered = needle
+              ? profiles.filter(
+                  (profile) =>
+                    profile.displayName.toLowerCase().includes(needle)
+                    || profile.name.toLowerCase().includes(needle)
+                    || profile.description.toLowerCase().includes(needle),
+                )
+              : profiles;
+            if (filtered.length === 0) {
+              return <div className="config-entity-picker-empty">{t("agents.empty")}</div>;
+            }
+            return (["project", "global", "workspace", "builtin"] as const).map((scope) => {
+              const scopedProfiles = filtered.filter((profile) => profile.scope === scope);
+              if (scopedProfiles.length === 0) return null;
+              return (
+                <div key={scope} className="config-sidebar-group">
+                  <ConfigSidebarGroupLabel>{t(`agents.scope.${scope}`)}</ConfigSidebarGroupLabel>
+                  {scopedProfiles.map((profile) => {
+                    const overridden = isSubagentProfileOverridden(profile, profiles);
+                    return (
+                      <ConfigEntityOption
+                        key={profileKey(profile)}
+                        active={selectedKey === profileKey(profile) && !creating}
+                        muted={!profile.enabled}
+                        leading={<ConfigStatusDot active={profile.enabled} />}
+                        label={profile.displayName}
+                        badge={overridden ? <span className="agents-overridden-label">{t("agents.overridden")}</span> : undefined}
+                        aside={isTogglableScope(profile.scope) ? (
+                          <ConfigSwitch
+                            checked={profile.enabled}
+                            disabled={toggling || deleting}
+                            label={profile.displayName}
+                            onChange={(enabled) => void toggleProfileEnabled(profile, enabled)}
+                          />
+                        ) : undefined}
+                        onSelect={() => {
+                          selectProfile(profile);
+                          close();
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              );
+            });
+          }}
+        </ConfigEntityPicker>
 
         <ConfigDetail>
           <ConfigDetailStack className="is-fill">
@@ -596,6 +737,16 @@ export function AgentsConfig({
                           </ConfigButton>
                         );
                       })()}
+                      {editing && !creating && (saving || savedOk) && (
+                        <span
+                          role="status"
+                          data-pi-agents-autosaved={savedOk && !saving ? "true" : undefined}
+                          className="enabled-models-saved-badge"
+                          style={{ fontSize: 11, whiteSpace: "nowrap" }}
+                        >
+                          {saving ? t("agents.saving") : "✓ 已自动保存"}
+                        </span>
+                      )}
                       <ConfigSwitch checked={draft.enabled} disabled={switchDisabled} label={draft.enabled ? t("agents.disable") : t("agents.enable")} onChange={(checked) => void toggleEnabled(checked)} />
                     </ConfigDetailActions>
                   </ConfigDetailHeader>
@@ -611,28 +762,28 @@ export function AgentsConfig({
                       )}
                     </Field>
                     <Field label={t("agents.displayName")}>
-                      <input aria-label={t("agents.displayName")} value={draft.displayName} disabled={disabled} onChange={(event) => update("displayName", event.target.value)} style={controlStyle} />
+                      <input aria-label={t("agents.displayName")} value={draft.displayName} disabled={disabled} onChange={(event) => update("displayName", event.target.value)} onBlur={flushPendingEdit} style={controlStyle} />
                     </Field>
                   </div>
                   <Field label={t("agents.description")}>
-                    <input aria-label={t("agents.description")} value={draft.description} disabled={disabled} onChange={(event) => update("description", event.target.value)} style={controlStyle} />
+                    <input aria-label={t("agents.description")} value={draft.description} disabled={disabled} onChange={(event) => update("description", event.target.value)} onBlur={flushPendingEdit} style={controlStyle} />
                   </Field>
                   <Field label={t("agents.prompt")}>
-                    <textarea className="agents-system-prompt" aria-label={t("agents.prompt")} value={draft.systemPrompt} disabled={disabled} onChange={(event) => update("systemPrompt", event.target.value)} style={{ ...controlStyle, height: 195, minHeight: 195, maxHeight: "60vh", padding: 9, overflow: "auto", resize: disabled ? "none" : "vertical", lineHeight: 1.5 }} />
+                    <textarea className="agents-system-prompt" aria-label={t("agents.prompt")} value={draft.systemPrompt} disabled={disabled} onChange={(event) => update("systemPrompt", event.target.value)} onBlur={flushPendingEdit} style={{ ...controlStyle, height: 195, minHeight: 195, maxHeight: "60vh", padding: 9, overflow: "auto", resize: disabled ? "none" : "vertical", lineHeight: 1.5 }} />
                   </Field>
 
                   <Field label={t("agents.tools")}>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 16px" }}>
                       {TOOL_OPTIONS.map((tool) => (
-                        <Toggle key={tool} label={tool} disabled={disabled} checked={draft.tools.includes(tool)} onChange={(checked) => update("tools", checked ? [...draft.tools, tool] : draft.tools.filter((item) => item !== tool))} />
+                        <Toggle key={tool} label={tool} disabled={disabled} checked={draft.tools.includes(tool)} onChange={(checked) => update("tools", checked ? [...draft.tools, tool] : draft.tools.filter((item) => item !== tool), { immediate: true })} />
                       ))}
                     </div>
                   </Field>
 
                   <Field label={t("agents.resources")}>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 20px" }}>
-                      <Toggle label={t("agents.loadSkills")} disabled={disabled} checked={draft.loadSkills} onChange={(checked) => update("loadSkills", checked)} />
-                      <Toggle label={t("agents.loadExtensions")} disabled={disabled} checked={draft.loadExtensions} onChange={(checked) => update("loadExtensions", checked)} />
+                      <Toggle label={t("agents.loadSkills")} disabled={disabled} checked={draft.loadSkills} onChange={(checked) => update("loadSkills", checked, { immediate: true })} />
+                      <Toggle label={t("agents.loadExtensions")} disabled={disabled} checked={draft.loadExtensions} onChange={(checked) => update("loadExtensions", checked, { immediate: true })} />
                     </div>
                   </Field>
 
@@ -642,8 +793,8 @@ export function AgentsConfig({
                         <ModelSelector
                           options={modelSelectorOptions}
                           value={selectedModel}
-                          onChange={(provider, modelId) => update("model", `${provider}/${modelId}`)}
-                          onClear={() => update("model", undefined)}
+                          onChange={(provider, modelId) => update("model", `${provider}/${modelId}`, { immediate: true })}
+                          onClear={() => update("model", undefined, { immediate: true })}
                           emptyLabel={modelsLoading ? t("agents.modelsLoading") : t("agents.inherit")}
                           selectedLabel={draft.model && !selectedModelAvailable ? t("agents.modelUnavailable", { model: draft.model }) : undefined}
                           disabled={disabled || modelsLoading || (modelOptions.length === 0 && !draft.model)}
@@ -655,18 +806,18 @@ export function AgentsConfig({
                       </div>
                     </Field>
                     <Field label={t("agents.thinking")}>
-                      <select aria-label={t("agents.thinking")} value={draft.thinking ?? ""} disabled={disabled} onChange={(event) => update("thinking", (event.target.value || undefined) as EditableProfile["thinking"])} style={controlStyle}>
+                      <select aria-label={t("agents.thinking")} value={draft.thinking ?? ""} disabled={disabled} onChange={(event) => update("thinking", (event.target.value || undefined) as EditableProfile["thinking"], { immediate: true })} style={controlStyle}>
                         {THINKING_OPTIONS.map((value) => <option key={value || "default"} value={value}>{value || t("agents.inherit")}</option>)}
                       </select>
                     </Field>
                     <Field label={t("agents.maxTurns")}>
-                      <input aria-label={t("agents.maxTurns")} type="number" min={1} value={draft.maxTurns ?? ""} disabled={disabled} onChange={(event) => update("maxTurns", event.target.value ? Number(event.target.value) : undefined)} style={controlStyle} />
+                      <input aria-label={t("agents.maxTurns")} type="number" min={1} value={draft.maxTurns ?? ""} disabled={disabled} onChange={(event) => update("maxTurns", event.target.value ? Number(event.target.value) : undefined)} onBlur={flushPendingEdit} style={controlStyle} />
                     </Field>
                   </div>
 
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 20px" }}>
-                    <Toggle label={t("agents.inheritContext")} disabled={disabled} checked={draft.inheritContext} onChange={(checked) => update("inheritContext", checked)} />
-                    <Toggle label={t("agents.background")} disabled={disabled} checked={draft.runInBackground} onChange={(checked) => update("runInBackground", checked)} />
+                    <Toggle label={t("agents.inheritContext")} disabled={disabled} checked={draft.inheritContext} onChange={(checked) => update("inheritContext", checked, { immediate: true })} />
+                    <Toggle label={t("agents.background")} disabled={disabled} checked={draft.runInBackground} onChange={(checked) => update("runInBackground", checked, { immediate: true })} />
                   </div>
                 </ConfigDetailStack>
               )}
@@ -674,7 +825,7 @@ export function AgentsConfig({
         </ConfigDetail>
       </ConfigSplitView>
       <ConfigFooter status={(settingsError || error) && <span role="alert" style={{ color: "#ef4444" }}>{settingsError || error}</span>}>
-        {editing && (
+        {(creating || Boolean(error)) && (
           <ConfigButton
             variant="primary"
             onClick={() => void save()}

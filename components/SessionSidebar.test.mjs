@@ -50,9 +50,11 @@ test("keeps the open menu row mounted after focus leaves and the list scrolls aw
   assert.match(source, /const \[openMenuSessionId, setOpenMenuSessionId\]/);
   assert.match(source, /onMenuSessionChange\?\.\(session\.id, true/);
   assert.match(sessionItemSource, /onMenuSessionChange\?\.\(session\.id, false\)/);
-  assert.match(sessionItemSource, /menuPoint && openMenuSessionId === session\.id && \(!batch\.active \|\| executionEngine !== "codex"\) && <SessionRowMenu/);
+  assert.match(source, /openMenuAnchor && openMenuSessionId === openMenuAnchor\.sessionId && \(\s*<SessionRowMenu/);
+  assert.match(source, /onArchiveStarted=\{retainBatchMenuOwner\}/);
   assert.match(source, /previousSelectedSessionIdForMenuRef/);
   assert.match(source, /if \(!rowIsVisible && retainedBatchMenuSessionId !== openMenuSessionId\) \{\s*setOpenMenuSessionId\(null\)/);
+  assert.match(source, /listMode === "recent"\s*\?\s*recentDateGroups\.flatMap\(\(group\) => group\.families\)\s*:\s*sessionFamilies/);
 });
 
 test("unread bridge updates synchronous readback before scheduling React state", () => {
@@ -161,13 +163,15 @@ test("formats session timestamps with the active locale", () => {
 test("does not persist an unchanged fallback title ending in whitespace", () => {
   assert.match(
     sessionItemSource,
-    /const name = renameValue\.trim\(\);[\s\S]*?if \(renameValue === title \|\| name === \(session\.name \?\? ""\)\) return;/,
+    /const name = renameValue\.trim\(\);[\s\S]*?if \(renameValue === title \|\| name === \(session\.name \?\? ""\)\) \{\s*cancelRename\(\);\s*return;\s*\}/,
   );
+  assert.doesNotMatch(sessionItemSource, /window\.alert\(/);
+  assert.match(sessionItemSource, /setRenameError\(/);
 });
 
 test("native React owns touch and desktop row menus without an injected menu event", () => {
   assert.match(sessionItemSource, /const openContextMenu[\s\S]*?setMenuPoint\(/);
-  assert.match(sessionItemSource, /<SessionRowMenu/);
+  assert.match(source, /<SessionRowMenu/);
   assert.doesNotMatch(sessionItemSource, /dispatchSessionRowContextMenu|data-pi-native-session-pin/);
   assert.match(
     sessionItemSource,
@@ -204,7 +208,7 @@ test("allows clicking non-draft submissionPending rows and exposes inline discar
 test("Odoo addon session rows keep batch checkboxes beside the content flow", () => {
   const rowLayout = enhancementStyles.match(/\.pi-enh-session-row-host\[data-pi-enh-has-odoo-addons="true"\]\s*\{([^}]*)\}/)?.[1] ?? "";
   const addonLayout = enhancementStyles.match(/^[ \t]*\.pi-enh-session-odoo-addons[ \t]*\{([^}]*)\}/m)?.[1] ?? "";
-  const mainContent = sessionItemSource.match(/<div style=\{\{ flex: 1, minWidth: 0 \}\}>([\s\S]*?)\{menuPoint && openMenuSessionId === session\.id && \(!batch\.active \|\| executionEngine !== "codex"\) && <SessionRowMenu/)?.[1] ?? "";
+  const mainContent = sessionItemSource.match(/<div style=\{\{ flex: 1, minWidth: 0 \}\}>([\s\S]*?)<\/div>\s*<\/>/)?.[1] ?? "";
 
   assert.equal(rowLayout, "", "no legacy Odoo row override may compete with native flex layout");
   assert.match(sessionItemSource, /data-pi-native-session-odoo-addons="true"/);
@@ -216,6 +220,7 @@ test("Odoo addon session rows keep batch checkboxes beside the content flow", ()
 
 test("hides subagent rows and aggregates their state into the main session row", () => {
   assert.match(source, /processEnhancementSessionGroups\(listSessionFamilies\(filteredSessions\)\)/);
+  assert.match(source, /processEnhancementSessionGroups\(listSessionFamilies\(recentCrossProjectSessions\)\)/);
   assert.match(source, /groupWorkgroupSidebarFamilies\(sorted, workgroups, collapsedWorkgroups\)/);
   assert.match(source, /familySessions, \.\.\.hiddenMembers\]\.some\(\(session\) => session\.id === selectedSessionId\)/);
   assert.match(source, /familySessions, \.\.\.hiddenMembers\]\.some\(\(session\) => runningSessionIds\.has\(session\.id\)\)/);
@@ -261,4 +266,13 @@ test("integrates native-sidebar-watermarks sync and bridge in SessionSidebar", (
   assert.match(source, /recordSessionManualUnread\(/);
   assert.match(source, /persistReadWatermarksToServer\(\)/);
   assert.match(source, /syncManifestReadWatermarks\(\)/);
+});
+
+test("D3 mobile touch targets, search input sizing, and theme contrast tokens stay enforced", () => {
+  assert.match(source, /min-h-\[29px\]/);
+  assert.match(globalStyles, /@media \(pointer: coarse\), \(max-width: 768px\)[\s\S]*?\.pi-pending-discard-btn\.is-icon::before[\s\S]*?min-height: 36px;/);
+  assert.match(globalStyles, /\.pi-native-session-batch-checkbox::before[\s\S]*?min-height: 36px;/);
+  assert.match(globalStyles, /@media \(max-width: 640px\), \(pointer: coarse\)[\s\S]*?#session-search-input[\s\S]*?min-height: 36px;/);
+  assert.match(enhancementStyles, /mark\.pi-enh-search-highlight\s*\{[\s\S]*?color: #713f12 !important;/);
+  assert.match(enhancementStyles, /html\.dark mark\.pi-enh-search-highlight\s*\{[\s\S]*?color: #fef08a !important;/);
 });

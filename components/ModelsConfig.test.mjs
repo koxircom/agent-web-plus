@@ -20,6 +20,7 @@ const {
 } = await jiti.import("./models-config-helpers.ts");
 
 const source = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
+const dropdownSource = await readFile(new URL("./models-config/ModelsProviderDropdown.tsx", import.meta.url), "utf8");
 const providerDetailSource = await readFile(new URL("./models-config/ProviderDetail.tsx", import.meta.url), "utf8");
 const customSectionSource = await readFile(new URL("./models-config/CustomProviderModelsSection.tsx", import.meta.url), "utf8");
 const modelDetailSource = await readFile(new URL("./models-config/ModelDetail.tsx", import.meta.url), "utf8");
@@ -27,13 +28,11 @@ const thinkingEditorSource = await readFile(new URL("./models-config/ThinkingLev
 const pickerSource = await readFile(new URL("./models-config/AddProviderPicker.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 
-test("uses unified single-level provider rows in sidebar and mounts custom models list in ProviderDetail", () => {
-  const sidebar = source.slice(source.indexOf("<ConfigSidebar>"), source.indexOf("</ConfigSidebar>"));
-
-  assert.match(sidebar, /<ConfigSidebarItem[\s\S]*?active=\{isSelected\}/);
-  assert.match(sidebar, /<ConfigSidebarItem[\s\S]*?active=\{isProviderSelected\}/);
-  assert.doesNotMatch(sidebar, /models-sidebar-indented-item/);
-  assert.doesNotMatch(sidebar, /models-sidebar-add-item/);
+test("uses unified top provider dropdown and mounts custom models list in ProviderDetail", () => {
+  assert.doesNotMatch(source, /<ConfigSidebar\b/);
+  assert.match(source, /<ModelsProviderDropdown\b/);
+  assert.doesNotMatch(dropdownSource, /models-sidebar-indented-item/);
+  assert.doesNotMatch(dropdownSource, /models-sidebar-add-item/);
   assert.match(cssSource, /\.models-sidebar-indented-item \{[\s\S]*?padding-left: 26px/);
   assert.match(providerDetailSource, /<CustomProviderModelsSection[\s\S]*?providerName=\{name\}/);
   assert.match(modelDetailSource, /className="models-detail-back-button"/);
@@ -258,9 +257,9 @@ test("large provider and discovered model lists defer filtering and use O(1) sel
   assert.match(picker, /const deferredSearch = useDeferredValue\(search\)/);
   assert.match(picker, /useMemo\(/);
 
-  const sidebar = source.slice(source.indexOf("<ConfigSidebar>"), source.indexOf("</ConfigSidebar>"));
   assert.match(source, /const deferredProviders = useDeferredValue\(providers\)/);
-  assert.match(sidebar, /deferredProviders\.map\(\(\[pName, pData\]\)/);
+  assert.match(source, /customProviders=\{deferredProviders\}/);
+  assert.match(dropdownSource, /filteredCustom\.map\(\(\{ name, brand \}\)/);
   // Client component must stay free of server-only SDK/catalog imports.
   assert.doesNotMatch(source, /deferred-provider-models|@earendil-works\/pi-coding-agent/);
 });
@@ -314,17 +313,17 @@ test("buildCustomModelRows joins draft models with runtime enabledModels state a
   assert.ok(withoutRuntime.rows.every((row) => row.runtimeModel === undefined));
 });
 
-test("narrow ModelsConfig view mounts compact ModelsProviderDropdown scoped under has-provider-dropdown", () => {
+test("ModelsConfig mounts compact ModelsProviderDropdown across all viewports under has-provider-dropdown", () => {
   assert.match(source, /models-config-layout has-provider-dropdown/);
   assert.match(source, /<ModelsProviderDropdown[\s\S]*?onAddProvider=\{\(\) => setPickerOpen\(true\)\}/);
-  assert.match(cssSource, /\.models-provider-dropdown-bar\s*\{[\s\S]*?display:\s*none;/);
+  assert.match(cssSource, /\.models-provider-dropdown-bar\s*\{[\s\S]*?display:\s*flex;/);
   assert.match(
     cssSource,
-    /@container config-panel \(max-width:\s*580px\)\s*\{[\s\S]*?\.models-config-layout\.has-provider-dropdown\s*>\s*\.config-split-view\s*>\s*\.config-sidebar\s*\{\s*display:\s*none;/,
+    /\.models-config-layout\.has-provider-dropdown\s*>\s*\.config-split-view\s*\{\s*flex-direction:\s*column;/,
   );
   assert.match(
     cssSource,
-    /@container config-panel \(max-width:\s*580px\)\s*\{[\s\S]*?\.models-config-layout\.has-provider-dropdown\s*>\s*\.config-split-view\s*>\s*\.models-provider-dropdown-bar\s*\{\s*display:\s*flex;/,
+    /\.models-config-layout\.has-provider-dropdown\s*>\s*\.config-split-view\s*>\s*\.models-provider-dropdown-bar\s*\{\s*display:\s*flex;/,
   );
 });
 
@@ -375,5 +374,17 @@ test("fillEmptyModelFields upgrades text-only input to image when catalog preset
   );
   assert.equal(stillTextOnly.appliedCount, 0);
   assert.deepEqual(stillTextOnly.model.input, ["text"]);
+});
+
+test("ModelDetail guards pricing requests with requestId + AbortController and ModelsConfig keeps setConfig updaters pure", () => {
+  assert.match(modelDetailSource, /pricingRequestIdRef/);
+  assert.match(modelDetailSource, /pricingAbortRef/);
+  assert.match(modelDetailSource, /if \(controller\.signal\.aborted \|\| requestId !== pricingRequestIdRef\.current\) return;/);
+  const deleteStart = source.indexOf("const deleteProvider");
+  const addStart = source.indexOf("const addModel");
+  const addEnd = source.indexOf("const addDiscoveredModels");
+  const slice = source.slice(deleteStart, addEnd);
+  assert.ok(deleteStart >= 0 && addStart > deleteStart && addEnd > addStart);
+  assert.equal((slice.match(/setConfig\(/g) ?? []).length, 2);
 });
 

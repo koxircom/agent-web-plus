@@ -5,6 +5,7 @@ import { selectSessionReadRuntime, isSessionReadStable } from "@/lib/session-rea
 import { NextResponse } from "next/server";
 import { existsSync, statSync } from "fs";
 import { deleteSessions } from "@/lib/session-delete";
+import { findSessionDeletionTombstone, recordConfirmedExternalSessionDeletions } from "@/lib/session-deletion-audit";
 import {
   attachSessionProjectInfo,
   openSessionManager,
@@ -65,6 +66,15 @@ async function handleGet(
       return Response.json(await (await import("@/lib/execution-engines/codex-engine")).readCodexSession(id, req), { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
       const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 502;
+      if (status === 404) {
+        const tombstone = findSessionDeletionTombstone(id);
+        if (tombstone) {
+          return NextResponse.json(
+            { error: "Session deleted", code: "session_deleted", deletedAt: tombstone.deletedAt },
+            { status: 410, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+      }
       return Response.json({ error: error instanceof Error ? error.message : "历史记录暂时无法读取" },
         { status: status >= 400 && status <= 599 ? status : 502, headers: { "Cache-Control": "no-store" } });
     }
@@ -92,6 +102,13 @@ async function handleGet(
     const liveRpc = selectSessionReadRuntime(liveWrapper);
     const resolvedPath = liveRpc ? null : await resolveSessionPath(id);
     if (!liveRpc && !resolvedPath) {
+      const tombstone = findSessionDeletionTombstone(id);
+      if (tombstone) {
+        return NextResponse.json(
+          { error: "Session deleted", code: "session_deleted", deletedAt: tombstone.deletedAt },
+          { status: 410, headers: { "Cache-Control": "no-store" } },
+        );
+      }
       return NextResponse.json({ error: "Session not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
     }
 
@@ -158,6 +175,13 @@ async function handleGet(
         return NextResponse.json({ sessionId: id, exists: true, info }, { headers: { "Cache-Control": "no-store" } });
       }
       const includeRunning = searchParams.has("usageGuard");
+      const missingTombstone = exists ? null : findSessionDeletionTombstone(id);
+      if (!exists && missingTombstone) {
+        return NextResponse.json(
+          { error: "Session deleted", code: "session_deleted", deletedAt: missingTombstone.deletedAt },
+          { status: 410, headers: { "Cache-Control": "no-store" } },
+        );
+      }
       return NextResponse.json(
         exists
           ? {
@@ -451,18 +475,32 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     try {
       const { deleteCodexSession } = await import("@/lib/execution-engines/codex-engine");
       await deleteCodexSession(id);
-      return NextResponse.json({ ok: true });
+      recordConfirmedExternalSessionDeletions([id], "api-single");
+      return NextResponse.json({ ok: true, deletedSessionIds: [id] });
     } catch (error) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "删除会话失败，请稍后重试" },
         { status: (error as { status?: number }).status || 502 });
     }
   }
   try {
-    const { results, auditWarning } = await deleteSessions([id], { origin: "api-single" });
+    const { results, deletedSessionIds, auditWarning } = await deleteSessions([id], { origin: "api-single" });
     const result = results[0];
-    if (result.missing) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    if (result.missing) {
+      const tombstone = findSessionDeletionTombstone(id);
+      if (tombstone) {
+        return NextResponse.json(
+          { error: "Session deleted", code: "session_deleted", deletedAt: tombstone.deletedAt },
+          { status: 410, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    }
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: 500 });
-    return NextResponse.json({ ok: true, ...(auditWarning ? { auditWarning } : {}) });
+    return NextResponse.json({
+      ok: true,
+      deletedSessionIds,
+      ...(auditWarning ? { auditWarning } : {}),
+    });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

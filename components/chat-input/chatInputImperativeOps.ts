@@ -2,7 +2,8 @@
 
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react";
 import type { UserMessage } from "@/lib/types";
-import type { ChatDraftFile } from "@/lib/draft-store";
+import type { ChatDraft, ChatDraftFile } from "@/lib/draft-store";
+import type { SessionReferenceTarget } from "@/lib/session-reference-target";
 import {
   getDraft,
   mergeRestoredSubmissionDraft,
@@ -66,6 +67,8 @@ export interface ImperativeComposerOpsContext {
   draftKeyRef: MutableRefObject<string | undefined>;
   attachedImagesRef: MutableRefObject<AttachedImage[]>;
   attachedFilesRef: MutableRefObject<ChatDraftFile[]>;
+  attachedReferencesRef: MutableRefObject<SessionReferenceTarget[]>;
+  buildCurrentDraft: (overrides?: Partial<ChatDraft>) => ChatDraft;
   pendingImageCountRef: MutableRefObject<number>;
   draftHydrationPromiseRef: MutableRefObject<Promise<void>>;
   pendingImageOwnersRef: MutableRefObject<Set<{ key: string | undefined; count: number }>>;
@@ -75,6 +78,7 @@ export interface ImperativeComposerOpsContext {
   setHistoryMenuOpen: Dispatch<SetStateAction<boolean>>;
   setAttachedImages: Dispatch<SetStateAction<AttachedImage[]>>;
   setAttachedFiles: Dispatch<SetStateAction<ChatDraftFile[]>>;
+  setAttachedReferences: Dispatch<SetStateAction<SessionReferenceTarget[]>>;
   consumeDocumentFiles: (files: File[]) => void;
   processImageFiles: (files: File[], signal?: AbortSignal) => Promise<boolean>;
 }
@@ -87,6 +91,8 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
     draftKeyRef,
     attachedImagesRef,
     attachedFilesRef,
+    attachedReferencesRef,
+    buildCurrentDraft,
     pendingImageCountRef,
     draftHydrationPromiseRef,
     pendingImageOwnersRef,
@@ -96,6 +102,7 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
     setHistoryMenuOpen,
     setAttachedImages,
     setAttachedFiles,
+    setAttachedReferences,
     consumeDocumentFiles,
     processImageFiles,
   } = ctx;
@@ -137,11 +144,11 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
       attachedFilesRef.current = restoredFiles;
       setAttachedFiles(restoredFiles);
       const restoredImages = draftImagesToAttachedImages(getUserMessageDraftImages(message));
-      if (draftKeyRef.current) setDraft(draftKeyRef.current, {
+      if (draftKeyRef.current) setDraft(draftKeyRef.current, buildCurrentDraft({
         value: restoredText,
         images: restoredImages.map(imageToDraftImage),
-        ...(restoredFiles.length ? { files: restoredFiles } : {}),
-      });
+        files: restoredFiles,
+      }));
       valueRef.current = restoredText;
       attachedImagesRef.current = restoredImages;
       setValue(restoredText);
@@ -160,12 +167,7 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
     persistDraftNow() {
       const owner = draftKeyRef.current;
       if (!owner) return false;
-      const files = attachedFilesRef.current;
-      setDraft(owner, {
-        value: valueRef.current,
-        images: attachedImagesRef.current.map(imageToDraftImage),
-        ...(files.length ? { files } : {}),
-      });
+      setDraft(owner, buildCurrentDraft());
       return persistStoredDraftNow(owner);
     },
     prependText(text: string) {
@@ -193,47 +195,54 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
       if (draftKeyRef.current !== previousKey) return false;
       const snapshotImages = attachedImagesRef.current.map(imageToDraftImage);
       const snapshotFiles = attachedFilesRef.current;
-      const before = JSON.stringify([valueRef.current, snapshotImages, snapshotFiles]);
-      setDraft(previousKey, {
-        value: valueRef.current,
+      const snapshotReferences = attachedReferencesRef.current;
+      const before = JSON.stringify([valueRef.current, snapshotImages, snapshotFiles, snapshotReferences]);
+      setDraft(previousKey, buildCurrentDraft({
         images: snapshotImages,
-        ...(snapshotFiles.length ? { files: snapshotFiles } : {}),
-      });
+        files: snapshotFiles,
+        references: snapshotReferences,
+      }));
       const moved = await migrateIdentifiedDraft(previousKey, nextKey);
       if (!moved || draftKeyRef.current !== previousKey) return false;
       const liveImages = attachedImagesRef.current.map(imageToDraftImage);
       const liveFiles = attachedFilesRef.current;
-      const changedWhileMoving = before !== JSON.stringify([valueRef.current, liveImages, liveFiles]);
+      const liveReferences = attachedReferencesRef.current;
+      const changedWhileMoving = before !== JSON.stringify([valueRef.current, liveImages, liveFiles, liveReferences]);
       rekeyComposerHeight(previousKey, nextKey);
       for (const owner of pendingImageOwnersRef.current) if (owner.key === previousKey) owner.key = nextKey;
       draftKeyRef.current = nextKey;
       pendingImageCountRef.current = pendingImagesForOwner(nextKey);
       if (changedWhileMoving) {
-        const baseHasContent = Boolean(moved.value || moved.images.length || moved.files?.length);
-        const liveHasContent = Boolean(valueRef.current || liveImages.length || liveFiles.length);
+        const baseHasContent = Boolean(moved.value || moved.images.length || moved.files?.length || moved.references?.length);
+        const liveHasContent = Boolean(valueRef.current || liveImages.length || liveFiles.length || liveReferences.length);
         const merged = baseHasContent && liveHasContent
-          ? mergeRestoredSubmissionDraft(moved.value, moved.images, valueRef.current, liveImages, moved.files, liveFiles)
+          ? mergeRestoredSubmissionDraft(moved.value, moved.images, valueRef.current, liveImages, moved.files, liveFiles, moved.references, liveReferences)
           : baseHasContent
             ? moved
-            : { value: valueRef.current, images: liveImages, ...(liveFiles.length ? { files: liveFiles } : {}) };
+            : buildCurrentDraft({ images: liveImages, files: liveFiles, references: liveReferences });
         setDraft(nextKey, merged);
-        if (merged.value !== valueRef.current || merged.images.length !== liveImages.length || (merged.files?.length ?? 0) !== liveFiles.length) {
+        const movedRefs = merged.references ?? [];
+        const refsChanged = movedRefs.length !== liveReferences.length || movedRefs.some((r, i) => r.id !== liveReferences[i]?.id);
+        if (merged.value !== valueRef.current || merged.images.length !== liveImages.length || (merged.files?.length ?? 0) !== liveFiles.length || refsChanged) {
           const images = draftImagesToAttachedImages(merged.images);
           attachedImagesRef.current.forEach(revokeImagePreview);
           valueRef.current = merged.value;
           attachedImagesRef.current = images;
           attachedFilesRef.current = merged.files ?? [];
+          attachedReferencesRef.current = movedRefs;
           setValue(merged.value);
           setAttachedImages(images);
           setAttachedFiles(merged.files ?? []);
+          setAttachedReferences(movedRefs);
         }
         return true;
       }
       const images = draftImagesToAttachedImages(moved.images);
       const nextFiles = moved.files?.length ? moved.files : snapshotFiles.filter((file) => file.kind === "inline-text" || typeof file.textContent === "string");
+      const nextReferences = moved.references?.length ? moved.references : snapshotReferences;
       attachedImagesRef.current.forEach(revokeImagePreview);
-      valueRef.current = moved.value; attachedImagesRef.current = images; attachedFilesRef.current = nextFiles;
-      setValue(moved.value); setAttachedImages(images); setAttachedFiles(nextFiles);
+      valueRef.current = moved.value; attachedImagesRef.current = images; attachedFilesRef.current = nextFiles; attachedReferencesRef.current = nextReferences;
+      setValue(moved.value); setAttachedImages(images); setAttachedFiles(nextFiles); setAttachedReferences(nextReferences);
       return true;
     },
     rekeyDraft(previousKey: string, nextKey: string) {
@@ -246,11 +255,7 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
         return;
       }
 
-      const currentDraft = {
-        value: valueRef.current,
-        images: attachedImagesRef.current.map(imageToDraftImage),
-        ...(attachedFilesRef.current && attachedFilesRef.current.length > 0 ? { files: attachedFilesRef.current } : {}),
-      };
+      const currentDraft = buildCurrentDraft();
       const moved = rekeyStoredDraft(previousKey, nextKey, currentDraft) ?? { value: "", images: [] };
       const unchanged = moved.value === currentDraft.value
         && moved.images.length === currentDraft.images.length
@@ -264,36 +269,43 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
           return file.id === currentFile?.id && file.status === currentFile?.status
             && file.serverRelativePath === currentFile?.serverRelativePath
             && file.textContent === currentFile?.textContent;
-        });
+        })
+        && (moved.references?.length ?? 0) === (currentDraft.references?.length ?? 0)
+        && (moved.references ?? []).every((ref, index) => ref.id === currentDraft.references?.[index]?.id);
       draftKeyRef.current = nextKey;
       if (unchanged) return;
 
       const movedImages = draftImagesToAttachedImages(moved.images);
       const movedFiles = moved.files ?? [];
+      const movedReferences = moved.references ?? [];
       valueRef.current = moved.value;
       attachedImagesRef.current = movedImages;
       attachedFilesRef.current = movedFiles;
+      attachedReferencesRef.current = movedReferences;
       setValue(moved.value);
       setAttachedImages((current) => {
         current.forEach(revokeImagePreview);
         return movedImages;
       });
       setAttachedFiles(movedFiles);
+      setAttachedReferences(movedReferences);
       setAtQuery(null);
       setHistoryMenuOpen(false);
     },
     async restoreIdentified(key: string, identity: import("@/lib/draft-recovery-transaction").RecoveryIdentity, draft: import("@/lib/draft-store").ChatDraft) {
       await draftHydrationPromiseRef.current;
       if (draftKeyRef.current !== key) return false;
-      const before = JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current]);
+      const before = JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current, attachedReferencesRef.current]);
       const restored = await recoverIdentifiedDraft(key, identity, draft);
-      if (!restored || draftKeyRef.current !== key || before !== JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current])) return false;
+      if (!restored || draftKeyRef.current !== key || before !== JSON.stringify([valueRef.current, attachedImagesRef.current.map(imageToDraftImage), attachedFilesRef.current, attachedReferencesRef.current])) return false;
       const images = draftImagesToAttachedImages(restored.images);
+      const references = restored.references ?? [];
       valueRef.current = restored.value;
       attachedImagesRef.current.forEach(revokeImagePreview);
       attachedImagesRef.current = images;
       attachedFilesRef.current = restored.files ?? [];
-      setValue(restored.value); setAttachedImages(images); setAttachedFiles(restored.files ?? []);
+      attachedReferencesRef.current = references;
+      setValue(restored.value); setAttachedImages(images); setAttachedFiles(restored.files ?? []); setAttachedReferences(references);
       setAtQuery(null); setHistoryMenuOpen(false);
       return true;
     },
@@ -340,11 +352,7 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
       attachedImagesRef.current = next;
       setAttachedImages(next);
       const owner = draftKeyRef.current;
-      if (owner) setDraft(owner, {
-        value: valueRef.current,
-        images: next.map(imageToDraftImage),
-        ...(attachedFilesRef.current.length ? { files: attachedFilesRef.current } : {}),
-      });
+      if (owner) setDraft(owner, buildCurrentDraft({ images: next.map(imageToDraftImage) }));
       return true;
     },
   };

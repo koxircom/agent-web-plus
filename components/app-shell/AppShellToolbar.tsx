@@ -558,10 +558,10 @@ export function useAppShellToolbarRenderers(ctx: any) {
       onCloseOverflow,
     } = opts;
     const safetyLabels: Record<string, string> = locale === "en"
-      ? { request_approval: "Ask", auto_approve_safe: "Safe", full_access: "Full", read_only: "Read-only" }
+      ? { read_only: "Read-only", confirm_destructive: "Ask", auto: "Full" }
       : locale === "zh-TW"
-        ? { request_approval: "請求批准", auto_approve_safe: "安全自動", full_access: "完全權限", read_only: "只讀模式" }
-        : { request_approval: "请求批准", auto_approve_safe: "安全自动", full_access: "完全权限", read_only: "只读模式" };
+        ? { read_only: "只讀模式", confirm_destructive: "幫我批准", auto: "完全訪問權限" }
+        : { read_only: "只读模式", confirm_destructive: "帮我批准", auto: "完全访问权限" };
     const ctxPercent = contextUsage?.percent ?? sessionStats?.contextUsage?.percent;
 
     if (includeNavigation && selectedSession && onToggleNavigation) {

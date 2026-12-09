@@ -176,3 +176,13 @@ test("GitDeliveryPanel topbar capsule and GitMultiDiffModal render cleanly", () 
   assert.match(modalHtml, /src\/app\.ts/);
   assert.match(modalHtml, /\+new/);
 });
+
+test("GitDeliveryPanel and GitMultiDiffModal enforce error banners, loadingStatus disable lock, ErrorBoundary, and stacked Escape", async () => {
+  const multiDiffSource = await readFile(new URL("./GitMultiDiffModal.tsx", import.meta.url), "utf8");
+  assert.match(panelSource, /setStatusError\(/);
+  assert.match(panelSource, /data-git-delivery-error="true"/);
+  assert.match(panelSource, /disabled=\{quickAction\.disabled \|\| loadingStatus \|\| busyAction !== null\}/);
+  assert.match(panelSource, /class GitDeliveryErrorBoundary extends Component/);
+  assert.match(multiDiffSource, /listenForStackedDialogEscape\(document, \(\) => onCloseRef\.current\(\)\)/);
+  assert.match(multiDiffSource, /class GitMultiDiffErrorBoundary extends Component/);
+});

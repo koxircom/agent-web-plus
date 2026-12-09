@@ -134,6 +134,15 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type RpcCommandHost = any;
 
+async function waitForBackgroundCompactionExit(host: RpcCommandHost): Promise<void> {
+  if (typeof host.abortBackgroundCompaction === "function") {
+    await host.abortBackgroundCompaction();
+  }
+  if (host.closing || !host._alive) {
+    throw new Error("Session owner is closing; command was not executed");
+  }
+}
+
 export async function executeRpcCommand(
   host: RpcCommandHost,
   command: Record<string, unknown>,
@@ -160,7 +169,9 @@ export async function executeRpcCommand(
     if (!READ_ONLY_ACTIVITY_EXEMPT_COMMANDS.has(type)) {
       host.lastActivityAt = commandNow;
       try {
-        noteIdleCompactionActivity(host.sessionId, () => host.abortBackgroundCompaction());
+        noteIdleCompactionActivity(host.sessionId, () => {
+          void host.abortBackgroundCompaction?.();
+        });
       } catch { /* ignore */ }
     }
   }
@@ -301,6 +312,7 @@ export async function executeRpcCommand(
       // this submission starts a run or joins its streaming queue.
       const releaseAdmission = await host.acquirePromptAdmission();
       try {
+        await waitForBackgroundCompactionExit(host);
         // During agent_settled the SDK is no longer streaming, but prompt()
         // defers input and returns before preflight. Finish that native run
         // before admitting another prompt so its early return cannot become
@@ -928,6 +940,7 @@ export async function executeRpcCommand(
     }
 
     case "fork": {
+      await waitForBackgroundCompactionExit(host);
       if (host.inner.isBashRunning) {
         throw new Error("Cannot fork while a shell command is running");
       }
@@ -1075,6 +1088,7 @@ export async function executeRpcCommand(
     }
 
     case "clone": {
+      await waitForBackgroundCompactionExit(host);
       if (host.isSessionRunningForReplacement()) {
         throw new Error("Cannot clone while the session is running");
       }
@@ -1130,6 +1144,7 @@ export async function executeRpcCommand(
     }
 
     case "compact": {
+      await waitForBackgroundCompactionExit(host);
       try {
         return await host.withFinalIdleReset(() =>
           host.inner.compact(command.customInstructions as string | undefined)
@@ -1393,6 +1408,7 @@ export async function executeRpcCommand(
     }
 
     case "bash": {
+      await waitForBackgroundCompactionExit(host);
       if (host.pendingPromptCount > 0 || host.inner.isStreaming || host.inner.isCompacting || host.inner.isBashRunning) {
         throw new Error("Cannot run a shell command while the session is busy");
       }

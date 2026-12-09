@@ -1,6 +1,7 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { NextResponse } from "next/server";
 import { deleteSessions } from "@/lib/session-delete";
+import { recordConfirmedExternalSessionDeletions } from "@/lib/session-deletion-audit";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { createBatchDeleteStream, executeBatchDelete } from "@/lib/session-batch-delete";
 import { canUserAccessSession } from "@/lib/web-session-access";
@@ -87,6 +88,8 @@ export async function POST(req: Request) {
 
     const resultsMap = new Map(results.map((r) => [r.id, r]));
     const rows = ids.map((id) => resultsMap.get(id) || { id, ok: false, state: "not_started", error: "未派发删除" });
+    const codexDeletedIds = deletedSessionIds.filter((id) => isCodexSessionId(id));
+    if (codexDeletedIds.length > 0) recordConfirmedExternalSessionDeletions(codexDeletedIds, "api-batch");
     return NextResponse.json({
       results: rows,
       deletedSessionIds,
@@ -97,6 +100,9 @@ export async function POST(req: Request) {
     const rows = ids.map((id) => observedResults.get(id) ?? (dispatched.has(id)
       ? { id, ok: false, state: "unknown", error: "删除结果待核对；不会自动重试" }
       : { id, ok: false, state: "not_started", error: "尚未派发删除" }));
-    return NextResponse.json({ results: rows, deletedSessionIds: [...observedDeleted] });
+    const partialDeleted = [...observedDeleted];
+    const codexDeletedIds = partialDeleted.filter((id) => isCodexSessionId(id));
+    if (codexDeletedIds.length > 0) recordConfirmedExternalSessionDeletions(codexDeletedIds, "api-batch");
+    return NextResponse.json({ results: rows, deletedSessionIds: partialDeleted });
   }
 }

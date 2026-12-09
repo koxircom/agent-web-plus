@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { sendAgentCommand } from "@/lib/agent-client";
 import type {
   PluginPackageInfo,
@@ -36,23 +36,19 @@ import {
   ConfigEmptyState,
   ConfigFooter,
   ConfigFooterStatus,
-  ConfigListAction,
   ConfigPanelShell,
   ConfigSaveTarget,
   ConfigScopeTag,
-  ConfigSidebar,
   ConfigSidebarGroupLabel,
   ConfigSidebarGroupStatus,
   ConfigSidebarGroupSwitch,
-  ConfigSidebarItem,
-  ConfigSidebarList,
-  ConfigSidebarText,
   ConfigSectionTitle,
   ConfigSplitView,
   ConfigStatusDot,
   ConfigSwitch,
   ConfigTrustNotice,
 } from "./SettingsUi";
+import { ConfigEntityOption, ConfigEntityPicker } from "./ConfigEntityPicker";
 import { itemsToSwitch, projectTrustReloadKey } from "./settings-ui-helpers";
 
 type PluginScope = PluginPackageInfo["scope"];
@@ -332,14 +328,15 @@ function AddPluginPanel({
         disabled={busy || !source.trim()}
         className="is-pushed-right"
       >
-        {busy ? t("i18n.installing") : t("i18n.install")}
+        {busyKey?.startsWith("install:") ? t("i18n.installing") : t("i18n.install")}
       </ConfigButton>
       {recommended.length > 0 && (
         <div className="config-recommended-section">
           <div className="config-add-source-examples-label">{t("plugins.recommendedTitle")}</div>
           <div className="config-recommended-list">
             {recommended.map((item) => {
-              const actionBusy = busyKey === `rec:${item.id}` || busy;
+              const actionBusy = busyKey === `rec:${item.id}`
+                || busyKey === `install:${scope}\0${normalizePluginSourceInput(item.installSource).trim()}`;
               return (
                 <div key={item.id} className="config-recommended-row" data-recommended-plugin={item.id}>
                   <div className="config-recommended-main">
@@ -360,7 +357,7 @@ function AddPluginPanel({
                   </div>
                   <div className="config-recommended-actions">
                     {item.status === "installed" ? (
-                      <ConfigButton onClick={() => onViewRecommended(item)} disabled={busyKey !== null}>
+                      <ConfigButton onClick={() => onViewRecommended(item)} disabled={busy || busyKey !== null}>
                         {t("plugins.recommendedView")}
                       </ConfigButton>
                     ) : item.status === "disabled" ? (
@@ -368,11 +365,11 @@ function AddPluginPanel({
                         <ConfigButton
                           variant="primary"
                           onClick={() => onEnableRecommended(item)}
-                          disabled={actionBusy || busyKey !== null}
+                          disabled={actionBusy || busy || busyKey !== null}
                         >
                           {actionBusy ? t("i18n.loading") : t("plugins.recommendedEnable")}
                         </ConfigButton>
-                        <ConfigButton onClick={() => onViewRecommended(item)} disabled={busyKey !== null}>
+                        <ConfigButton onClick={() => onViewRecommended(item)} disabled={busy || busyKey !== null}>
                           {t("plugins.recommendedView")}
                         </ConfigButton>
                       </>
@@ -380,7 +377,7 @@ function AddPluginPanel({
                       <ConfigButton
                         variant="primary"
                         onClick={() => onInstallRecommended(item)}
-                        disabled={actionBusy || busyKey !== null}
+                        disabled={actionBusy || busy || busyKey !== null}
                       >
                         {actionBusy ? t("i18n.installing") : t("plugins.recommendedInstall")}
                       </ConfigButton>
@@ -653,8 +650,10 @@ export function PluginsConfig({
   /** The page's trust status for `cwd`; a new decision loads the list again. */
   trust?: ProjectTrustStatus | null;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [data, setData] = useState<PluginsResponse | null>(null);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const deferredPickerQuery = useDeferredValue(pickerQuery);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(() => getLastSettingsSelection("plugins", cwd));
@@ -671,6 +670,12 @@ export function PluginsConfig({
   const [checkingAll, setCheckingAll] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updatingAll, setUpdatingAll] = useState(false);
+  const mutationBusyRef = useRef(false);
+
+  const invalidatePluginAndSkillCaches = () => {
+    invalidateSettingsPrefetch("/api/plugins");
+    invalidateSettingsPrefetch("/api/skills");
+  };
 
   const packages = useMemo(() => data?.packages ?? [], [data?.packages]);
   const recommended = useMemo(() => data?.recommended ?? [], [data?.recommended]);
@@ -778,6 +783,8 @@ export function PluginsConfig({
   }, [cwd, packages]);
 
   const updateAllPluginsAction = useCallback(async () => {
+    if (mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setUpdatingAll(true);
     setActionError(null);
     setActionMessage(null);
@@ -799,12 +806,15 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      invalidateSettingsPrefetch("/api/plugins");
+      invalidatePluginAndSkillCaches();
+      mutationBusyRef.current = false;
       setUpdatingAll(false);
     }
   }, [cwd, sessionId, t]);
 
   const runAction = useCallback(async (action: PluginAction, pkg: PluginPackageInfo) => {
+    if (mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     const key = packageKey(pkg);
     setBusyKey(`${action}:${key}`);
     setActionError(null);
@@ -851,7 +861,8 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      invalidateSettingsPrefetch("/api/plugins");
+      invalidatePluginAndSkillCaches();
+      mutationBusyRef.current = false;
       setBusyKey(null);
     }
   }, [cwd, t]);
@@ -865,6 +876,7 @@ export function PluginsConfig({
     groupPackages: PluginPackageInfo[],
     enabled: boolean,
   ) => {
+    if (mutationBusyRef.current) return;
     const targets = packagesToSwitch(groupPackages, enabled);
     const keptOn = enabled ? 0 : filteredPackagesKeptOn(groupPackages).length;
     const note = keptOn > 0 ? t("plugins.bulkKeptFiltered", { count: keptOn }) : undefined;
@@ -872,6 +884,7 @@ export function PluginsConfig({
     setActionMessage(null);
     setGroupStatus(note ? { scope, note } : null);
     if (targets.length === 0) return;
+    mutationBusyRef.current = true;
     const action = enabled ? "enable" : "disable";
     setBusyKey(`bulk:${scope}`);
     try {
@@ -906,14 +919,17 @@ export function PluginsConfig({
     } catch (err) {
       setGroupStatus({ scope, note, error: err instanceof Error ? err.message : String(err) });
     } finally {
-      invalidateSettingsPrefetch("/api/plugins");
+      invalidatePluginAndSkillCaches();
+      mutationBusyRef.current = false;
       setBusyKey(null);
     }
   }, [cwd, sessionId, t]);
 
   const installPluginFromSource = useCallback(async (rawSource: string, clearInput: boolean) => {
+    if (mutationBusyRef.current) return;
     const source = normalizePluginSourceInput(rawSource).trim();
     if (!source) return;
+    mutationBusyRef.current = true;
     if (clearInput) setInstallSource(source);
     const key = `${installScope}\0${source}`;
     setBusyKey(`install:${key}`);
@@ -937,7 +953,8 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      invalidateSettingsPrefetch("/api/plugins");
+      invalidatePluginAndSkillCaches();
+      mutationBusyRef.current = false;
       setBusyKey(null);
     }
   }, [cwd, installScope, t]);
@@ -951,6 +968,8 @@ export function PluginsConfig({
   }, [installPluginFromSource]);
 
   const enableRecommendedPlugin = useCallback(async (item: RecommendedPluginInfo) => {
+    if (mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     const source = item.installedSource ?? item.installSource;
     const scope = item.installedScope ?? "global";
     setBusyKey(`rec:${item.id}`);
@@ -974,7 +993,8 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      invalidateSettingsPrefetch("/api/plugins");
+      invalidatePluginAndSkillCaches();
+      mutationBusyRef.current = false;
       setBusyKey(null);
     }
   }, [cwd, t]);
@@ -993,7 +1013,8 @@ export function PluginsConfig({
   }, [packages]);
 
   const reloadSession = useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId || mutationBusyRef.current) return;
+    mutationBusyRef.current = true;
     setBusyKey("reload");
     setActionError(null);
     setActionMessage(null);
@@ -1006,12 +1027,13 @@ export function PluginsConfig({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      invalidateSettingsPrefetch("/api/plugins");
+      invalidatePluginAndSkillCaches();
+      mutationBusyRef.current = false;
       setBusyKey(null);
     }
   }, [loadPlugins, onReloaded, sessionId, t]);
 
-  const addBusy = busyKey?.startsWith("install:") ?? false;
+  const addBusy = busyKey !== null || updatingAll;
   const availableUpdateCount = Object.values(updateStatuses).filter(
     (status) => status.state === "update-available",
   ).length;
@@ -1023,50 +1045,110 @@ export function PluginsConfig({
 
         {!projectResourcesLoaded && <ConfigTrustNotice message={t("trust.pluginsNotLoaded")} />}
 
-        <ConfigSplitView>
-          <ConfigSidebar>
-            <ConfigSidebarList>
-              {loading ? (
-                <div className="config-sidebar-message">
-                  {t("i18n.loading")}
-                </div>
-              ) : error ? (
-                <div className="config-sidebar-message is-error">
-                  {error}
-                </div>
-              ) : packages.length === 0 && standaloneExtensions.length === 0 ? (
-                <div className="config-sidebar-message is-empty">
-                  {t("i18n.noPlugins")}
-                </div>
-              ) : (
+        <ConfigSplitView className="has-entity-picker">
+          <ConfigEntityPicker
+            pickerId="plugins"
+            ariaLabel={t("common.plugins")}
+            triggerLeading={
+              addMode ? undefined
+                : selectedExtension ? <ConfigStatusDot active={selectedExtension.enabled} />
+                : selectedPackage ? <ConfigStatusDot active={!selectedPackage.disabled} color={statusColor(selectedPackage.status)} />
+                : undefined
+            }
+            triggerLabel={
+              addMode ? t("i18n.addPlugin")
+                : selectedExtension ? selectedExtension.name
+                : selectedPackage ? selectedPackage.source
+                : undefined
+            }
+            triggerBadge={!loading && packages.length > 0
+              ? `${packages.filter((pkg) => !pkg.disabled).length}/${packages.length}`
+              : undefined}
+            placeholder={loading ? t("i18n.loading") : t("i18n.selectPackage")}
+            searchable
+            searchValue={pickerQuery}
+            onSearchChange={setPickerQuery}
+            searchPlaceholder={locale.startsWith("zh") ? "筛选插件…" : "Filter plugins…"}
+            actions={
+              <button
+                type="button"
+                className={`config-entity-picker-action${addMode ? " is-active" : ""}`}
+                onClick={() => {
+                  setAddMode(true);
+                  setActionError(null);
+                  setActionMessage(null);
+                }}
+              >
+                {t("i18n.addPlugin")}
+              </button>
+            }
+          >
+            {({ close }) => {
+              if (loading) {
+                return <div className="config-entity-picker-empty">{t("i18n.loading")}</div>;
+              }
+              if (error) {
+                return <div className="config-sidebar-message is-error">{error}</div>;
+              }
+              if (packages.length === 0 && standaloneExtensions.length === 0) {
+                return <div className="config-entity-picker-empty">{t("i18n.noPlugins")}</div>;
+              }
+              const needle = deferredPickerQuery.trim().toLowerCase();
+              const visibleExtensions = needle
+                ? standaloneExtensions.filter(
+                    (extension) =>
+                      extension.name.toLowerCase().includes(needle)
+                      || extension.path.toLowerCase().includes(needle),
+                  )
+                : standaloneExtensions;
+              const visibleGroups = groupedPackages
+                .map((group) => ({
+                  ...group,
+                  visiblePackages: needle
+                    ? group.packages.filter(
+                        (pkg) =>
+                          pkg.source.toLowerCase().includes(needle)
+                          || (pkg.packageName ?? "").toLowerCase().includes(needle)
+                          || (pkg.description ?? "").toLowerCase().includes(needle),
+                      )
+                    : group.packages,
+                }))
+                .filter((group) => group.visiblePackages.length > 0);
+              if (visibleExtensions.length === 0 && visibleGroups.length === 0) {
+                return (
+                  <div className="config-entity-picker-empty">
+                    {locale.startsWith("zh") ? "无匹配插件" : "No matching plugins"}
+                  </div>
+                );
+              }
+              return (
                 <>
-                  {standaloneExtensions.length > 0 && (
+                  {visibleExtensions.length > 0 && (
                     <div className="config-sidebar-group">
                       <ConfigSidebarGroupLabel>{t("i18n.extensions")}</ConfigSidebarGroupLabel>
-                      {standaloneExtensions.map((extension) => {
+                      {visibleExtensions.map((extension) => {
                         const key = extensionKey(extension);
                         return (
-                          <ConfigSidebarItem
+                          <ConfigEntityOption
                             key={key}
                             active={!addMode && selected === key}
+                            muted={!extension.enabled}
                             title={extension.path}
-                            onClick={() => {
+                            leading={<ConfigStatusDot active={extension.enabled} />}
+                            label={extension.name}
+                            onSelect={() => {
                               setSelected(key);
                               setAddMode(false);
                               setActionError(null);
                               setActionMessage(null);
+                              close();
                             }}
-                          >
-                            <ConfigStatusDot active={extension.enabled} />
-                            <ConfigSidebarText title={extension.name} className={`is-grow${extension.enabled ? "" : " is-muted"}`}>
-                              {extension.name}
-                            </ConfigSidebarText>
-                          </ConfigSidebarItem>
+                          />
                         );
                       })}
                     </div>
                   )}
-                  {groupedPackages.map((group) => {
+                  {visibleGroups.map((group) => {
                     const enabledCount = group.packages.filter((pkg) => !pkg.disabled).length;
                     const allEnabled = enabledCount === group.packages.length;
                     return (
@@ -1088,50 +1170,49 @@ export function PluginsConfig({
                         {groupStatus?.scope === group.scope && (
                           <ConfigSidebarGroupStatus error={groupStatus.error} note={groupStatus.note} />
                         )}
-                        {group.packages.map((pkg) => {
+                        {group.visiblePackages.map((pkg) => {
                           const key = packageKey(pkg);
                           const isSelected = !addMode && selected === key;
+                          const rowBusy = (busyKey?.endsWith(key) || busyKey?.startsWith("bulk:")) ?? false;
                           return (
-                            <ConfigSidebarItem
+                            <ConfigEntityOption
                               key={key}
                               active={isSelected}
+                              muted={pkg.disabled}
                               title={pkg.description ?? pkg.source}
-                              onClick={() => {
+                              leading={<ConfigStatusDot active={!pkg.disabled} color={statusColor(pkg.status)} />}
+                              label={pkg.source}
+                              badge={updateStatuses[key]?.state === "update-available" ? (
+                                <span title={t("i18n.updateAvailable")} className="skill-update-indicator">
+                                  ↑
+                                </span>
+                              ) : undefined}
+                              aside={
+                                <ConfigSwitch
+                                  checked={!pkg.disabled}
+                                  disabled={footerBusy}
+                                  loading={rowBusy}
+                                  label={pkg.disabled ? t("i18n.enablePackage") : t("i18n.disablePackage")}
+                                  onChange={() => void runAction(pkg.disabled ? "enable" : "disable", pkg)}
+                                />
+                              }
+                              onSelect={() => {
                                 setSelected(key);
                                 setAddMode(false);
                                 setActionError(null);
                                 setActionMessage(null);
+                                close();
                               }}
-                            >
-                              <ConfigStatusDot active={!pkg.disabled} color={statusColor(pkg.status)} />
-                              <ConfigSidebarText title={pkg.source} className={`is-grow${pkg.disabled ? " is-muted" : ""}`}>
-                                {pkg.source}
-                              </ConfigSidebarText>
-                              {updateStatuses[packageKey(pkg)]?.state === "update-available" && (
-                                <span title={t("i18n.updateAvailable")} className="skill-update-indicator">
-                                  ↑
-                                </span>
-                              )}
-                            </ConfigSidebarItem>
+                            />
                           );
                         })}
                       </div>
                     );
                   })}
                 </>
-              )}
-            </ConfigSidebarList>
-            <ConfigListAction
-                active={addMode}
-                onClick={() => {
-                  setAddMode(true);
-                  setActionError(null);
-                  setActionMessage(null);
-                }}
-              >
-                 {t("i18n.addPlugin")}
-            </ConfigListAction>
-          </ConfigSidebar>
+              );
+            }}
+          </ConfigEntityPicker>
 
           <ConfigDetail>
             <ConfigDetailStack className="is-fill">

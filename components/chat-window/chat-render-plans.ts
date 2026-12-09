@@ -4,10 +4,16 @@ import {
   type VirtualWindowItem,
 } from "@/lib/chat-virtual-window";
 import { splitAssistantDisplayRuns } from "@/lib/enhancement-chat-bridge";
-import { isHiddenCustomMessage, isMessageGroupAnchor } from "@/lib/message-display";
+import {
+  getAssistantErrorMessage,
+  isAssistantTruncated,
+  isHiddenCustomMessage,
+  isMessageGroupAnchor,
+} from "@/lib/message-display";
 import { userMessageRenderKey } from "@/lib/prompt-recovery";
 import {
   createToolProcessSummary,
+  getToolPublicStatus,
   includeToolInProcessSummary,
   type ToolProcessSummary,
 } from "@/lib/tool-public-status";
@@ -62,6 +68,73 @@ export function getCachedAssistantDisplayRuns(
   const computed = splitAssistantDisplayRuns(message, { isStreaming });
   cache.set(message, computed);
   return computed;
+}
+
+const BLOCKER_OR_DECISION_PATTERN =
+  /(卡住|阻塞|受阻|失败|报错|异常|超时|无法继续|需要确认|请确认|等待确认|请决定|权限不足|被拦截|WAF|403|401|502|503|blocked|stuck|timeout|failed|error|need[s]?\s+confirm|approval)/i;
+
+function extractPublicRunText(message: AssistantMessage): string {
+  if (!Array.isArray(message.content)) return "";
+  return message.content
+    .filter((block): block is Extract<AssistantContentBlock, { type: "text" }> => block.type === "text")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+}
+
+function isInteractivePromptTool(toolName: string): boolean {
+  return toolName === "ask_user" || toolName === "select_quick_action";
+}
+
+/** Decide whether a public text run during a tool/thinking turn should stay visible or fold into ProcessDetailsGroup. */
+export function shouldKeepIntermediatePublicRun(params: {
+  message: AssistantMessage;
+  runText: string;
+  finalInTurn: boolean;
+  isLastPublicRun?: boolean;
+  sessionActive: boolean;
+  settled: boolean;
+  toolResultsMap: Map<string, ToolResultMessage>;
+  hasProcessContext: boolean;
+}): boolean {
+  const {
+    message,
+    runText,
+    finalInTurn,
+    isLastPublicRun = true,
+    sessionActive,
+    settled,
+    toolResultsMap,
+    hasProcessContext,
+  } = params;
+  if (!hasProcessContext) return true;
+
+  const toolCalls = Array.isArray(message.content)
+    ? message.content.filter((block): block is Extract<AssistantContentBlock, { type: "toolCall" }> => block.type === "toolCall")
+    : [];
+  const hasInteractiveTool = toolCalls.some((block) => isInteractivePromptTool(block.toolName));
+  const hasNonInteractiveToolCall = toolCalls.some((block) => !isInteractivePromptTool(block.toolName));
+
+  if (finalInTurn && isLastPublicRun && !(sessionActive && (message.stopReason === "toolUse" || hasNonInteractiveToolCall))) {
+    return true;
+  }
+  if (Boolean(getAssistantErrorMessage(message) || message.retryAttempt || isAssistantTruncated(message))) {
+    return true;
+  }
+  if (hasInteractiveTool) return true;
+  if (toolCalls.some((block) => getToolPublicStatus(block, toolResultsMap.get(block.toolCallId), { settled }) === "failure")) {
+    return true;
+  }
+  if (BLOCKER_OR_DECISION_PATTERN.test(runText)) return true;
+  if (
+    runText.length >= 280
+    || /^#{1,3}\s/m.test(runText)
+    || runText.includes("```")
+    || /^\|.+\|$/m.test(runText)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function buildChatRenderPlanState(params: {
@@ -155,19 +228,55 @@ export function buildChatRenderPlanState(params: {
     const finalInTurn = finalAssistantIndices.has(idx);
     const messageIsStreaming = idx === messagesLength && isStreaming;
     const runs = getCachedAssistantDisplayRuns(message, messageIsStreaming);
+    const hasMessageProcessRun = runs.some((item) => item.kind === "process");
     runs.forEach((run, runIndex) => {
       const key = `${idx}-${run.message.displayBlockIndices?.[0] ?? runIndex}`;
       if (run.kind === "public") {
-        flushProcess();
-        plans.push(makeMessagePlan(idx, {
+        const isLastPublicRun = !runs.slice(runIndex + 1).some((later) => later.kind === "public");
+        const runText = extractPublicRunText(run.message);
+        const keepPublic = shouldKeepIntermediatePublicRun({
+          message,
+          runText,
+          finalInTurn,
+          isLastPublicRun,
+          sessionActive,
+          settled,
+          toolResultsMap,
+          hasProcessContext: Boolean(processPlan || hasMessageProcessRun),
+        });
+        if (keepPublic) {
+          flushProcess();
+          plans.push(makeMessagePlan(idx, {
+            keyPrefix: `public-${runIndex}`,
+            messageOverride: run.message,
+            showTimestamp: finalInTurn && runIndex === runs.length - 1,
+            durationTarget: isLastPublicRun,
+            writtenFilesTarget: finalInTurn && idx < messagesLength && runIndex === runs.length - 1,
+            toolCallsSettled: settled,
+            withNotices: runIndex === runs.length - 1,
+          }));
+          return;
+        }
+        if (!processPlan) {
+          processPlan = {
+            kind: "process",
+            key: `process-${key}`,
+            processKey: key,
+            parts: [],
+            toolStates: createToolProcessSummary(),
+            streamingThinking: false,
+            refIndex: visibleRefIndexByMessage.get(idx),
+            reveal: false,
+          };
+        }
+        processPlan.reveal ||= Boolean(pendingSearchScroll && entryIds[idx] === pendingSearchScroll.entryId && (!searchBlock || run.message.content.includes(searchBlock)));
+        processPlan.parts.push({
+          idx,
           keyPrefix: `public-${runIndex}`,
           messageOverride: run.message,
-          showTimestamp: finalInTurn && runIndex === runs.length - 1,
-          durationTarget: !runs.slice(runIndex + 1).some((later) => later.kind === "public"),
-          writtenFilesTarget: finalInTurn && idx < messagesLength && runIndex === runs.length - 1,
           toolCallsSettled: settled,
           withNotices: runIndex === runs.length - 1,
-        }));
+        });
         return;
       }
 

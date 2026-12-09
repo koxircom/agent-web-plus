@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
+import { Fragment, useCallback, useDeferredValue, useEffect, useId, useRef, useState, type Ref } from "react";
 import type { McpExposure } from "@earendil-works/pi-coding-agent";
 import type {
   CodemodeMode,
@@ -44,25 +44,21 @@ import {
   ConfigDetailStack,
   ConfigDetailTitle,
   ConfigEmptyState,
-  ConfigListAction,
   ConfigFooter,
   ConfigFooterStatus,
   ConfigNotice,
   ConfigPanelShell,
   ConfigScopeSwitch,
   ConfigScopeTag,
-  ConfigSidebar,
   ConfigSidebarGroupLabel,
   ConfigSidebarGroupStatus,
   ConfigSidebarGroupSwitch,
-  ConfigSidebarItem,
-  ConfigSidebarList,
-  ConfigSidebarText,
   ConfigSplitView,
   ConfigStatusDot,
   ConfigSwitch,
   ConfigTrustNotice,
 } from "./SettingsUi";
+import { ConfigEntityOption, ConfigEntityPicker } from "./ConfigEntityPicker";
 import {
   MCP_CODEMODE_MODE_DESCRIPTION_KEYS,
   MCP_CODEMODE_MODE_KEYS,
@@ -896,7 +892,9 @@ export function McpConfigView({
   onTrustProject?: () => void;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const [pickerQuery, setPickerQuery] = useState("");
+  const deferredPickerQuery = useDeferredValue(pickerQuery);
   const unavailableNoticeId = useId();
   const trustNoticeId = useId();
   // The panel's own test results count as each server's status while they are the newest.
@@ -1035,32 +1033,95 @@ export function McpConfigView({
         )}
       </div>
 
-      <ConfigSplitView>
-        <ConfigSidebar>
-          <ConfigSidebarList>
-            {load.state === "loading" ? (
-              <div className="config-sidebar-message">{t("i18n.loading")}</div>
-            ) : load.state === "failed" ? (
-              <div role="alert" className="config-sidebar-message is-error">
-                {t("mcp.loadFailed")} {failureText(load.error, t)}
-              </div>
-            ) : data && context ? (
-              <>
-                {/* First, so the 190px phone sidebar always shows it, however many servers follow. */}
-                <div className="config-sidebar-group">
-                  <McpCodemodeRow
-                    codemode={data.codemode}
-                    active={!adding && selected === MCP_CODEMODE_SELECTION}
-                    rowRef={selectedRowRef}
-                    onSelect={onSelect}
-                  />
+      <ConfigSplitView className="has-entity-picker">
+        <ConfigEntityPicker
+          pickerId="mcp"
+          ariaLabel={t("settings.mcp")}
+          triggerLeading={
+            adding || !data ? undefined
+              : selected === MCP_CODEMODE_SELECTION ? (
+                  <ConfigStatusDot {...mcpStatusDot(mcpCodemodeTone(mcpCodemodeRowState(data.codemode)))} />
+                )
+              : selectedServer && context ? (
+                  <ConfigStatusDot {...mcpStatusDot(mcpRowStateTone(mcpServerRowState(selectedServer, context)))} />
+                )
+              : undefined
+          }
+          triggerLabel={
+            adding ? t("mcp.add.action")
+              : selected === MCP_CODEMODE_SELECTION ? t("mcp.codemode.title")
+              : selectedServer ? revealHiddenCharacters(selectedServer.name)
+              : undefined
+          }
+          triggerBadge={(() => {
+            if (adding || !data) return undefined;
+            if (selected === MCP_CODEMODE_SELECTION) {
+              const state = mcpCodemodeRowState(data.codemode);
+              return <span className={`mcp-sidebar-badge is-${mcpCodemodeTone(state)}`}>{t(MCP_CODEMODE_STATE_KEYS[state])}</span>;
+            }
+            if (selectedServer && context) {
+              const state = mcpServerRowState(selectedServer, context);
+              const tone = mcpRowStateTone(state);
+              const badgeKey = MCP_ROW_STATE_BADGE_KEYS[state];
+              return badgeKey ? <span className={`mcp-sidebar-badge is-${tone}`}>{t(badgeKey)}</span> : undefined;
+            }
+            return undefined;
+          })()}
+          placeholder={load.state === "loading" ? t("i18n.loading") : t("settings.mcp")}
+          searchable={servers.length >= 8}
+          searchValue={pickerQuery}
+          onSearchChange={setPickerQuery}
+          searchPlaceholder={locale.startsWith("zh") ? "筛选 MCP 服务…" : "Filter MCP servers…"}
+          actions={data ? (
+            <button
+              ref={addActionRef}
+              type="button"
+              className={`config-entity-picker-action${adding ? " is-active" : ""}`}
+              onClick={onAddOpen}
+            >
+              {t("mcp.add.action")}
+            </button>
+          ) : undefined}
+        >
+          {({ close }) => {
+            if (load.state === "loading") {
+              return <div className="config-entity-picker-empty">{t("i18n.loading")}</div>;
+            }
+            if (load.state === "failed") {
+              return (
+                <div role="alert" className="config-sidebar-message is-error">
+                  {t("mcp.loadFailed")} {failureText(load.error, t)}
                 </div>
+              );
+            }
+            if (!data || !context) return null;
+            const needle = deferredPickerQuery.trim().toLowerCase();
+            const handleSelect = (key: string) => {
+              onSelect(key);
+              close();
+            };
+            return (
+              <>
+                {!needle && (
+                  <div className="config-sidebar-group">
+                    <McpCodemodeRow
+                      codemode={data.codemode}
+                      active={!adding && selected === MCP_CODEMODE_SELECTION}
+                      rowRef={selectedRowRef}
+                      onSelect={handleSelect}
+                    />
+                  </div>
+                )}
                 {groups.map((group) => {
+                  const visibleServers = needle
+                    ? group.servers.filter((server) => server.name.toLowerCase().includes(needle))
+                    : group.servers;
+                  if (needle && visibleServers.length === 0) return null;
                   const block = writeBlock(group.scope);
                   return (
                     <McpServerGroupList
                       key={group.scope}
-                      group={group}
+                      group={needle ? { ...group, servers: visibleServers } : group}
                       context={context}
                       selected={adding ? null : selected}
                       selectedRowRef={selectedRowRef}
@@ -1069,20 +1130,15 @@ export function McpConfigView({
                       busy={busy}
                       controlsBusy={controlsBusy}
                       status={groupStatus?.scope === group.scope ? groupStatus : null}
-                      onSelect={onSelect}
+                      onSelect={handleSelect}
                       onGroupSwitch={onGroupSwitch}
                     />
                   );
                 })}
               </>
-            ) : null}
-          </ConfigSidebarList>
-          {data && (
-            <ConfigListAction ref={addActionRef} active={adding} onClick={onAddOpen}>
-              {t("mcp.add.action")}
-            </ConfigListAction>
-          )}
-        </ConfigSidebar>
+            );
+          }}
+        </ConfigEntityPicker>
 
         <ConfigDetail>
           <ConfigDetailStack className="is-fill">
@@ -1151,14 +1207,14 @@ export function McpConfigView({
           <ConfigFooterStatus
             tone={problems.some(({ problem }) => isBlockingFileProblem(problem)) ? "error" : "warning"}
             summary={problems.length === 1 ? t("mcp.footer.fileProblem") : t("mcp.footer.fileProblems", { count: problems.length })}
-            details={problems.map(({ file, problem }) => {
+            details={problems.map(({ file, problem }, idx) => {
               const detail = mcpFileProblemDetail(problem, file.realPath);
               return (
-                <>
+                <Fragment key={`${file.path}:${problem.reason}:${detail ?? ""}:${idx}`}>
                   <code className="mcp-config-chip">{displayPath(file.path)}</code>{" "}
                   {t(`mcp.fileProblem.${problem.reason}`)}
                   {detail && <> <code className="mcp-config-chip">{detail}</code></>}
-                </>
+                </Fragment>
               );
             })}
           />
@@ -1246,16 +1302,15 @@ function McpCodemodeRow({
   const state = mcpCodemodeRowState(codemode);
   const stateText = t(MCP_CODEMODE_STATE_KEYS[state]);
   return (
-    <ConfigSidebarItem
-      ref={active ? rowRef : undefined}
+    <ConfigEntityOption
+      buttonRef={active ? rowRef : undefined}
       active={active}
       aria-label={t("mcp.codemode.rowLabel", { state: stateText })}
-      onClick={() => onSelect(MCP_CODEMODE_SELECTION)}
-    >
-      <ConfigStatusDot {...mcpStatusDot(mcpCodemodeTone(state))} />
-      <ConfigSidebarText className="is-grow">{t("mcp.codemode.title")}</ConfigSidebarText>
-      <span className={`mcp-sidebar-badge is-${mcpCodemodeTone(state)}`}>{stateText}</span>
-    </ConfigSidebarItem>
+      leading={<ConfigStatusDot {...mcpStatusDot(mcpCodemodeTone(state))} />}
+      label={t("mcp.codemode.title")}
+      badge={<span className={`mcp-sidebar-badge is-${mcpCodemodeTone(state)}`}>{stateText}</span>}
+      onSelect={() => onSelect(MCP_CODEMODE_SELECTION)}
+    />
   );
 }
 
@@ -1335,18 +1390,18 @@ function McpServerGroupList({
         const badgeKey = MCP_ROW_STATE_BADGE_KEYS[state];
         const name = revealHiddenCharacters(server.name);
         return (
-          <ConfigSidebarItem
+          <ConfigEntityOption
             key={key}
-            ref={selected === key ? selectedRowRef : undefined}
+            buttonRef={selected === key ? selectedRowRef : undefined}
             active={selected === key}
+            muted={tone !== "on"}
             // The dot is aria-hidden, so the state is part of the row's name.
             aria-label={t("mcp.rowLabel", { name, state: t(mcpRowStateLabelKey(state, server.status)) })}
-            onClick={() => onSelect(key)}
-          >
-            <ConfigStatusDot {...mcpStatusDot(tone)} />
-            <ConfigSidebarText className={`is-grow${tone === "on" ? "" : " is-muted"}`}>{name}</ConfigSidebarText>
-            {badgeKey && <span className={`mcp-sidebar-badge is-${tone}`}>{t(badgeKey)}</span>}
-          </ConfigSidebarItem>
+            leading={<ConfigStatusDot {...mcpStatusDot(tone)} />}
+            label={name}
+            badge={badgeKey && <span className={`mcp-sidebar-badge is-${tone}`}>{t(badgeKey)}</span>}
+            onSelect={() => onSelect(key)}
+          />
         );
       })}
     </div>

@@ -50,6 +50,7 @@ export function useViewportHeight(): void {
         viewportHeight: viewport.height,
         viewportScale: viewport.scale,
       });
+      root.toggleAttribute("data-keyboard-open", keyboardOpen);
       if (keyboardOpen) {
         root.style.setProperty("--app-viewport-height", `${viewport.height}px`);
       } else {
@@ -88,6 +89,7 @@ export function useViewportHeight(): void {
       window.removeEventListener("focusout", scheduleUpdate);
       window.removeEventListener("pageshow", scheduleUpdate);
       if (frameId !== null) window.cancelAnimationFrame(frameId);
+      root.removeAttribute("data-keyboard-open");
       root.style.removeProperty("--app-viewport-height");
     };
   }, []);

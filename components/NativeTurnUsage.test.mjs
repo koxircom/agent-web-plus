@@ -35,10 +35,11 @@ const SAMPLE_USAGE = {
   subagentIncomplete: false,
 };
 
-test("NativeTurnUsage SSR renders right-side trigger button when data is present", () => {
+test("NativeTurnUsage SSR renders right-side trigger button with compact token units", () => {
   const html = renderToStaticMarkup(React.createElement(NativeTurnUsage, { usage: SAMPLE_USAGE }));
   assert.match(html, /data-pi-native-turn-usage="true"/);
-  assert.match(html, /346,548 tokens/);
+  assert.match(html, /346\.5K tokens/);
+  assert.doesNotMatch(html, /主会话 346,548/);
 });
 
 test("NativeTurnUsage decouples toggleFromElement from turn-usage-total toggle so inline click always works", () => {

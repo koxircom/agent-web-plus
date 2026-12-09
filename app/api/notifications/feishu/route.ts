@@ -5,6 +5,7 @@ import {
   sendFeishuTestNotification,
 } from "@/lib/feishu-webhook-notifier";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { buildUnauthorizedHeaders } from "@/lib/web-auth";
 import { isAnyAuthEnabled, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
@@ -17,10 +18,10 @@ function isRequestAuthenticated(req: Request): boolean {
   return Boolean(resolveRequestWebUser(req, password));
 }
 
-function unauthorizedResponse(): NextResponse {
+function unauthorizedResponse(req: Request): NextResponse {
   return NextResponse.json(
     { error: "需要身份验证" },
-    { status: 401, headers: { ...NO_STORE, "WWW-Authenticate": 'Basic realm="Pi Web", charset="UTF-8"' } },
+    { status: 401, headers: buildUnauthorizedHeaders(req, NO_STORE) },
   );
 }
 
@@ -29,7 +30,7 @@ export async function GET(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: "请求来源不受信任" }, { status: 403, headers: NO_STORE });
   }
   if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+    return unauthorizedResponse(req);
   }
   try {
     return NextResponse.json(getFeishuNotificationSummary(), { headers: NO_STORE });
@@ -43,7 +44,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: "请求来源不受信任" }, { status: 403, headers: NO_STORE });
   }
   if (!isRequestAuthenticated(req)) {
-    return unauthorizedResponse();
+    return unauthorizedResponse(req);
   }
   if (!hasJsonContentType(req)) {
     return NextResponse.json({ error: "请使用 JSON 格式请求" }, { status: 415, headers: NO_STORE });

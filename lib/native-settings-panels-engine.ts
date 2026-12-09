@@ -1,5 +1,31 @@
 import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
+import { discardPromptSubmissionsForSession } from "./prompt-submissions";
+import { clearDraft } from "./draft-store";
+import { deleteSessionViewSnapshot } from "./session-view-cache";
+import { clearTabOpenSession } from "./tab-session";
+import { clearLastOpen } from "./workspace-memory";
+
+function cleanupArchivedSessionLocalState(sessionId: string): void {
+  if (!sessionId) return;
+  try { discardPromptSubmissionsForSession(sessionId); } catch {}
+  try { clearDraft(sessionId); } catch {}
+  try { deleteSessionViewSnapshot(sessionId); } catch {}
+  try { clearTabOpenSession(sessionId); } catch {}
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem("pi-web:last-open-by-workspace");
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          for (const [workspaceKey, rememberedId] of Object.entries(parsed as Record<string, unknown>)) {
+            if (rememberedId === sessionId) clearLastOpen(workspaceKey);
+          }
+        }
+      }
+    }
+  } catch {}
+}
 export interface ShortcutItem {
   id: string;
   label: string;
@@ -704,6 +730,7 @@ export async function executeBatchDeleteArchived(
       }
       try {
         await deps.deleteArchivedSession(sid);
+        cleanupArchivedSessionLocalState(sid);
         successCount++;
         succeededIds.add(sid);
         selectedArchivedIds.delete(sid);
@@ -1135,6 +1162,7 @@ export function renderArchivedPanelBody(
 
         try {
           await deps.deleteArchivedSession(sessionId);
+          cleanupArchivedSessionLocalState(sessionId);
           showToast("已删除归档会话", deps.sessionDeleteIcon);
         } catch (err) {
           showToast("归档元数据已更新，但底层会话删除失败：" + escapeHtml((err as Error)?.message || String(err)), deps.sessionDeleteIcon, 7000);

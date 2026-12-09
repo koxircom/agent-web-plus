@@ -222,10 +222,18 @@ test("v1.31.2 renders custom provider model toggles in right pane and keeps side
     await page.goto("http://127.0.0.1:4199/");
     await page.waitForSelector(".enabled-models-list");
 
-    const sidebarItems = await page.locator(".config-sidebar-list .config-sidebar-item").count();
+    const trigger = page.locator('[data-models-provider-dropdown-trigger="true"]');
+    await trigger.waitFor({ state: "visible" });
+    assert.equal(await page.locator(".models-config-layout .config-sidebar").count(), 0, "Sidebar must not mount under unified dropdown layout");
+    await trigger.click();
+    const dropdownMenu = page.locator('[data-models-provider-dropdown-menu="true"]');
+    await dropdownMenu.waitFor({ state: "visible" });
+    const dropdownOptions = await dropdownMenu.locator('[role="option"]').count();
     const indentedItems = await page.locator(".models-sidebar-indented-item").count();
-    assert.equal(sidebarItems, 2, "Sidebar should only list provider nodes (OpenAI + workbuddy2api)");
-    assert.equal(indentedItems, 0, "Sidebar must not render child model rows under custom provider");
+    assert.equal(dropdownOptions, 2, "Dropdown should only list provider nodes (OpenAI + workbuddy2api)");
+    assert.equal(indentedItems, 0, "Dropdown must not render child model rows under custom provider");
+    await page.keyboard.press("Escape");
+    await dropdownMenu.waitFor({ state: "hidden" });
 
     const section = page.locator(".enabled-models-section");
     await section.locator(".enabled-models-count").waitFor();
@@ -285,9 +293,15 @@ test("v1.31.2 renders custom provider model toggles in right pane and keeps side
     assert.deepEqual(putCalls.at(-1)?.refs, ["workbuddy2api/gpt-6.1-sol"]);
     assert.equal(putCalls.at(-1)?.enabled, true);
 
-    // Verify sidebar badge updated to 6/16
-    const sidebarBadge = await page.locator(".config-sidebar-list .config-sidebar-item", { hasText: "workbuddy2api" }).locator(".models-sidebar-badge").textContent();
-    assert.equal(sidebarBadge, "6/16");
+    // Verify top dropdown badge updated to 6/16 (both trigger & menu option)
+    const triggerBadge = await trigger.locator(".models-sidebar-badge").textContent();
+    assert.equal(triggerBadge, "6/16");
+    await trigger.click();
+    await dropdownMenu.waitFor({ state: "visible" });
+    const optionBadge = await dropdownMenu.locator('[role="option"]', { hasText: "workbuddy2api" }).locator(".models-sidebar-badge").textContent();
+    assert.equal(optionBadge, "6/16");
+    await page.keyboard.press("Escape");
+    await dropdownMenu.waitFor({ state: "hidden" });
 
     // Toggle back OFF -> restores 5/16
     await targetSwitch.click();
@@ -308,14 +322,12 @@ test("v1.31.2 renders custom provider model toggles in right pane and keeps side
       () => document.querySelectorAll(".enabled-models-row").length === 16,
     );
 
-    // Click model row title -> opens ModelDetail with back button & keeps sidebar provider active
+    // Click model row title -> opens ModelDetail with back button & shows active provider/model in top dropdown trigger
     await targetRow.locator(".custom-model-row-main").click();
     await page.locator(".models-detail-back-button").waitFor();
     assert.match((await page.locator(".models-detail-back-button").textContent()) || "", /workbuddy2api/);
-    const activeProviderCurrent = await page
-      .locator(".config-sidebar-list .config-sidebar-item", { hasText: "workbuddy2api" })
-      .getAttribute("aria-current");
-    assert.equal(activeProviderCurrent, "page");
+    assert.match((await trigger.textContent()) || "", /workbuddy2api/);
+    assert.match((await trigger.locator(".models-provider-dropdown-sub").textContent()) || "", /gpt-6\.1-sol/);
 
     if (screenshotDir) {
       await page.screenshot({ path: path.join(screenshotDir, "v131-2-model-detail-back-dark.png") });
@@ -414,21 +426,28 @@ test("v1.31.7 narrow/foldable/mobile view switches top provider list to compact 
     await page.goto("http://127.0.0.1:4199/");
     await page.waitForSelector(".enabled-models-list");
 
-    // 1. Desktop (1280x800): sidebar visible, dropdown hidden
+    // 1. Desktop (1280x800): no nested sidebar, unified compact top dropdown visible
     const desktopMetrics = await page.evaluate(() => {
+      const split = document.querySelector(".models-config-layout > .config-split-view");
       const sidebar = document.querySelector(".models-config-layout .config-sidebar");
       const bar = document.querySelector(".models-provider-dropdown-bar");
+      const detail = document.querySelector(".models-config-layout .config-detail");
+      const splitRect = split.getBoundingClientRect();
+      const barRect = bar.getBoundingClientRect();
+      const detailRect = detail.getBoundingClientRect();
       return {
-        sidebarDisplay: getComputedStyle(sidebar).display,
-        sidebarWidth: sidebar.getBoundingClientRect().width,
+        hasSidebar: Boolean(sidebar),
         barDisplay: getComputedStyle(bar).display,
+        barHeight: barRect.height,
+        detailRatio: detailRect.height / splitRect.height,
       };
     });
-    assert.notEqual(desktopMetrics.sidebarDisplay, "none");
-    assert.ok(desktopMetrics.sidebarWidth >= 180);
-    assert.equal(desktopMetrics.barDisplay, "none");
+    assert.equal(desktopMetrics.hasSidebar, false);
+    assert.equal(desktopMetrics.barDisplay, "flex");
+    assert.ok(desktopMetrics.barHeight <= 56, `Desktop dropdown bar should stay compact (<=56px), got ${desktopMetrics.barHeight}`);
+    assert.ok(desktopMetrics.detailRatio >= 0.7, `Desktop detail pane should take >=70% height, got ${desktopMetrics.detailRatio}`);
 
-    // 2. Foldable narrow viewport (480x740): sidebar hidden, compact dropdown on top, >=65% vertical detail area
+    // 2. Foldable narrow viewport (480x740): unified compact dropdown on top, >=65% vertical detail area
     await page.setViewportSize({ width: 480, height: 740 });
     await page.waitForTimeout(150);
 
@@ -441,13 +460,13 @@ test("v1.31.7 narrow/foldable/mobile view switches top provider list to compact 
       const barRect = bar.getBoundingClientRect();
       const detailRect = detail.getBoundingClientRect();
       return {
-        sidebarDisplay: getComputedStyle(sidebar).display,
+        hasSidebar: Boolean(sidebar),
         barDisplay: getComputedStyle(bar).display,
         barHeight: barRect.height,
         detailRatio: detailRect.height / splitRect.height,
       };
     });
-    assert.equal(foldableMetrics.sidebarDisplay, "none");
+    assert.equal(foldableMetrics.hasSidebar, false);
     assert.equal(foldableMetrics.barDisplay, "flex");
     assert.ok(foldableMetrics.barHeight <= 56, `Dropdown bar should stay compact (<=56px), got ${foldableMetrics.barHeight}`);
     assert.ok(foldableMetrics.detailRatio >= 0.65, `Detail pane should take >=65% height, got ${foldableMetrics.detailRatio}`);

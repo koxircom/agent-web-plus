@@ -43,6 +43,8 @@ export interface EnabledModelsController {
   loading: boolean;
   /** Control currently waiting on the server, or null when idle. */
   pending: string | null;
+  /** Briefly true after an immediate switch mutation persists cleanly. */
+  justSaved: boolean;
   failure: Failure | null;
   setModels: (key: string, refs: string[], enabled: boolean) => void;
   setProvider: (providerId: string, enabled: boolean) => void;
@@ -78,10 +80,16 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   const [view, setView] = useState<EnabledModelsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const pendingRef = useRef<string | null>(null);
   const queuedRef = useRef<{ key: string; body: MutationBody } | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutateRef = useRef<((key: string, body: MutationBody) => void) | null>(null);
+
+  useEffect(() => () => {
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+  }, []);
 
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -114,6 +122,11 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
       queuedRef.current = { key, body };
       return;
     }
+    if (savedTimerRef.current) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+    setJustSaved(false);
     pendingRef.current = key;
     setPending(key);
     setFailure(null);
@@ -132,6 +145,13 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
           return;
         }
         setView(data);
+        if (body.op !== "resync") {
+          setJustSaved(true);
+          savedTimerRef.current = setTimeout(() => {
+            savedTimerRef.current = null;
+            setJustSaved(false);
+          }, 2200);
+        }
       } catch (error) {
         setFailure({ message: error instanceof Error ? error.message : String(error) });
       } finally {
@@ -175,6 +195,7 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
     view,
     loading,
     pending,
+    justSaved,
     failure,
     setModels,
     setProvider,
@@ -185,51 +206,60 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   };
 }
 
-/** Panel-wide note shown while `enabledModels` narrows the selector. */
+/** Panel-wide compact status strip shown while `enabledModels` narrows the selector. */
 export function EnabledModelsBanner({ controller }: { controller: EnabledModelsController }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { view, pending } = controller;
   if (!view) return null;
   const scoped = !view.allEnabled;
   const stale = view.stalePatterns.length;
   if (!scoped && stale === 0) return null;
 
+  const isZh = locale.startsWith("zh");
+
   return (
     <div className="enabled-models-banner">
-      <span
-        className="enabled-models-banner-text"
-        {...(stale > 0 ? { title: t("models.enabledStaleHint") } : {})}
-      >
-        {/* Name the setting and the file that holds it: the count alone left
-            the user guessing where the panel wrote, and both read the same in
-            every language. A long path is what gets cut, never the numbers. */}
-        <code className="enabled-models-banner-key" title={view.settingsPath}>
-          {view.settingsPath}
-        </code>
-        <code className="enabled-models-banner-facts">
-          {`· enabledModels ${view.enabledTotal}/${view.availableTotal}`}
-          {stale > 0 && ` · ${t("models.enabledStale", { count: stale })}`}
-        </code>
-      </span>
-      {view.editable && stale > 0 && (
-        <ConfigButton
-          size="small"
-          onClick={controller.pruneStale}
-          disabled={pending !== null}
-          title={t("models.enabledPruneHint")}
+      <div className="enabled-models-banner-facts-row">
+        <span
+          className="enabled-models-banner-pill"
+          title={view.settingsPath}
         >
-          {t("models.enabledPrune")}
-        </ConfigButton>
-      )}
-      {view.editable && scoped && (
-        <ConfigButton
-          size="small"
-          onClick={controller.clearScope}
-          disabled={pending !== null}
-          title={t("models.enabledClearHint")}
-        >
-          {t("models.enabledClear")}
-        </ConfigButton>
+          {isZh
+            ? `已启用模型 ${view.enabledTotal}/${view.availableTotal}`
+            : `enabledModels ${view.enabledTotal}/${view.availableTotal}`}
+        </span>
+        {stale > 0 && (
+          <span
+            className="enabled-models-banner-stale"
+            title={t("models.enabledStaleHint")}
+          >
+            {t("models.enabledStale", { count: stale })}
+          </span>
+        )}
+      </div>
+      {(view.editable && (stale > 0 || scoped)) && (
+        <div className="enabled-models-banner-actions">
+          {view.editable && stale > 0 && (
+            <ConfigButton
+              size="small"
+              onClick={controller.pruneStale}
+              disabled={pending !== null}
+              title={t("models.enabledPruneHint")}
+            >
+              {t("models.enabledPrune")}
+            </ConfigButton>
+          )}
+          {view.editable && scoped && (
+            <ConfigButton
+              size="small"
+              onClick={controller.clearScope}
+              disabled={pending !== null}
+              title={t("models.enabledClearHint")}
+            >
+              {t("models.enabledClear")}
+            </ConfigButton>
+          )}
+        </div>
       )}
     </div>
   );
@@ -412,6 +442,11 @@ export function EnabledModelsSection({
         <span className="enabled-models-count">
           {t("models.enabledCount", { enabled: provider.enabledCount, total: provider.models.length })}
         </span>
+        {controller.justSaved && (
+          <span className="enabled-models-saved-badge" role="status" data-pi-enabled-models-autosaved="true">
+            ✓ 已自动保存
+          </span>
+        )}
         <ConfigButton
           size="small"
           disabled={busy || !bulk.canEnable}

@@ -64,6 +64,11 @@ export function sessionRowCommand(id: string, action: string) {
   return sessionMenuCall("SESSION_ROW_COMMAND", id, action);
 }
 export const SESSION_MENU_DELETE_CONFIRM_MS = 4000;
+export const SESSION_OPTIMISTIC_DELETE_EVENT = "pi-web:session-delete-optimistic";
+export function dispatchOptimisticSessionDelete(ids: readonly string[], pending: boolean) {
+  if (typeof window === "undefined" || !ids.length) return;
+  window.dispatchEvent(new CustomEvent(SESSION_OPTIMISTIC_DELETE_EVENT, { detail: { ids: [...ids], pending } }));
+}
 export function clampSessionMenu(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number) {
   return { x: Math.max(8, Math.min(x, viewportWidth - width - 8)), y: Math.max(8, Math.min(y, viewportHeight - height - 8)) };
 }

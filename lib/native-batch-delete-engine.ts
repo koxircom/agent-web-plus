@@ -525,7 +525,14 @@ export function createBatchDeleteController(deps: {
       warn("[pi-enh] Batch deletion recovery lock could not be updated");
     }
     const selected = deps.getSelectedSessionBatchIds();
-    for (const sid of confirmed) {
+    const allConfirmedIds = new Set<string>(confirmed);
+    if (Array.isArray(done?.deletedSessionIds)) {
+      for (const sid of done.deletedSessionIds) {
+        if (typeof sid === "string" && sid) allConfirmedIds.add(sid);
+      }
+    }
+    for (const sid of allConfirmedIds) {
+      deps.markSessionAsDeleted(sid, 60000, false);
       deps.markSessionDeleteConfirmed(sid);
       selected.delete(sid);
       deps.cleanupDeletedSessionEverywhere(sid);
@@ -537,7 +544,7 @@ export function createBatchDeleteController(deps: {
       selected.add(sid);
     }
     deps.resetBatchRangeState();
-    if (activeSessionId && confirmed.has(activeSessionId)) {
+    if (activeSessionId && allConfirmedIds.has(activeSessionId)) {
       try { win.history?.replaceState?.(null, "", "/"); } catch {}
     }
     return { done: Boolean(done), unknown, notDeleted, confirmed, recoverySaved };

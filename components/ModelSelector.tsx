@@ -348,7 +348,6 @@ export function ModelSelector({
                   onChange={(event) => setFilter(event.target.value)}
                   placeholder={t("chat.filterModels")}
                   aria-label={t("chat.filterModels")}
-                  autoFocus={!isMobile}
                   autoComplete="off"
                   spellCheck={false}
                   style={{

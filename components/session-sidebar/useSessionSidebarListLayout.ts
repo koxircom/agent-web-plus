@@ -4,9 +4,15 @@ import {
   getEnhancementSessionItemTop,
   getEnhancementSessionSectionLayout,
   getEnhancementSessionTags,
+  hasEnhancementSessionGroupProcessor,
   hasEnhancementSessionLayout,
   processEnhancementSessionGroups,
 } from "@/lib/enhancement-sidebar-bridge";
+import {
+  applyBootstrapSessionPinArchive,
+  computeBootstrapSessionLayout,
+  type BootstrapPinArchiveState,
+} from "@/lib/sidebar-bootstrap";
 import { sessionsForProject } from "@/lib/project-groups";
 import { useI18n } from "@/hooks/useI18n";
 import { listSessionFamilies } from "@/lib/session-family";
@@ -43,6 +49,7 @@ export function useSessionSidebarListLayout(options: {
   collapsedWorkgroups: Set<string>;
   verifiedDecorations: Parameters<typeof getEnhancementSessionTags>[1];
   initialDecorations: Parameters<typeof getEnhancementSessionTags>[1];
+  initialPinArchive?: BootstrapPinArchiveState;
   initialRenderTime: Date | undefined;
   decorationRevision: number;
   openMenuSessionId: string | null;
@@ -82,6 +89,7 @@ export function useSessionSidebarListLayout(options: {
     collapsedWorkgroups,
     verifiedDecorations,
     initialDecorations,
+    initialPinArchive,
     initialRenderTime,
     decorationRevision,
     openMenuSessionId,
@@ -210,7 +218,11 @@ export function useSessionSidebarListLayout(options: {
 
   const recentDateGroups = useMemo(() => {
     if (listMode !== "recent") return [];
-    const families = groupWorkgroupSidebarFamilies(listSessionFamilies(recentCrossProjectSessions), workgroups, collapsedWorkgroups).map((family) => {
+    const baseSorted = processEnhancementSessionGroups(listSessionFamilies(recentCrossProjectSessions));
+    const sorted = hasEnhancementSessionGroupProcessor()
+      ? baseSorted
+      : applyBootstrapSessionPinArchive(baseSorted, initialPinArchive);
+    const families = groupWorkgroupSidebarFamilies(sorted, workgroups, collapsedWorkgroups).map((family) => {
       const decorate = <T extends { root: typeof family.root }>(row: T) => ({
         ...row,
         root: {
@@ -225,12 +237,15 @@ export function useSessionSidebarListLayout(options: {
     });
     noteRunStarts(runStartsRef.current, families, runningSessionIds);
     return sortAndGroupRecentFamilies(families, runStartsRef.current, startOfLocalDay(initialRenderTime instanceof Date ? initialRenderTime.getTime() : Date.now()));
-  }, [listMode, recentCrossProjectSessions, workgroups, collapsedWorkgroups, verifiedDecorations, runningSessionIds, initialRenderTime, runStartsRef]);
+  }, [listMode, recentCrossProjectSessions, workgroups, collapsedWorkgroups, verifiedDecorations, initialPinArchive, decorationRevision, runningSessionIds, initialRenderTime, runStartsRef]);
 
   const sessionFamilies = useMemo(() => {
-    const sorted = processEnhancementSessionGroups(listSessionFamilies(filteredSessions));
+    const baseSorted = processEnhancementSessionGroups(listSessionFamilies(filteredSessions));
+    const sorted = hasEnhancementSessionGroupProcessor()
+      ? baseSorted
+      : applyBootstrapSessionPinArchive(baseSorted, initialPinArchive);
     return groupWorkgroupSidebarFamilies(sorted, workgroups, collapsedWorkgroups);
-  }, [filteredSessions, workgroups, collapsedWorkgroups]);
+  }, [filteredSessions, workgroups, collapsedWorkgroups, initialPinArchive, decorationRevision]);
 
   const orderedBatchSessionIds = useMemo(() => {
     if (listMode === "recent") {
@@ -273,29 +288,39 @@ export function useSessionSidebarListLayout(options: {
 
   useEffect(() => {
     if (!openMenuSessionId) return;
-    const rowIsVisible = sessionFamilies.some((family) => family.root.id === openMenuSessionId
+    const visibleFamilies = listMode === "recent"
+      ? recentDateGroups.flatMap((group) => group.families)
+      : sessionFamilies;
+    const rowIsVisible = visibleFamilies.some((family) => family.root.id === openMenuSessionId
       || family.visibleWorkgroupChildren.some((child) => child.root.id === openMenuSessionId));
     if (!rowIsVisible && retainedBatchMenuSessionId !== openMenuSessionId) {
       setOpenMenuSessionId(null);
       setOpenMenuAnchor(null);
     }
-  }, [openMenuSessionId, retainedBatchMenuSessionId, sessionFamilies, setOpenMenuSessionId, setOpenMenuAnchor]);
+  }, [listMode, openMenuSessionId, recentDateGroups, retainedBatchMenuSessionId, sessionFamilies, setOpenMenuSessionId, setOpenMenuAnchor]);
 
   const enhancedLayout = hasEnhancementSessionLayout();
-  const sectionLayout = getEnhancementSessionSectionLayout(sessionFamilies);
+  const bootstrapLayout = useMemo(() => {
+    if (enhancedLayout) return null;
+    const rowHeight = (id: string) => SESSION_LIST_ITEM_HEIGHT + (mergeWorkgroupRoleTag(getEnhancementSessionTags(id, initialDecorations), getWorkgroupRoleTag(id, initialDecorations)).length ? 18 : 0);
+    return computeBootstrapSessionLayout(sessionFamilies, initialPinArchive, rowHeight);
+  }, [enhancedLayout, sessionFamilies, initialPinArchive, initialDecorations, decorationRevision]);
+
+  const sectionLayout = enhancedLayout
+    ? getEnhancementSessionSectionLayout(sessionFamilies)
+    : bootstrapLayout!.sectionLayout;
 
   const itemTops = useMemo(() => {
     if (enhancedLayout) return Array.from({ length: sessionFamilies.length + 1 }, (_, index) =>
       getEnhancementSessionItemTop(index, sessionFamilies, SESSION_LIST_ITEM_HEIGHT));
-    const tops = [0];
-    const rowHeight = (id: string) => SESSION_LIST_ITEM_HEIGHT + (mergeWorkgroupRoleTag(getEnhancementSessionTags(id, initialDecorations), getWorkgroupRoleTag(id, initialDecorations)).length ? 18 : 0);
-    for (const family of sessionFamilies) tops.push(tops[tops.length - 1] + rowHeight(family.root.id)
-      + family.visibleWorkgroupChildren.reduce((sum, child) => sum + rowHeight(child.root.id), 0));
-    return tops;
-  }, [enhancedLayout, sessionFamilies, initialDecorations, decorationRevision]);
+    return bootstrapLayout!.itemTops;
+  }, [enhancedLayout, sessionFamilies, bootstrapLayout]);
 
-  const openMenuFamilyIndex = openMenuSessionId ? sessionFamilies.findIndex((family) => family.root.id === openMenuSessionId
-    || family.visibleWorkgroupChildren.some((child) => child.root.id === openMenuSessionId)) : -1;
+  const openMenuFamilyIndex = openMenuSessionId
+    ? (listMode === "recent" ? recentDateGroups.flatMap((group) => group.families) : sessionFamilies)
+        .findIndex((family) => family.root.id === openMenuSessionId
+          || family.visibleWorkgroupChildren.some((child) => child.root.id === openMenuSessionId))
+    : -1;
 
   const virtualIndices = useMemo(() => getSessionListIndices(
     sessionFamilies.length,

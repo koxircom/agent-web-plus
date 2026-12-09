@@ -4,8 +4,10 @@ import { preloadImageCapabilities } from "@/lib/image-capabilities";
 import {
   getDraft,
   setDraft,
+  type ChatDraft,
   type ChatDraftFile,
 } from "@/lib/draft-store";
+import type { SessionReferenceTarget } from "@/lib/session-reference-target";
 import {
   MAX_UPLOAD_BATCH_BYTES,
   MAX_UPLOAD_FILE_BYTES,
@@ -34,6 +36,8 @@ export interface ChatInputFileOpsContext {
   setAttachedImages: Dispatch<SetStateAction<AttachedImage[]>>;
   valueRef: MutableRefObject<string>;
   attachedFilesRef: MutableRefObject<ChatDraftFile[]>;
+  attachedReferencesRef?: MutableRefObject<SessionReferenceTarget[]>;
+  buildCurrentDraft?: (overrides?: Partial<ChatDraft>) => ChatDraft;
   rawComposerFilesMapRef: MutableRefObject<Map<string, File>>;
   setAttachedFiles: Dispatch<SetStateAction<ChatDraftFile[]>>;
   isMountedRef: MutableRefObject<boolean>;
@@ -94,10 +98,11 @@ export async function runProcessImageFiles(
         const next = [...previous, ...accepted];
         ctx.attachedImagesRef.current = next;
         ctx.setAttachedImages(next);
-        if (owner) setDraft(owner, {
+        if (owner) setDraft(owner, ctx.buildCurrentDraft ? ctx.buildCurrentDraft({ images: next.map(imageToDraftImage) }) : {
           value: ctx.valueRef.current,
           images: next.map(imageToDraftImage),
           ...(ctx.attachedFilesRef.current.length ? { files: ctx.attachedFilesRef.current } : {}),
+          ...(ctx.attachedReferencesRef?.current?.length ? { references: ctx.attachedReferencesRef.current } : {}),
         });
         return accepted.length > 0;
       } else if (owner) {
@@ -162,10 +167,11 @@ export async function runProcessNativeFiles(
     ctx.attachedFilesRef.current = nextFiles;
     ctx.setAttachedFiles(nextFiles);
     if (targetDraftKey) {
-      setDraft(targetDraftKey, {
+      setDraft(targetDraftKey, ctx.buildCurrentDraft ? ctx.buildCurrentDraft({ files: nextFiles }) : {
         value: ctx.valueRef.current,
         images: ctx.attachedImagesRef.current.map(imageToDraftImage),
         files: nextFiles,
+        ...(ctx.attachedReferencesRef?.current?.length ? { references: ctx.attachedReferencesRef.current } : {}),
       });
     }
 
@@ -177,10 +183,11 @@ export async function runProcessNativeFiles(
         ctx.attachedFilesRef.current = updated;
         ctx.setAttachedFiles(updated);
         if (targetDraftKey) {
-          setDraft(targetDraftKey, {
+          setDraft(targetDraftKey, ctx.buildCurrentDraft ? ctx.buildCurrentDraft({ files: updated }) : {
             value: ctx.valueRef.current,
             images: ctx.attachedImagesRef.current.map(imageToDraftImage),
             files: updated,
+            ...(ctx.attachedReferencesRef?.current?.length ? { references: ctx.attachedReferencesRef.current } : {}),
           });
         }
         return;
@@ -328,10 +335,11 @@ export async function runRetryFile(
         ctx.attachedFilesRef.current = updated;
         ctx.setAttachedFiles(updated);
         if (targetDraftKey) {
-          setDraft(targetDraftKey, {
+          setDraft(targetDraftKey, ctx.buildCurrentDraft ? ctx.buildCurrentDraft({ files: updated }) : {
             value: ctx.valueRef.current,
             images: ctx.attachedImagesRef.current.map(imageToDraftImage),
             files: updated,
+            ...(ctx.attachedReferencesRef?.current?.length ? { references: ctx.attachedReferencesRef.current } : {}),
           });
         }
         return;

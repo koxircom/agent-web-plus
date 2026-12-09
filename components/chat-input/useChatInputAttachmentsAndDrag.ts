@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
-import { clearDraft, getDraft, hydrateCommittedRecoveryDraft, setDraft, type ChatDraftFile } from "@/lib/draft-store";
+import { clearDraft, getDraft, hydrateCommittedRecoveryDraft, setDraft, type ChatDraft, type ChatDraftFile } from "@/lib/draft-store";
 import { formatShortRelativeTime } from "@/lib/i18n/format";
 import type { ComposerUndoStack } from "@/lib/native-composer-enhancements";
 import { routeDocumentPickerFiles } from "@/lib/composer-file-picker";
@@ -54,6 +54,7 @@ export function useChatInputAttachmentsAndDrag(args: {
   attachedImagesRef: MutableRefObject<AttachedImage[]>;
   attachedFilesRef: MutableRefObject<ChatDraftFile[]>;
   attachedReferencesRef: MutableRefObject<SessionReferenceTarget[]>;
+  buildCurrentDraft: (overrides?: Partial<ChatDraft>) => ChatDraft;
   rawComposerFilesMapRef: MutableRefObject<Map<string, File>>;
   pendingImagesForOwner: (key: string | undefined) => number;
   pendingImageOwnersRef: MutableRefObject<Set<{ key: string | undefined; count: number }>>;
@@ -107,6 +108,7 @@ export function useChatInputAttachmentsAndDrag(args: {
     attachedImagesRef,
     attachedFilesRef,
     attachedReferencesRef,
+    buildCurrentDraft,
     rawComposerFilesMapRef,
     pendingImagesForOwner,
     pendingImageOwnersRef,
@@ -144,6 +146,8 @@ export function useChatInputAttachmentsAndDrag(args: {
     setAttachedImages,
     valueRef,
     attachedFilesRef,
+    attachedReferencesRef,
+    buildCurrentDraft,
     rawComposerFilesMapRef,
     setAttachedFiles,
     isMountedRef,
@@ -264,7 +268,7 @@ export function useChatInputAttachmentsAndDrag(args: {
       attachedFilesRef.current = cleanedFiles;
       const owner = draftKeyRef.current;
       if (owner && files.some((file) => Boolean(file.previewUrl))) {
-        const draft = getDraft(owner) ?? { value: valueRef.current, images: attachedImagesRef.current.map(imageToDraftImage) };
+        const draft = getDraft(owner) ?? buildCurrentDraft();
         setDraft(owner, { ...draft, files: cleanedFiles });
       }
     };
@@ -366,11 +370,7 @@ export function useChatInputAttachmentsAndDrag(args: {
     setAttachedFiles(next);
     const owner = draftKeyRef.current;
     if (owner) {
-      setDraft(owner, {
-        value: valueRef.current,
-        images: attachedImagesRef.current.map(imageToDraftImage),
-        ...(next.length ? { files: next } : {}),
-      });
+      setDraft(owner, buildCurrentDraft({ files: next }));
     }
     setVideoPreviewFile((current) => current?.id === fileId ? null : current);
   }, []);
@@ -379,24 +379,20 @@ export function useChatInputAttachmentsAndDrag(args: {
 
   useEffect(() => {
     if (!draftKey || draftKeyRef.current !== draftKey || draftHydratedKeyRef.current !== draftKey) return;
-    setDraft(draftKey, {
+    setDraft(draftKey, buildCurrentDraft({
       value,
       images: attachedImages.map(imageToDraftImage),
-      ...(attachedFiles.length > 0 ? { files: attachedFiles } : {}),
-      ...(attachedReferences.length > 0 ? { references: attachedReferences } : {}),
-    });
-  }, [attachedImages, attachedFiles, attachedReferences, draftKey, value]);
+      files: attachedFiles,
+      references: attachedReferences,
+    }));
+  }, [attachedImages, attachedFiles, attachedReferences, buildCurrentDraft, draftKey, value]);
 
   useEffect(() => {
     const previousDraftKey = draftKeyRef.current;
     if (previousDraftKey === draftKey && draftHydratedKeyRef.current === (draftKey ?? null)) return;
 
     if (previousDraftKey && previousDraftKey !== draftKey) {
-      setDraft(previousDraftKey, {
-        value: valueRef.current,
-        images: attachedImagesRef.current.map(imageToDraftImage),
-        ...(attachedFilesRef.current && attachedFilesRef.current.length > 0 ? { files: attachedFilesRef.current } : {}),
-      });
+      setDraft(previousDraftKey, buildCurrentDraft());
     }
 
     const draft = draftKey ? getDraft(draftKey) : null;
@@ -441,22 +437,23 @@ export function useChatInputAttachmentsAndDrag(args: {
     if(!draftKey || draftKey.startsWith("new:") || draftKey.startsWith("parked-new:"))return;
     let cancelled=false;
     const key=draftKey;
-    const before=JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current]);
+    const before=JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current,attachedReferencesRef.current]);
     draftHydratedKeyRef.current=null;
     draftHydrationPromiseRef.current = hydrateCommittedRecoveryDraft(key).then(restored=>{
       if(cancelled||draftKeyRef.current!==key)return;
-      if(restored && before===JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current])){
+      if(restored && before===JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current,attachedReferencesRef.current])){
         const images=draftImagesToAttachedImages(restored.images);
-        valueRef.current=restored.value;attachedImagesRef.current.forEach(revokeImagePreview);attachedImagesRef.current=images;attachedFilesRef.current=restored.files??[];
-        setValue(restored.value);setAttachedImages(images);setAttachedFiles(restored.files??[]);
+        const references=restored.references??[];
+        valueRef.current=restored.value;attachedImagesRef.current.forEach(revokeImagePreview);attachedImagesRef.current=images;attachedFilesRef.current=restored.files??[];attachedReferencesRef.current=references;
+        setValue(restored.value);setAttachedImages(images);setAttachedFiles(restored.files??[]);setAttachedReferences(references);
       }
     }).finally(()=>{
       if(cancelled||draftKeyRef.current!==key)return;
       draftHydratedKeyRef.current=key;
-      if(before!==JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current]))setDraft(key,{value:valueRef.current,images:attachedImagesRef.current.map(imageToDraftImage),...(attachedFilesRef.current.length?{files:attachedFilesRef.current}:{})});
+      if(before!==JSON.stringify([valueRef.current,attachedImagesRef.current.map(imageToDraftImage),attachedFilesRef.current,attachedReferencesRef.current]))setDraft(key,buildCurrentDraft());
     });
     return ()=>{cancelled=true;};
-  },[draftKey]);
+  },[buildCurrentDraft, draftKey]);
 
   const resizeTextarea = useCallback(() => {
     const ta = textareaRef.current;

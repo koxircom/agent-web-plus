@@ -70,34 +70,37 @@ test("loads settings presentation lazily from dynamic modal entrypoints", async 
   assert.doesNotMatch(globalCssSource, /\.settings-dialog-backdrop \{/);
 });
 
-test("every settings section uses the shared list-detail layout", () => {
+test("every settings section uses the shared top-picker detail layout", () => {
   for (const [name, source] of configSources) {
-    for (const primitive of ["ConfigPanelShell", "ConfigSplitView", "ConfigSidebar", "ConfigDetail", "ConfigFooter"]) {
+    for (const primitive of ["ConfigPanelShell", "ConfigSplitView", "ConfigDetail", "ConfigFooter"]) {
       assert.match(source, new RegExp(`<${primitive}`), `${name} should use ${primitive}`);
     }
+    const pickerRe = name === "ModelsConfig" ? /<ModelsProviderDropdown\b/ : /<ConfigEntityPicker\b/;
+    assert.match(source, pickerRe, `${name} should render a top dropdown picker`);
+    assert.doesNotMatch(source, /<ConfigSidebar\b/, `${name} should not mount ConfigSidebar`);
   }
 });
 
-test("all subpanel sidebars share one typography scale", () => {
+test("all subpanel dropdowns and group headings share one typography scale", () => {
   const sources = Object.fromEntries(configSources);
   assert.match(cssSource, /\.config-sidebar-text \{[\s\S]*?font-family: inherit[\s\S]*?font-size: 12px/);
   assert.match(cssSource, /\.config-sidebar-group-label \{[\s\S]*?font-family: inherit[\s\S]*?font-size: 10px/);
-  for (const source of Object.values(sources)) {
-    assert.match(source, /<ConfigSidebarText/);
-  }
+  assert.match(globalCssSource, /\.config-entity-picker-option-name \{/);
   for (const name of ["SkillsConfig", "AgentsConfig", "PluginsConfig", "McpConfig"]) {
     assert.match(sources[name], /<ConfigSidebarGroupLabel/);
+    assert.match(sources[name], /<ConfigEntityOption/);
   }
 });
 
-test("skills and sub-agents share interactive sidebar rows", () => {
+test("skills and sub-agents share interactive sidebar primitives and unified dropdown rows", () => {
   const sources = Object.fromEntries(configSources);
-  for (const name of ["SkillsConfig", "AgentsConfig", "PluginsConfig"]) {
-    assert.match(sources[name], /<ConfigSidebarItem/);
+  for (const name of ["SkillsConfig", "AgentsConfig", "PluginsConfig", "McpConfig"]) {
+    assert.match(sources[name], /<ConfigEntityOption/);
   }
   assert.match(templateSource, /export function ConfigSidebarItem[\s\S]*?className=\{\["config-sidebar-item"/);
   assert.match(cssSource, /\.config-sidebar-item:not\(:disabled\):hover,[\s\S]*?background: var\(--bg-hover\)/);
   assert.match(cssSource, /\.config-sidebar-item:focus-visible \{[\s\S]*?outline: 2px solid var\(--accent\)/);
+  assert.match(globalCssSource, /\.config-entity-picker-option-main:focus-visible \{[\s\S]*?outline: 2px solid var\(--accent\)/);
   assert.doesNotMatch(templateSource, /setHovered|setFocusVisible|useState/);
   assert.doesNotMatch(sources.SkillsConfig, /onMouseEnter[\s\S]*?var\(--bg-hover\)/);
 });
@@ -107,12 +110,12 @@ test("all shared config sidebar items use a fixed 30px height", () => {
   assert.match(cssSource, /\.config-list-action-button \{[\s\S]*?height: 30px[\s\S]*?min-height: 30px/);
 });
 
-test("plugin sidebar rows omit detail metadata", () => {
+test("plugin picker rows omit detail metadata", () => {
   const pluginSource = Object.fromEntries(configSources).PluginsConfig;
-  const sidebarSource = pluginSource.match(/<ConfigSidebarList>[\s\S]*?<\/ConfigSidebarList>/)?.[0] ?? "";
-  assert.match(sidebarSource, /<ConfigSidebarItem/);
-  assert.match(sidebarSource, /<ConfigSidebarText[\s\S]*?\{pkg\.source\}/);
-  assert.doesNotMatch(sidebarSource, /resourceSummary\(pkg|versionSummary\(pkg/);
+  const pickerSource = pluginSource.match(/<ConfigEntityPicker[\s\S]*?<\/ConfigEntityPicker>/)?.[0] ?? "";
+  assert.match(pickerSource, /<ConfigEntityOption/);
+  assert.match(pickerSource, /label=\{pkg\.source\}/);
+  assert.doesNotMatch(pickerSource, /resourceSummary\(pkg|versionSummary\(pkg/);
 });
 
 test("skill scope group labels are localized", () => {
@@ -310,11 +313,11 @@ test("the MCP panel's words come from the locale files, and its reasons are visi
 test("skills and plugins switch whole groups from the group heading, not from a bar", () => {
   const sources = Object.fromEntries(configSources);
   for (const name of ["SkillsConfig", "PluginsConfig"]) {
-    const sidebar = sources[name].match(/<ConfigSidebar>[\s\S]*?<\/ConfigSidebar>/)?.[0] ?? "";
+    const picker = sources[name].match(/<ConfigEntityPicker[\s\S]*?<\/ConfigEntityPicker>/)?.[0] ?? "";
     // The switch sits in the heading row, so the list keeps all of its height.
-    assert.match(sidebar, /<ConfigSidebarGroupLabel\s+aside=\{\s*<ConfigSidebarGroupSwitch/, name);
-    assert.match(sidebar, /<ConfigSidebarGroupStatus /, name);
-    assert.doesNotMatch(sidebar, /<ConfigButton/, name);
+    assert.match(picker, /<ConfigSidebarGroupLabel\s+aside=\{\s*<ConfigSidebarGroupSwitch/, name);
+    assert.match(picker, /<ConfigSidebarGroupStatus /, name);
+    assert.doesNotMatch(picker, /<ConfigButton/, name);
   }
   assert.doesNotMatch(templateSource, /ConfigSidebarBulkActions/);
   assert.doesNotMatch(cssSource, /config-sidebar-bulk/);
@@ -343,4 +346,6 @@ test("Settings › MCP switches whole groups from the heading too, and a disable
   assert.match(templateSource, /export function ConfigTrustNotice\(\{\n\s*id,[\s\S]*?<ConfigNotice\n\s*id=\{id\}/);
   assert.match(mcp, /describedBy=\{block \? blockNoticeId : undefined\}/);
   assert.match(mcp, /<ConfigSwitch[\s\S]*?describedBy=\{note \? noteId : undefined\}/);
+  assert.match(mcp, /<Fragment key=\{`\$\{file\.path\}:\$\{problem\.reason\}:\$\{detail \?\? ""\}:\$\{idx\}`\}>/);
+  assert.match(templateSource, /listenForPanelEscape\(document, \(\) => onCloseRef\.current\(\)\)/);
 });

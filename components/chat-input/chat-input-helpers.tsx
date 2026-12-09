@@ -362,10 +362,10 @@ export const THINKING_LEVEL_DESC_KEYS: Record<typeof THINKING_LEVELS[number], st
   medium: "chat.thinkingMedium", high: "chat.thinkingHigh", xhigh: "chat.thinkingXhigh", max: "chat.thinkingMax", ultra: "chat.thinkingUltra",
 };
 
+import { formatCompactTokens } from "@/lib/format-tokens";
+
 export function formatTokenCount(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
-  return tokens.toLocaleString();
+  return formatCompactTokens(tokens);
 }
 
 export type BuiltinSlashCommand = {

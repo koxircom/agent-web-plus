@@ -262,13 +262,20 @@ export function initSessionAndCache(ctx: EnhancementsKernelContext): void {
   };
 
   const activeSingleSessionDeletes = new Set<string>();
-  const applyConfirmedSessionDelete = (deletedId: string) => applyConfirmedSessionDeleteWith(deletedId, {
-    markSessionAsDeleted: ctx.fn.markSessionAsDeleted,
-    markSessionDeleteConfirmed: ctx.fn.markSessionDeleteConfirmed,
-    cleanupDeletedSessionEverywhere: ctx.fn.cleanupDeletedSessionEverywhere,
-    cleanupSessionUploadedFiles: ctx.fn.cleanupSessionUploadedFiles,
-    localStorage: win.localStorage,
-  });
+  const applyConfirmedSessionDelete = (deletedId: string, deletedIds?: string[]) => {
+    const ids = Array.isArray(deletedIds) && deletedIds.length > 0
+      ? [...new Set([deletedId, ...deletedIds.filter((id) => typeof id === "string" && id.length > 0)])]
+      : [deletedId];
+    for (const sid of ids) {
+      applyConfirmedSessionDeleteWith(sid, {
+        markSessionAsDeleted: ctx.fn.markSessionAsDeleted,
+        markSessionDeleteConfirmed: ctx.fn.markSessionDeleteConfirmed,
+        cleanupDeletedSessionEverywhere: ctx.fn.cleanupDeletedSessionEverywhere,
+        cleanupSessionUploadedFiles: ctx.fn.cleanupSessionUploadedFiles,
+        localStorage: win.localStorage,
+      });
+    }
+  };
   const isSessionIngested = (sid: string, meta = ctx.knownSessionsMap.get(sid)) => getSessionNavEng()?.isSessionIngested?.(sid, meta) ?? false;
   const ensureSessionIngestedBeforeDelete = async (sid: string) => {
     const eng = getSessionNavEng();

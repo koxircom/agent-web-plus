@@ -17,7 +17,9 @@ const {
 
 test("formats live elapsed time using the existing stopwatch units", () => {
   assert.equal(formatLiveTaskElapsed(1000, 13_345), "12.3s");
+  assert.equal(formatLiveTaskElapsed(0, 119_600), "2分0秒");
   assert.equal(formatLiveTaskElapsed(0, 121_000), "2分1秒");
+  assert.equal(formatLiveTaskElapsed(0, 3_599_600), "1小时0分");
   assert.equal(formatLiveTaskElapsed(0, 3_661_000), "1小时1分1秒");
   assert.equal(formatLiveTaskElapsed(0, 7_200_000), "2小时0分");
   assert.equal(formatLiveTaskElapsed(5000, 0), "0.0s");

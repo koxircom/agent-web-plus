@@ -11,10 +11,10 @@ export function SessionUsageSummary({usage,contextUsageUnavailableReason,cost=0,
  const percent=ctx?.percent;
  const contextLabel=contextUsageUnavailableReason&&!ctx?.contextWindow?'不可获取':`${used} / ${window}`;
  const tooltip=[contextUsageUnavailableReason
-   ? `上下文占用：${contextUsageUnavailableReason}${ctx?.contextWindow?`（上下文上限 ${ctx.contextWindow.toLocaleString(locale)} Token）`:''}`
-   : `上下文占用：${ctx?.tokens!=null?ctx.tokens.toLocaleString(locale):'待同步'} / ${ctx?.contextWindow?ctx.contextWindow.toLocaleString(locale):'上限待同步'} Token（上次调用）`,
+   ? `上下文占用：${contextUsageUnavailableReason}${ctx?.contextWindow?`（上下文上限 ${formatUsageTokens(ctx.contextWindow)} Token）`:''}`
+   : `上下文占用：${ctx?.tokens!=null?formatUsageTokens(ctx.tokens):'待同步'} / ${ctx?.contextWindow?formatUsageTokens(ctx.contextWindow):'上限待同步'} Token（上次调用）`,
   ...(percent!=null?[`上下文比例：${percent.toFixed(1)}%`]:[]),
-  tokens?`累计 Token：${tokens.total.toLocaleString(locale)}；非缓存输入：${tokens.input.toLocaleString(locale)}；输出：${tokens.output.toLocaleString(locale)}；缓存读取：${tokens.cacheRead.toLocaleString(locale)}；缓存写入：${tokens.cacheWrite.toLocaleString(locale)}`:'累计 Token：待同步',
+  tokens?`累计 Token：${formatUsageTokens(tokens.total)}；非缓存输入：${formatUsageTokens(tokens.input)}；输出：${formatUsageTokens(tokens.output)}；缓存读取：${formatUsageTokens(tokens.cacheRead)}；缓存写入：${formatUsageTokens(tokens.cacheWrite)}`:'累计 Token：待同步',
   ...(cost>0?[`费用：$${cost.toFixed(4)}`]:[])].join('\n');
  return <button type="button" aria-label="会话信息" aria-pressed={active} aria-hidden={covered||undefined} disabled={disabled||covered} tabIndex={covered?-1:undefined} onClick={onClick} title={tooltip}
  className={`session-usage-summary${mobile?' mobile-session-stats':` ow-topbar-btn${active?' is-active':''}`}`} data-session-usage-summary="true" data-topbar-panel-trigger="session" data-mobile-toolbar-stats={mobile?'true':undefined}

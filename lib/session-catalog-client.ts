@@ -6,7 +6,7 @@ export function mergeLocalSessions(server: SessionInfo[], local: SessionInfo[]):
   const pending = new Map(local.filter((session) => session.submissionPending).map((session) => [session.id, session]));
   return [...local.filter((session) => !ids.has(session.id)), ...server.map((session) => {
     const submission = pending.get(session.id);
-    return submission && !session.name && !session.firstMessage
+    return submission && !session.name && !session.firstMessage && !(session.messageCount > 0)
       ? { ...session, ...submission, projectKey: session.projectKey, projectRoot: session.projectRoot }
       : session;
   })];

@@ -27,6 +27,7 @@ import {
 
 export interface SessionReconciliationOptions {
   sessionId: string | null;
+  sessionPending?: boolean;
   sessionPath?: string;
   sessionModified?: string;
   sessionRefreshKey?: number | string;
@@ -81,6 +82,7 @@ export interface SessionReconciliationOptions {
 export function useSessionReconciliation(options: SessionReconciliationOptions) {
   const {
     sessionId,
+    sessionPending = false,
     sessionPath,
     sessionModified,
     sessionRefreshKey,
@@ -328,10 +330,12 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
         recordNativeTaskTiming(sid, state.taskTiming, true);
         if (nativeTaskClockRef.current?.sessionId !== sid || !nativeTaskClockRef.current.active) observeNativeTaskStart(sid);
         sdkAgentActiveRef.current = Boolean(state.isStreaming);
-        rpcPromptPendingRef.current = Boolean(state.isPromptRunning);
-        if (state.isRetrying && !sdkAgentActiveRef.current && !rpcPromptPendingRef.current) {
-          rpcPromptPendingRef.current = true;
-        }
+        const localSendInFlight = !stopRequestedRef.current && (
+          Boolean(preparationRef.current)
+          || isStreamingPromptDispatchingForSession(sid)
+          || getPendingPromptSubmissions().some((row) => row.sessionId === sid && row.status === "sending")
+        );
+        rpcPromptPendingRef.current = Boolean(state.isPromptRunning || localSendInFlight);
         if (state.isStreaming) setAgentPhase(current => current?.kind === "waiting_followup" ? { kind: "waiting_model" } : current);
         return;
       }
@@ -356,6 +360,7 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
     sdkAgentActiveRef,
     sessionHookMountedRef,
     sessionIdRef,
+    sessionPending,
     setAgentPhase,
     setAutoCompactionEnabled,
     setContextUsage,
@@ -368,6 +373,7 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
   ]);
 
   const reconcileSelectedHistory = useEffectEvent(() => {
+    if (sessionPending) return;
     const sid = session?.id ?? sessionIdRef.current;
     if (!sid || !sessionHookMountedRef.current || agentRunningRef.current) return;
     if (sid) {
@@ -378,6 +384,7 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
   const session = sessionId ? { id: sessionId } : null;
 
   const revalidateSelectedHistory = useEffectEvent(() => {
+    if (sessionPending) return;
     const sid = sessionId ?? sessionIdRef.current;
     if (!sid || !sessionHookMountedRef.current || agentRunningRef.current) return;
     void loadSession(sid);
@@ -387,11 +394,12 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
   useEffect(() => {
     if (previousSessionRefreshKeyRef.current === sessionRefreshKey) return;
     previousSessionRefreshKeyRef.current = sessionRefreshKey;
+    if (sessionPending) return;
     revalidateSelectedHistory();
-  }, [sessionRefreshKey]);
+  }, [sessionRefreshKey, sessionPending]);
 
   const reconcileIdleRunningState = useCallback(async (sid: string) => {
-    if (!sessionHookMountedRef.current || sessionIdRef.current !== sid || stopRequestedRef.current) return;
+    if (sessionPending || !sessionHookMountedRef.current || sessionIdRef.current !== sid || stopRequestedRef.current) return;
     const runId = promptRunIdRef.current;
     const revision = agentStateRevisionRef.current;
     const composerStore = typeof window === "undefined" ? null : initializeNativeComposerModeStore(window);
@@ -421,7 +429,7 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
       if (nativeTaskClockRef.current?.sessionId !== sid || !nativeTaskClockRef.current.active) observeNativeTaskStart(sid);
       cancelEventStreamGrace();
       sdkAgentActiveRef.current = Boolean(state.isStreaming);
-      rpcPromptPendingRef.current = Boolean(state.isPromptRunning || state.isRetrying || !state.isStreaming);
+      rpcPromptPendingRef.current = Boolean(state.isPromptRunning);
       agentRunningRef.current = true;
       assistantRunIdentityRef.current = assistantRunIdentityFor(sid, dataRef.current, activeLeafIdRef.current, promptRunIdRef.current);
       setAgentRunning(true);
@@ -450,6 +458,7 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
     sdkAgentActiveRef,
     sessionHookMountedRef,
     sessionIdRef,
+    sessionPending,
     setAgentPhase,
     setAgentRunning,
     setAutoCompactionEnabled,
@@ -471,14 +480,15 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
 
   useEffect(() => {
     const sid = sessionId;
-    if (!sid || sessionRunning !== true || agentRunning) return;
+    if (!sid || sessionPending || sessionRunning !== true || agentRunning) return;
     void reconcileIdleRunningState(sid);
-  }, [sessionRunning, agentRunning, sessionId, reconcileIdleRunningState]);
+  }, [sessionRunning, agentRunning, sessionId, sessionPending, reconcileIdleRunningState]);
 
   const catalogHistorySource = sessionId ? `${sessionId}:${sessionPath ?? ""}:${sessionModified ?? ""}` : null;
   const previousCatalogHistorySourceRef = useRef(catalogHistorySource);
   const catalogHistoryDirtyRef = useRef(false);
   useEffect(() => {
+    if (sessionPending) return;
     const prevSource = previousCatalogHistorySourceRef.current;
     if (prevSource !== catalogHistorySource) {
       previousCatalogHistorySourceRef.current = catalogHistorySource;
@@ -492,7 +502,7 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
       catalogHistoryDirtyRef.current = false;
       void loadSession(sessionId);
     }
-  }, [catalogHistorySource, agentRunning, sessionRunning, sessionId, loadSession]);
+  }, [catalogHistorySource, agentRunning, sessionRunning, sessionId, sessionPending, loadSession]);
 
   return {
     refreshPromptInbox,

@@ -88,7 +88,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
         skipInitialProjectSelection={initialCwdEngineRef.current === catalogEngine && initialNavigation.requestedCwd !== null}
         onInitialRestoreDone={handleInitialRestoreDone}
         refreshKey={refreshKey}
-        onSessionDeleted={piExecutionReady ? handleSessionDeleted : undefined}
+        onSessionDeleted={handleSessionDeleted}
         selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
         onCwdChange={handleCwdChange}
         onOpenFile={handleOpenFile}

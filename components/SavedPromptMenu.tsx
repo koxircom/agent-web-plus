@@ -130,7 +130,7 @@ export function SavedPromptMenu({ submissions, currentSessionId, onConfirm, onDi
       </button>
       {open && createPortal(
         <div ref={panelRef} role="dialog" aria-label="已保留消息" onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); close(true); } }}
-          style={{ position: "fixed", zIndex: 160, left: anchor.left, bottom: anchor.bottom, width: "min(420px, calc(100vw - 24px))", maxHeight: `min(60dvh, ${anchor.maxHeight}px)`, overflowY: "auto", overscrollBehavior: "contain", boxSizing: "border-box", padding: "10px 14px", border: "1px solid var(--border)", borderRadius: 12, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 8px 24px rgba(0,0,0,0.18)", fontSize: 13 }}>
+          style={{ position: "fixed", zIndex: 160, left: anchor.left, bottom: anchor.bottom, width: "min(420px, calc(100vw - 24px))", maxHeight: `min(60dvh, ${anchor.maxHeight}px)`, overflowY: "auto", overscrollBehavior: "contain", boxSizing: "border-box", padding: "10px 14px", border: "1px solid var(--border)", borderRadius: 13, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 8px 24px rgba(0,0,0,0.18)", fontSize: 13 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: 8 }}>
             <span>已保留消息</span>
             <button ref={closeRef} type="button" aria-label="关闭已保留消息" style={buttonStyle} onClick={() => close(true)}>×</button>

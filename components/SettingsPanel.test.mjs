@@ -372,3 +372,14 @@ test("General settings hosts the shared account-security and change-password car
   assert.match(myAccountTabSource, /action:\s*"update_personal_rules"/);
   assert.doesNotMatch(myAccountTabSource, /change_self_password|update_self_rules/);
 });
+
+test("enforces fail-closed capability gating for privileged panels and responsive self-protection in UsersSettingsPanel", () => {
+  assert.match(panelSource, /const canManage = webUserCaps\.loaded && webUserCaps\.canManage;/);
+  assert.match(panelSource, /\{showAdminSettings && <UsersSettingsPanel \/>\}/);
+  assert.match(panelSource, /if \(!canManage\) return;/);
+  assert.match(panelSource, /mountedSections\.has\(id\) && \(canManage \|\| MEMBER_ALLOWED_SETTINGS_SECTIONS\.has\(id\)\)/);
+  assert.match(usersPanelSource, /const isCurrentUser = Boolean\(data\.currentUser\?\.id && data\.currentUser\.id === user\.id\);/);
+  assert.match(usersPanelSource, /disabled=\{busy \|\| isCurrentUser\}/);
+  assert.match(usersPanelSource, /disabled=\{busy \|\| isDeleting \|\| isCurrentUser\}/);
+  assert.match(cssSource, /@container settings-main \(max-width: 580px\)[\s\S]*?\.users-settings-grid-3/);
+});

@@ -430,7 +430,7 @@ test("v1.31.3 desktop composer flush alignment, zero-flash model names, hidden z
     assert.doesNotMatch(initialPaintText.bodyText, /workbuddy2api\/deepseek-v4\.1-flash/, "Frame 1 must not flash raw model slug");
     assert.match(initialPaintText.footerModelText, /Deepseek-V4\.1-Flash \(x0\.00\)/, "Composer footer must resolve friendly name immediately on Frame 1");
     assert.doesNotMatch(initialPaintText.bodyText, /\$0\.0000/, "Zero-cost turn trigger must hide $0.0000 noise");
-    assert.match(initialPaintText.bodyText, /主会话 48,448 tokens · 2步/);
+    assert.match(initialPaintText.bodyText, /48\.4K tokens · 2步/);
     assert.equal(initialPaintText.headerCount, 0, "Topbar Git delivery must be hidden by default");
 
     // 2. Desktop composer flush edge alignment with message column (left & right <= 1px)

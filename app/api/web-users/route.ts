@@ -4,9 +4,10 @@ import { discoverAdminSkillsCatalog } from "@/lib/admin-skills-catalog";
 import { getAllowedFileRoots } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
+  isSecureRequest,
   isWebPasswordEnabled,
-  PI_WEB_SESSION_COOKIE,
   PI_WEB_SESSION_MAX_AGE,
+  resolveSessionCookieName,
 } from "@/lib/web-auth";
 import {
   BUILTIN_PERMISSION_GROUP_PRESETS,
@@ -37,14 +38,9 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 
-function isSecureRequest(request: Request): boolean {
-  return new URL(request.url).protocol === "https:"
-    || request.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim() === "https";
-}
-
 function attachSessionCookie(response: NextResponse, request: NextRequest, user: Parameters<typeof createWebSessionTokenForUser>[0], password: string | undefined): void {
   response.cookies.set({
-    name: PI_WEB_SESSION_COOKIE,
+    name: resolveSessionCookieName(request),
     value: createWebSessionTokenForUser(user, password),
     httpOnly: true,
     sameSite: "lax",

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { isComposerFilePasteEnabled } from "../chat-input/ChatInputMediaHelpers";
 import type { AttachedImage, ChatInputHandle } from "../ChatInput";
 import type { BuiltinSlashCommandResult } from "@/hooks/useAgentSession";
 import { useDragDrop } from "@/hooks/useDragDrop";
@@ -10,8 +11,8 @@ import type { ComposerFileRecovery } from "@/lib/draft-store";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
 import { getInlineSuggestion } from "@/lib/inline-suggestion";
-import { buildNativeTurnDurations } from "@/lib/native-turn-duration";
-import { buildNativeTurnUsages } from "@/lib/native-turn-usage";
+import { buildNativeTurnDurations, type NativeTurnDuration } from "@/lib/native-turn-duration";
+import { buildNativeTurnUsages, type NativeTurnUsageValue } from "@/lib/native-turn-usage";
 import { latestQuickReplyEntryId } from "@/lib/native-quick-reply";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
@@ -263,6 +264,23 @@ export function useChatWindowSwarmHandlers({
   };
 }
 
+function mergeServerTurnMetrics<T>(
+  computed: Map<string, T>,
+  serverMap: Record<string, T> | undefined,
+  entryIds: string[],
+  protectedTurnStartIndex: number,
+): Map<string, T> {
+  if (!serverMap) return computed;
+  const merged = new Map(computed);
+  for (let index = 0; index < protectedTurnStartIndex; index += 1) {
+    const entryId = entryIds[index];
+    if (!entryId || merged.has(entryId)) continue;
+    const serverValue = serverMap[entryId];
+    if (serverValue) merged.set(entryId, serverValue);
+  }
+  return merged;
+}
+
 export function useChatWindowStatsAndMeta({
   session,
   sessionIdRef,
@@ -276,6 +294,8 @@ export function useChatWindowStatsAndMeta({
   messages,
   entryIds,
   hasEarlierMessages,
+  serverTurnDurations,
+  serverTurnUsages,
   agentRunning,
   sessionBusy,
   currentPromptSessionId,
@@ -297,6 +317,8 @@ export function useChatWindowStatsAndMeta({
   messages: AgentMessage[];
   entryIds: string[];
   hasEarlierMessages: boolean;
+  serverTurnDurations?: Record<string, NativeTurnDuration>;
+  serverTurnUsages?: Record<string, NativeTurnUsageValue>;
   agentRunning: boolean;
   sessionBusy: boolean;
   currentPromptSessionId: string | null;
@@ -383,21 +405,42 @@ export function useChatWindowStatsAndMeta({
       chatInputRef?.current?.insertText(mention);
       return;
     }
-    chatInputRef?.current?.addImages(files);
+    const acceptedFiles = isComposerFilePasteEnabled()
+      ? files
+      : files.filter((file) => file.type.startsWith("image/"));
+    if (!acceptedFiles.length) return;
+    chatInputRef?.current?.addImages(acceptedFiles);
   }, [chatInputRef]);
 
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
   const visibleMessages = messages.filter((m) => isMessageGroupAnchor(m) || m.role === "assistant");
-  const turnDurations = useMemo(() => buildNativeTurnDurations(messages, entryIds, {
-    engine: isCodexSession ? "codex" : "pi",
-    hasEarlier: hasEarlierMessages,
-    isRunning: agentRunning,
-  }), [messages, entryIds, hasEarlierMessages, agentRunning, isCodexSession]);
-  const turnUsages = useMemo(() => buildNativeTurnUsages(messages, entryIds, {
-    hasEarlier: hasEarlierMessages,
-    isRunning: agentRunning,
-  }), [messages, entryIds, hasEarlierMessages, agentRunning]);
+  const protectedTurnStartIndex = useMemo(() => {
+    if (!agentRunning) return messages.length;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]?.role === "user") return index;
+    }
+    return 0;
+  }, [agentRunning, messages]);
+  const turnDurations = useMemo(() => mergeServerTurnMetrics(
+    buildNativeTurnDurations(messages, entryIds, {
+      engine: isCodexSession ? "codex" : "pi",
+      hasEarlier: hasEarlierMessages,
+      isRunning: agentRunning,
+    }),
+    serverTurnDurations,
+    entryIds,
+    protectedTurnStartIndex,
+  ), [messages, entryIds, hasEarlierMessages, agentRunning, isCodexSession, serverTurnDurations, protectedTurnStartIndex]);
+  const turnUsages = useMemo(() => mergeServerTurnMetrics(
+    buildNativeTurnUsages(messages, entryIds, {
+      hasEarlier: hasEarlierMessages,
+      isRunning: agentRunning,
+    }),
+    serverTurnUsages,
+    entryIds,
+    protectedTurnStartIndex,
+  ), [messages, entryIds, hasEarlierMessages, agentRunning, serverTurnUsages, protectedTurnStartIndex]);
   // Stable Map identity: `messages` doesn't change during streaming updates
   const inlineSuggestion = useMemo(() => loading || error || sessionBusy || !sessionIdRef.current
     ? null : getInlineSuggestion(messages, entryIds, sessionIdRef.current),

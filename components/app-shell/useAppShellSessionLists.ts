@@ -49,9 +49,13 @@ export function useAppShellSessionLists(params: {
 
   const notifiedAttentionRequestIdsRef = useRef(new Set<string>());
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
+  const sessionCatalogRef = useRef<SessionInfo[]>(sessionCatalog);
+  sessionCatalogRef.current = sessionCatalog;
+  const deletedSessionIdsRef = useRef<Set<string>>(new Set());
   const [localSessionSubmissions, setLocalSessionSubmissions] = useState<Record<string, SessionInfo>>({});
   const localSessions = useMemo(() => [...new Map(Object.values(localSessionSubmissions).map(row => [row.id, row])).values()], [localSessionSubmissions]);
   const handleSessionSubmissionChange = useCallback((key: string, session: SessionInfo | null) => {
+    if (session?.id) deletedSessionIdsRef.current.delete(session.id);
     setLocalSessionSubmissions((current) => {
       if (!session && !current[key]) return current;
       const next = { ...current };
@@ -61,6 +65,7 @@ export function useAppShellSessionLists(params: {
     });
   }, []);
   const clearLocalSessionSubmissionsForSession = useCallback((sessionId: string) => {
+    if (sessionId) deletedSessionIdsRef.current.add(sessionId);
     setLocalSessionSubmissions((current) => {
       const entries = Object.entries(current).filter(
         ([key, local]) => key !== `retained:${sessionId}` && local.id !== sessionId,
@@ -70,10 +75,20 @@ export function useAppShellSessionLists(params: {
   }, []);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
     setSessionCatalog(sessions);
+    sessionCatalogRef.current = sessions;
+    for (const session of sessions) {
+      if (!session.transient && (session.messageCount > 0 || Boolean(session.firstMessage?.trim()))) {
+        deletedSessionIdsRef.current.delete(session.id);
+      }
+    }
     setLocalSessionSubmissions((current) => {
-      const remaining = Object.entries(current).filter(([, local]) =>
-        local.submissionPending || !sessions.some((session) => session.id === local.id && !session.transient),
-      );
+      const remaining = Object.entries(current).filter(([key, local]) => {
+        const serverMatch = sessions.find((session) => session.id === local.id && !session.transient);
+        if (!serverMatch) return true;
+        const hasServerHistory = serverMatch.messageCount > 0 || Boolean(serverMatch.firstMessage?.trim());
+        if (key.startsWith("retained:") && hasServerHistory) return false;
+        return Boolean(local.submissionPending) && !hasServerHistory;
+      });
       return remaining.length === Object.keys(current).length ? current : Object.fromEntries(remaining);
     });
     // The sidebar hydrates metadata after the selected session has already
@@ -113,7 +128,16 @@ export function useAppShellSessionLists(params: {
     let disposed=false;
     const restore=()=>{
       if(disposed)return;
-      const rows=getPendingPromptSubmissions().filter(row=>Number.isFinite(new Date(row.createdAt).getTime()) && row.sessionRecovery && row.sessionRecovery.executionEngine===(row.sessionId.startsWith("codex:")?"codex":"pi"));
+      const catalog = sessionCatalogRef.current;
+      const rows=getPendingPromptSubmissions().filter((row) => {
+        if (!Number.isFinite(new Date(row.createdAt).getTime())) return false;
+        if (!row.sessionRecovery || row.sessionRecovery.executionEngine !== (row.sessionId.startsWith("codex:") ? "codex" : "pi")) return false;
+        if (row.terminalObserved === true || (row.status as string) === "committed") return false;
+        if (deletedSessionIdsRef.current.has(row.sessionId)) return false;
+        const serverMatch = catalog.find((session) => session.id === row.sessionId && !session.transient);
+        if (serverMatch && (serverMatch.messageCount > 0 || Boolean(serverMatch.firstMessage?.trim()))) return false;
+        return true;
+      });
       const local:Record<string,SessionInfo>={};
       for(const row of rows){const meta=row.sessionRecovery!;local["retained:"+row.sessionId]={id:row.sessionId,path:"",cwd:meta.cwd,name:"待核实的提交",created:new Date(row.createdAt).toISOString(),modified:new Date(row.createdAt).toISOString(),messageCount:0,firstMessage:row.message.slice(0,160),transient:true,submissionPending:true};}
       setLocalSessionSubmissions(current=>({...Object.fromEntries(Object.entries(current).filter(([key])=>!key.startsWith("retained:"))),...local}));

@@ -858,8 +858,8 @@ function GeneralSettings({
       </SettingsGroup>
       )}
 
-      {/* 轻量多用户账号与目录白名单管理 */}
-      <UsersSettingsPanel />
+      {/* 轻量多用户账号与目录白名单管理（仅管理员） */}
+      {showAdminSettings && <UsersSettingsPanel />}
 
       {/* 独立全局 HTTP 网络代理与维护宿主（仅管理员） */}
       {showAdminSettings && (
@@ -1068,13 +1068,14 @@ export function SettingsPanel({
   }, [nativeSections, enabledExtensions, tagsSectionEnabled]);
 
   const webUserCaps = useWebUserCapabilities();
+  const canManage = webUserCaps.loaded && webUserCaps.canManage;
   const isRestrictedMember = webUserCaps.loaded && !webUserCaps.canManage;
 
   const visibleSections = useMemo(() => {
-    return isRestrictedMember
-      ? sections.filter((item) => MEMBER_ALLOWED_SETTINGS_SECTIONS.has(item.id))
-      : sections;
-  }, [sections, isRestrictedMember]);
+    return canManage
+      ? sections
+      : sections.filter((item) => MEMBER_ALLOWED_SETTINGS_SECTIONS.has(item.id));
+  }, [sections, canManage]);
 
   // 三类分组结构（常规设置、Agent与扩展、数据与记录）
   const groupedSections = useMemo(() => {
@@ -1110,7 +1111,7 @@ export function SettingsPanel({
 
   // Warm heavy Settings sub-chunks & read-only GET payloads on next frame after Settings opens.
   useEffect(() => {
-    if (isRestrictedMember) return;
+    if (!canManage) return;
     const raf = window.requestAnimationFrame(() => {
       void loadModelsConfig().catch(() => {});
       prefetchModelsTabData(cwd);
@@ -1122,7 +1123,7 @@ export function SettingsPanel({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [cwd, isRestrictedMember]);
+  }, [cwd, canManage]);
 
 
   const activateSection = useCallback(
@@ -1413,7 +1414,7 @@ export function SettingsPanel({
 
   // 9. 渲染 Section 宿主
   const sectionHost = (id: SettingsSection, content: ReactNode) =>
-    mountedSections.has(id) && (!isRestrictedMember || MEMBER_ALLOWED_SETTINGS_SECTIONS.has(id)) ? (
+    mountedSections.has(id) && (canManage || MEMBER_ALLOWED_SETTINGS_SECTIONS.has(id)) ? (
       <div key={id} hidden={section !== id} className="settings-section-host" data-section-id={id}>
         {content}
       </div>
@@ -1520,8 +1521,8 @@ export function SettingsPanel({
                           data-pi-enh-tab={legacyTabAttr}
                           onClick={() => activateSection(item.id)}
                           onDoubleClick={() => settingsExtensionRegistry.invokeTabAction(item.id)}
-                          onPointerEnter={() => { if (!disabled) preloadSettingsSection(item.id, cwd, !isRestrictedMember); }}
-                          onFocus={() => { if (!disabled) preloadSettingsSection(item.id, cwd, !isRestrictedMember); }}
+                          onPointerEnter={() => { if (!disabled) preloadSettingsSection(item.id, cwd, canManage); }}
+                          onFocus={() => { if (!disabled) preloadSettingsSection(item.id, cwd, canManage); }}
                         >
                           <SettingsSectionIcon section={item.id} />
                           <span>{item.label}</span>

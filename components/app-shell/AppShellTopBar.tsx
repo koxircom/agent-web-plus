@@ -15,6 +15,7 @@ import {
 } from "./topbar-overflow";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { formatCompactTokens } from "@/lib/format-tokens";
 import {
   type SessionCopyField,
   AGENT_PANEL_WIDTH,
@@ -729,20 +730,19 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                        [translate("session.total"), sessionStats.totalMessages.toLocaleString(locale)],
                     ];
                     const tokenRows = sessionStats.tokenUsageAvailable===false ? [["Token", "待同步"]] : [
-                       [translate("session.input"), sessionStats.tokens.input.toLocaleString(locale)],
-                       [translate("session.output"), sessionStats.tokens.output.toLocaleString(locale)],
-                       ...(sessionStats.tokens.cacheRead > 0 ? [[translate("session.cacheRead"), sessionStats.tokens.cacheRead.toLocaleString(locale)]] : []),
-                       ...(sessionStats.tokens.cacheWrite > 0 ? [[translate("session.cacheWrite"), sessionStats.tokens.cacheWrite.toLocaleString(locale)]] : []),
-                       [translate("session.total"), sessionStats.tokens.total.toLocaleString(locale)],
+                       [translate("session.input"), formatCompactTokens(sessionStats.tokens.input)],
+                       [translate("session.output"), formatCompactTokens(sessionStats.tokens.output)],
+                       ...(sessionStats.tokens.cacheRead > 0 ? [[translate("session.cacheRead"), formatCompactTokens(sessionStats.tokens.cacheRead)]] : []),
+                       ...(sessionStats.tokens.cacheWrite > 0 ? [[translate("session.cacheWrite"), formatCompactTokens(sessionStats.tokens.cacheWrite)]] : []),
+                       [translate("session.total"), formatCompactTokens(sessionStats.tokens.total)],
                     ];
                     const ctx = contextUsage ?? sessionStats.contextUsage;
                     const contextUsageUnavailableReason = sessionStats.sessionId === selectedSession?.id
                       ? sessionStats.contextUsageUnavailableReason : undefined;
-                    const formatCompact = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(0)}k` : String(n);
                     const contextSummary = ctx?.contextWindow
                       ? ctx.tokens !== null
-                        ? `${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%` : "?"} / ${formatCompact(ctx.contextWindow)}`
-                        : `占用未知 / ${formatCompact(ctx.contextWindow)}${contextUsageUnavailableReason ? `（${contextUsageUnavailableReason}）` : ""}`
+                        ? `${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%` : "?"} / ${formatCompactTokens(ctx.contextWindow)}`
+                        : `占用未知 / ${formatCompactTokens(ctx.contextWindow)}${contextUsageUnavailableReason ? `（${contextUsageUnavailableReason}）` : ""}`
                       : contextUsageUnavailableReason;
                     const extraTokenRows = [
                        ...(sessionStats.cost > 0 ? [[translate("session.cost"), `$${sessionStats.cost.toFixed(4)}`]] : []),

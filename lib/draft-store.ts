@@ -144,6 +144,15 @@ function validPersistedDraft(value: unknown): value is PersistedChatDraft {
       && typeof file.inlineLanguage !== "string" && typeof file.previewUrl !== "string"
     ))
   );
+  const referencesValid = candidate.references === undefined || (
+    Array.isArray(candidate.references) && candidate.references.every((ref) => (
+      ref && typeof ref === "object" && !Array.isArray(ref)
+      && typeof ref.id === "string" && ref.id.length > 0
+      && typeof ref.title === "string"
+      && (ref.cwd === undefined || typeof ref.cwd === "string")
+      && (ref.modified === undefined || typeof ref.modified === "string")
+    ))
+  );
   return candidate.version === 3
     && typeof candidate.ownerKey === "string"
     && typeof candidate.value === "string"
@@ -153,7 +162,8 @@ function validPersistedDraft(value: unknown): value is PersistedChatDraft {
       image && typeof image.data === "string" && image.data.length > 0
       && typeof image.mimeType === "string" && image.mimeType.startsWith("image/")
     ))
-    && filesValid;
+    && filesValid
+    && referencesValid;
 }
 
 function getLocalStorage(): Storage | null {
@@ -239,7 +249,7 @@ function readPersistedDraft(key: string): ChatDraft | null {
       || getDraftCwdFromOwnerKey(scoped.ownerKey) !== getDraftCwdFromOwnerKey(key)) {
       return exact ? cloneDraft(exact) : null;
     }
-    const isNonEmpty = Boolean(scoped.value || scoped.images.length || scoped.files?.length);
+    const isNonEmpty = Boolean(scoped.value || scoped.images.length || scoped.files?.length || scoped.references?.length);
     const isRecent = !scoped.updatedAt || Date.now() - scoped.updatedAt < NEW_DRAFT_MAX_AGE_MS;
     // A temporary new-session owner may be newer than the refresh owner's
     // previous value. Never resurrect that older exact draft ahead of it.
@@ -290,10 +300,21 @@ function savePersistedDraft(key: string, draft: ChatDraft): boolean {
   const durableFiles = draft.files?.filter((file) => (
     file.kind !== "inline-text" && typeof file.textContent !== "string"
   )) ?? [];
+  const durableReferences: SessionReferenceTarget[] = Array.isArray(draft.references)
+    ? draft.references
+        .filter((ref) => Boolean(ref) && typeof ref.id === "string" && ref.id.length > 0 && typeof ref.title === "string")
+        .map((ref) => ({
+          id: ref.id,
+          title: ref.title,
+          ...(typeof ref.cwd === "string" ? { cwd: ref.cwd } : {}),
+          ...(typeof ref.modified === "string" ? { modified: ref.modified } : {}),
+        }))
+    : [];
   const durableDraft: ChatDraft = {
     value: draft.value,
     images: draft.images,
     ...(durableFiles.length ? { files: durableFiles } : {}),
+    ...(durableReferences.length ? { references: durableReferences } : {}),
   };
   if (isEmptyDraft(durableDraft)) {
     removePersistedDraft(key);
@@ -331,6 +352,9 @@ function savePersistedDraft(key: string, draft: ChatDraft): boolean {
         status: file.status,
         ...(file.error ? { error: file.error } : {}),
       }));
+    }
+    if (durableReferences.length) {
+      persisted.references = durableReferences;
     }
     const storageKey = draftStorageKey(key);
     const serialized = JSON.stringify(persisted);
@@ -423,12 +447,19 @@ export function mergeRestoredSubmissionDraft(
   currentImages: ChatDraftImage[],
   submittedFiles?: ChatDraftFile[],
   currentFiles?: ChatDraftFile[],
+  submittedReferences?: SessionReferenceTarget[],
+  currentReferences?: SessionReferenceTarget[],
 ): ChatDraft {
   const images = [...(submittedImages ?? []), ...currentImages]
     .filter(isBase64ImageWithinLimits)
     .map(({ data, mimeType }) => ({ data, mimeType }));
   const existingIds = new Set((currentFiles ?? []).map((file) => file.id));
   const files = [...(submittedFiles ?? []).filter((file) => !existingIds.has(file.id)), ...(currentFiles ?? [])];
+  const existingRefIds = new Set((submittedReferences ?? []).map((ref) => ref.id));
+  const references = [
+    ...(submittedReferences ?? []),
+    ...(currentReferences ?? []).filter((ref) => !existingRefIds.has(ref.id)),
+  ];
 
   const result: ChatDraft = {
     value: mergeRestoredSubmissionText(submittedText, currentText),
@@ -436,6 +467,9 @@ export function mergeRestoredSubmissionDraft(
   };
   if (files.length > 0) {
     result.files = files;
+  }
+  if (references.length > 0) {
+    result.references = references;
   }
   return result;
 }
@@ -454,6 +488,8 @@ export function restoreDraftSubmission(
     current.images,
     files,
     current.files,
+    undefined,
+    current.references,
   );
   setDraft(key, restored);
   return restored;
@@ -487,7 +523,7 @@ function rekeyDraftLegacy(
   if (!previous) return next;
 
   const merged = next && !(sharesPrevious && sameDraft(next, alias.snapshot))
-    ? mergeRestoredSubmissionDraft(next.value, next.images, previous.value, previous.images, next.files, previous.files)
+    ? mergeRestoredSubmissionDraft(next.value, next.images, previous.value, previous.images, next.files, previous.files, next.references, previous.references)
     : previous;
   setDraftLegacy(nextKey, merged);
   return cloneDraft(merged);
@@ -530,10 +566,21 @@ function toDurableRecoveryDraft(draft: ChatDraft): ChatDraft {
           return clean;
         })
     : [];
+  const durableReferences: SessionReferenceTarget[] = Array.isArray(draft.references)
+    ? draft.references
+        .filter((ref) => Boolean(ref) && typeof ref.id === "string" && ref.id.length > 0 && typeof ref.title === "string")
+        .map((ref) => ({
+          id: ref.id,
+          title: ref.title,
+          ...(typeof ref.cwd === "string" ? { cwd: ref.cwd } : {}),
+          ...(typeof ref.modified === "string" ? { modified: ref.modified } : {}),
+        }))
+    : [];
   return {
     value,
     images,
     ...(durableFiles.length ? { files: durableFiles } : {}),
+    ...(durableReferences.length ? { references: durableReferences } : {}),
   };
 }
 function mirrorChange(key:string,action:{type:"set";draft:ChatDraft}|{type:"clear"}) {
@@ -675,10 +722,10 @@ export async function migrateIdentifiedDraft(previousKey:string,nextKey:string):
  const latestNext=liveNextChanged?getDraft(nextKey):null;
  clearDraftLegacy(previousKey);
  if(latestPrev && !isEmptyDraft(latestPrev)){
-  finalDraft=mergeRestoredSubmissionDraft(finalDraft.value,finalDraft.images,latestPrev.value,latestPrev.images,finalDraft.files,latestPrev.files);
+  finalDraft=mergeRestoredSubmissionDraft(finalDraft.value,finalDraft.images,latestPrev.value,latestPrev.images,finalDraft.files,latestPrev.files,finalDraft.references,latestPrev.references);
  }
  if(latestNext && !isEmptyDraft(latestNext)){
-  finalDraft=mergeRestoredSubmissionDraft(finalDraft.value,finalDraft.images,latestNext.value,latestNext.images,finalDraft.files,latestNext.files);
+  finalDraft=mergeRestoredSubmissionDraft(finalDraft.value,finalDraft.images,latestNext.value,latestNext.images,finalDraft.files,latestNext.files,finalDraft.references,latestNext.references);
  }
  if(memoryOnlyFiles.length){
   const existingIds=new Set((finalDraft.files??[]).map((file)=>file.id));

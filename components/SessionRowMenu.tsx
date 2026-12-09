@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 import { isSyntheticDeleteFixtureId, readSyntheticDeleteCapability } from "@/lib/codex-synthetic-delete-client";
 import { copyText } from "@/lib/clipboard";
 import { archiveCodexBatch, isCodexArchiveSessionId, reconcileCodexArchiveIntents } from "@/lib/codex-archive-batch";
-import { clampSessionMenu, readSessionRowMenuState, readSessionRowMenuStateStrict, sessionMenuCall, sessionRowCommand, SESSION_MENU_DELETE_CONFIRM_MS, useSessionBatchState } from "@/lib/session-row-menu-actions";
+import { clampSessionMenu, dispatchOptimisticSessionDelete, readSessionRowMenuState, readSessionRowMenuStateStrict, sessionMenuCall, sessionRowCommand, SESSION_MENU_DELETE_CONFIRM_MS, useSessionBatchState } from "@/lib/session-row-menu-actions";
 
 const DELETE_CONFIRM_MIN_ARM_MS = 180;
 
@@ -515,6 +515,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     if (executionEngine === "codex") {
       return archiveCodexTargets(ids, true);
     }
+    onArchiveStarted?.(id);
     const archivedAt = Date.now();
     const targets = ids.map(sessionId => {
       const meta = archiveMetaById.get(sessionId);
@@ -548,6 +549,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         ? verifyCodexArchiveTargets([id])
         : archiveCodexTargets([id]);
     }
+    onArchiveStarted?.(id);
     await sessionRowCommand(id, "archive");
     if (sessionMenuCall<boolean>("IS_SESSION_RECENTLY_ARCHIVED", id) !== true) throw new Error("归档状态未能确认");
     return true;
@@ -562,28 +564,51 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     if (performance.now() - deleteArmedAt.current < DELETE_CONFIRM_MIN_ARM_MS) return;
     setDeletingKind(kind);
     setConfirmation(null);
+    onArchiveStarted?.(id);
     if (kind === "single") {
-      void perform(async () => {
-        if (executionEngine === "codex" && isSyntheticDeleteFixtureId(id) && !await readSyntheticDeleteCapability(id)) { setSyntheticDeleteAllowedId(null); throw new Error("合成会话删除能力已变化或未确认，未发送删除请求。"); }
-        if (await sessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
-        if (executionEngine === "codex") onRefresh?.();
-        return true;
-      });
+      if (executionEngine === "codex" && isSyntheticDeleteFixtureId(id)) {
+        void perform(async () => {
+          if (executionEngine === "codex" && isSyntheticDeleteFixtureId(id) && !await readSyntheticDeleteCapability(id)) { setSyntheticDeleteAllowedId(null); throw new Error("合成会话删除能力已变化或未确认，未发送删除请求。"); }
+          if (await sessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
+          if (executionEngine === "codex") onRefresh?.();
+          return true;
+        });
+        return;
+      }
+      dispatchOptimisticSessionDelete([id], true);
+      onClose();
+      void (async () => {
+        try {
+          if (await sessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
+          if (executionEngine === "codex") onRefresh?.();
+        } catch {
+          dispatchOptimisticSessionDelete([id], false);
+        }
+      })();
       return;
     }
-    const ids = batchTargets();
-    void perform(async () => {
-      const started = await sessionMenuCall<unknown>("EXECUTE_BATCH_DELETE_SESSIONS", ids);
-      if (started === false) throw new Error("删除未能启动");
-      const busyNow = sessionMenuCall<boolean>("IS_SESSION_BATCH_BUSY");
-      const activeNow = sessionMenuCall<boolean>("IS_SESSION_BATCH_MODE");
-      const remaining = sessionMenuCall<string[]>("GET_SELECTED_BATCH_SESSION_IDS");
-      if (busyNow) throw new Error("删除仍在进行，等待完成确认后再操作");
-      if (activeNow || remaining.length || ids.some(sessionId => remaining.includes(sessionId))) {
-        throw new Error(`删除未全部确认；当前仍保留 ${remaining.length} 个所选会话，选择已保留。`);
+    let ids: string[];
+    try { ids = batchTargets(); }
+    catch (e) { setDeletingKind(null); setError(e instanceof Error ? e.message : "请先勾选会话"); return; }
+    dispatchOptimisticSessionDelete(ids, true);
+    try { sessionMenuCall("SET_SESSION_BATCH_MODE", false); } catch { /* ignore */ }
+    onClose();
+    void (async () => {
+      try {
+        const started = await sessionMenuCall<unknown>("EXECUTE_BATCH_DELETE_SESSIONS", ids);
+        if (started === false) {
+          dispatchOptimisticSessionDelete(ids, false);
+          return;
+        }
+        const remaining = sessionMenuCall<string[]>("GET_SELECTED_BATCH_SESSION_IDS");
+        const restoreIds = Array.isArray(remaining)
+          ? remaining.filter(sessionId => ids.includes(sessionId))
+          : [];
+        if (restoreIds.length > 0) dispatchOptimisticSessionDelete(restoreIds, false);
+      } catch {
+        dispatchOptimisticSessionDelete(ids, false);
       }
-      return true;
-    });
+    })();
   }
   function item(action: string, label: string, icon: string, handler: () => void, options: { danger?: boolean; confirming?: boolean; disabled?: boolean; title?: string } = {}) {
     return <button type="button" role="menuitem" data-action={action} key={action}
@@ -652,7 +677,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         {group("批量操作", <>
           {item("batch-pin", batchPinLabel, "pin", () => void perform(toggleBatchPin), { disabled: !canUseBatchActions || !batchPinReady, title: executionEngine === "codex" && !batchPinReady ? "所选会话中有项目不支持原生置顶或状态不可用" : undefined })}
           {item("batch-unread", batchAllUnread ? "标为已读" : "标为未读", "read", () => void perform(toggleBatchUnread), { disabled: !canUseBatchActions })}
-          {item("tags", "会话标签（应用于所选会话）", "tags", () => { try { loadTags(); setView("tags"); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); } }, { disabled: !canUseBatchActions })}
+          {item("tags", "会话标签（应用于所选会话）", "tags", () => { setConfirmation(null); try { loadTags(); setView("tags"); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); } }, { disabled: !canUseBatchActions })}
           {item("archive", archiveCheckNeeded ? "只读核对归档结果" : executionEngine === "codex" ? "归档所选会话（可恢复）" : "归档所选会话", "archive", () => void perform(archiveCheckNeeded ? verifyCodexArchiveBatch : archiveBatch, !archiveCheckNeeded), {
             disabled: !canUseBatchActions || hasUnsupportedCodexArchiveTargets || (executionEngine !== "codex" && !batch.ids.every(sessionId => archiveMetaById.has(sessionId))),
             title: hasUnsupportedCodexArchiveTargets ? "会话来源混合或格式无效；请重新选择同一来源的会话" : archiveCheckNeeded ? "只查询同一连接版本的归档列表，不发送新请求" : undefined,
@@ -685,7 +710,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
           {item("delete", singleDeleteBlocked ? "永久删除（安全保护）" : deletingKind === "single" ? "正在删除…" : confirmation === "single" ? (deleteIncludesChildren ? "删除含子会话（不可撤销）" : "确认永久删除（不可撤销）") : "删除会话", "delete", () => void confirmDelete("single"), { danger: true, confirming: confirmation === "single" || deletingKind === "single", disabled: singleDeleteBlocked, title: singleDeleteBlocked ? "尚不能锁定完整子会话范围，可先归档" : undefined })}
         </>)}
         {group("整理", <>
-          {item("tags", "会话标签", "tags", () => { try { loadTags(); setView("tags"); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); } })}
+          {item("tags", "会话标签", "tags", () => { setConfirmation(null); try { loadTags(); setView("tags"); setError(""); } catch (e) { setError(e instanceof Error ? e.message : "会话标签暂不可用"); } })}
           {item("archive", executionEngine === "codex" && archiveCheckNeeded ? "只读核对归档结果" : executionEngine === "codex" ? "归档（可恢复）" : "归档会话", "archive", () => void perform(archiveSingle, !(executionEngine === "codex" && archiveCheckNeeded)), {
             disabled: unsupportedArchiveTargets([id]),
             title: unsupportedArchiveTargets([id]) ? "会话来源与当前执行端不一致或格式无效；未发送归档请求" : executionEngine === "codex" && archiveCheckNeeded ? "只查询同一连接版本的归档列表，不发送新请求" : undefined,

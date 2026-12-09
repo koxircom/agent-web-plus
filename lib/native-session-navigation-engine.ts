@@ -1119,8 +1119,20 @@ export async function classifySessionDeleteReceiptImpl(sessionId: string, target
   }
   let body: any;
   try { body = await response.clone().json(); } catch { return sessionDeleteFailureImpl("unknown"); }
-  if (response.status === 200 && response.ok && body?.ok === true && Object.keys(body).every((k) => k === "ok" || (k === "auditWarning" && !sessionId.startsWith("codex:") && typeof body.auditWarning === "string"))) {
-    return { state: "confirmed" };
+  if (
+    response.status === 200
+    && response.ok
+    && body?.ok === true
+    && Object.keys(body).every((k) =>
+      k === "ok"
+      || (k === "auditWarning" && !sessionId.startsWith("codex:") && typeof body.auditWarning === "string")
+      || (k === "deletedSessionIds" && Array.isArray(body.deletedSessionIds) && body.deletedSessionIds.every((id: unknown) => typeof id === "string" && id.length > 0))
+    )
+  ) {
+    return {
+      state: "confirmed",
+      ...(Array.isArray(body.deletedSessionIds) ? { deletedSessionIds: body.deletedSessionIds as string[] } : {}),
+    };
   }
   const detail = typeof body?.error === "string" ? body.error : body?.message;
   const rejected = !response.ok && typeof detail === "string" && detail.trim() && (
@@ -1144,7 +1156,7 @@ export async function executeSessionDeleteImpl(
   deps: {
     activeSingleSessionDeletes: Set<string>;
     ensureSessionIngestedBeforeDelete: (id: string) => Promise<any>;
-    applyConfirmedSessionDelete: (id: string) => void;
+    applyConfirmedSessionDelete: (id: string, deletedIds?: string[]) => void;
     win?: any;
   },
 ) {
@@ -1158,7 +1170,9 @@ export async function executeSessionDeleteImpl(
     let response: any;
     try { response = await transport.call(ctxThis, input, { ...init, redirect: "error" }); } catch (cause: any) { return sessionDeleteFailureImpl("unknown", cause?.message); }
     const outcome = await classifySessionDeleteReceiptImpl(sessionId, target, response);
-    if (outcome.state === "confirmed") deps.applyConfirmedSessionDelete(sessionId);
+    if (outcome.state === "confirmed") {
+      deps.applyConfirmedSessionDelete(sessionId, (outcome as { deletedSessionIds?: string[] }).deletedSessionIds);
+    }
     return { ...outcome, response };
   } finally {
     deps.activeSingleSessionDeletes.delete(sessionId);

@@ -86,10 +86,16 @@ export function HttpProxyForm({ label }: { label: string }) {
 
   function toggle(enabled: boolean) {
     setError(null);
-    setDraft(null);
-    if (enabled) setOpened(true);
-    else if (settings?.enabled) void saveProxy({ enabled: false });
-    else setOpened(false);
+    if (enabled) {
+      const candidate = address.trim();
+      setOpened(true);
+      if (candidate) void saveProxy({ enabled: true, httpProxy: candidate });
+      else setDraft(null);
+    } else {
+      setDraft(null);
+      if (settings?.enabled) void saveProxy({ enabled: false });
+      else setOpened(false);
+    }
   }
 
   const sources = settings?.sources;

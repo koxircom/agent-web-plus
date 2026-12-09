@@ -1899,3 +1899,158 @@ test("Pi Durable composer toggle & on-demand popover contract keeps zero idle po
   assert.match(windowSrc, /wrapPromptForDurableMode\(message, true\)/);
   assert.match(composerCss, /\.chat-composer-durable-popover\s*\{[^}]*position:\s*fixed;/);
 });
+
+test("draft-store persists session references alone and preserves them across attachment and imperative updates", async () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storageMap = new Map();
+  storageMap.set("pi-enh-plugin-composer-draft-cache", "true");
+  const storage = {
+    get length() { return storageMap.size; },
+    key(i) { return Array.from(storageMap.keys())[i] ?? null; },
+    getItem(k) { return storageMap.get(String(k)) ?? null; },
+    setItem(k, v) { storageMap.set(String(k), String(v)); },
+    removeItem(k) { storageMap.delete(String(k)); },
+  };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      location: { origin: "http://127.0.0.1:30141", search: "" },
+      sessionStorage: storage,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+
+  try {
+    const draftStoreMod = await jiti.import("@/lib/draft-store.ts");
+    const refTarget = { id: "sess-ref-1", title: "Referenced Session", cwd: "/proj/a" };
+    const key = "new:tab-1:/proj/a";
+    draftStoreMod.clearDraft(key);
+    draftStoreMod.setDraft(key, { value: "", images: [], references: [refTarget] });
+    assert.equal(draftStoreMod.persistDraftNow(key), true, "reference-only draft must persist cleanly");
+
+    const rawStored = JSON.parse(storage.getItem("pi-enh-composer-draft-v3:" + encodeURIComponent(key)));
+    assert.deepEqual(rawStored.references, [refTarget]);
+
+    const restoredScoped = draftStoreMod.getDraft("new:tab-2:/proj/a");
+    assert.deepEqual(restoredScoped?.references, [refTarget]);
+
+    const { createImperativeComposerHelpers } = await jiti.import("./chat-input/chatInputImperativeOps.ts");
+    const attachedRefs = { current: [refTarget] };
+    const valueRef = { current: "hello" };
+    const attachedImagesRef = { current: [] };
+    const attachedFilesRef = { current: [] };
+    const ops = createImperativeComposerHelpers({
+      textareaRef: { current: null },
+      valueRef,
+      value: "hello",
+      draftKeyRef: { current: "sess-op-1" },
+      attachedImagesRef,
+      attachedFilesRef,
+      attachedReferencesRef: attachedRefs,
+      buildCurrentDraft: (overrides = {}) => ({
+        value: "value" in overrides ? (overrides.value ?? "") : valueRef.current,
+        images: "images" in overrides ? (overrides.images ?? []) : [],
+        ...("files" in overrides ? (overrides.files?.length ? { files: overrides.files } : {}) : {}),
+        ...("references" in overrides ? (overrides.references?.length ? { references: overrides.references } : {}) : { references: attachedRefs.current }),
+      }),
+      pendingImageCountRef: { current: 0 },
+      draftHydrationPromiseRef: { current: Promise.resolve() },
+      pendingImageOwnersRef: { current: new Set() },
+      pendingImagesForOwner: () => 0,
+      setValue() {},
+      setAtQuery() {},
+      setHistoryMenuOpen() {},
+      setAttachedImages() {},
+      setAttachedFiles() {},
+      setAttachedReferences() {},
+      consumeDocumentFiles() {},
+      processImageFiles: async () => false,
+    });
+    assert.equal(ops.appendAttachedImage({
+      data: Buffer.from("tiny-png").toString("base64"),
+      mimeType: "image/png",
+    }), true);
+    assert.deepEqual(draftStoreMod.getDraft("sess-op-1")?.references, [refTarget]);
+    draftStoreMod.clearDraft(key);
+    draftStoreMod.clearDraft("new:tab-2:/proj/a");
+    draftStoreMod.clearDraft("sess-op-1");
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete globalThis.window;
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("ComposerQueue menu uses delete icon and two-step confirmation; ChatWindow drop respects composer-file-paste preference", () => {
+  const queueSrc = readFileSync(new URL("./ComposerQueue.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(queueSrc, /关闭排队/);
+  assert.match(queueSrc, /<QueueIcon kind="delete" \/>\s*\{menuConfirmDelete \? "确认删除排队消息" : "删除排队消息"\}/);
+
+  const swarmStatsSrc = readFileSync(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8");
+  assert.match(swarmStatsSrc, /isComposerFilePasteEnabled\(\)/);
+  assert.match(swarmStatsSrc, /file\.type\.startsWith\("image\/"\)/);
+});
+
+test("processAgentSessionEvent connected does not mark rpcPromptPendingRef solely from !isStreaming and useSessionReconciliation guards sessionPending", async () => {
+  const { processAgentSessionEvent } = await jiti.import("../hooks/use-agent-session/processAgentEvent.ts");
+  const rpcPromptPendingRef = { current: false };
+  const ctx = {
+    sessionIdRef: { current: "sess-conn" },
+    nativeTaskClockRef: { current: null },
+    optimisticUserMessageRef: { current: null },
+    extensionUiRevisionRef: { current: 0 },
+    agentStateRevisionRef: { current: 0 },
+    notifiedPromptRunIdRef: { current: 0 },
+    rememberConsumedQueueRequest: () => {},
+    stopRequestedRef: { current: false },
+    executionEngine: "pi",
+    observeNativeTaskStart: () => {},
+    recordNativeTaskTiming: () => {},
+    syncLiveModel: () => {},
+    scheduleEventStreamClose: () => {},
+    notifyPromptStage: () => false,
+    reconcileAgentState: async () => {},
+    setRetryInfo: () => {},
+    setIsCompacting: () => {},
+    settleUiStage: () => false,
+    setContextUsage: () => {},
+    setData: () => {},
+    loadSession: async () => null,
+    sseConnectedOnceRef: { current: "sess-conn" },
+    refreshPromptInbox: async () => {},
+    setWebCardsRevision: () => {},
+    dispatch: () => {},
+    agentRunningRef: { current: false },
+    sdkAgentActiveRef: { current: false },
+    rpcPromptPendingRef,
+    setAgentRunning: () => {},
+    setAgentPhase: () => {},
+    cancelEventStreamGrace: () => {},
+    setExtensionDialogs: () => {},
+    setExtensionCustomUis: () => {},
+    assistantRunIdentityRef: { current: null },
+    dataRef: { current: null },
+    activeLeafIdRef: { current: null },
+    promptRunIdRef: { current: 1 },
+  };
+  processAgentSessionEvent({ type: "connected", isRunning: true, isStreaming: false }, ctx);
+  assert.equal(rpcPromptPendingRef.current, false, "non-streaming connected snapshot must not assume rpcPromptPendingRef");
+
+  const reconSrc = readFileSync(new URL("../hooks/use-agent-session/useSessionReconciliation.ts", import.meta.url), "utf8");
+  const hookSrc = readFileSync(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
+  assert.match(hookSrc, /sessionPending:\s*isPendingLocalOnly/);
+  assert.match(reconSrc, /sessionPending\?: boolean/);
+  assert.doesNotMatch(reconSrc, /!state\.isStreaming/);
+  assert.doesNotMatch(hookSrc, /!liveState\?\.isStreaming/);
+});
+
+test("ModelSelector keeps filter input visible above threshold without auto-focusing or triggering soft keyboard", () => {
+  const selectorSrc = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(selectorSrc, /\bautoFocus\b/);
+  assert.match(selectorSrc, /placeholder=\{t\("chat\.filterModels"\)\}/);
+  assert.doesNotMatch(selectorSrc, /autoFocus=\{!isMobile\}/);
+});

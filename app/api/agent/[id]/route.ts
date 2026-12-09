@@ -7,6 +7,7 @@ import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { resolveSessionPath } from "@/lib/session-reader";
+import { findSessionDeletionTombstone } from "@/lib/session-deletion-audit";
 import {
   isModelAllowedByPermissions,
   READ_ONLY_AGENT_TOOLS,
@@ -239,6 +240,16 @@ async function handleGet(req: Request, { params }: { params: Promise<{ id: strin
   // stopped owning the queue. Reads must not turn an admitted record into a
   // recall until a cross-process owner/Stop fence proves it is safe.
   // This durable queue read must not wait for a runtime/history/SSE connection.
+  const tombstone = findSessionDeletionTombstone(id);
+  if (tombstone) {
+    const liveOrDisk = !isCodexSessionId(id) && (Boolean(getRpcSession(id)?.isAlive()) || Boolean(await resolveSessionPath(id)));
+    if (!liveOrDisk) {
+      return NextResponse.json(
+        { error: "Session deleted", code: "session_deleted", deletedAt: tombstone.deletedAt },
+        { status: 410, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  }
   if (query.get("inbox") === "1") return NextResponse.json({ uncommittedPrompts: getUncommittedPromptSubmissions(id) }, { headers: { "Cache-Control": "no-store" } });
   const requestId = query.get("requestId");
   if (requestId !== null) {
