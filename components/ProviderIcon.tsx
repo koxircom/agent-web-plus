@@ -4,9 +4,12 @@ const PROVIDER_ICONS: Record<string, { symbol: string; color: boolean }> = {
   "openai-codex": { symbol: "openai", color: false },
   google: { symbol: "google", color: true },
   "google-vertex": { symbol: "google", color: true },
+  "google-ai-ultra": { symbol: "google", color: true },
   "ant-ling": { symbol: "antgroup", color: true },
   deepseek: { symbol: "deepseek", color: true },
+  baseten: { symbol: "baseten", color: false },
   groq: { symbol: "groq", color: false },
+  meta: { symbol: "meta", color: true },
   mistral: { symbol: "mistral", color: true },
   moonshotai: { symbol: "moonshot", color: false },
   "moonshotai-cn": { symbol: "moonshot", color: false },
@@ -23,12 +26,19 @@ const PROVIDER_ICONS: Record<string, { symbol: string; color: boolean }> = {
   "vercel-ai-gateway": { symbol: "vercel", color: false },
   "github-copilot": { symbol: "githubcopilot", color: false },
   "amazon-bedrock": { symbol: "aws", color: true },
+  azure: { symbol: "azure", color: true },
   "azure-openai-responses": { symbol: "azure", color: true },
   "kimi-coding": { symbol: "kimi", color: true },
   nvidia: { symbol: "nvidia", color: true },
   opencode: { symbol: "opencode", color: false },
   "opencode-go": { symbol: "opencode", color: false },
   qwen: { symbol: "qwen", color: true },
+  "qwen-token-plan": { symbol: "qwen", color: true },
+  "qwen-token-plan-cn": { symbol: "qwen", color: true },
+  "qwen-token-plan-individual": { symbol: "qwen", color: true },
+  "qwen-token-plan-individual-cn": { symbol: "qwen", color: true },
+  radius: { symbol: "radius", color: false },
+  typesafe: { symbol: "typesafe", color: false },
   xiaomi: { symbol: "xiaomimimo", color: false },
   "xiaomi-token-plan-ams": { symbol: "xiaomimimo", color: false },
   "xiaomi-token-plan-cn": { symbol: "xiaomimimo", color: false },
@@ -43,7 +53,7 @@ const PROVIDER_ICONS: Record<string, { symbol: string; color: boolean }> = {
 };
 
 export function ProviderIcon({ id, size }: { id: string; size: number }) {
-  const icon = PROVIDER_ICONS[id];
+  const icon = PROVIDER_ICONS[id] ?? PROVIDER_ICONS[id.toLowerCase()];
   if (icon) {
     return (
       <svg
@@ -51,7 +61,7 @@ export function ProviderIcon({ id, size }: { id: string; size: number }) {
         width={size}
         height={size}
         viewBox="0 0 24 24"
-        fill={icon.color ? undefined : "currentColor"}
+        fill="currentColor"
         style={{ color: "var(--text-muted)", flexShrink: 0 }}
       >
         <use href={`/provider-icons.svg#${icon.symbol}`} />
@@ -72,13 +82,15 @@ export function ProviderIcon({ id, size }: { id: string; size: number }) {
       style={{
         width: size,
         height: size,
-        border: "1px solid var(--border)",
-        borderRadius: 4,
+        background: "var(--ow-card-subtle, var(--bg-subtle))",
+        border: "1px solid var(--ow-border, var(--border))",
+        borderRadius: Math.max(5, Math.round(size * 0.24)),
         color: "var(--text-dim)",
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
         flexShrink: 0,
+        fontFamily: "var(--font-sans)",
         fontSize: Math.max(8, Math.floor(size * 0.42)),
         fontWeight: 700,
         lineHeight: 1,

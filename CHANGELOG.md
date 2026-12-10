@@ -3,6 +3,27 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.37.4] - 2026-12-10
+
+### Fixed & Hardened
+- **修复 `OmpCapabilitiesSection` 在不完整/Mock API 响应下导致的设置弹窗崩溃（`components/settings/OmpCapabilitiesSection.tsx`、`components/SettingsPanel.test.mjs`）**：
+  - 新增并导出 `isRedactedOmpFeaturesConfig()` 运行时结构体守卫，校验 `/api/omp-features` 返回的 `magicKeywords`、`gitSplitCommit`、`resilience`（含 `fallbackChains`、`credentialPools`）、`hashlineEdit`、`subagentSchema`、`ttsr`（含 `customRules` 数组）、`watchdog`、`stagedEdits`、`virtualUris` 字段完整性，彻底杜绝遇到 `{ config: {} }` 等空对象或异常响应时渲染崩溃并卸载整个 `<SettingsPanel>`（同步修复 `settings-shortcut-focus.pw.mjs` 失败）。
+- **消除 `ChatInput` 粘贴与撤销异步 `rAF` 光标覆盖竞态（`components/chat-input/runChatInputPaste.ts`、`components/chat-input/useChatInputUndoAndEffects.ts`、`components/ChatInput.tsx`）**：
+  - 当 `execCommand("insertText")` 已同步更新 DOM 值时直接同步校准光标位置；当走受控 `setValue` 回退或 `Ctrl+Z` / `Ctrl+Y` 撤销重做时，通过 `pendingSelectionRef` + `useLayoutEffect` 在 React 同帧 commit 后立即恢复光标与高度，不再挂起跨越动画帧的延迟 `requestAnimationFrame`，彻底消除连续输入或自动化填充时的内容错乱（根治 `native-composer-rich-paste.pw.mjs` 偶发超时）。
+- **根治 Nightly Playwright 全量 Tier-2 不可移植路径与稳定性缺陷，并新增永久静态门禁（12 个 `tests/*.pw.mjs`、`scripts/run-pw-tier.mjs`、`scripts/run-pw-tier.test.mjs`）**：
+  - 消除所有硬编码容器路径（`/workspace/agent-web-plus/...`）、不可写或不存在的宿主机目录（`/workspace/work/...` 与个人主目录绝对路径）以及未创建的仓库 `tmp/` 与越界 `../qa`、`../acceptance` 目录写入，统一改为 `os.tmpdir()`、工程根路径与环境变量覆盖，并在结束后自动清理临时目录；同时在 `tests/interaction-resize.pw.mjs` 重载后增加手柄就绪与双帧布局稳定等待；
+  - 在 `scripts/run-pw-tier.mjs` 的 `validateManifest()` 中新增 `validatePortableSpecPaths()` 静态校验（随 `npm run test:pw:check-manifest` 在 `CI Gate` 与 `Nightly Playwright Regression` 双工作流强拦截），从源头杜绝后续提交引入不可移植测试路径。
+
+## [1.37.3] - 2026-12-10
+
+### Fixed & Improved
+- **补齐全部内置 Provider 官方/统一风格矢量 Logo 并修复暗浅色对比度缺陷（`public/provider-icons.svg`、`components/ProviderIcon.tsx`、`lib/model-brand.ts`、`components/ModelLogo.tsx`）**：
+  - 在 `provider-icons.svg` 与 `ProviderIcon` 中补齐 `Google AI Ultra plan`（Google 官方彩色图标）、`Meta`（Meta 官方填充徽标）、`Baseten`（LobeHub MIT 矢量标记）、`Radius` 与 `TypeSafe`（同风格几何单色矢量标记），并补充 `azure`、`qwen-token-plan*` 4 项变体的映射与大小写兜底查询；
+  - 将 `kimi` 符号中的硬编码 `fill="#fff"` 改为 `fill="currentColor"`，并让 `ProviderIcon` 始终设置 `fill="currentColor"` 以修复 `AWS`、`Cerebras`、`Kimi` 在暗黑或浅色主题下发黑/发白失真的问题，同时同步更新 `ModelLogo` 与 `model-brand` 映射。
+- **精修 Provider 选择弹窗、详情头部与中文文案统一性（`components/models-config/AddProviderPicker.tsx`、`components/models-config/ProviderAuthDetails.tsx`）**：
+  - 将 `Google AI Ultra plan` 卡片副标题收敛为单行等宽数字 `Official · 2026-12-09–2027-01-09`（禁用换行，避免尾部 `09` 孤立折行），支持按 Provider ID 搜索 OAuth 服务，并统一 10px 卡片圆角；
+  - 在 OAuth / API Key 详情顶部补充 18px Provider 图标与分类徽标，中文化 OAuth 粘贴提示、设备码超时与 API Key 输入说明，并将保存按钮样式统一为 30px / 9px 圆角。
+
 ## [1.37.2] - 2026-12-10
 
 ### Improved

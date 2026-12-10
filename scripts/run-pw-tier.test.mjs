@@ -16,6 +16,7 @@ import {
   sliceShard,
   validateManifest,
   validateNoBrowserSpecsInUnitScripts,
+  validatePortableSpecPaths,
 } from "./run-pw-tier.mjs";
 
 test("pw-tier-manifest covers all on-disk specs and matches pw-inventory.md with 0 tier3 specs", () => {
@@ -183,4 +184,54 @@ test("orderSpecsForExecution prioritizes heavy Tier-1 specs while preserving eve
   );
   // Original array must stay unmutated.
   assert.equal(input[0].file, "tests/a-fast.pw.mjs");
+});
+
+test("validatePortableSpecPaths catches non-portable paths while allowing mock cwd metadata", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "awp-pw-portable-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(tmp, "tests"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(tmp, "tests/bad-container-path.pw.mjs"),
+    "await readFile('/workspace/agent-web-plus/app/enhancements.css', 'utf8');\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tmp, "tests/bad-host-fs.pw.mjs"),
+    "const screenshotDir = '/workspace/work/send155';\nconst out = '/home/example/project/out.png';\nawait page.screenshot({ path: out });\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tmp, "tests/bad-repo-tmp.pw.mjs"),
+    "const scratch = fs.mkdtempSync(path.join(root, 'tmp', 'demo-'));\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tmp, "tests/bad-parent-dir.pw.mjs"),
+    "const acceptanceDir = path.resolve(sourceRoot, '../acceptance');\nfs.mkdirSync(path.join(root, '..', 'qa'), { recursive: true });\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tmp, "tests/good-portable.pw.mjs"),
+    "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ok-'));\nconst mockSession = { cwd: '/workspace/work' };\n",
+    "utf8",
+  );
+
+  const errs = validatePortableSpecPaths(
+    [
+      { file: "tests/bad-container-path.pw.mjs" },
+      { file: "tests/bad-host-fs.pw.mjs" },
+      { file: "tests/bad-repo-tmp.pw.mjs" },
+      { file: "tests/bad-parent-dir.pw.mjs" },
+      { file: "tests/good-portable.pw.mjs" },
+    ],
+    tmp,
+  );
+  assert.equal(errs.some((e) => e.includes("bad-container-path.pw.mjs")), true);
+  assert.equal(errs.some((e) => e.includes("bad-host-fs.pw.mjs:1")), true);
+  assert.equal(errs.some((e) => e.includes("bad-host-fs.pw.mjs:3")), false);
+  assert.equal(errs.some((e) => e.includes("bad-repo-tmp.pw.mjs")), true);
+  assert.equal(errs.some((e) => e.includes("bad-parent-dir.pw.mjs:1")), true);
+  assert.equal(errs.some((e) => e.includes("bad-parent-dir.pw.mjs:2")), true);
+  assert.equal(errs.some((e) => e.includes("good-portable.pw.mjs")), false);
 });

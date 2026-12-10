@@ -406,6 +406,36 @@ test("v1.37.1 OAuth/API-key refresh bypasses stale caches, refreshes enabled mod
 
 test("v1.37.2 AddProviderPicker shows Official OAuth pilot dates under Google AI Ultra plan", () => {
   assert.match(pickerSource, /providerId === "google-ai-ultra"/);
-  assert.match(pickerSource, /Official OAuth · 2026-12-09–2027-01-09/);
+  assert.match(pickerSource, /Official · 2026-12-09–2027-01-09/);
+  assert.match(pickerSource, /whiteSpace:\s*"nowrap"/);
+});
+
+test("v1.37.3 covers all built-in Pi 1.9.0 provider icons with valid SVG symbols and theme-safe fills", async () => {
+  const iconSrc = await readFile(new URL("./ProviderIcon.tsx", import.meta.url), "utf8");
+  const svgSrc = await readFile(new URL("../public/provider-icons.svg", import.meta.url), "utf8");
+  const authDetailSrc = await readFile(new URL("./models-config/ProviderAuthDetails.tsx", import.meta.url), "utf8");
+
+  assert.doesNotMatch(svgSrc, /fill="#fff"/i);
+  assert.match(iconSrc, /fill="currentColor"/);
+  assert.doesNotMatch(iconSrc, /fill=\{icon\.color \? undefined : "currentColor"\}/);
+
+  for (const id of [
+    "google-ai-ultra",
+    "meta",
+    "radius",
+    "baseten",
+    "typesafe",
+    "azure",
+    "qwen-token-plan",
+    "qwen-token-plan-cn",
+    "qwen-token-plan-individual",
+    "qwen-token-plan-individual-cn",
+  ]) {
+    assert.ok(iconSrc.includes(`"${id}"`) || iconSrc.includes(`${id}:`), `ProviderIcon missing ${id}`);
+  }
+  for (const sym of ["meta", "baseten", "radius", "typesafe", "azure", "qwen", "google", "kimi"]) {
+    assert.ok(svgSrc.includes(`id="${sym}"`), `provider-icons.svg missing symbol ${sym}`);
+  }
+  assert.match(authDetailSrc, /<ProviderIcon id=\{provider\.id\} size=\{18\} \/>/);
 });
 

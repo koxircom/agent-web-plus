@@ -13,6 +13,32 @@ import type {
   WatchdogReviewMode,
 } from "@/lib/omp-features-config";
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+export function isRedactedOmpFeaturesConfig(value: unknown): value is RedactedOmpFeaturesConfig {
+  if (!isPlainObject(value)) return false;
+  if (
+    !isPlainObject(value.magicKeywords)
+    || !isPlainObject(value.gitSplitCommit)
+    || !isPlainObject(value.resilience)
+    || !isPlainObject(value.hashlineEdit)
+    || !isPlainObject(value.subagentSchema)
+    || !isPlainObject(value.ttsr)
+    || !isPlainObject(value.watchdog)
+    || !isPlainObject(value.stagedEdits)
+    || !isPlainObject(value.virtualUris)
+  ) {
+    return false;
+  }
+  return (
+    isPlainObject(value.resilience.fallbackChains)
+    && isPlainObject(value.resilience.credentialPools)
+    && Array.isArray(value.ttsr.customRules)
+  );
+}
+
 export function OmpCapabilitiesSection() {
   const [config, setConfig] = useState<RedactedOmpFeaturesConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -33,11 +59,13 @@ export function OmpCapabilitiesSection() {
     let cancelled = false;
     void fetch("/api/omp-features")
       .then(async (res) => {
-        const data = (await res.json()) as { config?: RedactedOmpFeaturesConfig; error?: string };
-        if (!res.ok || !data.config) throw new Error(data.error ?? `HTTP ${res.status}`);
+        const data = (await res.json().catch(() => null)) as { config?: unknown; error?: string } | null;
+        if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+        if (!isRedactedOmpFeaturesConfig(data?.config)) return;
+        const nextConfig = data.config;
         if (!cancelled) {
-          setConfig(data.config);
-          setChainsText(JSON.stringify(data.config.resilience.fallbackChains, null, 2));
+          setConfig(nextConfig);
+          setChainsText(JSON.stringify(nextConfig.resilience.fallbackChains, null, 2));
         }
       })
       .catch((err) => {
@@ -60,8 +88,10 @@ export function OmpCapabilitiesSection() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
-      const data = (await res.json()) as { config?: RedactedOmpFeaturesConfig; error?: string };
-      if (!res.ok || !data.config) throw new Error(data.error ?? `HTTP ${res.status}`);
+      const data = (await res.json().catch(() => null)) as { config?: unknown; error?: string } | null;
+      if (!res.ok || !isRedactedOmpFeaturesConfig(data?.config)) {
+        throw new Error(data?.error ?? `HTTP ${res.status}`);
+      }
       setConfig(data.config);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

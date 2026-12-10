@@ -6,6 +6,14 @@ import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { focusEditable } from "@/hooks/useIsMobile";
 import { replaceLinksWithMarkdown } from "./chat-input-helpers";
 
+export interface PendingSelectionRestore {
+  owner: string | undefined;
+  value: string;
+  start: number;
+  end: number;
+  resize?: boolean;
+}
+
 export interface ChatInputPasteContext {
   compact?: boolean;
   processImageFiles: (files: File[], signal?: AbortSignal) => Promise<boolean>;
@@ -19,6 +27,7 @@ export interface ChatInputPasteContext {
   updateAtQuery: (text: string, cursor: number | null, selectionEnd?: number | null) => void;
   updateHashQuery: (text: string, cursor: number | null) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  pendingSelectionRef?: MutableRefObject<PendingSelectionRestore | null>;
 }
 
 export function runChatInputPaste(
@@ -56,23 +65,40 @@ export function runChatInputPaste(
       const start = ta.selectionStart;
       const end = ta.selectionEnd;
       const owner = ctx.draftKeyRef.current;
+      const targetPos = start + insertion.length;
       const nextValue = ta.value.slice(0, start) + insertion + ta.value.slice(end);
       e.preventDefault();
       ctx.recordUndoSnapshot(ta.value, start, end, true);
       // The browser owns the undo transaction. Keep the controlled state in
       // sync even on browsers that cannot execute the native insert command.
       try { window.document.execCommand("insertText", false, insertion); } catch { /* controlled fallback below */ }
+      const appliedNatively = ta.value === nextValue;
       ctx.valueRef.current = nextValue;
       ctx.setValue(nextValue);
-      ctx.recordUndoSnapshot(nextValue, start + insertion.length, start + insertion.length, true);
+      ctx.recordUndoSnapshot(nextValue, targetPos, targetPos, true);
       ctx.setHistoryMenuOpen(false);
-      ctx.updateAtQuery(nextValue, start + insertion.length);
-      if (typeof ctx.updateHashQuery === "function") ctx.updateHashQuery(nextValue, start + insertion.length);
-      requestAnimationFrame(() => {
-        if (!ta.isConnected || ctx.textareaRef.current !== ta || ctx.draftKeyRef.current !== owner || ctx.valueRef.current !== nextValue) return;
-        focusEditable(ta);
-        ta.setSelectionRange(start + insertion.length, start + insertion.length);
-      });
+      ctx.updateAtQuery(nextValue, targetPos);
+      if (typeof ctx.updateHashQuery === "function") ctx.updateHashQuery(nextValue, targetPos);
+      if (appliedNatively) {
+        if (ctx.pendingSelectionRef) ctx.pendingSelectionRef.current = null;
+        if (ta.selectionStart !== targetPos || ta.selectionEnd !== targetPos) {
+          focusEditable(ta);
+          try { ta.setSelectionRange(targetPos, targetPos); } catch {}
+        }
+      } else if (ctx.pendingSelectionRef) {
+        ctx.pendingSelectionRef.current = {
+          owner,
+          value: nextValue,
+          start: targetPos,
+          end: targetPos,
+        };
+      } else {
+        requestAnimationFrame(() => {
+          if (!ta.isConnected || ctx.textareaRef.current !== ta || ctx.draftKeyRef.current !== owner || ctx.valueRef.current !== nextValue) return;
+          focusEditable(ta);
+          ta.setSelectionRange(targetPos, targetPos);
+        });
+      }
     };
     if (!ctx.compact && files.length === 0 && isEnhancementPluginEnabled("composer-markdown-format")) {
       const rich = html && hasSubstantialRichFormatting(html) ? htmlToMarkdown(html) : "";

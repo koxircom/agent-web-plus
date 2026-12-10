@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
@@ -9,8 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(import.meta.url), { chromium } = require('playwright');
-fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
-const scratch = fs.mkdtempSync(path.join(root, 'tmp', 'mode-owner-browser-'));
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mode-owner-browser-'));
 const password = crypto.randomUUID();
 const reserve = net.createServer();
 await new Promise((resolve, reject) => { reserve.once('error', reject); reserve.listen(0, '127.0.0.1', resolve); });

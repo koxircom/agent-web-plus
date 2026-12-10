@@ -10,7 +10,9 @@ import {fileURLToPath} from 'node:url';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const require=createRequire(import.meta.url),{chromium}=require('playwright');
-const scratch=fs.mkdtempSync(path.join(root,'tmp','ask-dismiss-browser-'));
+const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ask-dismiss-browser-'));
+const shotDir=process.env.AWP_SCREENSHOT_DIR||path.join(scratch,'qa');
+fs.mkdirSync(shotDir,{recursive:true});
 const origin='http://127.0.0.1:31368',password=crypto.randomUUID();
 const sid='codex:01901234-5678-7000-8000-000000000001',id='codex-request:fixture:question';
 const model={provider:'codex',modelId:'gpt-6.1-sol',id:'gpt-6.1-sol'};
@@ -64,7 +66,7 @@ try{
   active=true;allowDefer=true;answerPosts=0;dismissPosts=0;
   await page.goto(origin+'/?session='+encodeURIComponent(sid));
   const dialog=page.getByRole('dialog',{name:'隔离测试问题'});await dialog.waitFor({timeout:20000});
-  fs.mkdirSync(path.join(root,'..','qa'),{recursive:true});await page.screenshot({path:path.join(root,'..','qa','dialog-'+width+'.png'),fullPage:true});
+  await page.screenshot({path:path.join(shotDir,'dialog-'+width+'.png'),fullPage:true});
   await dialog.getByRole('textbox',{name:'自定义回答'}).fill('保留的回答');await dialog.getByRole('button',{name:'发送',exact:true}).click();
   await page.getByText('结果待确认，未重复发送',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'关闭交互提示'}).count(),0);
@@ -97,7 +99,7 @@ try{
   await page.keyboard.press('Enter');await dialog.waitFor();
   assert.equal(await page.getByRole('textbox',{name:'自定义回答'}).inputValue(),'需要保留的草稿');
   assert.equal(answerPosts,1);assert.equal(dismissPosts,1);
-  await page.screenshot({path:path.join(root,'..','qa','drag-'+width+'.png'),fullPage:true});
+  await page.screenshot({path:path.join(shotDir,'drag-'+width+'.png'),fullPage:true});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await context.close();
  }

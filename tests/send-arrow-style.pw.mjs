@@ -1,6 +1,7 @@
 // send-arrow-style.pw.mjs
 // Real browser Playwright verification of the bottom-right white/contrast up-arrow button geometry, colors, queues, and click/keyboard interactions.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
@@ -137,7 +138,8 @@ const enhancementsCss = fs.readFileSync(path.join(root, 'app/enhancements.css'),
 const fullCss = globals + composerCss + enhancementsCss;
 
 // Output directory for screenshots
-const screenshotDir = '/workspace/work/send155';
+const ownTempDir = !process.env.AWP_SCREENSHOT_DIR;
+const screenshotDir = process.env.AWP_SCREENSHOT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'send155-'));
 fs.mkdirSync(screenshotDir, { recursive: true });
 
 function parseRgb(colorStr) {
@@ -425,8 +427,8 @@ try {
       results.push({
         width,
         theme,
-        idleScreenshot: `/workspace/work/send155/send155-${width}-${theme}-idle.png`,
-        streamingScreenshot: `/workspace/work/send155/send155-${width}-${theme}-streaming.png`,
+        idleScreenshot: idleImgPath,
+        streamingScreenshot: streamingImgPath,
         buttonSize: '24x24',
         arrowContained: true,
         noTextDigits: true,
@@ -451,4 +453,5 @@ try {
   if (browser) await browser.close();
   server.closeAllConnections();
   await new Promise(r => server.close(r));
+  if (ownTempDir) fs.rmSync(screenshotDir, { recursive: true, force: true });
 }

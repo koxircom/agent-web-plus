@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const sourceRoot = path.resolve(__dirname, "..");
-const acceptanceDir = path.resolve(sourceRoot, "../acceptance");
+const ownTempDir = !process.env.AWP_TEST_ARTIFACTS_DIR;
+const acceptanceDir = process.env.AWP_TEST_ARTIFACTS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "minimap-drag-acceptance-"));
 if (!fs.existsSync(acceptanceDir)) {
   fs.mkdirSync(acceptanceDir, { recursive: true });
 }
@@ -224,7 +227,7 @@ window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = () => ({
 let browser;
 const acceptanceReceipt = {
   timestamp: new Date().toISOString(),
-  target: "/workspace/work/releases/minimap-drag-stability-20261021/source/tests/minimap-drag-stability.pw.mjs",
+  target: __filename,
   fixtures: {
     userTurnsCount: userTopics.length,
     totalMessages: messages1.length,
@@ -843,4 +846,7 @@ try {
   }
   server.closeAllConnections();
   await new Promise((r) => server.close(r));
+  if (ownTempDir) {
+    fs.rmSync(acceptanceDir, { recursive: true, force: true });
+  }
 }

@@ -3,8 +3,6 @@
 import type React from "react";
 import { useState, useEffect, useDeferredValue, useMemo, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { providerBadgeLabel } from "../enabled-models-helpers";
-import { ConfigButton, ConfigSectionTitle } from "../SettingsUi";
 import { ProviderIcon } from "../ProviderIcon";
 import type { ApiKeyProvider, OAuthProvider } from "./models-config-types";
 
@@ -13,7 +11,7 @@ import type { ApiKeyProvider, OAuthProvider } from "./models-config-types";
 function getOAuthCardMeta(providerId: string): { subtitle: string; title?: string } {
   if (providerId === "google-ai-ultra") {
     return {
-      subtitle: "Official OAuth · 2026-12-09–2027-01-09",
+      subtitle: "Official · 2026-12-09–2027-01-09",
       title: "Official Google AI Ultra OAuth channel (30-day pilot: 2026-12-09 – 2027-01-09)",
     };
   }
@@ -43,7 +41,7 @@ export function AddProviderPicker({
   const q = deferredSearch.trim().toLowerCase();
 
   const availableOAuth = useMemo(
-    () => oauthProviders.filter((p) => !p.loggedIn && (!q || p.name.toLowerCase().includes(q))),
+    () => oauthProviders.filter((p) => !p.loggedIn && (!q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))),
     [oauthProviders, q],
   );
   const availableApiKey = useMemo(
@@ -57,9 +55,9 @@ export function AddProviderPicker({
   const cardStyle: React.CSSProperties = {
     display: "flex", flexDirection: "row", alignItems: "center", gap: 8,
     padding: "10px 12px",
-    background: "var(--bg-panel)",
-    border: "1px solid var(--border)",
-    borderRadius: 7,
+    background: "var(--ow-card-subtle, var(--bg-panel))",
+    border: "1px solid var(--ow-border, var(--border))",
+    borderRadius: 10,
     boxSizing: "border-box",
     cursor: "pointer",
     minWidth: 0,
@@ -137,7 +135,7 @@ export function AddProviderPicker({
                   >
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</div>
-                      <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2, lineHeight: 1.35 }}>{meta.subtitle}</div>
+                      <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2, lineHeight: 1.35, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{meta.subtitle}</div>
                     </div>
                     <ProviderIcon id={p.id} size={28} />
                   </button>

@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/e9a60ee1-a29c-447c-8a8f-9ac49dc8a0ca
 
 ## 核心特性与 v1.30 全面升级
 
-面向个人开发者、团队协同与跨设备远程开发场景，**v1.37.2** 在视觉体验、权限隔离、工程闭环与响应性能上完成全面升级：
+面向个人开发者、团队协同与跨设备远程开发场景，**v1.37.4** 在视觉体验、权限隔离、工程闭环与响应性能上完成全面升级：
 
 - **黑曜石内嵌画布视觉系统与极简交互**：借鉴桌面级深色工作台设计语言，采用深石墨外框（`#111114`）包裹圆角黑曜石主画布（`#070708`），配合胶囊式悬浮会话栏、白色单色主点缀、全局去粗焦点框以及浅色/暗黑/纯黑多主题平滑切换；会话列表支持右键多选与 `Shift+Click` 连续多选，顶栏工具安全审批改为纯图标触发弹出菜单（请求批准 / 帮我批准 / 完全访问权限）。
 - **企业级多用户隔离与四层 ACL 权限工作台**：支持邮箱/bcrypt 账号认证与独立「账户与权限管理」弹窗；管理员可维护账号与权限组（内置销售、采购、生产、财务、研发 5 套岗位预设），普通成员可清晰查看个人生效权限明细；服务端硬隔离读写路由与写工具降权，前端按有效权限自适应隐藏受限入口并消除冗余 403 探测。
@@ -88,14 +88,14 @@ Codex 尚未对接 Pi 专用分支、工具预设、手动压缩、终端及 HTM
 
 ## 安装与启动
 
-项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.37.2**，已验证配套 Pi Agent **1.9.0** 四 SDK 与 Durable 运行时。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
+项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.37.4**，已验证配套 Pi Agent **1.9.0** 四 SDK 与 Durable 运行时。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
 
 从 **1.4.10** 起，官方 Release 规范安装包统一命名为 `agent-web-plus-<version>.tgz`；旧版历史命名的 `pi-web-plus-*.tgz` 仅供历史版本追溯。
 
-> 本页介绍 **1.37.2 版本：在 `v1.37.0` 会话内 `Ctrl+F` 搜索与统一 `8px` 滚动条基础上，包含 `v1.37.1` 修复「设置 → 模型」OAuth / API Key 连接或注销后状态与可用模型未自动刷新的问题，并在「+ 添加」卡片中为 `Google AI Ultra plan` 增加官方授权通道及试点期小字英文说明（`Official OAuth · 2026-12-09–2027-01-09`），完整保留 Pi Agent & Pi Durable `1.9.0` 能力**。本发行配套已验证 Pi Agent & Pi Durable `1.9.0` 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
+> 本页介绍 **1.37.4 版本：彻底根治 `Nightly Playwright Regression` 全套 CI 失败——补齐 `OmpCapabilitiesSection` API 响应结构体校验消除设置页偶发崩溃，消除 `ChatInput` 粘贴与撤销异步 `rAF` 光标覆盖竞态，将 12 项 Tier-2 浏览器测试统一迁移至可移植 `os.tmpdir()` 与工程相对路径，并在 `run-pw-tier` 加入静态便携路径防线，同步继承 `v1.37.3` 全量 Provider 矢量图标、暗浅主题对比度与 OAuth 自动刷新优化**。本发行配套已验证 Pi Agent & Pi Durable `1.9.0` 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
 
 ```bash
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.37.2/agent-web-plus-1.37.2.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.37.4/agent-web-plus-1.37.4.tgz
 agent-web --no-open
 ```
 

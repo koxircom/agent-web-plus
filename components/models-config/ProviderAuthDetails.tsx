@@ -193,7 +193,13 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
     <div style={{ display: "flex", flexDirection: "column", gap: provider.loggedIn && loginState.phase === "idle" ? 0 : 16 }}>
       <ConfigDetailHeader>
         <ConfigDetailHeaderInfo>
-          <SectionTitle>{t("i18n.subscription")}</SectionTitle>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <ProviderIcon id={provider.id} size={18} />
+            <SectionTitle>{provider.name}</SectionTitle>
+            <span style={{ fontSize: 10, color: "var(--text-dim)", padding: "1px 6px", borderRadius: 999, border: "1px solid var(--ow-border, var(--border))", lineHeight: 1.4, flexShrink: 0 }}>
+              {t("i18n.subscription")}
+            </span>
+          </div>
         </ConfigDetailHeaderInfo>
         <ConfigDetailActions>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -303,11 +309,13 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
           return (
             <OAuthPastePanel
               message={loginState.phase === "auth"
-                ? "Complete sign-in in the browser, then copy the redirect URL from the address bar and paste it below."
+                ? (isZh
+                  ? "请在浏览器中完成登录，然后从地址栏复制回调链接并粘贴到下方。"
+                  : "Complete sign-in in the browser, then copy the redirect URL from the address bar and paste it below.")
                 : loginState.message}
               hint={combinedHint}
               value={inputValue}
-              placeholder={loginState.phase === "auth" ? "http://localhost:1455/auth/callback?code=…" : (loginState.placeholder ?? "Enter value…")}
+              placeholder={loginState.phase === "auth" ? "http://localhost:1455/auth/callback?code=…" : (loginState.placeholder ?? (isZh ? "输入内容…" : "Enter value…"))}
               submitLabel={t("i18n.submit")}
               inputRef={inputRef}
               onValueChange={setInputValue}
@@ -318,7 +326,7 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
         {loginState.phase === "device_code" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
-              Open the verification page and enter this code:
+              {isZh ? "请打开验证页面并输入下方验证码：" : "Open the verification page and enter this code:"}
             </p>
             <div style={{ padding: "8px 10px", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 5, color: "var(--text)", fontSize: 16, fontWeight: 700, fontFamily: "var(--font-mono)", letterSpacing: 0 }}>
               {loginState.userCode}
@@ -327,7 +335,11 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
               <a href={loginState.verificationUri} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", wordBreak: "break-all" }}>
                 {loginState.verificationUri}
               </a>
-              {loginState.expiresInSeconds ? ` Expires in ${Math.ceil(loginState.expiresInSeconds / 60)} minutes.` : ""}
+              {loginState.expiresInSeconds
+                ? (isZh
+                  ? ` 有效期约 ${Math.ceil(loginState.expiresInSeconds / 60)} 分钟。`
+                  : ` Expires in ${Math.ceil(loginState.expiresInSeconds / 60)} minutes.`)
+                : ""}
             </p>
           </div>
         )}
@@ -359,7 +371,8 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedOk, setSavedOk] = useState(false);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isZh = locale.startsWith("zh");
   const disconnectConfirm = useInlineConfirm({ disabled: removing });
   const resetDisconnectConfirm = disconnectConfirm.reset;
 
@@ -420,7 +433,13 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <ConfigDetailHeader>
         <ConfigDetailHeaderInfo>
-          <SectionTitle>API Key</SectionTitle>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <ProviderIcon id={provider.id} size={18} />
+            <SectionTitle>{provider.displayName}</SectionTitle>
+            <span style={{ fontSize: 10, color: "var(--text-dim)", padding: "1px 6px", borderRadius: 999, border: "1px solid var(--ow-border, var(--border))", lineHeight: 1.4, flexShrink: 0 }}>
+              API Key
+            </span>
+          </div>
         </ConfigDetailHeaderInfo>
         <ConfigDetailActions>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -450,7 +469,9 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
 
       {!provider.configured && (
         <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
-          Enter your {provider.displayName} API key to enable {provider.modelCount} model{provider.modelCount !== 1 ? "s" : ""}.
+          {isZh
+            ? `输入您的 ${provider.displayName} API Key 以启用 ${provider.modelCount} 个模型。`
+            : `Enter your ${provider.displayName} API key to enable ${provider.modelCount} model${provider.modelCount !== 1 ? "s" : ""}.`}
         </p>
       )}
 
@@ -459,7 +480,7 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
           value={apiKey}
           onChange={setApiKey}
           onKeyDown={(e) => { if (e.key === "Enter" && apiKey.trim()) handleSave(); }}
-          placeholder={provider.configured ? "Enter new key to replace…" : "sk-…"}
+          placeholder={provider.configured ? (isZh ? "输入新密钥以替换…" : "Enter new key to replace…") : "sk-…"}
           style={{ flex: 1 }}
           autoComplete="off"
           spellCheck={false}
@@ -469,9 +490,10 @@ export function ApiKeyDetail({ provider, onRefresh, enabledModels }: {
           onClick={handleSave}
           disabled={saving || !apiKey.trim() || savedOk}
           style={{
-            padding: "6px 12px",
+            minHeight: 30,
+            padding: "0 12px",
             background: savedOk ? "#16a34a" : apiKey.trim() ? "var(--accent)" : "var(--bg-panel)",
-            border: "none", borderRadius: 5,
+            border: "none", borderRadius: 9,
             color: savedOk ? "#fff" : apiKey.trim() ? "var(--accent-contrast)" : "var(--text-dim)",
             cursor: (saving || !apiKey.trim() || savedOk) ? "not-allowed" : "pointer",
             fontSize: 12, fontWeight: 600, flexShrink: 0,

@@ -20,13 +20,14 @@ import {
   subscribeUpwardMenuMaxHeight,
 } from "./chat-input-helpers";
 import type { ComposerMode } from "./NativeComposerModeControls";
-import { runChatInputPaste } from "./runChatInputPaste";
+import { runChatInputPaste, type PendingSelectionRestore } from "./runChatInputPaste";
 
 export function useChatInputUndoAndEffects(args: {
   compact: boolean;
   isMobile: boolean;
   isCodexEngine: boolean;
   isStopping: boolean;
+  value: string;
   draftKey?: string;
   cwd?: string | null;
   currentPromptSessionId?: string | null;
@@ -79,6 +80,7 @@ export function useChatInputUndoAndEffects(args: {
     isMobile,
     isCodexEngine,
     isStopping,
+    value,
     draftKey,
     cwd,
     currentPromptSessionId,
@@ -196,6 +198,8 @@ export function useChatInputUndoAndEffects(args: {
     }, 350);
   }, []);
 
+  const pendingSelectionRef = useRef<PendingSelectionRestore | null>(null);
+
   const handleUndoRedoShortcut = useCallback((e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
     const key = e.key.toLowerCase();
@@ -216,17 +220,37 @@ export function useChatInputUndoAndEffects(args: {
     setValue(target.value);
     setHistoryMenuOpen(false);
     setAtQuery(null);
-    requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (!ta || !ta.isConnected || draftKeyRef.current !== owner || valueRef.current !== target.value) return;
+    const ta = textareaRef.current;
+    if (ta && ta.isConnected && ta.value === target.value) {
+      pendingSelectionRef.current = null;
       focusEditable(ta, { preventScroll: true });
       try { ta.setSelectionRange(target.selectionStart, target.selectionEnd); } catch {}
       resizeChatInputTextarea(ta);
-    });
+    } else {
+      pendingSelectionRef.current = {
+        owner,
+        value: target.value,
+        start: target.selectionStart,
+        end: target.selectionEnd,
+        resize: true,
+      };
+    }
     return true;
   }, []);
 
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    if (!pending) return;
+    pendingSelectionRef.current = null;
+    const ta = textareaRef.current;
+    if (!ta || !ta.isConnected || draftKeyRef.current !== pending.owner || valueRef.current !== pending.value || ta.value !== pending.value) return;
+    focusEditable(ta, { preventScroll: true });
+    try { ta.setSelectionRange(pending.start, pending.end); } catch {}
+    if (pending.resize) resizeChatInputTextarea(ta);
+  }, [value, draftKey]);
+
   useEffect(() => {
+    pendingSelectionRef.current = null;
     undoStackRef.current?.reset(valueRef.current);
     if (undoDebounceTimerRef.current) {
       clearTimeout(undoDebounceTimerRef.current);
@@ -328,6 +352,7 @@ export function useChatInputUndoAndEffects(args: {
       updateAtQuery,
       updateHashQuery,
       textareaRef,
+      pendingSelectionRef: typeof pendingSelectionRef !== "undefined" ? pendingSelectionRef : undefined,
     });
   }, [compact, processImageFiles, processNativeFiles, recordUndoSnapshot, updateAtQuery, updateHashQuery]);
 

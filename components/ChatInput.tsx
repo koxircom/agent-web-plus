@@ -810,7 +810,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     customHeight, heightLocked, setCustomHeight, stopFeedbackPending,
     nativeComposerMode, handleNativeComposerModeChange, handleModesHostReady,
   } = useChatInputUndoAndEffects({
-    compact, isMobile, isCodexEngine, isStopping, draftKey, cwd, currentPromptSessionId, quickReplyEntryId,
+    compact, isMobile, isCodexEngine, isStopping, value, draftKey, cwd, currentPromptSessionId, quickReplyEntryId,
     slashCommandsLength: displayedSlashCommands.length, slashActiveIndex, slashMenuOpen, slashQuery,
     atMenuOpen, atQuery, thinkingLevel, thinkingLevelMap, compactResult, model, modelNames, modelList,
     attachedFiles, onLoadSlashCommands, onModelChange, textareaRef, historyMenuRef, slashMenuRef, slashItemRefs,

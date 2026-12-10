@@ -1,12 +1,12 @@
 import {createRequire} from 'node:module';
 import {createServer} from 'node:http';
 import {mkdtemp, mkdir, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 const root=process.cwd(), require=createRequire(join(root,'package.json'));
 const {chromium}=require('playwright'), {createJiti}=require('jiti'), {build}=require('esbuild');
-await mkdir(join(root,'tmp'),{recursive:true});
-const scratch=await mkdtemp(join(root,'tmp','hidden-project-component-'));
+const scratch=await mkdtemp(join(tmpdir(),'hidden-project-component-'));
 process.env.PI_CODING_AGENT_DIR=join(scratch,'agent');await mkdir(process.env.PI_CODING_AGENT_DIR,{recursive:true});
 const api=await createJiti(import.meta.url,{tsconfigPaths:true}).import(join(root,'app/api/hidden-projects/route.ts'));
 const paths=['/synthetic/projects/hidden-one','/synthetic/projects/hidden-two','/synthetic/output/hidden-three','/synthetic/projects/hidden-one-neighbor','/synthetic/projects/other'];

@@ -110,6 +110,39 @@ export function renderInventoryMarkdown(manifest) {
   return lines.join("\n");
 }
 
+const FS_PORTABLE_OP_RE = /\b(?:readFile|readFileSync|writeFile|writeFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|screenshot|chmodSync|screenshotDir|artifactsDir|acceptanceDir)\b/;
+const NON_PORTABLE_HOST_DIR_RE = /\/workspace\/work\b|\/(?:home|Users)\/[A-Za-z0-9._-]+\//;
+const REPO_TMP_MKDTEMP_RE = /\bmkdtemp(?:Sync)?\s*\(\s*(?:path\.)?join\s*\(\s*(?:root|sourceRoot|__dirname)\s*,\s*["']tmp["']/;
+const PARENT_QA_OR_ACCEPTANCE_RE = /\b(?:screenshot|mkdir(?:Sync)?|screenshotDir|artifactsDir|acceptanceDir)\b[^;\n]*(?:["']\.\.["']\s*,\s*["'](?:qa|acceptance)["']|\.\.\/acceptance\b)/;
+
+/** Ensure Playwright specs use portable temp/artifact paths that work on CI runners. */
+export function validatePortableSpecPaths(specs, rootDir = DEFAULT_ROOT) {
+  const errors = [];
+  for (const entry of specs || []) {
+    if (!entry || typeof entry.file !== "string") continue;
+    const absPath = path.join(rootDir, entry.file);
+    if (!fs.existsSync(absPath)) continue;
+    const lines = fs.readFileSync(absPath, "utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const lineNo = i + 1;
+      if (line.includes("/workspace/agent-web-plus/")) {
+        errors.push(`Non-portable container path "/workspace/agent-web-plus/" in ${entry.file}:${lineNo}`);
+      }
+      if (FS_PORTABLE_OP_RE.test(line) && NON_PORTABLE_HOST_DIR_RE.test(line)) {
+        errors.push(`Non-portable host filesystem path in ${entry.file}:${lineNo} (use os.tmpdir() or AWP_SCREENSHOT_DIR)`);
+      }
+      if (REPO_TMP_MKDTEMP_RE.test(line)) {
+        errors.push(`Non-portable repo tmp mkdtemp in ${entry.file}:${lineNo} (use os.tmpdir())`);
+      }
+      if (PARENT_QA_OR_ACCEPTANCE_RE.test(line)) {
+        errors.push(`Non-portable parent-directory artifact path in ${entry.file}:${lineNo} (use os.tmpdir() or env override)`);
+      }
+    }
+  }
+  return errors;
+}
+
 export function validateManifest(manifest, rootDir = DEFAULT_ROOT, { checkDocSync = true } = {}) {
   const errors = [];
   if (!manifest || manifest.schemaVersion !== 1 || !Array.isArray(manifest.specs)) {
@@ -170,6 +203,8 @@ export function validateManifest(manifest, rootDir = DEFAULT_ROOT, { checkDocSyn
   if (fs.existsSync(path.join(rootDir, "package.json"))) {
     errors.push(...validateNoBrowserSpecsInUnitScripts(rootDir));
   }
+
+  errors.push(...validatePortableSpecPaths(manifest.specs, rootDir));
 
   return errors;
 }

@@ -28,7 +28,11 @@ export type ModelBrand =
   | "opencode"
   | "fireworks"
   | "together"
-  | "xiaomimimo";
+  | "xiaomimimo"
+  | "antgroup"
+  | "baseten"
+  | "radius"
+  | "typesafe";
 
 export interface ModelBrandInput {
   provider?: string | null;
@@ -43,20 +47,28 @@ const PROVIDER_BRAND_MAP: Record<string, ModelBrand> = {
   "openai-codex": "openai",
   google: "google",
   "google-vertex": "google",
+  "google-ai-ultra": "google",
   "google-gemini-cli": "gemini",
   "google-antigravity": "gemini",
+  "ant-ling": "antgroup",
   gemini: "gemini",
   deepseek: "deepseek",
   qwen: "qwen",
+  "qwen-token-plan": "qwen",
+  "qwen-token-plan-cn": "qwen",
+  "qwen-token-plan-individual": "qwen",
+  "qwen-token-plan-individual-cn": "qwen",
   dashscope: "qwen",
   alibaba: "qwen",
   zhipu: "zai",
   zai: "zai",
+  "zai-coding-cn": "zai",
   "z-ai": "zai",
   kimi: "kimi",
   "kimi-coding": "kimi",
   moonshot: "kimi",
   moonshotai: "kimi",
+  "moonshotai-cn": "kimi",
   minimax: "minimax",
   "minimax-cn": "minimax",
   xai: "xai",
@@ -70,10 +82,14 @@ const PROVIDER_BRAND_MAP: Record<string, ModelBrand> = {
   perplexity: "perplexity",
   nvidia: "nvidia",
   groq: "groq",
+  baseten: "baseten",
+  radius: "radius",
+  typesafe: "typesafe",
   openrouter: "openrouter",
   huggingface: "huggingface",
   cerebras: "cerebras",
   cloudflare: "cloudflare",
+  "cloudflare-ai-gateway": "cloudflare",
   "cloudflare-workers-ai": "cloudflare",
   vercel: "vercel",
   "vercel-ai-gateway": "vercel",
@@ -88,7 +104,11 @@ const PROVIDER_BRAND_MAP: Record<string, ModelBrand> = {
   "opencode-go": "opencode",
   fireworks: "fireworks",
   together: "together",
+  xiaomi: "xiaomimimo",
   xiaomimimo: "xiaomimimo",
+  "xiaomi-token-plan-ams": "xiaomimimo",
+  "xiaomi-token-plan-cn": "xiaomimimo",
+  "xiaomi-token-plan-sgp": "xiaomimimo",
 };
 
 const MODEL_FAMILY_RULES: readonly [RegExp, ModelBrand][] = [

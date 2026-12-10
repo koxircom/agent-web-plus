@@ -1,17 +1,50 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
-const editorAsset = await readFile('/workspace/agent-web-plus/enhancements/assets/image-editor.js', 'utf8');
-const enhAsset = await readFile('/workspace/agent-web-plus/public/pi-web-enhancements.js', 'utf8');
-const css = await readFile('/workspace/agent-web-plus/app/enhancements.css', 'utf8');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const require = createRequire(import.meta.url);
+const { build } = require('esbuild');
+const editorAsset = await readFile(path.join(root, 'enhancements/assets/image-editor.js'), 'utf8');
+const css = await readFile(path.join(root, 'app/enhancements.css'), 'utf8');
+const runtimeBundle = await build({
+  stdin: {
+    resolveDir: root,
+    loader: 'ts',
+    contents: `
+      import { bootNativeEnhancementsRuntime } from './lib/enhancements-runtime/index.ts';
+      void bootNativeEnhancementsRuntime(window);
+    `,
+  },
+  bundle: true,
+  write: false,
+  format: 'iife',
+  platform: 'browser',
+  alias: { '@': root },
+  loader: { '.css': 'empty', '.svg': 'empty' },
+  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+});
+const enhAsset = runtimeBundle.outputFiles[0].text;
 
 const SAMPLE_BASE64_ORIGINAL = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FAAhKDveksOjuAAAAAElFTkSuQmCC';
 const SAMPLE_PNG = `data:image/png;base64,${SAMPLE_BASE64_ORIGINAL}`;
 
 const server = createServer((req, res) => {
+  if (req.url === '/runtime.js') {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.end(enhAsset);
+    return;
+  }
+  if (req.url === '/editor.js') {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.end(editorAsset);
+    return;
+  }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.end(`<!doctype html>
 <html lang="zh-CN">
@@ -27,8 +60,8 @@ const server = createServer((req, res) => {
 </head>
 <body>
   <div id="test-root"></div>
-  <script>${editorAsset}</script>
-  <script>${enhAsset}</script>
+  <script src="/editor.js"></script>
+  <script src="/runtime.js"></script>
   <script>
     // 确保 mock 加载器覆盖并在 05 模块中立即可用
     window.__PI_OPTIONAL_LOADED_ASSETS__ = window.__PI_OPTIONAL_LOADED_ASSETS__ || new Map();

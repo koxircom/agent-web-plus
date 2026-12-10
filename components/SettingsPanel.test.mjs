@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { Script } from "node:vm";
+import ts from "typescript";
 
 const tabSettingsSource = await readFile(new URL("./BrowserTabSettings.tsx", import.meta.url), "utf8");
 const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+const ompSectionSource = await readFile(new URL("./settings/OmpCapabilitiesSection.tsx", import.meta.url), "utf8");
 const changePasswordSource = await readFile(new URL("./settings/ChangePasswordForm.tsx", import.meta.url), "utf8");
 const usersPanelSource = await readFile(new URL("./settings/UsersSettingsPanel.tsx", import.meta.url), "utf8");
 const myAccountTabSource = await readFile(new URL("./account-permissions/MyAccountTab.tsx", import.meta.url), "utf8");
@@ -382,4 +385,33 @@ test("enforces fail-closed capability gating for privileged panels and responsiv
   assert.match(usersPanelSource, /disabled=\{busy \|\| isCurrentUser\}/);
   assert.match(usersPanelSource, /disabled=\{busy \|\| isDeleting \|\| isCurrentUser\}/);
   assert.match(cssSource, /@container settings-main \(max-width: 580px\)[\s\S]*?\.users-settings-grid-3/);
+});
+
+test("OmpCapabilitiesSection validates /api/omp-features payloads so partial mock objects cannot crash SettingsPanel", () => {
+  const sourceFile = ts.createSourceFile("OmpCapabilitiesSection.tsx", ompSectionSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const helpers = sourceFile.statements
+    .filter((node) => ts.isFunctionDeclaration(node) && (node.name?.text === "isPlainObject" || node.name?.text === "isRedactedOmpFeaturesConfig"))
+    .map((node) => ts.transpileModule(node.getText(sourceFile).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText)
+    .join("\n");
+  const isRedactedOmpFeaturesConfig = new Script(`${helpers}\nisRedactedOmpFeaturesConfig;`).runInNewContext({});
+
+  assert.equal(isRedactedOmpFeaturesConfig(null), false);
+  assert.equal(isRedactedOmpFeaturesConfig({}), false);
+  assert.equal(isRedactedOmpFeaturesConfig({ magicKeywords: {}, resilience: {} }), false);
+  assert.equal(
+    isRedactedOmpFeaturesConfig({
+      magicKeywords: { enabled: true },
+      gitSplitCommit: { enabled: true },
+      resilience: { fallbackChains: {}, credentialPools: {} },
+      hashlineEdit: { enabled: true },
+      subagentSchema: { enabled: true },
+      ttsr: { enabled: true, customRules: [] },
+      watchdog: { enabled: false },
+      stagedEdits: { enabled: false },
+      virtualUris: { enabled: true },
+    }),
+    true,
+  );
+  assert.match(ompSectionSource, /if \(!isRedactedOmpFeaturesConfig\(data\?\.config\)\) return;/);
+  assert.match(ompSectionSource, /if \(!res\.ok \|\| !isRedactedOmpFeaturesConfig\(data\?\.config\)\)/);
 });
