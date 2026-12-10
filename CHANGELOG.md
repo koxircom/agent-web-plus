@@ -3,6 +3,29 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.35.1] - 2026-12-10
+
+### Fixed & Improved
+- **模型下拉菜单与状态横幅直接展示全部「失配条目」明细（`components/enabled-models-helpers.ts`、`components/models-config/ModelsProviderDropdown.tsx`、`components/EnabledModelsSection.tsx`、`app/settings.css`）**：
+  - 在「模型」顶部的 Provider 下拉选择器末尾新增「失配条目」区块，直接列出每一条匹配不到模型的 `enabledModels` 模式（如 `cliproxyapi/...`、`nas_gateway/*`）：对应 Provider 仍存在时可直接点击跳转，已缺失 Provider 时明确标注「已缺失」；同时在各 Provider 行及详情面板显示失配角标/明细；
+  - 顶部状态条的 `N 条失配` 徽标支持点击原地展开/收起失配模式芯片列表，无需再翻查 `settings.json`。
+- **修复远程 NAS / 手动粘贴 OAuth 登录时隐藏授权链接与 Google 条款提示的问题（`app/api/auth/login/[provider]/route.ts`、`components/models-config/ProviderAuthDetails.tsx`）**：
+  - OAuth 登录 SSE 路由新增 `event.type === "info"` 转发分支，前端 `OAuthDetail` 在收到 `info` 与 `prompt_request`（如 `/login google-ai-ultra` 的远程回调粘贴提示）时，保留之前下发的 `authUrl` 重开链接以及 Google Unpaid Services 条款提示与链接，避免浏览器拦截弹窗后找不到入口。
+
+## [1.35.0] - 2026-12-10
+
+### Added & Improved
+- **全面吸收集成 oh-my-pi (OMP) 8 项核心智能体能力（兼容 MIT 开源协议，归档于 `THIRD_PARTY_NOTICES.md`）**：
+  - **1. 语境魔法词单轮推理变速（`lib/magic-keywords.ts`、`lib/markdown-prose.ts`、`lib/rpc/rpc-command-handler.ts`）**：自动识别正文（屏蔽代码块/行内代码/HTML 注释/路径）中的 `ultrathink`（当轮切至最高推理深度）、`chillax`（切至轻量快速思考）与 `orchestrate`（自动并行协同提示），回合结束自动恢复原始思考档位；
+  - **2. 顶栏 Git 依赖拓扑智能拆单（`lib/git-commit-split.ts`、`lib/git-delivery.ts`、`app/api/git/deliver/route.ts`、`components/GitDeliveryPanel.tsx`）**：新增「智能拆单」与按拓扑依赖序批量原子提交，依据核心逻辑 → UI → 测试 → 配置 → 文档层次归组，自动归并锁文件并拦截循环依赖；
+  - **3. 多 Key 凭据池轮转与跨模型 Fallback 链（`lib/credential-pool.ts`、`lib/retry-fallback-chains.ts`、`lib/resilience-extension.ts`、`lib/rpc-manager/AgentSessionWrapper.ts`）**：基于 `before_provider_headers` 实现同厂商多 Key 会话亲和保活 + 失败退避轮转，遇限或异常时按通配/精确 Fallback 链自动降级并在冷却到期后切回主模型；
+  - **4. 纯 Node TS Hashline 行哈希乐观锁编辑（`lib/hashline-core.ts`、`lib/hashline-edit-extension.ts`）**：注入 `[PATH#TAG]`、`N#HH:内容` 与 `PUT`/`CUT`/`@reg`/`REM`/`MV` 语法的 `hashline_edit` 工具（设置内可开关），在文件被外部修改时直接校验拒绝静默覆盖；
+  - **5. 子代理与 Swarm 输出 Schema 强校验（`lib/output-schema-validator.ts`、`lib/subagent-extension.ts`、`lib/subagent-runtime.ts`、`lib/swarm-*`）**：支持 JTD 与 JSON Schema 结构化输出校验（零 `eval`），支持失败自动修复重试并将已校验的 `structuredOutput` 自动传给下游 Swarm 节点；
+  - **6. TTSR 流式正则中断纠偏引擎（`lib/ttsr-rules.ts`、`lib/ttsr-extension.ts`）**：ReDoS 防护正则流式扫描 + 工具调用前拦截，支持单会话单次触发防死循环并持久化至分支条目；内置密钥泄露、Odoo 生产库危险 SQL 与破坏性 Shell 三大企业级守卫；
+  - **7. Side-Channel Watchdog 异构旁路监督（`lib/watchdog-emission-guard.ts`、`lib/watchdog-runtime.ts`、`lib/watchdog-extension.ts`）**：支持 `pi` / `codex` 只读旁路复核与 `/watchdog on|off|status` 指令，通过 `AdvisorEmissionGuard` 去重、分级与限流后精准注入关注点；
+  - **8. 暂存预览确认流（`lib/staged-edit-store.ts`、`lib/staged-edit-extension.ts`、`app/api/staged-edits/route.ts`、`components/StagedEditCard.tsx`）**：开启 `/staged on` 后拦截写工具先展示 Diff 预览卡，人工点击「确认落盘 / 拒绝」且二次校验磁盘哈希乐观锁，无重复双写风险；
+  - **9. 统一虚拟 URI 协议与集中能力开关面板（`lib/conflict-uri.ts`、`lib/virtual-uri-router.ts`、`lib/virtual-uri-extension.ts`、`lib/omp-features-config.ts`、`app/api/omp-features/route.ts`、`components/settings/OmpCapabilitiesSection.tsx`）**：通过标准 `read`/`write` 接入 `conflict://`（支持 `@ours`/`@theirs`/`@base`）与 `agent://`，并在「设置 -> 常规」提供即点即存的能力配置区。
+
 ## [1.34.0] - 2026-12-10
 
 ### Upgraded & Changed

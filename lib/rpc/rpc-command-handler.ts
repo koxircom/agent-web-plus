@@ -113,6 +113,9 @@ import {
 } from "../queue-actions";
 
 import { findAskUserQuestion } from "../ask-user";
+import { readOmpFeaturesConfig } from "../omp-features-config";
+import { resolveMagicKeywordTurnPlan, setPendingMagicKeywordNotice } from "../magic-keywords";
+import { checkFallbackRevertTarget } from "../retry-fallback-chains";
 import { cancelUsageLimitRecovery, recordUsageLimitFailure, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
 import { cancelIdleCompactionSession, forgetIdleCompactionSession, noteIdleCompactionActivity, type IdleCompactionSessionHandle } from "../idle-compaction";
 
@@ -602,6 +605,41 @@ export async function executeRpcCommand(
         const isExtensionCommand = promptText.startsWith("/") && host.extensionCommandCandidates().some(
           (candidate: McpCommandCandidate) => candidate.name === promptText.slice(1).split(" ")[0],
         );
+        if (!command.internalAutoResume && !isExtensionCommand) {
+          host.resetTurnResilienceCounters?.();
+          try {
+            const revertTarget = checkFallbackRevertTarget(host.sessionId);
+            if (revertTarget) {
+              const targetModel = host.inner.modelRuntime?.getModel?.(revertTarget.provider, revertTarget.id);
+              if (targetModel && host.inner.modelRuntime?.hasConfiguredAuth?.(targetModel.provider)) {
+                await host.inner.setModel(targetModel);
+                if (revertTarget.thinkingLevel && revertTarget.thinkingLevel !== "auto") {
+                  host.setThinkingLevel?.(revertTarget.thinkingLevel);
+                }
+              }
+            }
+          } catch { /* Fallback revert is best-effort only. */ }
+
+          try {
+            const mkConfig = readOmpFeaturesConfig().magicKeywords;
+            const currentModel = host.inner.model;
+            const supportedThinking = currentModel ? getSupportedThinkingLevels(currentModel) : [];
+            const currentThinking = String(host.inner.thinkingLevel ?? host.inner.agent?.state?.thinkingLevel ?? "off");
+            const mkPlan = resolveMagicKeywordTurnPlan({
+              text: promptText,
+              config: mkConfig,
+              supportedThinkingLevels: supportedThinking,
+              currentThinkingLevel: currentThinking,
+              hasSubagents: true,
+            });
+            if (mkPlan.targetThinkingLevel) {
+              host.applyOneTurnThinkingOverride?.(mkPlan.targetThinkingLevel);
+            }
+            if (mkPlan.promptBlock) {
+              setPendingMagicKeywordNotice(host.sessionId, mkPlan.promptBlock);
+            }
+          } catch { /* Magic keyword parsing must never block prompt delivery. */ }
+        }
         const requestId = typeof command.requestId === "string" ? command.requestId : null;
         const stopEpoch = host.promptStopEpoch;
         let preflightAccepted = false;

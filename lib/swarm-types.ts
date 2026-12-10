@@ -244,6 +244,8 @@ export interface SwarmWorker {
   rolePreset?: string;
   profile?: string;
   model?: string;
+  outputSchema?: Record<string, unknown>;
+  structuredOutput?: unknown;
   pendingDecision?: SwarmPendingDecision;
   summary?: string;
   error?: string;
@@ -434,6 +436,7 @@ export interface CreateSwarmWorkerInput {
   codexConnectionId?: string;
   executionBackend?: SwarmExecutionBackend;
   spawnedByWorkerId?: string;
+  outputSchema?: Record<string, unknown>;
 }
 
 export interface CreateSwarmRequest {

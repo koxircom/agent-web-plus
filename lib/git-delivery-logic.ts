@@ -1,4 +1,5 @@
 import type { GitFileStatus } from "./git-types";
+import type { SplitCommitGroup, SplitCommitPlan } from "./git-commit-split";
 
 export type GitDeliveryAction =
   | "commit"
@@ -7,9 +8,11 @@ export type GitDeliveryAction =
   | "commit_push"
   | "commit_push_pr"
   | "pull"
-  | "suggest";
+  | "suggest"
+  | "suggest_split"
+  | "split_commit";
 
-export type GitDeliveryStackedAction = Exclude<GitDeliveryAction, "pull" | "suggest">;
+export type GitDeliveryStackedAction = Exclude<GitDeliveryAction, "pull" | "suggest" | "suggest_split" | "split_commit">;
 
 export interface GitDeliveryPullRequestInfo {
   number: number;
@@ -88,8 +91,12 @@ export interface GitDeliveryActionResult {
     isDraft?: boolean;
   };
   suggestion?: GitDeliverySuggestion;
+  splitPlan?: SplitCommitPlan;
+  splitCommits?: Array<{ index: number; sha: string | null; subject: string; files: string[] }>;
   summaryText: string;
 }
+
+export type { SplitCommitGroup, SplitCommitPlan };
 
 export function nonRepositoryDeliveryStatus(): GitDeliveryStatus {
   return {

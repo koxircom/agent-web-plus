@@ -28,7 +28,10 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
   provider: OAuthProvider; onRefresh: () => void; enabledModels: EnabledModelsController;
 }) {
   const [loginState, setLoginState] = useState<OAuthLoginState>({ phase: "idle" });
-  const { t } = useI18n();
+  const [authUrl, setAuthUrl] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<{ message: string; links: { label: string; url: string }[] } | null>(null);
+  const { locale, t } = useI18n();
+  const isZh = locale.startsWith("zh");
   const [inputValue, setInputValue] = useState("");
   const [disconnecting, setDisconnecting] = useState(false);
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -48,6 +51,8 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
   // Reset state when provider changes
   useEffect(() => {
     setLoginState({ phase: "idle" });
+    setAuthUrl(null);
+    setInfoNotice(null);
     setInputValue("");
     eventSourceRef.current?.close();
     eventSourceRef.current = null;
@@ -64,6 +69,8 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
   const handleLogin = useCallback(() => {
     eventSourceRef.current?.close();
     setLoginState({ phase: "connecting" });
+    setAuthUrl(null);
+    setInfoNotice(null);
     setInputValue("");
 
     const es = new EventSource(`/api/auth/login/${encodeURIComponent(provider.id)}`);
@@ -75,8 +82,10 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
         token?: string; message?: string; placeholder?: string | null;
         userCode?: string; verificationUri?: string; intervalSeconds?: number | null; expiresInSeconds?: number | null;
         options?: { id: string; label: string }[];
+        links?: { label: string; url: string }[];
       };
       if (data.type === "auth") {
+        setAuthUrl(data.url ?? null);
         setLoginState({ phase: "auth", url: data.url!, instructions: data.instructions ?? null, token: data.token! });
         window.open(data.url!, "_blank", "noopener,noreferrer");
       } else if (data.type === "device_code") {
@@ -88,6 +97,11 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
           expiresInSeconds: data.expiresInSeconds ?? null,
         });
         window.open(data.verificationUri!, "_blank", "noopener,noreferrer");
+      } else if (data.type === "info") {
+        setInfoNotice({
+          message: data.message ?? "",
+          links: Array.isArray(data.links) ? data.links : [],
+        });
       } else if (data.type === "prompt_request") {
         setLoginState({ phase: "prompt", message: data.message!, placeholder: data.placeholder ?? null, token: data.token! });
       } else if (data.type === "select_request") {
@@ -96,13 +110,19 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
         setLoginState({ phase: "progress", message: data.message! });
       } else if (data.type === "success") {
         es.close();
+        setAuthUrl(null);
+        setInfoNotice(null);
         setLoginState({ phase: "success" });
         onRefresh();
       } else if (data.type === "error") {
         es.close();
+        setAuthUrl(null);
+        setInfoNotice(null);
         setLoginState({ phase: "error", message: data.message! });
       } else if (data.type === "cancelled") {
         es.close();
+        setAuthUrl(null);
+        setInfoNotice(null);
         setLoginState({ phase: "idle" });
       }
     };
@@ -185,7 +205,12 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
           {isWorking ? (
             <ConfigButton
               size="small"
-              onClick={() => { eventSourceRef.current?.close(); setLoginState({ phase: "idle" }); }}
+              onClick={() => {
+                eventSourceRef.current?.close();
+                setAuthUrl(null);
+                setInfoNotice(null);
+                setLoginState({ phase: "idle" });
+              }}
             >
               {t("i18n.cancel")}
             </ConfigButton>
@@ -249,28 +274,47 @@ export function OAuthDetail({ provider, onRefresh, enabledModels }: {
             </div>
           </div>
         )}
-        {(loginState.phase === "auth" || loginState.phase === "prompt") && (
-          <OAuthPastePanel
-            message={loginState.phase === "auth"
-              ? "Complete sign-in in the browser, then copy the redirect URL from the address bar and paste it below."
-              : loginState.message}
-            hint={loginState.phase === "auth" ? (
-              <>
-                If the browser window did not open,{" "}
-                <a href={loginState.url} target="_blank" rel="noopener noreferrer">
-                  click here to open the login page
-                </a>
-                .
-              </>
-            ) : undefined}
-            value={inputValue}
-            placeholder={loginState.phase === "auth" ? "http://localhost:1455/auth/callback?code=…" : (loginState.placeholder ?? "Enter value…")}
-            submitLabel={t("i18n.submit")}
-            inputRef={inputRef}
-            onValueChange={setInputValue}
-            onSubmit={() => void submitCode(loginState.token, inputValue)}
-          />
-        )}
+        {(loginState.phase === "auth" || loginState.phase === "prompt") && (() => {
+          const openLoginUrl = loginState.phase === "auth" ? loginState.url : authUrl;
+          const combinedHint = (openLoginUrl || infoNotice) ? (
+            <>
+              {openLoginUrl && (
+                <span>
+                  {isZh ? "如浏览器未自动打开或被拦截，" : "If the browser window did not open, "}
+                  <a href={openLoginUrl} target="_blank" rel="noopener noreferrer">
+                    {isZh ? "点此重新打开登录页" : "click here to open the login page"}
+                  </a>
+                  {isZh ? "。" : "."}
+                </span>
+              )}
+              {infoNotice && (
+                <span className="oauth-info-notice">
+                  {infoNotice.message}
+                  {infoNotice.links.map((link) => (
+                    <span key={link.url}>
+                      {" "}
+                      <a href={link.url} target="_blank" rel="noopener noreferrer">{link.label}</a>
+                    </span>
+                  ))}
+                </span>
+              )}
+            </>
+          ) : undefined;
+          return (
+            <OAuthPastePanel
+              message={loginState.phase === "auth"
+                ? "Complete sign-in in the browser, then copy the redirect URL from the address bar and paste it below."
+                : loginState.message}
+              hint={combinedHint}
+              value={inputValue}
+              placeholder={loginState.phase === "auth" ? "http://localhost:1455/auth/callback?code=…" : (loginState.placeholder ?? "Enter value…")}
+              submitLabel={t("i18n.submit")}
+              inputRef={inputRef}
+              onValueChange={setInputValue}
+              onSubmit={() => void submitCode(loginState.token, inputValue)}
+            />
+          );
+        })()}
         {loginState.phase === "device_code" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>

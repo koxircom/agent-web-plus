@@ -1,4 +1,10 @@
 import { resolveSubagentProfile } from "../subagents.ts";
+import { readOmpFeaturesConfig } from "../omp-features-config.ts";
+import {
+  buildOutputValidator,
+  extractJsonCandidateFromText,
+  summarizeValidationFailure,
+} from "../output-schema-validator.ts";
 import { sanitizeSwarmText, type SwarmBoardStore } from "../swarm-board-store.ts";
 import type { SpawnDynamicWorkerInput } from "../swarm-worker-tools.ts";
 import { notifySwarmEvent } from "../feishu-webhook-notifier.ts";
@@ -344,6 +350,7 @@ export function createSingleWorkerRunner(deps: SingleWorkerRunnerDeps) {
             status: dep?.status ?? "failed",
             outcome: dep?.outcome ?? "failed",
             ...(dep?.summary ? { summary: dep.summary } : {}),
+            ...(dep?.structuredOutput !== undefined ? { structuredOutput: dep.structuredOutput } : {}),
             ...(dep?.artifact ? { artifact: dep.artifact, headSha: dep.artifact.headSha, changedFiles: dep.artifact.changedFiles } : {}),
           };
         });
@@ -456,6 +463,38 @@ export function createSingleWorkerRunner(deps: SingleWorkerRunnerDeps) {
       };
 
       let run1 = await invokeWorker(1);
+      const schemaCfg = readOmpFeaturesConfig().subagentSchema;
+      if (run1.status === "done" && worker.outputSchema && schemaCfg.enabled) {
+        const builtSchema = buildOutputValidator(worker.outputSchema);
+        if (builtSchema.validator) {
+          const maxRetries = schemaCfg.maxValidationRetries;
+          for (let sAttempt = 0; sAttempt <= maxRetries; sAttempt += 1) {
+            const extracted = extractJsonCandidateFromText(run1.summary ?? "");
+            let errText: string | undefined;
+            if (extracted.found) {
+              const normalizedOut = builtSchema.validator.normalize(extracted.parsed);
+              const valRes = builtSchema.validator.validate(normalizedOut);
+              if (valRes.success) {
+                store.updateWorker(swarmId, workerId, { structuredOutput: normalizedOut });
+                break;
+              }
+              errText = summarizeValidationFailure(valRes, normalizedOut, builtSchema.validator.requiredFields).message;
+            } else {
+              errText = extracted.parseError || "未提取到 JSON 输出";
+            }
+            if (sAttempt < maxRetries && !execution.stopRequested && !workerAbort.signal.aborted) {
+              run1 = await invokeWorker(
+                1,
+                `输出 JSON Schema 校验未通过：${errText}。请仅返回符合 Schema 的合法 JSON。`,
+              );
+              if (run1.status !== "done") break;
+              continue;
+            }
+            run1 = { ...run1, status: "failed", error: `Output schema validation failed: ${errText}` };
+            break;
+          }
+        }
+      }
       let decisionLoops = 0;
       while (decisionLoops < 3) {
         const marker = run1.status === "waiting_decision"

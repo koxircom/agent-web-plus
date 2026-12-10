@@ -137,6 +137,7 @@ import { useSessionReconciliation } from "./use-agent-session/useSessionReconcil
 import { handleConfirmPendingSubmissionError, settleNonUnknownPendingReceipt, usePendingSubmissionRecovery } from "./use-agent-session/usePendingSubmissionRecovery";
 import { useSessionModelsAndTools } from "./use-agent-session/useSessionModelsAndTools";
 import { useNewSessionCreator } from "./use-agent-session/useNewSessionCreator";
+import type { StagedEditProposal } from "@/lib/staged-edit-store";
 
 export {
   isAbortError,
@@ -419,6 +420,27 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     onAttentionNeeded,
     chatInputRef: opts.chatInputRef,
   });
+
+  const [pendingStagedEdits, setPendingStagedEdits] = useState<StagedEditProposal[]>([]);
+  const resolveStagedEditLocally = useCallback((id: string) => {
+    setPendingStagedEdits((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    const sid = session?.id;
+    setPendingStagedEdits([]);
+    if (!sid) return;
+    const ctrl = new AbortController();
+    fetch(`/api/staged-edits?sessionId=${encodeURIComponent(sid)}`, { signal: ctrl.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { proposals?: StagedEditProposal[] } | null) => {
+        if (!ctrl.signal.aborted && Array.isArray(data?.proposals)) {
+          setPendingStagedEdits(data.proposals);
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [session?.id]);
 
   const cancelEventStreamGrace = useCallback(() => {
     cancelEventStreamGraceBridgeRef.current();
@@ -1379,6 +1401,40 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
   });
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
+    if (event.type === "staged_edit_pending") {
+      const proposal = (event as { proposal?: StagedEditProposal }).proposal;
+      if (proposal?.id) {
+        setPendingStagedEdits((prev) => (prev.some((p) => p.id === proposal.id) ? prev : [...prev, proposal]));
+      }
+      return;
+    }
+    if (event.type === "staged_edit_resolved") {
+      const resolvedId = (event as { id?: string }).id;
+      if (resolvedId) {
+        setPendingStagedEdits((prev) => prev.filter((p) => p.id !== resolvedId));
+      }
+      return;
+    }
+    if (event.type === "ttsr_rule_triggered") {
+      const ruleName = String((event as { ruleName?: string }).ruleName ?? (event as { ruleId?: string }).ruleId ?? "TTSR");
+      addNotice({ type: "warning", message: `TTSR 规则已拦截并注入纠偏：${ruleName}` });
+      return;
+    }
+    if (event.type === "resilience_notice") {
+      const msg = String((event as { message?: string }).message ?? "");
+      if (msg) addNotice({ type: "info", message: msg });
+      return;
+    }
+    if (event.type === "watchdog_advice") {
+      const advice = (event as { advice?: { severity?: string; summary?: string } }).advice;
+      if (advice?.summary && (advice.severity === "concern" || advice.severity === "blocker")) {
+        addNotice({
+          type: advice.severity === "blocker" ? "warning" : "info",
+          message: `Watchdog (${advice.severity}): ${advice.summary}`,
+        });
+      }
+      return;
+    }
     processAgentSessionEvent(event, {
       sessionIdRef,
       nativeTaskClockRef,
@@ -2163,6 +2219,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     recoverableSubmissions, currentPromptSessionId, confirmSavedPromptSubmission,
     notices: noticeState.visible, extensionDialogs, extensionCustomUis, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, hiddenExtensionCount, restoreHiddenExtensionUi, closeExtensionUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput, checkPendingExtensionUi,
     webCardWaits, webCardsRevision, answerWebCard, fallBackWebCard,
+    pendingStagedEdits, resolveStagedEditLocally,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,
     agentPhase: stopRequested && (agentRunning || bashRunning) ? { kind: "stopping" } as AgentPhase : agentPhase,

@@ -138,6 +138,7 @@ const ExecutionEngineSettings = dynamic(loadExecutionEngineSettings, { loading: 
 const CollaborationSettings = dynamic(loadCollaborationSettings, { loading: (props) => <SettingsSectionLoading section="collaboration" {...props} /> });
 const UsersSettingsPanel = dynamic(loadUsersSettings, { ssr: false });
 const LspPolicySection = dynamic(loadLspPolicySection, { ssr: false });
+const OmpCapabilitiesSection = dynamic(() => import("./settings/OmpCapabilitiesSection").then((m) => ({ default: m.OmpCapabilitiesSection })), { ssr: false });
 
 
 interface Props {
@@ -864,6 +865,7 @@ function GeneralSettings({
       {/* 独立全局 HTTP 网络代理与维护宿主（仅管理员） */}
       {showAdminSettings && (
         <>
+          <OmpCapabilitiesSection />
           <LspPolicySection cwd={cwd} />
           <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="http-proxy">
             <div className="settings-card-body">

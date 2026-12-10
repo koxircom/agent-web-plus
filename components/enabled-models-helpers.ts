@@ -102,3 +102,19 @@ export function providerBadgeLabel(
   if (!provider) return null;
   return `${provider.enabledCount}/${provider.models.length}`;
 }
+
+export function stalePatternProvider(pattern: string): string | null {
+  const clean = pattern.trim().replace(/^!/, "");
+  const slash = clean.indexOf("/");
+  if (slash <= 0) return null;
+  return clean.slice(0, slash).trim() || null;
+}
+
+export function stalePatternsForProvider(
+  view: EnabledModelsView | null,
+  providerId: string,
+): string[] {
+  if (!view?.stalePatterns?.length || !providerId) return [];
+  const target = providerId.toLowerCase();
+  return view.stalePatterns.filter((pattern) => stalePatternProvider(pattern)?.toLowerCase() === target);
+}

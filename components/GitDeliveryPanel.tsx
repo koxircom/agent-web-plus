@@ -9,6 +9,7 @@ import {
   type GitDeliveryAction,
   type GitDeliveryActionResult,
   type GitDeliveryStatus,
+  type SplitCommitPlan,
 } from "@/lib/git-delivery-logic";
 
 export interface GitDeliveryPanelProps {
@@ -127,6 +128,7 @@ function GitDeliveryPanelInner({
   const [createFeatureBranch, setCreateFeatureBranch] = useState(false);
   const [featureBranchHint, setFeatureBranchHint] = useState("");
   const [draftPr, setDraftPr] = useState(false);
+  const [splitPlan, setSplitPlan] = useState<SplitCommitPlan | null>(null);
   const [busyAction, setBusyAction] = useState<GitDeliveryAction | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "success" | "error"; text: string; url?: string | null } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -280,6 +282,9 @@ function GitDeliveryPanelInner({
       if ((action === "create_pr" || action === "commit_push_pr") && draftPr) {
         payload.draft = true;
       }
+      if (action === "split_commit" && splitPlan) {
+        payload.splitPlan = splitPlan;
+      }
 
       const res = await fetch("/api/git/deliver", {
         method: "POST",
@@ -305,8 +310,16 @@ function GitDeliveryPanelInner({
         return;
       }
 
+      if (action === "suggest_split" && data.splitPlan) {
+        setSplitPlan(data.splitPlan);
+        setDrawerOpen(true);
+        setFeedback({ kind: "success", text: data.summaryText || "已生成智能拆单计划" });
+        return;
+      }
+
       if (data.commit?.status === "created") {
         setCommitMessage("");
+        setSplitPlan(null);
       }
       setFeedback({
         kind: "success",
@@ -332,6 +345,7 @@ function GitDeliveryPanelInner({
     onDeliveryComplete,
     prBody,
     prTitle,
+    splitPlan,
     stageAll,
     status?.branch,
     status?.isDefaultBranch,
@@ -500,25 +514,103 @@ function GitDeliveryPanelInner({
         <>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
             <span style={{ color: "var(--text-dim)" }}>提交说明（支持首行标题 + 空行正文）</span>
-            <button
-              type="button"
-              data-git-generate-message="true"
-              disabled={busyAction !== null}
-              onClick={() => void runAction("suggest")}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <button
+                type="button"
+                data-git-suggest-split="true"
+                disabled={busyAction !== null}
+                onClick={() => void runAction("suggest_split")}
+                style={{
+                  height: 20,
+                  padding: "0 6px",
+                  borderRadius: 4,
+                  border: "1px solid var(--border)",
+                  background: "transparent",
+                  color: "var(--text)",
+                  fontSize: 11,
+                  cursor: busyAction ? "wait" : "pointer",
+                }}
+              >
+                {busyAction === "suggest_split" ? "拆单中…" : "智能拆单"}
+              </button>
+              <button
+                type="button"
+                data-git-generate-message="true"
+                disabled={busyAction !== null}
+                onClick={() => void runAction("suggest")}
+                style={{
+                  height: 20,
+                  padding: "0 6px",
+                  borderRadius: 4,
+                  border: "1px solid var(--border)",
+                  background: "transparent",
+                  color: "var(--accent)",
+                  fontSize: 11,
+                  cursor: busyAction ? "wait" : "pointer",
+                }}
+              >
+                {busyAction === "suggest" ? "生成中…" : "生成摘要"}
+              </button>
+            </div>
+          </div>
+          {splitPlan && splitPlan.commits.length > 0 && (
+            <div
+              data-git-split-preview="true"
               style={{
-                height: 20,
-                padding: "0 6px",
-                borderRadius: 4,
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+                padding: "6px 8px",
+                borderRadius: 6,
                 border: "1px solid var(--border)",
-                background: "transparent",
-                color: "var(--accent)",
+                background: "var(--bg)",
                 fontSize: 11,
-                cursor: busyAction ? "wait" : "pointer",
               }}
             >
-              {busyAction === "suggest" ? "生成中…" : "生成摘要"}
-            </button>
-          </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                <strong>拓扑原子拆单 ({splitPlan.commits.length} 组)</strong>
+                <button
+                  type="button"
+                  onClick={() => setSplitPlan(null)}
+                  style={{ background: "transparent", border: "none", color: "var(--text-dim)", cursor: "pointer", fontSize: 11 }}
+                >
+                  收起
+                </button>
+              </div>
+              {splitPlan.order.map((idx, step) => {
+                const group = splitPlan.commits[idx];
+                if (!group) return null;
+                return (
+                  <div key={group.index} style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 2, borderTop: step > 0 ? "1px solid var(--border)" : undefined }}>
+                    <span>#{step + 1} {group.title} · <code>{group.message}</code></span>
+                    <span style={{ color: "var(--text-dim)", fontSize: 10 }}>
+                      {group.changes.map((c) => c.path).join(", ")}
+                    </span>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                data-git-action-split-commit="true"
+                disabled={busyAction !== null}
+                onClick={() => void runAction("split_commit")}
+                style={{
+                  marginTop: 2,
+                  height: 22,
+                  padding: "0 8px",
+                  borderRadius: 4,
+                  border: "1px solid var(--accent)",
+                  background: "var(--accent)",
+                  color: "var(--accent-contrast)",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: busyAction ? "wait" : "pointer",
+                }}
+              >
+                {busyAction === "split_commit" ? "按序提交中…" : `确认按序提交 ${splitPlan.commits.length} 组`}
+              </button>
+            </div>
+          )}
           <textarea
             data-git-commit-message="true"
             value={commitMessage}

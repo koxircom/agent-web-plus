@@ -22,6 +22,12 @@ import {
   type GitDiffBundleScope,
 } from "./git-delivery-logic";
 import { projectGitEnvironment, readOnlyGitEnvironment } from "./git-environment";
+import {
+  buildHeuristicSplitCommitPlan,
+  validateSplitCommitPlan,
+  type SplitCommitPlan,
+} from "./git-commit-split";
+import { readOmpFeaturesConfig } from "./omp-features-config";
 import { classifyGitStatus, parseGitPorcelainV1 } from "./git-status";
 
 const execFileAsync = promisify(execFile);
@@ -55,6 +61,7 @@ export interface RunGitDeliveryInput {
   expectedBranch?: string;
   createFeatureBranch?: boolean;
   featureBranchHint?: string;
+  splitPlan?: SplitCommitPlan;
 }
 
 async function execGit(
@@ -405,6 +412,99 @@ export async function runGitDeliveryAction(
       status: finalStatus,
       suggestion,
       summaryText: suggestion.commitSubject,
+    };
+  }
+
+  if (input.action === "suggest_split") {
+    if (!readOmpFeaturesConfig().gitSplitCommit.enabled) {
+      throw new GitDeliveryError("智能原子拆单已在设置中禁用。", 400, "SPLIT_COMMIT_DISABLED");
+    }
+    const gitStatus = await getGitStatus(repoRoot, signal);
+    const splitPlan = buildHeuristicSplitCommitPlan(gitStatus.files);
+    const finalStatus = await getGitDeliveryStatus(repoRoot, { includePr: true, signal });
+    return {
+      action: "suggest_split",
+      status: finalStatus,
+      splitPlan,
+      summaryText: splitPlan.commits.length > 0
+        ? `已生成 ${splitPlan.commits.length} 组依赖拓扑拆单计划`
+        : (splitPlan.skippedReason || "无可拆分的改动"),
+    };
+  }
+
+  if (input.action === "split_commit") {
+    if (!readOmpFeaturesConfig().gitSplitCommit.enabled) {
+      throw new GitDeliveryError("智能原子拆单已在设置中禁用。", 400, "SPLIT_COMMIT_DISABLED");
+    }
+    const plan = input.splitPlan;
+    if (!plan) {
+      throw new GitDeliveryError("缺少拆单计划 splitPlan。", 400, "MISSING_SPLIT_PLAN");
+    }
+    const validated = validateSplitCommitPlan(plan);
+    if (!validated.valid) {
+      throw new GitDeliveryError(validated.error, 400, "INVALID_SPLIT_PLAN");
+    }
+
+    let splitBranchCreated: string | null = null;
+    if (input.createFeatureBranch && (!initialStatus.branch || initialStatus.isDefaultBranch)) {
+      const existing = await listLocalBranches(repoRoot, signal);
+      const hint = input.featureBranchHint?.trim() || plan.commits[0]?.message || "atomic-split";
+      const nextBranch = resolveAutoFeatureBranchName(existing, hint);
+      try {
+        await execGit(repoRoot, ["checkout", "-b", nextBranch], { signal });
+        splitBranchCreated = nextBranch;
+      } catch (err) {
+        throw new GitDeliveryError(normalizeGitErrorMessage(err, `创建分支 ${nextBranch} 失败`), 400, "BRANCH_CREATE_FAILED");
+      }
+    }
+
+    const createdCommits: Array<{ index: number; sha: string | null; subject: string; files: string[] }> = [];
+    for (const groupIndex of validated.order) {
+      const group = plan.commits[groupIndex]!;
+      const groupPaths = validateFilePathsForGit(
+        repoRoot,
+        group.changes.map((c) => c.path),
+      );
+      if (groupPaths.length === 0) continue;
+
+      const hasHead = Boolean(await execGitQuiet(repoRoot, ["rev-parse", "--verify", "HEAD"], { readOnly: true, signal }));
+      if (hasHead) {
+        await execGit(repoRoot, ["reset", "-q"], { signal });
+      }
+      await execGit(repoRoot, ["add", "-A", "--", ...groupPaths], { signal });
+      const stagedRaw = await execGitQuiet(repoRoot, ["diff", "--cached", "--name-only"], { readOnly: true, signal });
+      if (!stagedRaw?.trim()) continue;
+
+      const msg = parseCustomCommitMessage(group.message) ?? { subject: group.message.trim(), body: "" };
+      const commitArgs = msg.body
+        ? ["commit", "-m", msg.subject, "-m", msg.body]
+        : ["commit", "-m", msg.subject];
+      try {
+        await execGit(repoRoot, commitArgs, { signal });
+        const sha = (await execGitQuiet(repoRoot, ["rev-parse", "--short", "HEAD"], { readOnly: true, signal }))?.trim() || null;
+        createdCommits.push({ index: group.index, sha, subject: msg.subject, files: groupPaths });
+      } catch (err) {
+        const prefix = createdCommits.length > 0 ? `已完成 ${createdCommits.length} 组提交，` : "";
+        throw new GitDeliveryError(normalizeGitErrorMessage(err, `${prefix}第 ${group.index + 1} 组提交失败`), 400, "SPLIT_COMMIT_FAILED");
+      }
+    }
+
+    if (createdCommits.length === 0) {
+      throw new GitDeliveryError("拆单组内没有可提交的已变更文件。", 400, "NOTHING_TO_COMMIT");
+    }
+
+    const finalStatus = await getGitDeliveryStatus(repoRoot, { includePr: true, signal });
+    return {
+      action: "split_commit",
+      status: finalStatus,
+      branchCreated: splitBranchCreated,
+      splitCommits: createdCommits,
+      commit: {
+        status: "created",
+        sha: createdCommits.at(-1)?.sha ?? null,
+        summary: `已按拓扑序完成 ${createdCommits.length} 组原子提交`,
+      },
+      summaryText: `已完成 ${createdCommits.length} 组原子提交 (${createdCommits.map((c) => c.sha).filter(Boolean).join(", ")})`,
     };
   }
 

@@ -12,7 +12,7 @@ import {
   runGitDeliveryAction,
   type RunGitDeliveryInput,
 } from "@/lib/git-delivery";
-import type { GitDeliveryAction } from "@/lib/git-delivery-logic";
+import type { GitDeliveryAction, SplitCommitPlan } from "@/lib/git-delivery-logic";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +32,7 @@ const ALLOWED_BODY_KEYS = new Set([
   "expectedBranch",
   "createFeatureBranch",
   "featureBranchHint",
+  "splitPlan",
 ]);
 const ALLOWED_ACTIONS = new Set<GitDeliveryAction>([
   "commit",
@@ -41,6 +42,8 @@ const ALLOWED_ACTIONS = new Set<GitDeliveryAction>([
   "commit_push_pr",
   "pull",
   "suggest",
+  "suggest_split",
+  "split_commit",
 ]);
 
 function json(data: unknown, status = 200): NextResponse {
@@ -157,6 +160,9 @@ export async function POST(request: Request): Promise<NextResponse> {
     featureBranchHint: typeof body.featureBranchHint === "string" ? body.featureBranchHint.slice(0, 128) : undefined,
     filePaths: Array.isArray(body.filePaths)
       ? body.filePaths.filter((p): p is string => typeof p === "string" && p.trim().length > 0).slice(0, 500)
+      : undefined,
+    splitPlan: body.splitPlan && typeof body.splitPlan === "object" && !Array.isArray(body.splitPlan)
+      ? (body.splitPlan as SplitCommitPlan)
       : undefined,
   };
 

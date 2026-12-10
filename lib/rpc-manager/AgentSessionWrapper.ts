@@ -112,6 +112,9 @@ import {
 } from "../queue-actions";
 
 import { findAskUserQuestion } from "../ask-user";
+import { getPinnedCredentialEntryId, markCredentialSuccess, rotateCredentialAfterFailure } from "../credential-pool";
+import { selectFallbackForFailedSession } from "../retry-fallback-chains";
+import type { TtsrInterruptPayload } from "../ttsr-extension";
 import { cancelUsageLimitRecovery, recordUsageLimitFailure, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
 import { cancelIdleCompactionSession, forgetIdleCompactionSession, noteIdleCompactionActivity, type IdleCompactionSessionHandle } from "../idle-compaction";
 
@@ -245,6 +248,10 @@ export class AgentSessionWrapper {
 
   private nextTurnSettings: NextTurnSettings = {};
   private nextTurnUserEntryId: string | null = null;
+  private pendingThinkingRestore: string | null = null;
+  private pendingTtsrRetry: TtsrInterruptPayload | null = null;
+  private turnPoolRotations = 0;
+  private turnFallbackHops = 0;
 
   constructor(
     public readonly inner: AgentSessionLike,
@@ -314,6 +321,29 @@ export class AgentSessionWrapper {
     if (level === "xhigh" && (this.inner.model as { compat?: { thinkingFormat?: string } } | null)?.compat?.thinkingFormat === "deepseek" && this.inner.agent?.state) {
       this.inner.agent.state.thinkingLevel = "xhigh";
     }
+  }
+
+  resetTurnResilienceCounters(): void {
+    this.turnPoolRotations = 0;
+    this.turnFallbackHops = 0;
+  }
+
+  applyOneTurnThinkingOverride(nextLevel: string): void {
+    const current = String((this.inner as { thinkingLevel?: string }).thinkingLevel ?? this.inner.agent?.state?.thinkingLevel ?? "off");
+    if (this.pendingThinkingRestore === null && current !== nextLevel) {
+      this.pendingThinkingRestore = current;
+    }
+    this.setThinkingLevel(nextLevel);
+  }
+
+  emitNoticeEvent(event: AgentEvent): void {
+    this.emit(event);
+  }
+
+  handleTtsrInterrupt(payload: TtsrInterruptPayload): void {
+    if (this.queuePausedByStop || this.abortCleanupPromise) return;
+    this.pendingTtsrRetry = payload;
+    void this.inner.abort().catch(() => {});
   }
 
   get sessionId(): string {
@@ -1299,17 +1329,137 @@ export class AgentSessionWrapper {
             stopReason,
           });
         } catch { /* Durable run journal bookkeeping must never disrupt agent_end. */ }
-        if (stopReason === "error" && last?.errorMessage) {
+        if (this.pendingThinkingRestore !== null) {
+          const restoreLevel = this.pendingThinkingRestore;
+          this.pendingThinkingRestore = null;
           try {
-            recordUsageLimitFailure({
-              sessionId: this.sessionId,
-              sessionFile: this.sessionFile || null,
-              runId: this.activePiRunId ?? `agent-end-${agentEndNow}`,
-              error: last.errorMessage,
-              runCompletedAt: agentEndNow,
-            });
-          } catch { /* Usage-limit recovery bookkeeping must never disrupt agent_end. */ }
+            this.setThinkingLevel(restoreLevel);
+          } catch { /* ignore */ }
+        }
+
+        const pendingTtsr = this.pendingTtsrRetry;
+        this.pendingTtsrRetry = null;
+        if (pendingTtsr && !this.queuePausedByStop && !this.abortCleanupPromise) {
+          this.emit({
+            type: "resilience_notice",
+            kind: "ttsr_interrupt",
+            ruleId: pendingTtsr.ruleId,
+            ruleName: pendingTtsr.ruleName,
+          } as AgentEvent);
+          this.emit({
+            type: "ttsr_rule_triggered",
+            ruleId: pendingTtsr.ruleId,
+            ruleName: pendingTtsr.ruleName,
+          } as AgentEvent);
+          queueMicrotask(() => {
+            void this.send({
+              type: "prompt",
+              message: pendingTtsr.reminderText,
+              internalAutoResume: true,
+            }).catch(() => {});
+          });
+        }
+
+        if (stopReason === "error" && last?.errorMessage) {
+          const errorText = String(last.errorMessage);
+          const activeModel = this.inner.model as { provider?: string; id?: string } | undefined;
+          let handledByResilience = false;
+
+          if (!pendingTtsr && !this.queuePausedByStop && !this.abortCleanupPromise && activeModel?.provider && activeModel?.id) {
+            if (this.turnPoolRotations < 3) {
+              const rotated = rotateCredentialAfterFailure(activeModel.provider, this.sessionId, { error: errorText });
+              if (rotated) {
+                this.turnPoolRotations += 1;
+                handledByResilience = true;
+                this.emit({
+                  type: "resilience_notice",
+                  kind: "credential_rotated",
+                  provider: activeModel.provider,
+                  keyLabel: rotated.label || rotated.entryId,
+                  message: `凭据池已自动轮转 Key（${activeModel.provider} -> ${rotated.label || rotated.entryId}）`,
+                } as AgentEvent);
+                queueMicrotask(() => {
+                  void this.send({
+                    type: "prompt",
+                    message: "Continue where you left off.",
+                    internalAutoResume: true,
+                  }).catch(() => {});
+                });
+              }
+            }
+
+            if (!handledByResilience && this.turnFallbackHops < 3) {
+              const fallback = selectFallbackForFailedSession({
+                sessionId: this.sessionId,
+                currentProvider: activeModel.provider,
+                currentModelId: activeModel.id,
+                currentThinkingLevel: String((this.inner as { thinkingLevel?: string }).thinkingLevel ?? this.inner.agent?.state?.thinkingLevel ?? ""),
+                errorText,
+                modelLookup: {
+                  find: (p, id) => this.inner.modelRuntime?.getModel?.(p, id),
+                },
+              });
+              if (fallback) {
+                const targetModel = this.inner.modelRuntime?.getModel?.(fallback.candidate.provider, fallback.candidate.id);
+                if (targetModel) {
+                  this.turnFallbackHops += 1;
+                  handledByResilience = true;
+                  const runIdSnapshot = this.activePiRunId ?? `agent-end-${agentEndNow}`;
+                  void (async () => {
+                    if (this.inner.modelRuntime?.checkAuth && !(await this.inner.modelRuntime.checkAuth(targetModel.provider))) {
+                      throw new Error(`Fallback provider ${targetModel.provider} has no configured auth`);
+                    }
+                    await this.inner.setModel(targetModel);
+                    if (fallback.candidate.thinkingLevel && fallback.candidate.thinkingLevel !== "auto") {
+                      this.setThinkingLevel(fallback.candidate.thinkingLevel);
+                    }
+                    this.emit({
+                      type: "resilience_notice",
+                      kind: "model_fallback",
+                      from: `${activeModel.provider}/${activeModel.id}`,
+                      to: `${fallback.candidate.provider}/${fallback.candidate.id}`,
+                      message: `模型遇限，已自动降级切换为 ${fallback.candidate.provider}/${fallback.candidate.id}`,
+                    } as AgentEvent);
+                    await this.send({
+                      type: "prompt",
+                      message: "Continue where you left off.",
+                      internalAutoResume: true,
+                    });
+                  })().catch(() => {
+                    try {
+                      recordUsageLimitFailure({
+                        sessionId: this.sessionId,
+                        sessionFile: this.sessionFile || null,
+                        runId: runIdSnapshot,
+                        error: errorText,
+                        runCompletedAt: agentEndNow,
+                      });
+                    } catch { /* ignore */ }
+                  });
+                }
+              }
+            }
+          }
+
+          if (!handledByResilience && !pendingTtsr) {
+            try {
+              recordUsageLimitFailure({
+                sessionId: this.sessionId,
+                sessionFile: this.sessionFile || null,
+                runId: this.activePiRunId ?? `agent-end-${agentEndNow}`,
+                error: last.errorMessage,
+                runCompletedAt: agentEndNow,
+              });
+            } catch { /* Usage-limit recovery bookkeeping must never disrupt agent_end. */ }
+          }
         } else if (stopReason === "stop") {
+          this.turnPoolRotations = 0;
+          this.turnFallbackHops = 0;
+          const activeModel = this.inner.model as { provider?: string } | undefined;
+          if (activeModel?.provider) {
+            const pinnedId = getPinnedCredentialEntryId(activeModel.provider, this.sessionId);
+            if (pinnedId) markCredentialSuccess(activeModel.provider, pinnedId);
+          }
           try { recordUsageLimitRunSucceeded(this.sessionId); } catch { /* ignore */ }
         }
       }

@@ -10,6 +10,8 @@ const {
   filterEnabledModels,
   isLastEnabledModel,
   providerBadgeLabel,
+  stalePatternProvider,
+  stalePatternsForProvider,
 } = await jiti.import("./enabled-models-helpers.ts");
 
 const source = await readFile(new URL("./EnabledModelsSection.tsx", import.meta.url), "utf8");
@@ -287,4 +289,47 @@ test("settings switches across Notifications, ExecutionEngine, and HttpProxy per
   assert.match(engine, /overrideSettings:\s*nextSettings/);
 
   assert.match(proxy, /const candidate = address\.trim\(\);[\s\S]*saveProxy\(\{\s*enabled:\s*true,\s*httpProxy:\s*candidate\s*\}\)/);
+});
+
+test("stale model entries are extracted per provider and surfaced in dropdown, banner, and provider detail", async () => {
+  assert.equal(stalePatternProvider("cliproxyapi/gemini-3.8-flash-high"), "cliproxyapi");
+  assert.equal(stalePatternProvider("nas_gateway/*"), "nas_gateway");
+  assert.equal(stalePatternProvider("!sub2api/gpt-6"), "sub2api");
+  assert.equal(stalePatternProvider("standalone-model"), null);
+
+  const mockView = {
+    allEnabled: false,
+    patterns: null,
+    stalePatterns: ["cliproxyapi/gemini-3.8-flash-high", "CLIProxyAPI/gemini-pro-agent", "nas_gateway/*"],
+    enabledTotal: 1,
+    availableTotal: 2,
+    providers: [],
+    scope: "global",
+    settingsPath: "~/.pi/agent/settings.json",
+    editable: true,
+  };
+  assert.deepEqual(stalePatternsForProvider(mockView, "cliproxyapi"), [
+    "cliproxyapi/gemini-3.8-flash-high",
+    "CLIProxyAPI/gemini-pro-agent",
+  ]);
+  assert.deepEqual(stalePatternsForProvider(mockView, "nas_gateway"), ["nas_gateway/*"]);
+  assert.deepEqual(stalePatternsForProvider(mockView, "openai-codex"), []);
+
+  const dropdownSource = await readFile(new URL("./models-config/ModelsProviderDropdown.tsx", import.meta.url), "utf8");
+  assert.match(dropdownSource, /data-stale-pattern=\{pattern\}/);
+  assert.match(dropdownSource, /models-sidebar-badge is-stale/);
+  assert.match(source, /data-testid="enabled-models-stale-list"/);
+  assert.match(source, /enabled-models-stale-note/);
+});
+
+test("OAuth detail retains login URL and Google info notices when switching to manual paste prompt", async () => {
+  const authDetailsSource = await readFile(new URL("./models-config/ProviderAuthDetails.tsx", import.meta.url), "utf8");
+  const authRouteSource = await readFile(new URL("../app/api/auth/login/[provider]/route.ts", import.meta.url), "utf8");
+
+  assert.match(authRouteSource, /else if \(event\.type === "info"\)/);
+  assert.match(authRouteSource, /type: "info",\s*message: event\.message/);
+  assert.match(authDetailsSource, /setAuthUrl\(data\.url \?\? null\)/);
+  assert.match(authDetailsSource, /else if \(data\.type === "info"\)/);
+  assert.match(authDetailsSource, /openLoginUrl = loginState\.phase === "auth" \? loginState\.url : authUrl/);
+  assert.match(authDetailsSource, /className="oauth-info-notice"/);
 });

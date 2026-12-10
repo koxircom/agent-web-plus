@@ -9,6 +9,7 @@ import {
   filterEnabledModels,
   findProviderView,
   isLastEnabledModel,
+  stalePatternsForProvider,
 } from "./enabled-models-helpers";
 import { fetchCachedSettingsJson, invalidateSettingsPrefetch } from "@/lib/settings-tab-prefetch";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
@@ -223,13 +224,20 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
 /** Panel-wide compact status strip shown while `enabledModels` narrows the selector. */
 export function EnabledModelsBanner({ controller }: { controller: EnabledModelsController }) {
   const { locale, t } = useI18n();
+  const [staleOpen, setStaleOpen] = useState(false);
   const { view, pending } = controller;
+  const stale = view?.stalePatterns.length ?? 0;
+
+  useEffect(() => {
+    if (stale === 0) setStaleOpen(false);
+  }, [stale]);
+
   if (!view) return null;
   const scoped = !view.allEnabled;
-  const stale = view.stalePatterns.length;
   if (!scoped && stale === 0) return null;
 
   const isZh = locale.startsWith("zh");
+  const staleTitle = `${t("models.enabledStaleHint")}\n${view.stalePatterns.join("\n")}`;
 
   return (
     <div className="enabled-models-banner">
@@ -243,12 +251,15 @@ export function EnabledModelsBanner({ controller }: { controller: EnabledModelsC
             : `enabledModels ${view.enabledTotal}/${view.availableTotal}`}
         </span>
         {stale > 0 && (
-          <span
+          <button
+            type="button"
             className="enabled-models-banner-stale"
-            title={t("models.enabledStaleHint")}
+            aria-expanded={staleOpen}
+            onClick={() => setStaleOpen((prev) => !prev)}
+            title={staleTitle}
           >
-            {t("models.enabledStale", { count: stale })}
-          </span>
+            {t("models.enabledStale", { count: stale })} {staleOpen ? "▴" : "▾"}
+          </button>
         )}
       </div>
       {(view.editable && (stale > 0 || scoped)) && (
@@ -273,6 +284,15 @@ export function EnabledModelsBanner({ controller }: { controller: EnabledModelsC
               {t("models.enabledClear")}
             </ConfigButton>
           )}
+        </div>
+      )}
+      {staleOpen && stale > 0 && (
+        <div className="enabled-models-banner-stale-list" data-testid="enabled-models-stale-list">
+          {view.stalePatterns.map((pattern) => (
+            <code key={pattern} className="enabled-models-banner-stale-chip">
+              {pattern}
+            </code>
+          ))}
         </div>
       )}
     </div>
@@ -413,10 +433,12 @@ export function EnabledModelsSection({
   providerId: string;
   controller: EnabledModelsController;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isZh = locale.startsWith("zh");
   const [query, setQuery] = useState("");
   const { view, loading, pending, failure } = controller;
   const provider = findProviderView(view, providerId);
+  const providerStale = stalePatternsForProvider(view, providerId);
   const catalog = useCatalogRefresh(providerId, controller.refresh);
   const noteId = useId();
 
@@ -488,6 +510,14 @@ export function EnabledModelsSection({
       </div>
 
       {catalog.note && <div className="enabled-models-note">{t(catalog.note)}</div>}
+      {providerStale.length > 0 && (
+        <div className="enabled-models-stale-note">
+          {isZh ? "失配条目：" : "Unmatched entries: "}
+          {providerStale.map((pattern) => (
+            <code key={pattern} className="enabled-models-banner-stale-chip">{pattern}</code>
+          ))}
+        </div>
+      )}
 
       {!editable && <div id={scopeNoteId} className="enabled-models-note">{t("models.enabledProjectScope")}</div>}
       {showLastModelNote && <div id={lastModelNoteId} className="enabled-models-note">{t("models.enabledLastModel")}</div>}

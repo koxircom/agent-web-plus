@@ -34,6 +34,12 @@ import {
 } from "./subagents";
 import type { SessionEntry } from "./types";
 import { buildSubagentPromptPlan } from "./subagent-prompt";
+import { readOmpFeaturesConfig } from "./omp-features-config";
+import {
+  buildOutputValidator,
+  extractJsonCandidateFromText,
+  summarizeValidationFailure,
+} from "./output-schema-validator";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createThinkingLeakSanitizerExtension } from "./thinking-leak-sanitizer";
 import { appendSubagentInputFiles, loadSubagentInputFiles } from "./subagent-input";
@@ -387,13 +393,23 @@ export function createSubagentController(
         ? `The following is the active conversation context from the parent session. Use it only as background for the delegated task:\n${parentContextText(parent)}`
         : undefined;
       const inputFiles = loadSubagentInputFiles(parent.cwd, request.inputFiles ?? []);
+      const ompSubagentSchemaCfg = readOmpFeaturesConfig(agentDir).subagentSchema;
+      const schemaBuild = (ompSubagentSchemaCfg.enabled && request.outputSchema !== undefined)
+        ? buildOutputValidator(request.outputSchema)
+        : undefined;
+      if (schemaBuild?.error) {
+        throw new Error(`Invalid output_schema: ${schemaBuild.error}`);
+      }
+      const schemaContractSuffix = schemaBuild?.validator && schemaBuild.jsonSchema
+        ? `\n\n[Structured Output Contract]\nYou MUST return valid JSON conforming to this JSON Schema inside your final response (prefer a single JSON block with no extra commentary):\n\`\`\`json\n${JSON.stringify(schemaBuild.jsonSchema, null, 2)}\n\`\`\``
+        : "";
       const promptPlan = buildSubagentPromptPlan({
         profileSystemPrompt: profile.systemPrompt,
         tools: profile.tools,
         loadSkills: profile.loadSkills,
         loadExtensions: profile.loadExtensions,
         promptMode: profile.promptMode,
-        task: appendSubagentInputFiles(request.task, inputFiles),
+        task: `${appendSubagentInputFiles(request.task, inputFiles)}${schemaContractSuffix}`,
         inheritedParentContext,
       });
       const { chatOnly, appendSystemPrompt, delegatedTask } = promptPlan;
@@ -574,14 +590,59 @@ export function createSubagentController(
         let result: SubagentRunInfo;
         try {
           await inner.prompt(delegatedTask, { source: "rpc" });
-          const text = inner.getLastAssistantText()?.trim();
+          let text = inner.getLastAssistantText()?.trim();
           const aborted = stored.abortRequested && !maxTurnsReached;
-          const providerError = aborted ? undefined : lastAssistantError(sessionManager);
+          let providerError = aborted ? undefined : lastAssistantError(sessionManager);
+
+          let structuredOutput: unknown;
+          let schemaValidation: { valid: boolean; error?: string } | undefined;
+          if (!aborted && !providerError && schemaBuild?.validator) {
+            const maxRetries = ompSubagentSchemaCfg.maxValidationRetries;
+            for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+              const extracted = extractJsonCandidateFromText(text ?? "");
+              if (extracted.found) {
+                const normalizedOut = schemaBuild.validator.normalize(extracted.parsed);
+                const valRes = schemaBuild.validator.validate(normalizedOut);
+                if (valRes.success) {
+                  structuredOutput = normalizedOut;
+                  schemaValidation = { valid: true };
+                  break;
+                }
+                const summary = summarizeValidationFailure(valRes, normalizedOut, schemaBuild.validator.requiredFields);
+                if (attempt < maxRetries && !stored.abortRequested) {
+                  await inner.prompt(
+                    `Your previous output failed JSON Schema validation: ${summary.message}. Return ONLY valid JSON matching the schema.`,
+                    { source: "rpc" },
+                  );
+                  text = inner.getLastAssistantText()?.trim();
+                  continue;
+                }
+                schemaValidation = { valid: false, error: summary.message };
+                providerError = `Output schema validation failed: ${summary.message}`;
+              } else {
+                const parseMsg = extracted.parseError || "No JSON found";
+                if (attempt < maxRetries && !stored.abortRequested) {
+                  await inner.prompt(
+                    `Could not parse JSON (${parseMsg}). Return ONLY a valid JSON payload matching the required schema.`,
+                    { source: "rpc" },
+                  );
+                  text = inner.getLastAssistantText()?.trim();
+                  continue;
+                }
+                schemaValidation = { valid: false, error: parseMsg };
+                providerError = `Output schema validation failed: ${parseMsg}`;
+              }
+              break;
+            }
+          }
+
           result = {
             ...initialRun,
             status: aborted ? "aborted" : providerError ? "failed" : "completed",
             completedAt: new Date().toISOString(),
             ...(text ? { result: text } : {}),
+            ...(structuredOutput !== undefined ? { structuredOutput } : {}),
+            ...(schemaValidation ? { schemaValidation } : {}),
             ...(providerError ? { error: providerError } : {}),
           };
         } catch (error) {

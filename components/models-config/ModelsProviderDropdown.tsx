@@ -4,7 +4,11 @@ import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, u
 import { useI18n } from "@/hooks/useI18n";
 import type { EnabledModelsView } from "@/lib/enabled-models";
 import { resolveProviderGroupBrand } from "@/lib/model-brand";
-import { providerBadgeLabel } from "../enabled-models-helpers";
+import {
+  providerBadgeLabel,
+  stalePatternProvider,
+  stalePatternsForProvider,
+} from "../enabled-models-helpers";
 import { ModelLogo } from "../ModelLogo";
 import { ProviderIcon } from "../ProviderIcon";
 import type {
@@ -189,6 +193,26 @@ export function ModelsProviderDropdown({
 
   const hasManaged = filteredOAuth.length > 0 || filteredApiKey.length > 0;
   const hasCustom = filteredCustom.length > 0;
+  const stalePatterns = enabledModelsView?.stalePatterns ?? [];
+  const filteredStalePatterns = useMemo(
+    () =>
+      needle
+        ? stalePatterns.filter((pattern) => pattern.toLowerCase().includes(needle))
+        : stalePatterns,
+    [needle, stalePatterns],
+  );
+
+  const resolveStaleSelection = (pattern: string): Selection | null => {
+    const prov = stalePatternProvider(pattern)?.toLowerCase();
+    if (!prov) return null;
+    const oauthMatch = activeOAuth.find((p) => p.id.toLowerCase() === prov);
+    if (oauthMatch) return { type: "oauth", providerId: oauthMatch.id };
+    const apiMatch = activeApiKey.find((p) => p.id.toLowerCase() === prov);
+    if (apiMatch) return { type: "apikey", providerId: apiMatch.id };
+    const customMatch = customProviderEntries.find((entry) => entry.name.toLowerCase() === prov);
+    if (customMatch) return { type: "provider", name: customMatch.name };
+    return null;
+  };
 
   return (
     <div ref={barRef} className="models-provider-dropdown-bar">
@@ -316,6 +340,7 @@ export function ModelsProviderDropdown({
             {filteredOAuth.map((p) => {
               const isSelected = selection?.type === "oauth" && selection.providerId === p.id;
               const badge = providerBadgeLabel(enabledModelsView, p.id);
+              const staleList = stalePatternsForProvider(enabledModelsView, p.id);
               return (
                 <button
                   key={`oauth:${p.id}`}
@@ -328,6 +353,11 @@ export function ModelsProviderDropdown({
                   <ProviderIcon id={p.id} size={15} />
                   <span className="models-provider-dropdown-option-name">{p.name}</span>
                   {badge && <span className="models-sidebar-badge">{badge}</span>}
+                  {staleList.length > 0 && (
+                    <span className="models-sidebar-badge is-stale" title={staleList.join("\n")}>
+                      {isZh ? `${staleList.length} 失配` : `${staleList.length} unmatched`}
+                    </span>
+                  )}
                   {isSelected && <OptionCheckIcon />}
                 </button>
               );
@@ -336,6 +366,7 @@ export function ModelsProviderDropdown({
             {filteredApiKey.map((p) => {
               const isSelected = selection?.type === "apikey" && selection.providerId === p.id;
               const badge = providerBadgeLabel(enabledModelsView, p.id);
+              const staleList = stalePatternsForProvider(enabledModelsView, p.id);
               return (
                 <button
                   key={`apikey:${p.id}`}
@@ -348,6 +379,11 @@ export function ModelsProviderDropdown({
                   <ProviderIcon id={p.id} size={15} />
                   <span className="models-provider-dropdown-option-name">{p.displayName}</span>
                   {badge && <span className="models-sidebar-badge">{badge}</span>}
+                  {staleList.length > 0 && (
+                    <span className="models-sidebar-badge is-stale" title={staleList.join("\n")}>
+                      {isZh ? `${staleList.length} 失配` : `${staleList.length} unmatched`}
+                    </span>
+                  )}
                   {isSelected && <OptionCheckIcon />}
                 </button>
               );
@@ -357,7 +393,7 @@ export function ModelsProviderDropdown({
 
             {loading ? (
               <div className="models-provider-dropdown-empty">{t("i18n.loading")}</div>
-            ) : !hasManaged && !hasCustom ? (
+            ) : !hasManaged && !hasCustom && filteredStalePatterns.length === 0 ? (
               <div className="models-provider-dropdown-empty">
                 {needle ? (isZh ? "无匹配 Provider" : "No matching providers") : t("i18n.selectProviderModel")}
               </div>
@@ -367,6 +403,7 @@ export function ModelsProviderDropdown({
                   (selection?.type === "provider" && selection.name === name) ||
                   (selection?.type === "model" && selection.providerName === name);
                 const badge = providerBadgeLabel(enabledModelsView, name);
+                const staleList = stalePatternsForProvider(enabledModelsView, name);
                 return (
                   <button
                     key={`custom:${name}`}
@@ -384,10 +421,53 @@ export function ModelsProviderDropdown({
                     />
                     <span className="models-provider-dropdown-option-name">{name}</span>
                     {badge && <span className="models-sidebar-badge">{badge}</span>}
+                    {staleList.length > 0 && (
+                      <span className="models-sidebar-badge is-stale" title={staleList.join("\n")}>
+                        {isZh ? `${staleList.length} 失配` : `${staleList.length} unmatched`}
+                      </span>
+                    )}
                     {isSelected && <OptionCheckIcon />}
                   </button>
                 );
               })
+            )}
+
+            {filteredStalePatterns.length > 0 && (
+              <>
+                {(hasManaged || hasCustom) && <div className="models-provider-dropdown-divider" />}
+                <div className="models-provider-dropdown-stale-header">
+                  {isZh ? `失配条目 (${filteredStalePatterns.length})` : `Unmatched entries (${filteredStalePatterns.length})`}
+                </div>
+                {filteredStalePatterns.map((pattern) => {
+                  const target = resolveStaleSelection(pattern);
+                  if (target) {
+                    return (
+                      <button
+                        key={`stale:${pattern}`}
+                        type="button"
+                        className="models-provider-dropdown-option is-stale-item"
+                        data-stale-pattern={pattern}
+                        title={pattern}
+                        onClick={() => handleChoose(target)}
+                      >
+                        <code className="models-provider-dropdown-option-name">{pattern}</code>
+                        <span className="models-sidebar-badge is-stale">{isZh ? "失配" : "unmatched"}</span>
+                      </button>
+                    );
+                  }
+                  return (
+                    <div
+                      key={`stale:${pattern}`}
+                      className="models-provider-dropdown-stale-item"
+                      data-stale-pattern={pattern}
+                      title={pattern}
+                    >
+                      <code className="models-provider-dropdown-option-name">{pattern}</code>
+                      <span className="models-sidebar-badge is-stale">{isZh ? "已缺失" : "missing"}</span>
+                    </div>
+                  );
+                })}
+              </>
             )}
           </div>
         </div>

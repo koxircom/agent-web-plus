@@ -96,6 +96,13 @@ import type { McpHost } from "./mcp-host";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";
 import { createToolSafetyPolicyExtension } from "./tool-safety-policy";
+import { createMagicKeywordExtension } from "./magic-keywords";
+import { createResilienceExtension } from "./resilience-extension";
+import { createTtsrExtension } from "./ttsr-extension";
+import { createHashlineEditExtension } from "./hashline-edit-extension";
+import { createStagedEditExtension } from "./staged-edit-extension";
+import { createVirtualUriExtension } from "./virtual-uri-extension";
+import { createWatchdogExtension } from "./watchdog-extension";
 import { registerWorkspaceWriter, unregisterWorkspaceWriter } from "./workspace-activity";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
 import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
@@ -556,6 +563,8 @@ export async function startRpcSession(
     const exactSystemPromptRef: { current?: () => string } = {};
     const exactSystemPromptExtension = createExactSystemPromptExtension(() => exactSystemPromptRef.current?.());
     const usesExactSystemPrompt = chatOnly || subagentResources?.exactSystemPrompt !== undefined;
+    const wrapperRef: { current?: AgentSessionWrapper } = {};
+    const resolveWrapperSessionId = () => wrapperRef.current?.sessionId ?? sessionId;
     // codemode, tool-search, and mcp, as the pi CLI loads them, and the host that decides
     // which MCP servers the session connects (ADR 0006).
     const builtins = subagentResources || chatOnly
@@ -632,6 +641,28 @@ export async function startRpcSession(
               createWorkgroupReportExtension({ agentDir }),
               createWorkgroupDispatchExtension({ agentDir }),
               createOdooLanExtension({ agentDir }),
+              createMagicKeywordExtension(resolveWrapperSessionId),
+              createResilienceExtension({ agentDir, sessionId: resolveWrapperSessionId }),
+              createTtsrExtension({
+                agentDir,
+                sessionId: resolveWrapperSessionId,
+                onInterrupt: (payload) => wrapperRef.current?.handleTtsrInterrupt(payload),
+              }),
+              createHashlineEditExtension({ agentDir, cwd: sessionCwd }),
+              createStagedEditExtension({
+                agentDir,
+                sessionId: resolveWrapperSessionId,
+                cwd: sessionCwd,
+                onStagedProposal: (proposal) => wrapperRef.current?.emitNoticeEvent({ type: "staged_edit_pending", proposal } as AgentEvent),
+                onStagedResolved: (proposal) => wrapperRef.current?.emitNoticeEvent({ type: "staged_edit_resolved", id: proposal.id, proposal } as AgentEvent),
+              }),
+              createVirtualUriExtension({ agentDir, cwd: sessionCwd }),
+              createWatchdogExtension({
+                agentDir,
+                sessionId: resolveWrapperSessionId,
+                cwd: sessionCwd,
+                onAdvice: (advice) => wrapperRef.current?.emitNoticeEvent({ type: "watchdog_advice", advice } as AgentEvent),
+              }),
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,
@@ -768,6 +799,7 @@ export async function startRpcSession(
       suppressCompletionNotifications: Boolean(subagentResources),
       ...(builtins?.mcpHost ? { mcpHost: builtins.mcpHost } : {}),
     });
+    wrapperRef.current = wrapper;
     const realSessionId = inner.sessionId as string;
     recordStartRegisteredId(sessionId, realSessionId);
     registerRpcWrapper(wrapper);

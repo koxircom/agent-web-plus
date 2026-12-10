@@ -38,6 +38,8 @@ export interface SubagentToolDetails {
   runInBackground: boolean;
   createdAt: string;
   completedAt?: string;
+  structuredOutput?: unknown;
+  schemaValidation?: { valid: boolean; error?: string };
   error?: string;
   worktreePath?: string;
   worktreeBranch?: string;
@@ -57,6 +59,7 @@ export interface StartSubagentRequest {
   maxTurns?: number;
   inheritContext?: boolean;
   isolation?: "worktree";
+  outputSchema?: unknown;
   signal?: AbortSignal;
   onUpdate?: (run: SubagentRunInfo) => void;
 }
@@ -109,6 +112,8 @@ export function subagentToolDetails(run: SubagentRunInfo): SubagentToolDetails {
     runInBackground: run.runInBackground,
     createdAt: run.createdAt,
     ...(run.completedAt ? { completedAt: run.completedAt } : {}),
+    ...(run.structuredOutput !== undefined ? { structuredOutput: run.structuredOutput } : {}),
+    ...(run.schemaValidation ? { schemaValidation: run.schemaValidation } : {}),
     ...(run.error ? { error: run.error } : {}),
     ...(run.worktreePath ? { worktreePath: run.worktreePath } : {}),
     ...(run.worktreeBranch ? { worktreeBranch: run.worktreeBranch } : {}),
@@ -242,6 +247,7 @@ export function createSubagentExtension(
           max_turns: Type.Optional(Type.Number({ description: "Optional positive agent turn limit." })),
           inherit_context: Type.Optional(Type.Boolean({ description: "Include the parent session's active conversation context." })),
           isolation: Type.Optional(Type.String({ description: "Run the subagent in an isolated git worktree." })),
+          output_schema: Type.Optional(Type.Unknown({ description: "Optional JSON Schema or JTD schema constraining the subagent's final JSON output." })),
         }),
         async execute(toolCallId, params, signal, onUpdate, ctx) {
           try {
@@ -273,6 +279,7 @@ export function createSubagentExtension(
               ...(params.max_turns ? { maxTurns: params.max_turns } : {}),
               ...(params.inherit_context !== undefined ? { inheritContext: params.inherit_context } : {}),
               ...(params.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
+              ...(params.output_schema !== undefined ? { outputSchema: params.output_schema } : {}),
               signal,
               onUpdate: (run) => onUpdate?.({
                 content: [{ type: "text", text: `${run.profile}: ${run.description} (${run.status})` }],
@@ -334,7 +341,7 @@ export function createSubagentExtension(
           let waitBudgetElapsed = false;
           while (params.wait && (run.status === "queued" || run.status === "starting" || run.status === "running")) {
             const remaining = deadline - performance.now();
-            if (remaining <= 0) {
+            if (remaining <= 25) {
               waitBudgetElapsed = true;
               break;
             }
@@ -350,7 +357,7 @@ export function createSubagentExtension(
               if (signal?.aborted) onAbort();
               else signal?.addEventListener("abort", onAbort, { once: true });
             });
-            if (performance.now() >= deadline) {
+            if (performance.now() + 25 >= deadline) {
               waitBudgetElapsed = true;
               break;
             }

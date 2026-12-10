@@ -160,6 +160,12 @@ export async function GET(
                 intervalSeconds: event.intervalSeconds ?? null,
                 expiresInSeconds: event.expiresInSeconds ?? null,
               });
+            } else if (event.type === "info") {
+              send(controller, {
+                type: "info",
+                message: event.message,
+                links: Array.isArray(event.links) ? event.links : [],
+              });
             } else {
               send(controller, { type: "progress", message: event.message });
             }

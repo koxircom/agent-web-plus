@@ -39,6 +39,7 @@ export interface SwarmWorkerRunContext {
     status: SwarmWorkerStatus;
     outcome: SwarmWorkerOutcome;
     summary?: string;
+    structuredOutput?: unknown;
     artifact?: SwarmWorkerArtifact;
     headSha?: string;
     changedFiles?: string[];
@@ -210,8 +211,19 @@ export function buildWorkerPrompt(params: {
     sections.push(
       "前置依赖结果:\n"
         + params.upstreamSummaries
-          .map((u) => `- ${u.name}: status=${u.status}, outcome=${u.outcome}${u.headSha ? `, headSha=${u.headSha}` : ""}${u.changedFiles && u.changedFiles.length > 0 ? `, changedFiles=[${u.changedFiles.join(", ")}]` : ""}${u.summary ? ` | ${u.summary}` : ""}`)
+          .map((u) => {
+            const base = `- ${u.name}: status=${u.status}, outcome=${u.outcome}${u.headSha ? `, headSha=${u.headSha}` : ""}${u.changedFiles && u.changedFiles.length > 0 ? `, changedFiles=[${u.changedFiles.join(", ")}]` : ""}${u.summary ? ` | ${u.summary}` : ""}`;
+            return u.structuredOutput !== undefined
+              ? `${base}\n  structuredOutput: ${JSON.stringify(u.structuredOutput)}`
+              : base;
+          })
           .join("\n"),
+    );
+  }
+
+  if (params.worker.outputSchema) {
+    sections.push(
+      `[结构化输出契约]\n完成任务后请在回复中输出符合以下 JSON Schema 的合法 JSON（建议使用 \`\`\`json 代码块）：\n${JSON.stringify(params.worker.outputSchema, null, 2)}`,
     );
   }
 

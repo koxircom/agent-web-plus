@@ -103,6 +103,8 @@ export function isMemberAllowedApiRoute(pathname: string, method: string): boole
   if (pathname === "/api/collaboration" || pathname === "/api/durable") return m === "GET";
   if (pathname === "/api/push/config") return m === "GET";
   if (pathname === "/api/push/subscribe") return m === "POST";
+  if (pathname === "/api/omp-features") return m === "GET";
+  if (pathname === "/api/staged-edits") return m === "GET" || m === "POST";
 
   // Deny-by-default for all admin/privileged endpoints (models-config, http-proxy, tools, auth, updates, diagnostics, mcp, skills, plugins, learning, notifications, swarm, subagents, write config endpoints)
   return false;

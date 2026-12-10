@@ -119,6 +119,9 @@ const ExtensionStatusBar = dynamic(() => import("./ExtensionStatusBar").then((mo
 const NativeQuoteAnnotations = dynamic(() => import("./NativeQuoteAnnotations").then((module) => module.NativeQuoteAnnotations), {
   ssr: false,
 });
+const StagedEditCard = dynamic(() => import("./StagedEditCard").then((module) => ({ default: module.StagedEditCard })), {
+  ssr: false,
+});
 
 function useMessageRefs(count: number): React.RefObject<(HTMLDivElement | null)[]> {
   const refs = useRef<(HTMLDivElement | null)[]>([]);
@@ -268,6 +271,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     recoverableSubmissions, currentPromptSessionId, confirmSavedPromptSubmission,
     notices, extensionDialogs, extensionCustomUis, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, hiddenExtensionCount, restoreHiddenExtensionUi, closeExtensionUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput, checkPendingExtensionUi, setNoticePaused, dismissNotice,
     webCardWaits, webCardsRevision, answerWebCard, fallBackWebCard,
+    pendingStagedEdits, resolveStagedEditLocally,
     isAutoModelSelection,
     isAutoThinkingSelection,
     agentPhase,
@@ -745,9 +749,12 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
       executionEngine={isCodexSession ? "codex" : "pi"}
       connectionId={connectionId}
       columnEndInset={columnEndInset}
-      extensionPanel={(extensionDialog || extensionCustomUi || hiddenExtensionCount > 0) && (
+      extensionPanel={(extensionDialog || extensionCustomUi || hiddenExtensionCount > 0 || pendingStagedEdits.length > 0) && (
           <div className="pi-native-extension-dock">
             <div className="pi-native-extension-column">
+              {pendingStagedEdits.length > 0 && (
+                <StagedEditCard proposals={pendingStagedEdits} onResolved={(id) => resolveStagedEditLocally(id)} />
+              )}
               {hiddenExtensionCount > 0 && <button type="button" className="pi-native-ask-cancel" onClick={restoreHiddenExtensionUi}>查看已隐藏的请求 ({hiddenExtensionCount})</button>}
               {extensionDialogs.map(request => <div key={`${session?.id}:${request.id}`} style={{ display: request.id === extensionDialog?.id ? undefined : "none" }}>
                 <ResizableInteraction>

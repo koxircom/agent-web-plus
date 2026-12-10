@@ -30,6 +30,8 @@ export interface SubagentRunInfo {
   createdAt: string;
   completedAt?: string;
   result?: string;
+  structuredOutput?: unknown;
+  schemaValidation?: { valid: boolean; error?: string };
   error?: string;
   worktreePath?: string;
   worktreeBranch?: string;

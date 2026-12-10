@@ -202,6 +202,7 @@ export interface UpdateWorkerPatch {
   startedAt?: string | null;
   completedAt?: string | null;
   usage?: SwarmWorkerUsageSummary | null;
+  structuredOutput?: unknown;
 }
 
 export interface UpdateTaskPatch {
@@ -1403,6 +1404,10 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     if (patch.subagentSessionId !== undefined) {
       if (patch.subagentSessionId === null) delete worker.subagentSessionId;
       else worker.subagentSessionId = patch.subagentSessionId;
+    }
+    if (patch.structuredOutput !== undefined) {
+      if (patch.structuredOutput === null) delete worker.structuredOutput;
+      else worker.structuredOutput = patch.structuredOutput;
     }
     if (patch.executionEngine !== undefined) worker.executionEngine = patch.executionEngine;
     if (patch.codexConnectionId !== undefined) {
