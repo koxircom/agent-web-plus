@@ -104,6 +104,7 @@
     "test:e2e:v116": "node e2e/awp-v116-gate.mjs",
     "test:contracts:browser": "node --experimental-strip-types --test enhancements/tests/image-editor-save.test.cjs tests/model-speed-inline.test.mjs",
     "test:pw:core": "node scripts/run-pw-core.mjs",
+    "check:ci-parity": "node scripts/pre-push-ci-check.mjs",
     "test:pw:tier2": "node scripts/run-pw-tier.mjs --tier tier2",
     "test:pw:tier3": "node scripts/run-pw-tier.mjs --tier tier3",
     "test:pw:check-manifest": "node scripts/run-pw-tier.mjs --check-coverage",

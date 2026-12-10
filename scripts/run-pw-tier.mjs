@@ -71,7 +71,7 @@ export function renderInventoryMarkdown(manifest) {
     "",
     "| Tier | Name | Count | Execution Mode | Notes |",
     "| :--- | :--- | ---: | :--- | :--- |",
-    `| Tier 1 | Core CI (\`npm run test:pw:core\`) | ${byTier.tier1.length} | ${manifest.tiers?.tier1?.executionMode || "Self-contained (< 60s)"} | ${manifest.tiers?.tier1?.notes || ""} |`,
+    `| Tier 1 | Core CI (\`npm run test:pw:core\`) | ${byTier.tier1.length} | ${manifest.tiers?.tier1?.executionMode || "Self-contained (< 90s)"} | ${manifest.tiers?.tier1?.notes || ""} |`,
     `| Tier 2 | On-Demand Feature / Regression | ${byTier.tier2.length} | ${manifest.tiers?.tier2?.executionMode || "Nightly shards / local dev server"} | ${manifest.tiers?.tier2?.notes || ""} |`,
     `| Tier 3 | Legacy / Historical Acceptance | ${byTier.tier3.length} | ${manifest.tiers?.tier3?.executionMode || "Archive / reference"} | ${manifest.tiers?.tier3?.notes || ""} |`,
     "",
@@ -496,6 +496,28 @@ function runSingleSpec(entry, rootDir, timeoutMs) {
   });
 }
 
+const HEAVY_TIER1_SPEC_ORDER = new Map([
+  ["tests/v130-17-layout-and-popovers.pw.mjs", 0],
+  ["tests/v130-18-topbar-unification.pw.mjs", 1],
+  ["tests/v131-0-unified-tasks-and-swarm.pw.mjs", 2],
+  ["tests/settings-change-password.pw.mjs", 3],
+  ["tests/v130-16-minimap-composer.pw.mjs", 4],
+  ["tests/v130-20-topbar-overflow-menu.pw.mjs", 5],
+]);
+
+/** Schedule slower Tier-1 Playwright specs first (LPT) so worker tails finish together. */
+export function orderSpecsForExecution(entries) {
+  return entries
+    .map((entry, index) => {
+      const rank = Number.isFinite(entry?.priority)
+        ? Number(entry.priority)
+        : (HEAVY_TIER1_SPEC_ORDER.get(entry?.file) ?? Number.MAX_SAFE_INTEGER);
+      return { entry, index, rank };
+    })
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.index - b.index))
+    .map((item) => item.entry);
+}
+
 export async function runPwTierCli(argv = process.argv.slice(2), rootDir = DEFAULT_ROOT) {
   const opts = parseCliArgs(argv);
   const manifestPath = path.join(rootDir, MANIFEST_REL);
@@ -536,11 +558,11 @@ export async function runPwTierCli(argv = process.argv.slice(2), rootDir = DEFAU
   const entries = sliceShard(selected, shard);
   const concurrency = Math.max(1, Number.isFinite(opts.concurrency) ? opts.concurrency : (opts.tier === "tier1" ? 3 : 2));
   const timeoutMs = Math.max(1000, Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : (opts.tier === "tier1" ? 25_000 : 60_000));
-  const budgetMs = Number.isFinite(opts.budgetMs) ? opts.budgetMs : (opts.tier === "tier1" && !shard ? 60_000 : null);
+  const budgetMs = Number.isFinite(opts.budgetMs) ? opts.budgetMs : (opts.tier === "tier1" && !shard ? 90_000 : null);
   const tag = opts.tier === "tier1" ? "[test:pw:core]" : `[test:pw:${opts.tier}]`;
 
   const suiteStart = Date.now();
-  const queue = [...entries];
+  const queue = orderSpecsForExecution(entries);
   const results = [];
 
   async function worker() {

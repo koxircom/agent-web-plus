@@ -12,6 +12,7 @@ import {
   renderInventoryMarkdown,
   detectPlaywrightDependency,
   isHeadlessUnitTestScriptName,
+  orderSpecsForExecution,
   sliceShard,
   validateManifest,
   validateNoBrowserSpecsInUnitScripts,
@@ -159,4 +160,27 @@ test("validateNoBrowserSpecsInUnitScripts flags Playwright specs inside unit glo
   assert.equal(errs.some((e) => e.includes('"test:v130"') && e.includes("tests/browser.pw.mjs")), true);
   assert.equal(errs.some((e) => e.includes('"test:contracts"') && e.includes("tests/contract-browser.test.mjs")), true);
   assert.equal(errs.some((e) => e.includes('"test:contracts:browser"')), false);
+});
+
+test("orderSpecsForExecution prioritizes heavy Tier-1 specs while preserving every entry and relative order", () => {
+  const input = [
+    { file: "tests/a-fast.pw.mjs" },
+    { file: "tests/v131-0-unified-tasks-and-swarm.pw.mjs" },
+    { file: "tests/b-fast.pw.mjs" },
+    { file: "tests/v130-17-layout-and-popovers.pw.mjs" },
+    { file: "tests/custom-priority.pw.mjs", priority: -1 },
+  ];
+  const ordered = orderSpecsForExecution(input);
+  assert.deepEqual(
+    ordered.map((e) => e.file),
+    [
+      "tests/custom-priority.pw.mjs",
+      "tests/v130-17-layout-and-popovers.pw.mjs",
+      "tests/v131-0-unified-tasks-and-swarm.pw.mjs",
+      "tests/a-fast.pw.mjs",
+      "tests/b-fast.pw.mjs",
+    ],
+  );
+  // Original array must stay unmutated.
+  assert.equal(input[0].file, "tests/a-fast.pw.mjs");
 });

@@ -4,7 +4,7 @@
   "tiers": {
     "tier1": {
       "name": "Core CI",
-      "executionMode": "Self-contained (< 60s)",
+      "executionMode": "Self-contained (< 90s)",
       "notes": "Runs in CI `playwright-e2e` job; zero external server/LLM dependencies"
     },
     "tier2": {

@@ -4,7 +4,7 @@ Total classified specs: **85**
 
 | Tier | Name | Count | Execution Mode | Notes |
 | :--- | :--- | ---: | :--- | :--- |
-| Tier 1 | Core CI (`npm run test:pw:core`) | 27 | Self-contained (< 60s) | Runs in CI `playwright-e2e` job; zero external server/LLM dependencies |
+| Tier 1 | Core CI (`npm run test:pw:core`) | 27 | Self-contained (< 90s) | Runs in CI `playwright-e2e` job; zero external server/LLM dependencies |
 | Tier 2 | On-Demand Feature / Regression | 58 | Nightly shards / local dev server | Requires running app server or feature-specific fixtures |
 | Tier 3 | Legacy / Historical Acceptance | 0 | Retired | Retired in v1.22.0 (0 legacy specs remaining) |
 
