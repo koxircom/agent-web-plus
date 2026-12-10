@@ -61,6 +61,7 @@ function Harness() {
       count: () => getPendingPromptSubmissions().length,
       selectedId: () => selectedId,
       checkedIds: () => [...checkedIds],
+      restore: () => waitForPromptSubmissionRestore(),
     };
   }, [selectedId, checkedIds]);
 
@@ -249,11 +250,13 @@ test("stuck pending sessions can be clicked, inspected, and permanently discarde
     assert.equal(await row1Discard.textContent(), "确认移除");
     assert.equal(await page.evaluate(() => window.__harness.selectedId()), null, "clicking discard does not select the row");
     await page.keyboard.press("Escape");
+    await row1.locator('[data-confirming="true"]').waitFor({ state: "detached" });
     assert.equal(await row1.locator('[data-confirming="true"]').count(), 0);
     assert.equal(await row1.count(), 1);
 
     // 2. Two-click delete removes row 1 immediately from DOM and IndexedDB.
     await row1Discard.click();
+    await row1.locator('[data-pi-pending-discard-btn="true"][data-confirming="true"]').waitFor();
     await row1Discard.click();
     await row1.waitFor({ state: "detached" });
 
@@ -264,6 +267,7 @@ test("stuck pending sessions can be clicked, inspected, and permanently discarde
     await card.getByText("第二条无 attemptId 的旧版 Codex 记录", { exact: true }).waitFor();
     const cardDiscard = card.locator('[data-pi-pending-discard-btn="true"]');
     await cardDiscard.click();
+    await card.locator('[data-pi-pending-discard-btn="true"][data-confirming="true"]').waitFor();
     assert.equal(await cardDiscard.textContent(), "确认移除");
     await cardDiscard.click();
     await row2.waitFor({ state: "detached" });
@@ -276,18 +280,42 @@ test("stuck pending sessions can be clicked, inspected, and permanently discarde
     await savedArticle.waitFor({ state: "visible" });
     const savedDiscard = savedArticle.locator('[data-pi-pending-discard-btn="true"]');
     await savedDiscard.click();
+    await savedArticle.locator('[data-pi-pending-discard-btn="true"][data-confirming="true"]').waitFor();
     await page.keyboard.press("Escape");
+    await savedArticle.locator('[data-confirming="true"]').waitFor({ state: "detached" });
     assert.equal(await dialog.count(), 1, "first Escape resets confirming state without closing SavedPromptMenu");
     assert.equal(await savedArticle.locator('[data-confirming="true"]').count(), 0);
     await savedDiscard.click();
+    await savedArticle.locator('[data-pi-pending-discard-btn="true"][data-confirming="true"]').waitFor();
     await savedDiscard.click();
     await dialog.waitFor({ state: "detached" });
     await row3.waitFor({ state: "detached" });
 
+    // Flush async IndexedDB deletions before reloading so CI runners do not abort in-flight IDB writes.
+    await page.waitForFunction(async () => {
+      const rows = await new Promise((resolve, reject) => {
+        const req = indexedDB.open("pi-web-prompt-submissions-v1", 3);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            const tx = db.transaction("submissions", "readonly");
+            const getAll = tx.objectStore("submissions").getAll();
+            getAll.onerror = () => { db.close(); reject(getAll.error); };
+            getAll.onsuccess = () => { const res = getAll.result; db.close(); resolve(res); };
+          } catch (err) {
+            db.close();
+            reject(err);
+          }
+        };
+      });
+      return Array.isArray(rows) && rows.every((r) => !["req-stuck-1", "req-stuck-2", "req-stuck-3"].includes(r?.requestId));
+    }, { timeout: 10_000 });
+
     // 5. Reload confirms all three discarded rows remain permanently gone from IndexedDB.
     await page.reload();
     await page.waitForFunction(() => Boolean(window.__harness));
-    await page.waitForTimeout(250);
+    await page.evaluate(() => window.__harness.restore());
     assert.equal(await page.evaluate(() => window.__harness.count()), 0);
     assert.equal(await page.locator('[data-pi-submission-pending="true"]').count(), 0);
     assert.deepEqual(errors, []);
