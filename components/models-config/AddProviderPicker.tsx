@@ -10,6 +10,16 @@ import type { ApiKeyProvider, OAuthProvider } from "./models-config-types";
 
 // ── Add provider picker ───────────────────────────────────────────────────────
 
+function getOAuthCardMeta(providerId: string): { subtitle: string; title?: string } {
+  if (providerId === "google-ai-ultra") {
+    return {
+      subtitle: "Official OAuth · 2026-12-09–2027-01-09",
+      title: "Official Google AI Ultra OAuth channel (30-day pilot: 2026-12-09 – 2027-01-09)",
+    };
+  }
+  return { subtitle: "OAuth" };
+}
+
 export interface AddProviderPickerProps {
   oauthProviders: OAuthProvider[];
   apiKeyProviders: ApiKeyProvider[];
@@ -117,19 +127,22 @@ export function AddProviderPicker({
               {availableOAuth.length > 0 && (
                  <div style={{ gridColumn: "1 / -1", paddingTop: showCustom ? 6 : 0, fontSize: 10, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.07em" }}>{t("i18n.subscriptions")}</div>
               )}
-              {availableOAuth.map((p) => (
-                <button key={p.id} onClick={() => { onSelectOAuth(p.id); onClose(); }}
-                  style={cardStyle}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--accent)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.background = "var(--bg-panel)"; }}
-                >
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</div>
-                    <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>OAuth</div>
-                  </div>
-                  <ProviderIcon id={p.id} size={28} />
-                </button>
-              ))}
+              {availableOAuth.map((p) => {
+                const meta = getOAuthCardMeta(p.id);
+                return (
+                  <button key={p.id} title={meta.title} onClick={() => { onSelectOAuth(p.id); onClose(); }}
+                    style={cardStyle}
+                    onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--accent)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.background = "var(--bg-panel)"; }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</div>
+                      <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2, lineHeight: 1.35 }}>{meta.subtitle}</div>
+                    </div>
+                    <ProviderIcon id={p.id} size={28} />
+                  </button>
+                );
+              })}
 
               {availableApiKey.length > 0 && (
                 <div style={{ gridColumn: "1 / -1", paddingTop: availableOAuth.length > 0 ? 6 : 0, fontSize: 10, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.07em" }}>API Key</div>

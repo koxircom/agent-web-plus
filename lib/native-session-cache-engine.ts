@@ -972,7 +972,8 @@ export async function handleModelsFastCacheGet(
   deps: Pick<SessionCacheEngineDeps, "safeNativeFetch" | "createCachedResponse">,
 ): Promise<Response> {
   const cacheKey = normalizeModelsCacheKey(requestUrl);
-  const candidate = findCandidateModelsSnapshot(cacheKey);
+  const bypassFastCache = init?.cache === "no-store" || init?.cache === "reload";
+  const candidate = bypassFastCache ? null : findCandidateModelsSnapshot(cacheKey);
   const now = Date.now();
 
   if (candidate?.data) {
@@ -1001,7 +1002,7 @@ export async function handleModelsFastCacheGet(
     return deps.createCachedResponse(candidate.data, candidate.headers || { "Content-Type": "application/json" }, "MODELS_FAST_CACHE_HIT");
   }
 
-  if (inFlightModelsFetches.has(cacheKey)) {
+  if (!bypassFastCache && inFlightModelsFetches.has(cacheKey)) {
     try {
       const sharedData = await inFlightModelsFetches.get(cacheKey);
       if (sharedData) return deps.createCachedResponse(sharedData, { "Content-Type": "application/json" }, "MODELS_COALESCED_HIT");
@@ -1037,7 +1038,9 @@ export async function handleModelsFastCacheGet(
     resolveInFlight(null);
     throw err;
   } finally {
-    inFlightModelsFetches.delete(cacheKey);
+    if (inFlightModelsFetches.get(cacheKey) === inFlightPromise) {
+      inFlightModelsFetches.delete(cacheKey);
+    }
   }
 }
 
@@ -1427,10 +1430,19 @@ export async function interceptedFetchPre(
   }
 
   if (/\/api\/models-config(?:[/?#]|$)/.test(requestUrl)) {
+    if (requestMethod !== "GET") invalidateModelsFastCache();
     return {
       earlyResponse: await deps.safeNativeFetch(input, requestMethod === "GET" ? { ...init, cache: "no-store" } : init),
       requestUrl, requestMethod, sessionId, input, init, queueRequestBody, parsedQueueRequestBody,
     };
+  }
+
+  if (
+    requestMethod !== "GET"
+    && (/\/api\/auth\/(?:login|logout|api-key)(?:\/|$|\?)/.test(requestUrl)
+      || /\/api\/models\/refresh(?:[/?#]|$)/.test(requestUrl))
+  ) {
+    invalidateModelsFastCache();
   }
 
   if (isModelsFastCacheUrl(requestUrl)) {

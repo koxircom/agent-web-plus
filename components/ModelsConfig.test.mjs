@@ -388,3 +388,24 @@ test("ModelDetail guards pricing requests with requestId + AbortController and M
   assert.equal((slice.match(/setConfig\(/g) ?? []).length, 2);
 });
 
+test("v1.37.1 OAuth/API-key refresh bypasses stale caches, refreshes enabled models, and updates trigger label", async () => {
+  assert.match(source, /invalidateSettingsPrefetch\("\/api\/auth\/providers"\)/);
+  assert.match(source, /invalidateSettingsPrefetch\("\/api\/models\/enabled"\)/);
+  assert.match(source, /refreshEnabledModels\(\)/);
+  assert.match(source, /allOAuth=\{oauthProviders\}/);
+  assert.match(source, /allApiKey=\{apiKeyProviders\}/);
+  assert.match(dropdownSource, /allOAuth\?\.find/);
+  assert.match(dropdownSource, /allApiKey\?\.find/);
+
+  const loginRoute = await readFile(new URL("../app/api/auth/login/[provider]/route.ts", import.meta.url), "utf8");
+  assert.match(
+    loginRoute,
+    /await loginOptions\.flush\(\);[\s\S]*invalidateModelsCache\(\);[\s\S]*invalidateModelRuntimeCache\(\);[\s\S]*invalidateAuthProvidersCache\(\);[\s\S]*send\(controller,\s*\{\s*type:\s*"success"\s*\}\)/,
+  );
+});
+
+test("v1.37.2 AddProviderPicker shows Official OAuth pilot dates under Google AI Ultra plan", () => {
+  assert.match(pickerSource, /providerId === "google-ai-ultra"/);
+  assert.match(pickerSource, /Official OAuth · 2026-12-09–2027-01-09/);
+});
+

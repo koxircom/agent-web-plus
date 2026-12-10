@@ -40,7 +40,20 @@ export function readCachedSettingsJson<T>(url: string, ttlMs = SETTINGS_TAB_PREF
   return hit.data as T;
 }
 
+function invalidateFastModelsCacheIfRelevant(prefix?: string): void {
+  const invalidate = (globalThis as { __PI_ENH_INVALIDATE_MODELS_CACHE__?: (pattern?: string) => void }).__PI_ENH_INVALIDATE_MODELS_CACHE__;
+  if (typeof invalidate !== "function") return;
+  if (!prefix) {
+    invalidate();
+    return;
+  }
+  if (prefix.startsWith("/api/auth") || prefix.startsWith("/api/models")) {
+    invalidate(prefix);
+  }
+}
+
 export function invalidateSettingsPrefetch(prefix?: string): void {
+  invalidateFastModelsCacheIfRelevant(prefix);
   if (!prefix) {
     valueCache.clear();
     inFlight.clear();
@@ -68,7 +81,7 @@ export async function fetchCachedSettingsJson<T>(
     invalidateSettingsPrefetch(url);
   }
 
-  const req = fetch(url)
+  const req = fetch(url, options.bypassCache ? { cache: "no-store" } : undefined)
     .then(async (res) => {
       const json = (await res.json()) as T & { error?: string };
       if (!res.ok || (json && typeof json === "object" && "error" in json && json.error)) {

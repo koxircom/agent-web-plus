@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "edition": "koxir-standalone-1.37.0",
-  "version": "1.37.0",
+  "edition": "koxir-standalone-1.37.2",
+  "version": "1.37.2",
   "retired": true,
   "runtimeMode": "native-ts",
   "targetFile": "enhancements/pi-web-enhancements.js",

@@ -118,9 +118,13 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       .catch(() => {});
   }, []);
 
+  const refreshEnabledModels = enabledModels.refresh;
   const refreshAuthProviders = useCallback(() => {
+    invalidateSettingsPrefetch("/api/auth/providers");
+    invalidateSettingsPrefetch("/api/models/enabled");
     loadAuthProviders(false);
-  }, [loadAuthProviders]);
+    refreshEnabledModels();
+  }, [loadAuthProviders, refreshEnabledModels]);
 
   useEffect(() => {
     fetchCachedSettingsJson<ModelsJson>("/api/models-config")
@@ -440,6 +444,8 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
           <ModelsProviderDropdown
             activeOAuth={activeOAuth}
             activeApiKey={activeApiKey}
+            allOAuth={oauthProviders}
+            allApiKey={apiKeyProviders}
             customProviders={deferredProviders}
             selection={selection}
             loading={loading}

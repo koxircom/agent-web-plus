@@ -21,6 +21,8 @@ import type {
 interface ModelsProviderDropdownProps {
   activeOAuth: OAuthProvider[];
   activeApiKey: ApiKeyProvider[];
+  allOAuth?: OAuthProvider[];
+  allApiKey?: ApiKeyProvider[];
   customProviders: [string, ProviderEntry][];
   selection: Selection | null;
   loading: boolean;
@@ -32,6 +34,8 @@ interface ModelsProviderDropdownProps {
 export function ModelsProviderDropdown({
   activeOAuth,
   activeApiKey,
+  allOAuth,
+  allApiKey,
   customProviders,
   selection,
   loading,
@@ -150,7 +154,9 @@ export function ModelsProviderDropdown({
   const activeSummary = useMemo(() => {
     if (!selection) return null;
     if (selection.type === "oauth") {
-      const found = activeOAuth.find((p) => p.id === selection.providerId);
+      const found =
+        activeOAuth.find((p) => p.id === selection.providerId)
+        ?? allOAuth?.find((p) => p.id === selection.providerId);
       if (!found) return null;
       return {
         kind: "managed" as const,
@@ -161,7 +167,9 @@ export function ModelsProviderDropdown({
       };
     }
     if (selection.type === "apikey") {
-      const found = activeApiKey.find((p) => p.id === selection.providerId);
+      const found =
+        activeApiKey.find((p) => p.id === selection.providerId)
+        ?? allApiKey?.find((p) => p.id === selection.providerId);
       if (!found) return null;
       return {
         kind: "managed" as const,
@@ -184,7 +192,7 @@ export function ModelsProviderDropdown({
       modelId,
       badge: providerBadgeLabel(enabledModelsView, providerName),
     };
-  }, [activeApiKey, activeOAuth, customProviderEntries, enabledModelsView, selection]);
+  }, [activeApiKey, activeOAuth, allApiKey, allOAuth, customProviderEntries, enabledModelsView, selection]);
 
   const handleChoose = (next: Selection) => {
     onSelect(next);

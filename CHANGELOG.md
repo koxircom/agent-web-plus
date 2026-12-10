@@ -3,6 +3,22 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.37.2] - 2026-12-10
+
+### Improved
+- **为 `Google AI Ultra plan` 卡片补充官方通道与试点周期小字英文说明（`components/models-config/AddProviderPicker.tsx`）**：
+  - 在「设置 → 模型 → + 添加」订阅服务卡片中，为 `google-ai-ultra` 将副标题由通用 `OAuth` 细化为 `Official OAuth · 2026-12-09–2027-01-09`，悬停提示完整英文说明 `Official Google AI Ultra OAuth channel (30-day pilot: 2026-12-09 – 2027-01-09)`；并合入 `v1.37.1` OAuth / API Key 登录后状态与模型列表自动刷新修复，作为完整正式 Release 推送。
+
+## [1.37.1] - 2026-12-10
+
+### Fixed
+- **修复「设置 → 模型」OAuth / API Key 连接成功后未自动刷新状态的问题（`lib/native-session-cache-engine.ts`、`lib/settings-tab-prefetch.ts`、`components/ModelsConfig.tsx`、`components/models-config/ModelsProviderDropdown.tsx`、`app/api/auth/login/[provider]/route.ts`、`app/api/auth/logout/[provider]/route.ts`、`app/api/auth/api-key/[provider]/route.ts`）**：
+  - `handleModelsFastCacheGet` 现在识别 `cache: "no-store"` / `"reload"`，绕过过期的内存与 `localStorage` 快照及请求合并队列，拉取最新数据并原地回写缓存；同步在非 `GET` 的 `/api/auth/{login,logout,api-key}`、`/api/models-config`、`/api/models/refresh` 请求时主动清空快速缓存；
+  - `settings-tab-prefetch` 失效时联动清理前端模型快速缓存，并在 `bypassCache: true` 时显式附带 `{ cache: "no-store" }`；
+  - `ModelsConfig.refreshAuthProviders` 在刷新 Provider 登录态时同步失效 `/api/auth/providers` 与 `/api/models/enabled` 并触发 `enabledModels.refresh()`，使「连接成功。」后立即更新顶部状态指示与下方可用模型开关列表；
+  - `ModelsProviderDropdown` 从 `+ 添加` 选中未连接 Provider 时立即显示完整名称与图标（不再显示空占位文本）；
+  - 服务端 OAuth `login/[provider]` 在推送 SSE `{ type: "success" }` 前确保 `loginOptions.flush()` 落盘并同步清理 `invalidateModelRuntimeCache()` 与 `invalidateAuthProvidersCache()`。
+
 ## [1.37.0] - 2026-12-10
 
 ### Added & Improved

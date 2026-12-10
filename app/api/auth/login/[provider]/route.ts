@@ -1,7 +1,8 @@
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
+import { invalidateAuthProvidersCache } from "@/lib/auth-providers-cache";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { createLoginOptions, createModelRuntimeWithExtensions } from "@/lib/model-runtime";
+import { createLoginOptions, createModelRuntimeWithExtensions, invalidateModelRuntimeCache } from "@/lib/model-runtime";
 
 export const dynamic = "force-dynamic";
 
@@ -120,6 +121,7 @@ export async function GET(
       abort.signal.addEventListener("abort", cleanup);
 
       const loginOptions = createLoginOptions();
+      let flushed = false;
       try {
         await modelRuntime.login(provider, "oauth", {
           prompt: async (prompt: AuthPrompt) => {
@@ -173,7 +175,11 @@ export async function GET(
           signal: abort.signal,
         }, loginOptions.options);
 
+        await loginOptions.flush();
+        flushed = true;
         invalidateModelsCache();
+        invalidateModelRuntimeCache();
+        invalidateAuthProvidersCache();
         send(controller, { type: "success" });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -184,7 +190,7 @@ export async function GET(
         }
       } finally {
         cleanup();
-        await loginOptions.flush();
+        if (!flushed) await loginOptions.flush();
         controller.close();
       }
     },
