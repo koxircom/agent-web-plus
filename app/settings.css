@@ -442,10 +442,10 @@
   gap: 4px;
   max-height: min(360px, 56dvh);
   padding: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--ow-menu-border, var(--border));
   border-radius: 13px;
-  background: var(--bg-panel);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  background: var(--ow-menu-bg, var(--bg-panel));
+  box-shadow: var(--ow-menu-shadow, 0 12px 32px rgba(0, 0, 0, 0.28));
   overflow: hidden;
 }
 
@@ -487,7 +487,7 @@
 }
 
 .models-provider-dropdown-option.is-active {
-  background: var(--ow-selected, var(--bg-selected));
+  background: var(--ow-menu-selected, var(--ow-selected, var(--bg-selected)));
   color: var(--text);
   font-weight: 600;
 }

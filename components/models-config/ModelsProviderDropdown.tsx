@@ -1,6 +1,6 @@
 "use client";
 
-import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { EnabledModelsView } from "@/lib/enabled-models";
 import { resolveProviderGroupBrand } from "@/lib/model-brand";
@@ -42,6 +42,7 @@ export function ModelsProviderDropdown({
   const barRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
+  const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null);
   const isZh = locale.startsWith("zh");
   const addShortLabel = isZh ? "添加" : "Add";
 
@@ -56,9 +57,10 @@ export function ModelsProviderDropdown({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation?.();
       setOpen(false);
       triggerRef.current?.focus();
     };
@@ -67,6 +69,30 @@ export function ModelsProviderDropdown({
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuMaxHeight(null);
+      return;
+    }
+    const updateMaxHeight = () => {
+      const bar = barRef.current;
+      if (!bar) return;
+      const barRect = bar.getBoundingClientRect();
+      const container = bar.closest(".config-split-view, .config-panel-surface");
+      const containerBottom = container ? container.getBoundingClientRect().bottom : window.innerHeight;
+      const viewportBottom = window.visualViewport?.height ?? window.innerHeight;
+      const availableBottom = Math.min(containerBottom, viewportBottom) - barRect.bottom;
+      setMenuMaxHeight(Math.max(120, Math.min(360, Math.floor(availableBottom - 12))));
+    };
+    updateMaxHeight();
+    window.addEventListener("resize", updateMaxHeight, { passive: true });
+    window.visualViewport?.addEventListener("resize", updateMaxHeight, { passive: true });
+    return () => {
+      window.removeEventListener("resize", updateMaxHeight);
+      window.visualViewport?.removeEventListener("resize", updateMaxHeight);
     };
   }, [open]);
 
@@ -256,6 +282,7 @@ export function ModelsProviderDropdown({
           aria-label={t("common.models")}
           className="models-provider-dropdown-menu"
           data-models-provider-dropdown-menu="true"
+          style={menuMaxHeight !== null ? { maxHeight: menuMaxHeight } : undefined}
         >
           {showSearch && (
             <div className="config-entity-picker-search-wrap">

@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -67,6 +68,7 @@ export function ConfigEntityPicker({
   const barRef = useRef<HTMLDivElement>(null);
   const internalTriggerRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
+  const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null);
 
   const setOpenState = useCallback(
     (next: boolean) => {
@@ -116,6 +118,30 @@ export function ConfigEntityPicker({
     };
   }, [close, isOpen]);
 
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      setMenuMaxHeight(null);
+      return;
+    }
+    const updateMaxHeight = () => {
+      const bar = barRef.current;
+      if (!bar) return;
+      const barRect = bar.getBoundingClientRect();
+      const container = bar.closest(".config-split-view, .account-wb-split, .config-panel-surface");
+      const containerBottom = container ? container.getBoundingClientRect().bottom : window.innerHeight;
+      const viewportBottom = window.visualViewport?.height ?? window.innerHeight;
+      const availableBottom = Math.min(containerBottom, viewportBottom) - barRect.bottom;
+      setMenuMaxHeight(Math.max(120, Math.min(380, Math.floor(availableBottom - 12))));
+    };
+    updateMaxHeight();
+    window.addEventListener("resize", updateMaxHeight, { passive: true });
+    window.visualViewport?.addEventListener("resize", updateMaxHeight, { passive: true });
+    return () => {
+      window.removeEventListener("resize", updateMaxHeight);
+      window.visualViewport?.removeEventListener("resize", updateMaxHeight);
+    };
+  }, [isOpen]);
+
   return (
     <div
       ref={barRef}
@@ -164,7 +190,16 @@ export function ConfigEntityPicker({
         </svg>
       </button>
 
-      {actions && <div className="config-entity-picker-actions">{actions}</div>}
+      {actions && (
+        <div
+          className="config-entity-picker-actions"
+          onClick={() => {
+            if (isOpen) close();
+          }}
+        >
+          {actions}
+        </div>
+      )}
 
       {isOpen && (
         <div
@@ -173,6 +208,7 @@ export function ConfigEntityPicker({
           aria-label={ariaLabel}
           data-config-entity-picker-menu="true"
           className={["config-entity-picker-menu", menuClassName].filter(Boolean).join(" ")}
+          style={menuMaxHeight !== null ? { maxHeight: menuMaxHeight } : undefined}
         >
           {searchable && onSearchChange && (
             <div className="config-entity-picker-search-wrap">

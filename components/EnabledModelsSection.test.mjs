@@ -110,7 +110,11 @@ test("the sidebar badge only appears while the selector is narrowed", () => {
 });
 
 test("edits are serialized so two writes cannot race on the settings file", () => {
-  assert.match(source, /if \(pendingRef\.current\) \{\s*\n\s*queuedRef\.current = \{ key, body \};\s*\n\s*return;/);
+  assert.match(
+    source,
+    /if \(pendingRef\.current\) \{\s*\n\s*const idx = queuedRef\.current\.findIndex\(\(item\) => item\.key === key\);\s*\n\s*if \(idx >= 0\) queuedRef\.current\[idx\] = \{ key, body \};\s*\n\s*else queuedRef\.current\.push\(\{ key, body \}\);\s*\n\s*return;/,
+  );
+  assert.match(source, /queuedRef\.current\.shift\(\)/);
   assert.match(source, /pendingRef\.current = key;/);
   assert.match(source, /const busy = pending !== null;/);
 });
@@ -236,9 +240,10 @@ test("saving models.json resyncs the switches with the pre-save intent", () => {
   assert.match(source, /provider\.enabledCount === provider\.models\.length\)\s*\n\s*\.map\(\(provider\) => provider\.id\)/);
 });
 
-test("a save landing mid-toggle is queued, not dropped", () => {
-  assert.match(source, /queuedRef\.current = \{ key, body \};/);
-  assert.match(source, /if \(queued\) mutateRef\.current\?\.\(queued\.key, queued\.body\);/);
+test("a save landing mid-toggle is queued in FIFO order, not dropped", () => {
+  assert.match(source, /queuedRef = useRef<Array<\{ key: string; body: MutationBody \}>>\(\[\]\);/);
+  assert.match(source, /queuedRef\.current\.push\(\{ key, body \}\);/);
+  assert.match(source, /const nextQueued = queuedRef\.current\.shift\(\) \?\? null;[\s\S]*?mutateRef\.current\?\.\(nextQueued\.key, nextQueued\.body\);/);
 });
 
 test("provider options carry the scope badge", async () => {

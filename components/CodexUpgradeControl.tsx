@@ -82,10 +82,14 @@ export function CodexUpgradeControl({
   useEffect(() => {
     if (!confirmOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) setConfirmOpen(false);
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      if (!submitting) setConfirmOpen(false);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [confirmOpen, submitting]);
 
   const upgradeState = effectiveStatus?.upgradeState;

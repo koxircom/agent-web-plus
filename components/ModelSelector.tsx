@@ -103,22 +103,6 @@ export function ModelSelector({
   const currentName = variant === "toolbar" && value && !selectedLabel ? composerModelLabel(rawName) : rawName;
 
   useEffect(() => {
-    const handleOutsideClick = (event: MouseEvent) => {
-      const target = event.target instanceof Node ? event.target : null;
-      if (target && !target.isConnected) return;
-      if (
-        rootRef.current && !rootRef.current.contains(target)
-        && panelRef.current && !panelRef.current.contains(target)
-      ) {
-        setOpen(false);
-        setFilter("");
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, []);
-
-  useEffect(() => {
     if (!locked) return;
     setOpen(false);
     setFilter("");
@@ -148,6 +132,7 @@ export function ModelSelector({
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation?.();
       setFilter("");
       setOpen(false);
       triggerRef.current?.focus({ preventScroll: true });
@@ -395,9 +380,10 @@ export function ModelSelector({
                       disabled={option.disabled}
                       label={option.name}
                       icon={showIcon ? <ModelLogo provider={option.provider} modelId={option.modelId} name={option.name} size={14} /> : undefined}
-                      children={renderLabel?.(option.name, option.modelId)}
                       onClick={() => choose(option)}
-                    />
+                    >
+                      {renderLabel?.(option.name, option.modelId)}
+                    </ModelOptionButton>
                   ))}
                 </div>
                 );
@@ -420,7 +406,7 @@ function ModelOptionButton({ active, disabled = false, label, icon, children, on
       aria-disabled={disabled || undefined}
       disabled={disabled}
       onClick={onClick}
-      style={{ display: "flex", alignItems: "center", gap: 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: "7px 9px", border: "none", borderRadius: 8, background: active ? "var(--ow-selected, var(--bg-selected))" : "none", color: active ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
+      style={{ display: "flex", alignItems: "center", gap: 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: "7px 9px", border: "none", borderRadius: 8, background: active ? "var(--ow-menu-selected, var(--ow-hover, var(--bg-hover)))" : "none", color: active ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
       onMouseEnter={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))"; event.currentTarget.style.color = "var(--text)"; } }}
       onMouseLeave={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "none"; event.currentTarget.style.color = "var(--text-muted)"; } }}
     >

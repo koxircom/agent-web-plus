@@ -100,7 +100,7 @@ test("skills and sub-agents share interactive sidebar primitives and unified dro
   assert.match(templateSource, /export function ConfigSidebarItem[\s\S]*?className=\{\["config-sidebar-item"/);
   assert.match(cssSource, /\.config-sidebar-item:not\(:disabled\):hover,[\s\S]*?background: var\(--bg-hover\)/);
   assert.match(cssSource, /\.config-sidebar-item:focus-visible \{[\s\S]*?outline: 2px solid var\(--accent\)/);
-  assert.match(globalCssSource, /\.config-entity-picker-option-main:focus-visible \{[\s\S]*?outline: 2px solid var\(--accent\)/);
+  assert.match(globalCssSource, /\.config-entity-picker-option-main:focus-visible \{[\s\S]*?outline: none;[\s\S]*?background: var\(--ow-hover, var\(--bg-hover\)\)/);
   assert.doesNotMatch(templateSource, /setHovered|setFocusVisible|useState/);
   assert.doesNotMatch(sources.SkillsConfig, /onMouseEnter[\s\S]*?var\(--bg-hover\)/);
 });

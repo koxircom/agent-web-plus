@@ -179,12 +179,14 @@ export function AgentsConfig({
   const [error, setError] = useState<string | null>(null);
   const [builtInEnabled, setBuiltInEnabled] = useState(false);
   const [maxConcurrent, setMaxConcurrent] = useState(10);
+  const [maxConcurrentInput, setMaxConcurrentInput] = useState("10");
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [reloading, setReloading] = useState(false);
 
+  const mountedRef = useRef(true);
   const editSeqRef = useRef(0);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -255,7 +257,10 @@ export function AgentsConfig({
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         setBuiltInEnabled(data.enabled);
-        if (typeof data.maxConcurrent === "number") setMaxConcurrent(data.maxConcurrent);
+        if (typeof data.maxConcurrent === "number") {
+          setMaxConcurrent(data.maxConcurrent);
+          setMaxConcurrentInput(String(data.maxConcurrent));
+        }
       } catch (cause) {
         if (controller.signal.aborted) return;
         setSettingsError(cause instanceof Error ? cause.message : String(cause));
@@ -303,8 +308,10 @@ export function AgentsConfig({
 
   const persistEditProfile = useCallback((profileSnapshot: EditableProfile, scope: SubagentWritableScope, seq: number) => {
     saveQueueRef.current = saveQueueRef.current.then(async () => {
-      setSaving(true);
-      setError(null);
+      if (mountedRef.current) {
+        setSaving(true);
+        setError(null);
+      }
       try {
         const response = await fetch("/api/subagents/profiles", {
           method: "PUT",
@@ -314,18 +321,23 @@ export function AgentsConfig({
         const data = await response.json() as { profile?: SubagentProfile; error?: string };
         if (!response.ok || data.error || !data.profile) throw new Error(data.error ?? `HTTP ${response.status}`);
         const saved = data.profile;
-        setProfiles((current) => current.map((item) => (profileKey(item) === profileKey(saved) ? saved : item)));
-        if (seq === editSeqRef.current) {
-          setSavedOk(true);
-          if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-          savedTimerRef.current = setTimeout(() => setSavedOk(false), 2000);
+        if (mountedRef.current) {
+          setProfiles((current) => current.map((item) => (profileKey(item) === profileKey(saved) ? saved : item)));
+          if (seq === editSeqRef.current) {
+            setSavedOk(true);
+            if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+            savedTimerRef.current = setTimeout(() => {
+              savedTimerRef.current = null;
+              if (mountedRef.current) setSavedOk(false);
+            }, 2000);
+          }
         }
       } catch (cause) {
-        if (seq === editSeqRef.current) {
+        if (mountedRef.current && seq === editSeqRef.current) {
           setError(cause instanceof Error ? cause.message : String(cause));
         }
       } finally {
-        if (seq === editSeqRef.current) {
+        if (mountedRef.current && seq === editSeqRef.current) {
           setSaving(false);
         }
       }
@@ -344,9 +356,16 @@ export function AgentsConfig({
     void persistEditProfile(pending.profile, pending.scope, pending.seq);
   }, [persistEditProfile]);
 
-  useEffect(() => () => {
-    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-    flushPendingEdit();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (savedTimerRef.current) {
+        clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+      flushPendingEdit();
+    };
   }, [flushPendingEdit]);
 
   const selectProfile = (profile: SubagentProfile) => {
@@ -389,6 +408,12 @@ export function AgentsConfig({
   };
 
   const save = async () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingEditRef.current = null;
+    editSeqRef.current += 1;
     setSaving(true);
     setError(null);
     setSavedOk(false);
@@ -401,20 +426,34 @@ export function AgentsConfig({
       const data = await response.json() as { profile?: SubagentProfile; error?: string };
       if (!response.ok || data.error || !data.profile) throw new Error(data.error ?? `HTTP ${response.status}`);
       await loadProfiles(profileKey(data.profile));
+      if (!mountedRef.current) return;
       setSavedOk(true);
-      setTimeout(() => setSavedOk(false), 2000);
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = setTimeout(() => {
+        savedTimerRef.current = null;
+        if (mountedRef.current) setSavedOk(false);
+      }, 2000);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
   const remove = async () => {
     if (!selected || !isWritableScope(selected.scope) || deleting) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingEditRef.current = null;
+    editSeqRef.current += 1;
     setDeleting(true);
     setError(null);
     try {
+      await saveQueueRef.current.catch(() => {});
       const response = await fetch("/api/subagents/profiles", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
@@ -424,9 +463,11 @@ export function AgentsConfig({
       if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
       await loadProfiles();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setDeleting(false);
+      if (mountedRef.current) setDeleting(false);
     }
   };
 
@@ -486,6 +527,13 @@ export function AgentsConfig({
 
   const toggleProfileEnabled = useCallback(async (profile: SubagentProfile, enabled: boolean) => {
     if (!isTogglableScope(profile.scope)) return;
+    const targetKey = profileKey(profile);
+    if (pendingEditRef.current && selectedKey === targetKey) {
+      pendingEditRef.current = {
+        ...pendingEditRef.current,
+        profile: { ...pendingEditRef.current.profile, enabled },
+      };
+    }
     setToggling(true);
     setError(null);
     try {
@@ -498,15 +546,24 @@ export function AgentsConfig({
       if (!response.ok || data.error || !data.profile) throw new Error(data.error ?? `HTTP ${response.status}`);
       const saved = data.profile;
       const savedKey = profileKey(saved);
+      if (!mountedRef.current) return;
       setProfiles((current) => current.map((item) => profileKey(item) === savedKey ? saved : item));
       if (selectedKey === savedKey && mode !== "create") {
         draftRef.current = { ...draftRef.current, enabled: saved.enabled };
+        if (pendingEditRef.current) {
+          pendingEditRef.current = {
+            ...pendingEditRef.current,
+            profile: { ...pendingEditRef.current.profile, enabled: saved.enabled },
+          };
+        }
         setDraft((current) => ({ ...current, enabled: saved.enabled }));
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setToggling(false);
+      if (mountedRef.current) setToggling(false);
     }
   }, [cwd, mode, selectedKey]);
 
@@ -542,19 +599,39 @@ export function AgentsConfig({
   };
 
   const updateMaxConcurrent = async (value: number) => {
-    setMaxConcurrent(value);
+    const clamped = Math.max(1, Math.min(32, Math.round(value)));
+    setMaxConcurrent(clamped);
+    setMaxConcurrentInput(String(clamped));
     setSettingsError(null);
     try {
       const response = await fetch("/api/subagents/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ maxConcurrent: value }),
+        body: JSON.stringify({ maxConcurrent: clamped }),
       });
       const data = await response.json() as Partial<SubagentSettingsResponse> & { error?: string };
       if (!response.ok || data.error || typeof data.maxConcurrent !== "number") throw new Error(data.error ?? `HTTP ${response.status}`);
-      setMaxConcurrent(data.maxConcurrent);
+      if (mountedRef.current) {
+        setMaxConcurrent(data.maxConcurrent);
+        setMaxConcurrentInput(String(data.maxConcurrent));
+      }
     } catch (cause) {
-      setSettingsError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current) {
+        setSettingsError(cause instanceof Error ? cause.message : String(cause));
+      }
+    }
+  };
+
+  const commitMaxConcurrentInput = () => {
+    const parsed = Number.parseInt(maxConcurrentInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setMaxConcurrentInput(String(maxConcurrent));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(32, parsed));
+    setMaxConcurrentInput(String(clamped));
+    if (clamped !== maxConcurrent) {
+      void updateMaxConcurrent(clamped);
     }
   };
 
@@ -594,10 +671,16 @@ export function AgentsConfig({
               type="number"
               min={1}
               max={32}
-              value={maxConcurrent}
+              value={maxConcurrentInput}
               disabled={settingsLoading || settingsSaving}
-              onChange={(event) => setMaxConcurrent(Number(event.target.value))}
-              onBlur={() => void updateMaxConcurrent(maxConcurrent)}
+              onChange={(event) => setMaxConcurrentInput(event.target.value)}
+              onBlur={commitMaxConcurrentInput}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitMaxConcurrentInput();
+                }
+              }}
             />
           </label>
           <ConfigSwitch

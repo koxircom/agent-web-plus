@@ -72,7 +72,9 @@ async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
     },
     getSettings: () => ({}),
     getAllTools: () => [],
+    getActiveTools: () => [],
     appendEntry: () => {},
+    on: () => {},
   } as unknown as ExtensionAPI;
   await createCodemodeExtension({ models: false })(pi);
   if (!definition) throw new Error("the codemode extension registered no tool");

@@ -21,6 +21,8 @@ test("AgentsConfig auto-saves discrete controls immediately, debounces/flushes t
   assert.match(agentsSource, /onBlur=\{flushPendingEdit\}/);
   assert.match(agentsSource, /data-pi-agents-autosaved=/);
   assert.match(agentsSource, /\{\(creating \|\| Boolean\(error\)\) && \(\s*<ConfigButton\s+variant="primary"[\s\S]*?onClick=\{\(\) => void save\(\)\}/);
+  assert.match(agentsSource, /const remove = async \(\) => \{[\s\S]*?pendingEditRef\.current = null;[\s\S]*?await saveQueueRef\.current\.catch\(\(\) => \{\}\);[\s\S]*?fetch\("\/api\/subagents\/profiles", \{[\s\S]*?method: "DELETE"/);
+  assert.match(agentsSource, /const toggleProfileEnabled = useCallback[\s\S]*?pendingEditRef\.current[\s\S]*?enabled/);
 });
 
 test("ExecutionEngineSettings auto-saves defaultEngine select and hides legacy Save button when clean", () => {
@@ -40,7 +42,7 @@ test("BrowserTabSettings auto-saves presets and auto-color resets immediately", 
 test("ModelsConfig auto-saves discrete model order, deletion, and toggle/select edits without hiding manual draft Save", () => {
   assert.match(modelsSource, /const persistConfigSnapshot = useCallback/);
   assert.match(modelsSource, /function hasEmptyModelId/);
-  assert.match(modelsSource, /isDiscreteChange && !loading && !saving && !loadError && !hasEmptyModelId\(nextConfig\)/);
+  assert.match(modelsSource, /isDiscreteChange && !loading && !loadError && !hasEmptyModelId\(nextConfig\)/);
   assert.match(modelsSource, /const applyModelOrder = useCallback[\s\S]*?persistConfigSnapshot\(change\.config\)/);
   assert.match(modelsSource, /const deleteModels = useCallback[\s\S]*?persistConfigSnapshot\(next\)/);
 });

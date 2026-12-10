@@ -20,12 +20,12 @@ https://github.com/user-attachments/assets/e9a60ee1-a29c-447c-8a8f-9ac49dc8a0ca
 
 ## 核心特性与 v1.30 全面升级
 
-面向个人开发者、团队协同与跨设备远程开发场景，**v1.33.0** 在视觉体验、权限隔离、工程闭环与响应性能上完成全面升级：
+面向个人开发者、团队协同与跨设备远程开发场景，**v1.34.0** 在视觉体验、权限隔离、工程闭环与响应性能上完成全面升级：
 
 - **黑曜石内嵌画布视觉系统与极简交互**：借鉴桌面级深色工作台设计语言，采用深石墨外框（`#111114`）包裹圆角黑曜石主画布（`#070708`），配合胶囊式悬浮会话栏、白色单色主点缀、全局去粗焦点框以及浅色/暗黑/纯黑多主题平滑切换；会话列表支持右键多选与 `Shift+Click` 连续多选，顶栏工具安全审批改为纯图标触发弹出菜单（请求批准 / 帮我批准 / 完全访问权限）。
 - **企业级多用户隔离与四层 ACL 权限工作台**：支持邮箱/bcrypt 账号认证与独立「账户与权限管理」弹窗；管理员可维护账号与权限组（内置销售、采购、生产、财务、研发 5 套岗位预设），普通成员可清晰查看个人生效权限明细；服务端硬隔离读写路由与写工具降权，前端按有效权限自适应隐藏受限入口并消除冗余 403 探测。
 - **全链路前端与接口响应加速**：治理空闲轮询与本地存储高频写入，隔离大流式消息树样式重算，支持长会话流畅滚动、`/api/auth/providers` 启动预热与指纹化 SWR 缓存、`SessionHistoryPool` 会话切换单飞合流、设置页关键数据预取以及 SSR 首屏用户态注水，显著降低页面卡顿与切换延迟。
-- **工程交付闭环与多 Agent 协同**：配套 Pi Agent & Pi Durable `1.8.0` 运行时，内置顶栏单线程 Git Commit / Push / PR 交付胶囊与多文件 Diff 审阅、交互式 Artifacts 画布（HTML / React / Mermaid / PlantUML）、按回合工作区代码快照回滚、LSP 智能场景启停与错误自学习熔断、Swarm 多 Agent 分角色协同、飞书 Webhook 通知及自动复盘经验检索。
+- **工程交付闭环与多 Agent 协同**：配套 Pi Agent & Pi Durable `1.9.0` 运行时，内置顶栏单线程 Git Commit / Push / PR 交付胶囊与多文件 Diff 审阅、交互式 Artifacts 画布（HTML / React / Mermaid / PlantUML）、按回合工作区代码快照回滚、LSP 智能场景启停与错误自学习熔断、Swarm 多 Agent 分角色协同、飞书 Webhook 通知及自动复盘经验检索。
 
 ## 在 Pi Agent 与 Codex Agent 之间切换
 
@@ -88,14 +88,14 @@ Codex 尚未对接 Pi 专用分支、工具预设、手动压缩、终端及 HTM
 
 ## 安装与启动
 
-项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.33.0**，已验证配套 Pi Agent **1.8.0** 四 SDK 与 CLI。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
+项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.34.0**，已验证配套 Pi Agent **1.9.0** 四 SDK 与 Durable 运行时。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
 
 从 **1.4.10** 起，官方 Release 规范安装包统一命名为 `agent-web-plus-<version>.tgz`；旧版历史命名的 `pi-web-plus-*.tgz` 仅供历史版本追溯。
 
-> 本页介绍 **1.33.0 版本：全端 7 大设置与账号权限二级面板统一升级为「顶部紧凑下拉选择器 + 全宽详情区」（支持手动筛选、不自动弹键盘、技能/插件/子代理菜单行内开关连切不关闭菜单），并精简「模型」顶部 `enabledModels` 状态条以释放首屏空间；继承 `v1.32.15` 全链路设置自动保存、`v1.32.14` 首屏 SSR 置顶分组直出零闪回与「秒删」等完整能力**。本发行配套已验证 Pi Agent 1.8.0 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
+> 本页介绍 **1.34.0 版本：底层 Pi Agent 与 Pi Durable 运行时全面升级至 `1.9.0`（支持 Google AI Ultra 订阅登录、Codemode `api()` 按需检索、模型分级排序与 MCP/llama.cpp 稳定性修复），同时合入 `v1.33.1` 全端设置自动保存并发锁与多主题下拉菜单对比度/自适应防裁剪修复，并继承 `v1.33.0` 全端 7 大设置与账号权限面板统一顶部下拉选择器、首屏 SSR 置顶分组直出零闪回与「秒删」等完整能力**。本发行配套已验证 Pi Agent & Pi Durable `1.9.0` 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
 
 ```bash
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.33.0/agent-web-plus-1.33.0.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.34.0/agent-web-plus-1.34.0.tgz
 agent-web --no-open
 ```
 

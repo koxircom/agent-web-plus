@@ -82,13 +82,18 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   const [pending, setPending] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const mountedRef = useRef(true);
   const pendingRef = useRef<string | null>(null);
-  const queuedRef = useRef<{ key: string; body: MutationBody } | null>(null);
+  const queuedRef = useRef<Array<{ key: string; body: MutationBody }>>([]);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutateRef = useRef<((key: string, body: MutationBody) => void) | null>(null);
 
-  useEffect(() => () => {
-    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
   }, []);
 
   const [reloadKey, setReloadKey] = useState(0);
@@ -116,16 +121,19 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   }, [cwd, reloadKey]);
 
   const mutate = useCallback((key: string, body: MutationBody) => {
-    // A save can land while a switch is still in flight; queue it rather than
-    // dropping it, or the panel keeps describing the previous models.json.
+    // Serialize read-modify-write mutations through a deduplicated FIFO queue so
+    // rapid consecutive switches or resyncs never overwrite each other.
     if (pendingRef.current) {
-      queuedRef.current = { key, body };
+      const idx = queuedRef.current.findIndex((item) => item.key === key);
+      if (idx >= 0) queuedRef.current[idx] = { key, body };
+      else queuedRef.current.push({ key, body });
       return;
     }
     if (savedTimerRef.current) {
       clearTimeout(savedTimerRef.current);
       savedTimerRef.current = null;
     }
+    if (!mountedRef.current) return;
     setJustSaved(false);
     pendingRef.current = key;
     setPending(key);
@@ -139,6 +147,7 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
           body: JSON.stringify({ ...body, ...(cwd ? { cwd } : {}) }),
         });
         const data = await res.json() as EnabledModelsView & { error?: string; reason?: string };
+        if (!mountedRef.current) return;
         if (!res.ok || data.error) {
           const messageKey = data.reason ? FAILURE_KEYS[data.reason] : undefined;
           setFailure(messageKey ? { messageKey } : { message: data.error ?? `HTTP ${res.status}` });
@@ -149,18 +158,23 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
           setJustSaved(true);
           savedTimerRef.current = setTimeout(() => {
             savedTimerRef.current = null;
-            setJustSaved(false);
+            if (mountedRef.current) setJustSaved(false);
           }, 2200);
         }
       } catch (error) {
-        setFailure({ message: error instanceof Error ? error.message : String(error) });
+        if (mountedRef.current) {
+          setFailure({ message: error instanceof Error ? error.message : String(error) });
+        }
       } finally {
         invalidateSettingsPrefetch("/api/models/enabled");
         pendingRef.current = null;
-        setPending(null);
-        const queued = queuedRef.current;
-        queuedRef.current = null;
-        if (queued) mutateRef.current?.(queued.key, queued.body);
+        if (mountedRef.current) {
+          setPending(null);
+          const nextQueued = queuedRef.current.shift() ?? null;
+          if (nextQueued) mutateRef.current?.(nextQueued.key, nextQueued.body);
+        } else {
+          queuedRef.current = [];
+        }
       }
     })();
   }, [cwd]);

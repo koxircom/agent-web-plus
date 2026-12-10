@@ -7,8 +7,9 @@ const root = process.cwd();
 const read = (rel) => readFile(path.join(root, rel), "utf8");
 
 test("ConfigEntityPicker keeps dropdown menus accessible, never auto-focuses search, and isolates inline toggle clicks", async () => {
-  const [pickerSrc, globalsCss, settingsCss] = await Promise.all([
+  const [pickerSrc, modelsDropdownSrc, globalsCss, settingsCss] = await Promise.all([
     read("components/ConfigEntityPicker.tsx"),
+    read("components/models-config/ModelsProviderDropdown.tsx"),
     read("app/globals.css"),
     read("app/settings.css"),
   ]);
@@ -23,12 +24,18 @@ test("ConfigEntityPicker keeps dropdown menus accessible, never auto-focuses sea
   assert.match(pickerSrc, /window\.addEventListener\("keydown", onKeyDown, true\)/);
   assert.match(pickerSrc, /event\.stopPropagation\(\);[\s\S]*?event\.stopImmediatePropagation\?\.\(\)/);
   assert.match(pickerSrc, /className="config-entity-picker-option-aside"[\s\S]*?onClick=\{\(event\) => event\.stopPropagation\(\)\}/);
+  assert.match(pickerSrc, /className="config-entity-picker-actions"[\s\S]*?if \(isOpen\) close\(\);/);
+  assert.match(modelsDropdownSrc, /event\.stopImmediatePropagation\?\.\(\)/);
 
+  assert.match(globalsCss, /--ow-menu-selected:/);
   assert.match(globalsCss, /\.config-entity-picker-menu\s*\{[\s\S]*?border-radius:\s*var\(--ow-radius-menu,\s*13px\)/);
+  assert.match(globalsCss, /\.config-entity-picker-option-row\.is-active\s*\{[\s\S]*?var\(--ow-menu-selected/);
+  assert.match(globalsCss, /\.config-entity-picker-action\.is-primary:hover:not\(:disabled\)[\s\S]*?var\(--ow-cta-hover/);
   assert.match(globalsCss, /\.config-entity-picker-option-main\s*\{[\s\S]*?border-radius:\s*var\(--ow-radius-menu-item,\s*8px\)/);
   assert.match(globalsCss, /\.account-wb-split\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column;/);
   assert.match(settingsCss, /\.config-split-view\.has-entity-picker\s*\{[\s\S]*?flex-direction:\s*column;/);
   assert.match(settingsCss, /\.models-provider-dropdown-bar\s*\{[\s\S]*?display:\s*flex;/);
+  assert.match(settingsCss, /\.models-provider-dropdown-option\.is-active\s*\{[\s\S]*?var\(--ow-menu-selected/);
 });
 
 test("all 7 settings and account master-detail panels use unified top dropdown pickers without nested sidebars", async () => {

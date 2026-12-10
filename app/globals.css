@@ -80,6 +80,7 @@
   --ow-menu-bg: #ffffff;
   --ow-menu-border: rgba(15, 23, 42, 0.09);
   --ow-menu-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --ow-menu-selected: rgba(15, 23, 42, 0.08);
   --ow-topbar-bg: transparent;
   --ow-safety-full-fg: #ea580c;
   --ow-safety-full-bg: rgba(234, 88, 12, 0.08);
@@ -143,6 +144,7 @@ html.dark,
   --ow-menu-bg: #17171b;
   --ow-menu-border: rgba(255, 255, 255, 0.10);
   --ow-menu-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --ow-menu-selected: #1f1f24;
   --ow-topbar-bg: transparent;
   --ow-safety-full-fg: #f97316;
   --ow-safety-full-bg: rgba(249, 115, 22, 0.13);
@@ -207,6 +209,7 @@ html[data-theme="black"],
   --ow-menu-bg: #141415;
   --ow-menu-border: rgba(255, 255, 255, 0.10);
   --ow-menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  --ow-menu-selected: rgba(255, 255, 255, 0.12);
   --ow-topbar-bg: transparent;
   --ow-safety-full-fg: #f97316;
   --ow-safety-full-bg: rgba(249, 115, 22, 0.13);
@@ -257,6 +260,7 @@ html[data-theme="black"],
   --ow-menu-bg: #ffffff;
   --ow-menu-border: rgba(24, 65, 50, 0.12);
   --ow-menu-shadow: 0 12px 32px -6px rgba(24, 65, 50, 0.16);
+  --ow-menu-selected: rgba(24, 65, 50, 0.11);
   --ag-shell-bg: var(--bg-panel);
   --ag-canvas-bg: var(--bg);
   --ag-canvas-edge: var(--ow-border);
@@ -312,6 +316,7 @@ html[data-theme="black"],
   --ow-menu-bg: #ffffff;
   --ow-menu-border: rgba(89, 39, 62, 0.12);
   --ow-menu-shadow: 0 12px 32px -6px rgba(89, 39, 62, 0.15);
+  --ow-menu-selected: rgba(89, 39, 62, 0.11);
   --ag-shell-bg: var(--bg-panel);
   --ag-canvas-bg: var(--bg);
   --ag-canvas-edge: var(--ow-border);
@@ -368,6 +373,7 @@ html[data-theme="pine"],
   --ow-menu-bg: #1e2724;
   --ow-menu-border: rgba(210, 236, 219, 0.12);
   --ow-menu-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --ow-menu-selected: rgba(210, 236, 219, 0.14);
   --ag-shell-bg: var(--bg-panel);
   --ag-canvas-bg: var(--bg);
   --ag-canvas-edge: var(--ow-border);
@@ -6121,7 +6127,7 @@ html[data-theme="black"],
 }
 
 .config-entity-picker-action.is-active {
-  background: var(--ow-selected, var(--bg-selected));
+  background: var(--ow-menu-selected, var(--ow-selected, var(--bg-selected)));
   border-color: var(--ow-border-strong, var(--border));
   color: var(--text);
   font-weight: 600;
@@ -6129,6 +6135,13 @@ html[data-theme="black"],
 
 .config-entity-picker-action.is-primary {
   background: var(--ow-cta-bg, var(--accent));
+  border-color: transparent;
+  color: var(--ow-cta-fg, var(--accent-contrast, #fff));
+}
+
+.config-entity-picker-action.is-primary:hover:not(:disabled),
+.config-entity-picker-action.is-primary:focus-visible:not(:disabled) {
+  background: var(--ow-cta-hover, var(--accent-hover));
   border-color: transparent;
   color: var(--ow-cta-fg, var(--accent-contrast, #fff));
 }
@@ -6149,10 +6162,10 @@ html[data-theme="black"],
   gap: 6px;
   max-height: min(380px, 56dvh);
   padding: 6px;
-  border: 1px solid var(--ow-border, var(--border));
+  border: 1px solid var(--ow-menu-border, var(--ow-border, var(--border)));
   border-radius: var(--ow-radius-menu, 13px);
   background: var(--ow-menu-bg, var(--bg-panel));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--ow-menu-shadow, 0 12px 32px rgba(0, 0, 0, 0.28));
   overflow: hidden;
 }
 
@@ -6215,7 +6228,7 @@ html[data-theme="black"],
 }
 
 .config-entity-picker-option-row.is-active {
-  background: var(--ow-selected, var(--bg-selected));
+  background: var(--ow-menu-selected, var(--ow-selected, var(--bg-selected)));
 }
 
 .config-entity-picker-option-main {
@@ -6238,8 +6251,9 @@ html[data-theme="black"],
 }
 
 .config-entity-picker-option-main:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
+  background: var(--ow-hover, var(--bg-hover));
+  color: var(--text);
 }
 
 .config-entity-picker-option-row.is-active .config-entity-picker-option-main,

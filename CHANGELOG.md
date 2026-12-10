@@ -3,6 +3,30 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.34.0] - 2026-12-10
+
+### Upgraded & Changed
+- **Pi Agent 与 Pi Durable 核心运行时全面升级至 `1.9.0`（`package.json`、`package-lock.json`、`README.md`）**：
+  - 将全部 10 个 `@earendil-works/*` 运行时依赖（`chord`、`pi-agent-core`、`pi-ai`、`pi-codemode`、`pi-coding-agent`、`pi-durable`、`pi-mcp`、`pi-schema`、`pi-telemetry`、`pi-tui`）由 `1.8.0` 升级至 `1.9.0`；
+  - 继承上游 Pi Agent `v1.9.0` 能力升级：支持 `/login google-ai-ultra`（Google AI Ultra 订阅登录，提供 Gemini 4 Hydrogen / Neon / Carbon 与 Gemini 3.5 Flash-Lite）、Codemode `api()` 按需检索与精简系统提示词、模型 `label`/`rank` 分级排序与 llama.cpp 模型列表发现优化，以及 MCP stdio 子进程回收与 OAuth 回调容错等稳定性修复；
+  - 同步升级 `@earendil-works/pi-durable` 至 `1.9.0`，保持 Durable Sidecar（`bin/awp-durable-worker.mjs`）与 Web 主服务接口兼容并验证构建与运行时契约；
+  - 适配 Pi SDK `1.9.0` Codemode 扩展新契约（`lib/builtin-extensions.ts` 补充 `on`/`getActiveTools` stub、`lib/codemode-settings.ts` 同步 `CODEMODE_INLINE_BUDGET_DEFAULT = 0` 并对齐相关集成测试）。
+- **合入并正式发布 `v1.33.1` 全项审计修复**：
+  - 汇总 `v1.33.1` 中的 `AgentsConfig`/`EnabledModelsSection`/`ModelsConfig` 自动保存并发竞态修复、多主题 `--ow-menu-selected` 与主按钮悬停对比度修复、下拉菜单动态防裁剪及自动收起、移动端触控热区、全局 `Escape` 隔离、ESLint 修复与自动化测试契约对齐，统一打包发布为 `v1.34.0`。
+
+## [1.33.1] - 2026-12-10
+
+### Fixed
+- **修复多轮配置竞态、失步与状态回弹 Bug（`components/AgentsConfig.tsx`、`components/EnabledModelsSection.tsx`、`components/ModelsConfig.tsx`）**：
+  - 修复 `AgentsConfig` 删除子代理时因待处理防抖编辑尚未清理导致已删项回弹的竞态，补充 `mountedRef`/`savedTimerRef` 卸载清理、下拉开关与待保存编辑区状态同步，以及 `maxConcurrent` 输入框本地受控态和失焦/回车 `[1, 32]` 边界钳制；
+  - 将 `EnabledModelsSection` 队列由单槽升级为去重 FIFO 队列并补齐卸载保护；为 `ModelsConfig` 快照落盘增加 `savingRef` + `queuedSnapshotRef` 串行队列及离散编辑同步引用更新，消除快速连点或重排时的写覆盖；
+- **修复多主题菜单对比度、操作收起、矮屏裁剪、移动端触控热区与 Esc/Lint 问题（`app/globals.css`、`app/settings.css`、`components/ConfigEntityPicker.tsx`、`components/models-config/ModelsProviderDropdown.tsx`、`components/ModelSelector.tsx`、`components/NativeTurnDuration.tsx`、`components/CodexUpgradeControl.tsx`、`components/AccountPermissionsModal.tsx`、`components/settings/TagsSettingsPanel.tsx`、`components/McpConfig.tsx`）**：
+  - 在全部 6 套主题中新增并统一 `--ow-menu-selected` 选中背景令牌，修复浅色主题下激活下拉项与菜单底色完全重合的问题；使 `ModelsProviderDropdown` 改用标准悬浮菜单背景/阴影令牌；修复 `.config-entity-picker-action.is-primary` 悬停/聚焦态被透明度样式覆盖导致主按钮文字对比度异常的问题；
+  - 点击 `.config-entity-picker-actions`（如 `+ 添加技能` 等操作项）时自动收起已打开的下拉菜单；为 `ConfigEntityPicker` 与 `ModelsProviderDropdown` 增加基于当前面板及视口下界的动态 `menuMaxHeight` 约束，避免矮屏（如 `1280x540`）溢出裁剪；
+  - 在 `NativeTurnDuration` 粗指针/触摸设备上恢复 `>= 32px` 触控热区高度并消除硬编码 `#fbbf24` 色彩；统一 `ModelSelector`、`ModelsProviderDropdown` 等浮层组件的 `isComposing` 守卫与 capture 阶段 `Escape` 隔离；修复 `ModelSelector` 的 ESLint `react/no-children-prop` 报错并为 `Add MCP` 补充 `aria-current="page"`；
+- **修复遗留失败单测及 Playwright CI 环境假设（`components/McpAddServer.test.mjs`、`lib/execution-engines/codex-delete.test.mjs`、`tests/staged-prompt-menu.pw.mjs`、`e2e/tab-storage-retry.mjs`、`e2e/server-stage-fallback.mjs`、`components/ConfigEntityPicker.test.mjs`、`components/AgentsConfig.autosave.test.mjs`、`components/EnabledModelsSection.test.mjs`）**：
+  - 修正与当前代码契约失配的旧测试断言及 `/usr/bin/chromium` 硬编码依赖，补充并同步自动保存串行队列与下拉收起回归测试。
+
 ## [1.33.0] - 2026-12-09
 
 ### Changed & Improved

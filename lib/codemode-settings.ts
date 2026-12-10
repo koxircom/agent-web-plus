@@ -324,12 +324,12 @@ export function readProjectCodemodeMode(cwd: string): ProjectCodemodeMode | unde
 // ---------------------------------------------------------------------------
 
 /**
- * pi's `DEFAULT_CODEMODE_INLINE_BUDGET`: the estimated tokens (characters / 4)
- * the codemode tool's description spends on tool declarations when the
- * setting is unset or ignored. The SDK root does not export it;
- * `lib/codemode-settings.test.mjs` pins it to the SDK's value.
+ * pi's `SETTINGS_DEFAULTS.codemode.inlineBudget` (0 in Pi 1.9.0+): the estimated
+ * tokens (characters / 4) the codemode prompt section spends inlining tool declarations
+ * when the setting is unset or ignored. `lib/codemode-settings.test.mjs` pins it
+ * to the SDK's value.
  */
-export const CODEMODE_INLINE_BUDGET_DEFAULT = 3000;
+export const CODEMODE_INLINE_BUDGET_DEFAULT = 0;
 /** The largest budget Settings saves. pi itself takes any finite number of 0 or more. */
 export const CODEMODE_INLINE_BUDGET_MAX = 1_000_000;
 

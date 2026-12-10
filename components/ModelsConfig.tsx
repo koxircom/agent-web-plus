@@ -80,6 +80,22 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
   const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
   const [apiKeyProviders, setApiKeyProviders] = useState<ApiKeyProvider[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const mountedRef = useRef(true);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savingRef = useRef(false);
+  const queuedSnapshotRef = useRef<ModelsJson | null>(null);
+  const persistConfigSnapshotRef = useRef<((snapshot: ModelsJson) => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (savedTimerRef.current) {
+        clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+    };
+  }, []);
   /** Provider ids as models.json has them on disk, and where renames moved them. */
   const savedProvidersRef = useRef<Set<string>>(new Set());
   const renamesRef = useRef<Map<string, string>>(new Map());
@@ -218,9 +234,20 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
 
   const persistConfigSnapshot = useCallback(async (config: ModelsJson) => {
     if (loadError) return;
-    setSaving(true);
-    setSaveError(null);
-    setSavedOk(false);
+    if (savingRef.current) {
+      queuedSnapshotRef.current = config;
+      return;
+    }
+    savingRef.current = true;
+    if (savedTimerRef.current) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+    if (mountedRef.current) {
+      setSaving(true);
+      setSaveError(null);
+      setSavedOk(false);
+    }
     try {
       invalidateSettingsPrefetch("/api/models-config");
       const res = await fetch("/api/models-config", {
@@ -229,11 +256,15 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
         body: JSON.stringify(config),
       });
       const d = await res.json() as { success?: boolean; error?: string };
+      if (!mountedRef.current) return;
       if (!res.ok || d.error) setSaveError(d.error ?? `HTTP ${res.status}`);
       else {
         setSavedConfigJson(JSON.stringify(config));
         setSavedOk(true);
-        setTimeout(() => setSavedOk(false), 2000);
+        savedTimerRef.current = setTimeout(() => {
+          savedTimerRef.current = null;
+          if (mountedRef.current) setSavedOk(false);
+        }, 2000);
         // models.json just changed under the switches: providers may have been
         // renamed, models added, deleted or renamed. Re-verify the stored
         // patterns against the new catalog and re-read.
@@ -245,14 +276,21 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
         enabledModels.resync(renames, modelRenames);
       }
     } catch (e) {
-      setSaveError(String(e));
+      if (mountedRef.current) setSaveError(String(e));
     } finally {
       invalidateSettingsPrefetch("/api/models-config");
       invalidateSettingsPrefetch("/api/auth/providers");
       invalidateSettingsPrefetch("/api/models/enabled");
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
+      const nextQueued = queuedSnapshotRef.current;
+      queuedSnapshotRef.current = null;
+      if (nextQueued && mountedRef.current) {
+        void persistConfigSnapshotRef.current?.(nextQueued);
+      }
     }
   }, [enabledModels, loadError]);
+  persistConfigSnapshotRef.current = persistConfigSnapshot;
 
   const handleSave = useCallback(() => persistConfigSnapshot(configRef.current), [persistConfigSnapshot]);
 
@@ -266,6 +304,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       ...prevConfig,
       providers: { ...(prevConfig.providers ?? {}), [providerName]: { ...prevProvider, models: prevModels } },
     };
+    configRef.current = nextConfig;
     setConfig(nextConfig);
     const isDiscreteChange = Boolean(
       prevModel
@@ -277,13 +316,14 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       && prevModel.headers === m.headers
       && (prevModel.reasoning !== m.reasoning || prevModel.input !== m.input || prevModel.api !== m.api || prevModel.compat !== m.compat),
     );
-    if (isDiscreteChange && !loading && !saving && !loadError && !hasEmptyModelId(nextConfig)) {
+    if (isDiscreteChange && !loading && !loadError && !hasEmptyModelId(nextConfig)) {
       void persistConfigSnapshot(nextConfig);
     }
-  }, [loadError, loading, persistConfigSnapshot, saving]);
+  }, [loadError, loading, persistConfigSnapshot]);
 
   const applyModelOrder = useCallback((change: ModelOrderChange<ModelsJson> | null) => {
     if (!change) return;
+    configRef.current = change.config;
     setConfig(change.config);
     setSavedOk(false);
     setSaveError(null);
@@ -297,13 +337,13 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
 
   const moveModel = useCallback((providerName: string, from: number, to: number) => {
     if (saving || loadError) return;
-    applyModelOrder(moveModelEntry(config, savedModelIdsRef.current, providerName, from, to));
-  }, [applyModelOrder, config, loadError, saving]);
+    applyModelOrder(moveModelEntry(configRef.current, savedModelIdsRef.current, providerName, from, to));
+  }, [applyModelOrder, loadError, saving]);
 
   const sortModels = useCallback((providerName: string) => {
     if (saving || loadError) return;
-    applyModelOrder(sortModelEntries(config, savedModelIdsRef.current, providerName));
-  }, [applyModelOrder, config, loadError, saving]);
+    applyModelOrder(sortModelEntries(configRef.current, savedModelIdsRef.current, providerName));
+  }, [applyModelOrder, loadError, saving]);
 
   const removeModel = useCallback((providerName: string, index: number) => {
     savedModelIdsRef.current.get(providerName)?.splice(index, 1);
@@ -318,15 +358,16 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
 
   const deleteModels = useCallback((providerName: string, indices: number[]) => {
     if (saving || loadError || indices.length === 0) return;
-    const next = removeModelEntries(config, savedModelIdsRef.current, providerName, indices);
+    const next = removeModelEntries(configRef.current, savedModelIdsRef.current, providerName, indices);
     if (!next) return;
+    configRef.current = next;
     setConfig(next);
     setSavedOk(false);
     setSaveError(null);
     if (!loading && !hasEmptyModelId(next)) {
       void persistConfigSnapshot(next);
     }
-  }, [config, loadError, loading, persistConfigSnapshot, saving]);
+  }, [loadError, loading, persistConfigSnapshot, saving]);
 
   const providers = useMemo(() => Object.entries(config.providers ?? {}), [config.providers]);
   const deferredProviders = useDeferredValue(providers);

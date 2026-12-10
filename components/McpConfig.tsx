@@ -1076,6 +1076,7 @@ export function McpConfigView({
             <button
               ref={addActionRef}
               type="button"
+              aria-current={adding ? "page" : undefined}
               className={`config-entity-picker-action${adding ? " is-active" : ""}`}
               onClick={onAddOpen}
             >

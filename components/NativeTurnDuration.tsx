@@ -134,11 +134,18 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 export function NativeTurnDuration({ metric }: { metric: NativeTurnDurationMetric }) {
   const enabled = useEnhancementPreference("turn-duration");
   const [open, setOpen] = useState(false);
+  const [coarsePointer, setCoarsePointer] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const reactId = useId();
   const popoverId = `native-turn-duration-${reactId}`;
   const totalText = formatDuration(metric.totalSec, metric.approximate);
+
+  useLayoutEffect(() => {
+    const isCoarse = Boolean(window.matchMedia?.("(pointer: coarse)").matches)
+      || (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0);
+    setCoarsePointer(isCoarse);
+  }, []);
 
   const close = useCallback((restoreFocus = false) => {
     setOpen(false);
@@ -159,8 +166,10 @@ export function NativeTurnDuration({ metric }: { metric: NativeTurnDurationMetri
       close();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
       close(true);
     };
 
@@ -249,7 +258,7 @@ export function NativeTurnDuration({ metric }: { metric: NativeTurnDurationMetri
           event.stopPropagation();
           setOpen((value) => !value);
         }}
-        style={TRIGGER_STYLE}
+        style={coarsePointer ? { ...TRIGGER_STYLE, minHeight: 32, height: "auto" } : TRIGGER_STYLE}
       >
         ⏱️ {metric.approximate ? "约" : ""}{totalText.replace(/^约/, "")}
       </button>
@@ -263,7 +272,7 @@ export function NativeTurnDuration({ metric }: { metric: NativeTurnDurationMetri
           style={{ ...POPOVER_STYLE, left: -10000, top: -10000, visibility: "hidden" }}
         >
           <h2 style={HEADING_STYLE}>任务耗时明细</h2>
-          {metric.approximate && <p style={{ margin: "0 0 7px", color: "#fbbf24" }}>以下时间为估算值。</p>}
+          {metric.approximate && <p style={{ margin: "0 0 7px", color: "var(--ow-safety-full-fg, #d97706)" }}>以下时间为估算值。</p>}
           <dl style={GRID_STYLE}>
             <DetailRow label="总耗时" value={totalText} />
             <DetailRow label="活动时长" value={formatDuration(metric.activeSec, metric.approximate)} />
