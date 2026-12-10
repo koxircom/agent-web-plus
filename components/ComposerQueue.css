@@ -4,7 +4,10 @@
 .chat-composer-stack-frame { display: grid; gap: 0; margin-bottom: 0; border: 1px solid color-mix(in srgb, var(--border) 55%, transparent); border-bottom: 0; border-radius: 14px 14px 0 0; background: color-mix(in srgb, var(--chat-composer-bg, var(--bg-panel)) 94%, var(--text) 6%); position: relative; }
 .chat-composer-stack-frame[data-has-queue="true"] .chat-composer-goal-host:not(:empty) { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
 .chat-composer-stack-list:empty { display: none; }
-.chat-composer-stack-list { display: grid; gap: 0; padding: 3px 6px; margin: 0; border: 0; border-radius: 0; background: transparent; max-height: var(--queue-max-height, 180px); overflow-y: auto; scrollbar-width: thin; position: relative; overscroll-behavior: contain; }
+.chat-composer-stack-list { display: grid; gap: 0; padding: 3px 6px; margin: 0; border: 0; border-radius: 0; background: transparent; max-height: var(--queue-max-height, 180px); overflow-y: auto; position: relative; overscroll-behavior: contain; }
+@supports not selector(::-webkit-scrollbar) {
+  .chat-composer-stack-list { scrollbar-width: thin; }
+}
 .pi-enh-queue-resizer { position: absolute; top: -4px; left: 50%; transform: translateX(-50%); width: 64px; height: 20px; padding: 0; border: 0; background: transparent; display: flex; align-items: center; justify-content: center; cursor: ns-resize; touch-action: none; user-select: none; z-index: 20; }
 .pi-enh-queue-resizer-line { width: 32px; height: 2px; border-radius: 1px; background: var(--text, #fff); transition: background 0.15s ease, width 0.15s ease, opacity 0.15s ease; opacity: 0; pointer-events: none; }
 @media (hover: hover) and (pointer: fine) { .pi-enh-queue-resizer:hover .pi-enh-queue-resizer-line { opacity: 0.45; width: 36px; } }

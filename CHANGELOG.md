@@ -3,6 +3,30 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.37.0] - 2026-12-10
+
+### Added & Improved
+- **当前会话内 `Ctrl+F`（`⌘F`）即时搜索与长历史定位（`components/chat-window/ChatSessionFindBar.tsx`、`lib/chat-session-find.ts`、`components/ChatWindow.tsx`、`lib/session-search.ts`、`app/api/sessions/search/route.ts`）**：
+  - 在对话画布内按下 `Ctrl+F`（macOS `⌘F`）或从移动端顶栏更多菜单点击「搜索当前会话」，直接弹出轻量级悬浮搜索条，实时统计匹配总条数并支持 `Enter` / `Shift+Enter` / `F3` / 上下箭头逐条跳转与 `Esc` 关闭；
+  - 将跨会话侧栏搜索快捷键规范调整为 `Ctrl+Shift+F`（仅当焦点在侧栏内部或空会话欢迎页时 `Ctrl+F` 仍唤起侧栏搜索），不与会话内查找冲突；
+  - 基于浏览器原生 CSS Custom Highlight API（`::highlight(awp-find-match)` / `::highlight(awp-find-active)`）实现零 DOM 破坏的多段文本高亮，并通过 `GET /api/sessions/search?sessionId=...` 自动检索尚未拉取的更早历史回合，按需自动分页加载定位并滚动聚焦。
+- **全站滚动条粗细统一与聊天滚动条右侧贴边优化（`app/globals.css`、`app/settings.css`、`app/enhancements.css`、`components/ChatMinimap.tsx`、`components/ChatMinimap.module.css`）**：
+  - 定义统一全局滚动条尺度 `--ow-scrollbar-size: 8px`（配合 `1.5px` 透明内嵌边框形成视觉 5px 极细圆角滑块；触控端为 `6px` / `1px`），统一对话区、侧栏会话列表、设置面板、模型/Provider 下拉、右栏 Minimap 预览与上下文菜单的滚动条粗细；
+  - 将桌面端 `ChatMinimap` 改造为贴近右上边缘的绝对定位悬浮停靠层（`right: 10px`），解除原 flex 占位对聊天主滚动条的向内挤压，使聊天滚动条贴齐容器最右侧并与左侧悬浮 Minimap 导轨流畅协作。
+
+## [1.36.0] - 2026-12-10
+
+### Improved & Polished
+- **商业化界面视觉与字体排版系统升级（借鉴 Open WebUI 交互与细节工艺）**：
+  - 随包内置离线可用 SIL OFL 1.1 **Inter Variable**（`public/fonts/InterVariable-*.woff2`）并通过 `next/font/local` 首屏预加载，建立 `--font-sans` 标准栈（`Inter` + Apple/Windows/CJK 清晰回退序列），在 `html, body` 开启 `font-optical-sizing: auto`、`font-feature-settings: "cv02", "cv03", "cv04", "cv11"` 与 `text-rendering: optimizeLegibility`；
+  - 将项目切换器触发器、模型筛选框及各类数量徽标从 `var(--font-mono)` 切换为 `--font-sans` + `tabular-nums`，`var(--font-mono)` 回归代码、模型 ID、路径与快捷键专用。
+- **侧栏项目文件夹切换器改用精致眼睛图标并精修菜单结构（`components/session-sidebar/SessionSidebarProjectDropdown.tsx`、`SessionSidebar.tsx`、`SessionSidebarWorktreeSwitcher.tsx`、`app/sidebar-menu.css`）**：
+  - 将项目下拉菜单中宽大占位的 `"隐藏"` / `"恢复"` 文字按钮替换为轻量化 14px 闭眼 / 睁眼 SVG 图标按钮，保留完整 `aria-label` 与 `title` 悬停提示；桌面端默认低存在感并在行悬停/聚焦时浮现，移动端保留清晰触控热区；
+  - 项目切换器触发器补充文件夹前缀图标与旋转 chevron，行间去除硬割线改为圆角悬停胶囊与平滑过渡，同步统一 Worktree 切换器弹层风格。
+- **修复 Chromium / Windows 原生箭头滚动条问题并统一按钮、下拉与浮层菜单质感（`app/globals.css`、`app/settings.css`、`app/composer.css`、`app/enhancements.css`、`components/ComposerQueue.css`、`components/ModelSelector.tsx`）**：
+  - 将干扰 `::-webkit-scrollbar` 渲染的 `scrollbar-width: thin` 收敛至 `@supports not selector(::-webkit-scrollbar)`，确保 Chromium 下设置弹窗、Provider 下拉、模型列表、思考档位与上下文菜单全链路呈现透明轨道 + 6px 圆角极细滚动条，并为列表右侧留白避免计数徽标被遮挡；
+  - 统一 `.custom-models-tool-btn` 与 `.config-button-small` 的 30px 高度、9px 圆角、边框与按压微反馈，同步优化 `.pi-enh-menu`、`.thinking-selector-menu`、`.chat-composer-card`、`.config-entity-picker-*` 与 `.enabled-models-*` 的圆角、内高光阴影、聚焦环与交互过渡。
+
 ## [1.35.1] - 2026-12-10
 
 ### Fixed & Improved

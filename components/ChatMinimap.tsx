@@ -1523,7 +1523,7 @@ export function ChatMinimap({
   // 导航测量前保留固定宽度，避免消息先按全宽渲染后再次换行。
   if (!visible && !overlay) return (
     <div ref={containerRef} className="chat-desktop-minimap" data-minimap-native-owner="true" aria-hidden="true"
-      style={{ width: MINIMAP_WIDTH, flexShrink: 0, alignSelf: "flex-start", height: 1, visibility: "hidden" }} />
+      style={{ position: "absolute", top: 0, right: 10, width: MINIMAP_WIDTH, height: 1, visibility: "hidden", pointerEvents: "none" }} />
   );
 
   const lastNodeTop = positionedNodes.length > 0
@@ -1540,11 +1540,10 @@ export function ChatMinimap({
       onMouseLeave={overlay ? undefined : handleMouseLeave}
       style={{
         width: overlay ? 0 : MINIMAP_WIDTH,
-        flexShrink: 0,
-        position: overlay ? "absolute" : "relative",
+        position: "absolute",
         ...(overlay
           ? { top: 0, bottom: 0, right: 0, pointerEvents: "none" as const }
-          : { alignSelf: "flex-start", height: railMetrics.railHeight }),
+          : { top: 0, right: 10, zIndex: 25, height: railMetrics.railHeight }),
         userSelect: "none",
         overflow: "visible",
       }}
@@ -1573,10 +1572,13 @@ export function ChatMinimap({
             overscrollBehavior: "contain",
             touchAction: railMetrics.scrollable ? "pan-y" : "none",
             cursor: "pointer",
-            background: "var(--bg-panel)",
-            borderLeft: "1px solid var(--border)",
-            borderBottom: "1px solid var(--border)",
+            background: "color-mix(in srgb, var(--bg-panel) 90%, transparent)",
+            backdropFilter: "blur(8px)",
+            borderLeft: "1px solid var(--ow-border, var(--border))",
+            borderRight: "1px solid var(--ow-border, var(--border))",
+            borderBottom: "1px solid var(--ow-border, var(--border))",
             borderBottomLeftRadius: 10,
+            borderBottomRightRadius: 10,
             boxSizing: "border-box",
           }}
         >

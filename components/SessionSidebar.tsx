@@ -1438,29 +1438,35 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
             onClick={() => setDropdownOpen((v) => !v)}
             title={selectedProject?.root ?? selectedCwd ?? ""}
             data-current-cwd={selectedCwd ?? selectedCwdProp ?? ""}
+            aria-expanded={dropdownOpen}
             className="ow-cwd-trigger"
             style={{
               width: "100%",
               display: "flex",
               alignItems: "center",
+              gap: 7,
               minWidth: 0,
-              padding: "7px 11px",
+              padding: "7px 10px",
               background: selectedCwd ? "var(--ow-card-bg, var(--bg-hover))" : "var(--ow-hover, var(--bg-hover))",
               border: "1px solid var(--ow-border, var(--border))",
               borderRadius: 10,
               cursor: "pointer",
-              fontSize: 12,
+              fontSize: 12.5,
               color: "var(--text)",
               textAlign: "left",
             }}
           >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: "var(--text-muted)" }} aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+            </svg>
             {selectedCwd ? (
               <PathLabel
                 text={selectedProject?.name ?? displayCwd(selectedProject?.root ?? selectedCwd, homeDir)}
                 style={{
                   flex: 1,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
+                  fontFamily: "var(--font-sans)",
+                  fontSize: 12.5,
+                  fontWeight: 500,
                   color: "var(--text)",
                 }}
               />
@@ -1471,8 +1477,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
+                  fontFamily: "var(--font-sans)",
+                  fontSize: 12.5,
+                  fontWeight: 450,
                   color: "var(--text-dim)",
                 }}
               >
@@ -1483,8 +1490,11 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
               <ProjectStatusDot activity={selectorStatus} label={selectorStatusLabel} />
             ) : !currentProjectStatus && (hasOtherWorkspaceActivity || (isCodexEngine && hasCurrentWorkspaceActivity)) ? (
               <span data-pi-native-project-status-dot="activity" title={t("sidebar.newActivity")} aria-label={t("sidebar.newActivity")}
-                style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, marginLeft: 6, background: "var(--accent)" }} />
+                style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, marginLeft: 4, background: "var(--accent)" }} />
             ) : null}
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-dim)", transform: dropdownOpen ? "rotate(180deg)" : "none", transition: "transform 160ms ease" }}>
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
           </button>
 
           <SessionSidebarProjectDropdown

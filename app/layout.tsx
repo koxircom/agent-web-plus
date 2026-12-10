@@ -12,6 +12,16 @@ import "./ask-user.css";
 import "./sidebar-menu.css";
 import "./sidebar-files.css";
 
+const inter = localFont({
+  src: [
+    { path: "../public/fonts/InterVariable-latin.woff2", weight: "100 900", style: "normal" },
+    { path: "../public/fonts/InterVariable-latin-ext.woff2", weight: "100 900", style: "normal" },
+  ],
+  variable: "--font-inter",
+  display: "swap",
+  preload: true,
+});
+
 const notoSansMono = localFont({
   src: [
     { path: "../public/fonts/NotoSansMono-Regular.ttf", weight: "400", style: "normal" },
@@ -74,7 +84,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-CN" translate="no" className={`${notoSansMono.variable} notranslate`} suppressHydrationWarning>
+    <html lang="zh-CN" translate="no" className={`${inter.variable} ${notoSansMono.variable} notranslate`} suppressHydrationWarning>
       <head>
         <meta name="google" content="notranslate" />
         <script

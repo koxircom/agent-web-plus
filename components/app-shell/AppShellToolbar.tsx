@@ -582,6 +582,25 @@ export function useAppShellToolbarRenderers(ctx: any) {
         },
       });
     }
+    if (mobileMenu && selectedSession) {
+      items.push({
+        id: "session-find",
+        label: locale === "en" ? "Find in conversation" : locale === "zh-TW" ? "搜尋當前會話" : "搜索当前会话",
+        section: "actions",
+        dataAttributes: { "data-mobile-toolbar-session-find": "true" },
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" />
+          </svg>
+        ),
+        onSelect: () => {
+          onCloseOverflow();
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("awp:open-session-find"));
+          }
+        },
+      });
+    }
 
     for (const id of ids) {
       if (id === "trust") {

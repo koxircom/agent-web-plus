@@ -153,6 +153,7 @@ export function buildChatRenderPlanState(params: {
   visibleCount: number;
   hasEarlierMessages: boolean;
   searchTargetEntryId: string | null;
+  pinnedFindEntryId?: string | null;
   quotedSourceEntryId: string | null;
   selectionPinnedKeys: Set<string>;
 }) {
@@ -172,6 +173,7 @@ export function buildChatRenderPlanState(params: {
     visibleCount,
     hasEarlierMessages,
     searchTargetEntryId,
+    pinnedFindEntryId = null,
     quotedSourceEntryId,
     selectionPinnedKeys,
   } = params;
@@ -344,7 +346,7 @@ export function buildChatRenderPlanState(params: {
 
   const basePinnedIndices: number[] = [];
   if (anchorIndex >= startIndex) basePinnedIndices.push(anchorIndex - startIndex);
-  const pinnedSearchEntryId = pendingSearchScroll?.entryId ?? searchTargetEntryId ?? null;
+  const pinnedSearchEntryId = pendingSearchScroll?.entryId ?? searchTargetEntryId ?? pinnedFindEntryId ?? null;
   for (let i = 0; i < visiblePlans.length; i += 1) {
     const plan = visiblePlans[i];
     if (selectionPinnedKeys.has(plan.key)) {

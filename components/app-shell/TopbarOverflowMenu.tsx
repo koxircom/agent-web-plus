@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { TopbarOverflowItemId, TopbarOverflowMenuRect } from "./topbar-overflow";
 
 export interface TopbarOverflowMenuItem {
-  id: TopbarOverflowItemId | "navigation" | "files";
+  id: TopbarOverflowItemId | "navigation" | "files" | "session-find";
   label: string;
   section: "actions" | "panels";
   icon: React.ReactNode;

@@ -112,15 +112,15 @@ export function ToolbarIconButton({
       style={{
         position: "relative",
         display: "flex", alignItems: "center", justifyContent: "center",
-        width: 26, height: 26, padding: 0, marginRight,
+        width: 28, height: 28, padding: 0, marginRight,
         background,
         border: "none",
         color,
         cursor: disabled ? "default" : "pointer",
-        borderRadius: 5,
+        borderRadius: 8,
         flexShrink: 0,
         opacity: disabled ? 0.6 : 1,
-        transition: "color 0.3s, background 0.3s",
+        transition: "color 130ms ease, background-color 130ms ease, transform 100ms ease",
       }}
       onMouseEnter={enter}
       onMouseLeave={leave}
@@ -409,7 +409,7 @@ export function showProjectActivity(
         <span
           title={t("sidebar.agentRunning")}
           aria-label={`${t("sidebar.agentRunning")} (${activity.running})`}
-          style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "var(--accent)", fontSize: 10, fontFamily: "var(--font-mono)" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "var(--accent)", fontSize: 10.5, fontFamily: "var(--font-sans)", fontVariantNumeric: "tabular-nums" }}
         >
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ display: "block" }}>
             <g>
@@ -424,7 +424,7 @@ export function showProjectActivity(
         <span
           title={t("sidebar.newSessionActivity")}
           aria-label={`${t("sidebar.newSessionActivity")} (${activity.unread})`}
-          style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#0891b2", fontSize: 10, fontFamily: "var(--font-mono)" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#0891b2", fontSize: 10.5, fontFamily: "var(--font-sans)", fontVariantNumeric: "tabular-nums" }}
         >
           <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block" }} />
           {activity.unread}

@@ -37,7 +37,7 @@ export function ChatMinimapLayer({
   return (
     <>
       {!isMobile && (pendingScrollRestore ? (
-        <div className="chat-desktop-minimap" aria-hidden="true" style={{ width: 36, flexShrink: 0 }} />
+        <div className="chat-desktop-minimap" aria-hidden="true" style={{ position: "absolute", top: 0, right: 10, width: 0, pointerEvents: "none" }} />
       ) : (
         <ChatMinimap
           key={sessionKey}

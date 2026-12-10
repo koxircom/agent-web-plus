@@ -79,8 +79,8 @@
   --ow-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.06);
   --ow-menu-bg: #ffffff;
   --ow-menu-border: rgba(15, 23, 42, 0.09);
-  --ow-menu-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --ow-menu-selected: rgba(15, 23, 42, 0.08);
+  --ow-menu-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --ow-menu-selected: rgba(15, 23, 42, 0.075);
   --ow-topbar-bg: transparent;
   --ow-safety-full-fg: #ea580c;
   --ow-safety-full-bg: rgba(234, 88, 12, 0.08);
@@ -143,7 +143,7 @@ html.dark,
   --ow-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --ow-menu-bg: #17171b;
   --ow-menu-border: rgba(255, 255, 255, 0.10);
-  --ow-menu-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --ow-menu-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --ow-menu-selected: #1f1f24;
   --ow-topbar-bg: transparent;
   --ow-safety-full-fg: #f97316;
@@ -208,7 +208,7 @@ html[data-theme="black"],
   --ow-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --ow-menu-bg: #141415;
   --ow-menu-border: rgba(255, 255, 255, 0.10);
-  --ow-menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  --ow-menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --ow-menu-selected: rgba(255, 255, 255, 0.12);
   --ow-topbar-bg: transparent;
   --ow-safety-full-fg: #f97316;
@@ -372,7 +372,7 @@ html[data-theme="pine"],
   --ow-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(210, 236, 219, 0.1);
   --ow-menu-bg: #1e2724;
   --ow-menu-border: rgba(210, 236, 219, 0.12);
-  --ow-menu-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --ow-menu-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(210, 236, 219, 0.05);
   --ow-menu-selected: rgba(210, 236, 219, 0.14);
   --ag-shell-bg: var(--bg-panel);
   --ag-canvas-bg: var(--bg);
@@ -594,7 +594,11 @@ html.pi-enh-mobile .pi-native-session-row[data-pi-native-session-compact="true"]
   font-size: 12.5px;
   box-shadow: var(--ow-menu-shadow, 0 14px 36px rgba(0, 0, 0, 0.28));
   backdrop-filter: blur(14px);
-  scrollbar-width: thin;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .pi-native-session-menu {
+    scrollbar-width: thin;
+  }
 }
 .pi-native-session-menu-header { display: flex; align-items: center; gap: 8px; padding: 7px 9px 9px; border-bottom: 1px solid var(--ow-border, var(--border)); color: var(--text-muted); }
 .pi-native-session-menu-header > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -785,7 +789,10 @@ html, body {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
+  font-optical-sizing: auto;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-size: 14px;
@@ -1159,30 +1166,27 @@ html[data-keyboard-open] .terminal-extra-keys {
 }
 
 /*
- * Chromium-only scrollbars. Firefox renders its native ones, which the standard
- * `scrollbar-width` / `scrollbar-color` properties would only make thinner and
- * flatter, so this block stays webkit-prefixed on purpose.
- * The 10px box remains the grab target, but subtle scrollbars stay transparent
- * until their scroll container is active. This keeps long panels usable without
- * leaving a permanent rule down the side of every panel.
+ * Chromium-only scrollbars: unified 8px rail with a 5px floating rounded pill
+ * across chat, sidebar, settings, dropdowns, and minimap preview.
  */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: var(--ow-scrollbar-size, 8px);
+  height: var(--ow-scrollbar-size, 8px);
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background-color: color-mix(in srgb, var(--text-dim) 45%, transparent);
+  background-color: color-mix(in srgb, var(--text-dim) 42%, transparent);
   background-clip: padding-box;
-  border: 2px solid transparent;
-  border-radius: 5px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  min-height: 28px;
 }
 /* Only ever set background-color here: the `background` shorthand resets
-   background-clip and would snap the thumb to the full 10px on hover. */
+   background-clip and would snap the thumb to the full rail on hover. */
 ::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(in srgb, var(--text-dim) 72%, transparent);
+  background-color: color-mix(in srgb, var(--text-dim) 70%, transparent);
 }
 ::-webkit-scrollbar-thumb:active {
   background-color: var(--text-dim);
@@ -1195,17 +1199,16 @@ html[data-keyboard-open] .terminal-extra-keys {
   background-color: transparent;
 }
 .scrollbar-subtle.scrollbar-visible::-webkit-scrollbar-thumb {
-  background-color: color-mix(in srgb, var(--text-dim) 45%, transparent);
+  background-color: color-mix(in srgb, var(--text-dim) 42%, transparent);
 }
 .scrollbar-subtle.scrollbar-visible::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(in srgb, var(--text-dim) 72%, transparent);
+  background-color: color-mix(in srgb, var(--text-dim) 70%, transparent);
 }
 .scrollbar-subtle.scrollbar-visible::-webkit-scrollbar-thumb:active {
   background-color: var(--text-dim);
 }
 
-/* A touch screen scrolls by dragging the content, so the extra width buys
-   nothing there and a phone has none to spare. */
+/* Touch screens scroll by dragging content; keep a uniform compact 6px rail. */
 @media (pointer: coarse) {
   ::-webkit-scrollbar {
     width: 6px;
@@ -1213,36 +1216,29 @@ html[data-keyboard-open] .terminal-extra-keys {
   }
   ::-webkit-scrollbar-thumb {
     border-width: 1px;
-    border-radius: 3px;
+    border-radius: 999px;
   }
 }
 
-/* The chat scrollbar sits beside (not underneath) its separate minimap rail.
-   Keep a usable native drag target on both mouse and touch layouts. */
-[data-pi-native-scroll-owner]::-webkit-scrollbar {
-  width: 14px;
-}
-@media (pointer: coarse) {
-  [data-pi-native-scroll-owner]::-webkit-scrollbar {
-    width: 12px;
-  }
-}
-
-/* Session sidebar scrollbar: 50% slimmer rail & thumb so titles retain more room. */
+/* Chat & session sidebar scrollbars match the global unified thickness and pill shape. */
+[data-pi-native-scroll-owner]::-webkit-scrollbar,
 [data-pi-native-session-scroll]::-webkit-scrollbar {
-  width: 7px;
+  width: var(--ow-scrollbar-size, 8px);
 }
+[data-pi-native-scroll-owner]::-webkit-scrollbar-thumb,
 [data-pi-native-session-scroll]::-webkit-scrollbar-thumb {
-  border-width: 1px;
-  border-radius: 3.5px;
+  border-width: 1.5px;
+  border-radius: 999px;
 }
 @media (pointer: coarse) {
+  [data-pi-native-scroll-owner]::-webkit-scrollbar,
   [data-pi-native-session-scroll]::-webkit-scrollbar {
     width: 6px;
   }
+  [data-pi-native-scroll-owner]::-webkit-scrollbar-thumb,
   [data-pi-native-session-scroll]::-webkit-scrollbar-thumb {
     border-width: 1px;
-    border-radius: 3px;
+    border-radius: 999px;
   }
 }
 
@@ -1451,7 +1447,11 @@ button.extension-widget-trigger:focus-visible {
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .extension-status-pre {
+    scrollbar-width: thin;
+  }
 }
 
 .extension-status-text {
@@ -1465,7 +1465,9 @@ button.extension-widget-trigger:focus-visible {
 }
 
 :root {
+  --font-sans: var(--font-inter), "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-noto-mono), 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, 'PingFang SC', 'Microsoft YaHei', monospace;
+  --ow-scrollbar-size: 8px;
   --ow-radius-menu: 13px;
   --ow-radius-menu-item: 8px;
   --ow-radius-modal: 16px;
@@ -2893,17 +2895,17 @@ span.token.table {
 
 /* Native workspace menu hover states stay scoped to the React-owned sidebar host. */
 [data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > button[data-pi-native-project-status]:hover {
-  border-color: var(--text-muted) !important;
+  border-color: var(--ow-border-strong, var(--text-muted)) !important;
 }
-[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button {
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:not(.project-dropdown-select-btn):not(.project-dropdown-action-btn) {
   transition: background-color 0.12s ease, color 0.12s ease !important;
 }
-[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:hover {
-  background: var(--bg-hover) !important;
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:not(.project-dropdown-select-btn):not(.project-dropdown-action-btn):hover {
+  background: var(--ow-hover, var(--bg-hover)) !important;
   color: var(--text) !important;
 }
-[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:active {
-  background: var(--bg-selected) !important;
+[data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:not(.project-dropdown-select-btn):not(.project-dropdown-action-btn):active {
+  background: var(--ow-selected, var(--bg-selected)) !important;
   color: var(--text) !important;
 }
 [data-pi-native-workspace-picker][data-pi-workspace-hover="true"] > .pi-native-menu-motion button:focus-visible {
@@ -5023,38 +5025,67 @@ input,
 }
 
 /* Subtle Open WebUI thin scrollbars inside settings & workbench scroll containers */
-.settings-dialog-main,
-.settings-section-tabs,
-.account-wb-list-scroll,
-.account-wb-body {
-  scrollbar-width: thin;
-  scrollbar-color: var(--ow-border-strong, rgba(255, 255, 255, 0.14)) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  .settings-dialog-main,
+  .settings-section-tabs,
+  .account-wb-list-scroll,
+  .account-wb-body,
+  .config-entity-picker-list,
+  .models-provider-dropdown-list,
+  .enabled-models-list,
+  .project-dropdown-list,
+  .thinking-selector-menu {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ow-border-strong, rgba(255, 255, 255, 0.14)) transparent;
+  }
 }
 .settings-dialog-main::-webkit-scrollbar,
 .settings-section-tabs::-webkit-scrollbar,
 .account-wb-list-scroll::-webkit-scrollbar,
-.account-wb-body::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+.account-wb-body::-webkit-scrollbar,
+.config-entity-picker-list::-webkit-scrollbar,
+.models-provider-dropdown-list::-webkit-scrollbar,
+.enabled-models-list::-webkit-scrollbar,
+.project-dropdown-list::-webkit-scrollbar,
+.thinking-selector-menu::-webkit-scrollbar {
+  width: var(--ow-scrollbar-size, 8px);
+  height: var(--ow-scrollbar-size, 8px);
 }
 .settings-dialog-main::-webkit-scrollbar-track,
 .settings-section-tabs::-webkit-scrollbar-track,
 .account-wb-list-scroll::-webkit-scrollbar-track,
-.account-wb-body::-webkit-scrollbar-track {
+.account-wb-body::-webkit-scrollbar-track,
+.config-entity-picker-list::-webkit-scrollbar-track,
+.models-provider-dropdown-list::-webkit-scrollbar-track,
+.enabled-models-list::-webkit-scrollbar-track,
+.project-dropdown-list::-webkit-scrollbar-track,
+.thinking-selector-menu::-webkit-scrollbar-track {
   background: transparent;
 }
 .settings-dialog-main::-webkit-scrollbar-thumb,
 .settings-section-tabs::-webkit-scrollbar-thumb,
 .account-wb-list-scroll::-webkit-scrollbar-thumb,
-.account-wb-body::-webkit-scrollbar-thumb {
-  background: var(--ow-border, rgba(255, 255, 255, 0.08));
+.account-wb-body::-webkit-scrollbar-thumb,
+.config-entity-picker-list::-webkit-scrollbar-thumb,
+.models-provider-dropdown-list::-webkit-scrollbar-thumb,
+.enabled-models-list::-webkit-scrollbar-thumb,
+.project-dropdown-list::-webkit-scrollbar-thumb,
+.thinking-selector-menu::-webkit-scrollbar-thumb {
+  background-color: var(--ow-border-strong, rgba(255, 255, 255, 0.16));
+  background-clip: padding-box;
+  border: 1.5px solid transparent;
   border-radius: 999px;
 }
 .settings-dialog-main::-webkit-scrollbar-thumb:hover,
 .settings-section-tabs::-webkit-scrollbar-thumb:hover,
 .account-wb-list-scroll::-webkit-scrollbar-thumb:hover,
-.account-wb-body::-webkit-scrollbar-thumb:hover {
-  background: var(--ow-border-strong, rgba(255, 255, 255, 0.18));
+.account-wb-body::-webkit-scrollbar-thumb:hover,
+.config-entity-picker-list::-webkit-scrollbar-thumb:hover,
+.models-provider-dropdown-list::-webkit-scrollbar-thumb:hover,
+.enabled-models-list::-webkit-scrollbar-thumb:hover,
+.project-dropdown-list::-webkit-scrollbar-thumb:hover,
+.thinking-selector-menu::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text-dim) 70%, transparent);
 }
 
 /* Contextual session multi-select bar (shown only when batch mode active) */
@@ -6021,27 +6052,33 @@ html[data-theme="black"],
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 1px solid var(--ow-border, var(--border));
-  border-radius: 8px;
-  background: var(--bg-panel);
+  border-radius: 10px;
+  background: var(--ow-card-bg, var(--bg-panel));
   color: var(--text);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease, transform 0.11s ease;
 }
 
 .config-entity-picker-trigger:hover,
 .config-entity-picker-trigger:focus-visible {
   background: var(--ow-hover, var(--bg-hover));
+  border-color: var(--ow-border-strong, var(--border));
   outline: none;
 }
 
+.config-entity-picker-trigger:not(:disabled):active {
+  transform: scale(0.99);
+}
+
 .config-entity-picker-trigger:focus-visible {
-  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--ow-ring, rgba(255, 255, 255, 0.14));
 }
 
 .config-entity-picker-label {
@@ -6080,8 +6117,9 @@ html[data-theme="black"],
   align-items: center;
   gap: 4px;
   color: var(--text-dim);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
 }
 
 .config-entity-picker-chevron {
@@ -6105,25 +6143,30 @@ html[data-theme="black"],
   height: 34px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 10px;
+  gap: 5px;
+  padding: 0 11px;
   border: 1px solid var(--ow-border, var(--border));
-  border-radius: 8px;
-  background: transparent;
+  border-radius: 10px;
+  background: var(--ow-card-bg, transparent);
   color: var(--text-muted);
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.11s ease;
 }
 
 .config-entity-picker-action:hover:not(:disabled),
 .config-entity-picker-action:focus-visible:not(:disabled) {
   background: var(--ow-hover, var(--bg-hover));
+  border-color: var(--ow-border-strong, var(--border));
   color: var(--text);
   outline: none;
+}
+
+.config-entity-picker-action:not(:disabled):active {
+  transform: scale(0.975);
 }
 
 .config-entity-picker-action.is-active {
@@ -6209,6 +6252,7 @@ html[data-theme="black"],
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding-right: 2px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -6325,4 +6369,116 @@ html[data-theme="black"],
     width: auto;
     max-height: min(340px, 56dvh);
   }
+}
+
+/* Floating In-Session Ctrl+F Search Bar & CSS Custom Highlights */
+.chat-session-find-bar {
+  position: absolute;
+  top: 10px;
+  right: 58px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(360px, calc(100% - 76px));
+  height: 36px;
+  padding: 0 7px 0 11px;
+  border: 1px solid var(--ow-menu-border, var(--border));
+  border-radius: 12px;
+  background: var(--ow-menu-bg, var(--bg-panel));
+  box-shadow: var(--ow-menu-shadow, 0 12px 32px rgba(0, 0, 0, 0.28));
+  backdrop-filter: blur(16px);
+  font-family: var(--font-sans);
+  box-sizing: border-box;
+}
+
+.chat-session-find-icon {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+
+.chat-session-find-input {
+  width: 170px;
+  min-width: 80px;
+  flex: 1 1 auto;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+  outline: none;
+}
+
+.chat-session-find-input::placeholder {
+  color: var(--text-dim);
+}
+
+.chat-session-find-count {
+  flex-shrink: 0;
+  padding: 0 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chat-session-find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.chat-session-find-btn:hover:not(:disabled),
+.chat-session-find-btn:focus-visible:not(:disabled) {
+  background: var(--ow-hover, var(--bg-hover));
+  color: var(--text);
+  outline: none;
+}
+
+.chat-session-find-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.chat-session-find-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .chat-session-find-bar {
+    top: 8px;
+    right: 12px;
+    left: 12px;
+    max-width: none;
+  }
+  .chat-session-find-input {
+    width: auto;
+  }
+}
+
+::highlight(awp-find-match) {
+  background-color: rgba(250, 204, 21, 0.28);
+  color: inherit;
+}
+
+::highlight(awp-find-active) {
+  background-color: rgba(245, 158, 11, 0.72);
+  color: #111827;
+}
+
+[data-find-active="true"] {
+  outline: 1px solid color-mix(in srgb, #f59e0b 45%, transparent);
+  outline-offset: 2px;
+  border-radius: 10px;
 }

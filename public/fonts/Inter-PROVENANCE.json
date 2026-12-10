@@ -1,0 +1,15 @@
+{
+  "source": "jsDelivr @fontsource-variable/inter (Fontsource / Rasmus Andersson Inter v4)",
+  "license": "SIL Open Font License 1.1",
+  "fonts": {
+    "InterVariable-latin.woff2": {
+      "source": "https://cdn.jsdelivr.net/npm/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2",
+      "sha256": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62"
+    },
+    "InterVariable-latin-ext.woff2": {
+      "source": "https://cdn.jsdelivr.net/npm/@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2",
+      "sha256": "34b9c504cab7a73e37b746343a449132e56cf7b5481af2cb81dc74dcff25c956"
+    }
+  },
+  "licenseSha256": "3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345"
+}

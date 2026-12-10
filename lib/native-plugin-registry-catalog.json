@@ -374,8 +374,8 @@
     },
     {
       "id": "session-search-shortcut",
-      "name": "会话搜索 Ctrl+F 快捷键",
-      "desc": "按下 Ctrl+F (或 ⌘F) 快捷展开侧边栏会话搜索框并全选聚焦，再次按下或按 Esc 即可一键退出搜索；同时支持按 Esc 快捷关闭设置等模态弹窗。",
+      "name": "会话搜索快捷键",
+      "desc": "在会话内按 Ctrl+F (或 ⌘F) 快速搜索当前对话消息，按 Ctrl+Shift+F (或从侧栏内按 Ctrl+F) 展开侧边栏跨会话搜索并全选聚焦，按 Esc 退出搜索或关闭弹窗。",
       "category": "快捷操作",
       "defaultEnabled": true
     },

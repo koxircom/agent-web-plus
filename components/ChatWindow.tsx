@@ -44,6 +44,13 @@ import {
 import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
 import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
 import { buildChatRenderPlanState, type MessagePlan, type RenderPlan } from "./chat-window/chat-render-plans";
+import { ChatSessionFindBar } from "./chat-window/ChatSessionFindBar";
+import {
+  applySessionFindHighlights,
+  clearSessionFindHighlights,
+  findInLoadedMessages,
+  mergeRemoteSessionFindMatches,
+} from "@/lib/chat-session-find";
 import { computeUserTurnNumbers } from "@/lib/turn-number";
 import {
   PROCESS_SUBAGENT_DURATION_STYLE,
@@ -443,6 +450,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
 
   const {
     visibleCount,
+    setVisibleCount,
     setSentinelElement,
     visibleStartIndexRef,
     visibleStartKeyRef,
@@ -527,7 +535,17 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   }, [sessionBusy, agentPhase?.kind, extensionUiWaiting, handleAbort]);
 
 
-  const columnEndInset = useChatColumnInset(scrollContainerRef, !loading && !error && !isEmptyNew, isMobile || isEmptyNew ? 0 : CHAT_MINIMAP_WIDTH);
+  const [sessionFindOpen, setSessionFindOpen] = useState(false);
+  const [sessionFindQuery, setSessionFindQuery] = useState("");
+  const [sessionFindIndex, setSessionFindIndex] = useState(0);
+  const [remoteFindResults, setRemoteFindResults] = useState<Array<{ entryId?: string }>>([]);
+  const [remoteFindLoading, setRemoteFindLoading] = useState(false);
+  const [findJumping, setFindJumping] = useState(false);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const findScrollRequestRef = useRef(0);
+  const findShouldScrollRef = useRef(false);
+
+  const columnEndInset = useChatColumnInset(scrollContainerRef, !loading && !error && !isEmptyNew, 0);
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
 
   const toolResultsMap = useMemo(() => {
@@ -589,6 +607,153 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     },
     [messageRefs, memoUserTurnMeta.lastUserIdx, lastUserMsgRef],
   );
+  const loadedEntryIdSet = useMemo(() => new Set(entryIds.filter((id): id is string => Boolean(id))), [entryIds]);
+  const localFindMatches = useMemo(
+    () => (sessionFindOpen ? findInLoadedMessages(memoDisplayMessages, entryIds, sessionFindQuery) : []),
+    [entryIds, memoDisplayMessages, sessionFindOpen, sessionFindQuery],
+  );
+  const sessionFindMatches = useMemo(
+    () => mergeRemoteSessionFindMatches(localFindMatches, remoteFindResults, loadedEntryIdSet),
+    [loadedEntryIdSet, localFindMatches, remoteFindResults],
+  );
+  const safeSessionFindIndex = sessionFindMatches.length > 0
+    ? ((sessionFindIndex % sessionFindMatches.length) + sessionFindMatches.length) % sessionFindMatches.length
+    : 0;
+  const activeSessionFindMatch = sessionFindOpen ? (sessionFindMatches[safeSessionFindIndex] ?? null) : null;
+
+  useEffect(() => {
+    setSessionFindOpen(false);
+    setSessionFindQuery("");
+    setSessionFindIndex(0);
+    setRemoteFindResults([]);
+    setRemoteFindLoading(false);
+    setFindJumping(false);
+    findShouldScrollRef.current = false;
+    clearSessionFindHighlights(scrollContainerRef.current);
+  }, [scrollContainerRef, session?.id]);
+
+  useEffect(() => {
+    if (!sessionFindOpen) {
+      clearSessionFindHighlights(scrollContainerRef.current);
+      setRemoteFindResults([]);
+      setRemoteFindLoading(false);
+      return;
+    }
+    const q = sessionFindQuery.trim();
+    if (!q || !hasEarlierMessages || !session?.id || isCodexSession) {
+      setRemoteFindResults([]);
+      setRemoteFindLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setRemoteFindLoading(true);
+      void fetch(`/api/sessions/search?q=${encodeURIComponent(q)}&sessionId=${encodeURIComponent(session.id)}&engine=pi`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : { results: [] }))
+        .then((payload) => {
+          if (controller.signal.aborted) return;
+          setRemoteFindResults(Array.isArray(payload?.results) ? payload.results : []);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setRemoteFindResults([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setRemoteFindLoading(false);
+        });
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [hasEarlierMessages, isCodexSession, scrollContainerRef, session?.id, sessionFindOpen, sessionFindQuery]);
+
+  const jumpToFindMatch = useCallback(async (match: (typeof sessionFindMatches)[number] | null) => {
+    if (!match) return;
+    const reqId = ++findScrollRequestRef.current;
+    findShouldScrollRef.current = true;
+    if (!match.loaded && session?.id && !isCodexSession && hasEarlierMessages && historyCursor) {
+      setFindJumping(true);
+      try {
+        let cursor: string | null = historyCursor;
+        let more: boolean = hasEarlierMessages;
+        for (let page = 0; page < 15 && cursor && more; page += 1) {
+          if (findScrollRequestRef.current !== reqId) return;
+          const ctx = await loadContext(session.id, activeLeafId, cursor, { tail: 200 });
+          if (findScrollRequestRef.current !== reqId || !ctx) break;
+          if (ctx.entryIds.includes(match.entryId)) {
+            setVisibleCount((c) => Math.max(c, ctx.entryIds.length + 200));
+            break;
+          }
+          cursor = ctx.oldestEntryId;
+          more = ctx.hasMore;
+        }
+      } finally {
+        if (findScrollRequestRef.current === reqId) setFindJumping(false);
+      }
+      return;
+    }
+    setVisibleCount((current) => Math.max(current, entryIds.length + 200));
+  }, [activeLeafId, entryIds.length, hasEarlierMessages, historyCursor, isCodexSession, loadContext, session?.id, setVisibleCount]);
+
+  const openAndFocusSessionFind = useCallback(() => {
+    if (isEmptyNew && messages.length === 0) return;
+    setSessionFindOpen(true);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, [isEmptyNew, messages.length]);
+
+  const closeSessionFind = useCallback(() => {
+    setSessionFindOpen(false);
+    clearSessionFindHighlights(scrollContainerRef.current);
+  }, [scrollContainerRef]);
+
+  const stepSessionFind = useCallback((delta: 1 | -1) => {
+    if (sessionFindMatches.length === 0) return;
+    const nextIdx = ((safeSessionFindIndex + delta) % sessionFindMatches.length + sessionFindMatches.length) % sessionFindMatches.length;
+    setSessionFindIndex(nextIdx);
+    void jumpToFindMatch(sessionFindMatches[nextIdx] ?? null);
+  }, [jumpToFindMatch, safeSessionFindIndex, sessionFindMatches]);
+
+  useEffect(() => {
+    const onOpenEvent = () => openAndFocusSessionFind();
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (isEmptyNew && messages.length === 0) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      const inModal = Boolean(document.querySelector('dialog[open], .settings-dialog-backdrop, .pi-enh-modal-backdrop, [role="dialog"]'));
+      if (inModal) return;
+      const targetEl = event.target as HTMLElement | null;
+      if (event.key === "Escape" && sessionFindOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeSessionFind();
+        return;
+      }
+      if (event.key === "F3" && sessionFindOpen && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        stepSessionFind(event.shiftKey ? -1 : 1);
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "f" && event.code !== "KeyF" && event.keyCode !== 70) return;
+      if (targetEl?.closest?.("#session-sidebar, .xterm, .terminal-panel, [data-terminal], .file-viewer, [data-file-viewer]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      openAndFocusSessionFind();
+    };
+    window.addEventListener("awp:open-session-find", onOpenEvent);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("awp:open-session-find", onOpenEvent);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [closeSessionFind, isEmptyNew, messages.length, openAndFocusSessionFind, sessionFindOpen, stepSessionFind]);
+
   const memoRenderPlanState = useMemo(
     () => buildChatRenderPlanState({
       displayMessages: memoDisplayMessages,
@@ -606,6 +771,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
       visibleCount,
       hasEarlierMessages,
       searchTargetEntryId: searchTarget?.entryId ?? null,
+      pinnedFindEntryId: activeSessionFindMatch?.entryId ?? null,
       quotedSourceEntryId: quotedSelection?.sourceEntryId ?? null,
       selectionPinnedKeys: selectionPinnedKeysRef.current,
     }),
@@ -613,7 +779,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
       memoDisplayMessages, messages.length, entryIds, toolResultsMap, memoUserTurnMeta,
       agentRunning, streamState.isStreaming, sessionRunning, pendingSearchScroll, searchBlock,
       pendingScrollRestore, visibleCount, hasEarlierMessages, searchTarget?.entryId,
-      quotedSelection?.sourceEntryId, visibleStartKeyRef, selectionPinnedKeysRef,
+      activeSessionFindMatch?.entryId, quotedSelection?.sourceEntryId, visibleStartKeyRef, selectionPinnedKeysRef,
     ],
   );
   const {
@@ -631,6 +797,33 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     restoredVisibleCountRef.current = memoPlans.length - memoStartIndex;
     visibleStartIndexRef.current = memoStartIndex;
   }, [memoFirstVisiblePlan?.key, memoPlans.length, memoStartIndex, restoredVisibleCountRef, visibleStartIndexRef, visibleStartKeyRef]);
+
+  useEffect(() => {
+    if (!sessionFindOpen) return;
+    if (!sessionFindQuery.trim() || !activeSessionFindMatch) {
+      clearSessionFindHighlights(scrollContainerRef.current);
+      return;
+    }
+    if (!activeSessionFindMatch.loaded) return;
+    const shouldScroll = findShouldScrollRef.current;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        applySessionFindHighlights(
+          scrollContainerRef.current,
+          sessionFindQuery,
+          activeSessionFindMatch.entryId,
+          activeSessionFindMatch.occurrenceInEntry,
+          { scrollIntoView: shouldScroll },
+        );
+        findShouldScrollRef.current = false;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [activeSessionFindMatch, memoVisiblePlans.length, scrollContainerRef, sessionFindOpen, sessionFindQuery]);
   const memoPinnedVirtualIndices = memoBasePinnedIndices;
   const renderMemoMessage = useCallback((plan: MessagePlan, attachRef = true): ReactNode => {
     const { idx } = plan;
@@ -990,7 +1183,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           position: reserveNoticeSpace ? "relative" : "absolute",
           top: reserveNoticeSpace ? undefined : (isPiSubagentView ? 48 : 12),
           left: reserveNoticeSpace ? undefined : 0,
-          right: reserveNoticeSpace ? undefined : (isMobile ? 0 : CHAT_MINIMAP_WIDTH),
+          right: reserveNoticeSpace ? undefined : (isMobile ? 0 : CHAT_MINIMAP_WIDTH + 14),
           flexShrink: 0,
           maxHeight: reserveNoticeSpace ? "min(28dvh, 180px)" : "min(42dvh, 280px)",
           overflowY: reserveNoticeSpace ? "auto" : "hidden",
@@ -1190,6 +1383,27 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
             </div>
           </div>
         </div>
+        {!isEmptyNew && sessionFindOpen && (
+          <ChatSessionFindBar
+            query={sessionFindQuery}
+            currentIndex={safeSessionFindIndex}
+            totalCount={sessionFindMatches.length}
+            searchingRemote={remoteFindLoading}
+            jumping={findJumping}
+            inputRef={findInputRef}
+            onQueryChange={(next) => {
+              setSessionFindQuery(next);
+              setSessionFindIndex(0);
+              findShouldScrollRef.current = true;
+              if (next.trim() && messages.length > 0) {
+                setVisibleCount((current) => Math.max(current, entryIds.length + 200));
+              }
+            }}
+            onPrev={() => stepSessionFind(-1)}
+            onNext={() => stepSessionFind(1)}
+            onClose={closeSessionFind}
+          />
+        )}
         <ChatMinimapLayer
           isMobile={isMobile}
           pendingScrollRestore={Boolean(pendingScrollRestore)}

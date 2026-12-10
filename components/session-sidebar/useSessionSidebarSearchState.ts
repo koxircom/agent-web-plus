@@ -68,9 +68,14 @@ export function useSessionSidebarSearchState(options: {
     if (!sessionSearchShortcutEnabled) return;
     const handleShortcut = (event: globalThis.KeyboardEvent) => {
       if (!isEnhancementChatPluginEnabled("session-search-shortcut")) return;
-      if (event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey) return;
       if (event.key.toLowerCase() !== "f" && event.code !== "KeyF" && event.keyCode !== 70) return;
       if (document.querySelector('.settings-dialog-backdrop, [role="dialog"]')) return;
+      const targetEl = event.target as HTMLElement | null;
+      const hasActiveChatViewport = Boolean(document.querySelector("[data-pi-native-scroll-owner]"));
+      const insideSidebar = Boolean(targetEl?.closest?.("#session-sidebar"));
+      // Ctrl+Shift+F always toggles sidebar search; plain Ctrl+F defers to in-session find when a chat is open unless already focused inside sidebar.
+      if (!event.shiftKey && hasActiveChatViewport && !insideSidebar) return;
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();

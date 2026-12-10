@@ -345,13 +345,13 @@ export function ModelSelector({
                     outline: "none",
                     background: "var(--ow-input-bg, var(--bg))",
                     color: "var(--text)",
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
+                    fontFamily: "var(--font-sans)",
+                    fontSize: 12,
                   }}
                 />
               </div>
             )}
-            <div style={{ minHeight: 0, overflowY: "auto" }}>
+            <div style={{ minHeight: 0, overflowY: "auto", padding: "4px 0" }}>
               {onClear && !filter.trim() && (
                 <ModelOptionButton active={!value} label={emptyLabel ?? "Default"} onClick={() => {
                   setOpen(false);
@@ -368,7 +368,7 @@ export function ModelSelector({
                 return (
                 <div key={group.provider}>
                   {modelsByProvider.length > 1 && (
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--border)" : "none", color: "var(--text-dim)", fontSize: 10, fontWeight: 600, letterSpacing: 0, textTransform: "uppercase" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--ow-border, var(--border))" : "none", color: "var(--text-dim)", fontSize: 10.5, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase" }}>
                       {groupBrand && <ModelLogo brand={groupBrand} size={11} />}
                       <span>{group.provider}</span>
                     </div>

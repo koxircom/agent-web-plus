@@ -1816,11 +1816,11 @@
     .pi-enh-menu {
       position: fixed;
       z-index: 99999;
-      background: var(--bg, #18181b);
+      background: var(--ow-menu-bg, var(--bg, #18181b));
       color: var(--text, #f4f4f5);
-      border: 1px solid var(--border, #27272a);
-      border-radius: 8px;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--ow-menu-border, var(--border, #27272a));
+      border-radius: var(--ow-radius-menu, 13px);
+      box-shadow: var(--ow-menu-shadow, 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25));
       padding: 5px;
       min-width: 230px;
       max-height: calc(100vh - 16px);
@@ -1828,39 +1828,49 @@
       box-sizing: border-box;
       overflow-y: auto;
       overscroll-behavior: contain;
-      scrollbar-width: thin;
-      scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
-      font-size: 13px;
+      font-size: 12.5px;
       user-select: none;
       backdrop-filter: blur(16px);
-      animation: piEnhFadeIn 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+      animation: piEnhFadeIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @supports not selector(::-webkit-scrollbar) {
+      .pi-enh-menu {
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+      }
     }
     .pi-enh-menu::-webkit-scrollbar {
-      width: 4px;
+      width: var(--ow-scrollbar-size, 8px);
     }
     .pi-enh-menu::-webkit-scrollbar-track {
       background: transparent;
     }
     .pi-enh-menu::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.2);
-      border-radius: 4px;
+      background-color: var(--ow-border-strong, rgba(255, 255, 255, 0.16));
+      background-clip: padding-box;
+      border: 1.5px solid transparent;
+      border-radius: 999px;
     }
     .pi-enh-menu::-webkit-scrollbar-thumb:hover {
-      background: rgba(255, 255, 255, 0.35);
+      background-color: color-mix(in srgb, var(--text-dim) 70%, transparent);
     }
     .pi-enh-menu-item {
       display: flex;
       align-items: center;
       gap: 9px;
       padding: 7px 10px;
-      border-radius: 6px;
+      border-radius: var(--ow-radius-menu-item, 8px);
       cursor: pointer;
       color: var(--text, #f4f4f5);
-      transition: background 0.1s, color 0.1s;
+      font-weight: 450;
+      transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
     }
     .pi-enh-menu-item:hover {
-      background: var(--bg-hover, rgba(255, 255, 255, 0.08));
-      color: var(--accent, #60a5fa);
+      background: var(--ow-hover, var(--bg-hover, rgba(255, 255, 255, 0.08)));
+      color: var(--text, #ffffff);
+    }
+    .pi-enh-menu-item:active {
+      transform: scale(0.985);
     }
     .pi-enh-menu-item.pi-enh-menu-item-disabled {
       opacity: 0.42 !important;
@@ -4365,16 +4375,18 @@
     }
 
     /* 对话区域原生滚动条恢复与美化 */
-    html.pi-enh-scrollbar-active .chat-content .overflow-y-auto:not([data-pi-native-scroll-owner]),
-    html.pi-enh-scrollbar-active [class*="[scrollbar-width:none]"]:not([data-pi-native-scroll-owner]),
-    html.pi-enh-scrollbar-active .chat-content div[style*="visibility"]:not([data-pi-native-scroll-owner]) {
-      scrollbar-width: thin !important;
-      scrollbar-color: color-mix(in srgb, var(--border, #3f3f46) 90%, transparent) transparent !important;
+    @supports not selector(::-webkit-scrollbar) {
+      html.pi-enh-scrollbar-active .chat-content .overflow-y-auto:not([data-pi-native-scroll-owner]),
+      html.pi-enh-scrollbar-active [class*="[scrollbar-width:none]"]:not([data-pi-native-scroll-owner]),
+      html.pi-enh-scrollbar-active .chat-content div[style*="visibility"]:not([data-pi-native-scroll-owner]) {
+        scrollbar-width: thin !important;
+        scrollbar-color: color-mix(in srgb, var(--border, #3f3f46) 90%, transparent) transparent !important;
+      }
     }
     html.pi-enh-scrollbar-active .chat-content .overflow-y-auto:not([data-pi-native-scroll-owner])::-webkit-scrollbar,
     html.pi-enh-scrollbar-active [class*="[scrollbar-width:none]"]:not([data-pi-native-scroll-owner])::-webkit-scrollbar {
-      width: 6px !important;
-      height: 6px !important;
+      width: var(--ow-scrollbar-size, 8px) !important;
+      height: var(--ow-scrollbar-size, 8px) !important;
       display: block !important;
     }
     html.pi-enh-scrollbar-active .chat-content .overflow-y-auto:not([data-pi-native-scroll-owner])::-webkit-scrollbar-track,
@@ -4383,12 +4395,14 @@
     }
     html.pi-enh-scrollbar-active .chat-content .overflow-y-auto:not([data-pi-native-scroll-owner])::-webkit-scrollbar-thumb,
     html.pi-enh-scrollbar-active [class*="[scrollbar-width:none]"]:not([data-pi-native-scroll-owner])::-webkit-scrollbar-thumb {
-      background: color-mix(in srgb, var(--border, #3f3f46) 75%, transparent) !important;
-      border-radius: 3px !important;
+      background-color: color-mix(in srgb, var(--text-dim) 42%, transparent) !important;
+      background-clip: padding-box !important;
+      border: 1.5px solid transparent !important;
+      border-radius: 999px !important;
     }
     html.pi-enh-scrollbar-active .chat-content .overflow-y-auto:not([data-pi-native-scroll-owner])::-webkit-scrollbar-thumb:hover,
     html.pi-enh-scrollbar-active [class*="[scrollbar-width:none]"]:not([data-pi-native-scroll-owner])::-webkit-scrollbar-thumb:hover {
-      background: var(--text-muted, #71717a) !important;
+      background-color: color-mix(in srgb, var(--text-dim) 70%, transparent) !important;
     }
 
     /* Minimap 预览面板：全量统计 + 按需加载历史 */
@@ -5581,8 +5595,12 @@
       border-top: 1px solid var(--border, #27272a);
       flex-shrink: 0;
       overflow-x: auto;
-      scrollbar-width: thin;
       user-select: none;
+    }
+    @supports not selector(::-webkit-scrollbar) {
+      .pi-enh-excel-bottom-bar {
+        scrollbar-width: thin;
+      }
     }
     .pi-enh-excel-tab {
       display: inline-flex;

@@ -241,7 +241,7 @@ export function SidebarSearchToggleButton({
   onToggle: () => void;
 }) {
   const { t } = useI18n();
-  const label = `${t("sidebar.toggleSessionSearch")}${shortcutEnabled ? " (Ctrl+F)" : ""}`;
+  const label = `${t("sidebar.toggleSessionSearch")}${shortcutEnabled ? " (Ctrl+Shift+F)" : ""}`;
   return (
     <button
       type="button"

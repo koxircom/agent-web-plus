@@ -119,19 +119,21 @@ export function SessionSidebarWorktreeSwitcher({
                 open={wtDropdownOpen}
                 style={{
                   position: "absolute",
-                  top: "calc(100% + 4px)",
+                  top: "calc(100% + 6px)",
                   left: 0,
                   right: 0,
                   zIndex: 100,
-                  background: "var(--bg)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 8,
-                  boxShadow: "0 6px 20px rgba(0,0,0,0.10)",
+                  padding: 5,
+                  background: "var(--ow-menu-bg, var(--bg))",
+                  border: "1px solid var(--ow-menu-border, var(--border))",
+                  borderRadius: "var(--ow-radius-menu, 13px)",
+                  boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.20))",
+                  backdropFilter: "blur(16px)",
                   overflow: "hidden",
                 }}
               >
                   {showWtFilter && (
-                    <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
+                    <div style={{ padding: "2px 2px 6px", marginBottom: 4, borderBottom: "1px solid var(--ow-border, var(--border))" }}>
                       <input
                         value={wtFilter}
                         onChange={(e) => setWtFilter(e.target.value)}
@@ -143,18 +145,8 @@ export function SessionSidebarWorktreeSwitcher({
                         }}
                         placeholder={t("sidebar.filterWorktrees")}
                         autoFocus
-                        style={{
-                          width: "100%",
-                          fontSize: 11,
-                          fontFamily: "var(--font-mono)",
-                          padding: "5px 8px",
-                          border: "1px solid var(--border)",
-                          borderRadius: 5,
-                          outline: "none",
-                          background: "var(--bg)",
-                          color: "var(--text)",
-                          boxSizing: "border-box",
-                        }}
+                        className="project-dropdown-filter-input"
+                        style={{ paddingLeft: 9 }}
                       />
                     </div>
                   )}
@@ -186,10 +178,10 @@ export function SessionSidebarWorktreeSwitcher({
                       return (
                         <div
                           key={wt.path}
-                          className="wt-row"
-                          style={{ display: "flex", alignItems: "center", borderBottom: "1px solid var(--border)" }}
+                          className={`wt-row project-dropdown-row${isCurrent ? " is-selected" : ""}`}
                         >
                           <button
+                            type="button"
                             onClick={() => {
                               setSelectedCwd(wt.path);
                               setWtDropdownOpen(false);
@@ -197,21 +189,7 @@ export function SessionSidebarWorktreeSwitcher({
                               setWtFilter("");
                             }}
                             title={wt.path}
-                            style={{
-                              flex: 1,
-                              minWidth: 0,
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 7,
-                              padding: "8px 10px",
-                              background: "var(--bg)",
-                              border: "none",
-                              color: isCurrent ? "var(--text)" : "var(--text-muted)",
-                              cursor: "pointer",
-                              textAlign: "left",
-                              fontSize: 11,
-                              fontFamily: "var(--font-mono)",
-                            }}
+                            className="project-dropdown-select-btn"
                           >
                             {isCurrent ? (
                               <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
@@ -257,6 +235,7 @@ export function SessionSidebarWorktreeSwitcher({
 
                   {!wtNewOpen ? (
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setWtNewOpen(true);
@@ -264,23 +243,12 @@ export function SessionSidebarWorktreeSwitcher({
                         setTimeout(() => wtNewInputRef.current?.focus(), 0);
                       }}
                       title={t("sidebar.createWorktreeTitle")}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 7,
-                        width: "100%",
-                        padding: "8px 10px",
-                        background: "none",
-                        border: "none",
-                        color: "var(--text-muted)",
-                        cursor: "pointer",
-                        textAlign: "left",
-                        fontSize: 11,
-                      }}
+                      className="project-dropdown-footer-btn"
+                      style={{ marginTop: visibleWorktrees.length > 0 ? 4 : 0 }}
                     >
-                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" style={{ flexShrink: 0 }}>
-                        <line x1="5" y1="1" x2="5" y2="9" />
-                        <line x1="1" y1="5" x2="9" y2="5" />
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <line x1="5" y1="12" x2="19" y2="12" />
                       </svg>
                        <span>{t("sidebar.newWorktree")}</span>
                     </button>

@@ -18,14 +18,35 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
   background: var(--bg);
   border-left: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
   box-shadow: -10px 0 26px rgba(0, 0, 0, 0.07);
   pointer-events: auto;
   cursor: default;
   user-select: text;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .preview {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+}
+
+.preview::-webkit-scrollbar {
+  width: var(--ow-scrollbar-size, 8px);
+}
+.preview::-webkit-scrollbar-track {
+  background: transparent;
+}
+.preview::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-dim) 42%, transparent);
+  background-clip: padding-box;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+}
+.preview::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text-dim) 70%, transparent);
 }
 
 .turn {

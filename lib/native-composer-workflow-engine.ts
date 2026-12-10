@@ -623,8 +623,11 @@ export function createComposerWorkflowController(deps: {
 
   function handleSearchShortcutKeydown(e: any): void {
     const d = doc();
-    if (!deps.isPluginEnabled("session-search-shortcut") || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || String(e.key || "").toLowerCase() !== "f" || deps.isMobileEnvironment()) return;
+    if (!deps.isPluginEnabled("session-search-shortcut") || !(e.ctrlKey || e.metaKey) || e.altKey || String(e.key || "").toLowerCase() !== "f" || deps.isMobileEnvironment()) return;
     if (d?.querySelector?.('dialog[open], .settings-modal, .pi-enh-modal-backdrop, [role="dialog"]') || d?.activeElement?.closest?.(".xterm, .terminal-panel, [data-terminal], .file-viewer, [data-file-viewer]")) return;
+    const hasActiveChatViewport = Boolean(d?.querySelector?.("[data-pi-native-scroll-owner]"));
+    const insideSidebar = Boolean((e.target as HTMLElement | null)?.closest?.("#session-sidebar") || d?.activeElement?.closest?.("#session-sidebar"));
+    if (!e.shiftKey && hasActiveChatViewport && !insideSidebar) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.();
     const w = win();
     if (typeof w?.__PI_ENH_NATIVE_TOGGLE_SESSION_SEARCH__ === "function") w.__PI_ENH_NATIVE_TOGGLE_SESSION_SEARCH__();
