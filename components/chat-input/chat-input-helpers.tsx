@@ -45,10 +45,11 @@ export function resizeChatInputTextarea(textarea: HTMLTextAreaElement): void {
       if (typeof readComposerMaxRowsPreference === "function") {
         return readComposerMaxRowsPreference();
       }
-      const fromEnh = typeof window !== "undefined" && typeof (window as any).__PI_ENH_GET_COMPOSER_MAX_ROWS__ === "function"
-        ? (window as any).__PI_ENH_GET_COMPOSER_MAX_ROWS__()
-        : undefined;
-      if (typeof fromEnh === "number" && fromEnh >= 2 && fromEnh <= 30) return fromEnh;
+      const settingsRaw = typeof window !== "undefined" ? window.localStorage.getItem("pi-enh-settings-v1") : null;
+      if (settingsRaw) {
+        const fromSettings = JSON.parse(settingsRaw)?.settings?.["codex-composer-layout"]?.maxRows;
+        if (typeof fromSettings === "number" && fromSettings >= 2 && fromSettings <= 30) return Math.round(fromSettings);
+      }
       const raw = typeof window !== "undefined" ? window.localStorage.getItem("pi-enh-composer-max-rows") : null;
       if (raw) {
         const n = parseInt(raw, 10);
@@ -97,7 +98,7 @@ export function resizeChatInputTextarea(textarea: HTMLTextAreaElement): void {
     const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
     border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6;
-    maxHeight = card ? lineHeight * configuredMaxRows + padding + border : 200;
+    maxHeight = card ? Math.ceil(lineHeight * configuredMaxRows + padding + border) : 200;
   }
   const heightCss = `${Math.max(minimum, Math.min(textarea.scrollHeight + border, maxHeight))}px`;
   textarea.style.height = heightCss;
@@ -391,10 +392,46 @@ export const BUILTIN_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "swarm", description: "chat.commandSwarm", source: "builtin", availableWhileStreaming: true },
 ];
 
+export interface SlashQueryMatch {
+  start: number;
+  query: string;
+}
+
+/**
+ * Extracts a trailing `/query` or `／query` token for the slash command palette.
+ * Supports leading slash commands as well as `/` after whitespace, punctuation, or
+ * non-ASCII characters (so CJK text followed by `/` triggers reliably) without
+ * false positives inside ASCII URLs or file paths.
+ */
+export function extractSlashQuery(value: string, compact = false): SlashQueryMatch | null {
+  if (compact || !value) return null;
+  if ((value.startsWith("/") || value.startsWith("／")) && !/\s/.test(value.slice(1))) {
+    return { start: 0, query: value.slice(1).toLowerCase() };
+  }
+  const punctOrSpace = /(?:^|[\s\u3000，。！？、；：（）【】「」『』,.!?;:()\[\]{}])([/／][^\s/／]*)$/.exec(value);
+  if (punctOrSpace) {
+    const token = punctOrSpace[1];
+    return { start: value.length - token.length, query: token.slice(1).toLowerCase() };
+  }
+  const nonAscii = /([^\x00-\x7F])([/／][^\s/／]*)$/.exec(value);
+  if (nonAscii) {
+    const token = nonAscii[2];
+    return { start: value.length - token.length, query: token.slice(1).toLowerCase() };
+  }
+  return null;
+}
+
+export function applySlashCommandToValue(value: string, commandName: string): string {
+  const match = extractSlashQuery(value, false);
+  const prefix = match ? value.slice(0, match.start) : "";
+  return `${prefix}/${commandName} `;
+}
+
 export function getBuiltinSlashCommand(message: string): BuiltinSlashCommand | undefined {
   const match = message.trim().match(/^\/([^\s]+)(?:\s|$)/);
   if (!match) return undefined;
-  return BUILTIN_SLASH_COMMANDS.find((command) => command.name === match[1]);
+  const token = match[1].toLowerCase();
+  return BUILTIN_SLASH_COMMANDS.find((command) => command.name === token);
 }
 
 export function canRunBuiltinSlashCommandWhileStreaming(message: string): boolean {
@@ -402,7 +439,7 @@ export function canRunBuiltinSlashCommandWhileStreaming(message: string): boolea
 }
 
 export function isExactSlashCommand(message: string, command: SlashCommandPaletteItem): boolean {
-  return command.source === "builtin" && message.trim() === `/${command.name}`;
+  return command.source === "builtin" && message.trim().toLowerCase() === `/${command.name}`;
 }
 
 export function offersBuiltinSlashCommandWhileStreaming(message: string): boolean {

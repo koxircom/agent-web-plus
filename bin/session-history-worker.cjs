@@ -25,7 +25,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 // lib/session-history-worker-entry.ts
 var import_node_worker_threads = require("node:worker_threads");
 var import_node_crypto2 = require("node:crypto");
-var import_node_fs = require("node:fs");
+var import_node_fs2 = require("node:fs");
 
 // lib/session-history-page-cache.ts
 var HISTORY_CACHE_SCOPE = "pi-history-page-cache:v1:";
@@ -288,8 +288,153 @@ function buildNativeTurnDurations(messages, entryIds, options) {
   return output;
 }
 
+// lib/token-cost-pricing.ts
+var CURATED_MODEL_PRICING = {
+  "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0, source: "curated" },
+  "gemini-4-argon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0, source: "curated" },
+  "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0, source: "curated" },
+  "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0, source: "curated" },
+  "gemini-3.8-flash-high": { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0, source: "curated" },
+  "gemini-3.8-flash": { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0, source: "curated" },
+  "gemini-2.0-flash": { input: 0.1, output: 0.4, cacheRead: 0.025, cacheWrite: 0.025, source: "curated" },
+  "gemini-1.5-pro": { input: 1.25, output: 5, cacheRead: 0.3125, cacheWrite: 0.3125, source: "curated" },
+  "deepseek-v4.1-flash": { input: 0.3, output: 1.2, cacheRead: 6e-3, cacheWrite: 0, source: "curated" },
+  "deepseek-v4.1-flash-sg": { input: 0.3, output: 1.2, cacheRead: 6e-3, cacheWrite: 0, source: "curated" },
+  "deepseek-v4-flash": { input: 0.27, output: 1.1, cacheRead: 6e-3, cacheWrite: 0, source: "curated" },
+  "deepseek-flash": { input: 0.3, output: 1.2, cacheRead: 6e-3, cacheWrite: 0, source: "curated" },
+  "deepseek-v4-pro": { input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0, source: "curated" },
+  "gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, source: "curated" },
+  "gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, source: "curated" },
+  "gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, source: "curated" },
+  "gpt-6.1-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, source: "curated" },
+  "gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25, source: "curated" },
+  "gpt-6-astra": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5, source: "curated" },
+  "gpt-6-sol": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5, source: "curated" },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, source: "curated" },
+  "gpt-5.6-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, source: "curated" },
+  "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5, source: "curated" },
+  "gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25, source: "curated" },
+  "max-model": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, source: "curated" },
+  "glm-5.4": { input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 0, source: "curated" },
+  "glm-5.3": { input: 1, output: 3.2, cacheRead: 0.2, cacheWrite: 0, source: "curated" },
+  "glm-5.3-flash": { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0, source: "curated" },
+  "kimi-k3.1-pro": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0, source: "curated" },
+  "kimi-k3.1-pro-highspeed": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0, source: "curated" },
+  "kimi-k3": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0, source: "curated" },
+  "minimax-m4": { input: 0.8, output: 3.1, cacheRead: 0.055, cacheWrite: 0, source: "curated" },
+  "minimax-m3.1-flash": { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0, source: "curated" },
+  "grok-4.7": { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0, source: "curated" },
+  "step-5": { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0, source: "curated" },
+  "hy4std": { input: 0.834, output: 2.5, cacheRead: 0.042, cacheWrite: 0, source: "curated" },
+  "hy4flash": { input: 0.07, output: 0.281, cacheRead: 3e-3, cacheWrite: 0, source: "curated" },
+  "hy4-flash": { input: 0.07, output: 0.281, cacheRead: 3e-3, cacheWrite: 0, source: "curated" },
+  "hy4flash-free": { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, free: true, source: "curated" },
+  "gemma-4-31b-it": { input: 0.13, output: 0.38, cacheRead: 0, cacheWrite: 0, source: "curated" },
+  "inkling-2-mini": { input: 0.08, output: 0.32, cacheRead: 0, cacheWrite: 0, source: "curated" },
+  "mimo-v2.6-flash": { input: 0.14, output: 0.28, cacheRead: 3e-3, cacheWrite: 0, source: "curated" },
+  "qwen3.8-27b": { input: 0.4, output: 1.2, cacheRead: 0, cacheWrite: 0, source: "curated" },
+  "qwen3.8-flash-next": { input: 0.15, output: 0.47, cacheRead: 0, cacheWrite: 0, source: "curated" },
+  "qwen4-35b-a3b": { input: 0.06, output: 0.36, cacheRead: 3e-3, cacheWrite: 0, source: "curated" },
+  "minicpm5-2b": { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, free: true, source: "curated" },
+  "minicpm-v-4.7-1b": { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, free: true, source: "curated" },
+  "minicpm-v-4.7-35b-a3b": { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, free: true, source: "curated" }
+};
+var SUFFIX_RE = /-(?:xhigh|minimal|thinking|medium|high|low|fast|sg)$/i;
+function isPositivePricingRate(rate) {
+  if (!rate) return false;
+  return rate.input > 0 || rate.output > 0 || rate.cacheRead > 0 || rate.cacheWrite > 0;
+}
+function isExplicitFreeModel(modelId, provider) {
+  const p = (provider ?? "").trim().toLowerCase();
+  if (p === "sub2api_local" || p === "local" || p === "ollama") return true;
+  const m = (modelId ?? "").trim().toLowerCase();
+  return m.endsWith("-free") || m.endsWith(":free");
+}
+function candidateModelKeys(modelId, provider) {
+  const raw = modelId.trim();
+  if (!raw) return [];
+  const lower = raw.toLowerCase();
+  const base = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  const baseLower = base.toLowerCase();
+  const prov = (provider ?? "").trim();
+  const provLower = prov.toLowerCase();
+  const keys = [];
+  const push = (k) => {
+    if (k && !keys.includes(k)) keys.push(k);
+  };
+  if (prov) push(`${prov}/${base}`);
+  if (provLower) push(`${provLower}/${baseLower}`);
+  push(raw);
+  push(lower);
+  push(base);
+  push(baseLower);
+  let cur = baseLower;
+  for (let i = 0; i < 3; i += 1) {
+    const next = cur.replace(SUFFIX_RE, "");
+    if (!next || next === cur) break;
+    push(next);
+    cur = next;
+  }
+  return keys;
+}
+function normalizeRate(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const input = r.input;
+  const output = r.output;
+  const cacheRead = r.cacheRead ?? 0;
+  const cacheWrite = r.cacheWrite ?? 0;
+  if (typeof input !== "number" || !Number.isFinite(input) || input < 0 || typeof output !== "number" || !Number.isFinite(output) || output < 0 || typeof cacheRead !== "number" || !Number.isFinite(cacheRead) || cacheRead < 0 || typeof cacheWrite !== "number" || !Number.isFinite(cacheWrite) || cacheWrite < 0) {
+    return null;
+  }
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    ...typeof r.free === "boolean" ? { free: r.free } : {},
+    ...typeof r.source === "string" ? { source: r.source } : {},
+    ...typeof r.provider === "string" ? { provider: r.provider } : {},
+    ...typeof r.modelId === "string" ? { modelId: r.modelId } : {},
+    ...typeof r.tiered === "boolean" ? { tiered: r.tiered } : {}
+  };
+}
+function resolvePricingRateFromMap(modelsMap, modelId, provider) {
+  const id = typeof modelId === "string" ? modelId.trim() : "";
+  if (!id) return null;
+  if (isExplicitFreeModel(id, provider)) {
+    return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, free: true, source: "curated" };
+  }
+  const keys = candidateModelKeys(id, provider);
+  if (modelsMap && typeof modelsMap === "object") {
+    const lowerIndex = /* @__PURE__ */ new Map();
+    for (const [k, v] of Object.entries(modelsMap)) {
+      const rate = normalizeRate(v);
+      if (rate) lowerIndex.set(k.toLowerCase(), rate);
+    }
+    for (const key of keys) {
+      const direct = normalizeRate(modelsMap[key]) ?? lowerIndex.get(key.toLowerCase()) ?? null;
+      if (direct && (Boolean(direct.free) || isPositivePricingRate(direct))) return direct;
+    }
+  }
+  for (const key of keys) {
+    const curated = CURATED_MODEL_PRICING[key.toLowerCase()];
+    if (curated) return curated;
+  }
+  return null;
+}
+function calculateTokenCostUsd(tokens, rate) {
+  if (!tokens || !rate) return null;
+  const input = typeof tokens.input === "number" && Number.isFinite(tokens.input) && tokens.input >= 0 ? tokens.input : 0;
+  const output = typeof tokens.output === "number" && Number.isFinite(tokens.output) && tokens.output >= 0 ? tokens.output : 0;
+  const cacheRead = typeof tokens.cacheRead === "number" && Number.isFinite(tokens.cacheRead) && tokens.cacheRead >= 0 ? tokens.cacheRead : 0;
+  const cacheWrite = typeof tokens.cacheWrite === "number" && Number.isFinite(tokens.cacheWrite) && tokens.cacheWrite >= 0 ? tokens.cacheWrite : 0;
+  const total = (input * rate.input + output * rate.output + cacheRead * rate.cacheRead + cacheWrite * rate.cacheWrite) / 1e6;
+  return Number.isFinite(total) && total >= 0 ? total : null;
+}
+
 // lib/native-turn-usage.ts
-function counts(raw) {
+function counts(raw, model, provider, resolveRate) {
   if (!raw || typeof raw !== "object") return null;
   const source = raw;
   const values = [source.input, source.output, source.cacheRead, source.cacheWrite];
@@ -297,13 +442,35 @@ function counts(raw) {
   const total = source.totalTokens === void 0 ? values.reduce((sum, value) => sum + value, 0) : source.totalTokens;
   if (typeof total !== "number" || !Number.isSafeInteger(total) || total < Math.max(...values)) return null;
   const rawCost = typeof source.cost === "number" ? source.cost : source.cost && typeof source.cost === "object" ? source.cost.total : null;
-  const cost = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
-  return { input: values[0], output: values[1], cacheRead: values[2], cacheWrite: values[3], totalTokens: total, cost };
+  let cost = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
+  let costEstimated = false;
+  if ((cost === null || cost === 0) && total > 0 && resolveRate && model) {
+    const rate = resolveRate(model, provider);
+    if (rate && isPositivePricingRate(rate)) {
+      const estimated = calculateTokenCostUsd(
+        { input: values[0], output: values[1], cacheRead: values[2], cacheWrite: values[3] },
+        rate
+      );
+      if (estimated !== null && estimated > 0) {
+        cost = estimated;
+        costEstimated = true;
+      }
+    }
+  }
+  return {
+    input: values[0],
+    output: values[1],
+    cacheRead: values[2],
+    cacheWrite: values[3],
+    totalTokens: total,
+    cost,
+    ...costEstimated ? { costEstimated: true } : {}
+  };
 }
 function isTerminal2(message) {
   if (message.stopReason && message.stopReason !== "toolUse") return true;
   if (!Array.isArray(message.content)) return !message.stopReason;
-  const calls = message.content.filter((block) => block.type === "toolCall");
+  const calls = message.content.filter((block) => Boolean(block) && block.type === "toolCall");
   return message.content.length > 0 && (!calls.some((block) => block.toolName !== "select_quick_action" && block.toolName !== "ask_user") || calls.some((block) => block.toolName === "select_quick_action" || block.toolName === "ask_user"));
 }
 function time2(value) {
@@ -330,7 +497,7 @@ function buildNativeTurnUsages(messages, entryIds, options) {
   }
   const finalize = () => {
     if (!group || group.partial || group.ambiguous || group.aborted || !group.terminal || group.terminal !== group.latest || !group.terminalId || ids.get(group.terminalId) !== 1 || options.isRunning && group.lastUserIndex === lastUser) return;
-    const stepValues = group.steps.map((step) => counts(step.usage));
+    const stepValues = group.steps.map((step) => counts(step.usage, step.model, step.provider, options.resolveRate));
     if (!stepValues.length || stepValues.some((value) => !value)) return;
     const valid = stepValues;
     const sum = (key) => valid.reduce((total, value) => total + value[key], 0);
@@ -352,7 +519,12 @@ function buildNativeTurnUsages(messages, entryIds, options) {
       }
       for (const item of details.results) {
         const record = item && typeof item === "object" ? item : null;
-        const value = counts(record?.usage);
+        const value = counts(
+          record?.usage,
+          typeof record?.model === "string" ? record.model : null,
+          typeof record?.provider === "string" ? record.provider : null,
+          options.resolveRate
+        );
         if (!value) {
           subagentIncomplete = true;
           continue;
@@ -375,6 +547,7 @@ function buildNativeTurnUsages(messages, entryIds, options) {
       }
     }
     const cost = valid.some((value) => value.cost === null) ? null : valid.reduce((total, value) => total + value.cost, 0);
+    const costEstimated = valid.some((value) => Boolean(value.costEstimated));
     output.set(group.terminalId, {
       input,
       output: outputTokens,
@@ -382,11 +555,12 @@ function buildNativeTurnUsages(messages, entryIds, options) {
       cacheWrite,
       totalTokens,
       cost: cost !== null && Number.isFinite(cost) ? cost : null,
+      ...costEstimated ? { costEstimated: true } : {},
       stepCount: valid.length,
-      toolStepCount: group.steps.filter((step) => step.content?.some((block) => block.type === "toolCall")).length,
+      toolStepCount: group.steps.filter((step) => step.content?.some((block) => block?.type === "toolCall")).length,
       model: modelSet.size === 1 && group.steps.every((step) => step.model) ? [...modelSet][0] : null,
       groupingInferred: group.groupingInferred,
-      lastStep: counts(group.terminal.usage),
+      lastStep: counts(group.terminal.usage, group.terminal.model, group.terminal.provider, options.resolveRate),
       subagent,
       subagentIncomplete
     });
@@ -418,7 +592,7 @@ function buildNativeTurnUsages(messages, entryIds, options) {
       group.steps.push(message);
       const entryId = entryIds[index];
       if (!entryId || ids.get(entryId) !== 1) group.ambiguous = true;
-      for (const block of message.content ?? []) if (block.type === "toolCall" && (block.toolName === "Agent" || block.toolName === "subagent")) {
+      for (const block of message.content ?? []) if (block?.type === "toolCall" && (block.toolName === "Agent" || block.toolName === "subagent")) {
         const id = block.toolCallId;
         if (!id) {
           group.children.set(`missing:${index}:${group.children.size}`, { ambiguous: true });
@@ -443,6 +617,769 @@ function buildNativeTurnUsages(messages, entryIds, options) {
     }
   }
   finalize();
+  return output;
+}
+
+// lib/enhancement-settings.generated.ts
+var ENHANCEMENT_METADATA = {
+  "stop-fast-response": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "user-message-reconcile": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "general-settings-dashboard": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "model-generation-speed": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "task-insights",
+    "moduleDefaultEnabled": true
+  },
+  "turn-duration": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "task-insights",
+    "moduleDefaultEnabled": true
+  },
+  "turn-number-indicator": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "task-insights",
+    "moduleDefaultEnabled": true
+  },
+  "task-tool-auto-collapse": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "tool-card-layout-stability": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "subagent-dispatch-cards": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "subagent-model-override": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "subagent-dispatch",
+    "moduleDefaultEnabled": true
+  },
+  "history-scroll-stability": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "session-scroll-restore": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "session-virtual-scroll": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "compaction-auto-collapse": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "pi-mail-auto-collapse": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "live-stopwatch": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "task-insights",
+    "moduleDefaultEnabled": true
+  },
+  "model-scope-warning": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "safety-performance",
+    "moduleDefaultEnabled": true
+  },
+  "quick-quote": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "selection-context",
+    "moduleDefaultEnabled": true
+  },
+  "settings-tab-shortcuts": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "context-menu": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "thinking-persistence": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "preference-memory",
+    "moduleDefaultEnabled": true
+  },
+  "enhancement-settings-archive": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "preference-memory",
+    "moduleDefaultEnabled": true
+  },
+  "chat-scrollbar": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "native-message-font": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "turn-usage-total": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "task-insights",
+    "moduleDefaultEnabled": true
+  },
+  "minimap-full-nav": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "esc-guard": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "safety-performance",
+    "moduleDefaultEnabled": true
+  },
+  "mobile-enter-newline": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-clean-placeholder": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "ask-user-web-native": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "ask-user-experience",
+    "moduleDefaultEnabled": true
+  },
+  "project-status-indicator": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "background-attention",
+    "moduleDefaultEnabled": true
+  },
+  "session-attention-sound": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "background-attention",
+    "moduleDefaultEnabled": true
+  },
+  "session-attention-desktop": {
+    "defaultEnabled": false,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "background-attention",
+    "moduleDefaultEnabled": true
+  },
+  "ask-user-batch-prototype": {
+    "defaultEnabled": false,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "ask-user-experience",
+    "moduleDefaultEnabled": true
+  },
+  "quick-action-buttons": {
+    "defaultEnabled": false,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "empty-send-continue": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "scroll-to-bottom": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "local-path-launcher": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "session-history-integrity": {
+    "defaultEnabled": false,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "session-history-order-guard": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "session-memory-cache": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "usage-cost-dashboard": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "task-insights",
+    "moduleDefaultEnabled": true
+  },
+  "cross-device-session-sync": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "code-block-scan-guard": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "safety-performance",
+    "moduleDefaultEnabled": true
+  },
+  "session-pin-archive": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "session-section-headers": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "session-model-label": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "session-item-compact": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "session-tags": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "session-odoo-addons": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "session-dblclick-rename": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "composer-draft-cache": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-file-paste": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "session-search-shortcut": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "session-search-project-folding": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "mobile-swipe-drawer": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "composer-image-zoom": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "codex-composer-layout": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-model-reasoning-pill": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "running-model-switch": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-queue-panel": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-format-toggle": {
+    "defaultEnabled": false,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-compact-button": {
+    "defaultEnabled": false,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-tool-preset": {
+    "defaultEnabled": false,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-markdown-format": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "composer-modes": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "at-mention-plugins": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "composer-workflow",
+    "moduleDefaultEnabled": true
+  },
+  "image-dblclick-preview": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "conversation-navigation",
+    "moduleDefaultEnabled": true
+  },
+  "session-panel-binding": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "file-panel-overlay-guard": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "client-crash-diagnostics": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "safety-performance",
+    "moduleDefaultEnabled": true
+  },
+  "streaming-thinking-guard": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "safety-performance",
+    "moduleDefaultEnabled": true
+  },
+  "notification-center": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "notification-management",
+    "moduleDefaultEnabled": true
+  },
+  "obsidian-markdown-viewer": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "excel-sheet-preview": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "workspace-picker-hover": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "session-batch-actions": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "pi-agent-update-notice": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "task-insights",
+    "moduleDefaultEnabled": true
+  },
+  "pi-web-plus-branding": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "local-workspace",
+    "moduleDefaultEnabled": true
+  },
+  "collapsed-sidebar-session-title": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  }
+};
+function createFastPluginReader(storageGetter, metadata = ENHANCEMENT_METADATA) {
+  let lastRaw;
+  let parsedModern = null;
+  const read = (key) => {
+    try {
+      const value = storageGetter(key);
+      return value === void 0 ? null : value;
+    } catch (_) {
+      return null;
+    }
+  };
+  return function isPluginFastActive(pluginId) {
+    if (!Object.prototype.hasOwnProperty.call(metadata, pluginId)) return true;
+    const info = metadata[pluginId];
+    if (info.alwaysOn) return true;
+    if (info.alwaysOff) return false;
+    const raw = read("pi-enh-settings-v1");
+    if (raw !== lastRaw) {
+      lastRaw = raw;
+      parsedModern = null;
+      if (raw) {
+        try {
+          parsedModern = JSON.parse(raw);
+        } catch (_) {
+        }
+      }
+    }
+    const moduleConfig = parsedModern && parsedModern.modules && parsedModern.modules[info.moduleId];
+    const moduleEnabled = moduleConfig && typeof moduleConfig.enabled === "boolean" ? moduleConfig.enabled : info.moduleDefaultEnabled;
+    if (info.moduleId && !moduleEnabled) return false;
+    if (parsedModern) {
+      const feature = parsedModern.features && parsedModern.features[pluginId];
+      return feature && typeof feature.enabled === "boolean" ? feature.enabled : info.defaultEnabled;
+    }
+    const legacy = read("pi-enh-plugin-" + pluginId);
+    return legacy === null ? info.defaultEnabled : legacy === "true";
+  };
+}
+var defaultReader = createFastPluginReader((key) => {
+  if (typeof window === "undefined" || !window.localStorage) return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+});
+
+// lib/enhancement-chat-bridge.ts
+var NATIVE_PROCESS_COLLAPSE_VERSION = 1;
+function getEnhancementWindow() {
+  if (typeof window === "undefined") return null;
+  return window;
+}
+function installNativeProcessCollapseFlag(win = getEnhancementWindow()) {
+  if (!win) return;
+  win.__PI_ENH_NATIVE_PROCESS_COLLAPSE__ = NATIVE_PROCESS_COLLAPSE_VERSION;
+  if (typeof document !== "undefined" && typeof document.documentElement?.setAttribute === "function") {
+    document.documentElement.setAttribute("data-pi-native-process-collapse", "true");
+  }
+}
+if (typeof window !== "undefined") {
+  installNativeProcessCollapseFlag();
+}
+
+// lib/native-model-speed.ts
+var MIN_STEP_DURATION_MS = 100;
+function installNativeHistorySpeedFlag(win) {
+  if (win) win.__PI_ENH_NATIVE_HISTORY_SPEED__ = 1;
+}
+if (typeof window !== "undefined") installNativeHistorySpeedFlag(window);
+function parseTime(value) {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : 0;
+  if (typeof value !== "string" || !value) return 0;
+  const time3 = Date.parse(value);
+  return Number.isFinite(time3) && time3 > 0 ? time3 : 0;
+}
+function completedStepSpeedDetails(message) {
+  const output = Number(message.usage?.output);
+  const start = parseTime(message.timestamp);
+  const end = parseTime(message.completedAt);
+  const durationMs = end - start;
+  if (!Number.isFinite(output) || output <= 0 || start <= 0 || end <= 0 || durationMs < MIN_STEP_DURATION_MS) return null;
+  const tps = output / (durationMs / 1e3);
+  return Number.isFinite(tps) && tps > 0 ? { tps, output, durationMs } : null;
+}
+function getUserMessageText(message) {
+  return typeof message.content === "string" ? message.content : Array.isArray(message.content) ? message.content.map((item) => item.type === "text" ? item.text : "").join(" ").trim() : "";
+}
+function isResumeUserMessage(value) {
+  const t = value.trim();
+  return /^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(t) || /^继续|^接着/i.test(t) && t.length <= 25;
+}
+function isTerminalAssistant(message) {
+  if (message.stopReason && message.stopReason !== "toolUse") return true;
+  if (!Array.isArray(message.content)) return !message.stopReason;
+  const calls = message.content.filter((block) => Boolean(block) && block.type === "toolCall");
+  return message.content.length > 0 && (!calls.some((block) => block.toolName !== "select_quick_action" && block.toolName !== "ask_user") || calls.some((block) => block.toolName === "select_quick_action" || block.toolName === "ask_user"));
+}
+function aggregateCompletedStepsSpeed(steps) {
+  let output = 0;
+  let durationMs = 0;
+  let stepCount = 0;
+  for (const step of steps) {
+    if (step.retryAttempt) continue;
+    const detail = completedStepSpeedDetails(step);
+    if (!detail) continue;
+    output += detail.output;
+    durationMs += detail.durationMs;
+    stepCount += 1;
+  }
+  return { output, durationMs, stepCount };
+}
+function collectSpeedTurnGroups(messages, entryIds, hasEarlier) {
+  const groups = [];
+  const orphanSteps = [];
+  let current = null;
+  let firstGroup = true;
+  let lastUserIndex = -1;
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    const id = entryIds && typeof entryIds[index] === "string" && entryIds[index] ? entryIds[index] : null;
+    if (message.role === "user") {
+      lastUserIndex = index;
+      const msgTime = parseTime(message.timestamp);
+      const lastTime = parseTime(current?.latestAssistant?.timestamp);
+      const longGap = lastTime > 0 && msgTime > lastTime && msgTime - lastTime > 45e3;
+      const steering = current && !current.hasTerminal && !current.aborted && !longGap;
+      const resume = current && current.aborted && (isResumeUserMessage(getUserMessageText(message)) || !current.hasTerminal);
+      if (steering || resume) {
+        if (current) {
+          current.lastUserIndex = index;
+          if (resume) {
+            current.aborted = null;
+            current.terminalAssistant = null;
+            current.terminalEntryId = null;
+            current.hasTerminal = false;
+          }
+        }
+      } else {
+        current = {
+          partial: Boolean(hasEarlier && firstGroup),
+          lastUserIndex: index,
+          latestAssistant: null,
+          latestEntryId: null,
+          terminalAssistant: null,
+          terminalEntryId: null,
+          aborted: null,
+          hasTerminal: false,
+          steps: []
+        };
+        groups.push(current);
+        firstGroup = false;
+      }
+    } else if (message.role === "assistant") {
+      if (current) {
+        current.latestAssistant = message;
+        current.latestEntryId = id;
+        current.steps.push(message);
+        if (!message.retryAttempt && (message.stopReason === "aborted" || message.stopReason === "error")) {
+          current.aborted = message;
+        } else if (!message.retryAttempt && isTerminalAssistant(message)) {
+          current.terminalAssistant = message;
+          current.terminalEntryId = id;
+          current.hasTerminal = true;
+          current.aborted = null;
+        }
+      } else {
+        orphanSteps.push(message);
+      }
+    }
+  }
+  return { groups, orphanSteps, lastUserIndex };
+}
+function buildNativeTurnSpeeds(messages, entryIds, options = {}) {
+  const output = /* @__PURE__ */ new Map();
+  const idCounts = /* @__PURE__ */ new Map();
+  for (const id of entryIds) {
+    if (typeof id === "string" && id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+  }
+  const { groups, lastUserIndex } = collectSpeedTurnGroups(messages, entryIds, options.hasEarlier);
+  for (const group of groups) {
+    if (group.partial || options.isRunning && group.lastUserIndex === lastUserIndex) continue;
+    const target = group.terminalAssistant ?? group.latestAssistant;
+    const targetId = group.terminalAssistant ? group.terminalEntryId : group.latestEntryId;
+    if (!target || !targetId || idCounts.get(targetId) !== 1) continue;
+    const agg = aggregateCompletedStepsSpeed(group.steps);
+    if (agg.output <= 0 || agg.durationMs < MIN_STEP_DURATION_MS || agg.stepCount === 0) continue;
+    const tps = agg.output / (agg.durationMs / 1e3);
+    if (!Number.isFinite(tps) || tps <= 0) continue;
+    output.set(targetId, {
+      tps,
+      output: agg.output,
+      durationMs: agg.durationMs,
+      stepCount: agg.stepCount,
+      live: false
+    });
+  }
   return output;
 }
 
@@ -641,6 +1578,7 @@ function buildSessionContext(entries, leafId, options = {}) {
   const settings = getSessionSettings(entries, effectiveCursor, byId);
   let turnUsages;
   let turnDurations;
+  let turnSpeeds;
   if (hasMore && entryIds.length > 0 && effectiveCursor !== null) {
     const fullBranch = sliceActiveBranch(
       entries,
@@ -659,8 +1597,9 @@ function buildSessionContext(entries, leafId, options = {}) {
       }
     }
     const visibleIds = new Set(entryIds);
-    const computedUsages = buildNativeTurnUsages(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false });
+    const computedUsages = buildNativeTurnUsages(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false, resolveRate: options.resolveRate });
     const computedDurations = buildNativeTurnDurations(fullMessages, fullEntryIds, { engine: "pi", hasEarlier: false, isRunning: false });
+    const computedSpeeds = buildNativeTurnSpeeds(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false });
     const filteredUsages = {};
     for (const [id, value] of computedUsages) {
       if (visibleIds.has(id)) filteredUsages[id] = value;
@@ -669,8 +1608,13 @@ function buildSessionContext(entries, leafId, options = {}) {
     for (const [id, value] of computedDurations) {
       if (visibleIds.has(id)) filteredDurations[id] = value;
     }
+    const filteredSpeeds = {};
+    for (const [id, value] of computedSpeeds) {
+      if (visibleIds.has(id)) filteredSpeeds[id] = value;
+    }
     if (Object.keys(filteredUsages).length > 0) turnUsages = filteredUsages;
     if (Object.keys(filteredDurations).length > 0) turnDurations = filteredDurations;
+    if (Object.keys(filteredSpeeds).length > 0) turnSpeeds = filteredSpeeds;
   }
   return {
     messages,
@@ -679,7 +1623,8 @@ function buildSessionContext(entries, leafId, options = {}) {
     hasMore,
     ...settings,
     ...turnUsages ? { turnUsages } : {},
-    ...turnDurations ? { turnDurations } : {}
+    ...turnDurations ? { turnDurations } : {},
+    ...turnSpeeds ? { turnSpeeds } : {}
   };
 }
 function parseEntryTimestamp(timestamp) {
@@ -1032,13 +1977,25 @@ function emptyStats() {
     cost: 0
   };
 }
-function addUsage(stats, usage) {
+function resolveMessageUsageCost(usage, model, provider, resolveRate) {
+  const recorded = usage.cost?.total;
+  if (typeof recorded === "number" && Number.isFinite(recorded) && recorded > 0) return recorded;
+  if (resolveRate) {
+    const rate = resolveRate(model, provider);
+    if (rate && isPositivePricingRate(rate)) {
+      const estimated = calculateTokenCostUsd(usage, rate);
+      if (estimated !== null && estimated > 0) return estimated;
+    }
+  }
+  return typeof recorded === "number" && Number.isFinite(recorded) && recorded >= 0 ? recorded : 0;
+}
+function addUsage(stats, usage, model, provider, resolveRate) {
   if (!usage) return;
   stats.tokens.input += usage.input ?? 0;
   stats.tokens.output += usage.output ?? 0;
   stats.tokens.cacheRead += usage.cacheRead ?? 0;
   stats.tokens.cacheWrite += usage.cacheWrite ?? 0;
-  stats.cost += usage.cost?.total ?? 0;
+  stats.cost += resolveMessageUsageCost(usage, model, provider, resolveRate);
 }
 function addMessage(stats, message, options) {
   const countUsage = options?.countUsage ?? true;
@@ -1047,13 +2004,13 @@ function addMessage(stats, message, options) {
     stats.userMessages += 1;
   } else if (message.role === "toolResult") {
     stats.toolResults += 1;
-    if (countUsage) addUsage(stats, message.usage);
+    if (countUsage) addUsage(stats, message.usage, void 0, void 0, options?.resolveRate);
   } else if (message.role === "assistant") {
     stats.assistantMessages += 1;
     if (Array.isArray(message.content)) {
-      stats.toolCalls += message.content.filter((c) => c.type === "toolCall").length;
+      stats.toolCalls += message.content.filter((c) => Boolean(c) && c.type === "toolCall").length;
     }
-    if (countUsage) addUsage(stats, message.usage);
+    if (countUsage) addUsage(stats, message.usage, message.model, message.provider, options?.resolveRate);
   }
 }
 function finishStats(stats) {
@@ -1089,21 +2046,73 @@ function extractForkProvenance(entries) {
   }
   return { inheritedEntryIds, entryOrigins, parentSessionId };
 }
-function computeSessionStats(entries) {
+function computeSessionStats(entries, options) {
   const stats = emptyStats();
   const { inheritedEntryIds } = extractForkProvenance(entries);
   for (const entry of entries) {
     const isInherited = Boolean(entry.id && inheritedEntryIds.has(entry.id));
     if (entry.type === "compaction" || entry.type === "branch_summary" || entry.type === "usage") {
       if (!isInherited) {
-        addUsage(stats, entry.usage);
+        addUsage(stats, entry.usage, void 0, void 0, options?.resolveRate);
       }
       continue;
     }
     if (entry.type !== "message") continue;
-    addMessage(stats, entry.message, { countUsage: !isInherited });
+    addMessage(stats, entry.message, { countUsage: !isInherited, resolveRate: options?.resolveRate });
   }
   return finishStats(stats);
+}
+
+// lib/pricing-catalog-store.ts
+var import_node_fs = __toESM(require("node:fs"));
+var import_node_os = __toESM(require("node:os"));
+var import_node_path = __toESM(require("node:path"));
+var HALF_MONTH_REFRESH_MS = 15 * 24 * 60 * 60 * 1e3;
+function getDefaultAgentDir() {
+  const envDir = process.env.PI_CODING_AGENT_DIR;
+  if (envDir && envDir.trim()) {
+    const trimmed = envDir.trim();
+    if (trimmed === "~") return import_node_os.default.homedir();
+    if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+      return import_node_path.default.join(import_node_os.default.homedir(), trimmed.slice(2));
+    }
+    return trimmed;
+  }
+  return import_node_path.default.join(import_node_os.default.homedir(), ".pi", "agent");
+}
+function getModelPricingCatalogPath(agentDir) {
+  return import_node_path.default.join(agentDir ?? getDefaultAgentDir(), "state", "model-pricing-catalog.json");
+}
+function readPersistedCatalogFile(catalogPath) {
+  try {
+    if (!import_node_fs.default.existsSync(catalogPath)) return null;
+    const stat = import_node_fs.default.statSync(catalogPath);
+    const cached = globalThis.__piPricingCatalogMemCache;
+    if (cached && cached.path === catalogPath && cached.mtimeMs === stat.mtimeMs) {
+      return cached.catalog;
+    }
+    const parsed = JSON.parse(import_node_fs.default.readFileSync(catalogPath, "utf-8"));
+    if (!parsed || parsed.version !== 1 || typeof parsed.models !== "object" || !parsed.models) return null;
+    const catalog = {
+      version: 1,
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(stat.mtimeMs).toISOString(),
+      nextUpdateAt: typeof parsed.nextUpdateAt === "string" ? parsed.nextUpdateAt : new Date(stat.mtimeMs + HALF_MONTH_REFRESH_MS).toISOString(),
+      source: typeof parsed.source === "string" ? parsed.source : "persisted",
+      models: parsed.models
+    };
+    globalThis.__piPricingCatalogMemCache = { path: catalogPath, mtimeMs: stat.mtimeMs, catalog };
+    return catalog;
+  } catch {
+    return null;
+  }
+}
+function readPersistedPricingCatalogSync(agentDir) {
+  const catalogPath = getModelPricingCatalogPath(agentDir);
+  const persisted = readPersistedCatalogFile(catalogPath);
+  return {
+    ...CURATED_MODEL_PRICING,
+    ...persisted?.models ?? {}
+  };
 }
 
 // lib/subagent-session-snapshot.ts
@@ -1203,6 +2212,8 @@ function readSessionToolSelection(entries) {
 
 // lib/session-detail-snapshot.ts
 function buildSessionDetailSnapshot(sessionManager, options) {
+  const pricingMap = readPersistedPricingCatalogSync();
+  const resolveRate = (model, provider) => resolvePricingRateFromMap(pricingMap, model, provider);
   const entries = sessionManager.getEntries();
   const leafId = sessionManager.getLeafId();
   const projectedTree = projectTreeForResponse(sessionManager.getTree());
@@ -1212,10 +2223,11 @@ function buildSessionDetailSnapshot(sessionManager, options) {
     deferToolResults: options.deferToolResults,
     deferToolResultImages: options.deferToolResultImages,
     tail: options.tail,
-    sessionId: options.sessionId
+    sessionId: options.sessionId,
+    resolveRate
   });
   const totalActiveMs = computeSessionTotalActiveMs(entries);
-  const stats = computeSessionStats(entries);
+  const stats = computeSessionStats(entries, { resolveRate });
   const latestEntry = entries[entries.length - 1];
   const snapshotRevision = computeSessionRevision({
     filePath: options.filePath,
@@ -1296,7 +2308,7 @@ var SessionDetailManagerCache = class {
 };
 
 // lib/session-history-indexer.ts
-var fs = __toESM(require("fs"));
+var fs2 = __toESM(require("fs"));
 var importSessionManagerNative = new Function("specifier", "return import(specifier)");
 var HistoryConflictError = class extends Error {
   constructor(message) {
@@ -1404,7 +2416,7 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
     if (existing) {
       let currentStat;
       try {
-        currentStat = fs.statSync(filePath);
+        currentStat = fs2.statSync(filePath);
       } catch (err) {
         this.cache.delete(filePath);
         throw err;
@@ -1425,7 +2437,7 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
   scanFile(filePath) {
     let fd;
     try {
-      fd = fs.openSync(filePath, "r");
+      fd = fs2.openSync(filePath, "r");
     } catch (err) {
       const e = err;
       if (e.code === "ENOENT") {
@@ -1436,10 +2448,10 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
       throw err;
     }
     try {
-      const statStartFd = fs.fstatSync(fd);
+      const statStartFd = fs2.fstatSync(fd);
       let statStartPath;
       try {
-        statStartPath = fs.statSync(filePath);
+        statStartPath = fs2.statSync(filePath);
       } catch {
         return null;
       }
@@ -1460,7 +2472,7 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
       let headerSeen = false;
       while (fileOffset < statStartFd.size) {
         const toRead = Math.min(CHUNK_SIZE, statStartFd.size - fileOffset);
-        const bytesRead = fs.readSync(fd, buffer, 0, toRead, fileOffset);
+        const bytesRead = fs2.readSync(fd, buffer, 0, toRead, fileOffset);
         if (bytesRead === 0) break;
         _SessionHistoryIndexer.bytesReadInstrument += bytesRead;
         this.totalBytesRead += bytesRead;
@@ -1529,10 +2541,10 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
         );
       }
       if (!headerSeen) throw new Error("Session file has no valid session header");
-      const statEndFd = fs.fstatSync(fd);
+      const statEndFd = fs2.fstatSync(fd);
       let statEndPath;
       try {
-        statEndPath = fs.statSync(filePath);
+        statEndPath = fs2.statSync(filePath);
       } catch {
         return null;
       }
@@ -1554,7 +2566,7 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
         headerCwd
       };
     } finally {
-      fs.closeSync(fd);
+      fs2.closeSync(fd);
     }
   }
   processLine(lineBuf, offset, length, entries, byId, lineIndex, setHeaderInfo, headerAlreadySeen) {
@@ -1628,7 +2640,7 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
       let rawContent;
       let fd2;
       try {
-        fd2 = fs.openSync(filePath, "r");
+        fd2 = fs2.openSync(filePath, "r");
       } catch (err) {
         const e = err;
         if (e.code === "ENOENT") {
@@ -1639,22 +2651,22 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
         throw err;
       }
       try {
-        const statBefore = fs.fstatSync(fd2);
+        const statBefore = fs2.fstatSync(fd2);
         if (!this.isSameFingerprint(extractFingerprint(statBefore), index.fingerprint)) {
           throw new HistoryConflictError("Legacy session changed after indexing");
         }
         if (statBefore.size > MAX_PAGE_BYTES2) throw new HistoryBudgetExceededError("Legacy session exceeds 64MiB read budget");
         const buf = Buffer.allocUnsafe(statBefore.size);
-        const bytesRead = fs.readSync(fd2, buf, 0, statBefore.size, 0);
+        const bytesRead = fs2.readSync(fd2, buf, 0, statBefore.size, 0);
         _SessionHistoryIndexer.bytesReadInstrument += bytesRead;
         this.totalBytesRead += bytesRead;
-        const statAfter = fs.fstatSync(fd2);
-        if (bytesRead !== statBefore.size || !this.isSameFingerprint(extractFingerprint(statBefore), extractFingerprint(statAfter)) || !this.isSameFingerprint(extractFingerprint(statAfter), extractFingerprint(fs.statSync(filePath)))) {
+        const statAfter = fs2.fstatSync(fd2);
+        if (bytesRead !== statBefore.size || !this.isSameFingerprint(extractFingerprint(statBefore), extractFingerprint(statAfter)) || !this.isSameFingerprint(extractFingerprint(statAfter), extractFingerprint(fs2.statSync(filePath)))) {
           throw new HistoryConflictError(`Legacy session file changed during read: ${filePath}`);
         }
         rawContent = buf.subarray(0, bytesRead).toString("utf8");
       } finally {
-        fs.closeSync(fd2);
+        fs2.closeSync(fd2);
       }
       const lines = rawContent.split("\n");
       const rawEntries = [];
@@ -1731,12 +2743,12 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
       });
     }
     const pageEntries = [];
-    const fd = fs.openSync(filePath, "r");
+    const fd = fs2.openSync(filePath, "r");
     try {
-      const beforeFd = extractFingerprint(fs.fstatSync(fd));
+      const beforeFd = extractFingerprint(fs2.fstatSync(fd));
       let beforePath;
       try {
-        beforePath = extractFingerprint(fs.statSync(filePath));
+        beforePath = extractFingerprint(fs2.statSync(filePath));
       } catch {
         throw new HistoryConflictError("Session path replaced before seek read");
       }
@@ -1746,7 +2758,7 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
       for (const meta of pageMetaChain) {
         let buf = Buffer.allocUnsafe(meta.length);
         const hooked = this.seekReadHook?.(meta.offset, meta.length);
-        const bytesRead = hooked ? (buf = hooked).length : fs.readSync(fd, buf, 0, meta.length, meta.offset);
+        const bytesRead = hooked ? (buf = hooked).length : fs2.readSync(fd, buf, 0, meta.length, meta.offset);
         _SessionHistoryIndexer.bytesReadInstrument += bytesRead;
         this.totalBytesRead += bytesRead;
         if (bytesRead !== meta.length) {
@@ -1763,10 +2775,10 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
         }
         pageEntries.push(entry);
       }
-      const afterFd = extractFingerprint(fs.fstatSync(fd));
+      const afterFd = extractFingerprint(fs2.fstatSync(fd));
       let afterPath;
       try {
-        afterPath = extractFingerprint(fs.statSync(filePath));
+        afterPath = extractFingerprint(fs2.statSync(filePath));
       } catch {
         throw new HistoryConflictError("Session path replaced during seek read");
       }
@@ -1774,7 +2786,7 @@ var SessionHistoryIndexer = class _SessionHistoryIndexer {
         throw new HistoryConflictError("Session changed during seek read");
       }
     } finally {
-      fs.closeSync(fd);
+      fs2.closeSync(fd);
     }
     const contextOptions = {
       deferThinking,
@@ -1878,7 +2890,7 @@ import_node_worker_threads.parentPort.on("message", async (msg) => {
         const fingerprint = fileFingerprint(msg.filePath);
         let fileBytes;
         try {
-          fileBytes = (0, import_node_fs.statSync)(msg.filePath).size;
+          fileBytes = (0, import_node_fs2.statSync)(msg.filePath).size;
         } catch (error) {
           detailManagerCache.delete(msg.filePath);
           throw error;

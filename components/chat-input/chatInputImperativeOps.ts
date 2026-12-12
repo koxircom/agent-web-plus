@@ -21,6 +21,7 @@ import type {
   AttachedImage,
   ChatInputHandle,
   NativeComposerContextApi,
+  PendingImageOwnerEntry,
 } from "./chat-input-types";
 import {
   canRestoreUserMessage,
@@ -71,7 +72,7 @@ export interface ImperativeComposerOpsContext {
   buildCurrentDraft: (overrides?: Partial<ChatDraft>) => ChatDraft;
   pendingImageCountRef: MutableRefObject<number>;
   draftHydrationPromiseRef: MutableRefObject<Promise<void>>;
-  pendingImageOwnersRef: MutableRefObject<Set<{ key: string | undefined; count: number }>>;
+  pendingImageOwnersRef: MutableRefObject<Set<PendingImageOwnerEntry>>;
   pendingImagesForOwner: (key: string | undefined) => number;
   setValue: Dispatch<SetStateAction<string>>;
   setAtQuery: (v: null) => void;

@@ -9,8 +9,8 @@ if [[ "$mode" != "--verify" && "$mode" != "--build" ]] || [[ $# -gt 1 ]]; then
 fi
 
 # Direct Next.js builds bypass npm's prebuild hook. Never embed an older
-# enhancement manifest or deploy its public bundle with newer source modules.
-node "$root/enhancements/build-pi-web-enhancements.cjs" --verify
+# static asset manifest with newer source files.
+node "$root/scripts/build-static-assets.cjs" --verify
 if [[ "$mode" == "--build" ]]; then
   node "$root/node_modules/next/dist/bin/next" build "$root" --webpack
   node "$root/scripts/check-client-budget.cjs"

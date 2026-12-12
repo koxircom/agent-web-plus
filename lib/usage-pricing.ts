@@ -7,8 +7,14 @@ import {
   isModelNetworkDisabled,
   type CatalogRefreshResult,
 } from "@/lib/model-catalog-refresh";
+import {
+  ensureHalfMonthlyPricingScheduler,
+  readPersistedPricingCatalogSync,
+  readPricingCatalogMetaSync,
+} from "@/lib/model-pricing-sync";
+import { isPositivePricingRate } from "@/lib/token-cost-pricing";
 
-export type PricingSource = "pi-sdk" | "manual" | "fallback";
+export type PricingSource = "pi-sdk" | "manual" | "fallback" | "models.dev" | "curated";
 
 export interface ModelPricingRate {
   input: number;
@@ -16,7 +22,7 @@ export interface ModelPricingRate {
   cacheRead: number;
   cacheWrite: number;
   source: PricingSource;
-  provider: "openai-codex";
+  provider: string;
   modelId: string;
   tiered: boolean;
 }
@@ -34,6 +40,7 @@ export interface UsagePricingSnapshot {
   currency: "USD";
   unit: "per_1m_tokens";
   updatedAt: string | null;
+  nextUpdateAt?: string | null;
   refresh: UsagePricingRefreshStatus;
   models: Record<string, ModelPricingRate>;
 }
@@ -82,7 +89,7 @@ export function areValidModelsPricing(
   if (entries.length === 0) return false;
   for (const [modelId, rate] of entries) {
     if (!rate || typeof rate !== "object") return false;
-    if (rate.modelId !== modelId || rate.provider !== "openai-codex") return false;
+    if (rate.modelId !== modelId || typeof rate.provider !== "string" || !rate.provider) return false;
     if (
       !isValidPricingRate(rate.input) ||
       !isValidPricingRate(rate.output) ||
@@ -114,12 +121,19 @@ export function readManualCostModelIds(modelsJsonPath?: string): Set<string> {
     if (!fs.existsSync(p)) return manualIds;
     const content = fs.readFileSync(p, "utf-8");
     const data = JSON.parse(content);
-    const providerConfig = data?.providers?.["openai-codex"];
-    if (!providerConfig || typeof providerConfig !== "object") return manualIds;
+    const providers = data?.providers && typeof data.providers === "object" ? data.providers : {};
+    const providerEntries = Object.values(providers) as Array<{ modelOverrides?: Record<string, unknown>; models?: unknown } | undefined>;
+    if (providerEntries.length === 0) return manualIds;
 
-    // 1. modelOverrides
-    const modelOverrides = providerConfig.modelOverrides;
-    if (modelOverrides && typeof modelOverrides === "object") {
+    // 1. modelOverrides（所有 provider 的显式定价都算手动来源）
+    const modelOverrides: Record<string, unknown> = {};
+    for (const providerConfig of providerEntries) {
+      if (!providerConfig || typeof providerConfig !== "object") continue;
+      if (providerConfig.modelOverrides && typeof providerConfig.modelOverrides === "object") {
+        Object.assign(modelOverrides, providerConfig.modelOverrides);
+      }
+    }
+    if (Object.keys(modelOverrides).length > 0) {
       for (const [modelId, override] of Object.entries(modelOverrides)) {
         if (
           override &&
@@ -132,9 +146,10 @@ export function readManualCostModelIds(modelsJsonPath?: string): Set<string> {
       }
     }
 
-    // 2. models array
-    const modelsArr = providerConfig.models;
-    if (Array.isArray(modelsArr)) {
+    // 2. models array（所有 provider）
+    for (const providerConfig of providerEntries) {
+      const modelsArr = providerConfig && typeof providerConfig === "object" ? providerConfig.models : undefined;
+      if (!Array.isArray(modelsArr)) continue;
       for (const m of modelsArr) {
         if (
           m &&
@@ -160,8 +175,14 @@ export function readManualOverrides(modelsJsonPath?: string): Map<string, Valida
     if (!fs.existsSync(p)) return overrides;
     const content = fs.readFileSync(p, "utf-8");
     const data = JSON.parse(content);
-    const providerConfig = data?.providers?.["openai-codex"];
-    const modelOverrides = providerConfig?.modelOverrides;
+    const providers = data?.providers && typeof data.providers === "object" ? data.providers : {};
+    const modelOverrides: Record<string, unknown> = {};
+    for (const providerConfig of Object.values(providers) as Array<{ modelOverrides?: Record<string, unknown> } | undefined>) {
+      if (!providerConfig || typeof providerConfig !== "object") continue;
+      if (providerConfig.modelOverrides && typeof providerConfig.modelOverrides === "object") {
+        Object.assign(modelOverrides, providerConfig.modelOverrides);
+      }
+    }
     if (modelOverrides && typeof modelOverrides === "object") {
       for (const [modelId, override] of Object.entries(modelOverrides)) {
         if (override && typeof override === "object" && "cost" in override) {
@@ -223,18 +244,19 @@ export function buildPricingModels(
   };
 
   for (const m of runtimeModels) {
-    if (m.provider !== "openai-codex") continue;
-
-    // 费率以 runtime 合并后为唯一数值源，不自己重复实现半套覆盖
+    // 费率以 runtime 合并后为唯一数值源，不自己重复实现半套覆盖。
+    // openai-codex 由 SDK 目录提供价格；其他 provider（sub2api/workbuddy 等）
+    // 只有在 models.json 显式配置 cost 时才纳入，避免无依据造价。
     const sdkCost = validateAndExtractCost(m.cost);
     if (sdkCost) {
+      if (m.provider !== "openai-codex" && !isManual(m.id)) continue;
       result[m.id] = {
         input: sdkCost.input,
         output: sdkCost.output,
         cacheRead: sdkCost.cacheRead,
         cacheWrite: sdkCost.cacheWrite,
         source: isManual(m.id) ? "manual" : "pi-sdk",
-        provider: "openai-codex",
+        provider: m.provider,
         modelId: m.id,
         tiered: sdkCost.tiered,
       };
@@ -274,6 +296,7 @@ export class UsagePricingManager {
   private refreshPromise: Promise<void> | null = null;
   private lastRefreshError: { attemptedAt: string; message: string } | null = null;
   private initOrSyncPromise: Promise<void> | null = null;
+  private isolatedForTesting: boolean;
 
   constructor(options: UsagePricingManagerOptions = {}) {
     this.now = options.now ?? (() => Date.now());
@@ -283,6 +306,10 @@ export class UsagePricingManager {
     this.modelsStorePath = options.modelsStorePath;
     this.initialCheckedAt = options.initialCheckedAt;
     this.isOffline = options.isOffline ?? isModelNetworkDisabled;
+    this.isolatedForTesting = Boolean(
+      options.runtimeFactory || options.refreshFn || options.modelsJsonPath !== undefined
+      || options.modelsStorePath !== undefined || options.initialCheckedAt !== undefined
+    );
   }
 
   public invalidate(): void {
@@ -368,13 +395,48 @@ export class UsagePricingManager {
       models: {},
     };
 
+    if (this.isolatedForTesting) {
+      return {
+        version: 1,
+        currency: "USD",
+        unit: "per_1m_tokens",
+        updatedAt: snapshot.updatedAt,
+        refresh: refreshStatus,
+        models: { ...snapshot.models },
+      };
+    }
+
+    ensureHalfMonthlyPricingScheduler();
+    const persistedModels = readPersistedPricingCatalogSync();
+    const meta = readPricingCatalogMetaSync();
+    const mergedModels: Record<string, ModelPricingRate> = {};
+    for (const [id, rate] of Object.entries(persistedModels)) {
+      mergedModels[id] = {
+        input: rate.input,
+        output: rate.output,
+        cacheRead: rate.cacheRead,
+        cacheWrite: rate.cacheWrite,
+        source: (rate.source as PricingSource) || "curated",
+        provider: rate.provider || "curated",
+        modelId: rate.modelId || id,
+        tiered: Boolean(rate.tiered),
+      };
+    }
+    for (const [id, rate] of Object.entries(snapshot.models)) {
+      const existing = mergedModels[id];
+      if (!existing || isPositivePricingRate(rate) || !isPositivePricingRate(existing)) {
+        mergedModels[id] = rate;
+      }
+    }
+
     return {
       version: 1,
       currency: "USD",
       unit: "per_1m_tokens",
-      updatedAt: snapshot.updatedAt,
+      updatedAt: meta.updatedAt ?? snapshot.updatedAt,
+      ...(meta.nextUpdateAt ? { nextUpdateAt: meta.nextUpdateAt } : {}),
       refresh: refreshStatus,
-      models: { ...snapshot.models },
+      models: mergedModels,
     };
   }
 

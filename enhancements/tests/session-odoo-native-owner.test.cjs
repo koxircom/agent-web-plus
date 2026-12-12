@@ -5,64 +5,60 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
-const { createNativeRegistryHelpersEngine, isLatestSessionForOdooAddonImpl, isConfirmedOdooAddonStatusImpl, normalizeSessionOdooAddonItemsImpl, getSessionOdooAddonsExtraHeightImpl } = jiti('../../lib/native-registry-helpers-engine.ts');
+const {
+  isLatestSessionForOdooAddon: isLatestSessionForOdooAddonImpl,
+  isConfirmedOdooAddonStatus: isConfirmedOdooAddonStatusImpl,
+  normalizeSessionOdooAddonItems: normalizeSessionOdooAddonItemsImpl,
+  getSessionOdooAddonsExtraHeight: getSessionOdooAddonsExtraHeightImpl,
+} = jiti('../../lib/sidebar/session-metadata.ts');
 
-const module02Path = path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts');
-const module06Path = path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts');
-const module07Path = path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts');
+const storePath = path.join(__dirname, '../../lib/sidebar-decorations-store.ts');
+const bootstrapPath = path.join(__dirname, '../../components/NativeClientBootstrap.tsx');
 const nativeCssPath = path.join(__dirname, '../../app/enhancements.css');
 const sidebarPath = path.join(__dirname, '../../components/SessionSidebar.tsx');
-const bridgePath = path.join(__dirname, '../../lib/enhancement-sidebar-bridge.ts');
 
-const module02Content = fs.readFileSync(module02Path, 'utf8');
-const module06Content = fs.readFileSync(module06Path, 'utf8');
-const module07Content = fs.readFileSync(module07Path, 'utf8');
+const storeContent = fs.readFileSync(storePath, 'utf8');
+const bootstrapContent = fs.readFileSync(bootstrapPath, 'utf8');
 const nativeCssContent = fs.readFileSync(nativeCssPath, 'utf8');
 const globalsCssContent = fs.readFileSync(path.join(__dirname, '../../app/globals.css'), 'utf8');
 const sidebarContent = fs.readFileSync(sidebarPath, 'utf8');
-const bridgeContent = fs.readFileSync(bridgePath, 'utf8');
 
-test('module 02 retires all Odoo DOM rendering, fiber inspection and layout rewriting', () => {
+test('native decorations store retires all Odoo DOM rendering, fiber inspection and layout rewriting', () => {
   // DOM manipulation & fiber probing must be completely removed
-  assert.doesNotMatch(module02Content, /function\s+syncSessionOdooAddonsRow\b/);
-  assert.doesNotMatch(module02Content, /function\s+syncSessionOdooAddonsLayout\b/);
-  assert.doesNotMatch(module02Content, /function\s+syncSessionOdooAddonsHeight\b/);
-  assert.doesNotMatch(module02Content, /function\s+removeSessionOdooAddonsAll\b/);
-  assert.doesNotMatch(module02Content, /function\s+ensureOdooAddonsLayoutStyle\b/);
-  assert.doesNotMatch(module02Content, /__reactFiber/);
-  assert.doesNotMatch(module02Content, /__reactProps/);
-  assert.doesNotMatch(module02Content, /window\.__PI_ENH_SYNC_SESSION_ODOO_ADDONS__\s*=/);
+  assert.doesNotMatch(storeContent, /function\s+syncSessionOdooAddonsRow\b/);
+  assert.doesNotMatch(storeContent, /function\s+syncSessionOdooAddonsLayout\b/);
+  assert.doesNotMatch(storeContent, /function\s+syncSessionOdooAddonsHeight\b/);
+  assert.doesNotMatch(storeContent, /function\s+removeSessionOdooAddonsAll\b/);
+  assert.doesNotMatch(storeContent, /function\s+ensureOdooAddonsLayoutStyle\b/);
+  assert.doesNotMatch(storeContent, /__reactFiber/);
+  assert.doesNotMatch(storeContent, /__reactProps/);
+  assert.doesNotMatch(storeContent, /window\.__PI_ENH_SYNC_SESSION_ODOO_ADDONS__\s*=/);
 });
 
 test('native tags retire DOM rendering, instant coordinate offsets and observer repair', () => {
   for (const name of ['syncSessionTagsRow', 'removeSessionTagsRowAll', 'applyInstantVirtualListLayout']) {
-    assert.equal(new RegExp('\\b' + name + '\\b').test(module02Content), false, name);
+    assert.equal(new RegExp('\\b' + name + '\\b').test(storeContent), false, name);
   }
-  assert.match(module02Content, /syncSessionTagsWith/);
-  assert.match(module02Content, /__PI_ENH_RERENDER_SESSIONS__/);
-  assert.match(module02Content, /win\.__PI_ENH_GET_SESSION_TAGS__\s*=\s*getSessionTags;/);
-  assert.equal(/hasSessionTagContentChange|\bsyncSessionTags\s*\(/.test(module07Content), false);
-  assert.equal(/fn:\s*syncSessionTags/.test(module06Content), false);
+  assert.match(storeContent, /syncSessionTagsNative/);
+  assert.match(storeContent, /export function rerenderSessions\(/);
+  assert.match(storeContent, /export function getSessionTagsForRow\(/);
+  assert.equal(/hasSessionTagContentChange|\bsyncSessionTags\s*\(/.test(bootstrapContent), false);
 });
 
 test('disabled tag presentation leaves the durable mapping reader intact', () => {
-  const match = module02Content.match(/const getSessionTags = \(sessionId: string\) => \{[\s\S]*?\n  \};/);
-  assert.ok(match);
-  assert.ok(module02Content.includes('readSessionTagsDefinitions()') && module02Content.includes('getSessionTagIds(sessionId)'));
+  assert.ok(storeContent.includes('readSessionTagsDefinitionsNative()') && storeContent.includes('readSessionTagMappingsNative()'));
 });
 
-test('module 07 removes syncSessionOdooAddons from sidebar rows sync loop', () => {
-  assert.doesNotMatch(module07Content, /\bsyncSessionOdooAddons\s*\(/);
+test('bootstrap removes legacy syncSessionOdooAddons from runtime startup', () => {
+  assert.doesNotMatch(bootstrapContent, /\bsyncSessionOdooAddons\s*\(/);
 });
 
-test('module 02 retains data-only manifest, extra height calculator and native bridge notification', () => {
-  assert.match(module02Content, /const getSessionOdooAddons\b/);
-  assert.match(module02Content, /const refreshSessionOdooAddonsManifest\b/);
-  assert.match(module02Content, /win\.__PI_ENH_GET_SESSION_ODOO_ADDONS__\s*=\s*getSessionOdooAddons/);
-  assert.match(module02Content, /win\.__PI_ENH_REFRESH_SESSION_ODOO_ADDONS_MANIFEST__\s*=\s*refreshSessionOdooAddonsManifest/);
-  assert.match(module02Content, /win\.__PI_ENH_CANCEL_SESSION_ODOO_ADDONS_REFRESH__\s*=\s*cancelSessionOdooAddonsRefresh/);
-  assert.match(module02Content, /result\?\.changed \|\| result\?\.contentChanged \|\| result\?\.versionChanged/);
-  assert.match(module02Content, /win\.__PI_ENH_RERENDER_SESSIONS__\?\.\(\)/);
+test('native decorations store retains data-only manifest, extra height calculator and native rerender', () => {
+  assert.match(storeContent, /export function getSessionOdooAddonsNative\b/);
+  assert.match(storeContent, /export async function refreshSessionOdooAddonsManifestNative\b/);
+  assert.match(storeContent, /cancelSessionOdooAddonsRefresh/);
+  assert.match(storeContent, /result\?\.changed \|\| result\?\.contentChanged \|\| result\?\.versionChanged/);
+  assert.match(storeContent, /rerenderSessions\(\)/);
 });
 
 test('the existing native shared sheet solely owns Odoo styles without visibility or row overrides', () => {
@@ -77,14 +73,14 @@ test('the existing native shared sheet solely owns Odoo styles without visibilit
   assert.doesNotMatch(nativeCssContent, /:has\(input:not\(\[type="checkbox"\]\)\)\) \.pi-enh-session-odoo-addons/);
 });
 
-test('SessionSidebar.tsx and bridge preserve native JSX ownership, aria labels and status tones', () => {
+test('SessionSidebar.tsx and store preserve native JSX ownership, aria labels and status tones', () => {
   assert.match(sidebarContent, /data-pi-native-session-odoo-addons="true"/);
   assert.match(sidebarContent, /className="pi-enh-session-odoo-addons"/);
   assert.match(sidebarContent, /is-latest/);
   assert.match(sidebarContent, /is-compat/);
   assert.match(sidebarContent, /is-warning/);
-  assert.match(bridgeContent, /export interface EnhancementSessionOdooAddon/);
-  assert.match(bridgeContent, /tone\?:/);
+  assert.match(storeContent, /export interface EnhancementSessionOdooAddon/);
+  assert.match(storeContent, /tone\?:/);
 });
 
 test('derived tone preserves latest precedence and the existing serializable data contract', () => {

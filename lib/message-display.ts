@@ -34,7 +34,7 @@ export function isMessageGroupAnchor(message: { role?: AgentMessage["role"]; cus
 }
 
 export function isEmptyThinkingBlock(block: AssistantContentBlock, options: DisplayOptions = {}): block is ThinkingContent {
-  return block.type === "thinking" && !block.deferred && !options.isStreaming && block.thinking.trim() === "";
+  return Boolean(block) && block.type === "thinking" && !block.deferred && !options.isStreaming && block.thinking.trim() === "";
 }
 
 export function getDisplayableAssistantBlocks(
@@ -46,7 +46,7 @@ export function getDisplayableAssistantBlocks(
     displayBlockIndices: message.displayBlockIndices,
   })
     .map(({ block }) => block)
-    .filter((block) => !isEmptyThinkingBlock(block, options))
+    .filter((block) => Boolean(block) && !isEmptyThinkingBlock(block, options))
     .filter((block) => block.type !== "text" || block.text.trim() !== "");
 }
 
@@ -103,7 +103,7 @@ export function splitFinalAssistantBlocks(
 }
 
 export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
-  return blocks.filter((block): block is ToolCallContent => block.type === "toolCall").length;
+  return blocks.filter((block): block is ToolCallContent => Boolean(block) && block.type === "toolCall").length;
 }
 
 /** The messages' summed `usage.cost.total`, as their usage lines show it; undefined when none costs anything. */

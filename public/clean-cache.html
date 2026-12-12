@@ -242,11 +242,7 @@
               }
             }
 
-            // 3. 根目录增强脚本保底
-            rawUrls.add("/pi-web-enhancements.js");
-            rawUrls.add("/pi-web-enhancement-loader.js");
-
-            // 4. 白名单过滤、路径归一化与去重
+            // 3. 白名单过滤、路径归一化与去重
             var staticUrls = [];
             var seenUrls = new Set();
             var currentOrigin = window.location.origin;
@@ -286,20 +282,15 @@
               }
 
               // 严格字符与后缀白名单
-              if (
-                normalizedPath !== "/pi-web-enhancements.js" &&
-                normalizedPath !== "/pi-web-enhancement-loader.js"
-              ) {
-                if (normalizedPath.indexOf("/_next/static/") !== 0) return;
-                if (!/\.(?:js|css)$/.test(normalizedPath)) return;
-                if (!/^\/_next\/static\/[a-zA-Z0-9_\-\.\/]+$/.test(normalizedPath)) return;
+              if (normalizedPath.indexOf("/_next/static/") !== 0) return;
+              if (!/\.(?:js|css)$/.test(normalizedPath)) return;
+              if (!/^\/_next\/static\/[a-zA-Z0-9_\-\.\/]+$/.test(normalizedPath)) return;
 
-                var segments = normalizedPath.split("/").filter(Boolean);
-                for (var s = 0; s < segments.length; s++) {
-                  var seg = segments[s];
-                  if (seg === "." || seg === ".." || !/^[a-zA-Z0-9_\-\.]+$/.test(seg)) {
-                    return;
-                  }
+              var segments = normalizedPath.split("/").filter(Boolean);
+              for (var s = 0; s < segments.length; s++) {
+                var seg = segments[s];
+                if (seg === "." || seg === ".." || !/^[a-zA-Z0-9_\-\.]+$/.test(seg)) {
+                  return;
                 }
               }
 

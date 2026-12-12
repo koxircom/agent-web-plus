@@ -5,7 +5,7 @@ import type { CodexProject } from "@/lib/project-groups";
 import type { SidebarBootstrap } from "@/lib/sidebar-bootstrap";
 import type { SessionInfo } from "@/lib/types";
 import { restoreNativeUnread, persistNativeUnread, recordNativeUnreadDelta } from "@/lib/session-read-actions";
-import { type EnhancementProjectActivity } from "@/lib/enhancement-sidebar-bridge";
+import { type EnhancementProjectActivity } from "@/lib/project-status-store";
 import { useI18n } from "@/hooks/useI18n";
 
 export const SESSION_LIST_ITEM_HEIGHT = 54;
@@ -358,24 +358,11 @@ export function UnreadSessionIndicator() {
   const { t } = useI18n();
   return (
     <span
+      className="pi-unread-session-indicator"
       title={t("sidebar.newActivity")}
       aria-label={t("sidebar.newSessionActivity")}
-      style={{
-        width: 14,
-        height: 14,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-        color: "#0891b2",
-      }}
     >
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" style={{ display: "block" }}>
-        <circle cx="7" cy="7" r="2.5" fill="currentColor" />
-        {/* Unread is a persistent state, not ongoing work. Animating SVG radius
-            invalidates the whole document's layout every frame while idle. */}
-        <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.4" opacity="0.32" />
-      </svg>
+      <span className="pi-unread-session-dot" aria-hidden="true" />
     </span>
   );
 }
@@ -424,7 +411,7 @@ export function showProjectActivity(
         <span
           title={t("sidebar.newSessionActivity")}
           aria-label={`${t("sidebar.newSessionActivity")} (${activity.unread})`}
-          style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#0891b2", fontSize: 10.5, fontFamily: "var(--font-sans)", fontVariantNumeric: "tabular-nums" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "#3b82f6", fontSize: 10.5, fontFamily: "var(--font-sans)", fontVariantNumeric: "tabular-nums" }}
         >
           <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block" }} />
           {activity.unread}

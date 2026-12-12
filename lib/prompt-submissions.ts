@@ -988,6 +988,42 @@ export function markObservedPromptTerminal(requestId: string, sessionId: string,
   const next = submissions.map((row) => rowKey(row) === key ? { ...row, status, terminalObserved: true } : row);
   try { commit(next); } catch { submissions = next; notify(); }
 }
+/**
+ * Verify a server-committed Pi submission that carries durable uploaded file
+ * metadata (`composerRecovery.files`), so it can be safely released once its
+ * serialized message/images are proven persisted in JSONL without altering
+ * `certifyDeliveredPromptCapacity` slot accounting.
+ */
+export async function verifyCommittedSubmissionOriginal(row: PendingPromptSubmission): Promise<boolean> {
+  const original = structuredClone(row);
+  await waitForPromptSubmissionRestore();
+  await writeQueue;
+  if (
+    codexSession(original.sessionId)
+    || original.status === "staged"
+    || original.status === "recalled"
+    || original.composerRecoveryMemoryOnly
+    || !(original.composerRecovery?.files.length)
+  ) {
+    return false;
+  }
+  let verified = false;
+  try { verified = await verifyPersistedPromptOriginal(original); } catch { return false; }
+  if (!verified) return false;
+  const key = rowKey(original);
+  const live = submissions.find((item) => rowKey(item) === key);
+  if (
+    !live
+    || live.status === "staged"
+    || live.status === "recalled"
+    || live.composerRecoveryMemoryOnly
+    || !sameOriginal({ ...live, tabId: tabId ?? "" }, tabId ?? "", original)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** Revalidate exact native delivery and the local original without modifying backups. */
 export async function certifyDeliveredPromptCapacity(row: PendingPromptSubmission): Promise<{ verified: boolean; capacityCertified: boolean }> {
   const original = structuredClone(row);

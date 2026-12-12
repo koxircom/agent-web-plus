@@ -82,6 +82,15 @@ const NativeSessionTagsPopover = dynamic(
   () => import("./NativeSessionTagsPopover").then((mod) => mod.NativeSessionTagsPopover),
   { ssr: false },
 );
+const SessionHandoffModal = dynamic(
+  () => import("./SessionHandoffModal").then((mod) => mod.SessionHandoffModal),
+  { ssr: false },
+);
+const SessionShareModal = dynamic(
+  () => import("./SharedSessionView").then((mod) => mod.SessionShareModal),
+  { ssr: false },
+);
+import { setDraft } from "@/lib/draft-store";
 import { SessionModelLabel } from "./SessionModelLabel";
 import { selectSessionBatch, sessionMenuCall, SESSION_OPTIMISTIC_DELETE_EVENT, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
@@ -99,17 +108,25 @@ import {
   type SidebarListMode,
 } from "@/lib/session-recent-sort";
 import {
-  createSidebarShortcutsFallbackHandler,
-  getEnhancementProjectActivity,
-  getEnhancementSessionStatus,
-  acknowledgeEnhancementSessionError,
-  getEnhancementSessionItemHeight,
-  getEnhancementSessionTags,
-  getEnhancementSessionOdooAddons,
   isEnhancementPluginEnabled,
-  registerEnhancementOpenSettings,
-  registerEnhancementSidebarBridge,
-} from "@/lib/enhancement-sidebar-bridge";
+} from "@/lib/enhancement-preferences-store";
+import {
+  createSidebarShortcutsFallbackHandler,
+  registerOpenSettingsHandler,
+} from "@/lib/settings-navigation";
+import {
+  getSessionItemHeightNative,
+  getSessionOdooAddonsNative,
+  getSessionTagsForRow,
+  registerSidebarBridgeHandle,
+} from "@/lib/sidebar-decorations-store";
+import {
+  acknowledgeSessionError,
+  getProjectActivity as getEnhancementProjectActivity,
+  getSessionStatus,
+  useProjectStatus,
+} from "@/hooks/useProjectStatus";
+import { useSidebarDecorations } from "@/hooks/useSidebarDecorations";
 import { createContext, useContext } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { SESSION_DRAG_MIME, sessionDragData } from "@/lib/session-drag";
@@ -162,6 +179,16 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const [decorationRevision, setDecorationRevision] = useState(0);
   const [workgroups, setWorkgroups] = useState<Record<string, WorkgroupRecord>>(() => bootstrap?.decorations?.state?.workgroups ?? {});
   const [verifiedDecorations, setVerifiedDecorations] = useState(bootstrap?.decorations?.state);
+  const initialPinArchive = useMemo(
+    () => (bootstrap ? { pinnedSessionIds: bootstrap.pinnedSessionIds, archivedSessionIds: bootstrap.archivedSessionIds } : null),
+    [bootstrap],
+  );
+  const { revision: storeDecorationRevision } = useSidebarDecorations({
+    initialDecorations: verifiedDecorations,
+    initialPinArchive,
+  });
+  const effectiveDecorationRevision = decorationRevision + storeDecorationRevision;
+  useProjectStatus();
   const workgroupRevisionRef = useRef(bootstrap?.decorations?.revision ?? 0);
   const [collapsedWorkgroups, setCollapsedWorkgroups] = useState<Set<string>>(() => new Set());
   const lastDurableSyncAtRef = useRef<number>(bootstrap?.decorations ? Date.now() : 0);
@@ -359,9 +386,12 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadHydrated, setUnreadHydrated] = useState(false);
   useEffect(() => {
-    setUnreadSessionIds(loadUnreadSessionIds(executionEngine));
+    const restored = loadUnreadSessionIds(executionEngine);
+    sidebarBridgeStateRef.current.unreadSessionIds = restored;
+    sidebarBridgeStateRef.current.unreadHydrated = true;
+    setUnreadSessionIds(restored);
     setUnreadHydrated(true);
-  }, []);
+  }, [executionEngine]);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   const currentSuppressedCompletionSessionIdsRef = useRef<Set<string>>(new Set());
   const previousSuppressedCompletionSessionIdsRef = useRef<Set<string>>(new Set());
@@ -376,6 +406,39 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const explorerScrollRef = useRef<HTMLDivElement>(null);
 
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
+  const [handoffModalState, setHandoffModalState] = useState<{ sessionId: string; title?: string; initialFocus?: string } | null>(null);
+  const [shareModalState, setShareModalState] = useState<{ sessionId: string; title?: string } | null>(null);
+  useEffect(() => {
+    const onOpenHandoff = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown; title?: unknown; initialFocus?: unknown }>).detail;
+      const sid = typeof detail?.sessionId === "string" && detail.sessionId.trim()
+        ? detail.sessionId.trim()
+        : selectedSessionIdRef.current;
+      if (!sid || sid.startsWith("codex:")) return;
+      setHandoffModalState({
+        sessionId: sid,
+        title: typeof detail?.title === "string" ? detail.title : undefined,
+        initialFocus: typeof detail?.initialFocus === "string" ? detail.initialFocus : "",
+      });
+    };
+    const onOpenShare = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown; title?: unknown }>).detail;
+      const sid = typeof detail?.sessionId === "string" && detail.sessionId.trim()
+        ? detail.sessionId.trim()
+        : selectedSessionIdRef.current;
+      if (!sid || sid.startsWith("codex:")) return;
+      setShareModalState({
+        sessionId: sid,
+        title: typeof detail?.title === "string" ? detail.title : undefined,
+      });
+    };
+    window.addEventListener("pi-web:open-handoff-modal", onOpenHandoff);
+    window.addEventListener("pi-web:open-share-modal", onOpenShare);
+    return () => {
+      window.removeEventListener("pi-web:open-handoff-modal", onOpenHandoff);
+      window.removeEventListener("pi-web:open-share-modal", onOpenShare);
+    };
+  }, []);
   const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
   const [openMenuAnchor, setOpenMenuAnchor] = useState<SessionRowMenuAnchor | null>(null);
   const [retainedBatchMenuSessionId, setRetainedBatchMenuSessionId] = useState<string | null>(null);
@@ -462,6 +525,19 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       // mistaken for a missing chat and fetched a second time.
       sidebarBridgeStateRef.current.allSessions = catalogSessions;
       setAllSessions(catalogSessions);
+      if (typeof window !== "undefined") {
+        const win = window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: Record<string, unknown> };
+        const previous = win.__PI_WEB_TAB_STATUS_CONTEXT__;
+        if (previous && previous.engine === executionEngine) {
+          // Do NOT renew observedAt: catalog hydration is not a fresh server heartbeat.
+          const detail = {
+            ...previous,
+            catalog: catalogSessions.filter((session) => !session.submissionPending),
+          };
+          win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
+          window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
+        }
+      }
       // Treat the fetched running set as an initial fallback only. Once the
       // lightweight poll is live, a slow session-list fetch cannot overwrite it.
       if (!runningPollAuthoritativeRef.current) {
@@ -519,6 +595,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   }, [executionEngine]);
 
   const codexTabSelectionRef = useRef<{ cwd: string | null; key: string | null }>({ cwd: null, key: null });
+  const piTabSelectionRef = useRef<{ cwd: string | null; projectRoot: string | null; key: string | null }>({ cwd: null, projectRoot: null, key: null });
   const sidebarBridgeStateRef = useRef({
     loadSessions,
     allSessions,
@@ -569,7 +646,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   }, [unreadSessionIds, unreadHydrated, executionEngine]);
 
   useEffect(() => {
-    const unregister = registerEnhancementSidebarBridge({
+    const unregister = registerSidebarBridgeHandle({
       refreshSessions: (showLoading = false, force = false) =>
         sidebarBridgeStateRef.current.loadSessions(showLoading, force),
       getRawSessions: () => sidebarBridgeStateRef.current.allSessions.filter((session) => !session.submissionPending),
@@ -695,7 +772,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         unreadSessionIds: [...sidebarBridgeStateRef.current.unreadSessionIds],
         unreadKnown: sidebarBridgeStateRef.current.unreadHydrated,
         observedAt: performance.now(),
-        ...(executionEngine === "codex" ? { codexSelection: codexTabSelectionRef.current } : {}),
+        ...(executionEngine === "codex"
+          ? { codexSelection: codexTabSelectionRef.current }
+          : { piSelection: piTabSelectionRef.current }),
       };
       win.__PI_WEB_PROJECT_STATUS_SNAPSHOT__ = payload;
       win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
@@ -1228,17 +1307,35 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       : recentProjects;
   }, [projectFilter, recentProjects]);
   codexTabSelectionRef.current = { cwd: selectedCwd, key: isCodexEngine ? selectedProject?.key ?? null : null };
+  piTabSelectionRef.current = {
+    cwd: selectedCwd,
+    projectRoot: !isCodexEngine ? selectedProject?.root ?? null : null,
+    key: !isCodexEngine ? selectedProject?.key ?? null : null,
+  };
   useEffect(() => {
-    if (!isCodexEngine) return;
     const win = window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: Record<string, unknown> };
     const previous = win.__PI_WEB_TAB_STATUS_CONTEXT__;
-    if (!previous || previous.engine !== "codex") return;
-    // Reuse the sidebar's registered-project identity for the favicon. A
-    // worktree cwd and its registered project can have different paths.
-    const detail = { ...previous, codexSelection: { cwd: selectedCwd, key: selectedProject?.key ?? null } };
+    if (isCodexEngine) {
+      if (!previous || previous.engine !== "codex") return;
+      // Reuse the sidebar's registered-project identity for the favicon. A
+      // worktree cwd and its registered project can have different paths.
+      const detail = { ...previous, codexSelection: { cwd: selectedCwd, key: selectedProject?.key ?? null } };
+      win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
+      window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
+      return;
+    }
+    if (!previous || previous.engine !== "pi") return;
+    const detail = {
+      ...previous,
+      piSelection: {
+        cwd: selectedCwd,
+        projectRoot: selectedProject?.root ?? null,
+        key: selectedProject?.key ?? null,
+      },
+    };
     win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
     window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
-  }, [isCodexEngine, selectedCwd, selectedProject?.key]);
+  }, [isCodexEngine, selectedCwd, selectedProject?.root, selectedProject?.key]);
 
   // Per-project activity counts (running / unread) for the workspace selector.
   // Uses the same stable server key as the project list and filtering.
@@ -1287,19 +1384,6 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   }, [isCodexEngine]);
 
   const initialDecorations = verifiedDecorations;
-  const initialPinArchive = useMemo(
-    () => (bootstrap ? { pinnedSessionIds: bootstrap.pinnedSessionIds, archivedSessionIds: bootstrap.archivedSessionIds } : null),
-    [bootstrap],
-  );
-  if (typeof window !== "undefined" && initialPinArchive) {
-    const win = window as unknown as Record<string, unknown>;
-    if (win.__PI_ENH_PINNED_MANIFEST__ == null && Array.isArray(initialPinArchive.pinnedSessionIds) && initialPinArchive.pinnedSessionIds.length > 0) {
-      win.__PI_ENH_PINNED_MANIFEST__ = initialPinArchive.pinnedSessionIds;
-    }
-    if (win.__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__ == null && Array.isArray(initialPinArchive.archivedSessionIds) && initialPinArchive.archivedSessionIds.length > 0) {
-      win.__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__ = initialPinArchive.archivedSessionIds;
-    }
-  }
   const {
     listScrollRef,
     sessionPaneRef,
@@ -1332,7 +1416,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     initialDecorations,
     initialPinArchive,
     initialRenderTime,
-    decorationRevision,
+    decorationRevision: effectiveDecorationRevision,
     openMenuSessionId,
     focusedSessionId,
     executionEngine,
@@ -1374,7 +1458,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     const shortcutsHost = sessionPaneResizer.panelRef.current?.nextElementSibling as HTMLElement | null;
     if (!shortcutsHost) return;
     shortcutsHost.setAttribute("data-pi-enh-shortcuts-host", "true");
-    return registerEnhancementOpenSettings(
+    return registerOpenSettingsHandler(
       createSidebarShortcutsFallbackHandler(shortcutsHost),
       { fallback: true },
     );
@@ -1765,8 +1849,49 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
                 if (target && !target.transient) onInsertSessionReference(target);
               })
             : undefined}
+          onHandoff={openMenuAnchor.executionEngine !== "codex"
+            ? () => setHandoffModalState({ sessionId: openMenuAnchor.sessionId, title: openMenuAnchor.title })
+            : undefined}
+          onShare={openMenuAnchor.executionEngine !== "codex"
+            ? () => setShareModalState({ sessionId: openMenuAnchor.sessionId, title: openMenuAnchor.title })
+            : undefined}
           onArchiveStarted={retainBatchMenuOwner}
           onCodexUnreadSync={handleCodexUnreadSync}
+        />
+      )}
+      {handoffModalState && (
+        <SessionHandoffModal
+          open
+          sessionId={handoffModalState.sessionId}
+          sessionTitle={handoffModalState.title}
+          initialFocus={handoffModalState.initialFocus}
+          onClose={() => setHandoffModalState(null)}
+          onCreated={(result) => {
+            setDraft(result.sessionId, { value: result.handoffPrompt, images: [] });
+            setHandoffModalState(null);
+            const nowIso = new Date().toISOString();
+            const createdSession: SessionInfo = {
+              path: "",
+              id: result.sessionId,
+              cwd: result.cwd,
+              name: result.title,
+              created: nowIso,
+              modified: nowIso,
+              messageCount: 0,
+              firstMessage: "(no messages)",
+              transient: false,
+            };
+            void loadSessions(false, true);
+            onSelectSession(createdSession);
+          }}
+        />
+      )}
+      {shareModalState && (
+        <SessionShareModal
+          open
+          sessionId={shareModalState.sessionId}
+          sessionTitle={shareModalState.title}
+          onClose={() => setShareModalState(null)}
         />
       )}
     </div>
@@ -1774,7 +1899,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   );
 });
 
-function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getEnhancementSessionStatus>): string | null {
+function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getSessionStatus>): string | null {
   if (status?.status !== "interrupted" || status.unseenError !== true || !("id" in status) || status.id !== sessionId
       || !("runId" in status) || typeof status.runId !== "string" || !status.runId.trim()) return null;
   return status.runId;
@@ -1881,24 +2006,24 @@ const SessionItem = memo(function SessionItem({
   const handleContextMenu = contextMenu.onContextMenu;
 
   const displayedSessionId = session.id;
-  const taskStatus = getEnhancementSessionStatus(displayedSessionId);
+  const taskStatus = getSessionStatus(displayedSessionId);
   const displayedRunId = displayedErrorRunId(displayedSessionId, taskStatus);
   const selectRow = () => {
     onClick();
     if (session.submissionPending || displayedRunId === null) return;
     // Selection may change the model. Check the displayed failure immediately before the synchronous acknowledgement.
-    const current = getEnhancementSessionStatus(displayedSessionId);
+    const current = getSessionStatus(displayedSessionId);
     if (displayedErrorRunId(displayedSessionId, current) === displayedRunId) {
-      acknowledgeEnhancementSessionError(displayedSessionId);
+      acknowledgeSessionError(displayedSessionId);
     }
   };
   const rowStatus = (taskStatus?.status === "completed" && !taskStatus.unread) || (executionEngine === "codex" && taskStatus?.status === "unknown" && taskStatus?.execution === "unknown" && taskStatus?.syncState === "live") ? undefined : taskStatus?.status;
   const roleTag = getWorkgroupRoleTag(session.id, initialDecorations);
-  const rawTags = getEnhancementSessionTags(session.id, initialDecorations);
+  const rawTags = getSessionTagsForRow(session.id, initialDecorations);
   // Roles use the established lower tag row, including cold/disabled browser caches.
   const tags = mergeWorkgroupRoleTag(rawTags, roleTag);
   const showTags = !renaming && tags.length > 0;
-  const odooAddons = getEnhancementSessionOdooAddons(session.id);
+  const odooAddons = getSessionOdooAddonsNative(session.id);
   const showOdooAddons = !renaming && odooAddons.length > 0;
 
   // One React owner for title, metadata and badges; the layout owner supplies the full height.
@@ -2007,7 +2132,7 @@ const SessionItem = memo(function SessionItem({
       }}
       onContextMenu={renaming ? undefined : handleContextMenu}
       style={{
-        height: getEnhancementSessionItemHeight(session.id, SESSION_LIST_ITEM_HEIGHT + (tags.length ? 18 : 0)),
+        height: getSessionItemHeightNative(session.id, SESSION_LIST_ITEM_HEIGHT + (tags.length ? 18 : 0)),
         display: "flex",
         alignItems: "center",
         paddingLeft: depth > 0 ? depth * 12 + 14 : 14,

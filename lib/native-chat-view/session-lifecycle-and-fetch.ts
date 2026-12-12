@@ -137,7 +137,7 @@ export function installSessionViewLifecycleHandlers(deps: {
   let lastNativeHistoryUrl = win.location?.href || "";
   deps.addManagedListener(win, "popstate", () => {
     const currentUrl = win.location?.href || "";
-    if (win.__PI_ENH_NATIVE_STATE_API__ && currentUrl === lastNativeHistoryUrl) return;
+    if (currentUrl === lastNativeHistoryUrl) return;
     lastNativeHistoryUrl = currentUrl;
     deps.clearHistorySyncWarning?.();
     deps.handleSessionSwitchLiveCleanup();
@@ -168,7 +168,7 @@ export function installSessionViewLifecycleHandlers(deps: {
     const original = win.history && win.history[method];
     if (typeof original !== "function" || original.__piEnhDurationWrapped) continue;
     const wrapped: any = function (this: any, ...args: any[]) {
-      if (win.__PI_ENH_NATIVE_STATE_API__) {
+      {
         let sameNativeUrl = false;
         try {
           const current = new URL(win.location.href);

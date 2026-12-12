@@ -10,33 +10,33 @@ const repoRoot = path.resolve(__dirname, '../..');
 const manifestPath = path.join(repoRoot, 'enhancements/modules/manifest.json');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 const jiti = createJiti(__filename, { tsconfigPaths: true });
-const { installOptionalAssetsLoader } = jiti(path.join(repoRoot, 'lib/enhancements-runtime/optional-assets.ts'));
+const { loadXlsxEngine, isValidOptionalAssetIntegrity } = jiti(path.join(repoRoot, 'lib/optional-assets.ts'));
 
-test('manifest declares retired native-ts runtime with zero legacy chunk files on disk', () => {
+test('manifest declares retired native-ts runtime with zero legacy chunk or image-editor files on disk', () => {
   assert.equal(manifest.retired, true);
   assert.equal(manifest.runtimeMode, 'native-ts');
-  assert.equal(manifest.runtimeAsset, null);
-  assert.deepEqual(manifest.chunks, {});
-  assert.equal(manifest.totalLines, 8);
+  assert.equal(manifest.runtimeAsset, undefined);
+  assert.equal(manifest.chunks, undefined);
+  assert.equal(manifest.modules, undefined);
+  assert.equal(manifest.optionalAssets?.['image-editor'], undefined);
+  assert.equal(manifest.optionalAssets?.['usage-panel'], undefined);
 
   const assetsDir = path.join(repoRoot, 'public/pi-web-assets');
   if (fs.existsSync(assetsDir)) {
-    const legacy = fs.readdirSync(assetsDir).filter((n) => /^(enhancements|enh-chunk-.*)-[a-f0-9]{16}\.js$/.test(n));
+    const legacy = fs.readdirSync(assetsDir).filter((n) => /^(enhancements|enh-chunk-.*|image-editor|usage-panel)-[a-f0-9]{16}\.js$/.test(n));
     assert.deepEqual(legacy, []);
   }
 
-  for (const name of ['xlsx-engine', 'usage-panel', 'image-editor']) {
-    const entry = manifest.optionalAssets?.[name];
-    assert.ok(entry?.path && entry?.integrity, `missing optional asset ${name}`);
-    const abs = path.join(repoRoot, 'public', entry.path.slice(1));
-    assert.equal(fs.existsSync(abs), true);
-    const bytes = fs.readFileSync(abs);
-    const digest = crypto.createHash('sha256').update(bytes).digest('base64');
-    assert.equal(`sha256-${digest}`, entry.integrity);
-  }
+  const entry = manifest.optionalAssets?.['xlsx-engine'];
+  assert.ok(entry?.path && entry?.integrity, 'missing optional asset xlsx-engine');
+  const abs = path.join(repoRoot, 'public', entry.path.slice(1));
+  assert.equal(fs.existsSync(abs), true);
+  const bytes = fs.readFileSync(abs);
+  const digest = crypto.createHash('sha256').update(bytes).digest('base64');
+  assert.equal(`sha256-${digest}`, entry.integrity);
 });
 
-test('installOptionalAssetsLoader rejects tampered SHA-256 SRI entries before touching DOM and cleans up cleanly', async () => {
+test('native optional asset loader rejects tampered SHA-256 SRI entries before touching DOM', async () => {
   const appended = [];
   const win = {
     document: {
@@ -44,19 +44,18 @@ test('installOptionalAssetsLoader rejects tampered SHA-256 SRI entries before to
       createElement: () => ({ remove() {} }),
     },
   };
-  const cleanup = installOptionalAssetsLoader(win, {
-    'usage-panel': { path: '/pi-web-assets/tampered.js', sha256: 'bad', integrity: 'md5-invalid' },
-  });
-  assert.equal(typeof win.__PI_ENH_LOAD_OPTIONAL__, 'function');
-  await assert.rejects(() => win.__PI_ENH_LOAD_OPTIONAL__('usage-panel'), /完整性校验/);
+  assert.equal(isValidOptionalAssetIntegrity({ path: '/pi-web-assets/tampered.js', sha256: 'bad', integrity: 'md5-invalid' }), false);
+  await assert.rejects(
+    () => loadXlsxEngine(win, {
+      'xlsx-engine': { path: '/pi-web-assets/tampered.js', sha256: 'bad', integrity: 'md5-invalid' },
+    }),
+    /完整性校验/,
+  );
   assert.equal(appended.length, 0);
-  cleanup();
-  assert.equal(win.__PI_ENH_LOAD_OPTIONAL__, undefined);
 });
 
-test('settings-bridge dynamically lazy-loads settings engines rather than eagerly importing at startup', () => {
-  const sb = fs.readFileSync(path.join(repoRoot, 'lib/enhancements-runtime/settings-bridge.ts'), 'utf8');
-  assert.doesNotMatch(sb, /^import\s+.*native-settings-(?:panels|ui)-engine/m);
-  assert.match(sb, /import\("\.\.\/native-settings-panels-engine\.ts"\)/);
-  assert.match(sb, /import\("\.\.\/native-settings-ui-engine\.ts"\)/);
+test('AppShell dynamically lazy-loads SettingsPanel rather than eagerly importing at startup', () => {
+  const panels = fs.readFileSync(path.join(repoRoot, 'components/app-shell/AppShellDynamicPanels.tsx'), 'utf8');
+  assert.doesNotMatch(panels, /^import\s+.*SettingsPanel/m);
+  assert.match(panels, /import\("\.\.\/SettingsPanel"\)/);
 });

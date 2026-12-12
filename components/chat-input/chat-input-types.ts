@@ -7,10 +7,25 @@ import type { RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import type { ToolPreset } from "@/lib/tool-presets";
 import type { UserMessage } from "@/lib/types";
 
+export interface PendingImageItem {
+  id: string;
+  previewUrl: string;
+  progress: number; // 0..100
+}
+
+export interface PendingImageOwnerEntry {
+  key: string | undefined;
+  count: number;
+  items?: PendingImageItem[];
+}
+
 export interface AttachedImage {
   data: string;   // base64, no prefix
   mimeType: string;
   previewUrl: string; // object URL for display
+  /** Transient client-only metadata for closing the circular loading ring smoothly. */
+  justCompletedAt?: number;
+  initialRingProgress?: number;
 }
 
 export interface Props {

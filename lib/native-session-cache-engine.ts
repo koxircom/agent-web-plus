@@ -1399,7 +1399,10 @@ export async function interceptedFetchPre(
           requestUrl, requestMethod, sessionId, input, init, queueRequestBody, parsedQueueRequestBody,
         };
       }
-      if (deps.getPendingNewComposerMode() === stagedMode) deps.setPendingNewComposerMode(null);
+      const curPending = deps.getPendingNewComposerMode();
+      if (curPending && curPending.mode === stagedMode.mode && curPending.sessionId === stagedMode.sessionId) {
+        deps.setPendingNewComposerMode(null);
+      }
     }
   }
 
@@ -1587,7 +1590,9 @@ export async function interceptedFetchPre(
   if (response?.ok && requestMethod === "POST" && /\/api\/agent\/new(?:[?#]|$)/.test(requestUrl) && deps.getPendingNewComposerMode()) {
     const created = await response.clone().json().catch(() => null);
     const cur = deps.getPendingNewComposerMode();
-    if (created?.sessionId && cur && cur.project === deps.getCurrentProjectStatusKey?.()) cur.sessionId = created.sessionId;
+    if (created?.sessionId && cur && (cur.project === deps.getCurrentProjectStatusKey?.() || cur.project == null)) {
+      deps.setPendingNewComposerMode({ ...cur, sessionId: created.sessionId });
+    }
   }
 
   return { response, requestUrl, requestMethod, sessionId, input, init: nextInit, queueRequestBody, parsedQueueRequestBody };

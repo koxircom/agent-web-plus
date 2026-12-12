@@ -23,7 +23,8 @@ const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { splitFinalAssistantBlocks } = await jiti.import("@/lib/message-display");
 const { projectCodexPage, projectCodexRow } = await jiti.import("@/lib/execution-engines/codex-projection");
 const { clearExpandedToolCalls, setToolCallExpanded } = await jiti.import("@/lib/tool-call-expansion");
-const { completeActiveToolResult } = await jiti.import("@/lib/tool-public-status");
+const { completeActiveToolResult, createToolProcessSummary, includeToolInProcessSummary } = await jiti.import("@/lib/tool-public-status");
+const { ProcessDetailsGroup } = await jiti.import("./chat-window/ProcessDetailsGroup.tsx");
 
 function renderMessage(message, props = {}) {
   return renderToStaticMarkup(
@@ -589,6 +590,12 @@ test("compact progress keeps copy in the model row and preserves final answer me
   assert(!final.includes('data-pi-native-progress-message'));
   const props = { message, compactProgress: true };
   assert.equal(MessageView.compare(props, { ...props, compactProgress: false }), false);
+  const commentary = renderMessage(message, { compactProgress: true, hideRepeatedHeader: true, showTimestamp: false });
+  assert.match(commentary, /data-pi-codex-commentary-bullet="true"/);
+  assert.match(commentary, /阶段检查完成/);
+  assert.doesNotMatch(commentary, />compact</);
+  assert.equal((commentary.match(/class="assistant-message-copy"/g) ?? []).length, 0, "process commentary never shows the copy button");
+  assert.equal(MessageView.compare(props, { ...props, hideRepeatedHeader: true }), false);
 });
 
 const { parsePeerMailDisplay, getReadablePeerMailText } = await jiti.import("@/lib/pi-mail-display");
@@ -779,4 +786,56 @@ test("assistant footer consolidates into one compact token trigger when turnUsag
   assert.match(html, /2\.76M tokens · \$0\.2654 · 35步/);
   assert.doesNotMatch(html, /data-pi-inline-usage-trigger="true"/);
   assert.doesNotMatch(html, /cache R/);
+});
+
+test("process group technical step hides repeated model header and intermediate token pills", () => {
+  const technicalMsg = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-test",
+    timestamp: Date.now(),
+    usage: {
+      input: 12000,
+      output: 340,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 12340,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+    },
+    content: [
+      { type: "thinking", thinking: "先检查配置文件" },
+      { type: "toolCall", toolCallId: "tc-1", toolName: "read", arguments: { path: "next.config.ts" } },
+    ],
+  };
+  const toolResult = { role: "toolResult", toolCallId: "tc-1", toolName: "read", content: [{ type: "text", text: "ok" }], isError: false, timestamp: Date.now() };
+  const toolStates = createToolProcessSummary();
+  includeToolInProcessSummary(toolStates, technicalMsg.content[1], toolResult, technicalMsg.timestamp, { settled: true });
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(
+        ProcessDetailsGroup,
+        {
+          toolStates,
+          reveal: true,
+          t: (k) => k,
+        },
+        React.createElement(MessageView, {
+          message: technicalMsg,
+          entryId: "entry-tech-1",
+          showTimestamp: false,
+          compactProgress: false,
+          toolCallsSettled: true,
+          toolResults: new Map([["tc-1", toolResult]]),
+        }),
+      ),
+    ),
+  );
+  assert.match(html, /data-pi-process-compact="true"/);
+  assert.match(html, /data-pi-native-progress-message="true"/);
+  assert.doesNotMatch(html, /claude-test/);
+  assert.doesNotMatch(html, /data-pi-native-turn-usage="true"/);
+  assert.doesNotMatch(html, /data-pi-inline-usage-trigger="true"/);
+  assert.doesNotMatch(html, /data-pi-native-message-footer="true"/);
 });

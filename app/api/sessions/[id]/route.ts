@@ -24,6 +24,7 @@ import { jsonResponse } from "@/lib/json-response";
 import { negotiateSessionSync, type SessionSyncScope } from "@/lib/session-sync-server";
 import { getSessionHistoryPool, HistoryAbortedError } from "@/lib/session-history-pool";
 import { buildSessionDetailSnapshot, type SessionDetailSnapshot } from "@/lib/session-detail-snapshot";
+import { ensureHalfMonthlyPricingScheduler } from "@/lib/model-pricing-sync";
 import { attachTranscriptNotices, hasAnyNoticeSetting, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 import type { SessionEntry } from "@/lib/types";
 import {
@@ -33,6 +34,7 @@ import {
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 ensureSessionWriteGuardInstalled();
+ensureHalfMonthlyPricingScheduler();
 
 function sessionSnapshotChanged(message: string): Error & { statusCode: number } {
   const error = new Error(message) as Error & { statusCode: number };

@@ -11,6 +11,7 @@ import { formatCompactTokens } from "@/lib/format-tokens";
 import { copyText } from "@/lib/clipboard";
 import type { NativeTurnDuration } from "@/lib/native-turn-duration";
 import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
+import type { ModelSpeedMetric } from "@/lib/native-model-speed";
 import type { LiveTaskTiming } from "../NativeLiveStopwatch";
 import type { AddHistoryImage } from "../NativeHistoryImageContext";
 import type { WrittenFile } from "@/lib/turn-written-files";
@@ -44,6 +45,7 @@ export interface TokenEstimateCacheEntry {
 }
 
 export function getTokenEstimateText(block: AssistantContentBlock): string | null {
+  if (!block) return null;
   if (block.type === "text") return block.text;
   if (block.type === "thinking") return block.thinking;
   if (block.type === "toolCall") return block.rawInput ?? null;
@@ -230,6 +232,7 @@ export interface MessageViewProps {
   liveTaskTiming?: LiveTaskTiming | null;
   turnDuration?: NativeTurnDuration | null;
   turnUsage?: NativeTurnUsageValue | null;
+  turnSpeed?: ModelSpeedMetric | null;
   /** The unsplit source entry retains usage shared by all display segments. */
   speedSourceMessage?: AssistantMessage;
   isStreaming?: boolean;
@@ -251,6 +254,7 @@ export interface MessageViewProps {
   onEditContent?: (message: UserMessage) => void;
   showTimestamp?: boolean;
   compactProgress?: boolean;
+  hideRepeatedHeader?: boolean;
   prevTimestamp?: number;
   sessionId?: string;
   /**
@@ -302,6 +306,7 @@ export function replaceUserMessageText(message: UserMessage, text: string): User
   const content: Array<TextContent | ImageContent> = [];
   let replaced = false;
   for (const block of message.content) {
+    if (!block) continue;
     if (block.type !== "text") {
       content.push(block);
       continue;
@@ -322,7 +327,7 @@ export function haveSameRelevantToolResults(
 ): boolean {
   if (previous === next || message.role !== "assistant") return true;
   for (const block of (message as AssistantMessage).content ?? []) {
-    if (block.type === "toolCall" && previous?.get(block.toolCallId) !== next?.get(block.toolCallId)) {
+    if (block?.type === "toolCall" && previous?.get(block.toolCallId) !== next?.get(block.toolCallId)) {
       return false;
     }
   }
@@ -406,15 +411,16 @@ export function useMessageCopy() {
 
 export function getMessageText(content: CustomMessage["content"] | UserMessage["content"]): string {
   if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
   return content
-    .filter((b): b is TextContent => b.type === "text")
+    .filter((b): b is TextContent => Boolean(b) && b.type === "text")
     .map((b) => b.text)
     .join("\n");
 }
 
 export function getMessageImages(content: CustomMessage["content"] | UserMessage["content"]): ImageContent[] {
-  if (typeof content === "string") return [];
-  return content.filter((b): b is ImageContent => b.type === "image");
+  if (typeof content === "string" || !Array.isArray(content)) return [];
+  return content.filter((b): b is ImageContent => Boolean(b) && b.type === "image");
 }
 
 export function imageSource(img: ImageContent): string {

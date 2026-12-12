@@ -1,7 +1,8 @@
 "use client";
 
-import React, { memo, useCallback } from "react";
+import React, { memo, useCallback, useState } from "react";
 import { ChatWindow } from "../ChatWindow";
+import { PortalPreviewBar } from "../PortalPreviewBar";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const AppShellChatWindowArea = memo(function AppShellChatWindowArea({ ctx }: { ctx: any }) {
@@ -67,11 +68,28 @@ export const AppShellChatWindowArea = memo(function AppShellChatWindowArea({ ctx
     translate,
     unlockAudio
   } = ctx;
+  const [portalScanTick, setPortalScanTick] = useState(0);
   const handleInitialPromptConsumed = useCallback(() => {
     setPendingQuotePrompt(null);
   }, [setPendingQuotePrompt]);
+  const handleAgentEndWithPortalScan = useCallback((...args: unknown[]) => {
+    setPortalScanTick((tick) => tick + 1);
+    return handleAgentEnd?.(...args);
+  }, [handleAgentEnd]);
+  const handleSessionStatsChangeWithPortalScan = useCallback((...args: unknown[]) => {
+    setPortalScanTick((tick) => tick + 1);
+    return handleSessionStatsChange?.(...args);
+  }, [handleSessionStatsChange]);
   return (
         <div className={`ag-chat-canvas-sheet${sidebarOpen ? " has-sidebar-open" : " is-sidebar-closed"}`} style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+          {showChat && selectedSession?.id && (
+            <PortalPreviewBar
+              sessionId={selectedSession.id}
+              activeCwd={activeCwd ?? null}
+              isRunning={Boolean(runningSessionIds.has(selectedSession.id))}
+              refreshTick={(sessionRefreshKey ?? 0) + portalScanTick}
+            />
+          )}
           {showChat ? (
             <ChatWindow
               key={sessionKey}
@@ -92,7 +110,7 @@ export const AppShellChatWindowArea = memo(function AppShellChatWindowArea({ ctx
               sessionRunning={Boolean(selectedSession && runningSessionIds.has(selectedSession.id))}
               newSessionCwd={effectiveNewSessionCwd}
               newSessionDraftKey={newSessionDraftKey}
-              onAgentEnd={handleAgentEnd}
+              onAgentEnd={handleAgentEndWithPortalScan}
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
               onSessionSubmissionChange={handleSessionSubmissionChange}
@@ -104,7 +122,7 @@ export const AppShellChatWindowArea = memo(function AppShellChatWindowArea({ ctx
               chatInputRef={chatInputRef}
               onBranchDataChange={piExecutionReady ? handleBranchDataChange : undefined}
               onDebugSnapshotReaderChange={handleDebugSnapshotReaderChange}
-              onSessionStatsChange={handleSessionStatsChange}
+              onSessionStatsChange={handleSessionStatsChangeWithPortalScan}
               onSessionStatsPanelOpen={openSessionStatsPanel}
               onOpenSettings={openSettingsSection}
               onContextUsageChange={handleContextUsageChange}

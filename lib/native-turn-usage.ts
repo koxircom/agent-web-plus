@@ -1,4 +1,7 @@
-import type { AgentMessage, AssistantMessage, ToolResultMessage, UserMessage } from "./types";
+import type { AgentMessage, AssistantMessage, ToolCallContent, ToolResultMessage, UserMessage } from "./types";
+import { calculateTokenCostUsd, isPositivePricingRate, type PricingRate } from "./token-cost-pricing";
+
+export type TurnPricingRateResolver = (model?: string | null, provider?: string | null) => PricingRate | null;
 
 export interface NativeTurnUsageValue {
   input: number;
@@ -7,6 +10,7 @@ export interface NativeTurnUsageValue {
   cacheWrite: number;
   totalTokens: number;
   cost: number | null;
+  costEstimated?: boolean;
   stepCount: number;
   toolStepCount: number;
   model: string | null;
@@ -25,7 +29,12 @@ type Group = {
   ambiguous: boolean; unmatchedChild: boolean; groupingInferred: boolean;
 };
 
-function counts(raw: unknown): Counts | null {
+function counts(
+  raw: unknown,
+  model?: string | null,
+  provider?: string | null,
+  resolveRate?: TurnPricingRateResolver,
+): (Counts & { costEstimated?: boolean }) | null {
   if (!raw || typeof raw !== "object") return null;
   const source = raw as Record<string, unknown>;
   const values = [source.input, source.output, source.cacheRead, source.cacheWrite];
@@ -34,13 +43,35 @@ function counts(raw: unknown): Counts | null {
   if (typeof total !== "number" || !Number.isSafeInteger(total) || total < Math.max(...(values as number[]))) return null;
   const rawCost = typeof source.cost === "number" ? source.cost
     : source.cost && typeof source.cost === "object" ? (source.cost as Record<string, unknown>).total : null;
-  const cost = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
-  return { input: values[0] as number, output: values[1] as number, cacheRead: values[2] as number, cacheWrite: values[3] as number, totalTokens: total, cost };
+  let cost = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
+  let costEstimated = false;
+  if ((cost === null || cost === 0) && total > 0 && resolveRate && model) {
+    const rate = resolveRate(model, provider);
+    if (rate && isPositivePricingRate(rate)) {
+      const estimated = calculateTokenCostUsd(
+        { input: values[0] as number, output: values[1] as number, cacheRead: values[2] as number, cacheWrite: values[3] as number },
+        rate,
+      );
+      if (estimated !== null && estimated > 0) {
+        cost = estimated;
+        costEstimated = true;
+      }
+    }
+  }
+  return {
+    input: values[0] as number,
+    output: values[1] as number,
+    cacheRead: values[2] as number,
+    cacheWrite: values[3] as number,
+    totalTokens: total,
+    cost,
+    ...(costEstimated ? { costEstimated: true } : {}),
+  };
 }
 function isTerminal(message: AssistantMessage): boolean {
   if (message.stopReason && message.stopReason !== "toolUse") return true;
   if (!Array.isArray(message.content)) return !message.stopReason;
-  const calls = message.content.filter(block => block.type === "toolCall");
+  const calls = message.content.filter((block): block is ToolCallContent => Boolean(block) && block.type === "toolCall");
   return message.content.length > 0 && (!calls.some(block => block.toolName !== "select_quick_action" && block.toolName !== "ask_user")
     || calls.some(block => block.toolName === "select_quick_action" || block.toolName === "ask_user"));
 }
@@ -58,7 +89,7 @@ function resumes(value: string): boolean {
 }
 
 /** Calculate only attributable completed turns from one current session snapshot. */
-export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryIds: readonly (string | null | undefined)[], options: { hasEarlier?: boolean; isRunning?: boolean }): Map<string, NativeTurnUsageValue> {
+export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryIds: readonly (string | null | undefined)[], options: { hasEarlier?: boolean; isRunning?: boolean; resolveRate?: TurnPricingRateResolver }): Map<string, NativeTurnUsageValue> {
   const output = new Map<string, NativeTurnUsageValue>();
   const ids = new Map<string, number>();
   for (const id of entryIds) if (typeof id === "string" && id) ids.set(id, (ids.get(id) ?? 0) + 1);
@@ -68,9 +99,9 @@ export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryId
   for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") { lastUser = i; break; }
   const finalize = () => {
     if (!group || group.partial || group.ambiguous || group.aborted || !group.terminal || group.terminal !== group.latest || !group.terminalId || ids.get(group.terminalId) !== 1 || (options.isRunning && group.lastUserIndex === lastUser)) return;
-    const stepValues = group.steps.map(step => counts(step.usage));
+    const stepValues = group.steps.map(step => counts(step.usage, step.model, step.provider, options.resolveRate));
     if (!stepValues.length || stepValues.some(value => !value)) return;
-    const valid = stepValues as Counts[];
+    const valid = stepValues as Array<Counts & { costEstimated?: boolean }>;
     const sum = (key: "input" | "output" | "cacheRead" | "cacheWrite" | "totalTokens") => valid.reduce((total, value) => total + value[key], 0);
     const modelSet = new Set(group.steps.map(step => step.model).filter(Boolean));
     const input = sum("input"), outputTokens = sum("output"), cacheRead = sum("cacheRead"), cacheWrite = sum("cacheWrite");
@@ -83,8 +114,13 @@ export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryId
       const details = child.result.details as { results?: unknown } | undefined;
       if (!details || !Array.isArray(details.results) || !details.results.length) { subagentIncomplete = true; continue; }
       for (const item of details.results) {
-        const record = item && typeof item === "object" ? item as { usage?: unknown; cost?: unknown; agent?: unknown; model?: unknown } : null;
-        const value = counts(record?.usage);
+        const record = item && typeof item === "object" ? item as { usage?: unknown; cost?: unknown; agent?: unknown; model?: unknown; provider?: unknown } : null;
+        const value = counts(
+          record?.usage,
+          typeof record?.model === "string" ? record.model : null,
+          typeof record?.provider === "string" ? record.provider : null,
+          options.resolveRate,
+        );
         if (!value) { subagentIncomplete = true; continue; }
         if (value.cost === null && typeof record?.cost === "number" && Number.isFinite(record.cost) && record.cost >= 0) value.cost = record.cost;
         subagent ??= { callCount: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0, items: [] };
@@ -97,12 +133,14 @@ export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryId
       }
     }
     const cost = valid.some(value => value.cost === null) ? null : valid.reduce((total, value) => total + value.cost!, 0);
+    const costEstimated = valid.some(value => Boolean(value.costEstimated));
     output.set(group.terminalId, { input, output: outputTokens, cacheRead, cacheWrite, totalTokens,
       cost: cost !== null && Number.isFinite(cost) ? cost : null,
-      stepCount: valid.length, toolStepCount: group.steps.filter(step => step.content?.some(block => block.type === "toolCall")).length,
+      ...(costEstimated ? { costEstimated: true } : {}),
+      stepCount: valid.length, toolStepCount: group.steps.filter(step => step.content?.some(block => block?.type === "toolCall")).length,
       model: modelSet.size === 1 && group.steps.every(step => step.model) ? [...modelSet][0] : null,
       groupingInferred: group.groupingInferred,
-      lastStep: counts(group.terminal.usage), subagent, subagentIncomplete });
+      lastStep: counts(group.terminal.usage, group.terminal.model, group.terminal.provider, options.resolveRate), subagent, subagentIncomplete });
   };
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
@@ -117,7 +155,7 @@ export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryId
       group.latest = message; group.steps.push(message);
       const entryId = entryIds[index];
       if (!entryId || ids.get(entryId) !== 1) group.ambiguous = true;
-      for (const block of message.content ?? []) if (block.type === "toolCall" && (block.toolName === "Agent" || block.toolName === "subagent")) {
+      for (const block of message.content ?? []) if (block?.type === "toolCall" && (block.toolName === "Agent" || block.toolName === "subagent")) {
         const id = block.toolCallId;
         if (!id) { group.children.set(`missing:${index}:${group.children.size}`, { ambiguous: true }); continue; }
         const previous = group.children.get(id);
@@ -135,7 +173,10 @@ export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryId
   return output;
 }
 
-export function buildSingleStepTurnUsage(message: AssistantMessage): NativeTurnUsageValue | null {
+export function buildSingleStepTurnUsage(
+  message: AssistantMessage,
+  resolveRate?: TurnPricingRateResolver,
+): NativeTurnUsageValue | null {
   const raw = message?.usage;
   if (!raw || typeof raw !== "object") return null;
   const source = raw as unknown as Record<string, unknown>;
@@ -143,7 +184,7 @@ export function buildSingleStepTurnUsage(message: AssistantMessage): NativeTurnU
     ...source,
     cacheRead: source.cacheRead === undefined ? 0 : source.cacheRead,
     cacheWrite: source.cacheWrite === undefined ? 0 : source.cacheWrite,
-  });
+  }, message.model, message.provider, resolveRate);
   if (!parsed || (parsed.totalTokens === 0 && parsed.cost === null)) return null;
   return {
     ...parsed,

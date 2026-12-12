@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useRuntimeVersionSync } from "@/lib/runtime-version-sync";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 
 type Engine = "pi" | "codex";
@@ -21,34 +22,7 @@ export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, versi
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [serverVersion, setServerVersion] = useState<string | null>(initialServerVersion);
-  useEffect(() => {
-    let controller: AbortController | undefined;
-    let active = true;
-    const refresh = () => {
-      if (document.visibilityState === "hidden") return;
-      controller?.abort();
-      const current = controller = new AbortController();
-      void fetch("/api/runtime-version", { cache: "no-store", signal: current.signal })
-        .then((response) => response.ok ? response.json() : null)
-        .then((result) => {
-          if (active && !current.signal.aborted && typeof result?.version === "string") setServerVersion(result.version);
-        })
-        .catch(() => {});
-    };
-    if (!initialServerVersion) refresh();
-    window.addEventListener("focus", refresh);
-    window.addEventListener("pageshow", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      active = false;
-      controller?.abort();
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("pageshow", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, []);
-  const versionMismatch = Boolean(version && serverVersion && version !== serverVersion);
+  const { serverVersion, mismatch: versionMismatch } = useRuntimeVersionSync(version, initialServerVersion);
   const options: ModelSelectorOption[] = [
     { provider: "agent", modelId: "pi", name: "Pi Agent" },
     { provider: "agent", modelId: "codex", name: "Codex", disabled: !codexEnabled },

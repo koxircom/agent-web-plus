@@ -32,7 +32,7 @@ export function AddProviderPicker({
   onSelectOAuth, onSelectApiKey, onAddCustom, onClose,
 }: AddProviderPickerProps) {
   const [search, setSearch] = useState("");
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { setTimeout(() => inputRef.current?.focus(), 30); }, []);
@@ -40,8 +40,10 @@ export function AddProviderPicker({
   const deferredSearch = useDeferredValue(search);
   const q = deferredSearch.trim().toLowerCase();
 
+  const loggedInBadgeLabel = locale === "zh-TW" ? "已登入" : locale.startsWith("zh") ? "已登录" : "Signed in";
+
   const availableOAuth = useMemo(
-    () => oauthProviders.filter((p) => !p.loggedIn && (!q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))),
+    () => oauthProviders.filter((p) => !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)),
     [oauthProviders, q],
   );
   const availableApiKey = useMemo(
@@ -127,14 +129,49 @@ export function AddProviderPicker({
               )}
               {availableOAuth.map((p) => {
                 const meta = getOAuthCardMeta(p.id);
+                const isLoggedIn = Boolean(p.loggedIn);
+                const baseBorder = isLoggedIn ? "rgba(34, 197, 94, 0.34)" : "var(--ow-border, var(--border))";
                 return (
-                  <button key={p.id} title={meta.title} onClick={() => { onSelectOAuth(p.id); onClose(); }}
-                    style={cardStyle}
+                  <button
+                    key={p.id}
+                    title={meta.title}
+                    data-oauth-provider-id={p.id}
+                    data-oauth-logged-in={isLoggedIn ? "true" : "false"}
+                    onClick={() => { onSelectOAuth(p.id); onClose(); }}
+                    style={{
+                      ...cardStyle,
+                      borderColor: baseBorder,
+                    }}
                     onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--accent)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.background = "var(--bg-panel)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.borderColor = baseBorder; e.currentTarget.style.background = "var(--ow-card-subtle, var(--bg-panel))"; }}
                   >
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{p.name}</span>
+                        {isLoggedIn && (
+                          <span
+                            data-oauth-logged-in-badge="true"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 4,
+                              padding: "1px 6px",
+                              borderRadius: 999,
+                              fontSize: 10,
+                              fontWeight: 600,
+                              lineHeight: 1.4,
+                              color: "#22c55e",
+                              background: "rgba(34, 197, 94, 0.14)",
+                              border: "1px solid rgba(34, 197, 94, 0.32)",
+                              flexShrink: 0,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            <span aria-hidden="true" style={{ width: 5, height: 5, borderRadius: "50%", background: "#22c55e", flexShrink: 0 }} />
+                            {loggedInBadgeLabel}
+                          </span>
+                        )}
+                      </div>
                       <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2, lineHeight: 1.35, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{meta.subtitle}</div>
                     </div>
                     <ProviderIcon id={p.id} size={28} />

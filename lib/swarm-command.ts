@@ -132,13 +132,13 @@ export type SwarmCommandDispatchResult =
 export function isSwarmCommandText(message: string): boolean {
   if (typeof message !== "string") return false;
   const trimmed = message.trimStart();
-  if (!trimmed.startsWith(`/${SWARM_COMMAND_NAME}`)) return false;
+  if (!trimmed.toLowerCase().startsWith(`/${SWARM_COMMAND_NAME}`)) return false;
   const next = trimmed[SWARM_COMMAND_NAME.length + 1];
   return next === undefined || /\s/.test(next);
 }
 
 export function isBareSwarmCommandText(message: string): boolean {
-  return typeof message === "string" && message.trim() === `/${SWARM_COMMAND_NAME}`;
+  return typeof message === "string" && message.trim().toLowerCase() === `/${SWARM_COMMAND_NAME}`;
 }
 
 /**

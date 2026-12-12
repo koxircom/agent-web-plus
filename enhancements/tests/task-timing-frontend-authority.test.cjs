@@ -6,7 +6,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const source06 = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
 const nativeClockSource = fs.readFileSync(path.join(__dirname, '../../lib/native-task-clock.ts'), 'utf8');
 
 function loadNativeTaskClock() {

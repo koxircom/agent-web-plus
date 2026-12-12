@@ -10,6 +10,7 @@ import {
   subscribeSettingsSection,
 } from "@/lib/modal-open-controllers";
 import { GitMultiDiffModal } from "../GitMultiDiffModal";
+import { isPortalArtifactCanvas, PortalCanvasDrawer } from "../PortalPreviewBar";
 import {
   ArtifactCanvasDrawer,
   getResolvedAccountPermissionsModal,
@@ -180,13 +181,21 @@ export function AppShellModals({ ctx }: { ctx: any }) {
       />
     )}
     {artifactCanvas && (
-      <ArtifactCanvasDrawer
-        artifact={artifactCanvas}
-        activeCwd={activeCwd}
-        sessionId={selectedSession?.id ?? null}
-        onClose={() => setArtifactCanvas(null)}
-        onSavedToWorkspace={handleExplorerRefresh}
-      />
+      isPortalArtifactCanvas(artifactCanvas) ? (
+        <PortalCanvasDrawer
+          url={artifactCanvas.code}
+          title={artifactCanvas.title || "Live Portal 预览"}
+          onClose={() => setArtifactCanvas(null)}
+        />
+      ) : (
+        <ArtifactCanvasDrawer
+          artifact={artifactCanvas}
+          activeCwd={activeCwd}
+          sessionId={selectedSession?.id ?? null}
+          onClose={() => setArtifactCanvas(null)}
+          onSavedToWorkspace={handleExplorerRefresh}
+        />
+      )
     )}
     <AccountPermissionsModalHost activeCwd={activeCwd ?? null} />
     {gitDiffModalOpen && activeCwd && (
@@ -197,6 +206,7 @@ export function AppShellModals({ ctx }: { ctx: any }) {
         onClose={() => setGitDiffModalOpen(false)}
         onDeliveryComplete={handleExplorerRefresh}
         onReviewWithAi={handleReviewDiffWithAi}
+        onSendAnnotations={handleReviewDiffWithAi}
       />
     )}
     </>

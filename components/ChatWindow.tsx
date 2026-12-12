@@ -18,7 +18,7 @@ import { getTranscriptNotices, summarizeCacheMisses } from "@/lib/transcript-not
 import { TranscriptNoticeLines } from "./TranscriptNotices";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
-import { MessageView } from "./MessageView";
+import { LiveTurnSpeedBadge, MessageView } from "./MessageView";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { useHistoryImageAdder } from "@/hooks/useHistoryImageAdder";
 import { ChatScrollToBottom } from "./ChatScrollToBottom";
@@ -62,6 +62,7 @@ import {
   ExtensionDialog,
   ExtensionCustomPanel,
 } from "./chat-window/ExtensionPanels";
+import { PiWebBrandIcon } from "./PiWebBrand";
 import {
   ChatMinimapLayer,
   ChatVirtualPlaceholder,
@@ -171,7 +172,7 @@ interface Props {
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenCheckpoints?: (targetTurnId?: string | null) => void;
-  onOpenSwarm?: (swarmId?: string | null) => void;
+  onOpenSwarm?: (swarmId?: string | null, anchorEl?: HTMLElement | null, options?: { openCreate?: boolean }) => void;
   onAskInNewChat?: (prompt: string, sourceSessionId: string, sourceEntryId: string) => Promise<void>;
   quoteSelectionEnabled?: boolean;
   initialPrompt?: string;
@@ -359,6 +360,8 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   } = useChatWindowSwarmHandlers({
     session,
     sessionIdRef,
+    cwd: session?.cwd ?? newSessionCwd ?? null,
+    isStreaming: Boolean(agentRunning || streamState.isStreaming || sessionRunning),
     isCodexSession,
     canAttachSwarmEvents: Boolean(data?.sessionId === session?.id || agentRunning || sessionRunning),
     newSessionDraftKey,
@@ -383,6 +386,8 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     handleDrop,
     turnDurations,
     turnUsages,
+    turnSpeeds,
+    liveTurnSpeed,
     inlineSuggestion,
     inputHistory,
   } = useChatWindowStatsAndMeta({
@@ -400,6 +405,9 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     hasEarlierMessages,
     serverTurnDurations: data?.sessionId === session?.id ? data?.context?.turnDurations : undefined,
     serverTurnUsages: data?.sessionId === session?.id ? data?.context?.turnUsages : undefined,
+    serverTurnSpeeds: data?.sessionId === session?.id ? data?.context?.turnSpeeds : undefined,
+    streamingMessage: streamState.streamingMessage,
+    isStreaming: streamState.isStreaming,
     agentRunning,
     sessionBusy,
     currentPromptSessionId: currentPromptSessionId ?? null,
@@ -848,6 +856,11 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         message={msg}
         turnDuration={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnDurations.get(entryIds[idx]) ?? null : null}
         turnUsage={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnUsages.get(entryIds[idx]) ?? null : null}
+        turnSpeed={msg.role === "assistant"
+          ? (isStreaming
+            ? liveTurnSpeed
+            : (plan.durationTarget && entryIds[idx] ? turnSpeeds.get(entryIds[idx]) ?? null : null))
+          : null}
         speedSourceMessage={memoDisplayMessages[idx].role === "assistant" ? memoDisplayMessages[idx] as AssistantMessage : undefined}
         isStreaming={isStreaming}
         toolResults={toolResultsMap}
@@ -867,6 +880,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         onNavigate={sessionBusy || isCodexSession ? undefined : handleNavigate}
         onEditContent={isCodexSession ? undefined : handleEditContent}
         compactProgress={plan.keyPrefix?.startsWith("public-") === true && plan.showTimestamp === false}
+        hideRepeatedHeader={plan.hideRepeatedHeader}
         showTimestamp={plan.showTimestamp ?? (msg.role === "assistant")}
         prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
         sessionId={session?.id ?? sessionIdRef.current ?? undefined}
@@ -897,29 +911,34 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     );
   }, [
     memoDisplayMessages, messages, memoUserTurnMeta, memoMessageKeyFor, toolResultsMap, messageCwd,
-    entryIds, turnDurations, turnUsages, modelNames,
+    entryIds, turnDurations, turnUsages, turnSpeeds, liveTurnSpeed, modelNames,
     isCodexSession, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession,
     onOpenCheckpoints, addHistoryImage, pendingSearchScroll?.entryId, searchBlock,
     bashRunning, isNew, handleFork, forkingEntryId, sessionBusy, handleNavigate, handleEditContent,
     session?.id, sessionIdRef, showTurnNumber, turnNumbersMap, memoAttachVisibleRef,
   ]);
   const memoGroupMetaMap = useMemo(() => {
-    const map = new Map<string, { cost: number | undefined; cacheMisses: ReturnType<typeof summarizeCacheMisses>; renderChildren: () => ReactNode }>();
+    const map = new Map<string, { cost: number | undefined; cacheMisses: ReturnType<typeof summarizeCacheMisses>; renderChildren: () => ReactNode; renderCommentary?: () => ReactNode }>();
     for (const plan of memoVisiblePlans) {
       if (plan.kind === "message") continue;
+      const technicalParts = plan.parts.filter((part) => part.commentary !== true);
+      const commentaryParts = plan.parts.filter((part) => part.commentary === true);
+      const renderPart = (part: typeof plan.parts[number]) => renderMemoMessage({
+        kind: "message",
+        key: `${part.keyPrefix}-${memoMessageKeyFor(part.idx)}`,
+        idx: part.idx,
+        keyPrefix: part.keyPrefix,
+        messageOverride: part.messageOverride,
+        showTimestamp: false,
+        toolCallsSettled: part.toolCallsSettled,
+        withNotices: part.withNotices,
+        hideRepeatedHeader: part.commentary === true,
+      }, false);
       map.set(plan.key, {
         cost: sumCost(plan.parts.map((part) => part.messageOverride)),
         cacheMisses: summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => memoDisplayMessages[i])),
-        renderChildren: () => plan.parts.map((part) => renderMemoMessage({
-          kind: "message",
-          key: `${part.keyPrefix}-${memoMessageKeyFor(part.idx)}`,
-          idx: part.idx,
-          keyPrefix: part.keyPrefix,
-          messageOverride: part.messageOverride,
-          showTimestamp: false,
-          toolCallsSettled: part.toolCallsSettled,
-          withNotices: part.withNotices,
-        }, false)),
+        renderChildren: () => technicalParts.map(renderPart),
+        ...(commentaryParts.length ? { renderCommentary: () => commentaryParts.map(renderPart) } : {}),
       });
     }
     return map;
@@ -1263,7 +1282,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                 const groupMeta = memoGroupMetaMap.get(plan.key);
                 return (
                   <div key={plan.key} data-virtual-key={plan.key} style={{ display: "flow-root" }} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
-                    <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} autoCollapse={chatViewEnhancements.taskToolAutoCollapseEnabled} cost={groupMeta?.cost} cacheMisses={groupMeta?.cacheMisses} renderChildren={groupMeta?.renderChildren} t={t} />
+                    <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} autoCollapse={chatViewEnhancements.taskToolAutoCollapseEnabled} cost={groupMeta?.cost} cacheMisses={groupMeta?.cacheMisses} commentary={groupMeta?.renderCommentary?.()} renderChildren={groupMeta?.renderChildren} t={t} />
                   </div>
                 );
               };
@@ -1353,6 +1372,21 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                 {nativeTaskTiming && (
                   <NativeLiveStopwatch key={nativeTaskTiming.taskId} timing={nativeTaskTiming} />
                 )}
+                {(() => {
+                  const hasVisibleStreamingSpeedHeader = Boolean(
+                    streamState.isStreaming
+                    && liveTurnSpeed
+                    && liveTurnSpeed.tps > 0
+                    && memoPlans.some((plan) => (
+                      plan.kind === "message"
+                      && plan.idx === messages.length
+                      && Boolean((memoDisplayMessages[plan.idx] as AssistantMessage | undefined)?.provider)
+                    )),
+                  );
+                  return !hasVisibleStreamingSpeedHeader && liveTurnSpeed && liveTurnSpeed.tps > 0
+                    ? <LiveTurnSpeedBadge speed={liveTurnSpeed} />
+                    : null;
+                })()}
                 {(() => {
                   const label = phaseLabel(agentPhase, t);
                   return label ? <span className="animate-[pulse_1.5s_infinite]">{label}</span> : null;
@@ -1472,7 +1506,11 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         {isEmptyNew && (newSessionCwd || executionEngine) && (
           <div className="chat-new-session-context-bar" data-pi-new-session-context="true">
             <span className="chat-new-session-context-chip">
-              <span aria-hidden="true">⌘</span>
+              <PiWebBrandIcon
+                variant={executionEngine === "codex" ? "codex" : "pi"}
+                size={11}
+                style={{ display: "block", flexShrink: 0, color: "currentColor" }}
+              />
               <span>{executionEngine === "codex" ? "Codex" : "Pi Agent"}</span>
             </span>
             {newSessionCwd && (

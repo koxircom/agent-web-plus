@@ -15,6 +15,7 @@ export const loadPluginsConfig = () => import("./PluginsConfig").then((module) =
 export const loadMcpConfig = () => import("./McpConfig").then((module) => module.McpConfig);
 export const loadExecutionEngineSettings = () => import("./ExecutionEngineSettings").then((module) => module.ExecutionEngineSettings);
 export const loadCollaborationSettings = () => import("./CollaborationSettings").then((module) => module.CollaborationSettings);
+export const loadLearningSettings = () => import("./LearningSettings").then((module) => module.LearningSettings);
 export const loadUsersSettings = () => import("./settings/UsersSettingsPanel").then((module) => module.UsersSettingsPanel);
 export const loadLspPolicySection = () => import("./settings/LspPolicySection").then((module) => module.LspPolicySection);
 
@@ -26,6 +27,7 @@ const sectionLoaders = {
   mcp: loadMcpConfig,
   "execution-engine": loadExecutionEngineSettings,
   collaboration: loadCollaborationSettings,
+  learning: loadLearningSettings,
 };
 
 export function preloadSettingsSection(section: SettingsSection, cwd?: string | null, prefetchData = false) {
@@ -62,6 +64,7 @@ export function SettingsSectionIcon({ section, size = 16, strokeWidth = 1.8 }: {
   if (section === "mcp") return <svg {...common}><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6" /></svg>;
   if (section === "execution-engine") return <svg {...common}><rect x="3" y="4" width="7" height="6" rx="1.5" /><rect x="14" y="14" width="7" height="6" rx="1.5" /><path d="M10 7h3a2 2 0 0 1 2 2v5M14 17h-3a2 2 0 0 1-2-2v-5" /></svg>;
   if (section === "collaboration") return <svg {...common}><path d="M17 3v4a2 2 0 0 1-2 2H5M9 5 5 9l4 4M7 21v-4a2 2 0 0 1 2-2h10M15 19l4-4-4-4" /></svg>;
+  if (section === "learning") return <svg {...common}><path d="M12 3 2 8l10 5 10-5-10-5Z" /><path d="M6 10.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-5.5" /><path d="M22 8v6" /></svg>;
   if (section === "enhancements") return <svg {...common}><path d="M12 2v4m0 12v4M2 12h4m12 0h4m-3.5-6.5 2.5-2.5m-15 15 2.5-2.5m0-10-2.5-2.5m15 15-2.5-2.5" /><circle cx="12" cy="12" r="2.5" /></svg>;
   if (section === "notifications") return <svg {...common}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>;
   if (section === "archived") return <svg {...common}><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg>;

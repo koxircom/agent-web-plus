@@ -114,8 +114,8 @@ test("24-hour filtering includes only matched timeline usage and subtask costs s
     ["边界自动任务", "2026-10-18", 13],
   ]);
 
-  const panelSource = fs.readFileSync(path.join(__dirname, "../enhancements/pi-usage-panel.js"), "utf8");
+  const panelSource = fs.readFileSync(path.join(__dirname, "../components/settings/UsageDashboardTab.tsx"), "utf8");
   assert.match(panelSource, /data-usage-subtask-details/);
   assert.match(panelSource, /调用日期（北京时间）/);
-  assert.match(panelSource, /formatCostWithBadge\(task, "codex", ledger\.pricing\)/);
+  assert.match(panelSource, /formatCostText\(task, "codex", ledger\.pricing\)/);
 });

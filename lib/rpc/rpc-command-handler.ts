@@ -9,7 +9,7 @@ import { getDurableRunJournal, type DurableRunMode } from "../durable-run-journa
 import { createJournalCommandAdapter, enrichDurableDispatchWithSidecar, executeDurableSlashCommand, isDurableCommandText, submitSidecarTaskGuarded, type GuardedSidecarSubmitOutcome } from "../durable-command";
 import { collectUnseededEntries, DurableEventBridge, readLatestDurableSync, type DurableBridgeSessionManagerLike } from "../durable-event-bridge";
 import { getDurableWorkerClient, type DurableConversationStateResponse } from "../durable-worker-client";
-import { executeSwarmSlashCommand, isSwarmCommandText } from "../swarm-command";
+import { executeSwarmSlashCommand, isBareSwarmCommandText, isSwarmCommandText } from "../swarm-command";
 import { buildDefaultWorkersForGoal, getSwarmOrchestrator } from "../swarm-orchestrator";
 import { getBuiltinChainTemplate } from "../swarm-presets";
 import { collectStartupIssues, limitStartupNotices } from "../startup-issues";
@@ -136,6 +136,139 @@ import {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type RpcCommandHost = any;
+
+interface QueueRetryErrorGuardState {
+  retrying: boolean;
+  lastAssistantErrored: boolean;
+  subscribed: boolean;
+}
+
+const queueRetryGuardStates = new WeakMap<object, QueueRetryErrorGuardState>();
+const wrappedFollowUpQueues = new WeakSet<object>();
+const wrappedSteeringQueues = new WeakSet<object>();
+const wrappedAgents = new WeakSet<object>();
+
+function readLastAssistantStopReason(inner: RpcCommandHost): string | null {
+  const lastAssistant = inner?._lastAssistantMessage;
+  if (lastAssistant && typeof lastAssistant === "object" && typeof lastAssistant.stopReason === "string") {
+    return lastAssistant.stopReason;
+  }
+  const messages = inner?.agent?.state?.messages;
+  if (Array.isArray(messages)) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (msg && typeof msg === "object" && msg.role === "assistant" && typeof msg.stopReason === "string") {
+        return msg.stopReason;
+      }
+    }
+  }
+  return null;
+}
+
+export function ensureQueueRetryErrorGuard(host: RpcCommandHost): QueueRetryErrorGuardState | null {
+  const inner = host?.inner;
+  if (!inner || typeof inner !== "object") return null;
+  let state = queueRetryGuardStates.get(inner);
+  if (!state) {
+    const initialStopReason = readLastAssistantStopReason(inner);
+    state = {
+      retrying: inner.isRetrying === true || (typeof inner.retryAttempt === "number" && inner.retryAttempt > 0),
+      lastAssistantErrored: initialStopReason === "error",
+      subscribed: false,
+    };
+    queueRetryGuardStates.set(inner, state);
+  }
+
+  if (!state.subscribed && typeof inner.subscribe === "function") {
+    state.subscribed = true;
+    inner.subscribe((event: Record<string, unknown>) => {
+      if (!event || typeof event !== "object") return;
+      if (event.type === "auto_retry_start") {
+        state!.retrying = true;
+        return;
+      }
+      if (event.type === "auto_retry_end") {
+        state!.retrying = false;
+        return;
+      }
+      if (event.type === "message_end") {
+        const msg = event.message as { role?: string; stopReason?: string } | undefined;
+        if (msg?.role === "assistant") {
+          if (msg.stopReason === "error") {
+            state!.lastAssistantErrored = true;
+          } else if (msg.stopReason && msg.stopReason !== "aborted") {
+            state!.lastAssistantErrored = false;
+          }
+        }
+        return;
+      }
+      if (event.type === "agent_end") {
+        const messages = Array.isArray(event.messages)
+          ? (event.messages as Array<{ role?: string; stopReason?: string }>)
+          : [];
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const msg = messages[i];
+          if (msg?.role === "assistant") {
+            if (msg.stopReason === "error") {
+              state!.lastAssistantErrored = true;
+            } else if (msg.stopReason && msg.stopReason !== "aborted") {
+              state!.lastAssistantErrored = false;
+            }
+            break;
+          }
+        }
+        if (event.willRetry === true) {
+          state!.retrying = true;
+        }
+      }
+    });
+  }
+
+  const agent = inner.agent;
+  if (!agent || typeof agent !== "object") return state;
+
+  const isRetryingNow = () =>
+    state!.retrying || inner.isRetrying === true || (typeof inner.retryAttempt === "number" && inner.retryAttempt > 0);
+  const isFollowUpBlocked = () =>
+    Boolean(host.queuePausedByStop || isRetryingNow() || state!.lastAssistantErrored);
+  const isPostErrorSettleBlocked = () =>
+    Boolean(host.queuePausedByStop || (state!.lastAssistantErrored && !isRetryingNow()));
+
+  const followUpQueue = agent.followUpQueue;
+  if (followUpQueue && typeof followUpQueue === "object" && typeof followUpQueue.drain === "function" && !wrappedFollowUpQueues.has(followUpQueue)) {
+    wrappedFollowUpQueues.add(followUpQueue);
+    const origDrain = followUpQueue.drain.bind(followUpQueue);
+    followUpQueue.drain = () => {
+      if (isFollowUpBlocked()) return [];
+      return origDrain();
+    };
+  }
+
+  const steeringQueue = agent.steeringQueue;
+  if (steeringQueue && typeof steeringQueue === "object" && typeof steeringQueue.drain === "function" && !wrappedSteeringQueues.has(steeringQueue)) {
+    wrappedSteeringQueues.add(steeringQueue);
+    const origSteeringDrain = steeringQueue.drain.bind(steeringQueue);
+    steeringQueue.drain = () => {
+      if (isPostErrorSettleBlocked()) return [];
+      return origSteeringDrain();
+    };
+  }
+
+  if (typeof agent.hasQueuedMessages === "function" && !wrappedAgents.has(agent)) {
+    wrappedAgents.add(agent);
+    const origHasQueuedMessages = agent.hasQueuedMessages.bind(agent);
+    agent.hasQueuedMessages = () => {
+      const hasSteering = typeof steeringQueue?.hasItems === "function" ? steeringQueue.hasItems() : false;
+      const hasFollowUp = typeof followUpQueue?.hasItems === "function" ? followUpQueue.hasItems() : false;
+      if (!steeringQueue && !followUpQueue) {
+        return isFollowUpBlocked() ? false : origHasQueuedMessages();
+      }
+      return (!isPostErrorSettleBlocked() && hasSteering) || (!isFollowUpBlocked() && hasFollowUp);
+    };
+  }
+
+  return state;
+}
 
 async function waitForBackgroundCompactionExit(host: RpcCommandHost): Promise<void> {
   if (typeof host.abortBackgroundCompaction === "function") {
@@ -307,6 +440,7 @@ export async function executeRpcCommand(
     }
 
     case "prompt": {
+      const retryErrorGuard = ensureQueueRetryErrorGuard(host);
       if (command.internalAutoResume !== true) {
         try { cancelUsageLimitRecovery(host.sessionId, "user_message"); } catch { /* ignore */ }
       }
@@ -333,6 +467,10 @@ export async function executeRpcCommand(
         }
         const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
+        if (retryErrorGuard && !streamingBehavior && command.internalAutoResume !== true) {
+          retryErrorGuard.lastAssistantErrored = false;
+          retryErrorGuard.retrying = false;
+        }
         let promptText = typeof command.message === "string" ? command.message : "";
         if (isDurableCommandText(promptText)) {
           const durableCtx = host.getDurableDispatchContext();
@@ -367,6 +505,7 @@ export async function executeRpcCommand(
                 : undefined;
               host.commitLocalSlashExchange(promptText, durableDispatch.text, requestId, {
                 persistInTranscript: true,
+                ...(promptImages && promptImages.length ? { images: promptImages } : {}),
               });
               host.emit({
                 type: "extension_ui_request",
@@ -427,7 +566,7 @@ export async function executeRpcCommand(
         }
         if (isSwarmCommandText(promptText)) {
           const orchestrator = getSwarmOrchestrator();
-          const isBareSwarm = promptText.trim() === "/swarm";
+          const isBareSwarm = isBareSwarmCommandText(promptText);
           const swarmDispatch = await executeSwarmSlashCommand(
             { sessionId: host.sessionId, cwd: host.cwd },
             promptText,
@@ -529,6 +668,7 @@ export async function executeRpcCommand(
               : undefined;
             host.commitLocalSlashExchange(promptText, swarmDispatch.text, requestId, {
               persistInTranscript: !isBareSwarm,
+              ...(promptImages && promptImages.length ? { images: promptImages } : {}),
             });
             host.emit({
               type: "extension_ui_request",
@@ -1239,6 +1379,7 @@ export async function executeRpcCommand(
     }
 
     case "promote_queued_message": {
+      ensureQueueRetryErrorGuard(host);
       return promote(host.inner, command.token as string);
     }
 
@@ -1265,6 +1406,7 @@ export async function executeRpcCommand(
     }
 
     case "steer": {
+      ensureQueueRetryErrorGuard(host);
       try { cancelUsageLimitRecovery(host.sessionId, "user_message"); } catch { /* ignore */ }
       const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
       if (host.durableRunActive) {
@@ -1283,6 +1425,7 @@ export async function executeRpcCommand(
     }
 
     case "follow_up": {
+      ensureQueueRetryErrorGuard(host);
       try { cancelUsageLimitRecovery(host.sessionId, "user_message"); } catch { /* ignore */ }
       const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
       if (host.durableRunActive) {

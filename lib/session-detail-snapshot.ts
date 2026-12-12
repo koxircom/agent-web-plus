@@ -4,6 +4,8 @@ import { buildSessionContext } from "./session-context";
 import { projectTreeForResponse, toSummaryTree } from "./project-tree";
 import { computeSessionTotalActiveMs } from "./session-timing";
 import { computeSessionStats, type SessionFileStats } from "./session-stats";
+import { readPersistedPricingCatalogSync } from "./pricing-catalog-store";
+import { resolvePricingRateFromMap } from "./token-cost-pricing";
 import { computeSessionRevision } from "./session-revision";
 import { readSubagentRun, readSubagentSessionResources } from "./subagent-session-snapshot";
 import { readSessionToolSelection } from "./session-tool-selection";
@@ -40,6 +42,9 @@ export function buildSessionDetailSnapshot(
   sessionManager: SessionManager,
   options: SessionDetailSnapshotOptions,
 ): SessionDetailSnapshot {
+  const pricingMap = readPersistedPricingCatalogSync();
+  const resolveRate = (model?: string | null, provider?: string | null) =>
+    resolvePricingRateFromMap(pricingMap, model, provider);
   const entries = sessionManager.getEntries() as unknown as SessionEntry[];
   const leafId = sessionManager.getLeafId();
   const projectedTree = projectTreeForResponse(sessionManager.getTree());
@@ -50,9 +55,10 @@ export function buildSessionDetailSnapshot(
     deferToolResultImages: options.deferToolResultImages,
     tail: options.tail,
     sessionId: options.sessionId,
+    resolveRate,
   });
   const totalActiveMs = computeSessionTotalActiveMs(entries);
-  const stats = computeSessionStats(entries);
+  const stats = computeSessionStats(entries, { resolveRate });
   const latestEntry = entries[entries.length - 1] as { id?: string } | undefined;
   const snapshotRevision = computeSessionRevision({
     filePath: options.filePath,

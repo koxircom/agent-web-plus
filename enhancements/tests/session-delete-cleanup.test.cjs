@@ -5,10 +5,10 @@ const path = require('node:path');
 const createJiti = require('jiti');
 
 const jiti = createJiti(__filename, { interopDefault: true });
-const { createRegistryHelpersController } = jiti(path.join(__dirname, '../../lib/native-registry-helpers-engine.ts'));
+const { createRegistryHelpersController } = jiti(path.join(__dirname, '../../lib/sidebar/session-helpers.ts'));
 
-const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
-assert.ok(source.includes('ctx.fn.cleanupDeletedSessionEverywhere = (sessionId) => getRegHelpersCtrl()?.cleanupDeletedSessionEverywhere?.(sessionId);'), 'module 02 must delegate cleanupDeletedSessionEverywhere');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/sidebar-decorations-store.ts'), 'utf8');
+assert.ok(source.includes('ensureHelpersController()?.cleanupDeletedSessionEverywhere?.(sessionId)'), 'native decorations store must delegate cleanupDeletedSessionEverywhere');
 
 test('cleanupDeletedSessionEverywhere only invokes archive cleanup for Pi sessions', async () => {
   const calls = { pi: [], codex: [], errors: [], clearedTags: [] };

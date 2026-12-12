@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type RefObject } from "react";
 import { isMessageGroupAnchor } from "@/lib/message-display";
 import type { AgentMessage, TextContent, UserMessage } from "@/lib/types";
+import { getNativeHistoryState, loadEarlierNativeHistory } from "@/lib/enhancement-chat-bridge";
 import { useNavigationIndex, type NavigationIndex } from "@/hooks/useNavigationIndex";
 import { useMinimapBookmarks } from "@/hooks/useMinimapBookmarks";
 import { useMobileHorizontalSwipe } from "@/hooks/useMobileHorizontalSwipe";
@@ -65,7 +66,7 @@ export function getUserPreview(message: UserMessage): string {
 }
 
 /** Assign 1-based serial numbers strictly to loaded user turns.
- *  Reads window.__PI_ENH_GET_HISTORY_STATE__() safely (SSR-guarded) to resolve total turns. */
+ *  Reads native history state safely (SSR-guarded) to resolve total turns. */
 export function computeUserTurnNumbers(
   turns: TurnInfo[],
   historyTotalTurns?: number | null,
@@ -80,7 +81,7 @@ export function computeUserTurnNumbers(
     totalTurns = historyTotalTurns;
   } else if (typeof window !== "undefined") {
     try {
-      const history = (window as any).__PI_ENH_GET_HISTORY_STATE__?.();
+      const history = getNativeHistoryState();
       if (
         history &&
         typeof history.totalTurns === "number" &&
@@ -190,14 +191,23 @@ export function layoutNodes(allNodes: NodeInfo[], minimapHeight: number): NodeLa
 export function getMinimapHistorySettings(): { initialTurns: number; stepTurns: number } {
   if (typeof window !== "undefined") {
     try {
-      const fn = (window as any).__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__;
-      if (typeof fn === "function") {
-        const s = fn();
-        return {
-          initialTurns: Math.max(5, Math.min(50, Math.floor(Number(s?.initialTurns) || 5))),
-          stepTurns: Math.max(1, Number(s?.stepTurns) || 5),
-        };
-      }
+      const storage = window.localStorage;
+      const rawSettings = storage?.getItem("pi-enh-settings-v1");
+      const parsed = rawSettings ? JSON.parse(rawSettings) : null;
+      const pluginSettings =
+        parsed?.settings?.["minimap-full-nav"] ?? parsed?.settings?.["chat-minimap-navigator"] ?? null;
+      const rawInitial = pluginSettings?.initialTurns ?? storage?.getItem("pi-enh-minimap-initial-turns");
+      const rawStep = pluginSettings?.stepTurns ?? storage?.getItem("pi-enh-minimap-step-turns");
+      const initialNum = Number(rawInitial);
+      const stepNum = Number(rawStep);
+      return {
+        initialTurns: Number.isFinite(initialNum) && initialNum > 0
+          ? Math.max(5, Math.min(50, Math.floor(initialNum)))
+          : 5,
+        stepTurns: Number.isFinite(stepNum) && stepNum > 0
+          ? Math.max(1, Math.min(50, Math.floor(stepNum)))
+          : 5,
+      };
     } catch {}
   }
   return { initialTurns: 5, stepTurns: 5 };
@@ -213,11 +223,10 @@ export function readMinimapHistoryState(loadedCount: number): {
   hasEarlierMessages: boolean;
   oldestEntryId?: string | null;
 } {
-  let nativeState: any = null;
+  let nativeState: ReturnType<typeof getNativeHistoryState> = null;
   if (typeof window !== "undefined") {
     try {
-      const fn = (window as any).__PI_ENH_GET_HISTORY_STATE__;
-      if (typeof fn === "function") nativeState = fn();
+      nativeState = getNativeHistoryState();
     } catch {}
   }
   const currentSessionId = nativeState?.sessionId || "current";
@@ -756,8 +765,8 @@ export function ChatMinimap({
   const runContinuousLoad = useCallback((desiredTargetTurns: number, source: string) => {
     if (isLoadingEarlierRef.current) return false;
 
-    const loader = typeof window !== "undefined" ? (window as any).__PI_ENH_LOAD_EARLIER__ : null;
-    if (typeof loader !== "function") return false;
+    const loader = typeof loadEarlierNativeHistory === "function" ? loadEarlierNativeHistory : null;
+    if (!loader) return false;
 
     preservePreviewScroll();
     isLoadingEarlierRef.current = true;
@@ -801,7 +810,7 @@ export function ChatMinimap({
           pageCount++;
           let res: any;
           try {
-            res = await loader(fetchTail, source);
+            res = await loader(fetchTail);
           } catch (e) {
             if (sessionGenerationRef.current !== generation) return;
             setLoadError(true);
@@ -944,7 +953,8 @@ export function ChatMinimap({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    (window as any).__PI_ENH_CLOSE_MINIMAP__ = (animate?: boolean) => {
+    const handleClose = (event: Event) => {
+      const animate = Boolean((event as CustomEvent<{ animate?: boolean }>).detail?.animate);
       cancelPreviewHide();
       closedByUserRef.current = true;
       if (animate && previewBoxRef.current) {
@@ -968,7 +978,8 @@ export function ChatMinimap({
         setMouseYRatio(null);
       }
     };
-    (window as any).__PI_ENH_OPEN_MINIMAP__ = (ratio?: number) => {
+    const handleOpen = (event: Event) => {
+      const ratio = (event as CustomEvent<{ ratio?: number }>).detail?.ratio;
       if (gestureTimerRef.current) {
         clearTimeout(gestureTimerRef.current);
         gestureTimerRef.current = null;
@@ -985,13 +996,13 @@ export function ChatMinimap({
         setMouseYRatio(Math.max(0, Math.min(1, ratio)));
       }
     };
-    (window as any).__PI_ENH_IS_MINIMAP_OPEN__ = () => Boolean(minimapHovered);
+    window.addEventListener("pi:minimap-close", handleClose);
+    window.addEventListener("pi:minimap-open", handleOpen);
     return () => {
-      delete (window as any).__PI_ENH_CLOSE_MINIMAP__;
-      delete (window as any).__PI_ENH_OPEN_MINIMAP__;
-      delete (window as any).__PI_ENH_IS_MINIMAP_OPEN__;
+      window.removeEventListener("pi:minimap-close", handleClose);
+      window.removeEventListener("pi:minimap-open", handleOpen);
     };
-  }, [cancelPreviewHide, minimapHovered]);
+  }, [cancelPreviewHide]);
 
   const handlePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     lastPointerTypeRef.current = event.pointerType || "mouse";
@@ -1535,6 +1546,7 @@ export function ChatMinimap({
     <div
       ref={containerRef}
       data-minimap-native-owner="true"
+      data-minimap-open={minimapHovered ? "true" : "false"}
       className={overlay ? undefined : "chat-desktop-minimap"}
       onMouseEnter={overlay ? undefined : showPreview}
       onMouseLeave={overlay ? undefined : handleMouseLeave}

@@ -3,6 +3,152 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.42.6] - 2026-12-12
+
+### Fixed
+- **输入框已有文字时 `/` 无法打开斜杠命令菜单**：在 `components/chat-input/chat-input-helpers.tsx` 新增 `extractSlashQuery()` 与 `applySlashCommandToValue()`，并在 `components/ChatInput.tsx` 及 `components/chat-input/useChatInputCompletions.ts` 接入。除行首 `/`、`／` 外，在空格、标点或中文等非 ASCII 字符后输入 `/`（如 `你好 /swa`、`已有文字/`）也可唤起斜杠命令菜单，且选择命令仅替换末尾 `/query` 片段而保留前文；同时避免对 ASCII URL 或文件路径误触发。
+- **`<analysis>` 内联推理标签原样泄漏到正文**：`lib/inline-thinking.ts` 在 `<thinking>`、`<think>` 基础上补充识别 `<analysis>`（含未闭合片段与代码块豁免），防止模型将推理分析标签直接裸露在正式回复文本中。
+
+## [1.42.5] - 2026-12-12
+
+### Added
+- **Token 消耗金额展示与模型价格半个月自动同步**：
+  - `lib/token-cost-pricing.ts` 新增模型单价归一化、大小写与前缀归一化匹配、`calculateTokenCostUsd()` 及内置/精选 2026 模型费率表，当持久化记录未保存费用或费用为 `0` 时自动按模型单价回算美元消耗（显式免费模型保持 `$0.00`）。
+  - `lib/model-pricing-sync.ts` 与 `/api/usage/pricing` 新增每 15 天（半个月）一次的模型价格同步调度与按需刷新：从 `models.dev/api.json`、内置及精选费率更新 `models.json` 中缺失或为 `0` 的模型费率，同时保留手工自定义费率与免费标记，并经纯 Node 无 SDK 依赖的 `lib/pricing-catalog-store.ts` 持久化读取 `state/model-pricing-catalog.json`（避免 CJS Worker 误加载 ESM SDK）。
+  - 顶部状态栏 `components/SessionUsageSummary.tsx`（`Token` 旁显示 `$` 金额及悬浮明细）与回合明细 `components/NativeTurnUsage.tsx` 全链路接入 `useUsagePricingRates()`，当历史消息或模型缺少原位费用时自动展示回算后的美元金额。
+
+### Fixed
+- **流式消息块偶发 `Cannot read properties of undefined (reading 'type')` 崩溃**：`lib/streaming-message.ts` 改为使用 `WeakMap` 槽位跟踪与 `sanitizeContentBlocks()` 压缩输出，彻底消除乱序 `contentIndex` 或 `snapshot` 中的空洞/`undefined` 块；同步为 `lib/inline-thinking.ts`、`lib/message-display.ts`、`components/MessageView.tsx`、`components/chat-window/chat-render-plans.ts`、`components/chat-window/useChatWindowSwarmAndStats.ts`、`hooks/use-agent-session/processAgentEvent.ts`、`lib/session-stats.ts`、`lib/native-turn-usage.ts` 及 `lib/native-model-speed.ts` 补充防御性空块过滤。
+
+## [1.42.4] - 2026-12-11
+
+### Fixed
+- **Live Portal 预览打不开（10.0.0.2 拒绝连接）**：根因是本应用对页面统一发送 `Content-Security-Policy: frame-ancestors 'self'` 与 `X-Frame-Options: SAMEORIGIN`，而 Live Portal 画布用 `<iframe>` 嵌入的是**同机另一个端口**（:30141 页面嵌入 :30140），端口不同即跨源，浏览器据此拒绝加载。`lib/frame-ancestors.ts` 新增 `sameHostFrameAncestorSources()`，按请求 Host 生成 `http://<host>:*` 与 `https://<host>:*`，把放行范围严格限制在同一台机器；`proxy.ts` 在页面响应上应用它。新增 `PI_WEB_FRAME_ANCESTORS_SAME_HOST=0` 可回到仅 `'self'` 的严格基线。
+- **设置页「学习」分区未接线**：`components/LearningSettings.tsx`（自动复盘 / 经验记录 / 技能采纳 UI）与 `app/api/learning` 后端均已完整实现，但设置面板从未引用该组件，用户无从进入。现已在 `settings-navigation` 注册 `learning` 分区，并在设置面板 Agent 分组下接入该分区（含图标与三语言标签）。
+
+## [1.42.3] - 2026-12-11
+
+### Changed
+- **输入框引擎标识改用原生品牌小 logo 并与设置页面对齐**：`components/ChatWindow.tsx` 新会话上下文胶囊不再使用 `⌘` 字符图标，改为原生矢量 `PiWebBrandIcon`（Pi / Codex 自动切换），尺寸 11px、颜色继承、垂直居中；`app/composer.css` 的胶囊同步去掉等宽字体并收紧间距，视觉上与设置页左栏的品牌行保持一致，去掉了多余的符号提示。
+
+## [1.42.2] - 2026-12-11
+
+### Changed
+- **阶段性正文与工具调用合并为同一视觉分组（对齐 Codex CLI）**：`components/chat-window/chat-render-plans.ts` 中只有该轮最终回答独立成条，其余中间 commentary 一律并入紧随其后的工具折叠组；`ProcessDetailsGroup` 新增 `commentary` 插槽，在折叠摘要上方渲染带 `•` 圆点的正文段落，并且不再重复模型标题行。原来"一段正文 + 一个工具组"被拆成两个视觉块的问题随之消失。
+
+### Fixed
+- **ESC 停止任务防误触**：`components/ChatInput.tsx` 的 Escape 停止改为两段式确认。第一次按下只在 2.5 秒内"预备停止"，第二次按下才真正中止；超时、任务结束或离开运行态会自动解除预备状态。既消除了误按即中断的风险，也保留了键盘快捷键。
+
+## [1.42.1] - 2026-12-11
+
+### Upgraded
+- **Pi Agent / Pi Durable SDK `1.9.0` → `1.9.1`**：全部 10 个 `@earendil-works/*` 运行时依赖同步升级；`check-sdk-baseline` 校验通过，Durable Sidecar 健康上报 `durableVersion: 1.9.1`。
+
+### Fixed
+- **阶段性正文不再被折叠（对齐 Codex CLI 输出）**：`components/chat-window/chat-render-plans.ts` 的 `shouldKeepIntermediatePublicRun()` 恒为真，所有公开 commentary 一律外露；中间步骤采用 `•` 圆点排版并隐藏重复模型标题行（`MessageView` 新增 `hideRepeatedHeader`），仅思考块与工具调用进入 `ProcessDetailsGroup` 折叠。
+- **修复「1 条注释」残留与引用未发送**：`components/NativeQuoteAnnotations.tsx` 此前仅挂载旧 `window.__PI_ENH_*` 全局桥，而 `ChatInput` 已迁移到 `registerNativeAnnotationBridge`，导致注释计数恒为 0、`prepareNativeAnnotationSubmission()` 恒返回 `null`。现已注册原生桥并同步派发提交状态事件，纯注释与「文字+注释」消息在空闲与排队发送下均能正确带出并在成功后清空。
+- **修复已提交消息幽灵「发送待确认」**：带已上传文件附件（`composerRecovery.files`）的排队消息在服务端回 `committed` 后仍被 `certifyDeliveredPromptCapacity` 与 `piOriginalMatchesMessage` 硬性判否，因而降级为 `uncertain` 并永久滞留。新增只读 `verifyCommittedSubmissionOriginal()`，在不改动容量槽位核算的前提下，经服务端 JSONL 落盘核验后安全释放备份，并接入事件流与轮询两条路径。
+- **排队消息编辑后原位回插**：新增 `lib/composer-queue-client.ts` 的 `rememberQueueEditSlot()` / `applyQueueEditReinsert()`。召回单条排队消息时记录其在所属执行类（steer / follow-up）中的槽位、前后邻居与是否为队尾（仅存不透明 token 与文本预览，不存图片）；重新入队后通过既有原子 `reorder_queued_message` RPC 移回原邻居之前。队尾项无需 reorder（入队即复原位）；邻居消失或新 token 有歧义时安全放弃，绝不猜测位置。
+
+### Removed
+- **清理部署目录遗留的陈旧测试资产**：归档 93 个已退役的 `tests/*.pw.*` 规范与 7 个引用 `playwright` 的陈旧 `.test.mjs`（`components/NativeTurnDuration.test.mjs`、`lib/urgent-*.test.mjs`），并修正 `hooks/useAgentSession.task897.test.mjs`、`lib/urgent-cross-session.test.mjs` 使其对齐 v1.42.0 重构后的真实所有者。`pw-tier` 对账门禁恢复 9/9。
+
+## [1.42.0] - 2026-12-11
+
+### Changed & Removed
+- **Phase 4 彻底清零全部 13 个 `lib/native-*-engine.ts` 与 `lib/native-chat-view/`（净删 17 个文件、7,713 行代码；v1.38.0 → v1.42.0 四阶段累计净删 79 个文件、25,000+ 行）**：
+  - **设置/维护与 `lib/native-chat-view/` 清零**：将 `checkPiAgentUpdate` / `getPiAgentUpdateState` 抽入 `lib/pi-agent-update.ts`，归档日期/路径辅助抽入 `lib/settings-archive-helpers.ts`，Subagent 调度远端状态抽入 `lib/subagent-dispatch-state.ts`，插件注册目录与偏好控制收敛至 `lib/enhancement-preferences-store.ts`；彻底删除 `lib/native-chat-view/`（5 文件）、`lib/native-chat-view-engine.ts`、`lib/native-settings-panels-engine.ts` 与 `lib/native-plugin-registry-engine.ts`。
+  - **批量删除、项目状态与基础存储/通知收口**：将纯多选/Shift 区间选/持久化批删状态机收敛至 `lib/session-batch-store.ts`，项目状态聚合与 `getPendingAskUserRequests` 收敛至 `lib/project-status-store.ts`，`safeSetLocalStorage` 与通知/Toast 适配收敛至 `lib/native-storage.ts`；彻底删除 `lib/native-batch-delete-engine.ts`、`lib/native-project-status-engine.ts` 与 `lib/native-core-ui-engine.ts`。
+  - **7 个侧边栏大引擎拆解为纯 `lib/sidebar/*` 模块**：将剩余 7 个侧边栏引擎剥离旧 DOM 扫描/行补丁死代码并拆分为 `lib/sidebar/{archive-idb,archive-pin-state,session-model-cache,session-groups,session-actions,session-helpers,session-metadata}.ts`（7,187 行 → 5,005 行），由 `lib/sidebar-decorations-store.ts` 直连消费；全部 13 个 `lib/native-*-engine.ts` 清零，同步更新 `package.json` 与 `scripts/qa/manifest.json` 测试清单。
+
+## [1.41.0] - 2026-12-10
+
+### Changed & Removed
+- **Phase 3 双轨清债终极清零（删除 `lib/enhancements-runtime/`、`PiWebEnhancementsRuntime` 与 `window.fetch` 全局猴补）**：
+  - **彻底消灭 `window.fetch` 全局猴补与增强运行时引导壳**：新增 `lib/native-api-cache.ts`（显式封装 `/api/models/enabled`、`/api/auth/providers`、`invalidateModelsCache()` 与 `clearSessionCache()`）、`lib/uuid-route-self-heal.ts` 与轻量 `components/NativeClientBootstrap.tsx`（48 行），替换 `app/page.tsx` 中的 `<PiWebEnhancementsRuntime>`；全面摘除 `HEAD /api/enhancement-state` 探针、`window.__PI_WEB_ENHANCEMENTS_LOADED__` 与生产代码中一切 `window.fetch =` 全局劫持，浏览器内 `window.fetch` 恢复原生 `[native code]`。
+  - **迁移剩余生产 `__PI_ENH_*` 桥接调用**：迁移 `processAgentEvent.ts`、`useSessionTreeActions.ts`、`useSessionModelsAndTools.ts`、`AppShell.tsx`、`CodexArchivedPanel.tsx`、`EnhancementsSettingsTab.tsx`、`QuoteSelectionToolbar.tsx`、`NativeQuoteAnnotations.tsx`、`settings-tab-prefetch.ts`、`session-sync-client.ts` 直连原生模块，并清理保留的 13 个 `lib/native-*-engine.ts` 中的死全局安装桩。
+  - **删除退役目录、零引用引擎与孤立旧测试**：整目录删除 `lib/enhancements-runtime/`、删除 `components/PiWebEnhancementsRuntime.tsx`、`lib/enhancement-state-bootstrap.ts`、4 个零引用旧引擎（`native-session-cache-engine.ts`、`native-history-order-engine.ts`、`native-composer-workflow-engine.ts`、`native-session-search-engine.ts`）、`enhancements/lazy-assets.js` 及 21 个孤立旧测试，就地迁移 20 个行为守卫测试至纯原生模块并同步精简 `package.json` 测试脚本与 `scripts/qa/manifest.json`。
+
+## [1.40.0] - 2026-12-10
+
+### Changed & Removed
+- **Phase 2 核心桥接全面原生化（删除 21 个旧文件，净删 3,013 行代码）**：
+  - **Settings UI 全面原生 React 化**：新增 `EnhancementsSettingsTab`、`PiArchivedSessionsTab`、`UsageDashboardTab` 三个原生 React 设置标签页直连原生 Store 与 `/api/usage/ledger`，彻底移除 `IsolatedSettingsHost`、`enhancements/pi-usage-panel.js`、`usage-panel-*.js` 静态资产、`native-settings-ui-engine.ts` 与 `native-enhancements-panel-helpers.ts`。
+  - **Plugin Registry & Sidebar 数据层原生化**：新增 `lib/enhancement-preferences-store.ts`、`lib/sidebar-decorations-store.ts`、`lib/project-status-store.ts` 与对应 `hooks/useSidebarDecorations` / `hooks/useProjectStatus`，迁移 `SessionSidebar`、`SessionSearch`、`SessionModelLabel`、`SessionRowMenu`、`FileViewer`、`AppShell`、`QuoteSelectionToolbar` 直连原生数据源，删除 673 行 `lib/enhancement-sidebar-bridge.ts`。
+  - **Composer / Minimap / Excel / Runtime 收口**：新增 `lib/optional-assets.ts` 按需加载 `xlsx-engine`（绝不打入首屏 bundle），迁移 `ExcelSheetPreview`、`ChatInput`、`NativeComposerModeControls`、`ChatMinimap`、`session-row-menu-actions` 与删除未封存检查直连原生逻辑；删除 `settings-bridge.ts`、`registry-and-sidebar.ts`、`composer-and-chat.ts`、`optional-assets.ts` 与 `native-quick-actions-engine.ts`，`lib/enhancements-runtime/` 仅保留 `core-lifecycle.ts` 与 `session-and-cache.ts`。
+## [1.39.0] - 2026-12-10
+
+### Removed & Improved
+- **Phase 1 双轨清债与减重（净删 36 个文件、净删 6,492 行代码）**：
+  - **旧增强占位与构建脚手架彻底退场**：删除已退役的 `enhancements/modules/01..08.js`、`enhancements/pi-web-enhancements.js`、`public/pi-web-enhancements.js`、`public/pi-web-enhancement-loader.js`、`freeze-budget.json`、旧构建/冻结脚本及 13 个孤立单测；收敛为轻量 `scripts/build-static-assets.cjs`（仅保留图标雪碧图、设置目录生成及 `xlsx-engine`/`usage-panel` 构建哈希）与极简 `enhancements/modules/manifest.json`。
+  - **消除启动/强刷 404 隐患**：移除 `lib/native-app-maintenance.ts`、`lib/native-settings-panels-engine.ts`、`public/offline.html`、`public/clean-cache.html` 对已删 `/pi-web-enhancements.js` 与 `/pi-web-enhancement-loader.js` 的预抓和探测请求。
+  - **旧图片编辑器退场与 Composer/Chat 死监听器清理**：删除 `enhancements/assets/image-editor.js`（1,822 行）与旧构建产物，历史图片与标注 100% 收口至原生 `NativeReadonlyImageGallery` + `NativeImageAnnotationEditor`；移除 `lib/enhancements-runtime/composer-and-chat.ts` 中 `initChatObserver`、`initSidebarObserverController` 两个冗余 `MutationObserver`、400ms 秒表轮询、`ALL_SYNC_STEPS` 死 DOM 扫描及无用 `window.__PI_ENH_*` 死桩，并将 `.markdown-body ol` 规则迁入 `app/composer.css`。
+  - **内核注册表/生命周期/UI 引擎精简**：删除 `registry-and-sidebar.ts`、`core-lifecycle.ts`、`native-core-ui-engine.ts`、`index.ts` 中已被原生接管的旧通知扫描、全局 Escape 监听、死内核健康状态与 1500ms 更新定时器，确保 `settings-bridge.ts` 直接读取原生插件目录。
+## [1.38.0] - 2026-12-10
+
+### Added & Improved
+- **AMP Thread Handoff（会话一键无缝交接）**：新增 `lib/thread-handoff.ts`、`POST /api/sessions/[id]/handoff`、`SessionHandoffModal` 及 `/handoff` 斜杠命令，支持从当前分支提炼结构化上下文交接包创建新会话，保留来源回链并兼容一键自动发送。
+- **AMP 轻量只读会话分享（`/share` + `/share/[token]`）**：新增 `lib/session-share-store.ts`、`app/api/share/*`、`app/share/[token]/page.tsx` 与 `SharedSessionView`，创建时自动脱敏 API Key / Token / Cookie / 私钥等凭据，免登录只读阅览、支持有效期（24h/7d/永久）与主动撤销。
+- **AMP Live Portals（运行端口自动探测 + 画布内嵌预览）**：新增 `lib/portal-detector.ts`、`POST /api/portals/probe`（严格限制仅探测回环与 RFC1918 私网防 SSRF，800ms 超时）与 `PortalPreviewBar`，自动将回环地址重写为访问主机名并在画布或新标签打开预览。
+- **AMP / PR 级 Diff 行级批注审查**：升级 `GitMultiDiffModal` 与 `lib/diff-annotations.ts`，支持代码行悬停/点击添加、编辑、删除批注（兼容中文 IME），一键组装文件路径+行号+代码片段+意见回流聊天。
+- **发送键/停止键全状态恒定尺寸与商业化美化**：统一锁定 `28px × 28px` 正圆与 `15px × 15px` `ComposerSendArrowIcon`，删除 `--continue` 图标缩小覆写与按下缩放跳变，精调深浅主题对比度与微交互。
+- **首页防 BFCache / 跨标签版本同步**：为 `/`、`/login`、`/share/*` 补齐 `no-store` 响应头，新增 `lib/runtime-version-sync.ts` 与 `VersionStaleBanner` 跨标签及 `pageshow` 校验版本过期提醒。
+- **过程卡片 `technical-` 紧凑态与扩展告警降噪**：过程组内隐藏重复模型头与中间单步 tokens 胶囊；修复 `nas-command-guard` 对 `https?://` URL 误拦截并移除 `ctx.ui.notify` 错误弹窗；新增 `lib/notice-classifier.ts` 降噪扩展内部运行态告警。
+## [1.37.9] - 2026-12-10
+
+### Improved
+- **精修侧边栏未读完成态蓝点尺寸与去晕视觉（`app/globals.css`、`components/session-sidebar/SessionSidebarPrimitives.tsx`）**：
+  - 将 `.pi-unread-session-dot` 从 `8px` 精调为 `6px × 6px` 实心纯蓝圆点（浅色主题 `#2563eb`、深色主题 `#3b82f6`），与旁侧元信息文字字高比例更加协调；
+  - 彻底移除 `.pi-unread-session-indicator` 半透明圆形底衬（`background: transparent`）及 `box-shadow` 淡蓝外晕，项目下拉未读圆点同步保持 `6px` 纯色无晕风格。
+
+## [1.37.8] - 2026-12-10
+
+### Fixed & Improved
+- **上游异常重试期间禁止自动发出队列后续消息（`lib/rpc/rpc-command-handler.ts`、`components/ChatInput.tsx`）**：
+  - 服务端新增 `ensureQueueRetryErrorGuard` 拦截重试期与最近错误态的 `followUpQueue.drain()`（允许手动点击「引导」移入 `steeringQueue`）；前端在 `retryInfo` 激活时对 `Enter` 与 `Ctrl/Cmd+Enter` 统一入队，不再误发送或提前 drain。
+- **根治撤回编辑幽灵重复任务与消除队列编辑/删除/发送零跳动（`lib/queue-recall-client.ts`、`hooks/useComposerQueueBridge.ts`、`components/ComposerQueue.tsx`、`components/ChatInput.tsx`、`components/chat-input/ChatInputLazyControls.tsx`、`app/composer.css`）**：
+  - 新增会话级有界撤回/删除墓碑（`markQueueIdentityRecalled` / `isQueueIdentityRecalled`），防止撤回（含带图消息）期间因 SSE 快照先到或草稿持久化受限导致已撤回项复活；
+  - 挂载时预加载 `ComposerQueue` chunk、保持 `pending → backup → authoritative` 统一 React `key`、固定队列行高 `35px` 并使用 `preventScroll: true` 聚焦，消除视觉抖动。
+- **去掉输入框排队占位词并找回自动撑高 4–5 行与锁定常亮白色短横（`components/ChatInput.tsx`、`components/chat-input/chat-input-helpers.tsx`、`app/composer.css`）**：
+  - 移除流式排队状态下的“立即引导 / 排队后续消息... (排队 N)”占位提示词；
+  - 对自动撑高上限使用 `Math.ceil` 避免 4–5 行亚像素触发提前滚动，并修复 `.chat-composer-height-locked .chat-composer-resizer-line` 缺失 `opacity: 1` 导致失焦隐藏的问题。
+- **修复浏览器标签页 Favicon 动态状态失效与重做侧边栏未读蓝点样式（`lib/tab-favicon.ts`、`hooks/useTabFavicon.ts`、`lib/tab-status.ts`、`components/SessionSidebar.tsx`、`components/session-sidebar/SessionSidebarPrimitives.tsx`、`app/globals.css`）**：
+  - 为 7 态 SVG Favicon 补充显式尺寸、先设 `type`/`sizes` 再设 `href`、引入 `MutationObserver` 防止 Next.js metadata 覆写并支持 Safari Canvas PNG 回退；拆分 `mountTabFavicon` 与会话订阅 effect，补齐 `catalog` 与 `piSelection` 同步；
+  - 去掉双圈靶心，改为 8px 饱满亮蓝实心圆点（浅色 `#2f80ed` / 深色 `#3b82f6`）搭配柔和微光与克制半透明底衬。
+- **Token 生成速度改为整轮加权平均并支持多步骤运行中实时可见（`lib/native-model-speed.ts`、`lib/session-context.ts`、`lib/types.ts`、`hooks/use-agent-session/processAgentEvent.ts`、`hooks/use-agent-session/session-types-and-utils.ts`、`components/chat-window/useChatWindowSwarmAndStats.ts`、`components/ChatWindow.tsx`、`components/MessageView.tsx`）**：
+  - 整轮按 `∑有效输出 tokens ÷ ∑有效模型生成耗时` 计算加权平均速度并剔除工具执行/重试耗时；
+  - 运行流式与多工具执行期间在消息头或底部状态栏实时展示累计加权速度，完成后定格为整轮加权平均速度。
+
+## [1.37.7] - 2026-12-10
+
+### Fixed & Improved
+- **订阅服务列表中已登录项保留展示并标注「已登录」（`components/models-config/AddProviderPicker.tsx`）**：
+  - 移除 `AddProviderPicker` 对已登录 OAuth 订阅服务的隐藏过滤，已登录订阅保留在列表原位并展示绿色「已登录」状态徽标，点击可直接进入该订阅详情。
+- **输入框顶部高度调节横条支持悬停与触摸自动显现并恢复两档配色（`components/ChatInput.tsx`、`app/composer.css`）**：
+  - 鼠标悬停输入框、聚焦或触摸输入框时自动平滑显示顶部调节横条；未固定高度时呈柔和灰色，高度固定（锁定）后呈纯净白色（浅色主题高对比主色），一眼可辨。
+- **修复多代理协作（`SwarmPanel`）弹窗打开后按 `ESC` 无法关闭（`components/SwarmPanel.tsx`）**：
+  - 打开非内联 `SwarmPanel` 时通过 `focusModalPanel` 接管焦点，并改用 capture 阶段 `listenForStackedDialogEscape` 优先处理 `Escape`（依次关闭二级确认/预览框，再关闭主弹窗），避免被后台聊天框拦截或误停任务。
+- **修复 `/swarm` 与 `/Swarm` 斜杠指令失效问题（`lib/swarm-command.ts`、`lib/rpc/rpc-command-handler.ts`、`components/chat-input/chat-input-helpers.tsx`、`components/chat-window/useChatWindowSwarmAndStats.ts`）**：
+  - 前后端指令匹配与斜杠菜单回车提交均支持大小写不敏感（如 `/Swarm`、`/SWARM`）；
+  - 纯 `/swarm` 立即打开多代理协作面板并展开新建区；流式运行、空白新会话或 Codex 模式下执行 `/swarm <目标>` 直接调用 `/api/swarm` 创建启动并自动弹出协作面板，不再滞留队列无反应。
+
+## [1.37.6] - 2026-12-10
+
+### Improved
+- **排队消息改为按身份增量同步与本地图片无缝承接，杜绝新消息入队导致已有队列图片闪烁重载（`hooks/useComposerQueueBridge.ts`、`components/ComposerQueue.tsx`）**：
+  - 在 `useComposerQueueBridge` 中为 `signature` 变化过渡期增加基于唯一 `token` / `requestId` 的会话级只读图片保持（`resolveStableRowImages`），不再在新增队列消息瞬间把已有旧项的图片清空重挂；
+  - 队列详情读取改为严格增量模式：已有项直接命中 `detailCache` 零重复请求；本端刚发出的带图消息在服务端确认入队且 `imageCount` 一致时，直接以本地已知图片写入 `detailCache`，避免二次下载同一张图片；
+  - 打通 `pending → backup → authoritative entry` 三阶段的稳定 `requestId` 身份键，防止同一条消息入队确认过程中因 React `key` 变更导致 DOM 与缩略图卸载重建，同时保留写操作对权威 `signature` 的严格校验边界。
+
+## [1.37.5] - 2026-12-10
+
+### Improved
+- **输入框图片添加进度改为灰蒙版 + 白色圆环闭环动效（`components/chat-input/ChatInputBanners.tsx`、`components/chat-input/runChatInputFileOps.ts`、`components/ChatInput.tsx`、`app/composer.css`）**：
+  - 移除添加图片时输入框上方突兀的“图片处理中…”文字横幅，改为在图片加入瞬间立刻展示缩略图，并覆盖去饱和度灰暗半透明蒙版与居中白色 SVG 进度圆环；
+  - 随图片解码/压缩实时推进圆环进度，处理完成后圆环顺时针走完最后一段形成完整闭环，再平滑淡出蒙版并还原图片正常原色（不阻塞发送）；
+- **优化输入框图片小图标视觉状态区分（`components/chat-input/ChatInputComposerActionsBar.tsx`、`app/composer.css`）**：
+  - 为图片附件按钮新增 `data-has-images` 状态（含正在加载与已附加图片）：深色主题下有图片时呈现纯白 `#ffffff`、无图片时呈现柔和灰色 `rgba(255, 255, 255, 0.46)`，浅色主题同步保持高对比与柔和灰区分。
+
 ## [1.37.4] - 2026-12-10
 
 ### Fixed & Hardened

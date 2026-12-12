@@ -3161,6 +3161,34 @@ input,
   }
 }
 
+/* Unread completed session indicator: crisp 6px solid pure-blue dot without halo */
+.pi-unread-session-indicator {
+  width: 10px;
+  height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: transparent;
+}
+
+.pi-unread-session-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #2563eb;
+  box-shadow: none;
+}
+
+html.dark .pi-unread-session-indicator {
+  background: transparent;
+}
+
+html.dark .pi-unread-session-dot {
+  background: #3b82f6;
+  box-shadow: none;
+}
+
 /* Independently fitted panels: descendants cannot resize/reposition the main menu. */
 .pi-native-session-cascade { position:fixed; inset:0; z-index:10000; pointer-events:none; }
 .pi-native-session-cascade > .pi-native-session-menu { position:fixed; pointer-events:auto; width:min(280px, calc(100vw - 16px)); max-height:calc(100dvh - 16px); box-sizing:border-box; }
@@ -3673,26 +3701,24 @@ input,
 }
 
 .account-modal-close {
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--ow-border, var(--border));
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 500;
+  justify-content: center;
   cursor: pointer;
-  outline: none !important;
+  outline: none;
   flex-shrink: 0;
-  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .account-modal-close:hover {
-  background: var(--ow-hover);
-  border-color: var(--ow-border-strong);
+  background: var(--bg-hover);
   color: var(--text);
 }
 

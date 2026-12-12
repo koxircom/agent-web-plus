@@ -7,7 +7,7 @@ const root = process.cwd();
 
 test("v1.30.5 fixes batch-select bridges, prevents modal remount, aligns Branches, and keeps monochrome Open WebUI polish", async () => {
   const [composerBridgeSrc, modalsSrc, branchSrc, globalsCss, settingsCss] = await Promise.all([
-    readFile(path.join(root, "lib/enhancements-runtime/composer-and-chat.ts"), "utf8"),
+    readFile(path.join(root, "lib/session-row-menu-actions.ts"), "utf8"),
     readFile(path.join(root, "components/app-shell/AppShellModals.tsx"), "utf8"),
     readFile(path.join(root, "components/BranchNavigator.tsx"), "utf8"),
     readFile(path.join(root, "app/globals.css"), "utf8"),
@@ -15,9 +15,9 @@ test("v1.30.5 fixes batch-select bridges, prevents modal remount, aligns Branche
   ]);
 
   // BUG #6: batch selection runtime exposes all three required getter globals
-  assert.match(composerBridgeSrc, /__PI_ENH_IS_SESSION_BATCH_MODE__:/);
-  assert.match(composerBridgeSrc, /__PI_ENH_IS_SESSION_BATCH_BUSY__:/);
-  assert.match(composerBridgeSrc, /__PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__:/);
+  assert.match(composerBridgeSrc, /case "IS_SESSION_BATCH_MODE":/);
+  assert.match(composerBridgeSrc, /case "IS_SESSION_BATCH_BUSY":/);
+  assert.match(composerBridgeSrc, /case "GET_SELECTED_BATCH_SESSION_IDS":/);
 
   // BUG #1: modal hosts never import next/dynamic wrappers that alternate component type mid-open
   assert.match(modalsSrc, /useState\(\(\) => getResolvedSettingsPanel\(\)\)/);

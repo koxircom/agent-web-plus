@@ -5,10 +5,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const createJiti = require('jiti');
 const jiti = createJiti(__filename, { interopDefault: true });
-const { createBatchDeleteController } = jiti(path.join(__dirname, '../../lib/native-batch-delete-engine.ts'));
+const { createBatchDeleteController } = jiti(path.join(__dirname, '../../lib/session-batch-store.ts'));
 
-const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
-assert.ok(source.includes('__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__: executeBatchDeleteSessions,'), 'active batch delete job executor must remain exposed in composer-and-chat.ts');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/session-row-menu-actions.ts'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../../components/SessionRowMenu.tsx'), 'utf8');
+assert.ok(source.includes('createBatchDeleteController') && source.includes('EXECUTE_BATCH_DELETE_SESSIONS'), 'active batch delete job executor must remain exposed natively');
 
 function jsonResponse(value, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => value };

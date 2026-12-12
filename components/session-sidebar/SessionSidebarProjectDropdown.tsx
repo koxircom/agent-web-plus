@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { getEnhancementProjectActivity } from "@/lib/enhancement-sidebar-bridge";
+import { getProjectActivity as getEnhancementProjectActivity } from "@/lib/project-status-store";
 import type { HiddenProject } from "@/lib/hidden-projects";
 import type { CodexProject, getProjectActivity } from "@/lib/project-groups";
 type ProjectActivity = ReturnType<typeof getProjectActivity> extends Map<string, infer V> ? V : never;

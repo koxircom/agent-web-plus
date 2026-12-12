@@ -6,8 +6,9 @@ const path = require('node:path');
 const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
 const { createNativeSessionNavigationEngine } = jiti('../../lib/native-session-navigation-engine.ts');
 
-const regSrc = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
-assert.match(regSrc, /win\.__PI_ENH_SESSION_NAVIGATION_ENGINE__\?\.handleGlobalEscapeKey/);
+const storeSrc = fs.readFileSync(path.join(__dirname, '../../lib/sidebar-decorations-store.ts'), 'utf8');
+assert.doesNotMatch(storeSrc, /win\.__PI_ENH_SESSION_NAVIGATION_ENGINE__\?\.handleGlobalEscapeKey/);
+assert.doesNotMatch(storeSrc, /__PI_ENH_HANDLE_GLOBAL_ESCAPE_KEY__/);
 const navEng = createNativeSessionNavigationEngine();
 
 test('global Escape leaves native Settings and its nested dialogs to their owner', () => {

@@ -1,6 +1,7 @@
 import {
   isBase64ImageWithinLimits,
 } from "./image-attachments";
+import { isEnhancementPluginEnabled } from "./enhancement-preferences-store";
 
 export interface ChatDraftImage {
   data: string;
@@ -175,16 +176,9 @@ function getLocalStorage(): Storage | null {
 }
 
 function isDraftPersistenceEnabled(): boolean {
-  try {
-    if (typeof window !== "undefined") {
-      const hook = (window as unknown as { __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean }).__PI_ENH_IS_PLUGIN_ENABLED__;
-      if (hook) return hook("composer-draft-cache");
-    }
-    const storage = getLocalStorage();
-    const settings = JSON.parse(storage?.getItem("pi-enh-settings-v1") || "null");
-    if (settings?.features?.["composer-draft-cache"]?.enabled === false) return false;
-    return storage?.getItem("pi-enh-plugin-composer-draft-cache") !== "false";
-  } catch { return false; }
+  const storage = getLocalStorage();
+  if (!storage) return false;
+  return isEnhancementPluginEnabled("composer-draft-cache", (key) => storage.getItem(key));
 }
 
 function cancelDraftPersistence(key: string): void {

@@ -901,13 +901,3 @@ export function createNativeBatchDeleteEngine(): NativeBatchDeleteEngineApi {
   };
 }
 
-export function installNativeBatchDeleteEngine(): NativeBatchDeleteEngineApi | null {
-  if (typeof window === "undefined") return null;
-  const win = window as any;
-  const api = win.__PI_ENH_BATCH_DELETE_ENGINE__ || createNativeBatchDeleteEngine();
-  win.__PI_ENH_BATCH_DELETE_ENGINE__ = api;
-  try {
-    win.dispatchEvent(new CustomEvent("pi-enh-batch-delete-ready", { detail: api }));
-  } catch {}
-  return api;
-}

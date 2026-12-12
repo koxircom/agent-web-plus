@@ -6,15 +6,17 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { formatCompactTokens } from "@/lib/format-tokens";
-import { listenForPanelEscape } from "@/lib/stacked-dialog";
+import { focusModalPanel, listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import type { Translate } from "@/lib/i18n/types";
 import { createSwarmTranslator } from "./swarm-messages";
 import { notifySwarmBoardsChanged } from "./app-shell/useUnifiedTasksSync";
@@ -147,6 +149,7 @@ export interface SwarmPanelViewProps {
   onUpdateCreateDraft: (next: SwarmCreateDraft) => void;
   onSubmitCreate: (event: FormEvent) => void;
   onStopSwarm: () => void;
+  panelRef?: RefObject<HTMLElement | null>;
   onClose?: () => void;
   onOpenSteer: (workerName: string) => void;
   onCancelSteer: () => void;
@@ -313,6 +316,11 @@ export function SwarmPanel({
   confirmBusyRef.current = mergeBusy || cleanupBusy || rollingBackCheckpoint;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const panelRef = useRef<HTMLElement | null>(null);
+  const durablePreviewWorkerRef = useRef(durablePreviewWorker);
+  durablePreviewWorkerRef.current = durablePreviewWorker;
+  const conflictDetailRef = useRef(conflictDetail);
+  conflictDetailRef.current = conflictDetail;
   const subRef = useRef<SwarmChannelSubscriptionHandle | null>(null);
 
   const publishBoards = useCallback((nextList: SwarmBoardSummary[], explicitActiveCount?: number) => {
@@ -511,10 +519,16 @@ export function SwarmPanel({
     return () => window.clearInterval(timer);
   }, [open]);
 
-  // Escape closes confirmation first, then panel
+  // Move focus into the dialog surface when opened so background composer never steals Escape.
+  useLayoutEffect(() => {
+    if (!open || mode === "inline") return;
+    return focusModalPanel(document, panelRef.current, { restoreTextEntry: false });
+  }, [open, mode]);
+
+  // Escape closes nested dialogs/confirmations first, then closes panel (capture phase beats composer).
   useEffect(() => {
-    if (!open) return;
-    return listenForPanelEscape(document, () => {
+    if (!open || mode === "inline") return;
+    return listenForStackedDialogEscape(document, () => {
       if (confirmBusyRef.current) return;
       if (confirmRollbackRefState.current) {
         setConfirmRollbackRef(null);
@@ -524,9 +538,17 @@ export function SwarmPanel({
         setConfirmAction(null);
         return;
       }
+      if (durablePreviewWorkerRef.current) {
+        setDurablePreviewWorker(null);
+        return;
+      }
+      if (conflictDetailRef.current) {
+        setConflictDetail(null);
+        return;
+      }
       onCloseRef.current?.();
     });
-  }, [open]);
+  }, [open, mode]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -1221,6 +1243,7 @@ export function SwarmPanel({
         refreshing={refreshing}
         syncIndicator={syncIndicator}
         mode={mode}
+        panelRef={panelRef}
         createOpen={createOpen}
         createDraft={createDraft}
         createError={createError}
@@ -1565,11 +1588,14 @@ export function SwarmPanelView(props: SwarmPanelViewProps) {
 
   return (
     <aside
+      ref={props.panelRef}
+      tabIndex={mode === "inline" ? undefined : -1}
       role={mode === "inline" ? "region" : "dialog"}
       aria-modal={mode === "drawer" ? true : undefined}
       aria-label={t("swarm.panelLabel")}
       className={`swarm-panel${mode === "inline" ? " is-inline" : mode === "topbar" ? " is-topbar" : ""}`}
       data-swarm-panel="true"
+      style={{ outline: "none" }}
     >
       {/* 1. Top Control Bar */}
       <header className="swarm-header">

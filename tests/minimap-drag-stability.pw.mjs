@@ -217,10 +217,6 @@ try {
   localStorage.setItem("${MINIMAP_INITIAL_TURNS_KEY}", "30");
   localStorage.setItem("${MINIMAP_STEP_TURNS_KEY}", "10");
 } catch (e) {}
-window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = () => ({
-  initialTurns: 30,
-  stepTurns: 10,
-});
 </script></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`);
 });
 
@@ -277,11 +273,7 @@ try {
         localStorage.setItem("pi-enh-minimap-initial-turns", "30");
         localStorage.setItem("pi-enh-minimap-step-turns", "10");
       } catch (e) {}
-      window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = () => ({
-        initialTurns: 30,
-        stepTurns: 10,
-      });
-
+      
       window.__cdpTouchStats = { touchStart: 0, touchMove: 0, touchEnd: 0, touchCancel: 0, trusted: 0, untrusted: 0 };
       const record = (e) => {
         if (e.isTrusted) window.__cdpTouchStats.trusted++;
@@ -344,14 +336,14 @@ try {
     }
     await page.waitForTimeout(120);
 
-    let isOpened = await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__?.());
+    let isOpened = await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true');
     if (!isOpened) {
       console.log("1a-fallback. rail 点按后备：触发 __PI_ENH_OPEN_MINIMAP__...");
-      await page.evaluate(() => window.__PI_ENH_OPEN_MINIMAP__?.());
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('pi:minimap-open')));
     }
     const previewBox = page.locator('[data-minimap-preview-box]');
     await previewBox.waitFor();
-    assert.equal(await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()), true);
+    assert.equal(await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'), true);
 
     // 1b-overflow. 断言 previewBox scrollHeight > clientHeight 并验证真实纵向上下拖动
     console.log("1b-overflow. 断言 previewBox scrollHeight > clientHeight 并验证真实纵向上下拖动...");
@@ -398,7 +390,7 @@ try {
       `向上拖动后 scrollTop 必须增大: ${scrollTopAfterUp} > ${initialScrollTop}`
     );
     assert.equal(
-      await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()),
+      await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'),
       true,
       "向上拖动后 minimap 面板必须保持展开"
     );
@@ -421,7 +413,7 @@ try {
       `向下拖动后 scrollTop 必须减小: ${scrollTopAfterDown} < ${currentScrollTop}`
     );
     assert.equal(
-      await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()),
+      await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'),
       true,
       "向下拖动后 minimap 面板必须保持展开"
     );
@@ -453,7 +445,7 @@ try {
     // 等待旧代码关闭动画（160ms）
     await page.waitForTimeout(220);
 
-    const isStillOpen = await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__());
+    const isStillOpen = await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true');
     console.log(`1c 结果: isStillOpen=${isStillOpen}`);
 
     // 断言：纵向占优后绝不能被误关闭！
@@ -473,7 +465,7 @@ try {
     ];
     await cdpTouchSwipe(verticalPoints, 20);
     await page.waitForTimeout(200);
-    assert.equal(await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()), true);
+    assert.equal(await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'), true);
 
     // 1e. 测试真实纯横向右滑关闭
     console.log("1e. 测试纯横向右滑关闭（dx=80, dy=2）...");
@@ -486,14 +478,14 @@ try {
     await cdpTouchSwipe(horizontalClosePoints, 20);
     await page.waitForTimeout(220);
     assert.equal(
-      await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()),
+      await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'),
       false,
       "Pure horizontal swipe-right must close minimap drawer"
     );
 
     // 1f. 重新打开，测试点击定位
     console.log("1f. 重新打开并测试条目点击定位...");
-    await page.evaluate(() => window.__PI_ENH_OPEN_MINIMAP__());
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('pi:minimap-open')));
     await previewBox.waitFor();
     const userButton = page.locator('[data-minimap-preview-user="1"]').first();
     await userButton.click();
@@ -520,7 +512,7 @@ try {
     });
     totalCdpDispatched++;
     await page.waitForTimeout(100);
-    assert.equal(await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()), true);
+    assert.equal(await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'), true);
 
     // 1h. 测试 pending hover hide timer 在 preview 触摸开始时取消
     console.log("1h. 测试 pending hover hide timer 在 preview 触摸开始时取消...");
@@ -548,7 +540,7 @@ try {
     totalCdpDispatched++;
     await page.waitForTimeout(50);
     assert.equal(
-      await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()),
+      await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'),
       true,
       "Touching preview must cancel pending hover hide timer"
     );
@@ -562,7 +554,7 @@ try {
     await page.mouse.move(boxBox.x - 50, boxBox.y + 100);
     await page.waitForTimeout(260);
     assert.equal(
-      await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()),
+      await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'),
       true,
       "Mouseleave while dragging scrollbar (mousedown button held) must NOT hide preview"
     );
@@ -571,9 +563,9 @@ try {
     // 鼠标再次移入 rail 再无按键移出 -> 正常关闭
     await rail.hover();
     await page.mouse.move(10, 10);
-    await page.waitForFunction(() => window.__PI_ENH_IS_MINIMAP_OPEN__() === false, null, { timeout: 2000 });
+    await page.waitForFunction(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true' === false, null, { timeout: 2000 });
     assert.equal(
-      await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()),
+      await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'),
       false,
       "Normal mouseleave without mousedown must hide preview drawer"
     );
@@ -583,9 +575,9 @@ try {
     await page.locator("#fixture-switch").click();
     await page.locator('[data-pi-native-scroll-owner]').waitFor();
     await page.waitForTimeout(150);
-    await page.evaluate(() => window.__PI_ENH_OPEN_MINIMAP__());
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('pi:minimap-open')));
     await previewBox.waitFor();
-    assert.equal(await page.evaluate(() => window.__PI_ENH_IS_MINIMAP_OPEN__()), true);
+    assert.equal(await page.evaluate(() => document.querySelector('[data-minimap-native-owner]')?.getAttribute('data-minimap-open') === 'true'), true);
 
     const desktopCdpStats = await page.evaluate(() => window.__cdpTouchStats);
     assert.equal(desktopPageErrors.length, 0, `980px 页面不得有任何异常: ${desktopPageErrors.join(", ")}`);
@@ -641,11 +633,7 @@ try {
         localStorage.setItem("pi-enh-minimap-initial-turns", "30");
         localStorage.setItem("pi-enh-minimap-step-turns", "10");
       } catch (e) {}
-      window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = () => ({
-        initialTurns: 30,
-        stepTurns: 10,
-      });
-
+      
       window.__cdpTouchStats = { touchStart: 0, touchMove: 0, touchEnd: 0, touchCancel: 0, trusted: 0, untrusted: 0 };
       const record = (e) => {
         if (e.isTrusted) window.__cdpTouchStats.trusted++;

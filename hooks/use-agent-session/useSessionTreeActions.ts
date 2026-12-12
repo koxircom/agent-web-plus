@@ -1,7 +1,7 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
-import { getEnhancementWindow } from "@/lib/enhancement-chat-bridge";
+import { prepareNativeHistoryCommit } from "@/lib/enhancement-chat-bridge";
 import { NATIVE_HISTORY_HEADER, selectUnloadedHistoryPage } from "@/lib/history-page-merge";
 import { fetchHistoryPageContext, HistoryPageHttpError } from "@/lib/session-history-page-client";
 import { bumpSessionEpoch, isSessionMemoryCacheEnabled } from "@/lib/session-sync-client";
@@ -123,7 +123,7 @@ export function useSessionTreeActions(options: SessionTreeActionsOptions) {
         const d = contextData;
         const acceptedPage = before ? selectUnloadedHistoryPage(d.context, entryIdsRef.current, before) : d.context;
         if (!isCurrent()) return;
-        if (before) getEnhancementWindow()?.__PI_ENH_PREPARE_HISTORY_COMMIT__?.();
+        if (before) prepareNativeHistoryCommit();
         setHistoryPageNotice(null);
         contextDiagnostic?.success();
         historyCursorRef.current = d.context.oldestEntryId ?? null;

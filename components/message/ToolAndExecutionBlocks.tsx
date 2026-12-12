@@ -249,7 +249,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initia
     ? getToolCallInputText(block)
     : null;
   const resultText = expanded && result
-    ? result.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n")
+    ? result.content.filter((b): b is { type: "text"; text: string } => Boolean(b) && b.type === "text").map((b) => b.text).join("\n")
     : null;
   const resultImages = getMessageImages(result?.content ?? []);
   const resultIsEmpty = resultText === null ? false : (resultText.trim() === "(no output)" || resultText.trim() === "");

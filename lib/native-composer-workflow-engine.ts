@@ -418,18 +418,12 @@ export function createComposerWorkflowController(deps: {
       }
       imageEditorOpen(src, alt, editContext, galleryContext, options);
     };
-    const stamp = w?.__PI_OPTIONAL_LOADED_ASSETS__?.get("image-editor");
-    if (stamp?.value === imageEditorFactory && imageEditorOpen) { apply(imageEditorFactory); return; }
-    if (typeof w?.__PI_ENH_LOAD_OPTIONAL__ !== "function") { deps.showToast("图片编辑组件暂时不可用，请刷新后重试", "error"); return; }
-    const cancelPending = (event: any) => {
-      if (event.key !== "Escape" || event.isComposing || generation !== imageEditorOpenGeneration) return;
-      event.preventDefault(); event.stopPropagation(); closeComposerImageZoomModal();
-    };
-    d?.addEventListener?.("keydown", cancelPending, true);
-    w.__PI_ENH_LOAD_OPTIONAL__("image-editor")
-      .then(apply)
-      .catch(() => { if (!deps.isDisposed() && generation === imageEditorOpenGeneration) deps.showToast("图片编辑组件加载失败，请重试", "error"); })
-      .finally(() => d?.removeEventListener?.("keydown", cancelPending, true));
+    void d;
+    if (imageEditorFactory && imageEditorOpen) {
+      apply(imageEditorFactory);
+      return;
+    }
+    deps.showToast("图片编辑组件暂时不可用，请刷新后重试", "error");
   }
 
   function removeComposerImageZoom(): void {

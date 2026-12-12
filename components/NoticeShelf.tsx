@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { NoticeItem } from "@/hooks/useAgentSession";
+import { classifyNotice } from "@/lib/notice-classifier";
 import { noticeRecoveryHelp } from "@/lib/notice-recovery";
 import { copyText } from "@/lib/clipboard";
 
@@ -143,7 +144,28 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
   onOpenConnectionSettings?: () => void;
   sessionId?: string;
 }) {
-  if (notices.length === 0) return null;
+  const loggedInternalIdsRef = useRef<Set<string>>(new Set());
+  const classifiedNotices = notices.map((notice) => ({
+    notice,
+    classification: classifyNotice(notice),
+  }));
+  const suppressedNotices = classifiedNotices.filter((entry) => entry.classification.suppressShelf);
+  const visibleNotices = classifiedNotices.filter((entry) => !entry.classification.suppressShelf);
+
+  useEffect(() => {
+    if (suppressedNotices.length === 0) return;
+    for (const { notice, classification } of suppressedNotices) {
+      if (loggedInternalIdsRef.current.has(notice.id)) continue;
+      loggedInternalIdsRef.current.add(notice.id);
+      if (loggedInternalIdsRef.current.size > 200) {
+        const oldest = loggedInternalIdsRef.current.values().next().value;
+        if (oldest) loggedInternalIdsRef.current.delete(oldest);
+      }
+      console.debug(`[NoticeShelf:${classification.reason}]`, notice.message);
+    }
+  }, [suppressedNotices]);
+
+  if (visibleNotices.length === 0) return null;
   return (
     <div
       style={{
@@ -153,20 +175,21 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
         marginBottom: floating ? 0 : 8,
       }}
     >
-      {notices.map((notice, index) => {
-        const color = notice.type === "error"
+      {visibleNotices.map(({ notice, classification }, index) => {
+        const color = classification.effectiveType === "error"
           ? "#ef4444"
-          : notice.type === "warning"
+          : classification.effectiveType === "warning"
             ? "#d97706"
-            : notice.type === "success"
+            : classification.effectiveType === "success"
               ? "#10b981"
               : "var(--accent)";
-        const showRecovery = Boolean(notice.recovery || notice.type === "error");
+        const showRecovery = !classification.suppressRecoveryWall && Boolean(notice.recovery || classification.effectiveType === "error");
         return (
           <div
             key={notice.id}
             className="notice-shelf-item"
             data-pi-native-notice="true"
+            data-pi-notice-tier={classification.tier}
             onMouseEnter={() => onPauseChange?.(notice.id)}
             onMouseLeave={(event) => {
               if (!event.currentTarget.contains(document.activeElement)) onPauseChange?.(null);
@@ -183,7 +206,7 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
               height: "auto",
               maxHeight: NOTICE_MAX_HEIGHT_PX,
               pointerEvents: "auto",
-              marginBottom: index === notices.length - 1 ? 0 : 6,
+              marginBottom: index === visibleNotices.length - 1 ? 0 : 6,
               overflow: "hidden",
               borderRadius: 11,
               border: `1px solid color-mix(in srgb, ${color} 28%, var(--border))`,

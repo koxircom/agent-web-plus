@@ -324,12 +324,12 @@ test("shared-models-config-fetch coalesces concurrent GETs and invalidates on PU
 });
 
 test("UI wiring contracts for bootstrap fast-path, chunk preload, and boot quietness hold", async () => {
-  const [appShellSrc, sidebarWrapperSrc, badgeSrc, enhancementsIdxSrc, modalSrc, webClientSrc] =
+  const [appShellSrc, sidebarWrapperSrc, badgeSrc, bootstrapSrc, modalSrc, webClientSrc] =
     await Promise.all([
       readFile(path.join(projectRoot, "components/AppShell.tsx"), "utf8"),
       readFile(path.join(projectRoot, "components/app-shell/AppShellSidebar.tsx"), "utf8"),
       readFile(path.join(projectRoot, "components/WebUserFooterBadge.tsx"), "utf8"),
-      readFile(path.join(projectRoot, "lib/enhancements-runtime/index.ts"), "utf8"),
+      readFile(path.join(projectRoot, "components/NativeClientBootstrap.tsx"), "utf8"),
       readFile(path.join(projectRoot, "components/AccountPermissionsModal.tsx"), "utf8"),
       readFile(path.join(projectRoot, "lib/web-user-client.ts"), "utf8"),
     ]);
@@ -339,7 +339,7 @@ test("UI wiring contracts for bootstrap fast-path, chunk preload, and boot quiet
   assert.match(appShellSrc, /<AppShellSidebar\s+ctx=\{sidebarCtx\}/);
   assert.match(sidebarWrapperSrc, /bootstrap=\{catalogEngine === "pi" && !catalogConnectionId \? bootstrap : undefined\}/);
   assert.match(badgeSrc, /preloadAccountPermissionsModal/);
-  assert.doesNotMatch(enhancementsIdxSrc, /__PI_ENH_PRELOAD_MODELS_CACHE__\?\.\(\)/);
+  assert.doesNotMatch(bootstrapSrc, /__PI_ENH_PRELOAD_MODELS_CACHE__\?\.\(\)|bootNativeEnhancementsRuntime/);
   assert.match(webClientSrc, /\/api\/web-users\?scope=self/);
   assert.match(modalSrc, /primeWebUserCapabilitiesFromResponse/);
 });

@@ -303,13 +303,3 @@ export function createNativeModelMetadataEngine(): NativeModelMetadataEngineApi 
   };
 }
 
-export function installNativeModelMetadataEngine(): NativeModelMetadataEngineApi | null {
-  if (typeof window === "undefined") return null;
-  const win = window as any;
-  const api = win.__PI_ENH_MODEL_METADATA_ENGINE__ || createNativeModelMetadataEngine();
-  win.__PI_ENH_MODEL_METADATA_ENGINE__ = api;
-  try {
-    win.dispatchEvent(new CustomEvent("pi-enh-model-metadata-ready", { detail: api }));
-  } catch {}
-  return api;
-}

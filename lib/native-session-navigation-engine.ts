@@ -4,6 +4,8 @@
  * and dormant SSE/hover preload engine extracted from enhancement module 03.
  */
 
+import usageLedgerCore from "../enhancements/usage-ledger-core.js";
+
 export interface EnsureIngestedDeps {
   baseFetch?: any;
   originalWindowFetch?: any;
@@ -148,9 +150,22 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
       usageDeleteGuard: typeof detail.usageDeleteGuard === "number" ? detail.usageDeleteGuard : 0,
     };
   };
-  const checkIngested = (id: string, meta: any) => {
-    const ledger = win.__PI_ENH_USAGE_LEDGER__;
-    try { win.PiUsageLedger.validate(ledger); } catch { return false; }
+  const validateLedger = (ledger: any) => {
+    if (!ledger || typeof ledger !== "object" || Array.isArray(ledger)) return false;
+    try {
+      if (typeof win.PiUsageLedger?.validate === "function") {
+        win.PiUsageLedger.validate(ledger);
+      } else {
+        usageLedgerCore.validate(ledger);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const checkIngested = (id: string, meta: any, ledgerOverride?: any) => {
+    const ledger = ledgerOverride ?? win.__PI_ENH_USAGE_LEDGER__;
+    if (!validateLedger(ledger)) return false;
     const seal = ledger?.sessions?.[id]?.ingestion;
     return seal?.source === "nas" && seal.complete === true &&
       Object.prototype.hasOwnProperty.call(seal, "lastEntryId") &&
@@ -184,11 +199,16 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
         }
       }
       if (result.ok !== true) throw new Error("服务端入账失败，已阻止删除");
-      await win.__PI_ENH_LOAD_OPTIONAL__("usage-panel");
-      if (!win.PiUsagePanel?.fetchSnapshotOnce) throw new Error("用量模块不可用，已阻止删除");
-      await win.PiUsagePanel.fetchSnapshotOnce(controller.signal);
+      const snapshotPayload = await request(`/api/usage/ledger?usageSnapshot=${Date.now()}`);
+      const rawLedger = snapshotPayload?.ledger && typeof snapshotPayload.ledger === "object"
+        ? snapshotPayload.ledger
+        : snapshotPayload;
+      if (!validateLedger(rawLedger)) throw new Error("用量快照校验失败，已阻止删除");
+      try {
+        win.__PI_ENH_USAGE_LEDGER__ = rawLedger;
+      } catch {}
       meta = await freshMeta();
-      if (!checkIngested(sessionId, meta)) {
+      if (!checkIngested(sessionId, meta, rawLedger)) {
         throw new Error("会话仍有未入账用量、未结束工具或版本变化，已阻止删除");
       }
     }
@@ -1315,12 +1335,3 @@ export function createNativeSessionNavigationEngine(): NativeSessionNavigationEn
   };
 }
 
-export function installNativeSessionNavigationEngine(): NativeSessionNavigationEngineApi | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as { __PI_ENH_SESSION_NAVIGATION_ENGINE__?: NativeSessionNavigationEngineApi };
-  if (win.__PI_ENH_SESSION_NAVIGATION_ENGINE__) return win.__PI_ENH_SESSION_NAVIGATION_ENGINE__;
-  const api = createNativeSessionNavigationEngine();
-  win.__PI_ENH_SESSION_NAVIGATION_ENGINE__ = api;
-  window.dispatchEvent(new Event("pi-enh-session-navigation-ready"));
-  return api;
-}

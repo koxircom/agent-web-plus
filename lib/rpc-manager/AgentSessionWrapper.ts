@@ -510,8 +510,14 @@ export class AgentSessionWrapper {
     userText: string,
     replyText: string,
     requestId?: string,
-    options?: { persistInTranscript?: boolean },
+    options?: {
+      persistInTranscript?: boolean;
+      images?: Array<{ type: "image"; data: string; mimeType: string }>;
+    },
   ): void {
+    // Slash commands (/swarm, /durable, ...) bypass the normal prompt path, so
+    // their attachments must be carried here or the user's images are dropped.
+    const attachedImages = Array.isArray(options?.images) ? options.images : [];
     const persistInTranscript = options?.persistInTranscript !== false;
     const manager = this.inner.sessionManager as unknown as {
       appendMessage?: (message: unknown) => string;
@@ -526,7 +532,9 @@ export class AgentSessionWrapper {
     const now = Date.now();
     const userMessage = {
       role: "user" as const,
-      content: userText,
+      content: attachedImages.length
+        ? [{ type: "text" as const, text: userText }, ...attachedImages]
+        : userText,
       timestamp: now,
     };
     const userEntryId = manager.appendMessage(userMessage);

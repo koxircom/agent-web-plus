@@ -1,4 +1,7 @@
 import type { AgentMessage, AgentUsage, SessionEntry, SessionMessage } from "./types";
+import { calculateTokenCostUsd, isPositivePricingRate, type PricingRate } from "./token-cost-pricing";
+
+export type PricingRateResolver = (model?: string | null, provider?: string | null) => PricingRate | null;
 
 export interface SessionFileStats {
   userMessages: number;
@@ -28,19 +31,43 @@ function emptyStats(): SessionFileStats {
   };
 }
 
-function addUsage(stats: SessionFileStats, usage?: AgentUsage): void {
+function resolveMessageUsageCost(
+  usage: AgentUsage,
+  model?: string | null,
+  provider?: string | null,
+  resolveRate?: PricingRateResolver,
+): number {
+  const recorded = usage.cost?.total;
+  if (typeof recorded === "number" && Number.isFinite(recorded) && recorded > 0) return recorded;
+  if (resolveRate) {
+    const rate = resolveRate(model, provider);
+    if (rate && isPositivePricingRate(rate)) {
+      const estimated = calculateTokenCostUsd(usage, rate);
+      if (estimated !== null && estimated > 0) return estimated;
+    }
+  }
+  return typeof recorded === "number" && Number.isFinite(recorded) && recorded >= 0 ? recorded : 0;
+}
+
+function addUsage(
+  stats: SessionFileStats,
+  usage?: AgentUsage,
+  model?: string | null,
+  provider?: string | null,
+  resolveRate?: PricingRateResolver,
+): void {
   if (!usage) return;
   stats.tokens.input += usage.input ?? 0;
   stats.tokens.output += usage.output ?? 0;
   stats.tokens.cacheRead += usage.cacheRead ?? 0;
   stats.tokens.cacheWrite += usage.cacheWrite ?? 0;
-  stats.cost += usage.cost?.total ?? 0;
+  stats.cost += resolveMessageUsageCost(usage, model, provider, resolveRate);
 }
 
 export function addMessage(
   stats: SessionFileStats,
   message: SessionMessage,
-  options?: { countUsage?: boolean },
+  options?: { countUsage?: boolean; resolveRate?: PricingRateResolver },
 ): void {
   const countUsage = options?.countUsage ?? true;
   // Like the SDK, every message entry counts toward the total, including the
@@ -50,13 +77,13 @@ export function addMessage(
     stats.userMessages += 1;
   } else if (message.role === "toolResult") {
     stats.toolResults += 1;
-    if (countUsage) addUsage(stats, message.usage);
+    if (countUsage) addUsage(stats, message.usage, undefined, undefined, options?.resolveRate);
   } else if (message.role === "assistant") {
     stats.assistantMessages += 1;
     if (Array.isArray(message.content)) {
-      stats.toolCalls += message.content.filter((c) => c.type === "toolCall").length;
+      stats.toolCalls += message.content.filter((c) => Boolean(c) && c.type === "toolCall").length;
     }
-    if (countUsage) addUsage(stats, message.usage);
+    if (countUsage) addUsage(stats, message.usage, message.model, message.provider, options?.resolveRate);
   }
 }
 
@@ -65,10 +92,10 @@ function finishStats(stats: SessionFileStats): SessionFileStats {
   return stats;
 }
 
-function computeMessageStats(messages: AgentMessage[]): SessionFileStats {
+function computeMessageStats(messages: AgentMessage[], resolveRate?: PricingRateResolver): SessionFileStats {
   const stats = emptyStats();
   for (const message of messages) {
-    if (message.role !== "custom") addMessage(stats, message);
+    if (message.role !== "custom") addMessage(stats, message, { resolveRate });
   }
   return finishStats(stats);
 }
@@ -77,11 +104,12 @@ export function mergeSessionStats(
   fileStats: SessionFileStats | undefined,
   loadedMessages: AgentMessage[],
   currentMessages: AgentMessage[],
+  options?: { resolveRate?: PricingRateResolver },
 ): SessionFileStats {
-  const current = computeMessageStats(currentMessages);
+  const current = computeMessageStats(currentMessages, options?.resolveRate);
   if (!fileStats) return current;
 
-  const loaded = computeMessageStats(loadedMessages);
+  const loaded = computeMessageStats(loadedMessages, options?.resolveRate);
   const delta = (now: number, before: number) => Math.max(0, now - before);
   const tokens = {
     input: fileStats.tokens.input + delta(current.tokens.input, loaded.tokens.input),
@@ -225,7 +253,10 @@ export function prepareForkProvenance(
  * summarized away, which is what made the UI token/cost counters appear to be
  * reset after compaction.
  */
-export function computeSessionStats(entries: SessionEntry[]): SessionFileStats {
+export function computeSessionStats(
+  entries: SessionEntry[],
+  options?: { resolveRate?: PricingRateResolver },
+): SessionFileStats {
   const stats = emptyStats();
   const { inheritedEntryIds } = extractForkProvenance(entries);
 
@@ -233,12 +264,12 @@ export function computeSessionStats(entries: SessionEntry[]): SessionFileStats {
     const isInherited = Boolean(entry.id && inheritedEntryIds.has(entry.id));
     if (entry.type === "compaction" || entry.type === "branch_summary" || entry.type === "usage") {
       if (!isInherited) {
-        addUsage(stats, entry.usage);
+        addUsage(stats, entry.usage, undefined, undefined, options?.resolveRate);
       }
       continue;
     }
     if (entry.type !== "message") continue;
-    addMessage(stats, entry.message, { countUsage: !isInherited });
+    addMessage(stats, entry.message, { countUsage: !isInherited, resolveRate: options?.resolveRate });
   }
 
   return finishStats(stats);

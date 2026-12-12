@@ -26,10 +26,11 @@ const initialCssGzipBytes=styles.reduce((total,p)=>total+zlib.gzipSync(fs.readFi
 const manifest=JSON.parse(fs.readFileSync(root+'/enhancements/modules/manifest.json','utf8'));
 let enhancementGzipBytes=0;
 if(manifest.retired===true){
-  if(manifest.runtimeAsset!==null)throw Error('退役模式下 enhancements/modules/manifest.json runtimeAsset 必须为 null');
+  if(manifest.runtimeMode!=='native-ts')throw Error('退役模式下 enhancements/modules/manifest.json runtimeMode 必须为 native-ts');
+  if(manifest.runtimeAsset!=null)throw Error('退役模式下 enhancements/modules/manifest.json 不得保留 runtimeAsset');
   const assetsDir=path.join(root,'public','pi-web-assets');
   if(fs.existsSync(assetsDir)){
-    const legacyFiles=fs.readdirSync(assetsDir).filter((name)=>/^(enhancements|enh-chunk-settings-panel|enh-chunk-secondary-ui)-[a-f0-9]{16}\.js$/.test(name));
+    const legacyFiles=fs.readdirSync(assetsDir).filter((name)=>/^(enhancements|enh-chunk-settings-panel|enh-chunk-secondary-ui|image-editor)-[a-f0-9]{16}\.js$/.test(name));
     if(legacyFiles.length>0)throw Error(`检测到未清理的旧版增强资源: ${legacyFiles.join(', ')}`);
   }
 }else{
@@ -40,4 +41,4 @@ if(manifest.retired===true){
 const limits={initialNextGzipBytes:750000,enhancementGzipBytes:220000,initialStaticJsGzipBytes:1350000,initialCssGzipBytes:150000,initialStaticJsCssGzipBytes:1450000};
 const measured={initialNextGzipBytes,enhancementGzipBytes,initialCssGzipBytes,initialStaticJsGzipBytes:initialNextGzipBytes+enhancementGzipBytes,initialStaticJsCssGzipBytes:initialNextGzipBytes+enhancementGzipBytes+initialCssGzipBytes};
 for(const [key,max]of Object.entries(limits))if(measured[key]>max)throw Error(`首屏包体超预算：${key}=${measured[key]} > ${max}；检查完整库/被替代实现是否重新进入主包`);
-console.log(JSON.stringify({status:'passed',buildId:fs.readFileSync(root+'/.next/BUILD_ID','utf8').trim(),source,gzip:'node:zlib default level, unique main-page scripts + enhancement; variable data excluded',limits,enhancementAsset:manifest.runtimeAsset,...measured}));
+console.log(JSON.stringify({status:'passed',buildId:fs.readFileSync(root+'/.next/BUILD_ID','utf8').trim(),source,gzip:'node:zlib default level, unique main-page scripts + enhancement; variable data excluded',limits,enhancementAsset:manifest.runtimeAsset??null,...measured}));

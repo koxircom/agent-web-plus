@@ -15,32 +15,9 @@ function protectedTag(html,tag){
 test('native inline Markdown owns its scan protection',async()=>{render(React.createElement(MarkdownBody,null,'warmup'));await new Promise(r=>setTimeout(r,50));const html=render(React.createElement(MarkdownBody,null,'Inline `syntheticCode` here.'));protectedTag(html,'code')});
 test('native streaming code owns protection on pre and code',()=>{const html=render(React.createElement(CodeBody,{code:'let value = 1',lang:'javascript',isStreaming:true}));protectedTag(html,'pre');protectedTag(html,'code')});
 test('native highlighted code owns protection on pre and code',async()=>{const {default:Prism}=await jiti.import('react-syntax-highlighter/dist/esm/prism-async-light');await Prism.preload();await Prism.loadLanguage('javascript');const html=render(React.createElement(CodeBody,{code:'let value = 1',lang:'javascript'}));protectedTag(html,'pre');protectedTag(html,'code')});
-test('legacy scanner leaves native owners alone and restores legacy attributes', async () => {
-  const fs = await import('node:fs/promises');
-  const source = await fs.readFile(new URL('../lib/enhancements-runtime/composer-and-chat.ts', import.meta.url), 'utf8');
-  assert.match(source, /manageCodeScanGuard\?\.\(\s*["']start["']/);
-  assert.match(source, /manageCodeScanGuard\?\.\(\s*["']stop["']/);
-  const { manageCodeScanGuard } = await jiti.import('@/lib/native-chat-view-engine');
-  const make = (initial) => {
-    const attrs = new Map(Object.entries(initial));
-    return {
-      hasAttribute: (k) => attrs.has(k),
-      getAttribute: (k) => attrs.get(k) ?? null,
-      setAttribute: (k, v) => attrs.set(k, String(v)),
-      removeAttribute: (k) => attrs.delete(k),
-      snapshot: () => Object.fromEntries(attrs),
-    };
-  };
-  const native = make({ 'data-pi-native-code-guard': 'true', translate: 'no' });
-  const legacy = make({ translate: 'yes', spellcheck: 'true' });
-  const doc = {
-    body: { matches: () => false, querySelectorAll: () => [native, legacy] },
-    querySelectorAll: () => [legacy],
-  };
-  manageCodeScanGuard('start', doc);
-  assert.deepEqual(native.snapshot(), { 'data-pi-native-code-guard': 'true', translate: 'no' });
-  assert.equal(legacy.getAttribute('translate'), 'no');
-  assert.equal(legacy.getAttribute('spellcheck'), 'false');
-  manageCodeScanGuard('stop', doc);
-  assert.deepEqual(legacy.snapshot(), { translate: 'yes', spellcheck: 'true' });
+test('legacy code-scan runtime and chat-view engine are retired', async () => {
+  const fs = await import('node:fs');
+  assert.equal(fs.existsSync(new URL('../lib/enhancements-runtime', import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL('../lib/native-chat-view-engine.ts', import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL('../lib/native-chat-view', import.meta.url)), false);
 });

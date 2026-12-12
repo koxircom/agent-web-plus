@@ -1203,12 +1203,3 @@ export function createNativeArchiveIdbEngine(): NativeArchiveIdbEngineApi {
   };
 }
 
-export function installNativeArchiveIdbEngine(): NativeArchiveIdbEngineApi | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as { __PI_ENH_ARCHIVE_IDB_ENGINE__?: NativeArchiveIdbEngineApi };
-  if (win.__PI_ENH_ARCHIVE_IDB_ENGINE__) return win.__PI_ENH_ARCHIVE_IDB_ENGINE__;
-  const api = createNativeArchiveIdbEngine();
-  win.__PI_ENH_ARCHIVE_IDB_ENGINE__ = api;
-  window.dispatchEvent(new Event("pi-enh-archive-idb-ready"));
-  return api;
-}

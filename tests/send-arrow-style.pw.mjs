@@ -240,11 +240,11 @@ try {
       const idleEmptySendBtn = page.locator('button.chat-composer-send');
       await idleEmptySendBtn.waitFor();
 
-      // Measure Send button 24px design invariant (never claim >= 32px)
+      // Measure Send button 28px design invariant
       const emptyBtnBox = await idleEmptySendBtn.boundingBox();
       assert(emptyBtnBox, 'Send button exists');
-      assert.equal(Math.round(emptyBtnBox.width), 24, `Send button width must be exactly 24px, got ${emptyBtnBox.width}`);
-      assert.equal(Math.round(emptyBtnBox.height), 24, `Send button height must be exactly 24px, got ${emptyBtnBox.height}`);
+      assert.equal(Math.round(emptyBtnBox.width), 28, `Send button width must be exactly 28px, got ${emptyBtnBox.width}`);
+      assert.equal(Math.round(emptyBtnBox.height), 28, `Send button height must be exactly 28px, got ${emptyBtnBox.height}`);
 
       // Arrow SVG visible, contain >= 0, and no digit text inside button
       const emptySvg = idleEmptySendBtn.locator('svg');
@@ -335,14 +335,14 @@ try {
         await page.waitForFunction(() => !document.querySelector('button.chat-composer-followup')?.disabled);
         await page.waitForTimeout(180);
 
-        // Check geometries: 24px design invariant (never claim >= 32px)
+        // Check geometries: 28px design invariant
         const steerBox = await steerBtn.boundingBox();
         const followBox = await followupBtn.boundingBox();
         assert(steerBox && followBox, 'Steer and FollowUp buttons both exist in streaming');
-        assert.equal(Math.round(steerBox.width), 24, `Steer button width must be 24px, got ${steerBox.width}`);
-        assert.equal(Math.round(steerBox.height), 24, `Steer button height must be 24px, got ${steerBox.height}`);
-        assert.equal(Math.round(followBox.width), 24, `FollowUp button width must be 24px, got ${followBox.width}`);
-        assert.equal(Math.round(followBox.height), 24, `FollowUp button height must be 24px, got ${followBox.height}`);
+        assert.equal(Math.round(steerBox.width), 28, `Steer button width must be 28px, got ${steerBox.width}`);
+        assert.equal(Math.round(steerBox.height), 28, `Steer button height must be 28px, got ${steerBox.height}`);
+        assert.equal(Math.round(followBox.width), 28, `FollowUp button width must be 28px, got ${followBox.width}`);
+        assert.equal(Math.round(followBox.height), 28, `FollowUp button height must be 28px, got ${followBox.height}`);
 
         // Topological non-overlap check: Steer and FollowUp must not overlap
         const steerRight = steerBox.x + steerBox.width;
@@ -429,7 +429,7 @@ try {
         theme,
         idleScreenshot: idleImgPath,
         streamingScreenshot: streamingImgPath,
-        buttonSize: '24x24',
+        buttonSize: '28x28',
         arrowContained: true,
         noTextDigits: true,
         steerFollowupNonOverlap: true,
@@ -445,7 +445,7 @@ try {
     status: 'passed',
     casesEvaluated: results.length,
     matrixResults: results,
-    buttonDesignInvariant: '24px strict',
+    buttonDesignInvariant: '28px strict',
     fixtureWarningsIgnored: fixtureWarnings.length,
   }, null, 2));
 

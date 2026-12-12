@@ -4,9 +4,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const createJiti = require("jiti");
 const jiti = createJiti(__filename, { interopDefault: true });
-const { createBatchDeleteController } = jiti(path.join(__dirname, "../../lib/native-batch-delete-engine.ts"));
-const mod05 = fs.readFileSync(path.join(__dirname, "../../lib/enhancements-runtime/composer-and-chat.ts"), "utf8");
-assert(mod05.includes("getBatchDeleteCtrl") && mod05.includes("__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__: executeBatchDeleteSessions,"), "module 05 must delegate to batch delete controller");
+const { createBatchDeleteController } = jiti(path.join(__dirname, "../../lib/session-batch-store.ts"));
+const sessionActions = fs.readFileSync(path.join(__dirname, "../../lib/session-row-menu-actions.ts"), "utf8");
+assert(sessionActions.includes("createBatchDeleteController") && sessionActions.includes("EXECUTE_BATCH_DELETE_SESSIONS"), "session-row-menu-actions must delegate to batch delete controller");
 
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 class FakeRequest {

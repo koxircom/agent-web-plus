@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { isEnhancementPluginEnabled as isEnhancementChatPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { isEnhancementPluginEnabled as isEnhancementChatPluginEnabled } from "@/lib/enhancement-preferences-store";
+import { getSearchTagFilterState, SESSION_TAG_FILTER_EVENT } from "@/lib/sidebar-decorations-store";
 import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
 import {
   ENHANCEMENT_SETTINGS_STORAGE_KEY,
@@ -26,15 +27,15 @@ export function useSessionSidebarSearchState(options: {
   useEffect(() => {
     const syncTagFilter = () => {
       try {
-        const win = window as unknown as { __PI_ENH_GET_SEARCH_TAG_FILTER_STATE__?: () => { enabled?: boolean; activeTagId?: string } };
-        const state = win.__PI_ENH_GET_SEARCH_TAG_FILTER_STATE__?.();
+        const state = getSearchTagFilterState();
         setHasActiveSearchTagFilter(Boolean(state?.enabled && state?.activeTagId && state.activeTagId !== "all"));
       } catch {
         setHasActiveSearchTagFilter(false);
       }
     };
-    window.addEventListener("pi:session-tag-filter-change", syncTagFilter);
-    return () => window.removeEventListener("pi:session-tag-filter-change", syncTagFilter);
+    syncTagFilter();
+    window.addEventListener(SESSION_TAG_FILTER_EVENT, syncTagFilter);
+    return () => window.removeEventListener(SESSION_TAG_FILTER_EVENT, syncTagFilter);
   }, []);
 
   const sessionSearchInputRef = useRef<HTMLInputElement>(null);

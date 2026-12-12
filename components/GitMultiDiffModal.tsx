@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import { GitDeliveryPanel } from "./GitDeliveryPanel";
 import {
@@ -9,6 +9,15 @@ import {
   type GitDiffBundleResult,
   type GitDiffBundleScope,
 } from "@/lib/git-delivery-logic";
+import {
+  createDiffAnnotationId,
+  formatDiffAnnotationsPrompt,
+  parseUnifiedDiffLines,
+  type DiffAnnotation,
+  type DiffLineSide,
+  type ParsedDiffLine,
+} from "@/lib/diff-annotations";
+import styles from "./GitMultiDiffModal.module.css";
 
 export interface GitMultiDiffModalProps {
   open: boolean;
@@ -17,7 +26,17 @@ export interface GitMultiDiffModalProps {
   onClose: () => void;
   onDeliveryComplete: () => void;
   onReviewWithAi?: (prompt: string) => void;
+  onSendAnnotations?: (prompt: string) => void;
   initialBundle?: GitDiffBundleResult | null;
+  initialAnnotations?: DiffAnnotation[];
+}
+
+interface AnnotationDraft {
+  filePath: string;
+  lineNumber: number;
+  side: DiffLineSide;
+  lineContent: string;
+  comment: string;
 }
 
 const STATUS_META: Record<string, { badge: string; color: string }> = {
@@ -28,7 +47,55 @@ const STATUS_META: Record<string, { badge: string; color: string }> = {
   renamed: { badge: "R", color: "var(--accent)" },
 };
 
-function renderUnifiedDiffLines(file: GitDiffBundleFile) {
+function isImeComposingEvent(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+  return Boolean(event.nativeEvent.isComposing || event.keyCode === 229);
+}
+
+function lineSideTag(side: DiffLineSide): string {
+  if (side === "add") return "+新增";
+  if (side === "del") return "-删除";
+  return "上下文";
+}
+
+interface DiffCodeStreamProps {
+  file: GitDiffBundleFile;
+  annotationsByKey: Map<string, DiffAnnotation[]>;
+  activeDraft: AnnotationDraft | null;
+  editingAnnotationId: string | null;
+  editingComment: string;
+  onStartDraft: (filePath: string, line: ParsedDiffLine) => void;
+  onDraftChange: (comment: string) => void;
+  onSaveDraft: () => void;
+  onCancelDraft: () => void;
+  onStartEdit: (ann: DiffAnnotation) => void;
+  onEditChange: (comment: string) => void;
+  onSaveEdit: () => void;
+  onCancelEdit: () => void;
+  onDeleteAnnotation: (id: string) => void;
+}
+
+function annotationKey(filePath: string, side: DiffLineSide, lineNumber: number): string {
+  return `${filePath}::${side}:${lineNumber}`;
+}
+
+function DiffCodeStream({
+  file,
+  annotationsByKey,
+  activeDraft,
+  editingAnnotationId,
+  editingComment,
+  onStartDraft,
+  onDraftChange,
+  onSaveDraft,
+  onCancelDraft,
+  onStartEdit,
+  onEditChange,
+  onSaveEdit,
+  onCancelEdit,
+  onDeleteAnnotation,
+}: DiffCodeStreamProps) {
+  const parsedLines = useMemo(() => (file.diff ? parseUnifiedDiffLines(file.diff) : []), [file.diff]);
+
   if (!file.diff) {
     return (
       <div style={{ padding: "10px 12px", color: "var(--text-dim)", fontSize: 12 }}>
@@ -36,58 +103,203 @@ function renderUnifiedDiffLines(file: GitDiffBundleFile) {
       </div>
     );
   }
-  const lines = file.diff.split("\n");
+
   return (
-    <pre
-      style={{
-        margin: 0,
-        padding: "8px 0",
-        overflowX: "auto",
-        fontSize: 12,
-        lineHeight: 1.5,
-        fontFamily: "var(--font-mono)",
-        background: "var(--bg)",
-      }}
-    >
-      {lines.map((line, idx) => {
-        const isMeta =
-          line.startsWith("diff --git") ||
-          line.startsWith("index ") ||
-          line.startsWith("--- ") ||
-          line.startsWith("+++ ") ||
-          line.startsWith("new file");
-        const isHunk = line.startsWith("@@");
-        const isAdd = !isMeta && line.startsWith("+");
-        const isDel = !isMeta && line.startsWith("-");
+    <div className={styles.diffStream}>
+      {parsedLines.map((line) => {
+        const annotatable = line.side !== null && line.displayLineNumber !== null;
+        const key = annotatable ? annotationKey(file.filePath, line.side!, line.displayLineNumber!) : "";
+        const lineAnnotations = annotatable ? annotationsByKey.get(key) ?? [] : [];
+        const isDraftTarget =
+          annotatable &&
+          activeDraft !== null &&
+          activeDraft.filePath === file.filePath &&
+          activeDraft.side === line.side &&
+          activeDraft.lineNumber === line.displayLineNumber;
+
+        const rowClass = [
+          styles.diffRow,
+          annotatable ? styles.diffRowInteractive : "",
+          line.kind === "add"
+            ? styles.diffRowAdd
+            : line.kind === "del"
+              ? styles.diffRowDel
+              : line.kind === "hunk"
+                ? styles.diffRowHunk
+                : line.kind === "meta"
+                  ? styles.diffRowMeta
+                  : styles.diffRowCtx,
+          isDraftTarget || lineAnnotations.length > 0 ? styles.diffRowSelected : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "ctx" ? " " : "";
+        const displayText = line.kind === "add" || line.kind === "del" || line.kind === "ctx" ? `${prefix}${line.content}` : line.raw;
+
         return (
-          <div
-            key={idx}
-            style={{
-              padding: "0 12px",
-              whiteSpace: "pre",
-              background: isAdd
-                ? "rgba(34, 197, 94, 0.10)"
-                : isDel
-                  ? "rgba(239, 68, 68, 0.10)"
-                  : isHunk
-                    ? "color-mix(in srgb, var(--accent) 10%, transparent)"
-                    : "transparent",
-              color: isAdd
-                ? "#4ade80"
-                : isDel
-                  ? "#f87171"
-                  : isHunk
-                    ? "var(--accent)"
-                    : isMeta
-                      ? "var(--text-dim)"
-                      : "var(--text)",
-            }}
-          >
-            {line || " "}
-          </div>
+          <Fragment key={line.index}>
+            <div
+              className={rowClass}
+              data-diff-line={annotatable ? `${line.side}:${line.displayLineNumber}` : undefined}
+              onClick={
+                annotatable
+                  ? () => onStartDraft(file.filePath, line)
+                  : undefined
+              }
+            >
+              <span className={styles.gutter}>
+                {annotatable ? (
+                  <button
+                    type="button"
+                    className={`${styles.addBtn} ${isDraftTarget ? styles.addBtnActive : ""}`}
+                    data-diff-annotate-trigger={`${line.side}:${line.displayLineNumber}`}
+                    aria-label={`为第 ${line.displayLineNumber} 行添加批注`}
+                    title="添加行批注"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onStartDraft(file.filePath, line);
+                    }}
+                  >
+                    +
+                  </button>
+                ) : (
+                  <span style={{ width: 18, display: "inline-block" }} aria-hidden="true" />
+                )}
+                <span className={styles.lineNum}>{line.oldLine ?? ""}</span>
+                <span className={styles.lineNum}>{line.newLine ?? ""}</span>
+              </span>
+              <span className={styles.lineText}>{displayText || " "}</span>
+            </div>
+
+            {(lineAnnotations.length > 0 || isDraftTarget) && (
+              <div className={styles.inlineSlot} onClick={(e) => e.stopPropagation()}>
+                {lineAnnotations.map((ann) => {
+                  const isEditing = editingAnnotationId === ann.id;
+                  return (
+                    <div key={ann.id} className={styles.annotationCard} data-diff-annotation-id={ann.id}>
+                      <div className={styles.annotationMeta}>
+                        <span className={styles.annotationBadge}>
+                          L{ann.lineNumber} · {lineSideTag(ann.side)}
+                        </span>
+                        <div className={styles.annotationActionRow}>
+                          {!isEditing && (
+                            <button
+                              type="button"
+                              className={styles.miniBtn}
+                              data-diff-annotation-edit={ann.id}
+                              onClick={() => onStartEdit(ann)}
+                            >
+                              编辑
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`${styles.miniBtn} ${styles.miniBtnDanger}`}
+                            data-diff-annotation-delete={ann.id}
+                            onClick={() => onDeleteAnnotation(ann.id)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                      {isEditing ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
+                          <textarea
+                            className={styles.composerTextarea}
+                            value={editingComment}
+                            autoFocus
+                            aria-label="编辑行批注"
+                            onChange={(e) => onEditChange(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                onCancelEdit();
+                                return;
+                              }
+                              if (e.key === "Enter" && !e.shiftKey && !isImeComposingEvent(e)) {
+                                e.preventDefault();
+                                onSaveEdit();
+                              }
+                            }}
+                          />
+                          <div className={styles.composerFooter}>
+                            <span>Enter 保存 · Esc 取消</span>
+                            <div className={styles.composerButtons}>
+                              <button type="button" className={styles.cancelBtn} onClick={onCancelEdit}>
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.saveBtn}
+                                disabled={!editingComment.trim()}
+                                onClick={onSaveEdit}
+                              >
+                                保存
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className={styles.annotationBody}>{ann.comment}</div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {isDraftTarget && activeDraft && (
+                  <div className={styles.composerBox} data-diff-annotation-composer="true">
+                    <textarea
+                      className={styles.composerTextarea}
+                      value={activeDraft.comment}
+                      autoFocus
+                      placeholder={`批注第 ${activeDraft.lineNumber} 行修改意见… (Enter 保存，Esc 取消)`}
+                      aria-label={`第 ${activeDraft.lineNumber} 行批注输入框`}
+                      onChange={(e) => onDraftChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onCancelDraft();
+                          return;
+                        }
+                        if (e.key === "Enter" && !e.shiftKey && !isImeComposingEvent(e)) {
+                          e.preventDefault();
+                          onSaveDraft();
+                        }
+                      }}
+                    />
+                    <div className={styles.composerFooter}>
+                      <span>L{activeDraft.lineNumber} · {lineSideTag(activeDraft.side)} · Shift+Enter 换行</span>
+                      <div className={styles.composerButtons}>
+                        <button
+                          type="button"
+                          className={styles.cancelBtn}
+                          data-diff-annotation-cancel="true"
+                          onClick={onCancelDraft}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.saveBtn}
+                          data-diff-annotation-save="true"
+                          disabled={!activeDraft.comment.trim()}
+                          onClick={onSaveDraft}
+                        >
+                          保存批注
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </Fragment>
         );
       })}
-    </pre>
+    </div>
   );
 }
 
@@ -179,7 +391,9 @@ function GitMultiDiffModalInner({
   onClose,
   onDeliveryComplete,
   onReviewWithAi,
+  onSendAnnotations,
   initialBundle = null,
+  initialAnnotations = [],
 }: GitMultiDiffModalProps) {
   const [scope, setScope] = useState<GitDiffBundleScope>(initialBundle?.scope ?? "working");
   const [bundle, setBundle] = useState<GitDiffBundleResult | null>(initialBundle);
@@ -187,6 +401,10 @@ function GitMultiDiffModalInner({
   const [error, setError] = useState<string | null>(null);
   const [filterText, setFilterText] = useState("");
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
+  const [annotations, setAnnotations] = useState<DiffAnnotation[]>(initialAnnotations);
+  const [activeDraft, setActiveDraft] = useState<AnnotationDraft | null>(null);
+  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
+  const [editingComment, setEditingComment] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -240,13 +458,126 @@ function GitMultiDiffModalInner({
     return () => abortRef.current?.abort();
   }, [open, cwd, refreshToken, scope, loadBundle, initialBundle]);
 
+  const hasInlineEditorRef = useRef(false);
+  hasInlineEditorRef.current = Boolean(activeDraft || editingAnnotationId);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  onCloseRef.current = () => {
+    if (hasInlineEditorRef.current) {
+      setActiveDraft(null);
+      setEditingAnnotationId(null);
+      setEditingComment("");
+      return;
+    }
+    onClose();
+  };
 
   useEffect(() => {
     if (!open) return;
     return listenForStackedDialogEscape(document, () => onCloseRef.current());
   }, [open]);
+
+  const annotationsByKey = useMemo(() => {
+    const map = new Map<string, DiffAnnotation[]>();
+    for (const ann of annotations) {
+      const k = annotationKey(ann.filePath, ann.side, ann.lineNumber);
+      const list = map.get(k);
+      if (list) list.push(ann);
+      else map.set(k, [ann]);
+    }
+    return map;
+  }, [annotations]);
+
+  const annotationCountByFile = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ann of annotations) {
+      counts.set(ann.filePath, (counts.get(ann.filePath) ?? 0) + 1);
+    }
+    return counts;
+  }, [annotations]);
+
+  const handleStartDraft = useCallback((filePath: string, line: ParsedDiffLine) => {
+    if (!line.side || line.displayLineNumber === null) return;
+    setEditingAnnotationId(null);
+    setEditingComment("");
+    setActiveDraft((prev) => {
+      if (
+        prev &&
+        prev.filePath === filePath &&
+        prev.side === line.side &&
+        prev.lineNumber === line.displayLineNumber
+      ) {
+        return prev;
+      }
+      return {
+        filePath,
+        lineNumber: line.displayLineNumber!,
+        side: line.side!,
+        lineContent: line.content,
+        comment: "",
+      };
+    });
+  }, []);
+
+  const handleSaveDraft = useCallback(() => {
+    if (!activeDraft) return;
+    const trimmed = activeDraft.comment.trim();
+    if (!trimmed) return;
+    setAnnotations((prev) => [
+      ...prev,
+      {
+        id: createDiffAnnotationId(),
+        filePath: activeDraft.filePath,
+        lineNumber: activeDraft.lineNumber,
+        side: activeDraft.side,
+        lineContent: activeDraft.lineContent,
+        comment: trimmed,
+        createdAt: Date.now(),
+      },
+    ]);
+    setActiveDraft(null);
+  }, [activeDraft]);
+
+  const handleStartEdit = useCallback((ann: DiffAnnotation) => {
+    setActiveDraft(null);
+    setEditingAnnotationId(ann.id);
+    setEditingComment(ann.comment);
+  }, []);
+
+  const handleSaveEdit = useCallback(() => {
+    if (!editingAnnotationId) return;
+    const trimmed = editingComment.trim();
+    if (!trimmed) return;
+    setAnnotations((prev) =>
+      prev.map((item) => (item.id === editingAnnotationId ? { ...item, comment: trimmed } : item)),
+    );
+    setEditingAnnotationId(null);
+    setEditingComment("");
+  }, [editingAnnotationId, editingComment]);
+
+  const handleDeleteAnnotation = useCallback((id: string) => {
+    setAnnotations((prev) => prev.filter((item) => item.id !== id));
+    if (editingAnnotationId === id) {
+      setEditingAnnotationId(null);
+      setEditingComment("");
+    }
+  }, [editingAnnotationId]);
+
+  const sendAnnotationsCallback = onSendAnnotations ?? onReviewWithAi;
+  const handleSendAnnotations = useCallback(() => {
+    if (!sendAnnotationsCallback || annotations.length === 0) return;
+    const prompt = formatDiffAnnotationsPrompt(annotations, {
+      branch: bundle?.branch,
+      scope,
+      baseRef: bundle?.baseRef,
+    });
+    if (!prompt) return;
+    sendAnnotationsCallback(prompt);
+    setAnnotations([]);
+    setActiveDraft(null);
+    setEditingAnnotationId(null);
+    setEditingComment("");
+    onClose();
+  }, [sendAnnotationsCallback, annotations, bundle?.branch, bundle?.baseRef, scope, onClose]);
 
   const filteredFiles = useMemo(() => {
     const files = bundle?.files ?? [];
@@ -425,6 +756,21 @@ function GitMultiDiffModalInner({
                 {allCollapsed ? "全部展开" : "全部折叠"}
               </button>
             )}
+            {annotations.length > 0 && (
+              <span className={styles.topCountBadge} data-diff-annotation-count={annotations.length}>
+                {annotations.length} 条批注
+              </span>
+            )}
+            {sendAnnotationsCallback && annotations.length > 0 && (
+              <button
+                type="button"
+                data-diff-send-annotations="true"
+                className={styles.sendAnnotationsBtn}
+                onClick={handleSendAnnotations}
+              >
+                发送批注修改
+              </button>
+            )}
             {onReviewWithAi && bundle && bundle.files.length > 0 && (
               <button
                 type="button"
@@ -437,9 +783,9 @@ function GitMultiDiffModalInner({
                   height: 26,
                   padding: "0 10px",
                   borderRadius: 5,
-                  border: "none",
-                  background: "var(--accent)",
-                  color: "var(--accent-contrast)",
+                  border: annotations.length > 0 ? "1px solid var(--border)" : "none",
+                  background: annotations.length > 0 ? "transparent" : "var(--accent)",
+                  color: annotations.length > 0 ? "var(--text)" : "var(--accent-contrast)",
                   fontSize: 11,
                   fontWeight: 600,
                   cursor: "pointer",
@@ -533,6 +879,11 @@ function GitMultiDiffModalInner({
                     <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 10 }}>
                       +{file.additions}/-{file.deletions}
                     </span>
+                    {(annotationCountByFile.get(file.filePath) ?? 0) > 0 && (
+                      <span className={styles.outlineAnnBadge}>
+                        {annotationCountByFile.get(file.filePath)}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -602,7 +953,29 @@ function GitMultiDiffModalInner({
                       -{file.deletions}
                     </span>
                   </div>
-                  {!collapsed && renderUnifiedDiffLines(file)}
+                  {!collapsed && (
+                    <DiffCodeStream
+                      file={file}
+                      annotationsByKey={annotationsByKey}
+                      activeDraft={activeDraft}
+                      editingAnnotationId={editingAnnotationId}
+                      editingComment={editingComment}
+                      onStartDraft={handleStartDraft}
+                      onDraftChange={(comment) =>
+                        setActiveDraft((prev) => (prev ? { ...prev, comment } : prev))
+                      }
+                      onSaveDraft={handleSaveDraft}
+                      onCancelDraft={() => setActiveDraft(null)}
+                      onStartEdit={handleStartEdit}
+                      onEditChange={setEditingComment}
+                      onSaveEdit={handleSaveEdit}
+                      onCancelEdit={() => {
+                        setEditingAnnotationId(null);
+                        setEditingComment("");
+                      }}
+                      onDeleteAnnotation={handleDeleteAnnotation}
+                    />
+                  )}
                 </div>
               );
             })}

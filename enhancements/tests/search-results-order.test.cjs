@@ -7,7 +7,7 @@ const { createJiti } = require("jiti");
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { processSearchResults } = jiti(
-  path.join(__dirname, "../../lib/native-sidebar-groups-engine.ts")
+  path.join(__dirname, "../../lib/sidebar/session-groups.ts")
 );
 
 test("search annotations preserve global recency order and mark first group rows in-place", () => {
