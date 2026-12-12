@@ -5,10 +5,10 @@ const path = require('node:path');
 const createJiti = require('jiti');
 
 const jiti = createJiti(__filename, { interopDefault: true });
-const { createRegistryHelpersController } = jiti(path.join(__dirname, '../../lib/sidebar/session-helpers.ts'));
+const { createRegistryHelpersController } = jiti(path.join(__dirname, '../../lib/native-registry-helpers-engine.ts'));
 
-const source = fs.readFileSync(path.join(__dirname, '../../lib/sidebar-decorations-store.ts'), 'utf8');
-assert.ok(source.includes('syncManifestSessionColors') && source.includes('persistDecorationsToServer'), 'native decorations store must delegate durable decoration sync');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
+assert.ok(source.includes('syncManifestSessionColors') && source.includes('persistDecorationsToServer'), 'registry runtime must delegate durable decoration sync');
 
 function harness({ revision = 12, localRevision = 12, valid = true } = {}) {
   const calls = { fetch: 0, applied: [], saved: [], backups: 0 };

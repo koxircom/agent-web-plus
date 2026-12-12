@@ -11,4 +11,3 @@ tmp/
 node_modules
 tsconfig.tsbuildinfo
 scripts/qa/.quality-runs/
-.awp-deploy-meta.json

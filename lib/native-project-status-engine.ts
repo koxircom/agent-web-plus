@@ -1316,3 +1316,13 @@ export function createNativeProjectStatusEngine(): NativeProjectStatusEngineApi 
   };
 }
 
+export function installNativeProjectStatusEngine(): NativeProjectStatusEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as any;
+  const api = win.__PI_ENH_PROJECT_STATUS_ENGINE__ || createNativeProjectStatusEngine();
+  win.__PI_ENH_PROJECT_STATUS_ENGINE__ = api;
+  try {
+    win.dispatchEvent(new CustomEvent("pi-enh-project-status-ready", { detail: api }));
+  } catch {}
+  return api;
+}

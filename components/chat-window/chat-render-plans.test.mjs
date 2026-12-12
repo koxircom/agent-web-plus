@@ -6,14 +6,12 @@ const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const { buildChatRenderPlanState } = await jiti.import("./chat-render-plans.ts");
 
 function makeStep(text, tools, stopReason = "toolUse") {
-  const content = [];
-  if (text) content.push({ type: "text", text });
-  for (const t of tools) {
-    content.push({ type: "toolCall", toolCallId: t.id, toolName: t.name, arguments: {} });
-  }
   const msg = {
     role: "assistant",
-    content,
+    content: [
+      { type: "text", text },
+      ...tools.map((t) => ({ type: "toolCall", toolCallId: t.id, toolName: t.name, arguments: {} })),
+    ],
     stopReason,
     timestamp: Date.now(),
   };
@@ -53,57 +51,54 @@ function buildPlan(messages, results, opts = {}) {
   });
 }
 
-test("Codex-style grouping: every intermediate commentary joins the tool group above its tools, only the final answer stands alone", () => {
-  const user = { role: "user", content: "30140 更新与检查", timestamp: Date.now() };
-  const s1 = makeStep("我先查看容器配置和当前版本。", [{ id: "t1", name: "bash" }, { id: "t2", name: "read" }]);
-  const s2 = makeStep(null, [{ id: "t3", name: "bash" }]);
-  const s3 = makeStep("已完成兼容性和基线检查，接下来开始执行升级流程。", [{ id: "t4", name: "bash" }]);
+test("folds exploratory narration steps while surfacing WAF/403 blocker and final answer publicly", () => {
+  const user = { role: "user", content: "找 325 回评书下载", timestamp: Date.now() };
+  const s1 = makeStep("我先查看本地是否已有这套评书，同时搜索来源。", [{ id: "t1", name: "bash" }, { id: "t2", name: "search" }]);
+  const s2 = makeStep("本地未发现现成评书目录，继续核对 NAS 卷结构。", [{ id: "t3", name: "read" }]);
+  const s3 = makeStep("容器内没有挂载点，改为侦测候选站点。", [{ id: "t4", name: "bash" }]);
+  const s4 = makeStep("两个站点都返回 403，说明有 WAF 拦截，我改用浏览器探测。", [{ id: "t5", name: "browser" }]);
+  const s5 = makeStep("pingshu8.com 可访问，先定位页面。", [{ id: "t6", name: "browser" }]);
+  const s6 = makeStep("拿到 328 回页面了，现在解析章节直链。", [{ id: "t7", name: "bash" }]);
   const finalMsg = {
     role: "assistant",
-    content: [{ type: "text", text: "全部更新并验证完成。" }],
+    content: [{ type: "text", text: "已完成下载并整理到 `/workspace/pingshu/`。" }],
     stopReason: "stop",
     timestamp: Date.now(),
   };
 
   const state = buildPlan(
-    [user, s1.msg, s2.msg, s3.msg, finalMsg],
-    [...s1.results, ...s2.results, ...s3.results],
+    [user, s1.msg, s2.msg, s3.msg, s4.msg, s5.msg, s6.msg, finalMsg],
+    [...s1.results, ...s2.results, ...s3.results, ...s4.results, ...s5.results, ...s6.results],
   );
 
-  // User, Process(commentary 1 + tools + commentary 2 + tools), Final answer.
-  assert.deepEqual(state.plans.map((p) => p.kind), ["message", "process", "message"]);
-
-  const group = state.plans[1];
-  assert.equal(group.kind, "process");
-  // Commentary runs are marked so they render as bulleted paragraphs inside the group.
-  const commentary = group.parts.filter((part) => part.commentary === true);
-  const technical = group.parts.filter((part) => part.commentary !== true);
-  assert.equal(commentary.length, 2, "both intermediate commentary runs live in the group");
-  assert.equal(technical.length, 3, "every tool-only run stays technical");
-  const commentaryTexts = commentary.flatMap((part) => part.messageOverride.content)
-    .filter((b) => b.type === "text").map((b) => b.text);
-  assert.deepEqual(commentaryTexts, [
-    "我先查看容器配置和当前版本。",
-    "已完成兼容性和基线检查，接下来开始执行升级流程。",
+  // User, Process(s1..s3), Message(s4 blocker), Process(s4 tool + s5 + s6), Message(final)
+  assert.deepEqual(state.plans.map((p) => p.kind), ["message", "process", "message", "process", "message"]);
+  const firstProcess = state.plans[1];
+  assert.equal(firstProcess.kind, "process");
+  const firstTexts = firstProcess.parts
+    .flatMap((p) => p.messageOverride.content)
+    .filter((b) => b.type === "text")
+    .map((b) => b.text);
+  assert.deepEqual(firstTexts, [
+    "我先查看本地是否已有这套评书，同时搜索来源。",
+    "本地未发现现成评书目录，继续核对 NAS 卷结构。",
+    "容器内没有挂载点，改为侦测候选站点。",
   ]);
-  // Intermediate commentary never repeats the model header.
-  assert.equal(commentary.every((part) => part.compactProgress === false), true);
-  // The tool summary counts all four tool calls from the merged group (2 + 1 + 1).
-  assert.equal(group.toolStates.success + group.toolStates.running + group.toolStates.failure, 4);
 
-  // Only the turn's final answer is a standalone message with its own footer.
-  const finalPlan = state.plans[2];
+  const blockerPlan = state.plans[2];
+  assert.equal(blockerPlan.kind, "message");
+  assert.match(JSON.stringify(blockerPlan.messageOverride.content), /403.*WAF/);
+
+  const finalPlan = state.plans[4];
   assert.equal(finalPlan.kind, "message");
-  assert.equal(finalPlan.showTimestamp, true);
-  assert.equal(finalPlan.hideRepeatedHeader, false);
-  assert.match(JSON.stringify(finalPlan.messageOverride.content), /全部更新并验证完成/);
+  assert.match(JSON.stringify(finalPlan.messageOverride.content), /已完成下载/);
 });
 
-test("pure multi-step silent tool exploration collapses into one ProcessPlan before final reply", () => {
+test("pure 5-step exploration without blockers collapses into one ProcessPlan before final reply", () => {
   const user = { role: "user", content: "检查目录", timestamp: Date.now() };
-  const s1 = makeStep(null, [{ id: "a1", name: "bash" }]);
-  const s2 = makeStep(null, [{ id: "a2", name: "read" }]);
-  const s3 = makeStep(null, [{ id: "a3", name: "read" }]);
+  const s1 = makeStep("先扫描配置目录。", [{ id: "a1", name: "bash" }]);
+  const s2 = makeStep("继续读取环境变量。", [{ id: "a2", name: "read" }]);
+  const s3 = makeStep("再查看依赖清单。", [{ id: "a3", name: "read" }]);
   const finalMsg = {
     role: "assistant",
     content: [{ type: "text", text: "全部配置检查完毕，一切正常。" }],
@@ -113,31 +108,27 @@ test("pure multi-step silent tool exploration collapses into one ProcessPlan bef
 
   const state = buildPlan([user, s1.msg, s2.msg, s3.msg, finalMsg], [...s1.results, ...s2.results, ...s3.results]);
   assert.deepEqual(state.plans.map((p) => p.kind), ["message", "process", "message"]);
-  assert.equal(state.plans[1].parts.length, 3);
-  assert.equal(state.plans[2].hideRepeatedHeader, false);
 });
 
-test("active trailing commentary joins its running tool group and a search match still reveals the group", () => {
+test("keeps failed tool step, ask_user step, structured markdown, active running trailing tool step handled accurately", () => {
   const user = { role: "user", content: "执行任务", timestamp: Date.now() };
-  const s1 = makeStep("常规探测阶段说明。", [{ id: "r1", name: "bash" }]);
+  const routine = makeStep("常规探测。", [{ id: "r1", name: "bash" }]);
+  const failed = makeStep("命令执行结果如下。", [{ id: "f1", name: "bash", isError: true }]);
+  const askStep = makeStep("请确认目标目录。", [{ id: "q1", name: "ask_user" }]);
+  const longStructured = makeStep("# 阶段清单\n\n" + "详细条目说明 ".repeat(35), [{ id: "l1", name: "bash" }]);
   const trailingActive = makeStep("仍在继续扫描下一个文件。", [{ id: "x1", name: "read" }], "toolUse");
 
   const stateActive = buildPlan(
-    [user, s1.msg, trailingActive.msg],
-    [...s1.results],
+    [user, routine.msg, failed.msg, askStep.msg, longStructured.msg, trailingActive.msg],
+    [...routine.results, ...failed.results, ...askStep.results, ...longStructured.results],
     { sessionActive: true },
   );
-  // User, one merged group (two commentary runs + two tool runs).
-  assert.deepEqual(stateActive.plans.map((p) => p.kind), ["message", "process"]);
-  const group = stateActive.plans[1];
-  assert.equal(group.parts.filter((part) => part.commentary === true).length, 2);
-  const texts = group.parts.filter((part) => part.commentary === true)
-    .flatMap((part) => part.messageOverride.content).filter((b) => b.type === "text").map((b) => b.text);
-  assert.deepEqual(texts, ["常规探测阶段说明。", "仍在继续扫描下一个文件。"]);
+  // routine -> process; failed -> message + process; askStep -> message + process; longStructured -> message + process; trailingActive -> folds into process while active
+  const messageKinds = stateActive.plans.filter((p) => p.kind === "message").length;
+  assert.equal(messageKinds, 4);
 
-  // Search target inside the folded technical tools still sets reveal=true.
-  const silentTool = makeStep(null, [{ id: "z1", name: "bash" }]);
-  const searchState = buildPlan([user, silentTool.msg], [...silentTool.results], {
+  // Search target inside folded narration sets reveal=true
+  const searchState = buildPlan([user, routine.msg], [...routine.results], {
     sessionActive: true,
     pendingSearchScroll: { entryId: "e-1" },
   });

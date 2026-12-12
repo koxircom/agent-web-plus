@@ -3,8 +3,9 @@ import type { TopPanelKind } from "./topbar-popover-geometry";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCachedWebUserCapabilities, resolveWebUserCapabilities } from "@/lib/web-user-client";
-import { registerOpenSettingsHandler, type SettingsSection } from "@/lib/settings-navigation";
+import { registerEnhancementOpenSettings } from "@/lib/enhancement-sidebar-bridge";
 import { THINKING_PERSISTENCE_KEY, parsePersistedThinkingLevel } from "@/lib/thinking-persistence";
+import type { SettingsSection } from "@/lib/settings-navigation";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { replaceSessionUrl } from "@/lib/session-navigation";
 import { isTouchCapableFilePanelEnvironment, hasNativeTextSelection } from "@/hooks/useFilePanelActivation";
@@ -610,7 +611,7 @@ export function useAppShellFileAndTrustOps(params: {
   ]);
 
   useEffect(() => {
-    return registerOpenSettingsHandler((section) => {
+    return registerEnhancementOpenSettings((section) => {
       setSettingsSection((section || "general") as SettingsSection);
     });
   }, [setSettingsSection]);

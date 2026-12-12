@@ -32,8 +32,16 @@ export function createCoreUiRuntime(deps: {
   window?: any;
   document?: any;
   addManagedTimeout: (fn: () => void, ms: number) => any;
-  clearManagedTimeout?: (id: any) => void;
-  recordNotificationEvent: (msg: string, level: string, channel: string, settingId: string) => boolean | void;
+  clearManagedTimeout: (id: any) => void;
+  recordNotificationEvent: (msg: string, level: string, channel: string, settingId: string) => boolean;
+  isNotificationCenterEnabled: () => boolean;
+  isNotificationEnabled: (id: string) => boolean;
+  classifyNotification: (msg: string, type: string, source: string) => string;
+  getNativeNoticeType: (node: any) => string;
+  nativeNotificationPolicy: () => any;
+  isHardIgnoredNativeReactElement?: (el: any) => boolean;
+  syncApprovalSound?: () => void;
+  syncDesktopAttention?: () => void;
   activeCleanups?: Array<() => void>;
 }) {
   const doc = deps.document ?? (typeof document !== "undefined" ? document : null);
@@ -43,7 +51,7 @@ export function createCoreUiRuntime(deps: {
 
   function dismissToast(immediate = false): void {
     if (toastTimer) {
-      deps.clearManagedTimeout?.(toastTimer);
+      deps.clearManagedTimeout(toastTimer);
       toastTimer = null;
     }
     if (toastRemoveTimer) {
@@ -64,8 +72,18 @@ export function createCoreUiRuntime(deps: {
   }
 
   function showToast(message: string, iconSvg?: string, durationMs?: number, settingId = "enhancement-toast"): void {
-    if (!doc || deps.recordNotificationEvent(message, "info", "toast", settingId) === false) return;
-    dismissToast(true);
+    if (!doc || !deps.recordNotificationEvent(message, "info", "toast", settingId)) return;
+    for (const orphan of doc.querySelectorAll(".pi-enh-toast")) {
+      try { orphan.remove(); } catch {}
+    }
+    if (toastTimer) {
+      deps.clearManagedTimeout(toastTimer);
+      toastTimer = null;
+    }
+    if (toastRemoveTimer) {
+      clearTimeout(toastRemoveTimer);
+      toastRemoveTimer = null;
+    }
 
     toastEl = doc.createElement("div");
     toastEl.className = "pi-enh-toast";
@@ -94,7 +112,7 @@ export function createCoreUiRuntime(deps: {
 
     const defaultDuration = isErrorMsg ? 4200 : isLoadingMsg ? 15000 : 2400;
     const duration = typeof durationMs === "number" && Number.isFinite(durationMs) ? Math.max(0, durationMs) : defaultDuration;
-    if (toastTimer) deps.clearManagedTimeout?.(toastTimer);
+    if (toastTimer) deps.clearManagedTimeout(toastTimer);
     toastTimer = deps.addManagedTimeout(() => dismissToast(false), duration);
   }
 
@@ -132,6 +150,105 @@ export function createCoreUiRuntime(deps: {
     }
   }
 
+  function ensureNoticeCopyButton(node: any): void {
+    if (!doc || !node || node.matches?.('[data-pi-native-notice="true"]') || node.querySelector?.("[data-pi-notice-copy]")) return;
+    const textSpan = node.querySelector?.("span[tabindex]") || node.querySelector?.(":scope > span:nth-of-type(2)");
+    const rawText = (textSpan ? textSpan.textContent : node.textContent || "").trim();
+    if (!rawText) return;
+    if (textSpan) textSpan.style.flex = "1 1 auto";
+
+    const copyBtn = doc.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "notice-copy-btn";
+    copyBtn.setAttribute("data-pi-notice-copy", "true");
+    copyBtn.setAttribute("title", "复制内容");
+    copyBtn.setAttribute("aria-label", "复制内容");
+    copyBtn.style.cssText =
+      "display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;align-self:flex-start;margin-top:14px;margin-left:4px;padding:4px 8px;gap:4px;border-radius:6px;border:1px solid color-mix(in srgb, var(--border, #3f3f46) 65%, transparent);background:rgba(255,255,255,0.06);color:var(--text-muted, #a1a1aa);font-size:12px;line-height:1;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;transition:all 0.15s ease;";
+    copyBtn.innerHTML =
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span style="font-size:11px;">复制</span>';
+
+    node.addEventListener(
+      "touchstart",
+      () => {
+        node.dataset.piTouchActive = "true";
+      },
+      { passive: true },
+    );
+
+    copyBtn.addEventListener("click", async (e: any) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const textToCopy = (textSpan ? textSpan.textContent : rawText).trim();
+      copyBtn.innerHTML =
+        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg><span style="font-size:11px;color:#22c55e;">已复制</span>';
+      copyBtn.style.background = "rgba(34, 197, 94, 0.15)";
+      copyBtn.style.borderColor = "rgba(34, 197, 94, 0.4)";
+      copyBtn.style.color = "#22c55e";
+      await copyText(textToCopy, "已复制报错信息至剪贴板");
+      setTimeout(() => {
+        if (copyBtn.isConnected) {
+          copyBtn.innerHTML =
+            '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span style="font-size:11px;">复制</span>';
+          copyBtn.style.background = "rgba(255,255,255,0.06)";
+          copyBtn.style.borderColor = "color-mix(in srgb, var(--border, #3f3f46) 65%, transparent)";
+          copyBtn.style.color = "var(--text-muted, #a1a1aa)";
+        }
+      }, 1800);
+    });
+
+    node.appendChild(copyBtn);
+  }
+
+  function processNativeNotice(node: any): void {
+    if (!node?.matches?.(".notice-shelf-item")) return;
+    if (deps.isHardIgnoredNativeReactElement?.(node)) return;
+    if (node.matches?.('[data-pi-native-notice="true"]') && deps.nativeNotificationPolicy()) return;
+    ensureNoticeCopyButton(node);
+    if (node.dataset.piEnhNotificationProcessed === "true") return;
+    if (!deps.isNotificationCenterEnabled()) {
+      if (node.hasAttribute("data-pi-enh-notification-suppressed")) node.removeAttribute("data-pi-enh-notification-suppressed");
+      return;
+    }
+    const textSpan = node.querySelector?.("span[tabindex]") || node.querySelector?.(":scope > span:nth-of-type(2)");
+    const message = (textSpan ? textSpan.textContent : node.textContent || "").trim();
+    if (!message) return;
+    const type = deps.getNativeNoticeType(node);
+    const settingId = deps.classifyNotification(message, type, "native");
+    node.dataset.piEnhNotificationProcessed = "true";
+    node.dataset.piEnhNotificationSetting = settingId;
+    deps.recordNotificationEvent(message, type, "native", settingId);
+    const shouldSuppress = !deps.isNotificationEnabled(settingId);
+    if (shouldSuppress) {
+      if (node.getAttribute("data-pi-enh-notification-suppressed") !== "true") {
+        node.setAttribute("data-pi-enh-notification-suppressed", "true");
+      }
+    } else if (node.hasAttribute("data-pi-enh-notification-suppressed")) {
+      node.removeAttribute("data-pi-enh-notification-suppressed");
+    }
+  }
+
+  function applyNotificationVisibility(): void {
+    if (!doc) return;
+    const centerEnabled = deps.isNotificationCenterEnabled();
+    for (const node of doc.querySelectorAll(".notice-shelf-item")) {
+      if (node.matches?.('[data-pi-native-notice="true"]') && deps.nativeNotificationPolicy()) continue;
+      const settingId = node.dataset.piEnhNotificationSetting || deps.classifyNotification(node.textContent || "", deps.getNativeNoticeType(node), "native");
+      node.dataset.piEnhNotificationSetting = settingId;
+      const shouldSuppress = centerEnabled && !deps.isNotificationEnabled(settingId);
+      if (shouldSuppress) {
+        if (node.getAttribute("data-pi-enh-notification-suppressed") !== "true") {
+          node.setAttribute("data-pi-enh-notification-suppressed", "true");
+        }
+      } else if (node.hasAttribute("data-pi-enh-notification-suppressed")) {
+        node.removeAttribute("data-pi-enh-notification-suppressed");
+      }
+    }
+    if (!deps.isNotificationEnabled("enhancement-toast")) dismissToast(true);
+    deps.syncApprovalSound?.();
+    deps.syncDesktopAttention?.();
+  }
+
   deps.activeCleanups?.push(() => dismissToast(true));
 
   return {
@@ -139,6 +256,9 @@ export function createCoreUiRuntime(deps: {
     showToast,
     showQueueSecurityWarningToast,
     copyText,
+    ensureNoticeCopyButton,
+    processNativeNotice,
+    applyNotificationVisibility,
   };
 }
 
@@ -161,10 +281,19 @@ export const NOTIFICATION_CHANNELS = [
 
 export function createNotificationRuntimeController(deps: {
   window?: any;
+  document?: any;
   localStorage?: Storage | null;
+  isDisposed: () => boolean;
+  isPluginEnabled?: (id: string) => boolean;
+  isHardIgnoredNativeReactElement?: (el: any) => boolean;
+  addManagedListener: (t: any, e: string, h: any, o?: any) => void;
+  addManagedTimeout: (fn: () => void, ms: number) => any;
+  showToast: (msg: string, icon?: any, ms?: number) => void;
+  getCoreUiRuntime: () => any;
 }) {
   let notificationSettings: Record<string, boolean> | null = null;
   const win = () => deps.window || (typeof window !== "undefined" ? window : null);
+  const doc = () => deps.document || (typeof document !== "undefined" ? document : null);
   const storage = () => deps.localStorage ?? (typeof localStorage !== "undefined" ? localStorage : null);
 
   function nativeNotificationPolicy() {
@@ -197,21 +326,23 @@ export function createNotificationRuntimeController(deps: {
     return notificationSettings;
   }
 
+  function writeNotificationSettings(): void {
+    try {
+      storage()?.setItem?.(NOTIFICATION_SETTINGS_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, channels: readNotificationSettings() }));
+    } catch {}
+  }
+
   function getNotificationChannel(id: string) {
     return NOTIFICATION_CHANNELS.find((item) => item.id === id) || null;
   }
 
   function isNotificationEnabled(id: string): boolean {
-    const native = nativeNotificationPolicy();
-    if (native && typeof native.isEnabled === "function") return native.isEnabled(id);
     const channel = getNotificationChannel(id);
     if (!channel) return true;
     return readNotificationSettings()[id] !== false;
   }
 
   function classifyNotification(message: string, type = "info", channel = "native"): string {
-    const native = nativeNotificationPolicy();
-    if (native && typeof native.classify === "function") return native.classify(message, type, channel);
     const text = String(message || "");
     if (channel === "toast") return "enhancement-toast";
     if (channel === "attention-sound") return "attention-sound";
@@ -227,7 +358,7 @@ export function createNotificationRuntimeController(deps: {
 
   function readNotificationHistory(): any[] {
     const native = nativeNotificationPolicy();
-    if (native && typeof native.history === "function") return native.history();
+    if (native && typeof native.getHistory === "function") return native.getHistory();
     try {
       const parsed = JSON.parse(storage()?.getItem?.(NOTIFICATION_HISTORY_STORAGE_KEY) || "[]");
       return Array.isArray(parsed) ? parsed : [];
@@ -242,22 +373,73 @@ export function createNotificationRuntimeController(deps: {
     } catch {}
   }
 
-  function recordNotificationEvent(message: string, type = "info", channel = "native", explicitId: string | null = null): boolean {
+  function recordNotificationEvent(message: string, type = "info", channel = "native", explicitId: string | null = null): void {
     const native = nativeNotificationPolicy();
-    if (native && typeof native.record === "function") {
-      return Boolean(native.record(message, type, channel, explicitId));
+    if (native && typeof native.recordEvent === "function") {
+      native.recordEvent(message, type, channel, explicitId);
+      return;
     }
     const text = String(message || "").trim();
+    if (!text) return;
     const id = explicitId || classifyNotification(text, type, channel);
-    const enabled = isNotificationEnabled(id);
-    if (!text) return enabled;
     const items = readNotificationHistory();
     const now = Date.now();
     const head = items[0];
-    if (head && head.message === text && head.type === type && head.settingId === id && now - head.ts < 3000) return enabled;
-    items.unshift({ ts: now, type, channel, settingId: id, suppressed: !enabled, message: text });
+    if (head && head.message === text && head.type === type && head.settingId === id && now - head.ts < 3000) return;
+    items.unshift({ ts: now, type, channel, settingId: id, suppressed: !isNotificationEnabled(id), message: text });
     writeNotificationHistory(items);
-    return enabled;
+  }
+
+  function isNotificationCenterEnabled(): boolean {
+    const native = nativeNotificationPolicy();
+    if (native && typeof native.isCenterEnabled === "function") return native.isCenterEnabled();
+    return typeof deps.isPluginEnabled === "function" ? deps.isPluginEnabled("notification-center") : true;
+  }
+
+  function getNativeNoticeType(node: any): string {
+    if (!node) return "info";
+    if (node.classList?.contains?.("error")) return "error";
+    if (node.classList?.contains?.("warning")) return "warning";
+    if (node.classList?.contains?.("success")) return "success";
+    return "info";
+  }
+
+  function setNotificationEnabled(id: string, enabled: boolean): boolean {
+    const channel = getNotificationChannel(id);
+    if (!channel) return false;
+    const settings = readNotificationSettings();
+    settings[id] = Boolean(enabled);
+    writeNotificationSettings();
+    deps.getCoreUiRuntime()?.applyNotificationVisibility?.();
+    return settings[id];
+  }
+
+  function clearNotificationHistory(): void {
+    try { storage()?.removeItem?.(NOTIFICATION_HISTORY_STORAGE_KEY); } catch {}
+  }
+
+  function scanNativeNotices(root?: any): void {
+    const d = doc();
+    const scope = root && root.querySelectorAll ? root : d;
+    const runtime = deps.getCoreUiRuntime();
+    if (!runtime || !scope?.querySelectorAll) return;
+    if (scope.matches?.(".notice-shelf-item")) runtime.processNativeNotice(scope);
+    for (const item of scope.querySelectorAll(".notice-shelf-item")) runtime.processNativeNotice(item);
+  }
+
+  function initNotificationCapture(): void {
+    const d = doc();
+    const w = win();
+    deps.getCoreUiRuntime()?.applyNotificationVisibility?.();
+    scanNativeNotices(d);
+    if (w) {
+      deps.addManagedListener(w, "storage", (e: any) => {
+        if (e.key === NOTIFICATION_SETTINGS_STORAGE_KEY) {
+          notificationSettings = null;
+          deps.getCoreUiRuntime()?.applyNotificationVisibility?.();
+        }
+      });
+    }
   }
 
   return {
@@ -265,12 +447,19 @@ export function createNotificationRuntimeController(deps: {
     nativeNotificationPolicy,
     getNotificationDefaults,
     readNotificationSettings,
+    writeNotificationSettings,
     getNotificationChannel,
     isNotificationEnabled,
     classifyNotification,
     readNotificationHistory,
     writeNotificationHistory,
     recordNotificationEvent,
+    isNotificationCenterEnabled,
+    getNativeNoticeType,
+    setNotificationEnabled,
+    clearNotificationHistory,
+    scanNativeNotices,
+    initNotificationCapture,
   };
 }
 
@@ -290,3 +479,13 @@ export function createNativeCoreUiEngine(): NativeCoreUiEngineApi {
   };
 }
 
+export function installNativeCoreUiEngine(): NativeCoreUiEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as any;
+  const api = win.__PI_ENH_CORE_UI_ENGINE__ || createNativeCoreUiEngine();
+  win.__PI_ENH_CORE_UI_ENGINE__ = api;
+  try {
+    win.dispatchEvent(new CustomEvent("pi-enh-core-ui-ready", { detail: api }));
+  } catch {}
+  return api;
+}

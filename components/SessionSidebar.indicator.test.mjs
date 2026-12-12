@@ -70,23 +70,3 @@ test('status precedence chain in session metadata row remains intact and authori
   assert.ok(unreadPos > interruptedPos, 'unread state must follow interrupted');
   assert.ok(timePos > unreadPos, 'relative time fallback must be preserved');
 });
-test('UnreadSessionIndicator uses crisp 6px solid blue dot without outer ring or halo', () => {
-  const fnMatch = sidebarSource.match(/export function UnreadSessionIndicator\(\)\s*\{[\s\S]*?\n\}/);
-  assert.ok(fnMatch, 'UnreadSessionIndicator must exist');
-  const code = fnMatch[0];
-  assert.ok(code.includes('pi-unread-session-indicator'), 'Unread container class missing');
-  assert.ok(code.includes('pi-unread-session-dot'), 'Unread core dot class missing');
-  assert.ok(!code.includes('<svg') && !code.includes('strokeWidth'), 'Dual-ring SVG target must be removed');
-  assert.match(globalsCss, /\.pi-unread-session-indicator\s*\{[^}]*background:\s*transparent;/);
-  assert.match(globalsCss, /\.pi-unread-session-dot\s*\{[^}]*width:\s*6px;[^}]*height:\s*6px;[^}]*background:\s*#2563eb;[^}]*box-shadow:\s*none;/);
-  assert.match(globalsCss, /html\.dark \.pi-unread-session-dot\s*\{[^}]*background:\s*#3b82f6;[^}]*box-shadow:\s*none;/);
-  const projectFn = sidebarSource.match(/export function showProjectActivity[\s\S]*?\n\}/);
-  assert.ok(projectFn && projectFn[0].includes('width: 6, height: 6') && !projectFn[0].includes('boxShadow'), 'Project dropdown unread dot must also be 6px without halo');
-});
-
-test('SessionSidebar keeps catalog, engine unread set, and piSelection synchronized for tab favicon', () => {
-  const rawSidebar = fs.readFileSync(new URL('./SessionSidebar.tsx', import.meta.url), 'utf8');
-  assert.match(rawSidebar, /setUnreadSessionIds\(restored\);[\s\S]*?\}, \[executionEngine\]\);/);
-  assert.match(rawSidebar, /catalog: catalogSessions\.filter\(/);
-  assert.match(rawSidebar, /piSelection: piTabSelectionRef\.current/);
-});

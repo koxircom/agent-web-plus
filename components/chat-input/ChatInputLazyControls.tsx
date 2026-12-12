@@ -90,10 +90,6 @@ export const LazyComposerQueue = dynamic(
   { ssr: false },
 );
 
-export function preloadComposerQueue(): void {
-  void import("../ComposerQueue");
-}
-
 export const LazySavedPromptMenu = dynamic(
   () => import("../SavedPromptMenu").then((mod) => mod.SavedPromptMenu),
   { ssr: false },

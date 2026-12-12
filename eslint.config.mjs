@@ -8,6 +8,8 @@ const eslintConfig = [
       ".next/**",
       "demo/**",
       "tmp/**",
+      "enhancements/pi-web-enhancements.js",
+      "public/pi-web-enhancements.js",
       "public/pi-web-assets/**",
       "public/pdfjs/**",
       "public/vendor/**",

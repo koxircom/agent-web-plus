@@ -7,8 +7,8 @@ const { createJiti } = require('jiti');
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { installSessionViewLifecycleHandlers } = jiti(path.join(__dirname, '../../lib/native-chat-view-engine.ts'));
 
-const coreSource = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/core-lifecycle.ts'), 'utf8');
-assert.doesNotMatch(coreSource, /installSessionViewLifecycleHandlers/);
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
+assert.match(source, /getChatViewEng\(\)\?\.installSessionViewLifecycleHandlers/);
 
 function fixture(native, initial = 'http://localhost/?session=a') {
   let href = initial;

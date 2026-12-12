@@ -99,8 +99,7 @@ test('Pi keeps its engine symbol, installed Agent version, and optional Durable 
 });
 
 test('the native welcome version subtree rejects old enhancement ownership', () => {
-  const mod06Url = new URL('../enhancements/modules/06-chat-view-and-tool-cards.js', import.meta.url);
-  const source = fs.existsSync(mod06Url) ? fs.readFileSync(mod06Url, 'utf8') : '';
+  const source = fs.readFileSync(new URL('../enhancements/modules/06-chat-view-and-tool-cards.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /syncStandaloneVersionDom|syncPiAgentUpdateBadge/);
 });
 

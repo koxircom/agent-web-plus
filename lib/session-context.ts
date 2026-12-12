@@ -3,8 +3,7 @@ import { deferLargeToolResult } from "./session-tool-result";
 import { normalizeToolCalls } from "./normalize";
 import { getThinkingPreview } from "./message-display";
 import { buildNativeTurnDurations } from "./native-turn-duration";
-import { buildNativeTurnUsages, type TurnPricingRateResolver } from "./native-turn-usage";
-import { buildNativeTurnSpeeds } from "./native-model-speed";
+import { buildNativeTurnUsages } from "./native-turn-usage";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 
 export interface BuildSessionContextOptions {
@@ -16,7 +15,6 @@ export interface BuildSessionContextOptions {
   before?: string | null;
   /** Session id used to build lazy URLs for historical tool-result images. */
   sessionId?: string;
-  resolveRate?: TurnPricingRateResolver;
 }
 
 export interface BranchNodeMetadata {
@@ -328,7 +326,6 @@ export function buildSessionContext(
   // Compute turn metrics on the full active branch when tail slicing clips older turns or opening prompts.
   let turnUsages: SessionContext["turnUsages"];
   let turnDurations: SessionContext["turnDurations"];
-  let turnSpeeds: SessionContext["turnSpeeds"];
   if (hasMore && entryIds.length > 0 && effectiveCursor !== null) {
     const fullBranch = sliceActiveBranch(
       entries,
@@ -347,9 +344,8 @@ export function buildSessionContext(
       }
     }
     const visibleIds = new Set(entryIds);
-    const computedUsages = buildNativeTurnUsages(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false, resolveRate: options.resolveRate });
+    const computedUsages = buildNativeTurnUsages(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false });
     const computedDurations = buildNativeTurnDurations(fullMessages, fullEntryIds, { engine: "pi", hasEarlier: false, isRunning: false });
-    const computedSpeeds = buildNativeTurnSpeeds(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false });
     const filteredUsages: NonNullable<SessionContext["turnUsages"]> = {};
     for (const [id, value] of computedUsages) {
       if (visibleIds.has(id)) filteredUsages[id] = value;
@@ -358,13 +354,8 @@ export function buildSessionContext(
     for (const [id, value] of computedDurations) {
       if (visibleIds.has(id)) filteredDurations[id] = value;
     }
-    const filteredSpeeds: NonNullable<SessionContext["turnSpeeds"]> = {};
-    for (const [id, value] of computedSpeeds) {
-      if (visibleIds.has(id)) filteredSpeeds[id] = value;
-    }
     if (Object.keys(filteredUsages).length > 0) turnUsages = filteredUsages;
     if (Object.keys(filteredDurations).length > 0) turnDurations = filteredDurations;
-    if (Object.keys(filteredSpeeds).length > 0) turnSpeeds = filteredSpeeds;
   }
 
   return {
@@ -375,7 +366,6 @@ export function buildSessionContext(
     ...settings,
     ...(turnUsages ? { turnUsages } : {}),
     ...(turnDurations ? { turnDurations } : {}),
-    ...(turnSpeeds ? { turnSpeeds } : {}),
   };
 }
 

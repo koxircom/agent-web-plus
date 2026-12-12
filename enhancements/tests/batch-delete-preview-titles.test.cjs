@@ -7,10 +7,9 @@ const { createJiti } = require("jiti");
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { BATCH_DELETE_DB_NAME, validateLegacyBatchDeleteJobs } = jiti(
-  path.join(__dirname, "../../lib/session-batch-store.ts")
+  path.join(__dirname, "../../lib/native-batch-delete-engine.ts")
 );
-const sourcePath = path.join(__dirname, "../modules/05-composer-and-input-workflow.js");
-const source = fs.existsSync(sourcePath) ? fs.readFileSync(sourcePath, "utf8") : "";
+const source = fs.readFileSync(path.join(__dirname, "../modules/05-composer-and-input-workflow.js"), "utf8");
 
 test("legacy single localStorage pointer is retired in favor of validated IDB batch recovery and title lookup", () => {
   assert.doesNotMatch(source, /function\s+saveBatchDeleteJobPointer\s*\(/);

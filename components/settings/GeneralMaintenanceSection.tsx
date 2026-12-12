@@ -1,8 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { forceHardReloadApp, triggerManualRestartPiWebModal } from "@/lib/native-app-maintenance";
-import { checkPiAgentUpdate, getPiAgentUpdateState } from "@/lib/pi-agent-update";
 import { ConfigButton } from "../SettingsUi";
 import { SettingsGroup } from "../SettingsGroup";
 
@@ -21,6 +19,7 @@ const DEFAULT_RELEASE_URL = "https://github.com/earendil-works/pi/releases";
 function readUpdateSnapshot(): {
   suiteVersion: string;
   agent: PiAgentUpdateState;
+  canCheckUpdate: boolean;
 } {
   if (typeof window === "undefined") {
     return {
@@ -34,16 +33,18 @@ function readUpdateSnapshot(): {
         isChecking: false,
         error: null,
       },
+      canCheckUpdate: false,
     };
   }
   const w = window as unknown as {
     __PI_WEB_STANDALONE_VERSION__?: string;
     __PI_OFFICIAL_AGENT_VERSION__?: string;
     __PI_AGENT_UPDATE_STATE__?: Partial<PiAgentUpdateState>;
+    __PI_ENH_CHECK_AGENT_UPDATE__?: (force?: boolean) => Promise<PiAgentUpdateState>;
   };
-  const suiteVersion = String(w.__PI_WEB_STANDALONE_VERSION__ || process.env.NEXT_PUBLIC_APP_VERSION || "unknown").replace(/^v/, "");
-  const st = (getPiAgentUpdateState() || w.__PI_AGENT_UPDATE_STATE__) as Partial<PiAgentUpdateState> | undefined;
-  const currentVersion = String(st?.currentVersion || w.__PI_OFFICIAL_AGENT_VERSION__ || (process.env.NEXT_PUBLIC_PI_VERSION && process.env.NEXT_PUBLIC_PI_VERSION !== "unknown" ? process.env.NEXT_PUBLIC_PI_VERSION : "0.87.1")).replace(/^v/, "");
+  const suiteVersion = String(w.__PI_WEB_STANDALONE_VERSION__ || "unknown").replace(/^v/, "");
+  const st = w.__PI_AGENT_UPDATE_STATE__;
+  const currentVersion = String(st?.currentVersion || w.__PI_OFFICIAL_AGENT_VERSION__ || "unknown").replace(/^v/, "");
   return {
     suiteVersion,
     agent: {
@@ -55,6 +56,7 @@ function readUpdateSnapshot(): {
       isChecking: Boolean(st?.isChecking),
       error: st?.error ?? null,
     },
+    canCheckUpdate: typeof w.__PI_ENH_CHECK_AGENT_UPDATE__ === "function",
   };
 }
 
@@ -81,18 +83,35 @@ export function GeneralMaintenanceSection() {
   }, [syncSnapshot]);
 
   const handleForceReload = () => {
-    void forceHardReloadApp();
+    const w = window as unknown as { __PI_ENH_FORCE_HARD_RELOAD__?: () => void };
+    if (typeof w.__PI_ENH_FORCE_HARD_RELOAD__ === "function") {
+      w.__PI_ENH_FORCE_HARD_RELOAD__();
+    } else {
+      window.location.reload();
+    }
   };
 
   const handleRestartService = () => {
-    triggerManualRestartPiWebModal();
+    const w = window as unknown as { __PI_ENH_MANUAL_RESTART_PI_WEB__?: () => void };
+    if (typeof w.__PI_ENH_MANUAL_RESTART_PI_WEB__ === "function") {
+      w.__PI_ENH_MANUAL_RESTART_PI_WEB__();
+    } else {
+      setStatusMessage("当前运行环境未提供重启服务入口。");
+    }
   };
 
   const handleCheckUpdate = async () => {
+    const w = window as unknown as {
+      __PI_ENH_CHECK_AGENT_UPDATE__?: (force?: boolean) => Promise<PiAgentUpdateState>;
+    };
+    if (typeof w.__PI_ENH_CHECK_AGENT_UPDATE__ !== "function") {
+      setStatusMessage("上游更新检查器尚未就绪。");
+      return;
+    }
     setChecking(true);
     setStatusMessage(null);
     try {
-      const next = (await checkPiAgentUpdate(true)) as Partial<PiAgentUpdateState> | undefined;
+      const next = await w.__PI_ENH_CHECK_AGENT_UPDATE__(true);
       syncSnapshot();
       if (next?.updateAvailable && next.latestVersion) {
         setStatusMessage(`发现 Pi Agent 新版本 v${next.latestVersion}`);

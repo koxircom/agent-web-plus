@@ -9,7 +9,7 @@ import { useExclusiveMediaPlayback } from "@/hooks/useExclusiveMediaPlayback";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { getNativeSidebarSwipeStartLimit, useMobileHorizontalSwipe } from "@/hooks/useMobileHorizontalSwipe";
-import { getEnhancementPluginSetting, isEnhancementPluginEnabled } from "@/lib/enhancement-preferences-store";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { CHAT_SCROLL_STORAGE_KEY, MAX_SAVED_CHAT_POSITIONS, readChatScrollPositions, serializeChatScrollPositions, type ChatScrollPosition } from "@/lib/chat-scroll-position";
@@ -36,7 +36,6 @@ import { clearTabOpenNewSession, clearTabOpenSession, getTabOpen, setTabOpenNewS
 import { OpenSessionContext } from "./open-session-context";
 import { clearDraft, rekeyDraft } from "@/lib/draft-store";
 import { deleteSessionViewSnapshot } from "@/lib/session-view-cache";
-import { hydrateInitialEnhancementState } from "@/lib/sidebar-decorations-store";
 import { clearLastOpen, setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
 import type { SessionInfo } from "@/lib/types";
 import type { SettingsSection } from "@/lib/settings-navigation";
@@ -82,8 +81,9 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   const bootHydratedRef = useRef(false);
   if (!bootHydratedRef.current && typeof window !== "undefined") {
     bootHydratedRef.current = true;
-    if (bootstrap?.decorations) {
-      hydrateInitialEnhancementState(bootstrap.decorations);
+    const win = window as unknown as { __PI_ENH_INITIAL_DURABLE_STATE__?: unknown };
+    if (bootstrap?.decorations && win.__PI_ENH_INITIAL_DURABLE_STATE__ === undefined) {
+      win.__PI_ENH_INITIAL_DURABLE_STATE__ = bootstrap.decorations;
     }
     if (bootstrap?.shellBoot?.browserTitle) {
       hydrateBrowserTabTitleSnapshot(bootstrap.shellBoot.browserTitle);
@@ -356,7 +356,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   }, [filePanelActivation, isMobile, rightPanelOpen, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
 
   const getDrawerSwipeThreshold = useCallback(() => {
-    const value = getEnhancementPluginSetting("mobile-swipe-drawer", "swipeDistance");
+    const value = (window as unknown as { __PI_ENH_GET_PLUGIN_SETTING__?: (id: string, key: string) => unknown }).__PI_ENH_GET_PLUGIN_SETTING__?.("mobile-swipe-drawer", "swipeDistance");
     return typeof value === "number" && value > 0 ? value : 30;
   }, []);
   useMobileHorizontalSwipe({

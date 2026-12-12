@@ -1,9 +1,15 @@
-import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { upsertModelSpeedBadge } from '../lib/native-chat-view-engine.ts';
 
-test('legacy native-chat-view-engine speed writer is retired', () => {
-  assert.equal(fs.existsSync(new URL('../lib/native-chat-view-engine.ts', import.meta.url)), false);
+test('legacy speed writer leaves a native-owned speed host untouched', () => {
+  let touched = false;
+  const host = {
+    getAttribute: (k) => (k === 'data-pi-native-model-speed-host' ? 'true' : null),
+    querySelectorAll() { touched = true; throw Error('native host mutated'); },
+  };
+  upsertModelSpeedBadge({ querySelectorAll: () => [host] }, { tps: 12, output: 12 });
+  assert.equal(touched, false);
 });
 
 test('the native speed setting follows the existing enhancement preference', async () => {

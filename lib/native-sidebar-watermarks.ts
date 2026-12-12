@@ -1,6 +1,6 @@
 import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
-import { isEnhancementPluginEnabled } from "./enhancement-preferences-store";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-sidebar-bridge";
 
 export const UNREAD_SESSION_STORAGE_KEY = "pi-web:unread-session-ids";
 export const SESSION_READ_WATERMARKS_STORAGE_KEY = "pi-enh:session-read-watermarks-v1";

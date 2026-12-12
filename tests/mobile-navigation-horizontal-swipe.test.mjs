@@ -238,8 +238,7 @@ console.log("=== Running Mobile Navigation Horizontal Swipe Tests ===");
   const appShellPath = path.join(sourceRoot, "components/AppShell.tsx");
   const pkgPath = path.join(sourceRoot, "package.json");
   const lockPkgPath = path.join(sourceRoot, "package-lock.json");
-  const mod05Path = path.join(sourceRoot, "enhancements/modules/05-composer-and-input-workflow.js");
-  const content05 = fs.existsSync(mod05Path) ? fs.readFileSync(mod05Path, "utf8") : "";
+  const content05 = fs.readFileSync(path.join(sourceRoot, "enhancements/modules/05-composer-and-input-workflow.js"), "utf8");
   const legacy05Patterns = [
     "SWIPE_DEBUG",
     "getMobileNavigationLayerElement",

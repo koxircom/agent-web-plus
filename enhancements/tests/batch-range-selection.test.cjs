@@ -8,11 +8,11 @@ const jiti = createJiti(__filename, { tsconfigPaths: true });
 const {
   computeBatchRangeSelectionImpl,
   updateBatchSelectionStateImpl,
-} = jiti(path.join(__dirname, "../../lib/session-batch-store.ts"));
+} = jiti(path.join(__dirname, "../../lib/native-batch-delete-engine.ts"));
 
-const sourcePath = path.join(__dirname, "..", "..", "lib", "session-row-menu-actions.ts");
+const sourcePath = path.join(__dirname, "..", "..", "lib", "enhancements-runtime", "composer-and-chat.ts");
 const source = fs.readFileSync(sourcePath, "utf8");
-assert.match(source, /createSessionBatchStateController/, "session-row-menu-actions 应委托 batch-delete 引擎计算范围选区");
+assert.match(source, /createSessionBatchStateController/, "05 模块应委托 batch-delete 引擎计算范围选区");
 
 function createSelection(initial = []) {
   const selected = new Set(initial);

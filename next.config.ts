@@ -26,6 +26,14 @@ try {
   }
 }
 
+let enhancementAsset: { path: string; integrity: string } | undefined;
+try {
+  const manifest = JSON.parse(readFileSync(join(configDir, "enhancements/modules/manifest.json"), "utf8"));
+  if (!manifest.retired && manifest.version === version && /^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/.test(manifest.runtimeAsset?.path)) {
+    enhancementAsset = manifest.runtimeAsset;
+  }
+} catch { /* development before prebuild retains the compatibility loader */ }
+
 const gfmAutolinkEmailLoader = join(configDir, "lib/gfm-autolink-email-loader.cjs");
 
 const nextConfig: NextConfig = {
@@ -110,19 +118,7 @@ const nextConfig: NextConfig = {
       {
         source: "/",
         headers: [
-          { key: "Cache-Control", value: "private, no-cache, no-store, max-age=0, must-revalidate" },
-        ],
-      },
-      {
-        source: "/login",
-        headers: [
-          { key: "Cache-Control", value: "private, no-cache, no-store, max-age=0, must-revalidate" },
-        ],
-      },
-      {
-        source: "/share/:path*",
-        headers: [
-          { key: "Cache-Control", value: "private, no-cache, no-store, max-age=0, must-revalidate" },
+          { key: "Cache-Control", value: "private, no-cache, max-age=0, must-revalidate" },
         ],
       },
       {
@@ -148,6 +144,8 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_APP_VERSION: version,
     NEXT_PUBLIC_PI_VERSION: piVersion,
     NEXT_PUBLIC_DURABLE_VERSION: durableVersion,
+    NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_PATH: enhancementAsset?.path ?? "",
+    NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_INTEGRITY: enhancementAsset?.integrity ?? "",
   },
 };
 

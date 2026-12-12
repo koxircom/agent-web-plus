@@ -13,52 +13,14 @@ export function frameAncestorSources(value = process.env.PI_WEB_FRAME_ANCESTORS)
   return valid;
 }
 
-/**
- * Hostname of a Host header or authority, without the port. IPv6 literals keep
- * their brackets stripped so they can be re-wrapped as a CSP host source.
- */
-export function framingHostname(host: string | null | undefined): string {
-  const raw = (host ?? "").trim();
-  if (!raw) return "";
-  if (raw.startsWith("[")) {
-    const end = raw.indexOf("]");
-    return end > 1 ? raw.slice(1, end) : "";
-  }
-  const colon = raw.indexOf(":");
-  return colon === -1 ? raw : raw.slice(0, colon);
+export function frameAncestorsDirective(value = process.env.PI_WEB_FRAME_ANCESTORS): string {
+  return ["frame-ancestors", "'self'", ...frameAncestorSources(value)].join(" ");
 }
 
-/**
- * Ancestors for the same machine on any port. The Live Portal preview frames a
- * sibling port of this app (for example :30141 framing :30140), which `'self'`
- * cannot express because a port change is a different origin. Limiting the
- * sources to the requesting hostname keeps the relaxation on one machine.
- *
- * Set PI_WEB_FRAME_ANCESTORS_SAME_HOST=0 to fall back to `'self'` only.
- */
-export function sameHostFrameAncestorSources(host: string | null | undefined): string[] {
-  if (process.env.PI_WEB_FRAME_ANCESTORS_SAME_HOST === "0") return [];
-  const hostname = framingHostname(host);
-  if (!hostname) return [];
-  const literal = hostname.includes(":") ? `[${hostname}]` : hostname;
-  return [`http://${literal}:*`, `https://${literal}:*`];
-}
-
-export function frameAncestorsDirective(
-  value = process.env.PI_WEB_FRAME_ANCESTORS,
-  extraSources: readonly string[] = [],
-): string {
-  const sources = [...frameAncestorSources(value), ...extraSources];
-  return ["frame-ancestors", "'self'", ...sources].join(" ");
-}
-
-export function pageFramingHeaders(
-  value = process.env.PI_WEB_FRAME_ANCESTORS,
-  extraSources: readonly string[] = [],
-): [string, string][] {
-  const sources = [...frameAncestorSources(value), ...extraSources];
+export function pageFramingHeaders(value = process.env.PI_WEB_FRAME_ANCESTORS): [string, string][] {
+  const sources = frameAncestorSources(value);
   const headers: [string, string][] = [
-    ["Content-Security-Policy", frameAncestorsDirective(value, extraSources)],
+    ["Content-Security-Policy", frameAncestorsDirective(value)],
   ];
   if (sources.length === 0) headers.push(["X-Frame-Options", "SAMEORIGIN"]);
   return headers;

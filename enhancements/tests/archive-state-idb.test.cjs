@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createJiti } = require('jiti');
 
-const source = fs.readFileSync(path.join(__dirname, '../../lib/sidebar/archive-idb.ts'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/native-archive-idb-engine.ts'), 'utf8');
 function sourcePart(start, end) {
   const from = source.indexOf(start);
   const to = source.indexOf(end, from + start.length);
@@ -16,7 +16,7 @@ function sourcePart(start, end) {
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { createArchiveIdbRuntime } = jiti(
-  path.join(__dirname, '../../lib/sidebar/archive-idb.ts'),
+  path.join(__dirname, '../../lib/native-archive-idb-engine.ts'),
 );
 
 function clone(value) {
@@ -148,12 +148,12 @@ function plain(value) {
 }
 
 test('unchanged archive reads do not repeatedly notify the panel', async () => {
-  const {api, events} = createArchiveContext();
+  const {api, events, window} = createArchiveContext();
   const initial = await api.readArchiveStateFresh();
   assert.equal(events.filter(e => e === 'pi-enh:archive-state-changed').length, 1);
   for (let i = 0; i < 5; i++) await api.readArchiveStateFresh();
   assert.equal(events.filter(e => e === 'pi-enh:archive-state-changed').length, 1);
-  api.markArchiveStateUnreadyForTest();
+  window.__PI_ENH_ARCHIVE_STATE_STATUS__ = {ready:false,available:false,blocked:true};
   await api.readArchiveStateFresh();
   assert.equal(events.filter(e => e === 'pi-enh:archive-state-changed').length, 2);
   await api.beginPendingArchiveIntents([{id:'synthetic-event',action:'archive',entry:{id:'synthetic-event',name:'event',cwd:'',archivedAt:123}}], initial.generation);
@@ -174,12 +174,12 @@ test('changed archive state still broadcasts to a second tab, including snapshot
   const committed = await first.api.commitArchiveSnapshotAndBase(initial.generation,[entry],[entry],4);
   assert.equal(committed.ok,true);
   const waitFor = async (predicate) => { for (let i=0;i<50;i++) { if (predicate()) return; await new Promise(resolve=>setTimeout(resolve,1)); } assert.fail('cross-tab update not delivered'); };
-  await waitFor(() => second.api.getArchiveIntentStoreStatus()?.generation === committed.state.generation);
+  await waitFor(() => second.window.__PI_ENH_GET_ARCHIVE_STATE_STATUS__()?.generation === committed.state.generation);
   assert.equal(second.api.readStoredArchivedEntries()[0].id,entry.id);
   const beforePending = await first.api.readArchiveStateFresh();
   const begun = await first.api.beginPendingArchiveIntents([{id:'synthetic-pending',action:'archive',entry:{id:'synthetic-pending',name:'Pending',cwd:'',archivedAt:123}}],beforePending.generation);
-  await waitFor(() => second.api.getArchiveIntentStoreStatus()?.generation === begun.state.generation);
-  assert.equal(second.api.getArchiveIntentStoreStatus().operations[0].sessionId,'synthetic-pending');
+  await waitFor(() => second.window.__PI_ENH_GET_ARCHIVE_STATE_STATUS__()?.generation === begun.state.generation);
+  assert.equal(second.window.__PI_ENH_GET_ARCHIVE_STATE_STATUS__().operations[0].sessionId,'synthetic-pending');
 });
 
 test('IndexedDB serializes competing tabs and never reuses an operation identity', async () => {
@@ -295,7 +295,7 @@ test('legacy snapshot, base, and pending intent migrate without deleting or rewr
 test('Pi batch archive component routes through the IndexedDB owner', async () => {
   const component = fs.readFileSync(path.join(__dirname, '../../components/SessionRowMenu.tsx'), 'utf8');
   assert.equal(component.includes('archiveSelectedSessions'), false);
-  assert.equal(component.includes('archiveSessionsNative'), true);
+  assert.equal(component.includes('__PI_ENH_ARCHIVE_SESSIONS__'), true);
 
   let remoteEntries = [];
   let revision = 0;
@@ -423,13 +423,13 @@ test('fence receipt cannot clear a changed generation or a different intent', as
 
 test('recovery capability is shown only for the identity the server confirms', async () => {
   const calls=[];
-  const {api}=createArchiveContext(fakeIndexedDb(),fakeStorage(),async (url,options={})=>{
+  const {window}=createArchiveContext(fakeIndexedDb(),fakeStorage(),async (url,options={})=>{
     calls.push({url,options});const u=new URL(url,'http://fixture');
     return {ok:true,json:async()=>({available:u.searchParams.get('id')==='target' && u.searchParams.get('archivedAt')==='123'})};
   });
-  assert.equal(await api.archiveFenceCapability('other',123),false);
-  assert.equal(await api.archiveFenceCapability('target',124),false);
-  assert.equal(await api.archiveFenceCapability('target',123),true);
+  assert.equal(await window.__PI_ENH_ARCHIVE_FENCE_CAPABILITY__('other',123),false);
+  assert.equal(await window.__PI_ENH_ARCHIVE_FENCE_CAPABILITY__('target',124),false);
+  assert.equal(await window.__PI_ENH_ARCHIVE_FENCE_CAPABILITY__('target',123),true);
   assert(calls.every(x=>x.options.cache==='no-store'));
 });
 

@@ -178,5 +178,5 @@ test("composer removes visible Continue text label while aligning composer card 
   assert.match(chatInputSrc, /padding: compact \? 0 : isMobile \? "0 8px 6px" : `0 \$\{16 \+ \(columnEndInset \?\? 0\)\}px 8px 16px`/);
   assert.match(chatInputSrc, /maxWidth:\s*"var\(--chat-content-max-width, 820px\)"/);
   assert.match(queueCss, /max-width:\s*var\(--chat-content-max-width, 820px\)/);
-  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px;[^}]*border-radius:\s*50%;/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*border-radius:\s*50%;/);
 });

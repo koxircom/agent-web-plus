@@ -8,41 +8,10 @@ const vm = require("node:vm");
 const { createJiti } = require("jiti");
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
-const {
-  beginFastSessionDeleteImpl,
-  executeSessionDeleteImpl,
-} = jiti(path.join(__dirname, "../../lib/sidebar/session-actions.ts"));
-const {
-  deleteArchivedSessionImpl,
-} = jiti(path.join(__dirname, "../../lib/sidebar/session-helpers.ts"));
-const storeSource = fs.readFileSync(path.join(__dirname, "../../lib/sidebar-decorations-store.ts"), "utf8");
+const { cachedSessionFetch, createNativeSessionNavigationEngine } = jiti(path.join(__dirname, "../../lib/native-session-navigation-engine.ts"));
+const { createNativeRegistryHelpersEngine } = jiti(path.join(__dirname, "../../lib/native-registry-helpers-engine.ts"));
 
-function extractSessionIdFromUrl(url) {
-  const m = String(url || "").match(/\/api\/sessions\/([^/?#]+)/);
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
-function applyConfirmedSessionDeleteWith(sessionId, deps) {
-  deps.markSessionAsDeleted(sessionId);
-  deps.markSessionDeleteConfirmed(sessionId);
-  deps.cleanupDeletedSessionEverywhere(sessionId);
-  deps.cleanupSessionUploadedFiles(sessionId);
-  deps.localStorage?.removeItem("pi-enh-scroll:" + sessionId);
-  deps.localStorage?.removeItem("pi-enh-draft:" + sessionId);
-  if (deps.getCurrentSessionId() === sessionId && deps.window?.location && deps.window?.history?.replaceState) {
-    const next = new URL(deps.window.location.href);
-    next.searchParams.delete("session");
-    deps.window.history.replaceState({}, "", next.pathname + next.search + next.hash);
-  }
-}
-
-test("native sidebar-decorations-store deleteSessionNative wires executeSessionDeleteImpl directly", () => {
-  assert.match(storeSource, /export async function deleteSessionNative\(/);
-  assert.match(storeSource, /executeSessionDeleteImpl\(/);
-  assert.match(storeSource, /markSessionDeleteConfirmed\(id\)/);
-  assert.match(storeSource, /cleanupDeletedSessionEverywhere\(id\)/);
-  assert.match(storeSource, /notifySessionDeleted\(id\)/);
-});
+const { applyConfirmedSessionDeleteWith, extractSessionIdFromUrl } = jiti(path.join(__dirname, "../../lib/enhancements-runtime/session-and-cache.ts"));
 
 const origin = "https://offline.invalid";
 const id = "codex:offline-fixture";
@@ -61,10 +30,13 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
     clone: () => ({ json: async () => { calls.parse++; return JSON.parse(body); } }),
   };
   function effect(name, target) { assert.equal(target, id); effects.push(name); }
+  const regEngine = createNativeRegistryHelpersEngine();
+  const navEngine = createNativeSessionNavigationEngine();
   const location = new URL(origin + "/?session=" + encodeURIComponent(id));
   const bindings = {
+    getSessionNavigationEngine: () => navEngine,
     URL, URLSearchParams, sessionDeleteIcon: "",
-    window: { location,
+    window: { __PI_ENH_REGISTRY_HELPERS_ENGINE__: regEngine, __PI_ENH_SESSION_NAVIGATION_ENGINE__: navEngine, location,
       history: { replaceState(_s, _t, address) { location.href = new URL(address, location).href; } },
       __PI_ENH_SESSION_DELETED__: target => {
         effect("notify", target);
@@ -96,14 +68,14 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
   const applyConfirmedSessionDelete = (deletedId) => applyConfirmedSessionDeleteWith(deletedId, bindings);
   const ensureSessionIngestedBeforeDelete = (target) => bindings.ensureSessionIngestedBeforeDelete(target);
   const executeSessionDelete = function (sessionId, input, init, transport) {
-    return executeSessionDeleteImpl(this, sessionId, input, init, transport, {
+    return navEngine.executeSessionDelete(this, sessionId, input, init, transport, {
       activeSingleSessionDeletes,
       ensureSessionIngestedBeforeDelete,
       applyConfirmedSessionDelete,
       win: bindings.window,
     });
   };
-  const deleteArchivedSession = (sessionId) => deleteArchivedSessionImpl(sessionId, {
+  const deleteArchivedSession = (sessionId) => regEngine.deleteArchivedSession(sessionId, {
     window: bindings.window,
     baseFetch: bindings.baseFetch,
     originalWindowFetch: bindings.originalWindowFetch,
@@ -114,7 +86,6 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
     setHasPendingArchivedPush() {},
     executeSessionDelete,
     knownSessionsMap: bindings.knownSessionsMap,
-    notifySessionDeleted: bindings.window.__PI_ENH_SESSION_DELETED__,
     requestSessionListRefresh: bindings.requestSessionListRefresh,
     renderArchivedPanel() {},
     rerenderArchivedPanelNow() {},
@@ -125,7 +96,7 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
     showToast: bindings.showToast,
     sessionDeleteIcon: bindings.sessionDeleteIcon,
   });
-  const row = (sid) => beginFastSessionDeleteImpl(sid, {
+  const row = (sid) => navEngine.beginFastSessionDelete(sid, {
     win: bindings.window,
     showToast: bindings.showToast,
     sessionDeleteIcon: bindings.sessionDeleteIcon,
@@ -137,6 +108,11 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
     settings: deleteArchivedSession,
     extractSessionIdFromUrl,
     executeSessionDelete,
+    raw: (input, init) => cachedSessionFetch(input, init, {
+      ...bindings,
+      extractSessionIdFromUrl,
+      executeSessionDelete,
+    }),
   };
   return { api, calls, effects, toasts, location, rawResponse, release };
 }
@@ -185,15 +161,14 @@ for (const [name, response, label] of [
   });
 }
 
-test("executeSessionDelete forwards confirmed response and runs cleanup once", async () => {
-  const f = fixture({ body: '{"ok":true}', cacheOn: false });
-  f.release();
-  const res = await f.api.executeSessionDelete(id, endpoint, { method: "DELETE" }, async (u, init) => {
-    assert.equal(u, endpoint);
-    assert.equal(init.method, "DELETE");
-    return f.rawResponse;
+for (const cacheOn of [false, true]) {
+  test("raw DELETE retains its HTTP response; cache " + (cacheOn ? "on" : "off"), async () => {
+    for (const body of ['{"ok":true}', ""]) {
+      const f = fixture({ body, cacheOn });
+      f.release();
+      assert.equal(await f.api.raw(endpoint, { method: "DELETE" }), f.rawResponse);
+      assert.deepEqual(f.effects, body ? confirmed : []);
+      assert.deepEqual(f.calls, { gate: 1, send: 1, parse: 1 });
+    }
   });
-  assert.equal(res.state, "confirmed");
-  assert.equal(res.response, f.rawResponse);
-  assert.deepEqual(f.effects, confirmed);
-});
+}

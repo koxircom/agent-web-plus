@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { queueBackupPresentation } from "@/lib/queue-backup-presentation";
 import type { PendingPromptSubmission } from "@/lib/prompt-submissions";
 import type { QueuedMessages } from "@/hooks/useAgentSession";
-import { isQueueIdentityRecalled, type RecalledPromptRestoration } from "@/lib/queue-recall-client";
+import type { RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import { useComposerQueueBridge } from "@/hooks/useComposerQueueBridge";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { calculateDragMetrics, optimisticReorder, type RowRectMetric } from "@/lib/composer-queue-drag";
@@ -74,7 +74,7 @@ export function ComposerQueue({
   retainedSubmissions?: PendingPromptSubmission[];
   deliveredRequestIds?: readonly string[];
   syncStatus?: "loading" | "ready" | "error";
-  pending?: { previewKey?: string; kind: "steering" | "followUp"; text: string; images: Image[]; identity?: { requestId?: string | null } | null } | null;
+  pending?: { kind: "steering" | "followUp"; text: string; images: Image[] } | null;
   sessionId: string;
   executionEngine?: "pi" | "codex";
   queuedMessages?: QueuedMessages | null;
@@ -103,60 +103,34 @@ export function ComposerQueue({
     storageKey: "pi-web:composer-queue-height",
     widthRef: queueHeightRef,
   });
-  const rawEntries: Entry[] = useMemo(
+  const entries: Entry[] = useMemo(
     () => [
       ...(queuedMessages?.steering ?? []).map((text, index) => ({ kind: "steer" as const, text, token: queuedMessages?.queueTokens?.steering?.[index] ?? null, requireToken: executionEngine === "codex" })),
       ...(queuedMessages?.followUp ?? []).map((text, index) => ({ kind: "follow-up" as const, text, token: queuedMessages?.queueTokens?.followUp?.[index] ?? null, requireToken: executionEngine === "codex" })),
     ],
     [queuedMessages?.steering, queuedMessages?.followUp, queuedMessages?.queueTokens, executionEngine],
   );
-  const rawNativeIds = useMemo(
+  const nativeIds = useMemo(
     () => [
       ...(queuedMessages?.steering ?? []).map((_, i) => queuedMessages?.requestIds?.steering?.[i] ?? null),
       ...(queuedMessages?.followUp ?? []).map((_, i) => queuedMessages?.requestIds?.followUp?.[i] ?? null),
     ],
     [queuedMessages?.steering, queuedMessages?.followUp, queuedMessages?.requestIds],
   );
-  const visibleEntryPairs = rawEntries
-    .map((entry, index) => ({ entry, requestId: rawNativeIds[index] ?? null }))
-    .filter((pair) => !isQueueIdentityRecalled(sessionId, pair.entry.token, pair.requestId));
-  const entries: Entry[] = visibleEntryPairs.map((pair) => pair.entry);
-  const nativeIds: (string | null)[] = visibleEntryPairs.map((pair) => pair.requestId);
-  const represented = new Set([...rawNativeIds, ...deliveredRequestIds]);
+  const represented = new Set([...nativeIds, ...deliveredRequestIds]);
   const backups = retainedSubmissions.filter(
     (row) =>
       row.sessionId === sessionId &&
       row.streamingBehavior &&
       row.status !== "recalled" && row.status !== "staged" &&
-      !represented.has(row.requestId) &&
-      !isQueueIdentityRecalled(sessionId, null, row.requestId),
+      !represented.has(row.requestId),
   );
-  const visiblePending = pending && !isQueueIdentityRecalled(sessionId, null, pending.identity?.requestId)
-    ? pending
-    : null;
-  const previewKeyByRequestIdRef = useRef<{ sessionId: string; map: Map<string, string> }>({
-    sessionId,
-    map: new Map(),
-  });
-  if (previewKeyByRequestIdRef.current.sessionId !== sessionId) {
-    previewKeyByRequestIdRef.current = { sessionId, map: new Map() };
-  }
-  const previewKeyMap = previewKeyByRequestIdRef.current.map;
-  if (visiblePending?.previewKey && visiblePending.identity?.requestId) {
-    previewKeyMap.set(visiblePending.identity.requestId, visiblePending.previewKey);
-    while (previewKeyMap.size > 64) {
-      const oldest = previewKeyMap.keys().next().value;
-      if (oldest === undefined) break;
-      previewKeyMap.delete(oldest);
-    }
-  }
   const rows = [
     ...entries.map((entry, index) => ({
       ...entry,
       pending: false,
       backup: undefined as PendingPromptSubmission | undefined,
       requestId: nativeIds[index],
-      previewKey: undefined as string | undefined,
     })),
     ...backups.map((row) => ({
       kind: row.streamingBehavior === "steer" ? ("steer" as const) : ("follow-up" as const),
@@ -164,46 +138,19 @@ export function ComposerQueue({
       pending: true,
       backup: row,
       requestId: row.requestId,
-      previewKey: undefined as string | undefined,
     })),
-    ...(visiblePending
+    ...(pending
       ? [
           {
-            kind: visiblePending.kind === "steering" ? ("steer" as const) : ("follow-up" as const),
-            text: visiblePending.text,
+            kind: pending.kind === "steering" ? ("steer" as const) : ("follow-up" as const),
+            text: pending.text,
             pending: true,
             backup: undefined,
-            requestId: visiblePending.identity?.requestId ?? null,
-            previewKey: visiblePending.previewKey,
+            requestId: null,
           },
         ]
       : []),
   ];
-
-  // Remember locally sent images by requestId within the active session so
-  // pending -> backup -> authoritative entry transitions never blink or re-download.
-  const localKnownImagesRef = useRef<{ sessionId: string; map: Map<string, Image[]> }>({
-    sessionId,
-    map: new Map(),
-  });
-  if (localKnownImagesRef.current.sessionId !== sessionId) {
-    localKnownImagesRef.current = { sessionId, map: new Map() };
-  }
-  const knownImagesMap = localKnownImagesRef.current.map;
-  for (const row of retainedSubmissions) {
-    if (row.sessionId === sessionId && row.requestId && row.images && row.images.length > 0 && !knownImagesMap.has(row.requestId)) {
-      knownImagesMap.set(row.requestId, row.images);
-    }
-  }
-  const pendingReqId = pending?.identity?.requestId;
-  if (pendingReqId && pending?.images && pending.images.length > 0 && !knownImagesMap.has(pendingReqId)) {
-    knownImagesMap.set(pendingReqId, pending.images);
-  }
-  while (knownImagesMap.size > 30) {
-    const oldest = knownImagesMap.keys().next().value;
-    if (oldest === undefined) break;
-    knownImagesMap.delete(oldest);
-  }
 
   const actionsEnabled = syncStatus === "ready" && (executionEngine === "pi" || executionEngine === "codex");
   const signature = JSON.stringify([sessionId, entries, nativeIds]);
@@ -214,8 +161,6 @@ export function ComposerQueue({
   const bridge = useComposerQueueBridge({
     sessionId,
     entries,
-    entryRequestIds: nativeIds,
-    knownImagesByRequestId: knownImagesMap,
     signature,
     actionsEnabled,
     onRestoreRecall,
@@ -717,16 +662,6 @@ export function ComposerQueue({
             rowTransform = siblingOffset !== 0 ? `translateY(${siblingOffset}px)` : "translateY(0px)";
           }
 
-          const mappedPreviewKey = entry.requestId ? previewKeyMap.get(entry.requestId) : undefined;
-          const rowPreviewKey = mappedPreviewKey ?? entry.previewKey;
-          const rowKey = rowPreviewKey
-            ? `preview:${rowPreviewKey}`
-            : entry.requestId && requestIdCounts.get(entry.requestId) === 1
-              ? `id:${entry.requestId}`
-              : "token" in entry && entry.token && tokenCounts.get(entry.token) === 1
-                ? `token:${entry.token}`
-                : `index:${originalIndex}`;
-
           return (
             <div
               ref={(node) => {
@@ -738,7 +673,8 @@ export function ComposerQueue({
               className={rowClassName}
               style={rowTransform ? { transform: rowTransform } : undefined}
               aria-busy={entry.pending || undefined}
-              key={rowKey}
+              key={"token" in entry && entry.token && tokenCounts.get(entry.token) === 1 ? `token:${entry.token}`
+                : entry.requestId && requestIdCounts.get(entry.requestId) === 1 ? `id:${entry.requestId}` : `index:${originalIndex}`}
               onContextMenu={() => {
                 if (drag.current) {
                   releaseOwnedCapture();

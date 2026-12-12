@@ -10,7 +10,6 @@ export const NATIVE_SETTINGS_SECTION_VALUES = [
   "mcp",
   "execution-engine",
   "collaboration",
-  "learning",
   "tags",
 ] as const;
 
@@ -150,63 +149,4 @@ export function setLastSettingsSelection(
   } catch {
     // Browser storage is best-effort.
   }
-}
-
-type OpenSettingsHandler = (section: string) => void;
-const primarySettingsHandlers = new Set<OpenSettingsHandler>();
-const fallbackSettingsHandlers = new Set<OpenSettingsHandler>();
-
-export function registerOpenSettingsHandler(
-  handler: OpenSettingsHandler,
-  options?: { fallback?: boolean },
-): () => void {
-  if (typeof handler !== "function") return () => {};
-  const bucket = options?.fallback ? fallbackSettingsHandlers : primarySettingsHandlers;
-  bucket.add(handler);
-  return () => {
-    bucket.delete(handler);
-  };
-}
-
-export function openSettingsSection(rawSection?: string): boolean {
-  const normalized = typeof rawSection === "string" && rawSection.trim()
-    ? (rawSection.trim() === "settings" ? "general" : rawSection.trim())
-    : "general";
-  const primary = [...primarySettingsHandlers].at(-1);
-  if (primary) {
-    try {
-      primary(normalized);
-      return true;
-    } catch {
-      // Fall through to fallback handler.
-    }
-  }
-  const fallback = [...fallbackSettingsHandlers].at(-1);
-  if (fallback) {
-    try {
-      fallback(normalized);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-export function createSidebarShortcutsFallbackHandler(
-  shortcutsHost: ParentNode,
-): (section: string) => void {
-  return (section: string) => {
-    const buttons = shortcutsHost.querySelectorAll<HTMLButtonElement>("button:not(.pi-enh-shortcut-btn)");
-    if (section === "models" && buttons[0]) {
-      buttons[0].click();
-      return;
-    }
-    if (section === "skills" && buttons[1] && !buttons[1].disabled) {
-      buttons[1].click();
-      return;
-    }
-    const settingsBtn = buttons[buttons.length - 1];
-    if (settingsBtn) settingsBtn.click();
-  };
 }

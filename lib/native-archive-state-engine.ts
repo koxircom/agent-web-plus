@@ -799,3 +799,12 @@ export function createNativeArchiveStateEngine(): NativeArchiveStateEngineApi {
   };
 }
 
+export function installNativeArchiveStateEngine(): NativeArchiveStateEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as { __PI_ENH_ARCHIVE_STATE_ENGINE__?: NativeArchiveStateEngineApi };
+  if (win.__PI_ENH_ARCHIVE_STATE_ENGINE__) return win.__PI_ENH_ARCHIVE_STATE_ENGINE__;
+  const api = createNativeArchiveStateEngine();
+  win.__PI_ENH_ARCHIVE_STATE_ENGINE__ = api;
+  window.dispatchEvent(new Event("pi-enh-archive-state-ready"));
+  return api;
+}

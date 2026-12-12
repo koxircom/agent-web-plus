@@ -14,9 +14,8 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 assert.ok(existsSync(join(root, ".next/BUILD_ID")), "Missing .next/BUILD_ID — run npm run build first");
 
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const enhManifest = JSON.parse(readFileSync(join(root, "enhancements", "modules", "manifest.json"), "utf8"));
-assert.equal(enhManifest.retired, true);
-assert.equal(enhManifest.runtimeMode, "native-ts");
+const freezeBudget = JSON.parse(readFileSync(join(root, "enhancements", "modules", "freeze-budget.json"), "utf8"));
+assert.ok(freezeBudget.maxTotalLines < 1800, `Expected freeze budget < 1800, got ${freezeBudget.maxTotalLines}`);
 
 const tmpBase = process.platform === "linux" && tmpdir() === "/tmp" ? "/var/tmp" : tmpdir();
 const tmpRoot = mkdtempSync(join(tmpBase, "awp-v118-gate-"));
@@ -154,7 +153,7 @@ try {
   assert.deepEqual(http5xx, []);
 
   await ctx.close();
-  console.log(JSON.stringify({ status: "PASSED", version: pkg.version, runtimeMode: enhManifest.runtimeMode }));
+  console.log(JSON.stringify({ status: "PASSED", version: pkg.version, freezeMaxTotalLines: freezeBudget.maxTotalLines }));
 } finally {
   await browser?.close().catch(() => {});
   if (server && server.exitCode === null) {

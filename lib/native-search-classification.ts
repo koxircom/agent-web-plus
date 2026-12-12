@@ -1,7 +1,7 @@
 import { codexWorkspaceKeyOf } from "./project-groups";
 import { workspaceKeyOf } from "./workspace-memory";
 import type { SessionSearchResult } from "./session-search";
-import type { EnhancementSearchResultFields } from "./sidebar-decorations-store";
+import type { EnhancementSearchResultFields } from "./enhancement-sidebar-bridge";
 
 /** Classify the current search snapshot without changing result order or storage. */
 export function classifyNativeSearchResults(

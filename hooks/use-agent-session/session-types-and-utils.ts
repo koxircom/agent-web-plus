@@ -17,7 +17,6 @@ import type { SessionFileStats } from "@/lib/session-stats";
 import type { SessionUsageSnapshot } from "@/lib/session-usage";
 import type { NativeTurnDuration } from "@/lib/native-turn-duration";
 import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
-import type { ModelSpeedMetric } from "@/lib/native-model-speed";
 import type {
   AgentMessage,
   BlockingExtensionUiRequest,
@@ -54,7 +53,6 @@ export interface SessionData {
     model: { provider: string; modelId: string } | null;
     turnUsages?: Record<string, NativeTurnUsageValue>;
     turnDurations?: Record<string, NativeTurnDuration>;
-    turnSpeeds?: Record<string, ModelSpeedMetric>;
   };
   /** Cumulative usage over ALL session-file entries (incl. compacted history). */
   stats?: SessionFileStats;
@@ -443,7 +441,6 @@ export function getResidentSessionData(sessionId: string): SessionData | null {
             model: cached.model,
             ...(exact?.context?.turnUsages ? { turnUsages: exact.context.turnUsages } : {}),
             ...(exact?.context?.turnDurations ? { turnDurations: exact.context.turnDurations } : {}),
-            ...(exact?.context?.turnSpeeds ? { turnSpeeds: exact.context.turnSpeeds } : {}),
           },
           stats: cached.stats as SessionData["stats"],
           navigationTotalTurns: cached.navigationTotalTurns,

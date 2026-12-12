@@ -1,32 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { isComposerFilePasteEnabled } from "../chat-input/ChatInputMediaHelpers";
 import type { AttachedImage, ChatInputHandle } from "../ChatInput";
 import type { BuiltinSlashCommandResult } from "@/hooks/useAgentSession";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { getSharedClientEventMux } from "@/lib/client-event-mux";
 import { readDurableModePreference, writeDurableModePreference, wrapPromptForDurableMode } from "@/lib/durable-mode-preference";
-import { clearDraft, getDraft, type ComposerFileRecovery } from "@/lib/draft-store";
+import type { ComposerFileRecovery } from "@/lib/draft-store";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
 import { getInlineSuggestion } from "@/lib/inline-suggestion";
 import { buildNativeTurnDurations, type NativeTurnDuration } from "@/lib/native-turn-duration";
 import { buildNativeTurnUsages, type NativeTurnUsageValue } from "@/lib/native-turn-usage";
-import { createPricingRateResolver, useUsagePricingRates } from "@/lib/client-usage-pricing";
-import {
-  buildActiveTurnLiveSpeed,
-  buildNativeTurnSpeeds,
-  type ModelSpeedMetric,
-} from "@/lib/native-model-speed";
-import { getQuickActionState, latestQuickReplyEntryId, refreshQuickActionSelection } from "@/lib/native-quick-reply";
+import { latestQuickReplyEntryId } from "@/lib/native-quick-reply";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import { unreadGeneration } from "@/lib/session-read-actions";
 import { isMessageGroupAnchor } from "@/lib/message-display";
 import { isBareSwarmCommandText, parseSwarmCommand } from "@/lib/swarm-command";
 import { SWARM_API_BASE, normalizeSwarmListResponse } from "@/lib/swarm-list-lite";
-import type { AgentMessage, AssistantMessage, SessionInfo, TextContent } from "@/lib/types";
+import type { AgentMessage, SessionInfo } from "@/lib/types";
 
 export function getUserInputText(message: AgentMessage): string | null {
   if (message.role !== "user") return null;
@@ -34,8 +28,8 @@ export function getUserInputText(message: AgentMessage): string | null {
     const text = message.content.trim();
     return text.length > 0 ? text : null;
   }
-  const text = (Array.isArray(message.content) ? message.content : [])
-    .filter((block): block is TextContent => Boolean(block) && block.type === "text")
+  const text = message.content
+    .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("\n")
     .trim();
@@ -84,8 +78,6 @@ export function subscribeTurnNumberPreference(listener: () => void) {
 export function useChatWindowSwarmHandlers({
   session,
   sessionIdRef,
-  cwd = null,
-  isStreaming = false,
   isCodexSession,
   canAttachSwarmEvents = true,
   newSessionDraftKey,
@@ -102,8 +94,6 @@ export function useChatWindowSwarmHandlers({
 }: {
   session: SessionInfo | null;
   sessionIdRef: RefObject<string | null>;
-  cwd?: string | null;
-  isStreaming?: boolean;
   isCodexSession: boolean;
   canAttachSwarmEvents?: boolean;
   newSessionDraftKey: string | null;
@@ -112,7 +102,7 @@ export function useChatWindowSwarmHandlers({
   handleSteer: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => Promise<boolean | void>;
   handleFollowUp: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => Promise<boolean | void>;
   handlePromptWithStreamingBehavior: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => Promise<boolean | void>;
-  onOpenSwarm?: (swarmId?: string | null, anchorEl?: HTMLElement | null, options?: { openCreate?: boolean }) => void;
+  onOpenSwarm?: (swarmId?: string | null) => void;
   initialPrompt?: string;
   onInitialPromptConsumed?: () => void;
   loading: boolean;
@@ -185,84 +175,15 @@ export function useChatWindowSwarmHandlers({
   }, [openSwarmForStartedCommand]);
 
   const handleComposerBuiltinCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
-    const trimmed = text.trim();
-    const handoffMatch = /^\/handoff(?:\s+([\s\S]+))?$/i.exec(trimmed);
-    if (handoffMatch) {
-      const activeSid = sessionIdRef.current ?? session?.id ?? null;
-      if (isCodexSession || !activeSid) return { handled: false };
-      window.dispatchEvent(new CustomEvent("pi-web:open-handoff-modal", {
-        detail: {
-          sessionId: activeSid,
-          title: session?.name || session?.firstMessage,
-          initialFocus: (handoffMatch[1] ?? "").trim(),
-        },
-      }));
-      return { handled: true };
-    }
-    if (/^\/share(?:\s+.*)?$/i.test(trimmed)) {
-      const activeSid = sessionIdRef.current ?? session?.id ?? null;
-      if (isCodexSession || !activeSid) return { handled: false };
-      window.dispatchEvent(new CustomEvent("pi-web:open-share-modal", {
-        detail: {
-          sessionId: activeSid,
-          title: session?.name || session?.firstMessage,
-        },
-      }));
-      return { handled: true };
-    }
     if (isBareSwarmCommandText(text)) {
-      onOpenSwarmRef.current?.(null, undefined, { openCreate: true });
+      onOpenSwarmRef.current?.(null);
       return { handled: true };
-    }
-    const parsedSwarm = parseSwarmCommand(text);
-    if (parsedSwarm) {
-      if (parsedSwarm.kind === "status" || parsedSwarm.kind === "help") {
-        onOpenSwarmRef.current?.(parsedSwarm.kind === "status" ? (parsedSwarm.swarmId ?? null) : null);
-        return { handled: true };
-      }
-      if (parsedSwarm.kind === "start" && (isStreaming || isCodexSession || !session?.id)) {
-        try {
-          const activeSid = sessionIdRef.current ?? session?.id ?? null;
-          const chain = parsedSwarm.options.chain?.trim() || undefined;
-          const autoPlan = parsedSwarm.options.autoPlan === true
-            || (parsedSwarm.options.autoPlan !== false && !chain && !parsedSwarm.options.workers?.length && !parsedSwarm.options.gateCommand && !parsedSwarm.options.gateExpect);
-          const res = await fetch(SWARM_API_BASE, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json" },
-            body: JSON.stringify({
-              goal: parsedSwarm.goal,
-              ...(activeSid ? { parentSessionId: activeSid } : {}),
-              ...(cwd ? { cwd } : {}),
-              maxConcurrency: parsedSwarm.options.maxConcurrency,
-              isolation: parsedSwarm.options.isolation,
-              ...(parsedSwarm.options.executionBackend ? { executionBackend: parsedSwarm.options.executionBackend } : {}),
-              ...(chain ? { chain } : {}),
-              autoPlan,
-              autoStart: true,
-            }),
-          });
-          if (res.ok) {
-            const created = await res.json().catch(() => null);
-            const swarmId = typeof created?.swarm?.id === "string"
-              ? created.swarm.id
-              : typeof created?.board?.id === "string"
-                ? created.board.id
-                : null;
-            onOpenSwarmRef.current?.(swarmId);
-            return { handled: true };
-          }
-        } catch {
-          // Fall through to opening the Swarm creation panel so the user gets immediate feedback.
-        }
-        onOpenSwarmRef.current?.(null, undefined, { openCreate: true });
-        return { handled: true };
-      }
     }
     if (isCodexSession || !handleBuiltinSlashCommand) {
       return { handled: false };
     }
     return await handleBuiltinSlashCommand(text);
-  }, [cwd, handleBuiltinSlashCommand, isCodexSession, isStreaming, session?.id, sessionIdRef]);
+  }, [handleBuiltinSlashCommand, isCodexSession]);
 
   const activeDurableSessionKey = isCodexSession ? null : (session?.id ?? newSessionDraftKey ?? null);
   const [durableModeEnabled, setDurableModeEnabled] = useState<boolean>(() => (
@@ -331,25 +252,6 @@ export function useChatWindowSwarmHandlers({
     void handleSend(initialPrompt);
   }, [initialPrompt, loading, error, handleSend, onInitialPromptConsumed]);
 
-  useEffect(() => {
-    const sid = session?.id;
-    if (loading || error || !sid || isCodexSession || typeof window === "undefined") return;
-    const autoSendKey = `pi-web:handoff-autosend:${sid}`;
-    let shouldAutoSend = false;
-    try {
-      shouldAutoSend = window.sessionStorage.getItem(autoSendKey) === "1";
-      if (shouldAutoSend) window.sessionStorage.removeItem(autoSendKey);
-    } catch {
-      return;
-    }
-    if (!shouldAutoSend) return;
-    const draft = getDraft(sid);
-    const text = draft?.value?.trim();
-    if (!text) return;
-    clearDraft(sid);
-    void handleSend(text);
-  }, [session?.id, loading, error, isCodexSession, handleSend]);
-
 
   return {
     durableModeEnabled,
@@ -394,9 +296,6 @@ export function useChatWindowStatsAndMeta({
   hasEarlierMessages,
   serverTurnDurations,
   serverTurnUsages,
-  serverTurnSpeeds,
-  streamingMessage,
-  isStreaming = false,
   agentRunning,
   sessionBusy,
   currentPromptSessionId,
@@ -420,9 +319,6 @@ export function useChatWindowStatsAndMeta({
   hasEarlierMessages: boolean;
   serverTurnDurations?: Record<string, NativeTurnDuration>;
   serverTurnUsages?: Record<string, NativeTurnUsageValue>;
-  serverTurnSpeeds?: Record<string, ModelSpeedMetric>;
-  streamingMessage?: AssistantMessage | null;
-  isStreaming?: boolean;
   agentRunning: boolean;
   sessionBusy: boolean;
   currentPromptSessionId: string | null;
@@ -451,14 +347,14 @@ export function useChatWindowStatsAndMeta({
   }, [currentPromptSessionId, dataSessionId, loading, historySyncing, error, messages, entryIds]);
   useEffect(() => {
     if (!currentPromptSessionId || !quickReplyEntryId || sessionBusy) return;
-    if (!isEnhancementPluginFastActive("quick-action-buttons")) return;
-    const state = getQuickActionState();
-    if (state.sessionId === currentPromptSessionId && state.selection?.assistantEntryId === quickReplyEntryId) return;
-    void refreshQuickActionSelection({
-      sessionId: currentPromptSessionId,
-      assistantEntryId: quickReplyEntryId,
-      isBusy: sessionBusy,
-    });
+    const win = window as Window & {
+      __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean;
+      __PI_ENH_REFRESH_QUICK_ACTION_SELECTION__?: () => Promise<unknown>;
+      __PI_ENH_GET_QUICK_ACTION_STATE__?: () => { selection?: { assistantEntryId?: string } | null } | null;
+    };
+    if (!win.__PI_ENH_IS_PLUGIN_ENABLED__?.("quick-action-buttons")) return;
+    if (win.__PI_ENH_GET_QUICK_ACTION_STATE__?.()?.selection?.assistantEntryId === quickReplyEntryId) return;
+    void win.__PI_ENH_REFRESH_QUICK_ACTION_SELECTION__?.();
   }, [currentPromptSessionId, quickReplyEntryId, sessionBusy]);
   const statsKey = sessionStats
     ? [
@@ -536,62 +432,15 @@ export function useChatWindowStatsAndMeta({
     entryIds,
     protectedTurnStartIndex,
   ), [messages, entryIds, hasEarlierMessages, agentRunning, isCodexSession, serverTurnDurations, protectedTurnStartIndex]);
-  const pricingRates = useUsagePricingRates();
   const turnUsages = useMemo(() => mergeServerTurnMetrics(
     buildNativeTurnUsages(messages, entryIds, {
       hasEarlier: hasEarlierMessages,
       isRunning: agentRunning,
-      resolveRate: createPricingRateResolver(pricingRates),
     }),
     serverTurnUsages,
     entryIds,
     protectedTurnStartIndex,
-  ), [messages, entryIds, hasEarlierMessages, agentRunning, serverTurnUsages, protectedTurnStartIndex, pricingRates]);
-  const turnSpeeds = useMemo(() => mergeServerTurnMetrics(
-    buildNativeTurnSpeeds(messages, entryIds, {
-      hasEarlier: hasEarlierMessages,
-      isRunning: agentRunning,
-    }),
-    serverTurnSpeeds,
-    entryIds,
-    protectedTurnStartIndex,
-  ), [messages, entryIds, hasEarlierMessages, agentRunning, serverTurnSpeeds, protectedTurnStartIndex]);
-
-  const activeStreamingRef = useRef<AssistantMessage | null>(null);
-  const streamingStartedAtRef = useRef<number>(0);
-  const [liveSpeedNow, setLiveSpeedNow] = useState<number>(0);
-
-  useLayoutEffect(() => {
-    if (agentRunning && isStreaming && streamingMessage) {
-      const prev = activeStreamingRef.current;
-      if (!prev || (streamingMessage.timestamp !== undefined && streamingMessage.timestamp !== prev.timestamp)) {
-        streamingStartedAtRef.current = Date.now();
-      }
-      activeStreamingRef.current = streamingMessage;
-    } else {
-      activeStreamingRef.current = null;
-      streamingStartedAtRef.current = 0;
-    }
-  }, [agentRunning, isStreaming, streamingMessage]);
-
-  useEffect(() => {
-    if (!agentRunning) return;
-    setLiveSpeedNow(Date.now());
-    if (!isStreaming) return;
-    const id = setInterval(() => {
-      setLiveSpeedNow(Date.now());
-    }, 400);
-    return () => clearInterval(id);
-  }, [agentRunning, isStreaming, messages.length]);
-
-  const liveTurnSpeed = useMemo(() => {
-    if (!agentRunning) return null;
-    return buildActiveTurnLiveSpeed(messages, isStreaming ? streamingMessage : null, {
-      now: liveSpeedNow > 0 ? liveSpeedNow : undefined,
-      streamingStartedAt: streamingStartedAtRef.current,
-      isRunning: agentRunning,
-    });
-  }, [agentRunning, messages, isStreaming, streamingMessage, liveSpeedNow]);
+  ), [messages, entryIds, hasEarlierMessages, agentRunning, serverTurnUsages, protectedTurnStartIndex]);
   // Stable Map identity: `messages` doesn't change during streaming updates
   const inlineSuggestion = useMemo(() => loading || error || sessionBusy || !sessionIdRef.current
     ? null : getInlineSuggestion(messages, entryIds, sessionIdRef.current),
@@ -618,8 +467,6 @@ export function useChatWindowStatsAndMeta({
     handleDrop,
     turnDurations,
     turnUsages,
-    turnSpeeds,
-    liveTurnSpeed,
     inlineSuggestion,
     inputHistory,
   };

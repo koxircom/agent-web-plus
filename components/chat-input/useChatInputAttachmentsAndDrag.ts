@@ -22,7 +22,7 @@ import {
   runRetryFile,
   type ChatInputFileOpsContext,
 } from "./runChatInputFileOps";
-import type { AttachedImage, NativeComposerContextApi, PendingImageOwnerEntry } from "./chat-input-types";
+import type { AttachedImage, NativeComposerContextApi } from "./chat-input-types";
 
 export function useChatInputAttachmentsAndDrag(args: {
   compact: boolean;
@@ -57,7 +57,7 @@ export function useChatInputAttachmentsAndDrag(args: {
   buildCurrentDraft: (overrides?: Partial<ChatDraft>) => ChatDraft;
   rawComposerFilesMapRef: MutableRefObject<Map<string, File>>;
   pendingImagesForOwner: (key: string | undefined) => number;
-  pendingImageOwnersRef: MutableRefObject<Set<PendingImageOwnerEntry>>;
+  pendingImageOwnersRef: MutableRefObject<Set<{ key: string | undefined; count: number }>>;
   pendingImageCountRef: MutableRefObject<number>;
   setImageProcessingRevision: Dispatch<SetStateAction<number>>;
   committedImageOwnerRef: MutableRefObject<{ key: string | undefined; mounted: boolean }>;

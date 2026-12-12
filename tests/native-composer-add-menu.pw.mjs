@@ -97,16 +97,10 @@ try {
         const page = await context.newPage(); pages.push(page); page.on('pageerror', e => errors.push(e.name));
         await page.goto(origin + '/?engine=' + engine + '&session=' + encodeURIComponent(sid));
         await page.waitForFunction(id => document.querySelector('[data-pi-native-scroll-owner]')?.getAttribute('data-pi-native-scroll-owner') === id, sid, { timeout: 30000 });
-        await page.waitForFunction(() => Boolean(document.querySelector('[data-pi-native-composer-host="true"]') && window.__PI_NATIVE_COMPOSER_MODE_STORE__), { timeout: 30000 });
-        await page.evaluate(() => { localStorage.setItem('pi-enh-settings-v1', JSON.stringify({ features: { 'composer-modes': { enabled: true } } })); window.dispatchEvent(new Event('pi-enh-settings-changed')); });
+        await page.waitForFunction(id => window.__PI_ENH_GET_EFFECTIVE_COMPOSER_SESSION_ID__?.() === id && typeof window.__PI_ENH_SET_PLUGIN__ === 'function', sid, { timeout: 30000 });
+        await page.evaluate(() => window.__PI_ENH_SET_PLUGIN__('composer-modes', true));
       }
-      assert.equal(await pages[0].evaluate(async (id) => {
-        const res = await fetch('/api/agent/' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'set_composer_mode', mode: 'goal' }) });
-        const data = await res.json().catch(() => null);
-        const text = data?.data?.extensionStatuses?.[0]?.text;
-        if (text) window.__PI_NATIVE_COMPOSER_MODE_STORE__?.commitEvent(id, JSON.parse(text));
-        return Boolean(res.ok && data?.success);
-      }, sid), true);
+      assert.equal(await pages[0].evaluate(id => window.__PI_ENH_SWITCH_COMPOSER_MODE__('goal', id), sid), true);
       await pages[0].locator('[aria-label="打开附件与模式菜单"]').click();
       const menu=pages[0].getByRole('menu',{name:'输入框模式与附件菜单'});
       await menu.waitFor();
@@ -118,13 +112,7 @@ try {
       assert.ok(geometry.left>=0 && geometry.right<=geometry.width && geometry.right<=geometry.cardRight+1 && geometry.top>=0 && geometry.bottom<=geometry.height, 'menu stays inside the viewport and composer width');
       const goal=menu.locator('[aria-label=\"目标模式：设置要持续追求的目标\"]');
       assert.match(await goal.getAttribute('class'),/active/);
-      assert.equal(await pages[1].evaluate(async (id) => {
-        const res = await fetch('/api/agent/' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'set_composer_mode', mode: 'plan' }) });
-        const data = await res.json().catch(() => null);
-        const text = data?.data?.extensionStatuses?.[0]?.text;
-        if (text) window.__PI_NATIVE_COMPOSER_MODE_STORE__?.commitEvent(id, JSON.parse(text));
-        return Boolean(res.ok && data?.success);
-      }, sid), true);
+      assert.equal(await pages[1].evaluate(id=>window.__PI_ENH_SWITCH_COMPOSER_MODE__('plan',id),sid),true);
       await pages[0].waitForFunction(id=>window.__PI_NATIVE_COMPOSER_MODE_STORE__.get(id).mode==='plan',sid,{timeout:15000});
       await pages[0].waitForFunction(()=>document.querySelector('[aria-label="计划模式：开启计划模式"]')?.getAttribute('aria-checked')==='true');
       const goalStillSelected=(await goal.getAttribute('class')).includes('active');

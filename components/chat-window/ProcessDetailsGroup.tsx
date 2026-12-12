@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { cacheMissSummaryText, TRANSCRIPT_NOTICE_WARNING_COLOR } from "../TranscriptNotices";
 import type { CacheMissSummary } from "@/lib/transcript-notices";
 import {
@@ -69,13 +69,7 @@ function formatFoldedCost(cost: number | undefined): string | null {
   return `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`;
 }
 
-export const ProcessGroupCompactContext = createContext(false);
-
-export function useProcessGroupCompact(): boolean {
-  return useContext(ProcessGroupCompactContext);
-}
-
-export const ProcessDetailsGroup = memo(function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, autoCollapse = true, cost, cacheMisses, commentary, children, renderChildren, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; autoCollapse?: boolean; cost?: number; cacheMisses?: CacheMissSummary; /** Public commentary that belongs to this group, shown above the summary. */ commentary?: ReactNode; children?: ReactNode; renderChildren?: () => ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
+export const ProcessDetailsGroup = memo(function ProcessDetailsGroup({ toolStates, streamingThinking = false, reveal = false, autoCollapse = true, cost, cacheMisses, children, renderChildren, t }: { toolStates: ToolProcessSummary; streamingThinking?: boolean; reveal?: boolean; autoCollapse?: boolean; cost?: number; cacheMisses?: CacheMissSummary; children?: ReactNode; renderChildren?: () => ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
     if (reveal || !autoCollapse) setExpanded(true);
@@ -87,7 +81,6 @@ export const ProcessDetailsGroup = memo(function ProcessDetailsGroup({ toolState
 
   return (
     <div data-pi-native-tool-summary="true" data-pi-enh-native-process="true" style={{ marginBottom: 12 }}>
-      {commentary}
       <button
         type="button"
         aria-expanded={expanded || reveal}
@@ -122,10 +115,8 @@ export const ProcessDetailsGroup = memo(function ProcessDetailsGroup({ toolState
         </span>
       </button>
       {(expanded || reveal) && (
-        <div data-pi-process-compact="true" style={{ marginTop: 6 }}>
-          <ProcessGroupCompactContext.Provider value={true}>
-            {renderChildren ? renderChildren() : children}
-          </ProcessGroupCompactContext.Provider>
+        <div style={{ marginTop: 8 }}>
+          {renderChildren ? renderChildren() : children}
         </div>
       )}
     </div>

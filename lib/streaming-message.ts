@@ -25,29 +25,6 @@ export const INITIAL_STREAMING_STATE: StreamingState = {
   streamingMessage: null,
 };
 
-const contentSlotsByMessage = new WeakMap<AssistantMessage, Map<number, AssistantContentBlock>>();
-
-function sanitizeContentBlocks(raw: unknown): AssistantContentBlock[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((b): b is AssistantContentBlock => (
-    Boolean(b) && typeof b === "object" && typeof (b as { type?: unknown }).type === "string"
-  ));
-}
-
-function slotsForMessage(message: AssistantMessage): Map<number, AssistantContentBlock> {
-  const existing = contentSlotsByMessage.get(message);
-  if (existing) return existing;
-  const map = new Map<number, AssistantContentBlock>();
-  const raw = Array.isArray(message.content) ? message.content : [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const block = raw[i];
-    if (block && typeof block === "object" && typeof (block as { type?: unknown }).type === "string") {
-      map.set(i, block);
-    }
-  }
-  return map;
-}
-
 function updateContentBlock(
   state: StreamingState,
   contentIndex: number,
@@ -56,22 +33,13 @@ function updateContentBlock(
   const message = state.streamingMessage;
   if (!message || !Number.isInteger(contentIndex) || contentIndex < 0) return state;
 
-  const prevSlots = slotsForMessage(message);
-  const nextBlock = update(prevSlots.get(contentIndex));
+  const content = [...message.content];
+  const nextBlock = update(content[contentIndex]);
   if (!nextBlock) return state;
-
-  // Keep slot indexing in a side map so out-of-order contentIndex updates never
-  // create sparse `undefined` holes in `streamingMessage.content`.
-  const nextSlots = new Map(prevSlots);
-  nextSlots.set(contentIndex, nextBlock);
-  const content = [...nextSlots.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, block]) => block);
-  const nextMessage: AssistantMessage = { ...message, content };
-  contentSlotsByMessage.set(nextMessage, nextSlots);
+  content[contentIndex] = nextBlock;
   return {
     isStreaming: true,
-    streamingMessage: nextMessage,
+    streamingMessage: { ...message, content },
   };
 }
 
@@ -170,12 +138,9 @@ export function streamReducer(
       return { ...state, isStreaming: true };
     case "snapshot": {
       const message = normalizeStreamingToolCalls(action.message);
-      if (message.role !== "assistant") return state;
-      const sanitized: AssistantMessage = {
-        ...message,
-        content: sanitizeContentBlocks(message.content),
-      };
-      return { isStreaming: true, streamingMessage: sanitized };
+      return message.role === "assistant"
+        ? { isStreaming: true, streamingMessage: message }
+        : state;
     }
     case "delta":
       return applyDelta(state, action.event);

@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import type { ChatDraftFile } from "@/lib/draft-store";
-import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.generated";
 import { getFileApiUrl } from "@/lib/file-paths";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { useI18n } from "@/hooks/useI18n";
@@ -45,7 +44,8 @@ export function isInlineTextAttachmentFile(file: File): boolean {
 
 export function isComposerFilePasteEnabled(): boolean {
   try {
-    return isEnhancementPluginFastActive("composer-file-paste");
+    const hook = (window as Window & { __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean }).__PI_ENH_IS_PLUGIN_ENABLED__;
+    return typeof hook === "function" ? hook("composer-file-paste") : false;
   } catch {
     return false;
   }

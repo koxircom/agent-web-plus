@@ -283,12 +283,8 @@ createRoot(document.getElementById("root")).render(<Fixture />);
     }
     res.setHeader("content-type", "text/html");
     res.end(`<!DOCTYPE html><html class="dark" data-theme="dark"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}html,body,#root{height:100%;margin:0;background:var(--ag-shell-bg)}</style><script>
-try {
-  localStorage.setItem("pi-enh-settings-v1", JSON.stringify({
-    features: { "empty-send-continue": { enabled: true } },
-    settings: { "minimap-full-nav": { initialTurns: 50, stepTurns: 10 } },
-  }));
-} catch {}
+window.__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__ = () => ({ initialTurns: 50, stepTurns: 10 });
+window.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__ = () => ({ emptyContinueEnabled: true });
 </script></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`);
   });
 

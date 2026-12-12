@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { cookies, headers } from "next/headers";
 import { Suspense } from "react";
 import { AppShell } from "@/components/AppShell";
-import { NativeClientBootstrap } from "@/components/NativeClientBootstrap";
+import { PiWebEnhancementsRuntime } from "@/components/PiWebEnhancementsRuntime";
 import { I18nProvider } from "@/hooks/useI18n";
 import { normalizeBrowserTabTitle, readAgentWebSettings } from "@/lib/browser-tab-title";
 import { getEnhancementStatePresence, readEnhancementState } from "@/lib/enhancement-state-api";
@@ -43,7 +43,7 @@ export default async function Home() {
         <I18nProvider>
           <AppShell />
         </I18nProvider>
-        <NativeClientBootstrap initialState={null} durableStatePresent={false} />
+        <PiWebEnhancementsRuntime initialState={null} durableStatePresent={false} />
       </Suspense>
     );
   }
@@ -157,7 +157,7 @@ export default async function Home() {
       <I18nProvider>
         <AppShell bootstrap={bootstrap} initialWebUser={webUserBoot} />
       </I18nProvider>
-      <NativeClientBootstrap initialState={bootstrap ? undefined : decorations} durableStatePresent={durableStatePresent} />
+      <PiWebEnhancementsRuntime initialState={bootstrap ? undefined : decorations} durableStatePresent={durableStatePresent} />
     </Suspense>
   );
 }

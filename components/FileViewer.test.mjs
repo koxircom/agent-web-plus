@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import React from "react";
@@ -11,8 +10,14 @@ const source = [
   await readFile(new URL("./file-viewer/MediaAndDocViewers.tsx", import.meta.url), "utf8"),
   await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8"),
 ].join("\n");
-const mod06Url = new URL("../enhancements/modules/06-chat-view-and-tool-cards.js", import.meta.url);
-const enhancementModule = existsSync(mod06Url) ? await readFile(mod06Url, "utf8") : "";
+const enhancementModule = await readFile(
+  new URL("../enhancements/modules/06-chat-view-and-tool-cards.js", import.meta.url),
+  "utf8",
+);
+const enhancementRegistry = await readFile(
+  new URL("../enhancements/modules/02-plugin-registry-and-settings-schema.js", import.meta.url),
+  "utf8",
+);
 
 test("large source previews bypass the per-line syntax highlighter", () => {
   assert.match(source, /const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;/);

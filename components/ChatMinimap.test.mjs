@@ -169,11 +169,9 @@ test("getMinimapHistorySettings falls back to initialTurns>=5 and stepTurns=5 sa
   assert.equal(fallback.initialTurns, 5);
   assert.equal(fallback.stepTurns, 5);
 
-  const storageMap = new Map([
-    ["pi-enh-settings-v1", JSON.stringify({ settings: { "minimap-full-nav": { initialTurns: 1, stepTurns: 10 } } })],
-  ]);
+  // Mock global settings
   globalThis.window = {
-    localStorage: { getItem: (k) => storageMap.get(k) ?? null },
+    __PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__: () => ({ initialTurns: 1, stepTurns: 10 }),
   };
   const overridden = getMinimapHistorySettings();
   assert.equal(overridden.initialTurns, 5, "initialTurns must have min clamp of 5");
@@ -181,49 +179,36 @@ test("getMinimapHistorySettings falls back to initialTurns>=5 and stepTurns=5 sa
   delete globalThis.window;
 });
 
-test("readMinimapHistoryState strictly respects bridge hasEarlierMessages and session info", async () => {
-  const { registerHistoryViewportBridges } = await jiti.import("@/lib/enhancement-chat-bridge.ts");
+test("readMinimapHistoryState strictly respects bridge hasEarlierMessages and session info", () => {
   // 1. SSR / no bridge
   const ssr = readMinimapHistoryState(4);
   assert.equal(ssr.sessionId, "current");
   assert.equal(ssr.totalTurns, 4);
   assert.equal(ssr.hasEarlierMessages, false);
 
-  // 2. Native history bridge available
-  const win = {};
-  globalThis.window = win;
-  const unregister1 = registerHistoryViewportBridges(win, {
-    getHistoryState: () => ({
+  // 2. Bridge available
+  globalThis.window = {
+    __PI_ENH_GET_HISTORY_STATE__: () => ({
       sessionId: "session-xyz",
       totalTurns: 20,
       hasEarlierMessages: true,
-      entryIds: [],
-      oldestEntryId: null,
     }),
-    loadEarlier: async () => true,
-    prepareHistoryCommit: () => {},
-  });
+  };
   const bridged = readMinimapHistoryState(5);
   assert.equal(bridged.sessionId, "session-xyz");
   assert.equal(bridged.totalTurns, 20);
   assert.equal(bridged.hasEarlierMessages, true);
-  unregister1();
 
   // 3. Invariant: hasEarlier=false stops even if totalTurns > loadedTurns
-  const unregister2 = registerHistoryViewportBridges(win, {
-    getHistoryState: () => ({
+  globalThis.window = {
+    __PI_ENH_GET_HISTORY_STATE__: () => ({
       sessionId: "session-xyz",
       totalTurns: 50,
       hasEarlierMessages: false,
-      entryIds: [],
-      oldestEntryId: null,
     }),
-    loadEarlier: async () => false,
-    prepareHistoryCommit: () => {},
-  });
+  };
   const stopped = readMinimapHistoryState(5);
   assert.equal(stopped.totalTurns, 50);
   assert.equal(stopped.hasEarlierMessages, false, "Must not infer hasEarlierMessages solely from totalTurns");
-  unregister2();
   delete globalThis.window;
 });

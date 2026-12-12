@@ -31,7 +31,7 @@ import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { FrontmatterCard } from "./FrontmatterCard";
 import type { GitFileDiffResponse, GitStatusResponse } from "@/lib/git-types";
 import { useI18n } from "@/hooks/useI18n";
-import { isEnhancementPluginEnabled, subscribeEnhancementPreferences } from "@/lib/enhancement-preferences-store";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { loadNativeReadonlyImageGallery } from "@/lib/image-capabilities";
 import {
   resolveInitialFileDisplayMode,
@@ -75,6 +75,10 @@ interface FileData {
   nextOffset: number;
   truncated: boolean;
 }
+
+type ExcelPreviewWindow = Window & {
+  __PI_ENH_IS_PLUGIN_ENABLED__?: (pluginId: string) => boolean;
+};
 
 const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
 const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
@@ -356,9 +360,11 @@ function TextFileViewer({
   const scanGuard = useNativeCodeScanGuard();
   const { t } = useI18n();
   const isExcelFile = /\.(xlsx|xls|csv|tsv)$/i.test(filePath);
-  const [excelPreviewEnabled, setExcelPreviewEnabled] = useState(() =>
-    isEnhancementPluginEnabled("excel-sheet-preview"),
-  );
+  const [excelPreviewEnabled, setExcelPreviewEnabled] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const isPluginEnabled = (window as ExcelPreviewWindow).__PI_ENH_IS_PLUGIN_ENABLED__;
+    return typeof isPluginEnabled === "function" && isPluginEnabled("excel-sheet-preview");
+  });
   const [showExcelSource, setShowExcelSource] = useState(false);
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
@@ -405,16 +411,11 @@ function TextFileViewer({
         setExcelPreviewEnabled(detail.enabled);
         return;
       }
-      setExcelPreviewEnabled(isEnhancementPluginEnabled("excel-sheet-preview"));
+      const isPluginEnabled = (window as ExcelPreviewWindow).__PI_ENH_IS_PLUGIN_ENABLED__;
+      setExcelPreviewEnabled(typeof isPluginEnabled === "function" && isPluginEnabled("excel-sheet-preview"));
     };
-    const unsubscribe = subscribeEnhancementPreferences(() => {
-      setExcelPreviewEnabled(isEnhancementPluginEnabled("excel-sheet-preview"));
-    });
     window.addEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
-    return () => {
-      unsubscribe();
-      window.removeEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
-    };
+    return () => window.removeEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
   }, []);
 
   onStateChangeRef.current = onStateChange;

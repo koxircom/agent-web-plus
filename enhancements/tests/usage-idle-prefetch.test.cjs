@@ -5,11 +5,13 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const settingsBridge = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/settings-bridge.ts'), 'utf8');
+const module08 = fs.readFileSync(path.join(__dirname, '../modules/08-settings-panels-and-lifecycle.js'), 'utf8');
 const folder = path.resolve(__dirname, '..');
 
-test('native startup keeps usage-panel cold and on-demand (no eager startup ledger prefetch)', () => {
-  assert.doesNotMatch(settingsBridge, /scheduleUsageLedgerPrefetch|__PI_ENH_LOAD_OPTIONAL__\(["']usage-panel["']\)/);
+test('module 08 startup keeps usage-panel cold and on-demand (no eager startup ledger prefetch)', () => {
+  const startup = module08.slice(module08.lastIndexOf('// 页面加载完成后后台静默预热模型设置数据'));
+  assert.ok(startup.length > 0);
+  assert.doesNotMatch(startup, /scheduleUsageLedgerPrefetch|usage-panel/);
   const settingsUiEngine = fs.readFileSync(path.join(__dirname, "../../lib/native-settings-ui-engine.ts"), "utf8");
   assert.match(settingsUiEngine, /__PI_ENH_LOAD_OPTIONAL__\("usage-panel"\)/);
 });

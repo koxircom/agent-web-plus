@@ -22,14 +22,14 @@ import { MAX_ATTACHED_IMAGE_BYTES, MAX_ATTACHED_IMAGES } from "@/lib/image-attac
 import { getLanguageForFilename } from "@/lib/message-file-attachments";
 import { isComposerFilePasteEnabled, isInlineTextAttachmentFile, isVideoAttachmentFile } from "./ChatInputMediaHelpers";
 import { compressImageFile, imageToDraftImage, revokeImagePreview } from "./chat-input-helpers";
-import type { AttachedImage, PendingImageItem, PendingImageOwnerEntry } from "./chat-input-types";
+import type { AttachedImage } from "./chat-input-types";
 
 export interface ChatInputFileOpsContext {
   compact?: boolean;
   draftKeyRef: MutableRefObject<string | undefined>;
   attachedImagesRef: MutableRefObject<AttachedImage[]>;
   pendingImagesForOwner: (key: string | undefined) => number;
-  pendingImageOwnersRef: MutableRefObject<Set<PendingImageOwnerEntry>>;
+  pendingImageOwnersRef: MutableRefObject<Set<{ key: string | undefined; count: number }>>;
   pendingImageCountRef: MutableRefObject<number>;
   setImageProcessingRevision: Dispatch<SetStateAction<number>>;
   committedImageOwnerRef: MutableRefObject<{ key: string | undefined; mounted: boolean }>;
@@ -57,7 +57,7 @@ export async function runProcessImageFiles(
   ctx: ChatInputFileOpsContext,
 ): Promise<boolean> {
     if (ctx.compact || signal?.aborted) return false;
-    const imageOwner: PendingImageOwnerEntry = { key: ctx.draftKeyRef.current, count: 0, items: [] };
+    const imageOwner = { key: ctx.draftKeyRef.current, count: 0 };
     const remaining = Math.max(
       0,
       MAX_ATTACHED_IMAGES - ctx.attachedImagesRef.current.length - ctx.pendingImagesForOwner(imageOwner.key),
@@ -67,103 +67,34 @@ export async function runProcessImageFiles(
       .slice(0, remaining);
     if (!imageFiles.length) return false;
     preloadImageCapabilities();
-    const batchTs = Date.now();
-    const pendingItems: PendingImageItem[] = imageFiles.map((file, idx) => ({
-      id: `pending-img-${batchTs}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-      previewUrl: URL.createObjectURL(file),
-      progress: 18,
-    }));
-    const handedOffUrls = new Set<string>();
-    const revokeUnhandedPendingUrls = () => {
-      for (const item of pendingItems) {
-        if (handedOffUrls.has(item.previewUrl)) continue;
-        handedOffUrls.add(item.previewUrl);
-        revokeImagePreview({ data: "", mimeType: "", previewUrl: item.previewUrl });
-      }
-    };
     imageOwner.count = imageFiles.length;
-    imageOwner.items = pendingItems;
     ctx.pendingImageOwnersRef.current.add(imageOwner);
     ctx.pendingImageCountRef.current = ctx.pendingImagesForOwner(ctx.draftKeyRef.current);
     ctx.setImageProcessingRevision(value => value + 1);
-
-    let progressTimer: ReturnType<typeof setInterval> | null = null;
-    const stopProgressTimer = () => {
-      if (progressTimer !== null) {
-        clearInterval(progressTimer);
-        progressTimer = null;
-      }
-    };
-    if (typeof setInterval === "function") {
-      progressTimer = setInterval(() => {
-        if (!ctx.pendingImageOwnersRef.current.has(imageOwner)) {
-          stopProgressTimer();
-          return;
-        }
-        let changed = false;
-        for (const item of pendingItems) {
-          if (item.progress < 86) {
-            const step = item.progress < 45 ? 12 : item.progress < 72 ? 7 : 3;
-            item.progress = Math.min(86, item.progress + step);
-            changed = true;
-          }
-        }
-        if (changed && ctx.committedImageOwnerRef.current.mounted) {
-          ctx.setImageProcessingRevision(value => value + 1);
-        }
-      }, 90);
-    }
-
     const releasePending = () => {
-      stopProgressTimer();
       if (!ctx.pendingImageOwnersRef.current.delete(imageOwner)) return;
       ctx.pendingImageCountRef.current = ctx.pendingImagesForOwner(ctx.draftKeyRef.current);
       if (ctx.committedImageOwnerRef.current.mounted) ctx.setImageProcessingRevision(value => value + 1);
     };
     signal?.addEventListener("abort", releasePending, { once: true });
-    if (signal?.aborted) {
-      releasePending();
-      revokeUnhandedPendingUrls();
-      return false;
-    }
+    if (signal?.aborted) releasePending();
     try {
       const newImages = await Promise.all(
-        imageFiles.map(async (file, idx) => {
-          const compressed = await compressImageFile(file);
-          const item = pendingItems[idx];
-          const progressBeforeComplete = item ? item.progress : 20;
-          if (item) {
-            item.progress = Math.max(item.progress, 92);
-            if (ctx.committedImageOwnerRef.current.mounted && ctx.pendingImageOwnersRef.current.has(imageOwner)) {
-              ctx.setImageProcessingRevision(value => value + 1);
-            }
-          }
-          return {
-            ...compressed,
-            previewUrl: item ? item.previewUrl : URL.createObjectURL(file),
-            justCompletedAt: Date.now(),
-            initialRingProgress: progressBeforeComplete,
-          };
-        })
+        imageFiles.map(async (file) => ({
+          ...await compressImageFile(file),
+          previewUrl: URL.createObjectURL(file),
+        }))
       );
       const owner = imageOwner.key;
       const committed = ctx.committedImageOwnerRef.current;
       if (signal?.aborted || (signal && (!committed.mounted || committed.key !== owner || ctx.draftKeyRef.current !== owner))) {
-        newImages.forEach((img) => {
-          handedOffUrls.add(img.previewUrl);
-          revokeImagePreview(img);
-        });
-        revokeUnhandedPendingUrls();
+        newImages.forEach(revokeImagePreview);
         return false;
       }
       if (committed.mounted && committed.key === owner && ctx.draftKeyRef.current === owner) {
         const previous = ctx.attachedImagesRef.current;
         const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - previous.length));
-        accepted.forEach((img) => handedOffUrls.add(img.previewUrl));
-        newImages.slice(accepted.length).forEach((img) => {
-          handedOffUrls.add(img.previewUrl);
-          revokeImagePreview(img);
-        });
+        newImages.slice(accepted.length).forEach(revokeImagePreview);
         const next = [...previous, ...accepted];
         ctx.attachedImagesRef.current = next;
         ctx.setAttachedImages(next);
@@ -181,22 +112,15 @@ export async function runProcessImageFiles(
         const draft = getDraft(owner) ?? { value: "", images: [] };
         const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - draft.images.length));
         if (accepted.length) setDraft(owner, { ...draft, images: [...draft.images, ...accepted.map(imageToDraftImage)] });
-        newImages.forEach((img) => {
-          handedOffUrls.add(img.previewUrl);
-          revokeImagePreview(img);
-        });
+        newImages.forEach(revokeImagePreview);
         return accepted.length > 0;
       } else {
-        newImages.forEach((img) => {
-          handedOffUrls.add(img.previewUrl);
-          revokeImagePreview(img);
-        });
+        newImages.forEach(revokeImagePreview);
         return false;
       }
     } finally {
       signal?.removeEventListener("abort", releasePending);
       releasePending();
-      revokeUnhandedPendingUrls();
     }
 }
 

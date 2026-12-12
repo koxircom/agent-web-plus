@@ -41,7 +41,6 @@ export function createRegistryHelpersController(deps: {
   getPluginSetting: (fid: string, k: string) => any;
   setPluginSetting: (fid: string, k: string, v: any) => void;
   getBaseFetch: () => any;
-  consumeInitialDurableState?: () => any;
   getSidebarMetadataEngine: () => any;
   getArchiveIdbEngine: () => any;
   getArchiveStateEngine: () => any;
@@ -152,7 +151,7 @@ export function createRegistryHelpersController(deps: {
   }
 
   function isDurableStateEnabled(): boolean {
-    return Boolean(win && win.__PI_ENH_NATIVE_STATE_API__ !== false);
+    return Boolean(win && win.__PI_ENH_NATIVE_STATE_API__ === true);
   }
   function getDurableStateBaseUrl(): string {
     return "/api";
@@ -359,14 +358,14 @@ export function createRegistryHelpersController(deps: {
     if (activeDurableStateSyncPromise) return activeDurableStateSyncPromise;
     activeDurableStateSyncPromise = (async () => {
       try {
-        const isNative = win.__PI_ENH_NATIVE_STATE_API__ !== false;
+        const isNative = win.__PI_ENH_NATIVE_STATE_API__ === true;
         const endpoint = isNative
           ? `${getDurableStateBaseUrl()}/enhancement-state`
           : `${getDurableStateBaseUrl()}/enhancement-state?instance=${getDurableStateInstanceParam()}`;
         let res: any;
         let data: any;
-        const initial = isNative ? (deps.consumeInitialDurableState?.() ?? win.__PI_ENH_INITIAL_DURABLE_STATE__) : null;
-        if (isNative && win.__PI_ENH_INITIAL_DURABLE_STATE__ !== undefined) delete win.__PI_ENH_INITIAL_DURABLE_STATE__;
+        const initial = isNative ? win.__PI_ENH_INITIAL_DURABLE_STATE__ : null;
+        if (isNative) delete win.__PI_ENH_INITIAL_DURABLE_STATE__;
         if (!force && initial) {
           data = await Promise.resolve(initial);
           res = { ok: data?.ok === true };
@@ -1301,3 +1300,13 @@ export function createNativeRegistryHelpersEngine(): NativeRegistryHelpersEngine
   };
 }
 
+export function installNativeRegistryHelpersEngine(): NativeRegistryHelpersEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as any;
+  const api = win.__PI_ENH_REGISTRY_HELPERS_ENGINE__ || createNativeRegistryHelpersEngine();
+  win.__PI_ENH_REGISTRY_HELPERS_ENGINE__ = api;
+  try {
+    win.dispatchEvent(new CustomEvent("pi-enh-registry-helpers-ready", { detail: api }));
+  } catch {}
+  return api;
+}

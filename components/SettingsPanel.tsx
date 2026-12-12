@@ -69,7 +69,9 @@ import {
   LEGACY_SETTINGS_EXTENSIONS,
   isExtensionEnabled,
   isSettingsPluginEnabled,
+  type SettingsExtensionDefinition,
 } from "@/lib/settings-extensions";
+import { IsolatedSettingsHost } from "./IsolatedSettingsHost";
 import { CodexArchivedPanel } from "./CodexArchivedPanel";
 import { GeneralMaintenanceSection } from "./settings/GeneralMaintenanceSection";
 import { ChangePasswordForm } from "./settings/ChangePasswordForm";
@@ -84,7 +86,7 @@ import {
   loadPluginsConfig,
   loadMcpConfig,
   loadExecutionEngineSettings,
-  loadCollaborationSettings, loadLearningSettings,
+  loadCollaborationSettings,
   loadUsersSettings,
   loadLspPolicySection,
   preloadSettingsSection,
@@ -134,13 +136,9 @@ const PluginsConfig = dynamic(loadPluginsConfig, { loading: (props) => <Settings
 const McpConfig = dynamic(loadMcpConfig, { loading: (props) => <SettingsSectionLoading section="mcp" {...props} /> });
 const ExecutionEngineSettings = dynamic(loadExecutionEngineSettings, { loading: (props) => <SettingsSectionLoading section="execution-engine" {...props} /> });
 const CollaborationSettings = dynamic(loadCollaborationSettings, { loading: (props) => <SettingsSectionLoading section="collaboration" {...props} /> });
-const LearningSettings = dynamic(loadLearningSettings, { loading: (props) => <SettingsSectionLoading section="learning" {...props} /> });
 const UsersSettingsPanel = dynamic(loadUsersSettings, { ssr: false });
 const LspPolicySection = dynamic(loadLspPolicySection, { ssr: false });
 const OmpCapabilitiesSection = dynamic(() => import("./settings/OmpCapabilitiesSection").then((m) => ({ default: m.OmpCapabilitiesSection })), { ssr: false });
-const EnhancementsSettingsTab = dynamic(() => import("./settings/EnhancementsSettingsTab").then((m) => ({ default: m.EnhancementsSettingsTab })), { ssr: false });
-const PiArchivedSessionsTab = dynamic(() => import("./settings/PiArchivedSessionsTab").then((m) => ({ default: m.PiArchivedSessionsTab })), { ssr: false });
-const UsageDashboardTab = dynamic(() => import("./settings/UsageDashboardTab").then((m) => ({ default: m.UsageDashboardTab })), { ssr: false });
 
 
 interface Props {
@@ -180,7 +178,7 @@ const SETTINGS_NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: "agent",
     titleKey: "settings.groupAgents",
-    sectionIds: ["models", "skills", "agents", "plugins", "mcp", "execution-engine", "collaboration", "learning", "enhancements"],
+    sectionIds: ["models", "skills", "agents", "plugins", "mcp", "execution-engine", "collaboration", "enhancements"],
   },
   {
     id: "data",
@@ -889,14 +887,19 @@ function GeneralSettings({
   );
 }
 
-function ArchivedSettingsSection({
-  active,
-  sessionId,
-  onSessionReloaded,
-}: {
-  active: boolean;
-  sessionId: string | null;
-  onSessionReloaded: () => void;
+function ExtensionSectionHost({ definition, ...props }: SettingsHostContextProps & {
+  definition: SettingsExtensionDefinition;
+}) {
+  return (
+    <div className="settings-extension-host-container">
+      <IsolatedSettingsHost {...props} id={definition.id} sectionId={definition.id}
+        className={`settings-extension-host settings-${definition.id}-host`} showLoading fill />
+    </div>
+  );
+}
+
+function ArchivedSettingsSection({ definition, ...props }: SettingsHostContextProps & {
+  definition: SettingsExtensionDefinition;
 }) {
   const [engine, setEngine] = useState<"pi" | "codex">("pi");
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -928,7 +931,7 @@ function ArchivedSettingsSection({
       </div>
       <div className="settings-archived-body">
         {engine === "pi" ? (
-          <PiArchivedSessionsTab active={active} sessionId={sessionId} onSessionReloaded={onSessionReloaded} />
+          <ExtensionSectionHost definition={definition} {...props} active />
         ) : (
           <CodexArchivedPanel />
         )}
@@ -999,15 +1002,31 @@ export function SettingsPanel({
   const [extVersion, setExtVersion] = useState(0);
 
   useEffect(() => {
-    const bump = () => setExtVersion((v) => v + 1);
-    const unsubscribe = settingsExtensionRegistry.subscribePreferences(bump);
-    window.addEventListener("pi-enh-settings-changed", bump);
-    window.addEventListener("storage", bump);
+    let active = true;
+    void Promise.all([
+      import("@/lib/native-app-maintenance"),
+      import("@/lib/native-enhancements-panel-helpers"),
+      import("@/lib/native-settings-panels-engine"),
+    ])
+      .then(([maintenance, panelHelpers, settingsPanelsEngine]) => {
+        if (!active) return;
+        maintenance.installNativeMaintenanceBridge();
+        panelHelpers.installNativeEnhancementsPanelHelpers();
+        settingsPanelsEngine.installNativeSettingsPanelsEngine();
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("pi-enh-panel-helpers-ready"));
+        }
+      })
+      .catch(() => {});
     return () => {
-      unsubscribe();
-      window.removeEventListener("pi-enh-settings-changed", bump);
-      window.removeEventListener("storage", bump);
+      active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    return settingsExtensionRegistry.subscribePreferences(() => {
+      setExtVersion((v) => v + 1);
+    });
   }, []);
 
   const enabledExtensions = useMemo(() => {
@@ -1033,7 +1052,6 @@ export function SettingsPanel({
       { id: "mcp", label: t("settings.mcp"), requiresProject: false },
       { id: "execution-engine", label: t("settings.executionEngine"), requiresProject: false },
       { id: "collaboration", label: t("settings.collaboration"), requiresProject: false },
-      { id: "learning", label: t("settings.learning"), requiresProject: false },
       { id: "tags", label: t("settings.tags"), requiresProject: false, legacyTabAttr: "tags" },
     ],
     [t],
@@ -1138,7 +1156,25 @@ export function SettingsPanel({
     }
   }, [isRestrictedMember, section, activateSection]);
 
-  // 4. 键盘 Escape 关闭与背景滚动穿透锁定
+  // 4. 注册 Modal Runtime 到 ABI
+  useEffect(() => {
+    settingsExtensionRegistry.setModalRuntime({
+      activateSection: (id) => activateSectionById(id),
+      getActiveSection: () => section,
+      isModalOpen: () => true,
+      onRendererRegistered: (id) => {
+        if (id === section) {
+          setMountedSections((current) => new Set(current).add(id as SettingsSection));
+        }
+      },
+    });
+
+    return () => {
+      settingsExtensionRegistry.setModalRuntime(null);
+    };
+  }, [section, activateSectionById]);
+
+  // 5. 键盘 Escape 关闭与背景滚动穿透锁定
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -1577,20 +1613,36 @@ export function SettingsPanel({
           {sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
           {sectionHost("execution-engine", <ExecutionEngineSettings />)}
           {sectionHost("collaboration", <CollaborationSettings />)}
-          {sectionHost("learning", <LearningSettings cwd={cwd} engine={browserTabContext?.engine ?? "pi"} preferredPiCwd={cwd} />)}
           {tagsSectionEnabled && sectionHost("tags", <TagsSettingsPanel />)}
-          {sectionHost("enhancements", <EnhancementsSettingsTab cwd={cwd} sessionId={sessionId} />)}
-          {enabledExtensions.some((ext) => ext.id === "archived") &&
+
+          {/* 5 个 legacy extension section host */}
+          {enabledExtensions.map((ext) =>
             sectionHost(
-              "archived",
-              <ArchivedSettingsSection
-                active={section === "archived"}
-                sessionId={sessionId}
-                onSessionReloaded={onSessionReloaded}
-              />,
-            )}
-          {enabledExtensions.some((ext) => ext.id === "usage") &&
-            sectionHost("usage", <UsageDashboardTab active={section === "usage"} onClose={onClose} />)}
+              ext.id,
+              ext.id === "archived" ? (
+                <ArchivedSettingsSection
+                  key={ext.id}
+                  definition={ext}
+                  onClose={onClose}
+                  activateSection={activateSectionById}
+                  availableSections={availableSectionIds}
+                  cwd={cwd}
+                  sessionId={sessionId}
+                />
+              ) : (
+                <ExtensionSectionHost
+                  key={ext.id}
+                  definition={ext}
+                  active={section === ext.id}
+                  onClose={onClose}
+                  activateSection={activateSectionById}
+                  availableSections={availableSectionIds}
+                  cwd={cwd}
+                  sessionId={sessionId}
+                />
+              ),
+            ),
+          )}
         </main>
 
 

@@ -352,3 +352,12 @@ export function createNativeSidebarGroupsEngine(): NativeSidebarGroupsEngineApi 
   };
 }
 
+export function installNativeSidebarGroupsEngine(): NativeSidebarGroupsEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as { __PI_ENH_SIDEBAR_GROUPS_ENGINE__?: NativeSidebarGroupsEngineApi };
+  if (win.__PI_ENH_SIDEBAR_GROUPS_ENGINE__) return win.__PI_ENH_SIDEBAR_GROUPS_ENGINE__;
+  const api = createNativeSidebarGroupsEngine();
+  win.__PI_ENH_SIDEBAR_GROUPS_ENGINE__ = api;
+  window.dispatchEvent(new Event("pi-enh-sidebar-groups-ready"));
+  return api;
+}

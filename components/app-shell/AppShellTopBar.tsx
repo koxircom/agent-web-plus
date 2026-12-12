@@ -7,7 +7,6 @@ import { DebugPanelBoundary } from "../DebugPanelBoundary";
 import { SessionUsageSummary } from "../SessionUsageSummary";
 import { GitDeliveryPanel } from "../GitDeliveryPanel";
 import { ToolSafetyModeMenu } from "../ToolSafetyModeMenu";
-import { VersionStaleBanner } from "../VersionStaleBanner";
 import { TopbarOverflowButton, TopbarOverflowMenu } from "./TopbarOverflowMenu";
 import {
   ESTIMATED_TOPBAR_ITEM_WIDTHS,
@@ -349,7 +348,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     );
   };
   return (
-    <>
         <div ref={fallbackBarRef} className="ag-topbar-bar" style={{ display: "flex", alignItems: "center", gap: isMobile ? 0 : 2, paddingInline: isMobile ? 0 : 10, position: "relative", borderBottom: isMobile ? "1px solid var(--ow-border, var(--border))" : "none", height: isMobile ? "calc(36px + env(safe-area-inset-top))" : "calc(40px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
           <div ref={leftFixedRef} style={{ display: "inline-flex", alignItems: "center", flexShrink: 0, height: isMobile ? "100%" : undefined }}>
             <button
@@ -912,7 +910,5 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
           })()}
 
         </div>
-      <VersionStaleBanner />
-    </>
   );
 });

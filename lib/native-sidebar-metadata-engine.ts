@@ -1099,7 +1099,6 @@ export function refreshSessionOdooAddonsManifest(
       win.__PI_ENH_ODOO_ADDONS_MANIFEST__ = nextManifest;
       if (contentChanged || versionChanged) {
         try { (win.__PI_ENH_RERENDER_SESSIONS__ as (() => void) | undefined)?.(); } catch {}
-        try { (win.dispatchEvent as ((ev: Event) => boolean) | undefined)?.(new Event("pi:odoo-addons-change")); } catch {}
       }
       return { updated: true, changed: contentChanged, versionChanged, revision: nextRev };
     } catch (err) {
@@ -1576,9 +1575,15 @@ export function runPluginStateChanged(id: string, enabled: boolean, deps: Plugin
   if (id === "settings-tab-shortcuts") deps.syncBottomShortcutsBar?.(true);
   if (id === "stop-fast-response") {
     dispatch("pi-native-composer-preferences-change");
+    if (!enabled) {
+      if (typeof winRec?.__PI_ENH_CLEAR_STOP_FEEDBACK__ === "function") try { (winRec.__PI_ENH_CLEAR_STOP_FEEDBACK__ as () => void)(); } catch {}
+      if (typeof winRec?.__PI_ENH_REMOVE_STOP_STYLE__ === "function") try { (winRec.__PI_ENH_REMOVE_STOP_STYLE__ as () => void)(); } catch {}
+    } else if (typeof winRec?.__PI_ENH_ENSURE_STOP_STYLE__ === "function") {
+      try { (winRec.__PI_ENH_ENSURE_STOP_STYLE__ as () => void)(); } catch {}
+    }
   }
   if (id === "client-crash-diagnostics") {
-    dispatch("pi:crash-diagnostics-preferences-change", { enabled });
+    (winRec?.__PI_ENH_CRASH_DIAGNOSTICS__ as { setEnabled?: (v: boolean) => void } | undefined)?.setEnabled?.(enabled);
   } else if (id === "notification-center") {
     deps.applyNotificationVisibility?.();
     dispatch("pi-native-notification-policy-change");
@@ -1667,7 +1672,9 @@ export function runPluginStateChanged(id: string, enabled: boolean, deps: Plugin
     if (!enabled) deps.removeQuickActionButtons?.();
     else deps.syncQuickActionButtons?.();
   } else if (id === "empty-send-continue") {
-    dispatch("pi-enh-composer-submission-state-change");
+    if (typeof winRec?.__PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__ === "function") {
+      (winRec.__PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__ as () => void)();
+    }
   } else if (id === "chat-scrollbar") {
     deps.syncScrollbarPlugin?.();
   } else if (id === "native-message-font") {
@@ -1880,3 +1887,12 @@ export function createNativeSidebarMetadataEngine(): NativeSidebarMetadataEngine
   };
 }
 
+export function installNativeSidebarMetadataEngine(): NativeSidebarMetadataEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as { __PI_ENH_SIDEBAR_METADATA_ENGINE__?: NativeSidebarMetadataEngineApi };
+  if (win.__PI_ENH_SIDEBAR_METADATA_ENGINE__) return win.__PI_ENH_SIDEBAR_METADATA_ENGINE__;
+  const api = createNativeSidebarMetadataEngine();
+  win.__PI_ENH_SIDEBAR_METADATA_ENGINE__ = api;
+  window.dispatchEvent(new Event("pi-enh-sidebar-metadata-ready"));
+  return api;
+}

@@ -3,15 +3,6 @@
 import React, { useState, useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import composerModeIcons from "../../lib/composer-mode-icons.json";
-import {
-  executeComposerGoalAction,
-  readNativeComposerModeSnapshot,
-  requestExitDisabledComposerMode,
-  requestSwitchComposerMode,
-  type ComposerGoalSnapshot,
-  type ComposerMode,
-  type ComposerModeSnapshot,
-} from "@/lib/native-composer-mode-store";
 import { FolderIcon, getFileIcon } from "../FileIcons";
 import { ComposerQueueIcon, LazyNativeComposerAddMenu } from "./ChatInputLazyControls";
 
@@ -19,21 +10,43 @@ export const COMPOSITION_END_ENTER_GRACE_MS = 100;
 export const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 export const ANCHORED_MENU_GAP = 8;
 
-export type { ComposerMode, ComposerGoalSnapshot, ComposerModeSnapshot };
+export type ComposerMode = "normal" | "plan" | "goal";
 
-export function readComposerModeSnapshot(sessionId?: string | null, draftKey?: string | null): ComposerModeSnapshot {
-  return readNativeComposerModeSnapshot(
-    sessionId !== undefined || draftKey !== undefined ? { sessionId, draftKey } : undefined,
-  );
+export type ComposerGoalSnapshot = import("@/lib/native-composer-mode-store").ComposerGoalSnapshot;
+
+export interface ComposerModeSnapshot {
+  sessionId: string | null;
+  mode: ComposerMode;
+  goal: ComposerGoalSnapshot | null;
+}
+
+export function readComposerModeSnapshot(): ComposerModeSnapshot {
+  if (typeof window === "undefined") return { sessionId: null, mode: "normal", goal: null };
+
+  try {
+    const bridges = window as any;
+    const sessionId = bridges.__PI_ENH_GET_EFFECTIVE_COMPOSER_SESSION_ID__?.() || null;
+    const store = bridges.__PI_NATIVE_COMPOSER_MODE_STORE__;
+    const candidateMode = store && sessionId ? store.get(sessionId)?.mode : bridges.__PI_ENH_GET_COMPOSER_MODE__?.(sessionId);
+    const mode: ComposerMode = candidateMode === "plan" || candidateMode === "goal" ? candidateMode : "normal";
+    const goalCandidate = store && sessionId ? store.getGoal(sessionId) : bridges.__PI_ENH_GET_COMPOSER_GOAL_STATE__?.(sessionId);
+    const goal = goalCandidate && typeof goalCandidate.goal === "string"
+      ? goalCandidate as ComposerGoalSnapshot
+      : null;
+
+    return { sessionId, mode, goal };
+  } catch (_) {
+    return { sessionId: null, mode: "normal", goal: null };
+  }
 }
 
 /** A disabled enhancement must not hide an active backend mode. */
 export function NativeDisabledComposerModeNotice({ sessionId }: { sessionId: string | undefined }) {
-  const [snapshot, setSnapshot] = useState<ComposerModeSnapshot>(() => readComposerModeSnapshot(sessionId ?? null));
+  const [snapshot, setSnapshot] = useState<ComposerModeSnapshot>(() => readComposerModeSnapshot());
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   useEffect(() => {
-    const refresh = () => setSnapshot(readComposerModeSnapshot(sessionId ?? null));
+    const refresh = () => setSnapshot(readComposerModeSnapshot());
     refresh();
     window.addEventListener("pi-enh-composer-mode-change", refresh);
     return () => window.removeEventListener("pi-enh-composer-mode-change", refresh);
@@ -41,11 +54,13 @@ export function NativeDisabledComposerModeNotice({ sessionId }: { sessionId: str
   const mode = snapshot.sessionId === sessionId ? snapshot.mode : "normal";
   if (!sessionId || (mode !== "plan" && mode !== "goal")) return null;
   const exit = () => {
-    const current = readComposerModeSnapshot(sessionId ?? null);
+    const current = readComposerModeSnapshot();
     if (busyRef.current || current.sessionId !== sessionId || current.mode !== mode) return;
+    const request = (window as Window & { __PI_ENH_EXIT_DISABLED_COMPOSER_MODE__?: (id: string) => Promise<boolean> }).__PI_ENH_EXIT_DISABLED_COMPOSER_MODE__;
+    if (typeof request !== "function") return;
     busyRef.current = true;
     setBusy(true);
-    void requestExitDisabledComposerMode(sessionId).catch(() => false).finally(() => { busyRef.current = false; setBusy(false); });
+    void request(sessionId).catch(() => false).finally(() => { busyRef.current = false; setBusy(false); });
   };
   const label = mode === "plan" ? "只读计划" : "目标";
   return <div className="chat-composer-disabled-mode-notice" data-pi-native-disabled-mode-notice="true" role="status">
@@ -67,7 +82,7 @@ export function formatComposerGoalDuration(totalMs: number): string {
  * the subscription in this leaf prevents mode/goal updates from rerendering the
  * controlled textarea while the user is typing or composing IME text.
  */
-export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, goalHost = null, onGoalVisibilityChange, onOpenFile, durable }: { sessionId?: string | null; draftKey?: string; onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null; onGoalVisibilityChange?: (visible: boolean) => void; onOpenFile: () => void; durable?: { enabled: boolean; onToggle: () => void; onOpenStatus: () => void } }) {
+export function NativeComposerModeControls({ onModeChange, goalHost = null, onGoalVisibilityChange, onOpenFile, durable }: { onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null; onGoalVisibilityChange?: (visible: boolean) => void; onOpenFile: () => void; durable?: { enabled: boolean; onToggle: () => void; onOpenStatus: () => void } }) {
   const [snapshot, setSnapshot] = useState<ComposerModeSnapshot>(() => ({ sessionId: null, mode: "normal", goal: null }));
   const [goalClockNow, setGoalClockNow] = useState(0);
   const [goalExpanded, setGoalExpanded] = useState(false);
@@ -75,7 +90,7 @@ export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, 
   const addButtonRef = useRef<HTMLButtonElement>(null);
 
   const refresh = useCallback(() => {
-    const nextSnapshot = readComposerModeSnapshot(sessionId, draftKey);
+    const nextSnapshot = readComposerModeSnapshot();
     setSnapshot((current) => {
       const currentGoal = current.goal;
       const nextGoal = nextSnapshot.goal;
@@ -97,7 +112,7 @@ export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, 
         : nextSnapshot;
     });
     onModeChange(nextSnapshot.mode);
-  }, [onModeChange, sessionId, draftKey]);
+  }, [onModeChange]);
 
   useEffect(() => {
     refresh();
@@ -165,24 +180,29 @@ export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, 
   const selectAddMenuMode = useCallback((mode: "plan" | "goal") => {
     // Read the store at activation time: another page can change the mode
     // while this menu remains open, before React has painted the new state.
-    const current = readComposerModeSnapshot(sessionId, draftKey);
+    const current = readComposerModeSnapshot();
     closeAddMenu();
     if (current.sessionId !== snapshot.sessionId) return;
-    const switchMode = requestSwitchComposerMode;
-    try { void switchMode(current.mode === mode ? "normal" : mode, current.sessionId ?? undefined, { draftKey }); } catch (_) {}
-  }, [closeAddMenu, snapshot.sessionId, sessionId, draftKey]);
+    const switchMode = (window as any).__PI_ENH_SWITCH_COMPOSER_MODE__;
+    if (typeof switchMode === "function") {
+      try { void switchMode(current.mode === mode ? "normal" : mode, current.sessionId ?? undefined); } catch (_) {}
+    }
+  }, [closeAddMenu, snapshot.sessionId]);
 
   const exitMode = useCallback(() => {
-    const switchMode = requestSwitchComposerMode;
-    try { void switchMode("normal", snapshot.sessionId ?? undefined, { draftKey }); } catch (_) {}
-  }, [snapshot.sessionId, draftKey]);
-
-  const handleGoalAction = useCallback(() => {
-    const { goal } = snapshot;
-    if (goal && goal.action) {
-      try { void executeComposerGoalAction(goal.action, goal.sessionId, { draftKey }); } catch (_) {}
+    const switchMode = (window as any).__PI_ENH_SWITCH_COMPOSER_MODE__;
+    if (typeof switchMode === "function") {
+      try { void switchMode("normal", snapshot.sessionId ?? undefined); } catch (_) {}
     }
-  }, [snapshot, draftKey]);
+  }, [snapshot.sessionId]);
+
+  const handleGoalAction = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
+    const { goal } = snapshot;
+    const handleAction = (window as any).__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__;
+    if (goal && typeof handleAction === "function") {
+      try { void handleAction(goal.action, goal.sessionId, event.currentTarget); } catch (_) {}
+    }
+  }, [snapshot]);
 
   const handleGoalDelete = useCallback(async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -194,19 +214,23 @@ export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, 
     deletingGoalRef.current = true;
     setDeletingGoal(true);
     setDeleteConfirming(false);
-    const { goal, sessionId: activeSid } = snapshot;
-    const targetSessionId = goal?.sessionId || activeSid;
+    const { goal, sessionId } = snapshot;
+    const targetSessionId = goal?.sessionId || sessionId;
+    const handleAction = (window as any).__PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__;
     try {
-      try {
-        await executeComposerGoalAction("delete", targetSessionId ?? undefined, { draftKey });
-      } catch (_) {}
-      // A failed or uncertain request must not trigger a second deletion.
-      return;
+      if (typeof handleAction === "function") {
+        try {
+          await handleAction("delete", targetSessionId ?? undefined, event.currentTarget);
+        } catch (_) {}
+        // A failed or uncertain request must not trigger a second deletion.
+        return;
+      }
+      exitMode();
     } finally {
       deletingGoalRef.current = false;
       setDeletingGoal(false);
     }
-  }, [deleteConfirming, snapshot, draftKey]);
+  }, [deleteConfirming, snapshot, exitMode]);
 
   const modeLabel = snapshot.mode === "plan" ? "计划" : snapshot.mode === "goal" ? "目标" : "";
   const modePending = !snapshot.sessionId && Boolean(modeLabel);

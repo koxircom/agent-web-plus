@@ -5,11 +5,10 @@ const path = require('node:path');
 const { createJiti } = require('jiti');
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
-const { syncSessionItemCompact } = jiti(path.join(__dirname, '../lib/enhancement-preferences-store.ts'));
+const { syncSessionItemCompact } = jiti(path.join(__dirname, '../lib/native-plugin-registry-engine.ts'));
 
-const source = fs.readFileSync('lib/enhancement-preferences-store.ts', 'utf8');
-assert.match(source, /id === "session-item-compact"/);
-assert.match(source, /syncSessionItemCompact/);
+const source = fs.readFileSync('lib/enhancements-runtime/registry-and-sidebar.ts', 'utf8');
+assert.match(source, /ctx\.fn\.syncSessionItemCompact\s*=\s*\(\)/);
 
 test('compact synchronizer keeps native rows untouched and retains legacy compatibility', () => {
   let enabled = true;

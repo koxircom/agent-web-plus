@@ -182,3 +182,13 @@ export function createNativeChatViewEngine(): NativeChatViewEngineApi {
   };
 }
 
+export function installNativeChatViewEngine(): NativeChatViewEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as any;
+  const api = win.__PI_ENH_CHAT_VIEW_ENGINE__ || createNativeChatViewEngine();
+  win.__PI_ENH_CHAT_VIEW_ENGINE__ = api;
+  try {
+    win.dispatchEvent(new CustomEvent("pi-enh-chat-view-ready", { detail: api }));
+  } catch {}
+  return api;
+}

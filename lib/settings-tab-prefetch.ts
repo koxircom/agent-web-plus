@@ -1,13 +1,6 @@
 // Lightweight in-memory JSON prefetch + short TTL cache for heavy Settings tabs.
 // Eliminates redundant loading round-trips when switching between General, Models, Plugins, and Skills.
 
-import {
-  fetchCachedModelsApi,
-  invalidateModelsCache,
-  isModelsFastCacheUrl,
-  resetNativeApiCacheForTests,
-} from "./native-api-cache.ts";
-
 export const SETTINGS_TAB_PREFETCH_TTL_MS = 30_000;
 
 interface CacheEntry {
@@ -48,12 +41,14 @@ export function readCachedSettingsJson<T>(url: string, ttlMs = SETTINGS_TAB_PREF
 }
 
 function invalidateFastModelsCacheIfRelevant(prefix?: string): void {
+  const invalidate = (globalThis as { __PI_ENH_INVALIDATE_MODELS_CACHE__?: (pattern?: string) => void }).__PI_ENH_INVALIDATE_MODELS_CACHE__;
+  if (typeof invalidate !== "function") return;
   if (!prefix) {
-    invalidateModelsCache();
+    invalidate();
     return;
   }
   if (prefix.startsWith("/api/auth") || prefix.startsWith("/api/models")) {
-    invalidateModelsCache(prefix);
+    invalidate(prefix);
   }
 }
 
@@ -86,17 +81,12 @@ export async function fetchCachedSettingsJson<T>(
     invalidateSettingsPrefetch(url);
   }
 
-  const fetchJson = isModelsFastCacheUrl(url)
-    ? fetchCachedModelsApi<T>(url, { bypassCache: options.bypassCache })
-    : fetch(url, options.bypassCache ? { cache: "no-store" } : undefined).then(async (res) => {
-        const json = (await res.json()) as T & { error?: string };
-        if (!res.ok || (json && typeof json === "object" && "error" in json && json.error)) {
-          throw new Error((json && typeof json === "object" && "error" in json && typeof json.error === "string" && json.error) || `HTTP ${res.status}`);
-        }
-        return json;
-      });
-  const req = fetchJson
-    .then((json) => {
+  const req = fetch(url, options.bypassCache ? { cache: "no-store" } : undefined)
+    .then(async (res) => {
+      const json = (await res.json()) as T & { error?: string };
+      if (!res.ok || (json && typeof json === "object" && "error" in json && json.error)) {
+        throw new Error((json && typeof json === "object" && "error" in json && typeof json.error === "string" && json.error) || `HTTP ${res.status}`);
+      }
       valueCache.set(url, { data: json, ts: Date.now() });
       return json;
     })
@@ -129,5 +119,4 @@ export function prefetchSkillsTabData(cwd: string | null | undefined): void {
 export function resetSettingsTabPrefetchForTests(): void {
   valueCache.clear();
   inFlight.clear();
-  resetNativeApiCacheForTests();
 }

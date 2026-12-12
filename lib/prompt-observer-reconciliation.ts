@@ -4,7 +4,6 @@ import {
   markObservedPromptTerminal,
   reconcilePromptSubmission,
   releasePromptSubmission,
-  verifyCommittedSubmissionOriginal,
 } from "@/lib/prompt-submissions";
 
 const inFlightCommittedVerifications = new Map<string, Promise<void>>();
@@ -22,9 +21,8 @@ function verifyAndReleaseCommittedSubmission(
   const key = JSON.stringify([sessionId, requestId]);
   if (inFlightCommittedVerifications.has(key)) return;
   const task = certifyDeliveredPromptCapacity(row)
-    .then(async ({ verified }) => {
-      const confirmed = verified || await verifyCommittedSubmissionOriginal(row);
-      if (!confirmed) return;
+    .then(({ verified }) => {
+      if (!verified) return;
       const latest = getPendingPromptSubmissions().find(
         (item) => item.sessionId === sessionId && item.requestId === requestId,
       );

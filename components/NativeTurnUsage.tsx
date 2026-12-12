@@ -5,8 +5,6 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import { formatCompactTokens, formatExactTokens } from "@/lib/format-tokens";
-import { createPricingRateResolver, useUsagePricingRates } from "@/lib/client-usage-pricing";
-import { calculateTokenCostUsd, isPositivePricingRate } from "@/lib/token-cost-pricing";
 import type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
 
 export type { NativeTurnUsageValue } from "@/lib/native-turn-usage";
@@ -129,25 +127,10 @@ export interface NativeTurnUsageHandle {
 }
 
 export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: NativeTurnUsageValue }>(function NativeTurnUsage(
-  { usage: rawUsage },
+  { usage },
   ref,
 ) {
   const enabled = useEnhancementPreference("turn-usage-total");
-  const pricingRates = useUsagePricingRates();
-  const usage = (() => {
-    if ((rawUsage.cost !== null && rawUsage.cost > 0) || !rawUsage.model || rawUsage.totalTokens <= 0) {
-      return rawUsage;
-    }
-    const resolver = createPricingRateResolver(pricingRates);
-    const rate = resolver(rawUsage.model);
-    if (!rate || !isPositivePricingRate(rate)) return rawUsage;
-    const estCost = calculateTokenCostUsd(rawUsage, rate);
-    if (estCost === null || estCost <= 0) return rawUsage;
-    const lastStep = rawUsage.lastStep && (rawUsage.lastStep.cost === null || rawUsage.lastStep.cost === 0)
-      ? { ...rawUsage.lastStep, cost: calculateTokenCostUsd(rawUsage.lastStep, rate) ?? rawUsage.lastStep.cost }
-      : rawUsage.lastStep;
-    return { ...rawUsage, cost: estCost, costEstimated: true, lastStep };
-  })();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const externalAnchorRef = useRef<HTMLElement | null>(null);
@@ -337,8 +320,8 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
                 </strong>
               </div>
               <div className="native-turn-usage-kpi">
-                <span className="native-turn-usage-kpiLabel">{usage.costEstimated ? "费用（估算）" : "费用"}</span>
-                <strong className="native-turn-usage-kpiValue" title={usage.costEstimated ? "按模型参考单价估算" : undefined}>{cost}</strong>
+                <span className="native-turn-usage-kpiLabel">费用</span>
+                <strong className="native-turn-usage-kpiValue">{cost}</strong>
               </div>
               {hasCache && (
                 <div className="native-turn-usage-kpi">

@@ -4,13 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
-const { createModelMetadataController } = jiti('../../lib/sidebar/session-model-cache.ts');
+const { createModelMetadataController } = jiti('../../lib/native-model-metadata-engine.ts');
 
-const source = fs.readFileSync(path.join(__dirname, '../../lib/sidebar-decorations-store.ts'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
 const sidebar = fs.readFileSync(path.join(__dirname, '../../components/SessionSidebar.tsx'), 'utf8');
 const storageKey = 'pi-enh-session-model-meta-v1';
 
-assert.match(source, /getModelMetadataController\(\)\?\./);
+assert.match(source, /getModelMetadataCtrl\(\)\?\./);
 
 function fixture({ responses = [], persisted = null } = {}) {
   let now = 1000;

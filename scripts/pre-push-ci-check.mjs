@@ -9,6 +9,7 @@ const STEPS = [
   { name: "typecheck", cmd: ["npm", "run", "typecheck"] },
   { name: "check:version", cmd: ["npm", "run", "check:version"] },
   { name: "check:publication", cmd: ["npm", "run", "check:publication"] },
+  { name: "check:enhancements-freeze", cmd: ["npm", "run", "check:enhancements-freeze"] },
   { name: "test:pw:check-manifest", cmd: ["npm", "run", "test:pw:check-manifest"] },
   { name: "python:scripts-unittest", cmd: ["python3", "-m", "unittest", "discover", "-s", "scripts", "-v"] },
   { name: "python:qa-runner", cmd: ["python3", "scripts/qa/test_runner.py"] },

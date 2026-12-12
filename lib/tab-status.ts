@@ -18,7 +18,6 @@ export interface NativeTabStatusEnvelope {
   unreadKnown?: boolean;
   catalog: TabCatalogSession[];
   codexSelection?: { cwd: string | null; key: string | null };
-  piSelection?: { cwd: string | null; projectRoot?: string | null; key: string | null };
 }
 
 function comparablePath(value: string): string {
@@ -82,30 +81,13 @@ export function deriveNativeTabStatus(
   const keyOf = (row: TabCatalogSession): string | null => registeredCodex
     ? (typeof row.codexWorkspaceKey === "string" && row.codexWorkspaceKey ? row.codexWorkspaceKey : null)
     : workspaceKeyOf(row);
-
-  const piSelection = engine === "pi" ? envelope.piSelection : undefined;
-  const piSelectedKey = piSelection && typeof piSelection.cwd === "string" && comparablePath(piSelection.cwd) === cwd
-    ? (typeof piSelection.key === "string" && piSelection.key
-        ? piSelection.key
-        : typeof piSelection.projectRoot === "string" && piSelection.projectRoot
-          ? piSelection.projectRoot
-          : null)
-    : null;
-
   // During navigation the selected session and cwd can update in different
   // renders. Never attribute the old project's activity to the new session.
-  const selectedBelongsToPiSelection = Boolean(selected && piSelectedKey && workspaceKeyOf(selected) === piSelectedKey);
   if (selectedSessionId && (!selected || (registeredCodex
-    ? keyOf(selected) !== selection!.key : (!matches.includes(selected) && !selectedBelongsToPiSelection)))) return unknown();
-  const selectedMatch = selected && (matches.includes(selected) || selectedBelongsToPiSelection) ? selected : undefined;
+    ? keyOf(selected) !== selection!.key : !matches.includes(selected)))) return unknown();
+  const selectedMatch = selected && matches.includes(selected) ? selected : undefined;
   const keys = new Set(matches.map(row => workspaceKeyOf(row)));
-  const target = registeredCodex
-    ? selection!.key
-    : selectedMatch
-      ? workspaceKeyOf(selectedMatch)
-      : keys.size === 1
-        ? [...keys][0]
-        : piSelectedKey;
+  const target = registeredCodex ? selection!.key : selectedMatch ? workspaceKeyOf(selectedMatch) : keys.size === 1 ? [...keys][0] : null;
 
   const pendingIds = new Set<string>();
   for (const raw of interactions.sessions) {
@@ -125,7 +107,7 @@ export function deriveNativeTabStatus(
   }
   const waiting = interactions.sessions.filter(raw => (raw as { pendingRequests: unknown[] }).pendingRequests.length > 0)
     .map(raw => (raw as { sessionId: string }).sessionId);
-  const activeIds = new Set([...running, ...waiting]);
+  const activeIds = new Set([...running, ...waiting, ...uncertainIds]);
   if ([...activeIds].some(id => !rows.has(id))) return unknown();
   // The native list and favicon share one hydrated unread authority. Legacy
   // completion-review receipts must never resurrect an already-read indicator.
@@ -137,11 +119,9 @@ export function deriveNativeTabStatus(
         const row = rows.get(id); return row && target !== null && keyOf(row) === target;
       }).length }
     : { completionReviewKnown: false };
-  if (target === null) return (activeIds.size || uncertainIds.size) ? unknown() : { healthy: true, running: 0, attention: 0, ...completion };
-  const uncertain = [...uncertainIds].some(id => {
-    const row = rows.get(id);
-    return !row || !keyOf(row) || keyOf(row) === target;
-  }) || [...running, ...waiting].some(id => !keyOf(rows.get(id)!));
+  if (target === null) return activeIds.size ? unknown() : { healthy: true, running: 0, attention: 0, ...completion };
+  const uncertain = [...uncertainIds].some(id => !keyOf(rows.get(id)!) || keyOf(rows.get(id)!) === target)
+    || [...running, ...waiting].some(id => !keyOf(rows.get(id)!));
   let runningCount = 0, attentionCount = 0;
   for (const id of running) if (keyOf(rows.get(id)!) === target) runningCount++;
   for (const id of waiting) if (keyOf(rows.get(id)!) === target) attentionCount++;

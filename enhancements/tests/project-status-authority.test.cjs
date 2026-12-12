@@ -7,7 +7,7 @@ const { createJiti } = require("jiti");
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { createProjectStatusModel, createErrorTokenStore } = jiti(
-  path.join(__dirname, "../../lib/project-status-store.ts")
+  path.join(__dirname, "../../lib/native-project-status-engine.ts")
 );
 
 function model() {
@@ -180,7 +180,7 @@ test("only the displayed failed run acknowledges; restore and batch selection do
   const sidebarHelpers = fs.readFileSync(path.join(__dirname, "../../components/session-sidebar/SessionSidebarItemHelpers.tsx"), "utf8");
   const selected = sidebarHelpers.slice(sidebarHelpers.indexOf("const handleSelectSessionFromList"), sidebarHelpers.indexOf("const handleUnavailableSearchSession"));
   assert.match(selected, /onSelectSession\(s, false, entryId, blockIndex\)/);
-  assert.doesNotMatch(selected, /acknowledgeSessionError/);
+  assert.doesNotMatch(selected, /acknowledgeEnhancementSessionError/);
   const guard = sidebar.slice(sidebar.indexOf("function displayedErrorRunId"), sidebar.indexOf("function SessionItem"));
   assert.match(guard, /status\?\.status !== "interrupted"/);
   assert.match(guard, /status\.unseenError !== true/);
@@ -188,10 +188,10 @@ test("only the displayed failed run acknowledges; restore and batch selection do
   assert.match(guard, /!status\.runId\.trim\(\)/);
   const row = sidebar.slice(sidebar.indexOf("const selectRow ="), sidebar.indexOf("const rowStatus ="));
   assert.match(row, /onClick\(\)/);
-  assert.match(row, /getSessionStatus\(displayedSessionId\)/);
+  assert.match(row, /getEnhancementSessionStatus\(displayedSessionId\)/);
   assert.match(row, /displayedErrorRunId\(displayedSessionId, current\) === displayedRunId/);
-  assert.match(row, /acknowledgeSessionError\(displayedSessionId\)/);
-  assert.equal((sidebar.match(/acknowledgeSessionError\(displayedSessionId\)/g) || []).length, 1);
+  assert.match(row, /acknowledgeEnhancementSessionError\(displayedSessionId\)/);
+  assert.equal((sidebar.match(/acknowledgeEnhancementSessionError\(displayedSessionId\)/g) || []).length, 1);
   assert.match(sidebar, /else selectRow\(\)/);
 });
 

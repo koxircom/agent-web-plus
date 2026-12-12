@@ -103,7 +103,6 @@ export const zhTWLocale: LocalePlugin = {
     "settings.notifications": "通知管理",
     "settings.users": "帳號與隔離",
     "settings.executionEngine": "執行引擎",
-    "settings.learning": "學習",
     "settings.collaboration": "協作接力",
     "settings.tags": "工作階段標籤",
     "settings.appearanceAndLanguage": "外觀與語言",

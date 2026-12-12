@@ -5,7 +5,6 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const mod = await jiti.import("./NativeQuoteAnnotations.tsx");
-const annotationStore = await jiti.import("../lib/native-quote-annotations-store.ts");
 const source = fs.readFileSync(new URL("./NativeQuoteAnnotations.tsx", import.meta.url), "utf8");
 
 const {
@@ -153,57 +152,6 @@ test("computeAnnotationPopoverPosition avoids covering selected text and compose
   assert.equal(listPos.left, 280);
 });
 
-test("an empty host list never erases annotations another host already persisted", () => {
-  const store = new Map();
-  const storage = {
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => store.set(k, String(v)),
-  };
-  const key = "pi-enh-annotations-v1:s1";
-  // The sidebar host persisted a real annotation for this session.
-  store.set(key, JSON.stringify([{ id: "a1", quote: "已完成检查", comment: "保留", createdAt: 1 }]));
-  // A second host (chat window) hydrates empty and must not wipe it.
-  mod.writeAnnotationsToStorage("s1", [], storage);
-  assert.equal(JSON.parse(store.get(key)).length, 1, "empty write must not erase persisted annotations");
-  // A real removal is still allowed once the list is genuinely emptied by the owner.
-  mod.writeAnnotationsToStorage("s1", [], storage);
-  assert.equal(JSON.parse(store.get(key)).length, 1);
-  // Non-empty writes still persist normally.
-  mod.writeAnnotationsToStorage("s1", [{ id: "a2", quote: "新增", comment: "", createdAt: 2 }], storage);
-  assert.equal(JSON.parse(store.get(key)).length, 1);
-  assert.equal(JSON.parse(store.get(key))[0].id, "a2");
-});
-
-test("annotation count prefers the authoritative live host and falls back to persisted state", () => {
-  const store = new Map();
-  globalThis.window = {
-    localStorage: {
-      getItem: (k) => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-      removeItem: (k) => store.delete(k),
-    },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  try {
-    const sid = "sess-count";
-    // No host registered yet, but a refresh restored one persisted annotation.
-    store.set("pi-enh-annotations-v1:" + sid, JSON.stringify([{ id: "r1", quote: "恢复", comment: "", createdAt: 1 }]));
-    assert.equal(annotationStore.getAnnotationCountFor(sid), 1, "persisted annotations keep Send enabled");
-    // A live host outranks the persisted copy.
-    const owner = { list: () => [{ id: "l1" }, { id: "l2" }] };
-    const unregister = annotationStore.registerAnnotationOwner(sid, owner);
-    assert.equal(annotationStore.getAnnotationCountFor(sid), 2, "live host wins");
-    unregister();
-    // The persisted list is still the user's annotation, so it keeps counting.
-    assert.equal(annotationStore.getAnnotationCountFor(sid), 1, "persisted annotation survives host unmount");
-    store.delete("pi-enh-annotations-v1:" + sid);
-    assert.equal(annotationStore.getAnnotationCountFor(sid), 0, "no host and no persisted list yields zero");
-  } finally {
-    delete globalThis.window;
-  }
-});
-
 test("NativeQuoteAnnotations marks native ownership and exports expected window bridges", () => {
   assert.match(source, /data-native-owner="true"/);
   assert.match(source, /__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__/);
@@ -211,5 +159,4 @@ test("NativeQuoteAnnotations marks native ownership and exports expected window 
   assert.match(source, /__PI_ENH_OPEN_ANNOTATION_EDITOR__/);
   assert.match(source, /pi-web:native-selection-action/);
   assert.match(source, /pi-enh-composer-submission-state-change/);
-  assert.match(source, /registerNativeAnnotationBridge/);
 });

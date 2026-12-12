@@ -11,7 +11,7 @@ const changePasswordSource = await readFile(new URL("./settings/ChangePasswordFo
 const usersPanelSource = await readFile(new URL("./settings/UsersSettingsPanel.tsx", import.meta.url), "utf8");
 const myAccountTabSource = await readFile(new URL("./account-permissions/MyAccountTab.tsx", import.meta.url), "utf8");
 const sectionMetaSource = await readFile(new URL("./SettingsSectionMeta.tsx", import.meta.url), "utf8");
-const maintenanceSource = await readFile(new URL("./settings/GeneralMaintenanceSection.tsx", import.meta.url), "utf8");
+const isolatedHostSource = await readFile(new URL("./IsolatedSettingsHost.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 const globalCssSource = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 const shellSource = (
@@ -260,16 +260,18 @@ test("keeps password authentication to one login field and one settings action",
   assert.match(globalCssSource, /\.web-login-composer \{[\s\S]*?display: flex;[\s\S]*?border-radius: 14px/);
 });
 
-test("mounts enhancements, archived, usage, and maintenance natively without IsolatedSettingsHost or __PI_WEB_SETTINGS_NATIVE__", () => {
-  assert.doesNotMatch(panelSource, /IsolatedSettingsHost|ExtensionSectionHost|__PI_WEB_SETTINGS_NATIVE__|setModalRuntime/);
-  assert.match(panelSource, /<EnhancementsSettingsTab/);
-  assert.match(panelSource, /<PiArchivedSessionsTab/);
-  assert.match(panelSource, /<UsageDashboardTab/);
+test("provides React-owned childless isolated host for remaining extension sections and native maintenance", () => {
+  // Extension sections keep IsolatedSettingsHost; maintenance, notifications, and tags are native React.
+  assert.equal((panelSource.match(/<IsolatedSettingsHost/g) ?? []).length, 1);
+  assert.match(isolatedHostSource, /useSyncExternalStore\(subscribe, getRenderer, noServerRenderer\)/);
+  assert.match(isolatedHostSource, /className="settings-extension-loading" role=\{mountFailed \? "alert" : "status"\}/);
+  assert.match(isolatedHostSource, /ref=\{hostRef\}[\s\S]*?data-host-id=\{id\}[\s\S]*?\/\>/);
+  assert.match(isolatedHostSource, /useLayoutEffect\(/);
+  assert.match(isolatedHostSource, /\[id, renderer, sectionId, mountAttempt(?:, active)?\]/);
+  assert.doesNotMatch(panelSource, /cleanupRef|subscribeRenderer\(/);
 
   assert.match(panelSource, /<GeneralMaintenanceSection\s*\/>/);
   assert.match(panelSource, /<MaintenanceHost/);
-  assert.match(maintenanceSource, /from "@\/lib\/native-app-maintenance"/);
-  assert.doesNotMatch(maintenanceSource, /__PI_ENH_FORCE_HARD_RELOAD__|__PI_ENH_MANUAL_RESTART_PI_WEB__/);
   assert.match(panelSource, /className="settings-section-tab-row"/);
   assert.doesNotMatch(panelSource, /TabActionHost|settings-tab-action-host/);
   assert.match(panelSource, /onDoubleClick=\{\(\) => settingsExtensionRegistry\.invokeTabAction\(item\.id\)\}/);

@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const { createJiti } = require("jiti");
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
-const { getPiAgentUpdateState } = jiti(path.join(__dirname, "../../lib/pi-agent-update.ts"));
+const { getPiAgentUpdateState } = jiti(path.join(__dirname, "../../lib/native-chat-view-engine.ts"));
 const dir = path.join(__dirname, "../modules");
 const maintenance = fs.readFileSync(path.join(dir, "../../components/settings/GeneralMaintenanceSection.tsx"), "utf8");
 

@@ -10,8 +10,7 @@ const { onLocalPathClick, openFileInRightViewer } = jiti(
   path.join(__dirname, "../../lib/native-chat-view-engine.ts")
 );
 
-const sourcePath = path.join(__dirname, "../modules/06-chat-view-and-tool-cards.js");
-const source = fs.existsSync(sourcePath) ? fs.readFileSync(sourcePath, "utf8") : "";
+const source = fs.readFileSync(path.join(__dirname, "../modules/06-chat-view-and-tool-cards.js"), "utf8");
 const markdownBody = fs.readFileSync(path.join(__dirname, "../../components/MarkdownBody.tsx"), "utf8");
 const markdownRenderer = fs.readFileSync(path.join(__dirname, "../../components/MarkdownRenderer.tsx"), "utf8");
 

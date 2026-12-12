@@ -6,7 +6,6 @@ import { nativeThinkingSettingsReady } from "@/lib/native-thinking-readiness";
 import { getNewSessionModelPreference, setNewSessionModelPreference } from "@/lib/new-session-model-preference";
 import type { NoticeRecovery } from "@/lib/notice-recovery";
 import type { LiveAssistantRunIdentity } from "@/lib/prompt-recovery";
-import { invalidateModelsCache } from "@/lib/native-api-cache";
 import { bumpSessionEpoch } from "@/lib/session-sync-client";
 import { THINKING_PERSISTENCE_EVENT } from "@/lib/thinking-persistence";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
@@ -141,11 +140,6 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
   } = options;
 
   const modelCatalogScope = JSON.stringify([executionEngine, connectionId ?? null, isNew, newSessionCwd, sessionCwd ?? null, sessionId ?? null]);
-  const prevModelsRefreshKeyRef = useRef(modelsRefreshKey);
-  if (prevModelsRefreshKeyRef.current !== modelsRefreshKey) {
-    prevModelsRefreshKeyRef.current = modelsRefreshKey;
-    invalidateModelsCache();
-  }
 
   const [modelNames, setModelNames] = useState<Record<string, string>>(() => ({ ...(initialModelNames ?? {}) }));
   useLayoutEffect(() => {

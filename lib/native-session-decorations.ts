@@ -97,7 +97,7 @@ export function isDurableStateEnabled(): boolean {
   return (
     typeof window !== "undefined" &&
     (window as unknown as { __PI_ENH_NATIVE_STATE_API__?: boolean })
-      .__PI_ENH_NATIVE_STATE_API__ !== false
+      .__PI_ENH_NATIVE_STATE_API__ === true
   );
 }
 

@@ -5,21 +5,39 @@ import { useI18n } from "@/hooks/useI18n";
 import {
   getEnhancementSearchResultDataProps,
   getSessionSearchCatalogScope,
+  getSearchTagFilterState,
   getSearchArchiveSnapshot,
-  restoreSearchResult,
   setSearchTagFilter,
   type SearchTagFilterState,
   type EnhancementSearchResultFields,
-} from "@/lib/sidebar-decorations-store";
-import { useSearchTagFilterState } from "@/hooks/useSidebarDecorations";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-preferences-store";
+} from "@/lib/enhancement-sidebar-bridge";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import type { SessionInfo } from "@/lib/types";
 import { reconcileSessionSearchResults } from "@/lib/session-search-order";
 import { classifyNativeSearchResults } from "@/lib/native-search-classification";
 import type { SessionSearchResponse, SessionSearchResult } from "@/lib/session-search";
 
-export { useSearchTagFilterState };
+const SESSION_TAG_FILTER_EVENT = "pi:session-tag-filter-change";
+
+function sameSearchTagFilterState(left: SearchTagFilterState, right: SearchTagFilterState): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Enhancement storage remains the only owner; native components consume its evented snapshot. */
+export function useSearchTagFilterState(): SearchTagFilterState {
+  const [filterState, setFilterState] = useState<SearchTagFilterState>(() => ({ enabled: false, activeTagId: "all", tags: [], mappings: {} }));
+  useEffect(() => {
+    const sync = () => {
+      const next = getSearchTagFilterState();
+      setFilterState((current) => sameSearchTagFilterState(current, next) ? current : next);
+    };
+    window.addEventListener(SESSION_TAG_FILTER_EVENT, sync);
+    sync();
+    return () => window.removeEventListener(SESSION_TAG_FILTER_EVENT, sync);
+  }, []);
+  return filterState;
+}
 
 export function SessionSearchTagFilter({ open }: { open: boolean }) {
   const filterState = useSearchTagFilterState();
@@ -130,7 +148,9 @@ function SearchResultRow({ item, query, selected, collapsed, opening, displayedM
     setRestoring(true);
     setRestoreMessage(null);
     try {
-      const result = await restoreSearchResult(session.id);
+      const bridge = (window as Window & { __PI_ENH_RESTORE_SEARCH_RESULT__?: (id: string) => Promise<{ ok?: boolean; error?: string }> }).__PI_ENH_RESTORE_SEARCH_RESULT__;
+      if (typeof bridge !== "function") throw new Error("归档服务暂不可用");
+      const result = await bridge(session.id);
       if (!result?.ok) {
         setRestoreMessage(result?.error || "还原未确认；本地操作意图已保留");
       } else {

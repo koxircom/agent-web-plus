@@ -103,7 +103,6 @@ export const enLocale: LocalePlugin = {
     "settings.notifications": "Notifications",
     "settings.users": "Accounts & Isolation",
     "settings.executionEngine": "Execution Engine",
-    "settings.learning": "Learning",
     "settings.collaboration": "Collaboration",
     "settings.tags": "Session Tags",
     "settings.appearanceAndLanguage": "Appearance & Language",

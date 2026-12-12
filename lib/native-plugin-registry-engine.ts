@@ -677,3 +677,13 @@ export function createNativePluginRegistryEngine(): NativePluginRegistryEngineAp
   };
 }
 
+export function installNativePluginRegistryEngine(): NativePluginRegistryEngineApi | null {
+  if (typeof window === "undefined") return null;
+  const win = window as any;
+  const api = win.__PI_ENH_PLUGIN_REGISTRY_ENGINE__ || createNativePluginRegistryEngine();
+  win.__PI_ENH_PLUGIN_REGISTRY_ENGINE__ = api;
+  try {
+    win.dispatchEvent(new CustomEvent("pi-enh-plugin-registry-ready", { detail: api }));
+  } catch {}
+  return api;
+}

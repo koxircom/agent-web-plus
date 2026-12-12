@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
-import { requestSessionListRefresh } from "@/lib/sidebar-decorations-store";
 
 const PAGE_SIZE = 100;
 
@@ -333,7 +332,7 @@ export function CodexArchivedPanel() {
         return next;
       });
       try {
-        requestSessionListRefresh(false, true);
+        (window as unknown as { __PI_ENH_REFRESH_SESSIONS__?: (showLoading?: boolean, force?: boolean) => void }).__PI_ENH_REFRESH_SESSIONS__?.(false, true);
       } catch { /* ignore when sidebar host is absent */ }
     } catch (cause) {
       if (mounted.current && requestId.current === actionRequestId

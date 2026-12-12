@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-preferences-store";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-sidebar-bridge";
 import {
   persistReadWatermarksToServer,
   recordSessionReadWatermark,

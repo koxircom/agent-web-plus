@@ -1,6 +1,6 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { SessionStatsInfo } from "@/lib/pi-types";
-import { mergeSessionStats, type PricingRateResolver } from "@/lib/session-stats";
+import { mergeSessionStats } from "@/lib/session-stats";
 import { bumpSessionEpoch, isSessionMemoryCacheEnabled, viewMatchesBaseline } from "@/lib/session-sync-client";
 import { clearSessionViewCache, getSessionViewSnapshot, getSessionWireBaseline, setSessionViewSnapshot } from "@/lib/session-view-cache";
 import type { AgentMessage } from "@/lib/types";
@@ -15,7 +15,6 @@ export function computeSessionStats(params: {
   sessionStatsOverride: SessionStatsInfo | null;
   contextUsage: { percent: number | null; contextWindow: number; tokens: number | null } | null;
   contextUsageUnavailable: { sessionId: string; engine: "pi" | "codex"; reason: string } | null;
-  resolveRate?: PricingRateResolver;
 }): SessionStatsInfo | null {
   const {
     sessionId,
@@ -26,7 +25,6 @@ export function computeSessionStats(params: {
     sessionStatsOverride,
     contextUsage,
     contextUsageUnavailable,
-    resolveRate,
   } = params;
   const contextUsageUnavailableReason = contextUsageUnavailable?.sessionId === sessionId
     && contextUsageUnavailable.engine === executionEngine
@@ -49,7 +47,7 @@ export function computeSessionStats(params: {
     };
   }
   const fileStats = data?.stats;
-  const stats = mergeSessionStats(fileStats, data?.context.messages ?? [], messages, { resolveRate });
+  const stats = mergeSessionStats(fileStats, data?.context.messages ?? [], messages);
   if (stats.tokens.total === 0 && messages.length === 0 && !fileStats && !data?.usage) return null;
   return {
     sessionFile: data?.filePath || undefined,

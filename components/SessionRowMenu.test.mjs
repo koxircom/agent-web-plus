@@ -2,12 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const read = rel => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
-const readOptional = rel => { const u = new URL(rel, import.meta.url); return fs.existsSync(u) ? fs.readFileSync(u, 'utf8') : ''; };
 const menu = read('./SessionRowMenu.tsx');
 const row = read('./SessionSidebar.tsx');
-const m02 = readOptional('../enhancements/modules/02-plugin-registry-and-settings-schema.js');
-const m04 = readOptional('../enhancements/modules/04-sidebar-and-session-management.js');
-const m05 = readOptional('../enhancements/modules/05-composer-and-input-workflow.js');
+const m02 = read('../enhancements/modules/02-plugin-registry-and-settings-schema.js');
+const m04 = read('../enhancements/modules/04-sidebar-and-session-management.js');
+const m05 = read('../enhancements/modules/05-composer-and-input-workflow.js');
 test('native menu owns rendering and legacy menu/control creators have exited', () => {
   assert.match(menu, /createPortal\(/);
   assert.match(row, /useTouchContextMenu\(openContextMenu/);

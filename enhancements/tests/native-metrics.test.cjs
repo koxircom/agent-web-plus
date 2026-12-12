@@ -4,8 +4,8 @@ const { createJiti } = require('jiti');
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { createSessionMetricsFetcher } = jiti(path.join(__dirname, '../../lib/native-chat-view-engine.ts'));
 
-const engineSource = fs.readFileSync(path.join(__dirname, '../../lib/native-chat-view-engine.ts'), 'utf8');
-assert.match(engineSource, /createSessionMetricsFetcher/);
+const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
+assert.match(source, /metricsFetcherCtrl = eng\.createSessionMetricsFetcher\(/);
 
 function fixture(data, { nativeReader = true } = {}) {
   const requests = [];

@@ -12,7 +12,6 @@ import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { acceptTaskTiming, observeTaskStart, type NativeTaskClock } from "@/lib/native-task-clock";
 import { initializeNativeComposerModeStore, parseComposerModeStatus } from "@/lib/native-composer-mode-store";
 import type {SessionUsageSnapshot} from "@/lib/session-usage";
-import { createPricingRateResolver, useUsagePricingRates } from "@/lib/client-usage-pricing";
 import { useState, useCallback, useRef, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer } from "react";
 import {
   AgentMessage,
@@ -213,7 +212,6 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     if (!agentRunning && !bashRunning) { stopRequestedRef.current = false; setStopRequested(false); }
   }, [agentRunning, bashRunning]);
   const [sessionStatsOverride, setSessionStatsOverride] = useState<SessionStatsInfo | null>(null);
-  const pricingRates = useUsagePricingRates();
   const [queuedMessages, setQueuedMessagesState] = useState<QueuedMessages>(() =>
     session && isSessionMemoryCacheEnabled()
       ? normalizeQueuedMessages(getSessionViewSnapshot(session.id, false)?.queuePreview)
@@ -658,8 +656,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     sessionStatsOverride,
     contextUsage,
     contextUsageUnavailable,
-    resolveRate: createPricingRateResolver(pricingRates),
-  }), [messages, sessionStatsOverride, contextUsage, contextUsageUnavailable, executionEngine, data, session?.id, session?.name, pricingRates]);
+  }), [messages, sessionStatsOverride, contextUsage, contextUsageUnavailable, executionEngine, data, session?.id, session?.name]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; streamRetry?: boolean; streamRetryCount?: number; abortRetry?: boolean; signal?: AbortSignal; resident?: boolean; skipHistoryIfFresh?: boolean }): Promise<unknown> => {
     if (sessionIdRef.current === sid && (showLoading || options?.force)) {

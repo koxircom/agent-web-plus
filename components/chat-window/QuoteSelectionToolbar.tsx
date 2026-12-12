@@ -4,8 +4,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import { createPortal } from "react-dom";
 import { ChatInput, type ChatInputHandle } from "../ChatInput";
 import { useI18n } from "@/hooks/useI18n";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-preferences-store";
-import { isMobileEnvironment } from "@/lib/native-composer-enhancements";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 
 export interface QuotedSelectionState {
@@ -194,7 +192,8 @@ export function useChatWindowQuoteAndSelection({
   useEffect(() => {
     void import("@/lib/native-user-message-reconcile")
       .then((m) => {
-        m.installNativeUserReconcileBridge((id) => isEnhancementPluginEnabled(id));
+        const enabledFn = typeof window !== "undefined" ? (window as Window & { __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean }).__PI_ENH_IS_PLUGIN_ENABLED__ : undefined;
+        m.installNativeUserReconcileBridge(enabledFn);
       })
       .catch(() => {});
   }, []);
@@ -208,7 +207,10 @@ export function useChatWindowQuoteAndSelection({
     const clearSelection = () => {
       if (quotedRangeRef.current) closeQuotedSelection();
     };
-    const quickQuote = isEnhancementPluginEnabled("quick-quote");
+    const enhancer = window as Window & {
+      __PI_ENH_IS_PLUGIN_ENABLED__?: (pluginId: string) => boolean;
+    };
+    const quickQuote = Boolean(enhancer.__PI_ENH_IS_PLUGIN_ENABLED__?.("quick-quote"));
     if (!quickQuote && !quoteSelectionEnabled) {
       clearSelection();
       return;
@@ -337,7 +339,8 @@ export function useChatWindowQuoteAndSelection({
     };
     const onContextMenu = (event: MouseEvent) => {
       if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable='true'], .pi-enh-annotation-editor, .pi-enh-annotation-list, .pi-enh-menu")) return;
-      if (!quoteSelectionEnabled && !isEnhancementPluginEnabled("quick-quote")) return;
+      const enhancer = window as Window & { __PI_ENH_IS_PLUGIN_ENABLED__?: (pluginId: string) => boolean };
+      if (!quoteSelectionEnabled && !enhancer.__PI_ENH_IS_PLUGIN_ENABLED__?.("quick-quote")) return;
       // 彻底屏蔽浏览器自带的原生选择工具条与 Touch to Search 搜索条，只使用应用专属的复制和引用工具条
       event.preventDefault();
       const selection = window.getSelection();
@@ -386,7 +389,8 @@ export function useChatWindowQuoteAndSelection({
     const popover = quotePopoverRef.current;
     if (!popover || !quotedSelection) return;
     const viewport = window.visualViewport;
-    const mobile = isMobileEnvironment() || isMobile;
+    const enhancer = window as Window & { __PI_ENH_IS_MOBILE_ENV__?: () => boolean };
+    const mobile = enhancer.__PI_ENH_IS_MOBILE_ENV__?.() ?? isMobile;
     const range = quotedRangeRef.current;
     const position = () => {
       const rect = popover.getBoundingClientRect();

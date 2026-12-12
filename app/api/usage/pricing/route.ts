@@ -1,17 +1,10 @@
-import { getUsagePricing, invalidateUsagePricingCache } from "@/lib/usage-pricing";
-import { ensureHalfMonthlyPricingScheduler, syncModelPricingCatalog } from "@/lib/model-pricing-sync";
+import { getUsagePricing } from "@/lib/usage-pricing";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-export async function GET(req: Request) {
+export async function GET() {
   try {
-    ensureHalfMonthlyPricingScheduler();
-    const refresh = new URL(req.url).searchParams.get("refresh") === "1";
-    if (refresh) {
-      await syncModelPricingCatalog({ force: true });
-      invalidateUsagePricingCache();
-    }
     const pricing = await getUsagePricing();
     return Response.json(pricing, {
       headers: {
@@ -22,25 +15,6 @@ export async function GET(req: Request) {
     console.error("[usage-pricing] Failed to fetch pricing snapshot:", error);
     return Response.json(
       { error: "未能获取到有效的价格目录数据" },
-      { status: 503, headers: { "Cache-Control": "no-store" } },
-    );
-  }
-}
-
-export async function POST() {
-  try {
-    const syncResult = await syncModelPricingCatalog({ force: true });
-    invalidateUsagePricingCache();
-    const pricing = await getUsagePricing();
-    return Response.json({ ...pricing, syncResult }, {
-      headers: {
-        "Cache-Control": "no-store",
-      },
-    });
-  } catch (error) {
-    console.error("[usage-pricing] Failed to sync pricing catalog:", error);
-    return Response.json(
-      { error: "刷新模型价格目录失败" },
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }

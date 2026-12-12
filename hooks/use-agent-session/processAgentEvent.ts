@@ -14,8 +14,6 @@ import { completeActiveToolResult } from "@/lib/tool-public-status";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { retainExtensionUiRequests, removeExtensionUiRequest } from "@/lib/extension-ui-queue";
 import { isStreamingPromptDispatchingForSession } from "@/lib/agent-client";
-import { requestProjectStatusRefresh, resolveAskUserToolResult } from "@/lib/project-status-store";
-import { wakeArchivedSessionOnPrompt } from "@/lib/sidebar-decorations-store";
 import type { NativeTaskClock } from "@/lib/native-task-clock";
 import type { SessionUsageSnapshot } from "@/lib/session-usage";
 import type { ClientAssistantMessageEvent, streamReducer } from "@/lib/streaming-message";
@@ -115,7 +113,6 @@ export interface AgentEventHandlerContext {
 }
 
 export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandlerContext): void {
-    if (!event || typeof (event as { type?: unknown }).type !== "string") return;
     const eventSessionId = ctx.sessionIdRef.current;
     const beforeClock = ctx.nativeTaskClockRef.current;
     const isCodexEvent = Boolean(eventSessionId?.startsWith("codex:"));
@@ -143,25 +140,15 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
       }
     }
     if (eventSessionId && typeof window !== "undefined") {
-      try {
-        if (event.type === "agent_start") {
-          void wakeArchivedSessionOnPrompt(eventSessionId);
-          requestProjectStatusRefresh(false);
-        } else if (event.type === "tool_execution_end" && event.toolName === "ask_user" && typeof event.toolCallId === "string" && event.toolCallId) {
-          resolveAskUserToolResult(eventSessionId, event.toolCallId);
-          requestProjectStatusRefresh(false);
-        } else if (
-          (event.type === "extension_ui_request"
-            && (["select", "confirm", "input", "editor", "custom"].includes(String(event.method || "")) || event.closed === true))
-          || event.type === "extension_ui_response"
-          || event.type === "extension_ui_closed"
-          || event.type === "agent_settled"
-          || event.type === "prompt_done"
-        ) {
-          requestProjectStatusRefresh(event.type === "extension_ui_request" && event.closed === true);
+      const bridge = (window as Window & {
+        __PI_ENH_HANDLE_SESSION_STREAM_EVENT__?: (sessionId: string, event: AgentEvent) => void;
+      }).__PI_ENH_HANDLE_SESSION_STREAM_EVENT__;
+      if (typeof bridge === "function") {
+        try {
+          bridge(eventSessionId, event);
+        } catch {
+          // Enhancement state must not interrupt native event handling.
         }
-      } catch {
-        // Enhancement state must not interrupt native event handling.
       }
     }
     const promptReceipt = event.type === "prompt_delivery"
@@ -495,14 +482,7 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
           ctx.setMessages((prev) => reconcileDeliveredUserEntry(prev, delivered, ownsEcho ? pending : null));
         } else if (completed) {
           const notices = Array.isArray(event.transcriptNotices) ? event.transcriptNotices as TranscriptNotice[] : undefined;
-          let delivered = typeof withTranscriptNotices === "function" ? withTranscriptNotices(normalizeToolCalls(completed), notices) : normalizeToolCalls(completed);
-          if (delivered.role === "assistant" && delivered.completedAt === undefined) {
-            const completedAt = Date.now();
-            const startedAt = typeof delivered.timestamp === "number" && Number.isFinite(delivered.timestamp) ? delivered.timestamp : 0;
-            if (startedAt <= 0 || completedAt >= startedAt) {
-              delivered = { ...delivered, completedAt };
-            }
-          }
+          const delivered = typeof withTranscriptNotices === "function" ? withTranscriptNotices(normalizeToolCalls(completed), notices) : normalizeToolCalls(completed);
           const run = ctx.assistantRunIdentityRef.current;
           if (delivered.role === "assistant" && typeof event.entryId === "string"
             && run && run.sessionId === ctx.sessionIdRef.current && run.runId === ctx.promptRunIdRef.current

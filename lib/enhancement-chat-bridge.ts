@@ -247,34 +247,6 @@ export function createEarlierHistoryLoader<
   };
 }
 
-let activeHistoryHandlers: {
-  getHistoryState: () => EnhancementHistoryState;
-  loadEarlier: (requestedTail?: unknown) => Promise<boolean>;
-  prepareHistoryCommit: () => void;
-} | null = null;
-
-export function getNativeHistoryState(): EnhancementHistoryState | null {
-  try {
-    return activeHistoryHandlers?.getHistoryState?.() ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export async function loadEarlierNativeHistory(requestedTail?: unknown): Promise<boolean> {
-  const loader = activeHistoryHandlers?.loadEarlier;
-  if (typeof loader !== "function") return false;
-  return Boolean(await loader(requestedTail));
-}
-
-export function prepareNativeHistoryCommit(): void {
-  try {
-    activeHistoryHandlers?.prepareHistoryCommit?.();
-  } catch {
-    // Ignore commit prep errors.
-  }
-}
-
 export function registerHistoryViewportBridges(
   win: EnhancementWindowLike | null | undefined,
   handlers: {
@@ -283,18 +255,12 @@ export function registerHistoryViewportBridges(
     prepareHistoryCommit: () => void;
   },
 ): () => void {
-  activeHistoryHandlers = handlers;
-  if (!win) {
-    return () => {
-      if (activeHistoryHandlers === handlers) activeHistoryHandlers = null;
-    };
-  }
+  if (!win) return () => {};
   const { getHistoryState, loadEarlier, prepareHistoryCommit } = handlers;
   win.__PI_ENH_GET_HISTORY_STATE__ = getHistoryState;
   win.__PI_ENH_LOAD_EARLIER__ = loadEarlier;
   win.__PI_ENH_PREPARE_HISTORY_COMMIT__ = prepareHistoryCommit;
   return () => {
-    if (activeHistoryHandlers === handlers) activeHistoryHandlers = null;
     if (win.__PI_ENH_GET_HISTORY_STATE__ === getHistoryState) {
       delete win.__PI_ENH_GET_HISTORY_STATE__;
     }

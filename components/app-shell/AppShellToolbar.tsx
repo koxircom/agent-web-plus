@@ -1,214 +1,17 @@
 "use client";
 
-import React, { useContext, useEffect, useState } from "react";
+import React from "react";
 import {
   TOP_BAR_ICON_BUTTON_SIZE,
 } from "./app-shell-helpers";
 import { ToolSafetyModeMenu } from "../ToolSafetyModeMenu";
 import { useIsNarrowMobile } from "@/hooks/useIsMobile";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
-import { OpenSessionContext } from "../open-session-context";
 import { BranchNavigator, SettingsShortcuts } from "./AppShellDynamicPanels";
 import { SessionUsageSummary } from "../SessionUsageSummary";
 import type { TerminalTab } from "../terminal-tab-state";
 import type { TopbarOverflowMenuItem } from "./TopbarOverflowMenu";
 import type { TopbarOverflowItemId } from "./topbar-overflow";
-
-interface ToolbarHandoffSourceMeta {
-  handoffFromSessionId: string;
-  handoffFromTitle: string;
-}
-
-const HANDOFF_SOURCE_STORAGE_PREFIX = "pi-web:handoff-source:";
-const HANDOFF_SOURCE_EVENT = "pi-web:handoff-source-updated";
-
-function readToolbarHandoffMeta(sessionId: string): ToolbarHandoffSourceMeta | null {
-  if (typeof window === "undefined" || !sessionId) return null;
-  try {
-    const raw = window.sessionStorage.getItem(`${HANDOFF_SOURCE_STORAGE_PREFIX}${sessionId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ToolbarHandoffSourceMeta>;
-    if (typeof parsed?.handoffFromSessionId === "string" && parsed.handoffFromSessionId) {
-      return {
-        handoffFromSessionId: parsed.handoffFromSessionId,
-        handoffFromTitle: typeof parsed.handoffFromTitle === "string" && parsed.handoffFromTitle
-          ? parsed.handoffFromTitle
-          : parsed.handoffFromSessionId,
-      };
-    }
-  } catch {
-    // Ignore storage read errors.
-  }
-  return null;
-}
-
-function HandoffToolbarCluster({
-  sessionId,
-  sessionTitle,
-  transient,
-  mobile,
-}: {
-  sessionId?: string;
-  sessionTitle?: string;
-  transient?: boolean;
-  mobile: boolean;
-}) {
-  const openSessionInApp = useContext(OpenSessionContext);
-  const [sourceMeta, setSourceMeta] = useState<ToolbarHandoffSourceMeta | null>(() => (
-    sessionId ? readToolbarHandoffMeta(sessionId) : null
-  ));
-
-  useEffect(() => {
-    if (!sessionId || transient || sessionId.startsWith("codex:")) {
-      setSourceMeta(null);
-      return;
-    }
-    const cached = readToolbarHandoffMeta(sessionId);
-    setSourceMeta(cached);
-    const onUpdated = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: unknown; meta?: ToolbarHandoffSourceMeta }>).detail;
-      if (detail?.sessionId === sessionId && detail.meta?.handoffFromSessionId) {
-        setSourceMeta(detail.meta);
-      }
-    };
-    window.addEventListener(HANDOFF_SOURCE_EVENT, onUpdated);
-
-    const controller = new AbortController();
-    if (!cached) {
-      void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/handoff?meta=1`, {
-        cache: "no-store",
-        signal: controller.signal,
-      })
-        .then(async (res) => {
-          if (!res.ok) return;
-          const data = await res.json().catch(() => ({})) as { sourceMetadata?: ToolbarHandoffSourceMeta | null };
-          const meta = data.sourceMetadata;
-          if (!controller.signal.aborted && meta?.handoffFromSessionId) {
-            setSourceMeta(meta);
-            try {
-              window.sessionStorage.setItem(`${HANDOFF_SOURCE_STORAGE_PREFIX}${sessionId}`, JSON.stringify(meta));
-            } catch {
-              // Ignore private mode storage errors.
-            }
-          }
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      controller.abort();
-      window.removeEventListener(HANDOFF_SOURCE_EVENT, onUpdated);
-    };
-  }, [sessionId, transient]);
-
-  if (!sessionId || transient || sessionId.startsWith("codex:")) return null;
-
-  const shortSource = sourceMeta?.handoffFromTitle
-    ? (sourceMeta.handoffFromTitle.length > 14 ? `${sourceMeta.handoffFromTitle.slice(0, 14)}…` : sourceMeta.handoffFromTitle)
-    : "";
-
-  return (
-    <>
-      {sourceMeta && (
-        <button
-          type="button"
-          data-handoff-source-link="true"
-          className={mobile ? undefined : "ow-topbar-btn"}
-          title={`返回来源会话：${sourceMeta.handoffFromTitle}`}
-          aria-label={`返回来源会话：${sourceMeta.handoffFromTitle}`}
-          onClick={() => openSessionInApp?.(sourceMeta.handoffFromSessionId)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            height: mobile ? "100%" : 24,
-            padding: mobile ? "0 6px" : "0 8px",
-            borderRadius: mobile ? 0 : 999,
-            border: mobile ? "none" : "1px solid var(--ow-border, var(--border))",
-            ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
-            background: "var(--bg-subtle)",
-            color: "var(--text-muted)",
-            fontSize: 11,
-            cursor: "pointer",
-            flexShrink: 0,
-            whiteSpace: "nowrap",
-          }}
-        >
-          <span aria-hidden="true">↩</span>
-          {!mobile && <span>{shortSource}</span>}
-        </button>
-      )}
-      {!mobile && (
-        <>
-          <button
-            type="button"
-            data-handoff-trigger="true"
-            className="ow-topbar-btn"
-            title="交接新会话 (/handoff)"
-            aria-label="交接新会话"
-            onClick={() => {
-              window.dispatchEvent(new CustomEvent("pi-web:open-handoff-modal", {
-                detail: { sessionId, title: sessionTitle },
-              }));
-            }}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 26,
-              height: 26,
-              padding: 0,
-              borderRadius: 7,
-              border: "none",
-              background: "none",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
-          >
-            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M15 3h6v6" />
-              <path d="M10 14 21 3" />
-              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            data-share-trigger="true"
-            className="ow-topbar-btn"
-            title="分享只读链接 (/share)"
-            aria-label="分享只读链接"
-            onClick={() => {
-              window.dispatchEvent(new CustomEvent("pi-web:open-share-modal", {
-                detail: { sessionId, title: sessionTitle },
-              }));
-            }}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 26,
-              height: 26,
-              padding: 0,
-              borderRadius: 7,
-              border: "none",
-              background: "none",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
-          >
-            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
-              <polyline points="16 6 12 2 8 6" />
-              <line x1="12" y1="2" x2="12" y2="15" />
-            </svg>
-          </button>
-        </>
-      )}
-    </>
-  );
-}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function useAppShellToolbarRenderers(ctx: any) {
@@ -545,35 +348,11 @@ export function useAppShellToolbarRenderers(ctx: any) {
 
   const renderSessionStatsButton = (mobile: boolean) => {
     if (!showChat || activeExecutionEngine === "codex") return null;
-    const summaryEl = <SessionUsageSummary mobile={mobile} covered={false} pushRight={false}
+    return <SessionUsageSummary mobile={mobile} covered={false} pushRight={false}
       active={activeTopPanel === "session"} locale={locale} onClick={(event) => toggleTopPanel("session", false, event?.currentTarget ?? null)}
       usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
       contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
       cost={sessionStats?.cost??0}/>;
-    if (mobile) {
-      return (
-        <>
-          <HandoffToolbarCluster
-            sessionId={selectedSession?.id}
-            sessionTitle={selectedSession?.name || selectedSession?.firstMessage}
-            transient={selectedSession?.transient}
-            mobile
-          />
-          {summaryEl}
-        </>
-      );
-    }
-    return (
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-        <HandoffToolbarCluster
-          sessionId={selectedSession?.id}
-          sessionTitle={selectedSession?.name || selectedSession?.firstMessage}
-          transient={selectedSession?.transient}
-          mobile={false}
-        />
-        {summaryEl}
-      </div>
-    );
   };
 
   const renderTerminalButton = (mobile: boolean) => {
@@ -821,46 +600,6 @@ export function useAppShellToolbarRenderers(ctx: any) {
           }
         },
       });
-      if (activeExecutionEngine !== "codex" && !selectedSession.transient) {
-        items.push({
-          id: "handoff" as TopbarOverflowItemId,
-          label: locale === "en" ? "Hand off session" : "交接新会话",
-          section: "actions",
-          dataAttributes: { "data-mobile-toolbar-handoff": "true" },
-          icon: (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-            </svg>
-          ),
-          onSelect: () => {
-            onCloseOverflow();
-            if (typeof window !== "undefined") {
-              window.dispatchEvent(new CustomEvent("pi-web:open-handoff-modal", {
-                detail: { sessionId: selectedSession.id, title: selectedSession.name || selectedSession.firstMessage },
-              }));
-            }
-          },
-        });
-        items.push({
-          id: "share" as TopbarOverflowItemId,
-          label: locale === "en" ? "Share read-only link" : "分享只读链接",
-          section: "actions",
-          dataAttributes: { "data-mobile-toolbar-share": "true" },
-          icon: (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><polyline points="16 6 12 2 8 6" /><line x1="12" y1="2" x2="12" y2="15" />
-            </svg>
-          ),
-          onSelect: () => {
-            onCloseOverflow();
-            if (typeof window !== "undefined") {
-              window.dispatchEvent(new CustomEvent("pi-web:open-share-modal", {
-                detail: { sessionId: selectedSession.id, title: selectedSession.name || selectedSession.firstMessage },
-              }));
-            }
-          },
-        });
-      }
     }
 
     for (const id of ids) {

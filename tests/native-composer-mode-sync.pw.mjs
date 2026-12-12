@@ -97,16 +97,10 @@ try {
         const page = await context.newPage(); pages.push(page); page.on('pageerror', e => errors.push(e.name));
         await page.goto(origin + '/?engine=' + engine + '&session=' + encodeURIComponent(sid));
         await page.waitForFunction(id => document.querySelector('[data-pi-native-scroll-owner]')?.getAttribute('data-pi-native-scroll-owner') === id, sid, { timeout: 30000 });
-        await page.waitForFunction(() => Boolean(document.querySelector('[data-pi-native-composer-host="true"]') && window.__PI_NATIVE_COMPOSER_MODE_STORE__), { timeout: 30000 });
-        await page.evaluate(() => { localStorage.setItem('pi-enh-settings-v1', JSON.stringify({ features: { 'composer-modes': { enabled: false } } })); window.dispatchEvent(new Event('pi-enh-settings-changed')); });
+        await page.waitForFunction(id => window.__PI_ENH_GET_EFFECTIVE_COMPOSER_SESSION_ID__?.() === id && typeof window.__PI_ENH_SET_PLUGIN__ === 'function', sid, { timeout: 30000 });
+        await page.evaluate(() => window.__PI_ENH_SET_PLUGIN__('composer-modes', false));
       }
-      assert.equal(await pages[0].evaluate(async (id) => {
-        const res = await fetch('/api/agent/' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'set_composer_mode', mode: 'plan' }) });
-        const data = await res.json().catch(() => null);
-        const text = data?.data?.extensionStatuses?.[0]?.text;
-        if (text) window.__PI_NATIVE_COMPOSER_MODE_STORE__?.commitEvent(id, JSON.parse(text));
-        return Boolean(res.ok && data?.success);
-      }, sid), true);
+      assert.equal(await pages[0].evaluate(id => window.__PI_ENH_SWITCH_COMPOSER_MODE__('plan', id), sid), true);
       for (const page of pages) await page.locator('[data-pi-native-disabled-mode-notice="true"]').waitFor({ timeout: 15000 });
       assert.equal(await pages[1].evaluate(id => window.__PI_NATIVE_COMPOSER_MODE_STORE__.get(id).mode, sid), 'plan');
       await pages[1].locator('[data-pi-native-disabled-mode-notice="true"]').getByRole('button', { name: '退出只读计划模式' }).click();
@@ -118,13 +112,7 @@ try {
         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__modeFixtureHidden ? 'hidden' : 'visible' });
         document.dispatchEvent(new Event('visibilitychange'));
       });
-      assert.equal(await pages[0].evaluate(async (id) => {
-        const res = await fetch('/api/agent/' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'set_composer_mode', mode: 'plan' }) });
-        const data = await res.json().catch(() => null);
-        const text = data?.data?.extensionStatuses?.[0]?.text;
-        if (text) window.__PI_NATIVE_COMPOSER_MODE_STORE__?.commitEvent(id, JSON.parse(text));
-        return Boolean(res.ok && data?.success);
-      }, sid), true);
+      assert.equal(await pages[0].evaluate(id => window.__PI_ENH_SWITCH_COMPOSER_MODE__('plan', id), sid), true);
       await pages[0].locator('[data-pi-native-disabled-mode-notice="true"]').waitFor({ timeout: 15000 });
       await pages[1].waitForTimeout(300);
       assert.equal(await pages[1].evaluate(id => window.__PI_NATIVE_COMPOSER_MODE_STORE__.get(id).mode, sid), 'normal');

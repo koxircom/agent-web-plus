@@ -12,7 +12,6 @@ import type { SlashCommandInfo } from "@/hooks/useAgentSession";
 import {
   type ArgumentCompletionItem,
   type SlashCommandPaletteItem,
-  applySlashCommandToValue,
   argumentCompletionSnapshotKey,
   argumentCompletionIsSuppressed,
   getArgumentCompletionTarget,
@@ -648,7 +647,7 @@ export function useChatInputCompletions(ctx: UseChatInputCompletionsContext) {
   }, []);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
-    const nextValue = applySlashCommandToValue(ctx.valueRef.current, command.name);
+    const nextValue = `/${command.name} `;
     ctx.setValue(nextValue);
     ctx.setSlashMenuOpen(false);
     ctx.setSlashActiveIndex(0);

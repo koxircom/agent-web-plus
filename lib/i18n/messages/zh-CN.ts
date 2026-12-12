@@ -103,7 +103,6 @@ export const zhCNLocale: LocalePlugin = {
     "settings.notifications": "通知管理",
     "settings.users": "账号与隔离",
     "settings.executionEngine": "执行引擎",
-    "settings.learning": "学习",
     "settings.collaboration": "协作接力",
     "settings.tags": "会话标签",
     "settings.appearanceAndLanguage": "外观与语言",

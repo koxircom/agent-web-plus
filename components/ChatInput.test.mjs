@@ -141,7 +141,7 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
   ];
   for (const [name, keys, state, expected] of cases) {
     let action = "native";
-    const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
+    const handler = script.runInNewContext({
       Date: { now: () => 1000 },
       COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: true,
@@ -181,7 +181,7 @@ test("slash menu leaves composition keys to the input method", () => {
   for (const key of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Tab", "Escape"]) {
     for (const composition of [{ ref: true }, { native: true }, { keyCode: 229 }]) {
       let action = "native";
-      const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
+      const handler = script.runInNewContext({
         Date: { now: () => 1000 }, COMPOSITION_END_ENTER_GRACE_MS: 100,
         isMobile: false, isStreaming: false,
         isComposingRef: { current: !!composition.ref }, lastCompositionEndAtRef: { current: 0 },
@@ -199,7 +199,7 @@ test("slash menu leaves composition keys to the input method", () => {
   }
   for (const [key, expected] of [["ArrowLeft", "native"], ["ArrowRight", "native"], ["ArrowDown", "move"], ["ArrowUp", "move"]]) {
     let action = "native";
-    const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
+    const handler = script.runInNewContext({
       Date: { now: () => 1000 }, COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: false, isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
       atPluginEnabled: false,
@@ -228,7 +228,7 @@ test("file mention arrows wrap around the match list", () => {
 
   function move(key, atActiveIndex, length) {
     let next = null;
-    const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
+    const handler = script.runInNewContext({
       Date: { now: () => 1000 },
       COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: false,
@@ -392,8 +392,7 @@ test("renders the compact composer with the standard Send button and no session 
 
   assert.match(html, /<textarea/);
   assert.match(html, /aria-label="发送"/);
-  assert.match(html, /<path d="M12 19V5"/);
-  assert.match(html, /<path d="m5 12 7-7 7 7"/);
+  assert.match(html, /<path d="M8 13V3M3 8l5-5 5 5"/);
   assert.equal((html.match(/<button\b/g) ?? []).length, 1);
   assert.doesNotMatch(html, /type="file"|Attach image|Change tool preset/);
 });
@@ -606,7 +605,7 @@ test("locks built-in command submission until it settles", async () => {
   }
   const callback = new Script(ts.transpileModule(findCallback(source).getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+  }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
     attachedImages: [],
     attachedImagesRef: { current: [] },
     builtinCommandPendingRef: { current: false },
@@ -698,8 +697,7 @@ function chatInputCallback(name, context) {
   const runPasteJs = pasteDecl ? ts.transpileModule(pasteDecl.getText(pasteSrc).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText : "";
   return new Script((runPasteJs ? runPasteJs + "\n" : "") + ts.transpileModule(node.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
-    applyQueueEditReinsert: async () => false,
+  }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
     allowEmptyContinue: false,
     atPluginEnabled: false,
     attachedFiles: context.attachedFiles ?? [],
@@ -1052,7 +1050,7 @@ test("ChatInput restoreSubmission preserves all 11 images and text when draft gr
       textareaRef: { current: null },
     };
     setDraft(initialDraftKey, { value: initialText, images: initialImages });
-    const restoreSubmission = restoreScript.runInNewContext({applyQueueEditReinsert: async () => false,
+    const restoreSubmission = restoreScript.runInNewContext({
       Array,
       Object,
       Math,
@@ -1243,7 +1241,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     const attachedEleven = draftImagesToAttachedImages(elevenImages);
     const handleSendFn = new Script(ts.transpileModule(findCallbackCode("handleSend"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
       pendingImagesForOwner: () => 0,
       queuedSubmissionPendingRef: { current: false }, queuedPreviewVisible:false,
       setQueuedSubmissionPending() {},
@@ -1272,7 +1270,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
 
     const sendQueuedFn = new Script(ts.transpileModule(findCallbackCode("sendQueued"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
       pendingImagesForOwner: () => 0,
       queuedSubmissionPendingRef: { current: false }, queuedPreviewVisible:false,
       setQueuedSubmissionPending() {},
@@ -1317,7 +1315,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     const attachedTen = attachedEleven.slice(0, 10);
     const handleSendTenFn = new Script(ts.transpileModule(findCallbackCode("handleSend"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
       pendingImagesForOwner: () => 0,
       value: "preserve this text and 11 images",
       valueRef: {current: "preserve this text and 11 images"},
@@ -1376,7 +1374,7 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     };
     const processImageFilesFn = new Script(
       runProcessJs + "\n" + ts.transpileModule(findCallbackCode("processImageFiles"), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText
-    ).runInNewContext({applyQueueEditReinsert: async () => false, ...fileOpsCtx, fileOpsCtx });
+    ).runInNewContext({ ...fileOpsCtx, fileOpsCtx });
 
     await processImageFilesFn([
       { name: "a.png", type: "image/png", size: 100, data: makeImg(21).data },
@@ -1396,7 +1394,7 @@ test("queued submission immediately shows pending, clears once and blocks duplic
  const source=ts.createSourceFile("ChatInput.tsx",readFileSync(new URL("./ChatInput.tsx",import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  let callback;function visit(n){if(ts.isVariableDeclaration(n)&&n.name.getText(source)==="sendQueued")callback=n.initializer.arguments[0];ts.forEachChild(n,visit);}visit(source);assert(callback);
  let release;const held=new Promise(r=>release=r),pending=[],ref={current:false};let cleared=0,sends=0,preview=null,registered;
- const run=new Script(ts.transpileModule(callback.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,pendingImagesForOwner:()=>0,valueRef:{current:"引导内容"},draftKey:"fixture",draftKeyRef:{current:'fixture'},queuedMessages:{steering:[],followUp:[]},setQueuedSubmissionPreview:value=>preview=typeof value==='function'?value(preview):value,value:"引导内容",attachedImages:[],attachedImagesRef:{current:[]},attachedFiles:[],attachedFilesRef:{current:[]},MAX_ATTACHED_IMAGES:10,queuedPreviewVisible:false,queuedSubmissionPendingRef:ref,setQueuedSubmissionPending:v=>pending.push(v),onAudioUnlock:undefined,onBuiltinCommand:undefined,onPromptWithStreamingBehavior:undefined,clearInput:()=>cleared++,onSteer:(_text,_images,onRegistered)=>{sends++;registered=onRegistered;return held;},onFollowUp:undefined});
+ const run=new Script(ts.transpileModule(callback.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,pendingImagesForOwner:()=>0,valueRef:{current:"引导内容"},draftKey:"fixture",draftKeyRef:{current:'fixture'},queuedMessages:{steering:[],followUp:[]},setQueuedSubmissionPreview:value=>preview=typeof value==='function'?value(preview):value,value:"引导内容",attachedImages:[],attachedImagesRef:{current:[]},attachedFiles:[],attachedFilesRef:{current:[]},MAX_ATTACHED_IMAGES:10,queuedPreviewVisible:false,queuedSubmissionPendingRef:ref,setQueuedSubmissionPending:v=>pending.push(v),onAudioUnlock:undefined,onBuiltinCommand:undefined,onPromptWithStreamingBehavior:undefined,clearInput:()=>cleared++,onSteer:(_text,_images,onRegistered)=>{sends++;registered=onRegistered;return held;},onFollowUp:undefined});
  const first=run("steer");assert.equal(preview.text,'引导内容');assert.equal(preview.draftKey,'fixture');assert.equal(preview.kind,'steering');assert.deepEqual(pending,[true]);assert.equal(cleared,0,'draft remains until durable outbox registration');assert.equal(sends,1);registered({requestId:'synthetic-request',durable:false});assert.equal(cleared,0,'identity alone does not clear the draft');registered({requestId:'synthetic-request',durable:true});assert.equal(cleared,1);
  await run("steer");assert.equal(sends,1);release();await first;assert.deepEqual(pending,[true,false]);assert.equal(ref.current,false);assert.equal(preview.text,"引导内容","HTTP acknowledgement alone must not retire the only visible queue copy");
 });
@@ -1404,14 +1402,14 @@ test("queued submission immediately shows pending, clears once and blocks duplic
 
 test("native extension payload sends once and clears through the native callback", async () => {
   const calls=[];let commits=0,clears=0;
-  const prepareNativeAnnotationSubmission=(kind,body)=>{assert.equal(kind,"send");assert.equal(body,"");return {text:"annotation and attachment payload",commit(){commits++;}};};
-  const send=chatInputCallback("handleSend",{prepareNativeAnnotationSubmission,value:"",attachedImages:[],isStreaming:false,runBuiltinCommand:async()=>false,onAudioUnlock(){},clearInput(){clears++;},onSend(text){calls.push(text);}});
+  const window={__PI_ENH_PREPARE_COMPOSER_SUBMISSION__(kind,body){assert.equal(kind,"send");assert.equal(body,"");return {text:"annotation and attachment payload",commit(){commits++;}};}};
+  const send=chatInputCallback("handleSend",{window,value:"",attachedImages:[],isStreaming:false,runBuiltinCommand:async()=>false,onAudioUnlock(){},clearInput(){clears++;},onSend(text){calls.push(text);}});
   await send();assert.deepEqual(calls,["annotation and attachment payload"]);assert.equal(clears,1);assert.equal(commits,1);
 });
 test("native queued extension payload commits only after acceptance, preserving rejected payload", async () => {
   for(const rejected of [false,true]){
-    let commits=0,seen;const prepareNativeAnnotationSubmission=(kind)=>{assert.equal(kind,"followup");return {text:"queued annotation",commit(){commits++;}};};
-    const send=chatInputCallback("sendQueued",{prepareNativeAnnotationSubmission,value:"",attachedImages:[],onBuiltinCommand:null,onAudioUnlock(){},clearInput(){},onFollowUp:async text=>{seen=text;if(rejected)throw new Error("rejected");}});
+    let commits=0,seen;const window={__PI_ENH_PREPARE_COMPOSER_SUBMISSION__(kind){assert.equal(kind,"followup");return {text:"queued annotation",commit(){commits++;}};}};
+    const send=chatInputCallback("sendQueued",{window,value:"",attachedImages:[],onBuiltinCommand:null,onAudioUnlock(){},clearInput(){},onFollowUp:async text=>{seen=text;if(rejected)throw new Error("rejected");}});
     if(rejected)await assert.rejects(send("followup"),/rejected/);else await send("followup");
     assert.equal(seen,"queued annotation");assert.equal(commits,rejected?0:1);
   }
@@ -1430,7 +1428,7 @@ test("goal and plan controls share neutral mode icons and expose an accessible e
   const menu = readFileSync(new URL("./NativeComposerAddMenu.tsx", import.meta.url), "utf8");
   const sprite = readFileSync(new URL("../public/icons/composer-mode-icons.svg", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
-  assert.match(input, /switchMode\("normal", snapshot\.sessionId \?\? undefined(?:, \{ draftKey \})?\)/);
+  assert.match(input, /switchMode\("normal", snapshot\.sessionId \?\? undefined\)/);
   assert.match(input, /aria-label=\{`退出\$\{modeLabel\}模式`\}/);
   assert.match(input, /title=\{modePending \? "尚未启用：[^"\n]+" : `退出\$\{modeLabel\}模式`\}/);
   assert.match(menu, /import composerModeIcons from "\.\.\/lib\/composer-mode-icons\.json"/);
@@ -1460,61 +1458,12 @@ test("streaming steer stays an accessible icon-only queue action in both layouts
   assert.doesNotMatch(styles, /chat-composer-steer-label|chat-composer-card button\.chat-composer-steer/);
   const steer = styles.match(/\.chat-composer-steer\s*\{([^}]+)\}/)?.[1];
   assert.ok(steer);
-  assert.match(steer, /width: 28px/);
+  assert.match(steer, /width: 24px/);
   assert.match(steer, /background: transparent/);
   assert.doesNotMatch(steer, /#eab308|234, 179, 8/);
   assert.match(styles, /\.chat-composer-steer:disabled\s*\{[^}]*opacity: \.45/);
 });
 
-
-test("a single Escape only arms the stop; the second press inside the window aborts", () => {
-  let aborts = 0;
-  const armedRef = { current: false };
-  let timer = null;
-  const setArmed = () => {};
-  const clearArm = () => { if (timer) { clearTimeout(timer); timer = null; } armedRef.current = false; };
-  const handle = chatInputCallback("handleKeyDown", {
-    Date: { now: () => 1000 },
-    COMPOSITION_END_ENTER_GRACE_MS: 100,
-    isMobile: false, isStreaming: true, isComposingRef: { current: false },
-    lastCompositionEndAtRef: { current: 0 },
-    historyMenuOpen: false, inputHistory: [], slashMenuOpen: false, slashQuery: null,
-    atMenuOpen: false, atQuery: null, value: "", visibleSuggestion: null, suggestionKey: null,
-    awaitingContinuation: false, extensionUiWaiting: false, retryInfo: undefined,
-    atPluginEnabled: false, atPluginMenuOpen: false,
-    escapeStopArmedRef: armedRef,
-    setEscapeStopArmed: setArmed,
-    clearEscapeStopArm: clearArm,
-    escapeStopTimerRef: { get current() { return timer; }, set current(v) { timer = v; } },
-    setTimeout: (fn, ms) => { timer = { fn, ms }; return timer; },
-    clearTimeout: () => { timer = null; },
-    onAbort: () => { aborts += 1; },
-    setHistoryMenuOpen() {}, setAtMenuOpen() {}, setSlashMenuOpen() {}, setAtPluginMenuOpen() {},
-    setConsumedSuggestionKey() {}, cancelSuggestionTouch() {},
-    acceptInlineSuggestion: () => false,
-    getArgumentCompletionTarget: () => null,
-    argumentCompletionSnapshotKey: () => null,
-    argumentCompletionOwnsEscape: () => false,
-    invalidateArgumentCompletion() {}, applyArgumentCompletion() {}, applySlashCommand() {},
-    applyAtCompletion() {}, applyAtPluginCompletion() {}, applyHashCompletion() {}, applyHistoryInput() {},
-    onBuiltinCommand: undefined, onSteer: undefined, onFollowUp: undefined,
-    displayedSlashCommands: [], slashActiveIndex: 0, atMatches: [], atActiveIndex: 0,
-    atPluginMatches: [], atPluginActiveIndex: 0, hashMenuOpen: false, hashQuery: null,
-    hashMatches: [], hashActiveIndex: 0, historyActiveIndex: 0, handleSend() {},
-    handleUndoRedoShortcut: () => false, getNextSlashIndex: () => 0, sendQueued() {},
-  });
-  const escape = () => ({ key: "Escape", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false,
-    nativeEvent: {}, preventDefault() {} });
-
-  handle(escape());
-  assert.equal(aborts, 0, "the first Escape must never abort the run");
-  assert.equal(armedRef.current, true, "the first Escape arms the stop");
-  handle(escape());
-  assert.equal(aborts, 1, "a confirming Escape aborts exactly once");
-  assert.equal(armedRef.current, false, "the arm is cleared after aborting");
-  handle(escape());
-  assert.equal(aborts, 1, "a later single Escape only arms again");
-});
 
 test("Send-to-Stop pointer gesture cannot abort, while keyboard and a later deliberate Stop still work", () => {
   let now = 1000, calls = 0;
@@ -1551,14 +1500,14 @@ test('Tab accepts only a visible suggestion after native menus; modifiers and IM
 
 test('native empty-send continuation preserves the old action without substituting enhanced payloads',async()=>{
  for(const [allowed,payload,expected] of [[true,null,'继续'],[false,null,null],[true,'annotation payload','annotation payload']]){
-  const calls=[];const send=chatInputCallback('handleSend',{value:'',attachedImages:[],allowEmptyContinue:allowed,isStreaming:false,runBuiltinCommand:async()=>false,prepareNativeAnnotationSubmission:()=>payload?{text:payload,commit(){}}:null,onAudioUnlock(){},clearInput(){},onSend(text){calls.push(text)}});await send({type:'click'});assert.deepEqual(calls,expected?[expected]:[]);
+  const calls=[];const send=chatInputCallback('handleSend',{value:'',attachedImages:[],allowEmptyContinue:allowed,isStreaming:false,runBuiltinCommand:async()=>false,window:{__PI_ENH_PREPARE_COMPOSER_SUBMISSION__:()=>payload?{text:payload,commit(){}}:null},onAudioUnlock(){},clearInput(){},onSend(text){calls.push(text)}});await send({type:'click'});assert.deepEqual(calls,expected?[expected]:[]);
   if(!payload){calls.length=0;await send();assert.deepEqual(calls,[],'an empty textarea Enter must not become an implicit continuation');}
  }
 });
 
 test('explicit rejected queue callback does not commit the quote payload',async()=>{
- let commits=0,preview;const prepareNativeAnnotationSubmission=()=>({text:'引用正文',commit(){commits++;}});
- const run=chatInputCallback('sendQueued',{prepareNativeAnnotationSubmission,value:'',attachedImages:[],queuedPreviewVisible:false,onFollowUp:async()=>false,onAudioUnlock(){},onBuiltinCommand:null,onPromptWithStreamingBehavior:undefined,onSteer:undefined,clearInput(){},setQueuedSubmissionPreview:v=>preview=typeof v==='function'?v(preview):v});
+ let commits=0,preview;const window={__PI_ENH_PREPARE_COMPOSER_SUBMISSION__:()=>({text:'引用正文',commit(){commits++;}})};
+ const run=chatInputCallback('sendQueued',{window,value:'',attachedImages:[],queuedPreviewVisible:false,onFollowUp:async()=>false,onAudioUnlock(){},onBuiltinCommand:null,onPromptWithStreamingBehavior:undefined,onSteer:undefined,clearInput(){},setQueuedSubmissionPreview:v=>preview=typeof v==='function'?v(preview):v});
  await run('followup');assert.equal(commits,0);assert.equal(preview,null);
 });
 
@@ -1596,8 +1545,7 @@ test("actual ChatInput React fixture queues 0/1/3/99: empty/populated/running ha
         )
       );
       assert.match(idleHtml, /aria-label="发送"/);
-      assert.match(idleHtml, /<path d="M12 19V5"/);
-      assert.match(idleHtml, /<path d="m5 12 7-7 7 7"/);
+      assert.match(idleHtml, /<path d="M8 13V3M3 8l5-5 5 5"/);
       assert.doesNotMatch(idleHtml, /pi-enh-queue-count-badge/);
       if (count > 0) {
         assert.doesNotMatch(idleHtml, new RegExp(`>${count}<`));
@@ -1618,24 +1566,23 @@ test("actual ChatInput React fixture queues 0/1/3/99: empty/populated/running ha
         )
       );
       assert.match(runningHtml, /aria-label="后续消息"/);
-      assert.match(runningHtml, /<path d="M12 19V5"/);
-      assert.match(runningHtml, /<path d="m5 12 7-7 7 7"/);
+      assert.match(runningHtml, /<path d="M8 13V3M3 8l5-5 5 5"/);
       assert.doesNotMatch(runningHtml, /pi-enh-queue-count-badge/);
       if (count > 0) {
         const followupMatch = runningHtml.match(/<button[^>]*aria-label="后续消息"[^>]*>([\s\S]*?)<\/button>/);
         assert.ok(followupMatch);
         assert.doesNotMatch(followupMatch[1], new RegExp(`\\b${count}\\b`));
         assert.doesNotMatch(followupMatch[1], /pi-enh-queue-count-badge/);
-        assert.match(followupMatch[1], /<svg[^>]*>[\s\S]*?<path d="M12 19V5"[\s\S]*?<path d="m5 12 7-7 7 7"[\s\S]*?<\/svg>/);
+        assert.match(followupMatch[1], /<svg[^>]*>[\s\S]*?<path d="M8 13V3M3 8l5-5 5 5"[\s\S]*?<\/svg>/);
       }
     }
   }
 
-  // 3. Topology check: styles ensure constant 28px circle geometry, 15px arrow, and layered rgba disabled state
+  // 3. Topology check: styles ensure >= 32px touch/box geometry, circle border-radius, without icon clipping
   const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
   assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\s*\{[^}]*border-radius:\s*50%/);
   assert.match(composerCss, /\.chat-composer-card button\.chat-composer-followup\s*\{[^}]*border-radius:\s*50%/);
-  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-followup:disabled\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.12\)/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-followup:disabled\s*\{[^}]*opacity:\s*0\.55/);
   assert.doesNotMatch(composerCss, /pi-enh-queue-count-badge/);
   const enhCss = readFileSync(new URL("../app/enhancements.css", import.meta.url), "utf8");
   assert.doesNotMatch(enhCss, /\.pi-enh-queue-count-badge\b/);
@@ -1907,8 +1854,7 @@ test("continue icon button omits visible label while centering icon and model se
   assert.match(input, /chat-composer-send--continue/);
   assert.doesNotMatch(input, /<span className="chat-composer-send-label">继续<\/span>/);
   assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*\{[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/);
-  assert.doesNotMatch(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*>\s*svg/);
-  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\s*>\s*svg,\s*\.chat-composer-card button\.chat-composer-followup\s*>\s*svg\s*\{[^}]*width:\s*15px;[^}]*height:\s*15px;/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*>\s*svg\s*\{[^}]*width:\s*13px;[^}]*height:\s*13px;/);
   assert.match(composerCss, /\.chat-composer-card \.chat-composer-model-controls \.model-selector > button,\s*\.chat-composer-card \.chat-composer-model-controls \.thinking-selector > button\s*\{[^}]*line-height:\s*1\.45;/);
   assert.match(input, /lineHeight:\s*1\.45[^>]*>\{currentName\}</);
   assert.match(selector, /lineHeight:\s*1\.45[^>]*>\{renderLabel\?\.\(currentName, value\?\.modelId\) \?\? currentName\}</);
@@ -2107,22 +2053,4 @@ test("ModelSelector keeps filter input visible above threshold without auto-focu
   assert.doesNotMatch(selectorSrc, /\bautoFocus\b/);
   assert.match(selectorSrc, /placeholder=\{t\("chat\.filterModels"\)\}/);
   assert.doesNotMatch(selectorSrc, /autoFocus=\{!isMobile\}/);
-});
-
-test("extractSlashQuery triggers with existing text and preserves prefix on apply", async () => {
-  const { createJiti } = await import("jiti");
-  const jiti = createJiti(import.meta.url, { alias: { "@": new URL("..", import.meta.url).pathname } });
-  const { extractSlashQuery, applySlashCommandToValue } = await jiti.import("./chat-input/chat-input-helpers.tsx");
-  assert.deepEqual(extractSlashQuery("/swa"), { start: 0, query: "swa" });
-  assert.deepEqual(extractSlashQuery("／"), { start: 0, query: "" });
-  assert.deepEqual(extractSlashQuery("你好 /swa"), { start: 3, query: "swa" });
-  assert.deepEqual(extractSlashQuery("已有内容/"), { start: 4, query: "" });
-  assert.deepEqual(extractSlashQuery("第一行\n/comp"), { start: 4, query: "comp" });
-  assert.equal(extractSlashQuery("已有内容 /swarm "), null);
-  assert.equal(extractSlashQuery("http://10.0.0.2:30140/api"), null);
-  assert.equal(extractSlashQuery("components/ChatInput.tsx"), null);
-  assert.equal(extractSlashQuery("你好 /swa", true), null);
-  assert.equal(applySlashCommandToValue("/swa", "swarm"), "/swarm ");
-  assert.equal(applySlashCommandToValue("先分析一下 /swa", "swarm"), "先分析一下 /swarm ");
-  assert.equal(applySlashCommandToValue("先分析一下/swa", "swarm"), "先分析一下/swarm ");
 });

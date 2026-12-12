@@ -1,7 +1,7 @@
 import type { AssistantContentBlock, TextContent, ThinkingContent } from "./types";
 
-const INLINE_THINKING_CANDIDATE_RE = /<(?:think(?:ing)?|analysis)\s*>/i;
-const INLINE_THINKING_OPEN_RE = /^<(thinking|think|analysis)\s*>/i;
+const INLINE_THINKING_CANDIDATE_RE = /<think(?:ing)?\s*>/i;
+const INLINE_THINKING_OPEN_RE = /^<(thinking|think)\s*>/i;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/;
 
 export interface SplitInlineThinkingOptions {
@@ -205,7 +205,6 @@ export function expandInlineThinkingBlocks(
 
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index];
-    if (!block || typeof block !== "object" || typeof (block as { type?: unknown }).type !== "string") continue;
     const originalIndex = options.displayBlockIndices?.[index] ?? index;
     if (block.type !== "text" || !hasInlineThinkingCandidate(block.text)) {
       pushItem(block, originalIndex, block);

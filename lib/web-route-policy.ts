@@ -63,7 +63,7 @@ export function isMemberAllowedApiRoute(pathname: string, method: string): boole
   if (pathname === "/api/terminal") return m === "POST";
   if (pathname.startsWith("/api/terminal/")) return m === "GET" || m === "POST" || m === "DELETE";
 
-  // Sessions & Agents (explicitly exclude /api/agent/debug; includes POST /api/sessions/*/handoff)
+  // Sessions & Agents (explicitly exclude /api/agent/debug)
   if (pathname === "/api/sessions" || pathname.startsWith("/api/sessions/")) {
     return m === "GET" || m === "HEAD" || m === "POST" || m === "PATCH" || m === "DELETE";
   }
@@ -105,10 +105,6 @@ export function isMemberAllowedApiRoute(pathname: string, method: string): boole
   if (pathname === "/api/push/subscribe") return m === "POST";
   if (pathname === "/api/omp-features") return m === "GET";
   if (pathname === "/api/staged-edits") return m === "GET" || m === "POST";
-  if (pathname === "/api/share" || pathname.startsWith("/api/share/")) {
-    return m === "GET" || m === "HEAD" || m === "POST" || m === "DELETE";
-  }
-  if (pathname === "/api/portals/probe") return m === "POST";
 
   // Deny-by-default for all admin/privileged endpoints (models-config, http-proxy, tools, auth, updates, diagnostics, mcp, skills, plugins, learning, notifications, swarm, subagents, write config endpoints)
   return false;

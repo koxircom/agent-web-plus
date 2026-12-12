@@ -6,8 +6,7 @@ import type { Props } from "./chat-input-types";
 import type { SkillsResponse } from "@/lib/api-types";
 import type { ChatDraftFile } from "@/lib/draft-store";
 import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
-import { getNativeComposerSubmissionState, parseNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
-import { getNativeAnnotationCount } from "@/lib/native-quote-annotations-store";
+import { parseNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
 import { ComposerUndoStack, registerNativeComposerEnhancementsBridge } from "@/lib/native-composer-enhancements";
 import { focusEditable } from "@/hooks/useIsMobile";
 import { useComposerLayoutPreferences } from "@/hooks/useComposerLayoutPreferences";
@@ -284,20 +283,20 @@ export function useChatInputUndoAndEffects(args: {
 
   useEffect(() => {
     const refreshSubmissionState = () => {
-      // Read the authoritative host for this session: the sidebar and chat
-      // window can each mount the annotation surface, and only one of them owns
-      // the live list. A session-scoped read keeps "只有注释" sendable.
-      const nativeAnnotationsCount = getNativeAnnotationCount(currentPromptSessionId);
-      const state = getNativeComposerSubmissionState({
-        sessionId: currentPromptSessionId,
-        assistantEntryId: quickReplyEntryId,
-        hasText: Boolean(valueRef.current.trim()),
-        hasAttachments: attachedFiles.length > 0,
-        hasAnnotations: nativeAnnotationsCount > 0,
-      });
-      setHasEnhancedSubmissionPayload(state.hasAnnotations || state.hasAttachments || nativeAnnotationsCount > 0);
-      setNativeQuickReply(parseNativeQuickReply(state.quickReply));
-      setEmptyContinueEnabled(state.emptyContinueEnabled);
+      const enhancementWindow = window as Window & {
+        __PI_ENH_GET_COMPOSER_SUBMISSION_STATE__?: () => {
+          hasAnnotations?: boolean;
+          hasAttachments?: boolean;
+          hasQuickReply?: boolean;
+          quickReply?: unknown;
+          emptyContinueEnabled?: boolean;
+        } | null;
+      };
+      const state = readOptionalComposerBridge(enhancementWindow.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__);
+      const nativeAnnotationsCount = (window as Window & { __PI_ENH_ANNOTATIONS__?: { list?: () => unknown[] } }).__PI_ENH_ANNOTATIONS__?.list?.()?.length ?? 0;
+      setHasEnhancedSubmissionPayload(state?.hasAnnotations === true || state?.hasAttachments === true || (state == null && nativeAnnotationsCount > 0));
+      setNativeQuickReply(parseNativeQuickReply(state?.quickReply));
+      setEmptyContinueEnabled(state?.emptyContinueEnabled === true);
     };
     refreshSubmissionState();
     window.addEventListener("pi-enh-composer-submission-state-change", refreshSubmissionState);

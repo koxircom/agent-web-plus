@@ -7,7 +7,7 @@ const { createJiti } = require('jiti');
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { executeComposerGoalAction } = jiti(path.join(__dirname, '../../lib/native-composer-workflow-engine.ts'));
-const { ComposerModeStore } = jiti(path.join(__dirname, '../../lib/native-composer-mode-store.ts'));
+const { getComposerGoalStateFromMap } = jiti(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'));
 
 // Direct native TS helper tested via jiti
 
@@ -17,7 +17,7 @@ function fixture(response) {
   const requests = [];
   const messages = [];
   const context = {
-    modeStore: (() => { const store = new ComposerModeStore(); store.states.set('fixture', state); return store; })(),
+    composerModesStateMap: new Map([['fixture', state]]),
     getEffectiveComposerSessionId: () => 'fixture',
     getCurrentSessionId: () => 'fixture',
     isGoalActionRunning: false,
@@ -29,8 +29,7 @@ function fixture(response) {
     syncComposerModesBottomStatus: () => {},
     requestSwitchComposerMode: () => { throw Error('unsafe fallback'); },
   };
-  context.composerModesStateMap = context.modeStore.states;
-  context.getComposerGoalState = () => context.modeStore.getGoal(context.getEffectiveComposerSessionId());
+  context.getComposerGoalState = () => getComposerGoalStateFromMap(context.getEffectiveComposerSessionId(), {}, context.composerModesStateMap);
   context.handleComposerGoalAction = (action, targetSessionId) =>
     executeComposerGoalAction(action, targetSessionId, {
       getEffectiveComposerSessionId: context.getEffectiveComposerSessionId,

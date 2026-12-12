@@ -1,8 +1,8 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useBrowserTabTitle } from "./useBrowserTabTitle";
 import { mountTabThemeColor } from "@/lib/browser-tab-appearance";
-import { mountTabFavicon, type TabFaviconController } from "@/lib/tab-favicon";
+import { mountTabFavicon } from "@/lib/tab-favicon";
 import { deriveNativeTabStatus, type NativeTabStatusEnvelope } from "@/lib/tab-status";
 import { isSettingsPluginEnabled, settingsExtensionRegistry } from "@/lib/settings-extensions";
 
@@ -16,35 +16,15 @@ export function useTabFavicon(engine: "pi" | "codex", activeCwd: string | null, 
   const { appearance } = useBrowserTabTitle();
   const logoColor = appearance?.logoColor ?? "", themeColor = appearance?.themeColor ?? "";
   const [enabled, setEnabled] = useState(() => isSettingsPluginEnabled("project-status-indicator"));
-  const iconRef = useRef<TabFaviconController | null>(null);
-
   useEffect(() => {
     const sync = () => setEnabled(isSettingsPluginEnabled("project-status-indicator"));
     const unsubscribe = settingsExtensionRegistry.subscribePreferences(sync);
     window.addEventListener("storage", sync);
-    window.addEventListener("pi-enh-settings-changed", sync);
-    window.addEventListener("pi-enh-state-hydrated", sync);
     sync();
-    return () => {
-      unsubscribe();
-      window.removeEventListener("storage", sync);
-      window.removeEventListener("pi-enh-settings-changed", sync);
-      window.removeEventListener("pi-enh-state-hydrated", sync);
-    };
+    return () => { unsubscribe(); window.removeEventListener("storage", sync); };
   }, []);
-
   useEffect(() => {
     const icon = mountTabFavicon(engine, document, window, logoColor);
-    iconRef.current = icon;
-    return () => {
-      iconRef.current = null;
-      icon.dispose();
-    };
-  }, [engine, logoColor]);
-
-  useEffect(() => {
-    const icon = iconRef.current;
-    if (!icon) return;
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
     const update = (event?: Event) => {
       clearTimeout(expiryTimer);
@@ -62,8 +42,8 @@ export function useTabFavicon(engine: "pi" | "codex", activeCwd: string | null, 
     return () => {
       clearTimeout(expiryTimer);
       window.removeEventListener("pi-web-project-status", update);
+      icon.dispose();
     };
   }, [engine, logoColor, enabled, activeCwd, selectedSessionId]);
-
   useEffect(() => mountTabThemeColor(themeColor, document), [themeColor]);
 }

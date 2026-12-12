@@ -62,9 +62,10 @@ test("DOM feedback removal contract: target files and directories deleted", () =
 });
 
 test("DOM feedback removal contract: enhancement modules preserve quick-quote and history annotations", () => {
-  const prefsStore = fs.readFileSync(path.join(ROOT, "lib/enhancement-preferences-store.ts"), "utf8");
+  const rtReg = fs.readFileSync(path.join(ROOT, "lib/enhancements-runtime/registry-and-sidebar.ts"), "utf8");
+  const rtSet = fs.readFileSync(path.join(ROOT, "lib/enhancements-runtime/settings-bridge.ts"), "utf8");
   const catalog = JSON.parse(fs.readFileSync(path.join(ROOT, "lib/native-plugin-registry-catalog.json"), "utf8"));
-  assert.doesNotMatch(prefsStore, /id:\s*"dom-feedback"/, "Native preferences store must not register dom-feedback plugin");
+  assert.doesNotMatch(rtReg, /id:\s*"dom-feedback"/, "Native runtime must not register dom-feedback plugin");
   assert.ok(!catalog.plugins.some((p) => p.id === "dom-feedback"), "Catalog must not register dom-feedback plugin");
   assert.ok(catalog.plugins.some((p) => p.id === "quick-quote"), "Catalog must retain quick-quote plugin");
 
@@ -72,6 +73,7 @@ test("DOM feedback removal contract: enhancement modules preserve quick-quote an
   assert.doesNotMatch(genSettings, /"dom-feedback":/, "Generated settings must not contain dom-feedback");
   assert.match(genSettings, /"quick-quote":/, "Generated settings must retain quick-quote");
 
-  assert.doesNotMatch(prefsStore, /isEnhancementPluginEnabled\("dom-feedback"\)/, "Preferences store must not check dom-feedback plugin enabled state");
+  assert.doesNotMatch(rtReg, /isPluginEnabled\("dom-feedback"\)/, "Native registry runtime must not check dom-feedback plugin enabled state");
   assert.ok(fs.existsSync(path.join(ROOT, "components/NativeQuoteAnnotations.tsx")), "NativeQuoteAnnotations component must exist");
+  assert.doesNotMatch(rtSet, /pi-dom-feedback-ready/, "Settings bridge must not dispatch pi-dom-feedback-ready event");
 });

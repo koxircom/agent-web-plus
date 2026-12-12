@@ -6,16 +6,19 @@ const path = require('node:path');
 const { createJiti } = require('jiti');
 
 const jiti = createJiti(__filename, { tsconfigPaths: true });
-const { createSessionBatchStateController } = jiti(path.join(__dirname, '../../lib/session-batch-store.ts'));
+const { createSessionBatchStateController } = jiti(path.join(__dirname, '../../lib/native-batch-delete-engine.ts'));
 
-const sessionActions = fs.readFileSync(path.join(__dirname, '../../lib/session-row-menu-actions.ts'), 'utf8');
+const module05 = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
 const rowMenu = fs.readFileSync(path.join(__dirname, '../../components/SessionRowMenu.tsx'), 'utf8');
 
-test('legacy floating batch-delete pill/modal are retired while React owns controls and native batch state notifies changes', () => {
-  assert.doesNotMatch(sessionActions, /function\s+(?:syncBatchDeleteJobEntry|openBatchDeleteJobModal|removeBatchDeleteJobEntry|openBatchDeleteModal)\s*\(/);
+test('legacy floating batch-delete pill/modal are retired while React owns controls and module 05 notifies state changes', () => {
+  assert.doesNotMatch(module05, /function\s+syncBatchDeleteJobEntry\s*\(/);
+  assert.doesNotMatch(module05, /function\s+openBatchDeleteJobModal\s*\(/);
+  assert.doesNotMatch(module05, /function\s+removeBatchDeleteJobEntry\s*\(/);
+  assert.doesNotMatch(module05, /function\s+openBatchDeleteModal\s*\(/);
   assert.match(rowMenu, /EXECUTE_BATCH_DELETE_SESSIONS/);
-  assert.match(sessionActions, /createSessionBatchStateController/);
-  assert.match(sessionActions, /SET_SESSION_BATCH_MODE/);
+  assert.match(module05, /createSessionBatchStateController/);
+  assert.match(module05, /__PI_ENH_SET_SESSION_BATCH_MODE__/);
 
   const events = [];
   let inFlight = false;
