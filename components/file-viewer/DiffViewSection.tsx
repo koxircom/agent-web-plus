@@ -529,10 +529,10 @@ function SplitDiffHunkRows({
         />,
         ...hunk.rows.flatMap((row, ri) => {
           const leftKey = row.left.type !== "empty" && row.left.lineNo !== null
-            ? `${hunk.index}:old:${row.left.lineNo}:${ri}`
+            ? `${hunk.index}:old:${row.left.lineNo}`
             : "";
           const rightKey = row.right.type !== "empty" && row.right.lineNo !== null
-            ? `${hunk.index}:new:${row.right.lineNo}:${ri}`
+            ? `${hunk.index}:new:${row.right.lineNo}`
             : "";
           const rowNodes = [
             renderCell(row.left, "left", hunk, ri, `${hunk.index}-${ri}-left`),
@@ -544,7 +544,7 @@ function SplitDiffHunkRows({
               const saved = commentsByKey[k];
               rowNodes.push(
                 <DiffCommentCard
-                  key={`comment-${k}`}
+                  key={`comment-${k}-${ri}`}
                   comment={saved}
                   gridSpan
                   onEdit={() => onOpenDraft({
@@ -562,7 +562,7 @@ function SplitDiffHunkRows({
             if (activeDraft?.key === k) {
               rowNodes.push(
                 <DiffCommentEditorBox
-                  key={`editor-${k}`}
+                  key={`editor-${k}-${ri}`}
                   draft={activeDraft}
                   gridSpan
                   onSave={onSaveDraft}

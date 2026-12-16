@@ -81,7 +81,17 @@ const bundle = await esbuild.build({
   write: false,
   format: "iife",
   alias: { "@": root },
+  loader: { ".woff2": "empty", ".woff": "empty", ".ttf": "empty", ".svg": "text", ".png": "empty" },
   define: { "process.env.NODE_ENV": '"production"' },
+  plugins: [{
+    name: "css-stub",
+    setup(b) {
+      b.onLoad({ filter: /\.css$/ }, () => ({
+        contents: "export default new Proxy({}, { get: (_, k) => String(k) });",
+        loader: "js",
+      }));
+    },
+  }],
 });
 
 const serverInfo = await createIsolatedFixtureServer((req, res) => {
@@ -115,6 +125,15 @@ const serverInfo = await createIsolatedFixtureServer((req, res) => {
     res.setHeader("content-type", "application/json");
     return res.end(JSON.stringify({ projectRoot: "/fixture/workspace", worktrees: [] }));
   }
+  if (url.pathname === "/api/enhancement-state") {
+    res.statusCode = 204;
+    res.setHeader("x-pi-enhancement-state", "absent");
+    return res.end();
+  }
+  if (url.pathname === "/api/models-config") {
+    res.setHeader("content-type", "application/json");
+    return res.end(JSON.stringify({ providers: {}, archivedSessions: [], archivedRevision: 0 }));
+  }
 
   res.setHeader("content-type", "text/html; charset=utf-8");
   res.end(`<!doctype html>
@@ -134,6 +153,9 @@ const serverInfo = await createIsolatedFixtureServer((req, res) => {
       selectedSessionId: ${JSON.stringify(sessions[0].id)},
       selectedCwd: "/fixture/workspace",
     };
+    localStorage.setItem("pi-enh-session-tags-definitions-v1", JSON.stringify(${JSON.stringify(tagDefinitions)}));
+    localStorage.setItem("pi-enh-session-tags-mapping-v1", JSON.stringify(${JSON.stringify(tagMappings)}));
+    window.__PI_ENH_IS_PLUGIN_ENABLED__ = () => true;
     // Direct hook for tag lookup
     window.__PI_ENH_GET_SESSION_TAGS__ = function(sessionId) {
       var mappings = ${JSON.stringify(tagMappings)};

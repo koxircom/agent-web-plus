@@ -245,7 +245,7 @@ test("v1.30.18 topbar menus share unified Antigravity popover chrome, mutual exc
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       page.on("pageerror", (e) => pageErrors.push("desktop: " + e.message));
       await page.goto("http://127.0.0.1:" + port + "/?sidebar=1");
-      await page.locator('[data-topbar-panel-trigger="tasks"]').waitFor();
+      await page.locator(".ag-topbar-bar").waitFor();
       const expectedTop = 46;
 
       const openTopbarTrigger = async (kind) => {

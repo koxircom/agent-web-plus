@@ -362,19 +362,27 @@ test("v1.31.0 unified tasks & collab entry, truthful badge, minimal/advanced Swa
       assert.equal(await page.locator('[data-topbar-panel-trigger="agents"]').count(), 0);
       assert.equal(await page.locator('[data-topbar-panel-trigger="codex-subagents"]').count(), 0);
       assert.equal(await page.locator('[data-topbar-panel-trigger="swarm"]').count(), 0);
-      const idleBtn = page.locator('[data-topbar-panel-trigger="tasks"]');
-      await idleBtn.waitFor({ state: "visible" });
-      assert.equal(await idleBtn.getAttribute("data-tasks-idle"), "true");
+      const openDesktopTasksOverflow = async () => {
+        const direct = page.locator('[data-topbar-panel-trigger="tasks"]:visible');
+        if ((await direct.count()) > 0) return direct.first();
+        await page.locator('[data-topbar-overflow-trigger="true"]').click();
+        const item = page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="tasks"]');
+        await item.waitFor({ state: "visible" });
+        return item;
+      };
+      await page.locator(".ag-topbar-bar").waitFor({ state: "visible" });
       assert.equal(await page.locator('[data-topbar-tasks-badge="true"]').count(), 0, "Idle state with historical tasks must show 0 badge");
+      const idleTasksItem = await openDesktopTasksOverflow();
+      assert.equal(await idleTasksItem.locator(".ag-topbar-overflow-badge, [data-topbar-tasks-badge='true']").count(), 0, "Idle tasks menu item must show 0 badge");
 
       // Switch to active mode: waiting_decision (1) + live Pi running (1) + needs_review (1) = badge 3
       await page.goto(`http://127.0.0.1:${port}/?mode=active`);
-      const badge = page.locator('[data-topbar-tasks-badge="true"]');
-      await badge.waitFor({ state: "visible" });
-      assert.equal((await badge.innerText()).trim(), "3", "Badge must strictly count waiting_decision + running + needs_review");
+      await page.locator(".ag-topbar-bar").waitFor({ state: "visible" });
+      const activeTasksItem = await openDesktopTasksOverflow();
+      assert.match((await activeTasksItem.innerText()).trim(), /3/, "Badge must strictly count waiting_decision + running + needs_review");
 
       // Open UnifiedTasksPopover
-      await page.locator('[data-topbar-panel-trigger="tasks"]').click();
+      await activeTasksItem.click();
       const popover = page.locator('[data-unified-tasks-popover="true"]');
       await popover.waitFor({ state: "visible" });
       await page.waitForTimeout(180);
@@ -453,9 +461,17 @@ test("v1.31.0 unified tasks & collab entry, truthful badge, minimal/advanced Swa
         await page.screenshot({ path: path.join(screenshotDir, "v131-foldable-760-overflow-idle.png") });
       }
 
-      // Active tasks on same 760x844 foldable pane promote back inline with badge 3
+      // Active tasks on same 760x844 foldable pane keep tasks accessible via ⋮ (or inline if mobile) with badge 3
       await page.goto(`http://127.0.0.1:${port}/?mode=active&sidebar=1`);
-      await page.locator('[data-topbar-panel-trigger="tasks"] [data-topbar-tasks-badge="true"]').waitFor({ state: "visible" });
+      const foldableInlineBadge = page.locator('[data-topbar-panel-trigger="tasks"] [data-topbar-tasks-badge="true"]');
+      if ((await foldableInlineBadge.count()) > 0) {
+        await foldableInlineBadge.waitFor({ state: "visible" });
+      } else {
+        await page.locator('[data-topbar-overflow-trigger="true"]').click();
+        const foldableTasksItem = page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="tasks"]');
+        await foldableTasksItem.waitFor({ state: "visible" });
+        assert.match((await foldableTasksItem.innerText()).trim(), /3/);
+      }
       await page.close();
     }
 
@@ -487,7 +503,13 @@ test("v1.31.0 unified tasks & collab entry, truthful badge, minimal/advanced Swa
       await page.waitForFunction(() => document.querySelector('[data-active-session-id="root-v131"]') !== null);
 
       // Open Swarm create on mobile 390px and verify strategy cards fit without horizontal overflow
-      await page.locator('[data-topbar-panel-trigger="tasks"]').click();
+      const mobileTasksDirect = page.locator('[data-topbar-panel-trigger="tasks"]:visible');
+      if ((await mobileTasksDirect.count()) > 0) {
+        await mobileTasksDirect.first().click();
+      } else {
+        await page.locator('[data-mobile-toolbar-more="true"]').click();
+        await page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="tasks"]').click();
+      }
       await page.locator('[data-swarm-action="launch-create"]').click();
       await page.locator('[data-swarm-create-form="true"]').waitFor({ state: "visible" });
       const cardsLayout = await page.locator(".swarm-strategy-grid").evaluate((el) => {

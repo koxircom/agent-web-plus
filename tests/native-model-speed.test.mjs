@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-test('legacy native-chat-view-engine speed writer is retired', () => {
-  assert.equal(fs.existsSync(new URL('../lib/native-chat-view-engine.ts', import.meta.url)), false);
+test('NativeClientBootstrap does not boot legacy DOM speed writer', () => {
+  const bootstrapSrc = fs.readFileSync(new URL('../components/NativeClientBootstrap.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(bootstrapSrc, /native-chat-view-engine|upsertModelSpeedBadge|__PI_WEB_ENHANCEMENTS_LOADED__/);
 });
 
 test('the native speed setting follows the existing enhancement preference', async () => {

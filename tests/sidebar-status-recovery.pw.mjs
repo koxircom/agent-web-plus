@@ -60,6 +60,16 @@ const bundle = await esbuild.build({
   bundle: true,
   write: false,
   format: "iife",
+  plugins: [{
+    name: "stub-css-modules",
+    setup(b) {
+      b.onLoad({ filter: /\.css$/ }, () => ({
+        contents: "export default new Proxy({}, { get: (_, k) => String(k) });",
+        loader: "js",
+      }));
+    },
+  }],
+  loader: { ".woff2": "empty", ".woff": "empty", ".ttf": "empty", ".svg": "text", ".png": "empty" },
   alias: { "@": root },
   define: { "process.env.NODE_ENV": '"production"' },
 });
@@ -108,6 +118,17 @@ const serverInfo = await createIsolatedFixtureServer((req, res) => {
   if (url.pathname === "/api/home") {
     res.setHeader("content-type", "application/json");
     return res.end(JSON.stringify({ home: "/fixture/workspace" }));
+  }
+
+  if (url.pathname === "/api/models-config") {
+    res.setHeader("content-type", "application/json");
+    return res.end(JSON.stringify({ providers: {}, archivedSessions: [], archivedRevision: 0 }));
+  }
+
+  if (url.pathname === "/api/enhancement-state") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("x-pi-enhancement-state", "absent");
+    return res.end(JSON.stringify({ ok: true, revision: 0, state: {}, storageVersion: 1 }));
   }
 
   if (url.pathname === "/api/worktrees") {

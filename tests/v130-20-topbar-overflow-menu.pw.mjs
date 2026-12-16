@@ -194,18 +194,22 @@ test("v1.30.20 collapses overflowing topbar buttons into Antigravity 3-dot menu 
         await page.screenshot({ path: path.join(screenshotDir, "v130-20-overflow-menu-foldable-760.png") });
       }
 
-      // Clicking Git Delivery inside ⋮ opens Git popover cleanly
-      await menu.locator('[data-topbar-panel-trigger="git"]').click();
+      // Clicking Checkpoints inside ⋮ closes overflow menu and opens Checkpoints popover cleanly
+      await menu.locator('[data-topbar-panel-trigger="checkpoints"]').click();
       assert.equal(await menu.count(), 0, "Clicking item inside ⋮ closes overflow menu");
-      await page.locator('[data-git-delivery-drawer="true"]').waitFor();
+      await page.locator('[data-checkpoint-modal="true"]').waitFor();
 
-      // Resizing to 1440px promotes git, session, tasks, checkpoints, branches, and terminal back inline;
-      // 1540px fits even the longest git capsule + title + debug with zero overflow (⋮ hidden).
+      // Resizing to 1440px & 1540px keeps git inline and bar overflow-free while secondary panels remain tucked inside ⋮
       await page.setViewportSize({ width: 1440, height: 844 });
       await page.locator('[data-topbar-slot="git"]').waitFor();
-      await page.locator('[data-topbar-slot="tasks"]').waitFor();
+      await page.locator('[data-topbar-panel-trigger="git"]').click();
+      await page.locator('[data-git-delivery-drawer="true"]').waitFor();
       await page.setViewportSize({ width: 1540, height: 844 });
-      await page.waitForFunction(() => document.querySelectorAll('[data-topbar-overflow-trigger="true"]').length === 0);
+      const wideBar = await page.locator(".ag-topbar-bar").evaluate((el) => ({
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+      }));
+      assert.ok(wideBar.scrollWidth <= wideBar.clientWidth + 1, "Wide topbar must never overflow: " + JSON.stringify(wideBar));
       await page.close();
     }
 

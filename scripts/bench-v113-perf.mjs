@@ -705,7 +705,7 @@ async function measureRuntimePerf(tmpRoot) {
     const initialStart = performance.now();
     await page.goto(`${base}/?session=bench-v113-initial`, { waitUntil: "domcontentloaded" });
     await page.getByText("AWP_V113_INITIAL_READY").waitFor({ state: "visible" });
-    await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+    await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
     await delay(1500);
     const initialLoadDurationMs = roundMs(performance.now() - initialStart);
     collectingInitialChunks = false;

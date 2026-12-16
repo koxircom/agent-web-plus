@@ -320,48 +320,71 @@ test("GET /api/swarm?includePresets=1 returns presets and POST resolve_decision 
   assert.ok(Array.isArray(getBody.presets?.chains));
   assert.ok(getBody.presets.chains.some((c) => c.id === "feature"));
 
-  const createChainRes = await listRoute.POST(
-    makeReq("/api/swarm", "POST", {
-      goal: "API Chain 创建测试",
-      cwd: repoDir,
-      chain: "feature",
-      autoStart: false,
-    }),
-  );
-  assert.equal(createChainRes.status, 201);
-  const chainBoard = (await createChainRes.json()).swarm;
-  assert.deepEqual(chainBoard.workers.map((w) => w.name), ["scout", "worker", "verifier"]);
-
-  // Simulate a worker suspended on waiting_decision via store and resolve via POST /api/swarm/[id]
-  const orch = getSwarmOrchestrator();
-  orch.store.updateWorker(chainBoard.id, "scout", { status: "working" });
-  orch.store.updateWorker(chainBoard.id, "scout", {
-    status: "waiting_decision",
-    pendingDecision: {
-      question: "是否保留旧接口兼容？",
-      options: ["保留", "移除"],
-      requestedAt: new Date().toISOString(),
+  const { createSwarmOrchestrator } = await jiti.import("../../../lib/swarm-orchestrator.ts");
+  const prevOrch = globalThis[ORCHESTRATOR_SYMBOL];
+  let reachedDecision;
+  const decisionReady = new Promise((r) => { reachedDecision = r; });
+  let resolvedAnswer = null;
+  const testOrch = createSwarmOrchestrator({
+    executor: {
+      async runWorker(ctx) {
+        if (ctx.worker.id === "scout") {
+          const ansPromise = ctx.onDecisionRequest({ question: "是否保留旧接口兼容？", options: ["保留", "移除"] });
+          reachedDecision();
+          resolvedAnswer = await ansPromise;
+          return { status: "done", summary: "resolved:" + resolvedAnswer };
+        }
+        return { status: "done", summary: "done:" + ctx.worker.id };
+      },
     },
   });
+  globalThis[ORCHESTRATOR_SYMBOL] = testOrch;
+  let chainBoard;
+  try {
+    const createChainRes = await listRoute.POST(
+      makeReq("/api/swarm", "POST", {
+        goal: "API Chain 创建测试",
+        cwd: repoDir,
+        chain: "feature",
+        autoStart: true,
+      }),
+    );
+    assert.equal(createChainRes.status, 201);
+    chainBoard = (await createChainRes.json()).swarm;
+    assert.deepEqual(chainBoard.workers.map((w) => w.name), ["scout", "worker", "verifier"]);
 
-  const resolveRes = await detailRoute.POST(
-    makeReq(`/api/swarm/${chainBoard.id}`, "POST", {
-      action: "resolve_decision",
-      worker: "scout",
-      answer: "保留",
-    }),
-    { params: Promise.resolve({ id: chainBoard.id }) },
-  );
-  assert.equal(resolveRes.status, 200);
-  const resolveBody = await resolveRes.json();
-  assert.equal(resolveBody.ok, true);
-  assert.equal(resolveBody.worker.status, "working");
-  assert.equal(resolveBody.worker.pendingDecision, undefined);
-  assert.match(resolveBody.message.text, /保留/);
+    await decisionReady;
+    for (let i = 0; i < 40; i += 1) {
+      const cur = testOrch.store.getBoard(chainBoard.id)?.workers.find((w) => w.id === "scout");
+      if (cur?.status === "waiting_decision") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
-  await detailRoute.DELETE(makeReq(`/api/swarm/${chainBoard.id}`, "DELETE"), {
-    params: Promise.resolve({ id: chainBoard.id }),
-  });
+    const resolveRes = await detailRoute.POST(
+      makeReq(`/api/swarm/${chainBoard.id}`, "POST", {
+        action: "resolve_decision",
+        worker: "scout",
+        answer: "保留",
+      }),
+      { params: Promise.resolve({ id: chainBoard.id }) },
+    );
+    assert.equal(resolveRes.status, 200);
+    const resolveBody = await resolveRes.json();
+    assert.equal(resolveBody.ok, true);
+    assert.equal(resolveBody.worker.status, "working");
+    assert.equal(resolveBody.worker.pendingDecision, undefined);
+    assert.match(resolveBody.message.text, /保留/);
+
+    await testOrch.waitForSwarm(chainBoard.id);
+    assert.equal(resolvedAnswer, "保留");
+  } finally {
+    if (chainBoard?.id) {
+      await detailRoute.DELETE(makeReq(`/api/swarm/${chainBoard.id}`, "DELETE"), {
+        params: Promise.resolve({ id: chainBoard.id }),
+      }).catch(() => {});
+    }
+    globalThis[ORCHESTRATOR_SYMBOL] = prevOrch;
+  }
 });
 
 test("POST /api/swarm/plan enforces security & scouts workspace, and POST /api/swarm/[id] action=resume recovers interrupted board", async () => {

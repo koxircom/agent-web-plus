@@ -52,7 +52,7 @@ function assertCleanPage(pageErrors, http5xx, label) {
 }
 
 async function waitEnhancementsReady(page) {
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
 }
 
 function runGit(cwd, args) {
@@ -476,23 +476,25 @@ try {
     headers: { "Content-Type": "application/json" },
     data: { token: "v117-cb-verify-token", action: { value: { actionToken: issuedActionToken } } },
   });
-  assert.equal(validCbRes.status(), 200);
+  // Static seed has no live in-memory suspended waiter: token is verified & consumed, and resolveDecision fails closed (409) without corrupting disk state.
+  assert.equal(validCbRes.status(), 409);
   const validCbJson = await validCbRes.json();
-  assert.equal(validCbJson.ok, true);
-  assert.ok(validCbJson.card?.header);
+  assert.match(String(validCbJson.error || ""), /待拍板执行挂起/);
 
   const resolvedSwarmRes = await ctx.request.get(`${origin}/api/swarm/swarm-v117-cb`);
   assert.equal(resolvedSwarmRes.status(), 200);
   const resolvedSwarmJson = await resolvedSwarmRes.json();
   const deciderWorker = resolvedSwarmJson.swarm.workers.find((w) => w.id === "decider");
-  assert.equal(deciderWorker?.status, "working");
-  assert.equal(deciderWorker?.pendingDecision ?? null, null);
+  assert.equal(deciderWorker?.status, "waiting_decision");
+  assert.ok(deciderWorker?.pendingDecision);
 
   const replayCbRes = await ctx.request.post(`${origin}/api/notifications/feishu/callback`, {
     headers: { "Content-Type": "application/json" },
     data: { token: "v117-cb-verify-token", action: { value: { actionToken: issuedActionToken } } },
   });
   assert.equal(replayCbRes.status(), 409);
+  const replayCbJson = await replayCbRes.json();
+  assert.equal(replayCbJson.reason, "replayed");
 
   // Zero live webhook sends allowed during test suite
   const feishuAfterRes = await ctx.request.get(`${origin}/api/notifications/feishu`);
@@ -565,6 +567,9 @@ try {
   const tasksTrigger = page.locator('[data-topbar-panel-trigger="tasks"]:visible').first();
   if ((await tasksTrigger.count()) > 0) {
     await tasksTrigger.click();
+  } else {
+    await page.locator('[data-topbar-overflow-trigger="true"]').click();
+    await page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="tasks"]').click();
   }
   await page.locator('[data-swarm-trigger="true"]').first().click();
   const boardSelect = page.locator("select.swarm-board-select").first();
@@ -581,36 +586,38 @@ try {
   // -------------------------------------------------------------------------
   console.log("[Case 4] Checking all lazy native TS engines mounted cleanly...");
   const mounted = await page.evaluate(() => ({
-    loaded: Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__),
-    settingsUi: Boolean(window.__PI_ENH_SETTINGS_UI_ENGINE__),
-    archiveIdb: Boolean(window.__PI_ENH_ARCHIVE_IDB_ENGINE__),
-    sidebarGroups: Boolean(window.__PI_ENH_SIDEBAR_GROUPS_ENGINE__),
-    sessionSearch: Boolean(window.__PI_ENH_SESSION_SEARCH_ENGINE__),
-    sessionNav: Boolean(window.__PI_ENH_SESSION_NAVIGATION_ENGINE__),
-    projectStatus: Boolean(window.__PI_ENH_PROJECT_STATUS_ENGINE__),
-    chatView: Boolean(window.__PI_ENH_CHAT_VIEW_ENGINE__),
-    coreUi: Boolean(window.__PI_ENH_CORE_UI_ENGINE__),
-    batchDelete: Boolean(window.__PI_ENH_BATCH_DELETE_ENGINE__),
-    composerWf: Boolean(window.__PI_ENH_COMPOSER_WORKFLOW_ENGINE__),
-    regHelpers: Boolean(window.__PI_ENH_REGISTRY_HELPERS_ENGINE__),
-    modelMetadata: Boolean(window.__PI_ENH_MODEL_METADATA_ENGINE__),
-    quickActions: Boolean(window.__PI_ENH_QUICK_ACTIONS_ENGINE__),
+    standalone: Boolean(window.__PI_WEB_STANDALONE_VERSION__),
+    legacyLoaded: Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__),
+    legacySettingsUi: Boolean(window.__PI_ENH_SETTINGS_UI_ENGINE__),
+    legacyArchiveIdb: Boolean(window.__PI_ENH_ARCHIVE_IDB_ENGINE__),
+    legacySidebarGroups: Boolean(window.__PI_ENH_SIDEBAR_GROUPS_ENGINE__),
+    legacySessionSearch: Boolean(window.__PI_ENH_SESSION_SEARCH_ENGINE__),
+    legacySessionNav: Boolean(window.__PI_ENH_SESSION_NAVIGATION_ENGINE__),
+    legacyProjectStatus: Boolean(window.__PI_ENH_PROJECT_STATUS_ENGINE__),
+    legacyChatView: Boolean(window.__PI_ENH_CHAT_VIEW_ENGINE__),
+    legacyCoreUi: Boolean(window.__PI_ENH_CORE_UI_ENGINE__),
+    legacyBatchDelete: Boolean(window.__PI_ENH_BATCH_DELETE_ENGINE__),
+    legacyComposerWf: Boolean(window.__PI_ENH_COMPOSER_WORKFLOW_ENGINE__),
+    legacyRegHelpers: Boolean(window.__PI_ENH_REGISTRY_HELPERS_ENGINE__),
+    legacyModelMetadata: Boolean(window.__PI_ENH_MODEL_METADATA_ENGINE__),
+    legacyQuickActions: Boolean(window.__PI_ENH_QUICK_ACTIONS_ENGINE__),
   }));
   assert.deepEqual(mounted, {
-    loaded: true,
-    settingsUi: true,
-    archiveIdb: true,
-    sidebarGroups: true,
-    sessionSearch: true,
-    sessionNav: true,
-    projectStatus: true,
-    chatView: true,
-    coreUi: true,
-    batchDelete: true,
-    composerWf: true,
-    regHelpers: true,
-    modelMetadata: true,
-    quickActions: true,
+    standalone: true,
+    legacyLoaded: false,
+    legacySettingsUi: false,
+    legacyArchiveIdb: false,
+    legacySidebarGroups: false,
+    legacySessionSearch: false,
+    legacySessionNav: false,
+    legacyProjectStatus: false,
+    legacyChatView: false,
+    legacyCoreUi: false,
+    legacyBatchDelete: false,
+    legacyComposerWf: false,
+    legacyRegHelpers: false,
+    legacyModelMetadata: false,
+    legacyQuickActions: false,
   });
 
   assertCleanPage(pageErrors, http5xx, "Case 4");

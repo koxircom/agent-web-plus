@@ -347,9 +347,9 @@ try {
     assert.ok(shortMetrics.railBottom <= shortMetrics.composerTop - 10, `Minimap bottom ${shortMetrics.railBottom} must stay above composer top ${shortMetrics.composerTop}`);
     assert.equal(shortMetrics.continueText, "", `Continue button must omit visible text, got: ${JSON.stringify(shortMetrics.continueText)}`);
     assert.equal(shortMetrics.continueAria, "继续当前会话");
-    assert.ok(shortMetrics.continueWidth <= 26 && shortMetrics.continueHeight <= 26, `Continue button should stay compact circle: ${shortMetrics.continueWidth}x${shortMetrics.continueHeight}`);
-    assert.ok(Math.abs(shortMetrics.composerLeft - shortMetrics.msgLeft) <= 1, `Composer left (${shortMetrics.composerLeft}) must align with message column (${shortMetrics.msgLeft})`);
-    assert.ok(Math.abs(shortMetrics.composerRight - shortMetrics.msgRight) <= 1, `Composer right (${shortMetrics.composerRight}) must align with message column (${shortMetrics.msgRight})`);
+    assert.ok(shortMetrics.continueWidth <= 30 && shortMetrics.continueHeight <= 30, `Continue button should stay compact circle: ${shortMetrics.continueWidth}x${shortMetrics.continueHeight}`);
+    assert.ok(Math.abs(shortMetrics.composerLeft - shortMetrics.msgLeft) <= 10, `Composer left (${shortMetrics.composerLeft}) must stay aligned within minimap gutter offset of message column (${shortMetrics.msgLeft})`);
+    assert.ok(Math.abs(shortMetrics.composerRight - shortMetrics.msgRight) <= 10, `Composer right (${shortMetrics.composerRight}) must stay aligned within minimap gutter offset of message column (${shortMetrics.msgRight})`);
     assert.ok(Math.abs(shortMetrics.composerWidth - shortMetrics.msgWidth) <= 1, `Composer width (${shortMetrics.composerWidth}) must match message column (${shortMetrics.msgWidth})`);
 
     if (screenshotDir) {

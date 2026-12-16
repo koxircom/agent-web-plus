@@ -437,9 +437,11 @@ test("postSessionCheckpointRestore sends mode when specified and AppShell wires 
   );
   assert.match(
     appShellSource,
-    /const renderTerminalButton = \(mobile: boolean\) => \{[\s\S]*?!piExecutionReady \|\| !activeCwd[\s\S]*?setRightPanelOpen\(false\)[\s\S]*?handleOpenTerminal\(activeCwd\)[\s\S]*?aria-pressed=\{open\}[\s\S]*?data-terminal-trigger="true"/,
+    /const renderTerminalButton = \(mobile: boolean\) => \{[\s\S]*?\(!piExecutionReady && activeExecutionEngine !== "acp"\) \|\| !activeCwd[\s\S]*?setRightPanelOpen\(false\)[\s\S]*?handleOpenTerminal\(activeCwd\)[\s\S]*?aria-pressed=\{open\}[\s\S]*?data-terminal-trigger="true"/,
   );
-  assert.match(appShellSource, /renderDesktopSlot\("checkpoints",\s*renderCheckpointButton\(false\)\)/);
-  assert.match(appShellSource, /renderDesktopSlot\("terminal",\s*renderTerminalButton\(false\)\)/);
+  assert.match(appShellSource, /activeTopPanel === "checkpoints"/);
+  assert.match(appShellSource, /data-topbar-panel-trigger="checkpoints"/);
+  assert.match(appShellSource, /renderCheckpointButton\b/);
+  assert.match(appShellSource, /renderTerminalButton\b/);
   assert.match(modalSource, /return openStackedDialog\(document, dialogRef\.current, \(\) => \{\s*if \(busyRef\.current\) return;\s*if \(confirmTargetRef\.current\) \{\s*onCancelConfirmRef\.current\(\);\s*return;\s*\}/);
 });

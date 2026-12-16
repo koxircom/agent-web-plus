@@ -248,27 +248,26 @@ test("v1.30.17 pure-white logo, bottom dark composer, folded Durable in add menu
       await page.locator(".chat-composer-card").waitFor();
 
       const emptyMetrics = await page.evaluate(() => {
-        const hero = document.querySelector('[data-pi-element="new-session-brand-header"]').getBoundingClientRect();
+        const wordmarkEl = document.querySelector('[data-pi-element="hero-ambient-wordmark"]') || document.querySelector('[data-pi-element="new-session-brand-header"]');
+        const hero = wordmarkEl.getBoundingClientRect();
         const card = document.querySelector(".chat-composer-card").getBoundingClientRect();
-        const disc = document.querySelector("#flat-main-disc");
-        const discFill = disc ? getComputedStyle(disc).fill : "";
         const cardBg = getComputedStyle(document.querySelector(".chat-composer-card")).backgroundColor;
         return {
           heroBottom: hero.bottom,
+          wordmarkText: (wordmarkEl.textContent || "").replace(/\s+/g, ""),
           cardTop: card.top,
           cardBottom: card.bottom,
           vh: window.innerHeight,
           vw: window.innerWidth,
           overflow: document.documentElement.scrollWidth > window.innerWidth,
-          discFill,
           cardBg,
         };
       });
 
       assert.equal(emptyMetrics.overflow, false, cfg.name + " must not overflow horizontally");
-      assert.ok(emptyMetrics.heroBottom < emptyMetrics.cardTop, cfg.name + " centered logo hero must sit above composer");
+      assert.ok(emptyMetrics.heroBottom < emptyMetrics.cardTop, cfg.name + " centered ambient hero must sit above composer");
       assert.ok(emptyMetrics.cardBottom > emptyMetrics.vh * 0.72, cfg.name + " composer must anchor near bottom (got " + emptyMetrics.cardBottom + "/" + emptyMetrics.vh + ")");
-      assert.equal(emptyMetrics.discFill, "rgb(255, 255, 255)", cfg.name + " logo disc must be pure white");
+      assert.match(emptyMetrics.wordmarkText, /AgentWebPlus/, cfg.name + " ambient wordmark must render AgentWebPlus");
       assert.equal(emptyMetrics.cardBg, "rgb(22, 22, 26)", cfg.name + " composer background must be #16161a dark obsidian");
 
       if (screenshotDir) {

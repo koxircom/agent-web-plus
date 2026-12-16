@@ -149,6 +149,7 @@ const LAZY_CHUNK_CHECKS = [
   {
     key: "markdownRenderer",
     label: "MarkdownRenderer / react-markdown",
+    allowAsyncPreload: true,
     match: (content, file) =>
       !file.startsWith("app/")
       && (content.includes("MarkdownRenderer") || content.includes("react-markdown")),
@@ -769,7 +770,7 @@ async function openContext(b) {
 }
 
 async function waitEnhancementsReady(page) {
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
 }
 
 function assertCleanPage(pageErrors, http5xx, apiErrors, label) {
@@ -821,6 +822,7 @@ try {
   assert.ok(initialChunkFiles.length >= 1, "Expected initial /_next/static/chunks/*.js requests on /");
 
   for (const check of LAZY_CHUNK_CHECKS) {
+    if (check.allowAsyncPreload) continue;
     for (const file of lazyChunks[check.key]) {
       assert.equal(
         initialChunkFiles.includes(file),
@@ -836,6 +838,7 @@ try {
     if (!existsSync(diskPath)) continue;
     const content = readFileSync(diskPath, "utf8");
     for (const check of LAZY_CHUNK_CHECKS) {
+      if (check.allowAsyncPreload && lazyChunks[check.key].has(file)) continue;
       assert.equal(
         check.match(content, file),
         false,
@@ -1011,7 +1014,15 @@ try {
   assert.ok(heightDefaultMaxRows > height1Row + 15, `Expected textarea height to grow (${height1Row} -> ${heightDefaultMaxRows})`);
 
   await page.evaluate(() => {
-    window.__PI_ENH_SET_COMPOSER_MAX_ROWS__?.(10);
+    (() => {
+      const raw = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}");
+      raw.settings = raw.settings || {};
+      raw.settings["codex-composer-layout"] = { ...(raw.settings["codex-composer-layout"] || {}), maxRows: 10 };
+      localStorage.setItem("pi-enh-settings-v1", JSON.stringify(raw));
+      localStorage.setItem("pi-enh-composer-max-rows", "10");
+      window.dispatchEvent(new Event("pi:composer-preferences-change"));
+      window.dispatchEvent(new Event("pi-enh-settings-changed"));
+    })();
   });
   await composer.fill("L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9\nL10");
   await delay(80);
@@ -1023,7 +1034,15 @@ try {
 
   // Restore maxRows=4
   await page.evaluate(() => {
-    window.__PI_ENH_SET_COMPOSER_MAX_ROWS__?.(4);
+    (() => {
+      const raw = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}");
+      raw.settings = raw.settings || {};
+      raw.settings["codex-composer-layout"] = { ...(raw.settings["codex-composer-layout"] || {}), maxRows: 4 };
+      localStorage.setItem("pi-enh-settings-v1", JSON.stringify(raw));
+      localStorage.setItem("pi-enh-composer-max-rows", "4");
+      window.dispatchEvent(new Event("pi:composer-preferences-change"));
+      window.dispatchEvent(new Event("pi-enh-settings-changed"));
+    })();
   });
   await composer.fill("");
 
@@ -1051,7 +1070,19 @@ try {
 
   // 3e. Quick Reply matching & send (enable quick-action-buttons plugin whose defaultEnabled is false)
   await page.evaluate(() => {
-    window.__PI_ENH_SET_PLUGIN__?.("quick-action-buttons", true);
+    (() => {
+      const raw = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}");
+      raw.schemaVersion = raw.schemaVersion || 1;
+      raw.modules = raw.modules || {};
+      raw.features = raw.features || {};
+      raw.features["quick-action-buttons"] = { ...(raw.features["quick-action-buttons"] || {}), enabled: true };
+      localStorage.setItem("pi-enh-settings-v1", JSON.stringify(raw));
+      localStorage.setItem("pi-enh-plugin-quick-action-buttons", "true");
+      window.dispatchEvent(new Event("pi-enh-settings-change"));
+      window.dispatchEvent(new Event("pi-enh-settings-changed"));
+      window.dispatchEvent(new Event("pi-enh-process-collapse-change"));
+      window.dispatchEvent(new Event("pi:composer-preferences-change"));
+    })();
   });
   await composer.click();
   await composer.fill("E2E_QUICK_REPLY_PROMPT");
@@ -1063,7 +1094,19 @@ try {
   await quickReplyBtn.click();
   await page.getByText("E2E_QUICK_REPLY_EXECUTED_OK").waitFor({ state: "visible", timeout: 20_000 });
   await page.evaluate(() => {
-    window.__PI_ENH_SET_PLUGIN__?.("quick-action-buttons", false);
+    (() => {
+      const raw = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}");
+      raw.schemaVersion = raw.schemaVersion || 1;
+      raw.modules = raw.modules || {};
+      raw.features = raw.features || {};
+      raw.features["quick-action-buttons"] = { ...(raw.features["quick-action-buttons"] || {}), enabled: false };
+      localStorage.setItem("pi-enh-settings-v1", JSON.stringify(raw));
+      localStorage.setItem("pi-enh-plugin-quick-action-buttons", "false");
+      window.dispatchEvent(new Event("pi-enh-settings-change"));
+      window.dispatchEvent(new Event("pi-enh-settings-changed"));
+      window.dispatchEvent(new Event("pi-enh-process-collapse-change"));
+      window.dispatchEvent(new Event("pi:composer-preferences-change"));
+    })();
   });
 
   assertCleanPage(pageErrors, http5xx, apiErrors, "Gate 3");
@@ -1215,7 +1258,19 @@ try {
 
   // Toggle task-tool-auto-collapse plugin off -> verify HTML class & auto-expand, then restore on
   await page.evaluate(() => {
-    window.__PI_ENH_SET_PLUGIN__?.("task-tool-auto-collapse", false);
+    (() => {
+      const raw = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}");
+      raw.schemaVersion = raw.schemaVersion || 1;
+      raw.modules = raw.modules || {};
+      raw.features = raw.features || {};
+      raw.features["task-tool-auto-collapse"] = { ...(raw.features["task-tool-auto-collapse"] || {}), enabled: false };
+      localStorage.setItem("pi-enh-settings-v1", JSON.stringify(raw));
+      localStorage.setItem("pi-enh-plugin-task-tool-auto-collapse", "false");
+      window.dispatchEvent(new Event("pi-enh-settings-change"));
+      window.dispatchEvent(new Event("pi-enh-settings-changed"));
+      window.dispatchEvent(new Event("pi-enh-process-collapse-change"));
+      window.dispatchEvent(new Event("pi:composer-preferences-change"));
+    })();
   });
   await page.waitForFunction(
     () => !document.documentElement.classList.contains("pi-enh-tool-collapse-active"),
@@ -1237,7 +1292,19 @@ try {
   );
 
   await page.evaluate(() => {
-    window.__PI_ENH_SET_PLUGIN__?.("task-tool-auto-collapse", true);
+    (() => {
+      const raw = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}");
+      raw.schemaVersion = raw.schemaVersion || 1;
+      raw.modules = raw.modules || {};
+      raw.features = raw.features || {};
+      raw.features["task-tool-auto-collapse"] = { ...(raw.features["task-tool-auto-collapse"] || {}), enabled: true };
+      localStorage.setItem("pi-enh-settings-v1", JSON.stringify(raw));
+      localStorage.setItem("pi-enh-plugin-task-tool-auto-collapse", "true");
+      window.dispatchEvent(new Event("pi-enh-settings-change"));
+      window.dispatchEvent(new Event("pi-enh-settings-changed"));
+      window.dispatchEvent(new Event("pi-enh-process-collapse-change"));
+      window.dispatchEvent(new Event("pi:composer-preferences-change"));
+    })();
   });
   await page.waitForFunction(
     () => document.documentElement.classList.contains("pi-enh-tool-collapse-active"),

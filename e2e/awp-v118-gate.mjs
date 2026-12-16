@@ -138,7 +138,7 @@ try {
   page.on("response", (res) => { if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`); });
 
   await page.goto(origin, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
   await page.waitForFunction((v) => document.body.innerText.includes(v), `v${pkg.version}`, { timeout: 15_000 });
   const bodyText = await page.locator("body").innerText();
   assert.match(bodyText, new RegExp(`v${pkg.version.replace(/\./g, "\\.")}`));
@@ -147,7 +147,7 @@ try {
   const dialog = page.locator('[role="dialog"], .settings-modal').first();
   await dialog.waitFor({ state: "visible", timeout: 10_000 });
   await page.locator('.settings-section-tab').filter({ hasText: '增强插件' }).click();
-  await page.locator('.pi-enh-plugins-panel [data-module-row]').first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator('[data-module-row]').first().waitFor({ state: "visible", timeout: 15_000 });
 
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors.filter((t) => t.includes("Error mounting settings host")), []);

@@ -105,6 +105,9 @@ function createHarness({
     AbortController: globalThis.AbortController,
     newSessionUrl,
     missingCwdFromBody,
+    buildNewSessionDraftKey: (id, eng) => `${eng}:${id}`,
+    forgetRequestedCwd() {},
+    router: {},
     replaceSessionUrl(url) {
       replacedUrl = url;
     },

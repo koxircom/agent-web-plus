@@ -76,7 +76,7 @@ test("composer filepaste: 207失败判定、重复事件单次上传、失败ret
         // 模拟粘贴一个文件
         await page.evaluate(() => {
           const ta = document.querySelector("textarea.chat-input-textarea");
-          const file = new File(["specification-content"], "spec.txt", { type: "text/plain" });
+          const file = new File(["%PDF-1.4\nspecification-content"], "spec.pdf", { type: "application/pdf" });
           const dt = new DataTransfer();
           dt.items.add(file);
           const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
@@ -93,7 +93,7 @@ test("composer filepaste: 207失败判定、重复事件单次上传、失败ret
         });
 
         const cardText = await card.innerText();
-        assert.match(cardText, /spec\.txt/);
+        assert.match(cardText, /spec\.pdf/);
         assert.match(cardText, /HTTP 207/);
         assert.equal(uploadCalls, 1, "初次粘贴必须单次上传，upload 接口只调用 1 次");
 
@@ -113,7 +113,7 @@ test("composer filepaste: 207失败判定、重复事件单次上传、失败ret
 
         // 验证原文件名依然保留且调用了第 2 次上传
         const recoveredText = await card.innerText();
-        assert.match(recoveredText, /spec\.txt/);
+        assert.match(recoveredText, /spec\.pdf/);
         assert.equal(uploadCalls, 2, "重试时直接复用原文件发起第 2 次上传");
       },
     });

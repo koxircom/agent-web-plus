@@ -18,7 +18,7 @@ function effectContaining(marker) {
   assert.ok(match, marker);
   return match;
 }
-const startup = (await transform(effectContaining('const generation = ++executionEngineSwitchRef.current'), {loader:'tsx'})).code;
+const startup = (await transform(effectContaining('let savedEngine: "pi" | "codex" | "acp" | null = null'), {loader:'tsx'})).code;
 const validation = (await transform(effectContaining('const requestedCwd = initialNavigation.requestedCwd'), {loader:'tsx'})).code;
 const settle = async () => { for(let i=0;i<8;i++) await new Promise(resolve => setImmediate(resolve)); };
 function harness(query, defaults = 'pi') {
@@ -36,6 +36,8 @@ function harness(query, defaults = 'pi') {
     resolveStartupCodexConnection:()=>({connectionId:'legacy',error:null}),
     setConnectionRestoreError:()=>{}, setExecutionEngineReady:()=>{}, setSelectedCodexConnectionId:()=>{},
     getCodexRegisteredProjects:(projects)=>Array.isArray(projects)?projects:[],
+    bootFastPathRef:{current:null}, codexNativeModeRef:{current:false}, setCodexNativeMode(){}, setAcpEnabled(){},
+    buildNewSessionDraftKey:(id,eng)=>`${eng}:${id}`, forgetRequestedCwd(){}, router:{}, activeCwdRef:{current:null},
     calls:[], urls:[], cwd:null,
     initialCwdRetryGeneration:0, selectedSession:null, selectedSessionIdRef:{current:null}, newSessionCwdRef:{current:null},
     applyExecutionEngine(engine,cwd,reset){ context.calls.push({engine,cwd,reset});context.executionEngineRef.current=engine; },
@@ -49,7 +51,7 @@ function harness(query, defaults = 'pi') {
         ? {connected:true,projects:[{cwd:'/remote'}]}
         : url.includes('/connections')
           ? {registry:{selectedConnectionId:'legacy',connections:[{id:'legacy',enabled:true}]}}
-          : {defaultEngine:defaults,codex:{enabled:true}},
+          : {defaultEngine:defaults,codex:{enabled:true},codexNative:{enabled:true,mode:'bridge'}},
     }),
   });
   return context;

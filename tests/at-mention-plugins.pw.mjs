@@ -168,11 +168,11 @@ try {
     await input.fill("@sha");
     await pluginMenu.waitFor();
     await toggle(false);
-    await page.getByRole("button", { name: "shared.md", exact: true }).waitFor();
+    await page.getByRole("option", { name: "shared.md", exact: true }).waitFor();
     assert.equal(await pluginMenu.count(), 0);
     await toggle(true);
     await pluginMenu.waitFor();
-    assert.equal(await page.getByRole("button", { name: "shared.md", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("option", { name: "shared.md", exact: true }).count(), 0);
 
     // Pi dynamic skills are copied from the current session's get_commands
     // response as text suggestions only. A delayed prior-session reply cannot

@@ -475,7 +475,7 @@ async function openContext(b, origin) {
 }
 
 async function waitEnhancementsReady(page) {
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
 }
 
 function assertCleanPage(pageErrors, http5xx, label) {
@@ -556,8 +556,10 @@ try {
   assert.ok(!syncText.includes("离线"), `Empty Swarm panel must not show '离线', got '${syncText}'`);
 
   // Create board via UI (+ 新建协作)
-  await swarmPanel.locator('[data-swarm-action="toggle-create"]').click();
   const createForm = swarmPanel.locator('[data-swarm-create-form="true"]');
+  if (!(await createForm.isVisible())) {
+    await swarmPanel.locator('[data-swarm-action="toggle-create"]').click();
+  }
   await createForm.waitFor({ state: "visible" });
   const advToggle = createForm.locator('[data-swarm-action="toggle-create-advanced"]');
   if ((await advToggle.count()) > 0 && (await advToggle.getAttribute("aria-expanded")) !== "true") {
@@ -798,7 +800,16 @@ try {
   // -------------------------------------------------------------------------
   console.log("[Case 4] Checking topbar terminal trigger and multiplex stream...");
   const reqStartIdx = requests.length;
-  await page.locator('[data-terminal-trigger="true"]').click();
+  const clickTerminalTrigger = async () => {
+    const directTerm = page.locator('[data-terminal-trigger="true"]:visible');
+    if ((await directTerm.count()) > 0) {
+      await directTerm.first().click();
+    } else {
+      await page.locator('[data-topbar-overflow-trigger="true"]').click();
+      await page.locator('[data-topbar-overflow-menu="true"] [data-terminal-trigger="true"]').click();
+    }
+  };
+  await clickTerminalTrigger();
   await page.locator(".terminal-panel:visible .is-ready").waitFor({ state: "visible", timeout: 20_000 });
   await page.locator(".terminal-panel:visible .xterm-helper-textarea").focus();
   await page.keyboard.type("echo AWP_E2E_TERM_OK");
@@ -815,7 +826,7 @@ try {
   assert.equal(termBatchReqs.length, 0, `Expected 0 terminal batch-poll requests, got ${termBatchReqs.length}`);
 
   // Close terminal/file panel cleanly
-  await page.locator('[data-terminal-trigger="true"]').click();
+  await clickTerminalTrigger();
   assertCleanPage(pageErrors, http5xx, "Case 4");
   console.log("[Case 4] PASSED");
 
@@ -901,7 +912,15 @@ try {
   assert.equal(readFileSync(join(projectDir, "work.txt"), "utf8"), "TURN2_CONTENT\n");
   assert.equal(existsSync(join(projectDir, "turn2-extra.txt")), true);
 
-  await page.locator('[data-checkpoint-trigger="true"]').click();
+  {
+    const directCp = page.locator('[data-checkpoint-trigger="true"]:visible');
+    if ((await directCp.count()) > 0) {
+      await directCp.first().click();
+    } else {
+      await page.locator('[data-topbar-overflow-trigger="true"]').click();
+      await page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="checkpoints"]').click();
+    }
+  }
   const cpModal = page.locator('[data-checkpoint-modal="true"]');
   await cpModal.waitFor({ state: "visible" });
   await cpModal.locator('[data-checkpoint-list="true"]').waitFor({ state: "visible" });

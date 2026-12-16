@@ -6,7 +6,7 @@ import { transform } from "esbuild";
 
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const start = source.indexOf("  const restoreExplicitSessionByLookup =");
-const end = source.indexOf("  // Restore an explicit Codex link", start);
+const end = source.indexOf("  // Restore an explicit Codex or ACP link", start);
 assert.ok(start >= 0 && end > start, "Pi restore effect is present");
 const effectSource = source.slice(start, end);
 const executable = (await transform(effectSource, { loader: "tsx", target: "es2022" })).code;

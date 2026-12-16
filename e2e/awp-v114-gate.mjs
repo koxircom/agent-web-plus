@@ -45,7 +45,7 @@ function assertCleanPage(pageErrors, http5xx, label) {
 }
 
 async function waitEnhancementsReady(page) {
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
 }
 
 let server;

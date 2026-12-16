@@ -1923,7 +1923,7 @@ test("high-context warning banner removed in favor of silent background compacti
   const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
   const eventHandlerSrc = readFileSync(new URL("../hooks/use-agent-session/processAgentEvent.ts", import.meta.url), "utf8");
 
-  assert.match(windowSrc, /onCompact=\{!\(isCodexSession \|\| isAcpSession\) && \(session \|\| isNew\) \? handleCompact : undefined\}/);
+  assert.match(windowSrc, /onCompact=\{\(session \|\| isNew\) \? handleCompact : undefined\}/);
   assert.doesNotMatch(input, /data-pi-high-context-banner/);
   assert.doesNotMatch(input, /data-pi-high-context-compact-btn/);
   assert.doesNotMatch(input, /chat-high-context-banner/);

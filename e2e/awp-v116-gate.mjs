@@ -47,7 +47,7 @@ function assertCleanPage(pageErrors, http5xx, label) {
 }
 
 async function waitEnhancementsReady(page) {
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
 }
 
 function runGit(cwd, args) {
@@ -524,6 +524,9 @@ try {
   const tasksTrigger = page.locator('[data-topbar-panel-trigger="tasks"]:visible').first();
   if ((await tasksTrigger.count()) > 0) {
     await tasksTrigger.click();
+  } else {
+    await page.locator('[data-topbar-overflow-trigger="true"]').click();
+    await page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="tasks"]').click();
   }
   await page.locator('[data-swarm-trigger="true"]').first().click();
   const boardSelect = page.locator("select.swarm-board-select").first();
@@ -568,20 +571,22 @@ try {
   // -------------------------------------------------------------------------
   console.log("[Case 5] Checking all 5 lazy native engines mounted cleanly...");
   const mounted = await page.evaluate(() => ({
-    loaded: Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__),
-    settingsPanels: Boolean(window.__PI_ENH_SETTINGS_PANELS_ENGINE__),
-    sidebarMetadata: Boolean(window.__PI_ENH_SIDEBAR_METADATA_ENGINE__),
-    archiveState: Boolean(window.__PI_ENH_ARCHIVE_STATE_ENGINE__),
-    historyOrder: Boolean(window.__PI_ENH_HISTORY_ORDER_ENGINE__),
-    sessionCache: Boolean(window.__PI_ENH_SESSION_CACHE_ENGINE__),
+    standalone: Boolean(window.__PI_WEB_STANDALONE_VERSION__),
+    legacyLoaded: Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__),
+    legacySettingsPanels: Boolean(window.__PI_ENH_SETTINGS_PANELS_ENGINE__),
+    legacySidebarMetadata: Boolean(window.__PI_ENH_SIDEBAR_METADATA_ENGINE__),
+    legacyArchiveState: Boolean(window.__PI_ENH_ARCHIVE_STATE_ENGINE__),
+    legacyHistoryOrder: Boolean(window.__PI_ENH_HISTORY_ORDER_ENGINE__),
+    legacySessionCache: Boolean(window.__PI_ENH_SESSION_CACHE_ENGINE__),
   }));
   assert.deepEqual(mounted, {
-    loaded: true,
-    settingsPanels: true,
-    sidebarMetadata: true,
-    archiveState: true,
-    historyOrder: true,
-    sessionCache: true,
+    standalone: true,
+    legacyLoaded: false,
+    legacySettingsPanels: false,
+    legacySidebarMetadata: false,
+    legacyArchiveState: false,
+    legacyHistoryOrder: false,
+    legacySessionCache: false,
   });
 
   assertCleanPage(pageErrors, http5xx, "Case 5");

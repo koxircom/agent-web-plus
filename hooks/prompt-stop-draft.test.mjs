@@ -47,7 +47,7 @@ function harness(engine, migrate, isNew = true) {
     setStopRequested: value => { state.stopping = value; }, setAgentPhase() {}, setPromptAnchorActive() {}, setPromptScrollRevision() {},
     setPendingModel() {}, dispatch() {}, bumpSessionEpoch() {}, cancelEventStreamGrace() {}, markOptimisticUserMessage() {},
     userMessageKey: () => 'synthetic', promoteNewSession() {}, waitForPromptSettlement() {}, reconcileAgentState() {},
-    loadSession: async () => {}, closeEvents() {}, addNotice: notice => state.notices.push(notice), console,
+    isSwarmCommandText: () => false, loadSession: async () => {}, closeEvents() {}, addNotice: notice => state.notices.push(notice), console,
   };
   return { ...vm.runInNewContext(code, scope), scope, sid, state };
 }

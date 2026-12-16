@@ -68,7 +68,8 @@ test('tag data updates notify subscribers', () => {
 test('native SessionSearch owns tag filter bar rendering without legacy search engine', () => {
   const searchSrc = fs.readFileSync(path.join(__dirname, '../components/SessionSearch.tsx'), 'utf8');
   assert.match(searchSrc, /pi-enh-session-tag-filter-bar/);
-  assert.equal(fs.existsSync(path.join(__dirname, '../lib/native-session-search-engine.ts')), false);
+  const bootstrapSrc = fs.readFileSync(path.join(__dirname, '../components/NativeClientBootstrap.tsx'), 'utf8');
+  assert.doesNotMatch(bootstrapSrc, /native-session-search-engine|__PI_ENH_SESSION_SEARCH_ENGINE__/);
 });
 
 test('cross-tab tag storage changes notify the native state', () => {

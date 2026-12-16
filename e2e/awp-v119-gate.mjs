@@ -160,7 +160,7 @@ try {
   page.on("response", (res) => { if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`); });
 
   await page.goto(origin, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
   await page.waitForFunction((v) => document.body.innerText.includes(v), `v${pkg.version}`, { timeout: 15_000 });
   const bodyText = await page.locator("body").innerText();
   assert.match(bodyText, new RegExp(`v${pkg.version.replace(/\./g, "\\.")}`));
@@ -184,13 +184,17 @@ try {
     await delay(150);
   }
   await page.locator(".settings-section-tab").filter({ hasText: "增强插件" }).click();
-  await page.locator(".pi-enh-plugins-panel [data-module-row]").first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator("[data-module-row]").first().waitFor({ state: "visible", timeout: 15_000 });
   await page.keyboard.press("Escape").catch(() => {});
 
   // Open Swarm panel cleanly via unified Tasks & Collab popover or direct trigger if present
   const tasksTrigger = page.locator('[data-topbar-panel-trigger="tasks"]:visible').first();
   if ((await tasksTrigger.count()) > 0) {
     await tasksTrigger.click();
+    await page.locator('[data-swarm-trigger="true"]').first().waitFor({ state: "visible", timeout: 10_000 });
+  } else {
+    await page.locator('[data-topbar-overflow-trigger="true"]').click();
+    await page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="tasks"]').click();
     await page.locator('[data-swarm-trigger="true"]').first().waitFor({ state: "visible", timeout: 10_000 });
   }
   const swarmTrigger = page.locator('[data-swarm-trigger="true"]').first();

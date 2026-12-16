@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.51.1] - 2026-12-17
+
+### Fixed
+- **修复分栏 Diff 视图行内批注键不一致导致的编辑器无法展开问题**：
+  - 修复 `components/file-viewer/DiffViewSection.tsx` 中分栏模式（Split Diff View）渲染行内批注/编辑器时 `leftKey` / `rightKey` 误带入行索引后缀 `:${ri}` 与点击按钮 `lineKey` 不一致的缺陷，确保分栏与堆叠视图行内批注创建、展示与切换一致可用。
+- **GitHub Actions CI Gate 全链路测试夹具与契约对齐**：
+  - 将 v1.13–v1.29 单元测试、`test:contracts`、`bench:v113`、`qa:release`（22 个分片）、v1.10–v1.20 Playwright E2E 门禁与 Tier-1 Core（27 个规格）全面对齐至 v1.51.0 架构（`NativeClientBootstrap`、模块化 `hooks/use-agent-session/*` 与 `components/app-shell/*`、Antigravity 顶栏三点收纳菜单、环境光字标 `hero-ambient-watermark`、原生 `sidebar-decorations-store` / `project-status-store` 及三引擎 ACP 支持）。
+  - 全部静态检查（Node 22/24 TypeScript、版本同步、发布安全扫描、增强冻结校验、Playwright 清单覆盖）、Python 测试、生产构建与端到端门禁 100% 通过。
+
 ## [1.51.0] - 2026-12-16
 
 ### Added & Improved

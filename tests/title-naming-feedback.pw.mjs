@@ -139,6 +139,7 @@ test("title naming 失败标签在真实界面中绑定 source-owner 且支持�
                     completionNotificationSuppressedSessionIds: [],
                     renderedAt: Date.now(),
                   }}
+                  executionEngine="codex"
                   initialSessionId="codex:session-A"
                   onSelectSession={() => {}}
                   onNewSession={() => {}}
@@ -156,7 +157,6 @@ test("title naming 失败标签在真实界面中绑定 source-owner 且支持�
     format: "iife",
     platform: "browser",
     loader: {
-      ".css": "empty",
       ".woff2": "empty",
       ".woff": "empty",
       ".ttf": "empty",
@@ -171,6 +171,15 @@ test("title naming 失败标签在真实界面中绑定 source-owner 且支持�
       "process.env.NODE_ENV": '"production"',
       "process.env": "{}",
     },
+    plugins: [{
+      name: "css-stub",
+      setup(b) {
+        b.onLoad({ filter: /\.css$/ }, () => ({
+          contents: "export default new Proxy({}, { get: (_, k) => String(k) });",
+          loader: "js",
+        }));
+      },
+    }],
   });
 
   const server = http.createServer((req, res) => {
@@ -178,6 +187,39 @@ test("title naming 失败标签在真实界面中绑定 source-owner 且支持�
     if (url.pathname === "/bundle.js") {
       res.setHeader("Content-Type", "application/javascript; charset=utf-8");
       res.end(bundle.outputFiles[0].text);
+      return;
+    }
+    if (url.pathname === "/api/enhancement-state") {
+      res.statusCode = 204;
+      res.setHeader("x-pi-enhancement-state", "absent");
+      res.end();
+      return;
+    }
+    if (url.pathname === "/api/models-config") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ providers: {}, archivedSessions: [], archivedRevision: 0 }));
+      return;
+    }
+    if (url.pathname === "/api/sessions") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({
+        sessions: [
+          { id: "codex:session-A", path: "/isolated/codex:session-A.jsonl", cwd: "/workspace/project", name: "会话 A - 命名测试", titleNaming: { status: "failed", message: "自动命名失败，稍后将自动重试" }, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 1, firstMessage: "会话 A - 命名测试" },
+          { id: "codex:session-B", path: "/isolated/codex:session-B.jsonl", cwd: "/workspace/project", name: "会话 B - 正常命名", titleNaming: null, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 1, firstMessage: "会话 B - 正常命名" },
+        ],
+        sessionListVersion: 1,
+        runningSessionIds: [],
+      }));
+      return;
+    }
+    if (url.pathname === "/api/agent/running") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ runningSessionIds: [], sessionListVersion: 1 }));
+      return;
+    }
+    if (url.pathname.startsWith("/api/")) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
     res.setHeader("Content-Type", "text/html; charset=utf-8");

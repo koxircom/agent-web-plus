@@ -79,7 +79,10 @@ const bundle = await build({
     import { I18nProvider } from "./hooks/useI18n";
     import { SessionSearch } from "./components/SessionSearch";
     import { reconcileSessionSearchResults } from "./lib/session-search-order";
+    import { initSidebarDecorations } from "./lib/sidebar-decorations-store";
     const fixture = window.__SESSION_SEARCH_FIXTURE__;
+    if (fixture.archivedIds?.length) { try { localStorage.setItem("pi-enh-session-archived", JSON.stringify(fixture.archivedIds.map((id) => ({ id, archivedAt: Date.now() })))); } catch {} }
+    initSidebarDecorations({ initialPinArchive: { pinnedSessionIds: [], archivedSessionIds: fixture.archivedIds ?? [] } });
     window.__SESSION_SEARCH_RECONCILE__ = reconcileSessionSearchResults;
     const rows = fixture.rows;
     function App() {

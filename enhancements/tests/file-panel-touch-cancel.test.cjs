@@ -17,7 +17,7 @@ test('native AppShell owns opening authorization, touch restore policy, closed i
  const app=read('components/AppShell.tsx')+'\n'+read('components/app-shell/useAppShellFileAndTrustOps.ts');
  assert.match(app,/if \(!rightPanelOpen && !filePanelActivation\.consume\(\)\) return/);
  assert.match(app,/if \(!filePanelActivation\.consume\(\)\) return false/);
- assert.match(app,/!piExecutionReady \|\| !filePanelActivation\.consume\(\)/);
+ assert.match(app,/\(!piExecutionReady && activeExecutionEngine !== "acp"\) \|\| !filePanelActivation\.consume\(\)/);
  assert.match(app,/saved\.open && !isTouchCapableFilePanelEnvironment\(\)/);
  assert.match(app,/direction: "either"/);assert.match(app,/inert=\{!rightPanelOpen\}/);
  assert.equal((app.match(/getThreshold: getDrawerSwipeThreshold/g)||[]).length,2,'file and sidebar drawers retain the same existing swipe-distance preference');

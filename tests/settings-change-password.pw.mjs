@@ -61,7 +61,11 @@ test("Settings General account-security change password form validates, toggles 
       write: false,
       format: "iife",
       alias: { "@": root },
-      define: { "process.env.NODE_ENV": '"development"' },
+      define: {
+        "process.env.NODE_ENV": '"development"',
+        "process.env": JSON.stringify({ NODE_ENV: "development" }),
+        process: JSON.stringify({ env: { NODE_ENV: "development" } }),
+      },
       plugins: [
         {
           name: "css-stub",

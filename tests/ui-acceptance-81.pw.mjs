@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
@@ -46,8 +47,45 @@ const bundle = await esbuild.build({
 
 const css = readFileSync(resolve(root, "app/globals.css"), "utf8")
   .replace(/^\s*@import[^;]+;\s*/gm, "");
+const bundleJs = bundle.outputFiles[0].text;
 
 test("#81 concise delete menu keeps the confirm control anchored and sends no delete", async () => {
+  const deleteRequests = [];
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname === "/bundle.js") {
+      res.setHeader("content-type", "application/javascript; charset=utf-8");
+      res.end(bundleJs);
+      return;
+    }
+    if (req.method === "DELETE" && u.pathname.startsWith("/api/sessions/")) {
+      deleteRequests.push(u.pathname);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true, deleted: true, sessionId }));
+      return;
+    }
+    if (u.pathname.startsWith("/api/")) {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    const x = Number(u.searchParams.get("x") || 24);
+    const y = Number(u.searchParams.get("y") || 760);
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div><script>
+      window.__MENU_FIXTURE__ = { id: ${JSON.stringify(sessionId)}, x: ${x}, y: ${y}, closeCalls: 0 };
+      window.__DELETE_FETCH_CALLS__ = 0;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if ((init?.method || "").toUpperCase() === "DELETE") window.__DELETE_FETCH_CALLS__ += 1;
+        return origFetch(input, init);
+      };
+    </script><script src="/bundle.js"></script></body></html>`);
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
   const executablePath = process.env.UI_ACCEPTANCE_CHROMIUM
     || process.env.CI_BROWSER_PATH
     || process.env.COMPOSER_CHROMIUM_PATH;
@@ -66,14 +104,7 @@ test("#81 concise delete menu keeps the confirm control anchored and sends no de
       const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height } });
       const pageErrors = [];
       page.on("pageerror", error => pageErrors.push(error.message));
-      await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div><script>
-        window.__MENU_FIXTURE__ = { id: ${JSON.stringify(sessionId)}, x: ${viewport.x}, y: ${viewport.y}, closeCalls: 0 };
-        window.__DELETE_FETCH_CALLS__ = 0;
-        window.__DELETE_COMMAND_CALLS__ = [];
-        window.fetch = async () => { window.__DELETE_FETCH_CALLS__ += 1; return new Response("{}", { headers: { "content-type": "application/json" } }); };
-        window.__PI_ENH_GET_SESSION_ROW_STATE__ = () => ({ pinned: false, unread: false, color: "" });
-        window.__PI_ENH_SESSION_ROW_COMMAND__ = (...args) => { window.__DELETE_COMMAND_CALLS__.push(args); return false; };
-      </script><script>${bundle.outputFiles[0].text}</script></body></html>`);
+      await page.goto(`${origin}/?x=${viewport.x}&y=${viewport.y}`);
 
       const menu = page.locator('[data-menu-panel="main"]');
       const deleteItem = page.locator('[data-action="delete"]');
@@ -94,10 +125,10 @@ test("#81 concise delete menu keeps the confirm control anchored and sends no de
       assert.ok(menuAfter && itemAfter);
       assert.ok(Math.abs(menuAfter.x - menuBefore.x) <= 1, `menu x moved: ${menuBefore.x} -> ${menuAfter.x}`);
       assert.ok(Math.abs(menuAfter.y - menuBefore.y) <= 1, `menu y moved: ${menuBefore.y} -> ${menuAfter.y}`);
-      assert.ok(Math.abs(itemAfter.x - itemBefore.x) <= 1, `delete item x moved: ${itemBefore.x} -> ${itemAfter.x}`);
-      assert.ok(Math.abs(itemAfter.y - itemBefore.y) <= 1, `delete item y moved: ${itemBefore.y} -> ${itemAfter.y}`);
+      assert.ok(Math.abs(itemAfter.x - itemBefore.x) <= 1, `delete x moved: ${itemBefore.x} -> ${itemAfter.x}`);
+      assert.ok(Math.abs(itemAfter.y - itemBefore.y) <= 1, `delete y moved: ${itemBefore.y} -> ${itemAfter.y}`);
       assert.equal(await page.evaluate(() => window.__DELETE_FETCH_CALLS__), 0);
-      assert.deepEqual(await page.evaluate(() => window.__DELETE_COMMAND_CALLS__), []);
+      assert.equal(deleteRequests.length, 0);
       assert.deepEqual(pageErrors, []);
 
       results.push({
@@ -109,21 +140,14 @@ test("#81 concise delete menu keeps the confirm control anchored and sends no de
       });
       await page.close();
     }
-    // Also verify the two-click confirmation flow inside the same Chromium instance:
-    // click #1 arms red confirm -> 50ms accidental bounce ignored -> ~260ms click (even inside browser 500ms dblclick window) triggers deletion immediately.
+
+    // Two-click confirmation flow with bounce protection:
+    // click #1 arms red confirm -> 50ms accidental bounce ignored -> ~240ms click dispatches DELETE and closes menu optimistically.
     {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       const pageErrors = [];
       page.on("pageerror", error => pageErrors.push(error.message));
-      await page.setContent(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div><script>
-        window.__MENU_FIXTURE__ = { id: ${JSON.stringify(sessionId)}, x: 24, y: 200, closeCalls: 0 };
-        window.__DELETE_COMMAND_CALLS__ = [];
-        window.__PI_ENH_GET_SESSION_ROW_STATE__ = () => ({ pinned: false, unread: false, color: "" });
-        window.__PI_ENH_SESSION_ROW_COMMAND__ = (...args) => new Promise((resolve) => {
-          window.__DELETE_COMMAND_CALLS__.push(args);
-          window.__RESOLVE_DELETE__ = () => resolve(true);
-        });
-      </script><script>${bundle.outputFiles[0].text}</script></body></html>`);
+      await page.goto(`${origin}/?x=24&y=200`);
 
       const deleteItem = page.locator('[data-action="delete"]');
       await deleteItem.waitFor({ state: "visible" });
@@ -134,26 +158,25 @@ test("#81 concise delete menu keeps the confirm control anchored and sends no de
 
       await page.mouse.click(cx, cy);
       await page.waitForFunction(() => document.querySelector('[data-action="delete"]')?.classList.contains("is-confirming"));
-      assert.deepEqual(await page.evaluate(() => window.__DELETE_COMMAND_CALLS__), []);
+      assert.equal(deleteRequests.length, 0);
 
       await page.waitForTimeout(50);
       await page.mouse.click(cx, cy);
-      assert.deepEqual(await page.evaluate(() => window.__DELETE_COMMAND_CALLS__), []);
+      assert.equal(deleteRequests.length, 0);
 
       await page.waitForTimeout(240);
       await page.mouse.click(cx, cy);
-      await page.waitForFunction(() => Array.isArray(window.__DELETE_COMMAND_CALLS__) && window.__DELETE_COMMAND_CALLS__.length === 1);
-      assert.deepEqual(await page.evaluate(() => window.__DELETE_COMMAND_CALLS__), [[sessionId, "delete"]]);
-      assert.match(await deleteItem.textContent(), /正在删除…/);
-      assert.equal(await deleteItem.evaluate(el => el.classList.contains("is-confirming")), true);
-
-      await page.evaluate(() => window.__RESOLVE_DELETE__?.());
       await page.waitForFunction(() => window.__MENU_FIXTURE__.closeCalls === 1);
+      await page.waitForFunction(() => window.__DELETE_FETCH_CALLS__ === 1);
+      assert.equal(deleteRequests.length, 1);
+      assert.equal(deleteRequests[0], `/api/sessions/${sessionId}`);
       assert.deepEqual(pageErrors, []);
       await page.close();
     }
     process.stdout.write(`${JSON.stringify({ status: "passed", fixture: "synthetic Pi session", results })}\n`);
   } finally {
     await browser.close();
+    server.closeAllConnections();
+    await new Promise((resolveClose) => server.close(resolveClose));
   }
 });

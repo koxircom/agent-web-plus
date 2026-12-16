@@ -160,7 +160,7 @@ try {
   page.on("response", (res) => { if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`); });
 
   await page.goto(origin, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
   await page.waitForFunction((v) => document.body.innerText.includes(v), versionLabel, { timeout: 15_000 });
   const bodyText = await page.locator("body").innerText();
   assert.ok(bodyText.includes(versionLabel), `Expected homepage to display ${versionLabel}`);
@@ -169,7 +169,7 @@ try {
   const dialog = page.locator('[role="dialog"], .settings-modal').first();
   await dialog.waitFor({ state: "visible", timeout: 10_000 });
   await page.locator(".settings-section-tab").filter({ hasText: "增强插件" }).click();
-  await page.locator(".pi-enh-plugins-panel [data-module-row]").first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator("[data-module-row]").first().waitFor({ state: "visible", timeout: 15_000 });
   await page.keyboard.press("Escape").catch(() => {});
 
   assert.deepEqual(pageErrors, []);

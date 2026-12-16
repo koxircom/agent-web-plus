@@ -661,7 +661,7 @@ async function openContext(b, origin) {
 }
 
 async function waitEnhancementsReady(page) {
-  await page.waitForFunction(() => Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__), {}, { timeout: 25_000 });
+  await page.waitForFunction(() => Boolean(window.__PI_WEB_STANDALONE_VERSION__), {}, { timeout: 25_000 });
 }
 
 function assertCleanPage(pageErrors, http5xx, apiErrors, label) {
@@ -774,7 +774,15 @@ try {
   assert.equal(readFileSync(join(nonGitProjectDir, "alpha.txt"), "utf8"), "NONGIT_ALPHA_V2\n");
   assert.equal(existsSync(join(nonGitProjectDir, "beta.txt")), true);
 
-  await page.locator('[data-checkpoint-trigger="true"]').click();
+  {
+    const directCp = page.locator('[data-checkpoint-trigger="true"]:visible');
+    if ((await directCp.count()) > 0) {
+      await directCp.first().click();
+    } else {
+      await page.locator('[data-topbar-overflow-trigger="true"]').click();
+      await page.locator('[data-topbar-overflow-menu="true"] [data-topbar-panel-trigger="checkpoints"]').click();
+    }
+  }
   const cpModal = page.locator('[data-checkpoint-modal="true"]');
   await cpModal.waitFor({ state: "visible" });
   await cpModal.getByText("目录快照（非 Git）").first().waitFor({ state: "visible" });
@@ -884,8 +892,10 @@ try {
   const swarmPanel = page.locator('[data-swarm-panel="true"]');
   await swarmPanel.waitFor({ state: "visible" });
 
-  await swarmPanel.locator('[data-swarm-action="toggle-create"]').click();
   const createForm = swarmPanel.locator('[data-swarm-create-form="true"]');
+  if (!(await createForm.isVisible())) {
+    await swarmPanel.locator('[data-swarm-action="toggle-create"]').click();
+  }
   await createForm.waitFor({ state: "visible" });
   const advToggle = createForm.locator('[data-swarm-action="toggle-create-advanced"]');
   if ((await advToggle.count()) > 0 && (await advToggle.getAttribute("aria-expanded")) !== "true") {

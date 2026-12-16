@@ -37,20 +37,9 @@ test("v1.30.19 renders restrained Liquid Glass tag pills across sidebar, filter 
     '  "s-4": ["tag-think"],',
     '  "s-5": ["tag-verify", "tag-think", "tag-urgent"],',
     "};",
-    'let activeFilterId = "tag-think";',
     'localStorage.setItem("pi-enh-session-tags-definitions-v1", JSON.stringify(TAG_DEFS));',
     'localStorage.setItem("pi-enh-session-tags-mapping-v1", JSON.stringify(TAG_MAPPINGS));',
     "window.__PI_ENH_IS_PLUGIN_ENABLED__ = () => true;",
-    "window.__PI_ENH_GET_SEARCH_TAG_FILTER__ = () => ({",
-    "  enabled: true,",
-    "  activeTagId: activeFilterId,",
-    '  tags: TAG_DEFS.map((t) => ({ ...t, bg: "rgba(56, 189, 248, 0.16)", border: "rgba(56, 189, 248, 0.35)" })), ',
-    "  mappings: TAG_MAPPINGS,",
-    "});",
-    "window.__PI_ENH_SET_SEARCH_TAG_FILTER__ = (id) => {",
-    "  activeFilterId = id;",
-    '  window.dispatchEvent(new Event("pi:session-tag-filter-change"));',
-    "};",
     "const SESSIONS = [",
     '  { id: "s-1", path: "/tmp/s1.jsonl", cwd: "/workspace/work", name: "WireGuard代理分流与出海网络配置优化", modified: new Date(NOW - 10 * 86400e3).toISOString(), created: new Date(NOW - 20 * 86400e3).toISOString(), messageCount: 3310, firstMessage: "WireGuard", pinned: true, nativeMetadata: { pinningSupported: true, model: "gpt-6.1-sol · xhigh" } },',
     '  { id: "s-2", path: "/tmp/s2.jsonl", cwd: "/workspace/work", name: "雪车配件询价表匹配供应商价格与历史报价", modified: new Date(NOW - 25 * 86400e3).toISOString(), created: new Date(NOW - 30 * 86400e3).toISOString(), messageCount: 373, firstMessage: "雪车配件", pinned: true, nativeMetadata: { pinningSupported: true, model: "gpt-6.1-sol · xhigh" } },',
@@ -191,7 +180,9 @@ test("v1.30.19 renders restrained Liquid Glass tag pills across sidebar, filter 
         assert.ok(rowBoxes[i].top >= rowBoxes[i - 1].bottom - 0.5, "Tagged rows must not overlap vertically");
       }
 
-      const activeFilter = page.locator(".pi-enh-tag-filter-pill.is-active");
+      await page.locator('.pi-enh-tag-filter-pill[data-tag-filter-id="tag-think"]').first().click();
+      const activeFilter = page.locator('.pi-enh-tag-filter-pill[data-tag-filter-id="tag-think"].is-active').first();
+      await activeFilter.waitFor();
       const filterInfo = await activeFilter.evaluate((el) => {
         const s = getComputedStyle(el);
         return { radius: s.borderRadius, backdrop: s.backdropFilter, boxShadow: s.boxShadow, borderTopWidth: s.borderTopWidth };

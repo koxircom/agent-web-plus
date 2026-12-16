@@ -25,7 +25,7 @@ try {
     const context=await browser.newContext({viewport:{width,height:900},hasTouch:width===390,locale:'zh-CN',serviceWorkers:'block'});
     const token='v1.'+(Math.floor(Date.now()/1000)+3600)+'.'+crypto.randomBytes(16).toString('hex');
     await context.addCookies([{name:'pi_web_session',value:token+'.'+crypto.createHmac('sha256',password).update('pi-web-session:'+token).digest('hex'),url:origin}]);
-    await context.addInitScript(()=>{localStorage.setItem('pi-locale','zh-CN');localStorage.setItem('pi-web:settings-navigation',JSON.stringify({section:'learning'}));});
+    await context.addInitScript(()=>{localStorage.setItem('pi-locale','zh-CN');localStorage.setItem('pi-web:settings-navigation',JSON.stringify({section:'removed-legacy-section'}));});
     await context.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url()),p=url.pathname,json=data=>route.fulfill({json:data});
       if(url.origin!==origin)return route.abort('blockedbyclient');
@@ -47,7 +47,7 @@ try {
     await page.goto(origin+'/?engine=pi&cwd=%2Fisolated',{waitUntil:'domcontentloaded'});await page.locator('textarea').last().waitFor();
     const sidebar=page.getByRole('button',{name:/^(显示侧边栏|Show sidebar)$/});if(await sidebar.isVisible())await sidebar.click();
     await page.locator('[data-shortcut-id="general"]').click();const dialog=page.getByRole('dialog').first();await dialog.waitFor();
-    assert.equal(await dialog.locator('.settings-section-tab').filter({hasText:'自动复盘'}).count(),0);
+    assert.equal(await dialog.locator('.settings-section-tab[aria-current="page"]').filter({hasText:'常规'}).count(),1);
     assert.equal(learningRequests,0);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     cases.push({width,legacyNavigationAbsent:true,learningRequests});await context.close();
   }

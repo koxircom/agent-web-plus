@@ -61,6 +61,6 @@ try {
     for(const rect of [metrics.label,...metrics.buttons,...(metrics.version?[metrics.version]:[])])assert.ok(rect.left>=metrics.header.left-.5&&rect.right<=metrics.header.right+.5,context);
     cases.push({width,scale,engine,connected,textLines:metrics.textLines});
   }
-  await page.goto(`${origin}/?width=220&engine=codex&connected=true`);await page.getByRole('button',{name:'切换 Agent',exact:true}).click();await page.getByRole('option').filter({hasText:'Pi Agent'}).click();await page.locator('.agent-engine-label-pi').waitFor();
+  await page.goto(`${origin}/?width=220&engine=codex&connected=true`);await page.getByRole('button',{name:'切换 Agent',exact:true}).click();await page.getByRole('option').filter({hasText:'Pi Agent'}).click();await page.locator('button[aria-label="切换 Agent"][title^="Pi Agent"]').waitFor();
   console.log(JSON.stringify({status:"passed",cases:cases.length,engineSwitch:true,scope:"native shared component and real compiled CSS; fixture actions"}));
 }finally{await browser.close();server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));}

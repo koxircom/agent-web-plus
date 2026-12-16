@@ -9,7 +9,7 @@ const { build } = require("esbuild");
 const { chromium } = require("playwright");
 const root = fileURLToPath(new URL("..", import.meta.url));
 assert.equal(fs.existsSync(path.join(root, "lib/enhancements-runtime")), false);
-assert.equal(fs.existsSync(path.join(root, "lib/native-composer-workflow-engine.ts")), false);
+assert.equal(fs.readFileSync(path.join(root, "components/NativeClientBootstrap.tsx"), "utf8").includes("native-composer-workflow-engine"), false);
 
 const script = `import React from 'react';
 import { createRoot } from 'react-dom/client';

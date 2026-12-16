@@ -33,6 +33,7 @@ function makeHarness() {
     skipInitialProjectSelection: false,
     executionEngine: "pi",
     isCodexEngine: false,
+    isAcpEngine: false,
     registeredCodexProjects: [],
     restoredRef: { current: false },
     hiddenProjects: [],
