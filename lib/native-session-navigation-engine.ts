@@ -4,6 +4,9 @@
  * and dormant SSE/hover preload engine extracted from enhancement module 03.
  */
 
+import usageLedgerCore from "../enhancements/usage-ledger-core.js";
+import { verifyCodexSessionDeleteSafety } from "./sidebar/synthetic-codex-delete.ts";
+
 export interface EnsureIngestedDeps {
   baseFetch?: any;
   originalWindowFetch?: any;
@@ -79,45 +82,10 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
   const win = deps.window ?? (typeof window !== "undefined" ? window : ({} as any));
   const nativeFetch = deps.baseFetch || deps.originalWindowFetch;
   if (sessionId.startsWith("codex:")) {
-    const reconcileRootPins = [
-      { id: "codex:cc_37529c08-012b-4c0a-89f7-41bde3893dbf:01a1d606-2c77-76c0-8d70-1de40dfc90f7", storeIdentity: "new-reconcile-owner-710062c9-e4d2-4037-a3e0-92470030e360", registrySha: "06ae9d1c833a8ceffc942459165076eedc767c75637ce215e8b060b6a47f55cc" },
-      { id: "codex:cc_a58a0e81-825c-4ff3-b6c3-798a670a902e:01a1d606-3e49-7822-8e06-e29dac01a290", storeIdentity: "new-reconcile-owner-0a595fa7-da8a-4147-8c7a-f4372c84f966", registrySha: "346895f1949bbd83bb980ab49119983187ae03b1d903c4751d8ed5cccdfca096" },
-      { id: "codex:cc_e6da3648-8dd1-4fe8-a8d3-dd473abe9ebb:01a1d64d-89e2-73e0-8871-fcd4fe1b5162", storeIdentity: "new-restore-ui-owner-10934db8-4721-4895-b1bd-92e6f26e987b", registrySha: "8ae4f5a300adf2853f084e31b3c6efa9c4f78e8ec6a8a9ee2cf301808a341577" },
-      { id: "codex:cc_923bf574-161f-4998-b999-275484382fb8:01a1d64d-acf4-7b03-af4c-be933d2d7b16", storeIdentity: "new-restore-ui-owner-ae65af88-f1cb-4cdd-b548-4f10e3a44495", registrySha: "f2bdf3fbf1573fc955389906ce6ce617e0cf6c8cfb9cf182d78af10b2fc95f36" },
-    ];
-    const reconcileRootPin = reconcileRootPins.find((pin) => pin.id === sessionId);
-    if (win.location?.port === "30140" && reconcileRootPin) {
-      if (!nativeFetch) throw new Error("Synthetic capability unavailable");
-      const response = await nativeFetch(`/api/sessions/${encodeURIComponent(sessionId)}/delete-capability`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-      const cap = response.ok ? await response.json() : null;
-      if (cap?.allowed === true && cap.sessionId === sessionId && cap.scope === "synthetic_cooperative_only" && cap.storeIdentity === reconcileRootPin.storeIdentity && cap.registrySha === reconcileRootPin.registrySha) return true;
-      throw new Error("Synthetic deletion capability not confirmed");
-    }
-    const rustRoots = new Set(["codex:cc_529ff7d5-1417-424f-aa27-b7ecbd7a3938:01a1d5b3-420f-7e83-b562-a937abfbf8cb", "codex:cc_529ff7d5-1417-424f-aa27-b7ecbd7a3938:01a1d5b3-4d25-7132-91cb-ba1bdefbbcba", "codex:cc_529ff7d5-1417-424f-aa27-b7ecbd7a3938:01a1d5b3-58fb-79a3-993c-d911c5e131ca"]);
-    if (win.location?.port === "30140" && rustRoots.has(sessionId)) {
-      if (!nativeFetch) throw new Error("Synthetic capability unavailable");
-      const response = await nativeFetch(`/api/sessions/${encodeURIComponent(sessionId)}/delete-capability`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-      const cap = response.ok ? await response.json() : null;
-      if (cap?.allowed === true && cap.sessionId === sessionId && cap.scope === "synthetic_cooperative_only" && cap.storeIdentity === "awp-http-owner-859c8792-ae8b-4a46-8a98-d078501b4065" && cap.registrySha === "d5901d4c2a5e2ad6897643b08826e8b8f1753c67fa24580a23986707081c2294") return true;
-      throw new Error("Synthetic capability not confirmed; deletion not sent");
-    }
-    const fixtures = new Set([
-      "codex:cc_e9d2aa03-d7b7-4630-9d59-70df243f2901:01a1d51d-8cea-75a2-b911-cb6acd9c7bd5",
-      "codex:cc_e9d2aa03-d7b7-4630-9d59-70df243f2901:01a1d51d-a864-7db2-b495-02ae810cfed6",
-    ]);
-    if (win.location?.port === "30140" && fixtures.has(sessionId)) {
-      if (!nativeFetch) throw new Error("Synthetic delete capability unavailable");
-      const response = await nativeFetch(`/api/sessions/${encodeURIComponent(sessionId)}/delete-capability`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-      const capability = response.ok ? await response.json() : null;
-      if (capability?.allowed === true && capability.scope === "synthetic_fixture" && capability.sessionId === sessionId) return true;
-      throw new Error("Synthetic delete capability changed; deletion not sent");
-    }
-    const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-    if (!new RegExp(`^codex:(?:cc_${uuid}:)?${uuid}$`).test(sessionId)) throw new Error("会话标识无效，删除已取消");
-    if (reconcileRootPin || rustRoots.has(sessionId) || fixtures.has(sessionId)) {
-      throw new Error("Synthetic deletion capability not confirmed");
-    }
-    return true;
+    return verifyCodexSessionDeleteSafety(sessionId, {
+      port: win.location?.port,
+      nativeFetch,
+    });
   }
   if (win.location?.port === "30142") return true;
   if (!nativeFetch) throw new Error("无法核验用量入账，已阻止删除");
@@ -148,9 +116,22 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
       usageDeleteGuard: typeof detail.usageDeleteGuard === "number" ? detail.usageDeleteGuard : 0,
     };
   };
-  const checkIngested = (id: string, meta: any) => {
-    const ledger = win.__PI_ENH_USAGE_LEDGER__;
-    try { win.PiUsageLedger.validate(ledger); } catch { return false; }
+  const validateLedger = (ledger: any) => {
+    if (!ledger || typeof ledger !== "object" || Array.isArray(ledger)) return false;
+    try {
+      if (typeof win.PiUsageLedger?.validate === "function") {
+        win.PiUsageLedger.validate(ledger);
+      } else {
+        usageLedgerCore.validate(ledger);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const checkIngested = (id: string, meta: any, ledgerOverride?: any) => {
+    const ledger = ledgerOverride ?? win.__PI_ENH_USAGE_LEDGER__;
+    if (!validateLedger(ledger)) return false;
     const seal = ledger?.sessions?.[id]?.ingestion;
     return seal?.source === "nas" && seal.complete === true &&
       Object.prototype.hasOwnProperty.call(seal, "lastEntryId") &&
@@ -184,11 +165,16 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
         }
       }
       if (result.ok !== true) throw new Error("服务端入账失败，已阻止删除");
-      await win.__PI_ENH_LOAD_OPTIONAL__("usage-panel");
-      if (!win.PiUsagePanel?.fetchSnapshotOnce) throw new Error("用量模块不可用，已阻止删除");
-      await win.PiUsagePanel.fetchSnapshotOnce(controller.signal);
+      const snapshotPayload = await request(`/api/usage/ledger?usageSnapshot=${Date.now()}`);
+      const rawLedger = snapshotPayload?.ledger && typeof snapshotPayload.ledger === "object"
+        ? snapshotPayload.ledger
+        : snapshotPayload;
+      if (!validateLedger(rawLedger)) throw new Error("用量快照校验失败，已阻止删除");
+      try {
+        win.__PI_ENH_USAGE_LEDGER__ = rawLedger;
+      } catch {}
       meta = await freshMeta();
-      if (!checkIngested(sessionId, meta)) {
+      if (!checkIngested(sessionId, meta, rawLedger)) {
         throw new Error("会话仍有未入账用量、未结束工具或版本变化，已阻止删除");
       }
     }
@@ -199,6 +185,14 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
   } finally {
     clearTimeout(timer);
   }
+}
+
+function cancelUnusedResponse(resp: any): void {
+  try {
+    if (resp && !resp.bodyUsed && typeof resp.body?.cancel === "function") {
+      void resp.body.cancel().catch(() => {});
+    }
+  } catch {}
 }
 
 export async function cachedSessionFetch(input: any, init: any, deps: CachedFetchDeps): Promise<any> {
@@ -430,14 +424,20 @@ export async function cachedSessionFetch(input: any, init: any, deps: CachedFetc
               ? deps.buildEnhancementSyncUrl?.(effectiveUrl, baseRev, anchors)
               : fetchInput;
             const bgResp = await activeFetch(revalInput, bgInit);
-            if (!isRevalidationValid()) return;
+            if (!isRevalidationValid()) {
+              cancelUnusedResponse(bgResp);
+              return;
+            }
             if (bgResp && (bgResp.ok || bgResp.status === 200)) {
               const rawJson = await bgResp.json();
               if (!isRevalidationValid()) return;
               let reconciled = deps.reconcileEnhancementSyncPayload?.(baseSnapshot, rawJson);
               if (reconciled?.action === "invalid_delta") {
                 const fallbackResp = await activeFetch(fetchInput, bgInit);
-                if (!isRevalidationValid() || !fallbackResp || (!fallbackResp.ok && fallbackResp.status !== 200)) return;
+                if (!isRevalidationValid() || !fallbackResp || (!fallbackResp.ok && fallbackResp.status !== 200)) {
+                  cancelUnusedResponse(fallbackResp);
+                  return;
+                }
                 const fallbackJson = await fallbackResp.json();
                 if (!isRevalidationValid()) return;
                 reconciled = deps.reconcileEnhancementSyncPayload?.(baseSnapshot, fallbackJson);
@@ -487,6 +487,8 @@ export async function cachedSessionFetch(input: any, init: any, deps: CachedFetc
                   } catch {}
                 }
               }
+            } else {
+              cancelUnusedResponse(bgResp);
             }
           } catch {}
           finally {
@@ -551,7 +553,11 @@ export async function cachedSessionFetch(input: any, init: any, deps: CachedFetc
             deps.enforceSessionCacheLRU?.();
             void deps.persistSessionDetail?.(sessionId, urlStr, stampedJson);
             if (coldFlightRef.resolve) { coldFlightRef.resolve(stampedJson); coldFlightRef.resolve = null; }
-            return deps.createCachedResponse?.(stampedJson, realResp.headers, "LIVE_WINDOW");
+            const cachedResp = deps.createCachedResponse?.(stampedJson, realResp.headers, "LIVE_WINDOW");
+            if (cachedResp) {
+              cancelUnusedResponse(realResp);
+              return cachedResp;
+            }
           }
         }
       } catch {}
@@ -1315,12 +1321,3 @@ export function createNativeSessionNavigationEngine(): NativeSessionNavigationEn
   };
 }
 
-export function installNativeSessionNavigationEngine(): NativeSessionNavigationEngineApi | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as { __PI_ENH_SESSION_NAVIGATION_ENGINE__?: NativeSessionNavigationEngineApi };
-  if (win.__PI_ENH_SESSION_NAVIGATION_ENGINE__) return win.__PI_ENH_SESSION_NAVIGATION_ENGINE__;
-  const api = createNativeSessionNavigationEngine();
-  win.__PI_ENH_SESSION_NAVIGATION_ENGINE__ = api;
-  window.dispatchEvent(new Event("pi-enh-session-navigation-ready"));
-  return api;
-}

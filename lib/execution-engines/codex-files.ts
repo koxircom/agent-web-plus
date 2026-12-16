@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import path from "node:path";
 import { readExecutionEngineSettings } from "../execution-engine-settings";
 import { resolveExecutionEngine } from "../execution-engine-context";
-import { decodeCodexSessionId } from "../codex-connection-session-id";
+import { decodeCodexSessionId, isNativeCodexSessionId } from "../codex-connection-session-id";
+import { isNativeCodexPreferred } from "./codex-native-settings";
 import { codexBridgeJson, codexBridgeRequest, CodexBridgeError } from "./codex-bridge-client";
 import { codexProjects } from "./codex-engine";
 import {
@@ -110,11 +111,14 @@ export async function shouldUseCodexWorkspace(
   requestedEngine?: unknown,
   requestedConnectionId?: string | null,
 ): Promise<boolean> {
+  if (isNativeCodexSessionId(sessionId)) return false;
   const connectionId = resolveCodexWorkspaceConnectionId(sessionId, requestedConnectionId);
   if (connectionId && requestedEngine === "pi") throw new RangeError("connectionId 仅支持 Codex");
   const fallback = (await readExecutionEngineSettings()).defaultEngine;
   const engine = resolveExecutionEngine(connectionId ? "codex" : requestedEngine, fallback, sessionId);
-  return engine === "codex";
+  if (engine !== "codex") return false;
+  if (!sessionId && !connectionId && (await isNativeCodexPreferred(connectionId))) return false;
+  return true;
 }
 
 export async function resolveCodexWorkspaceTarget(absolutePath: string, connectionId?: string, sessionId?: string | null): Promise<CodexWorkspaceTarget> {

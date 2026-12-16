@@ -6,6 +6,7 @@ import { selectQueueRetainedSubmissions } from "@/lib/prompt-observation";
 import { reconcileObservedPromptSubmission } from "@/lib/prompt-observer-reconciliation";
 import {
   certifyDeliveredPromptCapacity,
+  verifyCommittedSubmissionOriginal,
   discardPromptSubmissionsForSession,
   markObservedPromptTerminal,
   markPromptSubmissionsRecalled,
@@ -57,7 +58,8 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
 
   const observePersistedDelivery = useCallback(async (row: PendingPromptSubmission) => {
     const { verified } = await certifyDeliveredPromptCapacity(row);
-    if (!verified) return false;
+    const confirmed = verified || await verifyCommittedSubmissionOriginal(row);
+    if (!confirmed) return false;
     const latest = getPendingPromptSubmissions().find((item) => item.sessionId === row.sessionId && item.requestId === row.requestId);
     if (!latest || !sameRetainedOriginal(latest, row, true) || !sessionHookMountedRef.current) return false;
     const key = deliveryObservationKey(row.sessionId, row.requestId);

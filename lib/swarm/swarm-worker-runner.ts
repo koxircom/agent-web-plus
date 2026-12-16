@@ -463,6 +463,34 @@ export function createSingleWorkerRunner(deps: SingleWorkerRunnerDeps) {
       };
 
       let run1 = await invokeWorker(1);
+      let decisionLoops = 0;
+      while (decisionLoops < 3) {
+        const marker = run1.status === "waiting_decision"
+          ? (run1.decision ?? parseNeedDecisionMarker(run1.summary ?? "") ?? { question: run1.summary || "请求人工拍板" })
+          : run1.status === "done"
+            ? parseNeedDecisionMarker(run1.summary ?? "")
+            : null;
+        if (!marker) break;
+        decisionLoops += 1;
+        try {
+          const answer = await suspendForDecision(marker);
+          run1 = await invokeWorker(
+            1,
+            undefined,
+            `待决策问题：${marker.question}\n人类拍板答案：${answer}\n请基于该拍板继续完成任务并输出最终结论。`,
+          );
+        } catch {
+          run1 = { status: "aborted", summary: "等待拍板过程中协作已中止" };
+          break;
+        }
+      }
+      if (run1.status === "waiting_decision") {
+        run1 = {
+          ...run1,
+          status: "failed",
+          error: run1.error || "超过最大人工决策轮次（3 轮），仍未得出最终结论",
+        };
+      }
       const schemaCfg = readOmpFeaturesConfig().subagentSchema;
       if (run1.status === "done" && worker.outputSchema && schemaCfg.enabled) {
         const builtSchema = buildOutputValidator(worker.outputSchema);
@@ -495,26 +523,12 @@ export function createSingleWorkerRunner(deps: SingleWorkerRunnerDeps) {
           }
         }
       }
-      let decisionLoops = 0;
-      while (decisionLoops < 3) {
-        const marker = run1.status === "waiting_decision"
-          ? (run1.decision ?? parseNeedDecisionMarker(run1.summary ?? "") ?? { question: run1.summary || "请求人工拍板" })
-          : run1.status === "done"
-            ? parseNeedDecisionMarker(run1.summary ?? "")
-            : null;
-        if (!marker) break;
-        decisionLoops += 1;
-        try {
-          const answer = await suspendForDecision(marker);
-          run1 = await invokeWorker(
-            1,
-            undefined,
-            `待决策问题：${marker.question}\n人类拍板答案：${answer}\n请基于该拍板继续完成任务并输出最终结论。`,
-          );
-        } catch {
-          run1 = { status: "aborted", summary: "等待拍板过程中协作已中止" };
-          break;
-        }
+      if (run1.status === "waiting_decision") {
+        run1 = {
+          ...run1,
+          status: "failed",
+          error: run1.error || "Schema 校验修复阶段仍请求人工决策，已标记失败",
+        };
       }
       if (run1.subagentSessionId || run1.durableSessionId || typeof run1.durableConversationId === "number" || run1.usage) {
         store.updateWorker(swarmId, workerId, {
@@ -744,8 +758,9 @@ export function createSingleWorkerRunner(deps: SingleWorkerRunnerDeps) {
 
       if (run2.status !== "done") {
         const finalOutcome: SwarmWorkerOutcome = run2.status === "blocked" ? "blocked" : "failed";
+        const terminalStatus = run2.status === "waiting_decision" ? "failed" : run2.status;
         store.updateWorker(swarmId, workerId, {
-          status: run2.status,
+          status: terminalStatus,
           outcome: finalOutcome,
           gateRepairs: 1,
           gateResult: { ...gate1, status: "failed" },

@@ -430,7 +430,7 @@ function SplitDiffHunkRows({
   ) => {
     const commentSide: "old" | "new" = side === "left" ? "old" : "new";
     const commentable = cell.type !== "empty" && cell.lineNo !== null;
-    const lineKey = commentable ? `${hunk.index}:${commentSide}:${cell.lineNo}:${ri}` : "";
+    const lineKey = commentable ? `${hunk.index}:${commentSide}:${cell.lineNo}` : "";
     const openLineComment = () => {
       if (!commentable || cell.lineNo === null) return;
       onOpenDraft({
@@ -623,16 +623,32 @@ function DiffView({
     try {
       await onMutateHunk(action, hunkIndex);
       setHunkNotice(action === "accept" ? `已暂存第 ${hunkIndex + 1} 个代码块` : `已撤销第 ${hunkIndex + 1} 个代码块`);
-      if (action === "reject") {
-        setCommentsByKey((prev) => {
-          const next: Record<string, DiffReviewComment> = {};
-          for (const [k, v] of Object.entries(prev)) {
-            if (v.hunkIndex !== hunkIndex) next[k] = v;
+      setCommentsByKey((prev) => {
+        const next: Record<string, DiffReviewComment> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (v.hunkIndex === hunkIndex) continue;
+          if (v.hunkIndex > hunkIndex) {
+            const shiftedHunkIndex = v.hunkIndex - 1;
+            const shiftedKey = `${shiftedHunkIndex}:${v.side}:${v.lineNo}`;
+            next[shiftedKey] = { ...v, key: shiftedKey, hunkIndex: shiftedHunkIndex };
+          } else {
+            next[k] = v;
           }
-          return next;
-        });
-        setActiveDraft((prev) => (prev?.hunkIndex === hunkIndex ? null : prev));
-      }
+        }
+        return next;
+      });
+      setActiveDraft((prev) => {
+        if (!prev || prev.hunkIndex === hunkIndex) return null;
+        if (prev.hunkIndex > hunkIndex) {
+          const shiftedHunkIndex = prev.hunkIndex - 1;
+          return {
+            ...prev,
+            key: `${shiftedHunkIndex}:${prev.side}:${prev.lineNo}`,
+            hunkIndex: shiftedHunkIndex,
+          };
+        }
+        return prev;
+      });
     } catch (error) {
       setHunkError(error instanceof Error ? error.message : "操作代码块失败");
     } finally {
@@ -822,7 +838,7 @@ function DiffView({
                     line.type === "added" ? "#4ade80" : line.type === "removed" ? "#f87171" : "var(--text-dim)";
                   const side: "old" | "new" = line.type === "removed" ? "old" : "new";
                   const lineNo = (line.type === "removed" ? line.oldLineNo : line.newLineNo) ?? 0;
-                  const lineKey = `${hunk.index}:${side}:${lineNo}:${li}`;
+                  const lineKey = `${hunk.index}:${side}:${lineNo}`;
                   const openLineComment = () => {
                     const start = Math.max(0, li - 1);
                     const end = Math.min(lines.length - 1, li + 1);
@@ -842,7 +858,7 @@ function DiffView({
                   const savedComment = commentsByKey[lineKey];
 
                   return (
-                    <div key={lineKey}>
+                    <div key={`${lineKey}:${li}`}>
                       <div
                         className="file-diff-line"
                         style={{

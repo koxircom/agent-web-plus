@@ -9,7 +9,7 @@ import { DEFAULT_TAB_APPEARANCE, formatBrowserTabTitle, isBrowserTabAppearance, 
 import { ConfigButton } from "./SettingsUi";
 
 type Draft = { text: string; appearance: BrowserTabAppearance; baseRevision: number };
-export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine: "pi" | "codex" }) {
+export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine: "pi" | "codex" | "acp" }) {
   const { rawTitle, appearance, revision, saveTitle, resetTitle, isLoading, error } = useBrowserTabTitle();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
@@ -22,7 +22,7 @@ export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine
   const hex = value.appearance.themeColor;
   const rgb = hex ? [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) : null;
   const previewColor = rgb ? (rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722 > .179 ? "#111111" : "#ffffff") : "var(--text)";
-  const preview = formatBrowserTabTitle(value.appearance, { project, agent: engine === "codex" ? "Codex" : "Pi Agent", text: value.text, app: BRAND_NAME });
+  const preview = formatBrowserTabTitle(value.appearance, { project, agent: engine === "codex" ? "Codex" : engine === "acp" ? "Antigravity" : "Pi Agent", text: value.text, app: BRAND_NAME });
   const persistDraft = async (nextDraft: Draft, auto = false) => {
     if (saving || isLoading || !isBrowserTabAppearance(nextDraft.appearance)) return;
     setSaving(true); setFeedback("");
@@ -67,7 +67,7 @@ export function BrowserTabSettings({ cwd, engine }: { cwd: string | null; engine
     <div className="settings-browser-tab-fields">
       <label htmlFor="settings-browser-tab-template">标题模板</label>
       <input id="settings-browser-tab-template" className="settings-select" value={value.appearance.titleTemplate} disabled={saving || isLoading} maxLength={320} onChange={e => update({ titleTemplate: e.target.value })} aria-describedby="settings-tab-template-help" />
-      <div id="settings-tab-template-help" className="settings-row-description">支持 {'{project}'} 项目、{'{agent}'} Pi Agent/Codex、{'{text}'} 自定义文本、{'{app}'} 应用名。可自由调整顺序和分隔符。</div>
+      <div id="settings-tab-template-help" className="settings-row-description">支持 {'{project}'} 项目、{'{agent}'} Pi Agent/Codex/Antigravity、{'{text}'} 自定义文本、{'{app}'} 应用名。可自由调整顺序和分隔符。</div>
       <div className="settings-browser-tab-presets" aria-label="标题组合预设">
         {[["项目 + Agent", "{project} · {agent}"], ["项目 + 自定义", "{project} · {text}"], ["仅自定义", "{text}"], ["默认", DEFAULT_TAB_APPEARANCE.titleTemplate]].map(([label, template]) => <ConfigButton key={label} size="small" variant="ghost" disabled={saving || isLoading} onClick={() => updateAndAutoSave({ titleTemplate: template })}>{label}</ConfigButton>)}
       </div>

@@ -51,5 +51,12 @@ class PublicationGateTest(unittest.TestCase):
             safe_hook = 'https://open.feishu.cn/' + 'open-apis/bot/v2/hook/' + 'testV117Placeholder99'
             self.assertEqual(module.inspect_entry('e2e/sample.mjs', safe_hook.encode('utf-8'), artifact=True), [])
 
+    def test_minified_typeof_guard_is_not_credential_literal(self):
+        safe = b'const x={baseUrl:d,apiKey:"string"==typeof a.apiKey?a.apiKey.trim():""};'
+        self.assertEqual(module.inspect_entry('.next/server/chunks/1.js', safe, artifact=True), [])
+        unsafe = b'const x={baseUrl:d,apiKey:"live-secret-999"};'
+        findings = module.inspect_entry('.next/server/chunks/1.js', unsafe, artifact=True)
+        self.assertEqual([r['category'] for r in findings], ['credential-literal'])
+
 if __name__ == '__main__':
     unittest.main()

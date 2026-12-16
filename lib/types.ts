@@ -2,6 +2,7 @@ import type { NoticeRecovery } from "./notice-recovery";
 import type { TranscriptNotice } from "./transcript-notices";
 import type { NativeTurnDuration } from "./native-turn-duration";
 import type { NativeTurnUsageValue } from "./native-turn-usage";
+import type { ModelSpeedMetric } from "./native-model-speed";
 
 // Types mirrored from pi-mono coding-agent session-manager
 
@@ -75,11 +76,15 @@ export interface AgentUsage {
   };
 }
 
+export type AssistantNoReplyReason = "unclosed-thinking" | "thinking-only" | "leaked-tool-call" | "aborted" | "empty";
+
 export interface AssistantMessage {
   /** Client-only indexes retained when one saved message is split into display runs. */
   displayBlockIndices?: number[];
   /** Client-only marker for a failed provider attempt superseded by auto-retry. */
   retryAttempt?: boolean;
+  /** Client-only marker when a finished turn ends without any visible public reply. */
+  noReplyReason?: AssistantNoReplyReason;
   /** Derived server-side notices under pi `notices.*`. */
   transcriptNotices?: TranscriptNotice[];
   role: "assistant";
@@ -89,8 +94,22 @@ export interface AssistantMessage {
   stopReason?: string;
   errorMessage?: string;
   timestamp?: number;
+  /** Timestamp of first streamed output token (thinking/text/toolCall) for decode-only TPS. */
+  firstTokenAt?: number;
+  /** Client-only timestamp of the most recent streamed chunk; caps live decode duration during waits. */
+  lastTokenAt?: number;
   /** Persisted assistant entry completion time, populated by session history. */
   completedAt?: number | string;
+  /** Authoritative LLM end-to-end generation duration (ms, excluding tool execution). */
+  generationDurationMs?: number;
+  /** Authoritative pure decode duration (ms, excluding TTFT and sub-threshold single-chunk bursts). */
+  decodeDurationMs?: number;
+  /** Output tokens generated during `decodeDurationMs` when burst steps are excluded. */
+  decodeOutputTokens?: number;
+  /** Time to first token (ms) — single-step TTFT or multi-step average TTFT. */
+  ttftMs?: number;
+  /** Number of LLM generation steps aggregated into this terminal assistant entry. */
+  generationStepCount?: number;
   usage?: AgentUsage;
 }
 
@@ -461,4 +480,5 @@ export interface SessionContext {
   model: { provider: string; modelId: string } | null;
   turnUsages?: Record<string, NativeTurnUsageValue>;
   turnDurations?: Record<string, NativeTurnDuration>;
+  turnSpeeds?: Record<string, ModelSpeedMetric>;
 }

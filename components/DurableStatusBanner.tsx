@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { hasEngineCapability } from "@/lib/execution-engine-capabilities";
 import { createCheckpointTranslator } from "./checkpoint-messages";
 import "../app/checkpoint-ui.css";
 
@@ -731,7 +732,7 @@ export function DurableStatusBanner({
     };
   }, []);
 
-  const isEligibleSession = Boolean(sessionId && sessionId.trim() && !sessionId.startsWith("codex:"));
+  const isEligibleSession = Boolean(sessionId && sessionId.trim() && hasEngineCapability(sessionId, "supportsDurable"));
 
   useEffect(() => {
     endpointUnavailableRef.current = false;

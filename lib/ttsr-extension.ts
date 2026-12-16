@@ -101,19 +101,12 @@ export function createTtsrExtension(options: CreateTtsrExtensionOptions): Inline
           hits = engine.checkDelta(deltaEvent.delta, { source: "text", streamKey: "assistant-text" });
         } else if (deltaEvent.type === "thinking_delta" && typeof deltaEvent.delta === "string") {
           hits = engine.checkDelta(deltaEvent.delta, { source: "thinking", streamKey: "assistant-thinking" });
-        } else if (deltaEvent.type === "toolcall_delta" && typeof deltaEvent.delta === "string") {
-          const partial = deltaEvent.partial;
-          const idx = deltaEvent.contentIndex;
-          const block = partial && Array.isArray(partial.content) ? partial.content[idx] : undefined;
-          const toolName = block && typeof block === "object" && "name" in block && typeof block.name === "string"
-            ? block.name
-            : undefined;
-          hits = engine.checkDelta(deltaEvent.delta, {
-            source: "tool",
-            toolName,
-            streamKey: `toolcall-${idx}`,
-          });
         }
+        // Tool-scoped rules are enforced in `pi.on("tool_call")` on the complete
+        // parsed tool input before any side-effects occur. Scanning truncated
+        // streaming JSON `toolcall_delta` chunks causes false positives on end-of-
+        // string patterns (e.g. `rm -f /` before `/tmp/...` arrives, or SQL
+        // `DELETE FROM ...` before `WHERE` arrives).
 
         if (hits.length === 0) return;
         for (const hit of hits) recordFired(hit.rule.id);

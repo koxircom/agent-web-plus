@@ -224,10 +224,12 @@ export class ClientEventMux {
   private role: MuxLeaderRole = "idle";
   private status: MuxConnectionStatus = "idle";
   private leaderTabId: string | null = null;
+  private lastFollowerInterestSentAt = 0;
   private lastSeq = 0;
   private reconnectAttempts = 0;
   private consecutiveFailures = 0;
   private disposed = false;
+  private suspended = false;
 
   private reconcileScheduled = false;
   private reconcileTimer: ReturnType<typeof setTimeout> | null = null;
@@ -236,7 +238,12 @@ export class ClientEventMux {
   private electionTimer: ReturnType<typeof setTimeout> | null = null;
   private leaderHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private leaderLeaseTimer: ReturnType<typeof setTimeout> | null = null;
-  private unloadHandler: (() => void) | null = null;
+  private beforeUnloadRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pageHideHandler: (() => void) | null = null;
+  private beforeUnloadHandler: (() => void) | null = null;
+  private pageShowHandler: ((event?: { persisted?: boolean }) => void) | null = null;
+  private freezeHandler: (() => void) | null = null;
+  private resumeHandler: (() => void) | null = null;
 
   constructor(options: ClientEventMuxOptions = {}) {
     this.endpoint = options.endpoint ?? MULTIPLEX_EVENTS_ENDPOINT;
@@ -265,6 +272,7 @@ export class ClientEventMux {
       throw new Error("Channel name must be non-empty");
     }
     this.disposed = false;
+    this.attachUnloadHandlers();
 
     let set = this.subscribers.get(normalized);
     const isNewChannel = !set;
@@ -333,6 +341,7 @@ export class ClientEventMux {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.suspended = false;
     if (this.role === "leader") {
       this.postBroadcast({ kind: "leader_resign", tabId: this.tabId, ts: Date.now() });
     } else if (this.role === "follower") {
@@ -403,7 +412,7 @@ export class ClientEventMux {
   }
 
   private scheduleReconcile(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.suspended) return;
     if (this.channelSyncDebounceMs > 0) {
       if (this.reconcileTimer !== null) clearTimeout(this.reconcileTimer);
       this.reconcileTimer = setTimeout(() => {
@@ -421,7 +430,7 @@ export class ClientEventMux {
   }
 
   private reconcile(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.suspended) return;
     const localChannels = this.getLocalChannels();
 
     if (localChannels.length === 0) {
@@ -430,6 +439,7 @@ export class ClientEventMux {
       } else if (this.role === "follower") {
         this.postBroadcast({ kind: "follower_leave", tabId: this.tabId, ts: Date.now() });
       }
+      this.suspended = false;
       this.stopAllTimers();
       this.closeSource();
       this.closeBroadcast();
@@ -451,12 +461,13 @@ export class ClientEventMux {
         if (this.role === "idle" || this.role === "direct") {
           this.startLeaderElection();
         } else if (this.role === "follower") {
+          this.lastFollowerInterestSentAt = Date.now();
           this.postBroadcast({
             kind: "follower_interest",
             tabId: this.tabId,
             channels: sharedLocal,
             lastSeq: this.lastSeq,
-            ts: Date.now(),
+            ts: this.lastFollowerInterestSentAt,
           });
         } else if (this.role === "leader") {
           this.postBroadcast({
@@ -487,6 +498,12 @@ export class ClientEventMux {
   }
 
   private reconcileStream(): void {
+    if (this.suspended) {
+      this.closeSource();
+      this.clearReconnectTimer();
+      this.clearHeartbeatTimer();
+      return;
+    }
     const desired = this.computeDesiredStreamChannels();
     if (desired.length === 0) {
       this.closeSource();
@@ -509,13 +526,14 @@ export class ClientEventMux {
   private buildStreamUrl(channels: readonly string[]): string {
     const params = new URLSearchParams();
     params.set("channels", channels.join(","));
-    if (this.lastSeq > 0) {
+    if (this.lastSeq > 0 && channels.every((ch) => this.lastSeqByChannel.has(ch))) {
       params.set("afterSeq", String(this.lastSeq));
     }
     return `${this.endpoint}?${params.toString()}`;
   }
 
   private openSource(channels: string[]): void {
+    if (this.disposed || this.suspended) return;
     this.closeSource();
     this.activeStreamChannels = [...channels];
     const url = this.buildStreamUrl(channels);
@@ -656,7 +674,7 @@ export class ClientEventMux {
   private handleGapEvent(gap: MuxGapEvent, viaBroadcast: boolean): void {
     if (gap.reason === "ahead") {
       this.lastSeq = gap.latestSeq;
-      this.lastSeqByChannel.delete(gap.channel);
+      this.lastSeqByChannel.clear();
     } else if (gap.latestSeq > this.lastSeq) {
       this.lastSeq = gap.latestSeq;
     }
@@ -825,12 +843,13 @@ export class ClientEventMux {
     this.resetLeaderLeaseTimer();
 
     const sharedLocal = this.getLocalSharedChannels();
+    this.lastFollowerInterestSentAt = Date.now();
     this.postBroadcast({
       kind: "follower_interest",
       tabId: this.tabId,
       channels: sharedLocal,
       lastSeq: this.lastSeq,
-      ts: Date.now(),
+      ts: this.lastFollowerInterestSentAt,
     });
 
     if (prevRole !== "follower") {
@@ -900,6 +919,18 @@ export class ClientEventMux {
       if (this.getLocalSharedChannels().length > 0) {
         if (this.role === "follower" && this.leaderTabId === msg.tabId) {
           this.resetLeaderLeaseTimer();
+          const now = Date.now();
+          const refreshIntervalMs = Math.max(50, Math.floor(this.leaderLeaseTimeoutMs / 2));
+          if (now - this.lastFollowerInterestSentAt >= refreshIntervalMs) {
+            this.lastFollowerInterestSentAt = now;
+            this.postBroadcast({
+              kind: "follower_interest",
+              tabId: this.tabId,
+              channels: this.getLocalSharedChannels(),
+              lastSeq: this.lastSeq,
+              ts: now,
+            });
+          }
         } else {
           this.becomeFollower(msg.tabId);
         }
@@ -910,13 +941,17 @@ export class ClientEventMux {
     if (msg.kind === "follower_interest") {
       if (this.role !== "leader") return;
       const requested = Array.isArray(msg.channels) ? msg.channels : [];
+      const prevSet = new Set(this.followerChannels.get(msg.tabId)?.channels ?? []);
+      const addedChannels = requested.filter((ch) => !prevSet.has(ch));
       if (requested.length === 0) {
         this.followerChannels.delete(msg.tabId);
       } else {
         this.followerChannels.set(msg.tabId, { channels: requested, seenAt: Date.now() });
       }
       this.reconcileStream();
-      this.replayCachedSharedEvents(requested);
+      if (addedChannels.length > 0) {
+        this.replayCachedSharedEvents(addedChannels);
+      }
       return;
     }
 
@@ -967,28 +1002,97 @@ export class ClientEventMux {
     }
   }
 
+  private suspendForPageLifecycle(): void {
+    if (this.disposed || this.suspended) return;
+    this.suspended = true;
+    if (this.role === "leader") {
+      this.postBroadcast({ kind: "leader_resign", tabId: this.tabId, ts: Date.now() });
+    } else if (this.role === "follower") {
+      this.postBroadcast({ kind: "follower_leave", tabId: this.tabId, ts: Date.now() });
+    }
+    this.stopAllTimers();
+    this.closeSource();
+    this.followerChannels.clear();
+    this.role = "idle";
+    this.leaderTabId = null;
+  }
+
+  private resumeFromPageLifecycle(): void {
+    if (this.disposed) return;
+    if (this.beforeUnloadRecoveryTimer !== null) {
+      clearTimeout(this.beforeUnloadRecoveryTimer);
+      this.beforeUnloadRecoveryTimer = null;
+    }
+    const wasSuspended = this.suspended;
+    this.suspended = false;
+    if ((wasSuspended || !this.source) && this.subscribers.size > 0) {
+      this.scheduleReconcile();
+    }
+  }
+
   private attachUnloadHandlers(): void {
-    if (this.unloadHandler || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    if (this.pageHideHandler || typeof window === "undefined" || typeof window.addEventListener !== "function") {
       return;
     }
-    this.unloadHandler = () => {
+    // Release the HTTP/1.1 SSE socket immediately when the tab hides, reloads,
+    // enters bfcache, or is frozen by browser Memory Saver so it never wedges
+    // Chrome's 6-connection-per-origin pool.
+    this.pageHideHandler = () => {
+      this.suspendForPageLifecycle();
+    };
+    this.beforeUnloadHandler = () => {
+      if (this.disposed) return;
       if (this.role === "leader") {
         this.postBroadcast({ kind: "leader_resign", tabId: this.tabId, ts: Date.now() });
       } else if (this.role === "follower") {
         this.postBroadcast({ kind: "follower_leave", tabId: this.tabId, ts: Date.now() });
       }
+      this.stopAllTimers();
+      this.closeSource();
+      this.followerChannels.clear();
+      this.role = "idle";
+      this.leaderTabId = null;
+      // If the user cancels navigation, recover cleanly without leaving the tab offline.
+      this.beforeUnloadRecoveryTimer = setTimeout(() => {
+        this.beforeUnloadRecoveryTimer = null;
+        if (!this.disposed && !this.suspended && this.subscribers.size > 0 && !this.source) {
+          this.scheduleReconcile();
+        }
+      }, 1_500);
     };
-    window.addEventListener("pagehide", this.unloadHandler);
-    window.addEventListener("beforeunload", this.unloadHandler);
+    this.pageShowHandler = () => {
+      this.resumeFromPageLifecycle();
+    };
+    window.addEventListener("pagehide", this.pageHideHandler);
+    window.addEventListener("beforeunload", this.beforeUnloadHandler);
+    window.addEventListener("pageshow", this.pageShowHandler);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      this.freezeHandler = () => {
+        this.suspendForPageLifecycle();
+      };
+      this.resumeHandler = () => {
+        this.resumeFromPageLifecycle();
+      };
+      document.addEventListener("freeze", this.freezeHandler);
+      document.addEventListener("resume", this.resumeHandler);
+    }
   }
 
   private detachUnloadHandlers(): void {
-    if (!this.unloadHandler || typeof window === "undefined" || typeof window.removeEventListener !== "function") {
-      return;
+    if (this.pageHideHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("pagehide", this.pageHideHandler);
+      if (this.beforeUnloadHandler) window.removeEventListener("beforeunload", this.beforeUnloadHandler);
+      if (this.pageShowHandler) window.removeEventListener("pageshow", this.pageShowHandler);
     }
-    window.removeEventListener("pagehide", this.unloadHandler);
-    window.removeEventListener("beforeunload", this.unloadHandler);
-    this.unloadHandler = null;
+    this.pageHideHandler = null;
+    this.beforeUnloadHandler = null;
+    this.pageShowHandler = null;
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      if (this.freezeHandler) document.removeEventListener("freeze", this.freezeHandler);
+      if (this.resumeHandler) document.removeEventListener("resume", this.resumeHandler);
+    }
+    this.freezeHandler = null;
+    this.resumeHandler = null;
   }
 
   private closeSource(): void {
@@ -1047,6 +1151,10 @@ export class ClientEventMux {
     if (this.reconcileTimer !== null) {
       clearTimeout(this.reconcileTimer);
       this.reconcileTimer = null;
+    }
+    if (this.beforeUnloadRecoveryTimer !== null) {
+      clearTimeout(this.beforeUnloadRecoveryTimer);
+      this.beforeUnloadRecoveryTimer = null;
     }
     this.clearReconnectTimer();
     this.clearHeartbeatTimer();
@@ -1709,7 +1817,11 @@ export function subscribeTerminalViaMux(
   };
 
   const runPoll = async () => {
-    if (mode !== "batch-poll" || exited || pollInFlight || !fetchFn || !isOnline()) return;
+    if (mode !== "batch-poll" || exited || pollInFlight || !fetchFn) return;
+    if (!isOnline()) {
+      schedulePoll(errorPollIntervalMs);
+      return;
+    }
     pollInFlight = true;
     const controller = new AbortController();
     activeAbort = controller;

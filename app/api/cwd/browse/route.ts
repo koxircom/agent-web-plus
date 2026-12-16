@@ -1,4 +1,5 @@
 import { projectCodexDirectories } from "@/lib/execution-engines/codex-projection";
+import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextRequest, NextResponse } from "next/server";
 import { stat } from "fs/promises";
@@ -24,8 +25,8 @@ export async function GET(request: NextRequest) {
   if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
   const connectionId = rawConnectionId || undefined;
   if (connectionId && requested === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
-  const engine = connectionId ? "codex" : requested === "pi" || requested === "codex" ? requested : (await readExecutionEngineSettings()).defaultEngine;
-  if (engine === "codex") {
+  const engine = connectionId ? "codex" : requested === "pi" || requested === "codex" || requested === "acp" ? requested : (await readExecutionEngineSettings()).defaultEngine;
+  if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
     const rawPath = url.searchParams.get("path");
     if (!rawPath || rawPath === "/") {
       const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
@@ -115,8 +116,8 @@ export async function POST(request: Request) {
   const connectionId = params.get("connectionId");
   if (connectionId !== null && !connectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
   if (connectionId && requested === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
-  const engine = connectionId ? "codex" : requested === "pi" || requested === "codex" ? requested : (await readExecutionEngineSettings()).defaultEngine;
-  if (engine === "codex") {
+  const engine = connectionId ? "codex" : requested === "pi" || requested === "codex" || requested === "acp" ? requested : (await readExecutionEngineSettings()).defaultEngine;
+  if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
     return Response.json({ error: "远程工作区由 Codex 服务管理，请先在执行端配置目录" }, { status: 409 });
   }
   if (!isApiRequestAllowed(request)) {

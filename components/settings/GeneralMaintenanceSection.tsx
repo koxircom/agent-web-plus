@@ -1,7 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { forceHardReloadApp, triggerManualRestartPiWebModal } from "@/lib/native-app-maintenance";
+import { BRAND_GITHUB_URL } from "@/lib/branding";
+import { checkPiAgentUpdate, getPiAgentUpdateState } from "@/lib/pi-agent-update";
+import type {
+  AppUpdateResponse,
+  CodexCliReleaseStatus,
+  DurableVersionStatus,
+  PiAgentUpdateResponse,
+} from "@/lib/api-types";
 import { ConfigButton } from "../SettingsUi";
+import { CodexUpgradeControl } from "../CodexUpgradeControl";
+import { AcpCliUpgradeControl, type AcpCliStatusSnapshot } from "../AcpCliUpgradeControl";
+import {
+  RuntimePackageUpgradeControl,
+  type RuntimePackageStatusSnapshot,
+} from "../RuntimePackageUpgradeControl";
 import { SettingsGroup } from "../SettingsGroup";
 
 interface PiAgentUpdateState {
@@ -14,12 +29,12 @@ interface PiAgentUpdateState {
   error: string | null;
 }
 
-const DEFAULT_RELEASE_URL = "https://github.com/earendil-works/pi/releases";
+const DEFAULT_PI_RELEASE_URL = "https://github.com/earendil-works/pi/releases";
+const DEFAULT_DURABLE_NPM_URL = "https://www.npmjs.com/package/@earendil-works/pi-durable";
 
 function readUpdateSnapshot(): {
   suiteVersion: string;
   agent: PiAgentUpdateState;
-  canCheckUpdate: boolean;
 } {
   if (typeof window === "undefined") {
     return {
@@ -28,42 +43,43 @@ function readUpdateSnapshot(): {
         currentVersion: "unknown",
         latestVersion: null,
         updateAvailable: false,
-        releaseUrl: DEFAULT_RELEASE_URL,
+        releaseUrl: DEFAULT_PI_RELEASE_URL,
         checkedAt: 0,
         isChecking: false,
         error: null,
       },
-      canCheckUpdate: false,
     };
   }
   const w = window as unknown as {
     __PI_WEB_STANDALONE_VERSION__?: string;
     __PI_OFFICIAL_AGENT_VERSION__?: string;
     __PI_AGENT_UPDATE_STATE__?: Partial<PiAgentUpdateState>;
-    __PI_ENH_CHECK_AGENT_UPDATE__?: (force?: boolean) => Promise<PiAgentUpdateState>;
   };
-  const suiteVersion = String(w.__PI_WEB_STANDALONE_VERSION__ || "unknown").replace(/^v/, "");
-  const st = w.__PI_AGENT_UPDATE_STATE__;
-  const currentVersion = String(st?.currentVersion || w.__PI_OFFICIAL_AGENT_VERSION__ || "unknown").replace(/^v/, "");
+  const suiteVersion = String(w.__PI_WEB_STANDALONE_VERSION__ || process.env.NEXT_PUBLIC_APP_VERSION || "unknown").replace(/^v/, "");
+  const st = (getPiAgentUpdateState() || w.__PI_AGENT_UPDATE_STATE__) as Partial<PiAgentUpdateState> | undefined;
+  const currentVersion = String(st?.currentVersion || w.__PI_OFFICIAL_AGENT_VERSION__ || (process.env.NEXT_PUBLIC_PI_VERSION && process.env.NEXT_PUBLIC_PI_VERSION !== "unknown" ? process.env.NEXT_PUBLIC_PI_VERSION : "0.87.1")).replace(/^v/, "");
   return {
     suiteVersion,
     agent: {
       currentVersion,
       latestVersion: st?.latestVersion ?? null,
       updateAvailable: Boolean(st?.updateAvailable),
-      releaseUrl: st?.releaseUrl || DEFAULT_RELEASE_URL,
+      releaseUrl: st?.releaseUrl || DEFAULT_PI_RELEASE_URL,
       checkedAt: st?.checkedAt ?? 0,
       isChecking: Boolean(st?.isChecking),
       error: st?.error ?? null,
     },
-    canCheckUpdate: typeof w.__PI_ENH_CHECK_AGENT_UPDATE__ === "function",
   };
 }
 
 export function GeneralMaintenanceSection() {
   const [snapshot, setSnapshot] = useState(() => readUpdateSnapshot());
-  const [checking, setChecking] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [appStatus, setAppStatus] = useState<AppUpdateResponse | null>(null);
+  const [piStatus, setPiStatus] = useState<PiAgentUpdateResponse | null>(null);
+  const [durableStatus, setDurableStatus] = useState<DurableVersionStatus | null>(null);
+  const [acpCliStatus, setAcpCliStatus] = useState<AcpCliStatusSnapshot | null>(null);
+  const [codexCliStatus, setCodexCliStatus] = useState<CodexCliReleaseStatus | null>(null);
+  const [codexConnectionId, setCodexConnectionId] = useState<string | null | undefined>(undefined);
 
   const syncSnapshot = useCallback(() => {
     setSnapshot(readUpdateSnapshot());
@@ -82,50 +98,49 @@ export function GeneralMaintenanceSection() {
     };
   }, [syncSnapshot]);
 
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/execution-engines/connections", { cache: "no-store" })
+      .then(async (res) => (res.ok ? res.json() : null))
+      .then(async (connData: { registry?: { selectedConnectionId?: unknown } } | null) => {
+        if (!active) return;
+        const connId = typeof connData?.registry?.selectedConnectionId === "string"
+          ? connData.registry.selectedConnectionId
+          : null;
+        setCodexConnectionId(connId);
+        const query = connId ? `?connectionId=${encodeURIComponent(connId)}` : "";
+        const res = await fetch(`/api/codex-update${query}`, { cache: "no-store" });
+        const data = res.ok ? (await res.json() as CodexCliReleaseStatus) : null;
+        if (active && data) setCodexCliStatus(data);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
   const handleForceReload = () => {
-    const w = window as unknown as { __PI_ENH_FORCE_HARD_RELOAD__?: () => void };
-    if (typeof w.__PI_ENH_FORCE_HARD_RELOAD__ === "function") {
-      w.__PI_ENH_FORCE_HARD_RELOAD__();
-    } else {
-      window.location.reload();
-    }
+    void forceHardReloadApp();
   };
 
   const handleRestartService = () => {
-    const w = window as unknown as { __PI_ENH_MANUAL_RESTART_PI_WEB__?: () => void };
-    if (typeof w.__PI_ENH_MANUAL_RESTART_PI_WEB__ === "function") {
-      w.__PI_ENH_MANUAL_RESTART_PI_WEB__();
-    } else {
-      setStatusMessage("当前运行环境未提供重启服务入口。");
-    }
+    triggerManualRestartPiWebModal();
   };
 
-  const handleCheckUpdate = async () => {
-    const w = window as unknown as {
-      __PI_ENH_CHECK_AGENT_UPDATE__?: (force?: boolean) => Promise<PiAgentUpdateState>;
-    };
-    if (typeof w.__PI_ENH_CHECK_AGENT_UPDATE__ !== "function") {
-      setStatusMessage("上游更新检查器尚未就绪。");
-      return;
-    }
-    setChecking(true);
-    setStatusMessage(null);
-    try {
-      const next = await w.__PI_ENH_CHECK_AGENT_UPDATE__(true);
-      syncSnapshot();
-      if (next?.updateAvailable && next.latestVersion) {
-        setStatusMessage(`发现 Pi Agent 新版本 v${next.latestVersion}`);
-      } else if (next?.latestVersion) {
-        setStatusMessage(`Pi Agent 已是最新版本（v${next.latestVersion}）`);
-      } else if (next?.error) {
-        setStatusMessage(`检测失败：${next.error}`);
-      }
-    } finally {
-      setChecking(false);
-    }
-  };
+  const handlePiStatusUpdate = useCallback((next: RuntimePackageStatusSnapshot) => {
+    setPiStatus(next as PiAgentUpdateResponse);
+    void checkPiAgentUpdate(false).then(() => syncSnapshot()).catch(() => {});
+  }, [syncSnapshot]);
 
   const { suiteVersion, agent } = snapshot;
+  const effectiveAppVersion = appStatus?.currentVersion || (suiteVersion === "unknown" ? null : suiteVersion);
+  const effectivePiVersion = piStatus?.installedVersion || (agent.currentVersion === "unknown" ? null : agent.currentVersion);
+  const effectivePiLatest = piStatus?.latestVersion ?? agent.latestVersion;
+  const effectivePiUpdateAvailable = piStatus?.updateAvailable ?? agent.updateAvailable;
+  const effectivePiReleaseUrl = piStatus?.releaseUrl || agent.releaseUrl || DEFAULT_PI_RELEASE_URL;
+  const effectiveDurableReleaseUrl =
+    durableStatus?.releaseUrl ||
+    (durableStatus?.installedVersion
+      ? `${DEFAULT_DURABLE_NPM_URL}/v/${encodeURIComponent(durableStatus.installedVersion)}`
+      : DEFAULT_DURABLE_NPM_URL);
 
   return (
     <div className="settings-general-maintenance-native" data-pi-enh-section="maintenance">
@@ -170,73 +185,143 @@ export function GeneralMaintenanceSection() {
         <div className="settings-card-body">
           <div className="settings-row">
             <div className="settings-row-info">
-              <span className="settings-row-label">Web 前端发行版</span>
-              <div className="settings-row-description">当前内置前端与独立增强包版本</div>
-            </div>
-            <div className="settings-row-control">
-              <span className="settings-maintenance-version-val">
-                {suiteVersion === "unknown" ? "读取中…" : `独立增强版 v${suiteVersion}`}
-              </span>
-            </div>
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">Pi Agent 本地核心</span>
-              <div className="settings-row-description">本地安装的内核版本</div>
-            </div>
-            <div className="settings-row-control">
-              <span className="settings-maintenance-version-val">
-                {agent.currentVersion === "unknown" ? "读取中…" : `v${agent.currentVersion}`}
-              </span>
-            </div>
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">官方上游最新版本</span>
+              <span className="settings-row-label">Agent Web Plus（AWP）</span>
               <div className="settings-row-description">
-                监控上游官方 Pi Coding Agent 发布动态，有新版本时在设置与新建页提示。
+                {effectiveAppVersion ? `当前 v${effectiveAppVersion}` : "读取中…"}
+                {appStatus?.latestVersion ? ` · GitHub 最新 v${appStatus.latestVersion}` : ""}
               </div>
-              {statusMessage && (
-                <p role="status" className="settings-maintenance-status">
-                  {statusMessage}
-                </p>
-              )}
-            </div>
-            <div className="settings-row-control settings-maintenance-upstream">
-              <span className="settings-maintenance-version-val">
-                {agent.latestVersion ? `v${agent.latestVersion}` : "未检测"}
-              </span>
-              {agent.updateAvailable ? (
-                <span className="settings-maintenance-badge is-update">可升级</span>
-              ) : agent.latestVersion ? (
-                <span className="settings-maintenance-badge is-latest">已是最新</span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">更新操作</span>
             </div>
             <div className="settings-row-control settings-maintenance-actions">
+              {appStatus?.updateAvailable ? (
+                <span className="settings-maintenance-badge is-update">可升级</span>
+              ) : appStatus?.latestVersion ? (
+                <span className="settings-maintenance-badge is-latest">已是最新</span>
+              ) : null}
               <a
-                href={agent.releaseUrl || DEFAULT_RELEASE_URL}
+                href={appStatus?.releaseUrl || BRAND_GITHUB_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="config-button config-button-small config-button-secondary settings-maintenance-link"
+              >
+                查看发行版
+              </a>
+              <RuntimePackageUpgradeControl
+                target="app"
+                variant="inline"
+                status={appStatus ?? undefined}
+                onStatusUpdate={(next) => setAppStatus(next as AppUpdateResponse)}
+              />
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Pi Agent 核心</span>
+              <div className="settings-row-description">
+                {effectivePiVersion ? `当前 v${effectivePiVersion}` : "读取中…"}
+                {effectivePiLatest ? ` · 上游最新 v${effectivePiLatest}` : ""}
+              </div>
+            </div>
+            <div className="settings-row-control settings-maintenance-actions">
+              {effectivePiUpdateAvailable ? (
+                <span className="settings-maintenance-badge is-update">可升级</span>
+              ) : effectivePiLatest ? (
+                <span className="settings-maintenance-badge is-latest">已是最新</span>
+              ) : null}
+              <a
+                href={effectivePiReleaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="config-button config-button-small config-button-secondary settings-maintenance-link"
               >
                 查看更新日志
               </a>
-              <ConfigButton
-                size="small"
-                variant="secondary"
-                disabled={checking || agent.isChecking}
-                onClick={() => void handleCheckUpdate()}
+              <RuntimePackageUpgradeControl
+                target="pi"
+                variant="inline"
+                status={piStatus ?? undefined}
+                onStatusUpdate={handlePiStatusUpdate}
+              />
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Pi Durable 持久化核心</span>
+              <div className="settings-row-description">
+                {!durableStatus
+                  ? "正在检测本地与 npm 最新版本…"
+                  : `当前 ${durableStatus.installedVersion ? `v${durableStatus.installedVersion}` : "未知"}${durableStatus.sidecarVersion ? ` · Sidecar 运行中 v${durableStatus.sidecarVersion}` : ""}${durableStatus.latestVersion ? ` · npm 最新 v${durableStatus.latestVersion}` : ""}`}
+              </div>
+            </div>
+            <div className="settings-row-control settings-maintenance-actions">
+              {durableStatus?.updateAvailable ? (
+                <span className="settings-maintenance-badge is-update">可升级</span>
+              ) : durableStatus?.latestVersion ? (
+                <span className="settings-maintenance-badge is-latest">已是最新</span>
+              ) : null}
+              <a
+                href={effectiveDurableReleaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="config-button config-button-small config-button-secondary settings-maintenance-link"
               >
-                {checking || agent.isChecking ? "正在检测…" : "立即检查更新"}
-              </ConfigButton>
+                查看 npm 包
+              </a>
+              <RuntimePackageUpgradeControl
+                target="durable"
+                variant="inline"
+                status={durableStatus ?? undefined}
+                onStatusUpdate={(next) => setDurableStatus(next as DurableVersionStatus)}
+              />
+            </div>
+          </div>
+        </div>
+      </SettingsGroup>
+
+      <SettingsGroup className="settings-general-section settings-card" data-settings-area="cli-tools">
+        <div className="settings-card-header">
+          <h3 className="settings-card-title">执行器 CLI 安装与一键更新</h3>
+        </div>
+        <div className="settings-card-body">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Antigravity CLI（agy）</span>
+              <div className="settings-row-description">
+                {acpCliStatus === null
+                  ? "正在检测本地与官方最新版本…"
+                  : acpCliStatus.installed
+                    ? `当前已安装 v${acpCliStatus.installedVersion}${acpCliStatus.latestVersion ? ` · 官方最新 v${acpCliStatus.latestVersion}` : ""}`
+                    : "未检测到 agy 二进制；可点击一键从 Google 官方源下载并校验安装"}
+              </div>
+            </div>
+            <div className="settings-row-control settings-maintenance-actions">
+              <AcpCliUpgradeControl variant="inline" onStatusUpdate={setAcpCliStatus} />
+            </div>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Codex CLI</span>
+              <div className="settings-row-description">
+                {!codexCliStatus
+                  ? "正在检测 Codex 连接端 CLI 版本…"
+                  : codexCliStatus.installedVersion || codexCliStatus.runningVersion
+                    ? `已安装 ${codexCliStatus.installedVersion ? `v${codexCliStatus.installedVersion}` : "未知"}${codexCliStatus.runningVersion ? ` · 运行中 v${codexCliStatus.runningVersion}` : ""}${codexCliStatus.latestVersion ? ` · 最新 v${codexCliStatus.latestVersion}` : ""}`
+                    : codexCliStatus.canUpgrade
+                      ? "未检测到 Codex CLI；可点击右侧一键从官方发布源下载并安装"
+                      : codexCliStatus.versionError || "未连接到 Codex 执行端或未启用"}
+              </div>
+            </div>
+            <div className="settings-row-control settings-maintenance-actions">
+              <CodexUpgradeControl
+                variant="compact"
+                connectionId={codexConnectionId}
+                status={codexCliStatus}
+                onStatusUpdate={(next) => setCodexCliStatus(next)}
+              />
+              {codexCliStatus && !codexCliStatus.updateAvailable && !codexCliStatus.canUpgrade && codexCliStatus.installedVersion && (
+                <span className="settings-maintenance-badge is-latest">已是最新</span>
+              )}
             </div>
           </div>
         </div>

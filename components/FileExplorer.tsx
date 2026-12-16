@@ -44,7 +44,7 @@ interface FileNode {
 interface Props {
   cwd: string;
   sessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   onOpenFile: (filePath: string, fileName: string, options?: OpenFileOptions) => void;
   refreshKey?: number;
@@ -189,7 +189,7 @@ interface PendingConflict {
   nonReplaceable: string[];
 }
 
-async function fetchEntries(dirPath: string, sessionId?: string | null, executionEngine?: "pi" | "codex", connectionId?: string | null): Promise<FileNode[]> {
+async function fetchEntries(dirPath: string, sessionId?: string | null, executionEngine?: "pi" | "codex" | "acp", connectionId?: string | null): Promise<FileNode[]> {
   const encoded = encodeFilePathForApi(dirPath);
   const params = new URLSearchParams({ type: "list" });
   if (sessionId) params.set("sessionId", sessionId);
@@ -217,7 +217,7 @@ async function fetchEntries(dirPath: string, sessionId?: string | null, executio
   }));
 }
 
-async function fetchGitStatus(cwd: string, sessionId?: string | null, executionEngine?: "pi" | "codex", connectionId?: string | null): Promise<GitStatusResponse> {
+async function fetchGitStatus(cwd: string, sessionId?: string | null, executionEngine?: "pi" | "codex" | "acp", connectionId?: string | null): Promise<GitStatusResponse> {
   const caps = getCachedWebUserCapabilities();
   if (caps.loaded && !caps.permissions.allowGit) {
     return {
@@ -284,7 +284,7 @@ function uploadFiles(
   strategy: UploadConflictStrategy,
   onProgress: (progress: number) => void,
   sessionId?: string | null,
-  executionEngine?: "pi" | "codex",
+  executionEngine?: "pi" | "codex" | "acp",
   connectionId?: string | null,
 ): Promise<{ status: number; data: UploadResponse }> {
   return new Promise((resolve, reject) => {
@@ -368,7 +368,7 @@ function TreeNode({
   depth: number;
   cwd: string;
   sessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   onOpenFile: (filePath: string, fileName: string, options?: OpenFileOptions) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
@@ -679,7 +679,7 @@ type OpenFileOptions = {
   sourceSessionId?: string | null;
   modeHint?: "diff";
   page?: number;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   cwd?: string;
 };
@@ -723,7 +723,7 @@ function ChangeRow({
   status: GitFileStatus;
   cwd: string;
   sessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   onOpenFile: OpenFileHandler;
   onAtMention?: (relativePath: string, isDir: boolean) => void;

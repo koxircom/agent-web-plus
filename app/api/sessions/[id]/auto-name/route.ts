@@ -1,4 +1,5 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
+import { decodeAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { NextResponse } from "next/server";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { generateSessionTitle } from "@/lib/session-title";
@@ -11,8 +12,30 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  if ((await authorizeRequestSessionAccess(req, id)).denied) {
+  const auth = await authorizeRequestSessionAccess(req, id);
+  if (auth.denied) {
     return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
+  if (id === "acp" || id.startsWith("acp:")) {
+    try { decodeAcpSessionId(id); }
+    catch { return NextResponse.json({ error: "Antigravity ACP 会话标识格式不正确" }, { status: 400 }); }
+    try {
+      const [{ getAcpRuntime, readAcpSession }, { deriveAcpSessionTitle }] = await Promise.all([
+        import("@/lib/execution-engines/acp-engine"),
+        import("@/lib/execution-engines/acp-projection"),
+      ]);
+      const snap = await readAcpSession(id);
+      const title = deriveAcpSessionTitle(snap.context?.messages ?? []);
+      const runtime = await getAcpRuntime(id);
+      await runtime.send({ type: "set_session_name", name: title });
+      invalidateSessionListCache();
+      return NextResponse.json({ title, usage: null });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: 500 },
+      );
+    }
   }
   if (id === "codex" || id.startsWith("codex:")) {
     try { decodeCodexSessionId(id); }
@@ -29,7 +52,7 @@ export async function POST(
     const existing = getRpcSession(id);
     const { session } = existing?.isAlive()
       ? { session: existing }
-      : await startRpcSession(id, filePath, undefined);
+      : await startRpcSession(id, filePath, undefined, auth.user ? { webUser: auth.user } : undefined);
 
     // globalThis keeps wrappers alive across dev hot reloads; older instances
     // may predate waitUntilReady(), but those have already completed startup.

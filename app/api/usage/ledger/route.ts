@@ -26,6 +26,8 @@ async function respond(refresh = false, request?: Request) {
       return Response.json({ error: "Codex 统计已停用，请使用官方账号统计", code: "CODEX_USAGE_DISABLED" }, { status: 410, headers: { "Cache-Control": "no-store" } });
     }
     const { body, mode, status } = await readUsageLedgerResponse(refresh);
+    // Worker thread already merges pricing + acpUsage + engineStatus.acp before
+    // encoding once, avoiding multi-MB JSON re-parse/re-stringify on the event loop.
     // The HTTP server owns content encoding; precompressed bodies would be
     // transformed again by Next and cannot be decoded by browsers.
     return new Response(body, { status, headers: { ...responseHeaders(mode), "Content-Type": "application/json" } });

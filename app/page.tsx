@@ -2,11 +2,13 @@ import { homedir } from "node:os";
 import { cookies, headers } from "next/headers";
 import { Suspense } from "react";
 import { AppShell } from "@/components/AppShell";
-import { PiWebEnhancementsRuntime } from "@/components/PiWebEnhancementsRuntime";
+import { NativeClientBootstrap } from "@/components/NativeClientBootstrap";
 import { I18nProvider } from "@/hooks/useI18n";
 import { normalizeBrowserTabTitle, readAgentWebSettings } from "@/lib/browser-tab-title";
 import { getEnhancementStatePresence, readEnhancementState } from "@/lib/enhancement-state-api";
 import { readCodexConnectionServiceSnapshot, readExecutionEngineSettings } from "@/lib/execution-engine-settings";
+import { readAcpSettings } from "@/lib/execution-engines/acp-settings";
+import { readNativeCodexSettings } from "@/lib/execution-engines/codex-native-settings";
 import { readHiddenProjects } from "@/lib/hidden-projects-store";
 import { getMemberStateDir, readMemberUiState } from "@/lib/member-ui-state";
 import { readModelsConfig } from "@/lib/models-config-store";
@@ -43,7 +45,7 @@ export default async function Home() {
         <I18nProvider>
           <AppShell />
         </I18nProvider>
-        <PiWebEnhancementsRuntime initialState={null} durableStatePresent={false} />
+        <NativeClientBootstrap initialState={null} durableStatePresent={false} />
       </Suspense>
     );
   }
@@ -51,10 +53,15 @@ export default async function Home() {
   const isMember = webUser?.role === "member";
   const stateDir = isMember && webUser ? getMemberStateDir(webUser.username) : undefined;
 
-  const settings = await readExecutionEngineSettings().catch(() => null);
+  const [settings, acpSettings, codexNativeSettings] = await Promise.all([
+    readExecutionEngineSettings().catch(() => null),
+    readAcpSettings().catch(() => null),
+    readNativeCodexSettings().catch(() => null),
+  ]);
+  const codexNativeMode = (codexNativeSettings?.mode ?? "native") === "native";
   const [registrySnap, catalog, decorations, uiPinArchiveState, browserTitleSettings, hiddenProjects, safetyPolicy] = await Promise.all([
-    readCodexConnectionServiceSnapshot().catch(() => null),
-    settings?.defaultEngine === "codex"
+    codexNativeMode ? Promise.resolve(null) : readCodexConnectionServiceSnapshot().catch(() => null),
+    settings?.defaultEngine === "codex" && !codexNativeMode
       ? Promise.resolve(null)
       : readSessionList({ summary: true, engine: settings?.defaultEngine }).catch(() => null),
     Promise.resolve()
@@ -75,11 +82,11 @@ export default async function Home() {
     : !isFileManagerSupported(process.platform)
       ? "unsupported-platform"
       : null;
-  const initialModelNames = settings?.defaultEngine === "codex" ? {} : readBootstrapModelNames();
+  const initialModelNames = settings?.defaultEngine === "codex" || settings?.defaultEngine === "acp" ? {} : readBootstrapModelNames();
   const shellBoot: ShellBootSnapshot = {
     runtimeVersion: process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
     hiddenProjects: Array.isArray(hiddenProjects) ? hiddenProjects : [],
-    ...(settings?.defaultEngine === "codex" ? {} : { homeDir: homedir() }),
+    ...(settings?.defaultEngine === "codex" && !codexNativeMode ? {} : { homeDir: homedir() }),
     openInExplorer: { supported: explorerSupported, reason: explorerReason, platform: process.platform },
     ...(browserTitleSettings?.settings
       ? {
@@ -97,12 +104,15 @@ export default async function Home() {
   };
 
   const executionEngineBoot: ExecutionEngineBootSnapshot | undefined =
-    settings && (settings.defaultEngine === "pi" || settings.defaultEngine === "codex")
+    settings && (settings.defaultEngine === "pi" || settings.defaultEngine === "codex" || settings.defaultEngine === "acp")
       ? {
           defaultEngine: settings.defaultEngine,
-          codexEnabled: settings.codex?.enabled === true,
-          selectedConnectionId:
-            typeof registrySnap?.registry?.selectedConnectionId === "string"
+          codexEnabled: codexNativeMode ? (codexNativeSettings?.enabled ?? true) : settings.codex?.enabled === true,
+          codexNativeMode,
+          acpEnabled: acpSettings?.enabled ?? true,
+          selectedConnectionId: codexNativeMode
+            ? null
+            : typeof registrySnap?.registry?.selectedConnectionId === "string"
               ? registrySnap.registry.selectedConnectionId
               : null,
           connections: Array.isArray(registrySnap?.registry?.connections)
@@ -130,23 +140,25 @@ export default async function Home() {
       : null,
   };
 
-  let bootstrap: SidebarBootstrap | undefined;
-  if (catalog) {
-    const visibleSessions = isMember && webUser
-      ? filterSessionsForUser(catalog.sessions, webUser)
-      : catalog.sessions;
-    bootstrap = {
-      ...catalog,
-      sessions: visibleSessions,
-      decorations,
-      pinnedSessionIds,
-      archivedSessionIds,
-      renderedAt: Date.now(),
-      webUserBoot,
-      shellBoot,
-      ...(executionEngineBoot ? { executionEngineBoot } : {}),
-    };
-  }
+  const visibleSessions = catalog
+    ? (isMember && webUser ? filterSessionsForUser(catalog.sessions, webUser) : catalog.sessions)
+    : [];
+  const bootstrap: SidebarBootstrap = {
+    ...(catalog ?? {
+      sessions: [],
+      sessionListVersion: 0,
+      runningSessionIds: [],
+      completionNotificationSuppressedSessionIds: [],
+    }),
+    sessions: visibleSessions,
+    decorations,
+    pinnedSessionIds,
+    archivedSessionIds,
+    renderedAt: Date.now(),
+    webUserBoot,
+    shellBoot,
+    ...(executionEngineBoot ? { executionEngineBoot } : {}),
+  };
 
   const durableStatePresent = stateDir
     ? getEnhancementStatePresence(stateDir) === "present"
@@ -157,7 +169,7 @@ export default async function Home() {
       <I18nProvider>
         <AppShell bootstrap={bootstrap} initialWebUser={webUserBoot} />
       </I18nProvider>
-      <PiWebEnhancementsRuntime initialState={bootstrap ? undefined : decorations} durableStatePresent={durableStatePresent} />
+      <NativeClientBootstrap initialState={bootstrap ? undefined : decorations} durableStatePresent={durableStatePresent} />
     </Suspense>
   );
 }

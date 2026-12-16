@@ -13,7 +13,7 @@ const engineSource = await readFile(new URL("./app-shell/useAppShellExecutionEng
 const chatAreaSource = await readFile(new URL("./app-shell/AppShellChatWindowArea.tsx", import.meta.url), "utf8");
 const jiti = createJiti(import.meta.url, { alias: { "@": fileURLToPath(new URL("..", import.meta.url)) } });
 const draftStore = await jiti.import("../lib/draft-store.ts");
-const { parkedNewSessionDraftKey } = await jiti.import("./app-shell/app-shell-helpers.ts");
+const { buildNewSessionDraftKey, engineOfNewSessionDraftKey, parkedNewSessionDraftKey } = await jiti.import("./app-shell/app-shell-helpers.ts");
 
 function callbackBody(name, nextName, src = source) {
   const start = src.indexOf(`const ${name} = useCallback`);
@@ -79,6 +79,8 @@ test("New restores the draft after session navigation and workspace auto-restore
       const response = Promise.withResolvers();
       const context = vm.createContext({
         ...draftStore,
+        buildNewSessionDraftKey,
+        engineOfNewSessionDraftKey,
         parkedNewSessionDraftKey,
         crypto: globalThis.crypto,
         queueMicrotask,
@@ -102,11 +104,12 @@ test("New restores the draft after session navigation and workspace auto-restore
         useEffect() {},
         useLayoutEffect() {},
         useGlobalKeyboardShortcuts() {},
-        activeNewSessionDraftKeyRef: { current: `new:initial:${cwd}` },
+        activeNewSessionDraftKeyRef: { current: buildNewSessionDraftKey("initial", "pi") },
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
         navigationIntentRef: { current: 0 },
         suppressCwdBumpRef: { current: false },
+        rpcPromptPendingRef: { current: false },
         branchLeafChangeFnRef: { current: null },
         liveFollowFrameRef: { current: null },
         historyRecoveryTimerRef: { current: null },
@@ -163,7 +166,7 @@ test("New restores the draft after session navigation and workspace auto-restore
           cleanup();
           mountedKey = context.sessionKey;
           const activeCwd = context.newSessionCwd ?? context.activeCwd;
-          const key = context.selectedSession ? null : `new:${context.newSessionDraftId}:${activeCwd}`;
+          const key = context.selectedSession ? null : buildNewSessionDraftKey(context.newSessionDraftId, context.executionEngineRef.current);
           context.activeNewSessionDraftKeyRef.current = key;
           cleanup = makeCleanup(!context.selectedSession, key);
         }

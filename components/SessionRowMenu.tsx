@@ -15,19 +15,40 @@ import { createPortal } from "react-dom";
 import { isSyntheticDeleteFixtureId, readSyntheticDeleteCapability } from "@/lib/codex-synthetic-delete-client";
 import { copyText } from "@/lib/clipboard";
 import { archiveCodexBatch, isCodexArchiveSessionId, reconcileCodexArchiveIntents } from "@/lib/codex-archive-batch";
-import { clampSessionMenu, dispatchOptimisticSessionDelete, readSessionRowMenuState, readSessionRowMenuStateStrict, sessionMenuCall, sessionRowCommand, SESSION_MENU_DELETE_CONFIRM_MS, useSessionBatchState } from "@/lib/session-row-menu-actions";
+import { clampSessionMenu, dispatchOptimisticSessionDelete, sessionMenuCall, SESSION_MENU_DELETE_CONFIRM_MS, useSessionBatchState } from "@/lib/session-row-menu-actions";
+import {
+  addSessionTagNative,
+  archiveSessionsNative,
+  clearSessionTagsNative,
+  createSessionTagNative,
+  deleteSessionTagNative,
+  executeSessionRowCommand,
+  getArchivedManifestNative,
+  isSessionRecentlyArchivedNative,
+  persistDecorationsToServerNative,
+  persistPinnedToServerNative,
+  readSessionRowState,
+  readSessionRowStateStrict,
+  readSessionTagMappingsNative,
+  readSessionTagsDefinitionsNative,
+  toggleSessionTagNative,
+  toggleSessionUnreadNative,
+  updateSessionTagNative,
+} from "@/lib/sidebar-decorations-store";
 
 const DELETE_CONFIRM_MIN_ARM_MS = 180;
 
 interface Tag { id: string; name: string; color: string }
 type BatchActionOutcome = true | { ok: false; message: string };
 interface Props {
-  id: string; title: string; x: number; y: number; executionEngine: "pi" | "codex";
+  id: string; title: string; x: number; y: number; executionEngine: "pi" | "codex" | "acp";
   openingPointerId?: number;
   pinned?: boolean; unread?: boolean; nativePinStateById: ReadonlyMap<string, boolean | null>;
   archiveMetaById: ReadonlyMap<string, { id: string; name: string; cwd: string }>;
   onClose: () => void; onRename: () => void; onRefresh?: () => void; onTogglePin?: (sessionId: string) => Promise<boolean>;
   onInsertIntoChat?: () => void;
+  onHandoff?: () => void;
+  onShare?: () => void;
   onArchiveStarted?: (sessionId: string) => void;
   onCodexUnreadSync?: (ids: string[], unread: boolean) => void;
 }
@@ -38,13 +59,15 @@ const PATHS: Record<string, string> = {
   tags: "M20 13l-7 7-11-11V2h7ZM7 7h.01", batch: "M3 3h6v6H3ZM3 15h6v6H3ZM13 5h8M13 17h8M13 9h5M13 21h5",
   chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   link: "M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2",
+  handoff: "M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+  share: "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13",
 };
 function Icon({ name }: { name: string }) {
   return <svg className="pi-native-session-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATHS[name] || PATHS.batch} /></svg>;
 }
 
 /** One React owner for desktop right-click, touch hold and keyboard menus. */
-export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEngine, pinned, unread, nativePinStateById, archiveMetaById, onClose, onRename, onRefresh, onTogglePin, onInsertIntoChat, onArchiveStarted, onCodexUnreadSync }: Props) {
+export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEngine, pinned, unread, nativePinStateById, archiveMetaById, onClose, onRename, onRefresh, onTogglePin, onInsertIntoChat, onHandoff, onShare, onArchiveStarted, onCodexUnreadSync }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const soleTagButton = useRef<HTMLButtonElement>(null);
   const hoverOpen = useRef(false);
@@ -71,14 +94,15 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return () => controller.abort();
   }, [id, executionEngine]);
 
+  const isNativeCodexSession = id.startsWith("codex:native:");
+  const isBridgeCodex = executionEngine === "codex" && !isNativeCodexSession;
   const [error, setError] = useState("");
   const [archiveCheckNeeded, setArchiveCheckNeeded] = useState(false);
   const [archiveNotice, setArchiveNotice] = useState("");
-  const [feedback, setFeedback] = useState("");
-  const [rowState, setRowState] = useState(() => readSessionRowMenuState(id));
+  const [rowState, setRowState] = useState(() => readSessionRowState(id));
   const [tags, setTags] = useState<Tag[]>([]);
   const [tagMappings, setTagMappings] = useState<Record<string, string[]>>({});
-  const [batchRowStates, setBatchRowStates] = useState<Record<string, ReturnType<typeof readSessionRowMenuStateStrict>>>({});
+  const [batchRowStates, setBatchRowStates] = useState<Record<string, ReturnType<typeof readSessionRowStateStrict>>>({});
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [editingTag, setEditingTag] = useState<Tag | null>(null);
@@ -158,7 +182,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     viewport?.addEventListener("resize", fit);
     viewport?.addEventListener("scroll", fit);
     return () => { observer.disconnect(); window.removeEventListener("resize", fit); viewport?.removeEventListener("resize", fit); viewport?.removeEventListener("scroll", fit); };
-  }, [x, y, position.x, position.y, view, batch.active, batch.ids.length, feedback, error, editingTag, tags.length, query, removeTag]);
+  }, [x, y, position.x, position.y, view, batch.active, batch.ids.length, error, editingTag, tags.length, query, removeTag]);
   useEffect(() => {
     if (view !== "tags") return;
     let closeTags: ReturnType<typeof setTimeout> | undefined;
@@ -229,19 +253,13 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return () => window.removeEventListener("keydown", escape, true);
   }, [view, editingTag, busy, onClose]);
 
-  useEffect(() => {
-    if (!feedback) return;
-    const timer = setTimeout(onClose, 900);
-    return () => clearTimeout(timer);
-  }, [feedback, onClose]);
-
   function readBatchRowStates(ids: string[]) {
-    const next: Record<string, ReturnType<typeof readSessionRowMenuStateStrict>> = {};
-    for (const sessionId of ids) next[sessionId] = readSessionRowMenuStateStrict(sessionId);
+    const next: Record<string, ReturnType<typeof readSessionRowStateStrict>> = {};
+    for (const sessionId of ids) next[sessionId] = readSessionRowStateStrict(sessionId);
     return next;
   }
   function readTagMappings() {
-    const value = sessionMenuCall<unknown>("READ_SESSION_TAG_MAPPINGS");
+    const value: unknown = readSessionTagMappingsNative();
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("会话标签数据异常");
     const result: Record<string, string[]> = {};
     for (const [sessionId, tagIds] of Object.entries(value)) {
@@ -251,7 +269,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return result;
   }
   function readTagDefinitions() {
-    const value = sessionMenuCall<unknown>("READ_SESSION_TAGS");
+    const value: unknown = readSessionTagsDefinitionsNative();
     if (!Array.isArray(value) || value.some(tag => !tag || typeof tag !== "object" || typeof tag.id !== "string" || typeof tag.name !== "string" || typeof tag.color !== "string")) {
       throw new Error("会话标签数据异常");
     }
@@ -282,8 +300,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     try {
       const result = await action();
       if (decoration) {
-        const persistName = "PERSIST_DECORATIONS_TO_SERVER";
-        const saved = await sessionMenuCall<Promise<boolean>>(persistName);
+        const saved = await persistDecorationsToServerNative();
         if (saved !== true) throw new Error("尚未获得保存确认，请检查后重试");
         loadTags();
       }
@@ -309,8 +326,8 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       const hasTag = (before[sessionId] || []).includes(tagId);
       if (hasTag === desired) return;
       if (desired) {
-        if (sessionMenuCall<boolean>("ADD_SESSION_TAG", sessionId, tagId) !== true) throw new Error("标签未能添加");
-      } else if (sessionMenuCall<boolean>("TOGGLE_SESSION_TAG", sessionId, tagId) !== false) {
+        if (addSessionTagNative(sessionId, tagId) !== true) throw new Error("标签未能添加");
+      } else if (toggleSessionTagNative(sessionId, tagId) !== false) {
         throw new Error("标签未能移除");
       }
       const after = readTagMappings();
@@ -332,7 +349,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     const outcome = await forEachTarget(ids, sessionId => {
       const before = readTagMappings();
       if (!(before[sessionId] || []).length) return;
-      if (sessionMenuCall<boolean>("CLEAR_SESSION_TAGS", sessionId) !== true) throw new Error("标签未能清除");
+      if (clearSessionTagsNative(sessionId) !== true) throw new Error("标签未能清除");
       const after = readTagMappings();
       if ((after[sessionId] || []).length) throw new Error("标签清除状态未能确认");
     }, "清除标签");
@@ -343,10 +360,10 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     const name = tagName.trim();
     if (!name) return true;
     if (editingTag && !batch.active) {
-      if (sessionMenuCall<boolean>("UPDATE_SESSION_TAG", editingTag.id, { name, color: tagColor }) !== true) throw new Error("标签未能保存");
+      if (updateSessionTagNative(editingTag.id, { name, color: tagColor }) !== true) throw new Error("标签未能保存");
       return true;
     }
-    const tag = sessionMenuCall<Tag | null>("CREATE_SESSION_TAG", name, tagColor);
+    const tag = createSessionTagNative(name, tagColor);
     if (!tag?.id) throw new Error("标签未能创建");
     return applyTagState(batch.active ? batchTargets() : [id], tag.id, true);
   }
@@ -360,15 +377,15 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return states.every((state): state is boolean => typeof state === "boolean") ? states : null;
   }
   async function toggleSinglePin() {
-    const current = executionEngine === "codex" ? pinned === true : readSessionRowMenuStateStrict(id).pinned;
+    const current = isBridgeCodex ? pinned === true : readSessionRowStateStrict(id).pinned;
     const target = !current;
-    if (executionEngine === "codex") {
+    if (isBridgeCodex) {
       if (!onTogglePin || await onTogglePin(id) !== target) throw new Error("置顶操作未获得确认");
     } else {
-      if (await sessionRowCommand(id, "pin") === false || readSessionRowMenuStateStrict(id).pinned !== target) throw new Error("置顶状态未能确认");
-      if (await sessionMenuCall<Promise<boolean>>("PERSIST_PINNED_TO_SERVER") !== true) throw new Error("置顶尚未获得保存确认");
+      if (await executeSessionRowCommand(id, "pin") === false || readSessionRowStateStrict(id).pinned !== target) throw new Error("置顶状态未能确认");
+      if (await persistPinnedToServerNative() !== true) throw new Error("置顶尚未获得保存确认");
     }
-    setRowState(readSessionRowMenuState(id));
+    setRowState(readSessionRowState(id));
     return true;
   }
   async function toggleBatchPin(): Promise<BatchActionOutcome> {
@@ -383,12 +400,12 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       if (executionEngine === "codex") {
         if (await onTogglePin!(sessionId) !== target) throw new Error("原生置顶未确认");
       } else {
-        if (await sessionRowCommand(sessionId, "pin") === false || readSessionRowMenuStateStrict(sessionId).pinned !== target) {
+        if (await executeSessionRowCommand(sessionId, "pin") === false || readSessionRowStateStrict(sessionId).pinned !== target) {
           throw new Error("本地置顶状态未能确认");
         }
       }
     }, "置顶");
-    if (outcome === true && executionEngine === "pi" && await sessionMenuCall<Promise<boolean>>("PERSIST_PINNED_TO_SERVER") !== true) {
+    if (outcome === true && executionEngine === "pi" && await persistPinnedToServerNative() !== true) {
       throw new Error("置顶尚未获得保存确认，请核对后重试");
     }
     try { setBatchRowStates(readBatchRowStates(ids)); } catch (e) { setError(e instanceof Error ? e.message : "无法刷新所选会话状态"); }
@@ -414,7 +431,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         onCodexUnreadSync(confirmed, targetUnread);
       } else {
         for (const sid of confirmed) {
-          try { sessionMenuCall("TOGGLE_SESSION_UNREAD", sid, targetUnread); } catch { /* native state already confirmed */ }
+          try { toggleSessionUnreadNative(sid, targetUnread); } catch { /* native state already confirmed */ }
         }
       }
       onRefresh?.();
@@ -422,32 +439,32 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return outcome;
   }
   async function setSingleUnread() {
-    if (executionEngine === "codex") {
-      const currentUnread = typeof unread === "boolean" ? unread : readSessionRowMenuState(id).unread;
+    if (isBridgeCodex) {
+      const currentUnread = typeof unread === "boolean" ? unread : readSessionRowState(id).unread;
       const target = !currentUnread;
       const outcome = await setCodexNativeUnread([id], target);
       if (outcome !== true) throw new Error(outcome.message);
-      setRowState(readSessionRowMenuState(id));
+      setRowState(readSessionRowState(id));
       return true;
     }
-    const target = !readSessionRowMenuStateStrict(id).unread;
-    if (sessionMenuCall<boolean>("TOGGLE_SESSION_UNREAD", id, target) !== target || readSessionRowMenuStateStrict(id).unread !== target) {
+    const target = !readSessionRowStateStrict(id).unread;
+    if (toggleSessionUnreadNative(id, target) !== target || readSessionRowStateStrict(id).unread !== target) {
       throw new Error("本地未读状态未能确认");
     }
-    setRowState(readSessionRowMenuState(id));
+    setRowState(readSessionRowState(id));
     return true;
   }
   async function toggleBatchUnread(): Promise<BatchActionOutcome> {
     const ids = batchTargets();
     if (executionEngine === "codex") {
-      const allUnread = ids.every(sessionId => readSessionRowMenuState(sessionId).unread);
+      const allUnread = ids.every(sessionId => readSessionRowState(sessionId).unread);
       return setCodexNativeUnread(ids, !allUnread);
     }
-    const states = ids.map(sessionId => readSessionRowMenuStateStrict(sessionId).unread);
+    const states = ids.map(sessionId => readSessionRowStateStrict(sessionId).unread);
     const target = !states.every(Boolean);
     const outcome = await forEachTarget(ids, sessionId => {
-      if (readSessionRowMenuStateStrict(sessionId).unread === target) return;
-      if (sessionMenuCall<boolean>("TOGGLE_SESSION_UNREAD", sessionId, target) !== target || readSessionRowMenuStateStrict(sessionId).unread !== target) {
+      if (readSessionRowStateStrict(sessionId).unread === target) return;
+      if (toggleSessionUnreadNative(sessionId, target) !== target || readSessionRowStateStrict(sessionId).unread !== target) {
         throw new Error("本地未读状态未能确认");
       }
     }, target ? "标为未读" : "标为已读");
@@ -458,9 +475,9 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return false;
   }
   function unsupportedArchiveTargets(ids: readonly string[]) {
-    return executionEngine === "codex"
+    return isBridgeCodex
       ? ids.some(sessionId => !isCodexArchiveSessionId(sessionId))
-      : ids.some(sessionId => sessionId.startsWith("codex:"));
+      : ids.some(sessionId => sessionId.startsWith("codex:") && !sessionId.startsWith("codex:native:"));
   }
   function assertArchiveTargets(ids: readonly string[]) {
     if (unsupportedArchiveTargets(ids)) throw new Error("会话来源与当前执行端不一致或格式无效；未发送归档请求，请重新选择同一来源的会话。");
@@ -522,18 +539,12 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       if (!meta) throw new Error("所选会话信息尚未就绪，请刷新后重试");
       return { ...meta, archivedAt };
     });
-    const archiveSessions = (window as unknown as {
-      __PI_ENH_ARCHIVE_SESSIONS__?: (entries: typeof targets) => Promise<{ ok?: boolean; pending?: boolean; error?: string }>;
-    }).__PI_ENH_ARCHIVE_SESSIONS__;
-    if (typeof archiveSessions !== "function") {
-      throw new Error("安全归档入口尚未就绪；未发送操作");
-    }
-    const result = await archiveSessions(targets);
+    const result = await archiveSessionsNative(targets);
     if (!result?.ok) {
       if (result?.pending) setArchiveCheckNeeded(true);
       throw new Error(result?.error || "归档未获服务端确认；本地意图已保留");
     }
-    const manifest = (window as unknown as { __PI_ENH_ARCHIVED_MANIFEST__?: unknown }).__PI_ENH_ARCHIVED_MANIFEST__;
+    const manifest = getArchivedManifestNative();
     if (!Array.isArray(manifest) || !ids.every(sessionId => manifest.some(entry => (typeof entry === "string" ? entry : entry?.id) === sessionId))) {
       throw new Error("服务端已确认归档，但本地列表尚未同步；刷新后核对");
     }
@@ -543,15 +554,15 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
   }
   async function archiveSingle() {
     assertArchiveTargets([id]);
-    if (executionEngine === "codex") {
+    if (isBridgeCodex) {
       if (!isCodexArchiveSessionId(id)) throw new Error("Codex 会话来源格式无效；未发送归档请求");
       return archiveCheckNeeded
         ? verifyCodexArchiveTargets([id])
         : archiveCodexTargets([id]);
     }
     onArchiveStarted?.(id);
-    await sessionRowCommand(id, "archive");
-    if (sessionMenuCall<boolean>("IS_SESSION_RECENTLY_ARCHIVED", id) !== true) throw new Error("归档状态未能确认");
+    await executeSessionRowCommand(id, "archive");
+    if (isSessionRecentlyArchivedNative(id) !== true) throw new Error("归档状态未能确认");
     return true;
   }
   async function confirmDelete(kind: "single" | "batch") {
@@ -569,7 +580,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       if (executionEngine === "codex" && isSyntheticDeleteFixtureId(id)) {
         void perform(async () => {
           if (executionEngine === "codex" && isSyntheticDeleteFixtureId(id) && !await readSyntheticDeleteCapability(id)) { setSyntheticDeleteAllowedId(null); throw new Error("合成会话删除能力已变化或未确认，未发送删除请求。"); }
-          if (await sessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
+          if (await executeSessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
           if (executionEngine === "codex") onRefresh?.();
           return true;
         });
@@ -579,7 +590,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       onClose();
       void (async () => {
         try {
-          if (await sessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
+          if (await executeSessionRowCommand(id, "delete") === false) throw new Error("删除未获得完成确认");
           if (executionEngine === "codex") onRefresh?.();
         } catch {
           dispatchOptimisticSessionDelete([id], false);
@@ -632,7 +643,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
   }
   const isPinned = executionEngine === "codex" ? pinned === true : rowState.pinned;
   const singleIsUnread = executionEngine === "codex" && typeof unread === "boolean" ? unread : rowState.unread;
-  const batchAllUnread = batch.ids.length > 0 && batch.ids.every(sessionId => readSessionRowMenuState(sessionId).unread);
+  const batchAllUnread = batch.ids.length > 0 && batch.ids.every(sessionId => readSessionRowState(sessionId).unread);
   const batchPinStates = currentBatchPinStates();
   const batchPinReady = batchPinStates !== null && (executionEngine !== "codex" || Boolean(onTogglePin));
   const batchPinLabel = batchPinStates?.every(Boolean) ? "取消所选会话置顶" : "置顶所选会话";
@@ -726,14 +737,15 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
           })}
         </>)}
         {group("分享", <>
-          {onInsertIntoChat && executionEngine !== "codex" && item("insert-into-chat", "插入到对话", "chat", () => { onInsertIntoChat(); onClose(); })}
-          {item("copy-link", "复制会话链接", "link", () => void perform(async () => { await copyText(`${location.origin}/?session=${encodeURIComponent(id)}`); setFeedback("链接已复制"); return true; }, false))}
+          {onHandoff && executionEngine !== "codex" && executionEngine !== "acp" && item("handoff", "交接新会话", "handoff", () => { onClose(); onHandoff(); })}
+          {onShare && !isBridgeCodex && item("share", "分享只读链接", "share", () => { onClose(); onShare(); })}
+          {onInsertIntoChat && !isBridgeCodex && item("insert-into-chat", "插入到对话", "chat", () => { onInsertIntoChat(); onClose(); })}
+          {item("copy-link", "复制会话链接", "link", () => void perform(async () => { await copyText(`${location.origin}/?session=${encodeURIComponent(id)}`); return true; }, true))}
         </>)}
 
       </>}
     </>}
-    {!batch.active && executionEngine === "codex" && <><CodexReconcileAction key={id} id={id} refreshKey={busy} /><CodexRestoreAction key={"restore:"+id} id={id} refreshKey={busy} /></>}
-    {feedback && <div role="status">{feedback}</div>}
+    {!batch.active && isBridgeCodex && <><CodexReconcileAction key={id} id={id} refreshKey={busy} /><CodexRestoreAction key={"restore:"+id} id={id} refreshKey={busy} /></>}
     {archiveNotice && <div role="status">{archiveNotice}</div>}
     {error && <div role="alert" className="pi-native-session-menu-error">{error}</div>}
     </div>
@@ -784,7 +796,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
           setDeletingKind("tag");
           setRemoveTag(null);
           void perform(() => {
-            const result = sessionMenuCall<boolean>("DELETE_SESSION_TAG", editingTag.id);
+            const result = deleteSessionTagNative(editingTag.id);
             if (result !== true) throw new Error("标签未能删除");
             return true;
           }, true, "tags");

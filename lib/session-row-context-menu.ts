@@ -7,7 +7,7 @@ export interface SessionRowContextMenuDetail {
   path: string;
   cwd: string;
   name?: string;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   clientX: number;
   clientY: number;
   refresh: () => void;

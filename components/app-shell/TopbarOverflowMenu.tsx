@@ -24,6 +24,7 @@ export function TopbarOverflowButton({
   buttonRef,
   open,
   mobile = false,
+  hasIndicator = false,
   title,
   ariaControls,
   onClick,
@@ -31,6 +32,7 @@ export function TopbarOverflowButton({
   buttonRef: React.RefObject<HTMLButtonElement | null>;
   open: boolean;
   mobile?: boolean;
+  hasIndicator?: boolean;
   title: string;
   ariaControls?: string;
   onClick: () => void;
@@ -66,6 +68,7 @@ export function TopbarOverflowButton({
               transition: "color 0.14s, background-color 0.14s",
             }
           : {
+              position: "relative",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -87,6 +90,20 @@ export function TopbarOverflowButton({
         <circle cx="12" cy="12" r="1.5" />
         <circle cx="12" cy="18.5" r="1.5" />
       </svg>
+      {hasIndicator && (
+        <span
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            top: 4,
+            right: 4,
+            width: 5,
+            height: 5,
+            borderRadius: 999,
+            background: "var(--accent)",
+          }}
+        />
+      )}
     </button>
   );
 }

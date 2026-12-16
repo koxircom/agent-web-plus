@@ -22,7 +22,7 @@ export async function GET(req: Request) {
     if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
     const connectionId = rawConnectionId || undefined;
     if (connectionId && requestedEngine === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
-    const engine = connectionId ? "codex" : requestedEngine === "pi" || requestedEngine === "codex" ? requestedEngine : undefined;
+    const engine = connectionId ? "codex" : requestedEngine === "pi" || requestedEngine === "codex" || requestedEngine === "acp" ? requestedEngine : undefined;
     const isArchived = searchParams.get("archived") === "true";
     let data;
     if (engine === "codex" && (isArchived || connectionId)) {

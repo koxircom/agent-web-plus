@@ -1,12 +1,13 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
 import { promisify } from "util";
 import { fileURLToPath, pathToFileURL } from "url";
 import { NextResponse } from "next/server";
+import { decodeAcpSessionId, isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
@@ -120,20 +121,56 @@ export async function GET(
   const inline = new URL(req.url).searchParams.get("inline") === "1";
 
   try {
-    const filePath = await resolveSessionPath(id);
-    if (!filePath) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
-
     const tempDir = join(tmpdir(), "pi-web-export");
     mkdirSync(tempDir, { recursive: true });
 
-    const sessionBase = basename(filePath, ".jsonl");
-    const fileName = `pi-session-${sessionBase}.html`;
+    let exportInputPath = "";
+    let cleanupInputPath = "";
+    let fileName = "";
+
+    if (isAcpSessionId(id)) {
+      const { readAcpSession } = await import("@/lib/execution-engines/acp-engine");
+      const acpData = await readAcpSession(id);
+      if (!acpData.context || !acpData.header) {
+        return NextResponse.json({ error: "Session not found" }, { status: 404 });
+      }
+      const acpTempPath = join(tempDir, `acp-${randomUUID()}.jsonl`);
+      const lines = [
+        JSON.stringify({
+          type: "session",
+          version: 3,
+          id: decodeAcpSessionId(id),
+          timestamp: acpData.header.timestamp,
+          cwd: acpData.header.cwd,
+        }),
+        ...acpData.context.messages.map((message, idx) =>
+          JSON.stringify({
+            type: "message",
+            id: acpData.context.entryIds[idx] ?? `acp-${idx}`,
+            parentId: idx === 0 ? null : (acpData.context.entryIds[idx - 1] ?? `acp-${idx - 1}`),
+            timestamp: new Date((message as { timestamp?: number }).timestamp || Date.now()).toISOString(),
+            message,
+          })
+        ),
+      ];
+      writeFileSync(acpTempPath, `${lines.join("\n")}\n`, "utf8");
+      exportInputPath = acpTempPath;
+      cleanupInputPath = acpTempPath;
+      fileName = `acp-session-${decodeAcpSessionId(id)}.html`;
+    } else {
+      const filePath = await resolveSessionPath(id);
+      if (!filePath) {
+        return NextResponse.json({ error: "Session not found" }, { status: 404 });
+      }
+      exportInputPath = filePath;
+      const sessionBase = basename(filePath, ".jsonl");
+      fileName = `pi-session-${sessionBase}.html`;
+    }
+
     const outputPath = join(tempDir, `${randomUUID()}.html`);
 
     try {
-      await exportSession(filePath, outputPath);
+      await exportSession(exportInputPath, outputPath);
 
       // The pinned SDK exporter already traverses deep session trees iteratively.
       // Rewriting its former recursive template breaks exports after SDK updates.
@@ -150,6 +187,7 @@ export async function GET(
       });
     } finally {
       rmSync(outputPath, { force: true });
+      if (cleanupInputPath) rmSync(cleanupInputPath, { force: true });
     }
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });

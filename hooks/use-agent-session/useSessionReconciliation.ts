@@ -64,7 +64,7 @@ export interface SessionReconciliationOptions {
   setIsCompacting: Dispatch<SetStateAction<boolean>>;
   setAutoCompactionEnabled: Dispatch<SetStateAction<boolean>>;
   setQueuedMessages: (value: QueuedMessages) => void;
-  setContextUsage: Dispatch<SetStateAction<{ percent: number | null; contextWindow: number; tokens: number | null } | null>>;
+  setContextUsage: Dispatch<SetStateAction<{ percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null>>;
   setExtensionStatuses: Dispatch<SetStateAction<ExtensionStatusItem[]>>;
   setExtensionWidgets: Dispatch<SetStateAction<ExtensionWidgetItem[]>>;
   setBashRunning: Dispatch<SetStateAction<boolean>>;

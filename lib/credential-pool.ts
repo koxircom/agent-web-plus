@@ -3,7 +3,11 @@
  * and extended for multi-key round-robin pooling + per-key cooldowns on Node.js.
  */
 import { createHash } from "node:crypto";
+import { setBoundedMapEntry } from "./bounded-cache.ts";
+import { getGlobalSingleton } from "./global-registry.ts";
 import { readOmpFeaturesConfig, type CredentialPoolEntry } from "./omp-features-config";
+
+export const MAX_SESSION_CREDENTIAL_PINS = 2048;
 
 export interface SelectedPoolCredential {
   provider: string;
@@ -32,15 +36,11 @@ interface PoolRuntimeState {
 const POOL_STATE_KEY = Symbol.for("pi-web.credentialPoolState.v1");
 
 function getPoolState(): PoolRuntimeState {
-  const g = globalThis as Record<symbol, PoolRuntimeState | undefined>;
-  if (!g[POOL_STATE_KEY]) {
-    g[POOL_STATE_KEY] = {
-      sessionPins: new Map(),
-      cooldowns: new Map(),
-      rrCursor: new Map(),
-    };
-  }
-  return g[POOL_STATE_KEY]!;
+  return getGlobalSingleton<PoolRuntimeState>(POOL_STATE_KEY, () => ({
+    sessionPins: new Map(),
+    cooldowns: new Map(),
+    rrCursor: new Map(),
+  }));
 }
 
 export function resetCredentialPoolStateForTests(): void {
@@ -58,11 +58,7 @@ export function credentialPinHash(provider: string, entryId: string, apiKey: str
 function isCoolingDown(state: PoolRuntimeState, provider: string, entryId: string, now: number): boolean {
   const cd = state.cooldowns.get(provider)?.get(entryId);
   if (!cd) return false;
-  if (cd.cooldownUntil <= now) {
-    state.cooldowns.get(provider)?.delete(entryId);
-    return false;
-  }
-  return true;
+  return cd.cooldownUntil > now;
 }
 
 function getPoolEntries(provider: string, agentDir?: string): CredentialPoolEntry[] {
@@ -93,6 +89,8 @@ export function selectCredentialForSession(
   if (pinnedId && pinnedId !== options?.excludeEntryId) {
     const pinned = entries.find((e) => e.id === pinnedId);
     if (pinned && !isCoolingDown(state, provider, pinned.id, now)) {
+      // Refresh LRU position on active pin hit.
+      setBoundedMapEntry(state.sessionPins, pinKey, pinned.id, MAX_SESSION_CREDENTIAL_PINS);
       return {
         provider,
         entryId: pinned.id,
@@ -111,7 +109,7 @@ export function selectCredentialForSession(
     if (candidate.id === options?.excludeEntryId) continue;
     if (isCoolingDown(state, provider, candidate.id, now)) continue;
     state.rrCursor.set(provider, (idx + 1) % entries.length);
-    state.sessionPins.set(pinKey, candidate.id);
+    setBoundedMapEntry(state.sessionPins, pinKey, candidate.id, MAX_SESSION_CREDENTIAL_PINS);
     return {
       provider,
       entryId: candidate.id,
@@ -187,8 +185,6 @@ export function listCredentialCooldowns(provider: string, now = Date.now()): Rec
   for (const [id, cd] of map.entries()) {
     if (cd.cooldownUntil > now) {
       result[id] = { ...cd };
-    } else {
-      map.delete(id);
     }
   }
   return result;

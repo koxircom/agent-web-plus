@@ -11,7 +11,7 @@ import {
 
 export const CONNECTION_LOG_MAX_BYTES = 2 * 1024 * 1024;
 export const CONNECTION_LOG_ARCHIVES = 2;
-type RequestContext = { traceId: string; route: string; sessionId?: string; engine?: "pi" | "codex"; operation: ConnectionOperation };
+type RequestContext = { traceId: string; route: string; sessionId?: string; engine?: "pi" | "codex" | "acp"; operation: ConnectionOperation };
 type LogState = { context: AsyncLocalStorage<RequestContext>; recent: Map<string, { at: number; reason: string; suppressed: number }>; warned: boolean };
 const key = Symbol.for("pi-web.connection-diagnostics");
 const globalState = globalThis as unknown as Record<symbol, LogState>;

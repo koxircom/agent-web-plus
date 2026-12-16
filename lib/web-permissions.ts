@@ -239,7 +239,7 @@ export interface EffectiveUserPermissions {
 }
 
 export const READ_ONLY_AGENT_TOOLS = ["read", "grep", "find", "ls"] as const;
-export const WRITE_AGENT_TOOLS = new Set(["bash", "edit", "write"]);
+export const WRITE_AGENT_TOOLS = new Set(["bash", "powershell", "edit", "write"]);
 
 export function normalizeStringIdList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -323,9 +323,11 @@ export function resolveEffectiveUserPermissions(
   }
 
   const groupMap = new Map(allGroups.map((g) => [g.id, g]));
-  const assignedGroups = normalizeStringIdList(user.groupIds ?? [])
+  const requestedGroupIds = normalizeStringIdList(user.groupIds ?? []);
+  const assignedGroups = requestedGroupIds
     .map((id) => groupMap.get(id))
     .filter((g): g is PermissionGroupRecord => Boolean(g));
+  const hasOrphanedGroupBindings = requestedGroupIds.length > 0 && assignedGroups.length === 0;
 
   const mergedRoots = normalizeStringIdList([
     ...(user.allowedRoots ?? []),
@@ -333,15 +335,23 @@ export function resolveEffectiveUserPermissions(
     ...assignedGroups.flatMap((g) => g.allowedRoots),
   ]);
 
+  const userAllowedModels = normalizeStringIdList(user.allowedModels ?? []);
+  const userAllowedSkills = normalizeStringIdList(user.allowedSkills ?? []);
+  const groupGrantsAllModels = assignedGroups.length > 0 && assignedGroups.some((g) => g.allowedModels.length === 0);
+  const groupGrantsAllSkills = assignedGroups.length > 0 && assignedGroups.some((g) => g.allowedSkills.length === 0);
+
   const mergedModels = normalizeStringIdList([
     ...assignedGroups.flatMap((g) => g.allowedModels),
-    ...(user.allowedModels ?? []),
+    ...userAllowedModels,
   ]);
 
   const mergedSkills = normalizeStringIdList([
     ...assignedGroups.flatMap((g) => g.allowedSkills),
-    ...(user.allowedSkills ?? []),
+    ...userAllowedSkills,
   ]);
+
+  const allModels = mergedModels.length === 0 || (userAllowedModels.length === 0 && groupGrantsAllModels);
+  const allSkills = mergedSkills.length === 0 || (userAllowedSkills.length === 0 && groupGrantsAllSkills);
 
   const rawScopes = normalizeKnowledgeScopes([
     ...assignedGroups.flatMap((g) => g.knowledgeScopes),
@@ -357,16 +367,20 @@ export function resolveEffectiveUserPermissions(
       resolvedPermissions[key] = userPatch[key] as boolean;
     } else if (assignedGroups.length > 0) {
       resolvedPermissions[key] = assignedGroups.some((g) => Boolean(g.permissions?.[key]));
+    } else if (hasOrphanedGroupBindings) {
+      // Fail closed when all assigned groups were removed/missing rather than
+      // silently escalating back to DEFAULT_MEMBER_FEATURE_PERMISSIONS.
+      resolvedPermissions[key] = false;
     } else {
       resolvedPermissions[key] = DEFAULT_MEMBER_FEATURE_PERMISSIONS[key];
     }
   }
 
   return {
-    allModels: mergedModels.length === 0,
-    allSkills: mergedSkills.length === 0,
-    allowedModels: mergedModels,
-    allowedSkills: mergedSkills,
+    allModels,
+    allSkills,
+    allowedModels: allModels ? [] : mergedModels,
+    allowedSkills: allSkills ? [] : mergedSkills,
     knowledgeScopes,
     allowedRoots: mergedRoots,
     groupIds: assignedGroups.map((g) => g.id),

@@ -280,6 +280,14 @@ function isOrderGuardStateValid(sessionId: string, state: HistoryOrderState, req
   return isPluginEnabled("session-history-order-guard") && reqEpoch === orderGuardEpoch && SESSION_HISTORY_ORDER_STATES.get(sessionId) === state;
 }
 
+function cancelUnusedResponse(resp: Response | null | undefined): void {
+  try {
+    if (resp && !resp.bodyUsed && typeof resp.body?.cancel === "function") {
+      void resp.body.cancel().catch(() => {});
+    }
+  } catch {}
+}
+
 function safeCreateOrderGuardResponse(bodyText: string, status?: number, statusText?: string, rawHeaders?: Headers): Response {
   const headers = new Headers();
   if (rawHeaders) {
@@ -332,6 +340,7 @@ export async function wrapSessionHistoryOrderGuard(
   const accepted = state.latestAccepted;
   if (accepted && reqEpoch === accepted.epoch && reqSeq < accepted.seq && accepted.key === reqKey) {
     if (isMessagesUpToDateWithWatermark(accepted.messages as Array<Record<string, unknown>>, state.latestWatermark, accepted.entryIds)) {
+      cancelUnusedResponse(response);
       return new Response(accepted.bodyText, { status: accepted.status, statusText: accepted.statusText, headers: new Headers(accepted.headers) });
     }
   }
@@ -358,6 +367,7 @@ export async function wrapSessionHistoryOrderGuard(
 
   const activeFetch = deps.getBaseFetch() || (typeof window !== "undefined" ? window.fetch.bind(window) : null);
   if (!activeFetch) {
+    cancelUnusedResponse(response);
     const err = new Error("[session-history-order-guard] 会话历史记录落后于流式消息版本，且无可用的重读客户端") as Error & { isOrderGuardError?: boolean; fallbackResponse?: Response | null };
     err.isOrderGuardError = true;
     err.fallbackResponse = bodyText ? safeCreateOrderGuardResponse(bodyText, response.status, response.statusText, response.headers) : null;
@@ -379,9 +389,15 @@ export async function wrapSessionHistoryOrderGuard(
       if (!reqInput.includes("force=1")) reqInput += "&force=1";
     }
     try {
+      const prevFresh: Response | null = freshResponse;
       freshResponse = await activeFetch(reqInput, { ...init, cache: "no-store" });
+      if (prevFresh && prevFresh !== freshResponse) cancelUnusedResponse(prevFresh);
     } catch (err) {
-      if (deps.isRequestAborted(err, init, input)) throw err;
+      if (deps.isRequestAborted(err, init, input)) {
+        cancelUnusedResponse(freshResponse);
+        cancelUnusedResponse(response);
+        throw err;
+      }
       break;
     }
     checkOrderGuardAborted(init, input);
@@ -415,8 +431,12 @@ export async function wrapSessionHistoryOrderGuard(
     err.fallbackResponse = (freshResponse && freshResponse.ok && freshBodyText)
       ? safeCreateOrderGuardResponse(freshBodyText, freshResponse.status, freshResponse.statusText, freshResponse.headers)
       : (bodyText ? safeCreateOrderGuardResponse(bodyText, response.status, response.statusText, response.headers) : null);
+    cancelUnusedResponse(freshResponse);
+    cancelUnusedResponse(response);
     throw err;
   }
+
+  cancelUnusedResponse(response);
 
   const prevSeq = state.latestAccepted?.seq || 0;
   state.latestAccepted = {

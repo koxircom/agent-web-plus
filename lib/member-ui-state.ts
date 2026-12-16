@@ -14,7 +14,7 @@ const { withAgentStateLock, withAgentStateLockSync } = mutex as {
 };
 
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._@-]{0,63}$/;
 
 export const USER_UI_STATE_KEYS = [
   "archivedSessions",

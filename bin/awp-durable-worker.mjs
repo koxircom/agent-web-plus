@@ -1552,54 +1552,74 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
     }
   }
 
+  const conversationResolveInFlight = new Map();
+
   async function resolveConversationForSession(sessionId, options = {}) {
     const normalizedSessionId =
       typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "root";
 
-    if (normalizedSessionId === "root") {
-      const rootConv = await harness.root(BACKGROUND_CONTEXT);
-      await applyConversationConfig(rootConv, options);
+    const inflight = conversationResolveInFlight.get(normalizedSessionId);
+    if (inflight) {
+      const resolved = await inflight;
+      await applyConversationConfig(resolved.conversation, options);
+      return resolved;
+    }
+
+    const work = (async () => {
+      if (normalizedSessionId === "root") {
+        const rootConv = await harness.root(BACKGROUND_CONTEXT);
+        await applyConversationConfig(rootConv, options);
+        await harness.commit(async (tx) => {
+          const draft = await tx.doc(AwpSessionRegistryDoc);
+          draft.bySessionId.root = rootConv.id;
+          draft.byConversationId[String(rootConv.id)] = "root";
+          draft.syncBySessionId ??= {};
+          draft.syncBySessionId.root ??= {
+            conversationId: rootConv.id,
+            lastSeededEntryId: null,
+            lastMirroredEntryId: 0,
+          };
+        }, BACKGROUND_CONTEXT);
+        return { sessionId: "root", conversation: rootConv };
+      }
+
+      const reg = await readRegistryDoc();
+      const existingConvId = reg.bySessionId?.[normalizedSessionId];
+      if (typeof existingConvId === "number") {
+        const existing = await harness.conversation(existingConvId, BACKGROUND_CONTEXT);
+        if (existing) {
+          await applyConversationConfig(existing, options);
+          return { sessionId: normalizedSessionId, conversation: existing };
+        }
+      }
+
+      const created = await harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        BACKGROUND_CONTEXT,
+      );
+      await applyConversationConfig(created, options);
       await harness.commit(async (tx) => {
         const draft = await tx.doc(AwpSessionRegistryDoc);
-        draft.bySessionId.root = rootConv.id;
-        draft.byConversationId[String(rootConv.id)] = "root";
+        draft.bySessionId[normalizedSessionId] = created.id;
+        draft.byConversationId[String(created.id)] = normalizedSessionId;
         draft.syncBySessionId ??= {};
-        draft.syncBySessionId.root ??= {
-          conversationId: rootConv.id,
+        draft.syncBySessionId[normalizedSessionId] ??= {
+          conversationId: created.id,
           lastSeededEntryId: null,
           lastMirroredEntryId: 0,
         };
       }, BACKGROUND_CONTEXT);
-      return { sessionId: "root", conversation: rootConv };
-    }
+      return { sessionId: normalizedSessionId, conversation: created };
+    })();
 
-    const reg = await readRegistryDoc();
-    const existingConvId = reg.bySessionId?.[normalizedSessionId];
-    if (typeof existingConvId === "number") {
-      const existing = await harness.conversation(existingConvId, BACKGROUND_CONTEXT);
-      if (existing) {
-        await applyConversationConfig(existing, options);
-        return { sessionId: normalizedSessionId, conversation: existing };
+    conversationResolveInFlight.set(normalizedSessionId, work);
+    try {
+      return await work;
+    } finally {
+      if (conversationResolveInFlight.get(normalizedSessionId) === work) {
+        conversationResolveInFlight.delete(normalizedSessionId);
       }
     }
-
-    const created = await harness.createConversation(
-      { ownership: { kind: "ownerless" } },
-      BACKGROUND_CONTEXT,
-    );
-    await applyConversationConfig(created, options);
-    await harness.commit(async (tx) => {
-      const draft = await tx.doc(AwpSessionRegistryDoc);
-      draft.bySessionId[normalizedSessionId] = created.id;
-      draft.byConversationId[String(created.id)] = normalizedSessionId;
-      draft.syncBySessionId ??= {};
-      draft.syncBySessionId[normalizedSessionId] ??= {
-        conversationId: created.id,
-        lastSeededEntryId: null,
-        lastMirroredEntryId: 0,
-      };
-    }, BACKGROUND_CONTEXT);
-    return { sessionId: normalizedSessionId, conversation: created };
   }
 
   function touchIdleTimer() {
@@ -1712,6 +1732,23 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       return;
     }
 
+    if (req.method === "POST" && pathname === "/shutdown") {
+      const inspection = await harness.inspect(BACKGROUND_CONTEXT);
+      const activeTaskCount = Math.max(
+        Object.keys(latestGraph.tasks || {}).length,
+        inspection.tasks.length,
+      );
+      if (activeTaskCount > 0) {
+        sendJson(res, 409, { ok: false, error: "Durable worker has active tasks", activeRuns: activeTaskCount });
+        return;
+      }
+      sendJson(res, 200, { ok: true, shuttingDown: true });
+      setTimeout(() => {
+        void shutdown("api_shutdown").finally(() => process.exit(0));
+      }, 60);
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/reload-models") {
       if (modelRuntime && typeof modelRuntime.refresh === "function") {
         await modelRuntime.refresh({ allowNetwork: false });
@@ -1807,10 +1844,22 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
         "X-Accel-Buffering": "no",
       });
 
+      let closed = false;
+      let earlyDisconnected = false;
+      const markEarlyDisconnect = () => {
+        earlyDisconnected = true;
+      };
+      req.once("close", markEarlyDisconnect);
+      res.once("close", markEarlyDisconnect);
+
       const watchWindow = afterEntryId > 0
         ? { from: afterEntryId + 1, min: 100, max: 200 }
         : { min: 50, max: 100 };
       const watch = await found.conversation.watch(BACKGROUND_CONTEXT, watchWindow);
+      if (earlyDisconnected || req.destroyed || res.destroyed || res.writableEnded) {
+        void watch.stop().catch(() => {});
+        return;
+      }
 
       let gapEntries = [];
       const firstView = watch.value;
@@ -1821,13 +1870,16 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       } else if ((!firstView.entries || firstView.entries.length === 0) && firstView.before && firstView.before > afterEntryId) {
         gapEntries = await scanEntriesAfter(found.conversation, afterEntryId);
       }
+      if (earlyDisconnected || req.destroyed || res.destroyed || res.writableEnded) {
+        void watch.stop().catch(() => {});
+        return;
+      }
 
-      let closed = false;
       let lastSentEntryId = afterEntryId;
       let heartbeatTimer = null;
 
       const emitView = (view, extraEntries = []) => {
-        if (closed || res.writableEnded) return;
+        if (closed || res.writableEnded || res.destroyed) return;
         const combined = extraEntries.length > 0
           ? [...extraEntries, ...(view.entries ?? [])]
           : (view.entries ?? []);
@@ -1877,13 +1929,15 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
         }
       };
 
+      req.off("close", markEarlyDisconnect);
+      res.off("close", markEarlyDisconnect);
       streamDetachers.add(detach);
       req.on("close", detach);
       req.on("error", detach);
       res.on("close", detach);
 
       heartbeatTimer = setInterval(() => {
-        if (closed || res.writableEnded) {
+        if (closed || res.writableEnded || res.destroyed) {
           detach();
           return;
         }
@@ -2471,18 +2525,20 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
       storage = null;
     }
 
-    // Remove runtime metadata & socket ONLY if this instance owns them.
+    // Remove runtime metadata & socket ONLY if this instance still owns them.
+    let ownsRuntime = false;
     try {
       const raw = readFileSync(config.runtimeFile, "utf8");
       const parsed = JSON.parse(raw);
       if (parsed?.instanceId === instanceId && parsed?.pid === process.pid) {
+        ownsRuntime = true;
         unlinkSync(config.runtimeFile);
       }
     } catch {
       // Already cleaned up.
     }
 
-    if (boundTransport === "unix-socket" && config.socketPath) {
+    if (ownsRuntime && boundTransport === "unix-socket" && config.socketPath) {
       try {
         unlinkSync(config.socketPath);
       } catch {

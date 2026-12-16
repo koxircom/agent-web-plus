@@ -12,6 +12,7 @@ import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import type { SessionEntry, SessionHeader, SessionInfo } from "./types";
 import { deletedPaths as tombstones, ensureSessionWriteGuardInstalled, sealAndDelete, sealAndDeleteSync } from "./usage-delete-guard";
 import { createSessionDeletionAudit, type SessionDeletionOrigin } from "./session-deletion-audit";
+import { forgetDeletedPromptDeliveries } from "./prompt-delivery";
 
 type DeleteContext = { sessions: SessionInfo[]; knownPaths: Set<string>; directoryFiles: (dir: string) => Promise<string[]> };
 type ChildReparent = {
@@ -417,6 +418,11 @@ async function cleanupDeletedPromptDeliveries(deletedIds: Iterable<string>): Pro
         // Best-effort cleanup of stale delivery receipts after confirmed session deletion.
       }
     }
+    try {
+      forgetDeletedPromptDeliveries(sid);
+    } catch {
+      // Best-effort in-memory cache eviction after confirmed session deletion.
+    }
   }));
 }
 
@@ -479,7 +485,13 @@ async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigi
     // exposing a surviving child to a parent that this same batch will remove.
     for (const [key, reparent] of reparents) {
       const parent = await resolveSurvivingParent(reparent.parentSessionPath, targetPathKeys, reparent.sessionId);
-      reparents.set(key, { ...reparent, ...parent });
+      reparents.set(key, {
+        sessionId: reparent.sessionId,
+        path: reparent.path,
+        oldParentPath: reparent.oldParentPath,
+        ...(parent.parentSessionPath ? { parentSessionPath: parent.parentSessionPath } : {}),
+        ...(parent.parentSessionId ? { parentSessionId: parent.parentSessionId } : {}),
+      });
     }
     // Refuse the whole delete before touching any file if a surviving direct
     // child is actively running; its wrapper could otherwise append during rename.

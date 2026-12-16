@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-sidebar-bridge";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-preferences-store";
 import {
   persistReadWatermarksToServer,
   recordSessionReadWatermark,
@@ -22,12 +22,12 @@ import type { SessionInfo } from "@/lib/types";
 export interface SidebarBridgeMutableState {
   allSessions: SessionInfo[];
   unreadSessionIds: Set<string>;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   unreadHydrated: boolean;
 }
 
 export function useSessionSidebarPinAndRead(options: {
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   selectedSessionId: string | null;
   unreadSessionIds: Set<string>;
   unreadHydrated: boolean;

@@ -180,7 +180,7 @@ test("native React owns touch and desktop row menus without an injected menu eve
 });
 
 test("lifecycle refreshes bypass the cache while cross-window polling reuses it", () => {
-  assert.match(source, /function sessionListUrl\(summary: boolean, force: boolean, engine: "pi" \| "codex", connectionId\?: string \| null\)/);
+  assert.match(source, /function sessionListUrl\(summary: boolean, force: boolean, engine: "pi" \| "codex" \| "acp", connectionId\?: string \| null\)/);
   assert.ok(source.includes("summary ? `/api/sessions?engine=${engine}&summary=1`"));
   assert.ok(source.includes("force ? `/api/sessions?engine=${engine}&force=1`"));
   assert.match(source, /cache: "no-store"/);
@@ -275,4 +275,8 @@ test("D3 mobile touch targets, search input sizing, and theme contrast tokens st
   assert.match(globalStyles, /@media \(max-width: 640px\), \(pointer: coarse\)[\s\S]*?#session-search-input[\s\S]*?min-height: 36px;/);
   assert.match(enhancementStyles, /mark\.pi-enh-search-highlight\s*\{[\s\S]*?color: #713f12 !important;/);
   assert.match(enhancementStyles, /html\.dark mark\.pi-enh-search-highlight\s*\{[\s\S]*?color: #fef08a !important;/);
+});
+
+test("sidebar session rows hide verbose message count and Antigravity badge per UX simplification", () => {
+  assert.doesNotMatch(sessionItemSource, /pi-enh-session-msg-count|sidebar\.messagesCount|data-pi-native-acp-badge/);
 });

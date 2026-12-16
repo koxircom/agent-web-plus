@@ -254,8 +254,8 @@ export function useAppShellLayoutAndPanels(params: {
   }, []);
 
   // Context usage — populated by ChatWindow, displayed in top bar
-  const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
-  const handleContextUsageChange = useCallback((usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => {
+  const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null>(null);
+  const handleContextUsageChange = useCallback((usage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null) => {
     setContextUsage(usage);
   }, []);
 
@@ -474,7 +474,6 @@ export function useAppShellLayoutAndPanels(params: {
   }, []);
 
   const handleMobileToolbarMoreToggle = useCallback(() => {
-    setSidebarOpen(false);
     setActiveTopPanel(null);
     setMobileToolbarMoreOpen((open) => !open);
   }, []);

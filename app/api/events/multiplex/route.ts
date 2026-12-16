@@ -23,6 +23,8 @@ import {
   isCodexSessionId,
   readExecutionEngineSettings,
 } from "@/lib/execution-engine-settings";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
+import { isNativeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { subscribePromptDeliveries } from "@/lib/prompt-delivery";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { buildUnauthorizedHeaders } from "@/lib/web-auth";
@@ -56,6 +58,7 @@ import {
 } from "@/lib/web-session-access";
 import {
   isAnyAuthEnabled,
+  resolveEffectiveUserPermissionsForUser,
   resolveRequestWebUser,
   type ResolvedWebUser,
 } from "@/lib/web-users";
@@ -96,7 +99,7 @@ interface ParsedChannelSpec {
   sessionId?: string;
   swarmId?: string;
   terminalId?: string;
-  engine?: "pi" | "codex";
+  engine?: "pi" | "codex" | "acp";
   connectionId?: string;
 }
 
@@ -205,7 +208,7 @@ function parseChannels(url: URL): { channels: ParsedChannelSpec[] } | { error: s
     if (raw === "running") {
       const engine = queryConnId
         ? "codex"
-        : queryEngine === "pi" || queryEngine === "codex"
+        : queryEngine === "pi" || queryEngine === "codex" || queryEngine === "acp"
           ? queryEngine
           : undefined;
       specs.push({ raw, kind: "running", engine, connectionId: queryConnId });
@@ -213,6 +216,10 @@ function parseChannels(url: URL): { channels: ParsedChannelSpec[] } | { error: s
     }
     if (raw === "running:pi") {
       specs.push({ raw, kind: "running", engine: "pi" });
+      continue;
+    }
+    if (raw === "running:acp") {
+      specs.push({ raw, kind: "running", engine: "acp" });
       continue;
     }
     if (raw === "running:codex") {
@@ -373,19 +380,31 @@ async function readRunningStatusPayload(
   signal?: AbortSignal,
   user?: ResolvedWebUser | null,
 ): Promise<Record<string, unknown>> {
-  const engine: "pi" | "codex" = spec.connectionId
+  const engine: "pi" | "codex" | "acp" = spec.connectionId
     ? "codex"
     : spec.engine ?? (await readExecutionEngineSettings()).defaultEngine;
 
   const hookReader = getTestHooks()?.readRunningSnapshot;
-  if (hookReader) {
+  if (hookReader && (engine === "pi" || engine === "codex")) {
     return await hookReader(engine, spec.connectionId, signal);
+  }
+
+  if (engine === "acp") {
+    const acpMod = await import("@/lib/execution-engines/acp-engine");
+    const rawAcp = {
+      ...acpMod.getAcpProjectStatusSnapshot(),
+      engine: "acp",
+      sessionListVersion: getSessionListVersion(),
+      runningSessionIds: acpMod.getRunningAcpSessionIds(),
+      completionNotificationSuppressedSessionIds: [],
+    };
+    return await filterRunningStatusPayloadForUser(rawAcp, user);
   }
 
   if (engine === "codex") {
     const mod = await import("@/lib/execution-engines/codex-engine");
     const status = await mod.codexRunningStatus(signal, spec.connectionId);
-    return { ...status, engine: "codex" };
+    return await filterRunningStatusPayloadForUser({ ...status, engine: "codex" }, user);
   }
 
   let waitingSessions: Record<string, unknown> = {};
@@ -529,8 +548,10 @@ function attachRunningHub(
   unsubscribe: () => void;
   ensureInitial: () => Promise<SequencedEvent<unknown> | null>;
 } {
-  const userScope = user && user.role === "member" ? `:user:${user.username}` : "";
+  const isMemberScoped = Boolean(user && user.role === "member");
+  const userScope = isMemberScoped ? `:user:${user!.username}` : "";
   const hubKey = `running:${spec.raw}:${spec.engine ?? "default"}:${spec.connectionId ?? ""}${userScope}`;
+  const registryChannelKey = isMemberScoped ? hubKey : spec.raw;
   const hubs = getSharedChannelHubMap();
   const registry = getSharedMultiplexSequenceRegistry();
 
@@ -540,7 +561,10 @@ function attachRunningHub(
     let inFlight: Promise<SequencedEvent<unknown> | null> | null = null;
     let stopped = false;
 
-    const prevRunningRecord = registry.getLatestEvent(spec.raw);
+    const rawPrevRunningRecord = registry.getLatestEvent(registryChannelKey);
+    const prevRunningRecord = rawPrevRunningRecord
+      ? (rawPrevRunningRecord.channel === spec.raw ? rawPrevRunningRecord : { ...rawPrevRunningRecord, channel: spec.raw })
+      : null;
     const prevRunningFingerprint = prevRunningRecord
       ? JSON.stringify(prevRunningRecord.payload)
       : null;
@@ -571,7 +595,8 @@ function attachRunningHub(
           if (created.lastFingerprint === fp && created.lastRecord) {
             return created.lastRecord;
           }
-          const record = registry.publish(spec.raw, payload);
+          const published = registry.publish(registryChannelKey, payload);
+          const record = published.channel === spec.raw ? published : { ...published, channel: spec.raw };
           created.lastFingerprint = fp;
           created.lastRecord = record;
           if (broadcastToListeners) {
@@ -627,14 +652,25 @@ function attachRunningHub(
   };
 }
 
-async function resolveAgentSession(sessionId: string): Promise<AgentEventStreamSession | null> {
+async function resolveAgentSession(
+  sessionId: string,
+  webUser?: ResolvedWebUser | null,
+): Promise<AgentEventStreamSession | null> {
   const hookResolver = getTestHooks()?.resolveAgentSession;
   if (hookResolver) {
     return await hookResolver(sessionId);
   }
+  if (isNativeCodexSessionId(sessionId)) {
+    const mod = await import("@/lib/execution-engines/codex-native-engine");
+    return mod.getNativeCodexEventStreamSession(sessionId);
+  }
   if (isCodexSessionId(sessionId)) {
     const mod = await import("@/lib/execution-engines/codex-engine");
     return await mod.getCodexRuntime(sessionId);
+  }
+  if (isAcpSessionId(sessionId)) {
+    const mod = await import("@/lib/execution-engines/acp-engine");
+    return mod.getAcpEventStreamSession(sessionId);
   }
   const existing = getRpcSession(sessionId);
   if (existing?.isAlive()) {
@@ -642,7 +678,7 @@ async function resolveAgentSession(sessionId: string): Promise<AgentEventStreamS
   }
   const filePath = await resolveSessionPath(sessionId);
   if (!filePath) return null;
-  const started = await startRpcSession(sessionId, filePath, undefined);
+  const started = await startRpcSession(sessionId, filePath, undefined, webUser ? { webUser } : undefined);
   return started.session;
 }
 
@@ -650,6 +686,7 @@ function attachAgentChannel(
   spec: ParsedChannelSpec,
   includeInitialSnapshot: boolean,
   listener: ChannelStreamListener,
+  webUser?: ResolvedWebUser | null,
 ): { unsubscribe: () => void } {
   const sessionId = spec.sessionId!;
   const channel = spec.raw;
@@ -680,7 +717,7 @@ function attachAgentChannel(
 
   void (async () => {
     try {
-      const session = await resolveAgentSession(sessionId);
+      const session = await resolveAgentSession(sessionId, webUser);
       if (closed) return;
       if (!session) {
         listener.onError(channel, "Session not found", 404);
@@ -1030,11 +1067,14 @@ async function handleGet(req: Request): Promise<Response> {
           headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
         });
       }
-      if (spec.kind === "terminal" && spec.terminalId && !canUserAccessTerminal(spec.terminalId, currentUser)) {
-        return new Response(JSON.stringify({ error: "Access denied" }), {
-          status: 403,
-          headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
-        });
+      if (spec.kind === "terminal") {
+        const effective = resolveEffectiveUserPermissionsForUser(currentUser);
+        if (!effective.permissions.allowTerminal || (spec.terminalId && !canUserAccessTerminal(spec.terminalId, currentUser))) {
+          return new Response(JSON.stringify({ error: "Access denied" }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+          });
+        }
       }
     }
   }
@@ -1493,7 +1533,7 @@ async function handleGet(req: Request): Promise<Response> {
             channelCleanups.push(handle.unsubscribe);
             void handle.ensureInitial().then((record) => {
               if (closed || !record) return;
-              if (afterSeq === null) {
+              if (afterSeq === null || currentUser?.role === "member") {
                 deliverLiveEvent(record, { snapshot: true });
               } else if (!gappedChannels.has(spec.raw) && record.seq > afterSeq) {
                 deliverLiveEvent(record, { snapshot: false });
@@ -1507,7 +1547,7 @@ async function handleGet(req: Request): Promise<Response> {
           if (spec.kind === "agent") {
             const includeInitial =
               afterSeq === null || gappedChannels.has(spec.raw) || !replayedChannels.has(spec.raw);
-            const handle = attachAgentChannel(spec, includeInitial, streamListener);
+            const handle = attachAgentChannel(spec, includeInitial, streamListener, currentUser);
             channelCleanups.push(handle.unsubscribe);
           }
 

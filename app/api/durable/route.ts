@@ -25,6 +25,7 @@ import {
   type UsageLimitRecoveryPlan,
 } from "@/lib/usage-limit-recovery";
 import { isAnyAuthEnabled, resolveRequestWebUser } from "@/lib/web-users";
+import { authorizeRequestSessionAccess, canUserAccessSession } from "@/lib/web-session-access";
 
 export const dynamic = "force-dynamic";
 
@@ -348,12 +349,20 @@ export async function GET(req: Request): Promise<NextResponse> {
   if (denied) return denied;
 
   const url = new URL(req.url);
+  const webUser = resolveRequestWebUser(req);
+  const isMember = webUser?.role === "member";
   const rawSessionId = url.searchParams.get("sessionId");
   let sessionId: string | null = null;
   if (rawSessionId !== null && rawSessionId.trim() !== "") {
     const trimmed = rawSessionId.trim();
     if (!isValidSessionIdParam(trimmed)) {
       return json({ ok: false, error: "会话标识格式不正确" }, 400);
+    }
+    if (isMember) {
+      const access = await authorizeRequestSessionAccess(req, trimmed);
+      if (access.denied) {
+        return json({ ok: false, error: "当前账号无权查看该会话的持久化任务" }, 403);
+      }
     }
     sessionId = trimmed;
   }
@@ -369,7 +378,16 @@ export async function GET(req: Request): Promise<NextResponse> {
       ];
   const capabilities = toPublicCapabilities(capabilitiesRaw, worker);
 
-  const allTasks = graph.tasks.map(toPublicTaskNode);
+  const rawAllTasks = graph.tasks.map(toPublicTaskNode);
+  const canMemberSeeSession = async (sid: string | null | undefined): Promise<boolean> => {
+    if (!isMember) return true;
+    if (!sid) return false;
+    return canUserAccessSession(sid, webUser);
+  };
+  const allTasks = isMember
+    ? (await Promise.all(rawAllTasks.map(async (t) => ((await canMemberSeeSession(t.sessionId)) ? t : null))))
+        .filter((t): t is PublicDurableTaskNode => Boolean(t))
+    : rawAllTasks;
   const sessionTasks = sessionId
     ? allTasks.filter((task) => task.sessionId === sessionId)
     : [];
@@ -469,9 +487,13 @@ export async function GET(req: Request): Promise<NextResponse> {
   }
 
   const journal = getDurableRunJournal();
-  const sessionRunList = sessionId
+  const rawSessionRunList = sessionId
     ? journal.listRuns({ sessionId })
     : journal.listRuns();
+  const sessionRunList = isMember && !sessionId
+    ? (await Promise.all(rawSessionRunList.map(async (r) => ((await canMemberSeeSession(r.sessionId)) ? r : null))))
+        .filter((r): r is DurableRunRecord => Boolean(r))
+    : rawSessionRunList;
   const recentRuns = sessionRunList
     .slice()
     .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -479,7 +501,7 @@ export async function GET(req: Request): Promise<NextResponse> {
     .map((r) => toPublicRunSummary(r))
     .filter((r): r is PublicDurableRunSummary => Boolean(r));
   const globalRecentRuns =
-    sessionId && recentRuns.length === 0
+    !isMember && sessionId && recentRuns.length === 0
       ? journal
           .listRuns()
           .slice()
@@ -489,7 +511,11 @@ export async function GET(req: Request): Promise<NextResponse> {
           .filter((r): r is PublicDurableRunSummary => Boolean(r))
       : [];
   const rawSubs = Array.isArray(graph.recentSubmissions) ? graph.recentSubmissions : [];
-  const recentSubmissions: PublicDurableSubmissionSummary[] = rawSubs.slice(0, 20).map((sub) => {
+  const visibleSubs = isMember
+    ? (await Promise.all(rawSubs.map(async (sub) => ((await canMemberSeeSession(sub.sessionId)) ? sub : null))))
+        .filter((sub): sub is (typeof rawSubs)[number] => Boolean(sub))
+    : rawSubs;
+  const recentSubmissions: PublicDurableSubmissionSummary[] = visibleSubs.slice(0, 20).map((sub) => {
     const promptSummary = scrubPublicText(sub.promptSummary, 200);
     return {
       id: Number(sub.submissionId ?? 0),
@@ -671,7 +697,27 @@ export async function POST(req: Request): Promise<NextResponse> {
       });
     }
 
-    // Graceful fallback to journal-rpc when Sidecar is disabled or unavailable.
+    if (submitted.fallbackAllowed === false) {
+      const statusCode = submitted.deliveryState === "rejected"
+        ? (typeof submitted.statusCode === "number" && submitted.statusCode >= 400 && submitted.statusCode < 500 ? submitted.statusCode : 409)
+        : 202;
+      return json(
+        {
+          ok: false,
+          action: "submit",
+          backend: "pi-durable-worker",
+          fallback: false,
+          deliveryState: submitted.deliveryState,
+          requestId: submitted.requestId,
+          sessionId: rawSessionId,
+          worker: toPublicWorkerStatus(submitted.worker),
+          error: scrubPublicText(submitted.reason, 220) ?? "Sidecar 提交结果未确认，已停止回退以避免重复执行",
+        },
+        statusCode,
+      );
+    }
+
+    // Graceful fallback to journal-rpc ONLY when Sidecar was not reached (fallbackAllowed !== false).
     let dispatchedToRpc = false;
     if (rpc?.isAlive()) {
       try {
@@ -863,6 +909,26 @@ export async function POST(req: Request): Promise<NextResponse> {
         status: submitted.status,
         notice: `已重新提交持久化任务（submission=#${submitted.submissionId}）。`,
       });
+    }
+
+    if (submitted.fallbackAllowed === false) {
+      const statusCode = submitted.deliveryState === "rejected"
+        ? (typeof submitted.statusCode === "number" && submitted.statusCode >= 400 && submitted.statusCode < 500 ? submitted.statusCode : 409)
+        : 202;
+      return json(
+        {
+          ok: false,
+          action: "retry",
+          backend: "pi-durable-worker",
+          fallback: false,
+          deliveryState: submitted.deliveryState,
+          requestId: submitted.requestId,
+          sessionId: rawSessionId,
+          worker: toPublicWorkerStatus(submitted.worker),
+          error: scrubPublicText(submitted.reason, 220) ?? "Sidecar 重试结果未确认，已停止回退以避免重复执行",
+        },
+        statusCode,
+      );
     }
 
     let dispatchedToRpc = false;

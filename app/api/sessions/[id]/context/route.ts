@@ -1,5 +1,6 @@
 import { withConnectionDiagnostics } from "@/lib/connection-diagnostics-server";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { handleSessionContextRequest } from "@/lib/session-context-service";
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
@@ -10,6 +11,17 @@ async function handleGet(
   const { id } = await params;
   if ((await authorizeRequestSessionAccess(req, id)).denied) {
     return Response.json({ error: "Access denied" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
+  if (isAcpSessionId(id)) {
+    try {
+      const engine = await import("@/lib/execution-engines/acp-engine");
+      const page = await engine.acpSessionPage(id);
+      return Response.json({ context: page.context, before: null }, { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      const status = error && typeof error === "object" && "status" in error ? Number((error as { status?: unknown }).status) : 502;
+      return Response.json({ error: error instanceof Error ? error.message : "历史记录暂时无法读取" },
+        { status: status >= 400 && status <= 599 ? status : 502, headers: { "Cache-Control": "no-store" } });
+    }
   }
   if (isCodexSessionId(id)) {
     const engine = await import("@/lib/execution-engines/codex-engine");
@@ -38,7 +50,7 @@ async function handleHead(req: Request, context: { params: Promise<{ id: string 
   if ((await authorizeRequestSessionAccess(req, id)).denied) {
     return new Response(null, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
-  if (isCodexSessionId(id)) return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+  if (isCodexSessionId(id) || isAcpSessionId(id)) return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   return handleSessionContextRequest(req, { id });
 }
 

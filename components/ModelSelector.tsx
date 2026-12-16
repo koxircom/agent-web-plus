@@ -33,6 +33,9 @@ interface ModelSelectorProps {
   showIcon?: boolean;
   showChevron?: boolean;
   renderLabel?: (label: string, id?: string) => ReactNode;
+  renderOptionLabel?: (label: string, id?: string) => ReactNode;
+  panelMinWidth?: number;
+  compactMenu?: boolean;
 }
 
 const MODEL_FILTER_THRESHOLD = 8;
@@ -73,6 +76,9 @@ export function ModelSelector({
   showIcon = true,
   showChevron = variant === "field",
   renderLabel,
+  renderOptionLabel,
+  panelMinWidth,
+  compactMenu = false,
 }: ModelSelectorProps) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -188,18 +194,19 @@ export function ModelSelector({
     : {
         display: "flex",
         alignItems: "center",
-        justifyContent: isMobile ? "flex-start" : undefined,
+        justifyContent: isMobile && !compactMenu ? "flex-start" : undefined,
         gap: 6,
-        width: isMobile ? "100%" : undefined,
+        width: isMobile && !compactMenu ? "100%" : undefined,
         maxWidth: isMobile ? "100%" : 220,
         height: "var(--model-selector-height, 32px)",
         padding: isMobile ? "var(--model-selector-padding-block, 8px) 10px" : "var(--model-selector-padding-block, 8px) 12px",
         paddingInlineStart: `var(--model-selector-padding-start, ${isMobile ? "10px" : "12px"})`,
+        paddingInlineEnd: `var(--model-selector-padding-end, ${isMobile ? "10px" : "12px"})`,
         overflow: "hidden",
         border: "none",
-        borderRadius: 9,
+        borderRadius: "var(--model-selector-radius, 9px)",
         background: open ? "var(--bg-hover)" : "none",
-        color: "var(--text-muted)",
+        color: "var(--model-selector-color, var(--text-muted))",
         cursor: locked ? "not-allowed" : "pointer",
         fontSize: 12,
         opacity: locked ? 0.5 : 1,
@@ -219,7 +226,7 @@ export function ModelSelector({
       ref={rootRef}
       data-pi-native-model-selector="true"
       className={`model-selector is-${variant}${locked ? " is-disabled" : ""}`}
-      style={{ position: "relative", width: variant === "field" || isMobile ? "100%" : undefined, minWidth: 0, flex: variant === "toolbar" && isMobile ? "1 1 auto" : undefined }}
+      style={{ position: "relative", width: variant === "field" || (isMobile && !compactMenu) ? "100%" : undefined, minWidth: 0, flex: variant === "toolbar" && isMobile && !compactMenu ? "1 1 auto" : undefined }}
     >
       <button
         ref={triggerRef}
@@ -251,7 +258,7 @@ export function ModelSelector({
             return;
           }
           event.currentTarget.style.background = open ? "var(--bg-hover)" : variant === "field" ? "var(--bg)" : "none";
-          event.currentTarget.style.color = variant === "field" ? "var(--text)" : "var(--text-muted)";
+          event.currentTarget.style.color = variant === "field" ? "var(--text)" : "var(--model-selector-color, var(--text-muted))";
         }}
       >
         {showIcon && (busy ? (
@@ -285,21 +292,22 @@ export function ModelSelector({
         const verticalPosition = openAbove
           ? { bottom: viewportHeight - anchorRect.top + 6 }
           : { top: anchorRect.bottom + 6 };
-        const maxPanelWidth = Math.max(200, Math.min(360, viewportWidth - 16));
+        const maxPanelWidth = Math.max(148, Math.min(360, viewportWidth - 16));
+        const resolvedMinWidth = Math.min(panelMinWidth ?? 240, maxPanelWidth);
         const alignRightEdge = variant === "toolbar" && anchorRect.right > viewportWidth * 0.55;
-        const horizontalPosition: CSSProperties = isMobile
+        const horizontalPosition: CSSProperties = isMobile && !compactMenu
           ? { left: 8, right: 8, maxWidth: "calc(100vw - 16px)" }
           : alignRightEdge
             ? {
-                right: Math.max(8, Math.min(viewportWidth - 208, viewportWidth - anchorRect.right)),
+                right: Math.max(8, Math.min(viewportWidth - resolvedMinWidth - 8, viewportWidth - anchorRect.right)),
                 width: "max-content",
-                minWidth: Math.min(240, maxPanelWidth),
-                maxWidth: Math.min(maxPanelWidth, Math.max(220, anchorRect.right - 8)),
+                minWidth: resolvedMinWidth,
+                maxWidth: Math.min(maxPanelWidth, Math.max(resolvedMinWidth, anchorRect.right - 8)),
               }
             : {
-                left: Math.max(8, Math.min(anchorRect.left, viewportWidth - Math.min(260, maxPanelWidth) - 8)),
+                left: Math.max(8, Math.min(anchorRect.left, viewportWidth - Math.min(Math.max(resolvedMinWidth + 16, 168), maxPanelWidth) - 8)),
                 width: variant === "field" ? anchorRect.width : "max-content",
-                minWidth: variant === "field" ? anchorRect.width : Math.min(240, maxPanelWidth),
+                minWidth: variant === "field" ? anchorRect.width : resolvedMinWidth,
                 maxWidth: variant === "field" ? Math.max(anchorRect.width, viewportWidth - anchorRect.left - 8) : maxPanelWidth,
               };
 
@@ -309,6 +317,7 @@ export function ModelSelector({
             className="pi-native-menu-motion"
             role="listbox"
             data-pi-native-model-menu="true"
+            data-pi-compact-menu={compactMenu ? "true" : undefined}
             aria-label={ariaLabel}
             style={{
               position: "fixed",
@@ -320,7 +329,7 @@ export function ModelSelector({
               maxHeight,
               overflow: "hidden",
               border: "1px solid var(--ow-menu-border, var(--border))",
-              borderRadius: 13,
+              borderRadius: compactMenu ? 11 : 13,
               background: "var(--ow-menu-bg, var(--bg))",
               boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.20))",
               backdropFilter: "blur(14px)",
@@ -351,7 +360,7 @@ export function ModelSelector({
                 />
               </div>
             )}
-            <div style={{ minHeight: 0, overflowY: "auto", padding: "4px 0" }}>
+            <div style={{ minHeight: 0, overflowY: "auto", padding: compactMenu ? "3px 0" : "4px 0" }}>
               {onClear && !filter.trim() && (
                 <ModelOptionButton active={!value} label={emptyLabel ?? "Default"} onClick={() => {
                   setOpen(false);
@@ -378,11 +387,12 @@ export function ModelSelector({
                       key={`${option.provider}:${option.modelId}`}
                       active={option.modelId === value?.modelId && option.provider === value?.provider}
                       disabled={option.disabled}
+                      compact={compactMenu}
                       label={option.name}
                       icon={showIcon ? <ModelLogo provider={option.provider} modelId={option.modelId} name={option.name} size={14} /> : undefined}
                       onClick={() => choose(option)}
                     >
-                      {renderLabel?.(option.name, option.modelId)}
+                      {(renderOptionLabel ?? renderLabel)?.(option.name, option.modelId)}
                     </ModelOptionButton>
                   ))}
                 </div>
@@ -397,7 +407,8 @@ export function ModelSelector({
   );
 }
 
-function ModelOptionButton({ active, disabled = false, label, icon, children, onClick }: { active: boolean; disabled?: boolean; label: string; icon?: ReactNode; children?: ReactNode; onClick: () => void }) {
+function ModelOptionButton({ active, disabled = false, compact = false, label, icon, children, onClick }: { active: boolean; disabled?: boolean; compact?: boolean; label: string; icon?: ReactNode; children?: ReactNode; onClick: () => void }) {
+  const activeColor = compact ? "var(--pi-brand-fg, var(--text))" : "var(--text)";
   return (
     <button
       type="button"
@@ -406,15 +417,15 @@ function ModelOptionButton({ active, disabled = false, label, icon, children, on
       aria-disabled={disabled || undefined}
       disabled={disabled}
       onClick={onClick}
-      style={{ display: "flex", alignItems: "center", gap: 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: "7px 9px", border: "none", borderRadius: 8, background: active ? "var(--ow-menu-selected, var(--ow-hover, var(--bg-hover)))" : "none", color: active ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
-      onMouseEnter={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))"; event.currentTarget.style.color = "var(--text)"; } }}
+      style={{ display: "flex", alignItems: "center", gap: compact ? 7 : 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: compact ? "5px 8px" : "7px 9px", border: "none", borderRadius: compact ? 7 : 8, background: active ? "var(--ow-menu-selected, var(--ow-hover, var(--bg-hover)))" : "none", color: active ? activeColor : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
+      onMouseEnter={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))"; event.currentTarget.style.color = activeColor; } }}
       onMouseLeave={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "none"; event.currentTarget.style.color = "var(--text-muted)"; } }}
     >
       {active
-        ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
+        ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke={activeColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
         : <span style={{ width: 10, flexShrink: 0 }} />}
       {icon}
-      <span title={label} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
+      <span title={label} style={{ display: compact ? "inline-flex" : undefined, alignItems: compact ? "center" : undefined, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
     </button>
   );
 }

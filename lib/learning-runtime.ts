@@ -338,6 +338,7 @@ export function createLearningRecallExtension(cwd: string): InlineExtension {
     pi.on("before_agent_start", event => {
       try {
         if (!learningEnabled() || !("prompt" in event) || typeof event.prompt !== "string") return;
+        if (event.prompt.trimStart().startsWith("<system-interrupt")) return;
         const lessons = relevantLearning(cwd, event.prompt);
         if (!lessons.length) return;
         const text = lessons.map(l => l.reviewedWikiReference

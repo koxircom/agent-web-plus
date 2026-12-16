@@ -26,6 +26,7 @@ import { canUserAccessSession } from "@/lib/web-session-access";
 import {
   inspectUploadTargets,
   parseUploadConflictStrategy,
+  replaceUploadFile,
   validateUploadFileNames,
   validateUploadPaths,
 } from "@/lib/file-upload";
@@ -238,17 +239,12 @@ export async function POST(
         continue;
       }
 
-      if (conflictSet.has(file.name)) {
-        try {
-          fs.unlinkSync(destination);
-        } catch (error) {
-          errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
-          continue;
-        }
-      }
-
       try {
-        fs.writeFileSync(destination, bytes, { flag: "wx" });
+        if (conflictSet.has(file.name)) {
+          replaceUploadFile(destination, bytes);
+        } else {
+          fs.writeFileSync(destination, bytes, { flag: "wx" });
+        }
         uploaded.push(file.name);
       } catch (error) {
         errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
@@ -271,41 +267,55 @@ function createFileBodyStream(filePath: string, range?: { start: number; end: nu
   const fileStream = fs.createReadStream(filePath, range);
   let closed = false;
 
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      fileStream.on("data", (chunk: Buffer) => {
-        if (closed) return;
-        try {
-          controller.enqueue(new Uint8Array(chunk));
-        } catch {
+  return new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        fileStream.on("data", (chunk: Buffer) => {
+          if (closed) return;
+          try {
+            controller.enqueue(new Uint8Array(chunk));
+            if ((controller.desiredSize ?? 0) <= 0) {
+              fileStream.pause();
+            }
+          } catch {
+            closed = true;
+            fileStream.destroy();
+          }
+        });
+        fileStream.once("end", () => {
+          if (closed) return;
           closed = true;
-          fileStream.destroy();
+          try {
+            controller.close();
+          } catch {
+            // The browser may cancel media probes before the file stream ends.
+          }
+        });
+        fileStream.once("error", (error) => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.error(error);
+          } catch {
+            // The response was already abandoned by the client.
+          }
+        });
+      },
+      pull() {
+        if (!closed) {
+          fileStream.resume();
         }
-      });
-      fileStream.once("end", () => {
-        if (closed) return;
+      },
+      cancel() {
         closed = true;
-        try {
-          controller.close();
-        } catch {
-          // The browser may cancel media probes before the file stream ends.
-        }
-      });
-      fileStream.once("error", (error) => {
-        if (closed) return;
-        closed = true;
-        try {
-          controller.error(error);
-        } catch {
-          // The response was already abandoned by the client.
-        }
-      });
+        fileStream.destroy();
+      },
     },
-    cancel() {
-      closed = true;
-      fileStream.destroy();
+    {
+      highWaterMark: 256 * 1024,
+      size: (chunk) => chunk.byteLength,
     },
-  });
+  );
 }
 
 function encodeHeaderValue(value: string): string {
@@ -477,6 +487,7 @@ export async function GET(
       : webUser?.role !== "member";
     const allowedBySessionReference =
       !allowedByRoot &&
+      webUser?.role !== "member" &&
       type !== "list" &&
       sessionAccessOk &&
       await isFilePathReferencedBySession(filePath, sessionId);

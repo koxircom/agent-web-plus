@@ -91,6 +91,8 @@ let hoverTimer: ReturnType<typeof setTimeout> | undefined;
 /** A row the pointer rests on is read ahead after HOVER_PREFETCH_MS. */
 export function prefetchSessionViewOnHover(sessionId: string): void {
   clearTimeout(hoverTimer);
+  // ACP and native Codex sessions are heavy to cold-replay if uncached; never spawn CLI on casual hover.
+  if (sessionId.startsWith("acp:") || sessionId.startsWith("codex:native:")) return;
   hoverTimer = setTimeout(() => { void prefetchSessionView(sessionId); }, HOVER_PREFETCH_MS);
 }
 

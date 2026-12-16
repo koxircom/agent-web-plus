@@ -11,7 +11,7 @@ export function useSessionSidebarCatalogEffects(options: {
   runningSessionIds: Set<string>;
   unreadSessionIds: Set<string>;
   selectedSessionId: string | null;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   runningStatusHealthy: boolean;
   explorerRefreshKey?: number;
@@ -93,7 +93,7 @@ export function useSessionSidebarCatalogEffects(options: {
     const newlyRunning = [...runningSessionIds].filter((id) => !previous.has(id));
 
     if (completedWithNotifications.length > 0) {
-      const unreadCompletions = executionEngine === "pi" ? completedWithNotifications.filter((id) =>
+      const unreadCompletions = executionEngine !== "codex" ? completedWithNotifications.filter((id) =>
         !hasViewedPiTerminalEntry(id, completedReceiptIdsRef.current.get(id))) : completedWithNotifications;
       recordUnreadCompletions(unreadCompletions);
       if (unreadCompletions.length > 0) setUnreadSessionIds((prev) => {

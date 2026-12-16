@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isNewerReleaseVersion } from "./release-version.ts";
 
 export interface DurableReleaseStatus {
@@ -101,9 +101,9 @@ export function readInstalledDurableVersion(cwd: string = process.cwd()): string
 }
 
 export function readRunningDurableSidecarVersion(agentDir?: string): string | null {
-  const dataDir =
-    process.env.PI_WEB_DURABLE_DATA_DIR?.trim()
-    || join(getAgentDirSafe(agentDir), "durable");
+  const configuredDir = process.env.PI_WEB_DURABLE_DATA_DIR?.trim();
+  const baseDir = configuredDir ? resolve(configuredDir) : resolve(getAgentDirSafe(agentDir));
+  const dataDir = basename(baseDir) === "durable" ? baseDir : join(baseDir, "durable");
   const runtimePath = join(dataDir, "worker-runtime.json");
   try {
     if (!existsSync(runtimePath)) return null;

@@ -147,7 +147,9 @@ async function tryCodexWatchdogReview(
       type: "ensure_session",
       ...(modelId ? { modelId } : {}),
     });
-    const sessionId = (created as { session?: { id?: string } })?.session?.id;
+    const sessionId =
+      (created as { sessionId?: string; session?: { id?: string } })?.sessionId
+      ?? (created as { session?: { id?: string } })?.session?.id;
     if (!sessionId) return null;
 
     try {
@@ -182,12 +184,14 @@ export class SessionWatchdogController {
     this.guard = new AdvisorEmissionGuard({
       budgetPerUpdate: options.maxNotesPerUpdate ?? 3,
     });
+    this.guard.beginUpdate();
   }
 
   setSessionEnabled(enabled: boolean | null): void {
     this.sessionOverrideEnabled = enabled;
     if (enabled === false) {
       this.guard.reset();
+      this.guard.beginUpdate();
       this.turnsSinceReview = 0;
     }
   }
@@ -199,6 +203,7 @@ export class SessionWatchdogController {
 
   reset(): void {
     this.guard.reset();
+    this.guard.beginUpdate();
     this.turnsSinceReview = 0;
   }
 
@@ -214,7 +219,9 @@ export class SessionWatchdogController {
     }
     this.turnsSinceReview = 0;
 
-    this.guard.beginUpdate();
+    if (boundary === "agent-end") {
+      this.guard.beginUpdate();
+    }
 
     let engineUsed: WatchdogEngine = cfg.engine;
     let rawResult: { rawText: string; reviewerLabel: string } | null = null;

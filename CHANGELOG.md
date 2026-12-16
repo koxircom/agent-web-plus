@@ -3,6 +3,757 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.51.0] - 2026-12-16
+
+### Added & Improved
+- **内置 Codex 共享 Pi Agent 模型（严格排除 Google 账号登录模型）**：
+  - 新增 Pi 共享模型发现与过滤模块（`lib/execution-engines/codex-pi-shared-models.ts`）：自动发现 Pi Agent 已配置的 OpenAI-compatible 自定义代理/API Key 提供方及 ChatGPT `openai-codex`，并通过硬排除规则拒绝所有 Google 账号 OAuth 登录提供方（如 `google-ai-ultra`、`google-gemini-cli`、`google-antigravity` 及所有 `google-*` 协议/OAuth 凭据）。
+  - **零明文凭据配置同步**：在 `CODEX_HOME/config.toml` 的 AWP 托管区块自动生成 `[model_providers.awp_pi_<slug>]`（`wire_api = "responses"`、仅写 `env_key`），凭据仅注入子进程运行环境变量，绝不落盘明文密钥或覆盖 ChatGPT OAuth 刷新令牌所有权。
+  - **多提供方会话路由与防错**：统一以 `pi/<piProvider>/<rawModelId>` 编码跨提供方模型，发送给 Codex 协议时自动剥离前缀并透传 `modelProvider`；`thread/list` 自动携带全部提供方列表、`thread/resume` 支持提供方自愈、`set_model` 支持同提供方无缝切模型并友好提示跨提供方限制。
+  - **免重复登录即用 & 设置开关**：未单独登录 Codex ChatGPT 账号时，只要存在可共享的非 Google Pi 模型即自动进入就绪态（仅展示可调用的共享模型），同时在「设置 → 内置 Codex」提供“共享 Pi Agent 模型（自动排除 Google 账号登录模型）”开关并保留独立 ChatGPT 设备码登录入口。
+
+## [1.50.0] - 2026-12-16
+
+### Added & Improved
+- **三引擎原生高级能力全面释放（Pi + Antigravity ACP + 内置 Codex CLI）**：
+  - **Pi Agent 原生 `pi-mcp` 切换**：停用仅支持 HTTP 的旧 `extensions/mcp-bridge.ts`，恢复 Pi 1.10.0 内置 `pi-mcp` 扩展，原生支持 `stdio` + `http` MCP 并在 `codemode` 模式下低上下文占用暴露全部工具。
+  - **Antigravity CLI (ACP) 模式切换、上下文压缩与 Swarm 编排**：
+    - 端到端暴露 `Default` / `Accept edits` / `Plan` 原生模式切换（`set_mode` + `session_settings` + 共享输入框控件）。
+    - 开放手动 `/compact` 上下文压缩（经由 ACP 原生斜杠命令流式执行并回传 `compaction_start`/`compaction_end`/`session_usage`，同步启用 `capabilities.compact = true`）。
+    - **Swarm Worker 全面支持 `"acp"` 引擎**：支持 Pi + Codex + Antigravity 三引擎混合编排，含只读 Worker 自动切 `Plan` 模式、运行中 `steer` 与 `abort` 控制，以及多语言面板徽章/选择器。
+  - **内置 Codex CLI (`codex-native`) 原生高级协议补齐**：
+    - 原生协作模式（`collaborationMode: "default" | "plan"`）与极速档位（`serviceTier: "fast" | null`），支持会话级切换与新建会话透传。
+    - 原生会话分支（`thread/fork`，启用 `capabilities.branch = true`）与历史回滚（`thread/revert` / `/revert`）。
+    - 原生代码审查（`review/start` / `/review`，支持未提交更改、`--base <分支>`、`--commit <sha>` 及自定义说明）与 `enteredReviewMode`/`exitedReviewMode` 事件渲染。
+    - 原生多子代理协作渲染（`collabAgentToolCall` 与 `subAgentActivity` 同时覆盖流式事件与历史回放）。
+    - 动态 `get_commands` 合并内置命令（`/review`、`/compact`、`/plan`、`/default`、`/fast`、`/revert`）与 `skills/list` 技能目录（冷态自动退回无子进程目录扫描），不再返回空列表。
+    - 完整队列操作对齐 ACP（`get_queue_actions` / `get_queued_message` / `promote_queued_message` 直推 `turn/steer` / `recall_queued_message` / `delete_queued_message` / `recall_all_queued_messages` / `reorder_queued_message`）。
+  - **极简共享前端控件与斜杠命令解锁**：
+    - 新增共享 `EngineModeSelector`（与 `ThinkingSelector` 同胶囊、同高度与移动端自适应收缩）及 Codex 极速档位胶囊按钮，无冗余弹窗。
+    - 全引擎解锁 `/compact`、`/plan`、`/default`、Codex `/fast`、`/review`、`/revert` 及斜杠命令补全菜单（自动按名称去重）。
+
+## [1.49.1] - 2026-12-16
+
+### Added & Improved
+- **低 NVMe 写入构建与部署机制固化（代码 + 脚本 + 文档三层约束）**：
+  - `next.config.ts`：生产构建（`next build --webpack`）新增 Linux `/proc/mounts` 内存盘校验——仅当 `AWP_WEBPACK_CACHE_DIR` 指向已核实的 `tmpfs`/`ramfs`（或显式传入 `AWP_ALLOW_DISK_WEBPACK_CACHE=1` 逃生阀）时启用文件系统缓存；未传参数或指向普通磁盘路径时默认强制 `config.cache = false`，从源码层杜绝 ~1.1 GB `.next/cache/webpack` 意外落盘损耗 SSD。新增 `tests/next-config-webpack-cache.test.mjs` 覆盖 6 项构建缓存策略回归用例。
+  - `scripts/deploy-synology-instance.sh`：Step 3 升级为增量 `rsync -a --delete --checksum --human-readable --stats`（无 `rsync` 时自动降级 `tar`），跳过源/目标同目录自覆写，未改动 `.next` chunk、`public/pdfjs`、文档与源码实现 0 字节写入，并输出本次实际同步文件数/传输字节数且在 Step 4 强断言 `/app/.next/cache` 不存在。
+  - `AGENTS.md` + `docs/low-write-build-deploy.md`：固化禁止 `docker run --rm` 临时构建、复用现成 `pi-agent-awp-test` 内存盘构建、多改动合并单次 `next build` 与 `rsync` 增量升级规范。
+- **Pi MCP（`stdio` + `http`）向 Antigravity ACP 与内置 Codex CLI 双向互通**：
+  - `lib/execution-engines/shared-agent-env.ts`：新增统一解析函数 `readPiSharedMcpServers`，同时支持 Pi `mcp.json` 中已启用（`enabled !== false && disabled !== true`）的 `stdio`（如 `rea`）与 `http` MCP，严格过滤含未展开 `${...}` 或 `!` 命令占位符的参数/环境变量/请求头，并支持保留 `bearerTokenEnv` 环境变量名引用。
+  - **Antigravity ACP 同步**：`ensureAcpSharedEnvironment` 新增幂等同步 `antigravity-home/.gemini/config/mcp_config.json`（严格对齐 `agy` 官方 JSON schema：`stdio` 使用 `command/args/env`，`http` 使用 `serverUrl/headers`），兼容 0 字节空文件；通过同目录托管清单 `.awp-shared-mcp.json` 完整保留用户手工配置的 MCP 且在 Pi 停用/删除条目时自动清理，与 `v1.49.0` 的 `readAcpProfileMcpNames` 去重及 `GetMcpServerStates` 就绪轮询无缝衔接。
+  - **Codex CLI 同步**：`syncCodexConfigToml` 扩展托管区块支持生成标准 `[mcp_servers.<name>]`（含 `command`/`args`/`cwd`/`[mcp_servers.<name>.env]` 以及 `url`/`bearer_token_env_var`/`http_headers`），与 `codex mcp add` 字节级对齐，同时保留托管区块外用户自定义段落。
+  - `lib/execution-engines/acp-engine.ts`：补齐 `forceDiskReload()` 透传 `this.profileMcpNames`，避免强制重载时重复注入 Profile MCP。
+
+## [1.49.0] - 2026-12-16
+
+### Added & Improved
+- **Antigravity ACP 二期全面对齐 T3 Code（`pingdotgg/t3code`）**：
+  - **原生并发 `session/prompt` 盘中纠偏（`agy >= 1.5.0`）**：不再通过 `session/cancel` 暴力掐断正在进行的上下文与子智能体，直接并发下发 `session/prompt`（含 busy 自动重试），被覆盖的旧 prompt 仅归并用量并忽略其早退 `end_turn`；`agy < 1.5.0` 或存在待决权限弹窗时自动回落旧路径。
+  - **`_meta.antigravity` 深度透传 + Profile MCP 去重与就绪等待**：支持在 `session/new|resume|load|fork` 中按能力门控注入 `_meta.antigravity.systemPrompt.append` 与 `_meta.antigravity.eagerMcpServers`（`agy >= 1.5.26`）；扫描 `.gemini/config/mcp_config.json` 与启用插件实现 MCP 自动去重，并在首次 `session/prompt` 前通过每进程 `--log-file` 发现本地语言服务端口，调用 ConnectRPC `GetMcpServerStates`（250ms 轮询、10s fail-open）等待 Profile MCP 就绪。
+  - **10 秒 `usage_update` 静默探测 + 15 分钟无活动看门狗**：收到 `usage_update` 且静默 10 秒后，只读校验 Cortex SQLite `step_type=15 & status=3`（或 `step_type=17` 隐藏错误），自动回收卡死的 `session/prompt` 并重建 `agy` 子进程；配套 60s 切片、带 10s 宿主机休眠容忍的 15 分钟无活动兜底。
+- **内置 Codex CLI（`codex-native`）全面对标 T3 Code 架构重构**：
+  - **共享暖 `CodexAppServerClient` 池与进程硬化**：启动参数增加 `-c thread_unload_delay_secs=0` 避免写锁冲突，注入 `CODEX_INTERNAL_ORIGINATOR_OVERRIDE=agent-web-plus`，OAuth 模式清除宿主泄漏的 `OPENAI_API_KEY`/`OPENAI_BASE_URL`；`initialize` 声明 `optOutNotificationMethods: ["turn/diff/updated"]` 并复用 30s 空闲暖进程池、`model/list` 全量分页、`SIGTERM → 2s SIGKILL`、`stderr` 精选摘要与未知服务端请求安全返回 `-32601`（杜绝默认自动放行）。
+  - **零冷启历史读、单飞去重与冷开 SSE 修复**：新增 `readNativeCodexSessionStateFast` 与懒代理 `getNativeCodexEventStreamSession`（根治冷开 Codex 会话触发 `session_shutdown` 断流与 `?extensionUi=1` 为空）；支持 rollout 文件指纹缓存、`sync=1&baseRevision=...` 返回 `unchanged`、10 分钟空闲 / 最多 4 实例 LRU `thread/unsubscribe` 回收，并跳过 `codex:native:` 侧栏悬停预取。
+  - **修复 Token 与上下文窗口算术错误**：改用 `last.totalTokens` 计算当前上下文窗口占用（修复原误用累计 `total` 导致进度条爆 100% 的问题），修复 `cachedInputTokens` 与 `reasoningOutputTokens` 双算，并引入每轮增量用量累加器。
+  - **协议交互与容错完善**：`turn/steer` 先发后落并附带竞态自动回退 `turn/start`（无幻影重复气泡）、补齐 `mcpServer/elicitation/request`（URL/不可填表单安全 `cancel`）与 `item/permissions/requestApproval`、监听 `serverRequest/resolved`、支持多问题 `requestUserInput` 与会话级审批缓存；`thread/resume` 自动解档/等待关闭态；`turn/start` 补传 `sandboxPolicy` + `summary: "auto"` + UTF-16 `toWellFormed()`；分离 `plan` 与 `thinking`、区分 `willRetry` 错误重试、透传并分类 `turn.error`、补齐 `contextCompaction` / `model/rerouted` / `turn/plan/updated` 与流式/历史 `toolResult` 结构一致。
+
+## [1.48.15] - 2026-12-16
+
+### Fixed & Improved
+- **根治 Antigravity ACP 点击会话“内容一闪而过变黑屏”与并发重放竞态**：
+  - `lib/execution-engines/acp-engine.ts`：引入严格的 `connected` 就绪态（仅在 `initialize` + `authenticate` + `session/resume|load` 全部完成后才置 `true`），修复 `isAlive()` / `ensureConnected()` 在 `session/load` 尚未结束时即放行并发读返回空消息 `messages: []` 覆盖前端缓存导致永久黑屏的缺陷；为 `getAcpRuntime()` 补齐 `inFlightRuntimeMap` 单飞去重，彻底消除同会话重复启动多个 300 MB `agy` 子进程。
+  - 将 ACP `snapshotRevision` 升级为带数据库指纹的 `acp:v2:<count>:<mtime>-<size>`，自动失效旧版浏览器 IndexedDB 中可能残留的空快照 `acp:0`。
+- **移植 T3 Code（`pingdotgg/t3code`）懒加载架构，历史 ACP 会话加载提速百倍（<20ms 秒开，零冷启）**：
+  - `lib/execution-engines/acp-session-journal.ts` + `lib/execution-engines/acp-history-usage.ts` + `lib/execution-engines/acp-engine.ts`：持久化已结算历史消息与 SQLite 会话库指纹（含 WAL），冷读 `readAcpSession` 直接从本地磁盘缓存 <20ms 返回完整记录且支持 `sync=1&baseRevision=...` 返回 `unchanged`（60 B 替代 730 KB），无需为纯浏览冷启 300 MB `agy` 进程；仅首次加载或实际发消息时按需拉起。
+  - `app/api/sessions/[id]/state/route.ts` + `app/api/events/multiplex/route.ts` + `app/api/agent/[id]/events/route.ts`：接入零冷启 `readAcpSessionStateFast` 与懒绑定 `getAcpEventStreamSession`，彻底消除点开历史会话时状态接口与 SSE 通道暗中拉起 `agy` 进程。
+  - `lib/session-view-prefetch.ts`：跳过对 `acp:` 会话的侧栏鼠标悬停预取，防止划过列表时一次性并发炸出 5+ 个 300 MB `agy` 进程拖慢整机。
+- **全面“抄作业”落地 T3 Code 成熟的 Antigravity ACP 协议加固**：
+  - `clientCapabilities` 对齐 T3 Code：`fs.writeTextFile: false`（恢复 `agy` 原生精准 diff 编辑而非整文件覆写）、`terminal: false`（恢复 `agy` 原生 shell/守护进程执行器）、新增 `elicitation: { form: {} }` 与 `session: { notices: {}, compaction: {} }`；默认注入 `AGY_CLI_DISABLE_AUTO_UPDATE=1` 与启动预认证 `authenticate`。
+  - 优先复用本地缓存消息走 `session/resume` 跳过全量重放，并在 `session/resume` 与 `session/load` 后自动按 `journal.modelId → thinkingLevel → modeId` 顺序回写恢复，彻底杜绝冷重连静默降级。
+  - 新增 30 分钟空闲自动回收 + 最多 4 个空闲实例 LRU 淘汰（`ANTIGRAVITY_IDLE_TIMEOUT_MS`），自动创建缺失的 `.gemini/antigravity/conversations` 目录消除日志刷屏。
+  - `lib/execution-engines/acp-projection.ts` + `acp-history-usage.ts`：对齐 T3 Code，将非零退出码的 `execute`/`run_command` 规范为 `isError: true`，并在 `end_turn` 无正文输出时读取只读 SQLite `step_type=17` 暴露被掩盖的配额/网络/签名等真实上游错误。
+
+## [1.48.14] - 2026-12-16
+
+### Fixed & Improved
+- **修复 `#` 会话引用选择器在默认执行器非 Pi 时返回 0 项并补齐无障碍语义**：
+  - `components/chat-input/useChatInputCompletions.ts`：`#` 会话列表请求显式携带当前执行器参数 `/api/sessions?engine=<engine>`（并在切换执行器时重置缓存），彻底修复系统默认引擎为 ACP/Codex 时在 Pi 会话中输入 `#` 始终显示「0 个匹配项 / 未找到匹配的会话」的问题；同步修复 `lib/native-archive-state-engine.ts` 与 `lib/sidebar/archive-pin-state.ts` 归档标题同步未带 `?engine=pi` 的缺陷。
+  - `components/chat-input/ChatInputPopovers.tsx`：为 `#` 会话选择弹窗与选项补齐 `role="listbox"`、`aria-label`、`role="option"` 与 `aria-selected`。
+- **修复消息内目录路径点击 `👁️` 预览报错 `Not a file`**：
+  - `components/FileViewer.tsx`：当右侧文件标签打开目录路径收到 `Not a file` 时，自动回退拉取 `/api/files/...?type=list` 并渲染可点击浏览的目录列表（支持进入子目录/打开文件、返回上级与刷新），同时对目录标签停用 `useFileWatch` 避免产生 400 监听错误。
+- **修复双侧栏开启时桌面顶栏用量统计与 `更多控件`/`文件面板` 按钮重叠遮挡**：
+  - `components/app-shell/AppShellTopBar.tsx` + `components/app-shell/AppShellToolbar.tsx` + `components/SessionUsageSummary.tsx`：补齐顶栏与统计容器 `minWidth: 0; maxWidth: 100%; flex: 0 1 auto; overflow: hidden` 约束，中等视口（如 ~1100px 同时展开左栏和右栏）下上下文指标平滑省略，不再覆盖右侧 `⋮` 与文件面板按钮。
+- **修复输入框图片附件缩略图首次点击无法打开预览的问题**：
+  - `components/ImagePreview.tsx` + `components/chat-input/ChatInputLazyControls.tsx`：移除脆弱的 20 帧 `requestAnimationFrame` 轮询点击逻辑，改为通过确定性 `autoOpen` / `onAutoOpenHandled` 挂载即打开，消除懒加载耗时略长时首次点击无响应的缺陷。
+- **优化左侧栏标签筛选条水平溢出滚动提示**：
+  - `app/enhancements.css`：`.pi-enh-session-tag-filter-bar` 保持静默单行紧凑高度，悬停时展示 3px 细滚动条提示可横向滚动。
+
+## [1.48.13] - 2026-12-16
+
+### Fixed & Improved
+- **根治 TTSR 安全守卫流式误杀与 `<system-interrupt>` 伪装用户气泡问题**：
+  - `lib/ttsr-extension.ts` + `lib/ttsr-rules.ts`：工具类安全规则改为在 `tool_call` 阶段对完整解析参数执行前置拦截（零副作用），取消对未完整 JSON 流式片段 `toolcall_delta` 的提前正则匹配，彻底消除 `rm -f /volume5/...` 被截断成 `rm -f /` 或 SQL 尚未输出 `WHERE` 即触发中断的误杀；同时收紧 `enterprise-destructive-shell-guard` 仅拦截递归根目录删除（`rm -rf /` / `rm -rf /*`）。
+  - `lib/message-display.ts` + `components/message/UserMessageView.tsx` + `lib/turn-number.ts` + `lib/learning-runtime.ts`：识别 `<system-interrupt>` 系统守卫消息并改为紧凑左对齐折叠提示条展示，不再渲染为右侧用户气泡或占用用户轮次序号 `#N`，同时跳过无效的历史经验召回。
+- **完善 DSML 伪工具标签过滤（兼容竖线间空格与纯标签归类）**：
+  - `lib/inline-thinking.ts` + `lib/message-display.ts`：兼容 `</ | | DSML | | parameter>` 等竖线间带空格形态，`stripInlineThinkingText` 同步剥离 DSML 残片，并修复 `getAssistantNoReplyReason` 结合 `sourceBlock` 准确识别纯 DSML 泄漏为 `leaked-tool-call`。
+- **同执行器原地切换文件夹、执行器草稿隔离、跨执行器复制按钮与根治已删图片复活**：
+  - `components/AppShell.tsx` + `components/app-shell/AppShellChatWindowArea.tsx` + `components/session-sidebar/useSessionSidebarProjects.ts` + `hooks/useAgentSession.ts`：输入框上方文件夹选择器改走原地切换 `handleSelectNewSessionProjectCwd` 并阻断侧栏 `selectedCwdProp` 回传 `onCwdChange` 的回声循环，切换目录不再整页刷新、不跳转历史会话、输入内容与附件原样保留。
+  - `lib/draft-store.ts` + `components/chat-input/useChatInputAttachmentsAndDrag.ts` + `components/app-shell/useAppShellExecutionEngine.ts`：新会话草稿与停放槽按执行器（`pi`/`codex`/`acp`）隔离，引入 `lineageToken` 防止多跳迁移重复出图；`removeImage` 同步落盘且显式清空时彻底清理同执行器 `parked-new`、`new-scoped` 及旧版遗留目录草稿键，彻底根治删过的图片反复复活。
+  - `components/chat-window/ComposerEngineDraftCopyButton.tsx` + `components/ChatWindow.tsx` + `components/ChatInput.tsx` + `app/composer.css`：在文件夹按钮旁新增对齐一致（`24px`）的跨执行器输入复制按钮，支持一键/菜单复制其他执行器的文本、图片、文件与会话引用并支持撤销。
+
+## [1.48.12] - 2026-12-16
+
+### Fixed & Improved
+- **彻底清除上游 DeepSeek 模型泄漏到正文/思考中的 DSML 伪工具标签残片**：
+  - `lib/inline-thinking.ts` 新增 `hasLeakedPseudoToolTags` 与 `stripLeakedPseudoToolTags`：不再只隐藏“整段纯标签”的文本块，而是从自然语言正文与思考块中剥离全角/半角、单/双竖线及带属性的 DSML 开闭标签（如 `</｜DSML｜ parameter>`、`</｜DSML｜ invoke>`、`</｜DSML｜ calls>`、`<｜DSML｜ parameter ...>...</｜DSML｜ parameter>` 成对块），并清理仅残留的裸伪工具闭合标签；流式输出时同时剥离未闭合的尾部标签片段。
+  - 剥离过程跳过围栏代码块与行内代码，保留文档/代码示例中的字面标签，不误伤正常 Markdown。
+  - `expandInlineThinkingBlocks` 与 `splitInlineThinkingText` 统一接入清理，纯标签文本块仍被识别为 `leaked-tool-call` 并隐藏。
+- 测试：`lib/inline-thinking.test.mjs` 新增正文尾部残片、成对块、代码块保留、思考块清理与流式尾部残片回归用例。
+
+## [1.48.11] - 2026-12-16
+
+### Fixed & Improved
+- **优化上下文压缩后的占用显示，消除误导性“占用未知”提示**：
+  - `lib/post-compaction-context.ts` + `lib/rpc/rpc-command-handler.ts`：当 Pi 会话刚刚完成手动或空闲自动压缩且尚未发起下一次模型调用时，保留 `tokens: null`（避免触发重复压缩），并补充 `postCompaction: true` 与 `compactedFromTokens` 标记。
+  - `hooks/useAgentSession.ts` + `hooks/use-agent-session/session-stats-and-cache.ts` + `components/SessionUsageSummary.tsx` + `components/app-shell/AppShellTopBar.tsx`：顶栏与“会话信息”弹窗改显示 `已压缩 / <窗口>` 及明确说明“刚完成上下文压缩（压缩前 xxx），下一次模型调用后更新实时占用”，不再误报“运行态没有可用的最近模型用量记录，当前占用 Token 数未知”。
+  - `components/chat-window/useChatWindowSwarmAndStats.ts`：将 `postCompaction` / `compactedFromTokens` 纳入 `ctxKey`，确保压缩态变化时顶栏即时刷新。
+
+## [1.48.10] - 2026-12-16
+
+### Fixed & Improved
+- **彻底修复上游模型思考泄漏与伪压缩摘要“不说人话”输出**：
+  - `lib/inline-thinking.ts` 在查找思考闭合标签时跳过围栏代码块与行内反引号代码（避免思考中提及 `` `</thinking>` `` 时提前截断、把后续大段英文推理泄漏到正文）。
+  - 兼容 `<thinking>` 与 `</think>` 混用闭合，以及思考内出现多余/提前闭合标签（`</thinking>... </thinking></thinking>`）时自动合并到底，不再漏出中间推理句。
+  - 将 `isLeakedPseudoToolCallText` 扩展至 DeepSeek 全角/半角 DSML 伪工具标记（如 `</｜｜DSML｜｜ parameter>` / `</｜｜DSML｜｜ invoke>`），避免原始标记暴露到正文。
+  - 识别上游模型在长上下文误触发的内部压缩摘要泄漏（紧随 `<analysis>...</analysis>` 后的结构化 `<summary>...</summary>`），折叠进思考块而非直接向用户输出上万字原始摘要文本（常规 HTML `<details><summary>` 不受影响）。
+- **修复长回合任务完成后结果不自动刷新（需手动刷新才出来）**：
+  - `lib/prompt-recovery.ts` + `hooks/useAgentSession.ts`：长回合（超过 50 条尾窗）结束拉取历史快照时，利用摘要树 `d.tree` 与 `promptEntryIds` 识别已落盘但滑出 50 条尾窗的旧用户消息与中间助手步骤，避免把本轮开头用户消息错误追加到最终回复底部造成“结果未刷新”假象。
+  - `hooks/use-agent-session/processAgentEvent.ts`：SSE 断线或事件缓冲淘汰触发 `gap` 重连后收到空闲 `connected` 握手时，只要提交请求已送达（不再处于 dispatching），即便 `rpcPromptPendingRef` 尚未等到 `prompt_done` 也立即触发 `reconcileAgentState`，避免终态结果卡住不刷新。
+  - `hooks/useAgentSession.ts`：`finishPromptWithoutStream` 在确认服务端空闲后强制发起 `loadSession(sid, false, false, { force: true })`，避免复用落盘前的在途快照。
+- **单测补齐**：`lib/inline-thinking.test.mjs`、`lib/prompt-recovery.test.mjs` 与 `hooks/use-agent-session/processAgentEvent.connected.test.mjs` 共 103 项全绿。
+
+## [1.48.9] - 2026-12-16
+
+### Fixed & Improved
+- **修复上游模型泄漏思考内容到正文（大段英文推理 / 空项目符号）**：
+  - 兼容畸形开标签（如 `<thinkingNow …`、`<thinkingThe screenshot …` 缺少 `>`）与嵌套多余 `</thinking>` 闭合标签，将其统一折叠进思考块，不再作为正文段落显示。
+  - 残留的纯 `</thinking>`/`</think>`/`</analysis>` 片段视为隐藏文本，消除聊天区里只有圆点没有内容的空项目符号。
+- **Provider 报错可读化（如 502 上下文超限）**：
+  - 新增 `lib/provider-error-display.ts`：解析网关嵌套 JSON（`message` 字符串里再套 JSON），提取 provider 自带的中文标题/提示（`displayMsg.zh` / `displayTips.zh`）与机器原因（如 `prompt is too long: 1295250 tokens > 1048576 maximum`），原始载荷折叠进「原始错误」详情。
+  - `components/MessageView.tsx` 的结构化错误用正文字体展示标题与提示，非结构化错误保持原样。
+
+## [1.48.8] - 2026-12-16
+
+### Fixed & Improved
+- **修复 ACP（Antigravity）运行中实时 token 速度徽章严重偏低与随工具等待持续衰减**：
+  - 实时阶段不再只用可见文本字符估算 token：ACP 运行期每秒读取 CLI 已写入的 SQLite 会话步骤库（真实 provider output / decode 时长 / TTFT / 步数），通过 \`turn_speed_metrics\` 事件推送给前端，实时徽章直接显示权威净解码速度（如 196.8 t/s 而非 4.8 t/s）。
+  - 流式消息记录最后分片时间戳 \`lastTokenAt\`，\`buildActiveTurnLiveSpeed\` 将活跃步骤的时长截止到最后一个流式分片，不再把工具执行/等待时间计入生成时长，消除实时速度随等待持续衰减。
+  - 在缺少权威指标时，按最近一个已完成回合的真实 output 与估算值比例，为实时字符估算增加换算系数（上限 60x），避免 Gemini 隐藏思考 token 导致的约 24x 低估。
+  - 新增单测与 ACP 运行期集成测试（多步骤权威指标覆盖、等待期不衰减、换算系数、流式 reducer、SQLite 轮询推送）。
+
+## [1.48.7] - 2026-12-16
+
+### Improved & Fixed
+- **执行引擎登录账号严格隔离（Pi / Antigravity / Codex 各用各的账号）**：
+  - 三引擎登录凭据分别独立存放：Pi 使用 \`<agentDir>/auth.json\`，内置 Codex 使用 \`<codex-native-home>/auth.json\`（CODEX_HOME），Antigravity 使用 \`<antigravity-home>/.gemini/antigravity-cli/\`；互不读取、复制或同步。
+  - 更新共享规则生成器（\`shared-agent-env.ts\`）：移除“共享 credentials/”误导表述，新增「Engine Login Isolation（引擎登录账号隔离）」章节并写明各引擎凭据路径与禁止跨引擎复用规则；共享的仅限工作区、SSH、Git、Skills、规则与记忆。
+  - 新增 \`lib/execution-engines/auth-isolation.test.mjs\` 回归测试，覆盖独立 home、凭据文件不复制/不链接、子进程环境隔离与规则文案。
+
+## [1.48.6] - 2026-12-16
+
+### Improved & Fixed
+- **新建会话自动聚焦输入框（桌面端）**：进入新建会话草稿（`new:` draftKey）时自动将光标放入输入框末尾，无需再手动点击；移动端/粗指针设备仍由 `focusEditable` 拒绝自动聚焦，避免间接弹出软键盘。仅在草稿切换时聚焦一次，不抢其他控件焦点。
+- **新会话首页中央 `Agent Web Plus` 水印字体加粗**：`Agent` / `Web` 字重由 240 调整为 480，`Plus` 由 520 调整为 680，改善此前过于单薄的视觉观感。
+
+## [1.48.5] - 2026-12-16
+
+### Fixed & Improved
+- **彻底修复内置 Codex 首页版本误报「未安装」与点击升级误跳 GitHub 链接（完整复用 AGY 原生原地安装/升级交互）**：
+  - 修复 `lib/execution-engines/codex-native-settings.ts` 中 `isNativeCodexPreferred()` 在旧版 `execution-engines.json` 仍存在且尚未生成 `codex-native-settings.json` 时错误返回 `false`（连带导致 `30141` 回退旧桥接并误报 `codex 未安装`）的问题：现对 `"native"` 显式标识及已安装内置 CLI 的实例始终优先走原生内置模式。
+  - `components/CodexCliUpgradeControl.tsx` 完整对标 `AcpCliUpgradeControl.tsx` 新增 `variant="compact"` 与实时进度状态；`components/NewSessionBrandHeader.tsx` 在内置 Codex 模式下直连 `/api/execution-engines/codex-native/cli` 并内嵌紧凑「一键安装 / 升级到 vX.Y.Z（原地二次确认）」按钮，彻底移除外跳 GitHub 的误导链接。
+- **重塑三引擎统一新会话首页留白视觉（极简浅色居中水印）**：
+  - 移除 Pi Agent / Codex / Antigravity 三引擎新会话页左下角输入框上方的 `PiWebBrand` 品牌块，保留清爽的引擎图标胶囊与工作目录胶囊。
+  - 在新会话页中央留白区域新增三引擎统一的极浅竖向渐隐 `Agent Web Plus` 设计师排版水印（基于本地 `InterVariable` 240 超细体与 520 中粗体字重对比 + 顶部 24% 至底部 2.5% 竖向微光渐隐，自动适配深浅主题）。
+
+## [1.48.4] - 2026-12-15
+
+### Improved & Fixed
+- **飞书任务通知按引擎精准区分标题、附带会话名、支持自定义耗时阈值，且严格等队列排空后再通知**：
+  - 修复 `lib/feishu-webhook-notifier.ts` 固定输出「`Pi Durable 任务已完成`」的问题：现按来源自动区分 `Antigravity` / `Codex` / `Pi Agent` / `Pi Durable`，并在标题后优雅附带清洗截断后的会话名（如 `Antigravity 任务已完成 · 修复汇率倒挂`）；多任务批处理时附带 `共完成 N 个队列任务` 汇总。
+  - **队列排空后再通知（三引擎统一）**：
+    - `lib/execution-engines/acp-engine.ts`（Antigravity）将飞书通知移至 `while (current)` 队列循环退出之后，只要 `steeringQueue` 或 `followUpQueue` 仍有待办任务，继续顺序执行且绝不中途打扰，全部队列任务完成后统一按总耗时合并发送 1 条提醒。
+    - `lib/execution-engines/codex-native-engine.ts`（内置 Codex）新增 `followUpQueue` 排队与 `queue_update` 同步，并在全部排队任务排空后触发统一的 `Codex` 飞书通知。
+    - `lib/durable-run-journal.ts` 与 `lib/rpc-manager/AgentSessionWrapper.ts`（Pi Durable）新增 `deferNotification` 与 `sessionTitle`，队列未清空时暂缓发送，排空后合并发送并附带会话名与队列任务数。
+  - **可配置触发阈值**：飞书通知配置新增 `minDurationSeconds`（默认 `10` 秒，支持 `0`~`3600` 秒，失败始终立即通知），在「设置 → 通知管理 → 飞书 Webhook 通知」提供紧凑的「完成阈值（秒）」输入框与更清晰的事件开关文案。
+
+## [1.48.3] - 2026-12-15
+
+### Fixed
+- **修复内置 Codex（`connectionId === null`）在 `NewSessionBrandHeader` 跳过 `/api/codex-update` 轮询的问题**：
+  - 移除 `components/NewSessionBrandHeader.tsx` 对 `connectionId === null` 的提前返回，使内置 Codex 首页正常拉取原生 CLI 版本并展示极简单行 `codex v0.177.4`。
+
+## [1.48.2] - 2026-12-15
+
+### Fixed
+- **统一内置 Codex 首页版本角标与 `/api/codex-update` 原生状态**：
+  - `app/api/codex-update/route.ts` 在内置 Codex 模式下直连 `lib/execution-engines/codex-cli-updater.ts` 返回真实安装版本（如 `v0.177.4`），不再回落旧远程桥接。
+  - `components/NewSessionBrandHeader.tsx` 在内置 Codex 模式下与 `pi` / `agy` 对齐显示简洁的 `codex v0.177.4`，彻底消除旧桥接残留的「连接端 CLI 版本暂不可用 / 运行状态暂不可用」文案。
+
+## [1.48.1] - 2026-12-15
+
+### Fixed
+- **修复内置 Codex 切换时侧边栏工作区丢失回归**：
+  - 修复 `components/app-shell/useAppShellSessionLists.ts` 中 `deriveAppShellCatalogScope` 在内置 Codex 模式（`selectedCodexConnectionId === null`）下将 `catalogConnectionId` 错误回退为 `"legacy"`，导致 `SessionSidebar` 误判为旧远程桥接并清空当前本地 `/workspace/*` 工作区的问题；内置模式现统一解析为 `"native"`，并在 `AppShell`、`AppShellSidebar` 与 `SessionSidebar` 中零闪烁保留当前共享工作区与集成终端入口。
+
+## [1.48.0] - 2026-12-15
+
+### Added & Improved
+- **全新原生内置 Codex 引擎（彻底告别 HTTP 桥接与 Python 连接器）**：
+  - 新增 `lib/execution-engines/codex-native-engine.ts`、`codex-native-settings.ts`、`codex-cli-updater.ts` 及 `/api/execution-engines/codex-native(/cli)` 路由，在 AWP Node 进程内通过官方 **`codex app-server`（NDJSON JSON-RPC 2.0 over stdio）** 直接驱动 Codex，零额外容器、零桥接端口、零 Python 守护进程。
+  - 支持在「设置 → 执行引擎」中一键从 npm 安装/升级官方 `@openai/codex` CLI（持久化至 `/root/.pi/agent/bin/codex`，独立 `CODEX_HOME` 隔离防多端 OAuth refresh token 轮换互踢），同时支持 **ChatGPT 设备码登录（远程 HTTPS/局域网浏览器免 localhost 回调）** 与 **OpenAI API Key / 自定义代理 Base URL（如 CLIProxyAPI）** 双认证模式。
+  - 精简移除「设置 → 执行引擎」中臃肿的远程桥接与多连接管理界面，统一为 Pi Agent / 内置 Codex / Antigravity 三引擎极简卡片体验；切换任意引擎无缝保留当前本地 `/workspace/*` 工作区、文件浏览器、Git Diff、Worktree 与终端能力。
+- **Pi Agent ⇄ Antigravity ⇄ 内置 Codex 三引擎全文件共享底座**：
+  - 新增统一共享层 `lib/execution-engines/shared-agent-env.ts`（幂等零抖动，无变更时零磁盘写入）：
+    - **工作区与终端**：三引擎同容器运行，100% 共用 `/workspace/*`。
+    - **SSH / Git / GH / NPM**：内置 Codex 保留容器真实 `HOME`（仅隔离 `CODEX_HOME`）并注入 `PI_CODING_AGENT_DIR`，天然共享 `/root/.ssh`、`/root/.gitconfig`、`/root/.config/gh` 与 `.npmrc`。
+    - **Skills**：自动将 `/root/.pi/skills`、`/root/.pi/agent/skills`、`.agents/skills` 按技能软链至 `${CODEX_HOME}/skills`（保留用户自定义技能并自动清理已删源技能），并通过 `skills/extraRoots/set` 自动挂载项目级 `<cwd>/.pi/skills`（零 Git 仓库污染）。
+    - **规则、记忆与 MCP**：受管生成 `${CODEX_HOME}/AGENTS.md` 与 `config.toml`（`project_doc_max_bytes = 65536`、自动同步 `/root/.pi/agent/mcp.json` HTTP MCP、内联 `APPEND_SYSTEM.md`、索引全局 `AGENTS.md`、安全提取 SSH `Host` 别名零私钥泄露），并与 Pi Agent / Antigravity 双向互通 `<cwd>/.llm-wiki/`、`${agentDir}/learning/` 与 `${CODEX_HOME}/memories/`。
+
+## [1.47.15] - 2026-12-15
+
+### Fixed & Improved
+- **Antigravity（ACP）与 Pi Agent 共享 Skills、SSH/Git/GH、全局规则与长期记忆**：
+  - 新增 `lib/execution-engines/acp-shared-env.ts` 并在 `acp-engine.ts` 所有 `agy` 子进程启动前幂等同步（无变更时零磁盘写入）：
+    - **SSH / Git / GH / NPM 共享**：自动将隔离的 `antigravity-home/.ssh` 安全软链到宿主机共享 `~/.ssh`（优先选择包含 `config` 或私钥的目录，无密钥时回退 `${agentDir}/ssh`，自动合并并替换仅有 `known_hosts` 的空目录，绝不覆盖用户自有密钥），同步软链 `.gitconfig`、`.config/gh` 与 `.npmrc`。
+    - **Skills 自动共享**：向 `antigravity-home/.gemini/config/skills.json` 无损合并注册 `/root/.pi/skills`、`${agentDir}/skills`、`.agents/skills`、`.codex/skills` 及工作区相对 `.pi/skills`（UTF-8 无 BOM，保留既有自定义配置，零 Git 仓库污染）。
+    - **规则与记忆互通**：生成严格控制在 18 KB 内（低于官方 24 KB 截断上限）的受管 `~/.gemini/config/GEMINI.md`（及 `~/.gemini/GEMINI.md` 指针），内联 `APPEND_SYSTEM.md`、自动提取超大 `AGENTS.md` 章节行号索引、注入仅含 `Host` 别名的 SSH 提示（零密钥泄露），并声明与 Pi Agent 双向共享 `<cwd>/.llm-wiki/` 与 `${agentDir}/learning/`。
+    - **环境变量对齐**：`buildAcpChildEnv`、`startAcpLogin` 与受控终端 `terminal/create` 统一传递 `PI_CODING_AGENT_DIR`，确保共享脚本与工具定位到同一 Pi Agent 目录。
+- **精简会话行菜单「复制会话链接」交互**：
+  - 移除 `components/SessionRowMenu.tsx` 点击「复制会话链接」后在菜单底部新增的「链接已复制」提示行与 900ms 延迟关闭逻辑，复制成功后立即静默收起菜单，保持极简体验。
+
+## [1.47.14] - 2026-12-15
+
+### Fixed & Improved
+- **全面优化模型生成速度（`t/s`）算法（对标 Ollama / Open WebUI / Cherry Studio / LobeChat #7845）**：
+  - 修复 Antigravity（ACP）多步工具调用回合出现上万 `t/s`（如 `11132.2 t/s`）以及页面刷新后因计入工具执行耗时导致速度被腰斩的双重失真：`acp-history-usage.ts` 精确解析每步 LLM 的 `t1`（请求发起）、`t6`（首字到达）与 `t8`（生成完成）及单步输出 Token，分别汇总净解码耗时（`decodeDurationMs`，剔除首字等待与工具耗时）与端到端生成耗时（`generationDurationMs`），在回合结束瞬间与刷新回放后保持 100% 一致并自动回填历史会话。
+  - `lib/native-model-speed.ts`、`lib/streaming-message.ts` 与 `hooks/use-agent-session/processAgentEvent.ts` 统一支持 `firstTokenAt` 净解码口径（含思考/正文/工具参数首个流式 Token），并按 LobeChat #7845 防爆规范设置 `>= 250ms` 且 `>= 20 Tokens` 的流式窗口门槛，单块瞬时突发自动回退端到端步耗时；多步聚合严格校验分子分母范围一致，彻底杜绝将整轮累计输出除以单步耗时。
+  - `components/MessageView.tsx` 悬停提示清晰展示净解码速度、首字耗时（TTFT）、端到端参考速度、有效步数与总输出 Token（徽章本体保持极简）。
+- **新会话上下文引擎胶囊移除下拉箭头**：
+  - `components/ChatWindow.tsx` 与 `app/composer.css` 移除新会话输入框上方引擎图标胶囊内的 `▾` 下拉箭头并收敛为居中的 `32×32px` 圆形纯 Logo 按钮，与右侧工作区胶囊视觉更利落。
+
+## [1.47.13] - 2026-12-15
+
+### Fixed & Improved
+- **暗黑主题高光白色柔和化精修**：
+  - 参照官方 Antigravity 图标柔和冷灰银色调（`#bcbdc6`），将 `dark` / `black` 暗黑主题下刺眼的纯白 `--pi-brand-fg`（`#FFFFFF`）收敛为柔和银白 `#bcbdc6`（`pine` 主题同步调整为 `#c2cec6`），全面消除欢迎页 `π+ Agent Web Plus` 大标识、左上角执行引擎 Logo、新会话引擎胶囊及菜单选中项在深色背景下的刺眼炫光。
+  - 柔和化侧边栏左下角管理员圆形头像与用户名亮度（`--pi-avatar-admin-bg: #b8bac4`、`--pi-footer-name-fg: #c2c4cd`，对比度仍满足 WCAG AAA），同时为新会话胶囊内部按钮补齐 `--model-selector-radius: 999px` 消除展开态边角棱感；浅色主题保持原有高对比深墨色不受影响。
+
+## [1.47.12] - 2026-12-15
+
+### Fixed & Improved
+- **修复切换 Antigravity 报错 `LEGACY_SETTINGS_MIGRATED`（切换失败）**：
+  - 修复 `lib/execution-engine-settings.ts` 中 `saveExecutionEngineSettings` 在未修改 `codex` 字段、仅切换 `defaultEngine`（如 `pi -> acp`）时仍无条件校验 `codex-connections.json` `legacy` 连接一致性并抛 `409 LEGACY_SETTINGS_MIGRATED` 的缺陷；补充停用/编辑迁移连接后自由切换引擎的单元测试。
+- **执行引擎切换器紧凑化与官方 SVG Logo + 字体品牌重设计**：
+  - `components/EngineMarkIcon.tsx` 替换为 1:1 还原官方实心流线拱形轮廓的 Antigravity SVG（移除错误的镂空三角形 `A` 路径），优化 Pi Agent `π` 光学视觉比例，并新增统一矢量组件 `EngineBrandLockup`（软件官方 SVG Logo + 官方字体矢量字标：Antigravity 几何无衬线 / Codex `OpenAI Sans` / Pi Agent `Noto Sans Mono`）。
+  - `components/ModelSelector.tsx` 新增 `renderTriggerLabel`、`panelMinWidth` 与 `compactMenu` 支持，将引擎下拉菜单从 `240px` + `18px` 大号文字收束为精致紧凑的 `154px` 品牌菜单。
+  - `components/ExecutionEngineSwitcher.tsx`（侧边栏左上角）与 `components/ChatWindow.tsx`（新会话输入框上方上下文胶囊）保持完全一致的交互与视觉规范：收起态仅显示当前选中引擎的清晰矢量 Logo（+ 展开箭头），悬停提示显示完整引擎名；展开态统一呈现紧凑的官方 SVG Logo + 官方字体菜单。
+
+## [1.47.11] - 2026-12-15
+
+### Fixed & Improved
+- **会话导航微缩脊线触达热区与原生滚动条避让精修**：
+  - 将常态透明微缩脊线容器调整为 `MINIMAP_RESTING_WIDTH = 22`（位于 `right: 8px`，紧贴 8px 原生滚动条内侧），移除 `::before` 伪元素外延覆盖，彻底消除直接点按轨道时的指针拦截与拖动右侧原生滚动条的冲突；视觉上仍保持无边框无背景的轻盈 `5px` 节点与 `7px` 高亮当前轮次标点。
+  - 将桌面端轻量安全留白调整为 `CHAT_MINIMAP_RESTING_GUTTER = 32`，在 Windows（8px 滚动条）与 macOS/覆盖式滚动条环境下以及 `2000px` 宽屏模式下均严格保证正文、行内代码、表格与时间戳物理零遮挡（较 `v1.47.8` 夺回 `16px` 有效阅读宽度），并通过 `minimap-drag-stability` 真实 Chromium 拖拽与点击展开全量回归验收。
+
+## [1.47.10] - 2026-12-15
+
+### Fixed & Improved
+- **会话导航「贴边微缩脊线 + 悬停平滑展轨」零遮挡重设计**：
+  - `components/ChatMinimap.tsx` 与 `components/ChatMinimap.module.css` 将常态桌面导航轨收束为紧贴滚动条边缘（`right: 8px`）的无背景无边框微缩脊线（含清晰当前轮次标点与书签标点）；鼠标悬停或触控按住拖动时 150ms 平滑展开为完整 `36px` 毛玻璃导览条与预览抽屉，移开自动归位。
+  - `components/ChatWindow.tsx` 与 `components/chat-window/useChatWindowScrollAndHistory.ts` 引入轻量桌面安全留白 `CHAT_MINIMAP_RESTING_GUTTER`，在消除正文/表格/时间戳遮挡的同时释放窄屏与分屏阅读宽度。
+
+## [1.47.9] - 2026-12-15
+
+### Fixed & Improved
+- **彻底修复 HTTP/1.1 浏览器 6 连接池被零窗口僵死占满导致网页刷新卡死与「状态待确认」的问题**：
+  - 修复 `lib/client-event-mux.ts` 在 `pagehide`、`beforeunload` 及浏览器内存节省冻结（`document` `freeze`）事件时未主动关闭 `EventSource` 且未覆盖 `direct` 模式的问题，页面刷新/挂起瞬间释放 SSE 连接并在 `pageshow` / `resume` 或取消卸载后自动按 `lastSeq` 无缝恢复。
+  - 修复前端多层 `fetch()` 链路（`hooks/useAgentSession.ts`、`components/SessionSidebar.tsx`、`lib/native-session-navigation-engine.ts`、`lib/native-session-cache-engine.ts`、`lib/native-history-order-engine.ts`、`lib/native-chat-view/session-lifecycle-and-fetch.ts`）在响应被缓存替换、并发失效、状态码提前返回或重试丢弃时未调用 `response.body?.cancel()`，避免大体积会话 JSON / 图片响应滞留 TCP 零窗口（`probe`）占死 HTTP/1.1 连接槽位。
+  - 为 `app/api/files/[...path]/route.ts` 的 `createFileBodyStream` 补齐基于 `controller.desiredSize` + `fileStream.pause()` / `pull() -> resume()` 的流控背压（`highWaterMark: 256 KB`），防止媒体预加载（如 `<video preload="metadata">`）在暂停读取时冲爆上游 TCP 发送队列。
+
+## [1.47.8] - 2026-12-15
+
+### Fixed & Improved
+- **Antigravity（ACP）输出异常、假耗时、重复思考块与卡死工具态全链路修复**：
+  - 修复 `acp-engine.ts` 中 `readAcpSession` / `acpSessionPage` 在流式运行期返回未封口 `activeAssistant`、与 SSE `streamingMessage` 叠加导致实时思考块重复显示的问题（新增 `getSettledMessages()` 并在 `ChatWindow.tsx` 补充去重保护）。
+  - 修复 `acp-projection.ts` 在跨步骤封口 `sealActiveAssistant` 时未收尾未闭合工具态导致 `运行命令 · 进行中` 卡片永久卡住的问题（同步下发 `tool_execution_end`）。
+  - 修复 `acp-projection.ts` 在 `session/load` 历史回放时误写入当前 `Date.now()`，并在 `acp-history-usage.ts` 中解析 SQLite `steps.metadata` protobuf 真实 `created_at`/`completed_at` 时间戳回填至 `acp-journals/`，彻底消除历史回合显示「14 小时」「11 小时」假耗时与错误时间的问题。
+  - 为 `AcpRuntime` 补齐 `getCurrentTaskTiming()` 与 `agent_start`/`getState` 的 `taskTiming`，`readAcpSession` 改用 `runtime.buildSessionStats()` 并按真实消息时间戳生成 `created`/`modified`，修复运行中计时重置、顶栏缺少 `$` 费用以及侧边栏修改时间持续跳秒的问题。
+  - 修复工具执行期模型生成速度持续被拉低的问题：`acp-projection.ts` 在首个 `tool_call` 到来时冻结 `completedAt`，`lib/native-model-speed.ts` 的 `buildActiveTurnLiveSpeed` 在工具调用等待期间保持速率稳定。
+  - 为 `listAcpSessions` 增加 singleflight 去重，延长 ACP 模型目录缓存至 5 分钟并复用空闲在线 Runtime 连接与内存模型目录，大幅缩短页面加载时的并发 API 阻塞。
+- **前端 Markdown 渲染闪烁、上下文状态、布局遮挡与多宿主同步修复**：
+  - `MarkdownBody.tsx` 导出 `preloadMarkdownRenderer()` 并在 `ChatWindow` 挂载时提前预加载渲染分包，消除打开会话后长时段显示原始 `**Markdown**` 纯文本的问题；同时修复 `lib/markdown-link-safety.ts` 在 `v1.47.7` 误拦截 `[app](app.ts:42)` 裸 `file:line` 站内文件链接的问题。
+  - 修复 `hooks/useAgentSession.ts` 在空闲 ACP 会话 `runtimeAlive === false` 时清空已持久化 `contextUsage` 导致顶栏闪烁/停留「上下文 不可获取」的问题。
+  - 将 `PortalPreviewBar` 改为聊天区顶部独立流式条（无活跃端口时高度为 0），彻底消除对顶部用户截图和工具卡片的覆盖遮挡；桌面端为 `ChatWindow` 消息列预留右侧 `ChatMinimap` 宽度，避免表格、引用块和时间戳被右侧导览条遮挡。
+  - 修复 `SessionSidebar.tsx` 工作区状态点空值提示拼接为「当前工作区：；其他工作区：…」，优化窄侧边栏 `Antigravity` 引擎切换文字截断，并为 `NativeQuoteAnnotations` 补齐跨标签页 `storage` 同步与孤立注释栏清理。
+
+## [1.47.7] - 2026-12-14
+
+### Fixed & Improved
+- **引用注释发送/删除后彻底清空防复活**：修复 `NativeQuoteAnnotations.tsx` 中 `writeAnnotationsToStorage` 误拦空列表写入导致发送/删除最后一条注释后 `localStorage` 未清理、紧接着被 `resync()` 瞬间复活并重复拼接到后续消息的问题；补齐跨会话提交清理、跨宿主实时同步与 `registerAnnotationOwner` 卸载回收。
+- **运行状态栏底部留白与三端对齐**：为消息列底部与运行中状态行（`[data-pi-native-agent-status]` / bash 运行行）增加原生留白（`padding-bottom` + `scroll-padding-bottom`），确保运行计时条与排队栏/输入框保持清晰间距。
+- **Antigravity（ACP）未读蓝点、瞬态卡死、只读分享与本地子智能体联动**：修复 `content-viewed` 事件对 `acp:` 会话误发 `engine: "pi"` 导致已读蓝点不消失的问题；修复 `mergeCatalogRow` 未清除 `transient`/`submissionPending`；恢复 ACP `/share` 与「任务与协作」本地子智能体列表及详情查看。
+- **全量逻辑缺陷修复与 6 轮架构收敛**：统一执行引擎能力矩阵 `lib/execution-engine-capabilities.ts`；RPC 命令默认拒绝策略表与严格 `RpcCommandHost` 类型（同时修复 `startRpcSession` 漏传 `webUser` 的权限校验缺口）；双维登录限流与已删除权限组 fail-closed；有界 LRU/通道缓冲与 `BackgroundSupervisorRegistry` 生命周期管理；Swarm 跨进程可重入锁与定价目录同步；修复 `lib/usage-pricing.ts` 手动 provider+model 定价被其他内置 provider 覆盖及 `GET /api/usage/pricing` 空参数崩溃；统一 Markdown 链接安全过滤与 ACP 投递去重。
+
+## [1.47.6] - 2026-12-14
+
+- Fix `acp-history-usage.ts` loading `node:sqlite` inside Next.js Webpack server bundles by calling `process.getBuiltinModule("node:sqlite")` before `createRequire(import.meta.url)` fallback, restoring live `/api/sessions/:id` SQLite token & cost recovery.
+
+## [1.47.5] - 2026-12-14
+
+### Added
+- **Antigravity（ACP）Token 用量与美元费用发版前验收门禁（`qa:acp-usage`）**：
+  - 新增 `scripts/qa/acp-usage-gate.cjs` 与 `package.json` 中的 `qa:acp-usage` 脚本，统一固化 `lib/session-stats.test.mjs` 与 6 组 ACP 协议/投影/日志/定价/隔离回归用例，并支持通过 `--base-url` + `--session` 对目标实例校验历史与实时会话的累计 Token 与 `$` 费用接口返回值，防止 `Token —` 或 `$0` 再次漏检。
+
+## [1.47.4] - 2026-12-14
+
+### Fixed
+- **Antigravity（ACP）历史与实时 Token 统计、费用（USD）估算及顶栏显示全面修复**：
+  - 修复 `lib/session-stats.ts` 中 `mergeSessionStats` 当 `fileStats.cost === 0` 时未将历史消息按定价目录折算出的 `loaded.cost` 作为基线、导致整段会话费用始终归零的问题。
+  - 修复 `hooks/use-agent-session/session-stats-and-cache.ts` 中 `data.usage.tokens === null` 时无条件覆盖 `stats.tokens` 并把 `tokenUsageAvailable` 置为 `false` 从而触发顶栏显示 `Token —` 的问题。
+  - 新增 `lib/execution-engines/acp-history-usage.ts`，接入容器内置 `node:sqlite` 读取 `agy` 历史库 `steps.metadata` / `gen_metadata` 中的每步 Token 与模型标识，在 `reloadFromDiskOnConnection` 自动补全 `turnMetrics` 与上下文占位并关联 `model-pricing-catalog.json` 半月价格库核算每轮与总费用；同时修复 `acp-engine.ts` 的 `usage_update` 实时 `_meta.antigravity.turnUsage` 捕获、`acp-projection.ts` 多步骤工具轮次的 `buildNativeTurnUsages` 兼容，以及 `acp-usage-ledger.ts` 汇总费用。
+
+## [1.47.3] - 2026-12-14
+
+### Fixed
+- **Antigravity（ACP）重命名标题防回写覆盖 & 右侧终端面板彻底解锁**：
+  - `acp-session-journal.ts` 与 `acp-engine.ts` 为用户通过 `set_session_name` 或 `auto-name` 确认的标题增加 `titleLocked` 锁定标记；`session/load` 回放不再写入 `journal.title`，且 `agy` 延迟下发的 `session_info_update` 自动标题不再覆盖已锁定标题。
+  - 修复 `useAppShellFileAndTrustOps.ts`、`AppShellSidebar.tsx` 与 `AppShell.tsx` 中 `handleOpenTerminal`、`panelTabs` 和 `<TerminalPanel>` 仍受 `piExecutionReady` 门控的问题，开放 `activeExecutionEngine === "acp"` 会话从顶栏/溢出菜单及侧边栏直接打开右侧终端面板。
+
+## [1.47.2] - 2026-12-14
+
+### Fixed & Improved
+- **Antigravity（ACP）全功能衔接补齐（重命名持久 / 防删除僵尸复活 / 生成标题 / 首页默认模型 / 心跳租约 / 分叉图文继承 / 终端与菜单对齐）**：
+  - `acp-engine.ts` 的 `set_session_name` 在 `agy` 返回 `-32601 Method not found: session/set_title` 时优雅降级为本地 `acp-journals/` 持久化，`reloadFromDiskOnConnection`、`getAcpRuntime` 与 `listAcpSessions` 优先读取用户重命名标题。
+  - `listAcpSessions`、`searchAcpSessions` 与 `readAcpSession` 接入 `findSessionDeletionTombstone`，彻底阻止已删除 ACP 会话在刷新后从 `agy` 重出列表「僵尸复活」，并在 `deleteAcpSession` 一并清理 `antigravity-cli/brain` 与 `annotations` 残留目录。
+  - 打通 `POST /api/sessions/[id]/auto-name` 对 `acp:` 会话的自动标题提炼与持久保存，消除 501 报错。
+  - `useNewSessionCreator.ts` 补齐首页新会话对 ACP 用户首选模型的透传；`/api/agent/[id]/lease` 返回 ACP 运行中/等待授权/子智能体真实状态；`fork` 通过 `cloneAcpSessionJournal` 继承父会话图文历史。
+  - `ChatWindow.tsx`、`UserMessageView.tsx`、`SessionUploadRecords.tsx`、`AppShellTopBar.tsx`、`AppShellToolbar.tsx`、`SessionRowMenu.tsx` 对齐 `acp` 引擎标识，开放本地 ACP 顶栏/菜单「终端」入口并隐藏会报 501 的「交接新会话」。
+
+## [1.47.1] - 2026-12-14
+
+### Fixed
+- **Antigravity（ACP）队列持久化核销、历史图文自愈恢复与「引导」零黄框**：
+  - `acp-engine.ts` 在 `startPromptLoop` 先原子写入 `acp-journals/` 再调用 `commitPromptDelivery`，并在队列删除/撤回时同步 `cancelPromptDelivery` / `recallPromptDelivery`，彻底消除已发送消息在刷新/重启后继续显示为 `发送待确认` 的问题。
+  - `reloadFromDiskOnConnection` 自动核销历史卡在 `accepted` 状态的 `prompt-deliveries-v1` 记录，同时把残留记录中的用户图片附件补回当前会话与 `acp-journals/` 持久层。
+  - 修复 `AcpTranscriptAssembler.rehydrateFromJournal` 用 `journalTurns` 数组下标对比 `t` 导致增量图文消息重载丢图的索引错误，改为按 `turnIndex` 与归一化文本匹配。
+  - 区分运行中「引导 (`steer`)」打断与用户手动「终止 (`abort`)」：`steeringInterrupt && !abortRequested` 时将打断段平滑收尾为 `"toolUse"` / `"stop"` 并结束残留工具等待态，不再误弹「生成已中断，模型未输出最终正文。」黄色告警框；`app/api/agent/[id]/route.ts` 与 `hooks/useAgentSession.ts` 同步增加空闲期自动核销兜底。
+
+## [1.47.0] - 2026-12-14
+
+### Fixed
+- **Antigravity（ACP）P0 消息顺序、生成速率、图片持久化、发送待确认残留与上下文用量修复**：
+  - `AcpTranscriptAssembler` 跨工具调用自动拆分为独立 assistant 消息步，并在 `session/load` 回放结束时调用 `finishReplay()`，恢复「说明文本 → 工具卡片 → 最终总结」的严格时间序，同时避免工具执行耗时拉低 `t/s`。
+  - 新增原子持久化旁路日志 `acp-journals/`（`lib/execution-engines/acp-session-journal.ts`），保存 ACP 用户图片附件、`requestId`、时间戳及每轮用量；结合 `prompt-recovery.ts` / `prompt-observation.ts` / `prompt-submissions.ts` 的 `allowMissingReplayImages` 与 `hooks/useAgentSession.ts` 空闲历史兜底校验，自动核销历史遗留带图 `发送待确认`。
+  - 解析并持久化 `usage_update` 与 `session/prompt` 回包 `_meta.antigravity.turnUsage` / `usage`，在 `readAcpSession()`、`acpSessionPage()` 与 `getState()` 中真实显示顶部栏上下文百分比与 Token 消耗。
+
+### Added
+- **Antigravity（ACP）P1 + P2 全协议与平台集成补齐**：
+  - 完整实现客户端 ACP `terminal/*`（`create`/`output`/`wait_for_exit`/`kill`/`release`，工作区作用域限制、256KB 输出上限、`dispose()` 自动清理）、`elicitation/create` & `elicitation/complete`（表单与 URL 确认联动飞书回调）、全部 19 种 `sessionUpdate` 类型、`session/resume` 热恢复、`session/fork` 会话分叉、`get_commands` 斜杠命令面板与 Trusted 项目 HTTP MCP 自动透传。
+  - 打通 `acp:` 会话的 HTML 导出（`/export`）、只读分享（`/share` + 顶栏菜单）、思考详情与工具输出按需读取（`thinking` / `tool-result` / `tool-result-image`）、轮次导航（`/navigation`）、原生子智能体列表（`/subagents`）、磁盘重载（`/disk-reload`）、已读完成同步（`session-completions/viewed`）、飞书授权/问询卡片双向回调（`lib/feishu-callback-handler.ts`）及 `acpUsage` 独立账本聚合（`lib/execution-engines/acp-usage-ledger.ts`，不触碰 Pi 核心用量校验）。
+
+## [1.46.16] - 2026-12-14
+
+### Fixed
+- **顶部栏上下文显示与缺失态精确化（Pi & Antigravity）**：
+  - `hooks/useAgentSession.ts`、`hooks/use-agent-session/session-stats-and-cache.ts` 放开非 Codex 引擎（Pi / ACP）在运行态切换、revision 竞态或历史回放期间的 `contextUsageUnavailable` 更新，确保已加载 `Token` 时不再显示无效的 `上下文 — / —`，并在 `lib/execution-engines/acp-engine.ts` 中返回真实回合用量 `stats`/`usage` 与 `/copy`（`get_last_assistant_text`）支持。
+- **Antigravity（ACP）基础日常功能补齐**：
+  - 补齐 `lib/execution-engines/acp-engine.ts` 的 `searchAcpSessions` 与 `app/api/sessions/search/route.ts` 的 `engine === "acp"` 分支（支持标题、目录与实时消息全文搜索），以及 `listAcpSessions()` 合并运行态新标题与消息数；
+  - 补齐 `app/api/sessions/[id]/checkpoints/route.ts` 与 `app/api/sessions/[id]/handoff/route.ts` 的 `isAcpSessionId` 分支，并在 `ChatInput.tsx`、`ChatWindow.tsx`、`AppShellTopBar.tsx`、`AppShellToolbar.tsx`、`runBuiltinSlashCommand.ts` 中屏蔽 ACP 暂不支持的 `!` 本地 Bash 模式、分支/交接/快照与 Pi 扩展斜杠命令。
+
+### Changed
+- **精简左侧边栏会话列表元信息行**：
+  - 按用户要求在 `components/SessionSidebar.tsx` 移除会话元信息行中冗长的「`N 条消息`」计数与边框 `Antigravity` 标签（三引擎共享统一极简布局）。
+
+## [1.46.15] - 2026-12-14
+
+### Fixed
+- **Antigravity（ACP）排队消息操作（引导 / 删除 / 移回编辑 / 排序 / 全部召回）v2 协议对齐**：
+  - `lib/execution-engines/acp-engine.ts` 将 `get_queue_actions`、`get_queued_message`、`promote_queued_message`、`recall_queued_message`、`delete_queued_message`、`recall_all_queued_messages` 升级为标准的 v2 协议响应，并补齐 `reorder_queued_message` 拖拽排序与 `set_session_name` 后的会话列表缓存失效。
+  - `components/ComposerQueue.tsx` 与 `components/ChatInput.tsx` 支持 `executionEngine === "acp"` 启用全部队列操作按钮（不再因不匹配 v2 快照而灰显不可用）。
+- **Antigravity（ACP）日常接口链路补齐**：
+  - 补齐 `app/api/sessions/[id]/state/route.ts`、`app/api/sessions/batch-delete/route.ts` + `lib/session-batch-delete.ts`、`app/api/sessions/[id]/auto-name/route.ts`、`app/api/sessions/[id]/context/route.ts`（`HEAD`）与 `app/api/agent/[id]/route.ts`（`handoffReview`）的 `isAcpSessionId` 分支，修复页面刷新恢复运行态/授权弹窗及批量删除 ACP 会话失败的问题。
+- **Antigravity（ACP）项目状态显示「状态待确认」误报**：
+  - `lib/execution-engines/acp-engine.ts` 与 `app/api/agent/running/route.ts` 接入 `ProjectStatusLedger`，在 `/api/agent/running?engine=acp` 响应中按真实运行、待授权、结束与异常状态输出标准 `statusSnapshot` (`version: 1`) 与 `interactionState` (`version: 1`)。
+  - `lib/enhancement-sidebar-bridge.ts`（`__PI_ENH_GET_EXECUTION_ENGINE__`）与 `lib/project-status-store.ts`（`createProjectStatusModel`、`currentProjectStatusEngine`、`sessionEngineOf`）补齐 `"acp"` 与 `acp:` 会话前缀识别，不再丢弃 Antigravity 状态快照或长期停留在 `"unavailable"`。
+  - `components/SessionSidebar.tsx` 与 `lib/tab-status.ts` 在 `executionEngine === "acp"` 下同步更新并解析 `piSelection`，消除项目下拉列表、会话行与标签页图标的状态误报。
+
+## [1.46.14] - 2026-12-14
+
+### Fixed
+- **Antigravity（ACP）模型列表严格隔离（禁止串出 Pi Agent 缓存模型）**：`buildEngineScopedModelOptions` 在 `acp` / `codex` 模式下不再回退到跨引擎 `localStorage` `modelNames` 缓存（彻底消除 Antigravity 下拉框出现 `OPENAI-CODEX` / `SUB2API` / `GPT-*` 模型的问题），且仅保留当前引擎归属的 `antigravity-acp` 模型。
+- **切换执行引擎时重置模型目录并防并发竞态**：`useSessionModelsAndTools` 在切换执行引擎或连接时立即清空旧引擎 `modelList` / 默认模型 / 思考深度，并通过 `modelLoadGenRef` 与 `AbortController` 拦截过期重试响应覆盖当前引擎状态。
+- **服务端 `/api/models` 与 SSR 补齐 ACP 分支**：当 `defaultEngine === "acp"` 且未显式携带 `?engine=acp` 时，`/api/models` 正确路由至 `acpModels()` 而不再回落到 Pi Agent 模型目录；`app/page.tsx` 不再向 ACP 首屏注入 Pi Agent `initialModelNames`。
+- **ACP 模型探测跨路由共享缓存与并发去重**：`acp-engine` 将 `cachedCatalog` / `cachedSessionList` / `inFlightProbe` 收敛到 `globalThis`，避免页面同时请求多个接口时并发拉起多个 `agy acp` 进程竞争锁；临时探测失败返回 `503` 触发前端自动重试，真正未认证则返回 `authRequired` 与清晰提示。
+
+## [1.46.13] - 2026-12-14
+
+### Fixed
+- Fixed duplicate user messages in Antigravity (ACP) sessions (`#2` and `#3` rendered identically) by propagating `requestId` and `entryId` on `beginUserTurn` `message_start`/`message_end` events so optimistic bubbles reconcile cleanly, ignoring live `user_message_chunk` echoes, and deduplicating retried `requestId` submissions.
+- Fixed streaming steering and follow-up messages bouncing back to the composer in running Antigravity (ACP) sessions by implementing in-runtime `steeringQueue`/`followUpQueue`, mid-turn `session/cancel` steer dispatch, `queue_update` events, full queue recall/promote/delete commands, and `agent_settled`/`prompt_done` settlement events.
+- Fixed rapid "+ New Session" clicks right after submitting a new chat aborting the in-flight first prompt: when the submitting `ChatWindow` unmounts during session creation, `runSessionSend.ts` now migrates the detached draft directly via `migrateIdentifiedDraft` and `useAgentSession.ts` preserves pending drafts until promoted so the first session finishes dispatching in the background.
+
+### Improved
+- Updated the empty new-session welcome layout (`NewSessionBrandHeader.tsx`, `ChatWindow.tsx`, `app/composer.css`) so the `Agent Web Plus` brand logo aligns directly above the left engine/workspace switcher buttons, while those switcher pills and the right-hand version column share a unified bottom baseline above the composer.
+
+## [1.46.12] - 2026-12-14
+
+### Fixed
+- Eliminated false `Antigravity CLI 检测超时` failures on `30141` when `agy session/list` exceeds `5s`: `probeAcpEnvironment` now uses `session/new` (~65ms) directly for combined auth + catalog discovery when cache is cold, raises `withOneShotAcpConnection` timeout to `12s` (and `/api/models?engine=acp` client timeout to `18s`), and serves warm `cachedCatalog` entries in `acpModels()`.
+
+## [1.46.11] - 2026-12-14
+
+### Improved
+- Decoupled Antigravity (ACP) base model selection and thinking depth across `acp-projection.ts`, `acp-engine.ts`, session hooks, and `AcpExecutionEngineSection.tsx`: model selectors now list clean base models while the thinking selector manages per-model supported reasoning depths (`low` / `medium` / `high` / `xhigh` or `off` for orchestrator) natively via `session/set_config_option`.
+- Fixed `set_thinking_level` in `AcpRuntime` so it sets ACP `thought_level` (instead of overwriting `session/set_mode`), added `thinkingLevel` application in `createAcpSession`, synced `getState()` / `session_settings`, and retained backward compatibility with legacy composite model IDs (e.g. `claude-opus-5-5-low`).
+
+## [1.46.10] - 2026-12-14
+
+### Fixed
+- Prevented `AppShellSidebar.tsx` and `SessionSidebar.tsx` from treating an empty or mismatched-engine SSR `bootstrap` snapshot (e.g. `defaultEngine: "acp"` returning `[]` when the user opens `/?engine=pi`) as an authoritative empty catalogue and skipping `loadSessions()`, which previously caused all existing sessions to appear cleared (`未找到会话`).
+
+## [1.46.9] - 2026-12-14
+
+### Improved
+- Scoped the Execution Engine settings pane strictly to the currently selected engine (`Pi Agent`, `Codex`, or `Antigravity`) so switching to Antigravity no longer leaves the Codex panel visible (and vice versa).
+- Refined the Codex configuration card by removing duplicate save notices, clarifying its Codex Bridge remote/host execution model, moving `CodexUpgradeControl` forward, and tucking `旧版单连接配置` cleanly below remote connection management.
+
+## [1.46.8] - 2026-12-14
+
+### Improved
+- Clarified ACP permission policy wording in `AcpExecutionEngineSection.tsx` (`每次操作均需人工确认` / `编辑类操作自动确认，其余询问` / `全部自动确认（免人工审批）`).
+- Replaced the raw `<select>` and redundant middle `Codex · 已启用` / `Antigravity · 未认证` tab strip in `ExecutionEngineSettings.tsx` with an elevated core `默认执行引擎` hero selector card and clean collapsible `<details>` configuration sections.
+
+## [1.46.7] - 2026-12-14
+
+### Fixed
+- Fixed an infinite fetch/render flicker loop on the Antigravity settings buttons (`检查中…` / `重新检测` / `使用官方 Google 账号登录`) caused by inline `onStatusChange` / `onStatusUpdate` callbacks sitting inside `useCallback`/`useEffect` dependency arrays in `AcpExecutionEngineSection.tsx`, `AcpCliUpgradeControl.tsx`, and `RuntimePackageUpgradeControl.tsx`.
+- Removed the vector engine logo from the top-left sidebar `ExecutionEngineSwitcher.tsx` per user preference, leaving clean text-only labels (`Antigravity` / `Codex` / `Pi Agent`).
+
+## [1.46.6] - 2026-12-14
+
+### Fixed
+- Replaced hardcoded `"1.43.0"` in `acp-engine.ts` ACP `initialize` handshakes with dynamic `resolveAcpClientVersion()` (`NEXT_PUBLIC_APP_VERSION` / `package.json`).
+
+## [1.46.5] - 2026-12-13
+
+### Improved
+- Redesigned `/` command/skill and `@` plugin/file autocomplete popups in `ChatInputPopovers.tsx` and `CompletionVisuals.tsx` as sleek single-line full-bleed rows with left semantic SVG icons, blue query-match substring highlighting, inline single-line descriptions, and minimal section labels.
+
+## [1.46.4] - 2026-12-13
+
+### Fixed
+- Synced `SessionSidebar`'s resolved `recentProjects` (`onProjectsChange`) into `AppShell`'s `chatProjectOptions` with `bootstrap.sessions` fallback and full project path labels, fixing the composer project picker (`ChatWindow`) showing only the active folder name under Antigravity/empty-session modes instead of all workspace projects (such as `/workspace/work` and `/workspace/odoo`).
+
+## [1.46.3] - 2026-12-13
+
+### Improved
+- Added live transfer size (`48.5/115.6 MB`), smoothed real-time speed (`136 KB/s` / `2.4 MB/s`), resume attempt indicator, and ETA details to `AcpCliUpgradeControl.tsx` and `lib/execution-engines/acp-cli-progress.ts`.
+- Added `.part.meta.json` digest sidecars, automatic 7-day stale cache pruning, `12`-attempt resume budget, and optional `AWP_AGY_MIRROR_URL` LAN mirror support with automatic SHA-512-verified fallback to the official Google URL in `lib/execution-engines/acp-cli-updater.ts`.
+
+## [1.46.2] - 2026-12-13
+
+### Fixed
+- Rewrote the Antigravity CLI (`agy`) installer in `lib/execution-engines/acp-cli-updater.ts` to run asynchronously via `202 Accepted`, stream downloads to persistent `.part` files with HTTP `Range` resumption (`45s` chunk stall timeout, up to 6 resumes), fall back to `./antigravity` tar extraction, and report live download/verification/extraction progress in `AcpCliUpgradeControl.tsx`.
+- Added `readInstalledAcpCliVersion()` pre-checks and immediate `child.on("error")` listeners across `lib/execution-engines/acp-engine.ts` so a missing `agy` binary returns structured `400 ACP_CLI_NOT_INSTALLED` errors instead of crashing the server with `spawn agy ENOENT`.
+
+### Changed
+- Replaced the tiny mask/emoji indicators in `ChatWindow.tsx` and `ExecutionEngineSwitcher.tsx` with official crisp vector SVGs (`components/EngineMarkIcon.tsx` for Pi Agent, Codex, Antigravity, and Workspace) and turned the composer engine and project pills into interactive upward-opening switchers.
+
+## [1.46.1] - 2026-12-13
+
+### Fixed
+- Surfaced one-click **一键安装** actions and explicit `未安装` labels in `lib/codex-update.ts`, `components/CodexUpgradeControl.tsx`, `components/NewSessionBrandHeader.tsx`, and `components/settings/GeneralMaintenanceSection.tsx` whenever the connected Codex host or local Antigravity CLI (`agy`) is missing.
+
+## [1.46.0] - 2026-12-13
+
+### Added
+- Added unified self-update runtime (`lib/runtime-self-updater.ts`) and `POST` one-click upgrade endpoints for **Agent Web Plus** (`/api/app-update`), **Pi Agent SDK** (`/api/pi-update`), and **Pi Durable SDK** (`/api/durable-update`) with active-task guards, checksum/clean-git verification, build rollback, and automatic container restart.
+- Added idle-guarded `POST /shutdown` support in `bin/awp-durable-worker.mjs` and `requestShutdown()` in `lib/durable-worker-client.ts` so the durable sidecar restarts cleanly after SDK upgrades.
+- Added unified `RuntimePackageUpgradeControl.tsx` and integrated one-click check & upgrade buttons for **AWP**, **Pi Agent**, and **Pi Durable** alongside **AGY CLI** and **Codex CLI** in `GeneralMaintenanceSection.tsx` and `NewSessionBrandHeader.tsx`.
+
+## [1.45.3] - 2026-12-13
+
+### Removed
+- Removed the redundant top `VersionStaleBanner` notification (`发现新版本 ... 立即刷新`) from `AppShellTopBar.tsx`, keeping the compact inline `服务 v...（页面 v...）` indicator inside `ExecutionEngineSwitcher.tsx`.
+
+## [1.45.2] - 2026-12-13
+
+### Fixed
+- Resolved `selectedConnectionId` from `/api/execution-engines/connections` before querying `/api/codex-update` in `components/settings/GeneralMaintenanceSection.tsx` so active Codex CLI versions and upgrade buttons appear accurately.
+
+## [1.45.1] - 2026-12-13
+
+### Fixed
+- Isolated `agentDir` and `persistBinaryPath` in `installOrUpdateAgyCli` (`lib/execution-engines/acp-cli-updater.ts`) so tests never mutate host `acp-settings.json`.
+- Wired `/api/codex-update` snapshot loading into `GeneralMaintenanceSection.tsx` so `Codex CLI` shows live version state and compact upgrade button alongside `Antigravity CLI (agy)`.
+
+## [1.45.0] - 2026-12-13
+
+### Added
+- Official Antigravity CLI (`agy`) one-click installer and updater (`lib/execution-engines/acp-cli-updater.ts`, `app/api/execution-engines/acp/cli/route.ts`) using Google's official manifest endpoint with origin allowlist and SHA-512 verification.
+- `AcpCliUpgradeControl` component integrated into `AcpExecutionEngineSection`, `GeneralMaintenanceSection`, and `NewSessionBrandHeader` alongside existing `CodexUpgradeControl`.
+
+## [1.44.5] - 2026-12-13
+
+### Changed
+- Constrained the welcome version stack row in `components/NewSessionBrandHeader.tsx` and `components/ChatWindow.tsx` to `calc(var(--chat-content-max-width, 820px) + 32px)` with matching horizontal padding so it sits directly above the right edge of the composer box on wide monitors.
+
+## [1.44.4] - 2026-12-13
+
+### Fixed
+- Initialized `executionEngine` and `executionEngineRef` synchronously from `initialBootEngine` (`useAppShellExecutionEngine.ts`) and re-triggered workspace validation if `tabOpen` switches the engine during fast boot, fixing `?engine=acp&cwd=...` getting stuck on "正在打开工作区...".
+
+## [1.44.3] - 2026-12-13
+
+### Fixed
+- Resolved `?engine=acp&cwd=...` reload deadlock in `useAppShellExecutionEngine.ts` by aligning `initialCwdEngineRef` with `navigationEngine(initialNavigation)` and `bootEng`.
+- Retained local workspace directories in `SessionSidebar` / `useSessionSidebarProjects` when using `Antigravity` (`acp`) with zero prior Antigravity sessions, preventing the project selector from appearing emptied while keeping engine session lists separate.
+
+## [1.44.2] - 2026-12-13
+
+### Changed
+- Moved the new-chat welcome version readout (`components/NewSessionBrandHeader.tsx`, `components/ChatWindow.tsx`) to the bottom-right above the composer in a right-aligned vertical stack.
+- Showed `agy` CLI version (`readAcpLocalCliStatus` via `/api/execution-engines/acp?localOnly=1`) when `Antigravity` (`acp`) is selected instead of Pi/Durable versions, so each engine displays its own CLI version.
+
+## [1.44.1] - 2026-12-13
+
+### Fixed
+- Display the `Antigravity` icon and badge instead of `Pi Agent` in the composer context chip (`components/ChatWindow.tsx`, `components/PiWebBrand.tsx`) and browser tab settings preview (`components/BrowserTabSettings.tsx`) when switching to Antigravity (`acp`).
+- Avoid HTTP 401 console errors and red `Model error` banners when switching to `Antigravity` prior to Google/API-key sign-in (`lib/execution-engines/acp-engine.ts`), keeping authentication enforcement at session launch.
+
+## [1.44.0] - 2026-12-13
+
+### Changed
+- **将 Antigravity（ACP）正式整合进顶部 Agent 切换菜单与「设置 → 执行引擎」页面**：
+  - 侧边栏引擎切换器 `components/ExecutionEngineSwitcher.tsx` 直接展示 **Pi Agent / Codex / Antigravity** 三引擎切换（移除顶部 `+` 旁独立 `ACP` 按钮，直接复用标准 `+` 新建、列表过滤、运行状态轮询与模型选择器）。
+  - 核心执行引擎上下文与配置（`lib/execution-engine-context.ts`、`lib/execution-engine-settings.ts`、`lib/session-list.ts`、`app/api/sessions/route.ts`、`app/api/agent/running/route.ts`、`app/api/cwd/*`、`components/app-shell/useAppShellExecutionEngine.ts`）统一支持 `"pi" | "codex" | "acp"`，且各引擎会话列表完全独立隔离。
+  - 「设置 → 执行引擎」（`components/ExecutionEngineSettings.tsx` 与 `components/AcpExecutionEngineSection.tsx`）将「默认执行引擎」下拉与 **Codex / Antigravity** 选项卡整合为一体，状态联动且布局紧凑。
+
+## [1.43.1] - 2026-12-13
+
+### Fixed
+- **消除侧边栏「列表暂时无法刷新，已保留上次读取的会话。」等瞬断噪音提示，改为后台静默自动恢复**：
+  - `components/SessionSidebar.tsx` 在已有会话列表缓存时不再把后台刷新瞬断写入 `setError` 弹出红色告警，而是通过指数退避定时重试并在服务恢复、标签页回到前台或网络 `online` 时自动拉取恢复；仅在冷启动空列表连续 3 次失败时才展示读取异常且继续后台自动重连。同时将 `handleNewAcpSession` 错误隔离至 `acpCreateError`（5 秒自动消退），避免误触发目录刷新提示。
+  - `hooks/useAgentSession.ts` 与 `components/ChatWindow.tsx` 新增瞬态同步错误的后台指数退避自动重连，并对已渲染历史消息的短暂网络/重启抖动给予 20 秒后台自愈宽限期，不闪烁 `SessionOfflineErrorBanner`；同时收敛内部 Watchdog `concern` 诊断通知与 `useExtensionUiController.ts` 已结束交互请求的多余弹窗。
+  - `lib/execution-engines/acp-engine.ts` 为一次性 CLI 探活与列表查询增加 5 秒超时保护与未认证状态 60 秒缓存，避免拖慢 `/api/sessions` 刷新。
+
+## [1.43.0] - 2026-12-13
+
+### Added
+- **官方 Antigravity CLI（ACP）合规接入**：
+  - 安装官方 Linux 原生 `agy` CLI（`1.5.30`）与官方 `@agentclientprotocol/sdk`（`2.15.0`），通过标准 `agy acp --stdio` 协议桥接（`lib/execution-engines/acp-engine.ts`、`lib/execution-engines/acp-projection.ts`、`lib/execution-engines/acp-settings.ts`、`lib/execution-engines/acp-session-id.ts`），支持独立命名空间 `acp:<sessionId>`、历史回放、模型切换、工作区边界校验与权限确认。
+  - 提供独立设置面板 `components/AcpExecutionEngineSection.tsx`（集成在「设置 → 执行引擎」）与 `/api/execution-engines/acp`，支持官方 Google OAuth 两步授权登录（`agy acp --login`）、官方 `GEMINI_API_KEY`（`0600` 持久化存储，页面不回显）、权限策略与沙箱开关；启用的工作区侧边栏新增 `ACP` 快速新建入口与列表 `ACP` 徽标，且完全不影响现有 Pi / Codex 双引擎切换契约。
+
+### Changed
+- **Pi Agent SDK 与 Durable Sidecar 升级至 `1.10.0`**：
+  - 全部 9 个 `@earendil-works/pi-*` 依赖包（`pi-ai`、`pi-agent-core`、`pi-coding-agent`、`pi-durable`、`pi-codemode`、`pi-mcp`、`pi-schema`、`pi-telemetry`、`pi-tui`）精确锁定更新至 `1.10.0`，通过 `check-sdk-baseline.cjs` 与完整 TypeScript 类型检查。
+
+## [1.42.11] - 2026-12-13
+
+### Fixed
+- **消息末尾携带 `/swarm`（如 `安装到群晖30141 /swarm`）无法触发多代理协作**：
+  - `lib/swarm-command.ts` 新增 `extractTrailingSwarmCommand()` 与围栏/反引号/路径边界校验，`isSwarmCommandText()` 与 `parseSwarmCommand()` 同时支持前置 `/swarm <目标>` 与尾部 `<目标> /swarm [flags]`，并跳过代码围栏、行内反引号、URL/路径（如 `/api/swarm`）与句中提问正文；`hooks/use-agent-session/runSessionSend.ts` 同步复用该识别。
+- **模型泄露残缺 XML 伪工具调用标记（如 `<parameter name="bash">`）并提前结束时页面空白无提示**：
+  - `lib/inline-thinking.ts`、`lib/message-display.ts`、`lib/enhancement-chat-bridge.ts`、`components/MessageView.tsx` 识别纯 `<parameter>` / `<invoke>` / `<function_calls>` / `<tool_call>` 残留（`noReplyReason: "leaked-tool-call"`），不再把隐形 XML 标签渲染成空白正文，而是明确提示模型因输出未生效工具标记而提前结束。
+
+## [1.42.10] - 2026-12-13
+
+### Fixed
+- **未闭合 `<thinking>` 或无正文提前结束时页面空白无提示**（`lib/inline-thinking.ts`、`lib/message-display.ts`、`lib/enhancement-chat-bridge.ts`、`components/MessageView.tsx`）：
+  - 在 `lib/inline-thinking.ts` 新增 `hasUnclosedInlineThinking()` 与共用扫描逻辑，精准识别首段未闭合 `<thinking>`/`<think>`/`<analysis>` 标签；
+  - 在 `lib/message-display.ts` 新增 `getAssistantNoReplyReason()`，在已完成的助手回合未产出可见正文时区分 `unclosed-thinking`、`thinking-only`、`aborted`、`empty`；
+  - `splitAssistantDisplayRuns()` 在末尾无 `public` 片段时自动补出状态提示行，不再把仅思考的终态消息默默吞进折叠过程分组；`MessageView` 统一使用紧凑琥珀色提示条告知原因（如未闭合 `<thinking>` 导致完整内容被折叠到上方过程/思考记录），并补齐中英双语 i18n 文案与回归单测。
+
+## [1.42.9] - 2026-12-12
+
+### Changed
+- **会话交接（Thread Handoff）摘要质量重做，消除「已完成」被只读命令刷屏、「待办」把正文误判为任务**：
+  - `lib/thread-handoff.ts` 新增 `isLowValueCommand()` 与只读探查命令清单：`cd`/`ls`/`cat`/`head`/`tail`/`grep`/`rg`/`find`/`echo`/`pwd`/`stat`/`md5sum`/`wc`/`du`/`df`/`env`/`ps`/`ss` 以及只读型 `git status|log|diff|show|branch|remote|rev-parse`、`docker ps|images|inspect|logs`、`curl -s` 等一律不再计入「已完成事项」，只有真正产生变更或验证结果的命令（`npm run build`、`node --test`、`git push` 等）才保留，从根本上解决 8 条名额被 `ls -la` 占满、真实成果被挤出的问题。
+  - `extractSectionBullets()` 新增 `mode: "section" | "strict"` 双模式：「已完成」沿用段落收集，而「未完成待办」改用 strict 模式，只识别显式 `- [ ]`、`TODO:`、`待办：`、`未完成：`、`下一步：` 行内标记，不再把助手正文里随口提到「下一步 / push」的整段话抓成待办。
+  - 新增 `ThreadHandoffOverrides` 与 `applyThreadHandoffOverrides()`：允许前端对提炼结果做删除覆盖，且覆盖后的条目仍受原有上限与去重约束。
+- **交接弹窗支持逐条剔除噪声**（`components/SessionHandoffModal.tsx`、`SessionHandoffModal.module.css`）：
+  - 「已完成 / 关键文件 / 未完成待办」三段不再只显示前 4 条，改为完整列出并支持逐条删除（`×` 按钮，带无障碍标签与禁用态），删除后的结果通过新增的可选 `overrides` 字段提交，后端在 `POST /api/sessions/[id]/handoff` 中据覆盖值重建交接提示词，保证用户编辑真正生效。
+  - `overrides` 为向后兼容的可选参数，未提供时行为与旧版完全一致；Codex 会话、目录权限、模型白名单等既有约束不变。
+
+### Added
+- `lib/thread-handoff.test.mjs` 新增回归用例：断言只读探查命令不进「已完成」、真实产出命令保留、markdown 勾选项优先、正文里的「下一步 / 公开推送」不被误判为待办、显式未勾选任务仍保留。
+
+## [1.42.8] - 2026-12-12
+
+### Changed
+- **顶栏会话标题改纯只读展示，「生成标题」移入 `⋮` 菜单，打开 `⋮` 保持会话列表开启**：
+  - `useAppShellLayoutAndPanels.ts` 中 `handleMobileToolbarMoreToggle` 不再收起左侧会话列表，打开 `⋮` 菜单时保持原会话列表状态。
+  - `AppShellToolbar.tsx` 将左上会话标题改为纯只读展示节点（取消点击触发自动重命名），同时将「生成标题」动作放入 `AppShellTopBar.tsx` 右侧 `⋮` 菜单中统一触发。
+
+## [1.42.7] - 2026-12-12
+
+### Changed
+- **顶栏布局简化与直接显示会话标题**：
+  - 取消原先按宽度动态折算隐藏顶栏按钮的逻辑，改为固定在右侧文件面板按钮左侧放置垂直三点菜单（`⋮`），统一收纳「任务与协作」「快照」「终端」「调试」「交接新会话」「分享只读链接」6 项次级功能。
+  - `AppShellToolbar.tsx` 新增 `resolveTopbarSessionTitle()`，顶栏左上原「生成标题」位置直接显示当前会话标题（超长省略，点击仍可重新生成标题；无标题新会话回退显示「生成标题」）。
+  - 归档 `ExtensionStatusBar.tsx` 中“收起侧栏后在底部状态条展示会话标题”的旧逻辑（`collapsed-sidebar-session-title` 标为已归档关闭），释放底部状态条完整显示原生状态。
+
+### Fixed
+- **会话导航面板背景与边界清晰度**：优化 `components/ChatMinimap.module.css`（`.preview`、`.toolbar`、`.turn`）为独立浮层卡片背景（`var(--ow-menu-bg)`）、全四周对比边框、圆角及阴影，彻底消除暗色模式下与正文融合混杂的问题。
+- **只读分享页 `/share/[token]` 滚动与排版**：在 `components/SharedSessionView.module.css` 中放开分享视图根节点的页面滚动，避免被全局 `html, body { overflow: hidden }` 锁死；同时在 `components/SharedSessionView.tsx` 中将连续无正文的过程步骤折叠为紧凑的「执行过程」分组，区分用户卡片与正文 Markdown 排版以提升阅读体验。
+
+## [1.42.6] - 2026-12-12
+
+### Fixed
+- **输入框已有文字时 `/` 无法打开斜杠命令菜单**：在 `components/chat-input/chat-input-helpers.tsx` 新增 `extractSlashQuery()` 与 `applySlashCommandToValue()`，并在 `components/ChatInput.tsx` 及 `components/chat-input/useChatInputCompletions.ts` 接入。除行首 `/`、`／` 外，在空格、标点或中文等非 ASCII 字符后输入 `/`（如 `你好 /swa`、`已有文字/`）也可唤起斜杠命令菜单，且选择命令仅替换末尾 `/query` 片段而保留前文；同时避免对 ASCII URL 或文件路径误触发。
+- **`<analysis>` 内联推理标签原样泄漏到正文**：`lib/inline-thinking.ts` 在 `<thinking>`、`<think>` 基础上补充识别 `<analysis>`（含未闭合片段与代码块豁免），防止模型将推理分析标签直接裸露在正式回复文本中。
+
+## [1.42.5] - 2026-12-12
+
+### Added
+- **Token 消耗金额展示与模型价格半个月自动同步**：
+  - `lib/token-cost-pricing.ts` 新增模型单价归一化、大小写与前缀归一化匹配、`calculateTokenCostUsd()` 及内置/精选 2026 模型费率表，当持久化记录未保存费用或费用为 `0` 时自动按模型单价回算美元消耗（显式免费模型保持 `$0.00`）。
+  - `lib/model-pricing-sync.ts` 与 `/api/usage/pricing` 新增每 15 天（半个月）一次的模型价格同步调度与按需刷新：从 `models.dev/api.json`、内置及精选费率更新 `models.json` 中缺失或为 `0` 的模型费率，同时保留手工自定义费率与免费标记，并经纯 Node 无 SDK 依赖的 `lib/pricing-catalog-store.ts` 持久化读取 `state/model-pricing-catalog.json`（避免 CJS Worker 误加载 ESM SDK）。
+  - 顶部状态栏 `components/SessionUsageSummary.tsx`（`Token` 旁显示 `$` 金额及悬浮明细）与回合明细 `components/NativeTurnUsage.tsx` 全链路接入 `useUsagePricingRates()`，当历史消息或模型缺少原位费用时自动展示回算后的美元金额。
+
+### Fixed
+- **流式消息块偶发 `Cannot read properties of undefined (reading 'type')` 崩溃**：`lib/streaming-message.ts` 改为使用 `WeakMap` 槽位跟踪与 `sanitizeContentBlocks()` 压缩输出，彻底消除乱序 `contentIndex` 或 `snapshot` 中的空洞/`undefined` 块；同步为 `lib/inline-thinking.ts`、`lib/message-display.ts`、`components/MessageView.tsx`、`components/chat-window/chat-render-plans.ts`、`components/chat-window/useChatWindowSwarmAndStats.ts`、`hooks/use-agent-session/processAgentEvent.ts`、`lib/session-stats.ts`、`lib/native-turn-usage.ts` 及 `lib/native-model-speed.ts` 补充防御性空块过滤。
+
+## [1.42.4] - 2026-12-11
+
+### Fixed
+- **Live Portal 预览打不开（10.0.0.2 拒绝连接）**：根因是本应用对页面统一发送 `Content-Security-Policy: frame-ancestors 'self'` 与 `X-Frame-Options: SAMEORIGIN`，而 Live Portal 画布用 `<iframe>` 嵌入的是**同机另一个端口**（:30141 页面嵌入 :30140），端口不同即跨源，浏览器据此拒绝加载。`lib/frame-ancestors.ts` 新增 `sameHostFrameAncestorSources()`，按请求 Host 生成 `http://<host>:*` 与 `https://<host>:*`，把放行范围严格限制在同一台机器；`proxy.ts` 在页面响应上应用它。新增 `PI_WEB_FRAME_ANCESTORS_SAME_HOST=0` 可回到仅 `'self'` 的严格基线。
+- **设置页「学习」分区未接线**：`components/LearningSettings.tsx`（自动复盘 / 经验记录 / 技能采纳 UI）与 `app/api/learning` 后端均已完整实现，但设置面板从未引用该组件，用户无从进入。现已在 `settings-navigation` 注册 `learning` 分区，并在设置面板 Agent 分组下接入该分区（含图标与三语言标签）。
+
+## [1.42.3] - 2026-12-11
+
+### Changed
+- **输入框引擎标识改用原生品牌小 logo 并与设置页面对齐**：`components/ChatWindow.tsx` 新会话上下文胶囊不再使用 `⌘` 字符图标，改为原生矢量 `PiWebBrandIcon`（Pi / Codex 自动切换），尺寸 11px、颜色继承、垂直居中；`app/composer.css` 的胶囊同步去掉等宽字体并收紧间距，视觉上与设置页左栏的品牌行保持一致，去掉了多余的符号提示。
+
+## [1.42.2] - 2026-12-11
+
+### Changed
+- **阶段性正文与工具调用合并为同一视觉分组（对齐 Codex CLI）**：`components/chat-window/chat-render-plans.ts` 中只有该轮最终回答独立成条，其余中间 commentary 一律并入紧随其后的工具折叠组；`ProcessDetailsGroup` 新增 `commentary` 插槽，在折叠摘要上方渲染带 `•` 圆点的正文段落，并且不再重复模型标题行。原来"一段正文 + 一个工具组"被拆成两个视觉块的问题随之消失。
+
+### Fixed
+- **ESC 停止任务防误触**：`components/ChatInput.tsx` 的 Escape 停止改为两段式确认。第一次按下只在 2.5 秒内"预备停止"，第二次按下才真正中止；超时、任务结束或离开运行态会自动解除预备状态。既消除了误按即中断的风险，也保留了键盘快捷键。
+
+## [1.42.1] - 2026-12-11
+
+### Upgraded
+- **Pi Agent / Pi Durable SDK `1.9.0` → `1.9.1`**：全部 10 个 `@earendil-works/*` 运行时依赖同步升级；`check-sdk-baseline` 校验通过，Durable Sidecar 健康上报 `durableVersion: 1.9.1`。
+
+### Fixed
+- **阶段性正文不再被折叠（对齐 Codex CLI 输出）**：`components/chat-window/chat-render-plans.ts` 的 `shouldKeepIntermediatePublicRun()` 恒为真，所有公开 commentary 一律外露；中间步骤采用 `•` 圆点排版并隐藏重复模型标题行（`MessageView` 新增 `hideRepeatedHeader`），仅思考块与工具调用进入 `ProcessDetailsGroup` 折叠。
+- **修复「1 条注释」残留与引用未发送**：`components/NativeQuoteAnnotations.tsx` 此前仅挂载旧 `window.__PI_ENH_*` 全局桥，而 `ChatInput` 已迁移到 `registerNativeAnnotationBridge`，导致注释计数恒为 0、`prepareNativeAnnotationSubmission()` 恒返回 `null`。现已注册原生桥并同步派发提交状态事件，纯注释与「文字+注释」消息在空闲与排队发送下均能正确带出并在成功后清空。
+- **修复已提交消息幽灵「发送待确认」**：带已上传文件附件（`composerRecovery.files`）的排队消息在服务端回 `committed` 后仍被 `certifyDeliveredPromptCapacity` 与 `piOriginalMatchesMessage` 硬性判否，因而降级为 `uncertain` 并永久滞留。新增只读 `verifyCommittedSubmissionOriginal()`，在不改动容量槽位核算的前提下，经服务端 JSONL 落盘核验后安全释放备份，并接入事件流与轮询两条路径。
+- **排队消息编辑后原位回插**：新增 `lib/composer-queue-client.ts` 的 `rememberQueueEditSlot()` / `applyQueueEditReinsert()`。召回单条排队消息时记录其在所属执行类（steer / follow-up）中的槽位、前后邻居与是否为队尾（仅存不透明 token 与文本预览，不存图片）；重新入队后通过既有原子 `reorder_queued_message` RPC 移回原邻居之前。队尾项无需 reorder（入队即复原位）；邻居消失或新 token 有歧义时安全放弃，绝不猜测位置。
+
+### Removed
+- **清理部署目录遗留的陈旧测试资产**：归档 93 个已退役的 `tests/*.pw.*` 规范与 7 个引用 `playwright` 的陈旧 `.test.mjs`（`components/NativeTurnDuration.test.mjs`、`lib/urgent-*.test.mjs`），并修正 `hooks/useAgentSession.task897.test.mjs`、`lib/urgent-cross-session.test.mjs` 使其对齐 v1.42.0 重构后的真实所有者。`pw-tier` 对账门禁恢复 9/9。
+
+## [1.42.0] - 2026-12-11
+
+### Changed & Removed
+- **Phase 4 彻底清零全部 13 个 `lib/native-*-engine.ts` 与 `lib/native-chat-view/`（净删 17 个文件、7,713 行代码；v1.38.0 → v1.42.0 四阶段累计净删 79 个文件、25,000+ 行）**：
+  - **设置/维护与 `lib/native-chat-view/` 清零**：将 `checkPiAgentUpdate` / `getPiAgentUpdateState` 抽入 `lib/pi-agent-update.ts`，归档日期/路径辅助抽入 `lib/settings-archive-helpers.ts`，Subagent 调度远端状态抽入 `lib/subagent-dispatch-state.ts`，插件注册目录与偏好控制收敛至 `lib/enhancement-preferences-store.ts`；彻底删除 `lib/native-chat-view/`（5 文件）、`lib/native-chat-view-engine.ts`、`lib/native-settings-panels-engine.ts` 与 `lib/native-plugin-registry-engine.ts`。
+  - **批量删除、项目状态与基础存储/通知收口**：将纯多选/Shift 区间选/持久化批删状态机收敛至 `lib/session-batch-store.ts`，项目状态聚合与 `getPendingAskUserRequests` 收敛至 `lib/project-status-store.ts`，`safeSetLocalStorage` 与通知/Toast 适配收敛至 `lib/native-storage.ts`；彻底删除 `lib/native-batch-delete-engine.ts`、`lib/native-project-status-engine.ts` 与 `lib/native-core-ui-engine.ts`。
+  - **7 个侧边栏大引擎拆解为纯 `lib/sidebar/*` 模块**：将剩余 7 个侧边栏引擎剥离旧 DOM 扫描/行补丁死代码并拆分为 `lib/sidebar/{archive-idb,archive-pin-state,session-model-cache,session-groups,session-actions,session-helpers,session-metadata}.ts`（7,187 行 → 5,005 行），由 `lib/sidebar-decorations-store.ts` 直连消费；全部 13 个 `lib/native-*-engine.ts` 清零，同步更新 `package.json` 与 `scripts/qa/manifest.json` 测试清单。
+
+## [1.41.0] - 2026-12-10
+
+### Changed & Removed
+- **Phase 3 双轨清债终极清零（删除 `lib/enhancements-runtime/`、`PiWebEnhancementsRuntime` 与 `window.fetch` 全局猴补）**：
+  - **彻底消灭 `window.fetch` 全局猴补与增强运行时引导壳**：新增 `lib/native-api-cache.ts`（显式封装 `/api/models/enabled`、`/api/auth/providers`、`invalidateModelsCache()` 与 `clearSessionCache()`）、`lib/uuid-route-self-heal.ts` 与轻量 `components/NativeClientBootstrap.tsx`（48 行），替换 `app/page.tsx` 中的 `<PiWebEnhancementsRuntime>`；全面摘除 `HEAD /api/enhancement-state` 探针、`window.__PI_WEB_ENHANCEMENTS_LOADED__` 与生产代码中一切 `window.fetch =` 全局劫持，浏览器内 `window.fetch` 恢复原生 `[native code]`。
+  - **迁移剩余生产 `__PI_ENH_*` 桥接调用**：迁移 `processAgentEvent.ts`、`useSessionTreeActions.ts`、`useSessionModelsAndTools.ts`、`AppShell.tsx`、`CodexArchivedPanel.tsx`、`EnhancementsSettingsTab.tsx`、`QuoteSelectionToolbar.tsx`、`NativeQuoteAnnotations.tsx`、`settings-tab-prefetch.ts`、`session-sync-client.ts` 直连原生模块，并清理保留的 13 个 `lib/native-*-engine.ts` 中的死全局安装桩。
+  - **删除退役目录、零引用引擎与孤立旧测试**：整目录删除 `lib/enhancements-runtime/`、删除 `components/PiWebEnhancementsRuntime.tsx`、`lib/enhancement-state-bootstrap.ts`、4 个零引用旧引擎（`native-session-cache-engine.ts`、`native-history-order-engine.ts`、`native-composer-workflow-engine.ts`、`native-session-search-engine.ts`）、`enhancements/lazy-assets.js` 及 21 个孤立旧测试，就地迁移 20 个行为守卫测试至纯原生模块并同步精简 `package.json` 测试脚本与 `scripts/qa/manifest.json`。
+
+## [1.40.0] - 2026-12-10
+
+### Changed & Removed
+- **Phase 2 核心桥接全面原生化（删除 21 个旧文件，净删 3,013 行代码）**：
+  - **Settings UI 全面原生 React 化**：新增 `EnhancementsSettingsTab`、`PiArchivedSessionsTab`、`UsageDashboardTab` 三个原生 React 设置标签页直连原生 Store 与 `/api/usage/ledger`，彻底移除 `IsolatedSettingsHost`、`enhancements/pi-usage-panel.js`、`usage-panel-*.js` 静态资产、`native-settings-ui-engine.ts` 与 `native-enhancements-panel-helpers.ts`。
+  - **Plugin Registry & Sidebar 数据层原生化**：新增 `lib/enhancement-preferences-store.ts`、`lib/sidebar-decorations-store.ts`、`lib/project-status-store.ts` 与对应 `hooks/useSidebarDecorations` / `hooks/useProjectStatus`，迁移 `SessionSidebar`、`SessionSearch`、`SessionModelLabel`、`SessionRowMenu`、`FileViewer`、`AppShell`、`QuoteSelectionToolbar` 直连原生数据源，删除 673 行 `lib/enhancement-sidebar-bridge.ts`。
+  - **Composer / Minimap / Excel / Runtime 收口**：新增 `lib/optional-assets.ts` 按需加载 `xlsx-engine`（绝不打入首屏 bundle），迁移 `ExcelSheetPreview`、`ChatInput`、`NativeComposerModeControls`、`ChatMinimap`、`session-row-menu-actions` 与删除未封存检查直连原生逻辑；删除 `settings-bridge.ts`、`registry-and-sidebar.ts`、`composer-and-chat.ts`、`optional-assets.ts` 与 `native-quick-actions-engine.ts`，`lib/enhancements-runtime/` 仅保留 `core-lifecycle.ts` 与 `session-and-cache.ts`。
+## [1.39.0] - 2026-12-10
+
+### Removed & Improved
+- **Phase 1 双轨清债与减重（净删 36 个文件、净删 6,492 行代码）**：
+  - **旧增强占位与构建脚手架彻底退场**：删除已退役的 `enhancements/modules/01..08.js`、`enhancements/pi-web-enhancements.js`、`public/pi-web-enhancements.js`、`public/pi-web-enhancement-loader.js`、`freeze-budget.json`、旧构建/冻结脚本及 13 个孤立单测；收敛为轻量 `scripts/build-static-assets.cjs`（仅保留图标雪碧图、设置目录生成及 `xlsx-engine`/`usage-panel` 构建哈希）与极简 `enhancements/modules/manifest.json`。
+  - **消除启动/强刷 404 隐患**：移除 `lib/native-app-maintenance.ts`、`lib/native-settings-panels-engine.ts`、`public/offline.html`、`public/clean-cache.html` 对已删 `/pi-web-enhancements.js` 与 `/pi-web-enhancement-loader.js` 的预抓和探测请求。
+  - **旧图片编辑器退场与 Composer/Chat 死监听器清理**：删除 `enhancements/assets/image-editor.js`（1,822 行）与旧构建产物，历史图片与标注 100% 收口至原生 `NativeReadonlyImageGallery` + `NativeImageAnnotationEditor`；移除 `lib/enhancements-runtime/composer-and-chat.ts` 中 `initChatObserver`、`initSidebarObserverController` 两个冗余 `MutationObserver`、400ms 秒表轮询、`ALL_SYNC_STEPS` 死 DOM 扫描及无用 `window.__PI_ENH_*` 死桩，并将 `.markdown-body ol` 规则迁入 `app/composer.css`。
+  - **内核注册表/生命周期/UI 引擎精简**：删除 `registry-and-sidebar.ts`、`core-lifecycle.ts`、`native-core-ui-engine.ts`、`index.ts` 中已被原生接管的旧通知扫描、全局 Escape 监听、死内核健康状态与 1500ms 更新定时器，确保 `settings-bridge.ts` 直接读取原生插件目录。
+## [1.38.0] - 2026-12-10
+
+### Added & Improved
+- **AMP Thread Handoff（会话一键无缝交接）**：新增 `lib/thread-handoff.ts`、`POST /api/sessions/[id]/handoff`、`SessionHandoffModal` 及 `/handoff` 斜杠命令，支持从当前分支提炼结构化上下文交接包创建新会话，保留来源回链并兼容一键自动发送。
+- **AMP 轻量只读会话分享（`/share` + `/share/[token]`）**：新增 `lib/session-share-store.ts`、`app/api/share/*`、`app/share/[token]/page.tsx` 与 `SharedSessionView`，创建时自动脱敏 API Key / Token / Cookie / 私钥等凭据，免登录只读阅览、支持有效期（24h/7d/永久）与主动撤销。
+- **AMP Live Portals（运行端口自动探测 + 画布内嵌预览）**：新增 `lib/portal-detector.ts`、`POST /api/portals/probe`（严格限制仅探测回环与 RFC1918 私网防 SSRF，800ms 超时）与 `PortalPreviewBar`，自动将回环地址重写为访问主机名并在画布或新标签打开预览。
+- **AMP / PR 级 Diff 行级批注审查**：升级 `GitMultiDiffModal` 与 `lib/diff-annotations.ts`，支持代码行悬停/点击添加、编辑、删除批注（兼容中文 IME），一键组装文件路径+行号+代码片段+意见回流聊天。
+- **发送键/停止键全状态恒定尺寸与商业化美化**：统一锁定 `28px × 28px` 正圆与 `15px × 15px` `ComposerSendArrowIcon`，删除 `--continue` 图标缩小覆写与按下缩放跳变，精调深浅主题对比度与微交互。
+- **首页防 BFCache / 跨标签版本同步**：为 `/`、`/login`、`/share/*` 补齐 `no-store` 响应头，新增 `lib/runtime-version-sync.ts` 与 `VersionStaleBanner` 跨标签及 `pageshow` 校验版本过期提醒。
+- **过程卡片 `technical-` 紧凑态与扩展告警降噪**：过程组内隐藏重复模型头与中间单步 tokens 胶囊；修复 `nas-command-guard` 对 `https?://` URL 误拦截并移除 `ctx.ui.notify` 错误弹窗；新增 `lib/notice-classifier.ts` 降噪扩展内部运行态告警。
+## [1.37.9] - 2026-12-10
+
+### Improved
+- **精修侧边栏未读完成态蓝点尺寸与去晕视觉（`app/globals.css`、`components/session-sidebar/SessionSidebarPrimitives.tsx`）**：
+  - 将 `.pi-unread-session-dot` 从 `8px` 精调为 `6px × 6px` 实心纯蓝圆点（浅色主题 `#2563eb`、深色主题 `#3b82f6`），与旁侧元信息文字字高比例更加协调；
+  - 彻底移除 `.pi-unread-session-indicator` 半透明圆形底衬（`background: transparent`）及 `box-shadow` 淡蓝外晕，项目下拉未读圆点同步保持 `6px` 纯色无晕风格。
+
+## [1.37.8] - 2026-12-10
+
+### Fixed & Improved
+- **上游异常重试期间禁止自动发出队列后续消息（`lib/rpc/rpc-command-handler.ts`、`components/ChatInput.tsx`）**：
+  - 服务端新增 `ensureQueueRetryErrorGuard` 拦截重试期与最近错误态的 `followUpQueue.drain()`（允许手动点击「引导」移入 `steeringQueue`）；前端在 `retryInfo` 激活时对 `Enter` 与 `Ctrl/Cmd+Enter` 统一入队，不再误发送或提前 drain。
+- **根治撤回编辑幽灵重复任务与消除队列编辑/删除/发送零跳动（`lib/queue-recall-client.ts`、`hooks/useComposerQueueBridge.ts`、`components/ComposerQueue.tsx`、`components/ChatInput.tsx`、`components/chat-input/ChatInputLazyControls.tsx`、`app/composer.css`）**：
+  - 新增会话级有界撤回/删除墓碑（`markQueueIdentityRecalled` / `isQueueIdentityRecalled`），防止撤回（含带图消息）期间因 SSE 快照先到或草稿持久化受限导致已撤回项复活；
+  - 挂载时预加载 `ComposerQueue` chunk、保持 `pending → backup → authoritative` 统一 React `key`、固定队列行高 `35px` 并使用 `preventScroll: true` 聚焦，消除视觉抖动。
+- **去掉输入框排队占位词并找回自动撑高 4–5 行与锁定常亮白色短横（`components/ChatInput.tsx`、`components/chat-input/chat-input-helpers.tsx`、`app/composer.css`）**：
+  - 移除流式排队状态下的“立即引导 / 排队后续消息... (排队 N)”占位提示词；
+  - 对自动撑高上限使用 `Math.ceil` 避免 4–5 行亚像素触发提前滚动，并修复 `.chat-composer-height-locked .chat-composer-resizer-line` 缺失 `opacity: 1` 导致失焦隐藏的问题。
+- **修复浏览器标签页 Favicon 动态状态失效与重做侧边栏未读蓝点样式（`lib/tab-favicon.ts`、`hooks/useTabFavicon.ts`、`lib/tab-status.ts`、`components/SessionSidebar.tsx`、`components/session-sidebar/SessionSidebarPrimitives.tsx`、`app/globals.css`）**：
+  - 为 7 态 SVG Favicon 补充显式尺寸、先设 `type`/`sizes` 再设 `href`、引入 `MutationObserver` 防止 Next.js metadata 覆写并支持 Safari Canvas PNG 回退；拆分 `mountTabFavicon` 与会话订阅 effect，补齐 `catalog` 与 `piSelection` 同步；
+  - 去掉双圈靶心，改为 8px 饱满亮蓝实心圆点（浅色 `#2f80ed` / 深色 `#3b82f6`）搭配柔和微光与克制半透明底衬。
+- **Token 生成速度改为整轮加权平均并支持多步骤运行中实时可见（`lib/native-model-speed.ts`、`lib/session-context.ts`、`lib/types.ts`、`hooks/use-agent-session/processAgentEvent.ts`、`hooks/use-agent-session/session-types-and-utils.ts`、`components/chat-window/useChatWindowSwarmAndStats.ts`、`components/ChatWindow.tsx`、`components/MessageView.tsx`）**：
+  - 整轮按 `∑有效输出 tokens ÷ ∑有效模型生成耗时` 计算加权平均速度并剔除工具执行/重试耗时；
+  - 运行流式与多工具执行期间在消息头或底部状态栏实时展示累计加权速度，完成后定格为整轮加权平均速度。
+
+## [1.37.7] - 2026-12-10
+
+### Fixed & Improved
+- **订阅服务列表中已登录项保留展示并标注「已登录」（`components/models-config/AddProviderPicker.tsx`）**：
+  - 移除 `AddProviderPicker` 对已登录 OAuth 订阅服务的隐藏过滤，已登录订阅保留在列表原位并展示绿色「已登录」状态徽标，点击可直接进入该订阅详情。
+- **输入框顶部高度调节横条支持悬停与触摸自动显现并恢复两档配色（`components/ChatInput.tsx`、`app/composer.css`）**：
+  - 鼠标悬停输入框、聚焦或触摸输入框时自动平滑显示顶部调节横条；未固定高度时呈柔和灰色，高度固定（锁定）后呈纯净白色（浅色主题高对比主色），一眼可辨。
+- **修复多代理协作（`SwarmPanel`）弹窗打开后按 `ESC` 无法关闭（`components/SwarmPanel.tsx`）**：
+  - 打开非内联 `SwarmPanel` 时通过 `focusModalPanel` 接管焦点，并改用 capture 阶段 `listenForStackedDialogEscape` 优先处理 `Escape`（依次关闭二级确认/预览框，再关闭主弹窗），避免被后台聊天框拦截或误停任务。
+- **修复 `/swarm` 与 `/Swarm` 斜杠指令失效问题（`lib/swarm-command.ts`、`lib/rpc/rpc-command-handler.ts`、`components/chat-input/chat-input-helpers.tsx`、`components/chat-window/useChatWindowSwarmAndStats.ts`）**：
+  - 前后端指令匹配与斜杠菜单回车提交均支持大小写不敏感（如 `/Swarm`、`/SWARM`）；
+  - 纯 `/swarm` 立即打开多代理协作面板并展开新建区；流式运行、空白新会话或 Codex 模式下执行 `/swarm <目标>` 直接调用 `/api/swarm` 创建启动并自动弹出协作面板，不再滞留队列无反应。
+
+## [1.37.6] - 2026-12-10
+
+### Improved
+- **排队消息改为按身份增量同步与本地图片无缝承接，杜绝新消息入队导致已有队列图片闪烁重载（`hooks/useComposerQueueBridge.ts`、`components/ComposerQueue.tsx`）**：
+  - 在 `useComposerQueueBridge` 中为 `signature` 变化过渡期增加基于唯一 `token` / `requestId` 的会话级只读图片保持（`resolveStableRowImages`），不再在新增队列消息瞬间把已有旧项的图片清空重挂；
+  - 队列详情读取改为严格增量模式：已有项直接命中 `detailCache` 零重复请求；本端刚发出的带图消息在服务端确认入队且 `imageCount` 一致时，直接以本地已知图片写入 `detailCache`，避免二次下载同一张图片；
+  - 打通 `pending → backup → authoritative entry` 三阶段的稳定 `requestId` 身份键，防止同一条消息入队确认过程中因 React `key` 变更导致 DOM 与缩略图卸载重建，同时保留写操作对权威 `signature` 的严格校验边界。
+
+## [1.37.5] - 2026-12-10
+
+### Improved
+- **输入框图片添加进度改为灰蒙版 + 白色圆环闭环动效（`components/chat-input/ChatInputBanners.tsx`、`components/chat-input/runChatInputFileOps.ts`、`components/ChatInput.tsx`、`app/composer.css`）**：
+  - 移除添加图片时输入框上方突兀的“图片处理中…”文字横幅，改为在图片加入瞬间立刻展示缩略图，并覆盖去饱和度灰暗半透明蒙版与居中白色 SVG 进度圆环；
+  - 随图片解码/压缩实时推进圆环进度，处理完成后圆环顺时针走完最后一段形成完整闭环，再平滑淡出蒙版并还原图片正常原色（不阻塞发送）；
+- **优化输入框图片小图标视觉状态区分（`components/chat-input/ChatInputComposerActionsBar.tsx`、`app/composer.css`）**：
+  - 为图片附件按钮新增 `data-has-images` 状态（含正在加载与已附加图片）：深色主题下有图片时呈现纯白 `#ffffff`、无图片时呈现柔和灰色 `rgba(255, 255, 255, 0.46)`，浅色主题同步保持高对比与柔和灰区分。
+
 ## [1.37.4] - 2026-12-10
 
 ### Fixed & Hardened

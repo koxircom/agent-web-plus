@@ -1,10 +1,10 @@
 import { sessionCompletionView, markSessionCompletionsViewed, type SessionCompletionView } from "./session-completion-view";
 /** Capture once on an explicit read action. No later response mutates unread state. */
-export function captureReadReceipt(envelope: unknown, engine: "pi" | "codex", id: string, now: number): SessionCompletionView | null {
+export function captureReadReceipt(envelope: unknown, engine: "pi" | "codex" | "acp", id: string, now: number): SessionCompletionView | null {
   const view = sessionCompletionView(envelope, engine, id, now);
   return view ? { ...view, turnIds: [...view.turnIds] } : null;
 }
-export function acknowledgeExplicitRead(envelope: unknown, engine: "pi" | "codex", id: string, now: number,
+export function acknowledgeExplicitRead(envelope: unknown, engine: "pi" | "codex" | "acp", id: string, now: number,
   send: (id: string, view: SessionCompletionView) => Promise<void> = markSessionCompletionsViewed): Promise<boolean> {
   const view = captureReadReceipt(envelope, engine, id, now);
   if (!view) return Promise.resolve(false);

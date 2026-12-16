@@ -3,11 +3,12 @@ import { AgentCommandError, isPromptRejectedError, sendAgentCommand } from "@/li
 import { confirmPromptRecoveryStored, getPendingPromptSubmissions, releasePromptSubmission, type PendingPromptSubmission } from "@/lib/prompt-submissions";
 import { waitForPromptPreparation } from "@/lib/prompt-preparation";
 import { bindUserMessageIdentity, type LiveAssistantRunIdentity, type OptimisticUserMessage } from "@/lib/prompt-recovery";
-import { restoreDraftSubmission, type ComposerFileRecovery } from "@/lib/draft-store";
+import { migrateIdentifiedDraft, restoreDraftSubmission, type ComposerFileRecovery } from "@/lib/draft-store";
 import { pendingSessionInfo } from "@/lib/session-catalog-client";
 import { bumpSessionEpoch } from "@/lib/session-sync-client";
 import type { streamReducer } from "@/lib/streaming-message";
 import type { AgentMessage, SessionInfo } from "@/lib/types";
+import { isSwarmCommandText } from "@/lib/swarm-command";
 import {
   assistantRunIdentityFor,
   type AgentPhase,
@@ -52,7 +53,7 @@ export interface SessionSendContext {
   newSessionModelOverrideRef: MutableRefObject<SelectedModel | null>;
   ensuringNewSessionRef: MutableRefObject<Promise<string | null> | null>;
   ensureNewSession: () => Promise<string | null>;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   pendingNewSessionSettingsPromiseRef: MutableRefObject<Promise<unknown> | null>;
   setPendingModel: Dispatch<SetStateAction<SelectedModel | null>>;
   maintainEventsConnected: (sid: string) => void;
@@ -84,7 +85,7 @@ export async function runSessionSendAction(
       restoreOriginal();
       return;
     }
-    const isSlashCommandPrompt = !images?.length && trimmedMessage.startsWith("/");
+    const isSlashCommandPrompt = !images?.length && (trimmedMessage.startsWith("/") || isSwarmCommandText(trimmedMessage));
 
     const isBashCommand = !images?.length && trimmedMessage.startsWith("!");
     if (isBashCommand) {
@@ -189,7 +190,7 @@ export async function runSessionSendAction(
             await prepare(sendAgentCommand(sid, { type: "set_model", provider: selectedModel.provider, modelId: selectedModel.modelId }));
           }
         }
-        ctx.maintainEventsConnected(sid);
+        if (ctx.sessionHookMountedRef.current) ctx.maintainEventsConnected(sid);
         bumpSessionEpoch(sid);
         const result = await sendAgentCommand<{ stopped?: boolean } | null>(sid, {
           type: "prompt",
@@ -198,7 +199,18 @@ export async function runSessionSendAction(
         }, { sessionRecovery:{cwd:ctx.newSessionCwd,executionEngine:ctx.executionEngine}, composerRecovery: recovery, onPromptRegistered, onPriorAdmission, beforeDispatch: async () => {
           preparation.signal.throwIfAborted();
           const input = ctx.chatInputRef?.current;
-          if (!sourceDraftKey || !input || !await input.migrateDraft(sourceDraftKey, sid)) {
+          let migrated = false;
+          if (sourceDraftKey) {
+            if (ctx.sessionHookMountedRef.current && input) {
+              migrated = await input.migrateDraft(sourceDraftKey, sid);
+            } else if (!ctx.sessionHookMountedRef.current) {
+              // The user already navigated away (e.g. clicked + New Session)
+              // while this new session was initializing. Migrate the detached
+              // draft directly in storage so the prompt still dispatches.
+              migrated = Boolean(await migrateIdentifiedDraft(sourceDraftKey, sid));
+            }
+          }
+          if (!migrated) {
             migrationFailedBeforeDispatch = true;
             throw new Error("会话草稿迁移尚未确认；原始提交已保留，未发送。请勿重复发送。");
           }

@@ -105,7 +105,7 @@ export function getProjectActivity(
   sessions: readonly SessionInfo[],
   runningSessionIds: ReadonlySet<string>,
   unreadSessionIds: ReadonlySet<string>,
-  options: { engine?: "pi" | "codex"; allowedProjectKeys?: ReadonlySet<string> } = {},
+  options: { engine?: "pi" | "codex" | "acp"; allowedProjectKeys?: ReadonlySet<string> } = {},
 ): Map<string, { running: number; unread: number }> {
   const counts = new Map<string, { running: number; unread: number }>();
   for (const session of sessions) {
@@ -127,7 +127,7 @@ export function sessionsForProject(
   sessions: readonly SessionInfo[],
   projectKey: string,
   selectedCwd?: string | null,
-  engine: "pi" | "codex" = "pi",
+  engine: "pi" | "codex" | "acp" = "pi",
 ): SessionInfo[] {
   if (engine === "codex") {
     return sessions.filter((session) => codexWorkspaceKeyOf(session) === projectKey);

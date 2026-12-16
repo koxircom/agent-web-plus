@@ -51,6 +51,9 @@ export function resolveStartupCodexConnection(
   if (sessionId?.startsWith("codex:") && !encoded) return { connectionId: null, error: "Invalid session connection; link preserved." };
   if (encoded && query && encoded !== query) return { connectionId: null, error: "Session and URL connection disagree; link preserved." };
   const explicit = encoded ?? query;
+  if (explicit === "native") {
+    return { connectionId: null, error: null };
+  }
   if (explicit && explicit !== "legacy" && !connections.some((c) => c.id === explicit && c.enabled === true)) {
     return { connectionId: null, error: "Requested connection is unavailable; no default connection selected." };
   }
@@ -58,7 +61,7 @@ export function resolveStartupCodexConnection(
 }
 
 export function connectionQuery(connectionId?: string | null): string {
-  return connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : "";
+  return connectionId && connectionId !== "legacy" && connectionId !== "native" ? `&connectionId=${encodeURIComponent(connectionId)}` : "";
 }
 
 export type AutoNameStatus =
@@ -70,6 +73,27 @@ export type AutoNameStatus =
 export const TOP_BAR_ICON_BUTTON_SIZE = 36;
 export const AGENT_PANEL_WIDTH = 420;
 
-export function parkedNewSessionDraftKey(cwd: string): string {
+export type ExecutionEngineKind = "pi" | "codex" | "acp";
+
+export function buildNewSessionDraftKey(draftId: string, engine: ExecutionEngineKind): string {
+  const normalizedId = draftId && draftId.trim() ? draftId.trim() : "initial";
+  return `new:engine:${engine}:${normalizedId}`;
+}
+
+export function engineOfNewSessionDraftKey(draftKey?: string | null): ExecutionEngineKind | null {
+  if (!draftKey) return null;
+  if (draftKey.startsWith("new:engine:")) {
+    const engine = draftKey.slice("new:engine:".length).split(":")[0];
+    if (engine === "pi" || engine === "codex" || engine === "acp") return engine;
+  }
+  if (draftKey.startsWith("parked-new:engine:")) {
+    const engine = draftKey.slice("parked-new:engine:".length);
+    if (engine === "pi" || engine === "codex" || engine === "acp") return engine;
+  }
+  return null;
+}
+
+export function parkedNewSessionDraftKey(cwd: string, engine?: ExecutionEngineKind): string {
+  if (engine) return `parked-new:engine:${engine}`;
   return `parked-new:${cwd}`;
 }

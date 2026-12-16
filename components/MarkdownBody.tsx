@@ -23,6 +23,21 @@ const MarkdownRenderer = lazy(() =>
   import("./MarkdownRenderer").then((module) => ({ default: module.MarkdownRenderer })),
 );
 
+let markdownRendererPreload: Promise<unknown> | null = null;
+
+/**
+ * Trigger an early fetch of the lazy MarkdownRenderer chunk on client chat mount
+ * so initial conversation load does not stall behind concurrent API requests.
+ */
+export function preloadMarkdownRenderer(): void {
+  if (typeof window === "undefined") return;
+  if (!markdownRendererPreload) {
+    markdownRendererPreload = import("./MarkdownRenderer").catch(() => {
+      markdownRendererPreload = null;
+    });
+  }
+}
+
 interface MarkdownBodyProps {
   children: string;
   className?: string;

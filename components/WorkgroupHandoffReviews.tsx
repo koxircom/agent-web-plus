@@ -43,7 +43,7 @@ export function WorkgroupHandoffReviews({ sessionId, isStreaming, queueCount }: 
   const [error, setError] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
   useEffect(() => {
-    if (!sessionId || sessionId.startsWith("codex:")) { setRows([]); setError(false); setUnsupported(false); return; }
+    if (!sessionId || sessionId.startsWith("codex:") || sessionId.startsWith("acp:")) { setRows([]); setError(false); setUnsupported(false); return; }
     const controller = new AbortController();
     const refresh = () => {
       if (document.visibilityState !== "visible") return;

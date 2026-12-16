@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-sidebar-bridge";
+import { isEnhancementPluginEnabled } from "@/lib/enhancement-preferences-store";
+import {
+  notifyAnnotationChange,
+  publishSessionAnnotations,
+  registerAnnotationOwner,
+  registerNativeAnnotationBridge,
+  subscribeSessionAnnotations,
+} from "@/lib/native-quote-annotations-store";
 
 export const ANNOTATION_STORAGE_PREFIX = "pi-enh-annotations-v1:";
 
@@ -48,6 +55,11 @@ export interface AnnotationEditorState {
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+}
+
+export interface WriteAnnotationsOptions {
+  allowClear?: boolean;
 }
 
 export interface PreparedAnnotationSubmission {
@@ -111,13 +123,47 @@ export function writeAnnotationsToStorage(
   sessionId: string,
   items: readonly NativeAnnotationItem[],
   storage: StorageLike | null | undefined = typeof window !== "undefined" ? window.localStorage : null,
+  options?: WriteAnnotationsOptions,
 ): void {
   if (!storage || !sessionId) return;
   try {
-    storage.setItem(ANNOTATION_STORAGE_PREFIX + sessionId, JSON.stringify(items));
+    const key = ANNOTATION_STORAGE_PREFIX + sessionId;
+    // Two NativeQuoteAnnotations hosts can coexist for one session (sidebar +
+    // chat window). Passive empty writes must never erase annotations another
+    // host or a restored refresh already persisted; explicit owner mutations
+    // (send commit, delete, clear) pass allowClear: true.
+    if (items.length === 0 && options?.allowClear !== true) {
+      const existing = storage.getItem(key);
+      if (existing) {
+        const parsed = JSON.parse(existing) as unknown;
+        if (Array.isArray(parsed) && parsed.some((item) => item && typeof (item as Record<string, unknown>).quote === "string")) {
+          return;
+        }
+      }
+    }
+    if (items.length === 0 && options?.allowClear === true) {
+      if (typeof storage.removeItem === "function") {
+        storage.removeItem(key);
+      } else {
+        storage.setItem(key, "[]");
+      }
+      return;
+    }
+    storage.setItem(key, JSON.stringify(items));
   } catch {
     // Best-effort persistence.
   }
+}
+
+export function commitAnnotationSnapshotToStorage(
+  sessionId: string,
+  snapshot: readonly NativeAnnotationItem[],
+  storage: StorageLike | null | undefined = typeof window !== "undefined" ? window.localStorage : null,
+): { remaining: NativeAnnotationItem[]; consumedIds: string[] } {
+  const persisted = readAnnotationsFromStorage(sessionId, storage);
+  const result = consumeMatchingAnnotationSnapshot(persisted, snapshot);
+  writeAnnotationsToStorage(sessionId, result.remaining, storage, { allowClear: true });
+  return result;
 }
 
 export function serializeAnnotations(items: readonly NativeAnnotationItem[], body: string): string {
@@ -583,8 +629,6 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
       lastSubmissionStateRef.current = hasAnnotations;
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
-        const win = window as unknown as { __PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__?: () => void };
-        try { win.__PI_ENH_NOTIFY_COMPOSER_SUBMISSION_STATE_CHANGE__?.(); } catch { /* ignore */ }
       }
     }
   }, []);
@@ -598,6 +642,13 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
         try { railHostRef.current.remove(); } catch { /* ignore */ }
         railHostRef.current = null;
       }
+      if (composerCard && (!enabled || !nextItems.length)) {
+        for (const orphan of Array.from(composerCard.querySelectorAll<HTMLElement>('.pi-enh-annotation-rail[data-native-owner="true"]'))) {
+          if (!orphan.childElementCount) {
+            try { orphan.remove(); } catch { /* ignore */ }
+          }
+        }
+      }
       setRailHost(null);
       setListOpen(false);
       if (!nextItems.length) setBatchSelectChecked(false);
@@ -605,6 +656,17 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
     }
 
     let host = railHostRef.current;
+    // Prevent duplicate annotation rails if a sibling NativeQuoteAnnotations host
+    // has already claimed this composerCard for the same session.
+    const existingOther = composerCard.querySelector<HTMLElement>('.pi-enh-annotation-rail[data-native-owner="true"]');
+    if (existingOther && existingOther !== host) {
+      if (host) {
+        try { host.remove(); } catch { /* ignore */ }
+        railHostRef.current = null;
+      }
+      setRailHost(null);
+      return;
+    }
     if (!host || !host.isConnected || host.parentElement !== composerCard) {
       if (host && host.parentElement && host.parentElement !== composerCard) {
         try { host.remove(); } catch { /* ignore */ }
@@ -645,7 +707,7 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
     };
   }, [propSessionId]);
 
-  // Load persisted annotations on session change.
+  // Load persisted annotations on session change and own this session cleanly.
   useEffect(() => {
     anchorsRef.current.clear();
     setEditorState(null);
@@ -659,17 +721,65 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
     const enabled = isEnhancementPluginEnabled("quick-quote");
     quickQuoteRef.current = enabled;
     setQuickQuoteEnabled(enabled);
+    const unregisterOwner = registerAnnotationOwner(sessionId, { list: () => itemsRef.current.map((item) => ({ ...item })) });
     notifySubmissionState(loaded, enabled);
     syncRailHost(loaded, enabled);
+    return () => {
+      unregisterOwner();
+    };
   }, [sessionId, notifySubmissionState, syncRailHost]);
+
+  // Keep sibling NativeQuoteAnnotations hosts synchronized on explicit mutations.
+  useEffect(() => {
+    return subscribeSessionAnnotations((changedSessionId, publishedItems) => {
+      if (changedSessionId !== sessionIdRef.current) return;
+      const next = (publishedItems as readonly NativeAnnotationItem[]).map((item) => ({ ...item }));
+      const nextIds = new Set(next.map((item) => item.id));
+      for (const id of [...anchorsRef.current.keys()]) {
+        if (!nextIds.has(id)) anchorsRef.current.delete(id);
+      }
+      itemsRef.current = next;
+      setItems(next);
+      notifySubmissionState(next, quickQuoteRef.current);
+      syncRailHost(next, quickQuoteRef.current);
+      setMarkerTick((t) => t + 1);
+    });
+  }, [notifySubmissionState, syncRailHost]);
+
+  // Synchronize annotation deletions/commits made in another browser tab so
+  // stale in-memory state cannot resurrect cleared annotations.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onStorage = (event: StorageEvent) => {
+      const targetKey = ANNOTATION_STORAGE_PREFIX + sessionIdRef.current;
+      if (event.key !== null && event.key !== targetKey) return;
+      const next = readAnnotationsFromStorage(sessionIdRef.current);
+      const nextIds = new Set(next.map((item) => item.id));
+      for (const id of [...anchorsRef.current.keys()]) {
+        if (!nextIds.has(id)) anchorsRef.current.delete(id);
+      }
+      itemsRef.current = next;
+      setItems(next);
+      notifySubmissionState(next, quickQuoteRef.current);
+      syncRailHost(next, quickQuoteRef.current);
+      notifyAnnotationChange();
+      setMarkerTick((t) => t + 1);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [notifySubmissionState, syncRailHost]);
 
   const setAndPersistItems = useCallback((updater: (prev: NativeAnnotationItem[]) => NativeAnnotationItem[], sid = sessionIdRef.current) => {
     const next = updater(itemsRef.current);
     itemsRef.current = next;
     setItems(next);
-    writeAnnotationsToStorage(sid, next);
+    writeAnnotationsToStorage(sid, next, undefined, { allowClear: true });
+    publishSessionAnnotations(sid, next);
     notifySubmissionState(next, quickQuoteRef.current);
     syncRailHost(next, quickQuoteRef.current);
+    notifyAnnotationChange();
     setMarkerTick((t) => t + 1);
     return next;
   }, [notifySubmissionState, syncRailHost]);
@@ -871,6 +981,17 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
       const enabled = isEnhancementPluginEnabled("quick-quote");
       quickQuoteRef.current = enabled;
       setQuickQuoteEnabled(enabled);
+      // A second host for the same session starts empty. Adopt annotations the
+      // other host (or a refresh restore) already persisted instead of
+      // reporting zero and erasing them on the next write.
+      if (itemsRef.current.length === 0) {
+        const persisted = readAnnotationsFromStorage(sessionIdRef.current);
+        if (persisted.length > 0) {
+          itemsRef.current = persisted;
+          setItems(persisted);
+          setMarkerTick((t) => t + 1);
+        }
+      }
       notifySubmissionState(itemsRef.current, enabled);
       syncRailHost(itemsRef.current, enabled);
       setMarkerTick((t) => t + 1);
@@ -991,7 +1112,12 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
         isEnhancementPluginEnabled("quick-quote"),
         sessionIdRef.current,
         (snapshot, expectedSid) => {
-          if (sessionIdRef.current !== expectedSid) return;
+          if (sessionIdRef.current !== expectedSid) {
+            const { remaining } = commitAnnotationSnapshotToStorage(expectedSid, snapshot);
+            publishSessionAnnotations(expectedSid, remaining);
+            notifyAnnotationChange();
+            return;
+          }
           setAndPersistItems((prev) => {
             const { remaining, consumedIds } = consumeMatchingAnnotationSnapshot(prev, snapshot);
             for (const id of consumedIds) anchorsRef.current.delete(id);
@@ -1031,13 +1157,21 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
       },
     };
 
+    const unregisterBridge = registerNativeAnnotationBridge({
+      list: () => itemsRef.current.map((item) => ({ ...item })),
+      sessionId: () => sessionIdRef.current,
+      prepareSubmission,
+    });
     win.__PI_ENH_ANNOTATIONS__ = api;
     win.__PI_ENH_OPEN_ANNOTATION_EDITOR__ = openEditor;
     win.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__ = prepareSubmission;
+    window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
     return () => {
+      unregisterBridge();
       if (win.__PI_ENH_ANNOTATIONS__ === api) delete win.__PI_ENH_ANNOTATIONS__;
       if (win.__PI_ENH_OPEN_ANNOTATION_EDITOR__ === openEditor) delete win.__PI_ENH_OPEN_ANNOTATION_EDITOR__;
       if (win.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__ === prepareSubmission) delete win.__PI_ENH_PREPARE_ANNOTATION_SUBMISSION__;
+      window.dispatchEvent(new Event("pi-enh-composer-submission-state-change"));
       if (railHostRef.current) {
         try { railHostRef.current.remove(); } catch { /* ignore */ }
         railHostRef.current = null;

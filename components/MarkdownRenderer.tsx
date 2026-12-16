@@ -8,6 +8,7 @@ import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, t
 import { getFileApiUrl } from "@/lib/file-paths";
 import { parseFenceBlock, splitMarkdownBlocks } from "@/lib/markdown-blocks";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
+import { isExternalHttpHref, sanitizeMarkdownHref, sanitizeMarkdownImageSrc } from "@/lib/markdown-link-safety";
 import { ImagePreview } from "./ImagePreview";
 import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { NativeCodeScanGuardContext, useNativeCodeScanGuard } from "@/hooks/useNativeCodeScanGuard";
@@ -44,7 +45,7 @@ function MarkdownImage({
   const owner = sessionId === undefined && typeof window !== "undefined"
     ? new URLSearchParams(window.location.search).get("session") : sessionId;
   const filePath = href ? resolveLocalFileHref(href, cwd) : null;
-  let imageSrc = filePath ? getFileApiUrl(filePath, "read", owner) : href;
+  let imageSrc = filePath ? getFileApiUrl(filePath, "read", owner) : sanitizeMarkdownImageSrc(href);
   if (imageSrc?.startsWith("/api/files/") && owner) {
     const hashAt = imageSrc.indexOf("#");
     const body = hashAt < 0 ? imageSrc : imageSrc.slice(0, hashAt);
@@ -174,7 +175,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       const fileLink = onOpenFile ? resolveLocalFileLink(href, cwd) : null;
       const openFile = onOpenFile;
       const inApp = Boolean(fileLink && openFile);
-      const safeHref = !openFile && href && /^file:/i.test(href) ? "" : href;
+      const safeHref = sanitizeMarkdownHref(href, { allowFileScheme: inApp });
+      const isExternal = !inApp && isExternalHttpHref(safeHref);
       const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
         if (!fileLink || !openFile || !shouldOpenLocalFileInApp(event)) return;
         const target = event.currentTarget.getAttribute("target");
@@ -185,7 +187,19 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 
       return (
         <MarkdownLinkContext.Provider value={true}>
-          <a href={safeHref} {...props} {...(inApp ? { onClick: handleClick } : { target: "_blank", rel: "noopener noreferrer" })}>{children}</a>
+          <a
+            href={safeHref}
+            {...props}
+            {...(inApp
+              ? { onClick: handleClick }
+              : isExternal
+                ? { target: "_blank", rel: "noopener noreferrer" }
+                : safeHref
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
+          >
+            {children}
+          </a>
           {linkNode && <PathControls linkedNode={linkNode} />}
         </MarkdownLinkContext.Provider>
       );

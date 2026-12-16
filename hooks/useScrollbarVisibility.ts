@@ -1,6 +1,7 @@
 import { useEffect, type RefObject } from "react";
 
 const HIDE_DELAY_MS = 500;
+const MAX_ATTACH_FRAMES = 60;
 
 export function useScrollbarVisibility(ref: RefObject<HTMLElement | null>, enabled = true): void {
   useEffect(() => {
@@ -8,6 +9,7 @@ export function useScrollbarVisibility(ref: RefObject<HTMLElement | null>, enabl
 
     let element: HTMLElement | null = null;
     let attachFrame: number | null = null;
+    let attachAttempts = 0;
     let disposed = false;
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
     const clearHideTimer = () => {
@@ -36,9 +38,13 @@ export function useScrollbarVisibility(ref: RefObject<HTMLElement | null>, enabl
 
     const attach = () => {
       if (disposed) return;
+      attachFrame = null;
       element = ref.current;
       if (!element) {
-        attachFrame = requestAnimationFrame(attach);
+        attachAttempts += 1;
+        if (attachAttempts < MAX_ATTACH_FRAMES) {
+          attachFrame = requestAnimationFrame(attach);
+        }
         return;
       }
       element.addEventListener("pointerenter", show);

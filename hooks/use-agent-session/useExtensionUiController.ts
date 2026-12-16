@@ -147,7 +147,6 @@ export function useExtensionUiController(options: ExtensionUiControllerOptions) 
       if (!stillPending) {
         setExtensionDialogs((queue) => removeExtensionUiRequest(queue, requestId));
         setExtensionCustomUis((queue) => removeExtensionUiRequest(queue, requestId));
-        addNotice({ type: "info", message: "请求已结束/已刷新", recovery: "session" });
         return { status: "closed" };
       }
       if (stillPending.method === "custom") {
@@ -294,8 +293,9 @@ export function useExtensionUiController(options: ExtensionUiControllerOptions) 
     return waits;
   }, [extensionCustomUis, webCardFallbacks]);
 
-  const visibleDialogRequests = extensionDialogs.filter((request) => !hiddenExtensionRequests.has(JSON.stringify([sessionId ?? undefined, request.id])));
-  const visibleCustomRequests = panelCustomUis.filter((request) => !hiddenExtensionRequests.has(JSON.stringify([sessionId ?? undefined, request.id])));
+  const activeExtensionSid = sessionId ?? sessionIdRef.current ?? undefined;
+  const visibleDialogRequests = extensionDialogs.filter((request) => !hiddenExtensionRequests.has(JSON.stringify([activeExtensionSid, request.id])));
+  const visibleCustomRequests = panelCustomUis.filter((request) => !hiddenExtensionRequests.has(JSON.stringify([activeExtensionSid, request.id])));
   const extensionDialog = visibleDialogRequests[0] ?? null;
   const waitingExtensionDialogCount = Math.max(0, visibleDialogRequests.length - 1);
   const extensionCustomUi = visibleCustomRequests[0] ?? null;
@@ -303,12 +303,13 @@ export function useExtensionUiController(options: ExtensionUiControllerOptions) 
   const hiddenExtensionCount = extensionDialogs.length + panelCustomUis.length - visibleDialogRequests.length - visibleCustomRequests.length;
 
   const restoreHiddenExtensionUi = useCallback(() => {
+    const targetSid = sessionId ?? sessionIdRef.current ?? undefined;
     setHiddenExtensionRequests((previous) => {
       const next = new Set(previous);
-      for (const request of [...extensionDialogs, ...extensionCustomUis]) next.delete(JSON.stringify([sessionId ?? undefined, request.id]));
+      for (const request of [...extensionDialogs, ...extensionCustomUis]) next.delete(JSON.stringify([targetSid, request.id]));
       return next;
     });
-  }, [extensionCustomUis, extensionDialogs, sessionId]);
+  }, [extensionCustomUis, extensionDialogs, sessionId, sessionIdRef]);
 
   return {
     extensionDialogs,

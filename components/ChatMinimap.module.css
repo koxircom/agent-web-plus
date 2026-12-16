@@ -1,26 +1,56 @@
+.desktopContainer {
+  transition: width 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 .rail {
   scrollbar-width: none;
   -ms-overflow-style: none;
+  background: transparent;
+  backdrop-filter: none;
+  border-left: 1px solid transparent;
+  border-right: 1px solid transparent;
+  border-bottom: 1px solid transparent;
+  border-bottom-left-radius: 10px;
+  border-bottom-right-radius: 10px;
+  box-shadow: none;
+  transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, backdrop-filter 150ms ease;
+}
+
+.railExpanded {
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border-left-color: var(--ow-border, var(--border));
+  border-right-color: var(--ow-border, var(--border));
+  border-bottom-color: var(--ow-border, var(--border));
+  box-shadow: -6px 6px 20px rgba(0, 0, 0, 0.22);
 }
 
 .rail::-webkit-scrollbar {
   display: none;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .desktopContainer,
+  .rail {
+    transition: none;
+  }
+}
+
 .preview {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  right: 100%;
+  top: 6px;
+  bottom: 6px;
+  right: calc(100% + 6px);
   z-index: 100;
-  width: 320px;
+  width: 324px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
-  background: var(--bg);
-  border-left: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
-  box-shadow: -10px 0 26px rgba(0, 0, 0, 0.07);
+  background: var(--ow-menu-bg, var(--bg-panel));
+  border: 1px solid var(--ow-border-strong, color-mix(in srgb, var(--text) 18%, transparent));
+  border-radius: 12px;
+  box-shadow: var(--ow-menu-shadow, -14px 8px 34px rgba(0, 0, 0, 0.42));
   pointer-events: auto;
   cursor: default;
   user-select: text;
@@ -53,18 +83,18 @@
   position: relative;
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr);
-  margin: 4px 6px 6px 6px;
-  border-radius: 8px;
+  margin: 5px 8px 7px 8px;
+  border-radius: 9px;
   padding: 0;
-  background: color-mix(in srgb, var(--text) 3%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: var(--ow-card-bg, color-mix(in srgb, var(--text) 4%, var(--bg-panel)));
+  border: 1px solid var(--ow-border-strong, color-mix(in srgb, var(--text) 14%, transparent));
   box-sizing: border-box;
   overflow: hidden;
   transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
 }
 
 .turn:nth-child(even) {
-  background: color-mix(in srgb, var(--text) 4.5%, var(--bg));
+  background: color-mix(in srgb, var(--text) 2.5%, var(--ow-card-bg, var(--bg-panel)));
 }
 
 .turn:hover {
@@ -163,9 +193,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px 6px;
-  background: var(--bg);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  padding: 9px 10px 7px;
+  background: var(--ow-menu-bg, var(--bg-panel));
+  border-bottom: 1px solid var(--ow-border-strong, color-mix(in srgb, var(--text) 14%, transparent));
   box-sizing: border-box;
 }
 
@@ -265,8 +295,8 @@
 
 /* Same navigation content, presented above the mobile chat without a rail. */
 .overlayPreview {
-  right: 0;
-  width: min(320px, calc(100vw - 32px));
+  right: 6px;
+  width: min(324px, calc(100vw - 32px));
   animation: mobile-navigation-enter 160ms ease-out both;
 }
 .emptyOverlay { padding: 16px; color: var(--text-muted); font-size: 13px; }

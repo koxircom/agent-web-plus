@@ -20,20 +20,19 @@ test("useInlineConfirm hook and .config-button-danger.is-confirming CSS provide 
   assert.match(settingsCss, /\.config-button-danger\.is-confirming[\s\S]*?background:\s*#dc2626/);
 });
 
-test("archived session panels recover from early bailouts, deduplicate listeners, and support Escape reset", async () => {
-  const [nativeArchivedSrc, codexArchivedSrc] = await Promise.all([
-    read("lib/native-settings-panels-engine.ts"),
+test("archived session panels use unified useInlineConfirm and retire legacy settings-panels engine", async () => {
+  const fs = await import("node:fs");
+  assert.equal(fs.existsSync(path.join(root, "lib/native-settings-panels-engine.ts")), false);
+
+  const [piArchivedSrc, codexArchivedSrc] = await Promise.all([
+    read("components/settings/PiArchivedSessionsTab.tsx"),
     read("components/CodexArchivedPanel.tsx"),
   ]);
 
-  assert.match(nativeArchivedSrc, /const archivedPanelCleanupMap = new WeakMap/);
-  assert.match(nativeArchivedSrc, /function resetArchivedConfirmBtn/);
-  assert.match(nativeArchivedSrc, /function resetAllArchivedConfirmBtns/);
-  assert.match(nativeArchivedSrc, /archivedPanelCleanupMap\.get\(panel\)\?\.\(\)/);
-  // Early bailout paths in single archived delete always reset button state
-  assert.match(nativeArchivedSrc, /if \(!sessionId\) \{\s*btn\.disabled = false;\s*resetArchivedConfirmBtn\(btn\);/);
-  assert.match(nativeArchivedSrc, /if \(typeof readArchiveState !== "function"\) \{\s*btn\.disabled = false;\s*resetArchivedConfirmBtn\(btn\);/);
-  assert.doesNotMatch(nativeArchivedSrc, /panel\.addEventListener\("click", \(e\) => \{\s*const target = e\.target as Element \| null;\s*if \(!target\?\.closest \|\| !target\.closest\('\[data-action="delete-archived-session"\]'\)\)/);
+  assert.match(piArchivedSrc, /useInlineConfirm/);
+  assert.match(piArchivedSrc, /isConfirming\("batch-delete"\)/);
+  assert.match(piArchivedSrc, /isConfirming\("delete-before-date"\)/);
+  assert.match(piArchivedSrc, /isConfirming\(deleteKey\)/);
 
   assert.match(codexArchivedSrc, /useInlineConfirm/);
   assert.match(codexArchivedSrc, /busyAction\?\.id === session\.id && busyAction\.kind === "restore"/);

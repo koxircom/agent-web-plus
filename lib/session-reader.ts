@@ -24,6 +24,7 @@ const SESSION_RELATION_MAX_LINES = 2;
 const SESSION_RESULT_MAX_BYTES = 256 * 1024;
 // Bounded probe for the newest entry id; never reads a whole session file.
 const SESSION_TAIL_PROBE_MAX_BYTES = 64 * 1024;
+const MAX_SESSION_PATH_CACHE_ENTRIES = 8192;
 
 function readBoundedLines(filePath: string, maxBytes: number, maxLines: number): string[] {
   const fd = openSync(filePath, "r");
@@ -338,12 +339,13 @@ export async function listSessionSummaries(): Promise<SessionInfo[]> {
 
 export async function listAllSessions(options: { force?: boolean; allowStale?: boolean } = {}): Promise<SessionInfo[]> {
   if (options.force) invalidateSessionListCache();
+  const agentDir = getAgentDir();
   const generation = globalThis.__piSessionListGeneration ?? 0;
 
   // Return cached result if still fresh (avoids re-scanning session files
   // and re-spawning git processes on every page load).
   const cache = globalThis.__piSessionListCache;
-  if (cache && cache.generation === generation && Date.now() - cache.ts < SESSION_LIST_CACHE_TTL_MS) {
+  if (cache && cache.agentDir === agentDir && cache.generation === generation && Date.now() - cache.ts < SESSION_LIST_CACHE_TTL_MS) {
     return cache.data;
   }
 
@@ -352,7 +354,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
   // the background. A rebuild costs hundreds of milliseconds because it re-reads
   // every forked and subagent session, and it is triggered by ordinary agent
   // activity rather than by anything the caller did.
-  if (options.allowStale && cache) {
+  if (options.allowStale && cache && cache.agentDir === agentDir) {
     void listAllSessions().catch(() => undefined);
     return cache.data;
   }
@@ -370,7 +372,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
     if ((globalThis.__piSessionListGeneration ?? 0) !== generation) {
       return listAllSessions();
     }
-    globalThis.__piSessionListCache = { data, ts: Date.now(), generation };
+    globalThis.__piSessionListCache = { agentDir, data, ts: Date.now(), generation };
     return data;
   });
   const trackedPromise = loadPromise.finally(() => {
@@ -399,7 +401,7 @@ declare global {
   var __piSessionListPromise: Promise<SessionInfo[]> | undefined;
   var __piSessionListPromiseGeneration: number | undefined;
   var __piSessionListGeneration: number | undefined;
-  var __piSessionListCache: { data: SessionInfo[]; ts: number; generation: number } | undefined;
+  var __piSessionListCache: { agentDir: string; data: SessionInfo[]; ts: number; generation: number } | undefined;
 }
 
 const SESSION_LIST_CACHE_TTL_MS = 30_000;
@@ -746,8 +748,27 @@ export function cacheSessionPath(sessionId: string, filePath: string): void {
   ) {
     pathCache.delete(previousSessionId);
   }
+  if (pathCache.has(sessionId)) pathCache.delete(sessionId);
   pathCache.set(sessionId, normalizedPath);
+  if (reverseCache.has(pathKey)) reverseCache.delete(pathKey);
   reverseCache.set(pathKey, sessionId);
+  while (pathCache.size > MAX_SESSION_PATH_CACHE_ENTRIES) {
+    const oldestSessionId = pathCache.keys().next().value;
+    if (oldestSessionId === undefined) break;
+    const oldestPath = pathCache.get(oldestSessionId);
+    pathCache.delete(oldestSessionId);
+    if (oldestPath) {
+      const oldestPathKey = sessionPathKey(oldestPath);
+      if (reverseCache.get(oldestPathKey) === oldestSessionId) {
+        reverseCache.delete(oldestPathKey);
+      }
+    }
+  }
+  while (reverseCache.size > MAX_SESSION_PATH_CACHE_ENTRIES) {
+    const oldestPathKey = reverseCache.keys().next().value;
+    if (oldestPathKey === undefined) break;
+    reverseCache.delete(oldestPathKey);
+  }
 }
 
 export function invalidateSessionPathCache(sessionId: string): void {

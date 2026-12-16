@@ -806,14 +806,35 @@ export interface ProjectTrustUnreadableResponse extends ProjectMcpListing {
   reason: "trust-unreadable";
 }
 
-export interface AppUpdateResponse {
+export type AwpInstallMode = "packaged" | "git-source" | "local-source";
+
+export interface RuntimeUpgradeCapabilities {
+  installMode?: AwpInstallMode;
+  canUpgrade?: boolean;
+  canManage?: boolean;
+  upgradeBlockedReason?: string | null;
+  alreadyLatest?: boolean;
+  upgraded?: boolean;
+  restarting?: boolean;
+  restartRequired?: boolean;
+  updateError?: string | null;
+}
+
+export interface AppUpdateResponse extends RuntimeUpgradeCapabilities {
   currentVersion: string;
   latestVersion: string;
   updateAvailable: boolean;
   releaseUrl: string;
 }
 
-export interface DurableVersionStatus {
+export interface PiAgentUpdateResponse extends RuntimeUpgradeCapabilities {
+  installedVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+}
+
+export interface DurableVersionStatus extends RuntimeUpgradeCapabilities {
   installedVersion: string | null;
   sidecarVersion: string | null;
   latestVersion: string | null;
@@ -858,6 +879,7 @@ export interface FeishuNotificationSummary {
   callbackPath: string;
   messageFormat: FeishuMessageFormat;
   baseUrl: string;
+  minDurationSeconds?: number;
   events: FeishuNotificationEventsConfig;
   recentDeliveries: FeishuDeliveryLogItem[];
 }

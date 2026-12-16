@@ -13,7 +13,7 @@ const SESSION_UPLOADS_CHANGED_EVENT = "pi:session-upload-records-change";
 type Props = {
   sessionId?: string | null;
   cwd?: string;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   enabled: boolean;
   messages: AgentMessage[];

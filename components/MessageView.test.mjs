@@ -23,7 +23,8 @@ const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { splitFinalAssistantBlocks } = await jiti.import("@/lib/message-display");
 const { projectCodexPage, projectCodexRow } = await jiti.import("@/lib/execution-engines/codex-projection");
 const { clearExpandedToolCalls, setToolCallExpanded } = await jiti.import("@/lib/tool-call-expansion");
-const { completeActiveToolResult } = await jiti.import("@/lib/tool-public-status");
+const { completeActiveToolResult, createToolProcessSummary, includeToolInProcessSummary } = await jiti.import("@/lib/tool-public-status");
+const { ProcessDetailsGroup } = await jiti.import("./chat-window/ProcessDetailsGroup.tsx");
 
 function renderMessage(message, props = {}) {
   return renderToStaticMarkup(
@@ -589,6 +590,12 @@ test("compact progress keeps copy in the model row and preserves final answer me
   assert(!final.includes('data-pi-native-progress-message'));
   const props = { message, compactProgress: true };
   assert.equal(MessageView.compare(props, { ...props, compactProgress: false }), false);
+  const commentary = renderMessage(message, { compactProgress: true, hideRepeatedHeader: true, showTimestamp: false });
+  assert.match(commentary, /data-pi-codex-commentary-bullet="true"/);
+  assert.match(commentary, /阶段检查完成/);
+  assert.doesNotMatch(commentary, />compact</);
+  assert.equal((commentary.match(/class="assistant-message-copy"/g) ?? []).length, 0, "process commentary never shows the copy button");
+  assert.equal(MessageView.compare(props, { ...props, hideRepeatedHeader: true }), false);
 });
 
 const { parsePeerMailDisplay, getReadablePeerMailText } = await jiti.import("@/lib/pi-mail-display");
@@ -779,4 +786,156 @@ test("assistant footer consolidates into one compact token trigger when turnUsag
   assert.match(html, /2\.76M tokens · \$0\.2654 · 35步/);
   assert.doesNotMatch(html, /data-pi-inline-usage-trigger="true"/);
   assert.doesNotMatch(html, /cache R/);
+});
+
+test("process group technical step hides repeated model header and intermediate token pills", () => {
+  const technicalMsg = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-test",
+    timestamp: Date.now(),
+    usage: {
+      input: 12000,
+      output: 340,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 12340,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+    },
+    content: [
+      { type: "thinking", thinking: "先检查配置文件" },
+      { type: "toolCall", toolCallId: "tc-1", toolName: "read", arguments: { path: "next.config.ts" } },
+    ],
+  };
+  const toolResult = { role: "toolResult", toolCallId: "tc-1", toolName: "read", content: [{ type: "text", text: "ok" }], isError: false, timestamp: Date.now() };
+  const toolStates = createToolProcessSummary();
+  includeToolInProcessSummary(toolStates, technicalMsg.content[1], toolResult, technicalMsg.timestamp, { settled: true });
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(
+        ProcessDetailsGroup,
+        {
+          toolStates,
+          reveal: true,
+          t: (k) => k,
+        },
+        React.createElement(MessageView, {
+          message: technicalMsg,
+          entryId: "entry-tech-1",
+          showTimestamp: false,
+          compactProgress: false,
+          toolCallsSettled: true,
+          toolResults: new Map([["tc-1", toolResult]]),
+        }),
+      ),
+    ),
+  );
+  assert.match(html, /data-pi-process-compact="true"/);
+  assert.match(html, /data-pi-native-progress-message="true"/);
+  assert.doesNotMatch(html, /claude-test/);
+  assert.doesNotMatch(html, /data-pi-native-turn-usage="true"/);
+  assert.doesNotMatch(html, /data-pi-inline-usage-trigger="true"/);
+  assert.doesNotMatch(html, /data-pi-native-message-footer="true"/);
+});
+
+test("renders clear notices when completed assistant turns end without public text", () => {
+  const unclosedHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [{ type: "text", text: "<thinking>思考未闭合\n真实回复正文" }],
+    stopReason: "stop",
+  });
+  assert.match(unclosedHtml, /data-pi-no-reply-notice="unclosed-thinking"/);
+  assert.match(unclosedHtml, /未闭合/);
+
+  const thinkingOnlyHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [{ type: "thinking", thinking: "只有思考内容" }],
+    stopReason: "stop",
+  });
+  assert.match(thinkingOnlyHtml, /data-pi-no-reply-notice="thinking-only"/);
+
+  const abortedHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [],
+    stopReason: "aborted",
+  });
+  assert.match(abortedHtml, /data-pi-no-reply-notice="aborted"/);
+  assert.match(abortedHtml, /中断/);
+
+  const emptyHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [],
+    stopReason: "stop",
+  });
+  assert.match(emptyHtml, /data-pi-no-reply-notice="empty"/);
+});
+
+test("renders clear alert when assistant turn ends on leaked pseudo-tool XML markup", () => {
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "text", text: "<thinking>准备执行</thinking>\n\n<parameter name=\"bash\">" }],
+    stopReason: "stop",
+  });
+  assert.match(html, /data-pi-no-reply-notice="leaked-tool-call"/);
+  assert.match(html, /工具调用标记/);
+});
+
+test("malformed <thinking leak is folded into a thinking block, not rendered as body text", () => {
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "text", text: "<thinkingMaybe keep the raw details in a collapsible <details>. Design: create a helper" }],
+    stopReason: "toolUse",
+  });
+  assert.equal(html.includes("Maybe keep the raw details"), true);
+  assert.equal(html.includes("Design: create a helper"), true);
+  // The leaked monologue must live inside the thinking block, never as a body text paragraph
+  assert.equal(html.includes("data-message-text"), false);
+});
+
+test("stray closing thinking tags render no empty commentary bullet", () => {
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "text", text: "</thinking></thinking>" }],
+    stopReason: "stop",
+  });
+  assert.equal(html.includes("</thinking>"), false);
+  assert.equal(html.includes("data-message-text"), false);
+});
+
+test("nested gateway JSON provider error renders readable title and hint with collapsible raw detail", () => {
+  const inner = JSON.stringify({
+    code: 11115,
+    msg: "prompt is too long: 1295250 tokens > 1048576 maximum",
+    displayMsg: { zh: "内容过长，请精简或新建任务" },
+    displayTips: { zh: "本次输入加上历史对话超过了模型上限。请精简内容、删掉大附件，或新建任务。" },
+  });
+  const raw = `502: ${JSON.stringify({ message: inner, type: "upstream_error" })}`;
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [],
+    stopReason: "error",
+    errorMessage: raw,
+  });
+  assert.match(html, /内容过长，请精简或新建任务/);
+  assert.match(html, /本次输入加上历史对话超过了模型上限/);
+  assert.match(html, /prompt is too long: 1295250 tokens &gt; 1048576 maximum/);
+  assert.match(html, /<details/);
 });

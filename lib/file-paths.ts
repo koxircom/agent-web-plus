@@ -49,10 +49,10 @@ export function joinFilePath(parent: string, child: string): string {
 
 export function getFileApiUrl(
   filePath: string,
-  type: "read" | "download" | "meta" | "preview" | "watch" | "watch-meta",
+  type: "list" | "read" | "download" | "meta" | "preview" | "watch" | "watch-meta",
   sourceSessionId?: string | null,
   params: Record<string, string | number | undefined> = {},
-  executionEngine?: "pi" | "codex",
+  executionEngine?: "pi" | "codex" | "acp",
   connectionId?: string | null,
 ): string {
   const encoded = encodeFilePathForApi(filePath);

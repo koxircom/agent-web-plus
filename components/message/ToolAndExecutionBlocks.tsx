@@ -72,9 +72,16 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sess
   const preview = getThinkingPreview(block.thinking);
   const deferredCodexUnsupported = Boolean(block.deferred && sessionId?.startsWith("codex:"));
 
-  // Keep already-mounted blocks in sync when the preference changes.
+  const prevDefaultExpandedRef = useRef(isThinkingExpandedByDefault());
+  // Keep already-mounted blocks in sync only when the thinking preference itself changes.
   useEffect(() => {
-    const onChange = () => setExpanded(isThinkingExpandedByDefault());
+    const onChange = () => {
+      const nextDefault = isThinkingExpandedByDefault();
+      if (nextDefault !== prevDefaultExpandedRef.current) {
+        prevDefaultExpandedRef.current = nextDefault;
+        setExpanded(nextDefault);
+      }
+    };
     window.addEventListener(THINKING_EXPANDED_EVENT, onChange);
     window.addEventListener("pi-enh-settings-changed", onChange);
     window.addEventListener("pi-enh-state-change", onChange);
@@ -249,7 +256,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initia
     ? getToolCallInputText(block)
     : null;
   const resultText = expanded && result
-    ? result.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n")
+    ? result.content.filter((b): b is { type: "text"; text: string } => Boolean(b) && b.type === "text").map((b) => b.text).join("\n")
     : null;
   const resultImages = getMessageImages(result?.content ?? []);
   const resultIsEmpty = resultText === null ? false : (resultText.trim() === "(no output)" || resultText.trim() === "");
@@ -702,11 +709,15 @@ export const CustomMessageView = memo(function CustomMessageView({ message, cwd,
   useEffect(() => {
     if (!mail) return;
     const sync = () => setContentExpanded(!isEnhancementPluginEnabled("pi-mail-auto-collapse"));
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== "pi-enh-settings-v1" && event.key !== "pi-enh-plugin-pi-mail-auto-collapse") return;
+      sync();
+    };
     window.addEventListener("pi-mail-collapse-change", sync);
-    window.addEventListener("storage", sync);
+    window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener("pi-mail-collapse-change", sync);
-      window.removeEventListener("storage", sync);
+      window.removeEventListener("storage", onStorage);
     };
   }, [mail]);
 

@@ -11,6 +11,7 @@ import {
   verifyFeishuLarkSignature,
   type FeishuActionTokenPayload,
 } from "@/lib/feishu-webhook-notifier";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
 import type { ExtensionUiRequest } from "@/lib/types";
@@ -76,6 +77,12 @@ function describeActionDecision(payload: FeishuActionTokenPayload): { title: str
       summary: payload.cancelled ? "已通过飞书卡片取消当前操作。" : `已通过飞书卡片提交：**${payload.value}**`,
     };
   }
+  if (payload.kind === "ask_user_reply" && isAcpSessionId(payload.sessionId)) {
+    return {
+      title: "Antigravity 请求已在飞书侧处理",
+      summary: payload.cancelled ? "已通过飞书卡片取消当前操作。" : `已通过飞书卡片提交：**${payload.value}**`,
+    };
+  }
   return {
     title: "Pi Agent 询问已通过飞书回复",
     summary: `已选择：**${payload.value}**`,
@@ -124,13 +131,20 @@ export async function handleFeishuCallbackRequest(
 
   const sigHeader = req.headers.get("x-lark-signature");
   const isEncryptedPayload = typeof body.encrypt === "string";
-  if (isEncryptedPayload && !hasFeishuCallbackEncryptKeyConfigured(deps.agentDir)) {
+  const encryptKeyConfigured = hasFeishuCallbackEncryptKeyConfigured(deps.agentDir);
+  if (isEncryptedPayload && !encryptKeyConfigured) {
     return NextResponse.json(
       { error: "收到加密飞书回调，但尚未配置 Encrypt Key" },
       { status: 503, headers: NO_STORE },
     );
   }
-  if (sigHeader !== null || (isEncryptedPayload && hasFeishuCallbackEncryptKeyConfigured(deps.agentDir))) {
+  if (encryptKeyConfigured && !isEncryptedPayload) {
+    return NextResponse.json(
+      { error: "已配置 Encrypt Key，拒绝未加密的飞书回调" },
+      { status: 403, headers: NO_STORE },
+    );
+  }
+  if (sigHeader !== null || encryptKeyConfigured) {
     const sigOk = verifyFeishuLarkSignature(
       rawText,
       {
@@ -214,6 +228,25 @@ export async function handleFeishuCallbackRequest(
     } else if (payload.kind === "ask_user_reply") {
       if (deps.sendAskUserReply) {
         await deps.sendAskUserReply(payload.sessionId, payload.requestId, payload.value, payload.cancelled);
+      } else if (isAcpSessionId(payload.sessionId)) {
+        const { getAcpRuntime } = await import("@/lib/execution-engines/acp-engine");
+        const runtime = await getAcpRuntime(payload.sessionId);
+        const replyResult = await runtime.send({
+          type: "extension_ui_response",
+          id: payload.requestId,
+          value: payload.value,
+          ...(payload.cancelled ? { cancelled: true } : {}),
+        }) as { ok?: boolean } | null | undefined;
+        if (replyResult && replyResult.ok === false) {
+          recordFeishuCallbackDelivery({
+            tokenId,
+            eventType: `callback.${payload.kind}`,
+            status: "rejected",
+            reason: "request_not_pending",
+            agentDir: deps.agentDir,
+          });
+          return NextResponse.json({ error: "Antigravity 会话交互请求已过期或已处理" }, { status: 409, headers: NO_STORE });
+        }
       } else {
         const existing = getRpcSession(payload.sessionId);
         if (!existing?.isAlive()) {

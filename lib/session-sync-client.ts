@@ -1,22 +1,21 @@
 import { SESSION_SYNC_PROTOCOL } from "./session-sync-protocol.ts";
+import { isEnhancementPluginFastActive } from "./enhancement-settings.generated.ts";
 import type { AgentMessage } from "./types.ts";
 import type { SessionData } from "../hooks/useAgentSession.ts";
 import type { SessionWireBaseline } from "./session-view-cache.ts";
-export { SESSION_SYNC_PROTOCOL };
+import { clearSessionCache, invalidateSessionSnapshotCache } from "./native-api-cache.ts";
+export { SESSION_SYNC_PROTOCOL, clearSessionCache, invalidateSessionSnapshotCache };
 
 export interface MinimalStorage { getItem(key: string): string | null }
 export function isSessionMemoryCacheEnabled(customStorage?: MinimalStorage): boolean {
   try {
-    if (!customStorage && typeof window !== "undefined") {
-      const hook = (window as unknown as { __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean }).__PI_ENH_IS_PLUGIN_ENABLED__;
-      if (hook) return hook("session-memory-cache");
-    }
     const storage = customStorage ?? (typeof window !== "undefined" ? window.localStorage : null);
-    const settings = JSON.parse(storage?.getItem("pi-enh-settings-v1") || "null");
-    if (settings?.modules?.["local-workspace"]?.enabled === false) return false;
-    const feature = settings?.features?.["session-memory-cache"]?.enabled;
-    if (typeof feature === "boolean") return feature;
-    return storage?.getItem("pi-enh-plugin-session-memory-cache") !== "false";
+    const rawSettings = storage?.getItem("pi-enh-settings-v1");
+    if (rawSettings) JSON.parse(rawSettings);
+    return isEnhancementPluginFastActive(
+      "session-memory-cache",
+      storage ? (key) => storage.getItem(key) : () => null,
+    );
   } catch { return false; } // Restricted storage/unknown state must not override a disabled feature.
 }
 

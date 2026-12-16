@@ -13,7 +13,7 @@ const indicators: { title: string; detail: string; status: TabStatusSnapshot }[]
   { title: "黄圈 + 白点", detail: "既有待你回复的请求，也有已结束但尚未读的结果。", status: { attention: 1, completed: 1 } },
   { title: "灰色虚线圈", detail: "状态暂时未知或更新已过期，不能据此判断任务结束。", status: { healthy: false } },
 ];
-export function HelpSettings({ engine }: { engine: "pi" | "codex" }) {
+export function HelpSettings({ engine }: { engine: "pi" | "codex" | "acp" }) {
   const [topic, setTopic] = useState<Topic>("status"); const id = useId();
   function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const next = event.key === "ArrowRight" ? (index + 1) % topics.length : event.key === "ArrowLeft" ? (index + topics.length - 1) % topics.length : event.key === "Home" ? 0 : event.key === "End" ? topics.length - 1 : -1;

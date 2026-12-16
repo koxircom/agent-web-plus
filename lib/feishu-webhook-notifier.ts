@@ -17,10 +17,13 @@ const ACTION_TOKEN_TTL_MS = 30 * 60 * 1_000;
 const NOTIFICATION_TIMEOUT_MS = 5_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_LIVE_NOTIFICATIONS_PER_WINDOW = 20;
+export const DEFAULT_FEISHU_MIN_DURATION_SECONDS = 10;
+export const MAX_FEISHU_MIN_DURATION_SECONDS = 3600;
 
 export type FeishuMessageFormat = "text" | "interactive";
 export type FeishuDeliveryMode = "webhook" | "app";
 export type FeishuReceiveIdType = "chat_id" | "open_id" | "user_id" | "union_id" | "email";
+export type FeishuTaskSource = "pi-durable" | "pi" | "antigravity" | "codex";
 
 export interface FeishuNotificationEventsConfig {
   durableCompleted: boolean;
@@ -55,6 +58,7 @@ export interface FeishuRawConfig {
   callbackEncryptKey: string;
   messageFormat: FeishuMessageFormat;
   baseUrl: string;
+  minDurationSeconds: number;
   events: FeishuNotificationEventsConfig;
 }
 
@@ -81,6 +85,7 @@ export interface FeishuNotificationSummary {
   callbackPath: string;
   messageFormat: FeishuMessageFormat;
   baseUrl: string;
+  minDurationSeconds: number;
   events: FeishuNotificationEventsConfig;
   recentDeliveries: FeishuDeliveryLogItem[];
 }
@@ -102,6 +107,7 @@ export interface SaveFeishuConfigInput {
   clearCallbackEncryptKey?: boolean;
   messageFormat?: FeishuMessageFormat;
   baseUrl?: string;
+  minDurationSeconds?: number;
   events?: Partial<FeishuNotificationEventsConfig>;
   agentDir?: string;
 }
@@ -112,6 +118,10 @@ export interface DurableRunTerminalNoticeInput {
   status: "completed" | "failed" | "aborted";
   durationMs?: number;
   stopReason?: string;
+  source?: FeishuTaskSource;
+  sessionTitle?: string;
+  queuedTaskCount?: number;
+  enforceMinDuration?: boolean;
   agentDir?: string;
   fetchImpl?: typeof fetch;
   allowCustomEndpoint?: boolean;
@@ -378,8 +388,14 @@ export function readFeishuNotificationConfig(agentDir?: string): FeishuRawConfig
       typeof raw.callbackEncryptKey === "string" ? raw.callbackEncryptKey.trim() : "",
     messageFormat: normalizeMessageFormat(raw.messageFormat),
     baseUrl: sanitizeBaseUrl(typeof raw.baseUrl === "string" ? raw.baseUrl : ""),
+    minDurationSeconds: normalizeMinDurationSeconds(raw.minDurationSeconds),
     events: normalizeEvents(raw.events),
   };
+}
+
+function normalizeMinDurationSeconds(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_FEISHU_MIN_DURATION_SECONDS;
+  return Math.max(0, Math.min(MAX_FEISHU_MIN_DURATION_SECONDS, Math.round(value)));
 }
 
 function isFeishuDeliveryConfigured(cfg: FeishuRawConfig, allowCustomEndpoint = false): boolean {
@@ -493,6 +509,7 @@ export function getFeishuNotificationSummary(agentDir?: string): FeishuNotificat
     callbackPath: FEISHU_CALLBACK_PATH,
     messageFormat: cfg.messageFormat,
     baseUrl: cfg.baseUrl,
+    minDurationSeconds: cfg.minDurationSeconds,
     events: cfg.events,
     recentDeliveries,
   };
@@ -592,6 +609,11 @@ export function saveFeishuNotificationConfig(input: SaveFeishuConfigInput): Feis
     }
   }
 
+  const nextMinDurationSeconds =
+    input.minDurationSeconds !== undefined
+      ? normalizeMinDurationSeconds(input.minDurationSeconds)
+      : current.minDurationSeconds;
+
   const nextEnabled = typeof input.enabled === "boolean" ? input.enabled : current.enabled;
   const nextEvents: FeishuNotificationEventsConfig = {
     ...current.events,
@@ -622,6 +644,7 @@ export function saveFeishuNotificationConfig(input: SaveFeishuConfigInput): Feis
     callbackEncryptKey: nextEncryptKey,
     messageFormat: nextFormat,
     baseUrl: nextBaseUrl,
+    minDurationSeconds: nextMinDurationSeconds,
     events: nextEvents,
   };
   writeAtomicPrivateJson(path, merged);
@@ -1175,6 +1198,42 @@ function formatDurationShort(durationMs?: number): string {
   return sec >= 60 ? `${Math.floor(sec / 60)}m${sec % 60}s` : `${sec}s`;
 }
 
+const GENERIC_FEISHU_SESSION_TITLES = new Set([
+  "(no messages)",
+  "(内置 codex 会话)",
+  "(codex 新会话)",
+  "new chat",
+  "新会话",
+  "untitled",
+]);
+
+export function sanitizeFeishuSessionTitle(raw?: string | null): string {
+  if (typeof raw !== "string") return "";
+  const compact = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!compact) return "";
+  if (GENERIC_FEISHU_SESSION_TITLES.has(compact.toLowerCase())) return "";
+  return compact.length > 48 ? `${compact.slice(0, 47)}…` : compact;
+}
+
+export function resolveFeishuTaskSourceLabel(source: FeishuTaskSource | undefined, sessionId: string): string {
+  if (source === "antigravity" || (!source && sessionId.startsWith("acp:"))) return "Antigravity";
+  if (source === "codex" || (!source && sessionId.startsWith("codex:"))) return "Codex";
+  if (source === "pi") return "Pi Agent";
+  return "Pi Durable";
+}
+
+export function resolveFeishuTaskHeading(input: {
+  source?: FeishuTaskSource;
+  sessionId: string;
+  status: "completed" | "failed";
+  sessionTitle?: string;
+}): string {
+  const label = resolveFeishuTaskSourceLabel(input.source, input.sessionId);
+  const verb = input.status === "completed" ? "任务已完成" : "任务执行失败";
+  const cleanTitle = sanitizeFeishuSessionTitle(input.sessionTitle);
+  return cleanTitle ? `${label} ${verb} · ${cleanTitle}` : `${label} ${verb}`;
+}
+
 export function notifyDurableRunTerminal(input: DurableRunTerminalNoticeInput): boolean {
   if (!input?.runId || !input?.sessionId) return false;
   if (input.status !== "completed" && input.status !== "failed") return false;
@@ -1183,6 +1242,10 @@ export function notifyDurableRunTerminal(input: DurableRunTerminalNoticeInput): 
   if (!isFeishuDeliveryConfigured(cfg, input.allowCustomEndpoint)) return false;
   if (input.status === "completed" && !cfg.events.durableCompleted) return false;
   if (input.status === "failed" && !cfg.events.durableFailed) return false;
+  if (input.enforceMinDuration && input.status === "completed" && cfg.minDurationSeconds > 0) {
+    const durMs = typeof input.durationMs === "number" && Number.isFinite(input.durationMs) ? input.durationMs : 0;
+    if (durMs < cfg.minDurationSeconds * 1000) return false;
+  }
 
   const key = dedupKey("durable", `${input.runId}:${input.status}`);
   const ledger = readLedger(input.agentDir);
@@ -1198,8 +1261,21 @@ export function notifyDurableRunTerminal(input: DurableRunTerminalNoticeInput): 
   });
 
   const durText = formatDurationShort(input.durationMs);
-  const heading = input.status === "completed" ? "Pi Durable 任务已完成" : "Pi Durable 任务执行失败";
-  const metaParts = [durText ? `耗时 ${durText}` : "", input.stopReason ? `原因 ${input.stopReason}` : ""].filter(Boolean);
+  const heading = resolveFeishuTaskHeading({
+    source: input.source,
+    sessionId: input.sessionId,
+    status: input.status,
+    sessionTitle: input.sessionTitle,
+  });
+  const queuedCount =
+    typeof input.queuedTaskCount === "number" && Number.isFinite(input.queuedTaskCount) && input.queuedTaskCount > 1
+      ? Math.round(input.queuedTaskCount)
+      : 0;
+  const metaParts = [
+    durText ? `耗时 ${durText}` : "",
+    queuedCount > 1 ? `共完成 ${queuedCount} 个队列任务` : "",
+    input.stopReason ? `原因 ${input.stopReason}` : "",
+  ].filter(Boolean);
   const sessionUrl = sanitizeBaseUrl(cfg.baseUrl, input.sessionId);
   const lines = [heading];
   if (metaParts.length > 0) lines.push(metaParts.join(" · "));

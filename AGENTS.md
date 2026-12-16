@@ -330,5 +330,7 @@ Location: `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`
 
 ## Synology SSD Build & Deploy Cache Policy
 
-- Set `AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache` when running `npm run build` / `next build --webpack` (pre-configured in `pi-agent-awp-test` with a `4g` `/tmp` `tmpfs` mount) so the ~1.1 GB Webpack persistent cache stays in RAM rather than burning `/volume5` NVMe endurance.
-- Always deploy via `scripts/deploy-synology-instance.sh` (or pass `--exclude='.next/cache'` when packaging `.next`) so only the ~58 MB runtime bundle (`.next/server` + `.next/static`) is written to the host target directory.
+- **Hard default in `next.config.ts`**: Production `next build --webpack` automatically disables filesystem webpack cache (`config.cache = false`) unless `AWP_WEBPACK_CACHE_DIR` resolves to a Linux `tmpfs`/`ramfs` mount (verified via `/proc/mounts`) or `AWP_ALLOW_DISK_WEBPACK_CACHE=1` is explicitly set.
+- **No ephemeral `docker run --rm` build containers**: Always run unit tests, `tsc --noEmit`, and production builds inside the existing staging container (`docker exec -e AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache pi-agent-awp-test ...`), whose `/tmp` is a `4g` `tmpfs`.
+- **Single build per release round**: Complete all code changes, docs, SemVer bumps, `npm run check:version`, targeted unit tests, and `npx tsc --noEmit` first, then execute **only one** `npm run build` per round (verify `.next` stays ~70 MiB with no `.next/cache`).
+- **Incremental `rsync` production sync**: Always deploy via `scripts/deploy-synology-instance.sh` (uses `rsync -a --delete --checksum --human-readable --stats` by default) so unchanged `.next` chunks, `public/pdfjs`, docs, and source files incur 0 bytes written on target SSDs. Full guide: `docs/low-write-build-deploy.md`.

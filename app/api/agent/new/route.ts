@@ -9,10 +9,10 @@ import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
 import { recordSessionOwner } from "@/lib/web-session-owners";
 import {
-  isModelAllowedByPermissions,
   READ_ONLY_AGENT_TOOLS,
   WRITE_AGENT_TOOLS,
 } from "@/lib/web-permissions";
+import { authorizeRpcCommand } from "@/lib/rpc/rpc-command-policy";
 import { isCwdAllowedForUser, resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
 import { cacheSessionPath, invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
@@ -39,19 +39,43 @@ export async function POST(req: Request) {
   try {
     const body = await req.json() as { cwd?: string; [key: string]: unknown };
     const { cwd, engine: requestedEngine, connectionId, ...command } = body;
-    if (command.type === "get_queue_handoff_candidates" || command.type === "recall_queued_for_handoff") {
-      return NextResponse.json({ error: "Internal handoff command requires a coordinator" }, { status: 403 });
-    }
     const webUser = resolveRequestWebUser(req);
-    if (webUser?.role === "member" && typeof cwd === "string" && cwd.trim() && !isCwdAllowedForUser(cwd.trim(), webUser)) {
-      return NextResponse.json({ error: "当前账号无权在该目录创建会话" }, { status: 403 });
+    const memberEffective = webUser?.role === "member" ? resolveEffectiveUserPermissionsForUser(webUser) : null;
+    const authDecision = authorizeRpcCommand(command, {
+      role: webUser?.role ?? null,
+      effectivePermissions: memberEffective,
+      isNewSession: true,
+    });
+    if (!authDecision.allowed) {
+      return NextResponse.json({ error: authDecision.error }, { status: authDecision.status });
     }
-    if (connectionId !== undefined && (typeof connectionId !== "string" || !connectionId.trim() || requestedEngine === "pi")) {
+    if (webUser?.role === "member") {
+      const trimmedCwd = typeof cwd === "string" ? cwd.trim() : "";
+      if (!trimmedCwd || !isCwdAllowedForUser(trimmedCwd, webUser)) {
+        return NextResponse.json({ error: "当前账号无权在该目录创建会话" }, { status: 403 });
+      }
+    }
+    if (connectionId !== undefined && (typeof connectionId !== "string" || !connectionId.trim() || requestedEngine === "pi" || requestedEngine === "acp")) {
       return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
     }
     const engine = resolveExecutionEngine(connectionId ? "codex" : requestedEngine, (await readExecutionEngineSettings()).defaultEngine);
+    if (engine === "acp") {
+      if (connectionId !== undefined) {
+        return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
+      }
+      if (!cwd || typeof cwd !== "string" || !existsSync(cwd)) {
+        return NextResponse.json({ error: !cwd || typeof cwd !== "string" ? "cwd is required" : `Directory does not exist: ${cwd}` }, { status: 400 });
+      }
+      const created = await (await import("@/lib/execution-engines/acp-engine")).createAcpSession(cwd, command);
+      if (webUser && typeof created.sessionId === "string") recordSessionOwner(created.sessionId, webUser.username);
+      allowFileRoot(cwd);
+      invalidateSessionListCache();
+      return Response.json(created);
+    }
     if (engine === "codex") {
-      return Response.json(await (await import("@/lib/execution-engines/codex-engine")).createCodexSession(String(cwd || ""), command, connectionId as string | undefined));
+      const created = await (await import("@/lib/execution-engines/codex-engine")).createCodexSession(String(cwd || ""), command, connectionId as string | undefined);
+      if (webUser && typeof created?.sessionId === "string") recordSessionOwner(created.sessionId, webUser.username);
+      return Response.json(created);
     }
     commandType = typeof command.type === "string" ? command.type : undefined;
     if (commandType === "prompt") {
@@ -88,16 +112,10 @@ export async function POST(req: Request) {
     // that share a key onto one session. Date.now() (ms resolution) collides for
     // requests in the same millisecond, merging two new sessions into one.
     let effectiveToolNames = toolNames;
-    if (webUser?.role === "member") {
-      const effective = resolveEffectiveUserPermissionsForUser(webUser);
-      if (provider && modelId && !effective.allModels && !isModelAllowedByPermissions({ id: modelId, provider }, effective)) {
-        return NextResponse.json({ error: "当前账号无权使用所选模型" }, { status: 403 });
-      }
-      if (!effective.permissions.allowWriteTools) {
-        effectiveToolNames = Array.isArray(toolNames)
-          ? toolNames.filter((name) => !WRITE_AGENT_TOOLS.has(name))
-          : [...READ_ONLY_AGENT_TOOLS];
-      }
+    if (authDecision.forceReadOnlyTools) {
+      effectiveToolNames = Array.isArray(toolNames)
+        ? toolNames.filter((name) => !WRITE_AGENT_TOOLS.has(name))
+        : [...READ_ONLY_AGENT_TOOLS];
     }
 
     const tempKey = `__new__${randomUUID()}`;
@@ -187,6 +205,10 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     if (error instanceof CodexBridgeError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status });
+    if (error && typeof error === "object" && (error as { name?: unknown }).name === "AcpBridgeError" && "status" in error) {
+      const acpErr = error as { message?: unknown; code?: unknown; status?: unknown };
+      return NextResponse.json({ error: String(acpErr.message || "ACP error"), ...(typeof acpErr.code === "string" ? { code: acpErr.code } : {}) }, { status: Number(acpErr.status) || 502 });
+    }
     if (error instanceof RangeError) return NextResponse.json({ error: error.message, code: "engine_invalid" }, { status: 400 });
     const receipt = createdSessionId && promptRequestId ? getPromptReceipt(createdSessionId, promptRequestId) : null;
     const uncertain = isPromptCoordinationUncertain(error) || Boolean(receipt && !["unknown", "rejected"].includes(receipt.status));

@@ -9,7 +9,7 @@ import { discardPromptSubmission, discardPromptSubmissionsForSession, getPending
 import { userMessageRequestId } from "@/lib/prompt-recovery";
 import { SESSION_LOAD_TIMEOUT_ERROR, SESSION_LOAD_CHANGING_ERROR } from "@/lib/session-load-deadline";
 
-import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
+import { registerAbortHandler, unregisterAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
@@ -18,7 +18,8 @@ import { getTranscriptNotices, summarizeCacheMisses } from "@/lib/transcript-not
 import { TranscriptNoticeLines } from "./TranscriptNotices";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
-import { MessageView } from "./MessageView";
+import { LiveTurnSpeedBadge, MessageView } from "./MessageView";
+import { preloadMarkdownRenderer } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { useHistoryImageAdder } from "@/hooks/useHistoryImageAdder";
 import { ChatScrollToBottom } from "./ChatScrollToBottom";
@@ -62,6 +63,8 @@ import {
   ExtensionDialog,
   ExtensionCustomPanel,
 } from "./chat-window/ExtensionPanels";
+import { EngineBrandLockup, EngineMarkIcon } from "./EngineMarkIcon";
+import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 import {
   ChatMinimapLayer,
   ChatVirtualPlaceholder,
@@ -71,12 +74,15 @@ import {
   SessionOfflineErrorBanner,
 } from "./chat-window/ChatWindowOverlays";
 import { PendingSessionRecoveryCard } from "./chat-window/PendingSessionRecoveryCard";
+import { ComposerEngineDraftCopyButton } from "./chat-window/ComposerEngineDraftCopyButton";
+import type { ChatDraft } from "@/lib/draft-store";
 import {
   QuoteSelectionToolbar,
   useChatWindowMobileBlankTap,
   useChatWindowQuoteAndSelection,
 } from "./chat-window/QuoteSelectionToolbar";
 import {
+  CHAT_MINIMAP_RESTING_GUTTER,
   CHAT_MINIMAP_WIDTH,
   useChatWindowScrollAndHistory,
 } from "./chat-window/useChatWindowScrollAndHistory";
@@ -137,9 +143,21 @@ function useMessageRefs(count: number): React.RefObject<(HTMLDivElement | null)[
 }
 
 
+export interface ComposerProjectOption {
+  cwd: string;
+  label: string;
+  projectRoot?: string | null;
+  projectKey?: string | null;
+}
+
 interface Props {
   session: SessionInfo | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
+  codexEnabled?: boolean;
+  acpEnabled?: boolean;
+  onExecutionEngineChange?: (engine: "pi" | "codex" | "acp") => Promise<void> | void;
+  projectOptions?: ComposerProjectOption[];
+  onSelectProjectCwd?: (cwd: string, projectRoot?: string | null, projectKey?: string | null) => void;
   connectionId?: string | null;
   mobileNavigationOpen?: boolean;
   onMobileNavigationOpenChange?: (open: boolean) => void;
@@ -167,11 +185,11 @@ interface Props {
   onSessionStatsPanelOpen?: () => void;
   /** Opens Settings on a section: a bare `/mcp` that pi's built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
-  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
+  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null) => void;
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenCheckpoints?: (targetTurnId?: string | null) => void;
-  onOpenSwarm?: (swarmId?: string | null) => void;
+  onOpenSwarm?: (swarmId?: string | null, anchorEl?: HTMLElement | null, options?: { openCreate?: boolean }) => void;
   onAskInNewChat?: (prompt: string, sourceSessionId: string, sourceEntryId: string) => Promise<void>;
   quoteSelectionEnabled?: boolean;
   initialPrompt?: string;
@@ -204,14 +222,18 @@ const CHAT_COLUMN_PADDING = 16;
 
 const NOOP_PLAY_DONE_SOUND = () => {};
 
-export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onDiscardPendingSession, onDiscardSavedPrompt, onSessionForked, modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = NOOP_PLAY_DONE_SOUND, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar, parentSession = null, onReturnToParent }: Props) {
-  const { t } = useI18n();
+export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onDiscardPendingSession, onDiscardSavedPrompt, onSessionForked, modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = NOOP_PLAY_DONE_SOUND, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar, parentSession = null, onReturnToParent, codexEnabled = false, acpEnabled = false, projectOptions = [], onExecutionEngineChange, onSelectProjectCwd }: Props) {
+  const { t, locale } = useI18n();
   const localChatInputRef = useRef<ChatInputHandle | null>(null);
   const imageComposerRef = chatInputRef ?? localChatInputRef;
+  const handleCopyFromOtherEngineDraft = useCallback((draft: ChatDraft) => {
+    return Boolean(imageComposerRef.current?.mergeExternalDraft(draft));
+  }, [imageComposerRef]);
   const addHistoryImage = useHistoryImageAdder(session?.id ?? newSessionDraftKey ?? undefined, imageComposerRef);
   const isMobile = useIsMobile();
   const composerFilePasteEnabled = useComposerFilePastePreference();
   const isCodexSession = executionEngine === "codex" || session?.id.startsWith("codex:") === true;
+  const isAcpSession = executionEngine === "acp" || session?.id.startsWith("acp:") === true;
   const {
     closeMobileNavigation,
     resetBlankTap,
@@ -269,9 +291,11 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     onDiscardPendingSession?.(deletedId);
   }, [onDiscardPendingSession]);
 
+  const [sustainedOfflineError, setSustainedOfflineError] = useState<string | null>(null);
   const {
     data, loading, historySyncing, error, historyPageNotice, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, nativeTaskTiming, bashRunning, pendingBash, modelNames, modelList, modelError, modelsLoading, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    engineModeId, availableEngineModes, serviceTier,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats, navigationTotalTurns,
     slashCommands, slashCommandsLoading, queuedMessages, queueSyncStatus, unconfirmedSubmissions, queueRetainedSubmissions,
@@ -290,11 +314,11 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
     handleRecallQueue, handleRestoreRecall,
     handleBuiltinSlashCommand,
-    handleToolPresetChange, handleThinkingLevelChange, recordThinkingLevelChoice, loadSlashCommands, requestArgumentCompletions, scrollUserMsgToTop,
+    handleToolPresetChange, handleThinkingLevelChange, handleEngineModeChange, handleServiceTierChange, recordThinkingLevelChoice, loadSlashCommands, requestArgumentCompletions, scrollUserMsgToTop,
     loadContext, activeLeafId, scrollToBottom, scrollToMessage,
     retryLoadSession,
   } = useAgentSession({
-    executionEngine: isCodexSession ? "codex" : "pi",
+    executionEngine: isCodexSession ? "codex" : isAcpSession ? "acp" : "pi",
     connectionId,
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, onSessionDeleted: handleSessionDeletedFromHook,
     modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef,
@@ -304,6 +328,72 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     onOpenSettings: isCodexSession ? undefined : onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
   });
+
+  const sessionRetryAttemptRef = useRef(0);
+  useEffect(() => {
+    const sid = session?.id;
+    if (!error || !sid || error === "Session deleted" || error === "Session not found" || error === "Session authorization required") {
+      sessionRetryAttemptRef.current = 0;
+      return;
+    }
+    let disposed = false;
+    let retrying = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNext = () => {
+      if (disposed) return;
+      if (retryTimer) clearTimeout(retryTimer);
+      const attempt = sessionRetryAttemptRef.current;
+      const delayMs = Math.min(1500 * Math.pow(2, Math.min(attempt, 3)), 15000);
+      retryTimer = setTimeout(() => { void runRetry(); }, delayMs);
+    };
+    const runRetry = async () => {
+      if (disposed || retrying) return;
+      retrying = true;
+      sessionRetryAttemptRef.current += 1;
+      try {
+        await retryLoadSession();
+      } catch {
+      } finally {
+        retrying = false;
+        if (!disposed) scheduleNext();
+      }
+    };
+    const triggerImmediate = () => {
+      if (disposed || retrying) return;
+      if (retryTimer) clearTimeout(retryTimer);
+      void runRetry();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") triggerImmediate();
+    };
+    scheduleNext();
+    window.addEventListener("online", triggerImmediate);
+    window.addEventListener("focus", triggerImmediate);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      window.removeEventListener("online", triggerImmediate);
+      window.removeEventListener("focus", triggerImmediate);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [error, session?.id, retryLoadSession]);
+
+  useEffect(() => {
+    if (!error || historySyncing || messages.length === 0) {
+      setSustainedOfflineError(null);
+      return;
+    }
+    if (error === "Session deleted" || error === "Session not found" || error === "Session authorization required") {
+      setSustainedOfflineError(error);
+      return;
+    }
+    setSustainedOfflineError(null);
+    const timer = setTimeout(() => {
+      setSustainedOfflineError(error);
+    }, 20000);
+    return () => clearTimeout(timer);
+  }, [error, historySyncing, messages.length]);
 
   const handleDiscardSavedPromptFallback = useCallback((submission: PendingPromptSubmission) => {
     if (onDiscardSavedPrompt) {
@@ -359,6 +449,8 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   } = useChatWindowSwarmHandlers({
     session,
     sessionIdRef,
+    cwd: session?.cwd ?? newSessionCwd ?? null,
+    isStreaming: Boolean(agentRunning || streamState.isStreaming || sessionRunning),
     isCodexSession,
     canAttachSwarmEvents: Boolean(data?.sessionId === session?.id || agentRunning || sessionRunning),
     newSessionDraftKey,
@@ -383,12 +475,15 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     handleDrop,
     turnDurations,
     turnUsages,
+    turnSpeeds,
+    liveTurnSpeed,
     inlineSuggestion,
     inputHistory,
   } = useChatWindowStatsAndMeta({
     session,
     sessionIdRef,
     isCodexSession,
+    isAcpSession,
     dataSessionId: data?.sessionId ?? null,
     loading,
     historySyncing,
@@ -400,6 +495,10 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     hasEarlierMessages,
     serverTurnDurations: data?.sessionId === session?.id ? data?.context?.turnDurations : undefined,
     serverTurnUsages: data?.sessionId === session?.id ? data?.context?.turnUsages : undefined,
+    serverTurnSpeeds: data?.sessionId === session?.id ? data?.context?.turnSpeeds : undefined,
+    streamingMessage: streamState.streamingMessage,
+    liveTurnMetrics: streamState.liveTurnMetrics ?? null,
+    isStreaming: streamState.isStreaming,
     agentRunning,
     sessionBusy,
     currentPromptSessionId: currentPromptSessionId ?? null,
@@ -531,7 +630,11 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
 
   // Register the abort handler for the global Esc shortcut
   useEffect(() => {
-    registerAbortHandler(sessionBusy && agentPhase?.kind !== "waiting_followup" && !extensionUiWaiting ? handleAbort : null);
+    const activeHandler = sessionBusy && agentPhase?.kind !== "waiting_followup" && !extensionUiWaiting ? handleAbort : null;
+    registerAbortHandler(activeHandler);
+    return () => {
+      if (activeHandler) unregisterAbortHandler(activeHandler);
+    };
   }, [sessionBusy, agentPhase?.kind, extensionUiWaiting, handleAbort]);
 
 
@@ -578,12 +681,33 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     : null;
 
   // A visible interaction and a notice need separate space on short screens.
-  const memoDisplayMessages = useMemo(
-    () => (streamState.isStreaming && hasStreamingContent && streamState.streamingMessage
-      ? [...messages, streamState.streamingMessage]
-      : messages),
-    [messages, streamState.isStreaming, hasStreamingContent, streamState.streamingMessage],
-  );
+  const memoDisplayMessages = useMemo(() => {
+    if (!(streamState.isStreaming && hasStreamingContent && streamState.streamingMessage)) {
+      return messages;
+    }
+    const streaming = streamState.streamingMessage;
+    for (let i = messages.length - 1; i >= Math.max(0, messages.length - 6); i -= 1) {
+      const existing = messages[i];
+      if (!existing) continue;
+      if (existing.role === "user") break;
+      if (existing === streaming) return messages;
+      if (
+        existing.role === "assistant"
+        && streaming.role === "assistant"
+        && typeof existing.timestamp === "number"
+        && existing.timestamp > 0
+        && existing.timestamp === streaming.timestamp
+        && !existing.completedAt
+      ) {
+        return messages;
+      }
+    }
+    return [...messages, streaming];
+  }, [messages, streamState.isStreaming, hasStreamingContent, streamState.streamingMessage]);
+
+  useEffect(() => {
+    preloadMarkdownRenderer();
+  }, []);
   const memoUserTurnMeta = useMemo(() => {
     let lastUserIdx = -1;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -848,25 +972,31 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         message={msg}
         turnDuration={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnDurations.get(entryIds[idx]) ?? null : null}
         turnUsage={msg.role === "assistant" && !isStreaming && plan.durationTarget && entryIds[idx] ? turnUsages.get(entryIds[idx]) ?? null : null}
+        turnSpeed={msg.role === "assistant"
+          ? (isStreaming
+            ? liveTurnSpeed
+            : (plan.durationTarget && entryIds[idx] ? turnSpeeds.get(entryIds[idx]) ?? null : null))
+          : null}
         speedSourceMessage={memoDisplayMessages[idx].role === "assistant" ? memoDisplayMessages[idx] as AssistantMessage : undefined}
         isStreaming={isStreaming}
         toolResults={toolResultsMap}
         modelNames={modelNames}
         cwd={messageCwd}
-        executionEngine={isCodexSession ? "codex" : "pi"}
+        executionEngine={isCodexSession ? "codex" : isAcpSession ? "acp" : "pi"}
         connectionId={connectionId}
         composerFilePasteEnabled={composerFilePasteEnabled}
         onOpenFile={onOpenFile}
         onOpenSession={onOpenSession}
-        onOpenCheckpoints={!isCodexSession ? onOpenCheckpoints : undefined}
+        onOpenCheckpoints={!(isCodexSession || isAcpSession) ? onOpenCheckpoints : undefined}
         onAddHistoryImage={addHistoryImage}
         entryId={entryIds[idx]}
         searchBlock={entryIds[idx] === pendingSearchScroll?.entryId ? searchBlock : undefined}
         onFork={bashRunning || isNew ? undefined : handleFork}
         forking={forkingEntryId === entryIds[idx]}
-        onNavigate={sessionBusy || isCodexSession ? undefined : handleNavigate}
-        onEditContent={isCodexSession ? undefined : handleEditContent}
+        onNavigate={sessionBusy || isCodexSession || isAcpSession ? undefined : handleNavigate}
+        onEditContent={isCodexSession || isAcpSession ? undefined : handleEditContent}
         compactProgress={plan.keyPrefix?.startsWith("public-") === true && plan.showTimestamp === false}
+        hideRepeatedHeader={plan.hideRepeatedHeader}
         showTimestamp={plan.showTimestamp ?? (msg.role === "assistant")}
         prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
         sessionId={session?.id ?? sessionIdRef.current ?? undefined}
@@ -897,29 +1027,34 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     );
   }, [
     memoDisplayMessages, messages, memoUserTurnMeta, memoMessageKeyFor, toolResultsMap, messageCwd,
-    entryIds, turnDurations, turnUsages, modelNames,
+    entryIds, turnDurations, turnUsages, turnSpeeds, liveTurnSpeed, modelNames,
     isCodexSession, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession,
     onOpenCheckpoints, addHistoryImage, pendingSearchScroll?.entryId, searchBlock,
     bashRunning, isNew, handleFork, forkingEntryId, sessionBusy, handleNavigate, handleEditContent,
     session?.id, sessionIdRef, showTurnNumber, turnNumbersMap, memoAttachVisibleRef,
   ]);
   const memoGroupMetaMap = useMemo(() => {
-    const map = new Map<string, { cost: number | undefined; cacheMisses: ReturnType<typeof summarizeCacheMisses>; renderChildren: () => ReactNode }>();
+    const map = new Map<string, { cost: number | undefined; cacheMisses: ReturnType<typeof summarizeCacheMisses>; renderChildren: () => ReactNode; renderCommentary?: () => ReactNode }>();
     for (const plan of memoVisiblePlans) {
       if (plan.kind === "message") continue;
+      const technicalParts = plan.parts.filter((part) => part.commentary !== true);
+      const commentaryParts = plan.parts.filter((part) => part.commentary === true);
+      const renderPart = (part: typeof plan.parts[number]) => renderMemoMessage({
+        kind: "message",
+        key: `${part.keyPrefix}-${memoMessageKeyFor(part.idx)}`,
+        idx: part.idx,
+        keyPrefix: part.keyPrefix,
+        messageOverride: part.messageOverride,
+        showTimestamp: false,
+        toolCallsSettled: part.toolCallsSettled,
+        withNotices: part.withNotices,
+        hideRepeatedHeader: part.commentary === true,
+      }, false);
       map.set(plan.key, {
         cost: sumCost(plan.parts.map((part) => part.messageOverride)),
         cacheMisses: summarizeCacheMisses([...new Set(plan.parts.map((part) => part.idx))].map((i) => memoDisplayMessages[i])),
-        renderChildren: () => plan.parts.map((part) => renderMemoMessage({
-          kind: "message",
-          key: `${part.keyPrefix}-${memoMessageKeyFor(part.idx)}`,
-          idx: part.idx,
-          keyPrefix: part.keyPrefix,
-          messageOverride: part.messageOverride,
-          showTimestamp: false,
-          toolCallsSettled: part.toolCallsSettled,
-          withNotices: part.withNotices,
-        }, false)),
+        renderChildren: () => technicalParts.map(renderPart),
+        ...(commentaryParts.length ? { renderCommentary: () => commentaryParts.map(renderPart) } : {}),
       });
     }
     return map;
@@ -935,11 +1070,106 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     [isCodexSession, messages, unconfirmedSubmissions, currentPromptSessionId, data],
   );
   const reserveNoticeSpace = notices.length > 0 && Boolean(extensionDialog || extensionCustomUi);
+  const newSessionContextBar = isEmptyNew && (newSessionCwd || executionEngine) ? (() => {
+    const engineOptions: ModelSelectorOption[] = [
+      { provider: "agent", modelId: "pi", name: "Pi Agent" },
+      { provider: "agent", modelId: "codex", name: "Codex", disabled: !codexEnabled },
+      { provider: "agent", modelId: "acp", name: "Antigravity", disabled: !acpEnabled },
+    ];
+    const engineLabel = executionEngine === "codex" ? "Codex" : executionEngine === "acp" ? "Antigravity" : "Pi Agent";
+    const currentProjectName = newSessionCwd ? (newSessionCwd.split(/[\\/]/).filter(Boolean).pop() || newSessionCwd) : "";
+    const normalizedProjects: ComposerProjectOption[] = newSessionCwd && !projectOptions.some((p) => p.cwd === newSessionCwd)
+      ? [{ cwd: newSessionCwd, label: newSessionCwd, projectRoot: newSessionCwd, projectKey: null }, ...projectOptions]
+      : projectOptions;
+    const projectSelectorOptions: ModelSelectorOption[] = normalizedProjects.map((p) => ({
+      provider: "workspace",
+      modelId: p.cwd,
+      name: p.label,
+    }));
+    return (
+      <div className="chat-new-session-context-bar" data-pi-new-session-context="true">
+        {onExecutionEngineChange ? (
+          <div className="chat-new-session-context-chip is-interactive" data-pi-composer-engine-picker="true">
+            <ModelSelector
+              ariaLabel="切换执行器"
+              title={`${engineLabel} · 切换执行器`}
+              options={engineOptions}
+              value={{ provider: "agent", modelId: executionEngine }}
+              selectedLabel={engineLabel}
+              placement="up"
+              showIcon={false}
+              showChevron={false}
+              compactMenu
+              panelMinWidth={154}
+              renderLabel={(_label, id) => {
+                const kind = id === "codex" ? "codex" : id === "acp" ? "acp" : "pi";
+                return (
+                  <span className="agent-engine-trigger-slot">
+                    <EngineMarkIcon kind={kind} size={14} />
+                  </span>
+                );
+              }}
+              renderOptionLabel={(label, id) => {
+                const kind = id === "codex" ? "codex" : id === "acp" ? "acp" : "pi";
+                return <EngineBrandLockup kind={kind} label={label} />;
+              }}
+              onChange={(_provider, modelId) => {
+                if (modelId === "pi" || modelId === "codex" || modelId === "acp") {
+                  void Promise.resolve(onExecutionEngineChange(modelId)).catch(() => {});
+                }
+              }}
+            />
+          </div>
+        ) : (
+          <span className="chat-new-session-context-chip" title={engineLabel} aria-label={engineLabel}>
+            <EngineMarkIcon kind={executionEngine === "codex" ? "codex" : executionEngine === "acp" ? "acp" : "pi"} size={14} />
+          </span>
+        )}
+        {newSessionCwd && (
+          onSelectProjectCwd && projectSelectorOptions.length > 0 ? (
+            <div className="chat-new-session-context-chip is-interactive" title={newSessionCwd} data-pi-composer-project-picker="true">
+              <ModelSelector
+                ariaLabel="切换项目"
+                title={newSessionCwd}
+                options={projectSelectorOptions}
+                value={{ provider: "workspace", modelId: newSessionCwd }}
+                selectedLabel={currentProjectName}
+                placement="up"
+                showIcon={false}
+                showChevron
+                renderLabel={(label) => (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <EngineMarkIcon kind="project" size={13} />
+                    <span>{label}</span>
+                  </span>
+                )}
+                onChange={(_provider, cwd) => {
+                  const matched = normalizedProjects.find((p) => p.cwd === cwd);
+                  onSelectProjectCwd(cwd, matched?.projectRoot ?? cwd, matched?.projectKey ?? null);
+                }}
+              />
+            </div>
+          ) : (
+            <span className="chat-new-session-context-chip" title={newSessionCwd}>
+              <EngineMarkIcon kind="project" size={13} />
+              <span>{currentProjectName}</span>
+            </span>
+          )
+        )}
+        <ComposerEngineDraftCopyButton
+          currentEngine={executionEngine}
+          onCopyDraft={handleCopyFromOtherEngineDraft}
+          isEn={locale === "en"}
+        />
+      </div>
+    );
+  })() : null;
+
   const chatInputElement = (
     <Fragment key="chat-input-element">
     <ChatInput
       ref={imageComposerRef}
-      executionEngine={isCodexSession ? "codex" : "pi"}
+      executionEngine={isCodexSession ? "codex" : isAcpSession ? "acp" : "pi"}
       connectionId={connectionId}
       columnEndInset={columnEndInset}
       extensionPanel={(extensionDialog || extensionCustomUi || hiddenExtensionCount > 0 || pendingStagedEdits.length > 0) && (
@@ -988,19 +1218,25 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
       durableModeEnabled={!isCodexSession && durableModeEnabled}
       onDurableModeChange={!isCodexSession ? handleDurableModeChange : undefined}
       durableSessionId={!isCodexSession ? (session?.id ?? null) : null}
-      onCompact={!isCodexSession && (session || isNew) ? handleCompact : undefined}
-      onAbortCompaction={!isCodexSession ? handleAbortCompaction : undefined}
-      isCompacting={!isCodexSession && isCompacting}
-      compactError={isCodexSession ? null : compactError}
-      compactResult={isCodexSession ? null : compactResult}
-      toolPreset={!isCodexSession ? toolPreset : undefined}
-      onToolPresetChange={!isCodexSession && (session || isNew) ? handleToolPresetChange : undefined}
+      onCompact={(session || isNew) ? handleCompact : undefined}
+      onAbortCompaction={!(isCodexSession || isAcpSession) ? handleAbortCompaction : undefined}
+      isCompacting={isCompacting}
+      compactError={compactError}
+      compactResult={compactResult}
+      toolPreset={!(isCodexSession || isAcpSession) ? toolPreset : undefined}
+      onToolPresetChange={!(isCodexSession || isAcpSession) && (session || isNew) ? handleToolPresetChange : undefined}
+      thinkingDefaultEngine={isCodexSession ? "codex" : isAcpSession ? "acp" : "pi"}
       thinkingLevel={thinkingLevel}
       isAutoThinkingSelection={isAutoThinkingSelection}
       onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
       onThinkingLevelSelect={recordThinkingLevelChoice}
       availableThinkingLevels={availableThinkingLevels}
       thinkingLevelMap={currentThinkingLevelMap}
+      engineModeId={engineModeId}
+      availableEngineModes={availableEngineModes}
+      onEngineModeChange={(isAcpSession || (isCodexSession && (!session?.id || session.id.startsWith("codex:native:")))) && (session || isNew) ? handleEngineModeChange : undefined}
+      serviceTier={serviceTier}
+      onServiceTierChange={isCodexSession && (!session?.id || session.id.startsWith("codex:native:")) && (session || isNew) ? handleServiceTierChange : undefined}
       retryInfo={retryInfo}
       queuedMessages={queuedMessages}
       queueSyncStatus={queueSyncStatus}
@@ -1014,10 +1250,10 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
       deliveredRequestIds={deliveredRequestIds}
       onRecallQueue={handleRecallQueue}
       onRestoreRecall={handleRestoreRecall}
-      slashCommands={isCodexSession ? [] : slashCommands}
-      slashCommandsLoading={!isCodexSession && slashCommandsLoading}
-      onLoadSlashCommands={!isCodexSession ? loadSlashCommands : undefined}
-      onGetArgumentCompletions={!isCodexSession ? requestArgumentCompletions : undefined}
+      slashCommands={slashCommands}
+      slashCommandsLoading={slashCommandsLoading}
+      onLoadSlashCommands={loadSlashCommands}
+      onGetArgumentCompletions={!(isCodexSession || isAcpSession) ? requestArgumentCompletions : undefined}
       onBuiltinCommand={handleComposerBuiltinCommand}
       soundEnabled={soundEnabled}
       onSoundToggle={onSoundToggle}
@@ -1169,9 +1405,9 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
 
       {isDragOver && <DragDropOverlay />}
 
-      {error && !historySyncing && messages.length > 0 && (
+      {sustainedOfflineError && !historySyncing && messages.length > 0 && (
         <SessionOfflineErrorBanner
-          message={t("chat.syncFailedRetained", { error: displayLoadError || error })}
+          message={t("chat.syncFailedRetained", { error: displayLoadError || sustainedOfflineError })}
           retryLabel={t("chat.retrySync")}
           onRetry={retryLoadSession}
         />
@@ -1209,7 +1445,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
               flexDirection: "column",
               alignItems: "center",
               justifyContent: "center",
-              padding: isMobile ? "24px 14px 12px" : "32px 24px 16px",
+              padding: isMobile ? "16px 0 0" : "24px 0 0",
               overflowY: "auto",
             }}
           >
@@ -1217,6 +1453,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
               executionEngine={executionEngine}
               connectionId={connectionId}
               isMobile={isMobile}
+              contextBar={newSessionContextBar}
               releaseNotesLabel={(version) => t("appUpdate.releaseNotes", { version })}
             />
           </div>
@@ -1234,7 +1471,14 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           data-pi-native-scroll-restoring={pendingScrollRestore ? "true" : undefined}
           style={{ visibility: pendingScrollRestore && revealedScrollRestore !== pendingScrollRestore ? "hidden" : undefined }}
         >
-          <div data-chat-navigation-blank="true" style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
+          <div
+            data-chat-navigation-blank="true"
+            style={{
+              minWidth: 0,
+              paddingLeft: CHAT_COLUMN_PADDING,
+              paddingRight: isMobile ? CHAT_COLUMN_PADDING : Math.max(CHAT_COLUMN_PADDING, CHAT_MINIMAP_RESTING_GUTTER),
+            }}
+          >
             <div ref={(el) => { messageContentRef.current = el; messageContentRefLocal.current = el; }} data-pi-native-message-column="true" style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             {(() => {
               const renderMessage = renderMemoMessage;
@@ -1263,7 +1507,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                 const groupMeta = memoGroupMetaMap.get(plan.key);
                 return (
                   <div key={plan.key} data-virtual-key={plan.key} style={{ display: "flow-root" }} ref={plan.refIndex === undefined ? undefined : (el) => { messageRefs.current[plan.refIndex!] = el; }}>
-                    <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} autoCollapse={chatViewEnhancements.taskToolAutoCollapseEnabled} cost={groupMeta?.cost} cacheMisses={groupMeta?.cacheMisses} renderChildren={groupMeta?.renderChildren} t={t} />
+                    <ProcessDetailsGroup toolStates={plan.toolStates} streamingThinking={plan.streamingThinking} reveal={plan.reveal} autoCollapse={chatViewEnhancements.taskToolAutoCollapseEnabled} cost={groupMeta?.cost} cacheMisses={groupMeta?.cacheMisses} commentary={groupMeta?.renderCommentary?.()} renderChildren={groupMeta?.renderChildren} t={t} />
                   </div>
                 );
               };
@@ -1329,7 +1573,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
             <SessionUploadRecords
               sessionId={isPendingLocalOnlySession ? null : (session?.id ?? null)}
               cwd={messageCwd}
-              executionEngine={isCodexSession ? "codex" : "pi"}
+              executionEngine={isCodexSession ? "codex" : isAcpSession ? "acp" : "pi"}
               connectionId={connectionId}
               enabled={composerFilePasteEnabled}
               messages={messages}
@@ -1348,11 +1592,26 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                   justifyContent: "flex-start",
                   gap: "4px 10px",
                 }}
-                className="min-h-[36px] break-words py-2 text-left text-[13px] text-text-muted"
+                className="min-h-[36px] break-words pt-2 pb-5 text-left text-[13px] text-text-muted"
               >
                 {nativeTaskTiming && (
                   <NativeLiveStopwatch key={nativeTaskTiming.taskId} timing={nativeTaskTiming} />
                 )}
+                {(() => {
+                  const hasVisibleStreamingSpeedHeader = Boolean(
+                    streamState.isStreaming
+                    && liveTurnSpeed
+                    && liveTurnSpeed.tps > 0
+                    && memoPlans.some((plan) => (
+                      plan.kind === "message"
+                      && plan.idx === messages.length
+                      && Boolean((memoDisplayMessages[plan.idx] as AssistantMessage | undefined)?.provider)
+                    )),
+                  );
+                  return !hasVisibleStreamingSpeedHeader && liveTurnSpeed && liveTurnSpeed.tps > 0
+                    ? <LiveTurnSpeedBadge speed={liveTurnSpeed} />
+                    : null;
+                })()}
                 {(() => {
                   const label = phaseLabel(agentPhase, t);
                   return label ? <span className="animate-[pulse_1.5s_infinite]">{label}</span> : null;
@@ -1361,7 +1620,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
             )}
 
             {bashRunning && !pendingBash && (
-              <div className="py-2 text-[13px] text-text-muted">
+              <div className="pt-2 pb-5 text-[13px] text-text-muted">
                  <span className="animate-[pulse_1.5s_infinite]">{t("chat.runningCommand")}</span>
               </div>
             )}
@@ -1430,6 +1689,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         quickQuoteToolbar={quickQuoteToolbar}
         bashRunning={bashRunning}
         isCodexSession={isCodexSession}
+        isAcpSession={isAcpSession}
         hasAskInNewChat={Boolean(onAskInNewChat)}
         onSetQuoteInputOpen={setQuoteInputOpen}
         onCloseQuotedSelection={closeQuotedSelection}
@@ -1467,20 +1727,6 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
               containerRef={scrollContainerRef}
               label={t("chat.scrollToLatest")}
             />
-          </div>
-        )}
-        {isEmptyNew && (newSessionCwd || executionEngine) && (
-          <div className="chat-new-session-context-bar" data-pi-new-session-context="true">
-            <span className="chat-new-session-context-chip">
-              <span aria-hidden="true">⌘</span>
-              <span>{executionEngine === "codex" ? "Codex" : "Pi Agent"}</span>
-            </span>
-            {newSessionCwd && (
-              <span className="chat-new-session-context-chip" title={newSessionCwd}>
-                <span aria-hidden="true">⌂</span>
-                <span>{newSessionCwd.split(/[\\/]/).filter(Boolean).pop() || newSessionCwd}</span>
-              </span>
-            )}
           </div>
         )}
         {chatInputElement}

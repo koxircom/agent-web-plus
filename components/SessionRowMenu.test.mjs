@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const read = rel => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+const readOptional = rel => { const u = new URL(rel, import.meta.url); return fs.existsSync(u) ? fs.readFileSync(u, 'utf8') : ''; };
 const menu = read('./SessionRowMenu.tsx');
 const row = read('./SessionSidebar.tsx');
-const m02 = read('../enhancements/modules/02-plugin-registry-and-settings-schema.js');
-const m04 = read('../enhancements/modules/04-sidebar-and-session-management.js');
-const m05 = read('../enhancements/modules/05-composer-and-input-workflow.js');
+const m02 = readOptional('../enhancements/modules/02-plugin-registry-and-settings-schema.js');
+const m04 = readOptional('../enhancements/modules/04-sidebar-and-session-management.js');
+const m05 = readOptional('../enhancements/modules/05-composer-and-input-workflow.js');
 test('native menu owns rendering and legacy menu/control creators have exited', () => {
   assert.match(menu, /createPortal\(/);
   assert.match(row, /useTouchContextMenu\(openContextMenu/);
@@ -42,12 +43,13 @@ test('touch release guard covers all menu actions without delaying keyboard acti
   assert.doesNotMatch(menu, /root\.current\?\.contains\(event\.target as Node\)/);
   assert.doesNotMatch(menu, /Date\.now\(\) - mountedAt/);
 });
-test('viewport changes refit the menu, and copy feedback closes only after success', () => {
+test('viewport changes refit the menu, and copy-link closes immediately without extra menu banner', () => {
   assert.match(menu, /window\.visualViewport/);
   assert.match(menu, /viewport\?\.addEventListener\("resize", fit\)/);
   assert.match(menu, /main\.scrollHeight \+ rect\.height - main\.clientHeight/);
   assert.doesNotMatch(menu, /const resize = \(\) => onClose\(\)/);
-  assert.match(menu, /setTimeout\(onClose, 900\)/);
+  assert.match(menu, /item\("copy-link", "复制会话链接", "link", \(\) => void perform\(async \(\) => \{ await copyText\(`\$\{location\.origin\}\/\?session=\$\{encodeURIComponent\(id\)\}`\); return true; \}, true\)\)/);
+  assert.doesNotMatch(menu, /链接已复制|setFeedback\(|setTimeout\(onClose, 900\)/);
 });
 
 test('menu removes disk reload and places single delete after rename', () => {

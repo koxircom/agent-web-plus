@@ -91,14 +91,18 @@ function parseInstallCount(installs: string): number {
 export async function POST(req: Request) {
   try {
     const { query, limit: rawLimit } = await req.json() as { query?: string; limit?: unknown };
-    if (!query?.trim()) return NextResponse.json({ error: "query required" }, { status: 400 });
+    const trimmedQuery = query?.trim() ?? "";
+    if (!trimmedQuery) return NextResponse.json({ error: "query required" }, { status: 400 });
+    if (trimmedQuery.startsWith("-")) {
+      return NextResponse.json({ error: "Invalid search query" }, { status: 400 });
+    }
     const limit = parseLimit(rawLimit);
 
     try {
-      const results = await searchSkillsApi(query.trim(), limit);
+      const results = await searchSkillsApi(trimmedQuery, limit);
       return NextResponse.json({ results });
     } catch {
-      const { stdout, stderr } = await runNpx(["skills", "find", query.trim()], {
+      const { stdout, stderr } = await runNpx(["skills", "find", trimmedQuery], {
         timeout: 20000,
         env: { ...process.env, FORCE_COLOR: "0" },
       });

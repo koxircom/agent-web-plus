@@ -42,6 +42,7 @@ export function validateUploadFileNames(fileNames: string[]): string | null {
   for (const fileName of fileNames) {
     const invalid = invalidNameError(fileName);
     if (invalid) return invalid;
+    if (isGitName(fileName)) return `Cannot upload into .git: ${fileName}`;
     if (fileName.includes("/") || fileName.includes("\\") || path.basename(fileName) !== fileName) {
       return `File names must not contain a path: ${fileName}`;
     }

@@ -2,8 +2,8 @@ import { stat } from "fs/promises";
 import { resolve } from "path";
 import { NextResponse } from "next/server";
 import { getAllowedFileRootsForRequest, isExistingFilePathAllowed } from "@/lib/file-access";
-import { createTerminal } from "@/lib/terminal-manager";
-import { recordTerminalOwner } from "@/lib/web-session-owners";
+import { createTerminal, getTerminalCwd } from "@/lib/terminal-manager";
+import { getTerminalOwner, isTerminalVisibleToUser, recordTerminalOwner } from "@/lib/web-session-owners";
 import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
@@ -26,14 +26,21 @@ export async function POST(req: Request) {
     if (!isExistingFilePathAllowed(cwd, roots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
+    const user = resolveRequestWebUser(req);
+    const requestedId = typeof body.id === "string" ? body.id : undefined;
+    const existingCwd = requestedId ? getTerminalCwd(requestedId) : undefined;
+    if (requestedId && existingCwd !== undefined) {
+      if (user && !isTerminalVisibleToUser(requestedId, user, existingCwd)) {
+        return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      }
+    }
     const id = createTerminal(
       cwd,
       typeof body.cols === "number" ? body.cols : 80,
       typeof body.rows === "number" ? body.rows : 24,
-      body.id as string | undefined,
+      requestedId,
     );
-    const user = resolveRequestWebUser(req);
-    if (user && !user.isLegacyAdmin) {
+    if (user && (existingCwd === undefined || !getTerminalOwner(id))) {
       recordTerminalOwner(id, user.username);
     }
     return NextResponse.json({ id });

@@ -78,7 +78,7 @@ function elapsedToolSeconds(tools: Map<string, ToolInterval>, turnStart: number,
 export function buildNativeTurnDurations(
   messages: readonly AgentMessage[],
   entryIds: readonly (string | null | undefined)[],
-  options: { engine: "pi" | "codex"; hasEarlier?: boolean; isRunning?: boolean },
+  options: { engine: "pi" | "codex" | "acp"; hasEarlier?: boolean; isRunning?: boolean },
 ): Map<string, NativeTurnDuration> {
   const output = new Map<string, NativeTurnDuration>();
   const idCounts = new Map<string, number>();

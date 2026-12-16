@@ -79,14 +79,15 @@ function attemptHex(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const MAX_LOCAL_COMPOSER_RECOVERIES = 100;
 const localComposerRecoveries = new Map<string, { recovery: import("./draft-store").ComposerFileRecovery; restored: boolean }>();
 export function takeMemoryComposerRecovery(sessionId:string,requestId:string):import("./draft-store").ComposerFileRecovery|null {
- const entry=localComposerRecoveries.get(JSON.stringify([sessionId,requestId]));if(!entry || entry.restored)return null;entry.restored=true;return structuredClone(entry.recovery);
+ const key=JSON.stringify([sessionId,requestId]);const entry=localComposerRecoveries.get(key);if(!entry || entry.restored)return null;entry.restored=true;localComposerRecoveries.delete(key);return structuredClone(entry.recovery);
 }
 export async function sendAgentCommand<T = unknown>(
   sessionId: string,
   command: Record<string, unknown>,
-  options?: { signal?: AbortSignal; sessionRecovery?: {cwd:string;executionEngine:"pi"|"codex"}; composerRecovery?: import("./draft-store").ComposerFileRecovery; onPromptIdentified?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; onPromptRegistered?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; beforeDispatch?: () => Promise<void>; onDispatch?: () => void; onPriorAdmission?: (status: string) => void },
+  options?: { signal?: AbortSignal; sessionRecovery?: {cwd:string;executionEngine:"pi"|"codex"|"acp"}; composerRecovery?: import("./draft-store").ComposerFileRecovery; onPromptIdentified?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; onPromptRegistered?: (identity: { requestId: string; sessionId: string; clientAttemptId?: string }) => void; beforeDispatch?: () => Promise<void>; onDispatch?: () => void; onPriorAdmission?: (status: string) => void },
 ): Promise<T> {
   const requestId = command.type === "prompt"
     ? attemptHex()
@@ -104,7 +105,15 @@ export async function sendAgentCommand<T = unknown>(
     try { options?.onPromptIdentified?.(promptIdentity); } catch { /* UI-only observer. */ }
     const composerRecovery = options?.composerRecovery ? structuredClone(options.composerRecovery) : undefined;
     const memoryOnly = composerRecovery?.files.some(file => file.kind === "inline-text" || file.textContent !== undefined || file.inlineLanguage !== undefined) === true;
-    if(composerRecovery && memoryOnly)localComposerRecoveries.set(JSON.stringify([sessionId,requestId]),{recovery:composerRecovery,restored:false});
+    if(composerRecovery && memoryOnly){
+      const recoveryKey=JSON.stringify([sessionId,requestId]);
+      localComposerRecoveries.set(recoveryKey,{recovery:composerRecovery,restored:false});
+      while(localComposerRecoveries.size>MAX_LOCAL_COMPOSER_RECOVERIES){
+        const oldestKey=localComposerRecoveries.keys().next().value;
+        if(oldestKey===undefined)break;
+        localComposerRecoveries.delete(oldestKey);
+      }
+    }
     const durableRecovery = composerRecovery && !memoryOnly ? {text:composerRecovery.text,files:composerRecovery.files.map(({previewUrl, ...file})=>file)} : undefined;
     const retained: PendingPromptSubmission = { requestId, sessionId, ...(clientAttemptId ? {clientAttemptId} : {}), message: String(command.message ?? ""),
       images: command.images as Array<{ data: string; mimeType: string }> | undefined,

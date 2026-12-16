@@ -142,8 +142,34 @@ async function computePreviewFiles(
             isDelete: true,
           });
         },
-        moveFile: async () => {
-          // Recorded in appliedFiles; actual rename executed on tool allow
+        moveFile: async (srcAbsPath, destAbsPath) => {
+          const srcDisplay = path.relative(cwd, srcAbsPath) || srcAbsPath;
+          const destDisplay = path.relative(cwd, destAbsPath) || destAbsPath;
+          const beforeSrc = await readOnce(srcAbsPath);
+          const beforeDest = await readOnce(destAbsPath);
+          const movedContent = beforeSrc ?? "";
+          if (!changes.some((c) => c.path === srcAbsPath)) {
+            changes.push({
+              path: srcAbsPath,
+              displayPath: srcDisplay,
+              originalHash: beforeSrc === null ? null : hashFileContent(beforeSrc),
+              beforeContent: beforeSrc ?? "",
+              afterContent: "",
+              unifiedDiff: buildCompactUnifiedDiff(srcDisplay, beforeSrc ?? "", ""),
+              isNew: false,
+              isDelete: true,
+            });
+          }
+          changes.push({
+            path: destAbsPath,
+            displayPath: destDisplay,
+            originalHash: beforeDest === null ? null : hashFileContent(beforeDest),
+            beforeContent: beforeDest ?? "",
+            afterContent: movedContent,
+            unifiedDiff: buildCompactUnifiedDiff(destDisplay, beforeDest ?? "", movedContent),
+            isNew: beforeDest === null,
+            isDelete: false,
+          });
         },
       });
     } catch {

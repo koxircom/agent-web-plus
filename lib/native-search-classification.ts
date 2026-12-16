@@ -1,12 +1,12 @@
 import { codexWorkspaceKeyOf } from "./project-groups";
 import { workspaceKeyOf } from "./workspace-memory";
 import type { SessionSearchResult } from "./session-search";
-import type { EnhancementSearchResultFields } from "./enhancement-sidebar-bridge";
+import type { EnhancementSearchResultFields } from "./sidebar-decorations-store";
 
 /** Classify the current search snapshot without changing result order or storage. */
 export function classifyNativeSearchResults(
   results: readonly SessionSearchResult[],
-  options: { engine: "pi" | "codex"; currentProjectKey: string | null; foldingEnabled: boolean; archivedIds: ReadonlySet<string>; archiveKnown?: boolean },
+  options: { engine: "pi" | "codex" | "acp"; currentProjectKey: string | null; foldingEnabled: boolean; archivedIds: ReadonlySet<string>; archiveKnown?: boolean },
 ): Array<SessionSearchResult & EnhancementSearchResultFields> {
   return results.map((item) => {
     const { session } = item;

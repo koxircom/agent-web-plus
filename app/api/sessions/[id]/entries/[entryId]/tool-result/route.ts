@@ -1,4 +1,5 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
 import { handleToolResultRequest } from "@/lib/session-tool-result-service";
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
@@ -7,6 +8,23 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const { id, entryId } = await params;
   if ((await authorizeRequestSessionAccess(req, id)).denied) {
     return Response.json({ error: "Access denied" }, { status: 403 });
+  }
+  if (isAcpSessionId(id)) {
+    try {
+      const { getAcpRuntime } = await import("@/lib/execution-engines/acp-engine");
+      const runtime = await getAcpRuntime(id);
+      const idxMatch = /^acp-(\d+)$/.exec(entryId);
+      const idx = idxMatch ? Number(idxMatch[1]) : -1;
+      const messages = runtime.getMessages();
+      const msg = idx >= 0 && idx < messages.length ? messages[idx] : undefined;
+      if (!msg || msg.role !== "toolResult") {
+        return Response.json({ error: "Tool result not found" }, { status: 404 });
+      }
+      const revision = new URL(req.url).searchParams.get("revision") || "acp";
+      return Response.json({ entryId, revision, result: msg }, { headers: { "Cache-Control": "private, no-store" } });
+    } catch (error) {
+      return Response.json({ error: (error as Error).message }, { status: 502 });
+    }
   }
   if (isCodexSessionId(id)) {
     const revision = new URL(req.url).searchParams.get("revision") || "";

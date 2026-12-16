@@ -804,7 +804,7 @@ export function normalizeSwarmWorker(raw: unknown, index = 0): SwarmWorker | nul
     ...(verificationEvidence ? { verificationEvidence } : {}),
     ...(verifiedArtifactShas ? { verifiedArtifactShas } : {}),
     ...(asString(raw.subagentSessionId) ? { subagentSessionId: asString(raw.subagentSessionId) } : {}),
-    ...(raw.executionEngine === "codex" || raw.executionEngine === "pi"
+    ...(raw.executionEngine === "codex" || raw.executionEngine === "acp" || raw.executionEngine === "pi"
       ? { executionEngine: raw.executionEngine }
       : {}),
     ...(asString(raw.codexConnectionId).trim() ? { codexConnectionId: asString(raw.codexConnectionId).trim() } : {}),
@@ -1144,7 +1144,7 @@ export function normalizeSwarmBoard(raw: unknown): SwarmBoard | null {
       : {}),
     maxConcurrency,
     defaultIsolation,
-    ...(inner.executionEngine === "codex" || inner.executionEngine === "pi"
+    ...(inner.executionEngine === "codex" || inner.executionEngine === "acp" || inner.executionEngine === "pi"
       ? { executionEngine: inner.executionEngine }
       : {}),
     ...(inner.executionBackend === "durable" || inner.executionBackend === "subagent"

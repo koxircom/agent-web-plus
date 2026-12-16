@@ -220,7 +220,7 @@ export async function syncArchivedTitles(deps: ArchiveStateEngineDeps): Promise<
   try {
     const initialState = await deps.readArchiveStateFresh();
     if (initialState.invalid || initialState.legacy.blocked || initialState.operations.length) return;
-    const res = await fetch("/api/sessions", { cache: "no-store" });
+    const res = await fetch("/api/sessions?engine=pi", { cache: "no-store" });
     if (!res?.ok) return;
     const data = await res.json();
     const sessions = Array.isArray(data?.sessions) ? (data.sessions as Array<Record<string, unknown>>) : [];
@@ -799,12 +799,3 @@ export function createNativeArchiveStateEngine(): NativeArchiveStateEngineApi {
   };
 }
 
-export function installNativeArchiveStateEngine(): NativeArchiveStateEngineApi | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as { __PI_ENH_ARCHIVE_STATE_ENGINE__?: NativeArchiveStateEngineApi };
-  if (win.__PI_ENH_ARCHIVE_STATE_ENGINE__) return win.__PI_ENH_ARCHIVE_STATE_ENGINE__;
-  const api = createNativeArchiveStateEngine();
-  win.__PI_ENH_ARCHIVE_STATE_ENGINE__ = api;
-  window.dispatchEvent(new Event("pi-enh-archive-state-ready"));
-  return api;
-}

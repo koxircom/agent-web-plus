@@ -1032,6 +1032,7 @@ export interface DurableWorkerClient {
   reloadCapabilities(options?: ReloadDurableCapabilitiesOptions): Promise<ReloadDurableCapabilitiesResult>;
   abort(input: AbortDurableTaskInput): Promise<AbortDurableTaskResult>;
   resume(): Promise<ResumeDurableWorkerResult>;
+  requestShutdown?: () => Promise<{ ok: boolean; reason?: string }>;
   subscribeEvents(
     onEvent: (frame: DurableWorkerEventFrame) => void,
     options?: { sessionId?: string; onError?: (error: Error) => void },
@@ -1736,6 +1737,26 @@ export function createDurableWorkerClient(
     }
   }
 
+  async function requestShutdown(): Promise<{ ok: boolean; reason?: string }> {
+    const target = resolveConnectionTarget(paths.runtimeFile, env);
+    if (!target) return { ok: false, reason: "Sidecar 运行态描述文件不可用" };
+    try {
+      const res = await requestWorkerJson<{ ok?: boolean; error?: string }>(
+        target,
+        "POST",
+        "/shutdown",
+        {},
+        requestTimeoutMs,
+      );
+      if (res.statusCode === 200 && res.data?.ok) {
+        return { ok: true };
+      }
+      return { ok: false, reason: sanitizeClientReason(res.data?.error ?? `HTTP ${res.statusCode}`) };
+    } catch (error) {
+      return { ok: false, reason: sanitizeClientReason(error) };
+    }
+  }
+
   async function subscribeEvents(
     onEvent: (frame: DurableWorkerEventFrame) => void,
     subOptions: { sessionId?: string; onError?: (error: Error) => void } = {},
@@ -1770,6 +1791,7 @@ export function createDurableWorkerClient(
     reloadCapabilities,
     abort,
     resume,
+    requestShutdown,
     subscribeEvents,
   };
 }

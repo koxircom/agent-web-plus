@@ -6,7 +6,8 @@ import {
   listPendingStagedEdits,
   rejectStagedEdit,
 } from "@/lib/staged-edit-store";
-import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
+import { authorizeRequestSessionAccess, canUserAccessSession } from "@/lib/web-session-access";
+import { resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,18 @@ export async function GET(request: NextRequest) {
     }
   }
   const proposals = listPendingStagedEdits(sessionId);
+  if (!sessionId) {
+    const webUser = resolveRequestWebUser(request);
+    if (webUser?.role === "member") {
+      const visible = [];
+      for (const proposal of proposals) {
+        if (await canUserAccessSession(proposal.sessionId, webUser, proposal.cwd)) {
+          visible.push(proposal);
+        }
+      }
+      return NextResponse.json({ proposals: visible });
+    }
+  }
   return NextResponse.json({ proposals });
 }
 
@@ -57,6 +70,12 @@ export async function POST(request: Request) {
   const auth = await authorizeRequestSessionAccess(request, proposal.sessionId, proposal.cwd);
   if (auth.denied) {
     return NextResponse.json({ error: "无权操作该会话的暂存变更" }, { status: 403 });
+  }
+  if (action === "accept" && auth.user?.role === "member") {
+    const effective = resolveEffectiveUserPermissionsForUser(auth.user);
+    if (!effective.permissions.allowFileWrite || !effective.permissions.allowWriteTools) {
+      return NextResponse.json({ error: "当前账号无权应用文件修改" }, { status: 403 });
+    }
   }
 
   try {

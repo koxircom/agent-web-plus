@@ -26,7 +26,7 @@ export interface PendingPromptSubmission {
   deliveryProtocol?: 2;
   composerRecovery?: { text: string; files: import("./draft-store").ChatDraftFile[] };
   composerRecoveryMemoryOnly?: boolean;
-  sessionRecovery?: { cwd: string; executionEngine: "pi" | "codex" };
+  sessionRecovery?: { cwd: string; executionEngine: "pi" | "codex" | "acp" };
 }
 
 export interface PromptSubmissionPreviewIdentity {
@@ -137,7 +137,7 @@ function validRow(value: unknown): PendingPromptSubmission | null {
         || !row.images.every((image: unknown) => Boolean(image && typeof image === "object"
           && typeof (image as { data?: unknown }).data === "string"
           && typeof (image as { mimeType?: unknown }).mimeType === "string"))))) return null;
-  if(row.sessionRecovery!==undefined){const meta=row.sessionRecovery as {cwd?:unknown;executionEngine?:unknown};if(!meta||typeof meta.cwd!=="string"||!meta.cwd.trim()||!["pi","codex"].includes(String(meta.executionEngine)))return null;}
+  if(row.sessionRecovery!==undefined){const meta=row.sessionRecovery as {cwd?:unknown;executionEngine?:unknown};if(!meta||typeof meta.cwd!=="string"||!meta.cwd.trim()||!["pi","codex","acp"].includes(String(meta.executionEngine)))return null;}
   if(row.composerRecoveryMemoryOnly !== undefined && typeof row.composerRecoveryMemoryOnly !== "boolean")return null;
   if(row.terminalObserved !== undefined && typeof row.terminalObserved !== "boolean")return null;
   if(row.observedEntryId !== undefined && (typeof row.observedEntryId !== "string" || !row.observedEntryId || row.observedEntryId.length > 256))return null;
@@ -799,7 +799,8 @@ export async function recordObservedPiUserEntry(sessionId: string, requestId: st
   await waitForPromptSubmissionRestore();
   const row = submissions.find(item => item.sessionId === sessionId && item.requestId === requestId);
   if (!row || row.status === "staged" || row.status === "recalled" || row.observedEntryConflict) return;
-  if (!piOriginalMatchesMessage(row, message)) return;
+  const allowMissingReplayImages = sessionId.startsWith("acp:");
+  if (!piOriginalMatchesMessage(row, message, allowMissingReplayImages ? { allowMissingReplayImages: true } : undefined)) return;
   if (row.observedEntryId === entryId) return;
   let observation = { entryId: row.observedEntryId || entryId, conflict: Boolean(row.observedEntryId && row.observedEntryId !== entryId) };
   if (backend === "indexeddb" && database && tabId && !fallbackOwnedRequestIds.has(rowKey(row))) {
@@ -988,6 +989,42 @@ export function markObservedPromptTerminal(requestId: string, sessionId: string,
   const next = submissions.map((row) => rowKey(row) === key ? { ...row, status, terminalObserved: true } : row);
   try { commit(next); } catch { submissions = next; notify(); }
 }
+/**
+ * Verify a server-committed Pi submission that carries durable uploaded file
+ * metadata (`composerRecovery.files`), so it can be safely released once its
+ * serialized message/images are proven persisted in JSONL without altering
+ * `certifyDeliveredPromptCapacity` slot accounting.
+ */
+export async function verifyCommittedSubmissionOriginal(row: PendingPromptSubmission): Promise<boolean> {
+  const original = structuredClone(row);
+  await waitForPromptSubmissionRestore();
+  await writeQueue;
+  if (
+    codexSession(original.sessionId)
+    || original.status === "staged"
+    || original.status === "recalled"
+    || original.composerRecoveryMemoryOnly
+    || !(original.composerRecovery?.files.length)
+  ) {
+    return false;
+  }
+  let verified = false;
+  try { verified = await verifyPersistedPromptOriginal(original); } catch { return false; }
+  if (!verified) return false;
+  const key = rowKey(original);
+  const live = submissions.find((item) => rowKey(item) === key);
+  if (
+    !live
+    || live.status === "staged"
+    || live.status === "recalled"
+    || live.composerRecoveryMemoryOnly
+    || !sameOriginal({ ...live, tabId: tabId ?? "" }, tabId ?? "", original)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** Revalidate exact native delivery and the local original without modifying backups. */
 export async function certifyDeliveredPromptCapacity(row: PendingPromptSubmission): Promise<{ verified: boolean; capacityCertified: boolean }> {
   const original = structuredClone(row);

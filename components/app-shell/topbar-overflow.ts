@@ -11,6 +11,8 @@ export type TopbarOverflowItemId =
   | "terminal"
   | "safety"
   | "debug"
+  | "handoff"
+  | "share"
   | "session"
   | "git";
 
@@ -18,6 +20,8 @@ export type TopbarOverflowItemId =
 export const TOPBAR_OVERFLOW_PRIORITIES: Record<TopbarOverflowItemId, number> = {
   debug: 10,
   title: 20,
+  handoff: 25,
+  share: 25,
   git: 30,
   tasks: 35,
   branches: 40,
@@ -38,6 +42,8 @@ export const ESTIMATED_TOPBAR_ITEM_WIDTHS: Record<TopbarOverflowItemId, number> 
   terminal: 64,
   safety: 34,
   debug: 28,
+  handoff: 28,
+  share: 28,
   session: 210,
   git: 162,
 };

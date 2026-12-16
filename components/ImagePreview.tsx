@@ -14,10 +14,6 @@ const COMPOSER_IMAGE_ZOOM_LEGACY_STORAGE_KEY = "pi-enh-plugin-composer-image-zoo
 const HISTORY_IMAGE_PREVIEW_PREFERENCES_EVENT = "pi:image-dblclick-preview-preferences-change";
 const HISTORY_IMAGE_PREVIEW_LEGACY_STORAGE_KEY = "pi-enh-plugin-image-dblclick-preview";
 
-interface ImagePreviewEnhancementBridge {
-  __PI_ENH_OPEN_HISTORY_IMAGE__?: (image: HTMLImageElement) => boolean;
-}
-
 function composerItem(value: unknown): ComposerGalleryItem | null {
   if (!value || typeof value !== "object") return null;
   const item = value as { src?: unknown; alt?: unknown; editContext?: unknown };
@@ -43,6 +39,8 @@ interface ImagePreviewProps {
   onEditSave?: (replacement: { data: string; mimeType: string; previewUrl?: string }) => Promise<boolean | void> | boolean | void;
   editContext?: unknown;
   galleryContext?: unknown;
+  autoOpen?: boolean;
+  onAutoOpenHandled?: () => void;
 }
 
 export function ImagePreview({
@@ -55,6 +53,8 @@ export function ImagePreview({
   onEditSave,
   editContext,
   galleryContext,
+  autoOpen = false,
+  onAutoOpenHandled,
 }: ImagePreviewProps) {
   const { t } = useI18n();
   const previewLabel = t("chat.previewImage");
@@ -182,7 +182,6 @@ export function ImagePreview({
 
   const handleClick = () => {
     setFailed(false);
-    const win = typeof window !== "undefined" ? window as unknown as ImagePreviewEnhancementBridge : null;
     // Re-read the existing setting for every click so a delayed preference event
     // cannot route a disabled composer attachment into the editor.
     const trigger = triggerRef.current;
@@ -190,12 +189,6 @@ export function ImagePreview({
       const image = trigger?.querySelector("img");
       const gallery = image ? collectNativeHistoryImages(image) : null;
       if (gallery) { setHistoryGallery(gallery); setMode("history"); setOpen(true); return; }
-    }
-    if (!isNativeOwner && !historyContext && trigger?.closest("[data-message-role], .chat-message, [data-message-id]")
-        && isEnhancementPluginEnabled("image-dblclick-preview")
-        && typeof win?.__PI_ENH_OPEN_HISTORY_IMAGE__ === "function") {
-      const image = trigger.querySelector("img");
-      if (image && win.__PI_ENH_OPEN_HISTORY_IMAGE__(image)) return;
     }
     const canEditComposerImage = isNativeOwner && isEnhancementPluginEnabled("composer-image-zoom");
     if (canEditComposerImage) {
@@ -226,6 +219,20 @@ export function ImagePreview({
     setMode("readonly");
     setOpen(true);
   };
+
+  const handleClickRef = useRef(handleClick);
+  handleClickRef.current = handleClick;
+  const autoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (!autoOpen) {
+      autoOpenedRef.current = false;
+      return;
+    }
+    if (autoOpenedRef.current) return;
+    autoOpenedRef.current = true;
+    handleClickRef.current();
+    onAutoOpenHandled?.();
+  }, [autoOpen, onAutoOpenHandled]);
 
   let renderedChildren = children;
   if (!isNativeOwner && isValidElement<React.ImgHTMLAttributes<HTMLImageElement>>(children) && children.type === "img") {

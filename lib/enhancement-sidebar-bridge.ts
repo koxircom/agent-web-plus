@@ -2,7 +2,7 @@ export interface EnhancementSidebarBridgeHandle<TSession = unknown> {
   refreshSessions: (showLoading?: boolean, force?: boolean) => unknown;
   getRawSessions: () => TSession[];
   getSessionGroups?: () => unknown[];
-  getExecutionEngine?: () => "pi" | "codex";
+  getExecutionEngine?: () => "pi" | "codex" | "acp";
   rerenderSessions: () => void;
   notifySessionDeleted: (sessionId: string) => void;
   setUnreadSession: (sessionId: string, isUnread: boolean, explicit?: boolean) => void;
@@ -177,7 +177,7 @@ function getOrCreateSidebarBridgeState(win: WindowRecord): SidebarBridgeState {
           const fn = list[i].getExecutionEngine;
           if (typeof fn === "function") {
             const engine = fn();
-            if (engine === "codex" || engine === "pi") return engine;
+            if (engine === "codex" || engine === "pi" || engine === "acp") return engine;
           }
         } catch {
           // Ignore faulty pane getter

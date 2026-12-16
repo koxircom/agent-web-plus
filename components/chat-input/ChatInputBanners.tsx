@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { getFileIcon } from "../FileIcons";
 import { formatAttachmentSize } from "@/lib/message-file-attachments";
 import { LazyAttachmentImagePreview } from "./ChatInputLazyControls";
@@ -9,11 +9,189 @@ import { NativeDisabledComposerModeNotice } from "./NativeComposerModeControls";
 import { referenceTitle } from "@/lib/session-reference-target";
 import { ModelErrorBanner, ModelNoticeBanner } from "./chat-input-helpers";
 
+const RING_RADIUS = 10.5;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const RING_CLOSE_MS = 280;
+const RING_REVEAL_MS = 520;
+
+function ImageRingProgressOverlay({
+  progress,
+  phase,
+}: {
+  progress: number;
+  phase: "loading" | "completing" | "revealing";
+}) {
+  const clamped = Math.max(0, Math.min(100, progress));
+  const dashOffset = RING_CIRCUMFERENCE * (1 - clamped / 100);
+  return (
+    <span
+      className={`chat-composer-thumb-mask is-${phase}`}
+      data-pi-image-ring-phase={phase}
+      aria-hidden="true"
+    >
+      <svg
+        className="chat-composer-thumb-ring"
+        width="24"
+        height="24"
+        viewBox="0 0 28 28"
+        fill="none"
+      >
+        <circle
+          className="chat-composer-thumb-ring-track"
+          cx="14"
+          cy="14"
+          r={RING_RADIUS}
+          strokeWidth="2.2"
+        />
+        <circle
+          className="chat-composer-thumb-ring-arc"
+          cx="14"
+          cy="14"
+          r={RING_RADIUS}
+          strokeWidth="2.2"
+          strokeDasharray={RING_CIRCUMFERENCE}
+          strokeDashoffset={dashOffset}
+        />
+      </svg>
+    </span>
+  );
+}
+
+function ComposerAttachedImageThumb({
+  img,
+  index,
+  attachedImages,
+  draftKey,
+  isCodexActive,
+  handleImageEditSave,
+  removeImage,
+}: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  img: any;
+  index: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  attachedImages: any[];
+  draftKey?: string;
+  isCodexActive: boolean;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  handleImageEditSave: any;
+  removeImage: (index: number) => void;
+}) {
+  const startProgress = typeof img?.initialRingProgress === "number"
+    ? Math.max(12, Math.min(88, img.initialRingProgress))
+    : 22;
+  const justCompletedAt = typeof img?.justCompletedAt === "number" ? img.justCompletedAt : null;
+  const [phase, setPhase] = useState<"completing" | "revealing" | "ready">(() =>
+    justCompletedAt !== null && Date.now() - justCompletedAt < 800 ? "completing" : "ready",
+  );
+  const [ringProgress, setRingProgress] = useState<number>(() =>
+    justCompletedAt !== null && Date.now() - justCompletedAt < 800 ? startProgress : 100,
+  );
+
+  useEffect(() => {
+    const isFresh = justCompletedAt !== null && Date.now() - justCompletedAt < 800;
+    if (!isFresh) {
+      setPhase("ready");
+      setRingProgress(100);
+      return;
+    }
+    setPhase("completing");
+    setRingProgress(startProgress);
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    if (typeof requestAnimationFrame === "function") {
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setRingProgress(100));
+      });
+    } else {
+      setRingProgress(100);
+    }
+    const revealTimer = setTimeout(() => setPhase("revealing"), RING_CLOSE_MS);
+    const doneTimer = setTimeout(() => setPhase("ready"), RING_REVEAL_MS);
+    return () => {
+      if (raf1 !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf1);
+      if (raf2 !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf2);
+      clearTimeout(revealTimer);
+      clearTimeout(doneTimer);
+    };
+  }, [img?.previewUrl, justCompletedAt, startProgress]);
+
+  const size = isCodexActive ? 44 : 56;
+  const isMasked = phase !== "ready";
+
+  return (
+    <div
+      className="chat-composer-thumb-item"
+      data-image-sync-state={phase}
+      style={{ position: "relative", flexShrink: 0 }}
+    >
+      <div
+        className={`chat-composer-thumb-frame${isMasked ? ` is-${phase}` : ""}`}
+        style={{ width: size, height: size }}
+      >
+        <LazyAttachmentImagePreview
+          key={img.previewUrl}
+          src={img.previewUrl}
+          nativeOwner={true}
+          editContext={{
+            index,
+            expectedImage: img,
+            sessionKey: draftKey,
+            replace: (replacement: { data: string; mimeType: string; previewUrl?: string }) =>
+              handleImageEditSave(index, img, draftKey, replacement),
+          }}
+          galleryContext={{
+            items: attachedImages.map((item: { previewUrl?: string }, idx: number) => ({
+              src: item.previewUrl,
+              alt: `第 ${idx + 1} 张截图`,
+              editContext: {
+                index: idx,
+                expectedImage: item,
+                sessionKey: draftKey,
+                replace: (rep: { data: string; mimeType: string; previewUrl?: string }) =>
+                  handleImageEditSave(idx, item, draftKey, rep),
+              },
+            })),
+            initialIndex: index,
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={img.previewUrl}
+            alt=""
+            className={`chat-composer-thumb-img${phase === "completing" ? " is-loading" : ""}`}
+            style={{ width: size, height: size, objectFit: "cover", borderRadius: 6, border: "1px solid var(--border)", display: "block" }}
+          />
+        </LazyAttachmentImagePreview>
+        {isMasked && <ImageRingProgressOverlay progress={ringProgress} phase={phase} />}
+      </div>
+      <button
+        type="button"
+        aria-label="移除图片"
+        title="移除图片"
+        onClick={() => removeImage(index)}
+        style={{
+          position: "absolute", top: -4, right: -4, zIndex: 3,
+          width: 16, height: 16, borderRadius: "50%",
+          background: "var(--bg-panel)", border: "1px solid var(--border)",
+          display: "flex", alignItems: "center", justifyContent: "center",
+          cursor: "pointer", padding: 0, color: "var(--text-muted)",
+        }}
+      >
+        <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+          <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function ChatInputBanners({ ctx }: { ctx: any }) {
   const {
     attachedFiles,
     attachedImages,
+    pendingImages = [],
     attachedReferences,
     referenceTooltip,
     removeSessionReference,
@@ -53,7 +231,6 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
         <div className={isCodexActive ? "chat-composer-banner-stack" : ""}>
         {!compact && !modesEnabled && <NativeDisabledComposerModeNotice key={currentPromptSessionId ?? ""} sessionId={currentPromptSessionId} />}
         <ModelErrorBanner error={modelError} />
-        {isImageProcessing && <div role="status" style={{ fontSize: 12, color: "var(--text-muted)", padding: "2px 8px" }}>图片处理中…</div>}
         {tooManyImagesNotice && (
           <ModelNoticeBanner tone="error" title={tooManyImagesNotice.title} body={tooManyImagesNotice.body} />
         )}
@@ -66,7 +243,7 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
           />
         )}
         {showImageUnsupportedWarning && (() => {
-          const entry = modelList?.find((m: any) => m.provider === model?.provider && m.id === model?.modelId);
+          const entry = modelList?.find((m: { provider?: string; id?: string; name?: string }) => m.provider === model?.provider && m.id === model?.modelId);
           return (
             <ModelNoticeBanner
               tone="warning"
@@ -145,7 +322,7 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
         {/* Quoted sessions */}
         {Array.isArray(attachedReferences) && attachedReferences.length > 0 && (
           <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-            {attachedReferences.map((reference: any) => (
+            {attachedReferences.map((reference: { id: string; title: string; cwd?: string; modified?: string }) => (
               <span
                 key={reference.id}
                 title={referenceTooltip(reference)}
@@ -184,7 +361,7 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
           </div>
         )}
         {/* Image previews */}
-        {attachedImages.length > 0 && (
+        {(attachedImages.length > 0 || pendingImages.length > 0) && (
           <div
             className={isCodexActive ? "chat-composer-attachments" : ""}
             style={{
@@ -194,60 +371,49 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
               flexWrap: isCodexActive ? "nowrap" : "wrap",
             }}
           >
-            {attachedImages.map((img: any, i: number) => (
-              <div key={i} style={{ position: "relative", flexShrink: 0 }}>
-                <LazyAttachmentImagePreview
-                  key={img.previewUrl}
-                  src={img.previewUrl}
-                  nativeOwner={true}
-                  editContext={{
-                    index: i,
-                    expectedImage: img,
-                    sessionKey: draftKey,
-                    replace: (replacement: { data: string; mimeType: string; previewUrl?: string }) =>
-                      handleImageEditSave(i, img, draftKey, replacement),
-                  }}
-                  galleryContext={{
-                    items: attachedImages.map((item: any, idx: number) => ({
-                      src: item.previewUrl,
-                      alt: `第 ${idx + 1} 张截图`,
-                      editContext: {
-                        index: idx,
-                        expectedImage: item,
-                        sessionKey: draftKey,
-                        replace: (rep: { data: string; mimeType: string; previewUrl?: string }) =>
-                          handleImageEditSave(idx, item, draftKey, rep),
-                      },
-                    })),
-                    initialIndex: i,
-                  }}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={img.previewUrl}
-                    alt=""
-                    style={{ width: isCodexActive ? 44 : 56, height: isCodexActive ? 44 : 56, objectFit: "cover", borderRadius: 6, border: "1px solid var(--border)", display: "block" }}
-                  />
-                </LazyAttachmentImagePreview>
-                <button
-                  type="button"
-                  aria-label="移除图片"
-                  title="移除图片"
-                  onClick={() => removeImage(i)}
-                  style={{
-                    position: "absolute", top: -4, right: -4,
-                    width: 16, height: 16, borderRadius: "50%",
-                    background: "var(--bg-panel)", border: "1px solid var(--border)",
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    cursor: "pointer", padding: 0, color: "var(--text-muted)",
-                  }}
-                >
-                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
-                  </svg>
-                </button>
-              </div>
+            {attachedImages.map((img: { previewUrl?: string; justCompletedAt?: number; initialRingProgress?: number }, i: number) => (
+              <ComposerAttachedImageThumb
+                key={img.previewUrl || i}
+                img={img}
+                index={i}
+                attachedImages={attachedImages}
+                draftKey={draftKey}
+                isCodexActive={isCodexActive}
+                handleImageEditSave={handleImageEditSave}
+                removeImage={removeImage}
+              />
             ))}
+            {pendingImages.map((item: { id: string; previewUrl?: string; progress?: number }) => {
+              const size = isCodexActive ? 44 : 56;
+              return (
+                <div
+                  key={item.id}
+                  role="status"
+                  aria-live="polite"
+                  aria-busy="true"
+                  aria-label="图片加载中"
+                  className="chat-composer-thumb-item is-loading"
+                  data-pi-image-loading="true"
+                  data-image-sync-state="loading"
+                  data-image-progress={Math.round(item.progress ?? 0)}
+                  style={{ position: "relative", flexShrink: 0 }}
+                >
+                  <div
+                    className="chat-composer-thumb-frame is-loading"
+                    style={{ width: size, height: size }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={item.previewUrl}
+                      alt=""
+                      className="chat-composer-thumb-img is-loading"
+                      style={{ width: size, height: size, objectFit: "cover", borderRadius: 6, border: "1px solid var(--border)", display: "block" }}
+                    />
+                    <ImageRingProgressOverlay progress={item.progress ?? 18} phase="loading" />
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -262,7 +428,7 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
               flexWrap: "wrap",
             }}
           >
-            {attachedFiles.map((file: any) => (
+            {attachedFiles.map((file: import("@/lib/draft-store").ChatDraftFile) => (
               <div
                 key={file.id}
                 data-testid="composer-file-card"

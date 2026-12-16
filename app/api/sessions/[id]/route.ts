@@ -1,6 +1,7 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { withConnectionDiagnostics } from "@/lib/connection-diagnostics-server";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { selectSessionReadRuntime, isSessionReadStable } from "@/lib/session-read-source";
 import { NextResponse } from "next/server";
 import { existsSync, statSync } from "fs";
@@ -24,6 +25,7 @@ import { jsonResponse } from "@/lib/json-response";
 import { negotiateSessionSync, type SessionSyncScope } from "@/lib/session-sync-server";
 import { getSessionHistoryPool, HistoryAbortedError } from "@/lib/session-history-pool";
 import { buildSessionDetailSnapshot, type SessionDetailSnapshot } from "@/lib/session-detail-snapshot";
+import { ensureHalfMonthlyPricingScheduler } from "@/lib/model-pricing-sync";
 import { attachTranscriptNotices, hasAnyNoticeSetting, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 import type { SessionEntry } from "@/lib/types";
 import {
@@ -33,6 +35,7 @@ import {
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 ensureSessionWriteGuardInstalled();
+ensureHalfMonthlyPricingScheduler();
 
 function sessionSnapshotChanged(message: string): Error & { statusCode: number } {
   const error = new Error(message) as Error & { statusCode: number };
@@ -61,6 +64,24 @@ async function handleGet(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (isAcpSessionId(id)) {
+    try {
+      return Response.json(await (await import("@/lib/execution-engines/acp-engine")).readAcpSession(id, req), { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 502;
+      if (status === 404) {
+        const tombstone = findSessionDeletionTombstone(id);
+        if (tombstone) {
+          return NextResponse.json(
+            { error: "Session deleted", code: "session_deleted", deletedAt: tombstone.deletedAt },
+            { status: 410, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+      }
+      return Response.json({ error: error instanceof Error ? error.message : "Antigravity ACP 会话读取失败" },
+        { status: status >= 400 && status <= 599 ? status : 502, headers: { "Cache-Control": "no-store" } });
+    }
+  }
   if (isCodexSessionId(id)) {
     try {
       return Response.json(await (await import("@/lib/execution-engines/codex-engine")).readCodexSession(id, req), { headers: { "Cache-Control": "no-store" } });
@@ -409,6 +430,14 @@ export async function PATCH(
       return NextResponse.json({ error: "请求格式不正确" }, { status: 400 });
     }
     const body = bodyValue as Record<string, unknown>;
+    if (isAcpSessionId(id)) {
+      if (typeof body.name === "string" && body.name.trim()) {
+        const runtime = await (await import("@/lib/execution-engines/acp-engine")).getAcpRuntime(id);
+        await runtime.send({ type: "set_session_name", name: body.name.trim() });
+        return NextResponse.json({ ok: true });
+      }
+      return NextResponse.json({ error: "name is required" }, { status: 400 });
+    }
     if (isCodexSessionId(id)) {
       const hasExpectedSource = Object.prototype.hasOwnProperty.call(body, "expectedSource");
       if (typeof body.action === "string" && ["pin", "unpin", "archive", "unarchive", "read", "unread"].includes(body.action)) {
@@ -448,6 +477,16 @@ export async function PATCH(
     if (typeof name !== "string") {
       return NextResponse.json({ error: "name is required" }, { status: 400 });
     }
+    const trimmedName = name.trim();
+    const liveRpc = getRpcSession(id);
+    if (liveRpc?.isAlive()) {
+      liveRpc.inner.setSessionName(trimmedName);
+      if (liveRpc.sessionFile) {
+        invalidateSessionManagerCache(liveRpc.sessionFile);
+      }
+      invalidateSessionListCache();
+      return NextResponse.json({ ok: true });
+    }
     const filePath = await resolveSessionPath(id);
     if (!filePath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
@@ -455,7 +494,7 @@ export async function PATCH(
 
     // PATCH writes via appendSessionInfo — open fresh, bypassing the cache.
     const sm = openSessionManager(filePath, { mutable: true });
-    sm.appendSessionInfo(name.trim());
+    sm.appendSessionInfo(trimmedName);
     invalidateSessionManagerCache(filePath);
     invalidateSessionListCache();
     return NextResponse.json({ ok: true });
@@ -470,6 +509,17 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const { denied } = await authorizeRequestSessionAccess(_req, id);
   if (denied) {
     return NextResponse.json({ error: "当前账号无权删除该会话" }, { status: 403 });
+  }
+  if (isAcpSessionId(id)) {
+    try {
+      const { deleteAcpSession } = await import("@/lib/execution-engines/acp-engine");
+      await deleteAcpSession(id);
+      recordConfirmedExternalSessionDeletions([id], "api-single");
+      return NextResponse.json({ ok: true, deletedSessionIds: [id] });
+    } catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : "删除会话失败，请稍后重试" },
+        { status: (error as { status?: number }).status || 502 });
+    }
   }
   if (isCodexSessionId(id)) {
     try {

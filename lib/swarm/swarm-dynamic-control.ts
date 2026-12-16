@@ -144,6 +144,12 @@ export function createSwarmDynamicControlOps(deps: SwarmDynamicControlDeps) {
       throw new SwarmOrchestratorError("conflict", 409, `Worker(${worker.name}) 当前未处于待拍板状态`);
     }
 
+    const active = activeRuns.get(swarmId);
+    const waiter = active?.pendingDecisions.get(worker.id);
+    if (!waiter) {
+      throw new Error(`Worker @${worker.name} 当前没有活跃的待拍板执行挂起（请先恢复 Swarm 后重试）`);
+    }
+
     const questionText = worker.pendingDecision?.question;
     store.updateWorker(swarmId, worker.id, {
       status: "working",
@@ -165,12 +171,8 @@ export function createSwarmDynamicControlOps(deps: SwarmDynamicControlDeps) {
       text: msgText,
     });
 
-    const active = activeRuns.get(swarmId);
-    const waiter = active?.pendingDecisions.get(worker.id);
-    if (waiter) {
-      active?.pendingDecisions.delete(worker.id);
-      waiter.resolve(cleanAnswer);
-    }
+    active?.pendingDecisions.delete(worker.id);
+    waiter.resolve(cleanAnswer);
 
     return {
       swarm: appended.board,

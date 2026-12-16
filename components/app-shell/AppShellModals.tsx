@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import {
   getAccountModalOpen,
   getSettingsSection,
@@ -9,48 +9,65 @@ import {
   subscribeAccountModalOpen,
   subscribeSettingsSection,
 } from "@/lib/modal-open-controllers";
+import type { ExecutionEngine } from "@/lib/execution-engine-capabilities";
+import type { ArtifactCanvasPayload } from "@/lib/artifact-preview";
+import type { ProjectTrustStatus } from "@/lib/api-types";
+import type { ProjectTrustFailure } from "../ProjectTrustDialog";
 import { GitMultiDiffModal } from "../GitMultiDiffModal";
+import { isPortalArtifactCanvas, PortalCanvasDrawer } from "../PortalPreviewBar";
 import {
+  AccountPermissionsModal,
   ArtifactCanvasDrawer,
-  getResolvedAccountPermissionsModal,
-  getResolvedSettingsPanel,
-  preloadAccountPermissionsModal,
-  preloadSettingsPanel,
   ProjectTrustDialog,
+  SettingsPanel,
 } from "./AppShellDynamicPanels";
 
 const serverFalse = () => false;
 const serverNull = () => null;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function SettingsPanelHost({ ctx }: { ctx: any }) {
+export interface AppShellModalsContext {
+  activeCwd?: string | null;
+  activeExecutionEngine: ExecutionEngine;
+  artifactCanvas: ArtifactCanvasPayload | null;
+  setArtifactCanvas: Dispatch<SetStateAction<ArtifactCanvasPayload | null>>;
+  explorerRefreshKey: number;
+  explorerVisible: boolean;
+  gitDiffModalOpen: boolean;
+  setGitDiffModalOpen: Dispatch<SetStateAction<boolean>>;
+  handleExplorerRefresh: () => void;
+  handleExplorerVisibilityChange: (visible: boolean) => void;
+  handleProjectTrustChanged: (cwd: string, status: ProjectTrustStatus) => void;
+  handleQuoteSelectionChange: (enabled: boolean) => void;
+  handleReviewDiffWithAi: (prompt: string) => void;
+  handleTopbarGitVisibilityChange: (visible: boolean) => void;
+  handleTrustProject: () => Promise<void> | void;
+  openProjectTrustDialog: () => void;
+  piExecutionReady: boolean;
+  projectTrust: ProjectTrustStatus | null;
+  projectTrustBusy: boolean;
+  projectTrustCwd: string | null;
+  projectTrustDialogOpen: boolean;
+  projectTrustError: ProjectTrustFailure | null;
+  quoteSelectionEnabled: boolean;
+  resolveSettingsReturnFocus: (opener: Element) => Element | null;
+  selectedSession: { id: string } | null;
+  setModelsRefreshKey: Dispatch<SetStateAction<number>>;
+  setProjectTrust: Dispatch<SetStateAction<ProjectTrustStatus | null>>;
+  setProjectTrustDialogOpen: Dispatch<SetStateAction<boolean>>;
+  setSessionKey: Dispatch<SetStateAction<number>>;
+  topbarGitVisible?: boolean;
+  // Additional AppShell state keys accepted structurally by callers
+  [key: string]: unknown;
+}
+
+function SettingsPanelHost({ ctx }: { ctx: AppShellModalsContext }) {
   const settingsSection = useSyncExternalStore(
     subscribeSettingsSection,
     getSettingsSection,
     serverNull,
   );
-  const [loadedPanel, setLoadedPanel] = useState(() => getResolvedSettingsPanel());
-  useEffect(() => {
-    if (!settingsSection || loadedPanel) return;
-    const cached = getResolvedSettingsPanel();
-    if (cached) {
-      setLoadedPanel(() => cached);
-      return;
-    }
-    let active = true;
-    void preloadSettingsPanel()
-      .then((mod) => {
-        if (active) setLoadedPanel(() => mod);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [settingsSection, loadedPanel]);
 
   if (!settingsSection) return null;
-  const SettingsPanel = loadedPanel ?? getResolvedSettingsPanel();
-  if (!SettingsPanel) return null;
 
   const {
     activeCwd,
@@ -77,7 +94,7 @@ function SettingsPanelHost({ ctx }: { ctx: any }) {
       resolveReturnFocus={resolveSettingsReturnFocus}
       cwd={piExecutionReady ? projectTrustCwd : null}
       sessionId={piExecutionReady ? selectedSession?.id ?? null : null}
-      browserTabContext={{ cwd: activeCwd, engine: activeExecutionEngine }}
+      browserTabContext={{ cwd: activeCwd ?? null, engine: activeExecutionEngine }}
       initialSection={settingsSection}
       explorerVisible={explorerVisible}
       onExplorerVisibilityChange={handleExplorerVisibilityChange}
@@ -103,33 +120,12 @@ function AccountPermissionsModalHost({ activeCwd }: { activeCwd: string | null }
     getAccountModalOpen,
     serverFalse,
   );
-  const [loadedModal, setLoadedModal] = useState(() => getResolvedAccountPermissionsModal());
-  useEffect(() => {
-    if (!accountModalOpen || loadedModal) return;
-    const cached = getResolvedAccountPermissionsModal();
-    if (cached) {
-      setLoadedModal(() => cached);
-      return;
-    }
-    let active = true;
-    void preloadAccountPermissionsModal()
-      .then((mod) => {
-        if (active) setLoadedModal(() => mod);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [accountModalOpen, loadedModal]);
 
   if (!accountModalOpen) return null;
-  const AccountPermissionsModal = loadedModal ?? getResolvedAccountPermissionsModal();
-  if (!AccountPermissionsModal) return null;
   return <AccountPermissionsModal cwd={activeCwd} onClose={() => setAccountModalOpen(false)} />;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function AppShellModals({ ctx }: { ctx: any }) {
+export function AppShellModals({ ctx }: { ctx: AppShellModalsContext }) {
   const {
     activeCwd,
     artifactCanvas,
@@ -139,29 +135,15 @@ export function AppShellModals({ ctx }: { ctx: any }) {
     handleExplorerRefresh,
     handleReviewDiffWithAi,
     setGitDiffModalOpen,
-    checkpointModal,
-    ensureActiveSessionForSwarm,
-    handleOpenSession,
     handleTrustProject,
-    hydrateSelectedSession,
     piExecutionReady,
     projectTrustBusy,
     projectTrustCwd,
     projectTrustDialogOpen,
     projectTrustError,
-    runningSessionIds,
     selectedSession,
-    setActiveSwarmCount,
-    setCheckpointModal,
-    setExplorerRefreshKey,
     setProjectTrust,
     setProjectTrustDialogOpen,
-    setRefreshKey,
-    setSessionRefreshKey,
-    setSwarmInitialId,
-    setSwarmPanelOpen,
-    swarmInitialId,
-    swarmPanelOpen,
   } = ctx;
   return (
     <>
@@ -180,13 +162,21 @@ export function AppShellModals({ ctx }: { ctx: any }) {
       />
     )}
     {artifactCanvas && (
-      <ArtifactCanvasDrawer
-        artifact={artifactCanvas}
-        activeCwd={activeCwd}
-        sessionId={selectedSession?.id ?? null}
-        onClose={() => setArtifactCanvas(null)}
-        onSavedToWorkspace={handleExplorerRefresh}
-      />
+      isPortalArtifactCanvas(artifactCanvas) ? (
+        <PortalCanvasDrawer
+          url={artifactCanvas.code}
+          title={artifactCanvas.title || "Live Portal 预览"}
+          onClose={() => setArtifactCanvas(null)}
+        />
+      ) : (
+        <ArtifactCanvasDrawer
+          artifact={artifactCanvas}
+          activeCwd={activeCwd ?? undefined}
+          sessionId={selectedSession?.id ?? null}
+          onClose={() => setArtifactCanvas(null)}
+          onSavedToWorkspace={handleExplorerRefresh}
+        />
+      )
     )}
     <AccountPermissionsModalHost activeCwd={activeCwd ?? null} />
     {gitDiffModalOpen && activeCwd && (
@@ -197,6 +187,7 @@ export function AppShellModals({ ctx }: { ctx: any }) {
         onClose={() => setGitDiffModalOpen(false)}
         onDeliveryComplete={handleExplorerRefresh}
         onReviewWithAi={handleReviewDiffWithAi}
+        onSendAnnotations={handleReviewDiffWithAi}
       />
     )}
     </>

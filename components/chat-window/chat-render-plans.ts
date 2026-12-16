@@ -5,15 +5,12 @@ import {
 } from "@/lib/chat-virtual-window";
 import { splitAssistantDisplayRuns } from "@/lib/enhancement-chat-bridge";
 import {
-  getAssistantErrorMessage,
-  isAssistantTruncated,
   isHiddenCustomMessage,
   isMessageGroupAnchor,
 } from "@/lib/message-display";
 import { userMessageRenderKey } from "@/lib/prompt-recovery";
 import {
   createToolProcessSummary,
-  getToolPublicStatus,
   includeToolInProcessSummary,
   type ToolProcessSummary,
 } from "@/lib/tool-public-status";
@@ -35,6 +32,9 @@ export type MessagePlan = {
   writtenFilesTarget?: boolean;
   toolCallsSettled?: boolean;
   withNotices?: boolean;
+  hideRepeatedHeader?: boolean;
+  /** Rendered inside the surrounding process group instead of standing alone. */
+  inProcessGroup?: boolean;
 };
 
 export type ProcessPlan = {
@@ -47,6 +47,9 @@ export type ProcessPlan = {
     messageOverride: AgentMessage;
     toolCallsSettled?: boolean;
     withNotices?: boolean;
+    compactProgress?: boolean;
+    /** Public commentary shown above the collapsed tool summary. */
+    commentary?: boolean;
   }>;
   toolStates: ToolProcessSummary;
   streamingThinking: boolean;
@@ -70,71 +73,18 @@ export function getCachedAssistantDisplayRuns(
   return computed;
 }
 
-const BLOCKER_OR_DECISION_PATTERN =
-  /(卡住|阻塞|受阻|失败|报错|异常|超时|无法继续|需要确认|请确认|等待确认|请决定|权限不足|被拦截|WAF|403|401|502|503|blocked|stuck|timeout|failed|error|need[s]?\s+confirm|approval)/i;
-
-function extractPublicRunText(message: AssistantMessage): string {
-  if (!Array.isArray(message.content)) return "";
-  return message.content
-    .filter((block): block is Extract<AssistantContentBlock, { type: "text" }> => block.type === "text")
-    .map((block) => block.text)
-    .join("\n")
-    .trim();
-}
-
-function isInteractivePromptTool(toolName: string): boolean {
-  return toolName === "ask_user" || toolName === "select_quick_action";
-}
-
-/** Decide whether a public text run during a tool/thinking turn should stay visible or fold into ProcessDetailsGroup. */
-export function shouldKeepIntermediatePublicRun(params: {
-  message: AssistantMessage;
-  runText: string;
-  finalInTurn: boolean;
+/** Codex-style output: keep every public commentary run visible in place; only thinking/tool blocks fold into ProcessDetailsGroup. */
+export function shouldKeepIntermediatePublicRun(params?: {
+  message?: AssistantMessage;
+  runText?: string;
+  finalInTurn?: boolean;
   isLastPublicRun?: boolean;
-  sessionActive: boolean;
-  settled: boolean;
-  toolResultsMap: Map<string, ToolResultMessage>;
-  hasProcessContext: boolean;
+  sessionActive?: boolean;
+  settled?: boolean;
+  toolResultsMap?: Map<string, ToolResultMessage>;
+  hasProcessContext?: boolean;
 }): boolean {
-  const {
-    message,
-    runText,
-    finalInTurn,
-    isLastPublicRun = true,
-    sessionActive,
-    settled,
-    toolResultsMap,
-    hasProcessContext,
-  } = params;
-  if (!hasProcessContext) return true;
-
-  const toolCalls = Array.isArray(message.content)
-    ? message.content.filter((block): block is Extract<AssistantContentBlock, { type: "toolCall" }> => block.type === "toolCall")
-    : [];
-  const hasInteractiveTool = toolCalls.some((block) => isInteractivePromptTool(block.toolName));
-  const hasNonInteractiveToolCall = toolCalls.some((block) => !isInteractivePromptTool(block.toolName));
-
-  if (finalInTurn && isLastPublicRun && !(sessionActive && (message.stopReason === "toolUse" || hasNonInteractiveToolCall))) {
-    return true;
-  }
-  if (Boolean(getAssistantErrorMessage(message) || message.retryAttempt || isAssistantTruncated(message))) {
-    return true;
-  }
-  if (hasInteractiveTool) return true;
-  if (toolCalls.some((block) => getToolPublicStatus(block, toolResultsMap.get(block.toolCallId), { settled }) === "failure")) {
-    return true;
-  }
-  if (BLOCKER_OR_DECISION_PATTERN.test(runText)) return true;
-  if (
-    runText.length >= 280
-    || /^#{1,3}\s/m.test(runText)
-    || runText.includes("```")
-    || /^\|.+\|$/m.test(runText)
-  ) {
-    return true;
-  }
-  return false;
+  return true;
 }
 
 export function buildChatRenderPlanState(params: {
@@ -216,6 +166,7 @@ export function buildChatRenderPlanState(params: {
     }
   }
 
+  let seenPublicAssistantInTurn = false;
   for (let idx = 0; idx < displayMessages.length; idx += 1) {
     const message = displayMessages[idx];
     const settled = !sessionActive || idx < lastTurnAnchorIdx;
@@ -223,6 +174,7 @@ export function buildChatRenderPlanState(params: {
     if (message.role !== "assistant") {
       if (message.role === "toolResult") continue;
       flushProcess();
+      if (isMessageGroupAnchor(message)) seenPublicAssistantInTurn = false;
       plans.push(makeMessagePlan(idx));
       continue;
     }
@@ -235,10 +187,8 @@ export function buildChatRenderPlanState(params: {
       const key = `${idx}-${run.message.displayBlockIndices?.[0] ?? runIndex}`;
       if (run.kind === "public") {
         const isLastPublicRun = !runs.slice(runIndex + 1).some((later) => later.kind === "public");
-        const runText = extractPublicRunText(run.message);
         const keepPublic = shouldKeepIntermediatePublicRun({
           message,
-          runText,
           finalInTurn,
           isLastPublicRun,
           sessionActive,
@@ -247,15 +197,47 @@ export function buildChatRenderPlanState(params: {
           hasProcessContext: Boolean(processPlan || hasMessageProcessRun),
         });
         if (keepPublic) {
+          const isTurnFinalRun = finalInTurn && runIndex === runs.length - 1;
+          // Codex CLI grouping: a commentary run belongs to the tool work that
+          // follows it, so only the turn's final answer stands alone. Every
+          // intermediate run joins the process group directly above its tools.
+          if (!isTurnFinalRun) {
+            if (!processPlan) {
+              processPlan = {
+                kind: "process",
+                key: `process-${key}`,
+                processKey: key,
+                parts: [],
+                toolStates: createToolProcessSummary(),
+                streamingThinking: false,
+                refIndex: visibleRefIndexByMessage.get(idx),
+                reveal: false,
+              };
+            }
+            processPlan.reveal ||= Boolean(pendingSearchScroll && entryIds[idx] === pendingSearchScroll.entryId && (!searchBlock || run.message.content.includes(searchBlock)));
+            processPlan.parts.push({
+              idx,
+              keyPrefix: `public-${runIndex}`,
+              messageOverride: run.message,
+              toolCallsSettled: settled,
+              withNotices: runIndex === runs.length - 1,
+              compactProgress: false,
+              commentary: true,
+            });
+            seenPublicAssistantInTurn = true;
+            return;
+          }
           flushProcess();
+          seenPublicAssistantInTurn = true;
           plans.push(makeMessagePlan(idx, {
             keyPrefix: `public-${runIndex}`,
             messageOverride: run.message,
-            showTimestamp: finalInTurn && runIndex === runs.length - 1,
+            showTimestamp: true,
             durationTarget: isLastPublicRun,
             writtenFilesTarget: finalInTurn && idx < messagesLength && runIndex === runs.length - 1,
             toolCallsSettled: settled,
             withNotices: runIndex === runs.length - 1,
+            hideRepeatedHeader: false,
           }));
           return;
         }
@@ -278,6 +260,7 @@ export function buildChatRenderPlanState(params: {
           messageOverride: run.message,
           toolCallsSettled: settled,
           withNotices: runIndex === runs.length - 1,
+          compactProgress: true,
         });
         return;
       }
@@ -295,7 +278,8 @@ export function buildChatRenderPlanState(params: {
         };
       }
       processPlan.reveal ||= Boolean(pendingSearchScroll && entryIds[idx] === pendingSearchScroll.entryId && (!searchBlock || run.message.content.includes(searchBlock)));
-      for (const block of run.message.content) {
+      for (const block of run.message.content ?? []) {
+        if (!block || typeof block !== "object") continue;
         if (block.type === "toolCall") {
           includeToolInProcessSummary(
             processPlan.toolStates,
@@ -307,7 +291,14 @@ export function buildChatRenderPlanState(params: {
         }
         if (block.type === "thinking" && idx === messagesLength && isStreaming) processPlan.streamingThinking = true;
       }
-      processPlan.parts.push({ idx, keyPrefix: `technical-${runIndex}`, messageOverride: run.message, toolCallsSettled: settled, withNotices: runIndex === runs.length - 1 });
+      processPlan.parts.push({
+        idx,
+        keyPrefix: `technical-${runIndex}`,
+        messageOverride: run.message,
+        toolCallsSettled: settled,
+        withNotices: runIndex === runs.length - 1,
+        compactProgress: true,
+      });
     });
   }
   flushProcess();
@@ -334,11 +325,11 @@ export function buildChatRenderPlanState(params: {
     if (msg.role === "user") {
       const textLen = typeof msg.content === "string"
         ? msg.content.length
-        : msg.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0);
+        : (Array.isArray(msg.content) ? msg.content : []).reduce((sum, block) => sum + (block?.type === "text" ? block.text.length : 0), 0);
       return { key: plan.key, estimatedHeight: estimatePlanHeight("user", textLen), keepAnchorPlaceholder: true };
     }
     if (msg.role === "assistant") {
-      const textLen = msg.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : block.type === "thinking" ? Math.min(block.thinking.length, 400) : 120), 0);
+      const textLen = (Array.isArray(msg.content) ? msg.content : []).reduce((sum, block) => sum + (block?.type === "text" ? block.text.length : block?.type === "thinking" ? Math.min(block.thinking.length, 400) : 120), 0);
       return { key: plan.key, estimatedHeight: estimatePlanHeight("assistant", textLen), keepAnchorPlaceholder: false };
     }
     return { key: plan.key, estimatedHeight: estimatePlanHeight("other"), keepAnchorPlaceholder: false };

@@ -14,6 +14,7 @@ import { isVideoPath } from "@/lib/file-types";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { parseSkillExpansion, skillExpansionToCommand } from "@/lib/slash-display";
 import { parseUserMessageAttachments } from "@/lib/message-file-attachments";
+import { parseSystemInterruptText } from "@/lib/message-display";
 import { encodePathForApi } from "@/lib/file-upload-client";
 import type { ImageContent, TextContent, UserMessage } from "@/lib/types";
 import {
@@ -31,7 +32,7 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
   liveTaskTiming?: LiveTaskTiming | null;
   cwd?: string;
   sessionId?: string;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   composerFilePasteEnabled: boolean;
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
@@ -54,6 +55,7 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
           .filter((b): b is TextContent => b.type === "text")
           .map((b) => b.text)
           .join("\n");
+  const systemInterrupt = useMemo(() => parseSystemInterruptText(sourceContent), [sourceContent]);
   const rawContent = stripDimensionNotes(stripSerializedAnnotationBlocks(sourceContent));
   const parsedMessageContent = useMemo(() => {
     return parseUserMessageAttachments(rawContent, { displayLegacyFilenames: true });
@@ -233,6 +235,69 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
   const canNavigate = !!entryId && !!onNavigate;
 
   const copyContent = () => copyMessageText(copyTarget);
+
+  if (systemInterrupt) {
+    return (
+      <div
+        data-message-role="system-interrupt"
+        data-system-interrupt="true"
+        data-system-interrupt-rule={systemInterrupt.rule}
+        style={{ marginBottom: 12, display: "flex", flexDirection: "column", alignItems: "flex-start" }}
+      >
+        <details
+          style={{
+            maxWidth: "min(680px, 92%)",
+            background: "color-mix(in srgb, var(--warning, #f59e0b) 8%, var(--bg-surface, var(--bg)))",
+            border: "1px solid color-mix(in srgb, var(--warning, #f59e0b) 28%, var(--border))",
+            borderRadius: 10,
+            padding: "6px 10px",
+            fontSize: 12,
+            color: "var(--text-muted)",
+          }}
+        >
+          <summary
+            style={{
+              cursor: "pointer",
+              listStyle: "none",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              color: "var(--text-dim, var(--text-muted))",
+              userSelect: "none",
+            }}
+          >
+            <span aria-hidden="true" style={{ fontSize: 12 }}>🛡️</span>
+            <span style={{ fontWeight: 500, color: "var(--text)" }}>
+              安全守卫中断 · {systemInterrupt.rule}
+            </span>
+            {systemInterrupt.matchedExcerpt && (
+              <code
+                style={{
+                  fontSize: 11,
+                  padding: "1px 5px",
+                  borderRadius: 4,
+                  background: "var(--bg-hover, rgba(255,255,255,0.06))",
+                  color: "var(--text-muted)",
+                  maxWidth: 220,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {systemInterrupt.matchedExcerpt}
+              </code>
+            )}
+            {time && (
+              <span style={{ marginLeft: "auto", fontSize: 11, opacity: 0.7 }}>{time}</span>
+            )}
+          </summary>
+          <div style={{ marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--border)", lineHeight: 1.5, color: "var(--text-muted)", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+            {systemInterrupt.compliance}
+          </div>
+        </details>
+      </div>
+    );
+  }
 
   return (
     <div

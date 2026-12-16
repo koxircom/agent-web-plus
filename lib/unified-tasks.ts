@@ -3,7 +3,7 @@ import type { CodexSubagentItem } from "./execution-engines/codex-subagents";
 import type { SwarmBoardSummary } from "./swarm-list-lite";
 import type { SessionInfo, SubagentSessionStatus } from "./types";
 
-export type UnifiedTaskKind = "pi_subagent" | "codex_subagent" | "swarm_board" | "swarm_worker";
+export type UnifiedTaskKind = "pi_subagent" | "codex_subagent" | "acp_subagent" | "swarm_board" | "swarm_worker";
 
 export type UnifiedTaskStatus =
   | "running"
@@ -116,16 +116,17 @@ export function mapPiSubagentToUnifiedTask(
 
 export function mapCodexSubagentToUnifiedTask(
   agent: CodexSubagentItem,
-  options: { parentActive?: boolean; locale?: string } = {},
+  options: { parentActive?: boolean; locale?: string; engine?: "codex" | "acp" } = {},
 ): UnifiedTaskItem {
   const locale = options.locale ?? "zh-CN";
   const parentActive = Boolean(options.parentActive);
+  const engine = options.engine === "acp" ? "acp" : "codex";
   let status: UnifiedTaskStatus;
-  if (agent.status === "inProgress") {
+  if (agent.status === "inProgress" || agent.status === "running") {
     status = !parentActive || agent.archived ? "aborted" : "running";
-  } else if (agent.status === "completed") {
+  } else if (agent.status === "completed" || agent.status === "done") {
     status = "completed";
-  } else if (agent.status === "failed") {
+  } else if (agent.status === "failed" || agent.status === "error") {
     status = "failed";
   } else {
     // Normalize interrupted / aborted / unknown -> aborted (no raw English "unknown")
@@ -133,9 +134,10 @@ export function mapCodexSubagentToUnifiedTask(
   }
 
   const title = (agent.title || agent.nickname || agent.id).trim();
+  const defaultRoleLabel = engine === "acp" ? "Antigravity" : "Codex";
   const rolePart = agent.nickname && agent.role
     ? `${agent.nickname} (${agent.role})`
-    : agent.nickname || agent.role || "Codex";
+    : agent.nickname || agent.role || defaultRoleLabel;
   const statusHint =
     status === "aborted"
       ? (locale === "en" ? "Interrupted" : "已中断")
@@ -145,8 +147,8 @@ export function mapCodexSubagentToUnifiedTask(
   const subtitle = statusHint ? `${rolePart} · ${statusHint}` : rolePart;
 
   return {
-    id: `codex:${agent.id}`,
-    kind: "codex_subagent",
+    id: `${engine}:${agent.id}`,
+    kind: engine === "acp" ? "acp_subagent" : "codex_subagent",
     status,
     title,
     subtitle,
@@ -319,6 +321,7 @@ export function buildUnifiedTasksSnapshot(params: {
   runningSessionIds?: ReadonlySet<string>;
   codexSubagents?: readonly CodexSubagentItem[];
   codexParentActive?: boolean;
+  codexSubagentEngine?: "codex" | "acp";
   swarmBoards?: readonly SwarmBoardSummary[];
   locale?: string;
 }): UnifiedTasksSnapshot {
@@ -331,7 +334,11 @@ export function buildUnifiedTasksSnapshot(params: {
     if (mapped) items.push(mapped);
   }
   for (const agent of params.codexSubagents ?? []) {
-    items.push(mapCodexSubagentToUnifiedTask(agent, { parentActive: params.codexParentActive, locale }));
+    items.push(mapCodexSubagentToUnifiedTask(agent, {
+      parentActive: params.codexParentActive,
+      locale,
+      engine: params.codexSubagentEngine,
+    }));
   }
   for (const board of params.swarmBoards ?? []) {
     items.push(mapSwarmBoardToUnifiedTask(board, locale));

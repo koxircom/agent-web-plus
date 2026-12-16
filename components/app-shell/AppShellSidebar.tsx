@@ -12,6 +12,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
     catalogConnectionId,
     catalogEngine,
     codexEnabled,
+    acpEnabled,
     connectionRestoreError,
     executionEngine,
     executionEngineReady,
@@ -35,6 +36,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
     handleSessionDeleted,
     handleDiscardPendingSession,
     handleSessionsChange,
+    handleProjectsChange,
     initialCwdEngineRef,
     initialNavigation,
     initialSessionId,
@@ -68,7 +70,13 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
     <>
       {connectionRestoreError && <div role="alert" className="p-3 text-sm text-red-600">{connectionRestoreError}</div>}
       {executionEngineReady && <SessionSidebar
-        bootstrap={catalogEngine === "pi" && !catalogConnectionId ? bootstrap : undefined}
+        bootstrap={(
+          bootstrap
+          && (!catalogConnectionId || catalogConnectionId === "native")
+          && (bootstrap.executionEngineBoot?.defaultEngine ?? "pi") === catalogEngine
+          && Array.isArray(bootstrap.sessions)
+          && bootstrap.sessions.length > 0
+        ) ? bootstrap : undefined}
         key={`${catalogEngine}:${catalogConnectionId ?? ""}`}
         explorerVisible={explorerVisible}
         executionEngine={catalogEngine}
@@ -78,6 +86,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
         codexProjectCatalogStatus={scopedCodexProjectCatalog?.status && scopedCodexProjectCatalog.status !== "idle"
           ? scopedCodexProjectCatalog.status : "loading"}
         codexEnabled={codexEnabled}
+        acpEnabled={acpEnabled}
         onExecutionEngineChange={switchExecutionEngine}
         initialCwd={initialCwdEngineRef.current === catalogEngine ? initialNavigation.requestedCwd : null}
         selectedSessionId={selectedSession?.id ?? null}
@@ -94,7 +103,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
         onOpenFile={handleOpenFile}
         onFileEntryMoved={handleFileEntryMoved}
         onFileEntryDeleted={handleFileEntryDeleted}
-        onOpenTerminal={piExecutionReady ? handleOpenTerminal : undefined}
+        onOpenTerminal={(piExecutionReady || (selectedSession ? (selectedSession.id.startsWith("acp:") || selectedSession.id.startsWith("codex:native:")) : (executionEngine === "acp" || (executionEngine === "codex" && (!catalogConnectionId || catalogConnectionId === "native"))))) ? handleOpenTerminal : undefined}
         explorerRefreshKey={explorerRefreshKey}
         onExplorerRefresh={handleExplorerRefresh}
         onAtMention={handleAtMention}
@@ -104,6 +113,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
         onBackgroundTaskDone={handleBackgroundTaskDone}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
         onSessionsChange={handleSessionsChange}
+        onProjectsChange={handleProjectsChange}
         onDiscardPendingSession={handleDiscardPendingSession}
         localSessions={scopedLocalSessions}
       />}

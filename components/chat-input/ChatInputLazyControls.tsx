@@ -33,25 +33,10 @@ export function LazyAttachmentImagePreview({
 }) {
   const { t } = useI18n();
   const [activated, setActivated] = useState(false);
-  const hostRef = useRef<HTMLDivElement>(null);
-  const pendingOpenRef = useRef(false);
-
-  useEffect(() => {
-    if (!activated || !pendingOpenRef.current) return;
-    let rafId = 0;
-    let attempts = 0;
-    const tryOpen = () => {
-      const btn = hostRef.current?.querySelector<HTMLButtonElement>("button[data-pi-native-image-owner='true']");
-      if (btn) {
-        pendingOpenRef.current = false;
-        btn.click();
-        return;
-      }
-      if (++attempts < 20) rafId = requestAnimationFrame(tryOpen);
-    };
-    rafId = requestAnimationFrame(tryOpen);
-    return () => cancelAnimationFrame(rafId);
-  }, [activated]);
+  const [pendingOpen, setPendingOpen] = useState(false);
+  const handleAutoOpenHandled = useCallback(() => {
+    setPendingOpen(false);
+  }, []);
 
   const prefetch = () => {
     void import("../ImagePreview");
@@ -59,11 +44,16 @@ export function LazyAttachmentImagePreview({
 
   if (activated) {
     return (
-      <div ref={hostRef} style={{ display: "contents" }}>
-        <LazyImagePreview src={src} nativeOwner={nativeOwner} editContext={editContext} galleryContext={galleryContext}>
-          {children}
-        </LazyImagePreview>
-      </div>
+      <LazyImagePreview
+        src={src}
+        nativeOwner={nativeOwner}
+        editContext={editContext}
+        galleryContext={galleryContext}
+        autoOpen={pendingOpen}
+        onAutoOpenHandled={handleAutoOpenHandled}
+      >
+        {children}
+      </LazyImagePreview>
     );
   }
 
@@ -76,7 +66,7 @@ export function LazyAttachmentImagePreview({
       onPointerEnter={prefetch}
       onFocus={prefetch}
       onClick={() => {
-        pendingOpenRef.current = true;
+        setPendingOpen(true);
         setActivated(true);
       }}
     >
@@ -89,6 +79,10 @@ export const LazyComposerQueue = dynamic(
   () => import("../ComposerQueue").then((mod) => mod.ComposerQueue),
   { ssr: false },
 );
+
+export function preloadComposerQueue(): void {
+  void import("../ComposerQueue");
+}
 
 export const LazySavedPromptMenu = dynamic(
   () => import("../SavedPromptMenu").then((mod) => mod.SavedPromptMenu),

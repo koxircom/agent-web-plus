@@ -794,7 +794,7 @@ export function createUsageLimitRecoveryManager(
       failed: 0,
     };
     const enabled = isEnabled();
-    const candidates = Object.values(store.plans).filter((plan) => plan.status === "scheduled");
+    const candidates = Object.values(store.plans).filter((plan) => plan.status === "scheduled" || plan.status === "resuming");
 
     for (const plan of candidates) {
       if (stopped) break;
@@ -810,6 +810,11 @@ export function createUsageLimitRecoveryManager(
         plan.updatedAt = nowMs;
         persist();
         summary.expired += 1;
+        continue;
+      }
+
+      if (plan.status === "resuming") {
+        summary.skipped += 1;
         continue;
       }
 

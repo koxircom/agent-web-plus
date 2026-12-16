@@ -38,7 +38,7 @@ export function createPiHandoffPorts(agentDir: string, source: AgentSessionWrapp
     return authoritative.message === payload.text && authoritative.streamingBehavior === "followUp";
   };
   const workerFor = (record: HandoffRecord) => {
-    const worker = workers.get(record.targetSessionId);
+    const worker = workers.get(record.targetSessionId) ?? getSession(record.targetSessionId);
     if (!worker || getSession(record.targetSessionId) !== worker || !worker.isAlive()) throw new Error("被控会话状态不确定，需要核对。");
     return worker;
   };

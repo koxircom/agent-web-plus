@@ -1,4 +1,5 @@
 import { codexProjectKey } from "@/lib/execution-engines/codex-projection";
+import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import { statSync, type Stats } from "fs";
@@ -27,8 +28,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
     }
     const connectionId = body.connectionId as string | undefined;
-    const engine = connectionId ? "codex" : body.engine === "pi" || body.engine === "codex" ? body.engine : (await readExecutionEngineSettings()).defaultEngine;
-    if (engine === "codex") {
+    const engine = connectionId ? "codex" : body.engine === "pi" || body.engine === "codex" || body.engine === "acp" ? body.engine : (await readExecutionEngineSettings()).defaultEngine;
+    if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
       const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
       const hasTraversal = cwd.split(/[\\/]+/).some(part => part === "." || part === "..");
       const project = hasTraversal ? undefined : projects.filter(p => p.cwd === cwd || cwd.startsWith(p.cwd.replace(/\/$/, "") + "/"))

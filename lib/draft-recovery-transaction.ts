@@ -10,7 +10,7 @@ const nonempty = (x: unknown): x is string => typeof x === "string" && x.trim().
 function draftValid(x: unknown): x is ChatDraft {
  if (!x || typeof x !== "object") return false;
  const d = x as ChatDraft;
- return typeof d.value === "string" && Array.isArray(d.images) && d.images.length <= 10 && d.images.every(isBase64ImageWithinLimits) && (d.files === undefined || (Array.isArray(d.files) && d.files.every(f => f && nonempty(f.id) && typeof f.name === "string" && Number.isFinite(f.size) && f.kind !== "inline-text" && f.textContent === undefined && f.inlineLanguage === undefined && f.previewUrl === undefined)));
+ return typeof d.value === "string" && Array.isArray(d.images) && d.images.length <= 10 && d.images.every(isBase64ImageWithinLimits) && (d.files === undefined || (Array.isArray(d.files) && d.files.every(f => f && nonempty(f.id) && typeof f.name === "string" && Number.isFinite(f.size) && f.kind !== "inline-text" && f.textContent === undefined && f.inlineLanguage === undefined && f.previewUrl === undefined))) && (d.references === undefined || (Array.isArray(d.references) && d.references.every(ref => ref && typeof ref === "object" && !Array.isArray(ref) && nonempty(ref.id) && typeof ref.title === "string")));
 }
 function valid(x: unknown, key: string): x is RecordRow {
  if (!x || typeof x !== "object") return false;
@@ -38,7 +38,7 @@ export async function changeDraft(key: string, expectedRevision: number, action:
   if(old!==undefined&&!valid(old,key)){result={ok:false,reason:"corrupt_record"};return;}
   if((old?.revision??0)!==expectedRevision){result={ok:false,reason:"revision_conflict"};return;}
   const row:RecordRow=old?structuredClone(old):{key,revision:0,draft:{value:"",images:[]},operations:[]};
-  if(op){const prior=row.operations.find(x=>x.key===op!.key);if(prior){result=prior.payload===op.payload?{ok:true,row}:{ok:false,reason:"operation_conflict"};return;}if(row.operations.length>=10000){result={ok:false,reason:"ledger_full"};return;}row.operations.push(op);const d=(input as {draft:ChatDraft}).draft;row.draft=mergeRestoredSubmissionDraft(d.value,d.images,row.draft.value,row.draft.images,d.files,row.draft.files);}
+  if(op){const prior=row.operations.find(x=>x.key===op!.key);if(prior){result=prior.payload===op.payload?{ok:true,row}:{ok:false,reason:"operation_conflict"};return;}if(row.operations.length>=10000){result={ok:false,reason:"ledger_full"};return;}row.operations.push(op);const d=(input as {draft:ChatDraft}).draft;row.draft=mergeRestoredSubmissionDraft(d.value,d.images,row.draft.value,row.draft.images,d.files,row.draft.files,d.references,row.draft.references);}
   else row.draft=input.type==="set"?input.draft:{value:"",images:[]};
   row.revision++;if(!Number.isSafeInteger(row.revision)){result={ok:false,reason:"revision_overflow"};return;}if(!valid(row,key)){result={ok:false,reason:"invalid_result"};return;}try{s.put(row);result={ok:true,row};if(abortForTest)t.abort();}catch{result={ok:false,reason:"transaction_aborted"};try{t.abort();}catch{}resolve();}
  };t.oncomplete=()=>resolve();t.onabort=()=>{result={ok:false,reason:"transaction_aborted"};resolve();};t.onerror=()=>{};});}finally{db.close();}
@@ -53,7 +53,7 @@ export async function moveDraft(previousKey:string,nextKey:string,previousRevisi
  if(!p||p.revision!==previousRevision||(q?.revision??0)!==nextRevision){result={ok:false,reason:"revision_conflict"};return;}
  if(q&&p.operations.some(o=>q.operations.some(x=>x.key===o.key))){result={ok:false,reason:"overlapping_operations"};return;}
  const operations=[...p.operations,...(q?.operations??[])];if(operations.length>10000){result={ok:false,reason:"ledger_full"};return;}
- const row:RecordRow={key:nextKey,revision:nextRevision+1,draft:q?mergeRestoredSubmissionDraft(p.draft.value,p.draft.images,q.draft.value,q.draft.images,p.draft.files,q.draft.files):p.draft,operations};
+ const row:RecordRow={key:nextKey,revision:nextRevision+1,draft:q?mergeRestoredSubmissionDraft(p.draft.value,p.draft.images,q.draft.value,q.draft.images,p.draft.files,q.draft.files,p.draft.references,q.draft.references):p.draft,operations};
  if(!Number.isSafeInteger(row.revision)||!Number.isSafeInteger(p.revision+1)){result={ok:false,reason:"revision_overflow"};return;}if(!valid(row,nextKey)){result={ok:false,reason:"invalid_result"};return;}try{s.put(row);s.put({...p,revision:p.revision+1,draft:{value:"",images:[]}});result={ok:true,row};if(abortForTest)t.abort();}catch{result={ok:false,reason:"transaction_aborted"};try{t.abort();}catch{}resolve();}
  };a.onsuccess=done;b.onsuccess=done;t.oncomplete=()=>resolve();t.onabort=()=>{result={ok:false,reason:"transaction_aborted"};resolve();};t.onerror=()=>{};});}finally{db.close();}
  const outcome = result as Result; if(!outcome.ok)return outcome;const row=await readDraftRecord(nextKey);return row&&JSON.stringify(row)===JSON.stringify(outcome.row)?{ok:true,row}:{ok:false,reason:"readback_changed"};

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import {
-  getEnhancementSessionItemTop,
-  getEnhancementSessionSectionLayout,
-  getEnhancementSessionTags,
-  hasEnhancementSessionGroupProcessor,
-  hasEnhancementSessionLayout,
-  processEnhancementSessionGroups,
-} from "@/lib/enhancement-sidebar-bridge";
+  getSessionItemTopNative as getEnhancementSessionItemTop,
+  getSessionSectionLayoutNative as getEnhancementSessionSectionLayout,
+  getSessionTagsForRow as getEnhancementSessionTags,
+  hasSessionGroupProcessorNative as hasEnhancementSessionGroupProcessor,
+  hasSessionLayoutNative as hasEnhancementSessionLayout,
+  processSessionGroupsNative as processEnhancementSessionGroups,
+  setOrderedBatchSessionIdsGetter,
+} from "@/lib/sidebar-decorations-store";
 import {
   applyBootstrapSessionPinArchive,
   computeBootstrapSessionLayout,
@@ -54,7 +55,7 @@ export function useSessionSidebarListLayout(options: {
   decorationRevision: number;
   openMenuSessionId: string | null;
   focusedSessionId: string | null;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   sessionSearchActive: boolean;
   explorerVisible: boolean;
@@ -65,7 +66,7 @@ export function useSessionSidebarListLayout(options: {
   sidebarBridgeStateRef: MutableRefObject<{
     allSessions: SessionInfo[];
     unreadSessionIds: Set<string>;
-    executionEngine: "pi" | "codex";
+    executionEngine: "pi" | "codex" | "acp";
     unreadHydrated: boolean;
     sessionFamilies: ReturnType<typeof groupWorkgroupSidebarFamilies>;
   }>;
@@ -278,13 +279,7 @@ export function useSessionSidebarListLayout(options: {
 
   sidebarBridgeStateRef.current.sessionFamilies = sessionFamilies;
 
-  useEffect(() => {
-    const win = window as unknown as { __PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__?: () => string[] };
-    win.__PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__ = () => orderedBatchSessionIds;
-    return () => {
-      delete win.__PI_ENH_GET_ORDERED_BATCH_SESSION_IDS__;
-    };
-  }, [orderedBatchSessionIds]);
+  useEffect(() => setOrderedBatchSessionIdsGetter(() => orderedBatchSessionIds), [orderedBatchSessionIds]);
 
   useEffect(() => {
     if (!openMenuSessionId) return;

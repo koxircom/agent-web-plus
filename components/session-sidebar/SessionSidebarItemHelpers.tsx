@@ -231,6 +231,30 @@ export function SidebarNewSessionButton({
   );
 }
 
+export function SidebarNewAcpButton({
+  newSessionCwd,
+  busy = false,
+  onClick,
+}: {
+  newSessionCwd: string | null;
+  busy?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label="新建 Antigravity ACP 会话"
+      onClick={onClick}
+      disabled={!newSessionCwd || busy}
+      className="ow-sidebar-action-btn"
+      title={newSessionCwd ? `在 ${newSessionCwd} 新建 Antigravity ACP 会话` : "请先选择项目目录"}
+      style={{ width: "auto", padding: "0 6px", fontSize: 10, fontWeight: 700, letterSpacing: "0.02em" }}
+    >
+      {busy ? "…" : "ACP"}
+    </button>
+  );
+}
+
 export function SidebarSearchToggleButton({
   open,
   shortcutEnabled,
@@ -410,7 +434,7 @@ export function SessionItemWaitingBadge({
 
 export function useSessionSidebarNavigation(options: {
   isCodexEngine: boolean;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   newSessionCwd: string | null;
   selectedCwdProp?: string | null;
   recentProjects: Array<{ root: string }>;
@@ -424,7 +448,7 @@ export function useSessionSidebarNavigation(options: {
   setSelectedCwd: Dispatch<SetStateAction<string | null>>;
   loadSessions: (showLoading?: boolean, force?: boolean, summary?: boolean) => Promise<void>;
   onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void;
-  onNewSession?: (sessionId: string, cwd: string, engine: "pi" | "codex") => void;
+  onNewSession?: (sessionId: string, cwd: string, engine: "pi" | "codex" | "acp") => void;
 }) {
   const {
     isCodexEngine,

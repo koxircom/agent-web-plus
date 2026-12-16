@@ -214,6 +214,7 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
           } else {
             propagateUpstreamFailureCascade(store, swarmId, nowFn);
             await applyBudgetGuardrail(store, swarmId, collectSwarmUsageSummary, nowFn);
+            if (execution.stopRequested) continue;
 
             const latest = store.getBoard(swarmId);
             if (latest) {
@@ -356,6 +357,8 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
         ...(typeof input.maxAutoResumes === "number" ? { maxAutoResumes: input.maxAutoResumes } : {}),
         ...(input.executionBackend ? { executionBackend: input.executionBackend } : {}),
         ...(input.roleModels ? { roleModels: input.roleModels } : {}),
+        ...(typeof input.maxTotalCostUsd === "number" ? { maxTotalCostUsd: input.maxTotalCostUsd } : {}),
+        ...(typeof input.maxTotalTokens === "number" ? { maxTotalTokens: input.maxTotalTokens } : {}),
         workers: [],
         initialStatus: "planning",
         planMode: "auto",

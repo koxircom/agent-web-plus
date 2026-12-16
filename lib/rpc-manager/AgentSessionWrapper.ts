@@ -154,10 +154,12 @@ import {
   type AgentSessionWrapperOptions,
 } from "../rpc/rpc-types";
 import { executeRpcCommand } from "../rpc/rpc-command-handler";
+import type { RpcCommandHost } from "../rpc/rpc-command-host";
+import type { ResolvedWebUser } from "../web-users";
 import { createRpcExtensionUi } from "../rpc/rpc-extension-ui";
 import { getProjectStatusLedger, retainSessionOwnerForDeliveryCommits } from "./session-lifecycle-state";
 
-export class AgentSessionWrapper {
+export class AgentSessionWrapper implements RpcCommandHost {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
   // closes on session_shutdown, and splicing an array mid-iteration made the
   // next stream miss that same event.
@@ -166,36 +168,36 @@ export class AgentSessionWrapper {
   private deferredUserObjects = new Map<object, { ambiguous: boolean }>();
   private activeToolEvents = new Map<string, AgentEvent>();
   private pendingUiResponses = new Map<string, PendingUiResponse>();
-  private pendingUiRequests = new Map<string, AgentEvent>();
-  private activeCustomUis = new Map<string, ActiveCustomUi>();
+  /** @internal */ pendingUiRequests = new Map<string, AgentEvent>();
+  /** @internal */ activeCustomUis = new Map<string, ActiveCustomUi>();
   private readonly webPlugins?: WebPluginHost;
   private readonly rememberWebCardsForCwd: boolean;
   claimingCustomUiId: string | null = null;
   claimedCustomUis = new Map<string, string>();
-  private extensionUiAbortController = new AbortController();
-  private extensionStatuses = new Map<string, string>();
+  /** @internal */ extensionUiAbortController = new AbortController();
+  /** @internal */ extensionStatuses = new Map<string, string>();
   private extensionWidgets = new Map<string, ExtensionWidgetItem>();
   private activeExtensionWidgets = new Map<string, ActiveExtensionWidget>();
   private extensionWidgetGenerations = new Map<string, number>();
   private extensionWidgetsResetting = false;
-  private pendingPromptCount = 0;
-  private pendingNativePrompts = new Set<Promise<void>>();
+  /** @internal */ pendingPromptCount = 0;
+  /** @internal */ pendingNativePrompts = new Set<Promise<void>>();
   private pendingDeliveryCommits = new Set<Promise<void>>();
   private deliveryCommitsSealed = false;
-  private promptStopEpoch = 0;
-  private activeMutatingCommands = 0;
-  private sessionReplacement: "fork" | "clone" | null = null;
-  private agentRunNeedsCompletion = false;
-  private activePiRunId: string | null = null;
+  /** @internal */ promptStopEpoch = 0;
+  /** @internal */ activeMutatingCommands = 0;
+  /** @internal */ sessionReplacement: "fork" | "clone" | null = null;
+  /** @internal */ agentRunNeedsCompletion = false;
+  /** @internal */ activePiRunId: string | null = null;
   private activePiRunStartedAt: number | null = null;
   private activePiRunInitialTail: string | null | undefined;
   private activePiRunEnded = false;
   private activePiRunSettled = false;
   private activePiRunStopReason: string | null = null;
-  private pendingDurableMode: DurableRunMode = "standard";
+  /** @internal */ pendingDurableMode: DurableRunMode = "standard";
   private activeWorkspaceWriterId: string | null = null;
-  private durableBridge: DurableEventBridge | null = null;
-  private durableRunActive = false;
+  /** @internal */ durableBridge: DurableEventBridge | null = null;
+  /** @internal */ durableRunActive = false;
   private readonly activeSidecarRequestIds = new Set<string>();
   private readonly pendingPiRunSettlements = new Map<string, { startedAt: number; state: PiSettledRunState; stopReason?: string }>();
   private promptAdmissionTail: Promise<void> = Promise.resolve();
@@ -203,26 +205,27 @@ export class AgentSessionWrapper {
   private extensionsBound = false;
   private extensionBindingPromise: Promise<void> | null = null;
   private extensionBindingError: unknown = null;
-  private readonly exactSystemPrompt?: () => string;
+  readonly exactSystemPrompt?: () => string;
+  readonly webUser: ResolvedWebUser | null;
   private readonly chatOnly: boolean;
   private readonly onAgentRunComplete?: AgentRunCompleteListener;
   private readonly suppressCompletionNotifications: boolean;
-  private readonly mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
+  /** @internal */ readonly mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
   private mcpHostDisposed = false;
   // The MCP wait of the prompt being admitted; Stop ends it.
-  private mcpPromptWait: { controller: AbortController; done: Promise<void> } | null = null;
+  /** @internal */ mcpPromptWait: { controller: AbortController; done: Promise<void> } | null = null;
   // Owns Stop cleanup until the MCP wait and SDK abort have both settled.
-  private abortCleanupPromise: Promise<void> | null = null;
+  /** @internal */ abortCleanupPromise: Promise<void> | null = null;
   // Stop pauses queue execution, including submissions still in transit. Only
   // an explicit ordinary prompt resumes it; queued intents keep SDK ownership.
-  private queuePausedByStop = false;
+  /** @internal */ queuePausedByStop = false;
   private unsubscribe: (() => void) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private onDestroyCallback: (() => void) | null = null;
   private shutdownPromise: Promise<void> | null = null;
   private sessionShutdownEmitted = false;
-  private forceShutdownOnIdle = false;
-  private _alive = true;
+  /** @internal */ forceShutdownOnIdle = false;
+  /** @internal */ _alive = true;
   private readonly checkpointAbortController = new AbortController();
   private readonly pendingCheckpoints = new Set<Promise<unknown>>();
   private readonly pendingCheckpointTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -230,7 +233,7 @@ export class AgentSessionWrapper {
   private readonly disposed = new Promise<void>((resolve) => { this.resolveDisposed = resolve; });
   // Set when shutdown() starts. The SDK session stays usable until destroy(),
   // but lookups must treat the wrapper as gone from this point on.
-  private closing = false;
+  /** @internal */ closing = false;
   private readonly createdAt = Date.now();
   private startedAt: number | null = null;
   private closingAt: number | null = null;
@@ -238,15 +241,15 @@ export class AgentSessionWrapper {
   private idleLastResetAt: number | null = null;
   private lastEventType: string | null = null;
   private lastEventAt: number | null = null;
-  private lastCommandType: string | null = null;
-  private lastCommandAt: number | null = null;
-  private lastActivityAt: number = Date.now();
-  private backgroundCompacting = false;
+  /** @internal */ lastCommandType: string | null = null;
+  /** @internal */ lastCommandAt: number | null = null;
+  /** @internal */ lastActivityAt: number = Date.now();
+  /** @internal */ backgroundCompacting = false;
   private backgroundCompactionSawEndEvent = false;
   private backgroundCompactionAborted = false;
   private backgroundCompactionPromise: Promise<unknown> | null = null;
 
-  private nextTurnSettings: NextTurnSettings = {};
+  /** @internal */ nextTurnSettings: NextTurnSettings = {};
   private nextTurnUserEntryId: string | null = null;
   private pendingThinkingRestore: string | null = null;
   private pendingTtsrRetry: TtsrInterruptPayload | null = null;
@@ -258,6 +261,7 @@ export class AgentSessionWrapper {
     options: AgentSessionWrapperOptions = {},
   ) {
     this.exactSystemPrompt = options.exactSystemPrompt;
+    this.webUser = options.webUser ?? null;
     this.chatOnly = options.chatOnly ?? false;
     this.webPlugins = options.webPlugins;
     this.rememberWebCardsForCwd = options.rememberWebCards === true;
@@ -297,14 +301,14 @@ export class AgentSessionWrapper {
     return entry?.id ?? null;
   }
 
-  private saveNextTurnSettings(settings: NextTurnSettings): void {
+  /** @internal */ saveNextTurnSettings(settings: NextTurnSettings): void {
     this.nextTurnSettings = settings;
     this.nextTurnUserEntryId = this.latestUserEntryId();
     this.inner.sessionManager.appendCustomEntry("next-turn-settings", { version: 1, afterUserEntryId: this.nextTurnUserEntryId, ...settings });
     invalidateSessionListCache();
   }
 
-  private async applyNextTurnSettings(): Promise<void> {
+  /** @internal */ async applyNextTurnSettings(): Promise<void> {
     const settings = this.nextTurnSettings;
     if (!settings.model && settings.thinkingLevel === undefined) return;
     if (settings.model) {
@@ -316,7 +320,7 @@ export class AgentSessionWrapper {
     if (this.nextTurnSettings === settings) this.saveNextTurnSettings({});
   }
 
-  private setThinkingLevel(level: string): void {
+  /** @internal */ setThinkingLevel(level: string): void {
     this.inner.setThinkingLevel(level);
     if (level === "xhigh" && (this.inner.model as { compat?: { thinkingFormat?: string } } | null)?.compat?.thinkingFormat === "deepseek" && this.inner.agent?.state) {
       this.inner.agent.state.thinkingLevel = "xhigh";
@@ -506,12 +510,18 @@ export class AgentSessionWrapper {
     return this.durableBridge;
   }
 
-  private commitLocalSlashExchange(
+  /** @internal */ commitLocalSlashExchange(
     userText: string,
     replyText: string,
     requestId?: string,
-    options?: { persistInTranscript?: boolean },
+    options?: {
+      persistInTranscript?: boolean;
+      images?: Array<{ type: "image"; data: string; mimeType: string }>;
+    },
   ): void {
+    // Slash commands (/swarm, /durable, ...) bypass the normal prompt path, so
+    // their attachments must be carried here or the user's images are dropped.
+    const attachedImages = Array.isArray(options?.images) ? options.images : [];
     const persistInTranscript = options?.persistInTranscript !== false;
     const manager = this.inner.sessionManager as unknown as {
       appendMessage?: (message: unknown) => string;
@@ -526,7 +536,9 @@ export class AgentSessionWrapper {
     const now = Date.now();
     const userMessage = {
       role: "user" as const,
-      content: userText,
+      content: attachedImages.length
+        ? [{ type: "text" as const, text: userText }, ...attachedImages]
+        : userText,
       timestamp: now,
     };
     const userEntryId = manager.appendMessage(userMessage);
@@ -683,7 +695,7 @@ export class AgentSessionWrapper {
     }
   }
 
-  private async dispatchGuardedActiveSidecarTurn(params: {
+  /** @internal */ async dispatchGuardedActiveSidecarTurn(params: {
     promptText: string;
     images?: Array<{ type: "image"; data: string; mimeType: string }>;
     requestId?: string;
@@ -985,24 +997,24 @@ export class AgentSessionWrapper {
     return this.suppressCompletionNotifications;
   }
 
-  private startedPromptRequestId: string | null = null;
-  private promptReceiptMessages = new WeakMap<object, string>();
+  /** @internal */ startedPromptRequestId: string | null = null;
+  /** @internal */ promptReceiptMessages = new WeakMap<object, string>();
   // Presentation identity survives active-queue retirement for this exact SDK
   // message object. Weak keys do not retain old messages; no text/hash matching.
   private deliveredPromptIdentities = new WeakMap<object, { requestId: string; fingerprint: string }>();
   // References to accepted SDK queue objects bridge dequeue -> public user
   // delivery. They never enqueue, execute, or replay a task independently.
-  private queuedDeliveries = new Map<object, "steering" | "followUp">();
+  /** @internal */ queuedDeliveries = new Map<object, "steering" | "followUp">();
   private queueUpdateScheduled = false;
   private mutatingPromptQueue = false;
-  private currentTaskTiming: TaskTiming | null = null;
+  /** @internal */ currentTaskTiming: TaskTiming | null = null;
 
   getCurrentTaskTiming(): TaskTiming | null {
     if (!this.isRunning()) return null;
     return this.currentTaskTiming ? { ...this.currentTaskTiming } : null;
   }
 
-  private clientQueuedMessages(): { steering: string[]; followUp: string[]; requestIds?: { steering: (string | null)[]; followUp: (string | null)[] } } {
+  /** @internal */ clientQueuedMessages(): { steering: string[]; followUp: string[]; requestIds?: { steering: (string | null)[]; followUp: (string | null)[] } } {
     const queues = this.inner.agent as unknown as { steeringQueue?: { messages: object[] }; followUpQueue?: { messages: object[] } };
     if (!queues.steeringQueue || !queues.followUpQueue) return {
       steering: [...this.inner.getSteeringMessages()], followUp: [...this.inner.getFollowUpMessages()],
@@ -1028,10 +1040,10 @@ export class AgentSessionWrapper {
     };
   }
 
-  private publishQueueUpdate(): void {
+  /** @internal */ publishQueueUpdate(): void {
     this.emit({ type: "queue_update", ...this.clientQueuedMessages() });
   }
-  private activePromptRequestIds = new Set<string>();
+  /** @internal */ activePromptRequestIds = new Set<string>();
 
   isPromptRequestActive(requestId: string): boolean {
     if (!this.isAlive()) return false;
@@ -1046,7 +1058,7 @@ export class AgentSessionWrapper {
     return false;
   }
 
-  private failPromptDelivery(requestId: string, error: unknown): void {
+  /** @internal */ failPromptDelivery(requestId: string, error: unknown): void {
     // Once this wrapper is retired, even an uncertainty write is stale-owner
     // activity. Leave the durable original untouched for the current owner.
     if (!this._alive || this.deliveryCommitsSealed) return;
@@ -1056,7 +1068,7 @@ export class AgentSessionWrapper {
     if (this._alive) this.emit({ type: "prompt_delivery", requestId, receipt: { status: "unconfirmed" } });
   }
 
-  private confirmPromptDelivery(requestId: string, evidence: Parameters<typeof commitPromptDelivery>[2]): void {
+  /** @internal */ confirmPromptDelivery(requestId: string, evidence: Parameters<typeof commitPromptDelivery>[2]): void {
     if (!this._alive || this.deliveryCommitsSealed) return;
     const commit = commitPromptDelivery(this.sessionId, requestId, evidence).then(() => {
       // Emit only the durable, request-scoped receipt, after fsync. Admission and
@@ -1081,13 +1093,13 @@ export class AgentSessionWrapper {
     this.deliveryCommitsSealed = true;
   }
 
-  private async withQueueAdmission<T>(operation: () => T): Promise<T> {
+  /** @internal */ async withQueueAdmission<T>(operation: () => T): Promise<T> {
     const release = await this.acquirePromptAdmission();
     try { return operation(); }
     finally { release(); }
   }
 
-  private mutatePromptQueue<T extends object>(
+  /** @internal */ mutatePromptQueue<T extends object>(
     action: () => T,
     recalling = false,
     handoff?: { requestId: string; message: string; images: Array<{ data: string; mimeType: string }> },
@@ -1152,7 +1164,7 @@ export class AgentSessionWrapper {
   /** Bind each ephemeral queue token to the exact request ID owned by this
    * wrapper. The snapshot and object lookups are synchronous, so an SDK queue
    * drain cannot interleave between them. Missing identities are not eligible. */
-  private queueHandoffCandidates() {
+  /** @internal */ queueHandoffCandidates() {
     const snap = snapshot(this.inner);
     const attach = (item: typeof snap.followUp[number]) => ({
       ...item,
@@ -1164,7 +1176,7 @@ export class AgentSessionWrapper {
   /** Park one exact follow-up without invoking the user-facing recall/draft
    * handshake. The coordinator must first durably reserve the original payload;
    * this step is not a peer delivery or proof of business completion. */
-  private parkQueuedForHandoff(token: unknown, expectedRequestId: unknown) {
+  /** @internal */ parkQueuedForHandoff(token: unknown, expectedRequestId: unknown) {
     if (!validPromptRequestId(expectedRequestId)) throw new Error("A valid expected request ID is required");
     const message = getQueuedMessageIdentity(this.inner, token);
     if (this.promptReceiptMessages.get(message) !== expectedRequestId) throw new Error("Queue token and request ID do not match");
@@ -1324,9 +1336,17 @@ export class AgentSessionWrapper {
         // Every tool call of the run has finished; nothing is left to replay.
         this.activeToolEvents.clear();
         try {
+          const queuedAfterEnd = this.clientQueuedMessages();
+          const hasQueuedNext = queuedAfterEnd.steering.length > 0 || queuedAfterEnd.followUp.length > 0;
+          const sessionTitle =
+            typeof this.inner.sessionManager.getSessionName === "function"
+              ? (this.inner.sessionManager.getSessionName() ?? undefined)
+              : undefined;
           getDurableRunJournal().completeRun(this.sessionId, {
             runId: this.activePiRunId ?? undefined,
             stopReason,
+            sessionTitle,
+            deferNotification: hasQueuedNext,
           });
         } catch { /* Durable run journal bookkeeping must never disrupt agent_end. */ }
         if (this.pendingThinkingRestore !== null) {
@@ -1352,6 +1372,7 @@ export class AgentSessionWrapper {
             ruleName: pendingTtsr.ruleName,
           } as AgentEvent);
           queueMicrotask(() => {
+            if (this.queuePausedByStop || this.abortCleanupPromise || !this.isAlive()) return;
             void this.send({
               type: "prompt",
               message: pendingTtsr.reminderText,
@@ -1379,6 +1400,7 @@ export class AgentSessionWrapper {
                   message: `凭据池已自动轮转 Key（${activeModel.provider} -> ${rotated.label || rotated.entryId}）`,
                 } as AgentEvent);
                 queueMicrotask(() => {
+                  if (this.queuePausedByStop || this.abortCleanupPromise || !this.isAlive()) return;
                   void this.send({
                     type: "prompt",
                     message: "Continue where you left off.",
@@ -1406,13 +1428,16 @@ export class AgentSessionWrapper {
                   handledByResilience = true;
                   const runIdSnapshot = this.activePiRunId ?? `agent-end-${agentEndNow}`;
                   void (async () => {
+                    if (this.queuePausedByStop || this.abortCleanupPromise || !this.isAlive()) return;
                     if (this.inner.modelRuntime?.checkAuth && !(await this.inner.modelRuntime.checkAuth(targetModel.provider))) {
                       throw new Error(`Fallback provider ${targetModel.provider} has no configured auth`);
                     }
+                    if (this.queuePausedByStop || this.abortCleanupPromise || !this.isAlive()) return;
                     await this.inner.setModel(targetModel);
                     if (fallback.candidate.thinkingLevel && fallback.candidate.thinkingLevel !== "auto") {
                       this.setThinkingLevel(fallback.candidate.thinkingLevel);
                     }
+                    if (this.queuePausedByStop || this.abortCleanupPromise || !this.isAlive()) return;
                     this.emit({
                       type: "resilience_notice",
                       kind: "model_fallback",
@@ -1583,7 +1608,7 @@ export class AgentSessionWrapper {
     }
   }
 
-  private async notifyAgentRunCompleteIfIdle(): Promise<void> {
+  /** @internal */ async notifyAgentRunCompleteIfIdle(): Promise<void> {
     if (!this.agentRunNeedsCompletion || this.isRunning()) return;
     if (this.activePiRunId && !this.activePiRunSettled) return;
     const runId = this.activePiRunId;
@@ -1712,7 +1737,7 @@ export class AgentSessionWrapper {
     return this.extensionBindingPromise;
   }
 
-  private async waitForExtensionsBound(): Promise<void> {
+  /** @internal */ async waitForExtensionsBound(): Promise<void> {
     try {
       if (this.extensionBindingPromise) await this.extensionBindingPromise;
     } catch (err) {
@@ -1726,7 +1751,7 @@ export class AgentSessionWrapper {
   }
 
   /** The session's extension commands as pi looks them up: by invocation name, with the extension's path. */
-  private extensionCommandCandidates(): McpCommandCandidate[] {
+  /** @internal */ extensionCommandCandidates(): McpCommandCandidate[] {
     try {
       return this.inner.extensionRunner.getRegisteredCommands().map((command) => ({
         name: command.invocationName,
@@ -1738,7 +1763,7 @@ export class AgentSessionWrapper {
     }
   }
 
-  private shouldWaitForExtensions(type: string): boolean {
+  /** @internal */ shouldWaitForExtensions(type: string): boolean {
     return type === "set_composer_mode"
       || type === "composer_goal_action"
       || type === "prompt"
@@ -1749,7 +1774,7 @@ export class AgentSessionWrapper {
       || type === "get_state";
   }
 
-  private async withFinalIdleReset<T>(operation: () => Promise<T>): Promise<T> {
+  /** @internal */ async withFinalIdleReset<T>(operation: () => Promise<T>): Promise<T> {
     try {
       return await operation();
     } finally {
@@ -1768,7 +1793,7 @@ export class AgentSessionWrapper {
    * normal session applies its selection again. Chat only declares no tools, and a
    * subagent's tools are fixed by its profile; both keep what pi restored.
    */
-  private async navigateTreeKeepingToolSelection(
+  /** @internal */ async navigateTreeKeepingToolSelection(
     targetId: string,
     options: { summarize?: boolean },
   ): Promise<{ cancelled: boolean }> {
@@ -1894,7 +1919,7 @@ export class AgentSessionWrapper {
     });
   }
 
-  private emit(event: AgentEvent): void {
+  /** @internal */ emit(event: AgentEvent): void {
     if (this.deferredEvents) {
       this.deferredEvents.push(() => this.deliverEvent(event));
       return;
@@ -1915,7 +1940,7 @@ export class AgentSessionWrapper {
     }
   }
 
-  private async acquirePromptAdmission(): Promise<() => void> {
+  /** @internal */ async acquirePromptAdmission(): Promise<() => void> {
     this.promptAdmissionOwners += 1;
     const previous = this.promptAdmissionTail;
     let release!: () => void;
@@ -1932,7 +1957,7 @@ export class AgentSessionWrapper {
     };
   }
 
-  private resetIdleTimer(): void {
+  /** @internal */ resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     if (!this._alive) {
       this.idleDeadlineAt = null;
@@ -1961,7 +1986,7 @@ export class AgentSessionWrapper {
     }, SESSION_IDLE_TIMEOUT_MS);
   }
 
-  private persistBashOnlySession(): void {
+  /** @internal */ persistBashOnlySession(): void {
     const manager = this.inner.sessionManager;
     const sessionFile = manager.getSessionFile();
     if (!sessionFile || existsSync(sessionFile)) return;
@@ -2021,7 +2046,7 @@ export class AgentSessionWrapper {
   }
 
   /** Keep a stopped submission in the native transcript without starting a model. */
-  private retainStoppedPrompt(command: Record<string, unknown>): { stopped: true; entryId: string } {
+  /** @internal */ retainStoppedPrompt(command: Record<string, unknown>): { stopped: true; entryId: string } {
     if (this.inner.isStreaming || this.inner.isBashRunning || this.inner.isCompacting) {
       throw new Error("会话仍在运行，无法保存已停止的消息，请稍后重试。");
     }
@@ -2078,8 +2103,16 @@ export class AgentSessionWrapper {
       };
     }
     this.listeners.add(listener);
-    for (const event of this.pendingUiRequests.values()) listener(event);
-    for (const event of this.activeToolEvents.values()) listener(event);
+    for (const event of [...this.pendingUiRequests.values(), ...this.activeToolEvents.values()]) {
+      try {
+        listener(event);
+      } catch (error) {
+        console.error(
+          `[pi-web] failed to deliver ${event.type} event:`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
     return () => {
       this.listeners.delete(listener);
     };
@@ -2102,7 +2135,7 @@ export class AgentSessionWrapper {
     return Promise.race([this.disposed.then(() => true), timedOut]).finally(() => clearTimeout(timer));
   }
 
-  private async withSessionReplacement<T>(
+  /** @internal */ async withSessionReplacement<T>(
     replacement: "fork" | "clone",
     operation: () => Promise<T>,
   ): Promise<T> {
@@ -2115,14 +2148,14 @@ export class AgentSessionWrapper {
     }
   }
 
-  private isSessionRunningForReplacement(): boolean {
+  /** @internal */ isSessionRunningForReplacement(): boolean {
     return this.inner.isBashRunning
       || this.inner.isStreaming
       || this.inner.isCompacting
       || this.pendingPromptCount > 0;
   }
 
-  private async shutdownAfterSessionReplacement(replacement: "fork" | "clone"): Promise<void> {
+  /** @internal */ async shutdownAfterSessionReplacement(replacement: "fork" | "clone"): Promise<void> {
     try {
       await this.shutdown();
     } catch (error) {
@@ -2332,15 +2365,15 @@ export class AgentSessionWrapper {
 
   private readonly extUi = createRpcExtensionUi(this);
 
-  private resolveExtensionUiResponse(response: ExtensionUiResponse): void {
+  /** @internal */ resolveExtensionUiResponse(response: ExtensionUiResponse): void {
     this.extUi.resolveExtensionUiResponse(response);
   }
 
-  private getExtensionStatuses(): Array<{ key: string; text: string }> {
+  /** @internal */ getExtensionStatuses(): Array<{ key: string; text: string }> {
     return this.extUi.getExtensionStatuses();
   }
 
-  private getExtensionWidgets(): ExtensionWidgetItem[] {
+  /** @internal */ getExtensionWidgets(): ExtensionWidgetItem[] {
     return this.extUi.getExtensionWidgets();
   }
 
@@ -2352,11 +2385,11 @@ export class AgentSessionWrapper {
     this.extUi.clearExtensionWidgets(emitClear);
   }
 
-  private resetExtensionWidgetsForReload(): void {
+  /** @internal */ resetExtensionWidgetsForReload(): void {
     this.extUi.resetExtensionWidgetsForReload();
   }
 
-  private emitCustomUiRender(id: string, active: ActiveCustomUi): void {
+  /** @internal */ emitCustomUiRender(id: string, active: ActiveCustomUi): void {
     this.extUi.emitCustomUiRender(id, active);
   }
 
@@ -2364,11 +2397,11 @@ export class AgentSessionWrapper {
     this.extUi.closeCustomUi(id, value);
   }
 
-  private handleExtensionUiInput(id: string, data: string, render = true): void {
+  /** @internal */ handleExtensionUiInput(id: string, data: string, render = true): void {
     this.extUi.handleExtensionUiInput(id, data, render);
   }
 
-  private createExtensionUiContext(): ExtensionUiContextLike {
+  /** @internal */ createExtensionUiContext(): ExtensionUiContextLike {
     return this.extUi.createExtensionUiContext();
   }
 
@@ -2414,7 +2447,7 @@ export class AgentSessionWrapper {
     if (typeof id !== "string" || !this.claimedCustomUis.has(id) || !this.activeCustomUis.has(id)) return;
     this.closeCustomUi(id, value);
   }
-  private syncProjectTrust(): void {
+  /** @internal */ syncProjectTrust(): void {
     const status = getProjectTrustStatus(this.cwd, getAgentDir());
     this.inner.settingsManager.setProjectTrusted(status.trusted);
   }

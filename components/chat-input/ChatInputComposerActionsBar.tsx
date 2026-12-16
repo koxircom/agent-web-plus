@@ -3,6 +3,25 @@
 import React from "react";
 import { ComposerQueueIcon } from "./ChatInputLazyControls";
 
+export function ComposerSendArrowIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 19V5" />
+      <path d="m5 12 7-7 7 7" />
+    </svg>
+  );
+}
+
 export function ChatInputSteerFollowUpButtons(props: {
   isCodexActive: boolean;
   isMobile: boolean;
@@ -61,9 +80,7 @@ export function ChatInputSteerFollowUpButtons(props: {
             transition: "background 0.12s",
           }}
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M8 13V3M3 8l5-5 5 5" />
-          </svg>
+          <ComposerSendArrowIcon />
         </button>
       )}
     </div>
@@ -79,30 +96,22 @@ export function ChatInputAttachImageButton(props: {
   const { isCodexActive, hasImages, title, onClick } = props;
   return (
     <button
+      type="button"
       onClick={onClick}
       title={title}
       data-pi-attach-image="true"
-      className={isCodexActive ? "chat-composer-attach-btn" : ""}
+      data-has-images={hasImages ? "true" : "false"}
+      className={`chat-composer-attach-btn${hasImages ? " is-has-images" : ""}`}
       style={{
         flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center",
         width: isCodexActive ? 28 : 32,
         height: isCodexActive ? 28 : 32,
         minWidth: isCodexActive ? 28 : 32,
         padding: 0,
-        background: "none", border: "none",
+        border: "none",
         borderRadius: isCodexActive ? 8 : 9,
-        color: hasImages ? "var(--accent)" : "var(--text-muted)",
         cursor: "pointer",
         opacity: 1,
-        transition: "background 0.12s, color 0.12s",
-      }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.background = "var(--bg-hover)";
-        e.currentTarget.style.color = hasImages ? "var(--accent)" : "var(--text)";
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = "none";
-        e.currentTarget.style.color = hasImages ? "var(--accent)" : "var(--text-muted)";
       }}
     >
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -145,11 +154,11 @@ export function ChatInputStopButton(props: {
         whiteSpace: "nowrap", letterSpacing: "-0.01em",
         transition: "background 0.12s",
       }}
-      onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(239,68,68,0.16)"; }}
-      onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(239,68,68,0.08)"; }}
+      onMouseEnter={(e) => { if (!isCodexActive) e.currentTarget.style.background = "rgba(239,68,68,0.16)"; }}
+      onMouseLeave={(e) => { if (!isCodexActive) e.currentTarget.style.background = "rgba(239,68,68,0.08)"; }}
     >
-      <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
-        <rect x="2" y="2" width="6" height="6" rx="1" fill="currentColor" />
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
       </svg>
       {!isCodexActive && stopLabel}
     </button>

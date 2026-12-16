@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { projectScope, type HiddenProject } from "@/lib/hidden-projects";
 
 export function useSessionSidebarHiddenProjects(options: {
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   dropdownOpen: boolean;
   initialHiddenProjects?: HiddenProject[] | null;

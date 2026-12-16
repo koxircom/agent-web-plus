@@ -202,7 +202,7 @@ export async function checkPluginUpdates(
 
   const selected = packages.filter((pkg) => {
     if (!filter?.source) return true;
-    return pkg.source === filter.source && toPluginScope(pkg.scope) === filter.scope;
+    return pkg.source === filter.source && (!filter.scope || toPluginScope(pkg.scope) === filter.scope);
   });
   const runner = options.runCommand ?? runCommand;
 

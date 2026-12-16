@@ -8,14 +8,11 @@ import { SessionUsageSummary } from "../SessionUsageSummary";
 import { GitDeliveryPanel } from "../GitDeliveryPanel";
 import { ToolSafetyModeMenu } from "../ToolSafetyModeMenu";
 import { TopbarOverflowButton, TopbarOverflowMenu } from "./TopbarOverflowMenu";
-import {
-  ESTIMATED_TOPBAR_ITEM_WIDTHS,
-  computeTopbarOverflow,
-  type TopbarOverflowItemId,
-} from "./topbar-overflow";
+import type { TopbarOverflowItemId } from "./topbar-overflow";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { formatCompactTokens } from "@/lib/format-tokens";
+import { getEngineCapabilities } from "@/lib/execution-engine-capabilities";
 import {
   type SessionCopyField,
   AGENT_PANEL_WIDTH,
@@ -129,17 +126,11 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
   const localOverflowMenuRef = useRef<HTMLDivElement | null>(null);
   const resolvedOverflowTriggerRef = overflowTriggerRef ?? localOverflowTriggerRef;
   const resolvedOverflowMenuRef = overflowMenuRef ?? localOverflowMenuRef;
-  const slotRefs = useRef<Partial<Record<TopbarOverflowItemId, HTMLDivElement | null>>>({});
-  const measuredWidthsRef = useRef<Partial<Record<TopbarOverflowItemId, number>>>({});
-  const [overflowIds, setOverflowIds] = useState<Set<TopbarOverflowItemId>>(() => new Set());
-  const overflowIdsRef = useRef(overflowIds);
-  overflowIdsRef.current = overflowIds;
   const [lastGitStatus, setLastGitStatus] = useState<GitDeliveryStatus | null>(null);
   const prevGitCwdRef = useRef(activeCwd);
   if (prevGitCwdRef.current !== activeCwd) {
     prevGitCwdRef.current = activeCwd;
     if (lastGitStatus !== null) setLastGitStatus(null);
-    delete measuredWidthsRef.current.git;
   }
   const [gitSummary, setGitSummary] = useState<{ branch: string | null; changedCount: number } | null>(null);
 
@@ -148,26 +139,25 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
       setLastGitStatus(next);
     }
     setGitSummary((prev) => {
-      if (!next) {
-        return overflowIdsRef.current.has("git") ? prev : null;
-      }
-      if (!next.isGitRepository) return prev === null ? null : null;
+      if (!next || !next.isGitRepository) return null;
       const changedCount = (next.stagedCount ?? 0) + (next.unstagedCount ?? 0) + (next.untrackedCount ?? 0);
       if (prev && prev.branch === next.branch && prev.changedCount === changedCount) return prev;
       return { branch: next.branch, changedCount };
     });
   }, []);
 
+  const engineCaps = getEngineCapabilities(selectedSession?.id ?? activeExecutionEngine, activeExecutionEngine);
   const canRenderTrust = Boolean(piExecutionReady && showChat && projectTrust?.requiresTrust && !projectTrust.trusted);
-  const canRenderBranches = Boolean(showChat && piExecutionReady && sessionHasBranches);
-  const canRenderTerminal = Boolean(piExecutionReady && activeCwd && (!webUserCaps.loaded || webUserCaps.permissions.allowTerminal));
-  const canRenderSessionStats = Boolean(showChat && activeExecutionEngine !== "codex");
-  const canRenderCheckpoints = Boolean(showChat && activeExecutionEngine !== "codex");
+  const canRenderBranches = Boolean(showChat && piExecutionReady && engineCaps.supportsBranches && sessionHasBranches);
+  const canRenderTerminal = Boolean((piExecutionReady || engineCaps.supportsTerminal) && engineCaps.supportsTerminal && activeCwd && (!webUserCaps.loaded || webUserCaps.permissions.allowTerminal));
+  const canRenderSessionStats = Boolean(showChat && engineCaps.supportsSessionStats);
+  const canRenderCheckpoints = Boolean(showChat && piExecutionReady && engineCaps.supportsCheckpoints);
   const canRenderGit = Boolean(topbarGitVisible && activeCwd && !chatConnectionId);
+  const canRenderHandoff = Boolean(selectedSession && piExecutionReady && engineCaps.supportsHandoff && !selectedSession.transient);
+  const canRenderShare = Boolean(selectedSession && engineCaps.supportsShare && (piExecutionReady || engineCaps.engine === "acp") && !selectedSession.transient);
 
   useEffect(() => {
     if (!canRenderGit) {
-      delete measuredWidthsRef.current.git;
       setGitSummary(null);
       if (activeTopPanel === "git") setActiveTopPanel(null);
     }
@@ -176,129 +166,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
   const tasksBadgeCount = typeof tasksSnapshot?.badgeCount === "number"
     ? tasksSnapshot.badgeCount
     : activeSwarmCount;
-  const tasksIsCompact = tasksBadgeCount === 0 && activeTopPanel !== "tasks";
-
-  const activeDesktopIds = useMemo<TopbarOverflowItemId[]>(() => {
-    if (isMobile) return [];
-    const list: TopbarOverflowItemId[] = [];
-    if (canRenderTrust) list.push("trust");
-    if (showChat) list.push("title");
-    if (canRenderBranches) list.push("branches");
-    list.push("tasks");
-    if (canRenderCheckpoints) list.push("checkpoints");
-    if (canRenderTerminal) list.push("terminal");
-    if (piExecutionReady) list.push("safety");
-    if (showChat) list.push("debug");
-    if (canRenderSessionStats) list.push("session");
-    if (canRenderGit) list.push("git");
-    return list;
-  }, [
-    isMobile,
-    canRenderTrust,
-    showChat,
-    canRenderBranches,
-    canRenderCheckpoints,
-    canRenderTerminal,
-    piExecutionReady,
-    canRenderSessionStats,
-    canRenderGit,
-  ]);
-
-  const prevLocaleRef = useRef(locale);
-  const prevGitActiveRef = useRef(Boolean(gitSummary));
-  const prevTasksCompactRef = useRef(tasksIsCompact);
-  const prevTasksBadgeCountRef = useRef(tasksBadgeCount);
-
-  const activeSignature = [
-    activeDesktopIds.join(","),
-    tasksBadgeCount,
-    tasksIsCompact ? "1" : "0",
-    gitSummary?.branch ?? "",
-    gitSummary?.changedCount ?? 0,
-    contextUsage?.tokens ?? "",
-    sessionStats?.tokens?.total ?? "",
-    sessionStats?.cost ?? "",
-    locale,
-  ].join("|");
-
-  useLayoutEffect(() => {
-    if (prevLocaleRef.current !== locale) {
-      prevLocaleRef.current = locale;
-      measuredWidthsRef.current = {};
-    }
-    const gitActive = Boolean(gitSummary);
-    if (prevGitActiveRef.current !== gitActive) {
-      prevGitActiveRef.current = gitActive;
-      if (gitActive || !overflowIds.has("git")) {
-        delete measuredWidthsRef.current.git;
-      }
-    }
-    if (
-      prevTasksCompactRef.current !== tasksIsCompact
-      || (prevTasksBadgeCountRef.current > 0) !== (tasksBadgeCount > 0)
-      || String(prevTasksBadgeCountRef.current).length !== String(tasksBadgeCount).length
-    ) {
-      prevTasksCompactRef.current = tasksIsCompact;
-      prevTasksBadgeCountRef.current = tasksBadgeCount;
-      delete measuredWidthsRef.current.tasks;
-    }
-
-    if (isMobile) {
-      setOverflowIds((prev) => (prev.size === 0 ? prev : new Set()));
-      return;
-    }
-    const barEl = fallbackBarRef.current;
-    if (!barEl) return;
-
-    const recompute = () => {
-      for (const id of activeDesktopIds) {
-        const slotEl = slotRefs.current[id];
-        if (!slotEl || overflowIds.has(id)) continue;
-        const w = Math.ceil(slotEl.getBoundingClientRect().width);
-        // Preserve 0px for unrendered optional slots (e.g. git outside/clean repo) instead of reserving phantom width.
-        measuredWidthsRef.current[id] = w;
-      }
-      const containerWidth = Math.floor(barEl.getBoundingClientRect().width);
-      if (containerWidth <= 0) return;
-      const cs = getComputedStyle(barEl);
-      const padX = Math.ceil((parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0));
-      const leftW = leftFixedRef.current ? Math.ceil(leftFixedRef.current.getBoundingClientRect().width) : 28;
-      const rightToggleW = rightToggleRef.current ? Math.ceil(rightToggleRef.current.getBoundingClientRect().width) : 28;
-      const reservedWidth = padX + leftW + rightToggleW + 10;
-      const next = computeTopbarOverflow({
-        containerWidth,
-        reservedWidth,
-        overflowButtonWidth: 28,
-        gap: 2,
-        items: activeDesktopIds.map((id) => ({
-          id,
-          width: id === "tasks" && !measuredWidthsRef.current.tasks
-            ? (tasksBadgeCount > 0 ? 86 : ESTIMATED_TOPBAR_ITEM_WIDTHS.tasks)
-            : (measuredWidthsRef.current[id] ?? ESTIMATED_TOPBAR_ITEM_WIDTHS[id]),
-          ...(id === "tasks" ? { priority: tasksBadgeCount > 0 ? 86 : 35 } : {}),
-        })),
-      });
-      setOverflowIds((prev) => {
-        if (prev.size === next.size && Array.from(prev).every((id) => next.has(id))) return prev;
-        return next;
-      });
-    };
-
-    recompute();
-    const ro = new ResizeObserver(recompute);
-    ro.observe(barEl);
-    if (leftFixedRef.current) ro.observe(leftFixedRef.current);
-    if (rightToggleRef.current) ro.observe(rightToggleRef.current);
-    for (const id of activeDesktopIds) {
-      const slotEl = slotRefs.current[id];
-      if (slotEl) ro.observe(slotEl);
-    }
-    window.addEventListener("resize", recompute);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", recompute);
-    };
-  }, [isMobile, activeSignature, activeDesktopIds, overflowIds, locale, gitSummary, tasksBadgeCount, tasksIsCompact]);
 
   const closeOverflow = useCallback(() => {
     setMobileToolbarMoreOpen?.(false);
@@ -314,13 +181,25 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     ...(canRenderGit ? ["git" as const] : []),
     ...(piExecutionReady ? ["safety" as const] : []),
     ...(showChat ? ["debug" as const] : []),
+    ...(canRenderHandoff ? ["handoff" as const] : []),
+    ...(canRenderShare ? ["share" as const] : []),
     ...(canRenderSessionStats ? ["session" as const] : []),
   ];
 
-  const desktopOverflowIds = activeDesktopIds.filter((id) => overflowIds.has(id));
+  // Desktop ⋮ menu holds the secondary action/panel controls right beside the file panel toggle.
+  const desktopMenuIds: TopbarOverflowItemId[] = [
+    ...(showChat ? ["title" as const] : []),
+    "tasks",
+    ...(canRenderCheckpoints ? ["checkpoints" as const] : []),
+    ...(canRenderTerminal ? ["terminal" as const] : []),
+    ...(showChat ? ["debug" as const] : []),
+    ...(canRenderHandoff ? ["handoff" as const] : []),
+    ...(canRenderShare ? ["share" as const] : []),
+  ];
+
   const overflowItems = typeof buildOverflowItems === "function"
     ? buildOverflowItems({
-        ids: isMobile ? mobileCandidateIds : desktopOverflowIds,
+        ids: isMobile ? mobileCandidateIds : desktopMenuIds,
         isMobile,
         includeNavigation: isMobile,
         mobileNavigationOpen,
@@ -331,24 +210,9 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
         onCloseOverflow: closeOverflow,
       })
     : [];
-
-  const renderDesktopSlot = (id: TopbarOverflowItemId, node: React.ReactNode) => {
-    if (!node || overflowIds.has(id)) return null;
-    return (
-      <div
-        key={id}
-        ref={(el) => {
-          slotRefs.current[id] = el;
-        }}
-        data-topbar-slot={id}
-        style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}
-      >
-        {node}
-      </div>
-    );
-  };
   return (
-        <div ref={fallbackBarRef} className="ag-topbar-bar" style={{ display: "flex", alignItems: "center", gap: isMobile ? 0 : 2, paddingInline: isMobile ? 0 : 10, position: "relative", borderBottom: isMobile ? "1px solid var(--ow-border, var(--border))" : "none", height: isMobile ? "calc(36px + env(safe-area-inset-top))" : "calc(40px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
+    <>
+        <div ref={fallbackBarRef} className="ag-topbar-bar" style={{ display: "flex", alignItems: "center", gap: isMobile ? 0 : 2, paddingInline: isMobile ? 0 : 10, position: "relative", minWidth: 0, overflow: "hidden", borderBottom: isMobile ? "1px solid var(--ow-border, var(--border))" : "none", height: isMobile ? "calc(36px + env(safe-area-inset-top))" : "calc(40px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
           <div ref={leftFixedRef} style={{ display: "inline-flex", alignItems: "center", flexShrink: 0, height: isMobile ? "100%" : undefined }}>
             <button
               onClick={handleSidebarToggle}
@@ -407,28 +271,19 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
             </div>
           ) : (
             <>
-              {renderDesktopSlot("trust", renderProjectTrustWarning(false))}
+              {renderProjectTrustWarning(false)}
               {typeof renderTitleActionButton === "function"
                 ? (
-                  <>
-                    {renderDesktopSlot("title", renderTitleActionButton(false))}
-                    {renderDesktopSlot("branches", renderBranchesButton(false))}
-                  </>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 2, minWidth: 0, flex: "0 4 auto", overflow: "hidden" }}>
+                    {renderTitleActionButton(false)}
+                    {renderBranchesButton(false)}
+                  </div>
                 )
                 : renderChatToolbarActions(false)}
-              <div style={{ flex: "1 1 0", minWidth: 2 }} />
-              {typeof renderTasksButton === "function" && renderDesktopSlot("tasks", renderTasksButton(false))}
-              {renderDesktopSlot("checkpoints", renderCheckpointButton(false))}
-              {renderDesktopSlot("terminal", renderTerminalButton(false))}
-              {renderDesktopSlot("safety", renderSafetyModeButton(false))}
-              {renderDesktopSlot("debug", renderDebugButton(false))}
-              {renderDesktopSlot("session", renderSessionStatsButton(false))}
-              {canRenderGit && !overflowIds.has("git") && (
+              <div style={{ flex: "1 1 0", minWidth: 4 }} />
+              {canRenderGit && (
                 <div
                   key="git"
-                  ref={(el) => {
-                    slotRefs.current.git = el;
-                  }}
                   data-topbar-slot="git"
                   style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}
                 >
@@ -453,10 +308,13 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                   />
                 </div>
               )}
-              {overflowIds.size > 0 && (
+              {renderSafetyModeButton(false)}
+              {renderSessionStatsButton(false)}
+              {overflowItems.length > 0 && (
                 <TopbarOverflowButton
                   buttonRef={resolvedOverflowTriggerRef}
                   open={Boolean(mobileToolbarMoreOpen)}
+                  hasIndicator={tasksBadgeCount > 0 || activeTopPanel === "tasks" || activeTopPanel === "checkpoints" || activeTopPanel === "debug"}
                   title={mobileToolbarMoreOpen ? translate("chat.close") : translate("chat.moreControls")}
                   ariaControls="ag-topbar-overflow-menu"
                   onClick={handleMobileToolbarMoreToggle}
@@ -467,7 +325,7 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
               </div>
             </>
           )}
-          {(isMobile || overflowIds.has("git")) && canRenderGit && (
+          {isMobile && canRenderGit && (
             <GitDeliveryPanel
               variant="topbar"
               hideTrigger
@@ -524,6 +382,7 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                   isSubagentView={Boolean(selectedSession?.relation?.kind === "subagent")}
                   parentSessionTitle={parentSession?.title ?? null}
                   hasCodexSession={Boolean(selectedSession && activeExecutionEngine === "codex")}
+                  hasAcpSession={Boolean(selectedSession && activeExecutionEngine === "acp")}
                   hasSwarmBoards={Boolean((swarmBoardsCount ?? 0) > 0 || activeSwarmCount > 0)}
                   onReturnToParent={parentSession ? () => {
                     setActiveTopPanel(null);
@@ -742,7 +601,7 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                     const contextSummary = ctx?.contextWindow
                       ? ctx.tokens !== null
                         ? `${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%` : "?"} / ${formatCompactTokens(ctx.contextWindow)}`
-                        : `占用未知 / ${formatCompactTokens(ctx.contextWindow)}${contextUsageUnavailableReason ? `（${contextUsageUnavailableReason}）` : ""}`
+                        : `${ctx.postCompaction ? "已压缩" : "占用未知"} / ${formatCompactTokens(ctx.contextWindow)}${contextUsageUnavailableReason ? `（${contextUsageUnavailableReason}）` : ""}`
                       : contextUsageUnavailableReason;
                     const extraTokenRows = [
                        ...(sessionStats.cost > 0 ? [[translate("session.cost"), `$${sessionStats.cost.toFixed(4)}`]] : []),
@@ -910,5 +769,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
           })()}
 
         </div>
+    </>
   );
 });

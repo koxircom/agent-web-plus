@@ -65,7 +65,7 @@ const secondaryActionStyle: CSSProperties = {
   color: "var(--text-muted)",
 };
 
-async function loadDirectories(directory?: string, engine?: "pi" | "codex", connectionId?: string | null): Promise<BrowseResponse> {
+async function loadDirectories(directory?: string, engine?: "pi" | "codex" | "acp", connectionId?: string | null): Promise<BrowseResponse> {
   const params = new URLSearchParams();
   if (directory) params.set("path", directory);
   if (engine) params.set("engine", engine);
@@ -77,7 +77,7 @@ async function loadDirectories(directory?: string, engine?: "pi" | "codex", conn
   return data;
 }
 
-async function createDirectory(parentPath: string, name: string, engine?: "pi" | "codex", connectionId?: string | null): Promise<string> {
+async function createDirectory(parentPath: string, name: string, engine?: "pi" | "codex" | "acp", connectionId?: string | null): Promise<string> {
   const params = new URLSearchParams();
   if (engine) params.set("engine", engine);
   if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
@@ -120,7 +120,7 @@ interface Props {
   onCancel: () => void;
   onSelect: (path: string) => void;
   initialPath?: string;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   busy?: boolean;
   error?: string | null;

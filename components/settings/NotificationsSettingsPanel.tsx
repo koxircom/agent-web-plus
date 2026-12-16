@@ -87,6 +87,7 @@ export function NotificationsSettingsPanel() {
   const [feishuCallbackEncryptKeyInput, setFeishuCallbackEncryptKeyInput] = useState("");
   const [feishuMessageFormat, setFeishuMessageFormat] = useState<FeishuMessageFormat>("text");
   const [feishuBaseUrlInput, setFeishuBaseUrlInput] = useState("");
+  const [feishuMinDurationSecInput, setFeishuMinDurationSecInput] = useState("10");
   const [feishuEvents, setFeishuEvents] = useState<FeishuNotificationEventsConfig>({
     durableCompleted: true,
     durableFailed: true,
@@ -117,6 +118,9 @@ export function NotificationsSettingsPanel() {
         setFeishuMessageFormat(data.messageFormat);
       }
       setFeishuBaseUrlInput(data.baseUrl ?? "");
+      if (typeof data.minDurationSeconds === "number" && Number.isFinite(data.minDurationSeconds)) {
+        setFeishuMinDurationSecInput(String(data.minDurationSeconds));
+      }
       if (data.events) {
         setFeishuEvents({ ...data.events, askUserPending: data.events.askUserPending !== false });
       }
@@ -215,6 +219,7 @@ export function NotificationsSettingsPanel() {
     ...(feishuCallbackEncryptKeyInput.trim() ? { callbackEncryptKey: feishuCallbackEncryptKeyInput.trim() } : {}),
     messageFormat: feishuMessageFormat,
     baseUrl: feishuBaseUrlInput.trim(),
+    minDurationSeconds: Math.max(0, Math.min(3600, Math.round(Number(feishuMinDurationSecInput) || 0))),
     events: feishuEvents,
   });
 
@@ -234,7 +239,12 @@ export function NotificationsSettingsPanel() {
       });
       const data = (await res.json()) as { ok?: boolean; summary?: FeishuNotificationSummary; error?: string };
       if (!res.ok || !data.ok) throw new Error(data.error || "保存失败");
-      if (data.summary) setFeishuSummary(data.summary);
+      if (data.summary) {
+        setFeishuSummary(data.summary);
+        if (typeof data.summary.minDurationSeconds === "number" && Number.isFinite(data.summary.minDurationSeconds)) {
+          setFeishuMinDurationSecInput(String(data.summary.minDurationSeconds));
+        }
+      }
       if (options.clearInputs) {
         setFeishuWebhookInput("");
         setFeishuSecretInput("");
@@ -578,11 +588,11 @@ export function NotificationsSettingsPanel() {
               交互卡片回调路径：<code style={{ userSelect: "all" }}>{feishuSummary?.callbackPath ?? "/api/notifications/feishu/callback"}</code>（未配 Token 自动 fail-closed，支持 Encrypt Key 解密与一次性 HMAC 防重放）
             </div>
           ) : null}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, fontSize: 12 }}>
             {(
               [
-                ["durableCompleted", "Durable 完成"],
-                ["durableFailed", "Durable 失败"],
+                ["durableCompleted", "任务完成（队列全部完成后通知）"],
+                ["durableFailed", "任务失败"],
                 ["swarmCompleted", "Swarm 完成"],
                 ["swarmFailed", "Swarm 失败"],
                 ["swarmDecisionNeeded", "Swarm 等待决策"],
@@ -600,6 +610,24 @@ export function NotificationsSettingsPanel() {
                 <span>{label}</span>
               </label>
             ))}
+            <label
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--text-muted)" }}
+              title="长任务（含排队批处理总耗时）达到该秒数后才发完成提醒；填 0 表示每次均提醒，失败始终提醒"
+            >
+              <span>完成阈值</span>
+              <input
+                type="number"
+                data-pi-feishu-min-duration="true"
+                min={0}
+                max={3600}
+                step={1}
+                value={feishuMinDurationSecInput}
+                disabled={feishuBusy !== "idle"}
+                onChange={(e) => setFeishuMinDurationSecInput(e.target.value)}
+                style={{ width: 64, padding: "3px 6px", fontSize: 12, borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg-input)", color: "var(--text)" }}
+              />
+              <span>秒</span>
+            </label>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <ConfigButton
@@ -627,7 +655,12 @@ export function NotificationsSettingsPanel() {
                     body: JSON.stringify({ action: "test" }),
                   });
                   const data = (await res.json()) as { ok?: boolean; outcome?: { reason?: string }; summary?: FeishuNotificationSummary; error?: string };
-                  if (data.summary) setFeishuSummary(data.summary);
+                  if (data.summary) {
+        setFeishuSummary(data.summary);
+        if (typeof data.summary.minDurationSeconds === "number" && Number.isFinite(data.summary.minDurationSeconds)) {
+          setFeishuMinDurationSecInput(String(data.summary.minDurationSeconds));
+        }
+      }
                   if (!res.ok || !data.ok) throw new Error(data.error || `发送失败（${data.outcome?.reason || res.status}）`);
                   setFeishuStatusMessage("测试通知已发送至飞书");
                 } catch (err) {

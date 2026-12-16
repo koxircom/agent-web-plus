@@ -47,13 +47,31 @@ export function userMessageKey(message: Partial<AgentMessage>): string {
 }
 
 /** Pi prompt text is one exact text block (or a string); images retain their order. */
-export function piOriginalMatchesMessage(original: { message: string; images?: Array<{data: string; mimeType: string}>; composerRecoveryMemoryOnly?: boolean; composerRecovery?: {files: unknown[]} }, message: AgentMessage): boolean {
+export function piOriginalMatchesMessage(
+  original: { message: string; images?: Array<{data: string; mimeType: string}>; composerRecoveryMemoryOnly?: boolean; composerRecovery?: {files: unknown[]} },
+  message: AgentMessage,
+  options?: { allowMissingReplayImages?: boolean },
+): boolean {
   if (message.role !== "user" || original.composerRecoveryMemoryOnly || original.composerRecovery?.files.length) return false;
-  if (typeof message.content === "string") return original.message === message.content && !(original.images?.length);
+  if (typeof message.content === "string") {
+    if (original.message === message.content && !(original.images?.length)) return true;
+    return Boolean(
+      options?.allowMissingReplayImages
+      && original.message.trim().length > 0
+      && message.content.trim() === original.message.trim(),
+    );
+  }
   if (!Array.isArray(message.content) || message.content.some(block => !block || (block.type !== "text" && block.type !== "image"))) return false;
   const texts = message.content.filter(block => block.type === "text");
   if (texts.length > 1 || (texts[0]?.text ?? "") !== original.message) return false;
-  return userMessageKey(message) === userMessageKey({role:"user", content:[{type:"text",text:original.message}, ...(original.images ?? []).map(image => ({type:"image",...image}))]} as AgentMessage);
+  if (userMessageKey(message) === userMessageKey({role:"user", content:[{type:"text",text:original.message}, ...(original.images ?? []).map(image => ({type:"image",...image}))]} as AgentMessage)) {
+    return true;
+  }
+  if (options?.allowMissingReplayImages && original.message.trim().length > 0) {
+    const hasReplayImages = message.content.some((block) => block.type === "image");
+    if (!hasReplayImages && extractMessageText(message).trim() === original.message.trim()) return true;
+  }
+  return false;
 }
 
 interface UserMessageIdentity { requestId?: string; entryId?: string; sessionId?: string; awaitingHistory?: boolean; renderKey?: string }
@@ -85,12 +103,45 @@ export function bindLiveAssistantMessage(message: AgentMessage, identity: LiveAs
   liveAssistantIdentities.set(message, identity);
 }
 
+export interface HistoryWindowContext {
+  hasMore?: boolean;
+  tree?: readonly unknown[];
+  promptEntryIds?: Record<string, string>;
+}
+
+function collectTreeEntryIds(tree?: readonly unknown[]): Set<string> | null {
+  if (!Array.isArray(tree) || tree.length === 0) return null;
+  const ids = new Set<string>();
+  const stack: unknown[] = [...tree];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    const rec = node as { entry?: { id?: unknown }; compressedEntryIds?: unknown; children?: unknown };
+    if (typeof rec.entry?.id === "string" && rec.entry.id) ids.add(rec.entry.id);
+    if (Array.isArray(rec.compressedEntryIds)) {
+      for (const cid of rec.compressedEntryIds) {
+        if (typeof cid === "string" && cid) ids.add(cid);
+      }
+    }
+    if (Array.isArray(rec.children)) {
+      for (const child of rec.children) stack.push(child);
+    }
+  }
+  return ids.size > 0 ? ids : null;
+}
+
 /** Keep only exact assistant entries seen in the active session, leaf, and run until history confirms their IDs. */
 export function preserveLiveAssistantMessages(
   history: AgentMessage[], current: AgentMessage[], entryIds: string[], run: LiveAssistantRunIdentity | null,
+  windowContext?: HistoryWindowContext,
 ): AgentMessage[] {
   if (!run) return history;
   const confirmed = new Map(entryIds.map((entryId, index) => [entryId, index]));
+  let treeEntryIds: Set<string> | null | undefined;
+  const getTreeIds = () => {
+    if (treeEntryIds === undefined) treeEntryIds = windowContext?.hasMore ? collectTreeEntryIds(windowContext.tree) : null;
+    return treeEntryIds;
+  };
   const retained: AgentMessage[] = [];
   const retainedIds = new Set<string>();
   for (const message of current) {
@@ -104,6 +155,8 @@ export function preserveLiveAssistantMessages(
       if (saved?.role === "assistant") bindLiveAssistantMessage(saved, identity);
       continue;
     }
+    // Entry already committed in earlier history above the tail window must not be re-appended after newer replies.
+    if (windowContext?.hasMore && getTreeIds()?.has(identity.entryId)) continue;
     retained.push(message);
     retainedIds.add(identity.entryId);
   }
@@ -174,6 +227,7 @@ export interface OptimisticUserMessage {
 export function preservePendingUserMessage(
   history: AgentMessage[], entryIds: string[], sessionId: string,
   pending: OptimisticUserMessage | null,
+  windowContext?: HistoryWindowContext,
 ): AgentMessage[] {
   if (!pending || pending.sessionId !== sessionId) return history;
   const previousIds = new Set(pending.precedingEntryIds);
@@ -191,6 +245,22 @@ export function preservePendingUserMessage(
       requestId: confirmed?.requestId,
     });
     return history;
+  }
+  if (windowContext?.hasMore) {
+    const pendingIdentity = identities.get(pending.message);
+    const mappedEntryId = pending.requestId ? windowContext.promptEntryIds?.[pending.requestId] : undefined;
+    const resolvedEntryId = mappedEntryId ?? pendingIdentity?.entryId;
+    if (resolvedEntryId) {
+      const treeIds = collectTreeEntryIds(windowContext.tree);
+      const committedAboveWindow = treeIds ? treeIds.has(resolvedEntryId) : Boolean(mappedEntryId);
+      if (committedAboveWindow) {
+        bindUserMessageIdentity(pending.message, {
+          entryId: resolvedEntryId,
+          requestId: pending.requestId ?? pendingIdentity?.requestId,
+        });
+        return history;
+      }
+    }
   }
   return [...history, pending.message];
 }
@@ -215,13 +285,21 @@ export function userMessageObservedIdentity(message: AgentMessage): Readonly<Use
  * Identity metadata stays on existing messages, outside certified history/cache.
  * A linear identity index avoids scanning the transcript for every live entry.
  */
-export function preserveLiveUserMessages(history: AgentMessage[], current: AgentMessage[], sessionId: string): AgentMessage[] {
+export function preserveLiveUserMessages(
+  history: AgentMessage[], current: AgentMessage[], sessionId: string,
+  windowContext?: HistoryWindowContext,
+): AgentMessage[] {
   const byEntry = new Map<string, AgentMessage>(), byRequest = new Map<string, AgentMessage>();
   for (const message of history) {
     const identity = identities.get(message);
     if (identity?.entryId) byEntry.set(identity.entryId, message);
     if (identity?.requestId) byRequest.set(identity.requestId, message);
   }
+  let treeEntryIds: Set<string> | null | undefined;
+  const getTreeIds = () => {
+    if (treeEntryIds === undefined) treeEntryIds = windowContext?.hasMore ? collectTreeEntryIds(windowContext.tree) : null;
+    return treeEntryIds;
+  };
   const retained: AgentMessage[] = [];
   for (const message of current) {
     const identity = identities.get(message);
@@ -230,7 +308,24 @@ export function preserveLiveUserMessages(history: AgentMessage[], current: Agent
     if (saved) {
       bindUserMessageIdentity(saved, { requestId: identity.requestId, renderKey: userMessageRenderKey(message) });
       identity.awaitingHistory = false;
-    } else if (identity.awaitingHistory && identity.sessionId === sessionId) retained.push(message);
+    } else if (identity.awaitingHistory && identity.sessionId === sessionId) {
+      // On long turns (>tail entries), the turn's opening user prompt ages out above the
+      // authoritative tail window. Never teleport an already-committed older user prompt
+      // to the bottom of the transcript after the completed assistant answer.
+      const mappedEntryId = identity.requestId ? windowContext?.promptEntryIds?.[identity.requestId] : undefined;
+      const resolvedEntryId = identity.entryId ?? mappedEntryId;
+      const treeIds = getTreeIds();
+      const committedAboveWindow = Boolean(
+        windowContext?.hasMore
+        && resolvedEntryId
+        && (treeIds ? treeIds.has(resolvedEntryId) : Boolean(mappedEntryId)),
+      );
+      if (committedAboveWindow) {
+        identity.awaitingHistory = false;
+      } else {
+        retained.push(message);
+      }
+    }
   }
   return retained.length ? [...history, ...retained] : history;
 }

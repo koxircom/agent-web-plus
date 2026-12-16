@@ -6,7 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const m05 = fs.readFileSync(process.env.BATCH_ACTIVATION_SOURCE || path.join(__dirname, '../modules/05-composer-and-input-workflow.js'), 'utf8');
+const m05Path = process.env.BATCH_ACTIVATION_SOURCE || path.join(__dirname, '../modules/05-composer-and-input-workflow.js');
+const m05 = fs.existsSync(m05Path) ? fs.readFileSync(m05Path, 'utf8') : '';
 const hookSource = fs.readFileSync(path.join(__dirname, '../../hooks/useSessionBatchTouch.ts'), 'utf8');
 
 function fixture({ onCheckbox = true, touches = 1, active = true, busy = false } = {}) {

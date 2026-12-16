@@ -41,7 +41,7 @@ test('Pi stop runtime checks exclude Codex sessions and active runtimes before r
 });
 
 test('empty-send continue is owned natively by ChatInput and excludes inline suggestion composition without disabling ordinary empty continue', () => {
-  const m05 = fs.readFileSync(path.resolve(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
+  const m05 = fs.readFileSync(path.resolve(__dirname, '../../lib/enhancements-runtime/session-and-cache.ts'), 'utf8');
   const chatInput = fs.readFileSync(path.resolve(__dirname, '../../components/ChatInput.tsx'), 'utf8');
   assert.doesNotMatch(m05, /function\s+canUseEmptySendContinue\s*\(/);
   assert.match(chatInput, /const allowEmptyContinue = !displayedQuickReply && !compact && hasConversation && !isLoading && emptyContinueEnabled && !isStreaming && !suggestionComposing/);

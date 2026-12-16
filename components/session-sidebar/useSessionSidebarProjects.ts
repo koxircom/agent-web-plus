@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { filterHiddenProjects, type HiddenProject } from "@/lib/hidden-projects";
-import { codexWorkspaceKeyOf, getRecentProjects, type CodexProject } from "@/lib/project-groups";
+import { codexWorkspaceKeyOf, getRecentProjects, type CodexProject, type RecentProject } from "@/lib/project-groups";
 import type { SessionInfo } from "@/lib/types";
 import type { ProjectSelection, ValidatedProject, WorktreeState } from "./SessionSidebarPrimitives";
 
 export function useSessionSidebarProjects(options: {
   isCodexEngine: boolean;
+  isAcpEngine?: boolean;
+  localWorkspaceProjects?: readonly RecentProject[];
   codexProjects: readonly CodexProject[];
   codexProjectCatalogStatus: "idle" | "loading" | "ready" | "failed";
   allSessions: SessionInfo[];
@@ -21,6 +23,8 @@ export function useSessionSidebarProjects(options: {
 }) {
   const {
     isCodexEngine,
+    isAcpEngine = false,
+    localWorkspaceProjects = [],
     codexProjects,
     codexProjectCatalogStatus,
     allSessions,
@@ -44,9 +48,23 @@ export function useSessionSidebarProjects(options: {
     [registeredCodexProjects],
   );
 
+  const acpOrPiProjects = useMemo(() => {
+    const primary = getRecentProjects(allSessions);
+    if (!isAcpEngine || localWorkspaceProjects.length === 0) return primary;
+    const seen = new Set(primary.map((project) => project.key));
+    const merged = [...primary];
+    for (const fallback of localWorkspaceProjects) {
+      if (!seen.has(fallback.key)) {
+        seen.add(fallback.key);
+        merged.push(fallback);
+      }
+    }
+    return merged;
+  }, [allSessions, isAcpEngine, localWorkspaceProjects]);
+
   const recentProjects = useMemo(() => hiddenProjects
-    ? filterHiddenProjects(isCodexEngine ? registeredCodexProjects : getRecentProjects(allSessions), hiddenProjects, hiddenScope)
-    : [], [isCodexEngine, registeredCodexProjects, allSessions, hiddenProjects, hiddenScope]);
+    ? filterHiddenProjects(isCodexEngine ? registeredCodexProjects : acpOrPiProjects, hiddenProjects, hiddenScope)
+    : [], [isCodexEngine, registeredCodexProjects, acpOrPiProjects, hiddenProjects, hiddenScope]);
 
   const projectSelection = useCallback((root: string, key: string, name?: string): ProjectSelection => ({
     root,
@@ -82,9 +100,10 @@ export function useSessionSidebarProjects(options: {
     if (worktreeState && (worktreeState.forCwd === cwd || worktreeState.worktrees.some((w) => w.path === cwd))) {
       return projectSelection(worktreeState.projectRoot, worktreeState.projectKey);
     }
-    const exact = getRecentProjects(allSessions).find((project) => project.root === cwd);
+    const exact = acpOrPiProjects.find((project) => project.root === cwd);
     return exact ? projectSelection(exact.root, exact.key) : projectSelection(cwd, cwd);
   }, [
+    acpOrPiProjects,
     allSessions,
     codexProjectCatalogStatus,
     codexProjectsByKey,
@@ -109,9 +128,11 @@ export function useSessionSidebarProjects(options: {
   useEffect(() => {
     if (selectedCwdProp && selectedCwdProp !== lastSyncedCwdPropRef.current) {
       lastSyncedCwdPropRef.current = selectedCwdProp;
+      const project = projectFor(selectedCwdProp);
+      lastNotifiedProjectRef.current = { cwd: selectedCwdProp, key: project?.key ?? null };
       setSelectedCwd(selectedCwdProp);
     }
-  }, [selectedCwdProp, setSelectedCwd]);
+  }, [selectedCwdProp, setSelectedCwd, projectFor]);
 
   return {
     registeredCodexProjects,

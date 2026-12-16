@@ -4,6 +4,13 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 import {
+  SWARM_SAFE_ID_RE,
+  SWARM_SAFE_WORKER_SLUG_RE,
+  SWARM_SECRET_TOKEN_RE,
+  SWARM_SENSITIVE_PATH_RE,
+  withBoardLockSync,
+} from "./swarm-board-lock.mjs";
+import {
   SWARM_BOARD_VERSION,
   SWARM_DEFAULT_CONCURRENCY,
   SWARM_ROLE_MODEL_KEYS,
@@ -41,8 +48,8 @@ import {
   type SwarmWorkerStatus,
 } from "./swarm-types.ts";
 
-export const SAFE_SWARM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/;
-const SAFE_WORKER_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+export const SAFE_SWARM_ID_RE = SWARM_SAFE_ID_RE;
+const SAFE_WORKER_SLUG_RE = SWARM_SAFE_WORKER_SLUG_RE;
 const MAX_SWARM_MESSAGES = 500;
 const MAX_MESSAGE_TEXT_CHARS = 8_000;
 const MAX_SUMMARY_CHARS = 600;
@@ -50,10 +57,8 @@ const MAX_GOAL_CHARS = 4_000;
 const MAX_TITLE_CHARS = 160;
 const MAX_TASK_CHARS = 4_000;
 
-const SECRET_TOKEN_RE =
-  /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-(?:proj-)?[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._~+/-]{12,})\b/gi;
-const SENSITIVE_PATH_RE =
-  /(?:file:\/\/\/?|(?<![\w.-]))(?:\/(?:Users|home|root|tmp|private|volume\d+|workspace|var|etc|opt|mnt|srv|usr|app|data)\/[^\s"'`<>|]+|[A-Za-z]:[\\/][^\s"'`<>|]+)/g;
+const SECRET_TOKEN_RE = SWARM_SECRET_TOKEN_RE;
+const SENSITIVE_PATH_RE = SWARM_SENSITIVE_PATH_RE;
 const MENTION_RE = /(?<![A-Za-z0-9._%+-])@([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?![A-Za-z0-9_-])/g;
 
 const SWARM_EVENT_BUS_SYMBOL = Symbol.for("pi-web:swarm-board-events-v1");
@@ -807,6 +812,11 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     writePrivateFileAtomicSync(filePath, `${JSON.stringify(record, null, 2)}\n`);
   }
 
+  function withLockedBoard<T>(swarmId: string, fn: () => T): T {
+    const filePath = resolveBoardFilePath(swarmId);
+    return withBoardLockSync(filePath, fn);
+  }
+
   function findWorker(board: SwarmBoard, workerIdOrName: string): SwarmWorker | undefined {
     const key = workerIdOrName.trim().toLowerCase();
     return board.workers.find(
@@ -994,6 +1004,7 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     const nowMs = nowFn();
     const nowIso = new Date(nowMs).toISOString();
     const id = input.id ? validateSwarmId(input.id) : generateSwarmId(nowMs);
+    return withLockedBoard(id, () => {
     if (existsSync(resolveBoardFilePath(id))) {
       throw new SwarmStoreError("already-exists", 409, `Swarm 看板已存在：${id}`);
     }
@@ -1007,7 +1018,7 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     const redactPaths = collectRedactPaths(runtime);
 
     const defaultExecutionEngine: SwarmWorkerExecutionEngine | undefined =
-      input.executionEngine === "codex" ? "codex" : input.executionEngine === "pi" ? "pi" : undefined;
+      input.executionEngine === "codex" || input.executionEngine === "acp" || input.executionEngine === "pi" ? input.executionEngine : undefined;
     const defaultCodexConnectionId =
       typeof input.codexConnectionId === "string" && input.codexConnectionId.trim()
         ? input.codexConnectionId.trim().slice(0, 128)
@@ -1108,6 +1119,7 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
       board: publicBoard,
     });
     return publicBoard;
+    });
   }
 
   function listBoards(filter?: { parentSessionId?: string }): SwarmBoardSummary[] {
@@ -2069,22 +2081,22 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     listBoards,
     getBoard,
     getStoredRecord,
-    deleteBoard,
-    updateBoardStatus,
-    replaceBoardPlan,
-    markBoardInterrupted,
-    prepareBoardForResume,
-    prepareWorkerRerun,
-    recordConflictResolution,
-    updateBoardCheckpointRef,
+    deleteBoard: (...args: Parameters<typeof deleteBoard>) => withLockedBoard(args[0], () => deleteBoard(...args)),
+    updateBoardStatus: (...args: Parameters<typeof updateBoardStatus>) => withLockedBoard(args[0], () => updateBoardStatus(...args)),
+    replaceBoardPlan: (...args: Parameters<typeof replaceBoardPlan>) => withLockedBoard(args[0], () => replaceBoardPlan(...args)),
+    markBoardInterrupted: (...args: Parameters<typeof markBoardInterrupted>) => withLockedBoard(args[0], () => markBoardInterrupted(...args)),
+    prepareBoardForResume: (...args: Parameters<typeof prepareBoardForResume>) => withLockedBoard(args[0], () => prepareBoardForResume(...args)),
+    prepareWorkerRerun: (...args: Parameters<typeof prepareWorkerRerun>) => withLockedBoard(args[0], () => prepareWorkerRerun(...args)),
+    recordConflictResolution: (...args: Parameters<typeof recordConflictResolution>) => withLockedBoard(args[0], () => recordConflictResolution(...args)),
+    updateBoardCheckpointRef: (...args: Parameters<typeof updateBoardCheckpointRef>) => withLockedBoard(args[0], () => updateBoardCheckpointRef(...args)),
     reloadBoardFromDisk,
-    addWorker,
-    updateWorker,
-    updateTask,
-    appendMessage,
-    recordMerge,
-    setWorkerRuntimePath,
-    clearWorkerRuntimePath,
+    addWorker: (...args: Parameters<typeof addWorker>) => withLockedBoard(args[0], () => addWorker(...args)),
+    updateWorker: (...args: Parameters<typeof updateWorker>) => withLockedBoard(args[0], () => updateWorker(...args)),
+    updateTask: (...args: Parameters<typeof updateTask>) => withLockedBoard(args[0], () => updateTask(...args)),
+    appendMessage: (...args: Parameters<typeof appendMessage>) => withLockedBoard(args[0], () => appendMessage(...args)),
+    recordMerge: (...args: Parameters<typeof recordMerge>) => withLockedBoard(args[0], () => recordMerge(...args)),
+    setWorkerRuntimePath: (...args: Parameters<typeof setWorkerRuntimePath>) => withLockedBoard(args[0], () => setWorkerRuntimePath(...args)),
+    clearWorkerRuntimePath: (...args: Parameters<typeof clearWorkerRuntimePath>) => withLockedBoard(args[0], () => clearWorkerRuntimePath(...args)),
   };
 }
 

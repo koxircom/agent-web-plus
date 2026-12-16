@@ -3,9 +3,8 @@ import type { TopPanelKind } from "./topbar-popover-geometry";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCachedWebUserCapabilities, resolveWebUserCapabilities } from "@/lib/web-user-client";
-import { registerEnhancementOpenSettings } from "@/lib/enhancement-sidebar-bridge";
+import { registerOpenSettingsHandler, type SettingsSection } from "@/lib/settings-navigation";
 import { THINKING_PERSISTENCE_KEY, parsePersistedThinkingLevel } from "@/lib/thinking-persistence";
-import type { SettingsSection } from "@/lib/settings-navigation";
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { replaceSessionUrl } from "@/lib/session-navigation";
 import { isTouchCapableFilePanelEnvironment, hasNativeTextSelection } from "@/hooks/useFilePanelActivation";
@@ -28,7 +27,7 @@ export function useAppShellFileAndTrustOps(params: {
   isMobile: boolean;
   piExecutionReady: boolean;
   initialSafetyPolicyMode?: ToolSafetyMode;
-  activeExecutionEngine: "pi" | "codex";
+  activeExecutionEngine: "pi" | "codex" | "acp";
   selectedCodexConnectionId: string | null;
   selectedSession: SessionInfo | null;
   selectedSessionIdRef: React.MutableRefObject<string | null>;
@@ -176,7 +175,7 @@ export function useAppShellFileAndTrustOps(params: {
   }, [isMobile]);
 
   const [panelTabOrder, setPanelTabOrder] = useState<string[]>([]);
-  const panelTabs: Tab[] = orderPanelTabs([...fileTabs, ...(piExecutionReady ? terminalTabs.map((tab) => ({
+  const panelTabs: Tab[] = orderPanelTabs([...fileTabs, ...((piExecutionReady || activeExecutionEngine === "acp") ? terminalTabs.map((tab) => ({
     id: tab.id,
     label: getFileName(tab.cwd) || tab.cwd,
     filePath: tab.cwd,
@@ -196,7 +195,7 @@ export function useAppShellFileAndTrustOps(params: {
       sourceSessionId?: string | null;
       modeHint?: "diff";
       page?: number | FileLinkTarget;
-      executionEngine?: "pi" | "codex";
+      executionEngine?: "pi" | "codex" | "acp";
       connectionId?: string | null;
       cwd?: string;
     },
@@ -285,7 +284,7 @@ export function useAppShellFileAndTrustOps(params: {
   }, [activeCwd, activeExecutionEngine, handleOpenFile, selectedCodexConnectionId, selectedSession?.id]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
-    if (!piExecutionReady || !filePanelActivation.consume()) return;
+    if ((!piExecutionReady && activeExecutionEngine !== "acp") || !filePanelActivation.consume()) return;
     const existing = terminalTabs.find((tab) => tab.cwd === cwd);
     const tab = existing ?? newTerminalTab(cwd);
     if (!existing) setTerminalTabs((tabs) => [...tabs, tab]);
@@ -295,7 +294,7 @@ export function useAppShellFileAndTrustOps(params: {
       setSidebarOpen(false); setMobileNavigationOpen(false);
       setActiveTopPanel(null); setMobileToolbarMoreOpen(false);
     }
-  }, [filePanelActivation, piExecutionReady, terminalTabs, isMobile]);
+  }, [activeExecutionEngine, filePanelActivation, piExecutionReady, terminalTabs, isMobile]);
 
   const handleTerminalClosed = (tab: TerminalTab) => {
     const replacement = tab.closing === "restart" ? newTerminalTab(tab.cwd) : null;
@@ -310,17 +309,18 @@ export function useAppShellFileAndTrustOps(params: {
       setTerminalTabs((tabs) => tabs.map((tab) => tab.id === tabId && !tab.closing ? { ...tab, closing: "close" } : tab));
       return;
     }
+    const visibleTerminalTabs = activeExecutionEngine === "codex" ? [] : terminalTabs;
     setFileTabs((prev) => {
       const next = prev.filter((t) => t.id !== tabId);
-      if (next.length === 0 && terminalTabs.length === 0) setRightPanelOpen(false);
+      if (next.length === 0 && visibleTerminalTabs.length === 0) setRightPanelOpen(false);
       return next;
     });
     setActiveFileTabId((cur) => {
       if (cur !== tabId) return cur;
       const remaining = fileTabs.filter((t) => t.id !== tabId);
-      return remaining.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? null;
+      return remaining.at(-1)?.id ?? visibleTerminalTabs.at(-1)?.id ?? null;
     });
-  }, [fileTabs, terminalTabs]);
+  }, [activeExecutionEngine, fileTabs, terminalTabs, setRightPanelOpen]);
 
   const ensureSwarmSessionPromiseRef = useRef<Promise<string | null> | null>(null);
   const ensureActiveSessionForSwarm = useCallback(async (): Promise<string | null> => {
@@ -576,11 +576,18 @@ export function useAppShellFileAndTrustOps(params: {
   const activeTabIsDiff =
     activeFileTab?.viewerState?.displayMode === "diff" || activeFileTab?.initialDisplayMode === "diff";
 
+  const gitDiffRefreshKeyRef = useRef<Record<string, number>>({});
   useEffect(() => {
     if (!rightPanelOpen || !activeDiffTabCwd || !activeTabIsDiff) return;
     const caps = getCachedWebUserCapabilities();
     if (caps.loaded && !caps.permissions.allowGit) return;
-    if (gitDiffFilesByCwd[activeDiffTabCwd] !== undefined) return;
+    if (
+      gitDiffFilesByCwd[activeDiffTabCwd] !== undefined
+      && gitDiffRefreshKeyRef.current[activeDiffTabCwd] === explorerRefreshKey
+    ) {
+      return;
+    }
+    gitDiffRefreshKeyRef.current[activeDiffTabCwd] = explorerRefreshKey;
     let cancelled = false;
     const params = new URLSearchParams({ cwd: activeDiffTabCwd });
     if (activeFileTab?.sourceSessionId) params.set("sessionId", activeFileTab.sourceSessionId);
@@ -611,7 +618,7 @@ export function useAppShellFileAndTrustOps(params: {
   ]);
 
   useEffect(() => {
-    return registerEnhancementOpenSettings((section) => {
+    return registerOpenSettingsHandler((section) => {
       setSettingsSection((section || "general") as SettingsSection);
     });
   }, [setSettingsSection]);

@@ -26,6 +26,7 @@ import {
   type ValidatedProject,
 } from "./session-sidebar/SessionSidebarPrimitives";
 export { getSessionListIndices };
+import { getRecentProjects, type RecentProject } from "@/lib/project-groups";
 import { SessionSidebarWorktreeSwitcher } from "./session-sidebar/SessionSidebarWorktreeSwitcher";
 import { SessionSidebarExplorerSection } from "./session-sidebar/SessionSidebarExplorerSection";
 import { useSessionSidebarHiddenProjects } from "./session-sidebar/useSessionSidebarHiddenProjects";
@@ -82,6 +83,15 @@ const NativeSessionTagsPopover = dynamic(
   () => import("./NativeSessionTagsPopover").then((mod) => mod.NativeSessionTagsPopover),
   { ssr: false },
 );
+const SessionHandoffModal = dynamic(
+  () => import("./SessionHandoffModal").then((mod) => mod.SessionHandoffModal),
+  { ssr: false },
+);
+const SessionShareModal = dynamic(
+  () => import("./SharedSessionView").then((mod) => mod.SessionShareModal),
+  { ssr: false },
+);
+import { setDraft } from "@/lib/draft-store";
 import { SessionModelLabel } from "./SessionModelLabel";
 import { selectSessionBatch, sessionMenuCall, SESSION_OPTIMISTIC_DELETE_EVENT, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
@@ -99,17 +109,25 @@ import {
   type SidebarListMode,
 } from "@/lib/session-recent-sort";
 import {
-  createSidebarShortcutsFallbackHandler,
-  getEnhancementProjectActivity,
-  getEnhancementSessionStatus,
-  acknowledgeEnhancementSessionError,
-  getEnhancementSessionItemHeight,
-  getEnhancementSessionTags,
-  getEnhancementSessionOdooAddons,
   isEnhancementPluginEnabled,
-  registerEnhancementOpenSettings,
-  registerEnhancementSidebarBridge,
-} from "@/lib/enhancement-sidebar-bridge";
+} from "@/lib/enhancement-preferences-store";
+import {
+  createSidebarShortcutsFallbackHandler,
+  registerOpenSettingsHandler,
+} from "@/lib/settings-navigation";
+import {
+  getSessionItemHeightNative,
+  getSessionOdooAddonsNative,
+  getSessionTagsForRow,
+  registerSidebarBridgeHandle,
+} from "@/lib/sidebar-decorations-store";
+import {
+  acknowledgeSessionError,
+  getProjectActivity as getEnhancementProjectActivity,
+  getSessionStatus,
+  useProjectStatus,
+} from "@/hooks/useProjectStatus";
+import { useSidebarDecorations } from "@/hooks/useSidebarDecorations";
 import { createContext, useContext } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { SESSION_DRAG_MIME, sessionDragData } from "@/lib/session-drag";
@@ -141,27 +159,67 @@ declare global {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, onDiscardPendingSession, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
+export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, acpEnabled: acpEnabledProp = true, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, onProjectsChange, onDiscardPendingSession, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
   const webUserCaps = useWebUserCapabilities();
   const compactSessionItems = useEnhancementPreference("session-item-compact");
   const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
-  const isCodexEngine = executionEngine === "codex";
+  const isBridgeCodexEngine = executionEngine === "codex" && Boolean(connectionId && connectionId !== "native");
+  const isCodexEngine = isBridgeCodexEngine;
+  const isAcpEngine = executionEngine === "acp" || (executionEngine === "codex" && !isBridgeCodexEngine);
   const { t } = useI18n();
   const batch = useSessionBatchState();
   const [batchModeError, setBatchModeError] = useState<string | null>(null);
   // First client render must use the server snapshot clock; subsequent renders
   // resume local relative times after hydration.
+  const bootstrapEngine = bootstrap?.executionEngineBoot?.defaultEngine ?? executionEngine;
+  const catalogBootstrap = bootstrap && bootstrapEngine === executionEngine ? bootstrap : undefined;
   const [initialRenderTime, setInitialRenderTime] = useState<Date | undefined>(() => bootstrap ? new Date(bootstrap.renderedAt) : undefined);
   useEffect(() => { setInitialRenderTime(undefined); }, []);
   useEffect(() => {
     void import("@/lib/native-session-decorations").then((m) => m.installNativeDecorationsBridge()).catch(() => {});
   }, []);
-  const [serverSessions, setAllSessions] = useState<SessionInfo[]>(() => bootstrap?.sessions ?? []);
+  const [serverSessions, setAllSessions] = useState<SessionInfo[]>(() => catalogBootstrap?.sessions ?? []);
+  const [localWorkspaceProjects, setLocalWorkspaceProjects] = useState<RecentProject[]>(() =>
+    bootstrap?.sessions && bootstrap.executionEngineBoot?.defaultEngine !== "codex" && bootstrap.executionEngineBoot?.defaultEngine !== "acp"
+      ? getRecentProjects(bootstrap.sessions)
+      : [],
+  );
+  useEffect(() => {
+    if (executionEngine === "pi" && serverSessions.length > 0) {
+      setLocalWorkspaceProjects(getRecentProjects(serverSessions));
+    }
+  }, [executionEngine, serverSessions]);
+  useEffect(() => {
+    if (!isAcpEngine) return;
+    let active = true;
+    const controller = new AbortController();
+    void fetch("/api/sessions?summary=1&engine=pi", { cache: "no-store", signal: controller.signal })
+      .then(async (res) => (res.ok ? res.json() : null))
+      .then((data: { sessions?: SessionInfo[] } | null) => {
+        if (!active || !Array.isArray(data?.sessions)) return;
+        setLocalWorkspaceProjects(getRecentProjects(data.sessions));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [isAcpEngine]);
   // Tags, pins and visibility belong to this sidebar. Refreshing decorations
   // must not masquerade as new server metadata and redraw the active chat.
   const [decorationRevision, setDecorationRevision] = useState(0);
   const [workgroups, setWorkgroups] = useState<Record<string, WorkgroupRecord>>(() => bootstrap?.decorations?.state?.workgroups ?? {});
   const [verifiedDecorations, setVerifiedDecorations] = useState(bootstrap?.decorations?.state);
+  const initialPinArchive = useMemo(
+    () => (bootstrap ? { pinnedSessionIds: bootstrap.pinnedSessionIds, archivedSessionIds: bootstrap.archivedSessionIds } : null),
+    [bootstrap],
+  );
+  const { revision: storeDecorationRevision } = useSidebarDecorations({
+    initialDecorations: verifiedDecorations,
+    initialPinArchive,
+  });
+  const effectiveDecorationRevision = decorationRevision + storeDecorationRevision;
+  useProjectStatus();
   const workgroupRevisionRef = useRef(bootstrap?.decorations?.revision ?? 0);
   const [collapsedWorkgroups, setCollapsedWorkgroups] = useState<Set<string>>(() => new Set());
   const lastDurableSyncAtRef = useRef<number>(bootstrap?.decorations ? Date.now() : 0);
@@ -253,7 +311,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   ] as const)), [allSessions]);
   // Tracked in a ref only: the version is compared against the polled value to
   // decide whether the list needs reloading, and no render reads it.
-  const sessionListVersionRef = useRef<number | null>(bootstrap?.sessionListVersion ?? null);
+  const sessionListVersionRef = useRef<number | null>(catalogBootstrap?.sessionListVersion ?? null);
   const sessionLoadIdRef = useRef(0);
   const sessionListLoadingRef = useRef(false);
   // The catalog may omit an explicitly opened session. Keep only the current
@@ -270,16 +328,42 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const selectedSourceRef = useRef({ executionEngine, connectionId });
   selectedSourceRef.current = { executionEngine, connectionId };
 
-  const [loading, setLoading] = useState(!bootstrap);
+  const [loading, setLoading] = useState(!catalogBootstrap || catalogBootstrap.sessions.length === 0);
   const [error, setError] = useState<string | null>(null);
+  const [acpEnabled, setAcpEnabled] = useState(acpEnabledProp);
+  useEffect(() => { setAcpEnabled(acpEnabledProp); }, [acpEnabledProp]);
+  const catalogRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const catalogRetryNeededRef = useRef(false);
+  const catalogConsecutiveFailuresRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/execution-engines/acp", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { settings?: { enabled?: boolean } } | null) => {
+        if (active && typeof data?.settings?.enabled === "boolean") {
+          setAcpEnabled(data.settings.enabled);
+        }
+      })
+      .catch(() => {});
+    const onUpdated = (event: Event) => {
+      const enabled = (event as CustomEvent<{ enabled?: unknown }>).detail?.enabled;
+      if (typeof enabled === "boolean") setAcpEnabled(enabled);
+    };
+    window.addEventListener("awp:acp-settings-updated", onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener("awp:acp-settings-updated", onUpdated);
+    };
+  }, []);
   const [initialRestoreError, setInitialRestoreError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(() => {
-    const sessions = bootstrap?.sessions ?? [];
+    const sessions = catalogBootstrap?.sessions ?? [];
     const requested = selectedCwdProp ?? initialCwd;
     return sessions.find((session) => session.id === initialSessionId)?.cwd
-      ?? (requested && sessions.some((session) => session.cwd === requested) ? requested : null);
+      ?? (requested && (!isBridgeCodexEngine || sessions.some((session) => session.cwd === requested)) ? requested : null);
   });
-  const initialShellHomeDir = executionEngine === "pi" && !connectionId ? (bootstrap?.shellBoot?.homeDir ?? "") : "";
+  const initialShellHomeDir = !isBridgeCodexEngine ? (bootstrap?.shellBoot?.homeDir ?? "") : "";
   const [homeDir, setHomeDir] = useState<string>(initialShellHomeDir);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const {
@@ -359,9 +443,12 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadHydrated, setUnreadHydrated] = useState(false);
   useEffect(() => {
-    setUnreadSessionIds(loadUnreadSessionIds(executionEngine));
+    const restored = loadUnreadSessionIds(executionEngine);
+    sidebarBridgeStateRef.current.unreadSessionIds = restored;
+    sidebarBridgeStateRef.current.unreadHydrated = true;
+    setUnreadSessionIds(restored);
     setUnreadHydrated(true);
-  }, []);
+  }, [executionEngine]);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   const currentSuppressedCompletionSessionIdsRef = useRef<Set<string>>(new Set());
   const previousSuppressedCompletionSessionIdsRef = useRef<Set<string>>(new Set());
@@ -376,6 +463,39 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const explorerScrollRef = useRef<HTMLDivElement>(null);
 
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
+  const [handoffModalState, setHandoffModalState] = useState<{ sessionId: string; title?: string; initialFocus?: string } | null>(null);
+  const [shareModalState, setShareModalState] = useState<{ sessionId: string; title?: string } | null>(null);
+  useEffect(() => {
+    const onOpenHandoff = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown; title?: unknown; initialFocus?: unknown }>).detail;
+      const sid = typeof detail?.sessionId === "string" && detail.sessionId.trim()
+        ? detail.sessionId.trim()
+        : selectedSessionIdRef.current;
+      if (!sid || sid.startsWith("codex:") || sid.startsWith("acp:")) return;
+      setHandoffModalState({
+        sessionId: sid,
+        title: typeof detail?.title === "string" ? detail.title : undefined,
+        initialFocus: typeof detail?.initialFocus === "string" ? detail.initialFocus : "",
+      });
+    };
+    const onOpenShare = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown; title?: unknown }>).detail;
+      const sid = typeof detail?.sessionId === "string" && detail.sessionId.trim()
+        ? detail.sessionId.trim()
+        : selectedSessionIdRef.current;
+      if (!sid || sid.startsWith("codex:")) return;
+      setShareModalState({
+        sessionId: sid,
+        title: typeof detail?.title === "string" ? detail.title : undefined,
+      });
+    };
+    window.addEventListener("pi-web:open-handoff-modal", onOpenHandoff);
+    window.addEventListener("pi-web:open-share-modal", onOpenShare);
+    return () => {
+      window.removeEventListener("pi-web:open-handoff-modal", onOpenHandoff);
+      window.removeEventListener("pi-web:open-share-modal", onOpenShare);
+    };
+  }, []);
   const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
   const [openMenuAnchor, setOpenMenuAnchor] = useState<SessionRowMenuAnchor | null>(null);
   const [retainedBatchMenuSessionId, setRetainedBatchMenuSessionId] = useState<string | null>(null);
@@ -401,6 +521,13 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     setRetainedBatchMenuSessionId(current => current === sessionId ? null : current);
     updateOpenMenuSession(sessionId, false);
   }, [updateOpenMenuSession]);
+  const clearCatalogRetryTimer = useCallback(() => {
+    if (catalogRetryTimerRef.current) {
+      clearTimeout(catalogRetryTimerRef.current);
+      catalogRetryTimerRef.current = null;
+    }
+  }, []);
+
   const loadSessions = useCallback(async (showLoading = false, force = false, summary = false) => {
     const loadId = ++sessionLoadIdRef.current;
     sessionListLoadingRef.current = true;
@@ -409,7 +536,15 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       const res = await fetch(sessionListUrl(summary, force, executionEngine, connectionId), {
         cache: "no-store",
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (loadId !== sessionLoadIdRef.current || selectedSourceRef.current.executionEngine !== executionEngine
+          || selectedSourceRef.current.connectionId !== connectionId) {
+        if (!res.bodyUsed && typeof res.body?.cancel === "function") void res.body.cancel().catch(() => {});
+        return;
+      }
+      if (!res.ok) {
+        if (!res.bodyUsed && typeof res.body?.cancel === "function") void res.body.cancel().catch(() => {});
+        throw new Error(`HTTP ${res.status}`);
+      }
       const data = await res.json() as {
         sessions: SessionInfo[];
         sessionListVersion: number;
@@ -442,7 +577,10 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/membership`, {
             cache: "no-store", signal: AbortSignal.timeout(5_000),
           });
-          if (!response.ok) throw new Error("membership unavailable");
+          if (!response.ok) {
+            if (!response.bodyUsed && typeof response.body?.cancel === "function") void response.body.cancel().catch(() => {});
+            throw new Error("membership unavailable");
+          }
           return response.json();
         });
         if (loadId !== sessionLoadIdRef.current || selectedSourceRef.current.executionEngine !== executionEngine
@@ -462,6 +600,19 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       // mistaken for a missing chat and fetched a second time.
       sidebarBridgeStateRef.current.allSessions = catalogSessions;
       setAllSessions(catalogSessions);
+      if (typeof window !== "undefined") {
+        const win = window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: Record<string, unknown> };
+        const previous = win.__PI_WEB_TAB_STATUS_CONTEXT__;
+        if (previous && previous.engine === executionEngine) {
+          // Do NOT renew observedAt: catalog hydration is not a fresh server heartbeat.
+          const detail = {
+            ...previous,
+            catalog: catalogSessions.filter((session) => !session.submissionPending),
+          };
+          win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
+          window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
+        }
+      }
       // Treat the fetched running set as an initial fallback only. Once the
       // lightweight poll is live, a slow session-list fetch cannot overwrite it.
       if (!runningPollAuthoritativeRef.current) {
@@ -496,16 +647,46 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           return next.size === prev.size ? prev : next;
         });
       }
+      catalogConsecutiveFailuresRef.current = 0;
+      catalogRetryNeededRef.current = false;
+      clearCatalogRetryTimer();
       setError(membershipNotice);
     } catch (e) {
-      if (loadId === sessionLoadIdRef.current) setError(String(e));
+      if (loadId === sessionLoadIdRef.current) {
+        catalogConsecutiveFailuresRef.current += 1;
+        catalogRetryNeededRef.current = true;
+        const hasLoadedRows = sidebarBridgeStateRef.current.allSessions.length > 0;
+        const attempt = catalogConsecutiveFailuresRef.current;
+        if (hasLoadedRows) {
+          // Retain cached list silently without showing a noisy red banner;
+          // background retries will recover as soon as the server responds.
+          setError(null);
+        } else if (attempt >= 3) {
+          setError(String(e));
+        }
+        clearCatalogRetryTimer();
+        const delayMs = hasLoadedRows
+          ? Math.min(1500 * Math.pow(2, Math.min(attempt - 1, 3)), 15000)
+          : (attempt === 1 ? 800 : attempt === 2 ? 2000 : 8000);
+        const targetEngine = executionEngine;
+        const targetConnection = connectionId;
+        catalogRetryTimerRef.current = setTimeout(() => {
+          catalogRetryTimerRef.current = null;
+          if (!isMountedRef.current || selectedSourceRef.current.executionEngine !== targetEngine || selectedSourceRef.current.connectionId !== targetConnection) {
+            return;
+          }
+          if (!sessionListLoadingRef.current) {
+            void sidebarBridgeStateRef.current.loadSessions(false, false);
+          }
+        }, delayMs);
+      }
     } finally {
       if (loadId === sessionLoadIdRef.current) {
         sessionListLoadingRef.current = false;
         setLoading(false);
       }
     }
-  }, [executionEngine, connectionId]);
+  }, [executionEngine, connectionId, clearCatalogRetryTimer]);
 
   const isMountedRef = useRef(true);
   const mountGenerationRef = useRef(0);
@@ -515,10 +696,12 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     return () => {
       isMountedRef.current = false;
       mountGenerationRef.current += 1;
+      clearCatalogRetryTimer();
     };
-  }, [executionEngine]);
+  }, [executionEngine, clearCatalogRetryTimer]);
 
   const codexTabSelectionRef = useRef<{ cwd: string | null; key: string | null }>({ cwd: null, key: null });
+  const piTabSelectionRef = useRef<{ cwd: string | null; projectRoot: string | null; key: string | null }>({ cwd: null, projectRoot: null, key: null });
   const sidebarBridgeStateRef = useRef({
     loadSessions,
     allSessions,
@@ -569,7 +752,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   }, [unreadSessionIds, unreadHydrated, executionEngine]);
 
   useEffect(() => {
-    const unregister = registerEnhancementSidebarBridge({
+    const unregister = registerSidebarBridgeHandle({
       refreshSessions: (showLoading = false, force = false) =>
         sidebarBridgeStateRef.current.loadSessions(showLoading, force),
       getRawSessions: () => sidebarBridgeStateRef.current.allSessions.filter((session) => !session.submissionPending),
@@ -642,8 +825,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       // Header/stat metadata is enough to select the URL session and paint the
       // sidebar. Hydrate exact counts, names, and first messages once the
       // selected chat has had a chance to start loading.
-      const needsDetailsHydration = !bootstrap || bootstrap.sessions.some((session) => session.detailsPending === true);
-      const initialRead = bootstrap ? Promise.resolve() : loadSessions(true, false, true);
+      const hasUsableBootstrap = Boolean(catalogBootstrap && catalogBootstrap.sessions.length > 0);
+      const needsDetailsHydration = !hasUsableBootstrap || catalogBootstrap!.sessions.some((session) => session.detailsPending === true);
+      const initialRead = hasUsableBootstrap ? Promise.resolve() : loadSessions(true, false, true);
       void initialRead.then(() => {
         if (!active || executionEngine === "codex" || !needsDetailsHydration) return;
         detailsHydrationTimerRef.current = setTimeout(() => {
@@ -695,7 +879,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         unreadSessionIds: [...sidebarBridgeStateRef.current.unreadSessionIds],
         unreadKnown: sidebarBridgeStateRef.current.unreadHydrated,
         observedAt: performance.now(),
-        ...(executionEngine === "codex" ? { codexSelection: codexTabSelectionRef.current } : {}),
+        ...(executionEngine === "codex"
+          ? { codexSelection: codexTabSelectionRef.current }
+          : { piSelection: piTabSelectionRef.current }),
       };
       win.__PI_WEB_PROJECT_STATUS_SNAPSHOT__ = payload;
       win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
@@ -825,6 +1011,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         const res = await fetch(runningUrl, { cache: "no-store", signal: current.signal, headers: diagnostic.headers });
         responseStatus = res.status;
         if (!res.ok) {
+          if (!res.bodyUsed && typeof res.body?.cancel === "function") void res.body.cancel().catch(() => {});
           if (res.status === 401 || res.status === 403) unavailable();
           throw new Error(`Task status HTTP ${res.status}`);
         }
@@ -843,7 +1030,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         }
         if (accept(data, true)) diagnostic.success();
         else diagnostic.fail(new SyntaxError("Status snapshot rejected"), { status: responseStatus });
-        if (data.sessionListVersion !== sessionListVersionRef.current && !sessionListLoadingRef.current) void loadSessions();
+        if ((catalogRetryNeededRef.current || data.sessionListVersion !== sessionListVersionRef.current) && !sessionListLoadingRef.current) {
+          void loadSessions();
+        }
       } catch (error) {
         const aborted = stopped || controller !== current || current.signal.reason === "tab-hidden";
         if (aborted && !timedOut) outcome = "aborted";
@@ -877,6 +1066,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         clearTimer();
         armExpiry();
         void poll();
+        if (catalogRetryNeededRef.current && !sessionListLoadingRef.current) {
+          void loadSessions(false, false);
+        }
         if (executionEngine === "codex") {
           revalidateForeground();
         }
@@ -904,8 +1096,17 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     win.__PI_WEB_REFRESH_PROJECT_STATUS__ = poll;
     window.dispatchEvent(new Event("pi-web-project-status-owner"));
     void poll();
+    const onOnline = () => {
+      clearTimer();
+      armExpiry();
+      void poll();
+      if (catalogRetryNeededRef.current && !sessionListLoadingRef.current) {
+        void loadSessions(false, false);
+      }
+    };
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("online", onOnline);
     return () => {
       stopped = true;
       clearTimer();
@@ -921,6 +1122,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       }
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("online", onOnline);
     };
   }, [loadSessions, executionEngine, connectionId]);
 
@@ -960,6 +1162,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     projectFor,
   } = useSessionSidebarProjects({
     isCodexEngine,
+    isAcpEngine,
+    localWorkspaceProjects,
     codexProjects,
     codexProjectCatalogStatus,
     allSessions,
@@ -983,7 +1187,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       return;
     }
     let cancelled = false;
-    fetch(`/api/worktrees?cwd=${encodeURIComponent(selectedCwd)}&engine=${executionEngine}${connectionId && connectionId !== "legacy" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`)
+    fetch(`/api/worktrees?cwd=${encodeURIComponent(selectedCwd)}&engine=${executionEngine}${connectionId && connectionId !== "legacy" && connectionId !== "native" ? `&connectionId=${encodeURIComponent(connectionId)}` : ""}`)
       .then((r) => r.json())
       .then((d: { projectRoot?: string; projectKey?: string; codexWorkspaceKey?: string; isGit?: boolean; isTopLevel?: boolean; currentWorktreePath?: string | null; worktrees?: WorktreeEntry[]; error?: string }) => {
         if (cancelled) return;
@@ -1013,7 +1217,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
 
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
-    if ((allSessions.length === 0 && !(isCodexEngine && registeredCodexProjects.length > 0)) || skipInitialProjectSelection) return;
+    if ((allSessions.length === 0 && !(isCodexEngine && registeredCodexProjects.length > 0) && !(isAcpEngine && recentProjects.length > 0)) || skipInitialProjectSelection) return;
 
     // The directory can already be visible from the server snapshot. URL
     // session restoration must still run once after hydration.
@@ -1035,7 +1239,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       if (!hiddenProjects) return;
       if (recentProjects.length > 0) setSelectedCwd(recentProjects[0].root);
     }
-  }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, executionEngine, isCodexEngine, registeredCodexProjects, onSelectSession, onInitialRestoreDone, hiddenProjects, hiddenScope, recentProjects]);
+  }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, executionEngine, isCodexEngine, isAcpEngine, registeredCodexProjects, onSelectSession, onInitialRestoreDone, hiddenProjects, hiddenScope, recentProjects]);
 
   const restoreExplicitSessionByLookup = useCallback(async (
     targetSessionId: string,
@@ -1081,7 +1285,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   // Restore an explicit Pi URL or per-tab session when the first catalogue is
   // incomplete. A missing row is not evidence that the session is gone.
   useEffect(() => {
-    if (skipInitialProjectSelection || executionEngine !== "pi" || !initialSessionId || initialSessionId.startsWith("codex:") || restoredRef.current || selectedSessionId) return;
+    if (skipInitialProjectSelection || executionEngine !== "pi" || !initialSessionId || initialSessionId.startsWith("codex:") || initialSessionId.startsWith("acp:") || restoredRef.current || selectedSessionId) return;
     const controller = new AbortController();
     const initialSearch = window.location.search;
     const stillOwnsRestore = () => !controller.signal.aborted && !restoredRef.current && !selectedSessionId
@@ -1090,10 +1294,12 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     return () => controller.abort();
   }, [executionEngine, initialSessionId, restoreExplicitSessionByLookup, selectedSessionId, skipInitialProjectSelection]);
 
-  // Restore an explicit Codex link without waiting for the full catalogue.
+  // Restore an explicit Codex or ACP link without waiting for the full catalogue.
   // The server validates both the immutable source and the returned metadata.
   useEffect(() => {
-    if (skipInitialProjectSelection || executionEngine !== "codex" || !initialSessionId?.startsWith("codex:") || restoredRef.current || selectedSessionId) return;
+    const matchesCodex = executionEngine === "codex" && initialSessionId?.startsWith("codex:");
+    const matchesAcp = executionEngine === "acp" && initialSessionId?.startsWith("acp:");
+    if (skipInitialProjectSelection || (!matchesCodex && !matchesAcp) || !initialSessionId || restoredRef.current || selectedSessionId) return;
     const controller = new AbortController();
     const stillOwnsRestore = () => !controller.signal.aborted && !restoredRef.current
       && new URLSearchParams(window.location.search).get("session") === initialSessionId;
@@ -1123,7 +1329,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       const res = await fetch("/api/cwd/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: path, engine: executionEngine, ...(connectionId && connectionId !== "legacy" ? { connectionId } : {}) }),
+        body: JSON.stringify({ cwd: path, engine: executionEngine, ...(connectionId && connectionId !== "legacy" && connectionId !== "native" ? { connectionId } : {}) }),
       });
       const data = await res.json().catch(() => ({})) as {
         cwd?: string;
@@ -1219,7 +1425,26 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     onNewSession,
   });
 
+
+
   const hiddenInScope = useMemo(() => (hiddenProjects ?? []).filter(project => project.engine === hiddenScope.engine && project.connectionId === hiddenScope.connectionId), [hiddenProjects, hiddenScope]);
+  const lastEmittedProjectsSigRef = useRef("");
+  useEffect(() => {
+    if (!onProjectsChange) return;
+    const mapped = recentProjects.map((project) => ({
+      cwd: project.root,
+      label: project.name && project.name !== (project.root.split(/[\\/]/).filter(Boolean).pop() || project.root)
+        ? `${project.name} (${project.root})`
+        : project.root,
+      projectRoot: project.root,
+      projectKey: project.key ?? null,
+    }));
+    const sig = mapped.map((p) => `${p.cwd}|${p.label}|${p.projectKey ?? ""}`).join("\n");
+    if (sig === lastEmittedProjectsSigRef.current) return;
+    lastEmittedProjectsSigRef.current = sig;
+    onProjectsChange(mapped);
+  }, [recentProjects, onProjectsChange]);
+
   const showProjectFilter = recentProjects.length > 8;
   const visibleProjects = useMemo(() => {
     const query = projectFilter.trim().toLowerCase();
@@ -1228,17 +1453,35 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       : recentProjects;
   }, [projectFilter, recentProjects]);
   codexTabSelectionRef.current = { cwd: selectedCwd, key: isCodexEngine ? selectedProject?.key ?? null : null };
+  piTabSelectionRef.current = {
+    cwd: selectedCwd,
+    projectRoot: !isCodexEngine ? selectedProject?.root ?? null : null,
+    key: !isCodexEngine ? selectedProject?.key ?? null : null,
+  };
   useEffect(() => {
-    if (!isCodexEngine) return;
     const win = window as unknown as { __PI_WEB_TAB_STATUS_CONTEXT__?: Record<string, unknown> };
     const previous = win.__PI_WEB_TAB_STATUS_CONTEXT__;
-    if (!previous || previous.engine !== "codex") return;
-    // Reuse the sidebar's registered-project identity for the favicon. A
-    // worktree cwd and its registered project can have different paths.
-    const detail = { ...previous, codexSelection: { cwd: selectedCwd, key: selectedProject?.key ?? null } };
+    if (isCodexEngine) {
+      if (!previous || previous.engine !== "codex") return;
+      // Reuse the sidebar's registered-project identity for the favicon. A
+      // worktree cwd and its registered project can have different paths.
+      const detail = { ...previous, codexSelection: { cwd: selectedCwd, key: selectedProject?.key ?? null } };
+      win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
+      window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
+      return;
+    }
+    if (!previous || previous.engine !== executionEngine) return;
+    const detail = {
+      ...previous,
+      piSelection: {
+        cwd: selectedCwd,
+        projectRoot: selectedProject?.root ?? null,
+        key: selectedProject?.key ?? null,
+      },
+    };
     win.__PI_WEB_TAB_STATUS_CONTEXT__ = detail;
     window.dispatchEvent(new CustomEvent("pi-web-project-status", { detail }));
-  }, [isCodexEngine, selectedCwd, selectedProject?.key]);
+  }, [isCodexEngine, executionEngine, selectedCwd, selectedProject?.root, selectedProject?.key]);
 
   // Per-project activity counts (running / unread) for the workspace selector.
   // Uses the same stable server key as the project list and filtering.
@@ -1267,7 +1510,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const hasCurrentWorkspaceActivity = Boolean(currentNativeActivity && (currentNativeActivity.running > 0 || currentNativeActivity.unread > 0));
   const selectorStatus = currentProjectStatus?.status ? currentProjectStatus : otherProjectStatus?.status ? otherProjectStatus : currentProjectStatus;
   const selectorStatusLabel = currentProjectStatus
-    ? `当前工作区：${currentProjectStatus.label}；其他工作区：${otherProjectStatus?.label || "无运行或待回复任务"}`
+    ? `当前工作区：${currentProjectStatus.label || "无运行或待回复任务"}；其他工作区：${otherProjectStatus?.label || "无运行或待回复任务"}`
     : t("sidebar.newActivity");
 
   const showWorktreeSwitcher = Boolean(
@@ -1287,19 +1530,6 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   }, [isCodexEngine]);
 
   const initialDecorations = verifiedDecorations;
-  const initialPinArchive = useMemo(
-    () => (bootstrap ? { pinnedSessionIds: bootstrap.pinnedSessionIds, archivedSessionIds: bootstrap.archivedSessionIds } : null),
-    [bootstrap],
-  );
-  if (typeof window !== "undefined" && initialPinArchive) {
-    const win = window as unknown as Record<string, unknown>;
-    if (win.__PI_ENH_PINNED_MANIFEST__ == null && Array.isArray(initialPinArchive.pinnedSessionIds) && initialPinArchive.pinnedSessionIds.length > 0) {
-      win.__PI_ENH_PINNED_MANIFEST__ = initialPinArchive.pinnedSessionIds;
-    }
-    if (win.__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__ == null && Array.isArray(initialPinArchive.archivedSessionIds) && initialPinArchive.archivedSessionIds.length > 0) {
-      win.__PI_ENH_BOOTSTRAP_ARCHIVED_IDS__ = initialPinArchive.archivedSessionIds;
-    }
-  }
   const {
     listScrollRef,
     sessionPaneRef,
@@ -1332,7 +1562,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     initialDecorations,
     initialPinArchive,
     initialRenderTime,
-    decorationRevision,
+    decorationRevision: effectiveDecorationRevision,
     openMenuSessionId,
     focusedSessionId,
     executionEngine,
@@ -1374,7 +1604,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     const shortcutsHost = sessionPaneResizer.panelRef.current?.nextElementSibling as HTMLElement | null;
     if (!shortcutsHost) return;
     shortcutsHost.setAttribute("data-pi-enh-shortcuts-host", "true");
-    return registerEnhancementOpenSettings(
+    return registerOpenSettingsHandler(
       createSidebarShortcutsFallbackHandler(shortcutsHost),
       { fallback: true },
     );
@@ -1416,7 +1646,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         }}
       >
         <div className="pi-native-sidebar-header-toolbar">
-          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} initialServerVersion={bootstrap?.shellBoot?.runtimeVersion ?? null} onChange={onExecutionEngineChange} actions={
+          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} acpEnabled={acpEnabled} initialServerVersion={bootstrap?.shellBoot?.runtimeVersion ?? null} onChange={onExecutionEngineChange} actions={
           <div className="pi-native-sidebar-header-actions">
             <SidebarNewSessionButton newSessionCwd={newSessionCwd} onClick={handleNewSession} />
             <SidebarSearchToggleButton
@@ -1765,8 +1995,49 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
                 if (target && !target.transient) onInsertSessionReference(target);
               })
             : undefined}
+          onHandoff={openMenuAnchor.executionEngine === "pi" && !openMenuAnchor.sessionId.startsWith("acp:")
+            ? () => setHandoffModalState({ sessionId: openMenuAnchor.sessionId, title: openMenuAnchor.title })
+            : undefined}
+          onShare={openMenuAnchor.executionEngine !== "codex"
+            ? () => setShareModalState({ sessionId: openMenuAnchor.sessionId, title: openMenuAnchor.title })
+            : undefined}
           onArchiveStarted={retainBatchMenuOwner}
           onCodexUnreadSync={handleCodexUnreadSync}
+        />
+      )}
+      {handoffModalState && (
+        <SessionHandoffModal
+          open
+          sessionId={handoffModalState.sessionId}
+          sessionTitle={handoffModalState.title}
+          initialFocus={handoffModalState.initialFocus}
+          onClose={() => setHandoffModalState(null)}
+          onCreated={(result) => {
+            setDraft(result.sessionId, { value: result.handoffPrompt, images: [] });
+            setHandoffModalState(null);
+            const nowIso = new Date().toISOString();
+            const createdSession: SessionInfo = {
+              path: "",
+              id: result.sessionId,
+              cwd: result.cwd,
+              name: result.title,
+              created: nowIso,
+              modified: nowIso,
+              messageCount: 0,
+              firstMessage: "(no messages)",
+              transient: false,
+            };
+            void loadSessions(false, true);
+            onSelectSession(createdSession);
+          }}
+        />
+      )}
+      {shareModalState && (
+        <SessionShareModal
+          open
+          sessionId={shareModalState.sessionId}
+          sessionTitle={shareModalState.title}
+          onClose={() => setShareModalState(null)}
         />
       )}
     </div>
@@ -1774,7 +2045,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   );
 });
 
-function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getEnhancementSessionStatus>): string | null {
+function displayedErrorRunId(sessionId: string, status: ReturnType<typeof getSessionStatus>): string | null {
   if (status?.status !== "interrupted" || status.unseenError !== true || !("id" in status) || status.id !== sessionId
       || !("runId" in status) || typeof status.runId !== "string" || !status.runId.trim()) return null;
   return status.runId;
@@ -1812,7 +2083,7 @@ const SessionItem = memo(function SessionItem({
   compactSessionItems: boolean;
   initialRenderTime?: Date;
   initialDecorations?: import("@/lib/enhancement-state-store.cjs").EnhancementDurableState;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   session: SessionInfo;
   isSelected: boolean;
   isRunning?: boolean;
@@ -1881,24 +2152,24 @@ const SessionItem = memo(function SessionItem({
   const handleContextMenu = contextMenu.onContextMenu;
 
   const displayedSessionId = session.id;
-  const taskStatus = getEnhancementSessionStatus(displayedSessionId);
+  const taskStatus = getSessionStatus(displayedSessionId);
   const displayedRunId = displayedErrorRunId(displayedSessionId, taskStatus);
   const selectRow = () => {
     onClick();
     if (session.submissionPending || displayedRunId === null) return;
     // Selection may change the model. Check the displayed failure immediately before the synchronous acknowledgement.
-    const current = getEnhancementSessionStatus(displayedSessionId);
+    const current = getSessionStatus(displayedSessionId);
     if (displayedErrorRunId(displayedSessionId, current) === displayedRunId) {
-      acknowledgeEnhancementSessionError(displayedSessionId);
+      acknowledgeSessionError(displayedSessionId);
     }
   };
   const rowStatus = (taskStatus?.status === "completed" && !taskStatus.unread) || (executionEngine === "codex" && taskStatus?.status === "unknown" && taskStatus?.execution === "unknown" && taskStatus?.syncState === "live") ? undefined : taskStatus?.status;
   const roleTag = getWorkgroupRoleTag(session.id, initialDecorations);
-  const rawTags = getEnhancementSessionTags(session.id, initialDecorations);
+  const rawTags = getSessionTagsForRow(session.id, initialDecorations);
   // Roles use the established lower tag row, including cold/disabled browser caches.
   const tags = mergeWorkgroupRoleTag(rawTags, roleTag);
   const showTags = !renaming && tags.length > 0;
-  const odooAddons = getEnhancementSessionOdooAddons(session.id);
+  const odooAddons = getSessionOdooAddonsNative(session.id);
   const showOdooAddons = !renaming && odooAddons.length > 0;
 
   // One React owner for title, metadata and badges; the layout owner supplies the full height.
@@ -2007,7 +2278,7 @@ const SessionItem = memo(function SessionItem({
       }}
       onContextMenu={renaming ? undefined : handleContextMenu}
       style={{
-        height: getEnhancementSessionItemHeight(session.id, SESSION_LIST_ITEM_HEIGHT + (tags.length ? 18 : 0)),
+        height: getSessionItemHeightNative(session.id, SESSION_LIST_ITEM_HEIGHT + (tags.length ? 18 : 0)),
         display: "flex",
         alignItems: "center",
         paddingLeft: depth > 0 ? depth * 12 + 14 : 14,
@@ -2110,9 +2381,6 @@ const SessionItem = memo(function SessionItem({
                   {projectNameOf(session.cwd)}
                 </span>
               )}
-              <span className="pi-enh-session-msg-count" title={session.detailsPending ? undefined : t("sidebar.messagesCount", { count: session.messageCount })}>
-                {session.detailsPending ? "…" : t("sidebar.messagesCount", { count: session.messageCount })}
-              </span>
               {!session.submissionPending && <SessionModelLabel sessionId={session.id} />}
               {executionEngine !== "codex" && session.isWorktree && session.branch && <SessionItemWorktreeBranch cwd={session.cwd} branch={session.branch} />}
             </div>

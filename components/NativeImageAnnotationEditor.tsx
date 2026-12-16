@@ -277,7 +277,12 @@ export function NativeImageAnnotationEditor({
 
   useEffect(() => {
     onDirtyChangeRef.current?.(false);
+    const onWindowBlur = () => {
+      if (pointerIdRef.current !== null) stopDraft();
+    };
+    window.addEventListener("blur", onWindowBlur);
     return () => {
+      window.removeEventListener("blur", onWindowBlur);
       if (dirtyRef.current) {
         dirtyRef.current = false;
         onDirtyChangeRef.current?.(false);

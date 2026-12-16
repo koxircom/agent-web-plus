@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 export type TtsrInterruptMode = "always" | "tool-only" | "never";
 export type RetryFallbackOn = "any" | "usage-limit" | "except-usage-limit";
 export type RetryFallbackRevertPolicy = "cooldown-expiry" | "never";
-export type WatchdogEngine = "pi" | "codex";
+export type WatchdogEngine = "pi" | "codex" | "acp";
 export type WatchdogReviewMode = "turn" | "agent-end";
 
 export interface CredentialPoolEntry {
@@ -110,7 +110,14 @@ export interface OmpFeaturesPatchInput {
   virtualUris?: Partial<OmpFeaturesConfig["virtualUris"]>;
 }
 
-const configCache = new Map<string, { mtimeMs: number; config: OmpFeaturesConfig }>();
+const OMP_CONFIG_CACHE_KEY = Symbol.for("pi-web.ompFeaturesConfigCache.v1");
+function getConfigCache(): Map<string, { sig: string; config: OmpFeaturesConfig }> {
+  const g = globalThis as Record<symbol, Map<string, { sig: string; config: OmpFeaturesConfig }> | undefined>;
+  if (!g[OMP_CONFIG_CACHE_KEY]) {
+    g[OMP_CONFIG_CACHE_KEY] = new Map();
+  }
+  return g[OMP_CONFIG_CACHE_KEY]!;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -371,27 +378,33 @@ export function normalizeOmpFeaturesConfig(raw: unknown): OmpFeaturesConfig {
 
 export function invalidateOmpFeaturesCache(agentDir?: string): void {
   if (agentDir !== undefined) {
-    configCache.delete(getOmpFeaturesConfigPath(agentDir));
+    getConfigCache().delete(getOmpFeaturesConfigPath(agentDir));
     return;
   }
-  configCache.clear();
+  getConfigCache().clear();
 }
 
-export function readOmpFeaturesConfig(agentDir?: string): OmpFeaturesConfig {
+function readOmpFeaturesConfigStrict(agentDir?: string): OmpFeaturesConfig {
   const filePath = getOmpFeaturesConfigPath(agentDir);
   if (!existsSync(filePath)) {
     return getDefaultOmpFeaturesConfig();
   }
+  const cache = getConfigCache();
+  const stat = statSync(filePath);
+  const sig = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  const cached = cache.get(filePath);
+  if (cached && cached.sig === sig) {
+    return structuredClone(cached.config);
+  }
+  const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+  const normalized = normalizeOmpFeaturesConfig(parsed);
+  cache.set(filePath, { sig, config: normalized });
+  return structuredClone(normalized);
+}
+
+export function readOmpFeaturesConfig(agentDir?: string): OmpFeaturesConfig {
   try {
-    const stat = statSync(filePath);
-    const cached = configCache.get(filePath);
-    if (cached && cached.mtimeMs === stat.mtimeMs) {
-      return cached.config;
-    }
-    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
-    const normalized = normalizeOmpFeaturesConfig(parsed);
-    configCache.set(filePath, { mtimeMs: stat.mtimeMs, config: normalized });
-    return normalized;
+    return readOmpFeaturesConfigStrict(agentDir);
   } catch {
     return getDefaultOmpFeaturesConfig();
   }
@@ -424,17 +437,19 @@ export function writeOmpFeaturesConfig(config: OmpFeaturesConfig, agentDir?: str
   const normalized = normalizeOmpFeaturesConfig(config);
   const filePath = getOmpFeaturesConfigPath(agentDir);
   writePrivateAtomicSync(filePath, `${JSON.stringify(normalized, null, 2)}\n`);
+  const cache = getConfigCache();
   try {
     const stat = statSync(filePath);
-    configCache.set(filePath, { mtimeMs: stat.mtimeMs, config: normalized });
+    cache.set(filePath, { sig: `${stat.ino}:${stat.size}:${stat.mtimeMs}`, config: normalized });
   } catch {
-    configCache.delete(filePath);
+    cache.delete(filePath);
   }
-  return normalized;
+  return structuredClone(normalized);
 }
 
 export function updateOmpFeaturesConfig(patch: OmpFeaturesPatchInput, agentDir?: string): OmpFeaturesConfig {
-  const current = readOmpFeaturesConfig(agentDir);
+  // Use strict read so a transient read/parse failure never overwrites credentialPools or rules with defaults.
+  const current = readOmpFeaturesConfigStrict(agentDir);
   const merged: OmpFeaturesConfig = {
     ...current,
     magicKeywords: { ...current.magicKeywords, ...(patch.magicKeywords ?? {}) },

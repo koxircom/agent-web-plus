@@ -148,7 +148,15 @@ export function CodexUpgradeControl({
   const installedVersion = effectiveStatus?.installedVersion ?? effectiveStatus?.currentVersion ?? null;
   const runningVersion = effectiveStatus?.runningVersion ?? null;
   const latestVersion = effectiveStatus?.latestVersion ?? null;
-  const needsDownloadUpgrade = Boolean(effectiveStatus?.updateAvailable && latestVersion);
+  const canUpgrade = effectiveStatus?.canUpgrade === true;
+  const isMissingCli = Boolean(
+    effectiveStatus &&
+      !installedVersion &&
+      !runningVersion &&
+      effectiveStatus.runtimeKind !== "windows-desktop" &&
+      canUpgrade,
+  );
+  const needsDownloadUpgrade = Boolean(!isMissingCli && effectiveStatus?.updateAvailable && latestVersion);
   const needsActivationSwitch = Boolean(
     !needsDownloadUpgrade &&
       installedVersion &&
@@ -164,8 +172,7 @@ export function CodexUpgradeControl({
       ? installedVersion
       : effectiveStatus?.upgradeTargetVersion ?? latestVersion ?? installedVersion;
 
-  const canUpgrade = effectiveStatus?.canUpgrade === true;
-  const hasAction = Boolean(canUpgrade && (needsDownloadUpgrade || needsActivationSwitch));
+  const hasAction = Boolean(canUpgrade && (isMissingCli || needsDownloadUpgrade || needsActivationSwitch));
 
   const startUpgrade = async () => {
     if (submitting || connectionId === null) return;
@@ -302,37 +309,73 @@ export function CodexUpgradeControl({
             已升级至 v{justCompletedVersion}
           </span>
         ) : hasAction || upgradeState === "waiting_for_idle" || upgradeState === "error" ? (
-          <button
-            type="button"
-            data-pi-element="codex-cli-upgrade-button"
-            onClick={() => {
-              setSubmitError(null);
-              setConfirmOpen(true);
-            }}
-            title={
-              effectiveStatus?.upgradeMessage ||
-              (isSwitchOnly ? `平滑切换到已安装的 v${targetVersion}` : `升级 Codex CLI 到 v${targetVersion}`)
-            }
-            style={{
-              fontSize: 11,
-              lineHeight: 1.35,
-              padding: "1px 7px",
-              borderRadius: 4,
-              border: "1px solid var(--accent)",
-              background: "transparent",
-              color: "var(--accent)",
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            {upgradeState === "error" || upgradeState === "waiting_for_idle"
-              ? `重试升级${targetVersion ? ` v${targetVersion}` : ""}`
-              : isSwitchOnly
-                ? `切换至 v${targetVersion}`
-                : `升级到 v${targetVersion}`}
-          </button>
+          isMissingCli && upgradeState !== "error" && upgradeState !== "waiting_for_idle" ? (
+            <button
+              type="button"
+              data-pi-element="codex-cli-install-button"
+              disabled={submitting}
+              onClick={() => {
+                setSubmitError(null);
+                void startUpgrade();
+              }}
+              title={
+                latestVersion
+                  ? `从官方发布源一键下载并安装 Codex CLI v${latestVersion}`
+                  : "从官方发布源一键下载并安装 Codex CLI"
+              }
+              style={{
+                fontSize: 11,
+                lineHeight: 1.35,
+                padding: "1px 7px",
+                borderRadius: 4,
+                border: "1px solid var(--accent)",
+                background: "transparent",
+                color: "var(--accent)",
+                cursor: submitting ? "wait" : "pointer",
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+              }}
+            >
+              {submitting ? "安装中…" : "一键安装"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-pi-element="codex-cli-upgrade-button"
+              onClick={() => {
+                setSubmitError(null);
+                setConfirmOpen(true);
+              }}
+              title={
+                effectiveStatus?.upgradeMessage ||
+                (isSwitchOnly ? `平滑切换到已安装的 v${targetVersion}` : `升级 Codex CLI 到 v${targetVersion}`)
+              }
+              style={{
+                fontSize: 11,
+                lineHeight: 1.35,
+                padding: "1px 7px",
+                borderRadius: 4,
+                border: "1px solid var(--accent)",
+                background: "transparent",
+                color: "var(--accent)",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+              }}
+            >
+              {upgradeState === "error" || upgradeState === "waiting_for_idle"
+                ? `重试升级${targetVersion ? ` v${targetVersion}` : ""}`
+                : isSwitchOnly
+                  ? `切换至 v${targetVersion}`
+                  : `升级到 v${targetVersion}`}
+            </button>
+          )
         ) : null}
+        {submitError && !confirmOpen && (
+          <span role="status" style={{ fontSize: 11, color: "var(--settings-danger, #dc2626)" }}>
+            {submitError}
+          </span>
+        )}
         {confirmModal}
       </>
     );
@@ -357,21 +400,36 @@ export function CodexUpgradeControl({
             {cardLoading ? "检测中…" : "检查更新"}
           </ConfigButton>
           {canUpgrade && (hasAction || upgradeState === "waiting_for_idle" || upgradeState === "error") && !isInProgress && (
-            <ConfigButton
-              variant="primary"
-              size="small"
-              data-pi-element="codex-cli-upgrade-button"
-              onClick={() => {
-                setSubmitError(null);
-                setConfirmOpen(true);
-              }}
-            >
-              {upgradeState === "error" || upgradeState === "waiting_for_idle"
-                ? `重试升级${targetVersion ? ` v${targetVersion}` : ""}`
-                : isSwitchOnly
-                  ? `切换至 v${targetVersion}`
-                  : `升级到 v${targetVersion}`}
-            </ConfigButton>
+            isMissingCli && upgradeState !== "error" && upgradeState !== "waiting_for_idle" ? (
+              <ConfigButton
+                variant="primary"
+                size="small"
+                disabled={submitting}
+                data-pi-element="codex-cli-install-button"
+                onClick={() => {
+                  setSubmitError(null);
+                  void startUpgrade();
+                }}
+              >
+                {submitting ? "正在安装 Codex CLI…" : "一键安装 Codex CLI"}
+              </ConfigButton>
+            ) : (
+              <ConfigButton
+                variant="primary"
+                size="small"
+                data-pi-element="codex-cli-upgrade-button"
+                onClick={() => {
+                  setSubmitError(null);
+                  setConfirmOpen(true);
+                }}
+              >
+                {upgradeState === "error" || upgradeState === "waiting_for_idle"
+                  ? `重试升级${targetVersion ? ` v${targetVersion}` : ""}`
+                  : isSwitchOnly
+                    ? `切换至 v${targetVersion}`
+                    : `升级到 v${targetVersion}`}
+              </ConfigButton>
+            )
           )}
         </div>
       </div>
@@ -385,7 +443,7 @@ export function CodexUpgradeControl({
           {" · "}
           已安装版本：
           <span style={{ color: "var(--text)", fontFamily: "var(--font-mono)" }}>
-            {installedVersion ? `v${installedVersion}` : "暂不可用"}
+            {installedVersion ? `v${installedVersion}` : isMissingCli ? "未安装" : "暂不可用"}
           </span>
           {latestVersion && (
             <>

@@ -1,3 +1,4 @@
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { withConnectionDiagnostics } from "@/lib/connection-diagnostics-server";
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
@@ -31,10 +32,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if ((await authorizeRequestSessionAccess(req, id)).denied) {
       return json({ error: "Access denied" }, 403);
     }
-    try {
-      decodeCodexSessionId(id);
-    } catch {
-      return json({ error: "Codex 会话标识格式不正确" }, 400);
+    const acpMode = isAcpSessionId(id);
+    if (!acpMode) {
+      try {
+        decodeCodexSessionId(id);
+      } catch {
+        return json({ error: "Codex 会话标识格式不正确" }, 400);
+      }
     }
 
     let value: unknown;
@@ -56,6 +60,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
     const hasTaskId = Object.prototype.hasOwnProperty.call(body, "taskId");
     const hasSourceFingerprint = Object.prototype.hasOwnProperty.call(body, "sourceFingerprint");
+    if (acpMode) {
+      try {
+        if (operation === "start" || operation === "apply") {
+          const { getAcpRuntime } = await import("@/lib/execution-engines/acp-engine");
+          await (await getAcpRuntime(id)).forceDiskReload();
+        }
+        return json({ ok: true, status: operation === "cancel" ? "cancelled" : "applied" });
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Antigravity 磁盘重载失败" }, 502);
+      }
+    }
     if (operation === "start") {
       if (hasTaskId) return json({ error: "启动操作不能包含任务标识" }, 400);
     } else if (!hasTaskId || typeof body.taskId !== "string" || !TASK_ID_PATTERN.test(body.taskId)) {

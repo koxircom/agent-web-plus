@@ -1,5 +1,6 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { NextResponse } from "next/server";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "@/lib/tool-result-images";
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
@@ -63,15 +64,30 @@ export async function GET(
   }
 
   try {
-    const filePath = await resolveSessionPath(id);
-    if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    let toolResultContent: unknown[] | undefined;
+    if (isAcpSessionId(id)) {
+      const { getAcpRuntime } = await import("@/lib/execution-engines/acp-engine");
+      const runtime = await getAcpRuntime(id);
+      const idxMatch = /^acp-(\d+)$/.exec(entryId);
+      const idx = idxMatch ? Number(idxMatch[1]) : -1;
+      const messages = runtime.getMessages();
+      const msg = idx >= 0 && idx < messages.length ? messages[idx] : undefined;
+      if (!msg || msg.role !== "toolResult") {
+        return NextResponse.json({ error: "Tool result not found" }, { status: 404 });
+      }
+      toolResultContent = msg.content;
+    } else {
+      const filePath = await resolveSessionPath(id);
+      if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });
 
-    const entry = getSessionEntries(filePath).find((candidate) => candidate.id === entryId);
-    if (!entry || entry.type !== "message" || entry.message.role !== "toolResult") {
-      return NextResponse.json({ error: "Tool result not found" }, { status: 404 });
+      const entry = getSessionEntries(filePath).find((candidate) => candidate.id === entryId);
+      if (!entry || entry.type !== "message" || entry.message.role !== "toolResult") {
+        return NextResponse.json({ error: "Tool result not found" }, { status: 404 });
+      }
+      toolResultContent = entry.message.content;
     }
 
-    const image = readBase64Image(entry.message.content[blockIndex]);
+    const image = readBase64Image(toolResultContent[blockIndex]);
     if (!image) return NextResponse.json({ error: "Tool result image not found" }, { status: 404 });
     if (!TOOL_RESULT_IMAGE_MIMES.has(image.mime)) {
       return NextResponse.json({ error: "Unsupported image type" }, { status: 415 });

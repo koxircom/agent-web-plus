@@ -67,6 +67,11 @@ def inspect_entry(name, data, *, artifact=False):
                 # hidden ? "password" : "text" is an input type, not a secret.
                 if position < 0 or text[position] not in '{,':
                     continue
+                # Minified JS typeof guards such as apiKey:"string"==typeof x?x:""
+                # compare a type-tag string rather than assigning a literal secret.
+                tail = text[match.end():match.end() + 24].lstrip()
+                if match.group('value') in {'string', 'number', 'boolean', 'object', 'undefined', 'function', 'symbol', 'bigint'} and re.match(r'(?:===?|!==?)\s*typeof\b', tail):
+                    continue
             if not placeholder(match.group('value')):
                 fail('credential-literal', text.count('\n', 0, match.start()) + 1)
     if rel.suffix == '.json' and (artifact or 'mock' in rel.parts):

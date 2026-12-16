@@ -15,8 +15,12 @@ function isCodexSessionId(id: string): boolean {
   return id === "codex" || id.startsWith("codex:");
 }
 
+function isAcpSessionId(id: string): boolean {
+  return id === "acp" || id.startsWith("acp:");
+}
+
 export async function getSessionCwdForAccess(id: string): Promise<string | undefined> {
-  if (!id || isCodexSessionId(id)) return undefined;
+  if (!id || isCodexSessionId(id) || isAcpSessionId(id)) return undefined;
   const rpc = getRpcSession(id);
   if (rpc?.cwd) return rpc.cwd;
   const filePath = rpc?.sessionFile || (await resolveSessionPath(id));
@@ -32,7 +36,7 @@ export async function canUserAccessSession(
   if (!user || user.role === "admin") return true;
   const owner = getSessionOwner(id);
   if (owner) return owner === user.username;
-  if (isCodexSessionId(id)) return false;
+  if (isCodexSessionId(id) || isAcpSessionId(id)) return false;
   const cwd = knownCwd ?? (await getSessionCwdForAccess(id));
   return isSessionVisibleToUser({ id, cwd }, user);
 }

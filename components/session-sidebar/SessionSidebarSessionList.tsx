@@ -49,7 +49,7 @@ export interface SessionSidebarSessionListProps {
   allSessions: SessionInfo[];
   initialRestoreError: string | null;
   initialSessionId?: string | null;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   selectedProject: ProjectSelection | null;
   pinActionError: string | null;

@@ -7,6 +7,7 @@ import { SWARM_API_BASE, normalizeSwarmBoardSummary, normalizeSwarmListResponse,
 import type { SessionFamily } from "@/lib/session-family";
 import type { SessionInfo } from "@/lib/types";
 import { buildUnifiedTasksSnapshot, type UnifiedTasksSnapshot } from "@/lib/unified-tasks";
+import { classifySessionEngine, hasEngineCapability } from "@/lib/execution-engine-capabilities";
 import type { TopPanelKind } from "./topbar-popover-geometry";
 
 export const SWARM_BOARDS_CHANGED_EVENT = "pi-web:swarm-boards-changed";
@@ -22,7 +23,7 @@ export function notifySwarmBoardsChanged(detail?: {
 export function useUnifiedTasksSync(params: {
   selectedSession: SessionInfo | null;
   activeSessionFamily: SessionFamily | null;
-  activeExecutionEngine: "pi" | "codex";
+  activeExecutionEngine: "pi" | "codex" | "acp";
   runningSessionIds: ReadonlySet<string>;
   activeTopPanel: TopPanelKind | null;
   locale: string;
@@ -50,9 +51,12 @@ export function useUnifiedTasksSync(params: {
   const swarmAbortRef = useRef<AbortController | null>(null);
   const codexAbortRef = useRef<AbortController | null>(null);
   const codexSessionId =
-    activeExecutionEngine === "codex" && selectedSession && selectedSession.id.startsWith("codex:")
+    selectedSession
+    && hasEngineCapability(activeExecutionEngine, "supportsNativeSubagents")
+    && classifySessionEngine(selectedSession.id) === activeExecutionEngine
       ? selectedSession.id
       : null;
+  const nativeSubagentEngine: "codex" | "acp" = activeExecutionEngine === "acp" ? "acp" : "codex";
   const parentCodexRunning = Boolean(codexSessionId && runningSessionIds.has(codexSessionId));
   const prevParentCodexRunningRef = useRef(parentCodexRunning);
 
@@ -124,13 +128,20 @@ export function useUnifiedTasksSync(params: {
     };
   }, [codexSessionId, loadCodexSubagents]);
 
-  // Refresh Codex subagents when parent Codex session finishes a run
+  // Refresh Codex/ACP subagents while the parent session is actively running and on run completion
   useEffect(() => {
     const wasRunning = prevParentCodexRunningRef.current;
     prevParentCodexRunningRef.current = parentCodexRunning;
     if (codexSessionId && wasRunning && !parentCodexRunning) {
       void loadCodexSubagents(codexSessionId);
     }
+    if (!codexSessionId || !parentCodexRunning) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadCodexSubagents(codexSessionId);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
   }, [codexSessionId, loadCodexSubagents, parentCodexRunning]);
 
   // Refresh on demand when unified popover opens
@@ -253,6 +264,7 @@ export function useUnifiedTasksSync(params: {
         runningSessionIds,
         codexSubagents: codexSessionId ? codexSubagents : [],
         codexParentActive: parentCodexRunning,
+        codexSubagentEngine: nativeSubagentEngine,
         swarmBoards,
         locale,
       }),
@@ -261,6 +273,7 @@ export function useUnifiedTasksSync(params: {
       codexSessionId,
       codexSubagents,
       locale,
+      nativeSubagentEngine,
       parentCodexRunning,
       runningSessionIds,
       swarmBoards,

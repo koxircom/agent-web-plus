@@ -12,6 +12,7 @@ import type { SlashCommandInfo } from "@/hooks/useAgentSession";
 import {
   type ArgumentCompletionItem,
   type SlashCommandPaletteItem,
+  applySlashCommandToValue,
   argumentCompletionSnapshotKey,
   argumentCompletionIsSuppressed,
   getArgumentCompletionTarget,
@@ -159,22 +160,36 @@ export function useChatInputCompletions(ctx: UseChatInputCompletionsContext) {
     ctx.setHashActiveIndex(0);
   }, [hashTokenKey]);
 
+  const hashEngine = ctx.executionEngine || "pi";
+  const lastHashEngineRef = useRef(hashEngine);
+  useEffect(() => {
+    if (lastHashEngineRef.current !== hashEngine) {
+      lastHashEngineRef.current = hashEngine;
+      ctx.setHashSessions(null);
+    }
+  }, [hashEngine]);
+
   useEffect(() => {
     if (!ctx.hashMenuOpen || ctx.hashSessions !== null || ctx.hashFetchingRef.current) return;
+    const requestedEngine = hashEngine;
     ctx.hashFetchingRef.current = true;
     ctx.setHashLoading(true);
-    fetch("/api/sessions")
+    fetch(`/api/sessions?engine=${encodeURIComponent(requestedEngine)}`, { cache: "no-store" })
       .then((res) => {
         if (!res.ok) throw new Error(`sessions fetch failed: ${res.status}`);
         return res.json() as Promise<{ sessions?: SessionInfo[] }>;
       })
-      .then((data) => ctx.setHashSessions(data.sessions ?? []))
+      .then((data) => {
+        if (lastHashEngineRef.current === requestedEngine) {
+          ctx.setHashSessions(data.sessions ?? []);
+        }
+      })
       .catch(() => {})
       .finally(() => {
         ctx.hashFetchingRef.current = false;
         ctx.setHashLoading(false);
       });
-  }, [ctx.hashMenuOpen, ctx.hashSessions]);
+  }, [ctx.hashMenuOpen, ctx.hashSessions, hashEngine]);
 
   const applyHashCompletion = useCallback((session: SessionInfo) => {
     if (!ctx.hashQuery) return;
@@ -647,7 +662,7 @@ export function useChatInputCompletions(ctx: UseChatInputCompletionsContext) {
   }, []);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
-    const nextValue = `/${command.name} `;
+    const nextValue = applySlashCommandToValue(ctx.valueRef.current, command.name);
     ctx.setValue(nextValue);
     ctx.setSlashMenuOpen(false);
     ctx.setSlashActiveIndex(0);

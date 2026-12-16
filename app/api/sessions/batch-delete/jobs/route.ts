@@ -1,4 +1,5 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
+import { decodeAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { NextResponse } from "next/server";
 import { DeleteJobError, deleteJobErrorStatus, getSessionDeleteJobs, validateDeleteJob } from "@/lib/session-delete-jobs";
 import { canUserAccessBatchDeleteJob, canUserAccessSession, recordBatchDeleteJobOwner } from "@/lib/web-session-access";
@@ -17,6 +18,11 @@ export async function POST(req: Request) {
       for (const id of body.ids) {
         if (typeof id === "string" && user && user.role === "member" && !(await canUserAccessSession(id, user))) {
           return NextResponse.json({ error: "无权删除他人的会话", accepted: false }, { status: 403 });
+        }
+        if (typeof id === "string" && (id === "acp" || id.startsWith("acp:"))) {
+          try { decodeAcpSessionId(id); }
+          catch { return NextResponse.json({ error: "Antigravity ACP 会话标识格式不正确", accepted: false }, { status: 400 }); }
+          continue;
         }
         if (typeof id !== "string" || (id !== "codex" && !id.startsWith("codex:"))) continue;
         try { decodeCodexSessionId(id); }

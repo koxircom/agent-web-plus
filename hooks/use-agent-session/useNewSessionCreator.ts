@@ -6,6 +6,7 @@ import { getToolNamesForPreset, type ToolPreset } from "@/lib/tool-presets";
 import {
   asConcreteThinkingLevel,
   createNoticeId,
+  type CodexServiceTier,
   type ConcreteThinkingLevel,
   type SelectedModel,
   type ThinkingLevelOption,
@@ -15,7 +16,7 @@ export interface NewSessionCreatorOptions {
   isNew: boolean;
   newSessionCwd: string | null;
   toolPreset: ToolPreset;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   sessionIdRef: MutableRefObject<string | null>;
   ensuringNewSessionRef: MutableRefObject<Promise<string | null> | null>;
@@ -23,6 +24,8 @@ export interface NewSessionCreatorOptions {
   modelCatalogReadyRef: MutableRefObject<boolean>;
   newSessionModelOverrideRef: MutableRefObject<SelectedModel | null>;
   thinkingLevelOverrideRef: MutableRefObject<ConcreteThinkingLevel | null>;
+  engineModeIdRef?: MutableRefObject<string>;
+  serviceTierRef?: MutableRefObject<CodexServiceTier>;
   displayModelSnapshotRef: MutableRefObject<{ model: SelectedModel | null; thinkingLevel: ConcreteThinkingLevel | null }>;
   sessionToolsPinnedRef: MutableRefObject<boolean>;
   assistantRunIdentityRef: MutableRefObject<LiveAssistantRunIdentity | null>;
@@ -46,6 +49,8 @@ export function useNewSessionCreator(options: NewSessionCreatorOptions) {
     modelCatalogReadyRef,
     newSessionModelOverrideRef,
     thinkingLevelOverrideRef,
+    engineModeIdRef,
+    serviceTierRef,
     displayModelSnapshotRef,
     sessionToolsPinnedRef,
     assistantRunIdentityRef,
@@ -71,8 +76,8 @@ export function useNewSessionCreator(options: NewSessionCreatorOptions) {
       const explicitThinkingLevel = thinkingLevelOverrideRef.current;
       const snapshot = displayModelSnapshotRef.current;
 
-      const selectedModel = explicitModel ?? (isCodex ? snapshot.model : null);
-      const selectedThinkingLevel = explicitThinkingLevel ?? (isCodex ? snapshot.thinkingLevel : null);
+      const selectedModel = explicitModel ?? ((isCodex || executionEngine === "acp") ? snapshot.model : null);
+      const selectedThinkingLevel = explicitThinkingLevel ?? ((isCodex || executionEngine === "acp") ? snapshot.thinkingLevel : null);
 
       if (selectedModel) setPendingModel(selectedModel);
       const toolNames = getToolNamesForPreset(toolPreset);
@@ -89,6 +94,8 @@ export function useNewSessionCreator(options: NewSessionCreatorOptions) {
           ...(toolNames !== undefined ? { toolNames } : {}),
           ...(selectedModel ? { provider: selectedModel.provider, modelId: selectedModel.modelId } : {}),
           ...(selectedThinkingLevel ? { thinkingLevel: selectedThinkingLevel } : {}),
+          ...(executionEngine !== "pi" && engineModeIdRef?.current && engineModeIdRef.current !== "default" ? { modeId: engineModeIdRef.current } : {}),
+          ...(isCodex && serviceTierRef?.current === "fast" ? { serviceTier: "fast" } : {}),
         }),
       });
       if (!res.ok) {
@@ -151,6 +158,8 @@ export function useNewSessionCreator(options: NewSessionCreatorOptions) {
     setNewSessionDefaultThinkingLevel,
     setNewSessionThinkingLevel,
     setPendingModel,
+    engineModeIdRef,
+    serviceTierRef,
     thinkingLevelOverrideRef,
     toolPreset,
   ]);

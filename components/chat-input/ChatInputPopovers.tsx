@@ -2,6 +2,12 @@
 
 import React from "react";
 import { FolderIcon, getFileIcon } from "../FileIcons";
+import {
+  AtMentionKindIcon,
+  SlashCommandKindIcon,
+  renderHighlightedMatch,
+  stripLeadingCategoryEmoji,
+} from "./CompletionVisuals";
 import { formatShortRelativeTime } from "@/lib/i18n/format";
 import {
   SLASH_SOURCES,
@@ -97,6 +103,8 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
               <div
                 ref={hashMenuRef}
                 data-pi-session-picker="true"
+                role="listbox"
+                aria-label={loading ? t("chat.loadingSessions") : t("chat.sessions", { label: matchCountLabel })}
                 style={{
                   position: "absolute",
                   left: 0,
@@ -153,6 +161,8 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                             hashItemRefs.current[index] = node;
                           }}
                           type="button"
+                          role="option"
+                          aria-selected={active}
                           onMouseDown={(e) => {
                             e.preventDefault();
                             void applyHashCompletion(session);
@@ -323,6 +333,9 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
           {slashMenuOpen && slashQuery !== null && !extensionUiOpen && (
             <div
               ref={slashMenuRef}
+              data-pi-slash-menu="true"
+              role="listbox"
+              aria-label={t("chat.slashCommands", { label: slashCommandCountLabel })}
               style={{
                 position: "absolute",
                 left: 0,
@@ -331,139 +344,119 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                 zIndex: 120,
                 background: "var(--ow-menu-bg, var(--bg))",
                 border: "1px solid var(--ow-menu-border, var(--border))",
-                borderRadius: 13,
-                boxShadow: "var(--ow-menu-shadow, 0 -6px 20px rgba(0,0,0,0.18))",
+                borderRadius: 12,
+                boxShadow: "var(--ow-menu-shadow, 0 -8px 24px rgba(0, 0, 0, 0.28))",
                 overflow: "hidden",
                 boxSizing: "border-box",
                 display: "flex",
                 flexDirection: "column",
                 maxHeight: slashMenuMaxHeight === null
-                  ? "min(72.8vh, 598px)"
-                  : `min(72.8vh, 598px, ${slashMenuMaxHeight}px)`,
+                  ? "min(48vh, 380px)"
+                  : `min(48vh, 380px, ${slashMenuMaxHeight}px)`,
               }}
             >
-              <div
-                style={{
-                  padding: "8px 10px",
-                  borderBottom: "1px solid var(--border)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  fontSize: 11,
-                  color: "var(--text-dim)",
-                  flexShrink: 0,
-                }}
-              >
-                 <span>{slashCommandsLoading ? t("chat.loadingCommands") : t("chat.slashCommands", { label: slashCommandCountLabel })}</span>
-                 <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
-              </div>
-              <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 10 }}>
-                {!slashCommandsLoading && filteredSlashCommands.length === 0 ? (
-                  <div style={{ padding: "2px 2px 4px", fontSize: 12, color: "var(--text-dim)" }}>
-                     {t("chat.noCommands")}
+              <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: "4px 0" }}>
+                {slashCommandsLoading && filteredSlashCommands.length === 0 ? (
+                  <div style={{ padding: "10px 14px", fontSize: 12, color: "var(--text-dim)" }}>
+                    {t("chat.loadingCommands")}
+                  </div>
+                ) : !slashCommandsLoading && filteredSlashCommands.length === 0 ? (
+                  <div style={{ padding: "10px 14px", fontSize: 12, color: "var(--text-dim)" }}>
+                    {t("chat.noCommands")}
                   </div>
                 ) : (
                   groupedSlashCommands.map((group: any) => (
-                    <section key={group.source} style={{ marginBottom: 12 }}>
-                      <div
-                        style={{
-                          position: "sticky",
-                          top: -10,
-                          zIndex: 1,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 8,
-                          padding: "4px 0 6px",
-                          background: "var(--bg)",
-                          color: "var(--text-dim)",
-                          fontSize: 10,
-                          fontWeight: 600,
-                          textTransform: "uppercase",
-                        }}
-                      >
-                           <span>{t(SLASH_SOURCE_GROUP_LABEL_KEYS[group.source as keyof typeof SLASH_SOURCE_GROUP_LABEL_KEYS])}</span>
-                        <span style={{ fontFamily: "var(--font-mono)", fontWeight: 500 }}>{group.items.length}</span>
-                      </div>
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "repeat(auto-fit, minmax(min(200px, 100%), 1fr))",
-                          gap: 8,
-                        }}
-                      >
-                        {group.items.map(({ command, index }: { command: any; index: number }) => {
-                          const active = index === slashActiveIndex;
-                          const dormant = isDormantSkillCommand(command, skillDormancy);
-                          return (
-                            <button
-                              key={`${command.source}:${command.name}`}
-                              ref={(node) => {
-                                slashItemRefs.current[index] = node;
-                              }}
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => applySlashCommand(command)}
-                              onMouseEnter={() => setSlashActiveIndex(index)}
+                    <React.Fragment key={group.source}>
+                      {!slashQuery && groupedSlashCommands.length > 1 && (
+                        <div
+                          style={{
+                            padding: "6px 12px 3px",
+                            fontSize: 11.5,
+                            fontWeight: 500,
+                            color: "var(--text-dim)",
+                          }}
+                        >
+                          {t(SLASH_SOURCE_GROUP_LABEL_KEYS[group.source as keyof typeof SLASH_SOURCE_GROUP_LABEL_KEYS])}
+                        </div>
+                      )}
+                      {group.items.map(({ command, index }: { command: any; index: number }) => {
+                        const active = index === slashActiveIndex;
+                        const dormant = isDormantSkillCommand(command, skillDormancy);
+                        const desc = command.description ? getSlashDescription(command, t) : "";
+                        return (
+                          <button
+                            key={`${command.source}:${command.name}`}
+                            ref={(node) => {
+                              slashItemRefs.current[index] = node;
+                            }}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => applySlashCommand(command)}
+                            onMouseEnter={() => setSlashActiveIndex(index)}
+                            style={{
+                              width: "100%",
+                              minWidth: 0,
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 10,
+                              padding: "6.5px 12px",
+                              border: "none",
+                              borderRadius: 0,
+                              background: active
+                                ? "var(--ow-menu-selected, var(--bg-selected, rgba(255, 255, 255, 0.08)))"
+                                : "transparent",
+                              color: "var(--text)",
+                              cursor: "pointer",
+                              textAlign: "left",
+                              boxSizing: "border-box",
+                            }}
+                          >
+                            <SlashCommandKindIcon command={command} size={14} />
+                            <span
                               style={{
-                                width: "100%",
-                                minWidth: 0,
-                                minHeight: 58,
-                                display: "flex",
-                                flexDirection: "column",
-                                gap: 4,
-                                justifyContent: "center",
-                                padding: "9px 10px",
-                                border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
-                                borderRadius: 8,
-                                background: active ? "var(--bg-selected)" : "var(--bg-panel)",
-                                color: "var(--text)",
-                                cursor: "pointer",
-                                textAlign: "left",
-                                boxShadow: active ? "0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent)" : "none",
+                                flexShrink: 0,
+                                fontSize: 13,
+                                fontWeight: 500,
+                                color: dormant ? "var(--text-dim)" : "var(--text)",
+                                whiteSpace: "nowrap",
                               }}
                             >
-                              <span style={{
-                                fontSize: 13,
-                                fontFamily: "var(--font-mono)",
-                                overflowWrap: "anywhere",
-                                wordBreak: "break-word",
-                                color: dormant ? "var(--text-dim)" : undefined,
-                              }}>
-                                /{command.name}
-                                {dormant && (
-                                  <span style={{
-                                    marginLeft: 6,
-                                    padding: "0 4px",
-                                    border: "1px solid var(--border)",
-                                    borderRadius: 3,
-                                    fontSize: 9,
-                                    color: "var(--text-dim)",
-                                    whiteSpace: "nowrap",
-                                  }}>
-                                    {t("chat.dormant")}
-                                  </span>
-                                )}
-                              </span>
-                               {command.description && (
-                                <span style={{
-                                  display: "-webkit-box",
-                                  WebkitBoxOrient: "vertical",
-                                  WebkitLineClamp: 2,
+                              {renderHighlightedMatch(command.name, slashQuery)}
+                            </span>
+                            {desc && (
+                              <span
+                                style={{
+                                  flex: "1 1 auto",
+                                  minWidth: 0,
                                   overflow: "hidden",
-                                  fontSize: 11,
-                                  lineHeight: 1.35,
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  fontSize: 12.5,
                                   color: "var(--text-dim)",
-                                }}>
-                                   {getSlashDescription(command, t)}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
+                                }}
+                              >
+                                {desc}
+                              </span>
+                            )}
+                            {dormant && (
+                              <span
+                                style={{
+                                  flexShrink: 0,
+                                  fontSize: 10.5,
+                                  color: "var(--text-dim)",
+                                  opacity: 0.75,
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {t("chat.dormant")}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </React.Fragment>
                   ))
                 )}
               </div>
@@ -485,39 +478,19 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                   zIndex: 130,
                   background: "var(--ow-menu-bg, var(--bg))",
                   border: "1px solid var(--ow-menu-border, var(--border))",
-                  borderRadius: 13,
-                  boxShadow: "var(--ow-menu-shadow, 0 -8px 24px rgba(0, 0, 0, 0.22))",
+                  borderRadius: 12,
+                  boxShadow: "var(--ow-menu-shadow, 0 -8px 24px rgba(0, 0, 0, 0.28))",
                   overflow: "hidden",
                   boxSizing: "border-box",
                   display: "flex",
                   flexDirection: "column",
-                  maxHeight: "min(48vh, 420px)",
+                  maxHeight: "min(48vh, 380px)",
                 }}
               >
-                <div
-                  style={{
-                    padding: "8px 12px",
-                    borderBottom: "1px solid var(--border)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    fontSize: 11,
-                    color: "var(--text-dim)",
-                    flexShrink: 0,
-                  }}
-                >
-                  <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                    <span>@ 插件功能与指令</span>
-                    <span style={{ opacity: 0.6 }}>·</span>
-                    <span>{skillsLoading ? "加载会话技能…" : `${atPluginMatches.length} 个匹配项`}</span>
-                  </span>
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>Tab / Enter · ↑↓ 选择 · Esc</span>
-                </div>
-                <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 4 }}>
+                <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: "4px 0" }}>
                   {atPluginMatches.length === 0 ? (
-                    <div style={{ padding: "16px 12px", fontSize: 12, color: "var(--text-dim)", textAlign: "center" }}>
-                      未找到匹配的插件功能或指令
+                    <div style={{ padding: "10px 14px", fontSize: 12, color: "var(--text-dim)" }}>
+                      {skillsLoading ? "正在加载会话技能…" : "未找到匹配的插件功能或指令"}
                     </div>
                   ) : (
                     <>
@@ -528,8 +501,15 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                         return (
                           <React.Fragment key={item.id}>
                             {startsCategory && (
-                              <div style={{ padding: "6px 8px 3px", fontSize: 10, fontWeight: 600, textTransform: "uppercase", color: "var(--text-dim)", letterSpacing: "0.03em" }}>
-                                {item.categoryLabel}
+                              <div
+                                style={{
+                                  padding: "6px 12px 3px",
+                                  fontSize: 11.5,
+                                  fontWeight: 500,
+                                  color: "var(--text-dim)",
+                                }}
+                              >
+                                {stripLeadingCategoryEmoji(item.categoryLabel)}
                               </div>
                             )}
                             <button
@@ -543,41 +523,58 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                               onMouseEnter={() => setAtPluginActiveIndex(index)}
                               style={{
                                 width: "100%",
+                                minWidth: 0,
                                 display: "flex",
                                 alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: 8,
-                                padding: "7px 10px",
+                                gap: 10,
+                                padding: "6.5px 12px",
                                 border: "none",
-                                borderRadius: 8,
-                                background: active ? "var(--bg-selected)" : "transparent",
+                                borderRadius: 0,
+                                background: active
+                                  ? "var(--ow-menu-selected, var(--bg-selected, rgba(255, 255, 255, 0.08)))"
+                                  : "transparent",
                                 color: "var(--text)",
                                 cursor: "pointer",
                                 textAlign: "left",
                                 boxSizing: "border-box",
                               }}
                             >
-                              <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: "1 1 auto" }}>
-                                <span aria-hidden="true" style={{ fontSize: 16, flexShrink: 0, lineHeight: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, borderRadius: 6, background: "var(--bg-panel)", border: "1px solid var(--border)" }}>
-                                  {item.icon}
-                                </span>
-                                <span style={{ minWidth: 0, flex: "1 1 auto" }}>
-                                  <span style={{ display: "flex", alignItems: "center", lineHeight: 1.2 }}>
-                                    <span style={{ fontSize: 13, fontWeight: 600, fontFamily: "var(--font-mono)", color: "var(--text)" }}>{item.title}</span>
-                                    <span style={{ display: "inline-block", fontSize: 9.5, padding: "1px 5px", borderRadius: 4, background: "color-mix(in srgb, var(--accent) 15%, transparent)", color: "var(--accent)", fontWeight: 500, marginLeft: 6, verticalAlign: "middle" }}>{item.badge}</span>
-                                  </span>
-                                  <span style={{ display: "block", fontSize: 11, color: "var(--text-dim)", marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                    {item.subtitle}
-                                  </span>
-                                </span>
+                              <AtMentionKindIcon id={item.id} category={item.category} size={15} />
+                              <span
+                                style={{
+                                  flexShrink: 0,
+                                  fontSize: 13,
+                                  fontWeight: 500,
+                                  color: "var(--text)",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {renderHighlightedMatch(item.title, atPluginMatch.query)}
                               </span>
-                              <span style={{ flexShrink: 1, maxWidth: "35%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)", background: "var(--bg-panel)", padding: "2px 6px", borderRadius: 4, border: "1px solid var(--border)" }}>
-                                {item.insertText.trim()}
-                              </span>
+                              {item.subtitle && (
+                                <span
+                                  style={{
+                                    flex: "1 1 auto",
+                                    minWidth: 0,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                    fontSize: 12.5,
+                                    color: "var(--text-dim)",
+                                  }}
+                                >
+                                  {item.subtitle}
+                                </span>
+                              )}
                             </button>
                           </React.Fragment>
                         );
                       })}
+                      {skillsLoading && (
+                        <div style={{ padding: "5px 12px", fontSize: 11.5, color: "var(--text-dim)" }}>
+                          正在同步会话技能…
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -586,15 +583,16 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
           })()}
           {!atPluginEnabled && atMenuOpen && atQuery !== null && (() => {
             const indexLoading = fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd || fileIndex.executionEngine !== executionEngine);
-             const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
-            // With a truncated index, local results are provisional — the
-            // debounced server search over the full listing replaces them.
+            const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
             const truncatedHint = fileIndex?.truncated && !serverResultInUse
-               ? (atQuery.query ? t("chat.searchingAll") : t("chat.indexTruncated"))
+              ? (atQuery.query ? t("chat.searchingAll") : t("chat.indexTruncated"))
               : "";
             return (
               <div
                 ref={atMenuRef}
+                data-pi-at-mention-file-menu="true"
+                role="listbox"
+                aria-label={t("chat.files", { label: matchCountLabel, hint: truncatedHint })}
                 style={{
                   position: "absolute",
                   left: 0,
@@ -603,8 +601,8 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                   zIndex: 120,
                   background: "var(--ow-menu-bg, var(--bg))",
                   border: "1px solid var(--ow-menu-border, var(--border))",
-                  borderRadius: 13,
-                  boxShadow: "var(--ow-menu-shadow, 0 -6px 20px rgba(0,0,0,0.18))",
+                  borderRadius: 12,
+                  boxShadow: "var(--ow-menu-shadow, 0 -8px 24px rgba(0, 0, 0, 0.28))",
                   overflow: "hidden",
                   boxSizing: "border-box",
                   display: "flex",
@@ -614,75 +612,80 @@ export function ChatInputPopovers({ ctx }: { ctx: any }) {
                     : `min(48vh, 400px, ${atMenuMaxHeight}px)`,
                 }}
               >
-                <div
-                  style={{
-                    padding: "8px 10px",
-                    borderBottom: "1px solid var(--border)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    fontSize: 11,
-                    color: "var(--text-dim)",
-                    flexShrink: 0,
-                  }}
-                >
-                  <span>
-                    {indexLoading
-                       ? t("chat.loadingFiles")
-                       : t("chat.files", { label: matchCountLabel, hint: truncatedHint })}
-                  </span>
-                   <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
-                </div>
-                <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 4 }}>
+                <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: "4px 0" }}>
                   {!indexLoading && atMatches.length === 0 ? (
-                    <div style={{ padding: "6px 8px", fontSize: 12, color: "var(--text-dim)" }}>
-                       {needsServerSearch && !serverResultInUse ? t("chat.searching") : t("chat.noMatchingFiles")}
+                    <div style={{ padding: "10px 14px", fontSize: 12, color: "var(--text-dim)" }}>
+                      {needsServerSearch && !serverResultInUse ? t("chat.searching") : t("chat.noMatchingFiles")}
                     </div>
                   ) : (
-                    atMatches.map((entry: any, index: number) => {
-                      const active = index === atActiveIndex;
-                      const name = entry.path.split("/").pop() ?? entry.path;
-                      const dirPrefix = entry.path.slice(0, entry.path.length - name.length);
-                      return (
-                        <button
-                          key={`${entry.isDir ? "d" : "f"}:${entry.path}`}
-                          ref={(node) => {
-                            atItemRefs.current[index] = node;
-                          }}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            applyAtCompletion(entry);
-                          }}
-                          onMouseEnter={() => setAtActiveIndex(index)}
-                          style={{
-                            width: "100%",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            padding: "6px 8px",
-                            border: "none",
-                            borderRadius: 8,
-                            background: active ? "var(--bg-selected)" : "none",
-                            color: "var(--text)",
-                            cursor: "pointer",
-                            textAlign: "left",
-                            fontSize: 12.5,
-                            fontFamily: "var(--font-mono)",
-                          }}
-                        >
-                          <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
-                            {entry.isDir ? <FolderIcon size={14} /> : getFileIcon(name, 14)}
-                          </span>
-                          <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {dirPrefix && <span style={{ color: "var(--text-dim)" }}>{dirPrefix}</span>}
-                            {name}
-                            {entry.isDir && <span style={{ color: "var(--text-dim)" }}>/</span>}
-                          </span>
-                        </button>
-                      );
-                    })
+                    <>
+                      {!atQuery.query && (
+                        <div style={{ padding: "6px 12px 3px", fontSize: 11.5, fontWeight: 500, color: "var(--text-dim)" }}>
+                          {indexLoading ? t("chat.loadingFiles") : t("chat.files", { label: matchCountLabel, hint: truncatedHint })}
+                        </div>
+                      )}
+                      {atMatches.map((entry: any, index: number) => {
+                        const active = index === atActiveIndex;
+                        const name = entry.path.split("/").pop() ?? entry.path;
+                        const dirPrefix = entry.path.slice(0, entry.path.length - name.length);
+                        return (
+                          <button
+                            key={`${entry.isDir ? "d" : "f"}:${entry.path}`}
+                            ref={(node) => {
+                              atItemRefs.current[index] = node;
+                            }}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyAtCompletion(entry);
+                            }}
+                            onMouseEnter={() => setAtActiveIndex(index)}
+                            style={{
+                              width: "100%",
+                              minWidth: 0,
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 10,
+                              padding: "6.5px 12px",
+                              border: "none",
+                              borderRadius: 0,
+                              background: active
+                                ? "var(--ow-menu-selected, var(--bg-selected, rgba(255, 255, 255, 0.08)))"
+                                : "transparent",
+                              color: "var(--text)",
+                              cursor: "pointer",
+                              textAlign: "left",
+                              boxSizing: "border-box",
+                            }}
+                          >
+                            <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
+                              {entry.isDir ? <FolderIcon size={14} /> : getFileIcon(name, 14)}
+                            </span>
+                            <span style={{ flexShrink: 0, fontSize: 13, fontWeight: 500, color: "var(--text)", whiteSpace: "nowrap" }}>
+                              {renderHighlightedMatch(name, atQuery.query)}
+                              {entry.isDir && <span style={{ color: "var(--text-dim)" }}>/</span>}
+                            </span>
+                            {dirPrefix && (
+                              <span
+                                style={{
+                                  flex: "1 1 auto",
+                                  minWidth: 0,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  fontSize: 12.5,
+                                  color: "var(--text-dim)",
+                                }}
+                              >
+                                {dirPrefix}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </>
                   )}
                 </div>
               </div>

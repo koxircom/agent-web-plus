@@ -1,7 +1,7 @@
 import "server-only";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { randomUUID, createHash } from "node:crypto";
-import { constants as fsConstants, type Stats } from "node:fs";
+import { constants as fsConstants, existsSync, readFileSync, type Stats } from "node:fs";
 import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import agentStateMutex from "./agent-state-mutex.cjs";
@@ -39,7 +39,7 @@ const defaults: ExecutionEngineSettings = {
 };
 
 export interface ExecutionEngineSettings {
-  defaultEngine: "pi" | "codex";
+  defaultEngine: "pi" | "codex" | "acp";
   codex: { enabled: boolean; url: string; username: string; password: string };
 }
 
@@ -167,7 +167,7 @@ function parseSettings(value: unknown): ExecutionEngineSettings {
     fail("CONFIG_INVALID", "执行引擎配置包含不支持的字段");
   }
   const defaultEngine = value.defaultEngine ?? defaults.defaultEngine;
-  if (defaultEngine !== "pi" && defaultEngine !== "codex") fail("CONFIG_INVALID", "执行引擎配置格式不正确");
+  if (defaultEngine !== "pi" && defaultEngine !== "codex" && defaultEngine !== "acp") fail("CONFIG_INVALID", "执行引擎配置格式不正确");
 
   const codexValue = value.codex ?? {};
   if (!isRecord(codexValue)) fail("CONFIG_INVALID", "Codex 配置格式不正确");
@@ -289,12 +289,16 @@ export function publicExecutionEngineSettings(value: ExecutionEngineSettings) {
   return { defaultEngine: value.defaultEngine, codex: { ...codex, hasPassword: Boolean(password) } };
 }
 
-function applySettingsUpdate(currentValue: ExecutionEngineSettings, body: unknown): ExecutionEngineSettings {
+function applySettingsUpdate(
+  currentValue: ExecutionEngineSettings,
+  body: unknown,
+  options?: { hasEnabledCodexConnection?: boolean },
+): ExecutionEngineSettings {
   if (!isRecord(body)) fail("INVALID_INPUT", "执行引擎配置格式不正确");
   if (Object.keys(body).some((key) => !["defaultEngine", "codex"].includes(key))) fail("INVALID_INPUT", "未知执行引擎配置字段");
   const current = structuredClone(currentValue);
   if (body.defaultEngine !== undefined) {
-    if (body.defaultEngine !== "pi" && body.defaultEngine !== "codex") fail("INVALID_INPUT", "执行引擎不受支持");
+    if (body.defaultEngine !== "pi" && body.defaultEngine !== "codex" && body.defaultEngine !== "acp") fail("INVALID_INPUT", "执行引擎不受支持");
     current.defaultEngine = body.defaultEngine;
   }
   if (body.codex !== undefined) {
@@ -321,7 +325,7 @@ function applySettingsUpdate(currentValue: ExecutionEngineSettings, body: unknow
   if (current.codex.url.length > 2048 || current.codex.username.length > 200 || current.codex.password.length > 1000) {
     fail("INVALID_INPUT", "连接配置内容过长");
   }
-  if (current.defaultEngine === "codex" && (!current.codex.enabled || !current.codex.url)) {
+  if (current.defaultEngine === "codex" && !options?.hasEnabledCodexConnection && (!current.codex.enabled || !current.codex.url)) {
     fail("INVALID_INPUT", "请先启用并配置 Codex 服务");
   }
   return current;
@@ -341,13 +345,28 @@ export async function saveExecutionEngineSettings(
   const agentDir = resolveAgentDir(options);
   return withPrivateConfigLock(agentDir, async () => {
     const { settings: current } = await readExecutionEngineSettingsUnderLock(agentDir);
-    const next = applySettingsUpdate(current, body);
     const registry = await readCodexConnectionRegistryUnderLock({ agentDir });
+    const hasEnabledBridgeConnection = registry.connections.some((connection) => connection.enabled && Boolean(connection.url));
+    let hasNativeCodexEnabled = true;
+    const nativeSettingsPath = join(agentDir, "codex-native-settings.json");
+    if (existsSync(nativeSettingsPath)) {
+      try {
+        const parsedNative = JSON.parse(readFileSync(nativeSettingsPath, "utf8")) as { mode?: unknown; enabled?: unknown };
+        hasNativeCodexEnabled = parsedNative?.mode !== "bridge" && parsedNative?.enabled !== false;
+      } catch {
+        hasNativeCodexEnabled = true;
+      }
+    }
+    const updatingLegacyCodexPayload = isRecord(body) && body.codex !== undefined;
+    const hasEnabledCodexConnection = hasEnabledBridgeConnection || (!updatingLegacyCodexPayload && hasNativeCodexEnabled);
+    const next = applySettingsUpdate(current, body, { hasEnabledCodexConnection });
     const legacy = registry.connections.find((connection) => connection.id === LEGACY_CODEX_CONNECTION_ID);
-    if (legacy && !sameCodexSettings(next.codex, legacy)) {
+    const normalizedCurrentCodex = { ...current.codex, url: normalizeCodexUrl(current.codex.url) };
+    const codexChanged = isRecord(body) && body.codex !== undefined && !sameCodexSettings(next.codex, normalizedCurrentCodex);
+    if (codexChanged && legacy && !sameCodexSettings(next.codex, legacy)) {
       fail("LEGACY_SETTINGS_MIGRATED", "固定旧版连接已迁移；请先完成统一连接管理后再修改 Codex 配置");
     }
-    if (!legacy && registry.connections.length > 0 && !sameCodexSettings(next.codex, defaults.codex)) {
+    if (codexChanged && !legacy && registry.connections.length > 0 && !sameCodexSettings(next.codex, defaults.codex)) {
       fail("MULTI_CONNECTION_SETTINGS_MANAGED", "Codex 配置由连接注册表管理，旧版入口不能另行创建单连接配置");
     }
     await writeExecutionEngineSettingsUnderLock(agentDir, next);

@@ -2,12 +2,37 @@
 
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NativeHistoryImageContext } from "./NativeHistoryImageContext";
+import { useProcessGroupCompact } from "./chat-window/ProcessDetailsGroup";
 import { ModelLogo } from "./ModelLogo";
 import { useI18n } from "@/hooks/useI18n";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
-import { subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled, completedModelSpeed, modelSpeedColor } from "@/lib/native-model-speed";
-import { getAssistantErrorMessage, isAssistantTruncated, isEmptyThinkingBlock, isHiddenCustomMessage } from "@/lib/message-display";
+import {
+  subscribeNativeModelSpeed,
+  nativeModelSpeedEnabled,
+  serverModelSpeedEnabled,
+  completedModelSpeedMetric,
+  modelSpeedColor,
+  type ModelSpeedMetric,
+} from "@/lib/native-model-speed";
+import {
+  getAssistantErrorMessage,
+  getAssistantNoReplyReason,
+  isAssistantTruncated,
+  isEmptyThinkingBlock,
+  isHiddenAssistantTextBlock,
+  isHiddenCustomMessage,
+  type AssistantNoReplyReason,
+} from "@/lib/message-display";
+import { formatProviderError } from "@/lib/provider-error-display";
+
+const NO_REPLY_REASON_I18N_KEYS: Record<AssistantNoReplyReason, string> = {
+  "unclosed-thinking": "chat.noReplyUnclosedThinking",
+  "thinking-only": "chat.noReplyThinkingOnly",
+  "leaked-tool-call": "chat.noReplyLeakedToolCall",
+  aborted: "chat.noReplyAborted",
+  empty: "chat.noReplyEmpty",
+};
 import { expandInlineThinkingBlocks } from "@/lib/inline-thinking";
 import { stripAnsi } from "@/lib/ansi";
 import type { FileLinkTarget } from "@/lib/file-links";
@@ -68,14 +93,14 @@ export {
   getToolCallInputText,
 };
 
-export const MessageView = memo(function MessageView({ message, turnDuration, turnUsage, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onOpenCheckpoints, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: MessageViewProps) {
+export const MessageView = memo(function MessageView({ message, turnDuration, turnUsage, turnSpeed, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onOpenCheckpoints, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, hideRepeatedHeader, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: MessageViewProps) {
   const imageOwnerContext = useMemo(() => ({ addImage: onAddHistoryImage }), [onAddHistoryImage]);
   const withImageOwner = (node: ReactNode) => <NativeHistoryImageContext.Provider value={imageOwnerContext}>{node}</NativeHistoryImageContext.Provider>;
   if (message.role === "user") {
     return withImageOwner(<UserMessageView message={message as UserMessage} cwd={cwd} sessionId={sessionId} executionEngine={executionEngine} connectionId={connectionId} composerFilePasteEnabled={composerFilePasteEnabled ?? isEnhancementPluginEnabled("composer-file-paste")} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} onEditContent={onEditContent} turnNumber={turnNumber} />);
   }
   if (message.role === "assistant") {
-    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} turnDuration={turnDuration} turnUsage={turnUsage} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} onOpenCheckpoints={onOpenCheckpoints} showTimestamp={showTimestamp} compactProgress={compactProgress} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
+    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} turnDuration={turnDuration} turnUsage={turnUsage} turnSpeed={turnSpeed} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} onOpenCheckpoints={onOpenCheckpoints} showTimestamp={showTimestamp} compactProgress={compactProgress} hideRepeatedHeader={hideRepeatedHeader} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -96,6 +121,7 @@ export const MessageView = memo(function MessageView({ message, turnDuration, tu
   return haveSameMessagePresentation(prev.message, next.message)
     && prev.turnDuration === next.turnDuration
     && prev.turnUsage === next.turnUsage
+    && haveSameTurnSpeed(prev.turnSpeed, next.turnSpeed)
     && prev.liveTaskTiming?.taskId === next.liveTaskTiming?.taskId
     && prev.liveTaskTiming?.startedAt === next.liveTaskTiming?.startedAt
     && prev.liveTaskTiming?.approximate === next.liveTaskTiming?.approximate
@@ -118,6 +144,7 @@ export const MessageView = memo(function MessageView({ message, turnDuration, tu
     && prev.onNavigate === next.onNavigate
     && prev.onEditContent === next.onEditContent
     && prev.compactProgress === next.compactProgress
+    && prev.hideRepeatedHeader === next.hideRepeatedHeader
     && prev.showTimestamp === next.showTimestamp
     && prev.prevTimestamp === next.prevTimestamp
     && haveSameWrittenFiles(prev.writtenFiles, next.writtenFiles)
@@ -126,16 +153,100 @@ export const MessageView = memo(function MessageView({ message, turnDuration, tu
     && prev.toolCallsSettled === next.toolCallsSettled;
 });
 
-const NativeModelSpeed = memo(function NativeModelSpeed({ message }: { message?: AssistantMessage }) {
+function haveSameTurnSpeed(prev: ModelSpeedMetric | null | undefined, next: ModelSpeedMetric | null | undefined): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return prev.tps === next.tps
+    && prev.output === next.output
+    && prev.durationMs === next.durationMs
+    && prev.stepCount === next.stepCount
+    && prev.mode === next.mode
+    && prev.ttftMs === next.ttftMs
+    && prev.e2eTps === next.e2eTps
+    && Boolean(prev.live) === Boolean(next.live)
+    && Boolean(prev.estimated) === Boolean(next.estimated);
+}
+
+function formatModelSpeedTooltip(metric: ModelSpeedMetric): string {
+  const tpsText = metric.tps.toFixed(1);
+  const tokensText = Math.round(metric.totalOutput ?? metric.output).toLocaleString();
+  const secText = (metric.durationMs / 1000).toFixed(1);
+  const ttftPart = typeof metric.ttftMs === "number" && Number.isFinite(metric.ttftMs) && metric.ttftMs >= 100
+    ? ` · ${metric.stepCount > 1 ? "首字均值" : "首字耗时"} ${(metric.ttftMs / 1000).toFixed(1)}s`
+    : "";
+  const e2ePart = metric.mode === "decode" && typeof metric.e2eTps === "number" && Number.isFinite(metric.e2eTps) && metric.e2eTps > 0
+    ? ` · 端到端 ${metric.e2eTps.toFixed(1)} t/s`
+    : "";
+  if (metric.live) {
+    const modeLabel = metric.mode === "decode" ? "净解码" : "平均";
+    return metric.stepCount > 1
+      ? `运行中实时累计${modeLabel}速度：${tpsText} t/s（已累计 ${metric.stepCount} 步输出 ${tokensText} Tokens ÷ ${secText}s，已剔除工具耗时${ttftPart}）`
+      : `运行中实时${modeLabel}速度：${tpsText} t/s（当前${metric.estimated ? "估算" : "输出"} ${tokensText} Tokens ÷ ${secText}s${ttftPart}）`;
+  }
+  if (metric.mode === "decode") {
+    return metric.stepCount > 1
+      ? `整轮净解码速度：${tpsText} t/s（已剔除首字等待与工具耗时${ttftPart}${e2ePart} · ${metric.stepCount} 步共输出 ${tokensText} Tokens）`
+      : `净解码速度：${tpsText} t/s（输出 ${tokensText} Tokens ÷ ${secText}s，已剔除首字等待${ttftPart}${e2ePart}）`;
+  }
+  return metric.stepCount > 1
+    ? `整轮加权平均速度：${tpsText} t/s（${metric.stepCount} 步共输出 ${tokensText} Tokens ÷ ${secText}s 模型生成，已剔除工具耗时${ttftPart}）`
+    : `已完成单步端到端平均速度：${tpsText} t/s（供应商输出 ${tokensText} Tokens ÷ ${secText}s${ttftPart}）`;
+}
+
+const MODEL_SPEED_BADGE_BASE_STYLE = {
+  padding: "1px 6px",
+  borderRadius: 4,
+  color: "#fff",
+  fontSize: 11,
+  fontWeight: 400,
+  display: "inline-flex",
+  alignItems: "center",
+  cursor: "default",
+  fontVariantNumeric: "tabular-nums",
+} as const;
+
+export const LiveTurnSpeedBadge = memo(function LiveTurnSpeedBadge({ speed }: { speed?: ModelSpeedMetric | null }) {
   const enabled = useSyncExternalStore(subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled);
-  const metric = enabled && message ? completedModelSpeed(message) : null;
+  if (!enabled || !speed || !(speed.tps > 0)) return null;
+  return (
+    <span
+      className="pi-enh-model-speed"
+      data-pi-native-live-turn-speed="true"
+      data-live="true"
+      data-output-tokens={Math.round(speed.output)}
+      data-duration-ms={Math.round(speed.durationMs)}
+      data-step-count={speed.stepCount}
+      title={formatModelSpeedTooltip(speed)}
+      style={{ ...MODEL_SPEED_BADGE_BASE_STYLE, background: modelSpeedColor(speed.tps) }}
+    >
+      {speed.tps.toFixed(1)} t/s
+    </span>
+  );
+});
+
+const NativeModelSpeed = memo(function NativeModelSpeed({ message, turnSpeed }: { message?: AssistantMessage; turnSpeed?: ModelSpeedMetric | null }) {
+  const enabled = useSyncExternalStore(subscribeNativeModelSpeed, nativeModelSpeedEnabled, serverModelSpeedEnabled);
+  const metric: ModelSpeedMetric | null = enabled
+    ? (turnSpeed && turnSpeed.tps > 0 ? turnSpeed : (message ? completedModelSpeedMetric(message) : null))
+    : null;
   const tps = metric?.tps ?? 0;
   const output = metric?.output ?? 0;
   return (
     <span data-pi-model-speed-host="" data-pi-native-model-speed-host="true" style={{ display: "inline-flex", alignItems: "center", flexShrink: 0, whiteSpace: "nowrap" }}>
-      {tps > 0 && <span className="pi-enh-model-speed" data-pi-native-model-speed="true" data-live="false" data-output-tokens={Math.round(output)}
-        title={`已完成单步端到端平均速度：${tps.toFixed(1)} t/s（供应商输出 Tokens ÷ 请求总耗时）`}
-        style={{ padding: "1px 6px", borderRadius: 4, color: "#fff", fontSize: 11, fontWeight: 400, display: "inline-flex", alignItems: "center", cursor: "default", background: modelSpeedColor(tps) }}>{tps.toFixed(1)} t/s</span>}
+      {tps > 0 && metric && (
+        <span
+          className="pi-enh-model-speed"
+          data-pi-native-model-speed="true"
+          data-live={metric.live ? "true" : "false"}
+          data-output-tokens={Math.round(output)}
+          data-duration-ms={Math.round(metric.durationMs)}
+          data-step-count={metric.stepCount}
+          title={formatModelSpeedTooltip(metric)}
+          style={{ ...MODEL_SPEED_BADGE_BASE_STYLE, background: modelSpeedColor(tps) }}
+        >
+          {tps.toFixed(1)} t/s
+        </span>
+      )}
     </span>
   );
 });
@@ -144,6 +255,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   message,
   turnDuration,
   turnUsage,
+  turnSpeed,
   speedSourceMessage,
   isStreaming,
   toolResults,
@@ -154,6 +266,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   onOpenCheckpoints,
   showTimestamp,
   compactProgress = false,
+  hideRepeatedHeader = false,
   prevTimestamp,
   sessionId,
   entryId,
@@ -165,6 +278,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   liveTaskTiming?: LiveTaskTiming | null;
   turnDuration?: NativeTurnDuration | null;
   turnUsage?: NativeTurnUsageValue | null;
+  turnSpeed?: ModelSpeedMetric | null;
   speedSourceMessage?: AssistantMessage;
   isStreaming?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
@@ -175,6 +289,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   onOpenCheckpoints?: (targetTurnId?: string | null) => void;
   showTimestamp?: boolean;
   compactProgress?: boolean;
+  hideRepeatedHeader?: boolean;
   prevTimestamp?: number;
   sessionId?: string;
   entryId?: string;
@@ -183,20 +298,25 @@ const AssistantMessageView = memo(function AssistantMessageView({
   toolCallsSettled?: boolean;
 }) {
   const { locale, t } = useI18n();
+  const inProcessGroup = useProcessGroupCompact();
+  const effectiveCompactProgress = compactProgress || inProcessGroup;
   const time = showTimestamp ? formatTime(message.timestamp) : null;
   const blockItems = useMemo(() => expandInlineThinkingBlocks(message.content ?? [], {
     isStreaming,
     displayBlockIndices: message.displayBlockIndices,
-  }).filter(({ block }) => !isEmptyThinkingBlock(block, { isStreaming }) && (block.type !== "text" || block.text.trim() !== "")), [message.content, message.displayBlockIndices, isStreaming]);
+  }).filter(({ block }) => Boolean(block) && !isEmptyThinkingBlock(block, { isStreaming }) && !isHiddenAssistantTextBlock(block, { isStreaming })), [message.content, message.displayBlockIndices, isStreaming]);
   const blocks = useMemo(() => blockItems.map(({ block }) => block), [blockItems]);
   const providerError = getAssistantErrorMessage(message, { isStreaming });
   const retryAttempt = Boolean(message.retryAttempt && !isStreaming);
   const truncated = isAssistantTruncated(message, { isStreaming });
+  const noReplyReason = getAssistantNoReplyReason(message, { isStreaming });
+  const noReplyMessage = noReplyReason ? t(NO_REPLY_REASON_I18N_KEYS[noReplyReason]) : null;
+  const warningBannerText = truncated ? t("chat.truncatedByOutputLimit") : noReplyMessage;
   const [copied, copyMessageText] = useMessageCopy();
   const turnUsageRef = useRef<NativeTurnUsageHandle | null>(null);
   const effectiveTurnUsage = useMemo(
-    () => turnUsage ?? (!compactProgress && !isStreaming && message.usage ? buildSingleStepTurnUsage(message) : null),
-    [compactProgress, isStreaming, message, turnUsage],
+    () => (effectiveCompactProgress ? null : (turnUsage ?? (!isStreaming && message.usage ? buildSingleStepTurnUsage(message) : null))),
+    [effectiveCompactProgress, isStreaming, message, turnUsage],
   );
   const turnUsageSummaryEnabled = useEnhancementPreference("turn-usage-total");
   const blockItemsRef = useRef(blockItems);
@@ -249,7 +369,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   }, [toolResults, message.timestamp]);
 
   const textContent = blocks
-    .filter((b): b is TextContent => b.type === "text")
+    .filter((b): b is TextContent => Boolean(b) && b.type === "text")
     .map((b) => b.text)
     .join("\n");
 
@@ -258,13 +378,18 @@ const AssistantMessageView = memo(function AssistantMessageView({
   useEffect(() => {
     if (!isStreaming) {
       // Finalise any un-finished thinking block durations on stream end
-      const now = new Date().getTime();
+      if (blockStartTimesRef.current.size === 0) return;
+      const now = Date.now();
       setStreamingDurations((prev: Map<string, number>) => {
+        let changed = false;
         const next = new Map(prev);
         for (const [key, start] of blockStartTimesRef.current) {
-          if (!next.has(key)) next.set(key, Math.round((now - start) / 1000));
+          if (!next.has(key)) {
+            next.set(key, Math.round((now - start) / 1000));
+            changed = true;
+          }
         }
-        return next;
+        return changed ? next : prev;
       });
       return;
     }
@@ -299,7 +424,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
     return () => clearInterval(id);
   }, [isStreaming]);
 
-  if (blocks.length === 0 && !isStreaming && !providerError && !retryAttempt && !truncated) return null;
+  if (blocks.length === 0 && !isStreaming && !providerError && !retryAttempt && !warningBannerText) return null;
 
   const copyButton = textContent && !isStreaming ? (
     <button
@@ -316,7 +441,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
         cursor: "pointer",
         fontSize: 11, fontWeight: 400,
         whiteSpace: "nowrap",
-        marginLeft: compactProgress ? "auto" : undefined,
+        marginLeft: effectiveCompactProgress ? "auto" : undefined,
         transition: "opacity 0.12s, color 0.12s, background-color 0.12s",
       }}
       onMouseEnter={(e) => { if (!copied) { e.currentTarget.style.color = "var(--accent)"; e.currentTarget.style.backgroundColor = "color-mix(in srgb, var(--text) 6%, transparent)"; } }}
@@ -332,29 +457,39 @@ const AssistantMessageView = memo(function AssistantMessageView({
           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
         </svg>
       )}
-       {!compactProgress && (t("i18n.copy"))}
+       {!effectiveCompactProgress && (t("i18n.copy"))}
     </button>
   ) : null;
+  // A commentary paragraph inside a process group still reads as one bulleted
+  // line; it never repeats the model header the group already owns.
+  const isCodexCommentary = Boolean(hideRepeatedHeader && textContent);
+  // Process commentary is a quiet progress line: no copy affordance, no header.
+  const commentaryCopyButton = isCodexCommentary ? null : copyButton;
+  const effectiveCopyButton = commentaryCopyButton;
+  const hideModelHeader = inProcessGroup || isCodexCommentary || (effectiveCompactProgress && !textContent);
+  const showEstimatedStreaming = isStreaming && Math.round(estimatedTokens) > 0;
+  const showHeaderRow = !isCodexCommentary && (!hideModelHeader || Boolean(effectiveCompactProgress && effectiveCopyButton) || showEstimatedStreaming);
   return (
     <div
       data-message-role="assistant"
       data-entry-id={entryId}
-      data-pi-native-progress-message={compactProgress || undefined}
-      style={{ marginBottom: compactProgress ? 8 : 16 }}
+      data-pi-native-progress-message={effectiveCompactProgress || undefined}
+      style={{ marginBottom: effectiveCompactProgress ? 6 : 16 }}
     >
       {/* Model label */}
+      {showHeaderRow && (
       <div
         style={{
           fontSize: 11,
           color: "var(--text-dim)",
           marginBottom: 4,
-          minHeight: compactProgress ? 22 : undefined,
+          minHeight: effectiveCompactProgress ? 20 : undefined,
           display: "flex",
           alignItems: "center",
           gap: 6,
         }}
       >
-        {message.provider && (() => {
+        {!hideModelHeader && message.provider && (() => {
           const modelDisplayName = getModelDisplayName(message.provider, message.model, modelNames);
           return (
             <span
@@ -378,8 +513,12 @@ const AssistantMessageView = memo(function AssistantMessageView({
               >
                 {modelDisplayName}
               </span>
-              {!isStreaming ? (
-                <NativeModelSpeed key="native-model-speed" message={sessionId && entryId ? (speedSourceMessage ?? message) : undefined} />
+              {(!isStreaming || (turnSpeed && turnSpeed.tps > 0)) ? (
+                <NativeModelSpeed
+                  key="native-model-speed"
+                  message={!isStreaming && sessionId && entryId ? (speedSourceMessage ?? message) : undefined}
+                  turnSpeed={turnSpeed}
+                />
               ) : (
                 <span key="legacy-model-speed" data-pi-model-speed-host="" style={{ display: "inline-flex", alignItems: "center", flexShrink: 0, whiteSpace: "nowrap" }} />
               )}
@@ -403,55 +542,107 @@ const AssistantMessageView = memo(function AssistantMessageView({
             </>
           );
         })()}
-        {compactProgress && copyButton}
+        {effectiveCompactProgress && effectiveCopyButton}
       </div>
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {blockItems.map(({ block, originalIndex, subIndex, sourceBlock }) => {
-          const itemKey = `${originalIndex}:${subIndex}`;
-          const toolResult = block.type === "toolCall" ? toolResults?.get(block.toolCallId) : undefined;
-          const toolDuration = block.type === "toolCall" ? toolCallDurations?.get(block.toolCallId) : undefined;
-          return (
-            <BlockView
-              key={`${entryId ?? "stream"}-${originalIndex}-${subIndex}`}
-              block={block}
-              searchTarget={block === searchBlock || sourceBlock === searchBlock}
-              toolResult={toolResult}
-              isStreaming={isStreaming}
-              streamingDuration={streamingDurations.get(itemKey) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)}
-              toolDuration={toolDuration}
-              cwd={cwd}
-              onOpenFile={onOpenFile}
-              onOpenSession={onOpenSession}
-              sessionId={sessionId}
-              entryId={entryId}
-              blockIndex={originalIndex}
-              toolCallsSettled={toolCallsSettled}
-            />
-          );
-        })}
-      </div>
-
-      {providerError && (
-        <div
-          role="alert"
-          style={{
-            marginTop: blocks.length > 0 ? 8 : 0,
-            padding: "7px 10px",
-            border: "1px solid rgba(239,68,68,0.3)",
-            borderRadius: 6,
-            background: "rgba(239,68,68,0.07)",
-            color: "#ef4444",
-            fontFamily: "var(--font-mono)",
-            fontSize: 12,
-            lineHeight: 1.5,
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-          }}
-        >
-          Error: {providerError}
-        </div>
       )}
+
+      {(() => {
+        const renderedBlocks = (
+          <div style={{ display: "flex", flexDirection: "column", gap: effectiveCompactProgress ? 6 : 8, flex: isCodexCommentary ? 1 : undefined, minWidth: isCodexCommentary ? 0 : undefined }}>
+            {blockItems.map(({ block, originalIndex, subIndex, sourceBlock }) => {
+              const itemKey = `${originalIndex}:${subIndex}`;
+              const toolResult = block.type === "toolCall" ? toolResults?.get(block.toolCallId) : undefined;
+              const toolDuration = block.type === "toolCall" ? toolCallDurations?.get(block.toolCallId) : undefined;
+              return (
+                <BlockView
+                  key={`${entryId ?? "stream"}-${originalIndex}-${subIndex}`}
+                  block={block}
+                  searchTarget={block === searchBlock || sourceBlock === searchBlock}
+                  toolResult={toolResult}
+                  isStreaming={isStreaming}
+                  streamingDuration={streamingDurations.get(itemKey) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)}
+                  toolDuration={toolDuration}
+                  cwd={cwd}
+                  onOpenFile={onOpenFile}
+                  onOpenSession={onOpenSession}
+                  sessionId={sessionId}
+                  entryId={entryId}
+                  blockIndex={originalIndex}
+                  toolCallsSettled={toolCallsSettled}
+                />
+              );
+            })}
+          </div>
+        );
+        if (!isCodexCommentary) return renderedBlocks;
+        return (
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 8, minWidth: 0 }}>
+            <span
+              aria-hidden="true"
+              data-pi-codex-commentary-bullet="true"
+              style={{
+                color: "var(--text-dim)",
+                userSelect: "none",
+                fontSize: "calc(14px + var(--chat-font-size-offset, 0px))",
+                lineHeight: 1.7,
+                flexShrink: 0,
+              }}
+            >
+              •
+            </span>
+            {renderedBlocks}
+            {showEstimatedStreaming ? (
+              <span
+                style={{ display: "inline-flex", alignItems: "center", gap: 2, fontSize: 11, fontWeight: 400, color: "var(--text)", lineHeight: "24px", flexShrink: 0 }}
+                title={t("i18n.estimatedTokens")}
+              >
+                ↓{Math.round(estimatedTokens)}
+              </span>
+            ) : effectiveCopyButton}
+          </div>
+        );
+      })()}
+
+      {providerError && (() => {
+        const formatted = formatProviderError(providerError);
+        return (
+          <div
+            role="alert"
+            data-pi-provider-error="true"
+            style={{
+              marginTop: blocks.length > 0 ? 8 : 0,
+              padding: "7px 10px",
+              border: "1px solid rgba(239,68,68,0.3)",
+              borderRadius: 6,
+              background: "rgba(239,68,68,0.07)",
+              color: "#ef4444",
+              fontFamily: "var(--font-mono)",
+              fontSize: 12,
+              lineHeight: 1.5,
+              whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
+            }}
+          >
+            {formatted.structured ? (
+              <>
+                <div style={{ fontFamily: "var(--font-sans)", fontWeight: 600 }}>
+                  Error{formatted.status ? ` (${formatted.status})` : ""}: {formatted.title ?? formatted.detail}
+                </div>
+                {formatted.hint && <div style={{ fontFamily: "var(--font-sans)", marginTop: 2 }}>{formatted.hint}</div>}
+                {formatted.title && formatted.detail && (
+                  <div style={{ marginTop: 4, color: "var(--text-muted)" }}>{formatted.detail}</div>
+                )}
+                <details style={{ marginTop: 4 }}>
+                  <summary style={{ cursor: "pointer", color: "var(--text-muted)", fontSize: 11 }}>{t("chat.providerErrorRaw")}</summary>
+                  <div style={{ marginTop: 4, color: "var(--text-dim)", fontSize: 11 }}>{formatted.raw}</div>
+                </details>
+              </>
+            ) : (
+              <>Error: {providerError}</>
+            )}
+          </div>
+        );
+      })()}
 
       {retryAttempt && (
         <div
@@ -473,9 +664,10 @@ const AssistantMessageView = memo(function AssistantMessageView({
         </div>
       )}
 
-      {truncated && (
+      {warningBannerText && (
         <div
           role="alert"
+          data-pi-no-reply-notice={!truncated ? (noReplyReason ?? undefined) : undefined}
           style={{
             marginTop: blocks.length > 0 || providerError || retryAttempt ? 8 : 0,
             padding: "7px 10px",
@@ -490,7 +682,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
             overflowWrap: "anywhere",
           }}
         >
-          {t("chat.truncatedByOutputLimit")}
+          {warningBannerText}
         </div>
       )}
 
@@ -500,7 +692,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
 
       <div
         key="assistant-message-metrics-row"
-        {...(!compactProgress ? { "data-pi-native-message-footer": "true" } : {})}
+        {...(!effectiveCompactProgress ? { "data-pi-native-message-footer": "true" } : {})}
         style={{
           display: "flex",
           alignItems: "center",
@@ -509,7 +701,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
           rowGap: 6,
           flexWrap: "wrap",
           minWidth: 0,
-          marginTop: compactProgress ? 0 : 8,
+          marginTop: effectiveCompactProgress ? 0 : 8,
         }}
       >
         <div
@@ -523,7 +715,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
             flex: "1 1 auto",
           }}
         >
-          {!compactProgress && message.usage && !isStreaming && (!effectiveTurnUsage || !turnUsageSummaryEnabled) && (
+          {!effectiveCompactProgress && message.usage && !isStreaming && (!effectiveTurnUsage || !turnUsageSummaryEnabled) && (
             effectiveTurnUsage ? (
               <button
                 type="button"
@@ -569,9 +761,9 @@ const AssistantMessageView = memo(function AssistantMessageView({
             )
           )}
           {effectiveTurnUsage && <NativeTurnUsage ref={turnUsageRef} key={`${sessionId ?? ""}:${entryId ?? ""}`} usage={effectiveTurnUsage} />}
-          {turnDuration && <NativeTurnDurationBadge metric={turnDuration} />}
-          {!compactProgress && copyButton}
-          {!compactProgress && !isStreaming && onOpenCheckpoints && entryId && (
+          {!effectiveCompactProgress && turnDuration && <NativeTurnDurationBadge metric={turnDuration} />}
+          {!effectiveCompactProgress && effectiveCopyButton}
+          {!effectiveCompactProgress && !isStreaming && onOpenCheckpoints && entryId && (
             <button
               type="button"
               onClick={() => onOpenCheckpoints(entryId)}
@@ -612,7 +804,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
             key={`assistant-message-metrics-host-${sessionId ?? ""}-${entryId ?? ""}`}
             data-pi-enh-message-metrics-host="true"
             data-pi-enh-message-role="assistant"
-            data-pi-enh-message-compact={compactProgress ? "true" : "false"}
+            data-pi-enh-message-compact={effectiveCompactProgress ? "true" : "false"}
             data-pi-native-live-timer-owner="true"
             data-pi-native-duration-owner="true"
             data-pi-native-usage-owner="true"
@@ -627,7 +819,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
               maxWidth: "100%",
             }}
           />
-          {!compactProgress && time && !isStreaming && (
+          {!effectiveCompactProgress && time && !isStreaming && (
             <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{time}</span>
           )}
         </div>
@@ -637,6 +829,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
 });
 
 const BlockView = memo(function BlockView({ block, searchTarget, toolResult, isStreaming, streamingDuration, toolDuration, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex, toolCallsSettled }: { block: AssistantContentBlock; searchTarget?: boolean; toolResult?: ToolResultMessage; isStreaming?: boolean; streamingDuration?: number; toolDuration?: number; cwd?: string; onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsSettled?: boolean }) {
+  if (!block || typeof block.type !== "string") return null;
   if (block.type === "text") {
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} /></div>;
   }

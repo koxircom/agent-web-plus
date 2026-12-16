@@ -6,7 +6,8 @@ import { renderToString } from 'react-dom/server';
 const jiti = createJiti(import.meta.url, { jsx: { runtime: 'automatic' }, tsconfigPaths: true });
 const {SessionSidebar} = await jiti.import('./SessionSidebar.tsx');
 const {I18nProvider} = await jiti.import('../hooks/useI18n.tsx');
-const {getEnhancementSessionTags} = await jiti.import('../lib/enhancement-sidebar-bridge.ts');
+const {getSessionTagsForRow} = await jiti.import('../lib/sidebar-decorations-store.ts');
+const {invalidateEnhancementPreferencesCache} = await jiti.import('../lib/enhancement-preferences-store.ts');
 const state = {sessionTagsDefinitions:[{id:'done',name:'完成任务',color:'#34d399'}],sessionTagMappings:{s:['done','removed']},sessionColors:{},enhancementSettingsByClient:{}};
 const bootstrap={renderedAt:Date.parse('2026-10-10T12:01:00Z'),sessions:[{id:'s',path:'/tmp/s.jsonl',cwd:'/workspace/work',name:'首屏验收',modified:'2026-10-10T12:00:00Z',created:'2026-10-10T12:00:00Z',messageCount:2,firstMessage:'首屏验收'}],sessionListVersion:1,runningSessionIds:[],completionNotificationSuppressedSessionIds:[],decorations:{ok:true,revision:42,state,storageVersion:1}};
 test('initial directory and tag are in server HTML before client fetch or enhancement script',()=>{
@@ -17,11 +18,23 @@ test('initial directory and tag are in server HTML before client fetch or enhanc
  assert.match(html,/height:72px/);
  assert.doesNotMatch(html,/正在加载/);
 });
-test('initial decoration snapshot yields to the active owner, including disable and deletion',()=>{
- assert.deepEqual(getEnhancementSessionTags('s',state,{}),[state.sessionTagsDefinitions[0]]);
- assert.deepEqual(getEnhancementSessionTags('s',state,{__PI_ENH_GET_SESSION_TAGS__:()=>[]}),[]);
- const changed=[{id:'new',name:'待跟进',color:'#facc15'}];
- assert.deepEqual(getEnhancementSessionTags('s',state,{__PI_ENH_GET_SESSION_TAGS__:()=>changed}),changed);
+test('initial decoration snapshot respects plugin disable state cleanly without window bridges',()=>{
+ assert.deepEqual(getSessionTagsForRow('s',state),[state.sessionTagsDefinitions[0]]);
+ const before = globalThis.window;
+ globalThis.window = {
+   localStorage: {
+     getItem: (key) => key === 'pi-enh-settings-v1'
+       ? JSON.stringify({ schemaVersion: 1, modules: {}, features: { 'session-tags': { enabled: false } }, settings: {} })
+       : null,
+   },
+ };
+ try {
+   assert.deepEqual(getSessionTagsForRow('s',state),[]);
+ } finally {
+   invalidateEnhancementPreferencesCache();
+   if (before === undefined) delete globalThis.window;
+   else globalThis.window = before;
+ }
 });
 
 test('server HTML and initial browser render share the snapshot clock across a relative-time boundary',()=>{

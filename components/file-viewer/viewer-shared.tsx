@@ -16,7 +16,7 @@ export interface FileViewerProps {
   filePath: string;
   cwd?: string;
   sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
@@ -89,7 +89,7 @@ export function DownloadLink({
 }: {
   filePath: string;
   sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
 }) {
   const { t } = useI18n();

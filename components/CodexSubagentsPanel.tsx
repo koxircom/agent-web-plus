@@ -27,7 +27,8 @@ export interface TreeAgentItem extends CodexSubagentItem {
 
 function formatTime(timestamp?: number): string {
   if (!timestamp) return "";
-  const date = new Date(timestamp * 1000);
+  const ms = timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
+  const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
   const isToday = date.toDateString() === now.toDateString();
@@ -38,24 +39,24 @@ function formatTime(timestamp?: number): string {
 }
 
 function statusColor(status: string): string {
-  if (status === "completed") return "#16a34a";
-  if (status === "inProgress") return "var(--accent)";
-  if (status === "failed") return "#dc2626";
+  if (status === "completed" || status === "done") return "#16a34a";
+  if (status === "inProgress" || status === "running") return "var(--accent)";
+  if (status === "failed" || status === "error") return "#dc2626";
   if (status === "interrupted" || status === "aborted") return "#d97706";
   return "var(--text-dim)";
 }
 
 function statusLabel(status: string): string {
-  if (status === "completed") return "已完成";
-  if (status === "inProgress") return "运行中";
-  if (status === "failed") return "失败";
+  if (status === "completed" || status === "done") return "已完成";
+  if (status === "inProgress" || status === "running") return "运行中";
+  if (status === "failed" || status === "error") return "失败";
   if (status === "interrupted" || status === "aborted") return "已中断";
   if (status === "unknown") return "已中断 / 未知";
   return status || "已中断 / 未知";
 }
 
 function normalizeCodexDisplayStatus(status: string, archived: boolean, parentRunning: boolean): string {
-  if (status === "inProgress" && (archived || !parentRunning)) {
+  if ((status === "inProgress" || status === "running") && (archived || !parentRunning)) {
     return "interrupted";
   }
   return status;
@@ -293,10 +294,11 @@ export function CodexSubagentsPanel({
     return result;
   }, [agents, sessionId, searchQuery]);
 
+  const isAcpParent = sessionId.startsWith("acp:");
   return (
     <div
       role="dialog"
-      aria-label="Codex 子智能体列表"
+      aria-label={isAcpParent ? "Antigravity 子智能体列表" : "Codex 子智能体列表"}
       style={embedded ? {
         display: "flex",
         flexDirection: "column",
@@ -358,7 +360,7 @@ export function CodexSubagentsPanel({
               <rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
             </svg>
           </span>
-          <strong style={{ fontSize: 13, fontWeight: 600 }}>Codex 子智能体</strong>
+          <strong style={{ fontSize: 13, fontWeight: 600 }}>{isAcpParent ? "Antigravity 子智能体" : "Codex 子智能体"}</strong>
           <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
             ({agents.length} 个任务)
           </span>

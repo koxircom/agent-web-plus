@@ -32,6 +32,12 @@ Usage: deploy-synology-instance.sh [options]
   --recreate-web                  Recreate web container via docker compose up -d --no-deps <service>
   --allow-same-version            Allow deploying same SemVer (still blocks downgrades)
   --skip-write-check              Skip 5s live /proc/<pid>/io & state dir churn verification
+
+Low-NVMe-write policy:
+  - Build inside the existing staging container with AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache
+    (do NOT launch ephemeral `docker run --rm` build containers).
+  - Step 3 uses incremental `rsync -a --delete --checksum --stats` by default so unchanged
+    `.next` chunks, `public/pdfjs`, docs, and source files incur 0 bytes written on the target SSD.
 EOF
 }
 
@@ -150,25 +156,59 @@ if [ -n "$BACKUP_DIR" ] && [ -d "$TARGET" ]; then
   ls -lh "$ARCHIVE_PATH"
 fi
 
-echo "=== 3. PACKAGE & EXTRACT CLEAN $SRC_VER ARTIFACT TO $TARGET ==="
-TAR_PATH="/tmp/awp-deploy-${PORT}-$$.tar"
+echo "=== 3. INCREMENTAL SYNC CLEAN $SRC_VER ARTIFACT TO $TARGET ==="
 docker exec "$CONTAINER" rm -f /var/tmp/*.sh /var/tmp/*.mjs >/dev/null 2>&1 || true
-tar -cf "$TAR_PATH" -C "$SRC" \
-  --exclude='.git' \
-  --exclude='node_modules' \
-  --exclude='.next/cache' \
-  --exclude='.env' \
-  --exclude='.env.*' \
-  --exclude='test-results' \
-  --exclude='scripts/qa/.quality-runs' \
-  --exclude='tsconfig.tsbuildinfo' \
-  --exclude='output' \
-  .
-
 mkdir -p "$TARGET"
-rm -rf "$TARGET/.next" "$TARGET/public/pi-web-assets"
-tar -xf "$TAR_PATH" -C "$TARGET"
-rm -f "$TAR_PATH"
+
+SAME_DIR="$("$PY_BIN" - "$SRC" "$TARGET" <<'PY'
+import os, sys
+print("1" if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) else "0")
+PY
+)"
+
+if [ "$SAME_DIR" = "1" ]; then
+  echo "SYNC_SKIPPED: source and target resolve to the same directory ($TARGET)"
+  if [ -d "$TARGET/.next/cache" ]; then
+    rm -rf "$TARGET/.next/cache"
+  fi
+elif command -v rsync >/dev/null 2>&1; then
+  # Remove any historical .next/cache on target without touching unchanged runtime artifacts.
+  if [ -d "$TARGET/.next/cache" ]; then
+    rm -rf "$TARGET/.next/cache"
+  fi
+  echo "SYNC_MODE: rsync -a --delete --checksum --human-readable --stats"
+  RSYNC_OUT="$(rsync -a --delete --checksum --human-readable --stats \
+    --exclude='/.git' \
+    --exclude='/node_modules' \
+    --exclude='/.next/cache' \
+    --exclude='.env' \
+    --exclude='.env.*' \
+    --exclude='/test-results' \
+    --exclude='/scripts/qa/.quality-runs' \
+    --exclude='/tsconfig.tsbuildinfo' \
+    --exclude='/output' \
+    --exclude='/.awp-deploy-meta.json' \
+    "$SRC/" "$TARGET/")"
+  printf '%s\n' "$RSYNC_OUT" | grep -E '^(Number of files|Number of created files|Number of deleted files|Number of regular files transferred|Total file size|Total transferred file size|Literal data|Matched data):' || printf '%s\n' "$RSYNC_OUT"
+else
+  echo "SYNC_MODE: tar fallback (rsync not found)"
+  TAR_PATH="/tmp/awp-deploy-${PORT}-$$.tar"
+  tar -cf "$TAR_PATH" -C "$SRC" \
+    --exclude='.git' \
+    --exclude='node_modules' \
+    --exclude='.next/cache' \
+    --exclude='.env' \
+    --exclude='.env.*' \
+    --exclude='test-results' \
+    --exclude='scripts/qa/.quality-runs' \
+    --exclude='tsconfig.tsbuildinfo' \
+    --exclude='output' \
+    --exclude='.awp-deploy-meta.json' \
+    .
+  rm -rf "$TARGET/.next" "$TARGET/public/pi-web-assets"
+  tar -xf "$TAR_PATH" -C "$TARGET"
+  rm -f "$TAR_PATH"
+fi
 
 GIT_COMMIT="$(git -c safe.directory="$SRC" -C "$SRC" rev-parse --short HEAD 2>/dev/null || true)"
 GIT_BRANCH="$(git -c safe.directory="$SRC" -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
@@ -236,6 +276,7 @@ docker exec "$CONTAINER" sh -c "
   test -e /app/node_modules/next/package.json
   grep -q '\"version\": \"${SRC_VER}\"' /app/package.json
   test -e /app/.awp-deploy-meta.json
+  test ! -d /app/.next/cache
 "
 
 echo "=== 5. RESTART / RECREATE TARGET SERVICES ==="

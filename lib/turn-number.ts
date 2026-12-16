@@ -1,5 +1,7 @@
+import { isSystemInterruptMessage } from "./message-display.ts";
+
 export interface TurnNumberCalculationInput {
-  messages: readonly { role: string }[];
+  messages: readonly { role: string; content?: unknown }[];
   navigationTotalTurns?: number | null;
   hasEarlierMessages?: boolean;
 }
@@ -27,7 +29,7 @@ export function computeUserTurnNumbers(input: TurnNumberCalculationInput): Map<n
 
   const userIndices: number[] = [];
   for (let i = 0; i < messages.length; i++) {
-    if (messages[i]?.role === "user") {
+    if (messages[i]?.role === "user" && !isSystemInterruptMessage(messages[i])) {
       userIndices.push(i);
     }
   }

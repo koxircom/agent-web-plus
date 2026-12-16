@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { deleteSessions } from "@/lib/session-delete";
 import { recordConfirmedExternalSessionDeletions } from "@/lib/session-deletion-audit";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
+import { decodeAcpSessionId, isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { createBatchDeleteStream, executeBatchDelete } from "@/lib/session-batch-delete";
 import { canUserAccessSession } from "@/lib/web-session-access";
 import { resolveRequestWebUser } from "@/lib/web-users";
@@ -43,9 +44,13 @@ export async function POST(req: Request) {
   }
 
   for (const id of ids as string[]) {
-    if (id !== "codex" && !id.startsWith("codex:")) continue;
-    try { decodeCodexSessionId(id); }
-    catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }
+    if (isCodexSessionId(id)) {
+      try { decodeCodexSessionId(id); }
+      catch { return NextResponse.json({ error: "Codex 会话标识格式不正确" }, { status: 400 }); }
+    } else if (isAcpSessionId(id)) {
+      try { decodeAcpSessionId(id); }
+      catch { return NextResponse.json({ error: "Antigravity ACP 会话标识格式不正确" }, { status: 400 }); }
+    }
   }
 
   if (stream) {
@@ -62,8 +67,8 @@ export async function POST(req: Request) {
     });
   }
 
-  const hasCodex = ids.some((id) => isCodexSessionId(id));
-  if (!hasCodex) {
+  const hasExternal = ids.some((id) => isCodexSessionId(id) || isAcpSessionId(id));
+  if (!hasExternal) {
     try { return NextResponse.json(await deleteSessions(ids, { origin: "api-batch" })); }
     catch (error) {
       return NextResponse.json({ results: ids.map((id) => ({ id, ok: false, state: "failed", error: String(error) })), deletedSessionIds: [] });
@@ -88,8 +93,8 @@ export async function POST(req: Request) {
 
     const resultsMap = new Map(results.map((r) => [r.id, r]));
     const rows = ids.map((id) => resultsMap.get(id) || { id, ok: false, state: "not_started", error: "未派发删除" });
-    const codexDeletedIds = deletedSessionIds.filter((id) => isCodexSessionId(id));
-    if (codexDeletedIds.length > 0) recordConfirmedExternalSessionDeletions(codexDeletedIds, "api-batch");
+    const externalDeletedIds = deletedSessionIds.filter((id) => isCodexSessionId(id) || isAcpSessionId(id));
+    if (externalDeletedIds.length > 0) recordConfirmedExternalSessionDeletions(externalDeletedIds, "api-batch");
     return NextResponse.json({
       results: rows,
       deletedSessionIds,
@@ -101,8 +106,8 @@ export async function POST(req: Request) {
       ? { id, ok: false, state: "unknown", error: "删除结果待核对；不会自动重试" }
       : { id, ok: false, state: "not_started", error: "尚未派发删除" }));
     const partialDeleted = [...observedDeleted];
-    const codexDeletedIds = partialDeleted.filter((id) => isCodexSessionId(id));
-    if (codexDeletedIds.length > 0) recordConfirmedExternalSessionDeletions(codexDeletedIds, "api-batch");
+    const externalDeletedIds = partialDeleted.filter((id) => isCodexSessionId(id) || isAcpSessionId(id));
+    if (externalDeletedIds.length > 0) recordConfirmedExternalSessionDeletions(externalDeletedIds, "api-batch");
     return NextResponse.json({ results: rows, deletedSessionIds: partialDeleted });
   }
 }

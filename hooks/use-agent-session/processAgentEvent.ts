@@ -14,6 +14,8 @@ import { completeActiveToolResult } from "@/lib/tool-public-status";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { retainExtensionUiRequests, removeExtensionUiRequest } from "@/lib/extension-ui-queue";
 import { isStreamingPromptDispatchingForSession } from "@/lib/agent-client";
+import { requestProjectStatusRefresh, resolveAskUserToolResult } from "@/lib/project-status-store";
+import { wakeArchivedSessionOnPrompt } from "@/lib/sidebar-decorations-store";
 import type { NativeTaskClock } from "@/lib/native-task-clock";
 import type { SessionUsageSnapshot } from "@/lib/session-usage";
 import type { ClientAssistantMessageEvent, streamReducer } from "@/lib/streaming-message";
@@ -28,8 +30,10 @@ import {
   normalizeQueuedMessages,
   readCompactResult,
   type AgentPhase,
+  type CodexServiceTier,
   type CompactResultInfo,
   type ConcreteThinkingLevel,
+  type EngineModeOption,
   type ExtensionUiCustomRequest,
   type ExtensionUiDialogRequest,
   type NoticeAction,
@@ -48,7 +52,7 @@ export interface AgentEvent {
 export interface AgentEventHandlerContext {
   sessionIdRef: MutableRefObject<string | null>;
   nativeTaskClockRef: MutableRefObject<NativeTaskClock | null>;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   optimisticUserMessageRef: MutableRefObject<OptimisticUserMessage | null>;
   extensionUiRevisionRef: MutableRefObject<number>;
   agentStateRevisionRef: MutableRefObject<number>;
@@ -62,8 +66,11 @@ export interface AgentEventHandlerContext {
   modelSwitchPendingRef: MutableRefObject<boolean>;
   setCurrentModelOverride: Dispatch<SetStateAction<{ sid: string; provider: string; modelId: string } | null>>;
   setLiveThinkingLevel: Dispatch<SetStateAction<ConcreteThinkingLevel | null>>;
+  setEngineModeId?: Dispatch<SetStateAction<string>>;
+  setAvailableEngineModes?: Dispatch<SetStateAction<EngineModeOption[]>>;
+  setServiceTier?: Dispatch<SetStateAction<CodexServiceTier>>;
   loadSession: (sid: string, showLoading?: boolean, includeState?: boolean, options?: { force?: boolean; quiet?: boolean }) => Promise<unknown>;
-  setContextUsage: Dispatch<SetStateAction<{ percent: number | null; contextWindow: number; tokens: number | null } | null>>;
+  setContextUsage: Dispatch<SetStateAction<{ percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null>>;
   setData: Dispatch<SetStateAction<SessionData | null>>;
   refreshPromptInbox: (sid: string) => Promise<void>;
   sseConnectedOnceRef?: MutableRefObject<string | null>;
@@ -112,7 +119,10 @@ export interface AgentEventHandlerContext {
   syncLiveModel: (state?: AgentStateResponse, stateSid?: string) => void;
 }
 
+const streamingFirstTokenByMessagesRef = new WeakMap<object, number>();
+
 export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandlerContext): void {
+    if (!event || typeof (event as { type?: unknown }).type !== "string") return;
     const eventSessionId = ctx.sessionIdRef.current;
     const beforeClock = ctx.nativeTaskClockRef.current;
     const isCodexEvent = Boolean(eventSessionId?.startsWith("codex:"));
@@ -140,15 +150,25 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
       }
     }
     if (eventSessionId && typeof window !== "undefined") {
-      const bridge = (window as Window & {
-        __PI_ENH_HANDLE_SESSION_STREAM_EVENT__?: (sessionId: string, event: AgentEvent) => void;
-      }).__PI_ENH_HANDLE_SESSION_STREAM_EVENT__;
-      if (typeof bridge === "function") {
-        try {
-          bridge(eventSessionId, event);
-        } catch {
-          // Enhancement state must not interrupt native event handling.
+      try {
+        if (event.type === "agent_start") {
+          void wakeArchivedSessionOnPrompt(eventSessionId);
+          requestProjectStatusRefresh(false);
+        } else if (event.type === "tool_execution_end" && event.toolName === "ask_user" && typeof event.toolCallId === "string" && event.toolCallId) {
+          resolveAskUserToolResult(eventSessionId, event.toolCallId);
+          requestProjectStatusRefresh(false);
+        } else if (
+          (event.type === "extension_ui_request"
+            && (["select", "confirm", "input", "editor", "custom"].includes(String(event.method || "")) || event.closed === true))
+          || event.type === "extension_ui_response"
+          || event.type === "extension_ui_closed"
+          || event.type === "agent_settled"
+          || event.type === "prompt_done"
+        ) {
+          requestProjectStatusRefresh(event.type === "extension_ui_request" && event.closed === true);
         }
+      } catch {
+        // Enhancement state must not interrupt native event handling.
       }
     }
     const promptReceipt = event.type === "prompt_delivery"
@@ -187,18 +207,26 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
     }
     switch (event.type) {
       case "session_settings": {
-        if (ctx.executionEngine !== "codex" || !ctx.sessionIdRef.current || event.sessionId !== ctx.sessionIdRef.current) break;
+        if ((ctx.executionEngine !== "codex" && ctx.executionEngine !== "acp") || !ctx.sessionIdRef.current || event.sessionId !== ctx.sessionIdRef.current) break;
         const model = event.model as { provider?: unknown; id?: unknown } | null;
-        const validModel = model?.provider === "codex" && typeof model.id === "string" && model.id.trim();
+        const expectedProvider = ctx.executionEngine === "acp" ? "antigravity-acp" : "codex";
+        const validModel = model?.provider === expectedProvider && typeof model.id === "string" && model.id.trim();
         const level = typeof event.thinkingLevel === "string" ? asConcreteThinkingLevel(event.thinkingLevel) : null;
-        if (!validModel && !level) break;
+        const nextModeId = typeof event.modeId === "string" && event.modeId.trim() ? event.modeId.trim() : null;
+        const nextModes = Array.isArray(event.availableModes)
+          ? (event.availableModes as EngineModeOption[]).filter((m) => m && typeof m.id === "string" && m.id.trim())
+          : null;
+        const nextTier: CodexServiceTier | null = event.serviceTier === "fast"
+          ? "fast"
+          : (event.serviceTier === "default" ? "default" : null);
+        if (!validModel && !level && !nextModeId && !(nextModes && nextModes.length > 0) && !nextTier) break;
         // A native snapshot owns an existing Codex session. Mark the browser
         // preference as considered for this model so observing another client
         // never writes the saved preference back over the native setting.
         if (ctx.sessionPropIdRef.current === event.sessionId && typeof window !== "undefined") {
           try {
             const preferred = parsePersistedThinkingLevel(window.localStorage.getItem(THINKING_PERSISTENCE_KEY));
-            const snapshotModel = validModel ? { provider: "codex", modelId: model!.id as string } : ctx.displayModelSnapshotRef.current.model;
+            const snapshotModel = validModel ? { provider: expectedProvider, modelId: model!.id as string } : ctx.displayModelSnapshotRef.current.model;
             if (preferred && snapshotModel) ctx.lastThinkingRestoreRef.current = JSON.stringify([
               `session:${event.sessionId}`, `${snapshotModel.provider}:${snapshotModel.modelId}`, preferred,
             ]);
@@ -207,11 +235,14 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
         ctx.settingsEventRevisionRef.current += 1;
         ctx.agentStateRevisionRef.current += 1;
         if (validModel) {
-          ctx.setLiveModel({ provider: "codex", modelId: model!.id as string });
+          ctx.setLiveModel({ provider: expectedProvider, modelId: model!.id as string });
           const override = ctx.currentModelOverrideRef.current;
           if (override && override.sid === event.sessionId && !ctx.modelSwitchPendingRef.current) ctx.setCurrentModelOverride(null);
         }
         if (level) ctx.setLiveThinkingLevel(level);
+        if (nextModeId) ctx.setEngineModeId?.(nextModeId);
+        if (nextModes && nextModes.length > 0) ctx.setAvailableEngineModes?.(nextModes);
+        if (nextTier) ctx.setServiceTier?.(nextTier);
         break;
       }
       case "session_history_changed": {
@@ -258,10 +289,11 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
             void ctx.loadSession(sid);
             void ctx.reconcileAgentState(sid);
           }
-        } else if (ctx.agentRunningRef.current && !ctx.rpcPromptPendingRef.current) {
+        } else if (ctx.agentRunningRef.current && (!ctx.rpcPromptPendingRef.current || (sid && !isStreamingPromptDispatchingForSession(sid)))) {
           // A connected snapshot can reveal that the server is already idle.
-          // Keep a prompt whose POST is still awaiting acceptance alive.
-          const sid = ctx.sessionIdRef.current;
+          // Keep only a prompt whose POST is still awaiting acceptance alive;
+          // once accepted, a post-gap idle handshake must reconcile so a missed
+          // prompt_done event still refreshes the completed result automatically.
           if (sid) void ctx.reconcileAgentState(sid);
         } else if (!ctx.agentRunningRef.current && !ctx.rpcPromptPendingRef.current) {
           // Reconnect does not replay turns completed while the tab was away.
@@ -270,6 +302,11 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
           const sid = ctx.sessionIdRef.current;
           if (sid) void ctx.loadSession(sid, false, true);
         }
+        break;
+      }
+      case "turn_speed_metrics": {
+        const metrics = event.metrics as Record<string, unknown> | null | undefined;
+        ctx.dispatch({ type: "turn_speed_metrics", metrics: metrics && typeof metrics === "object" ? metrics : null });
         break;
       }
       case "agent_start":
@@ -394,6 +431,7 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
           const msg = event.message as AgentMessage | undefined;
           if (msg?.role === "user") break;
           if (msg?.role === "assistant") {
+            streamingFirstTokenByMessagesRef.delete(ctx.messagesRef);
             ctx.dispatch({ type: "snapshot", message: msg });
             if (msg.content.length > 0) ctx.setAgentPhase(null);
           } else if (msg) {
@@ -402,6 +440,13 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
         } else {
           const delta = event.assistantMessageEvent as ClientAssistantMessageEvent | undefined;
           if (delta) {
+            if (
+              !streamingFirstTokenByMessagesRef.has(ctx.messagesRef)
+              && (delta.type === "text_delta" || delta.type === "thinking_delta" || delta.type === "toolcall_delta")
+              && Boolean(delta.delta)
+            ) {
+              streamingFirstTokenByMessagesRef.set(ctx.messagesRef, Date.now());
+            }
             ctx.dispatch({ type: "delta", event: delta });
             if (delta.type !== "toolcall_start" && delta.type !== "toolcall_delta") {
               ctx.setAgentPhase(null);
@@ -482,7 +527,28 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
           ctx.setMessages((prev) => reconcileDeliveredUserEntry(prev, delivered, ownsEcho ? pending : null));
         } else if (completed) {
           const notices = Array.isArray(event.transcriptNotices) ? event.transcriptNotices as TranscriptNotice[] : undefined;
-          const delivered = typeof withTranscriptNotices === "function" ? withTranscriptNotices(normalizeToolCalls(completed), notices) : normalizeToolCalls(completed);
+          let delivered = typeof withTranscriptNotices === "function" ? withTranscriptNotices(normalizeToolCalls(completed), notices) : normalizeToolCalls(completed);
+          if (delivered.role === "assistant") {
+            const firstTokenAt = streamingFirstTokenByMessagesRef.get(ctx.messagesRef);
+            streamingFirstTokenByMessagesRef.delete(ctx.messagesRef);
+            const startedAt = typeof delivered.timestamp === "number" && Number.isFinite(delivered.timestamp) ? delivered.timestamp : 0;
+            const completedAt = delivered.completedAt === undefined ? Date.now() : Number(delivered.completedAt);
+            const patch: Partial<typeof delivered> = {};
+            if (delivered.completedAt === undefined && (startedAt <= 0 || completedAt >= startedAt)) {
+              patch.completedAt = completedAt;
+            }
+            if (
+              delivered.firstTokenAt === undefined
+              && typeof firstTokenAt === "number"
+              && firstTokenAt > startedAt
+              && (!Number.isFinite(completedAt) || completedAt <= 0 || firstTokenAt <= completedAt)
+            ) {
+              patch.firstTokenAt = firstTokenAt;
+            }
+            if (Object.keys(patch).length > 0) {
+              delivered = { ...delivered, ...patch };
+            }
+          }
           const run = ctx.assistantRunIdentityRef.current;
           if (delivered.role === "assistant" && typeof event.entryId === "string"
             && run && run.sessionId === ctx.sessionIdRef.current && run.runId === ctx.promptRunIdRef.current

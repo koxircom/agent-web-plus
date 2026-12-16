@@ -106,6 +106,10 @@ export async function POST(req: Request): Promise<NextResponse> {
         messageFormat:
           body.messageFormat === "text" || body.messageFormat === "interactive" ? body.messageFormat : undefined,
         baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
+        minDurationSeconds:
+          typeof body.minDurationSeconds === "number" && Number.isFinite(body.minDurationSeconds)
+            ? body.minDurationSeconds
+            : undefined,
         ...(eventsObj
           ? {
               events: {

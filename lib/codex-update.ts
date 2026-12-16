@@ -112,6 +112,12 @@ export async function getCodexCliReleaseStatus(options?: CodexCliReleaseOptions)
       .catch(() => FALLBACK_CODEX_CLI_STATUS);
 
   const cli = await readCli();
+  const isInstallableMissing =
+    !cli.installedVersion &&
+    cli.runtimeStatus !== "running" &&
+    cli.canUpgrade === true &&
+    cli.runtimeKind !== "windows-desktop";
+
   if (localOnly || cli.runtimeKind === "windows-desktop") {
     return {
       ...cli,
@@ -119,7 +125,9 @@ export async function getCodexCliReleaseStatus(options?: CodexCliReleaseOptions)
       latestVersion: null,
       updateAvailable: false,
       releaseUrl: "",
-      ...(!cli.installedVersion && cli.runtimeKind !== "windows-desktop" ? { versionError: "Codex CLI 版本暂不可用" } : {}),
+      ...(!cli.installedVersion && !isInstallableMissing && cli.runtimeKind !== "windows-desktop"
+        ? { versionError: "Codex CLI 版本暂不可用" }
+        : {}),
     };
   }
 
@@ -133,9 +141,11 @@ export async function getCodexCliReleaseStatus(options?: CodexCliReleaseOptions)
     ...release,
     releaseUrl: release.releaseUrl || "",
     updateAvailable: Boolean(
-      comparableVersion && release.latestVersion && isNewerReleaseVersion(release.latestVersion, comparableVersion)
+      release.latestVersion &&
+        ((comparableVersion && isNewerReleaseVersion(release.latestVersion, comparableVersion)) ||
+          isInstallableMissing)
     ),
-    ...(!cli.installedVersion ? { versionError: "Codex CLI 版本暂不可用" } : {}),
+    ...(!cli.installedVersion && !isInstallableMissing ? { versionError: "Codex CLI 版本暂不可用" } : {}),
     ...(!release.latestVersion ? { updateError: "暂时无法检查 Codex CLI 更新" } : {}),
   };
 }

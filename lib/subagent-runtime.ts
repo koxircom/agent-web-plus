@@ -570,10 +570,18 @@ export function createSubagentController(
         if (stored.run.status === "queued") stored.cancelQueued?.();
         else void inner.abort();
       };
-      if (!runInBackground) request.signal?.addEventListener("abort", handleParentAbort, { once: true });
+      if (!runInBackground) {
+        if (request.signal?.aborted) {
+          stored.abortRequested = true;
+        } else {
+          request.signal?.addEventListener("abort", handleParentAbort, { once: true });
+        }
+      }
 
       const execute = async (): Promise<SubagentRunInfo> => {
         if (stored.abortRequested) {
+          unsubscribeTurns();
+          request.signal?.removeEventListener("abort", handleParentAbort);
           const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
           sessionManager.appendCustomEntry(SUBAGENT_RESULT_TYPE, { version: 1, status: "aborted", completedAt: result.completedAt });
           await cleanupWorktree(parent.cwd, isolatedWorktree);
@@ -682,6 +690,8 @@ export function createSubagentController(
 
       const finishQueuedAbort = async () => {
         if (stored.run.status !== "queued") return;
+        unsubscribeTurns();
+        request.signal?.removeEventListener("abort", handleParentAbort);
         const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
         const cleanupError = await cleanupWorktree(parent.cwd, isolatedWorktree);
         const finalResult = cleanupError ? { ...result, worktreeCleanupError: cleanupError } : result;
@@ -753,6 +763,7 @@ export function createSubagentController(
     let resolveCompletion!: (run: SubagentRunInfo) => void;
     const completion = new Promise<SubagentRunInfo>((resolve) => { resolveCompletion = resolve; });
     const stored: StoredSubagentExecution = { run: initialRun, completion, abortRequested: false, dispatchedAt: Date.now() };
+    getConsumedSubagentResults().delete(request.sessionId);
     getSubagentRuns().set(request.sessionId, stored);
     request.onUpdate?.(initialRun);
     dependencies.invalidateSessionList();
@@ -761,14 +772,23 @@ export function createSubagentController(
       if (stored.run.status === "queued") stored.cancelQueued?.();
       else void wrapper!.inner.abort();
     };
-    if (!runInBackground) request.signal?.addEventListener("abort", handleParentAbort, { once: true });
+    if (!runInBackground) {
+      if (request.signal?.aborted) {
+        stored.abortRequested = true;
+      } else {
+        request.signal?.addEventListener("abort", handleParentAbort, { once: true });
+      }
+    }
 
     const execute = async (): Promise<SubagentRunInfo> => {
       if (stored.abortRequested) {
+        request.signal?.removeEventListener("abort", handleParentAbort);
         const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
         manager.appendCustomEntry(SUBAGENT_RESULT_TYPE, { version: 1, status: "aborted", completedAt: result.completedAt });
         stored.run = result;
+        request.onUpdate?.(result);
         getSubagentRuns().delete(request.sessionId);
+        dependencies.invalidateSessionList();
         resolveCompletion(result);
         return result;
       }
@@ -812,6 +832,7 @@ export function createSubagentController(
     };
     const finishQueuedAbort = () => {
       if (stored.run.status !== "queued") return;
+      request.signal?.removeEventListener("abort", handleParentAbort);
       const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
       manager.appendCustomEntry(SUBAGENT_RESULT_TYPE, { version: 1, status: "aborted", completedAt: result.completedAt });
       stored.run = result;

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { hasEngineCapability } from "@/lib/execution-engine-capabilities";
 import { listenForStackedDialogEscape, openStackedDialog } from "@/lib/stacked-dialog";
 import type { Translate } from "@/lib/i18n/types";
 import { createCheckpointTranslator, resolveCheckpointLocale } from "./checkpoint-messages";
@@ -846,7 +847,7 @@ export function CheckpointRollbackModal({
       setListState({ status: "no-session" });
       return;
     }
-    if (sessionId.startsWith("codex:")) {
+    if (!hasEngineCapability(sessionId, "supportsCheckpoints")) {
       setListState({ status: "unsupported", error: t("checkpoint.modal.codexUnsupported") });
       return;
     }

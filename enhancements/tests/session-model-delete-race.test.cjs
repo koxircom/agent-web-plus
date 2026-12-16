@@ -1,26 +1,25 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
-const { createNativeRegistryHelpersEngine } = jiti('../../lib/native-registry-helpers-engine.ts');
-const { createModelMetadataController } = jiti('../../lib/native-model-metadata-engine.ts');
+const { isSessionDeletedImpl, markSessionAsDeletedImpl, restoreSessionDeleteStateImpl } = jiti('../../lib/sidebar/session-helpers.ts');
+const { createModelMetadataController } = jiti('../../lib/sidebar/session-model-cache.ts');
 
-const coreSrc = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/core-lifecycle.ts'), 'utf8');
-const src = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
+const storeSrc = fs.readFileSync(path.join(__dirname, '../../lib/sidebar-decorations-store.ts'), 'utf8');
+const modelLabelSrc = fs.readFileSync(path.join(__dirname, '../../components/SessionModelLabel.tsx'), 'utf8');
 
-test('tombstones initialize before the synchronous model-store-ready notification', () => {
-  assert.ok(coreSrc.includes('pendingDeletedSessionIds:') && coreSrc.includes('confirmedDeletedSessionIds:'));
-  assert.ok(src.includes('ctx.fn.isSessionDeleted') && src.includes('win.__PI_ENH_SESSION_MODEL_STORE__ = sessionModelStore;'));
+test('tombstones initialize before native model metadata reads', () => {
+  assert.ok(storeSrc.includes('pendingDeletedSessionIds = new Set') && storeSrc.includes('confirmedDeletedSessionIds = new Map'));
+  assert.ok(storeSrc.includes('isSessionDeleted') && !modelLabelSrc.includes('__PI_ENH_SESSION_MODEL_STORE__'));
 });
 
 test('deletion removes only that session from the queue, aborts its own read, and failure restoration re-notifies', () => {
-  const regEng = createNativeRegistryHelpersEngine();
   const pending = new Set(), confirmed = new Map(), aborted = [], published = [];
   const mmCtrl = createModelMetadataController({
     window: { dispatchEvent() {} },
     localStorage: null,
     isDisposed: () => false,
     isPluginEnabled: () => true,
-    isSessionDeleted: (id) => regEng.isSessionDeleted(id, pending, confirmed),
+    isSessionDeleted: (id) => isSessionDeletedImpl(id, pending, confirmed),
     addManagedTimeout: () => 1,
   });
   const queue = mmCtrl.getPendingQueue();
@@ -28,13 +27,13 @@ test('deletion removes only that session from the queue, aborts its own read, an
   mmCtrl.getControllers().set('victim', { abort: () => aborted.push('victim') });
   mmCtrl.getControllers().set('other', { abort: () => aborted.push('other') });
 
-  regEng.markSessionAsDeleted('victim', 60000, pending, confirmed, (id) => mmCtrl.cancelDeletedSession(id), { __PI_ENH_RERENDER_SESSIONS__() {} });
+  markSessionAsDeletedImpl('victim', 60000, pending, confirmed, (id) => mmCtrl.cancelDeletedSession(id));
   assert.deepEqual(Array.from(queue), ['other', 'later']);
   assert.deepEqual(aborted, ['victim']);
-  assert.equal(regEng.isSessionDeleted('victim', pending, confirmed), true);
+  assert.equal(isSessionDeletedImpl('victim', pending, confirmed), true);
 
-  regEng.restoreSessionDeleteState('victim', pending, confirmed, (id) => published.push(id), { __PI_ENH_RERENDER_SESSIONS__() {} });
-  assert.equal(regEng.isSessionDeleted('victim', pending, confirmed), false);
+  restoreSessionDeleteStateImpl('victim', pending, confirmed, (id) => published.push(id));
+  assert.equal(isSessionDeletedImpl('victim', pending, confirmed), false);
   assert.deepEqual(published, ['victim']);
 });
 

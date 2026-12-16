@@ -194,8 +194,8 @@ function parseWorkerInputs(raw: unknown): { ok: true; workers?: CreateSwarmWorke
 
     let workerEngine: SwarmWorkerExecutionEngine | undefined;
     if (obj.executionEngine !== undefined) {
-      if (obj.executionEngine !== "pi" && obj.executionEngine !== "codex") {
-        return { ok: false, error: `workers[${i}].executionEngine 仅支持 pi 或 codex` };
+      if (obj.executionEngine !== "pi" && obj.executionEngine !== "codex" && obj.executionEngine !== "acp") {
+        return { ok: false, error: `workers[${i}].executionEngine 仅支持 pi、codex 或 acp` };
       }
       workerEngine = obj.executionEngine;
     }
@@ -356,8 +356,8 @@ export async function POST(req: Request): Promise<NextResponse> {
 
   let executionEngine: SwarmWorkerExecutionEngine | undefined;
   if (body.executionEngine !== undefined) {
-    if (body.executionEngine !== "pi" && body.executionEngine !== "codex") {
-      return json({ error: "executionEngine 仅支持 pi 或 codex" }, 400);
+    if (body.executionEngine !== "pi" && body.executionEngine !== "codex" && body.executionEngine !== "acp") {
+      return json({ error: "executionEngine 仅支持 pi、codex 或 acp" }, 400);
     }
     executionEngine = body.executionEngine;
   }

@@ -1,19 +1,42 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useRuntimeVersionSync } from "@/lib/runtime-version-sync";
+import { EngineBrandLockup, EngineMarkIcon, type EngineBrandKind } from "./EngineMarkIcon";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 
-type Engine = "pi" | "codex";
+type Engine = "pi" | "codex" | "acp";
 
-const renderAgentName = (label: string, id?: string) => <span className={`agent-engine-label agent-engine-label-${id === "codex" ? "codex" : "pi"}`}>{label}</span>;
+const resolveEngineKind = (id?: string): EngineBrandKind =>
+  id === "codex" ? "codex" : id === "acp" ? "acp" : "pi";
+
+const renderAgentMenuOption = (label: string, id?: string) => (
+  <EngineBrandLockup kind={resolveEngineKind(id)} label={label} />
+);
+
+const renderAgentTriggerLogo = (_label: string, id?: string) => (
+  <span className="agent-engine-trigger-slot">
+    <EngineMarkIcon kind={resolveEngineKind(id)} size={20} className="agent-engine-trigger-mark" />
+  </span>
+);
 
 const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION;
 
 /** The shell owns engine/navigation state; this control owns only its pending UI. */
-export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, version = APP_VERSION, initialServerVersion = null, actions, onChange }: {
+export function ExecutionEngineSwitcher({
+  engine,
+  connected,
+  codexEnabled,
+  acpEnabled = true,
+  version = APP_VERSION,
+  initialServerVersion = null,
+  actions,
+  onChange,
+}: {
   engine: Engine;
   connected: boolean;
   codexEnabled: boolean;
+  acpEnabled?: boolean;
   version?: string;
   initialServerVersion?: string | null;
   actions?: ReactNode;
@@ -21,53 +44,32 @@ export function ExecutionEngineSwitcher({ engine, connected, codexEnabled, versi
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [serverVersion, setServerVersion] = useState<string | null>(initialServerVersion);
-  useEffect(() => {
-    let controller: AbortController | undefined;
-    let active = true;
-    const refresh = () => {
-      if (document.visibilityState === "hidden") return;
-      controller?.abort();
-      const current = controller = new AbortController();
-      void fetch("/api/runtime-version", { cache: "no-store", signal: current.signal })
-        .then((response) => response.ok ? response.json() : null)
-        .then((result) => {
-          if (active && !current.signal.aborted && typeof result?.version === "string") setServerVersion(result.version);
-        })
-        .catch(() => {});
-    };
-    if (!initialServerVersion) refresh();
-    window.addEventListener("focus", refresh);
-    window.addEventListener("pageshow", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      active = false;
-      controller?.abort();
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("pageshow", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, []);
-  const versionMismatch = Boolean(version && serverVersion && version !== serverVersion);
+  const { serverVersion, mismatch: versionMismatch } = useRuntimeVersionSync(version, initialServerVersion);
   const options: ModelSelectorOption[] = [
     { provider: "agent", modelId: "pi", name: "Pi Agent" },
     { provider: "agent", modelId: "codex", name: "Codex", disabled: !codexEnabled },
+    { provider: "agent", modelId: "acp", name: "Antigravity", disabled: !acpEnabled },
   ];
+
+  const selectedLabel = engine === "pi" ? "Pi Agent" : engine === "codex" ? "Codex" : "Antigravity";
 
   return <div className="pi-native-engine-switcher min-w-0" data-pi-native-engine-switcher="true">
     <ModelSelector
       ariaLabel="切换 Agent"
-      title={pending ? "正在切换 Agent…" : "切换 Agent"}
+      title={pending ? "正在切换 Agent…" : `${selectedLabel} · 切换 Agent`}
       options={options}
       value={{ provider: "agent", modelId: engine }}
-      selectedLabel={engine === "pi" ? "Pi Agent" : "Codex"}
+      selectedLabel={selectedLabel}
       disabled={pending || !onChange}
       placement="down"
       showIcon={false}
       showChevron
-      renderLabel={renderAgentName}
+      compactMenu
+      panelMinWidth={154}
+      renderLabel={renderAgentTriggerLogo}
+      renderOptionLabel={renderAgentMenuOption}
       onChange={async (_provider, modelId) => {
-        if (modelId !== "pi" && modelId !== "codex") return;
+        if (modelId !== "pi" && modelId !== "codex" && modelId !== "acp") return;
         setError(null);
         setPending(true);
         try { await onChange?.(modelId as Engine); }

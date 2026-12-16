@@ -155,11 +155,7 @@ function decodePayloadRow(rawLine: string): string {
   if (!rawLine.startsWith("+")) {
     throw new HashlineParseError(`Hashline 补丁内容行必须以 '+' 开头，收到: ${JSON.stringify(rawLine)}`);
   }
-  const rest = rawLine.slice(1);
-  if (rest.startsWith("+-") || rest.startsWith("++")) {
-    return rest.slice(1);
-  }
-  return rest;
+  return rawLine.slice(1);
 }
 
 export function parseHashlinePatch(patchText: string): HashlineSection[] {
@@ -230,7 +226,7 @@ export function parseHashlinePatch(patchText: string): HashlineSection[] {
       continue;
     }
 
-    const putGapMatch = /^PUT\s+([<>])([^:\s]+)(?:\s+(@\S*))?:?$/.exec(trimmed);
+    const putGapMatch = /^PUT\s+([<>])([^:\s]+)(?:\s+(@[^\s:]*))?:?$/.exec(trimmed);
     if (putGapMatch) {
       const dir = putGapMatch[1]!;
       const target = putGapMatch[2]!;
@@ -260,7 +256,7 @@ export function parseHashlinePatch(patchText: string): HashlineSection[] {
       continue;
     }
 
-    const putRangeMatch = /^PUT\s+([^:\s]+)(?:\s+(@\S*))?:?$/.exec(trimmed);
+    const putRangeMatch = /^PUT\s+([^:\s]+)(?:\s+(@[^\s:]*))?:?$/.exec(trimmed);
     if (putRangeMatch) {
       const rangeStr = putRangeMatch[1]!;
       const register = parseRegisterToken(putRangeMatch[2]);
@@ -497,9 +493,11 @@ export async function applyHashlinePatch(patchText: string, io: HashlineFileIO):
     }
 
     const workingLines = originalLines.slice();
-    // Apply from bottom to top so indices remain valid.
-    edits.sort((a, b) => b.sortKey - a.sortKey);
-    for (const op of edits) {
+    // Apply from bottom to top; for identical sortKey (e.g. multiple inserts at same gap/EOF),
+    // apply later hunks first so earlier hunks remain before later hunks in the final output.
+    const indexedEdits = edits.map((op, order) => ({ op, order }));
+    indexedEdits.sort((a, b) => b.op.sortKey - a.op.sortKey || b.order - a.order);
+    for (const { op } of indexedEdits) {
       workingLines.splice(op.startIdx, op.deleteCount, ...op.insertLines);
     }
 

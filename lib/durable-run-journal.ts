@@ -193,6 +193,9 @@ export interface CompleteDurableRunOptions {
   stopReason?: string;
   checkpointRef?: string;
   completedAt?: number;
+  sessionTitle?: string;
+  /** True when the session still has queued follow-up/steering turns waiting; defers Feishu notice until drained. */
+  deferNotification?: boolean;
 }
 
 export interface DetectInterruptedRunsOptions {
@@ -678,6 +681,7 @@ export function createDurableRunJournal(
   const windowMs = Math.max(1_000, Math.floor(options.windowMs ?? CONTINUATION_LOOP_WINDOW_MS));
   const nowFn = options.nowFn ?? (() => Date.now());
   const feishuNotificationsDisabled = options.disableFeishuNotifications ?? Boolean(options.journalFile);
+  const pendingNoticeBatchBySession = new Map<string, { startedAt: number; taskCount: number; failedCount: number }>();
 
   function assessCandidate(
     store: PersistedDurableRunJournal,
@@ -915,6 +919,7 @@ export function createDurableRunJournal(
     target.userStopRequested = true;
     target.cancelReason = truncateText(options.reason, 200) ?? "user_stop";
     target.updatedAt = now;
+    pendingNoticeBatchBySession.delete(sessionId);
     writeJournalFile(journalFile, store, now);
     return cloneRecord(target);
   }
@@ -948,14 +953,32 @@ export function createDurableRunJournal(
     }
 
     writeJournalFile(journalFile, store, now);
-    if (!feishuNotificationsDisabled && target.mode === "durable" && (target.status === "completed" || target.status === "failed")) {
-      notifyDurableRunTerminal({
-        runId: target.runId,
-        sessionId: target.sessionId,
-        status: target.status,
-        durationMs: Math.max(0, (target.completedAt ?? now) - target.startedAt),
-        stopReason: target.stopReason,
-      });
+    if (target.status === "aborted") {
+      pendingNoticeBatchBySession.delete(sessionId);
+    } else if (!feishuNotificationsDisabled && target.mode === "durable" && (target.status === "completed" || target.status === "failed")) {
+      const prevBatch = pendingNoticeBatchBySession.get(sessionId);
+      const batchStartedAt = prevBatch ? Math.min(prevBatch.startedAt, target.startedAt) : target.startedAt;
+      const batchTaskCount = (prevBatch?.taskCount ?? 0) + 1;
+      const batchFailedCount = (prevBatch?.failedCount ?? 0) + (target.status === "failed" ? 1 : 0);
+      if (options.deferNotification) {
+        pendingNoticeBatchBySession.set(sessionId, {
+          startedAt: batchStartedAt,
+          taskCount: batchTaskCount,
+          failedCount: batchFailedCount,
+        });
+      } else {
+        pendingNoticeBatchBySession.delete(sessionId);
+        notifyDurableRunTerminal({
+          runId: target.runId,
+          sessionId: target.sessionId,
+          source: "pi-durable",
+          sessionTitle: options.sessionTitle,
+          status: batchFailedCount > 0 ? "failed" : "completed",
+          durationMs: Math.max(0, (target.completedAt ?? now) - batchStartedAt),
+          stopReason: target.stopReason,
+          queuedTaskCount: batchTaskCount,
+        });
+      }
     }
     return cloneRecord(target);
   }

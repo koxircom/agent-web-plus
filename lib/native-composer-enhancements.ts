@@ -345,3 +345,36 @@ export function registerNativeComposerEnhancementsBridge(): void {
     normalizeQuickActionsConfig,
   };
 }
+
+export function isMobileEnvironment(): boolean {
+  try {
+    if (typeof window !== "undefined") {
+      let mode: unknown = null;
+      try {
+        mode = JSON.parse(window.localStorage?.getItem("pi-enh-settings-v1") || "{}").settings?.["mobile-enter-newline"]?.environmentMode ?? null;
+      } catch {}
+      if (mode === "desktop") return false;
+      if (mode === "mobile") return true;
+    }
+    const uaData = (navigator as Navigator & { userAgentData?: { mobile?: boolean; platform?: string } })?.userAgentData;
+    if (uaData && typeof uaData.mobile === "boolean") {
+      if (uaData.mobile) return true;
+      if (typeof uaData.platform === "string" && ["Windows", "macOS", "Linux", "Chrome OS", "Chromium OS"].includes(uaData.platform)) {
+        return false;
+      }
+    }
+    const ua = typeof navigator !== "undefined" ? navigator?.userAgent || "" : "";
+    if (/Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
+    if (/Windows NT|Macintosh|X11|CrOS/i.test(ua) && !/Mobile|Android|iPhone|iPad/i.test(ua)) return false;
+    if (/iPad|Android/i.test(ua)) return true;
+    return Boolean(
+      typeof window !== "undefined"
+      && window.matchMedia?.("(pointer: coarse)")?.matches
+      && !window.matchMedia?.("(any-pointer: fine)")?.matches
+      && (navigator?.maxTouchPoints || 0) > 0
+      && window.innerWidth <= 900,
+    );
+  } catch {
+    return false;
+  }
+}

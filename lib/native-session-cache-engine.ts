@@ -965,6 +965,14 @@ function findCandidateModelsSnapshot(cacheKey: string): { data: unknown; headers
   return null;
 }
 
+function cancelUnusedResponse(resp: Response | null | undefined): void {
+  try {
+    if (resp && !resp.bodyUsed && typeof resp.body?.cancel === "function") {
+      void resp.body.cancel().catch(() => {});
+    }
+  } catch {}
+}
+
 export async function handleModelsFastCacheGet(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
@@ -992,6 +1000,8 @@ export async function handleModelsFastCacheGet(
               }
               writeModelsPersistentSnapshot(cacheKey, freshData);
             }
+          } else {
+            cancelUnusedResponse(resp);
           }
         } catch {} finally {
           inFlightModelsFetches.delete(cacheKey);
@@ -1028,7 +1038,9 @@ export async function handleModelsFastCacheGet(
           }
           writeModelsPersistentSnapshot(cacheKey, freshData);
           resolveInFlight(freshData);
-          return deps.createCachedResponse(freshData, resp.headers, "MODELS_LIVE");
+          const cachedResp = deps.createCachedResponse(freshData, resp.headers, "MODELS_LIVE");
+          cancelUnusedResponse(resp);
+          return cachedResp;
         }
       } catch {}
     }
@@ -1399,7 +1411,10 @@ export async function interceptedFetchPre(
           requestUrl, requestMethod, sessionId, input, init, queueRequestBody, parsedQueueRequestBody,
         };
       }
-      if (deps.getPendingNewComposerMode() === stagedMode) deps.setPendingNewComposerMode(null);
+      const curPending = deps.getPendingNewComposerMode();
+      if (curPending && curPending.mode === stagedMode.mode && curPending.sessionId === stagedMode.sessionId) {
+        deps.setPendingNewComposerMode(null);
+      }
     }
   }
 
@@ -1587,7 +1602,9 @@ export async function interceptedFetchPre(
   if (response?.ok && requestMethod === "POST" && /\/api\/agent\/new(?:[?#]|$)/.test(requestUrl) && deps.getPendingNewComposerMode()) {
     const created = await response.clone().json().catch(() => null);
     const cur = deps.getPendingNewComposerMode();
-    if (created?.sessionId && cur && cur.project === deps.getCurrentProjectStatusKey?.()) cur.sessionId = created.sessionId;
+    if (created?.sessionId && cur && (cur.project === deps.getCurrentProjectStatusKey?.() || cur.project == null)) {
+      deps.setPendingNewComposerMode({ ...cur, sessionId: created.sessionId });
+    }
   }
 
   return { response, requestUrl, requestMethod, sessionId, input, init: nextInit, queueRequestBody, parsedQueueRequestBody };
@@ -1652,7 +1669,11 @@ export async function interceptedFetchPost(
             }
           }
         }
-        if (hasDeleted) response = deps.createCachedResponse({ ...rawJson, sessions: cleanSessions }, response.headers, "FILTERED_DELETED");
+        if (hasDeleted) {
+          const filteredResp = deps.createCachedResponse({ ...rawJson, sessions: cleanSessions }, response.headers, "FILTERED_DELETED");
+          cancelUnusedResponse(response);
+          response = filteredResp;
+        }
       }
     } catch {}
   }

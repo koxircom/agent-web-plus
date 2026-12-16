@@ -37,7 +37,7 @@ export function ChatInputDurableControl({ ctx }: { ctx: any }) {
     t,
   } = ctx;
 
-  const canUseDurable = !compact && executionEngine !== "codex" && Boolean(onDurableModeChange);
+  const canUseDurable = !compact && executionEngine === "pi" && Boolean(onDurableModeChange);
   const showInlineControl = canUseDurable && (Boolean(durableModeEnabled) || inlineTriggerVisible);
   const [popoverPos, setPopoverPos] = useState<PopoverRect | null>(null);
 

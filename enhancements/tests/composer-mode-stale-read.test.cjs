@@ -10,7 +10,8 @@ const { ComposerModeStore } = jiti('../../lib/native-composer-mode-store.ts');
 const { createComposerWorkflowController } = jiti('../../lib/native-composer-workflow-engine.ts');
 const { captureComposerModeFromGetResponse } = jiti('../../lib/enhancements-runtime/session-and-cache.ts');
 
-const composerSource = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
+const coreSource = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/core-lifecycle.ts'), 'utf8');
+const modeControlsSource = fs.readFileSync(path.join(__dirname, '../../components/chat-input/NativeComposerModeControls.tsx'), 'utf8');
 const cacheSource = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/session-and-cache.ts'), 'utf8');
 
 function deferred() {
@@ -20,8 +21,8 @@ function deferred() {
 }
 
 function composerFixture(fetch, store = null, extra = {}) {
-  assert.match(composerSource, /ctx\.fn\.querySessionModeState = async \(sessionId\) => \{ await getComposerWfCtrl\(\)\?\.querySessionModeState\?\.\(sessionId\); \};/);
-  assert.match(composerSource, /ctx\.fn\.requestSwitchComposerMode = async \(targetMode, targetSessionId\) => \(await getComposerWfCtrl\(\)\?\.requestSwitchComposerMode\?\.\(targetMode, targetSessionId\)\) \?\? false;/);
+  assert.match(modeControlsSource, /readNativeComposerModeSnapshot/);
+  assert.match(coreSource, /requestSwitchComposerMode\(mode as any, sid/);
 
   const activeSession = { id: 'session-a' };
   const composerModesStateMap = store?.states || new Map();

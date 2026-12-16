@@ -6,6 +6,7 @@ import { nativeThinkingSettingsReady } from "@/lib/native-thinking-readiness";
 import { getNewSessionModelPreference, setNewSessionModelPreference } from "@/lib/new-session-model-preference";
 import type { NoticeRecovery } from "@/lib/notice-recovery";
 import type { LiveAssistantRunIdentity } from "@/lib/prompt-recovery";
+import { invalidateModelsCache } from "@/lib/native-api-cache";
 import { bumpSessionEpoch } from "@/lib/session-sync-client";
 import { THINKING_PERSISTENCE_EVENT } from "@/lib/thinking-persistence";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
@@ -31,7 +32,7 @@ import {
 } from "./session-types-and-utils";
 
 export interface SessionModelsAndToolsOptions {
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   isNew: boolean;
   newSessionCwd: string | null;
@@ -140,6 +141,11 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
   } = options;
 
   const modelCatalogScope = JSON.stringify([executionEngine, connectionId ?? null, isNew, newSessionCwd, sessionCwd ?? null, sessionId ?? null]);
+  const prevModelsRefreshKeyRef = useRef(modelsRefreshKey);
+  if (prevModelsRefreshKeyRef.current !== modelsRefreshKey) {
+    prevModelsRefreshKeyRef.current = modelsRefreshKey;
+    invalidateModelsCache();
+  }
 
   const [modelNames, setModelNames] = useState<Record<string, string>>(() => ({ ...(initialModelNames ?? {}) }));
   useLayoutEffect(() => {
@@ -219,6 +225,11 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
   const newSessionModelOverrideRef = useRef<SelectedModel | null>(null);
   const modelCatalogReadyRef = useRef(false);
   const modelCatalogScopeRef = useRef<string | null>(null);
+  const modelLoadGenRef = useRef(0);
+  const modelEngineKey = `${executionEngine}:${connectionId ?? ""}`;
+  const prevModelEngineKeyRef = useRef(modelEngineKey);
+  const modelAuthRequiredRef = useRef(false);
+  const modelNonRetryableRef = useRef(false);
   const thinkingLevelOverrideRef = useRef<ConcreteThinkingLevel | null>(null);
   const thinkingLevelPinsRef = useRef<Record<string, string>>({});
   const defaultThinkingLevelRef = useRef<ConcreteThinkingLevel | null>(null);
@@ -227,12 +238,12 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
   const setToolPresetState = externalSetToolPreset ?? setToolPreset;
 
   useLayoutEffect(() => {
-    if (!sessionId && (!isNew || sessionIdRef.current)) return;
+    if (sessionId || !isNew || sessionIdRef.current) return;
     setToolPresetState(getPreferredToolPreset());
   }, [sessionId, isNew, setToolPresetState, sessionIdRef]);
 
   const loadTools = useCallback(async (sid: string) => {
-    if (sid.startsWith("codex:")) return [];
+    if (sid.startsWith("codex:") || sid.startsWith("acp:")) return [];
     try {
       const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" });
       if (!tools || !sessionHookMountedRef.current || sessionIdRef.current !== sid) return null;
@@ -296,7 +307,12 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
           await updateNewCodexSettings({ type: "set_model", provider, modelId });
         } else {
           const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-          if (sid) await sendAgentCommand(sid, { type: "set_model", provider, modelId });
+          if (sid) {
+            await sendAgentCommand(sid, { type: "set_model", provider, modelId });
+            if (executionEngine === "acp" && thinkingLevelOverrideRef.current) {
+              await sendAgentCommand(sid, { type: "set_thinking_level", level: thinkingLevelOverrideRef.current });
+            }
+          }
         }
       } catch (e) {
         if (!sessionHookMountedRef.current) return;
@@ -310,16 +326,20 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
     const target = { sid, provider, modelId };
     const switchGen = ++modelSwitchGenerationRef.current;
     const settingsEventRevision = settingsEventRevisionRef.current;
-    if (executionEngine === "codex") agentStateRevisionRef.current++;
+    if (executionEngine === "codex" || executionEngine === "acp") agentStateRevisionRef.current++;
     modelSwitchPendingRef.current = true;
     setCurrentModelOverride(target);
     setModelSwitching(true);
     try {
-      const selected = await sendAgentCommand<{ provider: string; id: string }>(sid, { type: "set_model", provider, modelId });
-      if (executionEngine === "codex") agentStateRevisionRef.current++;
+      const selected = await sendAgentCommand<{ provider: string; id: string; thinkingLevel?: string }>(sid, { type: "set_model", provider, modelId });
+      if (executionEngine === "codex" || executionEngine === "acp") agentStateRevisionRef.current++;
       if (sessionHookMountedRef.current && sessionIdRef.current === sid && switchGen >= modelSwitchGenerationRef.current
           && settingsEventRevisionRef.current === settingsEventRevision) {
         setLiveModel({ provider: selected.provider, modelId: selected.id });
+        if (selected.thinkingLevel !== undefined) {
+          setLiveThinkingLevel(asConcreteThinkingLevel(selected.thinkingLevel));
+          setCurrentThinkingOverride(null);
+        }
       }
       modelSwitchPendingRef.current = false;
       await loadSessionRef.current(sid);
@@ -328,7 +348,7 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
       }
     } catch (e) {
       console.error("Failed to set model:", e);
-      if (executionEngine === "codex") agentStateRevisionRef.current++;
+      if (executionEngine === "codex" || executionEngine === "acp") agentStateRevisionRef.current++;
       modelSwitchPendingRef.current = false;
       if (sessionHookMountedRef.current && sessionIdRef.current === sid && switchGen >= modelSwitchGenerationRef.current) {
         setCurrentModelOverride(null);
@@ -367,6 +387,7 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
   }, [isCompacting, loadSessionRef, sessionIdRef]);
 
   const loadModels = useCallback(async (signal?: AbortSignal) => {
+    const loadGen = modelLoadGenRef.current;
     const modelCwd = newSessionCwd ?? sessionCwd ?? "";
     const modelQuery = new URLSearchParams(modelCwd ? { cwd: modelCwd } : {});
     modelQuery.set("engine", executionEngine);
@@ -375,7 +396,7 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
     const modelsUrl = `/api/models?${modelQuery}`;
     let d: ModelsResponse;
     try {
-      const timeoutSignal = AbortSignal.timeout(12_000);
+      const timeoutSignal = AbortSignal.timeout(executionEngine === "acp" ? 18_000 : 12_000);
       const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
       const res = await fetch(modelsUrl, { signal: requestSignal });
       if (!res.ok) {
@@ -388,22 +409,39 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
         } catch (e) {
           if (e instanceof DOMException && e.name === "AbortError") throw e;
         }
-        const nonRetryable = res.status === 400 || res.status === 403 || res.status === 404;
+        const nonRetryable = res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404;
         throw Object.assign(new Error(detail || `暂时无法获取模型（HTTP ${res.status}），请稍后重试。`), { nonRetryable });
       }
       d = await res.json() as ModelsResponse;
       signal?.throwIfAborted();
+      if (loadGen !== modelLoadGenRef.current) return;
+      if (d.authRequired && !(d.modelList?.length)) {
+        modelAuthRequiredRef.current = true;
+        setModelList([]);
+        setModelThinkingLevels({});
+        setModelThinkingLevelMaps({});
+        setNewSessionDefaultModel(null);
+        setModelScopeWarnings(d.modelScopeWarnings ?? []);
+        setModelError(d.authReason || d.modelError || "请先在设置 → 执行引擎 → Antigravity 中完成官方认证");
+        modelCatalogReadyRef.current = true;
+        modelCatalogScopeRef.current = modelCatalogScope;
+        return;
+      }
       if (d.modelError && !(d.modelList?.length || Object.keys(d.models ?? {}).length)) {
         throw new Error(d.modelError);
       }
     } catch (e) {
+      if (loadGen !== modelLoadGenRef.current) return;
       if (!signal && !(e instanceof DOMException && e.name === "AbortError")) {
         setModelError("暂时无法获取模型，请稍后重试。");
       }
       throw e;
     }
+    if (loadGen !== modelLoadGenRef.current) return;
+    modelAuthRequiredRef.current = false;
     setModelNames((prev) => {
       const incoming = d.models ?? {};
+      if (Object.keys(incoming).length === 0) return prev;
       const next = { ...prev, ...incoming };
       writeCachedModelNames(next);
       return next;
@@ -412,7 +450,10 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
     setModelScopeWarnings(d.modelScopeWarnings ?? []);
     setModelThinkingLevels(d.thinkingLevels ?? {});
     setModelThinkingLevelMaps(d.thinkingLevelMaps ?? {});
-    const nextModelList = d.modelList ?? [];
+    const rawModelList = d.modelList ?? [];
+    const nextModelList = executionEngine === "acp"
+      ? rawModelList.filter((m) => m.provider === "antigravity-acp")
+      : rawModelList.filter((m) => m.provider !== "antigravity-acp");
     setModelList(nextModelList);
     const displayDefaultModel = d.defaultModel
       ? nextModelList.find((m) => m.id === d.defaultModel?.modelId && m.provider === d.defaultModel?.provider)
@@ -534,19 +575,43 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
 
   useEffect(() => {
     const controller = new AbortController();
+    modelLoadGenRef.current += 1;
+    if (prevModelEngineKeyRef.current !== modelEngineKey) {
+      prevModelEngineKeyRef.current = modelEngineKey;
+      modelAuthRequiredRef.current = false;
+      newSessionModelOverrideRef.current = null;
+      thinkingLevelOverrideRef.current = null;
+      thinkingLevelPinsRef.current = {};
+      defaultThinkingLevelRef.current = null;
+      modelCatalogReadyRef.current = false;
+      modelCatalogScopeRef.current = null;
+      setModelList([]);
+      setModelThinkingLevels({});
+      setModelThinkingLevelMaps({});
+      setNewSessionModel(null);
+      setNewSessionDefaultModel(null);
+      setNewSessionThinkingLevel(null);
+      setNewSessionDefaultThinkingLevel(null);
+      setModelError(null);
+      setModelScopeWarnings([]);
+    }
     setModelsLoading(true);
+    modelNonRetryableRef.current = false;
     (async () => {
       for (let attempt = 0; ; attempt++) {
         try {
           await loadModels(controller.signal);
-          setModelsLoading(false);
+          modelNonRetryableRef.current = false;
+          if (!controller.signal.aborted) setModelsLoading(false);
           return;
         } catch (e) {
           if (controller.signal.aborted) return;
           if (e instanceof DOMException && e.name === "AbortError") return;
           const nonRetryable = Boolean((e as { nonRetryable?: boolean } | null)?.nonRetryable);
           if (nonRetryable || attempt >= MODELS_RETRY_DELAYS_MS.length) {
-            setModelError(nonRetryable ? "当前工作目录不可用或无权访问，暂时无法获取模型。" : "暂时无法获取模型，请稍后重试。");
+            modelNonRetryableRef.current = nonRetryable;
+            const msg = e instanceof Error && e.message ? e.message : "当前工作目录不可用或无权访问，暂时无法获取模型。";
+            setModelError(nonRetryable ? msg : "暂时无法获取模型，请稍后重试。");
             setModelsLoading(false);
             return;
           }
@@ -556,18 +621,18 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
       }
     })();
     return () => controller.abort();
-  }, [loadModels, modelsRefreshKey]);
+  }, [loadModels, modelsRefreshKey, modelEngineKey]);
 
   useEffect(() => {
     if (!modelError) return;
     let disposed = false;
     let retrying = false;
+    const retryController = new AbortController();
     const retryLoadModels = async () => {
       if (disposed || retrying) return;
       retrying = true;
       try {
-        await loadModels();
-        if (!disposed) setModelError(null);
+        await loadModels(retryController.signal);
       } catch {
       } finally {
         retrying = false;
@@ -580,10 +645,11 @@ export function useSessionModelsAndTools(options: SessionModelsAndToolsOptions) 
     window.addEventListener("online", handleOnline);
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("focus", handleVisibility);
-    const interval = setInterval(retryLoadModels, 4000);
+    const interval = (modelAuthRequiredRef.current || modelNonRetryableRef.current) ? null : setInterval(retryLoadModels, 4000);
     return () => {
       disposed = true;
-      clearInterval(interval);
+      retryController.abort();
+      if (interval) clearInterval(interval);
       window.removeEventListener("online", handleOnline);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("focus", handleVisibility);

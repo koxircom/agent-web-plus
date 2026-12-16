@@ -47,7 +47,7 @@ export const BUILTIN_TTSR_RULES: readonly TtsrRuleDefinition[] = [
   {
     id: "enterprise-odoo-prod-sql-guard",
     name: "Odoo Production DB Guard",
-    pattern: String.raw`\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)|TRUNCATE\s+TABLE|(?:DELETE\s+FROM|UPDATE\s+\S+\s+SET)\b[^;]*(?:$|\n|;)(?![^;]*\bWHERE\b))`,
+    pattern: String.raw`\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)|TRUNCATE\s+TABLE|(?:DELETE\s+FROM|UPDATE\s+\S+\s+SET)\b(?![^;\n]*\bWHERE\b)[^;\n]*(?:$|\n|;))`,
     flags: "im",
     scope: ["tool:bash", "tool:powershell"],
     interruptMode: "always",
@@ -59,7 +59,7 @@ export const BUILTIN_TTSR_RULES: readonly TtsrRuleDefinition[] = [
   {
     id: "enterprise-destructive-shell-guard",
     name: "Destructive Shell Guard",
-    pattern: String.raw`(?:\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+\/(?:\s|$|\*)|\bgit\s+push\s+[^\n]*(?:--force|-f)\b[^\n]*(?:main|master)\b|\bdocker\s+system\s+prune\b[^\n]*--volumes)`,
+    pattern: String.raw`(?:\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+\/(?:\*(?:[\s;|&"'\`)]|$)|[\s;|&"'\`)]|$)|\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+-[a-zA-Z0-9-]+\s+\/(?:\*(?:[\s;|&"'\`)]|$)|[\s;|&"'\`)]|$)|\bgit\s+push\s+[^\n]*(?:--force|-f)\b[^\n]*(?:main|master)\b|\bdocker\s+system\s+prune\b[^\n]*--volumes)`,
     flags: "i",
     scope: ["tool:bash", "tool:powershell"],
     interruptMode: "always",
@@ -275,11 +275,14 @@ export class TtsrRuleEngine {
     const scanText = content.length > MAX_SCAN_TAIL_CHARS ? content.slice(-MAX_SCAN_TAIL_CHARS) : content;
     const hits: TtsrMatchResult[] = [];
     for (const compiled of this.rules) {
-      if (this.firedRuleIds.has(compiled.rule.id)) continue;
+      const enforceAlwaysOnTool = compiled.rule.builtin === true && ctx.source === "tool";
+      if (!enforceAlwaysOnTool && this.firedRuleIds.has(compiled.rule.id)) continue;
       if (!this.scopeMatches(compiled, ctx)) continue;
       const m = compiled.regex.exec(scanText);
       if (!m) continue;
-      this.firedRuleIds.add(compiled.rule.id);
+      if (!enforceAlwaysOnTool) {
+        this.firedRuleIds.add(compiled.rule.id);
+      }
       const interrupt = this.shouldInterrupt(compiled.rule, ctx.source);
       const filePath = ctx.filePaths?.[0];
       hits.push({

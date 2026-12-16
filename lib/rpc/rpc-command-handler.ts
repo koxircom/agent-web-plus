@@ -9,7 +9,7 @@ import { getDurableRunJournal, type DurableRunMode } from "../durable-run-journa
 import { createJournalCommandAdapter, enrichDurableDispatchWithSidecar, executeDurableSlashCommand, isDurableCommandText, submitSidecarTaskGuarded, type GuardedSidecarSubmitOutcome } from "../durable-command";
 import { collectUnseededEntries, DurableEventBridge, readLatestDurableSync, type DurableBridgeSessionManagerLike } from "../durable-event-bridge";
 import { getDurableWorkerClient, type DurableConversationStateResponse } from "../durable-worker-client";
-import { executeSwarmSlashCommand, isSwarmCommandText } from "../swarm-command";
+import { executeSwarmSlashCommand, isBareSwarmCommandText, isSwarmCommandText } from "../swarm-command";
 import { buildDefaultWorkersForGoal, getSwarmOrchestrator } from "../swarm-orchestrator";
 import { getBuiltinChainTemplate } from "../swarm-presets";
 import { collectStartupIssues, limitStartupNotices } from "../startup-issues";
@@ -28,6 +28,7 @@ import {
 } from "../pi-completion-review-store";
 import { createProgressCommentaryExtension } from "../progress-commentary";
 import { stripInlineThinkingText } from "../inline-thinking";
+import { detectPostCompactionContext } from "../post-compaction-context";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
@@ -49,6 +50,9 @@ import { computeSessionStats, FORK_PROVENANCE_TYPE, prepareForkProvenance } from
 import { getProjectTrustStatus, projectTrustReloadOptions } from "../project-trust";
 import { persistExplicitStartupPreferences } from "../startup-preferences";
 import { notifySessionComplete } from "../web-push";
+import { canUserAccessSession } from "../web-session-access";
+import { getSessionOwner, recordSessionOwner } from "../web-session-owners";
+import { resolveEffectiveUserPermissionsForUser } from "../web-users";
 import { hasActiveSessionLivenessProvider } from "../session-liveness";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "../debug-types";
 import { cancelSessionWakeups } from "../lock-handoff-dispatcher";
@@ -134,8 +138,160 @@ import {
   type ExtensionUiRequestBody,
 } from "./rpc-types";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type RpcCommandHost = any;
+import type { RpcCommandHost } from "./rpc-command-host";
+export type { RpcCommandHost };
+
+interface DrainableQueueLike {
+  messages?: object[];
+  drain?: () => unknown[];
+  hasItems?: () => boolean;
+}
+
+interface InnerRetryAwareSessionLike {
+  _lastAssistantMessage?: { stopReason?: unknown } | null;
+  isRetrying?: boolean;
+  retryAttempt?: number;
+  subscribe?: (listener: (event: Record<string, unknown>) => void) => void;
+  agent?: {
+    state?: { messages?: Array<{ role?: unknown; stopReason?: unknown }> };
+    followUpQueue?: DrainableQueueLike;
+    steeringQueue?: DrainableQueueLike;
+    hasQueuedMessages?: () => boolean;
+  };
+}
+
+interface QueueRetryErrorGuardState {
+  retrying: boolean;
+  lastAssistantErrored: boolean;
+  subscribed: boolean;
+}
+
+const queueRetryGuardStates = new WeakMap<object, QueueRetryErrorGuardState>();
+const wrappedFollowUpQueues = new WeakSet<object>();
+const wrappedSteeringQueues = new WeakSet<object>();
+const wrappedAgents = new WeakSet<object>();
+
+function readLastAssistantStopReason(inner: InnerRetryAwareSessionLike): string | null {
+  const lastAssistant = inner?._lastAssistantMessage;
+  if (lastAssistant && typeof lastAssistant === "object" && typeof lastAssistant.stopReason === "string") {
+    return lastAssistant.stopReason;
+  }
+  const messages = inner?.agent?.state?.messages;
+  if (Array.isArray(messages)) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (msg && typeof msg === "object" && msg.role === "assistant" && typeof msg.stopReason === "string") {
+        return msg.stopReason;
+      }
+    }
+  }
+  return null;
+}
+
+export function ensureQueueRetryErrorGuard(host: RpcCommandHost): QueueRetryErrorGuardState | null {
+  const inner = host?.inner as unknown as InnerRetryAwareSessionLike | undefined;
+  if (!inner || typeof inner !== "object") return null;
+  let state = queueRetryGuardStates.get(inner);
+  if (!state) {
+    const initialStopReason = readLastAssistantStopReason(inner);
+    state = {
+      retrying: inner.isRetrying === true || (typeof inner.retryAttempt === "number" && inner.retryAttempt > 0),
+      lastAssistantErrored: initialStopReason === "error",
+      subscribed: false,
+    };
+    queueRetryGuardStates.set(inner, state);
+  }
+
+  if (!state.subscribed && typeof inner.subscribe === "function") {
+    state.subscribed = true;
+    inner.subscribe((event: Record<string, unknown>) => {
+      if (!event || typeof event !== "object") return;
+      if (event.type === "auto_retry_start") {
+        state!.retrying = true;
+        return;
+      }
+      if (event.type === "auto_retry_end") {
+        state!.retrying = false;
+        return;
+      }
+      if (event.type === "message_end") {
+        const msg = event.message as { role?: string; stopReason?: string } | undefined;
+        if (msg?.role === "assistant") {
+          if (msg.stopReason === "error") {
+            state!.lastAssistantErrored = true;
+          } else if (msg.stopReason && msg.stopReason !== "aborted") {
+            state!.lastAssistantErrored = false;
+          }
+        }
+        return;
+      }
+      if (event.type === "agent_end") {
+        const messages = Array.isArray(event.messages)
+          ? (event.messages as Array<{ role?: string; stopReason?: string }>)
+          : [];
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const msg = messages[i];
+          if (msg?.role === "assistant") {
+            if (msg.stopReason === "error") {
+              state!.lastAssistantErrored = true;
+            } else if (msg.stopReason && msg.stopReason !== "aborted") {
+              state!.lastAssistantErrored = false;
+            }
+            break;
+          }
+        }
+        if (event.willRetry === true) {
+          state!.retrying = true;
+        }
+      }
+    });
+  }
+
+  const agent = inner.agent;
+  if (!agent || typeof agent !== "object") return state;
+
+  const isRetryingNow = () =>
+    state!.retrying || inner.isRetrying === true || (typeof inner.retryAttempt === "number" && inner.retryAttempt > 0);
+  const isFollowUpBlocked = () =>
+    Boolean(host.queuePausedByStop || isRetryingNow() || state!.lastAssistantErrored);
+  const isPostErrorSettleBlocked = () =>
+    Boolean(host.queuePausedByStop || (state!.lastAssistantErrored && !isRetryingNow()));
+
+  const followUpQueue = agent.followUpQueue;
+  if (followUpQueue && typeof followUpQueue === "object" && typeof followUpQueue.drain === "function" && !wrappedFollowUpQueues.has(followUpQueue)) {
+    wrappedFollowUpQueues.add(followUpQueue);
+    const origDrain = followUpQueue.drain.bind(followUpQueue);
+    followUpQueue.drain = () => {
+      if (isFollowUpBlocked()) return [];
+      return origDrain();
+    };
+  }
+
+  const steeringQueue = agent.steeringQueue;
+  if (steeringQueue && typeof steeringQueue === "object" && typeof steeringQueue.drain === "function" && !wrappedSteeringQueues.has(steeringQueue)) {
+    wrappedSteeringQueues.add(steeringQueue);
+    const origSteeringDrain = steeringQueue.drain.bind(steeringQueue);
+    steeringQueue.drain = () => {
+      if (isPostErrorSettleBlocked()) return [];
+      return origSteeringDrain();
+    };
+  }
+
+  if (typeof agent.hasQueuedMessages === "function" && !wrappedAgents.has(agent)) {
+    wrappedAgents.add(agent);
+    const origHasQueuedMessages = agent.hasQueuedMessages.bind(agent);
+    agent.hasQueuedMessages = () => {
+      const hasSteering = typeof steeringQueue?.hasItems === "function" ? steeringQueue.hasItems() : false;
+      const hasFollowUp = typeof followUpQueue?.hasItems === "function" ? followUpQueue.hasItems() : false;
+      if (!steeringQueue && !followUpQueue) {
+        return isFollowUpBlocked() ? false : origHasQueuedMessages();
+      }
+      return (!isPostErrorSettleBlocked() && hasSteering) || (!isFollowUpBlocked() && hasFollowUp);
+    };
+  }
+
+  return state;
+}
 
 async function waitForBackgroundCompactionExit(host: RpcCommandHost): Promise<void> {
   if (typeof host.abortBackgroundCompaction === "function") {
@@ -307,6 +463,7 @@ export async function executeRpcCommand(
     }
 
     case "prompt": {
+      const retryErrorGuard = ensureQueueRetryErrorGuard(host);
       if (command.internalAutoResume !== true) {
         try { cancelUsageLimitRecovery(host.sessionId, "user_message"); } catch { /* ignore */ }
       }
@@ -333,8 +490,15 @@ export async function executeRpcCommand(
         }
         const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
+        if (retryErrorGuard && !streamingBehavior && command.internalAutoResume !== true) {
+          retryErrorGuard.lastAssistantErrored = false;
+          retryErrorGuard.retrying = false;
+        }
         let promptText = typeof command.message === "string" ? command.message : "";
         if (isDurableCommandText(promptText)) {
+          if (host.webUser?.role === "member") {
+            throw new Error("仅管理员可使用 /durable 持久化后台任务");
+          }
           const durableCtx = host.getDurableDispatchContext();
           const baseDispatch = executeDurableSlashCommand(
             host.sessionId,
@@ -367,6 +531,7 @@ export async function executeRpcCommand(
                 : undefined;
               host.commitLocalSlashExchange(promptText, durableDispatch.text, requestId, {
                 persistInTranscript: true,
+                ...(promptImages && promptImages.length ? { images: promptImages } : {}),
               });
               host.emit({
                 type: "extension_ui_request",
@@ -426,8 +591,11 @@ export async function executeRpcCommand(
           }
         }
         if (isSwarmCommandText(promptText)) {
+          if (host.webUser?.role === "member") {
+            throw new Error("仅管理员可使用 /swarm 协同编排命令");
+          }
           const orchestrator = getSwarmOrchestrator();
-          const isBareSwarm = promptText.trim() === "/swarm";
+          const isBareSwarm = isBareSwarmCommandText(promptText);
           const swarmDispatch = await executeSwarmSlashCommand(
             { sessionId: host.sessionId, cwd: host.cwd },
             promptText,
@@ -529,6 +697,7 @@ export async function executeRpcCommand(
               : undefined;
             host.commitLocalSlashExchange(promptText, swarmDispatch.text, requestId, {
               persistInTranscript: !isBareSwarm,
+              ...(promptImages && promptImages.length ? { images: promptImages } : {}),
             });
             host.emit({
               type: "extension_ui_request",
@@ -593,6 +762,9 @@ export async function executeRpcCommand(
             {
               openSessionManager,
               resolveSessionPath: async (refId) => {
+                if (host.webUser?.role === "member" && !(await canUserAccessSession(refId, host.webUser))) {
+                  return null;
+                }
                 const filePath = await resolveSessionPath(refId);
                 return filePath && existsSync(filePath) ? filePath : null;
               },
@@ -623,7 +795,9 @@ export async function executeRpcCommand(
           try {
             const mkConfig = readOmpFeaturesConfig().magicKeywords;
             const currentModel = host.inner.model;
-            const supportedThinking = currentModel ? getSupportedThinkingLevels(currentModel) : [];
+            const supportedThinking = currentModel
+              ? getSupportedThinkingLevels(currentModel as Parameters<typeof getSupportedThinkingLevels>[0])
+              : [];
             const currentThinking = String(host.inner.thinkingLevel ?? host.inner.agent?.state?.thinkingLevel ?? "off");
             const mkPlan = resolveMagicKeywordTurnPlan({
               text: promptText,
@@ -714,7 +888,7 @@ export async function executeRpcCommand(
             // the admitted user message is delivered and persisted normally.
             void host.inner.abort().catch((error: unknown) => console.error("[pi-web] preflight Stop failed:", error));
           }
-          else if (disposition === "started" && !streamingBehavior) {
+          else if (disposition === "started" && !streamingBehavior && command.internalAutoResume !== true) {
             host.queuePausedByStop = false;
             // Only the existing fresh-prompt resume path clears a Stop fence;
             // queued follow-ups and extension notifications do not.
@@ -938,7 +1112,14 @@ export async function executeRpcCommand(
         pendingMessageCount: queuedMessages.steering.length + queuedMessages.followUp.length,
         queuedMessages,
         contextUsage: contextUsage
-          ? { percent: contextUsage.percent, contextWindow: contextUsage.contextWindow, tokens: contextUsage.tokens }
+          ? {
+              percent: contextUsage.percent,
+              contextWindow: contextUsage.contextWindow,
+              tokens: contextUsage.tokens,
+              ...(contextUsage.tokens == null
+                ? detectPostCompactionContext(host.inner.sessionManager?.getBranch?.() ?? [])
+                : null),
+            }
           : null,
         // An exact prompt is projected onto each run by the inline extension;
         // the SDK state only shows Pi's structured sections.
@@ -1059,6 +1240,8 @@ export async function executeRpcCommand(
             }
           }
         }
+        const forkOwner = host.webUser?.username ?? getSessionOwner(host.sessionId);
+        if (forkOwner) recordSessionOwner(newSessionId, forkOwner);
         cacheSessionPath(newSessionId, newSessionFile);
         invalidateSessionListCache();
         if (!keepSource) await host.shutdownAfterSessionReplacement("fork");
@@ -1120,6 +1303,8 @@ export async function executeRpcCommand(
       }
 
       const newSessionId = SessionManager.open(forkedPath, sessionDir).getSessionId();
+      const branchOwner = host.webUser?.username ?? getSessionOwner(host.sessionId);
+      if (branchOwner) recordSessionOwner(newSessionId, branchOwner);
       cacheSessionPath(newSessionId, forkedPath);
       invalidateSessionListCache();
       return { cancelled: false, newSessionId };
@@ -1134,7 +1319,7 @@ export async function executeRpcCommand(
       const currentSessionFile = host.inner.sessionFile;
       const leafId = typeof command.leafId === "string" ? command.leafId : sessionManager.getLeafId();
       const branchHasAssistant = leafId && sessionManager.getBranch(leafId).some(
-        (entry: SessionEntry) => entry.type === "message" && entry.message.role === "assistant",
+        (entry) => entry.type === "message" && entry.message.role === "assistant",
       );
 
       if (!sessionManager.isPersisted() || !leafId || !branchHasAssistant) return { cancelled: true };
@@ -1147,6 +1332,8 @@ export async function executeRpcCommand(
         if (!clonedPath || !existsSync(clonedPath)) throw new Error("Failed to clone current session branch");
 
         const newSessionId = SessionManager.open(clonedPath, sessionDir).getSessionId();
+        const cloneOwner = host.webUser?.username ?? getSessionOwner(host.sessionId);
+        if (cloneOwner) recordSessionOwner(newSessionId, cloneOwner);
         cacheSessionPath(newSessionId, clonedPath);
         invalidateSessionListCache();
         await host.shutdownAfterSessionReplacement("clone");
@@ -1239,6 +1426,7 @@ export async function executeRpcCommand(
     }
 
     case "promote_queued_message": {
+      ensureQueueRetryErrorGuard(host);
       return promote(host.inner, command.token as string);
     }
 
@@ -1265,6 +1453,7 @@ export async function executeRpcCommand(
     }
 
     case "steer": {
+      ensureQueueRetryErrorGuard(host);
       try { cancelUsageLimitRecovery(host.sessionId, "user_message"); } catch { /* ignore */ }
       const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
       if (host.durableRunActive) {
@@ -1283,6 +1472,7 @@ export async function executeRpcCommand(
     }
 
     case "follow_up": {
+      ensureQueueRetryErrorGuard(host);
       try { cancelUsageLimitRecovery(host.sessionId, "user_message"); } catch { /* ignore */ }
       const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
       if (host.durableRunActive) {
@@ -1446,6 +1636,12 @@ export async function executeRpcCommand(
     }
 
     case "bash": {
+      if (host.webUser?.role === "member") {
+        const effective = resolveEffectiveUserPermissionsForUser(host.webUser);
+        if (!effective.permissions.allowTerminal || !effective.permissions.allowWriteTools) {
+          throw new Error("当前账号无权直接执行终端命令");
+        }
+      }
       await waitForBackgroundCompactionExit(host);
       if (host.pendingPromptCount > 0 || host.inner.isStreaming || host.inner.isCompacting || host.inner.isBashRunning) {
         throw new Error("Cannot run a shell command while the session is busy");
@@ -1471,6 +1667,12 @@ export async function executeRpcCommand(
     }
 
     case "abort_bash": {
+      if (host.webUser?.role === "member") {
+        const effective = resolveEffectiveUserPermissionsForUser(host.webUser);
+        if (!effective.permissions.allowTerminal || !effective.permissions.allowWriteTools) {
+          throw new Error("当前账号无权直接操作终端命令");
+        }
+      }
       host.forceShutdownOnIdle = true;
       host.inner.abortBash();
       return null;

@@ -2,8 +2,10 @@ import type { SessionInfo } from "./types";
 import type { EnhancementStateReadResult } from "./enhancement-state-store.cjs";
 
 export interface ExecutionEngineBootSnapshot {
-  defaultEngine: "pi" | "codex";
+  defaultEngine: "pi" | "codex" | "acp";
   codexEnabled: boolean;
+  codexNativeMode?: boolean;
+  acpEnabled?: boolean;
   selectedConnectionId: string | null;
   connections: Array<{ id: string; enabled: boolean }>;
 }

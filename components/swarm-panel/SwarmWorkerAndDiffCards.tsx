@@ -189,9 +189,9 @@ export function WorkerCard({
             {workerVerificationLabel(verificationState, uiLocale)}
           </span>
         )}
-        {(worker.executionEngine ?? boardExecutionEngine) === "codex" && (
-          <span className="swarm-badge is-accent" data-swarm-worker-engine="codex">
-            {t("swarm.engine.codex")}
+        {((worker.executionEngine ?? boardExecutionEngine) === "codex" || (worker.executionEngine ?? boardExecutionEngine) === "acp") && (
+          <span className="swarm-badge is-accent" data-swarm-worker-engine={worker.executionEngine ?? boardExecutionEngine}>
+            {t((worker.executionEngine ?? boardExecutionEngine) === "acp" ? "swarm.engine.acp" : "swarm.engine.codex")}
           </span>
         )}
         {(worker.executionBackend ?? boardExecutionBackend) === "durable" && (

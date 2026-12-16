@@ -27,15 +27,18 @@ function kindLabel(kind: UnifiedTaskKind, locale: string): string {
   if (locale === "en") {
     if (kind === "pi_subagent") return "Subtask";
     if (kind === "codex_subagent") return "Codex";
+    if (kind === "acp_subagent") return "Antigravity";
     return "Swarm";
   }
   if (locale === "zh-TW") {
     if (kind === "pi_subagent") return "子任務";
     if (kind === "codex_subagent") return "Codex";
+    if (kind === "acp_subagent") return "Antigravity";
     return "分支協作";
   }
   if (kind === "pi_subagent") return "子任务";
   if (kind === "codex_subagent") return "Codex";
+  if (kind === "acp_subagent") return "Antigravity";
   return "分支协作";
 }
 
@@ -145,6 +148,7 @@ export interface UnifiedTasksPopoverProps {
   isSubagentView?: boolean;
   parentSessionTitle?: string | null;
   hasCodexSession?: boolean;
+  hasAcpSession?: boolean;
   hasSwarmBoards?: boolean;
   onReturnToParent?: () => void;
   onOpenPiSession: (sessionId: string) => void;
@@ -163,6 +167,7 @@ export function UnifiedTasksPopover({
   isSubagentView = false,
   parentSessionTitle = null,
   hasCodexSession = false,
+  hasAcpSession = false,
   hasSwarmBoards = false,
   onReturnToParent,
   onOpenPiSession,
@@ -196,7 +201,7 @@ export function UnifiedTasksPopover({
       onClose();
       return;
     }
-    if (item.kind === "codex_subagent") {
+    if (item.kind === "codex_subagent" || item.kind === "acp_subagent") {
       onOpenCodexSubagent(item.codexAgentId ?? null);
       return;
     }
@@ -369,7 +374,7 @@ export function UnifiedTasksPopover({
         )}
       </div>
 
-      {(hasSwarmBoards || hasCodexSession) && (
+      {(hasSwarmBoards || hasCodexSession || hasAcpSession) && (
         <div className="ag-unified-tasks-footer">
           {hasSwarmBoards && (
             <button
@@ -381,14 +386,16 @@ export function UnifiedTasksPopover({
               {locale === "en" ? "Open Swarm Board" : "打开协作看板"}
             </button>
           )}
-          {hasCodexSession && (
+          {(hasCodexSession || hasAcpSession) && (
             <button
               type="button"
               className="ag-unified-tasks-footer-btn"
               data-unified-tasks-open-codex="true"
               onClick={() => onOpenCodexSubagent(null)}
             >
-              {locale === "en" ? "Codex Subagent Tree" : "Codex 子任务树"}
+              {hasAcpSession
+                ? (locale === "en" ? "Antigravity Subagent Tree" : "Antigravity 子任务树")
+                : (locale === "en" ? "Codex Subagent Tree" : "Codex 子任务树")}
             </button>
           )}
         </div>

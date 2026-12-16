@@ -13,7 +13,7 @@ export interface Tab {
   kind?: "terminal";
   closing?: boolean;
   sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   cwd?: string;
   initialDisplayMode?: FileViewerDisplayMode;

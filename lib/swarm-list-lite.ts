@@ -10,7 +10,7 @@ export const SWARM_MAX_CONCURRENCY = 6;
 
 export type SwarmIsolationMode = "worktree" | "shared";
 export type SwarmExecutionBackend = "subagent" | "durable";
-export type SwarmWorkerExecutionEngine = "pi" | "codex";
+export type SwarmWorkerExecutionEngine = "pi" | "codex" | "acp";
 
 export type SwarmBoardStatus =
   | "idle"

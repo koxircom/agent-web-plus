@@ -18,10 +18,11 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { normalizeSlashes } from "./allowed-roots";
-import { hasParentDirectorySegment, isPathWithinRoots } from "./path-security";
+import { hasParentDirectorySegment, isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
 import {
   BUILTIN_PERMISSION_GROUP_PRESETS,
   type EffectiveUserPermissions,
+  FEATURE_PERMISSION_LABELS,
   KNOWLEDGE_SCOPE_CATALOG,
   normalizeGroupPermissions,
   normalizeKnowledgeScopes,
@@ -769,7 +770,12 @@ export function isCwdAllowedForUser(
   if (!targetCwd || hasParentDirectorySegment(targetCwd)) return false;
   const whitelist = getMemberWhitelistRoots(user);
   if (whitelist.size === 0) return false;
-  return isPathWithinRoots(path.resolve(targetCwd), whitelist);
+  const resolved = path.resolve(targetCwd);
+  if (!isPathWithinRoots(resolved, whitelist)) return false;
+  if (existsSync(resolved)) {
+    return isExistingPathWithinRoots(resolved, whitelist);
+  }
+  return true;
 }
 
 export function listSanitizedWebUsers(): SanitizedWebUser[] {
@@ -861,10 +867,22 @@ export function deletePermissionGroup(id: string): void {
   const store = ensureStore();
   const idx = store.groups.findIndex((g) => g.id === id);
   if (idx === -1) throw new Error("未找到目标权限组");
-  store.groups.splice(idx, 1);
+  const [deletedGroup] = store.groups.splice(idx, 1);
   for (const user of store.users) {
     if (user.groupIds.includes(id)) {
       user.groupIds = user.groupIds.filter((gid) => gid !== id);
+      // If deleting this group leaves a member with zero groups, carry forward
+      // any explicit `false` restrictions from the deleted group so removing a
+      // restrictive group never silently escalates the member to full defaults.
+      if (user.role === "member" && user.groupIds.length === 0 && deletedGroup?.permissions) {
+        const nextOverrides: WebUserPermissionOverrides = { ...(user.permissions ?? {}) };
+        for (const { key } of FEATURE_PERMISSION_LABELS) {
+          if (deletedGroup.permissions[key] === false && typeof nextOverrides[key] !== "boolean") {
+            nextOverrides[key] = false;
+          }
+        }
+        user.permissions = nextOverrides;
+      }
     }
   }
   writeStore(store);

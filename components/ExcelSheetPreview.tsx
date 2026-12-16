@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { copyText } from "@/lib/clipboard";
 import { getFileName } from "@/lib/file-paths";
+import { loadXlsxEngine } from "@/lib/optional-assets";
 
 interface ExcelMerge {
   s: { r: number; c: number };
@@ -33,7 +34,6 @@ type LoadState =
 
 type ExcelWindow = Window & {
   XLSX?: ExcelApi;
-  __PI_ENH_LOAD_OPTIONAL__?: (name: string) => Promise<unknown>;
 };
 
 interface Props {
@@ -68,10 +68,7 @@ async function loadExcelApi(): Promise<ExcelApi> {
   if (browserWindow.XLSX && typeof browserWindow.XLSX.read === "function") {
     return browserWindow.XLSX;
   }
-  if (typeof browserWindow.__PI_ENH_LOAD_OPTIONAL__ !== "function") {
-    throw new Error("Excel 解析引擎不可用");
-  }
-  const loaded = await browserWindow.__PI_ENH_LOAD_OPTIONAL__("xlsx-engine");
+  const loaded = await loadXlsxEngine<ExcelApi>(browserWindow);
   const api = (browserWindow.XLSX || loaded) as ExcelApi | undefined;
   if (!api || typeof api.read !== "function") {
     throw new Error("Excel 解析引擎初始化失败");

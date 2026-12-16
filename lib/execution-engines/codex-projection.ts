@@ -76,7 +76,11 @@ export function codexComposerStatuses(meta: CodexMeta, sessionId?: string) {
   const unknownText=observation
     ? `运行状态未核实：${source}${observed ? "；观察于 "+observed : ""}，正在等待实时状态。`
     : "运行状态未核实：当前仅有历史记录，正在等待实时状态。";
-  const nativeSettings={version:1,sessionId:sessionId??null,mode:!("nativeSettingsSnapshot" in meta)?"legacy-server-validated":"snapshot-required",ready:Boolean(sessionId && meta.connected===true && proof?.version===1 && proof.threadId===meta.id && proof.ready===true)};
+  const rawMetaThreadId = typeof meta.id === "string" && meta.id.includes(":")
+    ? meta.id.slice(meta.id.lastIndexOf(":") + 1)
+    : meta.id;
+  const threadMatches = Boolean(proof?.threadId && (proof.threadId === meta.id || proof.threadId === rawMetaThreadId));
+  const nativeSettings={version:1,sessionId:sessionId??null,mode:!("nativeSettingsSnapshot" in meta)?"legacy-server-validated":"snapshot-required",ready:Boolean(sessionId && meta.connected===true && proof?.version===1 && threadMatches && proof.ready===true)};
   return [{ key: "composer-modes", text: JSON.stringify({...projectCodexComposer(meta),nativeSettings}) },
     { key: "codex-live-status", text: codexRuntimeVerified(meta.status) ? "" : unknownText }];
 }
@@ -179,7 +183,7 @@ export function projectCodexPage(page: CodexPage, id: string, resolveAttempt?: (
     usage: projectCodexUsage(page.meta),
     promptEntryIds, promptEntryAttempts, executionEngine: "codex", capabilities: { branch: false, compact: false, tools: false },
     context: { messages, entryIds, oldestEntryId: page.before || null,
-      hasMore: Boolean(page.hasMore || page.meta.historyComplete === false), thinkingLevel: page.meta.effort || "high",
+      hasMore: Boolean(page.hasMore || page.meta.historyComplete === false), thinkingLevel: page.meta.effort === "none" ? "off" : (page.meta.effort || "high"),
       model: { provider: "codex", modelId: page.meta.model || "Codex" } },
   };
 }

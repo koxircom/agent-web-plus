@@ -1,5 +1,6 @@
 import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { NextResponse } from "next/server";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
 import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
@@ -23,6 +24,22 @@ export async function GET(
   }
 
   try {
+    if (isAcpSessionId(id)) {
+      const { getAcpRuntime } = await import("@/lib/execution-engines/acp-engine");
+      const runtime = await getAcpRuntime(id);
+      const idxMatch = /^acp-(\d+)$/.exec(entryId);
+      const idx = idxMatch ? Number(idxMatch[1]) : -1;
+      const messages = runtime.getMessages();
+      const msg = idx >= 0 && idx < messages.length ? messages[idx] : undefined;
+      if (!msg || msg.role !== "assistant") {
+        return NextResponse.json({ error: "Assistant message not found" }, { status: 404 });
+      }
+      const block = msg.content[blockIndex];
+      if (!block || block.type !== "thinking") {
+        return NextResponse.json({ error: "Thinking block not found" }, { status: 404 });
+      }
+      return NextResponse.json({ thinking: block.thinking });
+    }
     const filePath = await resolveSessionPath(id);
     if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });
 

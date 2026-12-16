@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
-import { clearDraft, getDraft, hydrateCommittedRecoveryDraft, setDraft, type ChatDraft, type ChatDraftFile } from "@/lib/draft-store";
+import { clearDraft, getDraft, hydrateCommittedRecoveryDraft, persistDraftNow, setDraft, wasDraftRecentlyRekeyed, type ChatDraft, type ChatDraftFile } from "@/lib/draft-store";
 import { formatShortRelativeTime } from "@/lib/i18n/format";
 import type { ComposerUndoStack } from "@/lib/native-composer-enhancements";
 import { routeDocumentPickerFiles } from "@/lib/composer-file-picker";
@@ -22,7 +22,7 @@ import {
   runRetryFile,
   type ChatInputFileOpsContext,
 } from "./runChatInputFileOps";
-import type { AttachedImage, NativeComposerContextApi } from "./chat-input-types";
+import type { AttachedImage, NativeComposerContextApi, PendingImageOwnerEntry } from "./chat-input-types";
 
 export function useChatInputAttachmentsAndDrag(args: {
   compact: boolean;
@@ -57,7 +57,7 @@ export function useChatInputAttachmentsAndDrag(args: {
   buildCurrentDraft: (overrides?: Partial<ChatDraft>) => ChatDraft;
   rawComposerFilesMapRef: MutableRefObject<Map<string, File>>;
   pendingImagesForOwner: (key: string | undefined) => number;
-  pendingImageOwnersRef: MutableRefObject<Set<{ key: string | undefined; count: number }>>;
+  pendingImageOwnersRef: MutableRefObject<Set<PendingImageOwnerEntry>>;
   pendingImageCountRef: MutableRefObject<number>;
   setImageProcessingRevision: Dispatch<SetStateAction<number>>;
   committedImageOwnerRef: MutableRefObject<{ key: string | undefined; mounted: boolean }>;
@@ -167,22 +167,31 @@ export function useChatInputAttachmentsAndDrag(args: {
   );
 
   const removeImage = useCallback((index: number) => {
-    setAttachedImages((prev) => {
-      const next = [...prev];
-      const [removed] = next.splice(index, 1);
-      if (removed) revokeImagePreview(removed);
-      attachedImagesRef.current = next;
-      return next;
-    });
-  }, []);
+    const current = attachedImagesRef.current;
+    if (index < 0 || index >= current.length) return;
+    const next = current.slice();
+    const [removed] = next.splice(index, 1);
+    if (removed) revokeImagePreview(removed);
+    attachedImagesRef.current = next;
+    setAttachedImages(next);
+    const owner = draftKeyRef.current;
+    if (owner) {
+      const nextDraft = buildCurrentDraft({ images: next.map(imageToDraftImage) });
+      setDraft(owner, nextDraft, { explicitClear: true });
+      persistDraftNow(owner);
+    }
+  }, [buildCurrentDraft]);
 
   const removeSessionReference = useCallback((id: string) => {
-    setAttachedReferences((prev) => {
-      const next = prev.filter((reference) => reference.id !== id);
-      attachedReferencesRef.current = next;
-      return next;
-    });
-  }, []);
+    const next = attachedReferencesRef.current.filter((reference) => reference.id !== id);
+    attachedReferencesRef.current = next;
+    setAttachedReferences(next);
+    const owner = draftKeyRef.current;
+    if (owner) {
+      setDraft(owner, buildCurrentDraft({ references: next }), { explicitClear: true });
+      persistDraftNow(owner);
+    }
+  }, [buildCurrentDraft]);
 
   const referenceTooltip = useCallback((reference: SessionReferenceTarget) => {
     const project = reference.cwd ? reference.cwd.split(/[\\/]/).pop() ?? "" : "";
@@ -370,7 +379,8 @@ export function useChatInputAttachmentsAndDrag(args: {
     setAttachedFiles(next);
     const owner = draftKeyRef.current;
     if (owner) {
-      setDraft(owner, buildCurrentDraft({ files: next }));
+      setDraft(owner, buildCurrentDraft({ files: next }), { explicitClear: true });
+      persistDraftNow(owner);
     }
     setVideoPreviewFile((current) => current?.id === fileId ? null : current);
   }, []);
@@ -391,7 +401,7 @@ export function useChatInputAttachmentsAndDrag(args: {
     const previousDraftKey = draftKeyRef.current;
     if (previousDraftKey === draftKey && draftHydratedKeyRef.current === (draftKey ?? null)) return;
 
-    if (previousDraftKey && previousDraftKey !== draftKey) {
+    if (previousDraftKey && previousDraftKey !== draftKey && !wasDraftRecentlyRekeyed(previousDraftKey)) {
       setDraft(previousDraftKey, buildCurrentDraft());
     }
 

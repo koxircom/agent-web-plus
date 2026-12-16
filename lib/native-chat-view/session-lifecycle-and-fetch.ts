@@ -137,7 +137,7 @@ export function installSessionViewLifecycleHandlers(deps: {
   let lastNativeHistoryUrl = win.location?.href || "";
   deps.addManagedListener(win, "popstate", () => {
     const currentUrl = win.location?.href || "";
-    if (win.__PI_ENH_NATIVE_STATE_API__ && currentUrl === lastNativeHistoryUrl) return;
+    if (currentUrl === lastNativeHistoryUrl) return;
     lastNativeHistoryUrl = currentUrl;
     deps.clearHistorySyncWarning?.();
     deps.handleSessionSwitchLiveCleanup();
@@ -168,7 +168,7 @@ export function installSessionViewLifecycleHandlers(deps: {
     const original = win.history && win.history[method];
     if (typeof original !== "function" || original.__piEnhDurationWrapped) continue;
     const wrapped: any = function (this: any, ...args: any[]) {
-      if (win.__PI_ENH_NATIVE_STATE_API__) {
+      {
         let sameNativeUrl = false;
         try {
           const current = new URL(win.location.href);
@@ -216,6 +216,14 @@ export function installSessionViewLifecycleHandlers(deps: {
 }
 
 
+function cancelUnusedResponse(resp: any): void {
+  try {
+    if (resp && !resp.bodyUsed && typeof resp.body?.cancel === "function") {
+      void resp.body.cancel().catch(() => {});
+    }
+  } catch {}
+}
+
 export async function handleUniversalCrossPlatformFileFetchImpl(
   input: any,
   init: any,
@@ -261,7 +269,12 @@ export async function handleUniversalCrossPlatformFileFetchImpl(
       mappedUrl.searchParams.delete("engine"); mappedUrl.searchParams.delete("executionEngine");
       if (mappedUrl.searchParams.get("sessionId")?.startsWith("codex:")) mappedUrl.searchParams.delete("sessionId");
       const mappedResp = await activeFetch(mappedUrl.toString(), init);
-      if (mappedResp && mappedResp.ok) { cacheRead(mappedResp); return mappedResp; }
+      if (mappedResp && mappedResp.ok) {
+        cancelUnusedResponse(nativeResp);
+        cacheRead(mappedResp);
+        return mappedResp;
+      }
+      cancelUnusedResponse(mappedResp);
     } catch {}
   }
   if (/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+)[\\/]/.test(candidatePath) || /^(\\\\|\/\/)/.test(candidatePath) || candidatePath.includes("Obsidian")) {
@@ -273,10 +286,14 @@ export async function handleUniversalCrossPlatformFileFetchImpl(
         if (bd?.ok) {
           const ext = candidatePath.split(".").pop()?.toLowerCase() || "", lang = bd.language || (ext === "yaml" || ext === "yml" ? "yaml" : ext === "json" ? "json" : "text");
           if (reqType === "read") {
+            cancelUnusedResponse(nativeResp);
             deps.viewerFileContentCache.set(candidatePath, bd.content); deps.viewerFileContentCache.set(rawPath, bd.content);
             return new Response(JSON.stringify({ content: bd.content, nextOffset: bd.size, truncated: false, language: lang, size: bd.size }), { status: 200, headers: { "Content-Type": "application/json" } });
           }
-          if (reqType === "meta") return new Response(JSON.stringify({ size: bd.size, language: lang, mime: "text/plain", previewKind: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+          if (reqType === "meta") {
+            cancelUnusedResponse(nativeResp);
+            return new Response(JSON.stringify({ size: bd.size, language: lang, mime: "text/plain", previewKind: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
         }
       }
     } catch {}
@@ -301,7 +318,9 @@ export async function deduplicateHistoryPageImpl(url: string, response: any, dep
     if (keep.length || !st.cursor) { st.cursor = context.oldestEntryId; st.hasMore = context.hasMore; } else if (context.hasMore === false) st.hasMore = false;
     if (keep.length === context.entryIds.length) return response;
     if (keep.length === 0 && context.hasMore) { st.cursor = context.oldestEntryId; return response; }
-    return deps.createCachedResponse({ ...data, context: { ...context, messages: keep.map((i) => context.messages[i]), entryIds: keep.map((i) => context.entryIds[i]), oldestEntryId: st.cursor, hasMore: st.hasMore } }, response.headers, "HISTORY-DEDUP");
+    const deduped = deps.createCachedResponse({ ...data, context: { ...context, messages: keep.map((i) => context.messages[i]), entryIds: keep.map((i) => context.entryIds[i]), oldestEntryId: st.cursor, hasMore: st.hasMore } }, response.headers, "HISTORY-DEDUP");
+    cancelUnusedResponse(response);
+    return deduped;
   } catch { return response; }
 }
 

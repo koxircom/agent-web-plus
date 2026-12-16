@@ -4,10 +4,13 @@ import type {
   AgentMessage,
   AssistantContentBlock,
   AssistantMessage,
+  AssistantNoReplyReason,
 } from "./types.ts";
 import {
   getAssistantErrorMessage,
+  getAssistantNoReplyReason,
   isAssistantTruncated,
+  isHiddenAssistantTextBlock,
 } from "./message-display.ts";
 import { expandInlineThinkingBlocks } from "./inline-thinking.ts";
 
@@ -113,31 +116,48 @@ export function splitAssistantDisplayRuns(
   message: AssistantMessage,
   options: { isStreaming?: boolean } = {},
 ): { kind: "public" | "process"; message: AssistantMessage }[] {
-  const runs: { kind: "public" | "process"; blocks: AssistantContentBlock[]; indices: number[] }[] = [];
+  const runs: {
+    kind: "public" | "process";
+    blocks: AssistantContentBlock[];
+    indices: number[];
+    noReplyReason?: AssistantNoReplyReason;
+  }[] = [];
   const expanded = expandInlineThinkingBlocks(message.content ?? [], {
     isStreaming: options.isStreaming,
     displayBlockIndices: message.displayBlockIndices,
   });
   for (const { block, originalIndex } of expanded) {
-    if (block.type === "text" && !block.text.trim()) continue;
+    if (isHiddenAssistantTextBlock(block, options)) continue;
     if (block.type === "thinking" && !block.deferred && !block.thinking.trim()) continue;
     const kind = block.type === "thinking" || block.type === "toolCall" ? "process" : "public";
     const previous = runs.at(-1);
     if (previous?.kind === kind) { previous.blocks.push(block); previous.indices.push(originalIndex); }
     else runs.push({ kind, blocks: [block], indices: [originalIndex] });
   }
+  const noReplyReason = !options.isStreaming ? getAssistantNoReplyReason(message, options) : null;
   if (
     runs.at(-1)?.kind !== "public"
-    && (message.retryAttempt || getAssistantErrorMessage(message) || isAssistantTruncated(message))
+    && (message.retryAttempt || getAssistantErrorMessage(message) || isAssistantTruncated(message) || noReplyReason !== null)
   ) {
-    runs.push({ kind: "public", blocks: [], indices: [] });
+    runs.push({
+      kind: "public",
+      blocks: [],
+      indices: [],
+      ...(noReplyReason ? { noReplyReason } : {}),
+    });
   }
   return runs.map((run, index) => {
     const last = index === runs.length - 1;
-    const copy = { ...message, content: run.blocks, displayBlockIndices: run.indices };
+    const copy: AssistantMessage = {
+      ...message,
+      content: run.blocks,
+      displayBlockIndices: run.indices,
+      ...(run.noReplyReason ? { noReplyReason: run.noReplyReason } : {}),
+    };
     if (!last) {
       delete copy.usage;
       delete copy.errorMessage;
+      delete copy.noReplyReason;
       copy.stopReason = "stop";
     }
     return { kind: run.kind, message: copy };
@@ -247,6 +267,34 @@ export function createEarlierHistoryLoader<
   };
 }
 
+let activeHistoryHandlers: {
+  getHistoryState: () => EnhancementHistoryState;
+  loadEarlier: (requestedTail?: unknown) => Promise<boolean>;
+  prepareHistoryCommit: () => void;
+} | null = null;
+
+export function getNativeHistoryState(): EnhancementHistoryState | null {
+  try {
+    return activeHistoryHandlers?.getHistoryState?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadEarlierNativeHistory(requestedTail?: unknown): Promise<boolean> {
+  const loader = activeHistoryHandlers?.loadEarlier;
+  if (typeof loader !== "function") return false;
+  return Boolean(await loader(requestedTail));
+}
+
+export function prepareNativeHistoryCommit(): void {
+  try {
+    activeHistoryHandlers?.prepareHistoryCommit?.();
+  } catch {
+    // Ignore commit prep errors.
+  }
+}
+
 export function registerHistoryViewportBridges(
   win: EnhancementWindowLike | null | undefined,
   handlers: {
@@ -255,12 +303,18 @@ export function registerHistoryViewportBridges(
     prepareHistoryCommit: () => void;
   },
 ): () => void {
-  if (!win) return () => {};
+  activeHistoryHandlers = handlers;
+  if (!win) {
+    return () => {
+      if (activeHistoryHandlers === handlers) activeHistoryHandlers = null;
+    };
+  }
   const { getHistoryState, loadEarlier, prepareHistoryCommit } = handlers;
   win.__PI_ENH_GET_HISTORY_STATE__ = getHistoryState;
   win.__PI_ENH_LOAD_EARLIER__ = loadEarlier;
   win.__PI_ENH_PREPARE_HISTORY_COMMIT__ = prepareHistoryCommit;
   return () => {
+    if (activeHistoryHandlers === handlers) activeHistoryHandlers = null;
     if (win.__PI_ENH_GET_HISTORY_STATE__ === getHistoryState) {
       delete win.__PI_ENH_GET_HISTORY_STATE__;
     }

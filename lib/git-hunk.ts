@@ -385,6 +385,15 @@ function assertPatchTargetsRelativePath(parsed: ParsedUnifiedDiff, relativePath:
   if (!validOld || !validNew || !matchesTarget) {
     throw new GitHunkError("invalid-patch", 400, "Diff 目标路径与请求文件不一致");
   }
+  for (const headerLine of parsed.fileHeaderLines) {
+    if (
+      /^(?:old|new|deleted file|new file)\s+mode\s+120000\b/i.test(headerLine)
+      || /^GIT binary patch\b/i.test(headerLine)
+      || /^(?:rename|copy)\s+(?:from|to)\s+/i.test(headerLine)
+    ) {
+      throw new GitHunkError("invalid-patch", 400, "不支持包含符号链接、重命名或二进制头的自定义 Diff 补丁");
+    }
+  }
 }
 
 export async function applyGitHunk(options: ApplyGitHunkOptions): Promise<ApplyGitHunkResult> {

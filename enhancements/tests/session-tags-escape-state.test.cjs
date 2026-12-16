@@ -6,9 +6,8 @@ const jiti = require('jiti').createJiti(__filename, { tsconfigPaths: true });
 const { createNativeSessionNavigationEngine } = jiti('../../lib/native-session-navigation-engine.ts');
 
 const navEng = createNativeSessionNavigationEngine();
-const regSrc = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/registry-and-sidebar.ts'), 'utf8');
-assert.match(regSrc, /if \(ctx\.activeSessionTagsPopover\) \{ ctx\.fn\.closeSessionTagsPopover\(false\); return true; \}/);
-assert.match(regSrc, /if \(ctx\.activeMenu\) \{ ctx\.fn\.closeMenu\(\); return true; \}/);
+const storeSrc = fs.readFileSync(path.join(__dirname, '../../lib/sidebar-decorations-store.ts'), 'utf8');
+assert.doesNotMatch(storeSrc, /__PI_ENH_HANDLE_GLOBAL_ESCAPE_KEY__/);
 
 test('Escape closes the sidebar menu with session tag popover state owned by registry runtime', () => {
   const menu = {

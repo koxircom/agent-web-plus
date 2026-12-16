@@ -926,6 +926,11 @@ async function runHostModelPlanner(params: {
   } finally {
     unsub?.();
     params.signal.removeEventListener("abort", onAbort);
+    try {
+      (session as { dispose?: () => void }).dispose?.();
+    } catch {
+      // Best-effort SDK session cleanup.
+    }
   }
 }
 

@@ -5,10 +5,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const createJiti = require('jiti');
 const jiti = createJiti(__filename, { interopDefault: true });
-const { createBatchDeleteController } = jiti(path.join(__dirname, '../../lib/native-batch-delete-engine.ts'));
+const { createBatchDeleteController } = jiti(path.join(__dirname, '../../lib/session-batch-store.ts'));
 
-const source = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/composer-and-chat.ts'), 'utf8');
-assert.ok(source.includes('getBatchDeleteCtrl') && source.includes('__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__: executeBatchDeleteSessions,'), 'batch delete durable job engine must be wired in module 05');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/session-row-menu-actions.ts'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../../components/SessionRowMenu.tsx'), 'utf8');
+assert.ok(source.includes('createBatchDeleteController') && source.includes('EXECUTE_BATCH_DELETE_SESSIONS'), 'batch delete durable job engine must be wired natively');
 
 const jobId = '00000000000040008000000000000001';
 
@@ -122,7 +122,7 @@ function fixture(frames, { ids = ['a', 'b'], postMode = null, eventsStatus = 200
 
 test('legacy modal cancellation control is retired while native menu triggers durable execution', () => {
   assert.doesNotMatch(source, /function\s+requestBatchDeleteCancellation\s*\(/);
-  assert.match(source, /__PI_ENH_EXECUTE_BATCH_DELETE_SESSIONS__:\s*executeBatchDeleteSessions,/);
+  assert.match(source, /case\s+"EXECUTE_BATCH_DELETE_SESSIONS":/);
 });
 
 test('job transport POSTs once, confirms deleted/missing IDs, cleans up, and releases lock', async () => {

@@ -10,6 +10,7 @@ import {
 } from "@/lib/browser-notifications";
 import { setupPushSubscription } from "@/lib/push-client";
 import { getSessionFamily } from "@/lib/session-family";
+import { classifySessionEngine } from "@/lib/execution-engine-capabilities";
 import type { BlockingExtensionUiRequest, SessionInfo } from "@/lib/types";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { mergeCatalogRow } from "../session-catalog-helpers";
@@ -131,7 +132,8 @@ export function useAppShellSessionLists(params: {
       const catalog = sessionCatalogRef.current;
       const rows=getPendingPromptSubmissions().filter((row) => {
         if (!Number.isFinite(new Date(row.createdAt).getTime())) return false;
-        if (!row.sessionRecovery || row.sessionRecovery.executionEngine !== (row.sessionId.startsWith("codex:") ? "codex" : "pi")) return false;
+        const sessionEngine = classifySessionEngine(row.sessionId);
+        if (!row.sessionRecovery || row.sessionRecovery.executionEngine !== sessionEngine) return false;
         if (row.terminalObserved === true || (row.status as string) === "committed") return false;
         if (deletedSessionIdsRef.current.has(row.sessionId)) return false;
         const serverMatch = catalog.find((session) => session.id === row.sessionId && !session.transient);
@@ -264,16 +266,17 @@ export function useAppShellSessionLists(params: {
 
 export function deriveAppShellCatalogScope(params: {
   selectedSession: SessionInfo | null;
-  activeExecutionEngine: "pi" | "codex";
-  executionEngine: "pi" | "codex";
+  activeExecutionEngine: "pi" | "codex" | "acp";
+  executionEngine: "pi" | "codex" | "acp";
   executionEngineReady: boolean;
   initialSessionId: string | null;
   initialSessionRestored: boolean;
+  codexNativeMode?: boolean;
   selectedCodexConnectionId: string | null;
   localSessions: SessionInfo[];
   codexProjectCatalog: CodexProjectCatalogState;
 }): {
-  catalogEngine: "pi" | "codex";
+  catalogEngine: "pi" | "codex" | "acp";
   catalogConnectionId: string | null;
   chatConnectionId: string | null;
   scopedLocalSessions: SessionInfo[];
@@ -287,18 +290,19 @@ export function deriveAppShellCatalogScope(params: {
     executionEngineReady,
     initialSessionId,
     initialSessionRestored,
+    codexNativeMode = false,
     selectedCodexConnectionId,
     localSessions,
     codexProjectCatalog,
   } = params;
   const catalogEngine = selectedSession ? activeExecutionEngine
-    : initialSessionId && !initialSessionRestored ? (initialSessionId.startsWith("codex:") ? "codex" : "pi")
+    : initialSessionId && !initialSessionRestored ? classifySessionEngine(initialSessionId)
     : executionEngine;
   const catalogConnectionId = catalogEngine === "codex"
     ? (codexSessionConnectionId(selectedSession?.id)
       ?? codexSessionConnectionId(!initialSessionRestored ? initialSessionId : null)
       ?? selectedCodexConnectionId
-      ?? "legacy")
+      ?? (codexNativeMode ? "native" : "legacy"))
     : null;
   const chatConnectionId = activeExecutionEngine === "codex"
     ? (codexSessionConnectionId(selectedSession?.id)
@@ -306,9 +310,7 @@ export function deriveAppShellCatalogScope(params: {
       ?? selectedCodexConnectionId)
     : null;
   const engineLocalSessions = executionEngineReady
-    ? localSessions.filter((session) => (
-      catalogEngine === "codex" ? session.id.startsWith("codex:") : !session.id.startsWith("codex:")
-    ))
+    ? localSessions.filter((session) => classifySessionEngine(session.id) === catalogEngine)
     : [];
   const scopedLocalSessions = catalogEngine === "codex"
     ? engineLocalSessions.filter((session) => codexSessionConnectionId(session.id) === catalogConnectionId)

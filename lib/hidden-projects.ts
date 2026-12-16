@@ -1,8 +1,8 @@
 import type { RecentProject } from "./project-groups";
 
-export type HiddenProject = { engine: "pi" | "codex"; connectionId: string | null; key: string; root: string };
+export type HiddenProject = { engine: "pi" | "codex" | "acp"; connectionId: string | null; key: string; root: string };
 
-export function projectScope(engine: "pi" | "codex", connectionId?: string | null): Pick<HiddenProject, "engine" | "connectionId"> {
+export function projectScope(engine: "pi" | "codex" | "acp", connectionId?: string | null): Pick<HiddenProject, "engine" | "connectionId"> {
   return { engine, connectionId: engine === "codex" ? (connectionId || "legacy") : null };
 }
 

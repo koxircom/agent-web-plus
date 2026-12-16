@@ -19,7 +19,12 @@ export function observedPromptRequestIds(rows: PendingPromptSubmission[], snapsh
     if (!entryId || values.filter(id => id === entryId).length !== 1 || snapshot.context.entryIds.filter(id => id === entryId).length !== 1) return [];
     const message = snapshot.context.messages[snapshot.context.entryIds.indexOf(entryId)];
     if (message?.role !== "user") return [];
-    if (!row.sessionId.startsWith("codex:")) return piOriginalMatchesMessage(row, message) ? [row.requestId] : [];
+    if (!row.sessionId.startsWith("codex:")) {
+      const allowMissingReplayImages = row.sessionId.startsWith("acp:");
+      return piOriginalMatchesMessage(row, message, allowMissingReplayImages ? { allowMissingReplayImages: true } : undefined)
+        ? [row.requestId]
+        : [];
+    }
     const original = {role:"user", content:[{type:"text",text:row.message}, ...(row.images ?? []).map(image => ({type:"image",...image}))]} as AgentMessage;
     return userMessageKey(original) === userMessageKey(message) ? [row.requestId] : [];
   });
@@ -45,7 +50,10 @@ export function observedLivePiPromptRequestIds(rows: PendingPromptSubmission[], 
     if (!match || match.count !== 1 || entryCounts.get(match.entryId) !== 1 || rowCounts.get(row.requestId) !== 1
       || (row.observedEntryId && row.observedEntryId !== match.entryId)
       || (persistedEntries[row.requestId] && persistedEntries[row.requestId] !== match.entryId)) return [];
-    return piOriginalMatchesMessage(row, match.message) ? [row.requestId] : [];
+    const allowMissingReplayImages = sessionId.startsWith("acp:");
+    return piOriginalMatchesMessage(row, match.message, allowMissingReplayImages ? { allowMissingReplayImages: true } : undefined)
+      ? [row.requestId]
+      : [];
   });
 }
 

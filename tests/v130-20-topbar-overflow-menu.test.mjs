@@ -5,7 +5,7 @@ import test from "node:test";
 
 const root = process.cwd();
 
-test("v1.30.20 wires Google Antigravity vertical 3-dot overflow menu cleanly without horizontal clipping", async () => {
+test("v1.30.20+ puts topbar secondary actions into the ⋮ menu beside the file panel toggle", async () => {
   const [globalsCss, topBarSrc, overflowMenuSrc, toolbarSrc, gitPanelSrc] = await Promise.all([
     readFile(path.join(root, "app/globals.css"), "utf8"),
     readFile(path.join(root, "components/app-shell/AppShellTopBar.tsx"), "utf8"),
@@ -25,9 +25,9 @@ test("v1.30.20 wires Google Antigravity vertical 3-dot overflow menu cleanly wit
   assert.match(overflowMenuSrc, /<circle cx="12" cy="18\.5"/);
   assert.match(overflowMenuSrc, /createPortal\(/);
 
-  assert.match(topBarSrc, /computeTopbarOverflow\(/);
-  assert.match(topBarSrc, /ResizeObserver/);
-  assert.match(topBarSrc, /hideTrigger/);
+  assert.doesNotMatch(topBarSrc, /computeTopbarOverflow\(/);
+  assert.match(topBarSrc, /<TopbarOverflowButton[\s\S]*?renderMainFileToggle\(false\)/);
+  assert.match(topBarSrc, /desktopMenuIds/);
   assert.match(toolbarSrc, /buildOverflowItems/);
   assert.match(gitPanelSrc, /if \(variant === "topbar" && hideTrigger\) \{\s*return <>\{drawerNode\}<\/>;/);
 });

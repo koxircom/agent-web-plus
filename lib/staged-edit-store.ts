@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { getGlobalSingleton } from "./global-registry.ts";
+
+export const MAX_RESOLVED_STAGED_PROPOSALS = 256;
+export const RESOLVED_STAGED_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 
 export type StagedEditStatus = "pending" | "accepted" | "rejected" | "conflict";
 
@@ -41,25 +45,59 @@ interface PendingWaiter {
 interface StagedEditRuntimeState {
   proposals: Map<string, StagedEditProposal>;
   waiters: Map<string, PendingWaiter>;
+  acceptInFlight: Map<string, Promise<StagedEditResolution>>;
 }
 
 const STAGED_STATE_KEY = Symbol.for("pi-web.stagedEditStore.v1");
 
 function getStoreState(): StagedEditRuntimeState {
-  const g = globalThis as Record<symbol, StagedEditRuntimeState | undefined>;
-  if (!g[STAGED_STATE_KEY]) {
-    g[STAGED_STATE_KEY] = {
-      proposals: new Map(),
-      waiters: new Map(),
-    };
+  const state = getGlobalSingleton<StagedEditRuntimeState>(STAGED_STATE_KEY, () => ({
+    proposals: new Map(),
+    waiters: new Map(),
+    acceptInFlight: new Map(),
+  }));
+  if (!state.acceptInFlight) {
+    state.acceptInFlight = new Map();
   }
-  return g[STAGED_STATE_KEY]!;
+  return state;
+}
+
+export function pruneResolvedStagedEdits(
+  now = Date.now(),
+  maxResolved = MAX_RESOLVED_STAGED_PROPOSALS,
+  ttlMs = RESOLVED_STAGED_PROPOSAL_TTL_MS,
+): number {
+  const state = getStoreState();
+  let removed = 0;
+  const resolvedEntries: Array<{ id: string; resolvedAt: number }> = [];
+
+  for (const [id, proposal] of state.proposals) {
+    if (proposal.status === "pending") continue;
+    const resolvedAt = proposal.resolvedAt ?? proposal.createdAt;
+    if (now - resolvedAt >= ttlMs) {
+      state.proposals.delete(id);
+      removed += 1;
+    } else {
+      resolvedEntries.push({ id, resolvedAt });
+    }
+  }
+
+  if (resolvedEntries.length > maxResolved) {
+    resolvedEntries.sort((a, b) => a.resolvedAt - b.resolvedAt);
+    const excess = resolvedEntries.length - maxResolved;
+    for (let i = 0; i < excess; i += 1) {
+      state.proposals.delete(resolvedEntries[i]!.id);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 export function resetStagedEditStoreForTests(): void {
   const state = getStoreState();
   state.proposals.clear();
   state.waiters.clear();
+  state.acceptInFlight.clear();
 }
 
 export function hashFileContent(content: string): string {
@@ -126,6 +164,7 @@ export function createStagedEditProposal(input: {
     createdAt: Date.now(),
   };
   const state = getStoreState();
+  pruneResolvedStagedEdits();
   state.proposals.set(proposal.id, proposal);
   return proposal;
 }
@@ -184,10 +223,15 @@ function settleWaiter(id: string, resolution: StagedEditResolution): void {
     state.waiters.delete(id);
     waiter.resolve(resolution);
   }
+  pruneResolvedStagedEdits();
 }
 
 export async function acceptStagedEdit(id: string): Promise<StagedEditResolution> {
   const state = getStoreState();
+  const existingFlight = state.acceptInFlight.get(id);
+  if (existingFlight) {
+    return await existingFlight;
+  }
   const proposal = state.proposals.get(id);
   if (!proposal) {
     throw new Error("未找到对应的暂存变更单");
@@ -196,53 +240,79 @@ export async function acceptStagedEdit(id: string): Promise<StagedEditResolution
     return { status: proposal.status, proposal };
   }
 
-  // Optimistic lock verification across all files before any disk write.
-  for (const file of proposal.files) {
-    let currentContent: string | null = null;
-    try {
-      currentContent = await readFile(file.path, "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
-    }
-    const currentHash = currentContent === null ? null : hashFileContent(currentContent);
-    if (currentHash !== file.originalHash) {
-      proposal.status = "conflict";
-      proposal.reason = `文件 ${file.displayPath} 在暂存期间已被外部修改`;
-      proposal.resolvedAt = Date.now();
-      const res: StagedEditResolution = {
-        status: "conflict",
-        proposal,
-        error: proposal.reason,
-      };
-      settleWaiter(id, res);
-      return res;
-    }
-  }
-
-  // If an active tool_call hook is awaiting this decision, let the native tool execute
-  // the verified disk mutation itself once allowed (avoids double-applying `edit`/`hashline_edit`).
-  const hasActiveWaiter = state.waiters.has(id);
-  if (!hasActiveWaiter) {
-    // Apply all files atomically after hash checks pass.
+  const run = (async (): Promise<StagedEditResolution> => {
+    // Optimistic lock verification across all files before any disk write.
     for (const file of proposal.files) {
-      if (file.isDelete) {
-        try {
-          await unlink(file.path);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
-        }
-      } else {
-        await mkdir(path.dirname(file.path), { recursive: true });
-        await writeFile(file.path, file.afterContent, "utf8");
+      let currentContent: string | null = null;
+      try {
+        currentContent = await readFile(file.path, "utf8");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      }
+      // Re-check status after every await so concurrent reject/abort never writes to disk.
+      if (proposal.status !== "pending") {
+        return { status: proposal.status, proposal };
+      }
+      const currentHash = currentContent === null ? null : hashFileContent(currentContent);
+      if (currentHash !== file.originalHash) {
+        proposal.status = "conflict";
+        proposal.reason = `文件 ${file.displayPath} 在暂存期间已被外部修改`;
+        proposal.resolvedAt = Date.now();
+        const res: StagedEditResolution = {
+          status: "conflict",
+          proposal,
+          error: proposal.reason,
+        };
+        settleWaiter(id, res);
+        return res;
       }
     }
-  }
 
-  proposal.status = "accepted";
-  proposal.resolvedAt = Date.now();
-  const res: StagedEditResolution = { status: "accepted", proposal };
-  settleWaiter(id, res);
-  return res;
+    if (proposal.status !== "pending") {
+      return { status: proposal.status, proposal };
+    }
+
+    // If an active tool_call hook is awaiting this decision, let the native tool execute
+    // the verified disk mutation itself once allowed (avoids double-applying `edit`/`hashline_edit`).
+    const hasActiveWaiter = state.waiters.has(id);
+    if (!hasActiveWaiter) {
+      // Apply all files atomically after hash checks pass.
+      for (const file of proposal.files) {
+        if (proposal.status !== "pending") {
+          return { status: proposal.status, proposal };
+        }
+        if (file.isDelete) {
+          try {
+            await unlink(file.path);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+          }
+        } else {
+          await mkdir(path.dirname(file.path), { recursive: true });
+          await writeFile(file.path, file.afterContent, "utf8");
+        }
+      }
+    }
+
+    if (proposal.status !== "pending") {
+      return { status: proposal.status, proposal };
+    }
+
+    proposal.status = "accepted";
+    proposal.resolvedAt = Date.now();
+    const res: StagedEditResolution = { status: "accepted", proposal };
+    settleWaiter(id, res);
+    return res;
+  })();
+
+  state.acceptInFlight.set(id, run);
+  try {
+    return await run;
+  } finally {
+    if (state.acceptInFlight.get(id) === run) {
+      state.acceptInFlight.delete(id);
+    }
+  }
 }
 
 export function rejectStagedEdit(id: string, reason = "用户已拒绝本次暂存变更"): StagedEditResolution {

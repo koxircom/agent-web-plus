@@ -1,17 +1,164 @@
 "use client";
 
-import React from "react";
+import React, { useContext, useEffect, useState } from "react";
 import {
   TOP_BAR_ICON_BUTTON_SIZE,
 } from "./app-shell-helpers";
 import { ToolSafetyModeMenu } from "../ToolSafetyModeMenu";
 import { useIsNarrowMobile } from "@/hooks/useIsMobile";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
+import { OpenSessionContext } from "../open-session-context";
 import { BranchNavigator, SettingsShortcuts } from "./AppShellDynamicPanels";
 import { SessionUsageSummary } from "../SessionUsageSummary";
 import type { TerminalTab } from "../terminal-tab-state";
 import type { TopbarOverflowMenuItem } from "./TopbarOverflowMenu";
 import type { TopbarOverflowItemId } from "./topbar-overflow";
+
+interface ToolbarHandoffSourceMeta {
+  handoffFromSessionId: string;
+  handoffFromTitle: string;
+}
+
+const HANDOFF_SOURCE_STORAGE_PREFIX = "pi-web:handoff-source:";
+const HANDOFF_SOURCE_EVENT = "pi-web:handoff-source-updated";
+
+function readToolbarHandoffMeta(sessionId: string): ToolbarHandoffSourceMeta | null {
+  if (typeof window === "undefined" || !sessionId) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${HANDOFF_SOURCE_STORAGE_PREFIX}${sessionId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ToolbarHandoffSourceMeta>;
+    if (typeof parsed?.handoffFromSessionId === "string" && parsed.handoffFromSessionId) {
+      return {
+        handoffFromSessionId: parsed.handoffFromSessionId,
+        handoffFromTitle: typeof parsed.handoffFromTitle === "string" && parsed.handoffFromTitle
+          ? parsed.handoffFromTitle
+          : parsed.handoffFromSessionId,
+      };
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return null;
+}
+
+function HandoffToolbarCluster({
+  sessionId,
+  sessionTitle,
+  transient,
+  mobile,
+}: {
+  sessionId?: string;
+  sessionTitle?: string;
+  transient?: boolean;
+  mobile: boolean;
+}) {
+  const openSessionInApp = useContext(OpenSessionContext);
+  const [sourceMeta, setSourceMeta] = useState<ToolbarHandoffSourceMeta | null>(() => (
+    sessionId ? readToolbarHandoffMeta(sessionId) : null
+  ));
+
+  useEffect(() => {
+    if (!sessionId || transient || sessionId.startsWith("codex:") || sessionId.startsWith("acp:")) {
+      setSourceMeta(null);
+      return;
+    }
+    const cached = readToolbarHandoffMeta(sessionId);
+    setSourceMeta(cached);
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown; meta?: ToolbarHandoffSourceMeta }>).detail;
+      if (detail?.sessionId === sessionId && detail.meta?.handoffFromSessionId) {
+        setSourceMeta(detail.meta);
+      }
+    };
+    window.addEventListener(HANDOFF_SOURCE_EVENT, onUpdated);
+
+    const controller = new AbortController();
+    if (!cached) {
+      void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/handoff?meta=1`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = await res.json().catch(() => ({})) as { sourceMetadata?: ToolbarHandoffSourceMeta | null };
+          const meta = data.sourceMetadata;
+          if (!controller.signal.aborted && meta?.handoffFromSessionId) {
+            setSourceMeta(meta);
+            try {
+              window.sessionStorage.setItem(`${HANDOFF_SOURCE_STORAGE_PREFIX}${sessionId}`, JSON.stringify(meta));
+            } catch {
+              // Ignore private mode storage errors.
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      controller.abort();
+      window.removeEventListener(HANDOFF_SOURCE_EVENT, onUpdated);
+    };
+  }, [sessionId, transient]);
+
+  if (!sessionId || transient || sessionId.startsWith("codex:") || sessionId.startsWith("acp:")) return null;
+
+  const shortSource = sourceMeta?.handoffFromTitle
+    ? (sourceMeta.handoffFromTitle.length > 14 ? `${sourceMeta.handoffFromTitle.slice(0, 14)}…` : sourceMeta.handoffFromTitle)
+    : "";
+
+  return (
+    <>
+      {sourceMeta && (
+        <button
+          type="button"
+          data-handoff-source-link="true"
+          className={mobile ? undefined : "ow-topbar-btn"}
+          title={`返回来源会话：${sourceMeta.handoffFromTitle}`}
+          aria-label={`返回来源会话：${sourceMeta.handoffFromTitle}`}
+          onClick={() => openSessionInApp?.(sourceMeta.handoffFromSessionId)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            height: mobile ? "100%" : 24,
+            padding: mobile ? "0 6px" : "0 8px",
+            borderRadius: mobile ? 0 : 999,
+            border: mobile ? "none" : "1px solid var(--ow-border, var(--border))",
+            ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
+            background: "var(--bg-subtle)",
+            color: "var(--text-muted)",
+            fontSize: 11,
+            cursor: "pointer",
+            flexShrink: 0,
+            whiteSpace: "nowrap",
+          }}
+        >
+          <span aria-hidden="true">↩</span>
+          {!mobile && <span>{shortSource}</span>}
+        </button>
+      )}
+
+    </>
+  );
+}
+
+const TOPBAR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function resolveTopbarSessionTitle(
+  session: { id?: string; name?: string | null; firstMessage?: string | null } | null | undefined,
+): string | null {
+  if (!session) return null;
+  const rawName = typeof session.name === "string" ? session.name.trim() : "";
+  if (rawName && rawName !== session.id && !TOPBAR_UUID_RE.test(rawName)) {
+    return rawName;
+  }
+  const rawFirst = typeof session.firstMessage === "string" ? session.firstMessage.replace(/\s+/g, " ").trim() : "";
+  if (rawFirst && rawFirst !== "(no messages)") {
+    return rawFirst;
+  }
+  return null;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function useAppShellToolbarRenderers(ctx: any) {
@@ -172,37 +319,35 @@ export function useAppShellToolbarRenderers(ctx: any) {
   };
 
   const renderTitleActionButton = (mobile: boolean) => {
-    if (!mobile && !showChat) return null;
-    const { disabled, isSuccess, isError, label, title } = getTitleActionMeta();
+    if (mobile || !showChat) return null;
+    const sessionTitle = resolveTopbarSessionTitle(selectedSession);
+    const displayText = sessionTitle ?? (locale === "en" ? "New chat" : "新会话");
     return (
-      <button
-        type="button"
-        onClick={() => {
-          void handleAutoName();
-          if (mobile && isNarrowMobile) setMobileToolbarMoreOpen(true);
-        }}
-        disabled={disabled}
-        title={title}
-        aria-label={label}
-        className={mobile ? undefined : "ow-topbar-btn"}
+      <div
+        title={sessionTitle ?? displayText}
+        aria-label={displayText}
+        data-topbar-session-title={sessionTitle ? "true" : "empty"}
         style={{
-          display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-          height: mobile ? "100%" : 28, padding: mobile ? 0 : "0 10px",
-          background: "none", border: "none",
-          borderRadius: mobile ? 0 : 8,
-          ...(mobile ? { borderRight: "1px solid var(--ow-border, var(--border))" } : {}),
-          color: isError ? "#dc2626" : isSuccess ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)",
-          cursor: disabled ? "not-allowed" : "pointer",
-          opacity: disabled && autoNameStatus.kind !== "naming" ? 0.45 : 1,
-          flexShrink: 0, fontSize: 11.5, whiteSpace: "nowrap",
-          transition: "color 0.14s, background-color 0.14s, opacity 0.14s",
+          display: "flex",
+          alignItems: "center",
+          maxWidth: "clamp(140px, 32vw, 440px)",
+          minWidth: 0,
+          height: 28,
+          padding: "0 8px",
+          color: sessionTitle ? "var(--text)" : "var(--text-dim)",
+          fontSize: 12.5,
+          fontWeight: sessionTitle ? 500 : 400,
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          userSelect: "text",
+          flexShrink: 1,
         }}
-        data-mobile-toolbar-action={mobile ? "name" : undefined}
       >
-        {renderTitleIcon()}
-        {!mobile && <span>{label}</span>}
-      </button>
+        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {displayText}
+        </span>
+      </div>
     );
   };
 
@@ -348,15 +493,39 @@ export function useAppShellToolbarRenderers(ctx: any) {
 
   const renderSessionStatsButton = (mobile: boolean) => {
     if (!showChat || activeExecutionEngine === "codex") return null;
-    return <SessionUsageSummary mobile={mobile} covered={false} pushRight={false}
+    const summaryEl = <SessionUsageSummary mobile={mobile} covered={false} pushRight={false}
       active={activeTopPanel === "session"} locale={locale} onClick={(event) => toggleTopPanel("session", false, event?.currentTarget ?? null)}
       usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
       contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
       cost={sessionStats?.cost??0}/>;
+    if (mobile) {
+      return (
+        <>
+          <HandoffToolbarCluster
+            sessionId={selectedSession?.id}
+            sessionTitle={selectedSession?.name || selectedSession?.firstMessage}
+            transient={selectedSession?.transient}
+            mobile
+          />
+          {summaryEl}
+        </>
+      );
+    }
+    return (
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, flex: "0 1 auto", maxWidth: "100%", overflow: "hidden" }}>
+        <HandoffToolbarCluster
+          sessionId={selectedSession?.id}
+          sessionTitle={selectedSession?.name || selectedSession?.firstMessage}
+          transient={selectedSession?.transient}
+          mobile={false}
+        />
+        {summaryEl}
+      </div>
+    );
   };
 
   const renderTerminalButton = (mobile: boolean) => {
-    if (!piExecutionReady || !activeCwd || (webUserCaps.loaded && !webUserCaps.permissions.allowTerminal)) return null;
+    if ((!piExecutionReady && activeExecutionEngine !== "acp") || !activeCwd || (webUserCaps.loaded && !webUserCaps.permissions.allowTerminal)) return null;
     const activeTerminalTab = rightPanelOpen
       ? terminalTabs.find((tab: TerminalTab) => tab.id === activeFileTabId && tab.cwd === activeCwd)
       : undefined;
@@ -404,7 +573,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
   };
 
   const renderCheckpointButton = (mobile: boolean) => {
-    if (!showChat || activeExecutionEngine === "codex") return null;
+    if (!showChat || !piExecutionReady) return null;
     const open = activeTopPanel === "checkpoints";
     const fullLabel = locale === "zh-TW" ? "程式碼快照回滾" : locale.startsWith("zh") ? "代码快照回滚" : "Code Checkpoint Rollback";
     const shortLabel = locale === "zh-TW" ? "快照" : locale.startsWith("zh") ? "快照" : "Checkpoints";
@@ -600,6 +769,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
           }
         },
       });
+
     }
 
     for (const id of ids) {
@@ -630,7 +800,10 @@ export function useAppShellToolbarRenderers(ctx: any) {
           section: "actions",
           disabled,
           active: isSuccess,
-          dataAttributes: { "data-mobile-toolbar-action": mobileMenu ? "name" : undefined },
+          dataAttributes: {
+            "data-topbar-auto-name": "true",
+            "data-mobile-toolbar-action": mobileMenu ? "name" : undefined,
+          },
           icon: renderTitleIcon(),
           onSelect: () => {
             onCloseOverflow();
@@ -638,7 +811,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
           },
         });
       } else if (id === "terminal") {
-        if (!piExecutionReady || !activeCwd || (webUserCaps.loaded && !webUserCaps.permissions.allowTerminal)) continue;
+        if ((!piExecutionReady && activeExecutionEngine !== "acp") || !activeCwd || (webUserCaps.loaded && !webUserCaps.permissions.allowTerminal)) continue;
         const activeTerminalTab = rightPanelOpen
           ? terminalTabs.find((tab: TerminalTab) => tab.id === activeFileTabId && tab.cwd === activeCwd)
           : undefined;
@@ -714,7 +887,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
           },
         });
       } else if (id === "checkpoints") {
-        if (!showChat || activeExecutionEngine === "codex") continue;
+        if (!showChat || !piExecutionReady) continue;
         const shortLabel = locale === "zh-TW" ? "快照" : locale.startsWith("zh") ? "快照" : "Checkpoints";
         const fullLabel = locale === "zh-TW" ? "程式碼快照回滾" : locale.startsWith("zh") ? "代码快照回滚" : "Code Checkpoint Rollback";
         items.push({
@@ -780,6 +953,56 @@ export function useAppShellToolbarRenderers(ctx: any) {
           onSelect: () => {
             onCloseOverflow();
             toggleTopPanel("safety", false, anchorEl);
+          },
+        });
+      } else if (id === "handoff") {
+        if (!selectedSession || !piExecutionReady || selectedSession.transient) continue;
+        items.push({
+          id: "handoff",
+          label: locale === "en" ? "Hand off session" : "交接新会话",
+          title: "交接新会话 (/handoff)",
+          section: "actions",
+          dataAttributes: {
+            "data-handoff-trigger": "true",
+            ...(mobileMenu ? { "data-mobile-toolbar-handoff": "true" } : {}),
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("pi-web:open-handoff-modal", {
+                detail: { sessionId: selectedSession.id, title: selectedSession.name || selectedSession.firstMessage },
+              }));
+            }
+          },
+        });
+      } else if (id === "share") {
+        if (!selectedSession || (!piExecutionReady && !selectedSession.id.startsWith("acp:")) || selectedSession.transient) continue;
+        items.push({
+          id: "share",
+          label: locale === "en" ? "Share read-only link" : "分享只读链接",
+          title: "分享只读链接 (/share)",
+          section: "actions",
+          dataAttributes: {
+            "data-share-trigger": "true",
+            ...(mobileMenu ? { "data-mobile-toolbar-share": "true" } : {}),
+          },
+          icon: (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><polyline points="16 6 12 2 8 6" /><line x1="12" y1="2" x2="12" y2="15" />
+            </svg>
+          ),
+          onSelect: () => {
+            onCloseOverflow();
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("pi-web:open-share-modal", {
+                detail: { sessionId: selectedSession.id, title: selectedSession.name || selectedSession.firstMessage },
+              }));
+            }
           },
         });
       } else if (id === "debug") {

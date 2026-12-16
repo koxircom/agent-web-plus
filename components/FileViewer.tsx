@@ -19,11 +19,13 @@ import {
   isImagePath,
   isVideoPath,
 } from "@/lib/file-types";
-import { getFileApiUrl, getFileDirectory, getFileName, getRelativeFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { getFileApiUrl, getFileDirectory, getFileName, getRelativeFilePath, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { FolderIcon, getFileIcon } from "./FileIcons";
 import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLineRange, type FileLinkTarget } from "@/lib/file-links";
 import { ExcelSheetPreview } from "./ExcelSheetPreview";
 import { parseFrontmatter } from "@/lib/frontmatter";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
+import { isExternalHttpHref, sanitizeMarkdownHref, sanitizeMarkdownImageSrc } from "@/lib/markdown-link-safety";
 import { isPlantUmlLang } from "@/lib/plantuml";
 import { CodeBlock, MermaidBlock, NativeCodePre } from "./MermaidBlock";
 import { PlantUmlBlock } from "./PlantUmlBlock";
@@ -31,7 +33,7 @@ import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { FrontmatterCard } from "./FrontmatterCard";
 import type { GitFileDiffResponse, GitStatusResponse } from "@/lib/git-types";
 import { useI18n } from "@/hooks/useI18n";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { isEnhancementPluginEnabled, subscribeEnhancementPreferences } from "@/lib/enhancement-preferences-store";
 import { loadNativeReadonlyImageGallery } from "@/lib/image-capabilities";
 import {
   resolveInitialFileDisplayMode,
@@ -75,10 +77,6 @@ interface FileData {
   nextOffset: number;
   truncated: boolean;
 }
-
-type ExcelPreviewWindow = Window & {
-  __PI_ENH_IS_PLUGIN_ENABLED__?: (pluginId: string) => boolean;
-};
 
 const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
 const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
@@ -360,11 +358,9 @@ function TextFileViewer({
   const scanGuard = useNativeCodeScanGuard();
   const { t } = useI18n();
   const isExcelFile = /\.(xlsx|xls|csv|tsv)$/i.test(filePath);
-  const [excelPreviewEnabled, setExcelPreviewEnabled] = useState(() => {
-    if (typeof window === "undefined") return false;
-    const isPluginEnabled = (window as ExcelPreviewWindow).__PI_ENH_IS_PLUGIN_ENABLED__;
-    return typeof isPluginEnabled === "function" && isPluginEnabled("excel-sheet-preview");
-  });
+  const [excelPreviewEnabled, setExcelPreviewEnabled] = useState(() =>
+    isEnhancementPluginEnabled("excel-sheet-preview"),
+  );
   const [showExcelSource, setShowExcelSource] = useState(false);
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
@@ -373,6 +369,7 @@ function TextFileViewer({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dirEntries, setDirEntries] = useState<Array<{ name: string; isDir: boolean; size?: number; modified?: string }> | null>(null);
   const requestedInitialDisplayMode = resolveInitialFileDisplayMode(initialState, initialDisplayMode);
   const initialWrapLines = resolveInitialWrapLines(initialState, filePath);
   const initialScrollTop = initialState?.scrollTop ?? 0;
@@ -411,11 +408,16 @@ function TextFileViewer({
         setExcelPreviewEnabled(detail.enabled);
         return;
       }
-      const isPluginEnabled = (window as ExcelPreviewWindow).__PI_ENH_IS_PLUGIN_ENABLED__;
-      setExcelPreviewEnabled(typeof isPluginEnabled === "function" && isPluginEnabled("excel-sheet-preview"));
+      setExcelPreviewEnabled(isEnhancementPluginEnabled("excel-sheet-preview"));
     };
+    const unsubscribe = subscribeEnhancementPreferences(() => {
+      setExcelPreviewEnabled(isEnhancementPluginEnabled("excel-sheet-preview"));
+    });
     window.addEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
-    return () => window.removeEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
+    };
   }, []);
 
   onStateChangeRef.current = onStateChange;
@@ -463,12 +465,29 @@ function TextFileViewer({
     const requestId = ++contentRequestRef.current;
     return fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: offset || undefined }, executionEngine, connectionId))
       .then((r) => r.json())
-      .then((d: FileData & { error?: string }) => {
+      .then(async (d: FileData & { error?: string }) => {
         if (requestId !== contentRequestRef.current) return null;
+        if (d.error === "Not a file" && offset === 0) {
+          try {
+            const listResp = await fetch(getFileApiUrl(filePath, "list", sourceSessionId, undefined, executionEngine, connectionId));
+            const listData = await listResp.json() as { entries?: Array<{ name: string; isDir: boolean; size?: number; modified?: string }>; error?: string };
+            if (requestId !== contentRequestRef.current) return null;
+            if (listResp.ok && Array.isArray(listData.entries)) {
+              setError(null);
+              setData(null);
+              setDirEntries(listData.entries);
+              return null;
+            }
+          } catch {
+            // Fall through to showing the original error
+          }
+        }
         if (d.error) {
+          setDirEntries(null);
           setError(d.error);
           return null;
         }
+        setDirEntries(null);
         setError(null);
         setData((current) => offset && current
           ? { ...d, content: current.content + d.content }
@@ -477,6 +496,7 @@ function TextFileViewer({
       })
       .catch((e) => {
         if (requestId !== contentRequestRef.current) return null;
+        setDirEntries(null);
         setError(String(e));
         return null;
       });
@@ -518,6 +538,7 @@ function TextFileViewer({
     setLoading(true);
     setError(null);
     setData(null);
+    setDirEntries(null);
     setGitDiff(null);
     setGitDiffResolved(false);
     setWatching(false);
@@ -538,7 +559,7 @@ function TextFileViewer({
   }, [fetchContent, fetchGitDiff, filePath]);
 
   useFileWatch({
-    filePath,
+    filePath: dirEntries === null ? filePath : "",
     sourceSessionId,
     executionEngine,
     connectionId,
@@ -808,6 +829,98 @@ function TextFileViewer({
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 13 }}>
         {t("i18n.loading")}
+      </div>
+    );
+  }
+
+  if (dirEntries !== null) {
+    const parentDir = getFileDirectory(filePath);
+    const canGoParent = Boolean(parentDir && parentDir !== filePath && parentDir !== "/");
+    return (
+      <div
+        className="file-viewer-shell"
+        data-file-viewer-directory="true"
+        style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", position: "relative" }}
+      >
+        <div
+          className="file-viewer-toolbar"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "5px 12px",
+            borderBottom: "1px solid var(--border)",
+            fontSize: 11,
+            color: "var(--text-dim)",
+            background: "var(--bg)",
+            flexShrink: 0,
+          }}
+        >
+          <span className="file-viewer-path" style={{ fontFamily: "var(--font-mono)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
+            {filePath}
+          </span>
+          <span className="file-viewer-meta" style={{ flexShrink: 0 }}>{dirEntries.length} 项</span>
+          <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            {canGoParent && onOpenFile && (
+              <button
+                type="button"
+                className="file-viewer-mode-button"
+                title={parentDir}
+                onClick={() => onOpenFile(parentDir)}
+              >
+                上级
+              </button>
+            )}
+            <button
+              type="button"
+              className="file-viewer-mode-button"
+              onClick={() => { void fetchContent(filePath); }}
+            >
+              刷新
+            </button>
+          </div>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "6px 8px" }}>
+          {dirEntries.length === 0 ? (
+            <div style={{ padding: "24px 12px", textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>
+              空目录
+            </div>
+          ) : (
+            dirEntries.map((entry) => {
+              const targetPath = joinFilePath(filePath, entry.name);
+              return (
+                <button
+                  key={`${entry.isDir ? "d" : "f"}:${entry.name}`}
+                  type="button"
+                  data-dir-entry={entry.name}
+                  data-dir-entry-kind={entry.isDir ? "dir" : "file"}
+                  onClick={() => onOpenFile?.(targetPath)}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "6px 8px",
+                    border: "none",
+                    borderRadius: 6,
+                    background: "transparent",
+                    color: "var(--text)",
+                    fontSize: 12.5,
+                    textAlign: "left",
+                    cursor: onOpenFile ? "pointer" : "default",
+                  }}
+                >
+                  <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center" }}>
+                    {entry.isDir ? <FolderIcon size={14} /> : getFileIcon(entry.name, 14)}
+                  </span>
+                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {entry.name}{entry.isDir ? "/" : ""}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
       </div>
     );
   }
@@ -1126,7 +1239,17 @@ function TextFileViewer({
                     ? resolveLocalFileLink(href, markdownDirectory, cwd ?? markdownDirectory)
                     : null;
                   if (!linkedFile || !onOpenFile) {
-                    return <a href={href} {...props}>{children}</a>;
+                    const safeHref = sanitizeMarkdownHref(href, { allowFileScheme: false });
+                    const isExternal = isExternalHttpHref(safeHref);
+                    return (
+                      <a
+                        href={safeHref}
+                        {...(isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                        {...props}
+                      >
+                        {children}
+                      </a>
+                    );
                   }
 
                   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -1135,7 +1258,7 @@ function TextFileViewer({
                     onOpenFile(linkedFile.path, linkedFile.target);
                   };
 
-                  return <a href={href} {...props} onClick={handleClick}>{children}</a>;
+                  return <a href={sanitizeMarkdownHref(href, { allowFileScheme: true })} {...props} onClick={handleClick}>{children}</a>;
                 },
                 img({ src, alt, ...props }) {
                   delete props.node;
@@ -1144,7 +1267,7 @@ function TextFileViewer({
                     : null;
                   const imageSrc = imagePath
                     ? getFileApiUrl(imagePath, "read", sourceSessionId, undefined, executionEngine, connectionId)
-                    : src;
+                    : sanitizeMarkdownImageSrc(typeof src === "string" ? src : undefined);
                   // Dynamic local paths are served directly by the file API.
                   // eslint-disable-next-line @next/next/no-img-element
                   return <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;

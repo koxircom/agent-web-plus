@@ -21,6 +21,7 @@ import type {
   AttachedImage,
   ChatInputHandle,
   NativeComposerContextApi,
+  PendingImageOwnerEntry,
 } from "./chat-input-types";
 import {
   canRestoreUserMessage,
@@ -71,7 +72,7 @@ export interface ImperativeComposerOpsContext {
   buildCurrentDraft: (overrides?: Partial<ChatDraft>) => ChatDraft;
   pendingImageCountRef: MutableRefObject<number>;
   draftHydrationPromiseRef: MutableRefObject<Promise<void>>;
-  pendingImageOwnersRef: MutableRefObject<Set<{ key: string | undefined; count: number }>>;
+  pendingImageOwnersRef: MutableRefObject<Set<PendingImageOwnerEntry>>;
   pendingImagesForOwner: (key: string | undefined) => number;
   setValue: Dispatch<SetStateAction<string>>;
   setAtQuery: (v: null) => void;
@@ -353,6 +354,87 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
       setAttachedImages(next);
       const owner = draftKeyRef.current;
       if (owner) setDraft(owner, buildCurrentDraft({ images: next.map(imageToDraftImage) }));
+      return true;
+    },
+    mergeExternalDraft(draft: ChatDraft) {
+      if (!draft) return false;
+      const incomingText = typeof draft.value === "string" ? draft.value : "";
+      const currentText = valueRef.current;
+      const shouldAppendText = Boolean(
+        incomingText
+        && currentText !== incomingText
+        && !currentText.endsWith(`\n\n${incomingText}`),
+      );
+      const nextValue = !currentText.trim()
+        ? incomingText
+        : shouldAppendText
+          ? `${currentText}\n\n${incomingText}`
+          : currentText;
+
+      const currentImages = attachedImagesRef.current;
+      const existingImageKeys = new Set(currentImages.map((img) => `${img.mimeType}:${img.data}`));
+      const availableSlots = Math.max(0, MAX_ATTACHED_IMAGES - currentImages.length);
+      const incomingImages: AttachedImage[] = [];
+      for (const img of draft.images ?? []) {
+        if (incomingImages.length >= availableSlots) break;
+        if (!isBase64ImageWithinLimits(img)) continue;
+        const key = `${img.mimeType}:${img.data}`;
+        if (existingImageKeys.has(key)) continue;
+        existingImageKeys.add(key);
+        incomingImages.push(...draftImagesToAttachedImages([img]));
+      }
+      const nextImages = incomingImages.length > 0 ? [...currentImages, ...incomingImages] : currentImages;
+
+      const currentFiles = attachedFilesRef.current;
+      const existingFileIds = new Set(currentFiles.map((f) => f.id));
+      const incomingFiles = (draft.files ?? [])
+        .filter((f) => Boolean(f?.id) && !existingFileIds.has(f.id))
+        .map((f) => ({ ...f }));
+      const nextFiles = incomingFiles.length > 0 ? [...currentFiles, ...incomingFiles] : currentFiles;
+
+      const currentReferences = attachedReferencesRef.current;
+      const existingRefIds = new Set(currentReferences.map((r) => r.id));
+      const incomingReferences = (draft.references ?? [])
+        .filter((r) => Boolean(r?.id) && !existingRefIds.has(r.id))
+        .map((r) => ({ ...r }));
+      const nextReferences = incomingReferences.length > 0
+        ? [...currentReferences, ...incomingReferences]
+        : currentReferences;
+
+      const changed = nextValue !== currentText
+        || nextImages !== currentImages
+        || nextFiles !== currentFiles
+        || nextReferences !== currentReferences;
+      if (!changed) return false;
+
+      valueRef.current = nextValue;
+      attachedImagesRef.current = nextImages;
+      attachedFilesRef.current = nextFiles;
+      attachedReferencesRef.current = nextReferences;
+      setValue(nextValue);
+      setAttachedImages(nextImages);
+      setAttachedFiles(nextFiles);
+      setAttachedReferences(nextReferences);
+      setAtQuery(null);
+      setHistoryMenuOpen(false);
+      const owner = draftKeyRef.current;
+      if (owner) {
+        setDraft(owner, buildCurrentDraft({
+          value: nextValue,
+          images: nextImages.map(imageToDraftImage),
+          files: nextFiles,
+          references: nextReferences,
+        }));
+      }
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          const ta = textareaRef.current;
+          if (!ta) return;
+          focusEditable(ta, { preventScroll: true });
+          try { ta.setSelectionRange(nextValue.length, nextValue.length); } catch {}
+          resizeChatInputTextarea(ta);
+        });
+      }
       return true;
     },
   };

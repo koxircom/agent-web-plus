@@ -43,7 +43,7 @@ export interface SessionSidebarExplorerSectionProps {
   setFileManagerError: Dispatch<SetStateAction<string | null>>;
   explorerScrollRef: RefObject<HTMLDivElement | null>;
   selectedSessionId: string | null;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   onOpenFile?: (filePath: string, fileName: string, options?: { sourceSessionId?: string | null; modeHint?: "diff" }) => void;
   onFileEntryMoved?: (from: string, to: string) => void;

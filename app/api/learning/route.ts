@@ -3,6 +3,8 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { authorizeAdminApiRequest } from "@/lib/web-access-guards";
 import { adoptLearningSkill, dismissLearningLesson, learningProject, learningStatus, setLearningEnabled } from "@/lib/learning-store";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
+import { invalidateSkillsCache } from "@/lib/skills-service";
 import { cancelLearningReviews } from "@/lib/learning-runtime";
 export const dynamic = "force-dynamic";
 async function project(value: unknown): Promise<string | null> {
@@ -36,7 +38,11 @@ export async function POST(req: Request) {
   try { const body = await req.json(); const cwd = await project(body.cwd);
     if (!cwd || typeof body.lessonId !== "string") throw new Error("请选择项目及经验记录");
     if (body.action === "dismiss") dismissLearningLesson(cwd, body.lessonId);
-    else if (body.action === "adoptSkill") adoptLearningSkill(cwd, body.lessonId);
+    else if (body.action === "adoptSkill") {
+      adoptLearningSkill(cwd, body.lessonId);
+      invalidateSkillsCache();
+      clearAdminSkillsCatalogCache();
+    }
     else throw new Error("未知的经验操作");
     return NextResponse.json(learningStatus(cwd));
   } catch (error) { return failure(error); }

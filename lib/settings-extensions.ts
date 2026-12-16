@@ -62,66 +62,19 @@ export function isExtensionEnabled(
   return !def.pluginId || isSettingsPluginEnabled(def.pluginId, storageGetter);
 }
 
-export type SettingsExtensionCleanup = () => void;
-
-export interface SettingsExtensionContext {
-  onClose: () => void;
-  activateSection: (id: string) => boolean;
-  nav: Readonly<{
-    currentSection: string;
-    availableSections: readonly string[];
-    cwd: string | null;
-    sessionId: string | null;
-  }>;
-}
-
-export type SettingsExtensionMount = (
-  host: HTMLElement,
-  context: SettingsExtensionContext,
-) => SettingsExtensionCleanup | void;
-
 export interface SettingsShortcut {
   id: SettingsSection;
   label: string;
 }
 
-export interface SettingsNativeAbi {
-  setSidebarShortcuts(shortcuts: readonly { id: string; label: string }[] | null): void;
-  registerRenderer(id: string, mount: SettingsExtensionMount): () => void;
-  registerTabAction(id: string, action: () => void): () => void;
-  invokeTabAction(id: string): boolean;
-  notifyPreferencesChanged(): void;
-  activateSection(id: string): boolean;
-  getActiveSection(): string | null;
-  isModalOpen(): boolean;
-}
-
-declare global {
-  interface Window {
-    __PI_WEB_SETTINGS_NATIVE__?: SettingsNativeAbi;
-  }
-}
-
 type PreferenceListener = () => void;
-type RendererChangeListener = (id: string) => void;
-type RendererMap = Map<string, SettingsExtensionMount>;
-
-interface ModalRuntime {
-  activateSection(id: string): boolean;
-  getActiveSection(): string | null;
-  isModalOpen(): boolean;
-  onRendererRegistered(id: string): void;
-}
 
 class SettingsExtensionRegistry {
-  private renderers: RendererMap = new Map();
   private tabActions = new Map<string, () => void>();
   private preferenceListeners: Set<PreferenceListener> = new Set();
-  private rendererListeners: Set<RendererChangeListener> = new Set();
-  private currentModal: ModalRuntime | null = null;
-  private readyDispatched = false;
   private sidebarShortcuts: readonly SettingsShortcut[] | null = null;
   private shortcutListeners = new Set<() => void>();
+  private dispatchingPreferenceEvent = false;
 
   public getSidebarShortcuts = (): readonly SettingsShortcut[] | null => this.sidebarShortcuts;
 
@@ -145,24 +98,6 @@ class SettingsExtensionRegistry {
     for (const listener of this.shortcutListeners) listener();
   }
 
-  constructor() {
-    this.ensureWindowAbi();
-  }
-
-  public registerRenderer(id: string, mount: SettingsExtensionMount): () => void {
-    this.renderers.set(id, mount);
-    if (this.currentModal) {
-      this.currentModal.onRendererRegistered(id);
-    }
-    this.notifyRendererChanged(id);
-    return () => {
-      if (this.renderers.get(id) === mount) {
-        this.renderers.delete(id);
-        this.notifyRendererChanged(id);
-      }
-    };
-  }
-
   public registerTabAction(id: string, action: () => void): () => void {
     this.tabActions.set(id, action);
     return () => {
@@ -177,45 +112,27 @@ class SettingsExtensionRegistry {
     return true;
   }
 
-  public getRenderer(id: string): SettingsExtensionMount | undefined {
-    return this.renderers.get(id);
-  }
-
-  public subscribeRenderer(id: string, listener: () => void): () => void {
-    const handler: RendererChangeListener = (changedId) => {
-      if (changedId === id || changedId === "*") {
-        listener();
-      }
-    };
-    this.rendererListeners.add(handler);
-    return () => {
-      this.rendererListeners.delete(handler);
-    };
-  }
-
-  public subscribeAllRenderers(listener: (id: string) => void): () => void {
-    this.rendererListeners.add(listener);
-    return () => {
-      this.rendererListeners.delete(listener);
-    };
-  }
-
-  private notifyRendererChanged(id: string): void {
-    for (const listener of this.rendererListeners) {
-      try {
-        listener(id);
-      } catch (err) {
-        console.error("Error in settings renderer listener:", err);
-      }
-    }
-  }
-
-  public notifyPreferencesChanged(): void {
+  public notifyPreferencesChanged(detail?: unknown): void {
     for (const listener of this.preferenceListeners) {
       try {
         listener();
       } catch (err) {
         console.error("Error in settings preference listener:", err);
+      }
+    }
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && !this.dispatchingPreferenceEvent) {
+      this.dispatchingPreferenceEvent = true;
+      try {
+        const event = typeof CustomEvent === "function" && detail !== undefined
+          ? new CustomEvent("pi-enh-settings-changed", { detail })
+          : new Event("pi-enh-settings-changed");
+        window.dispatchEvent(event);
+      } catch {
+        try {
+          window.dispatchEvent(new Event("pi-enh-settings-changed"));
+        } catch {}
+      } finally {
+        this.dispatchingPreferenceEvent = false;
       }
     }
   }
@@ -225,50 +142,6 @@ class SettingsExtensionRegistry {
     return () => {
       this.preferenceListeners.delete(listener);
     };
-  }
-
-  public setModalRuntime(modal: ModalRuntime | null): void {
-    this.currentModal = modal;
-  }
-
-  public activateSection(id: string): boolean {
-    if (!this.currentModal) return false;
-    return this.currentModal.activateSection(id);
-  }
-
-  public getActiveSection(): string | null {
-    if (!this.currentModal) return null;
-    return this.currentModal.getActiveSection();
-  }
-
-  public isModalOpen(): boolean {
-    return Boolean(this.currentModal && this.currentModal.isModalOpen());
-  }
-
-  public ensureWindowAbi(): SettingsNativeAbi | null {
-    if (typeof window === "undefined") return null;
-
-    const abi: SettingsNativeAbi = {
-      setSidebarShortcuts: (shortcuts) => this.setSidebarShortcuts(shortcuts),
-      registerRenderer: (id, mount) => this.registerRenderer(id, mount),
-      registerTabAction: (id, action) => this.registerTabAction(id, action),
-      invokeTabAction: (id) => this.invokeTabAction(id),
-      notifyPreferencesChanged: () => this.notifyPreferencesChanged(),
-      activateSection: (id) => this.activateSection(id),
-      getActiveSection: () => this.getActiveSection(),
-      isModalOpen: () => this.isModalOpen(),
-    };
-
-    window.__PI_WEB_SETTINGS_NATIVE__ = abi;
-
-    if (!this.readyDispatched) {
-      this.readyDispatched = true;
-      try {
-        window.dispatchEvent(new CustomEvent("pi-web:settings-native-ready", { detail: abi }));
-      } catch {}
-    }
-
-    return abi;
   }
 }
 

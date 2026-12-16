@@ -2,7 +2,7 @@ import { useCallback, useEffect, type Dispatch, type RefObject, type SetStateAct
 import type { WorktreeState } from "./SessionSidebarPrimitives";
 
 export function useSessionSidebarWorktreeActions(options: {
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   isCodexEngine: boolean;
   worktreeState: WorktreeState | null;

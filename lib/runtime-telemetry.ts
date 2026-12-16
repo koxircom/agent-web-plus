@@ -329,8 +329,9 @@ async function sweepSubtree(
     }
 
     if (stats.isDirectory()) {
-      const nested = await sweepSubtree(rootReal, childPath, depth + 1, true, budget);
-      if (nested.removable && stats.mtimeMs <= budget.cutoffMs) {
+      const canRemoveDirItself = stats.mtimeMs <= budget.cutoffMs;
+      const nested = await sweepSubtree(rootReal, childPath, depth + 1, canRemoveDirItself, budget);
+      if (nested.removable && canRemoveDirItself) {
         if (budget.removedEntries >= budget.maxDeletions) {
           budget.truncated = true;
           allChildrenRemovable = false;

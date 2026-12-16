@@ -39,6 +39,7 @@ export type HistoryLoadStatus = "idle" | "loading" | "error";
 export type HistoryLoadOperation = { id: number; sessionId: string | null; leafId: string | null; settled: boolean };
 
 export const CHAT_MINIMAP_WIDTH = 36;
+export const CHAT_MINIMAP_RESTING_GUTTER = 32;
 
 export interface ChatWindowScrollAndHistoryParams {
   session: SessionInfo | null;

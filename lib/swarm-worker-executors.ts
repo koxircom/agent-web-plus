@@ -273,6 +273,10 @@ export interface DefaultAwpSubagentExecutorDeps {
     createCodexSession: typeof import("./execution-engines/codex-engine").createCodexSession;
     getCodexRuntime: typeof import("./execution-engines/codex-engine").getCodexRuntime;
   }>;
+  loadAcpEngine?: () => Promise<{
+    createAcpSession: typeof import("./execution-engines/acp-engine").createAcpSession;
+    getAcpRuntime: typeof import("./execution-engines/acp-engine").getAcpRuntime;
+  }>;
   loadPromptDelivery?: () => Promise<{
     runPromptDelivery: typeof import("./prompt-delivery").runPromptDelivery;
   }>;
@@ -415,10 +419,12 @@ export function createDefaultAwpSubagentExecutor(
 ): SwarmWorkerExecutor {
   const liveSessions = new Map<string, { steer(msg: string): Promise<void>; abort(): Promise<void> }>();
   const liveCodexRuntimes = new Map<string, { send(cmd: Record<string, unknown>): Promise<unknown>; onEvent?(cb: (evt: Record<string, unknown>) => void): () => void; isStreaming?: boolean }>();
+  const liveAcpRuntimes = new Map<string, { send(cmd: Record<string, unknown>): Promise<unknown>; onEvent?(cb: (evt: Record<string, unknown>) => void): () => void; isStreaming?: boolean }>();
   const loadRpcModule = deps.loadRpcModule ?? (() => import("./rpc-manager"));
   const loadSessionReader = deps.loadSessionReader ?? (() => import("./session-reader"));
   const loadSdk = deps.loadSdk ?? (() => import("@earendil-works/pi-coding-agent"));
   const loadCodexEngine = deps.loadCodexEngine ?? (() => import("./execution-engines/codex-engine"));
+  const loadAcpEngine = deps.loadAcpEngine ?? (() => import("./execution-engines/acp-engine"));
   const loadPromptDelivery = deps.loadPromptDelivery ?? (() => import("./prompt-delivery"));
   const getDurableClient = deps.getDurableClient ?? (() => getDurableWorkerClient());
   const resolveProfile = deps.resolveSubagentProfileFn ?? ((cwd: string, name: string) => {
@@ -496,7 +502,7 @@ export function createDefaultAwpSubagentExecutor(
 
     const attemptTag = ctx.attempt === 1 && !ctx.repairFeedback && !ctx.decisionFeedback && ctx.worker.activeDurableRequestId
       ? ctx.worker.activeDurableRequestId
-      : `swarm:${ctx.swarmId}:${ctx.worker.id}:a${ctx.attempt}${ctx.repairFeedback ? ":fix" : ""}${ctx.decisionFeedback ? `:dec${Date.now()}` : ""}`;
+      : `swarm:${ctx.swarmId}:${ctx.worker.id}:a${ctx.attempt}:${randomUUID().slice(0, 8)}${ctx.repairFeedback ? ":fix" : ""}${ctx.decisionFeedback ? ":dec" : ""}`;
 
     const subStatus = await client.getSubmissionStatus?.(attemptTag, durableSessionId).catch(() => null);
     if (subStatus?.found && subStatus.settled) {
@@ -515,7 +521,7 @@ export function createDefaultAwpSubagentExecutor(
           settledUsage = summarizeDurableEntriesUsage(st.entries) ?? undefined;
         }
       } catch {}
-      const failedStatus = subStatus.status === "failed" || subStatus.status === "aborted" || subStatus.status === "cancelled";
+      const failedStatus = subStatus.status === "failed" || subStatus.status === "aborted" || subStatus.status === "cancelled" || subStatus.status === "unanswered";
       if (failedStatus) {
         return {
           status: subStatus.status === "aborted" || subStatus.status === "cancelled" ? "aborted" : "failed",
@@ -1138,6 +1144,218 @@ export function createDefaultAwpSubagentExecutor(
     }
   }
 
+  async function runAcpWorker(
+    ctx: SwarmWorkerRunContext,
+    roleSystemPrompt: string | undefined,
+    explicitModel: string | undefined,
+  ): Promise<SwarmWorkerRunResult> {
+    const acpMod = await loadAcpEngine();
+    let acpSessionId = ctx.worker.subagentSessionId?.startsWith("acp:")
+      ? ctx.worker.subagentSessionId
+      : "";
+    let runtime:
+      | {
+          id?: string;
+          isStreaming?: boolean;
+          send(cmd: Record<string, unknown>): Promise<unknown>;
+          onEvent?(listener: (evt: Record<string, unknown>) => void): () => void;
+        }
+      | undefined;
+
+    if (acpSessionId) {
+      runtime = await acpMod.getAcpRuntime(acpSessionId).catch(() => undefined);
+      if (!runtime) acpSessionId = "";
+    }
+    if (!acpSessionId) {
+      const created = await acpMod.createAcpSession(ctx.workspaceCwd, {
+        type: "ensure_session",
+        ...(explicitModel ? { modelId: explicitModel } : {}),
+        ...(ctx.readOnly ? { modeId: "plan" } : {}),
+        sessionName: `Swarm @${ctx.worker.name}`,
+      });
+      acpSessionId = typeof created.sessionId === "string" ? created.sessionId : "";
+      if (acpSessionId) {
+        runtime = await acpMod.getAcpRuntime(acpSessionId);
+      }
+    }
+
+    if (!runtime || !acpSessionId) {
+      return { status: "failed", error: "无法创建或连接 Antigravity (ACP) Worker 会话" };
+    }
+
+    ctx.onSessionId(acpSessionId);
+    liveAcpRuntimes.set(acpSessionId, runtime);
+
+    if (ctx.signal.aborted) {
+      liveAcpRuntimes.delete(acpSessionId);
+      return { status: "aborted", subagentSessionId: acpSessionId };
+    }
+
+    const composedPrompt = [
+      `[AWP Swarm Antigravity Worker] Swarm=${ctx.swarmId} Worker=@${ctx.worker.name} (${ctx.worker.role})`,
+      roleSystemPrompt?.trim() ? roleSystemPrompt.trim() : "",
+      "工作要求：仅在当前分配工作区内完成职责，不要虚构未执行的测试或命令输出；若需用户拍板，请单独一行输出 `[need_decision]` 标记及问题与选项。",
+      ctx.prompt,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    let latestSummary = "";
+    let latestUsage: SwarmWorkerUsageSummary | undefined;
+    let promptError: string | undefined;
+    let settled = false;
+    let lastEmitAt = 0;
+    let unsubscribe: (() => void) | undefined;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
+
+    const emitLive = (text: string, force = false) => {
+      const clean = text.trim();
+      if (!clean) return;
+      latestSummary = clean;
+      const now = Date.now();
+      if (force || now - lastEmitAt >= 600) {
+        lastEmitAt = now;
+        ctx.onUpdate({ summary: clean });
+      }
+    };
+
+    try {
+      return await new Promise<SwarmWorkerRunResult>((resolve) => {
+        const finish = (res: SwarmWorkerRunResult) => {
+          if (settled) return;
+          settled = true;
+          if (pollTimer) clearInterval(pollTimer);
+          unsubscribe?.();
+          ctx.signal.removeEventListener("abort", onAbort);
+          liveAcpRuntimes.delete(acpSessionId);
+          resolve(res);
+        };
+
+        const completeFromOutput = () => {
+          if (promptError) {
+            finish({
+              status: "failed",
+              subagentSessionId: acpSessionId,
+              error: promptError,
+              ...(latestUsage ? { usage: latestUsage } : {}),
+            });
+            return;
+          }
+          const summary = latestSummary.trim();
+          if (!summary) {
+            finish({
+              status: "failed",
+              subagentSessionId: acpSessionId,
+              error: "Antigravity Worker 未返回有效输出",
+              ...(latestUsage ? { usage: latestUsage } : {}),
+            });
+            return;
+          }
+          const decision = parseNeedDecisionMarker(summary);
+          if (decision) {
+            finish({
+              status: "waiting_decision",
+              subagentSessionId: acpSessionId,
+              summary,
+              decision,
+              ...(latestUsage ? { usage: latestUsage } : {}),
+            });
+            return;
+          }
+          ctx.onUpdate({ summary });
+          finish({
+            status: "done",
+            subagentSessionId: acpSessionId,
+            summary,
+            ...(latestUsage ? { usage: latestUsage } : {}),
+          });
+        };
+
+        const onAbort = () => {
+          void runtime!.send({ type: "abort" }).catch(() => {});
+          finish({
+            status: "aborted",
+            subagentSessionId: acpSessionId,
+            ...(latestSummary ? { summary: latestSummary } : {}),
+            ...(latestUsage ? { usage: latestUsage } : {}),
+          });
+        };
+        ctx.signal.addEventListener("abort", onAbort, { once: true });
+
+        if (typeof runtime!.onEvent === "function") {
+          unsubscribe = runtime!.onEvent((evt) => {
+            if (settled || !evt || typeof evt !== "object") return;
+            const kind = typeof evt.type === "string" ? evt.type : "";
+            if (kind === "message_start" || kind === "message_update") {
+              const text = extractAssistantMessageText(evt.message);
+              if (text) emitLive(text);
+            } else if (kind === "message_end") {
+              const msg = evt.message as { role?: unknown; stopReason?: unknown; errorMessage?: unknown } | undefined;
+              if (msg?.role === "assistant") {
+                const text = extractAssistantMessageText(msg);
+                if (text) emitLive(text, true);
+                if (msg.stopReason === "error" || (typeof msg.errorMessage === "string" && msg.errorMessage.trim())) {
+                  promptError = typeof msg.errorMessage === "string" ? msg.errorMessage.trim() : "Antigravity 模型调用失败";
+                }
+              }
+            } else if (kind === "session_usage" && evt.usage && typeof evt.usage === "object") {
+              const u = evt.usage as { tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total?: number }; contextUsage?: { tokens?: number } };
+              const total = typeof u.tokens?.total === "number" ? u.tokens.total : (typeof u.contextUsage?.tokens === "number" ? u.contextUsage.tokens : 0);
+              if (total > 0) {
+                latestUsage = {
+                  input: u.tokens?.input ?? 0,
+                  output: u.tokens?.output ?? 0,
+                  cacheRead: u.tokens?.cacheRead ?? 0,
+                  cacheWrite: u.tokens?.cacheWrite ?? 0,
+                  totalTokens: total,
+                  cost: null,
+                };
+              }
+            } else if (kind === "prompt_error" && typeof evt.errorMessage === "string") {
+              promptError = evt.errorMessage.trim() || "Antigravity 执行失败";
+              completeFromOutput();
+            } else if (kind === "session_shutdown") {
+              promptError = promptError || "Antigravity 会话连接已中断";
+              completeFromOutput();
+            } else if (kind === "agent_end" || kind === "agent_settled" || kind === "prompt_done") {
+              completeFromOutput();
+            }
+          });
+        }
+
+        let dispatched = false;
+        pollTimer = setInterval(() => {
+          if (settled || !dispatched) return;
+          void runtime!
+            .send({ type: "get_state" })
+            .then((state) => {
+              if (settled || !state || typeof state !== "object") return;
+              const rec = state as { isStreaming?: unknown };
+              if (rec.isStreaming === false && (latestSummary || promptError)) {
+                completeFromOutput();
+              }
+            })
+            .catch(() => {});
+        }, 1200);
+        pollTimer.unref?.();
+
+        void runtime!.send({ type: "prompt", message: composedPrompt, requestId: randomUUID() })
+          .then(() => {
+            dispatched = true;
+          })
+          .catch((error) => {
+            finish({
+              status: "failed",
+              subagentSessionId: acpSessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+      });
+    } finally {
+      liveAcpRuntimes.delete(acpSessionId);
+    }
+  }
+
   return {
     async runWorker(ctx) {
       const profileLookupName = ctx.worker.profile || ctx.worker.rolePreset || "";
@@ -1152,6 +1370,10 @@ export function createDefaultAwpSubagentExecutor(
       if (engine === "codex") {
         const codexModel = ctx.worker.model || customProfile?.model;
         return await runCodexWorker(ctx, roleSystemPrompt, codexModel);
+      }
+      if (engine === "acp") {
+        const acpModel = ctx.worker.model || customProfile?.model;
+        return await runAcpWorker(ctx, roleSystemPrompt, acpModel);
       }
       const backend = ctx.worker.executionBackend ?? ctx.board.executionBackend ?? "subagent";
 
@@ -1353,10 +1575,12 @@ export function createDefaultAwpSubagentExecutor(
         void childSession.abort().catch(() => {});
       };
       if (ctx.signal.aborted) {
-        onAbort();
-      } else {
-        ctx.signal.addEventListener("abort", onAbort, { once: true });
+        unsubscribeChild?.();
+        liveSessions.delete(subagentSessionId);
+        try { (childSession as { dispose?: () => void }).dispose?.(); } catch {}
+        return { status: "aborted", subagentSessionId };
       }
+      ctx.signal.addEventListener("abort", onAbort, { once: true });
 
       try {
         await childSession.prompt(ctx.prompt, { source: "rpc" });
@@ -1419,10 +1643,26 @@ export function createDefaultAwpSubagentExecutor(
         unsubscribeChild?.();
         ctx.signal.removeEventListener("abort", onAbort);
         liveSessions.delete(subagentSessionId);
+        try {
+          (childSession as { dispose?: () => void }).dispose?.();
+        } catch {
+          // Best-effort SDK session cleanup.
+        }
       }
     },
 
     async steerWorker({ swarmId, worker, subagentSessionId, instruction }) {
+      if (worker.executionEngine === "acp" || (subagentSessionId && subagentSessionId.startsWith("acp:"))) {
+        const sid = subagentSessionId || worker.subagentSessionId;
+        if (!sid) return false;
+        try {
+          const liveRuntime = liveAcpRuntimes.get(sid) ?? (await (await loadAcpEngine()).getAcpRuntime(sid));
+          await liveRuntime.send({ type: "prompt", message: instruction, streamingBehavior: "steer", requestId: randomUUID() });
+          return true;
+        } catch {
+          return false;
+        }
+      }
       if (worker.executionEngine === "codex" || (subagentSessionId && subagentSessionId.startsWith("codex:"))) {
         const sid = subagentSessionId || worker.subagentSessionId;
         if (!sid) return false;
@@ -1469,6 +1709,17 @@ export function createDefaultAwpSubagentExecutor(
     },
 
     async abortWorker({ swarmId, worker, subagentSessionId }) {
+      if (worker.executionEngine === "acp" || (subagentSessionId && subagentSessionId.startsWith("acp:"))) {
+        const sid = subagentSessionId || worker.subagentSessionId;
+        if (!sid) return;
+        try {
+          const liveRuntime = liveAcpRuntimes.get(sid) ?? (await (await loadAcpEngine()).getAcpRuntime(sid));
+          await liveRuntime.send({ type: "abort" });
+        } catch {
+          // Ignore already-stopped ACP worker.
+        }
+        return;
+      }
       if (worker.executionEngine === "codex" || (subagentSessionId && subagentSessionId.startsWith("codex:"))) {
         const sid = subagentSessionId || worker.subagentSessionId;
         if (!sid) return;

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  getAuthRetryAfterMs,
-  recordAuthFailure,
-  recordAuthSuccess,
+  getScopedAuthRetryAfterMs,
+  recordScopedAuthFailure,
+  recordScopedAuthSuccess,
+  resolveAuthThrottleScope,
   retryAfterSeconds,
 } from "@/lib/auth-throttle";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -108,25 +109,28 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Password authentication is disabled" }, { status: 404 });
   }
 
-  const retryAfterMs = getAuthRetryAfterMs();
+  const body = await request.json().catch(() => null) as { username?: unknown; password?: unknown } | null;
+  const username = typeof body?.username === "string" ? body.username : undefined;
+  const suppliedPassword = typeof body?.password === "string" ? body.password : "";
+  const multiUserEnabled = isMultiUserConfigured();
+  const throttleScope = resolveAuthThrottleScope(request, username, multiUserEnabled);
+
+  const retryAfterMs = getScopedAuthRetryAfterMs(throttleScope);
   if (retryAfterMs > 0) {
     return tooManyAttempts(retryAfterMs);
   }
 
-  const body = await request.json().catch(() => null) as { username?: unknown; password?: unknown } | null;
-  const username = typeof body?.username === "string" ? body.username : undefined;
-  const suppliedPassword = typeof body?.password === "string" ? body.password : "";
   const matchedUser = suppliedPassword ? verifyUserCredentials(username, suppliedPassword, password) : null;
   if (!matchedUser) {
-    const delayMs = recordAuthFailure();
-    console.warn(`[web-auth] Password authentication failed; next attempt blocked for ${delayMs}ms`);
+    const delayMs = recordScopedAuthFailure(throttleScope);
+    console.warn(`[web-auth] Password authentication failed (${throttleScope.accountKey}); next attempt blocked for ${delayMs}ms`);
     return NextResponse.json(
       { error: username?.trim() ? "Invalid credentials" : "Invalid password", retryAfterMs: delayMs },
       { status: 401, headers: { "Retry-After": String(retryAfterSeconds(delayMs)) } },
     );
   }
 
-  recordAuthSuccess();
+  recordScopedAuthSuccess(throttleScope);
   const response = NextResponse.json({
     ok: true,
     user: {

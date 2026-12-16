@@ -1534,7 +1534,7 @@ export function getSubagentDispatchOriginSessionId(getCurrentSessionId: () => st
 export async function syncSubagentDispatchRemoteState(deps: SubagentDispatchRemoteDeps): Promise<boolean> {
   const currentGen = ++subagentDispatchGeneration;
   try {
-    const isNative = (window as unknown as Record<string, unknown>).__PI_ENH_NATIVE_STATE_API__ === true;
+    const isNative = (window as unknown as Record<string, unknown>).__PI_ENH_NATIVE_STATE_API__ !== false;
     const url = isNative
       ? `${deps.getDurableStateBaseUrl()}/enhancement-state`
       : `${deps.getDurableStateBaseUrl()}/enhancement-state?instance=${deps.getDurableStateInstanceParam()}`;
@@ -1572,7 +1572,7 @@ export async function commitSubagentDispatchRemoteState(
   const isCurrentlyEnabled = deps.isModuleEnabled(deps.moduleId);
   const opId = deps.generateDecorationOpUuid();
   const timestamp = Date.now();
-  const isNative = (window as unknown as Record<string, unknown>).__PI_ENH_NATIVE_STATE_API__ === true;
+  const isNative = (window as unknown as Record<string, unknown>).__PI_ENH_NATIVE_STATE_API__ !== false;
   const url = isNative
     ? `${deps.getDurableStateBaseUrl()}/enhancement-state/operations`
     : `${deps.getDurableStateBaseUrl()}/enhancement-state/operations?instance=${deps.getDurableStateInstanceParam()}`;
@@ -1842,58 +1842,14 @@ export function isBrowserIdleForHotReload(deps: HotReloadDeps): boolean {
   return true;
 }
 
-export async function checkScriptUpdate(deps: HotReloadDeps): Promise<void> {
-  if (deps.isLoginPage()) return;
-  try {
-    const res = await fetch("/pi-web-enhancements.js", { method: "HEAD", cache: "no-cache" });
-    if (!res.ok) return;
-    const tag = res.headers.get("etag") || res.headers.get("last-modified");
-    if (!tag) return;
-    if (currentScriptTag === null) {
-      currentScriptTag = tag;
-      return;
-    }
-    if (tag !== currentScriptTag) {
-      if (!isBrowserIdleForHotReload(deps)) return;
-      currentScriptTag = tag;
-      const win = window as unknown as Record<string, unknown>;
-      if (typeof win.__PI_ENH_RELOAD__ === "function") {
-        if (typeof win.__PI_WEB_ENHANCEMENTS_CLEANUP__ === "function") {
-          try { (win.__PI_WEB_ENHANCEMENTS_CLEANUP__ as () => void)(); } catch {}
-        }
-        console.log("[Pi Web Enhancements] Silently reloading latest patch...");
-        (win.__PI_ENH_RELOAD__ as () => void)();
-      }
-    }
-  } catch {}
+export async function checkScriptUpdate(_deps: HotReloadDeps): Promise<void> {
+  // Retired: legacy /pi-web-enhancements.js bundle removed in v1.39.0; Next.js native assets handle reloads.
+  return;
 }
 
-export async function checkImmutableBundleAndHotSyncOnBoot(deps: HotReloadDeps): Promise<void> {
-  if (typeof window === "undefined" || deps.isLoginPage()) return;
-  try {
-    const res = await fetch(`/pi-web-enhancement-loader.js?t=${Date.now()}`, { cache: "no-store" });
-    if (!res.ok) return;
-    const text = await res.text();
-    const m = text.match(/window\.__PI_ENH_ASSET_BUILD__\s*=\s*"([a-f0-9]{16})"/);
-    const serverBuild = m ? m[1] : null;
-    const win = window as unknown as Record<string, unknown>;
-    const currentBuild = win.__PI_ENH_ASSET_BUILD__;
-    if (serverBuild && currentBuild && serverBuild !== currentBuild) {
-      console.warn(`[Pi Enh] Stale immutable bundle detected (local: ${String(currentBuild)}, server: ${serverBuild}). Auto-healing browser disk cache...`);
-      try {
-        const scripts = Array.from(document.querySelectorAll("script[src]"))
-          .map((s) => s.getAttribute("src"))
-          .filter((src): src is string => Boolean(src && (src.includes("/chunks/app/layout-") || src.includes("/chunks/app/page-"))));
-        for (const s of scripts) void fetch(s, { cache: "reload" }).catch(() => {});
-      } catch {}
-      if (typeof win.__PI_ENH_RELOAD__ === "function") {
-        if (typeof win.__PI_WEB_ENHANCEMENTS_CLEANUP__ === "function") {
-          try { (win.__PI_WEB_ENHANCEMENTS_CLEANUP__ as () => void)(); } catch {}
-        }
-        (win.__PI_ENH_RELOAD__ as (force?: boolean) => void)(true);
-      }
-    }
-  } catch {}
+export async function checkImmutableBundleAndHotSyncOnBoot(_deps: HotReloadDeps): Promise<void> {
+  // Retired: legacy /pi-web-enhancement-loader.js removed in v1.39.0; avoid boot-time 404 requests.
+  return;
 }
 
 export function cleanupEnhancementDomAndGlobals(deps: CleanupDomDeps): void {
@@ -1944,16 +1900,3 @@ export function createNativeSettingsPanelsEngine(): NativeSettingsPanelsEngineAp
   };
 }
 
-export function installNativeSettingsPanelsEngine(): NativeSettingsPanelsEngineApi | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as {
-    __PI_ENH_SETTINGS_PANELS_ENGINE__?: NativeSettingsPanelsEngineApi;
-  };
-  if (win.__PI_ENH_SETTINGS_PANELS_ENGINE__) {
-    return win.__PI_ENH_SETTINGS_PANELS_ENGINE__;
-  }
-  const api = createNativeSettingsPanelsEngine();
-  win.__PI_ENH_SETTINGS_PANELS_ENGINE__ = api;
-  window.dispatchEvent(new Event("pi-enh-settings-panels-ready"));
-  return api;
-}

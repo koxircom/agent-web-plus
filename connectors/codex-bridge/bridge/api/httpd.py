@@ -782,7 +782,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, self.server.bridge.account.consume(self.read_json()))
             if not write and path == "/api/sessions":
                 feed = self.server.notifications.mobile.checkpoint() if self.server.notifications else None
-                rows = self.server.bridge.list(query=query.get("q", [""])[0][:200], offset=max(0, int(query.get("offset", [0])[0])), archived=query.get("archived", ["false"])[0] == "true")
+                raw_limit = query.get("limit", [None])[0]
+                limit = max(1, min(500, int(raw_limit))) if raw_limit is not None and str(raw_limit).strip() else 100
+                rows = self.server.bridge.list(query=query.get("q", [""])[0][:200], limit=limit, offset=max(0, int(query.get("offset", [0])[0])), archived=query.get("archived", ["false"])[0] == "true")
                 return self.output(200, {"sessions": rows, "unavailableHosts": self.server.bridge.host_errors,
                                         'notificationRead': {key: feed[key] for key in ('streamId', 'cursor')} if feed else None})
             if not write and path == '/api/projects':

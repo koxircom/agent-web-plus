@@ -1,7 +1,7 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
-import { getEnhancementWindow } from "@/lib/enhancement-chat-bridge";
+import { prepareNativeHistoryCommit } from "@/lib/enhancement-chat-bridge";
 import { NATIVE_HISTORY_HEADER, selectUnloadedHistoryPage } from "@/lib/history-page-merge";
 import { fetchHistoryPageContext, HistoryPageHttpError } from "@/lib/session-history-page-client";
 import { bumpSessionEpoch, isSessionMemoryCacheEnabled } from "@/lib/session-sync-client";
@@ -112,7 +112,7 @@ export function useSessionTreeActions(options: SessionTreeActionsOptions) {
           if (before) params.set("before", before);
           if (contextOptions?.tail) params.set("tail", String(contextOptions.tail));
           const url = `/api/sessions/${encodeURIComponent(sid)}/context?${params}`;
-          contextDiagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId: sid, engine: sid.startsWith("codex:") ? "codex" : "pi" });
+          contextDiagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId: sid, engine: sid.startsWith("codex:") ? "codex" : sid.startsWith("acp:") ? "acp" : "pi" });
           const res = await fetch(url, { signal: contextOptions?.signal, headers: { ...contextDiagnostic.headers, ...(before ? { [NATIVE_HISTORY_HEADER]: "1" } : {}) } });
           contextStatus = res.status;
           if (!res.ok) throw new HistoryPageHttpError(res.status);
@@ -123,7 +123,7 @@ export function useSessionTreeActions(options: SessionTreeActionsOptions) {
         const d = contextData;
         const acceptedPage = before ? selectUnloadedHistoryPage(d.context, entryIdsRef.current, before) : d.context;
         if (!isCurrent()) return;
-        if (before) getEnhancementWindow()?.__PI_ENH_PREPARE_HISTORY_COMMIT__?.();
+        if (before) prepareNativeHistoryCommit();
         setHistoryPageNotice(null);
         contextDiagnostic?.success();
         historyCursorRef.current = d.context.oldestEntryId ?? null;
@@ -245,15 +245,26 @@ export function useSessionTreeActions(options: SessionTreeActionsOptions) {
   const handleLeafChange = useCallback(async (leafId: string | null) => {
     if (bashRunningRef.current || agentRunningRef.current || isCompacting) return;
     assistantRunIdentityRef.current = null;
-    setActiveLeafId(leafId);
     const sid = sessionIdRef.current;
-    if (!sid) return;
+    if (!sid) {
+      setActiveLeafId(leafId);
+      return;
+    }
+    if (historyNoticeViewRef.current.sid !== sessionPropIdRef.current || historyNoticeViewRef.current.leaf !== leafId) {
+      historyNoticeViewRef.current = {
+        sid: sessionPropIdRef.current,
+        leaf: leafId,
+        generation: historyNoticeViewRef.current.generation + 1,
+      };
+    }
+    activeLeafIdRef.current = leafId;
+    setActiveLeafId(leafId);
     bumpSessionEpoch(sid);
     await loadContext(sid, leafId);
     if (leafId) {
       sendAgentCommand(sid, { type: "navigate_tree", targetId: leafId }).catch(() => {});
     }
-  }, [agentRunningRef, assistantRunIdentityRef, bashRunningRef, isCompacting, loadContext, sessionIdRef, setActiveLeafId]);
+  }, [activeLeafIdRef, agentRunningRef, assistantRunIdentityRef, bashRunningRef, historyNoticeViewRef, isCompacting, loadContext, sessionIdRef, sessionPropIdRef, setActiveLeafId]);
 
   return {
     loadContext,

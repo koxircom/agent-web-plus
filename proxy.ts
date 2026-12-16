@@ -9,7 +9,7 @@ import {
   isApiRequestAllowed,
   isApiRequestHostAllowed,
 } from "@/lib/request-security";
-import { pageFramingHeaders } from "@/lib/frame-ancestors";
+import { pageFramingHeaders, sameHostFrameAncestorSources } from "@/lib/frame-ancestors";
 import {
   buildUnauthorizedHeaders,
   extractSessionTokenExpirySeconds,
@@ -125,6 +125,25 @@ function handleProxy(request: NextRequest) {
   if (request.nextUrl.pathname === "/api/notifications/feishu/callback" && request.method === "POST") {
     return NextResponse.next();
   }
+  const method = request.method.toUpperCase();
+  const isReadOnlySharePage =
+    (method === "GET" || method === "HEAD")
+    && request.nextUrl.pathname.startsWith("/share/")
+    && request.nextUrl.pathname.length > "/share/".length;
+  if (isReadOnlySharePage) {
+    return authenticated
+      ? attachMigratedSessionCookie(NextResponse.next(), request, cookieMatch)
+      : NextResponse.next();
+  }
+  const isReadOnlyShareApi =
+    (method === "GET" || method === "HEAD")
+    && request.nextUrl.pathname.startsWith("/api/share/")
+    && request.nextUrl.pathname.length > "/api/share/".length;
+  if (isReadOnlyShareApi) {
+    return authenticated
+      ? attachMigratedSessionCookie(NextResponse.next(), request, cookieMatch)
+      : NextResponse.next();
+  }
 
   if (!authenticated) {
     if (!isApiRequest) {
@@ -208,9 +227,13 @@ export function proxy(request: NextRequest) {
     logConnectionRequestFailure(request, response.status, expired ? "authentication_expired" : undefined);
   }
   if (!isApiPath(request.nextUrl.pathname)) {
-    for (const [key, value] of pageFramingHeaders()) response.headers.set(key, value);
+    const framingHost = request.headers.get("host") ?? request.nextUrl.host;
+    for (const [key, value] of pageFramingHeaders(undefined, sameHostFrameAncestorSources(framingHost))) {
+      response.headers.set(key, value);
+    }
+    response.headers.set("Cache-Control", "private, no-cache, no-store, max-age=0, must-revalidate");
   }
   return response;
 }
 
-export const config = { matcher: ["/", "/login", "/api/:path*"] };
+export const config = { matcher: ["/", "/login", "/share/:path*", "/api/:path*"] };

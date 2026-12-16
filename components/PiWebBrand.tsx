@@ -106,7 +106,7 @@ export function PiWebBrand({
 }
 
 export interface PiWebBrandIconProps {
-  variant?: "pi" | "codex";
+  variant?: "pi" | "codex" | "acp";
   className?: string;
   style?: React.CSSProperties;
   size?: number | string;
@@ -128,6 +128,7 @@ export function PiWebBrandIcon({
   const id = React.useId();
   const maskId = `${id}-icon-mask`;
   const codex = variant === "codex";
+  const acp = variant === "acp";
   const brandColor = "var(--pi-brand-fg, #FFFFFF)";
 
   return (
@@ -161,6 +162,12 @@ export function PiWebBrandIcon({
               strokeWidth="13"
               strokeLinecap="round"
               strokeLinejoin="round"
+            />
+          ) : acp ? (
+            <path
+              data-pi-brand-part="acp-symbol"
+              d="M91.2 44 L106 81.2 L143.2 96 L106 110.8 L91.2 148 L76.4 110.8 L39.2 96 L76.4 81.2 Z"
+              fill="black"
             />
           ) : (
             <path id="icon-symbol-pi" fill="black" d={c.piPath} />

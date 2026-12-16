@@ -1,5 +1,5 @@
 import { execFile } from "child_process";
-import { readFile } from "fs/promises";
+import { lstat, readFile } from "fs/promises";
 import path from "path";
 import { promisify } from "util";
 import { getGitStatus } from "./git-changes";
@@ -879,19 +879,22 @@ export async function getGitDiffBundle(
       try {
         const abs = path.resolve(repositoryRoot, filePath);
         if (abs.startsWith(repositoryRoot + path.sep)) {
-          const buf = await readFile(abs);
-          const headSlice = buf.subarray(0, 4096);
-          if (headSlice.includes(0)) {
-            binary = true;
-            rawDiff = `Binary file ${filePath} (${buf.byteLength} bytes)`;
-          } else {
-            const clipped = buf.byteLength > MAX_UNTRACKED_PREVIEW_BYTES
-              ? buf.subarray(0, MAX_UNTRACKED_PREVIEW_BYTES).toString("utf8")
-              : buf.toString("utf8");
-            const synth = buildSyntheticUntrackedDiff(filePath, clipped);
-            rawDiff = synth.diff;
-            additions = synth.additions;
-            fileTruncated = synth.truncated || buf.byteLength > MAX_UNTRACKED_PREVIEW_BYTES;
+          const st = await lstat(abs);
+          if (st.isFile()) {
+            const buf = await readFile(abs);
+            const headSlice = buf.subarray(0, 4096);
+            if (headSlice.includes(0)) {
+              binary = true;
+              rawDiff = `Binary file ${filePath} (${buf.byteLength} bytes)`;
+            } else {
+              const clipped = buf.byteLength > MAX_UNTRACKED_PREVIEW_BYTES
+                ? buf.subarray(0, MAX_UNTRACKED_PREVIEW_BYTES).toString("utf8")
+                : buf.toString("utf8");
+              const synth = buildSyntheticUntrackedDiff(filePath, clipped);
+              rawDiff = synth.diff;
+              additions = synth.additions;
+              fileTruncated = synth.truncated || buf.byteLength > MAX_UNTRACKED_PREVIEW_BYTES;
+            }
           }
         }
       } catch {

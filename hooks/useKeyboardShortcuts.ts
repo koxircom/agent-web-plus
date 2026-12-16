@@ -16,6 +16,12 @@ export function registerAbortHandler(handler: (() => void) | null): void {
   globalAbortHandler = handler;
 }
 
+export function unregisterAbortHandler(handler: (() => void) | null): void {
+  if (handler && globalAbortHandler === handler) {
+    globalAbortHandler = null;
+  }
+}
+
 /**
  * The global Esc shortcut: stops the running agent, unless the key belongs to
  * something else. Typed into a textarea or input, it is that field's (ChatInput

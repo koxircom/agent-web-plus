@@ -6,7 +6,8 @@ import type { Props } from "./chat-input-types";
 import type { SkillsResponse } from "@/lib/api-types";
 import type { ChatDraftFile } from "@/lib/draft-store";
 import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
-import { parseNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
+import { getNativeComposerSubmissionState, parseNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
+import { getNativeAnnotationCount } from "@/lib/native-quote-annotations-store";
 import { ComposerUndoStack, registerNativeComposerEnhancementsBridge } from "@/lib/native-composer-enhancements";
 import { focusEditable } from "@/hooks/useIsMobile";
 import { useComposerLayoutPreferences } from "@/hooks/useComposerLayoutPreferences";
@@ -22,9 +23,13 @@ import {
 import type { ComposerMode } from "./NativeComposerModeControls";
 import { runChatInputPaste, type PendingSelectionRestore } from "./runChatInputPaste";
 
+import { buildEngineScopedModelOptions } from "@/lib/engine-scoped-model-options";
+export { buildEngineScopedModelOptions };
+
 export function useChatInputUndoAndEffects(args: {
   compact: boolean;
   isMobile: boolean;
+  executionEngine: "pi" | "codex" | "acp";
   isCodexEngine: boolean;
   isStopping: boolean;
   value: string;
@@ -78,6 +83,7 @@ export function useChatInputUndoAndEffects(args: {
   const {
     compact,
     isMobile,
+    executionEngine,
     isCodexEngine,
     isStopping,
     value,
@@ -283,20 +289,20 @@ export function useChatInputUndoAndEffects(args: {
 
   useEffect(() => {
     const refreshSubmissionState = () => {
-      const enhancementWindow = window as Window & {
-        __PI_ENH_GET_COMPOSER_SUBMISSION_STATE__?: () => {
-          hasAnnotations?: boolean;
-          hasAttachments?: boolean;
-          hasQuickReply?: boolean;
-          quickReply?: unknown;
-          emptyContinueEnabled?: boolean;
-        } | null;
-      };
-      const state = readOptionalComposerBridge(enhancementWindow.__PI_ENH_GET_COMPOSER_SUBMISSION_STATE__);
-      const nativeAnnotationsCount = (window as Window & { __PI_ENH_ANNOTATIONS__?: { list?: () => unknown[] } }).__PI_ENH_ANNOTATIONS__?.list?.()?.length ?? 0;
-      setHasEnhancedSubmissionPayload(state?.hasAnnotations === true || state?.hasAttachments === true || (state == null && nativeAnnotationsCount > 0));
-      setNativeQuickReply(parseNativeQuickReply(state?.quickReply));
-      setEmptyContinueEnabled(state?.emptyContinueEnabled === true);
+      // Read the authoritative host for this session: the sidebar and chat
+      // window can each mount the annotation surface, and only one of them owns
+      // the live list. A session-scoped read keeps "只有注释" sendable.
+      const nativeAnnotationsCount = getNativeAnnotationCount(currentPromptSessionId);
+      const state = getNativeComposerSubmissionState({
+        sessionId: currentPromptSessionId,
+        assistantEntryId: quickReplyEntryId,
+        hasText: Boolean(valueRef.current.trim()),
+        hasAttachments: attachedFiles.length > 0,
+        hasAnnotations: nativeAnnotationsCount > 0,
+      });
+      setHasEnhancedSubmissionPayload(state.hasAnnotations || state.hasAttachments || nativeAnnotationsCount > 0);
+      setNativeQuickReply(parseNativeQuickReply(state.quickReply));
+      setEmptyContinueEnabled(state.emptyContinueEnabled);
     };
     refreshSubmissionState();
     window.addEventListener("pi-enh-composer-submission-state-change", refreshSubmissionState);
@@ -466,19 +472,12 @@ export function useChatInputUndoAndEffects(args: {
     }
   }, [thinkingLevel, focusComposerAfterControlChange]);
 
-  const modelOptions: ModelSelectorOption[] = (() => {
-    if (modelList && modelList.length > 0) {
-      return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name }));
-    }
-    return Object.entries(modelNames ?? {}).map(([key, name]) => {
-      const sep = key.indexOf(":");
-      return {
-        provider: sep > 0 ? key.slice(0, sep) : (model?.provider ?? "unknown"),
-        modelId: sep > 0 ? key.slice(sep + 1) : key,
-        name,
-      };
-    });
-  })();
+  const modelOptions: ModelSelectorOption[] = buildEngineScopedModelOptions(
+    executionEngine,
+    modelList,
+    modelNames,
+    model,
+  );
 
   const compactSavedTokens = compactResult
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)

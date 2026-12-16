@@ -104,22 +104,6 @@ export function isAllowedHardReloadStaticAsset(
     normalizedPath = "/_next/" + normalizedPath;
   }
 
-  if (
-    normalizedPath === "/pi-web-enhancements.js" ||
-    normalizedPath === "/pi-web-enhancement-loader.js"
-  ) {
-    try {
-      const parsed = new URL(normalizedPath, baseHref);
-      parsed.hash = "";
-      if (parsed.origin === currentOrigin) {
-        return { kind: "root", href: parsed.href };
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-
   if (!normalizedPath.startsWith("/_next/static/")) return null;
   if (!/\.(?:js|css)$/.test(normalizedPath)) return null;
   if (!/^\/_next\/static\/[a-zA-Z0-9_\-./]+$/.test(normalizedPath)) return null;
@@ -457,9 +441,6 @@ export async function forceHardReloadApp(
         rawUrls.add(match[1]);
       }
     }
-
-    rawUrls.add("/pi-web-enhancements.js");
-    rawUrls.add("/pi-web-enhancement-loader.js");
 
     const currentOrigin = window.location.origin;
     let nextStaticCount = 0;

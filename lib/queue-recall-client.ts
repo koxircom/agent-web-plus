@@ -28,6 +28,81 @@ const validClientAttemptId = (value: unknown): value is string => typeof value =
 // fresh and recovers from durable drafts/receipts. Never persist a memory claim.
 const restoredRecalls = new Set<string>();
 
+interface RecalledSessionTombstones {
+  tokens: Set<string>;
+  requestIds: Set<string>;
+}
+
+const MAX_TOMBSTONE_SESSIONS = 64;
+const MAX_TOMBSTONE_IDS_PER_SESSION = 512;
+const recalledQueueIdentities = new Map<string, RecalledSessionTombstones>();
+
+function getOrCreateTombstones(sessionId: string): RecalledSessionTombstones {
+  let entry = recalledQueueIdentities.get(sessionId);
+  if (entry) {
+    recalledQueueIdentities.delete(sessionId);
+    recalledQueueIdentities.set(sessionId, entry);
+    return entry;
+  }
+  if (recalledQueueIdentities.size >= MAX_TOMBSTONE_SESSIONS) {
+    const oldest = recalledQueueIdentities.keys().next().value;
+    if (oldest !== undefined) recalledQueueIdentities.delete(oldest);
+  }
+  entry = { tokens: new Set(), requestIds: new Set() };
+  recalledQueueIdentities.set(sessionId, entry);
+  return entry;
+}
+
+function addBoundedId(set: Set<string>, value: string): void {
+  if (set.has(value)) return;
+  if (set.size >= MAX_TOMBSTONE_IDS_PER_SESSION) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(value);
+}
+
+/**
+ * Record a tab-local tombstone immediately when a queued item is recalled or deleted
+ * so stale snapshots or un-acknowledged backups cannot resurrect it during editing.
+ */
+export function markQueueIdentityRecalled(
+  sessionId: string,
+  token?: string | null,
+  requestId?: string | null,
+): void {
+  const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!sid) return;
+  const normalizedToken = typeof token === "string" && token.trim() ? token.trim() : null;
+  const normalizedRequestId = typeof requestId === "string" && requestId.trim() ? requestId.trim() : null;
+  if (!normalizedToken && !normalizedRequestId) return;
+  const bucket = getOrCreateTombstones(sid);
+  if (normalizedToken) addBoundedId(bucket.tokens, normalizedToken);
+  if (normalizedRequestId) addBoundedId(bucket.requestIds, normalizedRequestId);
+}
+
+export function isQueueIdentityRecalled(
+  sessionId: string,
+  token?: string | null,
+  requestId?: string | null,
+): boolean {
+  const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!sid) return false;
+  const bucket = recalledQueueIdentities.get(sid);
+  if (!bucket) return false;
+  if (typeof token === "string" && token.trim() && bucket.tokens.has(token.trim())) return true;
+  if (typeof requestId === "string" && requestId.trim() && bucket.requestIds.has(requestId.trim())) return true;
+  return false;
+}
+
+export function clearQueueRecalledIdentities(sessionId?: string): void {
+  if (typeof sessionId === "string" && sessionId.trim()) {
+    recalledQueueIdentities.delete(sessionId.trim());
+    return;
+  }
+  recalledQueueIdentities.clear();
+}
+
 /** Claim synchronously, merge only unclaimed entries, and acknowledge only
  * after draft persistence succeeds. A lost ACK remains retryable. */
 export async function restoreRecalledPrompts(
@@ -61,6 +136,9 @@ export async function restoreRecalledPrompts(
       const images = entries.flatMap(entry => (entry.images ?? []).map(toRecalledAttachedImage));
       if (images.length + (getDraft(key)?.images.length ?? 0) > MAX_ATTACHED_IMAGES) throw new Error("召回图片超过上限，原消息仍已保留");
       if (text.trim() || images.length) restore(text, images.length ? images : undefined, key);
+      for (const entry of entries) {
+        if (entry.requestId) markQueueIdentityRecalled(payload.sessionId, undefined, entry.requestId);
+      }
     }
   } catch (error) {
     for (const identity of claimed) restoredRecalls.delete(identity);

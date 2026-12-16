@@ -714,7 +714,24 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       return {v:1,...proofOwner,session:sid,id:requestId,hash,rev:cert.revision,status:row.receipt.status,...(row.clientAttemptId?{clientAttemptId:row.clientAttemptId}:{})};
     }catch{return null;}
   }
-  return { nativeAttempt, clientAttempt, legacyAttempt, matchesCommittedOriginal, matchesDurableOriginal, proofSnapshot, persistRecoveryBackup, stage, recallStaged, run, receipt, commit, accept, isCommitting, unconfirmed, cancel, recall, acknowledgeRecall, pending, entryIds, observedEntryIds, subscribe, recoverInterrupted, handoff, handoffPayload, queueTransaction };
+  function forgetSession(sid: string) {
+    if (typeof sid !== "string" || !sid) return;
+    records.delete(sid);
+    const prefix = `${JSON.stringify([sid, ""])}`;
+    const sidJson = JSON.stringify(sid);
+    for (const key of [...writerProofs.keys()]) {
+      if (key.startsWith(`[${sidJson},`)) writerProofs.delete(key);
+    }
+    for (const key of [...uncertainWrites.values()]) {
+      if (key.startsWith(`[${sidJson},`)) uncertainWrites.delete(key);
+    }
+    const dirPrefix = `${directory(sid)}`;
+    for (const fileKey of [...verifiedFiles.keys()]) {
+      if (fileKey.startsWith(dirPrefix)) verifiedFiles.delete(fileKey);
+    }
+    void prefix;
+  }
+  return { nativeAttempt, clientAttempt, legacyAttempt, matchesCommittedOriginal, matchesDurableOriginal, proofSnapshot, persistRecoveryBackup, stage, recallStaged, run, receipt, commit, accept, isCommitting, unconfirmed, cancel, recall, acknowledgeRecall, pending, entryIds, observedEntryIds, subscribe, recoverInterrupted, handoff, handoffPayload, queueTransaction, forgetSession };
 }
 const key = Symbol.for("pi-web:durable-prompt-delivery-v1");
 const registry = globalThis as typeof globalThis & { [key]?: ReturnType<typeof createPromptDeliveryStore> };
@@ -751,3 +768,4 @@ export const getObservedPromptEntryIds = (sid: string) => store().observedEntryI
 export const persistPromptRecoveryBackup = (sid: string, sessionFile: string, content: string) => store().persistRecoveryBackup(sid, sessionFile, content);
 
 export const getPromptOwnershipProof = (sid:string,id:string) => store().proofSnapshot(sid,id);
+export const forgetDeletedPromptDeliveries = (sid: string) => store().forgetSession(sid);

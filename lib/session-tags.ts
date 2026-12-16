@@ -60,21 +60,23 @@ export function getTagPaletteItem(colorHex?: string | null): TagPaletteItem {
   };
 }
 
+export interface NativeTagOperationsDelegate {
+  createSessionTag?: (name: string, color?: string | null) => SessionTagDefinition | null;
+  updateSessionTag?: (tagId: string, patch: { name?: string; color?: string }) => boolean;
+  deleteSessionTag?: (tagId: string) => boolean;
+}
+
+let nativeTagDelegate: NativeTagOperationsDelegate | null = null;
+
+export function setNativeTagOperationsDelegate(delegate: NativeTagOperationsDelegate | null): void {
+  nativeTagDelegate = delegate;
+}
+
 export function notifySessionTagsChanged(): void {
   if (typeof window === "undefined") return;
   try {
     window.dispatchEvent(new CustomEvent(SESSION_TAGS_CHANGE_EVENT));
-  } catch {}
-  try {
-    const w = window as unknown as {
-      __PI_ENH_SYNC_SESSION_TAGS__?: () => void;
-      __PI_ENH_RERENDER_SESSIONS__?: () => void;
-    };
-    if (typeof w.__PI_ENH_SYNC_SESSION_TAGS__ === "function") {
-      w.__PI_ENH_SYNC_SESSION_TAGS__();
-    } else if (typeof w.__PI_ENH_RERENDER_SESSIONS__ === "function") {
-      w.__PI_ENH_RERENDER_SESSIONS__();
-    }
+    window.dispatchEvent(new Event("pi:session-tag-filter-change"));
   } catch {}
 }
 
@@ -166,15 +168,10 @@ export function createSessionTag(
   const trimmed = (name || "").trim();
   if (!trimmed) return null;
 
-  if (!storage && typeof window !== "undefined") {
-    const bridge = window as unknown as {
-      __PI_ENH_CREATE_SESSION_TAG__?: (name: string, color?: string | null) => SessionTagDefinition | null;
-    };
-    if (typeof bridge.__PI_ENH_CREATE_SESSION_TAG__ === "function") {
-      const created = bridge.__PI_ENH_CREATE_SESSION_TAG__(trimmed, color ?? null);
-      notifySessionTagsChanged();
-      return created;
-    }
+  if (!storage && typeof window !== "undefined" && nativeTagDelegate?.createSessionTag) {
+    const created = nativeTagDelegate.createSessionTag(trimmed, color ?? null);
+    notifySessionTagsChanged();
+    return created;
   }
 
   const existing = readSessionTags(storage);
@@ -200,15 +197,10 @@ export function updateSessionTag(
 ): boolean {
   if (!tagId || !patch) return false;
 
-  if (!storage && typeof window !== "undefined") {
-    const bridge = window as unknown as {
-      __PI_ENH_UPDATE_SESSION_TAG__?: (id: string, updates: { name?: string; color?: string }) => boolean;
-    };
-    if (typeof bridge.__PI_ENH_UPDATE_SESSION_TAG__ === "function") {
-      const ok = bridge.__PI_ENH_UPDATE_SESSION_TAG__(tagId, patch);
-      if (ok) notifySessionTagsChanged();
-      return ok;
-    }
+  if (!storage && typeof window !== "undefined" && nativeTagDelegate?.updateSessionTag) {
+    const ok = nativeTagDelegate.updateSessionTag(tagId, patch);
+    if (ok) notifySessionTagsChanged();
+    return ok;
   }
 
   const existing = readSessionTags(storage);
@@ -231,15 +223,10 @@ export function updateSessionTag(
 export function deleteSessionTag(tagId: string, storage?: StorageLike | null): boolean {
   if (!tagId) return false;
 
-  if (!storage && typeof window !== "undefined") {
-    const bridge = window as unknown as {
-      __PI_ENH_DELETE_SESSION_TAG__?: (id: string) => boolean;
-    };
-    if (typeof bridge.__PI_ENH_DELETE_SESSION_TAG__ === "function") {
-      const ok = bridge.__PI_ENH_DELETE_SESSION_TAG__(tagId);
-      if (ok) notifySessionTagsChanged();
-      return ok;
-    }
+  if (!storage && typeof window !== "undefined" && nativeTagDelegate?.deleteSessionTag) {
+    const ok = nativeTagDelegate.deleteSessionTag(tagId);
+    if (ok) notifySessionTagsChanged();
+    return ok;
   }
 
   const existing = readSessionTags(storage);

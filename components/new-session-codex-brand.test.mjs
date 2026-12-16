@@ -99,16 +99,18 @@ test('Pi keeps its engine symbol, installed Agent version, and optional Durable 
 });
 
 test('the native welcome version subtree rejects old enhancement ownership', () => {
-  const source = fs.readFileSync(new URL('../enhancements/modules/06-chat-view-and-tool-cards.js', import.meta.url), 'utf8');
+  const mod06Url = new URL('../enhancements/modules/06-chat-view-and-tool-cards.js', import.meta.url);
+  const source = fs.existsSync(mod06Url) ? fs.readFileSync(mod06Url, 'utf8') : '';
   assert.doesNotMatch(source, /syncStandaloneVersionDom|syncPiAgentUpdateBadge/);
 });
 
-test('both engines share a centered monochrome hero header with a shrinking SVG', () => {
+test('both engines share a left-aligned monochrome hero header bottom-aligned with versions', () => {
   for (const executionEngine of ['pi', 'codex']) {
     const html = render({ executionEngine });
-    assert.match(html, /display:flex;flex-direction:column;align-items:center/);
+    assert.match(html, /data-pi-element="hero-bottom-bar"[^>]*align-items:flex-end;justify-content:space-between/);
+    assert.match(html, /display:flex;flex-direction:column;align-items:flex-start/);
     assert.match(html, /height:auto/);
-    assert.match(html, /width:clamp\(215px, 46cqw, 300px\)/);
+    assert.match(html, /width:clamp\(190px, 38cqw, 260px\)/);
     assert.match(html, /viewBox="0 0 1080 186"/);
     assert.match(html, /font-size="94"/);
     assert.doesNotMatch(html, /#4F5AE8|#7850E8/);
@@ -246,4 +248,67 @@ test('renders one-click Codex upgrade button when canUpgrade is true and hides i
     },
   });
   assert.doesNotMatch(readonlyHtml, /codex-cli-upgrade-button/);
+});
+
+test('Antigravity (acp) shows agy CLI version without Pi/Durable and aligns versions vertically bottom-right', () => {
+  const html = render({
+    executionEngine: 'acp',
+    acpStatus: { installed: true, version: '1.5.30', enabled: true },
+  });
+  assert.match(html, /data-pi-element="version-info-col"[^>]*flex-direction:column;align-items:flex-end/);
+  assert.match(html, /data-pi-element="web-version-row"/);
+  assert.match(html, /data-pi-element="agy-cli-version-row"/);
+  assert.match(html, /agy .*v1\.5\.30/);
+  assert.doesNotMatch(html, /data-pi-element="pi-version"/);
+  assert.doesNotMatch(html, /data-pi-element="durable-version"/);
+  assert.doesNotMatch(html, /codex-cli-version/);
+
+  const missingHtml = render({
+    executionEngine: 'acp',
+    acpStatus: { installed: false, version: null, enabled: true },
+  });
+  assert.match(missingHtml, /agy .*未安装/);
+
+  const loadingHtml = render({ executionEngine: 'acp' });
+  assert.match(loadingHtml, /agy .*正在读取/);
+});
+
+
+test('missing Codex or agy CLI surfaces one-click install button cleanly', () => {
+  const codexMissingHtml = render({
+    executionEngine: 'codex',
+    codexStatus: {
+      currentVersion: null,
+      installedVersion: null,
+      runningVersion: null,
+      runtimeStatus: 'stopped',
+      activationState: 'manual',
+      activationMessage: '运行状态暂不可用',
+      canUpgrade: true,
+      latestVersion: '0.177.4',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.177.4',
+    },
+  });
+  assert.match(codexMissingHtml, /连接端 CLI .*未安装/);
+  assert.match(codexMissingHtml, /data-pi-element="codex-cli-install-button"/);
+  assert.match(codexMissingHtml, /一键安装/);
+
+  const acpMissingHtml = render({
+    executionEngine: 'acp',
+    acpStatus: {
+      installed: false,
+      binaryPath: '/root/.pi/agent/bin/agy',
+      installedVersion: null,
+      latestVersion: '1.5.30',
+      updateAvailable: false,
+      releaseUrl: 'https://antigravity.google/docs/get-started',
+      platformSupported: true,
+      platform: 'linux_amd64',
+      canManage: true,
+    },
+  });
+  assert.match(acpMissingHtml, /agy .*未安装/);
+  assert.match(acpMissingHtml, /data-pi-element="agy-cli-install-button"/);
+  assert.match(acpMissingHtml, /一键安装/);
 });

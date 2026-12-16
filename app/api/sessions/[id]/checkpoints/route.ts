@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import {
   getAllowedFileRootsForRequest,
   isExistingFilePathAllowed,
@@ -65,7 +66,7 @@ type SessionWorkspaceResolution =
   | { ok: false; response: NextResponse };
 
 async function resolveSessionWorkspace(req: Request, id: string): Promise<SessionWorkspaceResolution> {
-  if (isCodexSessionId(id)) {
+  if (isCodexSessionId(id) || isAcpSessionId(id)) {
     return {
       ok: false,
       response: json({ error: "当前仅支持本地 Pi 会话的快照" }, 501),
@@ -187,7 +188,7 @@ export async function POST(
   const mode: CheckpointRollbackMode = body.mode === "files_only" ? "files_only" : "atomic";
 
   const { id } = await params;
-  if (isCodexSessionId(id)) {
+  if (isCodexSessionId(id) || isAcpSessionId(id)) {
     return json({ error: "当前仅支持本地 Pi 会话的快照" }, 501);
   }
   if (!isValidSessionIdParam(id)) {

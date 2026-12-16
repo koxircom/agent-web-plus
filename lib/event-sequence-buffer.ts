@@ -7,8 +7,12 @@
  * clients only re-snapshot when their cursor actually fell out of the retained window.
  */
 
+import { BoundedLruMap } from "./bounded-cache.ts";
+
 export const DEFAULT_EVENT_BUFFER_MAX_ITEMS = 1000;
 export const DEFAULT_EVENT_BUFFER_MAX_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_EVENT_BUFFER_MAX_CHANNELS = 512;
+const MAX_TRACKED_EVICTED_CHANNELS = 2048;
 
 const MIN_EVENT_FRAME_OVERHEAD_BYTES = 32;
 const sharedEncoder = new TextEncoder();
@@ -24,6 +28,7 @@ export interface SequencedEvent<TPayload = unknown> {
 export interface EventSequenceBufferOptions {
   maxItems?: number;
   maxBytes?: number;
+  maxChannels?: number;
   now?: () => number;
 }
 
@@ -397,9 +402,11 @@ export class EventSequenceBuffer<TPayload = unknown> {
 export class ChannelSequenceBufferRegistry<TPayload = unknown> {
   readonly maxItems: number;
   readonly maxBytes: number;
+  readonly maxChannels: number;
 
   private readonly now: () => number;
   private readonly buffers = new Map<string, EventSequenceBuffer<TPayload>>();
+  private readonly evictedChannels = new BoundedLruMap<string, number>({ maxSize: MAX_TRACKED_EVICTED_CHANNELS });
   private _globalLatestSeq = 0;
   private _totalItems = 0;
   private _totalBytes = 0;
@@ -417,6 +424,11 @@ export class ChannelSequenceBufferRegistry<TPayload = unknown> {
       DEFAULT_EVENT_BUFFER_MAX_BYTES,
       "maxBytes",
     );
+    this.maxChannels = normalizePositiveInt(
+      options.maxChannels,
+      DEFAULT_EVENT_BUFFER_MAX_CHANNELS,
+      "maxChannels",
+    );
     this.now = options.now ?? Date.now;
   }
 
@@ -428,16 +440,58 @@ export class ChannelSequenceBufferRegistry<TPayload = unknown> {
     return this.buffers.get(channel)?.getLatestEvent() ?? null;
   }
 
+  private evictOneChannel(): void {
+    // Prefer dropping an already-empty channel first, otherwise evict the
+    // least-recently-used channel with the oldest latestSeq.
+    let emptyKey: string | null = null;
+    let lruKey: string | null = null;
+    let lruSeq = Number.POSITIVE_INFINITY;
+
+    for (const [key, buf] of this.buffers) {
+      if (buf.size === 0) {
+        emptyKey = key;
+        break;
+      }
+      if (buf.latestSeq < lruSeq) {
+        lruSeq = buf.latestSeq;
+        lruKey = key;
+      }
+    }
+
+    const victimKey = emptyKey ?? lruKey;
+    if (!victimKey) return;
+    const victim = this.buffers.get(victimKey);
+    this.buffers.delete(victimKey);
+    if (!victim) return;
+
+    if (victim.size > 0) {
+      this._totalItems = Math.max(0, this._totalItems - victim.size);
+      this._totalBytes = Math.max(0, this._totalBytes - victim.totalBytes);
+      this._evictedCount += victim.size;
+    }
+    if (victim.latestSeq > 0) {
+      this.evictedChannels.set(victimKey, victim.latestSeq);
+    }
+  }
+
   private getOrCreateChannelBuffer(channel: string): EventSequenceBuffer<TPayload> {
     let buffer = this.buffers.get(channel);
-    if (!buffer) {
-      buffer = new EventSequenceBuffer<TPayload>({
-        maxItems: this.maxItems,
-        maxBytes: this.maxBytes,
-        now: this.now,
-      });
+    if (buffer) {
+      // Refresh LRU position on activity.
+      this.buffers.delete(channel);
       this.buffers.set(channel, buffer);
+      return buffer;
     }
+    while (this.buffers.size >= this.maxChannels) {
+      this.evictOneChannel();
+    }
+    buffer = new EventSequenceBuffer<TPayload>({
+      maxItems: this.maxItems,
+      maxBytes: this.maxBytes,
+      now: this.now,
+    });
+    this.evictedChannels.delete(channel);
+    this.buffers.set(channel, buffer);
     return buffer;
   }
 
@@ -574,7 +628,18 @@ export class ChannelSequenceBufferRegistry<TPayload = unknown> {
 
     for (const channel of uniqueChannels) {
       const buffer = this.buffers.get(channel);
-      if (!buffer) continue;
+      if (!buffer) {
+        const evictedAt = this.evictedChannels.peek(channel);
+        if (evictedAt !== undefined && afterSeq < evictedAt) {
+          gapChannels.push({
+            channel,
+            reason: "evicted",
+            earliestSeq: null,
+            latestSeq: this._globalLatestSeq,
+          });
+        }
+        continue;
+      }
       const result = buffer.replayAfter(afterSeq, {
         knownLatestSeq: this._globalLatestSeq,
       });
@@ -622,6 +687,7 @@ export class ChannelSequenceBufferRegistry<TPayload = unknown> {
   clear(options: { resetSequence?: boolean } = {}): void {
     if (options.resetSequence) {
       this.buffers.clear();
+      this.evictedChannels.clear();
       this._globalLatestSeq = 0;
       this._totalItems = 0;
       this._totalBytes = 0;

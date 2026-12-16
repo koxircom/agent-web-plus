@@ -1,5 +1,5 @@
 import type React from "react";
-import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
+import type { BuiltinSlashCommandResult, CodexServiceTier, CompactResultInfo, EngineModeOption, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import type { ChatDraftFile, ChatDraftImage, ComposerFileRecovery } from "@/lib/draft-store";
 import type { InlineSuggestion } from "@/lib/inline-suggestion";
 import type { PendingPromptSubmission, PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
@@ -7,10 +7,25 @@ import type { RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import type { ToolPreset } from "@/lib/tool-presets";
 import type { UserMessage } from "@/lib/types";
 
+export interface PendingImageItem {
+  id: string;
+  previewUrl: string;
+  progress: number; // 0..100
+}
+
+export interface PendingImageOwnerEntry {
+  key: string | undefined;
+  count: number;
+  items?: PendingImageItem[];
+}
+
 export interface AttachedImage {
   data: string;   // base64, no prefix
   mimeType: string;
   previewUrl: string; // object URL for display
+  /** Transient client-only metadata for closing the circular loading ring smoothly. */
+  justCompletedAt?: number;
+  initialRingProgress?: number;
 }
 
 export interface Props {
@@ -22,7 +37,7 @@ export interface Props {
   isStreaming: boolean;
   isStopping?: boolean;
   awaitingContinuation?: boolean;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   /** Preview only; accepted suggestions become ordinary drafts and are never auto-sent. */
   inlineSuggestion?: InlineSuggestion | null;
@@ -49,7 +64,7 @@ export interface Props {
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   onModelChange?: (provider: string, modelId: string) => void;
   modelSwitching?: boolean;
-  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
+  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null;
   durableModeEnabled?: boolean;
   onDurableModeChange?: (enabled: boolean) => void;
   durableSessionId?: string | null;
@@ -60,6 +75,7 @@ export interface Props {
   compactResult?: CompactResultInfo | null;
   toolPreset?: ToolPreset;
   onToolPresetChange?: (preset: ToolPreset) => void;
+  thinkingDefaultEngine?: "pi" | "codex" | "acp";
   thinkingLevel?: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
   /** New session has not committed a thinking level; the button still shows the resolved default. */
   isAutoThinkingSelection?: boolean;
@@ -67,6 +83,11 @@ export interface Props {
   onThinkingLevelSelect?: (level: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") => void;
   availableThinkingLevels?: string[] | null;
   thinkingLevelMap?: Record<string, string | null> | null;
+  engineModeId?: string;
+  availableEngineModes?: EngineModeOption[];
+  onEngineModeChange?: (modeId: string) => void;
+  serviceTier?: CodexServiceTier;
+  onServiceTierChange?: (tier: CodexServiceTier) => void;
   retryInfo?: { attempt: number; maxAttempts: number; errorMessage?: string } | null;
   queuedMessages?: QueuedMessages | null;
   queueSyncStatus?: "loading" | "ready" | "error";
@@ -108,6 +129,7 @@ export interface ChatInputHandle {
   addHistoryImage: (file: File, signal: AbortSignal) => Promise<boolean>;
   appendAttachedImage: (image: { data: string; mimeType: string; previewUrl?: string }) => boolean;
   replaceAttachedImage: (index: number, expectedImage: AttachedImage, replacement: { data: string; mimeType: string; previewUrl?: string }) => boolean;
+  mergeExternalDraft: (draft: import("@/lib/draft-store").ChatDraft) => boolean;
   rekeyDraft: (previousKey: string, nextKey: string) => void;
   migrateDraft: (previousKey: string, nextKey: string) => Promise<boolean>;
   restoreSubmission: (text: string, images?: ChatDraftImage[], targetDraftKey?: string, files?: ChatDraftFile[]) => void;

@@ -65,6 +65,7 @@ export function computeModelRuntimeFingerprint(agentDir = getAgentDir()): string
     resolve(agentDir),
     statToken(join(agentDir, "auth.json")),
     statToken(join(agentDir, "models.json")),
+    statToken(join(agentDir, "models-store.json")),
     statToken(join(agentDir, "settings.json")),
     statToken(join(agentDir, "extensions")),
     statToken(join(agentDir, "npm", "package.json")),

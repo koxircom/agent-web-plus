@@ -12,6 +12,9 @@ import {
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getProjectTrustStatus } from "@/lib/project-trust";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
+import { invalidateModelsCache } from "@/lib/models-cache";
+import { invalidateSkillsCache } from "@/lib/skills-service";
 import { isPluginSourceCheckable } from "@/lib/plugin-updates";
 import { resolveRecommendedPlugins } from "@/lib/recommended-plugins";
 import type {
@@ -580,6 +583,9 @@ export async function POST(req: Request) {
         projectTrust.trusted,
       );
       invalidatePluginsCache();
+      invalidateSkillsCache();
+      clearAdminSkillsCatalogCache();
+      invalidateModelsCache();
       return NextResponse.json({ ...(await readPlugins(body.cwd)), results } satisfies PluginsBulkResponse);
     }
 
@@ -616,15 +622,26 @@ export async function POST(req: Request) {
       if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
       setPackagesDisabled(settingsManager, [source], scope, true);
       await settingsManager.flush();
+      const flushErrors = settingsManager.drainErrors();
+      if (flushErrors.length > 0) {
+        return NextResponse.json({ error: flushErrors[0]!.error.message }, { status: 500 });
+      }
     } else if (body.action === "enable") {
       if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
       setPackagesDisabled(settingsManager, [source], scope, false);
       await settingsManager.flush();
+      const flushErrors = settingsManager.drainErrors();
+      if (flushErrors.length > 0) {
+        return NextResponse.json({ error: flushErrors[0]!.error.message }, { status: 500 });
+      }
     } else {
       return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });
     }
 
     invalidatePluginsCache();
+    invalidateSkillsCache();
+    clearAdminSkillsCatalogCache();
+    invalidateModelsCache();
     return NextResponse.json(await readPlugins(body.cwd));
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });

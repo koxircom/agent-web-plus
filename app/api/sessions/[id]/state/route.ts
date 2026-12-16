@@ -1,4 +1,6 @@
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
+import { isNativeCodexSessionId } from "@/lib/codex-connection-session-id";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { resolveSessionPath } from "@/lib/session-reader";
@@ -15,6 +17,30 @@ export async function GET(
   const url = new URL(req.url);
   const isExtensionUiQuery = url.searchParams.has("extensionUi");
 
+  if (isAcpSessionId(id)) {
+    try {
+      const { readAcpSessionStateFast } = await import("@/lib/execution-engines/acp-engine");
+      return NextResponse.json(await readAcpSessionStateFast(id, isExtensionUiQuery));
+    } catch (error) {
+      const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 502;
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: status >= 400 && status <= 599 ? status : 502 },
+      );
+    }
+  }
+  if (isNativeCodexSessionId(id)) {
+    try {
+      const { readNativeCodexSessionStateFast } = await import("@/lib/execution-engines/codex-native-engine");
+      return NextResponse.json(await readNativeCodexSessionStateFast(id, isExtensionUiQuery));
+    } catch (error) {
+      const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 502;
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: status >= 400 && status <= 599 ? status : 502 },
+      );
+    }
+  }
   if (isCodexSessionId(id)) {
     try {
     const runtime = await (await import("@/lib/execution-engines/codex-engine")).getCodexRuntime(id);

@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type RefObject } from "react";
 import { isMessageGroupAnchor } from "@/lib/message-display";
 import type { AgentMessage, TextContent, UserMessage } from "@/lib/types";
+import { getNativeHistoryState, loadEarlierNativeHistory } from "@/lib/enhancement-chat-bridge";
 import { useNavigationIndex, type NavigationIndex } from "@/hooks/useNavigationIndex";
 import { useMinimapBookmarks } from "@/hooks/useMinimapBookmarks";
 import { useMobileHorizontalSwipe } from "@/hooks/useMobileHorizontalSwipe";
@@ -20,7 +21,8 @@ interface Props {
   onRevealHistory: () => void;
 }
 
-const MINIMAP_WIDTH = 36;
+export const MINIMAP_WIDTH = 36;
+export const MINIMAP_RESTING_WIDTH = 22;
 const MAX_NODE_GAP = 50;
 const PREFERRED_NODE_GAP = 42;
 const MIN_SCROLL_NODE_GAP = 22;
@@ -65,7 +67,7 @@ export function getUserPreview(message: UserMessage): string {
 }
 
 /** Assign 1-based serial numbers strictly to loaded user turns.
- *  Reads window.__PI_ENH_GET_HISTORY_STATE__() safely (SSR-guarded) to resolve total turns. */
+ *  Reads native history state safely (SSR-guarded) to resolve total turns. */
 export function computeUserTurnNumbers(
   turns: TurnInfo[],
   historyTotalTurns?: number | null,
@@ -80,7 +82,7 @@ export function computeUserTurnNumbers(
     totalTurns = historyTotalTurns;
   } else if (typeof window !== "undefined") {
     try {
-      const history = (window as any).__PI_ENH_GET_HISTORY_STATE__?.();
+      const history = getNativeHistoryState();
       if (
         history &&
         typeof history.totalTurns === "number" &&
@@ -190,14 +192,23 @@ export function layoutNodes(allNodes: NodeInfo[], minimapHeight: number): NodeLa
 export function getMinimapHistorySettings(): { initialTurns: number; stepTurns: number } {
   if (typeof window !== "undefined") {
     try {
-      const fn = (window as any).__PI_ENH_GET_MINIMAP_HISTORY_SETTINGS__;
-      if (typeof fn === "function") {
-        const s = fn();
-        return {
-          initialTurns: Math.max(5, Math.min(50, Math.floor(Number(s?.initialTurns) || 5))),
-          stepTurns: Math.max(1, Number(s?.stepTurns) || 5),
-        };
-      }
+      const storage = window.localStorage;
+      const rawSettings = storage?.getItem("pi-enh-settings-v1");
+      const parsed = rawSettings ? JSON.parse(rawSettings) : null;
+      const pluginSettings =
+        parsed?.settings?.["minimap-full-nav"] ?? parsed?.settings?.["chat-minimap-navigator"] ?? null;
+      const rawInitial = pluginSettings?.initialTurns ?? storage?.getItem("pi-enh-minimap-initial-turns");
+      const rawStep = pluginSettings?.stepTurns ?? storage?.getItem("pi-enh-minimap-step-turns");
+      const initialNum = Number(rawInitial);
+      const stepNum = Number(rawStep);
+      return {
+        initialTurns: Number.isFinite(initialNum) && initialNum > 0
+          ? Math.max(5, Math.min(50, Math.floor(initialNum)))
+          : 5,
+        stepTurns: Number.isFinite(stepNum) && stepNum > 0
+          ? Math.max(1, Math.min(50, Math.floor(stepNum)))
+          : 5,
+      };
     } catch {}
   }
   return { initialTurns: 5, stepTurns: 5 };
@@ -213,11 +224,10 @@ export function readMinimapHistoryState(loadedCount: number): {
   hasEarlierMessages: boolean;
   oldestEntryId?: string | null;
 } {
-  let nativeState: any = null;
+  let nativeState: ReturnType<typeof getNativeHistoryState> = null;
   if (typeof window !== "undefined") {
     try {
-      const fn = (window as any).__PI_ENH_GET_HISTORY_STATE__;
-      if (typeof fn === "function") nativeState = fn();
+      nativeState = getNativeHistoryState();
     } catch {}
   }
   const currentSessionId = nativeState?.sessionId || "current";
@@ -275,6 +285,8 @@ export function ChatMinimap({
   const railTrackRef = useRef<HTMLDivElement>(null);
   const lastRailManualScrollAtRef = useRef(0);
   const [minimapHovered, setMinimapHovered] = useState(false);
+  const [isPointerActive, setIsPointerActive] = useState(false);
+  const railExpanded = minimapHovered || isPointerActive;
   const initialLoadVisibleRef = useRef(visible || overlay || minimapHovered);
   initialLoadVisibleRef.current = visible || overlay || minimapHovered;
   const [mouseYRatio, setMouseYRatio] = useState<number | null>(null);
@@ -756,8 +768,8 @@ export function ChatMinimap({
   const runContinuousLoad = useCallback((desiredTargetTurns: number, source: string) => {
     if (isLoadingEarlierRef.current) return false;
 
-    const loader = typeof window !== "undefined" ? (window as any).__PI_ENH_LOAD_EARLIER__ : null;
-    if (typeof loader !== "function") return false;
+    const loader = typeof loadEarlierNativeHistory === "function" ? loadEarlierNativeHistory : null;
+    if (!loader) return false;
 
     preservePreviewScroll();
     isLoadingEarlierRef.current = true;
@@ -801,7 +813,7 @@ export function ChatMinimap({
           pageCount++;
           let res: any;
           try {
-            res = await loader(fetchTail, source);
+            res = await loader(fetchTail);
           } catch (e) {
             if (sessionGenerationRef.current !== generation) return;
             setLoadError(true);
@@ -944,7 +956,8 @@ export function ChatMinimap({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    (window as any).__PI_ENH_CLOSE_MINIMAP__ = (animate?: boolean) => {
+    const handleClose = (event: Event) => {
+      const animate = Boolean((event as CustomEvent<{ animate?: boolean }>).detail?.animate);
       cancelPreviewHide();
       closedByUserRef.current = true;
       if (animate && previewBoxRef.current) {
@@ -968,7 +981,8 @@ export function ChatMinimap({
         setMouseYRatio(null);
       }
     };
-    (window as any).__PI_ENH_OPEN_MINIMAP__ = (ratio?: number) => {
+    const handleOpen = (event: Event) => {
+      const ratio = (event as CustomEvent<{ ratio?: number }>).detail?.ratio;
       if (gestureTimerRef.current) {
         clearTimeout(gestureTimerRef.current);
         gestureTimerRef.current = null;
@@ -985,13 +999,13 @@ export function ChatMinimap({
         setMouseYRatio(Math.max(0, Math.min(1, ratio)));
       }
     };
-    (window as any).__PI_ENH_IS_MINIMAP_OPEN__ = () => Boolean(minimapHovered);
+    window.addEventListener("pi:minimap-close", handleClose);
+    window.addEventListener("pi:minimap-open", handleOpen);
     return () => {
-      delete (window as any).__PI_ENH_CLOSE_MINIMAP__;
-      delete (window as any).__PI_ENH_OPEN_MINIMAP__;
-      delete (window as any).__PI_ENH_IS_MINIMAP_OPEN__;
+      window.removeEventListener("pi:minimap-close", handleClose);
+      window.removeEventListener("pi:minimap-open", handleOpen);
     };
-  }, [cancelPreviewHide, minimapHovered]);
+  }, [cancelPreviewHide]);
 
   const handlePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     lastPointerTypeRef.current = event.pointerType || "mouse";
@@ -1024,6 +1038,7 @@ export function ChatMinimap({
       touchScrollOnly,
       startScrollTop: railScrollRef.current?.scrollTop ?? 0,
     };
+    setIsPointerActive(true);
 
     if (!touchScrollOnly) {
       try {
@@ -1090,6 +1105,7 @@ export function ChatMinimap({
     if (!downState || downState.pointerId !== event.pointerId) return;
 
     pointerDownStateRef.current = null;
+    setIsPointerActive(false);
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {}
@@ -1173,6 +1189,7 @@ export function ChatMinimap({
     if (!downState || downState.pointerId !== event.pointerId) return;
 
     pointerDownStateRef.current = null;
+    setIsPointerActive(false);
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {}
@@ -1520,10 +1537,10 @@ export function ChatMinimap({
     };
   }, [cancelPreviewHide, minimapHovered, overlay, visible]);
 
-  // 导航测量前保留固定宽度，避免消息先按全宽渲染后再次换行。
+  // 导航测量前保留贴边微缩占位宽度，避免消息渲染后再次换行。
   if (!visible && !overlay) return (
     <div ref={containerRef} className="chat-desktop-minimap" data-minimap-native-owner="true" aria-hidden="true"
-      style={{ position: "absolute", top: 0, right: 10, width: MINIMAP_WIDTH, height: 1, visibility: "hidden", pointerEvents: "none" }} />
+      style={{ position: "absolute", top: 0, right: 8, width: MINIMAP_RESTING_WIDTH, height: 1, visibility: "hidden", pointerEvents: "none" }} />
   );
 
   const lastNodeTop = positionedNodes.length > 0
@@ -1535,15 +1552,17 @@ export function ChatMinimap({
     <div
       ref={containerRef}
       data-minimap-native-owner="true"
-      className={overlay ? undefined : "chat-desktop-minimap"}
+      data-minimap-open={minimapHovered ? "true" : "false"}
+      data-minimap-expanded={railExpanded ? "true" : "false"}
+      className={overlay ? undefined : `chat-desktop-minimap ${styles.desktopContainer}`}
       onMouseEnter={overlay ? undefined : showPreview}
       onMouseLeave={overlay ? undefined : handleMouseLeave}
       style={{
-        width: overlay ? 0 : MINIMAP_WIDTH,
+        width: overlay ? 0 : (railExpanded ? MINIMAP_WIDTH : MINIMAP_RESTING_WIDTH),
         position: "absolute",
         ...(overlay
           ? { top: 0, bottom: 0, right: 0, pointerEvents: "none" as const }
-          : { top: 0, right: 10, zIndex: 25, height: railMetrics.railHeight }),
+          : { top: 0, right: 8, zIndex: 25, height: railMetrics.railHeight }),
         userSelect: "none",
         overflow: "visible",
       }}
@@ -1551,7 +1570,7 @@ export function ChatMinimap({
       {!overlay && (
         <div
           ref={railScrollRef}
-          className={styles.rail}
+          className={`${styles.rail}${railExpanded ? ` ${styles.railExpanded}` : ""}`}
           data-minimap-rail-scroll="true"
           data-minimap-rail-scrollable={railMetrics.scrollable ? "true" : undefined}
           onPointerDown={handlePointerDown}
@@ -1572,13 +1591,6 @@ export function ChatMinimap({
             overscrollBehavior: "contain",
             touchAction: railMetrics.scrollable ? "pan-y" : "none",
             cursor: "pointer",
-            background: "color-mix(in srgb, var(--bg-panel) 90%, transparent)",
-            backdropFilter: "blur(8px)",
-            borderLeft: "1px solid var(--ow-border, var(--border))",
-            borderRight: "1px solid var(--ow-border, var(--border))",
-            borderBottom: "1px solid var(--ow-border, var(--border))",
-            borderBottomLeftRadius: 10,
-            borderBottomRightRadius: 10,
             boxSizing: "border-box",
           }}
         >
@@ -1611,7 +1623,9 @@ export function ChatMinimap({
                 height: railLineHeight,
                 width: 1,
                 background: "var(--border)",
+                opacity: railExpanded ? 0.9 : 0.42,
                 transform: "translateX(-50%)",
+                transition: "opacity 150ms ease",
                 zIndex: 0,
               }}
             />
@@ -1620,6 +1634,13 @@ export function ChatMinimap({
               const isNearest = minimapHovered && nearestNode?.index === node.index;
               const isActive = activeIndex === node.index;
               const isBookmarked = !!node.targetTurn.bookmarkEntryId && bookmarks.has(node.targetTurn.bookmarkEntryId);
+              const dotSize = railExpanded
+                ? 8
+                : isActive
+                  ? 7
+                  : isBookmarked
+                    ? 6.5
+                    : 5;
 
               return (
                 <div
@@ -1643,13 +1664,14 @@ export function ChatMinimap({
                 >
                   <div
                     style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: 2,
+                      width: dotSize,
+                      height: dotSize,
+                      borderRadius: railExpanded || isActive ? 2 : 1.5,
                       background: isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.18)",
                       border: `1.5px solid ${isBookmarked ? "#fff" : isActive ? "var(--ow-cta-bg, #f5f5f5)" : "rgba(128,128,128,0.58)"}`,
+                      opacity: railExpanded || isActive || isBookmarked ? 1 : 0.62,
                       boxShadow: isActive ? "0 0 0 2px var(--bg), 0 0 8px var(--ow-ring, rgba(255,255,255,0.22))" : "none",
-                      transition: "transform 0.1s, background 0.1s",
+                      transition: "width 140ms ease, height 140ms ease, opacity 140ms ease, transform 0.1s, background 0.1s",
                       transform: isNearest ? "scale(1.25)" : "scale(1)",
                     }}
                   />

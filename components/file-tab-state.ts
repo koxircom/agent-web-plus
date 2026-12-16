@@ -9,7 +9,7 @@ interface OpenFileTabInput {
   page?: number;
   lines?: FileLineRange;
   sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   cwd?: string;
   tabId: string;
@@ -191,7 +191,7 @@ export function retargetFileTabId(tabId: string, from: string, to: string): stri
   if (!tabId.startsWith("file:")) return tabId;
   const direct = movedFilePath(tabId.slice("file:".length), from, to);
   if (direct !== null) return `file:${direct}`;
-  const engineMatch = /^file:(?:pi|codex):[^:]+:(.+)$/.exec(tabId);
+  const engineMatch = /^file:(?:pi|codex|acp):[^:]+:(.+)$/.exec(tabId);
   if (engineMatch) {
     const prefix = tabId.slice(0, tabId.length - engineMatch[1].length);
     const moved = movedFilePath(engineMatch[1], from, to);

@@ -6,7 +6,27 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { codexConnectionIdentity, codexThreadId, readCodexConnectionServiceSnapshot, readValidatedLegacyCodexSource } from "../execution-engine-settings";
 import { codexBridgeConnectionIdentity, CodexBridgeError, codexBridgeJson, codexBridgeRequest } from "./codex-bridge-client";
-import { decodeCodexSessionId, encodeCodexSessionId, encodeLegacyCodexSessionId, LEGACY_CONNECTION_ID } from "../codex-connection-session-id";
+import { decodeCodexSessionId, encodeCodexSessionId, encodeLegacyCodexSessionId, isNativeCodexSessionId, LEGACY_CONNECTION_ID } from "../codex-connection-session-id";
+import { isNativeCodexPreferred } from "./codex-native-settings";
+import {
+  createNativeCodexSession,
+  deleteNativeCodexSession,
+  getNativeCodexRuntime,
+  hasNativeCodexPersistedRequest,
+  listNativeCodexSessions,
+  nativeCodexArchiveSession,
+  nativeCodexModels,
+  nativeCodexNavigationIndex,
+  nativeCodexRunningStatus,
+  nativeCodexSessionMembership,
+  nativeCodexSessionPage,
+  readNativeCodexSession,
+  renameNativeCodexSession,
+  searchNativeCodexSessions,
+} from "./codex-native-engine";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 import { assistantText, codexComposerStatuses, codexRuntimeVerified, projectCodexPage, projectCodexPendingRequests, projectCodexUsage, projectCodexRow, projectCodexSession, type CodexMeta, type CodexPage, type CodexRow, type CodexRequest } from "./codex-projection";
 import type { AgentEventLike } from "../agent-event-wire";
 import type { AgentMessage, SessionInfo } from "../types";
@@ -155,6 +175,26 @@ export async function codexDiskReload(
 }
 
 export async function codexProjects(connectionId?: string): Promise<{ key: string; name: string; cwd: string }[]> {
+  if (await isNativeCodexPreferred(connectionId)) {
+    const roots: { key: string; name: string; cwd: string }[] = [];
+    const workspaceRoot = "/workspace";
+    if (existsSync(workspaceRoot)) {
+      try {
+        for (const entry of readdirSync(workspaceRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+          const full = join(workspaceRoot, entry.name);
+          roots.push({ key: `local:${full}`, name: entry.name, cwd: full });
+        }
+      } catch {
+        // Ignore unreadable workspace root
+      }
+      if (roots.length === 0) roots.push({ key: `local:${workspaceRoot}`, name: "workspace", cwd: workspaceRoot });
+    } else {
+      const home = homedir();
+      roots.push({ key: `local:${home}`, name: basename(home) || "home", cwd: home });
+    }
+    return roots;
+  }
   const source = await codexConnectionContext(connectionId);
   const result = await codexBridgeJson("/api/projects", undefined, codexBridgeOptions(source));
   if (!Array.isArray(result.projects)) throw new Error("Codex 服务工作区格式不正确");
@@ -390,10 +430,15 @@ async function loadCodexCatalog(source: CodexConnectionContext, signal?: AbortSi
   }
   const flight: SharedFlight<CatalogCache> = sharedFlight(catalogFlights, identity, async flightSignal => {
     const rows: CatalogRow[] = [];
+    const seenIds = new Set<string>();
     let complete = false;
     for (let offset = 0; offset < 5000; offset += 100) {
       const page = (await codexBridgeJson(`/api/sessions?offset=${offset}`, undefined, codexBridgeOptions(source, { signal: flightSignal }))).sessions;
-      rows.push(...page);
+      for (const row of page) {
+        if (seenIds.has(row.id)) continue;
+        seenIds.add(row.id);
+        rows.push(row);
+      }
       if (page.length < 100) { complete = true; break; }
     }
     await assertCurrentCodexSource(source);
@@ -487,6 +532,9 @@ async function buildCodexRunningStatus(source: CodexConnectionContext, signal: A
     interactionState: { version: 1, sessions } };
 }
 export async function codexRunningStatus(signal?: AbortSignal, connectionId?: string) {
+  if (await isNativeCodexPreferred(connectionId)) {
+    return await nativeCodexRunningStatus();
+  }
   const source = await codexConnectionContext(connectionId);
   if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
   const flight = sharedFlight(statusFlights, source.cacheKey, flightSignal => buildCodexRunningStatus(source, flightSignal));
@@ -507,6 +555,9 @@ export async function listCodexSessions(options?: ListCodexSessionsOptions | Abo
   const limit = options && !(options instanceof AbortSignal) ? options.limit : undefined;
   const isForce = options && !(options instanceof AbortSignal) && options.force === true;
   const connectionId = options && !(options instanceof AbortSignal) ? options.connectionId : undefined;
+  if (await isNativeCodexPreferred(connectionId)) {
+    return await listNativeCodexSessions({ archived: isArchived, force: isForce });
+  }
   const source = await codexConnectionContext(connectionId);
   const identity = source.cacheKey;
 
@@ -596,6 +647,7 @@ export async function rowText(id: string, epoch: string, row: CodexRow, identity
 }
 /** Read native membership only from the connection encoded in the session ID. */
 export async function codexSessionMembership(id: string, signal?: AbortSignal): Promise<{ sessionId: string; membership: "active" | "archived" | "missing" | "unknown" }> {
+  if (isNativeCodexSessionId(id)) return await nativeCodexSessionMembership(id);
   const source = await codexSessionContext(id);
   const threadId = codexThreadId(id);
   const result = await codexBridgeJson(`/api/sessions/${threadId}/membership`, undefined, codexBridgeOptions(source, { signal }));
@@ -607,10 +659,12 @@ export async function codexSessionMembership(id: string, signal?: AbortSignal): 
   return { sessionId: id, membership: result.membership };
 }
 export async function codexNavigationIndex(id: string, signal?: AbortSignal) {
+  if (isNativeCodexSessionId(id)) return await nativeCodexNavigationIndex(id);
   const source = await codexSessionContext(id);
   return codexBridgeJson(`/api/sessions/${codexThreadId(id)}/navigation`, undefined, codexBridgeOptions(source, { signal }));
 }
 export async function codexSessionPage(id: string, options: { before?: string; limit?: number; identity?: string; timeout?: number; signal?: AbortSignal } = {}): Promise<CodexPage> {
+  if (isNativeCodexSessionId(id)) return (await nativeCodexSessionPage(id)) as unknown as CodexPage;
   const source = await codexSessionContext(id);
   return codexSessionPageForSource(id, source, options);
 }
@@ -669,6 +723,7 @@ function projectCodexRestoreInfo(id: string, threadId: string, value: unknown): 
   return session;
 }
 export async function readCodexSession(id: string, request?: Request) {
+  if (isNativeCodexSessionId(id)) return await readNativeCodexSession(id, request);
   const source = await codexSessionContext(id);
   const query = request ? new URL(request.url).searchParams : null;
   if (query?.get("lookup") === "1") {
@@ -710,6 +765,7 @@ async function codexWorkspace(cwd?: string, connectionId?: string) {
   return { project, cwd: cwd || project.cwd };
 }
 export async function codexModels(cwd?: string, connectionId?: string) {
+  if (await isNativeCodexPreferred(connectionId)) return await nativeCodexModels(cwd);
   const source = await codexConnectionContext(connectionId);
   const workspace = await codexWorkspace(cwd, source.connectionId);
   const catalog = await codexBridgeJson(`/api/projects/catalog?${new URLSearchParams({ project: workspace.project.key, kind: "models", cwd: workspace.cwd })}`, undefined, codexBridgeOptions(source));
@@ -727,6 +783,9 @@ export async function codexModels(cwd?: string, connectionId?: string) {
   };
 }
 export async function createCodexSession(cwd: string, command: Record<string, unknown>, connectionId?: string) {
+  if (await isNativeCodexPreferred(connectionId)) {
+    return await createNativeCodexSession(cwd, command);
+  }
   if (command.type !== "ensure_session") throw new Error("请先创建 Codex 会话，再提交消息");
   if (!cwd.trim()) throw new CodexBridgeError("请选择 Codex 服务已配置的工作区", 400, "codex_workspace_required");
   if (command.creationRequestId !== undefined && !validPromptRequestId(command.creationRequestId)) {
@@ -792,11 +851,15 @@ export async function readCodexDeliveryReceipt(id: string, requestId: string, ex
   return codexBridgeJson(`/api/sessions/${codexThreadId(id)}/submissions/${submissionId}`, undefined, codexBridgeOptions(source, { timeout: 6000 }));
 }
 export async function hasCodexPersistedUser(id: string, requestId: string): Promise<boolean> {
+  if (isNativeCodexSessionId(id)) return hasNativeCodexPersistedRequest(id, requestId);
   const nativeId = getNativePromptAttempt(id, requestId) ?? submissionUuid(requestId);
   return hasExactPersistedUserEvidence(await readCodexDeliveryReceipt(id, requestId, nativeId), nativeId);
 }
 /** Confirm the native persisted payload, not just its reusable client identity. */
 export async function hasCodexPersistedOriginal(id: string, requestId: string, original: Record<string, unknown>): Promise<boolean> {
+  if (isNativeCodexSessionId(id)) {
+    return hasNativeCodexPersistedRequest(id, requestId, typeof original.message === "string" ? original.message : undefined);
+  }
   if (!validPromptRequestId(requestId) || typeof original.message !== "string" || original.message.length > 20000
       || (original.toolNames !== undefined && (!Array.isArray(original.toolNames) || original.toolNames.length > 0))
       || (original.images !== undefined && (!Array.isArray(original.images) || original.images.length > 10))) return false;
@@ -904,6 +967,10 @@ export function isCodexUncertainDeleteError(error: unknown): boolean {
         "会话还有待发送或待确认的消息，请处理队列后再删除",
         "会话正在等待回复，请处理当前问题后再删除",
         "会话正在执行任务或等待回复，请结束当前任务后再删除",
+        "会话正在执行任务，请结束当前任务后再删除",
+        "会话状态为 active，请结束当前任务后再删除",
+        "子会话还有待发送或待确认的消息，请处理后再删除",
+        "子会话正在等待回复，请处理后再删除",
         "无法核对待发送消息，尚未删除会话，请稍后重试",
         "会话还有待发送消息，请处理队列后再删除",
         "当前 Codex CLI 不支持安全删除，请升级 CLI 后再试；会话已保留",
@@ -953,6 +1020,10 @@ export async function getCodexSyntheticDeleteCapability(id: string) {
 }
 
 export async function deleteCodexSession(id: string, expectedConnectionIdentity?: string) {
+  if (isNativeCodexSessionId(id)) {
+    await deleteNativeCodexSession(id);
+    return;
+  }
   const source = await codexSessionContext(id);
   const threadId = codexThreadId(id), identity = source.cacheKey;
   if (isRustFixtureRoot(id) && (await getCodexSyntheticDeleteCapability(id)).allowed !== true) {
@@ -1051,6 +1122,15 @@ export async function messageActionCodexSession(
   signal?: AbortSignal,
   expectedSource?: CodexSessionSourceCondition,
 ) {
+  if (isNativeCodexSessionId(id)) {
+    if (action === "archive" || action === "unarchive") {
+      await nativeCodexArchiveSession(id, action === "archive");
+    }
+    return {
+      ok: true,
+      session: { id, archived: action === "archive", pinned: action === "pin", unread: action === "unread" } as unknown as SessionInfo,
+    };
+  }
   const conditioned = expectedSource ? await codexSessionContextForCondition(id, expectedSource) : undefined;
   const source = conditioned?.source ?? await codexSessionContext(id);
   const identity = source.cacheKey;
@@ -1100,6 +1180,7 @@ export async function messageActionCodexSession(
   };
 }
 export async function renameCodexSession(id: string, name: string, signal?: AbortSignal) {
+  if (isNativeCodexSessionId(id)) return await renameNativeCodexSession(id, name);
   const source = await codexSessionContext(id);
   const identity = source.cacheKey;
   const threadId = codexThreadId(id);
@@ -1117,6 +1198,9 @@ export async function renameCodexSession(id: string, name: string, signal?: Abor
   return { ok: true };
 }
 export async function getCodexRuntime(id: string) {
+  if (isNativeCodexSessionId(id)) {
+    return (await getNativeCodexRuntime(id)) as unknown as CodexRuntime;
+  }
   codexThreadId(id);
   const source = await codexSessionContext(id);
   const identity = source.cacheKey, key = identity + ":" + id;
@@ -2106,6 +2190,9 @@ export class CodexRuntime {
 // Explicit search shares the native result component. It never resumes a thread,
 // starts a model, or scans indefinitely; partial scope is shown by that component.
 export async function searchCodexSessions(query: string, signal: AbortSignal, connectionId?: string) {
+  if (await isNativeCodexPreferred(connectionId)) {
+    return await searchNativeCodexSessions(query);
+  }
   const response: import("../session-search").SessionSearchResponse = { results: [], truncated: false };
   if (!query) return response;
   const deadline = Date.now() + CODEX_SEARCH_TIME_BUDGET_MS;

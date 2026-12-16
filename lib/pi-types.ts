@@ -14,6 +14,8 @@ export interface ContextUsage {
   percent: number | null;
   contextWindow: number;
   tokens: number | null;
+  postCompaction?: boolean;
+  compactedFromTokens?: number | null;
 }
 
 export interface ModelLike {
@@ -142,10 +144,12 @@ export interface AgentSessionLike {
   readonly autoCompactionEnabled: boolean;
   readonly autoRetryEnabled: boolean;
   readonly model: ModelLike | undefined;
+  readonly thinkingLevel?: string;
   readonly modelRuntime: {
     getModel: (provider: string, modelId: string) => ModelLike | undefined;
     refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown>;
     checkAuth?: (provider: string) => Promise<unknown>;
+    hasConfiguredAuth?: (provider: string) => boolean;
   };
   readonly sessionManager: SessionManager;
   readonly settingsManager: SettingsManager;

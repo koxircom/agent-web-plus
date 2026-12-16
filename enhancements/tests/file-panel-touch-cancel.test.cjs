@@ -1,17 +1,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const root=path.join(__dirname,'../..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8');
-test('legacy modules cannot reopen or animate a closed panel on system cancellation',()=>{
- const source=read('lib/enhancements-runtime/composer-and-chat.ts');
- assert.doesNotMatch(source,/function (?:openFilePanel|applySessionPanelState|syncSessionPanelBinding|handleMobileSwipeTouch\w*|setupFilePanel\w*)\(/);
- assert.doesNotMatch(source,/panelGuardObserver|filePanelStateObserver|markMultiTouchShield|2500ms/);
- assert.match(source,/handleUniversalCrossPlatformFileFetch/);
-});
-test('file bridge delegates once to the native owner, without Fiber crawling, delayed clicks or error DOM replacement',()=>{
- const source=read('lib/enhancements-runtime/composer-and-chat.ts');
- const chatEngine=read('lib/native-chat-view-engine.ts')+'\n'+read('lib/native-chat-view/local-file-links.ts');
- assert.doesNotMatch(source,/findNativeOnOpenFile|cachedNativeOnOpenFile|setupFileViewerAutoHealing|healFileViewer|onLegacyFileLinkClick/);
- assert.match(chatEngine,/__PI_WEB_NATIVE_PANELS__\?\.openFile\(targetFilePath/);
+test('legacy enhancement runtime is retired',()=>{
+ // lib/enhancements-runtime 已在原生 TS 运行时迁移后退役。
+ // 注意：lib/native-chat-view-engine.ts 与 lib/native-chat-view/ 仍是活跃实现，
+ // 被 lib/native-chat-view/chat-metrics-runtime.ts 及多个运行时测试引用，不属退役范围。
+ assert.equal(fs.existsSync(path.join(root,'lib/enhancements-runtime')),false);
 });
 test('selection and contact tracking authorizes state changes instead of blocking global input or repairing DOM',()=>{
  const hook=read('hooks/useFilePanelActivation.ts'),core=read('lib/file-panel-activation.ts');

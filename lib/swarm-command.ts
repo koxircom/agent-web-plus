@@ -129,16 +129,103 @@ export type SwarmCommandDispatchResult =
       swarms?: SwarmBoardSummary[];
     };
 
+function hasAsciiPathBoundaryBefore(text: string, index: number): boolean {
+  if (index <= 0) return false;
+  return /[a-zA-Z0-9._/:-]/.test(text[index - 1]);
+}
+
+function isInsideBackticks(text: string, targetIndex: number): boolean {
+  let inFence: { marker: string; size: number } | null = null;
+  let inlineTicks = 0;
+  let i = 0;
+  while (i < targetIndex) {
+    const atLineStart = i === 0 || text[i - 1] === "\n";
+    if (atLineStart && inlineTicks === 0) {
+      const nl = text.indexOf("\n", i);
+      const lineEnd = nl === -1 ? text.length : nl + 1;
+      const line = text.slice(i, lineEnd);
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+      if (inFence) {
+        if (new RegExp(`^ {0,3}${inFence.marker}{${inFence.size},}[ \\t\\r\\n]*$`).test(line)) {
+          inFence = null;
+        }
+        i = lineEnd;
+        continue;
+      }
+      if (fenceMatch) {
+        const marker = fenceMatch[1][0];
+        const info = fenceMatch[2] ?? "";
+        if (marker !== "`" || !info.includes("`")) {
+          inFence = { marker, size: fenceMatch[1].length };
+          i = lineEnd;
+          continue;
+        }
+      }
+    }
+    if (!inFence && text[i] === "`") {
+      let count = 0;
+      while (i + count < text.length && text[i + count] === "`") count += 1;
+      if (inlineTicks === 0) {
+        inlineTicks = count;
+      } else if (inlineTicks === count) {
+        inlineTicks = 0;
+      }
+      i += count;
+      continue;
+    }
+    i += 1;
+  }
+  return Boolean(inFence) || inlineTicks > 0;
+}
+
+function extractTrailingSwarmCommand(
+  message: string,
+): { goal: string; options: SwarmStartCommandOptions } | null {
+  if (typeof message !== "string") return null;
+  const trimmedStart = message.trimStart();
+  const cmdLower = `/${SWARM_COMMAND_NAME}`;
+  if (trimmedStart.toLowerCase().startsWith(cmdLower)) {
+    const next = trimmedStart[cmdLower.length];
+    if (next === undefined || /\s/.test(next)) return null;
+  }
+
+  const re = new RegExp(`/${SWARM_COMMAND_NAME}(?=$|\\s)`, "gi");
+  let lastValidIndex = -1;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(message)) !== null) {
+    lastValidIndex = match.index;
+  }
+  if (lastValidIndex < 0) return null;
+  if (hasAsciiPathBoundaryBefore(message, lastValidIndex)) return null;
+  if (isInsideBackticks(message, lastValidIndex)) return null;
+
+  const goal = message.slice(0, lastValidIndex).trim();
+  if (!goal) return null;
+
+  const after = message.slice(lastValidIndex + cmdLower.length).trim();
+  if (!after) {
+    return {
+      goal,
+      options: { maxConcurrency: SWARM_DEFAULT_CONCURRENCY, isolation: "worktree" },
+    };
+  }
+  const parsedSuffix = parseStartOptions(after);
+  if (parsedSuffix.error || parsedSuffix.rest.length > 0) return null;
+  return { goal, options: parsedSuffix.options };
+}
+
 export function isSwarmCommandText(message: string): boolean {
   if (typeof message !== "string") return false;
   const trimmed = message.trimStart();
-  if (!trimmed.startsWith(`/${SWARM_COMMAND_NAME}`)) return false;
-  const next = trimmed[SWARM_COMMAND_NAME.length + 1];
-  return next === undefined || /\s/.test(next);
+  if (trimmed.toLowerCase().startsWith(`/${SWARM_COMMAND_NAME}`)) {
+    const next = trimmed[SWARM_COMMAND_NAME.length + 1];
+    return next === undefined || /\s/.test(next);
+  }
+  return extractTrailingSwarmCommand(message) !== null;
 }
 
 export function isBareSwarmCommandText(message: string): boolean {
-  return typeof message === "string" && message.trim() === `/${SWARM_COMMAND_NAME}`;
+  return typeof message === "string" && message.trim().toLowerCase() === `/${SWARM_COMMAND_NAME}`;
 }
 
 /**
@@ -387,6 +474,15 @@ function parseStartOptions(input: string): {
 
 export function parseSwarmCommand(raw: string): ParsedSwarmCommand | null {
   if (!isSwarmCommandText(raw)) return null;
+  const trailing = extractTrailingSwarmCommand(raw);
+  if (trailing) {
+    return {
+      kind: "start",
+      raw,
+      goal: trailing.goal,
+      options: trailing.options,
+    };
+  }
   const trimmed = raw.trim();
   const afterName = trimmed.slice(`/${SWARM_COMMAND_NAME}`.length).trim();
 

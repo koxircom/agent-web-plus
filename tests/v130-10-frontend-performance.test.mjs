@@ -30,7 +30,7 @@ function nextReq(url, init = {}) {
 
 test("createPluginRegistryController caches defaults and raw config coherently without clone leaks", async () => {
   const { createPluginRegistryController, ENHANCEMENT_SETTINGS_STORAGE_KEY } = await jiti.import(
-    "../lib/native-plugin-registry-engine.ts",
+    "../lib/enhancement-preferences-store.ts",
   );
   const store = new Map();
   let getCount = 0;
@@ -70,43 +70,19 @@ test("createPluginRegistryController caches defaults and raw config coherently w
   assert.equal(ctrl.isPluginEnabled("local-path-launcher"), true);
 });
 
-test("handleSessionStreamEvent ignores passive extension_ui_request status/widget events", async () => {
-  const { handleSessionStreamEvent } = await jiti.import("../lib/native-session-cache-engine.ts");
-  let refreshCount = 0;
-  let lastForce = null;
-  const sessionEntries = new Map();
-  const deps = {
-    isDisposed: () => false,
-    isPluginEnabled: () => false,
-    getPluginSetting: () => 20,
-    isSessionMemoryCacheEnabled: () => false,
-    getSessionMemoryCache: () => sessionEntries,
-    getSessionMemoryCacheLimit: () => 20,
-    getSessionMemoryEntry: (id) => sessionEntries.get(id),
-    setSessionMemoryEntry: (id, v) => sessionEntries.set(id, v),
-    getCurrentSessionId: () => "s1",
-    getActiveSessionId: () => "s1",
-    requestProjectStatusRefresh: (force) => {
-      refreshCount += 1;
-      lastForce = Boolean(force);
-    },
-  };
-
-  for (const method of ["setStatus", "setWidget", "notify", "setTitle"]) {
-    handleSessionStreamEvent("s1", { type: "extension_ui_request", method }, deps);
-  }
-  assert.equal(refreshCount, 0);
-  assert.equal(sessionEntries.get("s1")?.hasPendingAttention, false);
-
-  handleSessionStreamEvent("s1", { type: "extension_ui_request", method: "select", id: "req-1" }, deps);
-  assert.equal(refreshCount, 1);
-  assert.equal(lastForce, false);
-  assert.equal(sessionEntries.get("s1")?.hasPendingAttention, true);
-
-  handleSessionStreamEvent("s1", { type: "extension_ui_request", method: "select", id: "req-1", closed: true }, deps);
-  assert.equal(refreshCount, 2);
-  assert.equal(lastForce, true);
-  assert.equal(sessionEntries.get("s1")?.hasPendingAttention, false);
+test("processAgentEvent ignores passive extension_ui_request status/widget events", async () => {
+  const processAgentEventSrc = await readFile(
+    path.join(projectRoot, "hooks/use-agent-session/processAgentEvent.ts"),
+    "utf8",
+  );
+  assert.match(
+    processAgentEventSrc,
+    /event\.type === "extension_ui_request"\s*&&\s*\(\["select", "confirm", "input", "editor", "custom"\]\.includes\(String\(event\.method \|\| ""\)\) \|\| event\.closed === true\)/,
+  );
+  assert.match(
+    processAgentEventSrc,
+    /requestProjectStatusRefresh\(event\.type === "extension_ui_request" && event\.closed === true\)/,
+  );
 });
 
 test("installNativeProcessCollapseFlag sets HTML attribute and CSS guards legacy :has() collapse rules", async () => {
@@ -217,22 +193,22 @@ test("ProcessDetailsGroup skips lazy renderChildren while collapsed and renders 
 });
 
 test("v1.30.10 source contracts: single decorations payload, shellBoot, and plugins SWR route", async (t) => {
-  const [pageSrc, pluginsSrc, modelRuntimeSrc, registrySrc, appShellSrc] = await Promise.all([
+  const [pageSrc, pluginsSrc, modelRuntimeSrc, statusHookSrc, appShellSrc] = await Promise.all([
     readFile(path.join(projectRoot, "app/page.tsx"), "utf8"),
     readFile(path.join(projectRoot, "app/api/plugins/route.ts"), "utf8"),
     readFile(path.join(projectRoot, "lib/model-runtime.ts"), "utf8"),
-    readFile(path.join(projectRoot, "lib/enhancements-runtime/registry-and-sidebar.ts"), "utf8"),
+    readFile(path.join(projectRoot, "hooks/useProjectStatus.ts"), "utf8"),
     readFile(path.join(projectRoot, "components/AppShell.tsx"), "utf8"),
   ]);
 
   assert.match(pageSrc, /initialState=\{bootstrap \? undefined : decorations\}/);
   assert.match(pageSrc, /shellBoot/);
-  assert.match(appShellSrc, /__PI_ENH_INITIAL_DURABLE_STATE__/);
+  assert.match(appShellSrc, /hydrateInitialEnhancementState\(bootstrap\.decorations\)/);
   assert.match(appShellSrc, /hydrateBrowserTabTitleSnapshot/);
   assert.match(pluginsSrc, /PLUGINS_CACHE_FRESH_MS/);
   assert.match(pluginsSrc, /invalidatePluginsCache/);
   assert.match(modelRuntimeSrc, /MODEL_RUNTIME_CACHE_TTL_MS = 10 \* 60 \* 1000/);
-  assert.doesNotMatch(registrySrc, /win\.addEventListener\("pi-web-project-status"/);
+  assert.doesNotMatch(statusHookSrc, /win\.addEventListener\("pi-web-project-status"/);
 
   // Also sanity-check /api/plugins route returns 400 without cwd
   const pluginsRoute = await jiti.import("../app/api/plugins/route.ts");

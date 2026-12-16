@@ -4,6 +4,7 @@ import { addWorktree, diagnoseWorktrees, findCurrentWorktreePath, removeWorktree
 import { allowFileRoot, getAllowedFileRootsForRequest, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
+import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
 
 /** Same gate as /api/files: only session cwds / project roots / explicitly
  *  allowed dirs may be inspected or mutated through this endpoint. */
@@ -28,7 +29,7 @@ export async function GET(req: Request) {
     if (!cwd) {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
     }
-    if (engine === "codex") {
+    if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
       const { fetchCodexWorktrees } = await import("@/lib/execution-engines/codex-workspaces");
       const data = await fetchCodexWorktrees(cwd, connectionId || undefined);
       return NextResponse.json(data);
@@ -78,7 +79,7 @@ export async function POST(req: Request) {
     if (body.connectionId !== undefined && (typeof body.connectionId !== "string" || !body.connectionId.trim() || body.engine === "pi")) {
       return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
     }
-    if (body.connectionId || body.engine === "codex") {
+    if ((body.connectionId || body.engine === "codex") && !(await isNativeCodexPreferred(body.connectionId))) {
       const { createCodexWorktree } = await import("@/lib/execution-engines/codex-workspaces");
       const result = await createCodexWorktree(body.cwd, body.branch, body.connectionId);
       return NextResponse.json(result);
@@ -104,7 +105,7 @@ export async function DELETE(req: Request) {
     if (!body.cwd || typeof body.cwd !== "string") {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
     }
-    if (body.engine === "codex") {
+    if (body.engine === "codex" && !(await isNativeCodexPreferred())) {
       return NextResponse.json({ error: "Codex 执行端不支持通过网页删除工作树，请在 WSL 终端中管理" }, { status: 405 });
     }
     if (!body.path || typeof body.path !== "string") {
@@ -112,6 +113,13 @@ export async function DELETE(req: Request) {
     }
     const denied = await checkCwdAllowed(req, body.cwd);
     if (denied) return denied;
+    const allowedRoots = await getAllowedFileRootsForRequest(req);
+    const pathAllowed = existsSync(body.path)
+      ? isFilePathAllowed(body.path, allowedRoots) && isExistingFilePathAllowed(body.path, allowedRoots)
+      : isFilePathAllowed(body.path, allowedRoots);
+    if (!pathAllowed) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
 
     await removeWorktree(body.cwd, body.path, body.force === true);
     return NextResponse.json({ success: true });

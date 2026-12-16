@@ -62,5 +62,5 @@ test("v1.30.17 folds idle Durable entry into plus menu and clamps all popovers i
   assert.match(durableCtrl, /createPortal\(/);
   assert.match(durableCtrl, /Math\.min\(preferredLeft, vw - width - 8\)/);
   assert.match(modelSel, /alignRightEdge/);
-  assert.match(popovers, /minmax\(min\(200px, 100%\), 1fr\)/);
+  assert.match(popovers, /data-pi-slash-menu="true"/);
 });

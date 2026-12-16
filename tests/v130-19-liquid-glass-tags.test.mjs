@@ -33,10 +33,9 @@ test("v1.31.1 defines Semi Design square-light tag tokens across dark and light 
 });
 
 test("v1.30.19 tag components delegate palette toning to --pi-tag-accent instead of flat muddy inline fills", async () => {
-  const [itemHelpers, sessionSearch, searchEngine, tagsPanel, tagsPopover] = await Promise.all([
+  const [itemHelpers, sessionSearch, tagsPanel, tagsPopover] = await Promise.all([
     readFile(path.join(root, "components/session-sidebar/SessionSidebarItemHelpers.tsx"), "utf8"),
     readFile(path.join(root, "components/SessionSearch.tsx"), "utf8"),
-    readFile(path.join(root, "lib/native-session-search-engine.ts"), "utf8"),
     readFile(path.join(root, "components/settings/TagsSettingsPanel.tsx"), "utf8"),
     readFile(path.join(root, "components/NativeSessionTagsPopover.tsx"), "utf8"),
   ]);
@@ -44,7 +43,6 @@ test("v1.30.19 tag components delegate palette toning to --pi-tag-accent instead
   assert.doesNotMatch(itemHelpers, /color-mix\(in srgb, \$\{color\} 16%, transparent\)/);
   assert.match(itemHelpers, /"--pi-tag-accent": color/);
   assert.match(sessionSearch, /"--pi-tag-accent": tag\.color/);
-  assert.match(searchEngine, /--pi-tag-accent:\$\{tag\.color\}/);
   assert.match(tagsPanel, /"--pi-tag-accent": color\?\.trim\(\) \|\| "#9ca3af"/);
   assert.match(tagsPopover, /"--pi-tag-accent": tag\.color/);
 });

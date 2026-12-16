@@ -2351,6 +2351,18 @@
     .pi-enh-session-tag-filter-bar::-webkit-scrollbar {
       display: none;
     }
+    .pi-enh-session-tag-filter-bar:hover {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+    }
+    .pi-enh-session-tag-filter-bar:hover::-webkit-scrollbar {
+      display: block;
+      height: 3px;
+    }
+    .pi-enh-session-tag-filter-bar:hover::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 999px;
+    }
     /* 1. 基础筛选块：Semi Design 3px 轻柔扁平块 */
     .pi-enh-tag-filter-pill {
       --pi-tag-accent: #9ca3af;

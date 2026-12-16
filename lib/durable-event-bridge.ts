@@ -566,6 +566,7 @@ export class DurableEventBridge {
     this.endedTools.clear();
     this.startedNestedTools.clear();
     this.endedNestedTools.clear();
+    this.knownToolCallArgs.clear();
   }
 
   private emitBlockEnd(index: number, block: StreamBlockTracker): void {
