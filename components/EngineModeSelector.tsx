@@ -241,11 +241,11 @@ export function EngineModeSelector({
                   if (!active) onChange(mode.id);
                 }}
               >
-                <span style={{ width: 12, flexShrink: 0, color: "var(--text)", textAlign: "center" }} aria-hidden="true">
-                  {active ? "✓" : ""}
-                </span>
                 <span style={{ whiteSpace: "nowrap" }}>{formatModeLabel(mode, locale)}</span>
                 {desc && <span className="thinking-selector-description" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{desc}</span>}
+                <span style={{ width: 12, flexShrink: 0, marginLeft: desc ? undefined : "auto", color: "var(--text)", textAlign: "center" }} aria-hidden="true">
+                  {active ? "✓" : ""}
+                </span>
               </button>
             );
           })}

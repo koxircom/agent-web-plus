@@ -484,6 +484,43 @@ function resumes(value) {
   const t = value.trim();
   return /^(继续|接着做|接着写|接着干|请继续|继续吧|接着完成|继续上面的任务|继续上面|好|继续推进|continue|go on|resume)$/i.test(t) || /^继续|^接着/i.test(t) && t.length <= 25;
 }
+var DEFAULT_PROMPT_CACHE_TTL_MS = 5 * 60 * 1e3;
+var EXTENDED_PROMPT_CACHE_TTL_MS = 60 * 60 * 1e3;
+function resolvePromptCacheExpiresAt(step, parsed) {
+  if (!step || typeof step !== "object") return null;
+  const raw = step.usage && typeof step.usage === "object" ? step.usage : null;
+  if (raw) {
+    const explicit = raw.promptCacheExpiresAt ?? raw.cacheExpiresAt;
+    if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) {
+      return Math.floor(explicit);
+    }
+    if (typeof explicit === "string") {
+      const parsedMs = Date.parse(explicit);
+      if (Number.isFinite(parsedMs) && parsedMs > 0) return Math.floor(parsedMs);
+    }
+  }
+  const cacheRead = parsed?.cacheRead ?? (typeof raw?.cacheRead === "number" ? raw.cacheRead : 0);
+  const cacheWrite = parsed?.cacheWrite ?? (typeof raw?.cacheWrite === "number" ? raw.cacheWrite : 0);
+  if (!(cacheRead > 0 || cacheWrite > 0)) return null;
+  const stepTime = time2(step.timestamp);
+  if (stepTime <= 0) return null;
+  let ttlMs = DEFAULT_PROMPT_CACHE_TTL_MS;
+  if (raw) {
+    if (typeof raw.cacheTtlMs === "number" && Number.isFinite(raw.cacheTtlMs) && raw.cacheTtlMs > 0) {
+      ttlMs = Math.floor(raw.cacheTtlMs);
+    } else if (raw.cacheTtl === "1h") {
+      ttlMs = EXTENDED_PROMPT_CACHE_TTL_MS;
+    } else if (raw.cache_creation && typeof raw.cache_creation === "object") {
+      const cc = raw.cache_creation;
+      if (typeof cc.ephemeral_1h_input_tokens === "number" && cc.ephemeral_1h_input_tokens > 0) {
+        ttlMs = EXTENDED_PROMPT_CACHE_TTL_MS;
+      } else if (typeof cc.ephemeral_5m_input_tokens === "number" && cc.ephemeral_5m_input_tokens > 0) {
+        ttlMs = DEFAULT_PROMPT_CACHE_TTL_MS;
+      }
+    }
+  }
+  return Math.floor(stepTime + ttlMs);
+}
 function buildNativeTurnUsages(messages, entryIds, options) {
   const output = /* @__PURE__ */ new Map();
   const ids = /* @__PURE__ */ new Map();
@@ -549,6 +586,14 @@ function buildNativeTurnUsages(messages, entryIds, options) {
     }
     const cost = valid.some((value) => value.cost === null) ? null : valid.reduce((total, value) => total + value.cost, 0);
     const costEstimated = valid.some((value) => Boolean(value.costEstimated));
+    let promptCacheExpiresAt = null;
+    for (let i = group.steps.length - 1; i >= 0; i--) {
+      const candidate = resolvePromptCacheExpiresAt(group.steps[i], valid[i]);
+      if (candidate !== null) {
+        promptCacheExpiresAt = candidate;
+        break;
+      }
+    }
     output.set(group.terminalId, {
       input,
       output: outputTokens,
@@ -561,6 +606,7 @@ function buildNativeTurnUsages(messages, entryIds, options) {
       toolStepCount: group.steps.filter((step) => step.content?.some((block) => block?.type === "toolCall")).length,
       model: modelSet.size === 1 && group.steps.every((step) => step.model) ? [...modelSet][0] : null,
       groupingInferred: group.groupingInferred,
+      promptCacheExpiresAt,
       lastStep: counts(group.terminal.usage, group.terminal.model, group.terminal.provider, options.resolveRate),
       subagent,
       subagentIncomplete
@@ -854,13 +900,6 @@ var ENHANCEMENT_METADATA = {
     "moduleId": "background-attention",
     "moduleDefaultEnabled": true
   },
-  "ask-user-batch-prototype": {
-    "defaultEnabled": false,
-    "alwaysOn": false,
-    "alwaysOff": false,
-    "moduleId": "ask-user-experience",
-    "moduleDefaultEnabled": true
-  },
   "quick-action-buttons": {
     "defaultEnabled": false,
     "alwaysOn": false,
@@ -1106,13 +1145,6 @@ var ENHANCEMENT_METADATA = {
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
   },
-  "file-panel-overlay-guard": {
-    "defaultEnabled": true,
-    "alwaysOn": false,
-    "alwaysOff": false,
-    "moduleId": "local-workspace",
-    "moduleDefaultEnabled": true
-  },
   "client-crash-diagnostics": {
     "defaultEnabled": true,
     "alwaysOn": false,
@@ -1177,9 +1209,9 @@ var ENHANCEMENT_METADATA = {
     "moduleDefaultEnabled": true
   },
   "collapsed-sidebar-session-title": {
-    "defaultEnabled": true,
+    "defaultEnabled": false,
     "alwaysOn": false,
-    "alwaysOff": false,
+    "alwaysOff": true,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   }

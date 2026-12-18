@@ -315,12 +315,12 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
             flex: 1,
             minWidth: 0,
             background: "var(--user-bg)",
-            border: "1px solid var(--ow-border, var(--border))",
-            borderRadius: 18,
-            padding: "10px 15px",
+            border: "1px solid var(--user-border, var(--ow-border, var(--border)))",
+            borderRadius: 24,
+            padding: "10px 18px",
             fontSize: "calc(14px + var(--chat-font-size-offset, 0px))",
             lineHeight: 1.6,
-            color: "var(--text)",
+            color: "var(--user-fg, var(--text))",
             wordBreak: "break-word",
           }}
         >

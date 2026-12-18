@@ -445,3 +445,20 @@ test("postSessionCheckpointRestore sends mode when specified and AppShell wires 
   assert.match(appShellSource, /renderTerminalButton\b/);
   assert.match(modalSource, /return openStackedDialog\(document, dialogRef\.current, \(\) => \{\s*if \(busyRef\.current\) return;\s*if \(confirmTargetRef\.current\) \{\s*onCancelConfirmRef\.current\(\);\s*return;\s*\}/);
 });
+
+test("renders specific checkpoint skipReason hints when checkpoints are empty", () => {
+  const parsed = parseCheckpointsListResponse(
+    true,
+    200,
+    { isGitRepo: true, checkpoints: [], skipReason: "repo-too-large" },
+    "load failed",
+  );
+  assert.equal(parsed.status, "loaded");
+  if (parsed.status === "loaded") {
+    assert.equal(parsed.skipReason, "repo-too-large");
+  }
+
+  const html = renderModal({ listState: parsed });
+  assert.match(html, /data-checkpoint-skip-reason="repo-too-large"/);
+  assert.match(html, /工作区文件数超过自动快照上限/);
+});

@@ -385,7 +385,7 @@ export function NativeReadonlyImageGallery({
       const dx = event.clientX - gesture.startX;
       const dy = event.clientY - gesture.startY;
       const duration = Date.now() - gesture.startedAt;
-      if (Math.abs(dx) > 35 && Math.abs(dx) > Math.abs(dy) * 1.25 && duration < 650) {
+      if (Math.abs(dx) > 35 && Math.abs(dx) > Math.abs(dy) * 1.25 && (duration < 1200 || Math.abs(dx) >= 60)) {
         switchTo(index + (dx < 0 ? 1 : -1));
       }
     }
@@ -494,7 +494,7 @@ export function NativeReadonlyImageGallery({
                 disabled={index === galleryItems.length - 1 || isAdding}
                 onClick={() => switchTo(index + 1)}
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m10 6 1.41 1.41L6.83 12l4.58 4.59L10 18l-6-6z" transform="translate(4 0)" /></svg>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.59 16.59 10 18l6-6-6-6-1.41 1.41L13.17 12z" /></svg>
               </button>
             </>
           )}

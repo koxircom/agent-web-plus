@@ -405,3 +405,28 @@ test("POST returns HTTP 409 when another active writer holds the same workspace 
   assert.equal(okRes.status, 200);
   assert.equal(await readFile(path.join(repoDir, "app.txt"), "utf8"), "before-concurrent-guard\n");
 });
+
+test("GET surfaces skipReason when capture was skipped due to repo-too-large", async () => {
+  const skipDir = path.join(root, "repo-skip-large");
+  await mkdir(skipDir, { recursive: true });
+  runGitSync(skipDir, ["init", "-b", "main"]);
+  runGitSync(skipDir, ["config", "user.name", "Test User"]);
+  runGitSync(skipDir, ["config", "user.email", "test@example.invalid"]);
+  for (let i = 0; i < 4; i += 1) {
+    await writeFile(path.join(skipDir, `f-${i}.txt`), `v${i}\n`, "utf8");
+  }
+  const sid = "sess-skip-large-001";
+  await writeSessionFile(sid, skipDir);
+  allowFileRoot(skipDir);
+
+  const cap = await captureSessionCheckpoint({ cwd: skipDir, sessionId: sid, maxFiles: 2 });
+  assert.equal(cap.captured, false);
+  assert.equal(cap.reason, "repo-too-large");
+
+  const res = await GET(makeGetReq(sid), { params: Promise.resolve({ id: sid }) });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.isGitRepo, true);
+  assert.deepEqual(body.checkpoints, []);
+  assert.equal(body.skipReason, "repo-too-large");
+});

@@ -390,17 +390,17 @@ export function ExecutionEngineSettings() {
                       if (!selected) e.currentTarget.style.background = "transparent";
                     }}
                   >
-                    <span style={{ minWidth: 0, display: "flex", alignItems: "flex-start", gap: 8 }}>
-                      <span style={{ width: 14, flexShrink: 0, paddingTop: 2, color: "var(--accent, var(--text))" }}>
+                    <span style={{ minWidth: 0 }}>
+                      <span style={{ display: "block", fontSize: 13, fontWeight: 600 }}>{opt.name}</span>
+                      <span style={{ display: "block", fontSize: 11.5, color: "var(--text-dim)", marginTop: 1 }}>{opt.description}</span>
+                    </span>
+                    <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      <span style={{ fontSize: 11, color: opt.statusOk ? "#22c55e" : "var(--text-dim)", whiteSpace: "nowrap" }}>
+                        {opt.statusText}
+                      </span>
+                      <span style={{ width: 14, flexShrink: 0, textAlign: "center", color: "var(--accent, var(--text))" }} aria-hidden="true">
                         {selected ? "✓" : ""}
                       </span>
-                      <span style={{ minWidth: 0 }}>
-                        <span style={{ display: "block", fontSize: 13, fontWeight: 600 }}>{opt.name}</span>
-                        <span style={{ display: "block", fontSize: 11.5, color: "var(--text-dim)", marginTop: 1 }}>{opt.description}</span>
-                      </span>
-                    </span>
-                    <span style={{ flexShrink: 0, fontSize: 11, color: opt.statusOk ? "#22c55e" : "var(--text-dim)", whiteSpace: "nowrap" }}>
-                      {opt.statusText}
                     </span>
                   </button>
                 );

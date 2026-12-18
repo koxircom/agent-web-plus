@@ -23,13 +23,11 @@ export function useTabFavicon(engine: "pi" | "codex" | "acp", activeCwd: string 
     const unsubscribe = settingsExtensionRegistry.subscribePreferences(sync);
     window.addEventListener("storage", sync);
     window.addEventListener("pi-enh-settings-changed", sync);
-    window.addEventListener("pi-enh-state-hydrated", sync);
     sync();
     return () => {
       unsubscribe();
       window.removeEventListener("storage", sync);
       window.removeEventListener("pi-enh-settings-changed", sync);
-      window.removeEventListener("pi-enh-state-hydrated", sync);
     };
   }, []);
 

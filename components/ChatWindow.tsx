@@ -1003,6 +1003,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         writtenFiles={writtenFiles}
         turnNumber={showTurnNumber ? turnNumbersMap.get(idx) : undefined}
         toolCallsSettled={plan.toolCallsSettled}
+        withNotices={plan.withNotices}
       />
     );
     const msgNotices = plan.withNotices !== false ? getTranscriptNotices(memoDisplayMessages[idx]) : [];

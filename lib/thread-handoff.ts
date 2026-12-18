@@ -4,11 +4,33 @@ import { resolveBranchSettingsFromChain, sessionEntryToMetadata, sliceActiveBran
 import type { AgentMessage, AssistantMessage, SessionEntry, ToolCallContent } from "./types";
 
 export const HANDOFF_CUSTOM_TYPE = "pi-web-thread-handoff";
+export const PORTABLE_CONTEXT_VERSION = 1;
+
+export type PortableContextEngine = "pi" | "codex" | "acp";
+
+export interface PortableContextPayload {
+  kind: "portable_context";
+  version: 1;
+  sourceEngine: PortableContextEngine;
+  sourceSessionId: string;
+  sourceTitle: string;
+  cwd: string;
+  originalGoal: string;
+  completedItems: string[];
+  keyFilePaths: string[];
+  pendingTodos: string[];
+  latestConclusion: string;
+  focus?: string;
+  messageCount: number;
+  model: { provider?: string; modelId?: string } | null;
+  createdAt: string;
+}
 
 export interface ThreadHandoffMetadata {
   version: 1;
   handoffFromSessionId: string;
   handoffFromTitle: string;
+  sourceEngine?: PortableContextEngine;
   focus?: string;
   createdAt: string;
 }
@@ -32,6 +54,7 @@ export interface ThreadHandoffPackage {
   handoffPrompt: string;
   suggestedTitle: string;
   metadata: ThreadHandoffMetadata;
+  portableContext?: PortableContextPayload;
 }
 
 const MAX_GOAL_CHARS = 480;
@@ -450,9 +473,34 @@ export function applyThreadHandoffOverrides(
   };
 }
 
+export function buildPortableContextPayload(
+  summary: ThreadHandoffSummary,
+  sourceEngine: PortableContextEngine,
+  createdAt: string,
+): PortableContextPayload {
+  return {
+    kind: "portable_context",
+    version: PORTABLE_CONTEXT_VERSION,
+    sourceEngine,
+    sourceSessionId: summary.sourceSessionId,
+    sourceTitle: summary.sourceTitle,
+    cwd: summary.cwd,
+    originalGoal: summary.originalGoal,
+    completedItems: summary.completedItems,
+    keyFilePaths: summary.keyFilePaths,
+    pendingTodos: summary.pendingTodos,
+    latestConclusion: summary.latestConclusion,
+    ...(summary.focus ? { focus: summary.focus } : {}),
+    messageCount: summary.messageCount,
+    model: summary.model,
+    createdAt,
+  };
+}
+
 export function buildThreadHandoffPackage(options: {
   sourceSessionId: string;
   sourceTitle?: string;
+  sourceEngine?: PortableContextEngine;
   cwd: string;
   entries: readonly SessionEntry[];
   leafId?: string | null;
@@ -460,20 +508,30 @@ export function buildThreadHandoffPackage(options: {
   model?: { provider?: string; modelId?: string } | null;
   nowMs?: number;
 }): ThreadHandoffPackage {
+  const sourceEngine: PortableContextEngine = options.sourceEngine
+    ?? (options.sourceSessionId.startsWith("codex:")
+      ? "codex"
+      : options.sourceSessionId.startsWith("acp:")
+        ? "acp"
+        : "pi");
   const summary = extractThreadHandoffSummary(options);
   const handoffPrompt = formatThreadHandoffPrompt(summary, options.focus);
   const suggestedTitle = suggestHandoffTitle(summary.sourceTitle, options.focus);
+  const createdAt = new Date(options.nowMs ?? Date.now()).toISOString();
   const metadata: ThreadHandoffMetadata = {
     version: 1,
     handoffFromSessionId: summary.sourceSessionId,
     handoffFromTitle: summary.sourceTitle,
+    ...(sourceEngine !== "pi" ? { sourceEngine } : {}),
     ...(summary.focus ? { focus: summary.focus } : {}),
-    createdAt: new Date(options.nowMs ?? Date.now()).toISOString(),
+    createdAt,
   };
+  const portableContext = buildPortableContextPayload(summary, sourceEngine, createdAt);
   return {
     summary,
     handoffPrompt,
     suggestedTitle,
     metadata,
+    portableContext,
   };
 }

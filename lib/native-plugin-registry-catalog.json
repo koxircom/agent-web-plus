@@ -233,13 +233,6 @@
       "defaultEnabled": false
     },
     {
-      "id": "ask-user-batch-prototype",
-      "name": "ask_user 四题批量原型",
-      "desc": "仅用于预览四题批量问答的自动下一题、上一题、复杂选项说明与汇总提交；不会向 Agent 提交任何答案。",
-      "category": "交互增强",
-      "defaultEnabled": false
-    },
-    {
       "id": "quick-action-buttons",
       "name": "AI 快捷回复",
       "desc": "每轮真正结束后独立分析下一步，将原生发送按钮变成“开始实施”等预设或动态动作；点击发送对应指令，手动输入时还原，不再唤醒主会话或新增按钮。",
@@ -485,13 +478,6 @@
       "defaultEnabled": true
     },
     {
-      "id": "file-panel-overlay-guard",
-      "name": "右侧预览窗口防遮挡与层级守护",
-      "desc": "当打开右侧文件/预览窗口时，确保预览窗口位于最顶层，底部输入框与工具栏自动沉降在下层，彻底杜绝底部元素遮挡预览内容。",
-      "category": "显示增强",
-      "defaultEnabled": true
-    },
-    {
       "id": "client-crash-diagnostics",
       "name": "客户端异常取证",
       "desc": "只在本标签页保留最近 20 条异常堆栈，刷新后仍可导出；不上传内容、不拦截错误、不自动刷新。",
@@ -558,10 +544,10 @@
     {
       "id": "collapsed-sidebar-session-title",
       "name": "收起列表底栏会话标题",
-      "desc": "当会话列表侧边栏收起时，在输入框左下方状态条显示当前会话标题矩形胶囊背景，点击可快速唤出侧边栏。",
+      "desc": "已归档停用：该功能已在 v1.42.7 精简重构中退役，不再显示底栏会话标题胶囊。",
       "category": "显示增强",
-      "defaultEnabled": true,
-      "builtin": true
+      "defaultEnabled": false,
+      "alwaysOff": true
     }
   ],
   "pluginSettings": {
@@ -613,14 +599,6 @@
         "max": 100,
         "step": 5,
         "legacyKey": "pi-enh-session-cache-max-sessions"
-      },
-      "maxSessionsMobile": {
-        "type": "range",
-        "defaultValue": 15,
-        "min": 5,
-        "max": 30,
-        "step": 5,
-        "legacyKey": "pi-enh-session-cache-max-sessions-mobile"
       }
     },
     "mobile-swipe-drawer": {
@@ -850,14 +828,13 @@
     {
       "id": "ask-user-experience",
       "name": "ask_user 交互",
-      "desc": "管理网页原生问答选择器与批量原型预览。",
+      "desc": "管理网页原生问答选择器。",
       "category": "交互增强",
       "version": "1.1.1",
       "defaultEnabled": true,
       "builtin": true,
       "features": [
-        "ask-user-web-native",
-        "ask-user-batch-prototype"
+        "ask-user-web-native"
       ],
       "settings": []
     },
@@ -935,19 +912,11 @@
         "session-history-order-guard",
         "cross-device-session-sync",
         "session-panel-binding",
-        "file-panel-overlay-guard",
         "general-settings-dashboard",
         "workspace-picker-hover",
         "pi-web-plus-branding"
       ],
       "settings": [
-        {
-          "kind": "setting",
-          "featureId": "session-memory-cache",
-          "key": "maxSessions",
-          "label": "内存缓存上限",
-          "unit": "个会话"
-        },
         {
           "kind": "action",
           "action": "clear-session-cache",
@@ -1053,13 +1022,6 @@
       }
     ],
     "local-workspace": [
-      {
-        "kind": "setting",
-        "featureId": "session-memory-cache",
-        "key": "maxSessions",
-        "label": "内存缓存上限",
-        "unit": "个会话"
-      },
       {
         "kind": "action",
         "action": "clear-session-cache",

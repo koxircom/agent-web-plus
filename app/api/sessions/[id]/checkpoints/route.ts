@@ -66,12 +66,6 @@ type SessionWorkspaceResolution =
   | { ok: false; response: NextResponse };
 
 async function resolveSessionWorkspace(req: Request, id: string): Promise<SessionWorkspaceResolution> {
-  if (isCodexSessionId(id) || isAcpSessionId(id)) {
-    return {
-      ok: false,
-      response: json({ error: "当前仅支持本地 Pi 会话的快照" }, 501),
-    };
-  }
   if (!isValidSessionIdParam(id)) {
     return {
       ok: false,
@@ -79,23 +73,41 @@ async function resolveSessionWorkspace(req: Request, id: string): Promise<Sessio
     };
   }
 
-  const rpc = getRpcSession(id);
   let cwd = "";
   let isRunning = false;
 
-  if (rpc?.isAlive()) {
-    cwd = rpc.cwd;
-    isRunning = rpc.isRunning();
+  if (isCodexSessionId(id)) {
+    try {
+      const { readCodexSession } = await import("@/lib/execution-engines/codex-engine");
+      const codexData = await readCodexSession(id, req);
+      cwd = typeof codexData?.header?.cwd === "string" ? codexData.header.cwd : "";
+    } catch {
+      return { ok: false, response: json({ error: "会话不存在" }, 404) };
+    }
+  } else if (isAcpSessionId(id)) {
+    try {
+      const { readAcpSession } = await import("@/lib/execution-engines/acp-engine");
+      const acpData = await readAcpSession(id, req);
+      cwd = typeof acpData?.header?.cwd === "string" ? acpData.header.cwd : "";
+    } catch {
+      return { ok: false, response: json({ error: "会话不存在" }, 404) };
+    }
   } else {
-    const filePath = await resolveSessionPath(id);
-    if (!filePath || !getSessionFileFingerprint(filePath)) {
-      return { ok: false, response: json({ error: "会话不存在" }, 404) };
+    const rpc = getRpcSession(id);
+    if (rpc?.isAlive()) {
+      cwd = rpc.cwd;
+      isRunning = rpc.isRunning();
+    } else {
+      const filePath = await resolveSessionPath(id);
+      if (!filePath || !getSessionFileFingerprint(filePath)) {
+        return { ok: false, response: json({ error: "会话不存在" }, 404) };
+      }
+      const header = readSessionHeader(filePath);
+      if (!header || header.id !== id || typeof header.cwd !== "string" || !header.cwd.trim()) {
+        return { ok: false, response: json({ error: "会话不存在" }, 404) };
+      }
+      cwd = header.cwd;
     }
-    const header = readSessionHeader(filePath);
-    if (!header || header.id !== id || typeof header.cwd !== "string" || !header.cwd.trim()) {
-      return { ok: false, response: json({ error: "会话不存在" }, 404) };
-    }
-    cwd = header.cwd;
   }
 
   if (!cwd.trim()) {
@@ -131,6 +143,7 @@ export async function GET(
       sessionId: id,
       isGitRepo: result.isGitRepo,
       ...(result.isGitRepo || result.checkpoints.length > 0 ? { storageKind: result.storageKind } : {}),
+      ...(result.skipReason ? { skipReason: result.skipReason } : {}),
       checkpoints: result.checkpoints.map(toPublicCheckpoint),
     });
   } catch (error) {
@@ -188,12 +201,12 @@ export async function POST(
   const mode: CheckpointRollbackMode = body.mode === "files_only" ? "files_only" : "atomic";
 
   const { id } = await params;
-  if (isCodexSessionId(id) || isAcpSessionId(id)) {
-    return json({ error: "当前仅支持本地 Pi 会话的快照" }, 501);
-  }
   if (!isValidSessionIdParam(id)) {
     return json({ error: "会话标识格式不正确" }, 400);
   }
+  // Codex / ACP sessions do not share Pi's JSONL conversation tree, so degrade cleanly to files_only rollback.
+  const effectiveMode: CheckpointRollbackMode =
+    isCodexSessionId(id) || isAcpSessionId(id) ? "files_only" : mode;
 
   const refValidation = validateCheckpointRefForSession(id, body.ref);
   if (!refValidation.valid) {
@@ -212,7 +225,7 @@ export async function POST(
       sessionId: id,
       cwd: resolved.cwd,
       ref: refValidation.ref,
-      mode,
+      mode: effectiveMode,
     });
     return json({
       ok: true,

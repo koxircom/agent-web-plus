@@ -203,6 +203,8 @@ export interface DetectInterruptedRunsOptions {
   now?: number;
   /** Include active runs owned by the current process instance (useful for diagnostics/tests). */
   includeCurrentInstance?: boolean;
+  /** Include standard (non-durable) runs in interrupted detection (default: false; implied true when autoContinueStandardRuns is enabled). */
+  includeStandardRuns?: boolean;
   /** Allow auto-continuing standard runs that have no unsafe in-flight tools (default: false). */
   autoContinueStandardRuns?: boolean;
   /** Require manual confirmation even in durable mode when unsafe tools were in flight (default: false). */
@@ -214,6 +216,7 @@ export interface ConsumeContinuationOptions {
   note?: string;
   now?: number;
   includeCurrentInstance?: boolean;
+  includeStandardRuns?: boolean;
   autoContinueStandardRuns?: boolean;
   requireManualReviewOnUnsafeTools?: boolean;
 }
@@ -819,6 +822,32 @@ export function createDurableRunJournal(
     };
   }
 
+  function supersedePriorSessionRuns(
+    store: PersistedDurableRunJournal,
+    sessionId: string,
+    currentRunId: string,
+    reason: string,
+    now: number,
+    maxStartedAt?: number,
+  ): void {
+    for (const other of Object.values(store.runs)) {
+      if (other.sessionId !== sessionId || other.runId === currentRunId) continue;
+      if (!isInterruptedStatus(other.status)) continue;
+      if (
+        maxStartedAt !== undefined
+        && other.ownerInstanceId === instanceId
+        && other.status === "active"
+        && other.startedAt > maxStartedAt
+      ) {
+        continue;
+      }
+      other.status = "dismissed";
+      other.dismissedAt = now;
+      other.updatedAt = now;
+      other.cancelReason = reason;
+    }
+  }
+
   function beginRun(input: BeginDurableRunInput): DurableRunRecord {
     const now = input.startedAt ?? nowFn();
     const store = readJournalFile(journalFile, now);
@@ -826,6 +855,10 @@ export function createDurableRunJournal(
     const recentTimestamps = existingChain
       ? pruneWindowTimestamps(existingChain.timestamps, now, windowMs)
       : [];
+
+    // Starting a fresh turn in this session supersedes any older un-resumed
+    // active/interrupted/circuit_open run so stale banners cannot haunt later turns.
+    supersedePriorSessionRuns(store, input.sessionId, input.runId, "superseded_by_new_run", now);
 
     const record: DurableRunRecord = {
       runId: input.runId,
@@ -948,9 +981,19 @@ export function createDurableRunJournal(
     if (options.checkpointRef) target.checkpointRef = options.checkpointRef;
 
     if (target.status === "completed") {
-      // A cleanly settled turn clears any previous restart continuation streak.
+      // Only a cleanly completed turn clears any previous restart continuation streak.
       delete store.sessionChains[sessionId];
     }
+    // Any settled turn (completed, aborted, or failed) supersedes older orphaned
+    // active/interrupted runs in the same session.
+    supersedePriorSessionRuns(
+      store,
+      sessionId,
+      target.runId,
+      `superseded_by_${target.status}_run`,
+      now,
+      target.startedAt,
+    );
 
     writeJournalFile(journalFile, store, now);
     if (target.status === "aborted") {
@@ -987,12 +1030,38 @@ export function createDurableRunJournal(
     detectOptions: DetectInterruptedRunsOptions = {},
   ): InterruptedRunCandidate[] {
     const now = detectOptions.now ?? nowFn();
+    const allowStandard = detectOptions.includeStandardRuns === true || detectOptions.autoContinueStandardRuns === true;
     const store = readJournalFile(journalFile, now);
     const latestBySession = new Map<string, DurableRunRecord>();
+    const latestProgressBarrierBySession = new Map<string, { ts: number; runId: string }>();
+
+    for (const run of Object.values(store.runs)) {
+      if (detectOptions.sessionId && run.sessionId !== detectOptions.sessionId) continue;
+      const isSupersedingRun =
+        run.status === "completed"
+        || run.status === "failed"
+        || run.status === "aborted"
+        || run.status === "cancelled"
+        || run.status === "dismissed"
+        || run.status === "resumed"
+        || (run.status === "active" && run.ownerInstanceId === instanceId);
+      if (isSupersedingRun) {
+        const settledAt = Math.max(run.completedAt ?? 0, run.updatedAt, run.startedAt);
+        const prevBarrier = latestProgressBarrierBySession.get(run.sessionId);
+        if (!prevBarrier || settledAt > prevBarrier.ts) {
+          latestProgressBarrierBySession.set(run.sessionId, { ts: settledAt, runId: run.runId });
+        }
+      }
+    }
 
     for (const run of Object.values(store.runs)) {
       if (detectOptions.sessionId && run.sessionId !== detectOptions.sessionId) continue;
       if (!isInterruptedStatus(run.status)) continue;
+      if (!allowStandard && run.mode !== "durable") continue;
+      const barrier = latestProgressBarrierBySession.get(run.sessionId);
+      if (barrier && barrier.runId !== run.runId && run.updatedAt < barrier.ts) {
+        continue;
+      }
       if (!detectOptions.includeCurrentInstance && run.status === "active" && run.ownerInstanceId === instanceId) {
         continue;
       }
@@ -1050,6 +1119,15 @@ export function createDurableRunJournal(
       return {
         ok: false,
         reason: "当前会话没有待恢复的中断任务。",
+        candidate: null,
+      };
+    }
+
+    const allowStandard = consumeOptions.includeStandardRuns === true || consumeOptions.autoContinueStandardRuns === true;
+    if (!allowStandard && target.mode !== "durable") {
+      return {
+        ok: false,
+        reason: "当前会话仅存在普通对话记录，没有开启持久化的待恢复长任务。",
         candidate: null,
       };
     }

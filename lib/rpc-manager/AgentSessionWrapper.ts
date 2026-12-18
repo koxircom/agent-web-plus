@@ -4,6 +4,7 @@ import { windowsComposerFactory, preferWindowsComposerRuntime } from "../windows
 import { linuxComposerFactory, preferLinuxComposerRuntime } from "../linux-composer-runtime";
 import { createTaskTiming, type TaskTiming } from "../task-timing";
 import { createLearningRecallExtension, reviewCompletedLearning } from "../learning-runtime";
+import { resolvePromptCacheExpiresAt } from "../native-turn-usage";
 import { captureSessionCheckpointBestEffort } from "../git-checkpoint";
 import { getDurableRunJournal, type DurableRunMode } from "../durable-run-journal";
 import { createJournalCommandAdapter, enrichDurableDispatchWithSidecar, executeDurableSlashCommand, isDurableCommandText, submitSidecarTaskGuarded, type GuardedSidecarSubmitOutcome } from "../durable-command";
@@ -194,6 +195,8 @@ export class AgentSessionWrapper implements RpcCommandHost {
   private activePiRunEnded = false;
   private activePiRunSettled = false;
   private activePiRunStopReason: string | null = null;
+  private activePiRunMode: DurableRunMode = "standard";
+  private activePiRunJournalCompleted = false;
   /** @internal */ pendingDurableMode: DurableRunMode = "standard";
   private activeWorkspaceWriterId: string | null = null;
   /** @internal */ durableBridge: DurableEventBridge | null = null;
@@ -845,6 +848,31 @@ export class AgentSessionWrapper implements RpcCommandHost {
         if (typeof getContextUsage !== "function") return null;
         try { return getContextUsage.call(this.inner) ?? null; } catch { return null; }
       },
+      getPromptCacheExpiresAt: () => {
+        try {
+          const messages = this.inner?.agent?.state?.messages;
+          if (Array.isArray(messages)) {
+            for (let i = messages.length - 1; i >= 0; i -= 1) {
+              const msg = messages[i] as { role?: unknown; timestamp?: unknown; usage?: unknown; model?: string | null; provider?: string | null } | undefined;
+              if (msg?.role !== "assistant") continue;
+              const expiresAt = resolvePromptCacheExpiresAt(msg);
+              if (expiresAt !== null) return expiresAt;
+            }
+          }
+          const entries = this.inner?.sessionManager?.getEntries?.();
+          if (Array.isArray(entries)) {
+            for (let i = entries.length - 1; i >= 0; i -= 1) {
+              const entry = entries[i] as { type?: unknown; message?: { role?: unknown; timestamp?: unknown; usage?: unknown; model?: string | null; provider?: string | null } } | undefined;
+              if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;
+              const expiresAt = resolvePromptCacheExpiresAt(entry.message);
+              if (expiresAt !== null) return expiresAt;
+            }
+          }
+        } catch {
+          // Graceful degradation when cache TTL is unavailable.
+        }
+        return null;
+      },
       isStillIdle: () => {
         try {
           return this.isAlive() && !this.isRunning() && !this.isAwaitingInput() && !this.ownsPendingPromptWork();
@@ -1299,6 +1327,8 @@ export class AgentSessionWrapper implements RpcCommandHost {
         getProjectStatusLedger().begin(this.sessionId, this.activePiRunId);
         const durableMode = this.pendingDurableMode;
         this.pendingDurableMode = "standard";
+        this.activePiRunMode = durableMode;
+        this.activePiRunJournalCompleted = false;
         try {
           let durableTurnId: string | null = null;
           try { durableTurnId = this.latestUserEntryId() ?? null; } catch { durableTurnId = null; }
@@ -1348,6 +1378,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
             sessionTitle,
             deferNotification: hasQueuedNext,
           });
+          this.activePiRunJournalCompleted = true;
         } catch { /* Durable run journal bookkeeping must never disrupt agent_end. */ }
         if (this.pendingThinkingRestore !== null) {
           const restoreLevel = this.pendingThinkingRestore;
@@ -1632,6 +1663,8 @@ export class AgentSessionWrapper implements RpcCommandHost {
     this.activePiRunEnded = false;
     this.activePiRunSettled = false;
     this.activePiRunStopReason = null;
+    this.activePiRunMode = "standard";
+    this.activePiRunJournalCompleted = false;
     this.currentTaskTiming = null;
     void this.flushPendingPiRunSettlements();
     if (this.suppressCompletionNotifications) return;
@@ -2208,6 +2241,15 @@ export class AgentSessionWrapper implements RpcCommandHost {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleDeadlineAt = null;
     if (this.inner.isBashRunning) this.inner.abortBash();
+    if (this.activePiRunId && !this.activePiRunJournalCompleted && this.activePiRunMode !== "durable") {
+      try {
+        getDurableRunJournal().completeRun(this.sessionId, {
+          runId: this.activePiRunId,
+          stopReason: "aborted",
+        });
+        this.activePiRunJournalCompleted = true;
+      } catch { /* ignore */ }
+    }
     this.unsubscribe?.();
     this.durableBridge?.close();
     this.durableBridge = null;

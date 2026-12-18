@@ -47,6 +47,12 @@ import {
   SidebarNewSessionButton,
   SidebarSearchToggleButton,
   SessionItemWaitingBadge,
+  buildOdooAddonTooltip,
+  buildOdooAddonAriaLabel,
+  odooAddonToneClass,
+  resolveOdooAddonReleaseState,
+  OdooAddonPopoverPortal,
+  toggleOdooAddonPopover,
   useSessionItemRename,
   useSessionSidebarNavigation,
 } from "./session-sidebar/SessionSidebarItemHelpers";
@@ -2040,6 +2046,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           onClose={() => setShareModalState(null)}
         />
       )}
+      <OdooAddonPopoverPortal />
     </div>
     </InsertSessionReferenceContext.Provider>
   );
@@ -2112,6 +2119,11 @@ const SessionItem = memo(function SessionItem({
   const { locale, t } = useI18n();
   const batchTitleId = useId();
   const checkboxShiftRef = useRef(false);
+  const lastPointerTypeRef = useRef<string>("");
+  const [allowNativeDrag, setAllowNativeDrag] = useState(false);
+  useEffect(() => {
+    setAllowNativeDrag(!isMobileSessionRenameDisabled());
+  }, []);
   const rowRef = useRef<HTMLDivElement>(null);
   const displayFirstMessage = skillExpansionToCommand(session.firstMessage) ?? session.firstMessage;
   const title = session.name || displayFirstMessage.slice(0, 50) || session.id.slice(0, 12);
@@ -2140,6 +2152,7 @@ const SessionItem = memo(function SessionItem({
   }, [menuPoint, openMenuSessionId, session.id]);
   const openContextMenu = useCallback((clientX: number, clientY: number, origin?: TouchMenuOrigin) => {
     if (session.transient || session.submissionPending) return false;
+    window.getSelection?.()?.removeAllRanges?.();
     setMenuPoint({ x: clientX, y: clientY, openingPointerId: origin?.pointerId });
     onMenuSessionChange?.(session.id, true, {
       sessionId: session.id, title, x: clientX, y: clientY, openingPointerId: origin?.pointerId,
@@ -2147,6 +2160,15 @@ const SessionItem = memo(function SessionItem({
     });
     return true;
   }, [executionEngine, onMenuSessionChange, session.id, session.pinned, session.transient, session.submissionPending, title]);
+
+  const rowDraggable = allowNativeDrag
+    && !session.transient
+    && !session.submissionPending
+    && !renaming
+    && !batch.active
+    && executionEngine !== "codex"
+    && !menuPoint
+    && openMenuSessionId !== session.id;
 
   const contextMenu = useTouchContextMenu(openContextMenu, !renaming && !session.submissionPending && !session.transient);
   const handleContextMenu = contextMenu.onContextMenu;
@@ -2226,7 +2248,7 @@ const SessionItem = memo(function SessionItem({
       onClick={event => {
         if (renaming || isUnselectablePending || batch.busy) return;
         const target = event.target as HTMLElement | null;
-        if (target?.closest?.("button")) return;
+        if (target?.closest?.("button, .pi-enh-odoo-addon-pill")) return;
         if (!session.submissionPending && (batch.active || event.ctrlKey || event.metaKey || event.shiftKey)) {
           event.preventDefault();
           if (event.shiftKey) window.getSelection()?.removeAllRanges();
@@ -2259,12 +2281,22 @@ const SessionItem = memo(function SessionItem({
       }}
       {...contextMenu}
       onPointerDown={(event) => {
+        lastPointerTypeRef.current = event.pointerType;
         contextMenu.onPointerDown(event);
         onPrefetch?.(true);
       }}
-      draggable={!session.transient && !session.submissionPending && !renaming && !batch.active && executionEngine !== "codex"}
+      draggable={rowDraggable}
       onDragStart={(event) => {
-        if (session.transient || session.submissionPending || renaming || batch.active || executionEngine === "codex") return;
+        if (
+          !rowDraggable
+          || lastPointerTypeRef.current === "touch"
+          || lastPointerTypeRef.current === "pen"
+          || isMobileSessionRenameDisabled()
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         const dt = event.dataTransfer;
         if (!dt) return;
         dt.effectAllowed = "copy";
@@ -2393,14 +2425,47 @@ const SessionItem = memo(function SessionItem({
               <div className="pi-enh-session-odoo-addons">
                 {odooAddons.map((addon) => {
                   const isLatest = Boolean(addon.isLatest);
-                  const tone = addon.tone || (isLatest ? "latest" : "default");
-                  const toneClass = tone === "latest" ? " is-latest" : (tone === "compat" ? " is-compat" : (tone === "warning" ? " is-warning" : ""));
-                  const baseTooltip = addon.status ? `${addon.technical} · ${addon.status}` : addon.technical;
-                  const tooltip = isLatest ? `${baseTooltip} · 最新实际更新会话` : `${baseTooltip} · 历史更新会话`;
-                  const ariaLabel = isLatest ? `${addon.technical}（最新实际更新会话）` : `${addon.technical}（历史更新会话）`;
+                  const toneClass = odooAddonToneClass(addon);
+                  const tooltip = buildOdooAddonTooltip(addon);
+                  const ariaLabel = buildOdooAddonAriaLabel(addon);
+                  const releaseState = resolveOdooAddonReleaseState(addon);
+                  const handleAddonToggle = (anchorEl: HTMLElement) => {
+                    toggleOdooAddonPopover({
+                      key: `${session.id}::${addon.technical}`,
+                      technical: addon.technical,
+                      tooltip,
+                      toneClass,
+                      releaseState,
+                      anchorEl,
+                    });
+                  };
                   return (
                     <div className="pi-enh-odoo-addon-row" key={addon.technical}>
-                      <span className={`pi-enh-odoo-addon-pill${toneClass}`} data-pi-enh-latest={isLatest ? "true" : "false"} title={tooltip} aria-label={ariaLabel}>
+                      <span
+                        className={`pi-enh-odoo-addon-pill${toneClass}`}
+                        data-pi-enh-latest={isLatest ? "true" : "false"}
+                        data-pi-enh-release-state={releaseState}
+                        title={tooltip}
+                        aria-label={ariaLabel}
+                        aria-expanded="false"
+                        role="button"
+                        tabIndex={0}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          handleAddonToggle(e.currentTarget);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            handleAddonToggle(e.currentTarget);
+                          }
+                        }}
+                      >
                         <span className="pi-enh-odoo-addon-dot" aria-hidden="true" />
                         <span className="pi-enh-odoo-addon-name">{addon.technical}</span>
                       </span>

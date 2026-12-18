@@ -15,6 +15,7 @@ BACKUP_DIR=""
 RECREATE_WEB=0
 ALLOW_SAME_VERSION=0
 SKIP_WRITE_CHECK=0
+FORCE_RESTART=0
 
 usage() {
   cat <<'EOF'
@@ -32,6 +33,7 @@ Usage: deploy-synology-instance.sh [options]
   --recreate-web                  Recreate web container via docker compose up -d --no-deps <service>
   --allow-same-version            Allow deploying same SemVer (still blocks downgrades)
   --skip-write-check              Skip 5s live /proc/<pid>/io & state dir churn verification
+  --force-restart                 Skip the active-session guard and restart immediately
 
 Low-NVMe-write policy:
   - Build inside the existing staging container with AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache
@@ -56,6 +58,7 @@ while [ "$#" -gt 0 ]; do
     --recreate-web) RECREATE_WEB=1; shift ;;
     --allow-same-version) ALLOW_SAME_VERSION=1; shift ;;
     --skip-write-check) SKIP_WRITE_CHECK=1; shift ;;
+    --force-restart) FORCE_RESTART=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -107,6 +110,72 @@ PY_BIN="/usr/local/bin/python3"
 if [ ! -x "$PY_BIN" ]; then
   PY_BIN="$(command -v python3)"
 fi
+
+# Active-session guard: never restart an instance while a session is still running.
+# The durable run journal is written for every in-flight turn (standard and durable).
+active_session_ids() {
+  docker exec -i "$CONTAINER" python3 - <<'PY'
+import json, os, sys, time
+path = "/root/.pi/agent/state/durable-run-journal.json"
+try:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+except FileNotFoundError:
+    print("")
+    sys.exit(0)
+except Exception:
+    print("UNKNOWN")
+    sys.exit(0)
+# Runs owned by an earlier container boot stay "active" after a restart; only runs
+# updated after this container's main process started belong to a live turn.
+btime = next(int(line.split()[1]) for line in open("/proc/stat") if line.startswith("btime"))
+stat_fields = open("/proc/1/stat").read().rsplit(") ", 1)[1].split()
+hz = os.sysconf("SC_CLK_TCK")
+started_ms = (btime + int(stat_fields[19]) / hz) * 1000.0
+ids = []
+for run in (data.get("runs") or {}).values():
+    if not isinstance(run, dict) or run.get("status") != "active":
+        continue
+    updated = run.get("updatedAt")
+    if not isinstance(updated, (int, float)):
+        continue
+    if updated < started_ms - 2000:
+        continue
+    sid = run.get("sessionId")
+    if sid and str(sid) not in ids:
+        ids.append(str(sid))
+print(" ".join(ids))
+PY
+}
+
+guard_active_sessions() {
+  if [ "$FORCE_RESTART" -eq 1 ]; then
+    return 0
+  fi
+  running="$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo false)"
+  if [ "$running" != "true" ]; then
+    return 0
+  fi
+  ids="$(active_session_ids 2>/dev/null || echo UNKNOWN)"
+  case "$ids" in
+    "") return 0 ;;
+    UNKNOWN)
+      echo "ERROR: 无法确认 $CONTAINER 是否存在运行中的会话（durable-run-journal.json 不可读）。" >&2
+      echo "       为避免中断正在执行的会话，已中止部署；确认可强制重启请加 --force-restart。" >&2
+      exit 3
+      ;;
+    *)
+      echo "ERROR: 检测到 $CONTAINER 上有运行中的会话，已中止部署以避免中断：" >&2
+      for sid in $ids; do
+        echo "       - ${sid}" >&2
+      done
+      echo "       请等待会话结束，或按接力协议由 30140/30142 执行重启；确认强制重启请加 --force-restart。" >&2
+      exit 3
+      ;;
+  esac
+}
+
+guard_active_sessions
 
 echo "=== 1. SEMVER ANTI-DOWNGRADE GUARD ==="
 DEPLOY_META_VERS="$("$PY_BIN" - "$SRC/package.json" "$TARGET/package.json" "$ALLOW_SAME_VERSION" <<'PY'
@@ -280,6 +349,7 @@ docker exec "$CONTAINER" sh -c "
 "
 
 echo "=== 5. RESTART / RECREATE TARGET SERVICES ==="
+guard_active_sessions
 if [ "$RECREATE_WEB" -eq 1 ]; then
   if [ -z "$COMPOSE_DIR" ] || [ -z "$WEB_SERVICE" ]; then
     echo "ERROR: --recreate-web requires --compose-dir and --web-service" >&2

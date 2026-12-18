@@ -643,3 +643,118 @@ test("renders Simplified Chinese external sidecar, extension tools, and deferred
   assert.match(noSearchHtml, /扩展 3 工具/);
   assert.doesNotMatch(noSearchHtml, /按需延迟/);
 });
+
+test("suppresses standard interrupted/circuit_open runs and isolates local journal-rpc from global sidecar badges", async () => {
+  const stdInterrupted = parseDurableApiSnapshot({
+    ok: true,
+    sessionId: "sess-std-int",
+    backend: "pi-durable-worker",
+    worker: {
+      enabled: true,
+      backend: "pi-durable-worker",
+      running: true,
+      healthy: true,
+      external: true,
+      pid: 99,
+      uptimeSeconds: 100,
+      storage: "sqlite-wal",
+      transport: "tcp-http",
+      activeRuns: 0,
+      resumedCount: 0,
+      fallbackActive: false,
+      capabilities: {
+        contextFilesCount: 1,
+        skillCount: 1,
+        mcpServersCount: 1,
+        mcpToolCount: 1,
+        extensionCount: 1,
+        extensionToolCount: 7,
+        deferredToolCount: 229,
+        toolSearchEnabled: true,
+      },
+    },
+    taskGraph: { totalTasks: 0, activeTasks: 0, sessionTasks: [] },
+    conversationState: { exists: false, conversationId: null, active: false, latestEntryId: 0 },
+    session: {
+      sessionId: "sess-std-int",
+      activeRun: null,
+      interrupted: {
+        runId: "run-std-1",
+        sessionId: "sess-std-int",
+        mode: "standard",
+        status: "active",
+        action: "manual_review",
+        canAutoContinue: false,
+        canManualResume: true,
+        nextRestartChainCount: 1,
+        remainingAutoContinues: 2,
+        hasSideEffectTools: false,
+        reason: "检测到中断的标准任务",
+        updatedAt: 1000,
+      },
+      recentContinuationCount: 0,
+      maxRestartChain: 3,
+      windowMs: 300000,
+      circuitOpen: false,
+    },
+  });
+  assert.equal(deriveDurableBannerModel(stdInterrupted, "sess-std-int"), null);
+  assert.equal(renderBanner({ model: deriveDurableBannerModel(stdInterrupted, "sess-std-int") }), "");
+
+  const stdCircuit = parseDurableApiSnapshot({
+    ok: true,
+    sessionId: "sess-std-circuit",
+    backend: "journal-rpc",
+    session: {
+      sessionId: "sess-std-circuit",
+      activeRun: null,
+      interrupted: null,
+      latestRun: {
+        runId: "run-std-c",
+        sessionId: "sess-std-circuit",
+        turnId: null,
+        mode: "standard",
+        status: "circuit_open",
+        startedAt: 1000,
+        updatedAt: 2000,
+        restartChainCount: 3,
+      },
+      recentContinuationCount: 3,
+      maxRestartChain: 3,
+      windowMs: 300000,
+      circuitOpen: true,
+    },
+  });
+  assert.equal(deriveDurableBannerModel(stdCircuit, "sess-std-circuit"), null);
+
+  // Explicit durable run running on local journal-rpc while global external sidecar exists:
+  // must keep backend="journal-rpc" and omit false Sidecar/extension/deferred badges.
+  const localDurableWithGlobalSidecar = parseDurableApiSnapshot({
+    ...stdInterrupted,
+    sessionId: "sess-dur-local",
+    session: {
+      ...stdInterrupted.session,
+      sessionId: "sess-dur-local",
+      interrupted: {
+        ...stdInterrupted.session.interrupted,
+        runId: "run-dur-local",
+        sessionId: "sess-dur-local",
+        mode: "durable",
+        status: "interrupted",
+        promptSummary: "修复订单门户回归",
+      },
+    },
+  });
+  const localModel = deriveDurableBannerModel(localDurableWithGlobalSidecar, "sess-dur-local");
+  assert.ok(localModel);
+  assert.equal(localModel.backend, "journal-rpc");
+  assert.equal(localModel.external, undefined);
+  assert.equal(localModel.extensionToolCount, undefined);
+  const localHtml = renderBanner({ model: localModel });
+  assert.match(localHtml, /日志恢复轨道/);
+  assert.doesNotMatch(localHtml, /独立工作进程|独立侧车|扩展 7 工具|按需延迟 229/);
+
+  const appShellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+  assert.match(appShellSource, /setDurableRefreshKey/);
+  assert.match(appShellSource, /onActionComplete=/);
+});

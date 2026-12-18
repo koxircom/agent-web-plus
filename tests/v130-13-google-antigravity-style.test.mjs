@@ -66,4 +66,21 @@ test("v1.30.13 wires inset-sheet shell classes, rounded pill session rows, and e
     /\.markdown-body \.markdown-inline-code \{[\s\S]*?background: var\(--ag-inline-code-bg/,
   );
   assert.match(globalsCss, /\.ag-chat-canvas-sheet::after \{/);
+  assert.match(globalsCss, /\.ag-chat-canvas-sheet\.has-sidebar-open::before \{/);
+  assert.match(
+    globalsCss,
+    /\.ag-chat-canvas-sheet\.has-sidebar-open::before \{[\s\S]*?opacity: 0;/,
+  );
+  assert.match(
+    globalsCss,
+    /\.ag-app-shell:has\(\.panel-resize-handle\.sidebar-resize-handle:hover\) \.ag-chat-canvas-sheet\.has-sidebar-open::before[\s\S]*?opacity: 1;/,
+  );
+  assert.match(
+    globalsCss,
+    /\.ag-chat-canvas-sheet \{[\s\S]*?border-radius: var\(--ag-canvas-sheet-radius, 10px\);/,
+  );
+  assert.match(
+    globalsCss,
+    /\.ag-chat-canvas-sheet\.has-sidebar-open::before \{[\s\S]*?linear-gradient\(to right, #000 0, #000 2px, transparent 11px\)/,
+  );
 });

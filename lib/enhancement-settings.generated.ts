@@ -246,13 +246,6 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "moduleId": "background-attention",
     "moduleDefaultEnabled": true
   },
-  "ask-user-batch-prototype": {
-    "defaultEnabled": false,
-    "alwaysOn": false,
-    "alwaysOff": false,
-    "moduleId": "ask-user-experience",
-    "moduleDefaultEnabled": true
-  },
   "quick-action-buttons": {
     "defaultEnabled": false,
     "alwaysOn": false,
@@ -498,13 +491,6 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "moduleId": "local-workspace",
     "moduleDefaultEnabled": true
   },
-  "file-panel-overlay-guard": {
-    "defaultEnabled": true,
-    "alwaysOn": false,
-    "alwaysOff": false,
-    "moduleId": "local-workspace",
-    "moduleDefaultEnabled": true
-  },
   "client-crash-diagnostics": {
     "defaultEnabled": true,
     "alwaysOn": false,
@@ -569,9 +555,9 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "moduleDefaultEnabled": true
   },
   "collapsed-sidebar-session-title": {
-    "defaultEnabled": true,
+    "defaultEnabled": false,
     "alwaysOn": false,
-    "alwaysOff": false,
+    "alwaysOff": true,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   }

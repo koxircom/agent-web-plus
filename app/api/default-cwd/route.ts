@@ -3,6 +3,7 @@ import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
 import { NextResponse } from "next/server";
 import { mkdirSync } from "fs";
+import { allowFileRoot } from "@/lib/allowed-roots";
 import { defaultCwdPath } from "@/lib/default-cwd";
 import { getMemberWhitelistRoots, resolveRequestWebUser } from "@/lib/web-users";
 
@@ -37,6 +38,7 @@ export async function POST(req: Request) {
     }
     const dir = defaultCwdPath();
     mkdirSync(dir, { recursive: true });
+    allowFileRoot(dir);
     return NextResponse.json({ cwd: dir });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });

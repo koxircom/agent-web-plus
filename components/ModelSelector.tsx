@@ -421,11 +421,11 @@ function ModelOptionButton({ active, disabled = false, compact = false, label, i
       onMouseEnter={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))"; event.currentTarget.style.color = activeColor; } }}
       onMouseLeave={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "none"; event.currentTarget.style.color = "var(--text-muted)"; } }}
     >
+      {icon}
+      <span title={label} style={{ flex: 1, display: compact ? "inline-flex" : undefined, alignItems: compact ? "center" : undefined, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
       {active
         ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke={activeColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
         : <span style={{ width: 10, flexShrink: 0 }} />}
-      {icon}
-      <span title={label} style={{ display: compact ? "inline-flex" : undefined, alignItems: compact ? "center" : undefined, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
     </button>
   );
 }

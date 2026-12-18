@@ -266,6 +266,7 @@ export interface MessageViewProps {
   writtenFiles?: WrittenFile[];
   turnNumber?: number;
   toolCallsSettled?: boolean;
+  withNotices?: boolean;
 }
 
 export function getModelDisplayName(

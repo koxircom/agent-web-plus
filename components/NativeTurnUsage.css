@@ -115,6 +115,31 @@ html:not(.dark) .native-turn-usage-popover {
   color: var(--text-dim, #a1a1aa);
 }
 
+.native-turn-usage-pill.is-cache-warm {
+  color: #34d399;
+  border-color: color-mix(in srgb, #34d399 35%, transparent);
+  background: color-mix(in srgb, #34d399 8%, transparent);
+}
+
+.native-turn-usage-pill.is-cache-expiring {
+  color: #fbbf24;
+  border-color: color-mix(in srgb, #fbbf24 40%, transparent);
+  background: color-mix(in srgb, #fbbf24 10%, transparent);
+}
+
+.native-turn-usage-pill.is-cache-expired {
+  color: var(--text-dim, #71717a);
+  opacity: 0.78;
+}
+
+html:not(.dark) .native-turn-usage-pill.is-cache-warm {
+  color: #059669;
+}
+
+html:not(.dark) .native-turn-usage-pill.is-cache-expiring {
+  color: #d97706;
+}
+
 .native-turn-usage-kpis {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));

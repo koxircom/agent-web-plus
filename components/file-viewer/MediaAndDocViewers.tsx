@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type TouchEvent as ReactTouchEvent } from "react";
 import { useFileWatch } from "@/lib/file-watch-client";
 import { getFileApiUrl, getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import { DOCX_PREVIEW_MAX_BYTES, getFileExt } from "@/lib/file-types";
@@ -20,6 +20,91 @@ import {
   type FileViewerProps as Props,
 } from "./viewer-shared";
 
+type SiblingImageItem = {
+  path: string;
+  src: string;
+  alt: string;
+  isDirectUrl: boolean;
+};
+
+const INLINE_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|svg)(?:$|[?#])/i;
+
+function normalizeImageKey(raw: string): string {
+  return raw.replace(/\\/g, "/").replace(/[?#].*$/, "");
+}
+
+function collectSiblingImages(
+  currentFilePath: string,
+  currentSrcFallback: string,
+  currentAltFallback: string,
+  sourceSessionId?: Props["sourceSessionId"],
+  executionEngine?: Props["executionEngine"],
+  connectionId?: Props["connectionId"],
+): { items: SiblingImageItem[]; currentIndex: number } {
+  const items: SiblingImageItem[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (candidatePathOrUrl: string, label?: string) => {
+    const cleaned = candidatePathOrUrl.trim();
+    if (!cleaned || !INLINE_IMAGE_EXT_RE.test(cleaned)) return;
+    const isDirectUrl = /^(https?:|data:|blob:|\/api\/)/i.test(cleaned);
+    const resolvedSrc = isDirectUrl
+      ? cleaned
+      : getFileApiUrl(cleaned, "read", sourceSessionId, undefined, executionEngine, connectionId);
+    const key = normalizeImageKey(cleaned);
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({
+      path: cleaned,
+      src: resolvedSrc,
+      alt: label || getFileName(cleaned) || "图片预览",
+      isDirectUrl,
+    });
+  };
+
+  if (typeof document !== "undefined") {
+    const nodes = document.querySelectorAll<HTMLElement>("a[href], [data-file-path], [data-pi-file-path]");
+    for (const node of nodes) {
+      const raw =
+        node.getAttribute("data-file-path") ||
+        node.getAttribute("data-pi-file-path") ||
+        node.getAttribute("href") ||
+        "";
+      if (!raw || raw.startsWith("#") || raw.startsWith("javascript:")) continue;
+      if (!INLINE_IMAGE_EXT_RE.test(raw)) continue;
+      const label = (node.textContent || "").trim() || node.getAttribute("title") || getFileName(raw);
+      addCandidate(raw, label);
+    }
+  }
+
+  const currentNorm = normalizeImageKey(currentFilePath);
+  const currentSrcNorm = normalizeImageKey(currentSrcFallback);
+  const fileBase = getFileName(currentFilePath);
+  let currentIndex = items.findIndex((item) => {
+    const itemPathNorm = normalizeImageKey(item.path);
+    const itemSrcNorm = normalizeImageKey(item.src);
+    return (
+      (currentNorm && itemPathNorm === currentNorm) ||
+      (fileBase && (itemSrcNorm.includes(encodeURIComponent(fileBase)) || itemSrcNorm.includes(fileBase))) ||
+      (currentSrcNorm && itemSrcNorm === currentSrcNorm)
+    );
+  });
+
+  if (currentIndex < 0) {
+    items.unshift({
+      path: currentFilePath,
+      src: currentSrcFallback,
+      alt: currentAltFallback || getFileName(currentFilePath) || "图片预览",
+      isDirectUrl: /^(https?:|data:|blob:|\/api\/)/i.test(currentFilePath),
+    });
+    currentIndex = 0;
+  } else if (!items[currentIndex]?.src && currentSrcFallback) {
+    items[currentIndex] = { ...items[currentIndex], src: currentSrcFallback };
+  }
+
+  if (!currentNorm) currentIndex = 0;
+  return { items, currentIndex };
+}
+
 export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, connectionId, watchEnabled = true }: Props) {
   const { t } = useI18n();
   const isPageVisible = useIsPageVisible();
@@ -30,15 +115,38 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [imagePreviewEligible, setImagePreviewEligible] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ key: string; src: string; alt: string } | null>(null);
+  const [siblingItems, setSiblingItems] = useState<SiblingImageItem[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [preview, setPreview] = useState<{ key: string; items: { src: string; alt?: string }[]; initialIndex: number } | null>(null);
   const [previewLoadFailed, setPreviewLoadFailed] = useState(false);
   const [Gallery, setGallery] = useState<typeof import("../NativeReadonlyImageGallery").NativeReadonlyImageGallery | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const previewTriggerRef = useRef<HTMLButtonElement>(null);
   const syncRequestRef = useRef(0);
-  const previewKey = JSON.stringify([filePath, sourceSessionId ?? null, executionEngine ?? null, connectionId ?? null]);
+  const swipeTouchRef = useRef<{ startX: number; startY: number; isMultiTouch: boolean } | null>(null);
+  const suppressNextClickUntilRef = useRef(0);
 
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
+  const activeSibling = siblingItems.length > 0 ? siblingItems[Math.min(activeIndex, siblingItems.length - 1)] : null;
+  const activeFilePath = activeSibling && !activeSibling.isDirectUrl ? activeSibling.path : filePath;
+  const hasSiblings = siblingItems.length > 1;
+  const previewKey = JSON.stringify([activeFilePath, sourceSessionId ?? null, executionEngine ?? null, connectionId ?? null]);
+
+  const ext = getFileName(activeFilePath).toLowerCase().split(".").pop() ?? "";
+
+  const refreshSiblings = useCallback((targetPath: string) => {
+    const fallbackSrc = getFileApiUrl(targetPath, "read", sourceSessionId, undefined, executionEngine, connectionId);
+    const collected = collectSiblingImages(
+      targetPath,
+      fallbackSrc,
+      getFileName(targetPath) || "图片预览",
+      sourceSessionId,
+      executionEngine,
+      connectionId,
+    );
+    setSiblingItems(collected.items);
+    setActiveIndex(collected.currentIndex);
+    return collected;
+  }, [connectionId, executionEngine, sourceSessionId]);
 
   useEffect(() => {
     const syncFromRuntime = (event: Event) => {
@@ -60,6 +168,10 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
   }, []);
 
   useEffect(() => {
+    refreshSiblings(filePath);
+  }, [filePath, refreshSiblings]);
+
+  useEffect(() => {
     setBust(0);
     setSize(null);
     setNaturalSize(null);
@@ -69,7 +181,7 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
     setPreview(null);
     setPreviewLoadFailed(false);
     return () => { syncRequestRef.current++; };
-  }, [executionEngine, connectionId, filePath, sourceSessionId]);
+  }, [executionEngine, connectionId, activeFilePath, sourceSessionId]);
 
   useEffect(() => {
     if (!imagePreviewEnabled) setPreview(null);
@@ -93,7 +205,68 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
     return () => { cancelled = true; document.removeEventListener("keydown", cancelPending); };
   }, [preview, previewKey, Gallery]);
 
+  const switchInlineIndex = useCallback((nextIndex: number) => {
+    if (siblingItems.length <= 1) return;
+    const clamped = Math.max(0, Math.min(siblingItems.length - 1, nextIndex));
+    if (clamped === activeIndex) return;
+    setActiveIndex(clamped);
+  }, [activeIndex, siblingItems.length]);
+
+  const handleStageTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    if (!hasSiblings) return;
+    if (event.touches.length > 1) {
+      swipeTouchRef.current = { startX: 0, startY: 0, isMultiTouch: true };
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("[data-pi-inline-image-nav]")) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    swipeTouchRef.current = { startX: touch.clientX, startY: touch.clientY, isMultiTouch: false };
+  }, [hasSiblings]);
+
+  const handleStageTouchMove = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    if (!swipeTouchRef.current) return;
+    if (event.touches.length > 1) {
+      swipeTouchRef.current.isMultiTouch = true;
+    }
+  }, []);
+
+  const handleStageTouchEnd = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    const state = swipeTouchRef.current;
+    swipeTouchRef.current = null;
+    if (!state || state.isMultiTouch || !hasSiblings) return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+    if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      suppressNextClickUntilRef.current = Date.now() + 300;
+      event.stopPropagation();
+      switchInlineIndex(activeIndex + (dx < 0 ? 1 : -1));
+    }
+  }, [activeIndex, hasSiblings, switchInlineIndex]);
+
+  const handleStageTouchCancel = useCallback(() => {
+    swipeTouchRef.current = null;
+  }, []);
+
+  const handleStageKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!hasSiblings) return;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      switchInlineIndex(activeIndex - 1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      switchInlineIndex(activeIndex + 1);
+    }
+  }, [activeIndex, hasSiblings, switchInlineIndex]);
+
   const openImagePreview = (event: MouseEvent<HTMLButtonElement>) => {
+    if (Date.now() < suppressNextClickUntilRef.current) {
+      event.preventDefault();
+      return;
+    }
     const enabled = isEnhancementPluginEnabled("image-dblclick-preview");
     setImagePreviewEnabled(enabled);
     if (!enabled || event.detail > 1) return;
@@ -102,13 +275,28 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
     if (!isEligibleFileImagePreview(image)) return;
     const currentSrc = image.currentSrc || image.src || image.getAttribute("src") || "";
     const alt = image.alt || "图片预览";
+    const collected = collectSiblingImages(
+      activeFilePath,
+      currentSrc,
+      alt,
+      sourceSessionId,
+      executionEngine,
+      connectionId,
+    );
+    setSiblingItems(collected.items);
+    setActiveIndex(collected.currentIndex);
+
     setPreviewLoadFailed(false);
-    setPreview({ key: previewKey, src: currentSrc, alt });
+    setPreview({
+      key: previewKey,
+      items: collected.items.map((item) => ({ src: item.src, alt: item.alt })),
+      initialIndex: collected.currentIndex,
+    });
   };
 
   const synchronizeImage = useCallback(() => {
     const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine, connectionId))
+    fetch(getFileApiUrl(activeFilePath, "meta", sourceSessionId, undefined, executionEngine, connectionId))
       .then((response) => response.json())
       .then((next: { size?: number; error?: string }) => {
         if (requestId !== syncRequestRef.current) return;
@@ -124,10 +312,10 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
       .catch((nextError) => {
         if (requestId === syncRequestRef.current) setError(String(nextError));
       });
-  }, [executionEngine, connectionId, filePath, sourceSessionId]);
+  }, [executionEngine, connectionId, activeFilePath, sourceSessionId]);
 
   useFileWatch({
-    filePath,
+    filePath: activeFilePath,
     sourceSessionId,
     executionEngine,
     connectionId,
@@ -145,7 +333,9 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
     },
   });
 
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine, connectionId);
+  const src = activeSibling?.isDirectUrl
+    ? activeSibling.src
+    : getFileApiUrl(activeFilePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine, connectionId);
 
   const formatSizeStr = size != null ? formatSize(size) : null;
 
@@ -155,24 +345,45 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
         style={{
           display: "flex",
           alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
+          gap: 10,
+          padding: "4px 12px",
           borderBottom: "1px solid var(--border)",
           fontSize: 11,
           color: "var(--text-dim)",
           background: "var(--bg)",
           flexShrink: 0,
+          overflow: "hidden",
         }}
       >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
+        <span
+          style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
+          title={activeFilePath}
+        >
+          {getRelativeFilePath(activeFilePath, cwd)}
         </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "image"}</span>
-        {naturalSize && <span>{naturalSize.w} × {naturalSize.h}</span>}
-        {formatSizeStr && <span>{formatSizeStr}</span>}
+        {hasSiblings && (
+          <span
+            data-pi-inline-image-counter="true"
+            style={{
+              flexShrink: 0,
+              padding: "1px 6px",
+              borderRadius: 999,
+              fontSize: 10.5,
+              fontVariantNumeric: "tabular-nums",
+              color: "var(--text-primary, #e4e4e7)",
+              background: "rgba(255, 255, 255, 0.08)",
+              border: "1px solid rgba(255, 255, 255, 0.12)",
+            }}
+          >
+            {activeIndex + 1} / {siblingItems.length}
+          </span>
+        )}
+        <span style={{ marginLeft: "auto", flexShrink: 0 }}>{ext || "image"}</span>
+        {naturalSize && <span style={{ flexShrink: 0 }}>{naturalSize.w} × {naturalSize.h}</span>}
+        {formatSizeStr && <span style={{ flexShrink: 0 }}>{formatSizeStr}</span>}
         <span
           title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)" }}
+          style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, color: watching ? "#4ade80" : "var(--text-dim)" }}
         >
           <span
             style={{
@@ -186,11 +397,18 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
           />
           {watching ? "live" : "static"}
         </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />
+        <DownloadLink filePath={activeFilePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />
       </div>
       <div
         data-pi-native-file-image-stage="true"
+        data-pi-inline-image-has-siblings={hasSiblings ? "true" : "false"}
+        onTouchStart={handleStageTouchStart}
+        onTouchMove={handleStageTouchMove}
+        onTouchEnd={handleStageTouchEnd}
+        onTouchCancel={handleStageTouchCancel}
+        onKeyDown={handleStageKeyDown}
         style={{
+          position: "relative",
           flex: 1,
           overflow: "auto",
           background: "var(--bg-panel)",
@@ -198,12 +416,87 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
           alignItems: "center",
           justifyContent: "center",
           padding: 16,
+          touchAction: hasSiblings ? "pan-y" : undefined,
           backgroundImage:
             "linear-gradient(45deg, var(--bg) 25%, transparent 25%), linear-gradient(-45deg, var(--bg) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--bg) 75%), linear-gradient(-45deg, transparent 75%, var(--bg) 75%)",
           backgroundSize: "16px 16px",
           backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
         }}
       >
+        {hasSiblings && (
+          <>
+            <button
+              type="button"
+              data-pi-inline-image-nav="prev"
+              aria-label="上一张图片"
+              title="上一张图片 (←)"
+              disabled={activeIndex <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                switchInlineIndex(activeIndex - 1);
+              }}
+              style={{
+                position: "absolute",
+                left: 8,
+                top: "50%",
+                transform: "translateY(-50%)",
+                zIndex: 2,
+                width: 36,
+                height: 44,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 10,
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                background: activeIndex <= 0 ? "rgba(24, 24, 27, 0.36)" : "rgba(24, 24, 27, 0.72)",
+                color: activeIndex <= 0 ? "rgba(161, 161, 170, 0.5)" : "#f4f4f5",
+                backdropFilter: "blur(6px)",
+                cursor: activeIndex <= 0 ? "default" : "pointer",
+                WebkitTapHighlightColor: "transparent",
+                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)",
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-pi-inline-image-nav="next"
+              aria-label="下一张图片"
+              title="下一张图片 (→)"
+              disabled={activeIndex >= siblingItems.length - 1}
+              onClick={(e) => {
+                e.stopPropagation();
+                switchInlineIndex(activeIndex + 1);
+              }}
+              style={{
+                position: "absolute",
+                right: 8,
+                top: "50%",
+                transform: "translateY(-50%)",
+                zIndex: 2,
+                width: 36,
+                height: 44,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 10,
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                background: activeIndex >= siblingItems.length - 1 ? "rgba(24, 24, 27, 0.36)" : "rgba(24, 24, 27, 0.72)",
+                color: activeIndex >= siblingItems.length - 1 ? "rgba(161, 161, 170, 0.5)" : "#f4f4f5",
+                backdropFilter: "blur(6px)",
+                cursor: activeIndex >= siblingItems.length - 1 ? "default" : "pointer",
+                WebkitTapHighlightColor: "transparent",
+                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)",
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8.59 16.59 10 18l6-6-6-6-1.41 1.41L13.17 12z" />
+              </svg>
+            </button>
+          </>
+        )}
         {error ? (
           <FileLoadError error={error} onRetry={synchronizeImage} />
         ) : (
@@ -214,7 +507,7 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
             aria-haspopup="dialog"
             aria-expanded={Boolean(preview && preview.key === previewKey)}
             aria-busy={Boolean(preview && preview.key === previewKey && !Gallery)}
-            aria-label={`${t("chat.previewImage")}: ${getFileName(filePath)}`}
+            aria-label={`${t("chat.previewImage")}: ${getFileName(activeFilePath)}`}
             aria-disabled={!imagePreviewEnabled || !imagePreviewEligible}
             tabIndex={imagePreviewEnabled && imagePreviewEligible ? 0 : -1}
             title={imagePreviewEnabled && imagePreviewEligible ? "点击全屏预览" : undefined}
@@ -235,7 +528,7 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
             <img
               ref={imageRef}
               src={src}
-              alt={filePath}
+              alt={activeFilePath}
               className={imagePreviewEnabled && imagePreviewEligible ? "pi-enh-dblclick-zoomable" : undefined}
               title={imagePreviewEnabled && imagePreviewEligible ? "点击全屏预览" : undefined}
               onLoad={(e) => {
@@ -257,7 +550,7 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
           </button>
         )}
       </div>
-      {preview && preview.key === previewKey && Gallery && <Gallery items={[{ src: preview.src, alt: preview.alt }]} initialIndex={0} triggerRef={previewTriggerRef} onClose={() => setPreview(null)} />}
+      {preview && preview.key === previewKey && Gallery && <Gallery items={preview.items} initialIndex={preview.initialIndex} triggerRef={previewTriggerRef} onClose={() => setPreview(null)} />}
       {previewLoadFailed && <span role="alert">图片预览加载失败，请重试</span>}
     </div>
   );

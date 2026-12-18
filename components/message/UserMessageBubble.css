@@ -1,0 +1,58 @@
+/* Dark-mode royal/cobalt blue user message bubbles (light themes unchanged). */
+html.dark,
+[data-theme="dark"],
+html[data-theme="black"],
+[data-theme="black"] {
+  --user-bg: #1f3b9c;
+  --user-fg: #dee5ff;
+  --user-border: transparent;
+}
+
+html.dark [data-user-message-bubble="true"],
+[data-theme="dark"] [data-user-message-bubble="true"],
+html[data-theme="black"] [data-user-message-bubble="true"],
+[data-theme="black"] [data-user-message-bubble="true"] {
+  background: var(--user-bg, #1f3b9c);
+  border-color: var(--user-border, transparent);
+  color: var(--user-fg, #dee5ff);
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message {
+  color: var(--user-fg, #dee5ff);
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message a,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message a,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a {
+  color: #bfdbfe;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message a:hover,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message a:hover,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a:hover,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a:hover {
+  color: #ffffff;
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message blockquote,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message blockquote,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message blockquote,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message blockquote {
+  border-left-color: rgba(191, 219, 254, 0.55);
+  color: rgba(241, 245, 249, 0.88);
+}

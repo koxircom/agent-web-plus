@@ -113,6 +113,15 @@ export interface DurableSessionStatusSnapshot {
   circuitOpen: boolean;
 }
 
+export interface DurableConversationStateSnapshot {
+  exists?: boolean;
+  conversationId?: number | null;
+  active?: boolean;
+  latestEntryId?: number;
+  runFailureReason?: string;
+  runFailureDetail?: string;
+}
+
 export interface DurableApiSnapshot {
   ok: boolean;
   sessionId: string | null;
@@ -121,6 +130,7 @@ export interface DurableApiSnapshot {
   capabilities?: DurableWorkerCapabilitiesInfo | null;
   taskGraph?: DurableTaskGraphSnapshot;
   session?: DurableSessionStatusSnapshot | null;
+  conversationState?: DurableConversationStateSnapshot | null;
   usageLimitRecovery?: {
     enabled: boolean;
     hasPending: boolean;
@@ -223,6 +233,9 @@ export function parseDurableApiSnapshot(data: unknown): DurableApiSnapshot | nul
       : undefined,
     taskGraph: isObjectRecord(data.taskGraph) ? (data.taskGraph as unknown as DurableTaskGraphSnapshot) : undefined,
     session: isObjectRecord(data.session) ? (data.session as unknown as DurableSessionStatusSnapshot) : null,
+    conversationState: isObjectRecord(data.conversationState)
+      ? (data.conversationState as unknown as DurableConversationStateSnapshot)
+      : undefined,
     usageLimitRecovery: isObjectRecord(data.usageLimitRecovery)
       ? (data.usageLimitRecovery as unknown as DurableApiSnapshot["usageLimitRecovery"])
       : undefined,
@@ -267,7 +280,6 @@ export function deriveDurableBannerModel(
   if (!sessionId) return null;
 
   const session = snapshot.session ?? null;
-  const backend: DurableBackendType = snapshot.worker?.backend ?? snapshot.backend;
   const mergedCaps = snapshot.capabilities || snapshot.worker?.capabilities
     ? { ...(snapshot.capabilities ?? {}), ...(snapshot.worker?.capabilities ?? {}) }
     : undefined;
@@ -300,6 +312,7 @@ export function deriveDurableBannerModel(
     ? session.activeRun
     : null;
 
+  const sidecarOwnsActive = activeSidecarTasks.length > 0 || snapshot.conversationState?.active === true;
   if (activeSidecarTasks.length > 0 || activeDurableRun) {
     const primaryTask = activeSidecarTasks[0];
     const summary = activeDurableRun?.promptSummary?.trim()
@@ -307,7 +320,7 @@ export function deriveDurableBannerModel(
     return {
       kind: "active",
       sessionId,
-      backend: activeSidecarTasks.length > 0 ? "pi-durable-worker" : backend,
+      backend: sidecarOwnsActive ? "pi-durable-worker" : "journal-rpc",
       summary,
       activeTaskCount: Math.max(activeSidecarTasks.length, activeDurableRun ? 1 : 0),
       primaryTaskId: primaryTask?.id,
@@ -318,12 +331,21 @@ export function deriveDurableBannerModel(
       maxRestartChain: session?.maxRestartChain ?? 3,
       checkpointRef: activeDurableRun?.checkpointRef,
       turnId: activeDurableRun?.turnId ?? null,
-      ...capabilityMeta,
+      ...(sidecarOwnsActive ? capabilityMeta : {}),
     };
   }
 
+  const sidecarOwnsInterrupted =
+    activeSidecarTasks.length > 0
+    || (snapshot.conversationState?.exists === true
+      && (snapshot.conversationState.active === true || Boolean(snapshot.conversationState.runFailureReason)));
+
   const interrupted = session?.interrupted ?? null;
   if (interrupted) {
+    // Ordinary non-durable chat turns must never surface the Durable banner.
+    if (interrupted.mode !== "durable" && activeSidecarTasks.length === 0) {
+      return null;
+    }
     const status = typeof interrupted.status === "string" ? interrupted.status : "";
     const action = typeof interrupted.action === "string" ? interrupted.action : "";
     if (SUPPRESSED_INTERRUPTED_STATUSES.has(status) || SUPPRESSED_INTERRUPTED_ACTIONS.has(action)) {
@@ -347,7 +369,7 @@ export function deriveDurableBannerModel(
     return {
       kind: isCircuitOpen ? "circuit_open" : "interrupted",
       sessionId,
-      backend,
+      backend: sidecarOwnsInterrupted ? "pi-durable-worker" : "journal-rpc",
       summary: interrupted.promptSummary?.trim() || interrupted.reason?.trim() || "",
       activeTaskCount: 0,
       canResume: Boolean(interrupted.canManualResume || isCircuitOpen),
@@ -361,15 +383,20 @@ export function deriveDurableBannerModel(
       maxRestartChain: session?.maxRestartChain ?? 3,
       checkpointRef: interrupted.checkpointRef,
       turnId: null,
-      ...capabilityMeta,
+      ...(sidecarOwnsInterrupted ? capabilityMeta : {}),
     };
   }
 
-  if (session?.circuitOpen && session.latestRun && session.latestRun.status === "circuit_open") {
+  if (
+    session?.circuitOpen
+    && session.latestRun
+    && session.latestRun.status === "circuit_open"
+    && (session.latestRun.mode === "durable" || activeSidecarTasks.length > 0)
+  ) {
     return {
       kind: "circuit_open",
       sessionId,
-      backend,
+      backend: sidecarOwnsInterrupted ? "pi-durable-worker" : "journal-rpc",
       summary: session.latestRun.promptSummary?.trim() || "",
       activeTaskCount: 0,
       canResume: true,
@@ -379,7 +406,7 @@ export function deriveDurableBannerModel(
       maxRestartChain: session?.maxRestartChain ?? 3,
       checkpointRef: session.latestRun.checkpointRef,
       turnId: session.latestRun.turnId ?? null,
-      ...capabilityMeta,
+      ...(sidecarOwnsInterrupted ? capabilityMeta : {}),
     };
   }
 

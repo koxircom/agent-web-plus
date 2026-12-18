@@ -440,12 +440,19 @@ function MenuItemButton({ item, onActivate }: { item: ActionItem; onActivate: Si
       onClick={(event) => onActivate(item, event.shiftKey)}
       onKeyDown={activateOnEnter(item, onActivate)}
     >
-      <span className="sidebar-menu-icon">
-        {choice ? (item.checked ? <CheckIcon size={13} /> : null) : item.icon}
-      </span>
+      {(!choice || item.icon) && (
+        <span className="sidebar-menu-icon">
+          {item.icon}
+        </span>
+      )}
       <span className={labelClassName}>{item.path ? <span>{item.label}</span> : item.label}</span>
       {item.badge}
       {trailing}
+      {choice && (
+        <span className="sidebar-menu-check" aria-hidden="true">
+          {item.checked ? <CheckIcon size={13} /> : null}
+        </span>
+      )}
     </button>
   );
   const secondary = item.secondary;

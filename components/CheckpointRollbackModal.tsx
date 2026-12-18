@@ -36,7 +36,7 @@ export interface CheckpointRestoredInfo {
 export type CheckpointListState =
   | { status: "no-session" }
   | { status: "loading" }
-  | { status: "loaded"; isGitRepo: boolean; storageKind?: CheckpointStorageKind; checkpoints: CheckpointEntry[] }
+  | { status: "loaded"; isGitRepo: boolean; storageKind?: CheckpointStorageKind; skipReason?: string; checkpoints: CheckpointEntry[] }
   | { status: "unsupported"; error: string }
   | { status: "error"; error: string };
 
@@ -232,7 +232,8 @@ export function parseCheckpointsListResponse(
     });
   }
 
-  return { status: "loaded", isGitRepo, ...(storageKind ? { storageKind } : {}), checkpoints };
+  const skipReason = typeof record?.skipReason === "string" && record.skipReason.trim() ? record.skipReason.trim() : undefined;
+  return { status: "loaded", isGitRepo, ...(storageKind ? { storageKind } : {}), ...(skipReason ? { skipReason } : {}), checkpoints };
 }
 
 export type ParsedCheckpointRestoreResult =
@@ -686,9 +687,25 @@ export function CheckpointRollbackModalView({
               <p className="cp-state-hint">{t("checkpoint.modal.notGitRepoHint")}</p>
             </div>
           ) : checkpoints.length === 0 ? (
-            <div className="cp-state-box" role="status" data-checkpoint-state="empty">
-              <p className="cp-state-title">{t("checkpoint.modal.empty")}</p>
-              <p className="cp-state-hint">{t("checkpoint.modal.emptyHint")}</p>
+            <div className="cp-state-box" role="status" data-checkpoint-state="empty" data-checkpoint-skip-reason={listState.skipReason || undefined}>
+              <p className="cp-state-title">
+                {listState.skipReason === "repo-too-large"
+                  ? t("checkpoint.modal.skippedTooLarge")
+                  : listState.skipReason === "timeout"
+                    ? t("checkpoint.modal.skippedTimeout")
+                    : listState.skipReason === "disabled"
+                      ? t("checkpoint.modal.skippedDisabled")
+                      : t("checkpoint.modal.empty")}
+              </p>
+              <p className="cp-state-hint">
+                {listState.skipReason === "repo-too-large"
+                  ? t("checkpoint.modal.skippedTooLargeHint")
+                  : listState.skipReason === "timeout"
+                    ? t("checkpoint.modal.skippedTimeoutHint")
+                    : listState.skipReason === "disabled"
+                      ? t("checkpoint.modal.skippedDisabledHint")
+                      : t("checkpoint.modal.emptyHint")}
+              </p>
             </div>
           ) : (
             <ul className="cp-list" data-checkpoint-list="true">

@@ -89,11 +89,9 @@ export function GeneralMaintenanceSection() {
     syncSnapshot();
     const onStateChange = () => syncSnapshot();
     window.addEventListener("pi-agent-update-state-change", onStateChange);
-    window.addEventListener("pi-enhancements-ready", onStateChange);
     const timer = window.setTimeout(syncSnapshot, 400);
     return () => {
       window.removeEventListener("pi-agent-update-state-change", onStateChange);
-      window.removeEventListener("pi-enhancements-ready", onStateChange);
       window.clearTimeout(timer);
     };
   }, [syncSnapshot]);

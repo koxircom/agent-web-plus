@@ -513,7 +513,6 @@ export function EnhancementsSettingsTab({ cwd, sessionId }: Props) {
     const onExternal = () => setRevision((v) => v + 1);
     window.addEventListener("storage", onExternal);
     window.addEventListener("pi-enh-settings-changed", onExternal);
-    window.addEventListener("pi-enh-state-hydrated", onExternal);
 
     let cancelled = false;
     void fetch("/api/enhancement-state", { cache: "no-store", credentials: "include" })
@@ -572,7 +571,6 @@ export function EnhancementsSettingsTab({ cwd, sessionId }: Props) {
       cancelled = true;
       window.removeEventListener("storage", onExternal);
       window.removeEventListener("pi-enh-settings-changed", onExternal);
-      window.removeEventListener("pi-enh-state-hydrated", onExternal);
     };
   }, [controller, sessionId]);
 

@@ -724,8 +724,8 @@ html[data-theme="pine"] [data-pi-attach-image][data-has-images="true"],
 .chat-composer-card .chat-composer-model-controls button[aria-expanded="true"] {
   color: var(--text) !important;
 }
-.chat-composer-card .chat-composer-model-controls .model-selector > button { max-width: 180px; width: auto !important; color: var(--text) !important; font-weight: 400; }
-[data-theme="dark"] .chat-composer-card .chat-composer-model-controls .model-selector > button { color: #fff !important; }
+.chat-composer-card .chat-composer-model-controls .model-selector > button { max-width: 180px; width: auto !important; color: var(--pi-footer-name-fg, var(--text)) !important; font-weight: 400; }
+[data-theme="dark"] .chat-composer-card .chat-composer-model-controls .model-selector > button { color: var(--pi-footer-name-fg, var(--text)) !important; }
 .chat-composer-card .chat-composer-model-controls .thinking-selector { display: inline-flex; flex: 0 0 auto; }
 .chat-composer-card .chat-composer-model-controls .engine-mode-selector > button[data-mode-active="true"],
 .chat-composer-card .chat-composer-model-controls .codex-fast-selector > button[aria-pressed="true"] {

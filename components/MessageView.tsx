@@ -93,14 +93,14 @@ export {
   getToolCallInputText,
 };
 
-export const MessageView = memo(function MessageView({ message, turnDuration, turnUsage, turnSpeed, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onOpenCheckpoints, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, hideRepeatedHeader, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false }: MessageViewProps) {
+export const MessageView = memo(function MessageView({ message, turnDuration, turnUsage, turnSpeed, speedSourceMessage, isStreaming, toolResults, modelNames, cwd, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, onOpenSession, onOpenCheckpoints, onAddHistoryImage, entryId, searchBlock, onFork, forking, onNavigate, onEditContent, showTimestamp, compactProgress, hideRepeatedHeader, prevTimestamp, sessionId, writtenFiles, turnNumber, toolCallsSettled = false, withNotices = true }: MessageViewProps) {
   const imageOwnerContext = useMemo(() => ({ addImage: onAddHistoryImage }), [onAddHistoryImage]);
   const withImageOwner = (node: ReactNode) => <NativeHistoryImageContext.Provider value={imageOwnerContext}>{node}</NativeHistoryImageContext.Provider>;
   if (message.role === "user") {
     return withImageOwner(<UserMessageView message={message as UserMessage} cwd={cwd} sessionId={sessionId} executionEngine={executionEngine} connectionId={connectionId} composerFilePasteEnabled={composerFilePasteEnabled ?? isEnhancementPluginEnabled("composer-file-paste")} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} onEditContent={onEditContent} turnNumber={turnNumber} />);
   }
   if (message.role === "assistant") {
-    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} turnDuration={turnDuration} turnUsage={turnUsage} turnSpeed={turnSpeed} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} onOpenCheckpoints={onOpenCheckpoints} showTimestamp={showTimestamp} compactProgress={compactProgress} hideRepeatedHeader={hideRepeatedHeader} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} />);
+    return withImageOwner(<AssistantMessageView message={message as AssistantMessage} turnDuration={turnDuration} turnUsage={turnUsage} turnSpeed={turnSpeed} speedSourceMessage={speedSourceMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} onOpenCheckpoints={onOpenCheckpoints} showTimestamp={showTimestamp} compactProgress={compactProgress} hideRepeatedHeader={hideRepeatedHeader} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} toolCallsSettled={toolCallsSettled} withNotices={withNotices} />);
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -150,7 +150,8 @@ export const MessageView = memo(function MessageView({ message, turnDuration, tu
     && haveSameWrittenFiles(prev.writtenFiles, next.writtenFiles)
     && prev.sessionId === next.sessionId
     && prev.turnNumber === next.turnNumber
-    && prev.toolCallsSettled === next.toolCallsSettled;
+    && prev.toolCallsSettled === next.toolCallsSettled
+    && prev.withNotices === next.withNotices;
 });
 
 function haveSameTurnSpeed(prev: ModelSpeedMetric | null | undefined, next: ModelSpeedMetric | null | undefined): boolean {
@@ -273,6 +274,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   searchBlock,
   writtenFiles,
   toolCallsSettled = false,
+  withNotices = true,
 }: {
   message: AssistantMessage;
   liveTaskTiming?: LiveTaskTiming | null;
@@ -296,20 +298,22 @@ const AssistantMessageView = memo(function AssistantMessageView({
   searchBlock?: AssistantContentBlock;
   writtenFiles?: WrittenFile[];
   toolCallsSettled?: boolean;
+  withNotices?: boolean;
 }) {
   const { locale, t } = useI18n();
   const inProcessGroup = useProcessGroupCompact();
   const effectiveCompactProgress = compactProgress || inProcessGroup;
+  const showNotices = withNotices !== false;
   const time = showTimestamp ? formatTime(message.timestamp) : null;
   const blockItems = useMemo(() => expandInlineThinkingBlocks(message.content ?? [], {
     isStreaming,
     displayBlockIndices: message.displayBlockIndices,
   }).filter(({ block }) => Boolean(block) && !isEmptyThinkingBlock(block, { isStreaming }) && !isHiddenAssistantTextBlock(block, { isStreaming })), [message.content, message.displayBlockIndices, isStreaming]);
   const blocks = useMemo(() => blockItems.map(({ block }) => block), [blockItems]);
-  const providerError = getAssistantErrorMessage(message, { isStreaming });
-  const retryAttempt = Boolean(message.retryAttempt && !isStreaming);
-  const truncated = isAssistantTruncated(message, { isStreaming });
-  const noReplyReason = getAssistantNoReplyReason(message, { isStreaming });
+  const providerError = showNotices ? getAssistantErrorMessage(message, { isStreaming }) : null;
+  const retryAttempt = Boolean(showNotices && message.retryAttempt && !isStreaming);
+  const truncated = showNotices && isAssistantTruncated(message, { isStreaming });
+  const noReplyReason = showNotices ? getAssistantNoReplyReason(message, { isStreaming }) : null;
   const noReplyMessage = noReplyReason ? t(NO_REPLY_REASON_I18N_KEYS[noReplyReason]) : null;
   const warningBannerText = truncated ? t("chat.truncatedByOutputLimit") : noReplyMessage;
   const [copied, copyMessageText] = useMessageCopy();

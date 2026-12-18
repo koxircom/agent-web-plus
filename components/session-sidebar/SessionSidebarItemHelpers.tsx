@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { createPortal } from "react-dom";
 import { selectWhenSessionViewReady, prefetchSessionView, prefetchSessionViewOnHover } from "@/lib/session-view-prefetch";
 import { SESSION_ROW_RENAME_EVENT } from "@/lib/session-row-context-menu";
 import { useI18n } from "@/hooks/useI18n";
@@ -350,28 +351,302 @@ export function SessionItemTagPills({
   );
 }
 
+const ODOO_ADDON_ENGINE_LABELS: Record<string, string> = {
+  pi: "Pi",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  acp: "Antigravity",
+  agy: "Antigravity",
+};
+
+export function formatOdooAddonSourceTime(value?: string): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function resolveOdooAddonReleaseState(addon: {
+  releaseState?: string;
+  isLatest?: boolean;
+}): "latest" | "test-pending" | "stale" | "unknown" {
+  const raw = addon.releaseState;
+  if (raw === "latest" || raw === "test-pending" || raw === "stale" || raw === "unknown") return raw;
+  return addon.isLatest ? "latest" : "stale";
+}
+
+export function odooAddonToneClass(addon: { tone?: string; isLatest?: boolean }): string {
+  const tone = addon.tone || (addon.isLatest ? "latest" : "default");
+  if (tone === "latest") return " is-latest";
+  if (tone === "test-pending") return " is-test-pending";
+  if (tone === "compat") return " is-compat";
+  if (tone === "warning") return " is-warning";
+  return "";
+}
+
+export function buildOdooAddonTooltip(addon: {
+  technical: string;
+  status?: string;
+  version?: string;
+  latestVersion?: string;
+  testVersion?: string;
+  isLatest?: boolean;
+  releaseState?: string;
+  latestSource?: { sessionId?: string; updatedAt?: string; version?: string; engine?: string; sessionTitle?: string };
+}): string {
+  const state = resolveOdooAddonReleaseState(addon);
+  const parts: string[] = [addon.technical];
+  if (addon.status) parts.push(addon.status);
+  if (state === "latest") {
+    if (addon.version) parts.push(`会话版本 ${addon.version}`);
+  }
+  if (addon.latestVersion) parts.push(`正式版 ${addon.latestVersion}`);
+  if (addon.testVersion) parts.push(`测试版 ${addon.testVersion}`);
+  if (state === "test-pending") parts.push("测试版已更新，正式版未发布");
+  else if (state === "stale") parts.push("历史版本");
+  else if (state === "unknown") parts.push("版本未知");
+  const source = addon.latestSource;
+  const engineRaw = source?.engine ? String(source.engine).trim() : "";
+  const engine = engineRaw ? (ODOO_ADDON_ENGINE_LABELS[engineRaw.toLowerCase()] || engineRaw) : "";
+  const title = source?.sessionTitle
+    ? String(source.sessionTitle).trim()
+    : (source?.sessionId ? `会话 ${String(source.sessionId).slice(0, 8)}` : "");
+  const sourceLabel = [engine, title ? `「${title}」` : ""].filter(Boolean).join(" ");
+  if (state === "latest") {
+    if (sourceLabel) parts.push(`来源 ${sourceLabel}`);
+  } else if (state === "test-pending") {
+    if (sourceLabel) parts.push(`由 ${sourceLabel} 更新`);
+  } else if (sourceLabel) {
+    parts.push(`由 ${sourceLabel} 更新`);
+  }
+  const when = formatOdooAddonSourceTime(source?.updatedAt);
+  if (when) parts.push(when);
+  else if (state !== "latest" && !addon.latestVersion && !addon.testVersion) parts.push("历史更新会话");
+  return parts.join(" · ");
+}
+
+export function buildOdooAddonAriaLabel(addon: {
+  technical: string;
+  latestVersion?: string;
+  testVersion?: string;
+  isLatest?: boolean;
+  releaseState?: string;
+  latestSource?: { engine?: string; sessionTitle?: string };
+}): string {
+  const release = resolveOdooAddonReleaseState(addon);
+  const state = release === "latest" ? "最新版本" : (release === "test-pending" ? "测试版已更新，正式版未发布" : (release === "unknown" ? "版本未知" : "历史版本"));
+  const prod = addon.latestVersion ? ` · 正式版 ${addon.latestVersion}` : "";
+  const test = addon.testVersion ? ` · 测试版 ${addon.testVersion}` : "";
+  const source = addon.latestSource?.sessionTitle ? ` · ${addon.latestSource.sessionTitle}` : "";
+  return `${addon.technical}（${state}${prod}${test}${source}）`;
+}
+
+export interface OdooAddonPopoverState {
+  key: string;
+  technical: string;
+  tooltip: string;
+  toneClass: string;
+  releaseState: string;
+  anchorEl: HTMLElement;
+}
+
+let activeOdooAddonPopover: OdooAddonPopoverState | null = null;
+const odooAddonPopoverListeners = new Set<() => void>();
+
+function notifyOdooAddonPopoverListeners() {
+  for (const listener of odooAddonPopoverListeners) {
+    listener();
+  }
+}
+
+export function closeOdooAddonPopover() {
+  if (!activeOdooAddonPopover) return;
+  const prevAnchor = activeOdooAddonPopover.anchorEl;
+  delete prevAnchor.dataset.piEnhPopoverOpen;
+  prevAnchor.setAttribute("aria-expanded", "false");
+  activeOdooAddonPopover = null;
+  notifyOdooAddonPopoverListeners();
+}
+
+export function toggleOdooAddonPopover(next: OdooAddonPopoverState) {
+  if (activeOdooAddonPopover && activeOdooAddonPopover.key === next.key) {
+    closeOdooAddonPopover();
+    return;
+  }
+  if (activeOdooAddonPopover) {
+    const prevAnchor = activeOdooAddonPopover.anchorEl;
+    delete prevAnchor.dataset.piEnhPopoverOpen;
+    prevAnchor.setAttribute("aria-expanded", "false");
+  }
+  next.anchorEl.dataset.piEnhPopoverOpen = "true";
+  next.anchorEl.setAttribute("aria-expanded", "true");
+  activeOdooAddonPopover = next;
+  notifyOdooAddonPopoverListeners();
+}
+
+export function OdooAddonPopoverPortal() {
+  const [popover, setPopover] = useState<OdooAddonPopoverState | null>(activeOdooAddonPopover);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ top: number; left: number; ready: boolean }>({
+    top: -9999,
+    left: -9999,
+    ready: false,
+  });
+
+  useEffect(() => {
+    const sync = () => setPopover(activeOdooAddonPopover);
+    odooAddonPopoverListeners.add(sync);
+    return () => {
+      odooAddonPopoverListeners.delete(sync);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!popover || !popoverRef.current) return;
+    if (!popover.anchorEl.isConnected) {
+      closeOdooAddonPopover();
+      return;
+    }
+    const anchorRect = popover.anchorEl.getBoundingClientRect();
+    const popRect = popoverRef.current.getBoundingClientRect();
+    const margin = 10;
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const maxLeft = Math.max(margin, vw - popRect.width - margin);
+    const left = Math.min(Math.max(margin, anchorRect.left), maxLeft);
+    const belowTop = anchorRect.bottom + gap;
+    const aboveTop = anchorRect.top - popRect.height - gap;
+    let top = belowTop;
+    if (belowTop + popRect.height > vh - margin && aboveTop >= margin) {
+      top = aboveTop;
+    } else if (belowTop + popRect.height > vh - margin) {
+      top = Math.max(margin, vh - popRect.height - margin);
+    }
+    setPosition({ top: Math.round(top), left: Math.round(left), ready: true });
+  }, [popover]);
+
+  useEffect(() => {
+    if (!popover) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (popover.anchorEl.contains(target)) return;
+      closeOdooAddonPopover();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeOdooAddonPopover();
+      }
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) return;
+      closeOdooAddonPopover();
+    };
+    const onResize = () => closeOdooAddonPopover();
+
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [popover]);
+
+  if (!popover || typeof document === "undefined") return null;
+
+  const prefix = `${popover.technical} · `;
+  const detailText = popover.tooltip.startsWith(prefix)
+    ? popover.tooltip.slice(prefix.length)
+    : (popover.tooltip === popover.technical ? "" : popover.tooltip);
+
+  return createPortal(
+    <div
+      ref={popoverRef}
+      role="tooltip"
+      className={`pi-enh-odoo-addon-popover${popover.toneClass}`}
+      data-pi-enh-release-state={popover.releaseState}
+      data-pi-enh-addon-technical={popover.technical}
+      style={{
+        position: "fixed",
+        top: position.top,
+        left: position.left,
+        visibility: position.ready ? "visible" : "hidden",
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div className="pi-enh-odoo-addon-popover-header">
+        <span className="pi-enh-odoo-addon-dot" aria-hidden="true" />
+        <span className="pi-enh-odoo-addon-popover-title">{popover.technical}</span>
+      </div>
+      {detailText && (
+        <div className="pi-enh-odoo-addon-popover-detail">{detailText}</div>
+      )}
+    </div>,
+    document.body,
+  );
+}
+
 export function SessionItemOdooAddonsPills({
   addons,
+  sessionId,
 }: {
-  addons: Array<{ technical: string; status?: string; tone?: string; isLatest?: boolean }>;
+  addons: Array<{ technical: string; status?: string; tone?: string; isLatest?: boolean; releaseState?: string }>;
+  sessionId?: string;
 }) {
   return (
     <>
       {addons.map((addon) => {
         const isLatest = Boolean(addon.isLatest);
-        const status = addon.status || "";
-        const tone = addon.tone || (isLatest ? "latest" : "default");
-        const toneClass = tone === "latest" ? " is-latest" : (tone === "compat" ? " is-compat" : (tone === "warning" ? " is-warning" : ""));
-        const baseTooltip = status ? `${addon.technical} · ${status}` : addon.technical;
-        const tooltip = isLatest ? `${baseTooltip} · 最新实际更新会话` : `${baseTooltip} · 历史更新会话`;
-        const ariaLabel = isLatest ? `${addon.technical}（最新实际更新会话）` : `${addon.technical}（历史更新会话）`;
+        const toneClass = odooAddonToneClass(addon);
+        const tooltip = buildOdooAddonTooltip(addon);
+        const ariaLabel = buildOdooAddonAriaLabel(addon);
+        const releaseState = resolveOdooAddonReleaseState(addon);
+        const handleToggle = (anchorEl: HTMLElement) => {
+          toggleOdooAddonPopover({
+            key: `${sessionId ?? "row"}::${addon.technical}`,
+            technical: addon.technical,
+            tooltip,
+            toneClass,
+            releaseState,
+            anchorEl,
+          });
+        };
         return (
           <div className="pi-enh-odoo-addon-row" key={addon.technical}>
             <span
               className={`pi-enh-odoo-addon-pill${toneClass}`}
               data-pi-enh-latest={isLatest ? "true" : "false"}
+              data-pi-enh-release-state={releaseState}
               title={tooltip}
               aria-label={ariaLabel}
+              aria-expanded="false"
+              role="button"
+              tabIndex={0}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                event.preventDefault();
+                handleToggle(event.currentTarget);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.stopPropagation();
+                  event.preventDefault();
+                  handleToggle(event.currentTarget);
+                }
+              }}
             >
               <span className="pi-enh-odoo-addon-dot" aria-hidden="true" />
               <span className="pi-enh-odoo-addon-name">{addon.technical}</span>

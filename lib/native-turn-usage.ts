@@ -16,6 +16,7 @@ export interface NativeTurnUsageValue {
   model: string | null;
   singleStepOnly?: boolean;
   groupingInferred?: boolean;
+  promptCacheExpiresAt?: number | null;
   lastStep: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null } | null;
   subagent: { callCount: number; input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: number | null; items?: Array<Omit<Counts, "totalTokens"> & { agent: string; model: string | null }> } | null;
   subagentIncomplete: boolean;
@@ -88,6 +89,57 @@ function resumes(value: string): boolean {
     || (/^继续|^接着/i.test(t) && t.length <= 25);
 }
 
+export const DEFAULT_PROMPT_CACHE_TTL_MS = 5 * 60 * 1_000;
+export const EXTENDED_PROMPT_CACHE_TTL_MS = 60 * 60 * 1_000;
+
+/**
+ * Resolve the epoch-ms prompt cache expiration timestamp for a single assistant step.
+ * Uses an explicit TTL / expiry field when supplied by the provider, otherwise falls back
+ * to the standard 5m (or 1h when indicated) ephemeral cache window from the step timestamp.
+ * Returns null gracefully when cache activity or timestamp is unavailable.
+ */
+export function resolvePromptCacheExpiresAt(
+  step: { timestamp?: unknown; usage?: unknown; model?: string | null; provider?: string | null } | null | undefined,
+  parsed?: { cacheRead: number; cacheWrite: number } | null,
+): number | null {
+  if (!step || typeof step !== "object") return null;
+  const raw = step.usage && typeof step.usage === "object"
+    ? (step.usage as Record<string, unknown>)
+    : null;
+  if (raw) {
+    const explicit = raw.promptCacheExpiresAt ?? raw.cacheExpiresAt;
+    if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) {
+      return Math.floor(explicit);
+    }
+    if (typeof explicit === "string") {
+      const parsedMs = Date.parse(explicit);
+      if (Number.isFinite(parsedMs) && parsedMs > 0) return Math.floor(parsedMs);
+    }
+  }
+  const cacheRead = parsed?.cacheRead ?? (typeof raw?.cacheRead === "number" ? raw.cacheRead : 0);
+  const cacheWrite = parsed?.cacheWrite ?? (typeof raw?.cacheWrite === "number" ? raw.cacheWrite : 0);
+  if (!(cacheRead > 0 || cacheWrite > 0)) return null;
+  const stepTime = time(step.timestamp);
+  if (stepTime <= 0) return null;
+
+  let ttlMs = DEFAULT_PROMPT_CACHE_TTL_MS;
+  if (raw) {
+    if (typeof raw.cacheTtlMs === "number" && Number.isFinite(raw.cacheTtlMs) && raw.cacheTtlMs > 0) {
+      ttlMs = Math.floor(raw.cacheTtlMs);
+    } else if (raw.cacheTtl === "1h") {
+      ttlMs = EXTENDED_PROMPT_CACHE_TTL_MS;
+    } else if (raw.cache_creation && typeof raw.cache_creation === "object") {
+      const cc = raw.cache_creation as Record<string, unknown>;
+      if (typeof cc.ephemeral_1h_input_tokens === "number" && cc.ephemeral_1h_input_tokens > 0) {
+        ttlMs = EXTENDED_PROMPT_CACHE_TTL_MS;
+      } else if (typeof cc.ephemeral_5m_input_tokens === "number" && cc.ephemeral_5m_input_tokens > 0) {
+        ttlMs = DEFAULT_PROMPT_CACHE_TTL_MS;
+      }
+    }
+  }
+  return Math.floor(stepTime + ttlMs);
+}
+
 /** Calculate only attributable completed turns from one current session snapshot. */
 export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryIds: readonly (string | null | undefined)[], options: { hasEarlier?: boolean; isRunning?: boolean; resolveRate?: TurnPricingRateResolver }): Map<string, NativeTurnUsageValue> {
   const output = new Map<string, NativeTurnUsageValue>();
@@ -140,12 +192,21 @@ export function buildNativeTurnUsages(messages: readonly AgentMessage[], entryId
     }
     const cost = valid.some(value => value.cost === null) ? null : valid.reduce((total, value) => total + value.cost!, 0);
     const costEstimated = valid.some(value => Boolean(value.costEstimated));
+    let promptCacheExpiresAt: number | null = null;
+    for (let i = group.steps.length - 1; i >= 0; i--) {
+      const candidate = resolvePromptCacheExpiresAt(group.steps[i], valid[i]);
+      if (candidate !== null) {
+        promptCacheExpiresAt = candidate;
+        break;
+      }
+    }
     output.set(group.terminalId, { input, output: outputTokens, cacheRead, cacheWrite, totalTokens,
       cost: cost !== null && Number.isFinite(cost) ? cost : null,
       ...(costEstimated ? { costEstimated: true } : {}),
       stepCount: valid.length, toolStepCount: group.steps.filter(step => step.content?.some(block => block?.type === "toolCall")).length,
       model: modelSet.size === 1 && group.steps.every(step => step.model) ? [...modelSet][0] : null,
       groupingInferred: group.groupingInferred,
+      promptCacheExpiresAt,
       lastStep: counts(group.terminal.usage, group.terminal.model, group.terminal.provider, options.resolveRate), subagent, subagentIncomplete });
   };
   for (let index = 0; index < messages.length; index++) {
@@ -198,6 +259,7 @@ export function buildSingleStepTurnUsage(
     toolStepCount: 0,
     model: typeof message.model === "string" && message.model.trim() ? message.model.trim() : null,
     singleStepOnly: true,
+    promptCacheExpiresAt: resolvePromptCacheExpiresAt(message, parsed),
     lastStep: null,
     subagent: null,
     subagentIncomplete: false,

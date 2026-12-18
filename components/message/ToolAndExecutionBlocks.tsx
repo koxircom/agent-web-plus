@@ -713,10 +713,8 @@ export const CustomMessageView = memo(function CustomMessageView({ message, cwd,
       if (event.key !== null && event.key !== "pi-enh-settings-v1" && event.key !== "pi-enh-plugin-pi-mail-auto-collapse") return;
       sync();
     };
-    window.addEventListener("pi-mail-collapse-change", sync);
     window.addEventListener("storage", onStorage);
     return () => {
-      window.removeEventListener("pi-mail-collapse-change", sync);
       window.removeEventListener("storage", onStorage);
     };
   }, [mail]);

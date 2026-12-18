@@ -3,6 +3,168 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.51.26] - 2026-12-18
+
+### Changed
+- 精确对齐深色模式用户消息气泡背景色为参考图实测采样色值 #1f3b9c（文字 #dee5ff）
+- 调整用户消息气泡圆角至 24px 并增加左右内边距至 18px，使单行呈现柔和全半圆胶囊圆弧、多行保持饱满大圆角矩形
+
+## [1.51.25] - 2026-12-18
+
+### Changed
+- 统一将前端下拉/弹出菜单中位于文字左侧的勾选标记（✓）移至文字右侧对齐，保持左侧文字工整对齐并预留固定右侧勾选槽位（SidebarMenu 工作目录/引擎/侧栏菜单、ModelSelector 模型选择菜单、ThinkingSelector 思考强度菜单、EngineModeSelector 执行模式菜单、ExecutionEngineSettings 引擎选择列表、SessionRowMenu 会话标签菜单）
+
+## [1.51.24] - 2026-12-18
+
+### Changed
+- 深色模式（dark / black 主题）用户消息气泡调整为深钴蓝色（#1b4085）配近白文字（#f3f4f6）与无边框圆角样式，同时优化气泡内行内代码、链接与引用块对比度；浅色主题保持不变。
+
+## [1.51.23] - 2026-12-18
+
+### Changed
+- 顶部会话栏 `components/SessionUsageSummary.tsx` + `components/SessionUsageSummary.css`：将 `上下文 X / Y` 横向文本替换为紧凑的 20px SVG 圆圈进度环（绿→黄→红三段色，保留无障碍 `aria-label`、`title` 悬浮明细与点击弹窗详情）。
+- 基于 `.ag-topbar-bar` 容器查询（`<= 560px`）与移动端断点（`<= 640px`），窄屏/手机分栏下自动隐藏行内 `Token` 与费用文本，并在 `components/app-shell/AppShellToolbar.tsx` 放宽标题 `maxWidth` 至 `min(100%, 440px)`，显著延长会话标题可见长度；宽屏桌面保留行内 `Token` 与费用显示。
+- 优化 `components/app-shell/AppShellTopBar.tsx` 会话信息弹窗中的上下文展示格式为 `已用 / 上限 (百分比%)`，窄屏点按进度环即可查看完整上下文、Token 构成与费用明细。
+
+## [1.51.22] - 2026-12-18
+
+### Added
+- P0-1: Persist `promptCacheExpiresAt` in `lib/native-turn-usage.ts` (explicit/5m/1h ephemeral window, null fallback), prioritize warm pre-expiry compaction in `lib/idle-compaction.ts` & `AgentSessionWrapper.getIdleCompactionHandle()` (preserving 75%/350k + 30m cooldown fallback), and display a subtle cache TTL pill in `components/NativeTurnUsage.tsx`.
+- P0-2: Enable Codex/ACP parity for `supportsCheckpoints` & `supportsHandoff` in `lib/execution-engine-capabilities.ts`, remove `501` gates in `checkpoints/route.ts` (degrading cleanly to `files_only` rollback and non-Git handling) and `handoff/route.ts`, and emit `portable_context` v1 payloads in `lib/thread-handoff.ts`.
+- Unit tests: Add focused coverage in `lib/native-turn-usage.test.mjs`, `lib/idle-compaction.test.mjs`, and `lib/thread-handoff.test.mjs`.
+
+## [1.51.21] - 2026-12-18
+
+### Added
+- Add tap/click detail popover for Odoo addon pills (.pi-enh-odoo-addon-pill) so mobile/touch users can view full addon version/source details without switching the parent session row.
+- Render popover via portal in Linear/Notion dark micro-card style with viewport-clamped positioning and dismissal on outside tap, repeat tap, Escape, or sidebar scroll while preserving desktop hover tooltips.
+
+## [1.51.20] - 2026-12-18
+
+### Fixed
+- Fix inverted right/next chevron icon in NativeReadonlyImageGallery.tsx (line 497): replace left-pointing SVG path (m10 6 1.41 1.41L6.83 12l4.58 4.59L10 18l-6-6z with translate(4 0)) with standard symmetric right chevron (M8.59 16.59 10 18l6-6-6-6-1.41 1.41L13.17 12z)
+- Verified previous/next button onClick handlers, disabled bounds, aria-labels/titles, and ArrowLeft/ArrowRight keyboard handlers are properly wired
+
+## [1.51.19] - 2026-12-18
+
+### Changed
+- Remove the 2px left inset box-shadow status bar from sidebar session rows in app/sidebar-tag-overrides.css without altering virtual-list geometry (no border-left)
+- Add subtle Linear/Notion elevated dark micro-card lift on sidebar session rows (rgba(255,255,255,0.03) resting, crisp hover/selected states)
+- Standardize Odoo addon pills (.pi-enh-odoo-addon-pill) to neutral dark gray chips (rgba(255,255,255,0.055)) with no colored borders or tints, keeping the 5px status dot as the sole carrier of all 5 functional colors (green/orange/blue/amber/white)
+- Keep flex-row wrap layout (gap: 4px 5px) and harmonize custom user tags (.pi-enh-session-tag-pill) with the neutral micro-card palette
+
+## [1.51.18] - 2026-12-18
+
+### Changed
+- 侧边栏 Odoo 插件标签改为无边框扁平淡底色标（3px 圆角、保留实色圆点与绿/橙/蓝/黄功能色），并与自定义标签视觉统一
+- 插件标签容器改为 flex-wrap 紧凑横排换行
+- 为含 Odoo 插件状态标签的会话行新增左侧 2px inset 状态色条（warning > test-pending > compat > latest），保留选中态细框且不破坏虚拟列表几何尺寸
+
+## [1.51.17] - 2026-12-18
+
+### Changed
+- 清理经只读死代码审计确认安全的 A 类冗余文件与历史日志（释放约 12.5 MB 体积及 4,574 行零引用代码）
+- 移除旧合并备份 hooks/useAgentSession.ts.orig（4,195 行 / 210.8 KB）及历史日志目录 scripts/qa/.quality-runs/（231 文件 / 12.22 MB）与空目录 test-results/
+- 移除 6 个零引用死代码文件：lib/urgent-mounted-entry.tsx、lib/tab-orbit-original.ts、lib/browser-storage.ts、lib/use-branding-decorations.ts、lib/learning-migration-receipts.ts、lib/learning-snapshot.ts
+- 保留全部 B 类（130 条 API 路由、运维脚本、框架入口）与 C 类（28 个退役 lib/native-*-engine.ts 引擎及关联契约测试）不动
+
+## [1.51.16] - 2026-12-18
+
+### Changed
+- 柔和化欢迎画布右下角版本信息（web/pi/durable/codex/agy）与输入框模型选择按钮文字在深色主题下的亮度，统一对齐左下角 Pi Admin / 管理员色调（--pi-footer-name-fg: #c2c4cd 与 --text-dim: #8b8f99），消除刺眼纯白眩光；浅色主题保持原有对比度。
+- 将侧边栏 Recents 卡片中橙色待发布/测试中插件胶囊（.pi-enh-odoo-addon-pill.is-test-pending）边框、圆点与微光饱和度及不透明度整体柔化约 40%（rgba(235, 142, 78, 0.62) / rgba(238, 142, 76, 0.72)），在深色主题下更轻盈克制，同时与绿色最新胶囊保持清晰区分。
+
+## [1.51.15] - 2026-12-18
+
+### Added
+- **Odoo 插件标签三色状态**：新增测试库版本快照（`testVersions`），标签按正式版/测试版双基准判定：绿色=已发布最新（不低于正式版），橙色=测试版已更新、正式版未发布（测试版领先正式且会话达到测试版），白色=历史版本。
+- **悬停提示**：显示会话版本、正式版、测试版、状态说明、来源引擎/会话与时间。
+
+### Fixed
+- **版本记录只增不减**：会话扫描/重算得到旧版本时不再覆盖已记录的新版本，并同步修正状态文本中的版本号。
+
+## [1.51.14] - 2026-12-18
+
+### Fixed
+- 修复 lib/file-access.ts 未放行新版默认工作目录 ~/pi-cwd/<YYYYMMDD>（原正则仅匹配旧版 ~/pi-cwd-<YYYYMMDD>），解决点击“使用默认目录”后 /api/worktrees、/api/models、/api/project-trust 报 403 Access denied 的问题
+- 在 POST /api/default-cwd 创建默认目录后立即调用 allowFileRoot(dir)，避免 30s allowedRoots 缓存导致首次切换仍报 403
+- 通过容器内无头 Chromium（Playwright）完成桌面 1440×900 与移动 390×844 视口点检；确认 /api/enhancement-state 在未初始化目录返回 409 NOT_INITIALIZED 属既定契约，保留不变
+
+## [1.51.13] - 2026-12-18
+
+### Fixed
+- 补齐 AppShell 对 `pi-enh-open-session` 与 `pi-enh:session-reload` 兜底事件的监听与清理：跨会话跳转调用 `handleOpenSession`，当前会话刷新调用 `setRefreshKey`/`setSessionRefreshKey`/`hydrateSelectedSession`。
+- 从 `lib/native-plugin-registry-catalog.json` 与生成的 `lib/enhancement-settings.generated.ts` 移除 2 个零引用遗留开关（`ask-user-batch-prototype`、`file-panel-overlay-guard`）及 1 个遗留参数（`session-memory-cache.maxSessionsMobile`），保留仍在使用的 `subagent-model-override` 与 `session-memory-cache.maxSessions`。
+- 清理 4 个无派发源的废弃事件监听：`pi-chat-save-scroll-position`、`pi-mail-collapse-change`、`pi-enh-state-hydrated`（2 处）、`pi-enhancements-ready`。
+- 在 `components/AppShell.navigation-race.test.mjs` 新增事件接线回归测试。
+
+## [1.51.12] - 2026-12-18
+
+### Fixed
+- **禁用移动端/触控屏长按侧栏会话项触发的系统拖拽悬浮卡片（OPPO ColorOS 文件中转站 / Chrome HTML5 Drag-to-Share）**：`components/SessionSidebar.tsx` 在触控/移动设备（含折叠屏桌面视图）及右键菜单已打开时强制设置 `draggable={false}`，在 `onDragStart` 中拦截触控/手写笔与非拖拽态的原生拖拽并调用 `preventDefault()`/`stopPropagation()`，同时在弹出长按菜单时清理残留选区；`app/globals.css` 对 `.pi-native-session-row[draggable="false"]` 及 `@media (pointer: coarse), (hover: none)` 下的会话行及子元素统一禁用 `-webkit-user-drag`、`-webkit-touch-callout` 与文本选中，桌面端鼠标拖拽会话到输入框功能保持不变。
+
+## [1.51.11] - 2026-12-18
+
+### Fixed
+- **移除右侧文件/预览面板打开时的重复分栏切换按钮**：`components/AppShell.tsx` 向 `AppShellTopBar` 透传 `rightPanelOpen`，`AppShellTopBar.tsx` 在右侧面板打开时隐藏顶栏 `⋮` 旁边的 `.desktop-file-panel-toggle`，仅保留右侧面板头部最右端的单个收起/切换按钮（面板关闭时仍由顶栏右侧按钮负责打开），同时兼容桌面分栏、全屏与移动端视图。
+- **修复移动端回车换行识别回归并补齐软键盘 `enterKeyHint`**：`lib/native-composer-enhancements.ts` 与 `lib/native-composer-workflow-engine.ts` 恢复对旧键 `pi-enh-device-mode-override` 与 `__PI_FORCE_MOBILE__` 的兼容，并将粗粒度触控兜底判定升级为 `(pointer: coarse) && !(pointer: fine) && !(hover: hover) && hasTouch`（覆盖宽屏折叠屏、横屏手机、平板及桌面版 UA 场景，同时保证带触控屏的鼠标笔电仍保持回车发送）；`components/ChatInput.tsx` 为 `<textarea>` 新增 SSR 安全的动态 `enterKeyHint`（移动端 `enter`、桌面端 `send`）。
+
+## [1.51.10] - 2026-12-17
+
+### Fixed
+- **彻底修复顶部「长任务状态」误弹与状态错乱**：
+  - `lib/durable-run-journal.ts` 默认在 `detectInterruptedRuns()` 与 `consumeContinuation()` 中排除普通对话（`mode: "standard"`，仅显式传 `includeStandardRuns` / `autoContinueStandardRuns` 时纳管）；抽取 `supersedePriorSessionRuns()` 在 `beginRun()` 开跑新回合及 `completeRun()` 任意终态（`completed` / `failed` / `aborted`）时立即收敛遗留 `active`/`interrupted`/`circuit_open` 记录，并拦截历史上早于新推进记录的陈旧中断。
+  - `lib/rpc-manager/AgentSessionWrapper.ts` 跟踪 `activePiRunMode` 与 `activePiRunJournalCompleted`，优雅关闭或销毁（`shutdown()`/`destroy()`）未结束的普通对话回合时主动收敛为 `aborted`，杜绝僵尸 `active` 记录（显式 `durable` 模式保留供重启续跑）。
+  - `components/DurableStatusBanner.tsx` 与 `components/AppShell.tsx` 增加 `interrupted` / `circuit_open` 对 `mode === "durable"` 的前端硬门控，按 `sessionTasks` / `conversationState` 严格隔离全局 Sidecar 徽标（避免本地 `journal-rpc` 误标「独立侧车 · 扩展 N 工具 · 按需延迟 M」），并通过 `durableRefreshKey` 在回合结束与横幅操作后即时刷新横幅而不重载 `ChatWindow`。
+- **修复 DeepSeek 思考后接正文与工具调用被误判「未返回可见正文」**：`lib/enhancement-chat-bridge.ts` 对 `splitAssistantDisplayRuns()` 切分出的中间片段（`!last`）不再伪造 `stopReason: "stop"`；`ChatWindow.tsx` 与 `MessageView.tsx` 透传并尊重 `withNotices`，消除 `[thinking, text, toolCall]` 步骤在过程折叠区内误弹黄色无正文警告的问题。
+
+## [1.51.9] - 2026-12-17
+
+### Fixed
+- **画布左上/左下圆角与边框粗细 1:1 对齐 Antigravity**：`app/globals.css` 将 `.ag-chat-canvas-sheet` 桌面端圆角调至 `10px`（`--ag-canvas-sheet-radius`），悬停/聚焦时的 `::before` 边框采用 `1.35px` 柔和描边与 `inset 6px 0 12px -4px` 内羽化，并将渐变遮罩收紧至 `2px -> 11px`，消除顶边向右延伸过长的亮尾，实现平时静息均匀细边、悬停仅左缘与圆角弧线自然柔和亮起。
+
+## [1.51.8] - 2026-12-17
+
+### Fixed
+- **侧栏圆角边界悬停显现对齐 Antigravity**：`app/globals.css` 将 `.ag-chat-canvas-sheet.has-sidebar-open::before` 的左侧竖边与左上/左下圆角提亮边框默认改为 `opacity: 0`（平时仅保留四边极浅均匀的 `--ag-canvas-edge` 细边，与 Antigravity 静息态一致），仅在鼠标悬停、键盘聚焦或拖拽 `.sidebar-resize-handle` 时平滑显示左侧圆角边界线。
+
+## [1.51.7] - 2026-12-17
+
+### Fixed
+- **中断提醒自愈收敛**：`lib/durable-run-journal.ts` 在同会话后续回合 `completeRun()` 完成时自动收敛早先跨进程遗留的 `active`/`interrupted`/`circuit_open` 记录，且 `detectInterruptedRuns()` 自动忽略早于最新 `completed` 回合的陈旧中断记录，解决双机接力自动续做或继续对话后顶部橙色「长任务状态」横幅残留不消失的问题。
+- **代码快照跳过原因透传**：`lib/git-checkpoint.ts`、`app/api/sessions/[id]/checkpoints/route.ts` 与 `components/CheckpointRollbackModal.tsx` 支持透传最近一次或当前工作区快照跳过原因（如 `repo-too-large`、`timeout`、`disabled`），当因目录文件超限未生成快照时直接给出明确提示与排查方向。
+- **侧栏与画布交界 Antigravity 风格对齐**：`app/globals.css` 去除桌面端画布外侧冗余左边距与暗色外投影晕染，并将 `.ag-chat-canvas-sheet` 改为四边极浅底框（`::after`）+ 左侧竖边及左上/左下圆角渐变提亮（`::before` mask），悬停或拖拽侧栏手柄时仅同步提亮左侧边界弧线，顶部边框保持低调平滑。
+
+## [1.51.6] - 2026-12-17
+
+### Fixed
+- **恢复侧栏与圆角画布之间的 8px 留白**：画布左侧边距恢复为 `--ag-canvas-gap`（8px），圆角卡片与侧栏分离，不再紧贴侧栏导致圆角边界看起来贴在侧栏上；完整圆角边框与悬停提亮保持不变。
+
+## [1.51.5] - 2026-12-17
+
+### Fixed
+- **侧栏与聊天画布边界圆角完整贴合**：移除拖拽手柄单独绘制的竖直线段，改由画布自身的完整圆角边框（弧线 + 直线一体）承担边界，圆角处不再断开；悬停、聚焦与拖拽时通过 `:has()` 同步提亮整圈边框。
+
+## [1.51.4] - 2026-12-17
+
+### Changed
+- **Odoo 插件更新标签改为版本号判定并显示最新来源**：
+  - 侧栏 Odoo 插件标签以生产库 `ir_module_module.latest_version` 为权威最新版本：会话记录版本（结构化 `version` 字段，回退从状态文本提取）与最新版本一致才显示绿色，落后即显示白色（历史版本），不再只按最后写入的会话 ID 判断。
+  - `/api/session-addon-updates` 新增 `latestVersions` / `latestSources`（60 秒缓存，失败自动回退），悬停提示显示最新版本、来源引擎（Pi / Antigravity / Codex）、会话名称与更新时间。
+  - `update-session-odoo-addons.js` 记录结构化版本与来源并跨项目会话统一统计；`record_session_addon_update.py` 支持 `--engine` / `--session-title` / `--version`。
+
+## [1.51.3] - 2026-12-17
+
+### Changed
+- **会话列表宽度拖拽手柄对齐 Antigravity 风格**：桌面端侧栏拖拽手柄改为零净布局宽度的边界覆盖层，侧栏与圆角聊天画布直接贴合，不再产生 6px 空隙与双线错位；分隔线仅在画布圆角直线段显示并精确贴合画布左缘，悬停/聚焦/拖拽时平滑提亮，支持浅色、深色、纯黑与松绿主题。
+
+## [1.51.2] - 2026-12-17
+
+### Fixed
+- **手机端回车换行保护设置断链修复**：`lib/native-composer-enhancements.ts` 与 `lib/native-composer-workflow-engine.ts` 改为读取设置面板实际保存的 `deviceMode`（兼容旧 `environmentMode` 与旧版 legacyKey），并在 UA 上报桌面端时仍以粗粒度触控 + 无精细指针 + 视口 <= 900px 识别手机，修复“强制移动端/桌面端”不生效及手机桌面版 UA 回车直接发送的问题。
+- **ESC 键误触中止保护重新接入**：`components/ChatInput.tsx` 的流式任务 Escape 处理读取 `esc-guard` 插件开关；开启时保留原生两步确认防误触，关闭时恢复单次 ESC 立即中止。
+- **清理失效的增强设置控件**：从增强设置面板移除不再被原生缓存读取的“内存缓存上限”滑块（原生驻留缓存固定 20 会话 / 128MiB 上限）；将已在 v1.42.7 退役的“收起列表底栏会话标题”插件标记为 `alwaysOff` 停用。
+
 ## [1.51.1] - 2026-12-17
 
 ### Fixed

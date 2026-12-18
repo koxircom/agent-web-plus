@@ -158,7 +158,7 @@ export function splitAssistantDisplayRuns(
       delete copy.usage;
       delete copy.errorMessage;
       delete copy.noReplyReason;
-      copy.stopReason = "stop";
+      delete copy.stopReason;
     }
     return { kind: run.kind, message: copy };
   });

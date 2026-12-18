@@ -23,6 +23,8 @@ export const DEFAULT_IDLE_COMPACTION_MIN_TOKENS = 350_000;
 export const DEFAULT_IDLE_COMPACTION_COOLDOWN_MS = 30 * 60 * 1_000;
 export const DEFAULT_IDLE_COMPACTION_INTERVAL_MS = 30 * 1_000;
 export const DEFAULT_IDLE_COMPACTION_AUTH_BACKOFF_MS = 6 * 60 * 60 * 1_000;
+export const DEFAULT_WARM_COMPACTION_LEAD_MS = 60 * 1_000;
+export const DEFAULT_WARM_COMPACTION_MIN_PERCENT = 50;
 
 export function isNonTransientBillingOrAuthError(error: unknown): boolean {
   const msg = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
@@ -54,6 +56,7 @@ export interface IdleCompactionSessionHandle {
   autoCompactionEnabled: boolean;
   lastActivityAt: number;
   getContextUsage(): ContextUsage | null | undefined;
+  getPromptCacheExpiresAt?(): number | null | undefined;
   isStillIdle(): boolean;
   compact(): Promise<unknown>;
   abortCompaction(): void;
@@ -65,10 +68,19 @@ export interface IdleCompactionConfig {
   minContextTokens?: number;
   cooldownMs: number;
   skipWhenAnySessionRunning: boolean;
+  warmLeadMs?: number;
+  warmMinContextPercent?: number;
 }
 
 export type IdleCompactionEvaluation =
-  | { eligible: true; percent: number; tokens: number; idleMs: number }
+  | {
+      eligible: true;
+      percent: number;
+      tokens: number;
+      idleMs: number;
+      trigger?: "idle_threshold" | "warm_pre_expiry";
+      promptCacheExpiresAt?: number | null;
+    }
   | { eligible: false; reason: string };
 
 export interface IdleCompactionSweepResult {
@@ -168,7 +180,19 @@ export function evaluateIdleCompactionCandidate(
   if (options.hasPendingLimitRecovery) return { eligible: false, reason: "pending_limit_recovery" };
 
   const idleMs = Math.max(0, options.nowMs - candidate.lastActivityAt);
-  if (idleMs < options.config.idleThresholdMs) {
+  const rawExpiresAt = typeof candidate.getPromptCacheExpiresAt === "function"
+    ? candidate.getPromptCacheExpiresAt()
+    : null;
+  const promptCacheExpiresAt = typeof rawExpiresAt === "number" && Number.isFinite(rawExpiresAt) && rawExpiresAt > 0
+    ? rawExpiresAt
+    : null;
+  const warmLeadMs = options.config.warmLeadMs ?? DEFAULT_WARM_COMPACTION_LEAD_MS;
+  const warmMinPercent = options.config.warmMinContextPercent ?? DEFAULT_WARM_COMPACTION_MIN_PERCENT;
+  const isWarmWindow = promptCacheExpiresAt !== null
+    && promptCacheExpiresAt > options.nowMs
+    && (promptCacheExpiresAt - options.nowMs) <= warmLeadMs;
+
+  if (!isWarmWindow && idleMs < options.config.idleThresholdMs) {
     return { eligible: false, reason: "not_idle_long_enough" };
   }
 
@@ -184,13 +208,34 @@ export function evaluateIdleCompactionCandidate(
     return { eligible: false, reason: "context_usage_unavailable" };
   }
   const minTokens = options.config.minContextTokens ?? DEFAULT_IDLE_COMPACTION_MIN_TOKENS;
-  const meetsPercent = metrics.percent !== null && metrics.percent >= options.config.minContextPercent;
   const meetsTokens = metrics.tokens !== null && metrics.tokens >= minTokens;
+  if (isWarmWindow) {
+    const meetsWarmPercent = metrics.percent !== null && metrics.percent >= warmMinPercent;
+    if (meetsWarmPercent || meetsTokens) {
+      return {
+        eligible: true,
+        percent: metrics.percent ?? 0,
+        tokens: metrics.tokens ?? 0,
+        idleMs,
+        trigger: "warm_pre_expiry",
+        promptCacheExpiresAt,
+      };
+    }
+    return { eligible: false, reason: "below_context_threshold" };
+  }
+  const meetsPercent = metrics.percent !== null && metrics.percent >= options.config.minContextPercent;
   if (!meetsPercent && !meetsTokens) {
     return { eligible: false, reason: "below_context_threshold" };
   }
 
-  return { eligible: true, percent: metrics.percent ?? 0, tokens: metrics.tokens ?? 0, idleMs };
+  return {
+    eligible: true,
+    percent: metrics.percent ?? 0,
+    tokens: metrics.tokens ?? 0,
+    idleMs,
+    trigger: "idle_threshold",
+    promptCacheExpiresAt,
+  };
 }
 
 function defaultListIdleCompactionSessions(): IdleCompactionSessionHandle[] {
@@ -341,7 +386,13 @@ export function createIdleCompactionService(
       result.skippedReasons.billing_or_auth_backoff = sessions.length;
       return result;
     }
-    const eligible: Array<{ handle: IdleCompactionSessionHandle; percent: number; tokens: number }> = [];
+    const eligible: Array<{
+      handle: IdleCompactionSessionHandle;
+      percent: number;
+      tokens: number;
+      trigger: "idle_threshold" | "warm_pre_expiry";
+      promptCacheExpiresAt: number | null;
+    }> = [];
 
     for (const handle of sessions) {
       const effectiveLastActivity = Math.max(
@@ -358,7 +409,13 @@ export function createIdleCompactionService(
         },
       );
       if (evaluated.eligible) {
-        eligible.push({ handle, percent: evaluated.percent, tokens: evaluated.tokens });
+        eligible.push({
+          handle,
+          percent: evaluated.percent,
+          tokens: evaluated.tokens,
+          trigger: evaluated.trigger ?? "idle_threshold",
+          promptCacheExpiresAt: evaluated.promptCacheExpiresAt ?? null,
+        });
       } else {
         result.skippedReasons[evaluated.reason] = (result.skippedReasons[evaluated.reason] ?? 0) + 1;
       }
@@ -366,8 +423,18 @@ export function createIdleCompactionService(
 
     if (eligible.length === 0) return result;
 
-    // Prioritize the session with the highest context pressure; compact at most one per sweep.
-    eligible.sort((a, b) => (b.percent - a.percent) || (b.tokens - a.tokens));
+    // Prioritize warm pre-expiry sessions (soonest TTL expiry first), then highest context pressure.
+    eligible.sort((a, b) => {
+      const aWarm = a.trigger === "warm_pre_expiry" ? 1 : 0;
+      const bWarm = b.trigger === "warm_pre_expiry" ? 1 : 0;
+      if (aWarm !== bWarm) return bWarm - aWarm;
+      if (aWarm && bWarm) {
+        const aExp = a.promptCacheExpiresAt ?? Number.MAX_SAFE_INTEGER;
+        const bExp = b.promptCacheExpiresAt ?? Number.MAX_SAFE_INTEGER;
+        if (aExp !== bExp) return aExp - bExp;
+      }
+      return (b.percent - a.percent) || (b.tokens - a.tokens);
+    });
     const chosen = eligible[0]!.handle;
     const epochBefore = getEpoch(chosen.sessionId);
 

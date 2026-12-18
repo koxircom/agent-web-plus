@@ -87,6 +87,8 @@
   --ow-safety-full-border: rgba(234, 88, 12, 0.24);
   --ow-safety-readonly-fg: var(--accent);
   --pi-brand-fg: #141518;
+  --ag-sidebar-resize-line: color-mix(in srgb, var(--text-muted) 38%, transparent);
+  --ag-sidebar-resize-line-active: color-mix(in srgb, var(--text-muted) 58%, transparent);
 }
 
 html.dark,
@@ -152,6 +154,8 @@ html.dark,
   --ow-safety-full-bg: rgba(249, 115, 22, 0.13);
   --ow-safety-full-border: rgba(249, 115, 22, 0.30);
   --ow-safety-readonly-fg: var(--accent);
+  --ag-sidebar-resize-line: color-mix(in srgb, var(--text-muted) 48%, transparent);
+  --ag-sidebar-resize-line-active: color-mix(in srgb, var(--text-muted) 76%, transparent);
 }
 
 /* T3 Code v0.1.7 dark roles, adapted to native tokens. MIT: T3 Tools Inc.
@@ -219,6 +223,8 @@ html[data-theme="black"],
   --ow-safety-full-bg: rgba(249, 115, 22, 0.13);
   --ow-safety-full-border: rgba(249, 115, 22, 0.30);
   --ow-safety-readonly-fg: var(--accent);
+  --ag-sidebar-resize-line: color-mix(in srgb, var(--text-muted) 48%, transparent);
+  --ag-sidebar-resize-line-active: color-mix(in srgb, var(--text-muted) 76%, transparent);
 }
 
 [data-theme="mist"] {
@@ -390,6 +396,8 @@ html[data-theme="pine"],
   --ow-safety-full-bg: rgba(249, 115, 22, 0.13);
   --ow-safety-full-border: rgba(249, 115, 22, 0.30);
   --ow-safety-readonly-fg: var(--accent);
+  --ag-sidebar-resize-line: color-mix(in srgb, var(--text-muted) 48%, transparent);
+  --ag-sidebar-resize-line-active: color-mix(in srgb, var(--text-muted) 76%, transparent);
 }
 
 /* Preserve composer input box surface & internal controls unchanged across Open WebUI page palette updates */
@@ -458,6 +466,19 @@ html[data-theme="black"] .chat-composer-card,
   -webkit-user-select: none;
   user-select: none;
   touch-action: pan-y;
+}
+.pi-native-session-row[draggable="false"],
+.pi-native-session-row[draggable="false"] * {
+  -webkit-user-drag: none;
+}
+@media (pointer: coarse), (hover: none) {
+  .pi-native-session-row,
+  .pi-native-session-row * {
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 /* Native rows own compact layout; the root class remains the existing setting gate. */
 .pi-native-session-row .pi-enh-session-model-badge {
@@ -2574,23 +2595,40 @@ span.token.table {
   background: transparent;
   transition: background 0.12s ease;
 }
-@media (min-width: 641px) {
-  /* Keep the sidebar's drag target on the chat side of the boundary. The
-     session list's scrollbar owns the last pixels inside the sidebar, and a
-     reserved 6px track must not sit on top of chat text either. */
-  .sidebar-resize-handle {
-    width: 6px;
-    flex: 0 0 6px;
-    margin: 0;
-  }
-  .sidebar-resize-handle::after {
-    left: -1px;
-  }
-}
 .panel-resize-handle:hover::after,
 .panel-resize-handle:focus-visible::after,
 .panel-resize-handle.is-resizing::after {
   background: color-mix(in srgb, var(--text-muted) 70%, var(--border));
+}
+@media (min-width: 641px) {
+  /* Antigravity-style sidebar sash: zero net layout width keeps the rounded
+     canvas sheet flush with the sidebar edge, while the handle overlays the
+     boundary and highlights the sheet's left edge precisely. */
+  .panel-resize-handle.sidebar-resize-handle {
+    width: 12px;
+    flex: 0 0 12px;
+    margin: 0 -6px;
+  }
+  /* The boundary is the canvas sheet's own rounded border (arc + straight
+     segments drawn together). Never paint a separate straight line here, or
+     the corner arc disconnects from the edge. This element only owns the hit
+     target and drives the hover/active highlight through :has(). */
+  .panel-resize-handle.sidebar-resize-handle::after {
+    display: none;
+  }
+  .ag-app-shell:has(.panel-resize-handle.sidebar-resize-handle:hover) .ag-chat-canvas-sheet.has-sidebar-open::before,
+  .ag-app-shell:has(.panel-resize-handle.sidebar-resize-handle:focus-visible) .ag-chat-canvas-sheet.has-sidebar-open::before {
+    opacity: 1;
+    box-shadow:
+      inset 0 0 0 1.35px var(--ag-sidebar-resize-line, var(--ag-canvas-edge, var(--ow-border, var(--border)))),
+      inset 6px 0 12px -4px color-mix(in srgb, var(--text-muted) 6%, transparent);
+  }
+  .ag-app-shell:has(.panel-resize-handle.sidebar-resize-handle.is-resizing) .ag-chat-canvas-sheet.has-sidebar-open::before {
+    opacity: 1;
+    box-shadow:
+      inset 0 0 0 1.5px var(--ag-sidebar-resize-line-active, var(--ag-canvas-edge, var(--ow-border, var(--border)))),
+      inset 6px 0 12px -4px color-mix(in srgb, var(--text-muted) 8%, transparent);
+  }
 }
 .sidebar-section-resize-handle {
   outline: none;
@@ -5563,9 +5601,9 @@ html body :is(
   }
   .ag-chat-canvas-sheet {
     margin: 0 var(--ag-canvas-gap, 8px) var(--ag-canvas-gap, 8px) 0;
-    border-radius: var(--ag-canvas-radius, 12px);
+    border-radius: var(--ag-canvas-sheet-radius, 10px);
     background: var(--ag-canvas-bg, var(--bg));
-    box-shadow: var(--ag-canvas-shadow, none);
+    box-shadow: none;
   }
   .ag-chat-canvas-sheet.is-sidebar-closed {
     margin-left: var(--ag-canvas-gap, 8px);
@@ -5578,6 +5616,22 @@ html body :is(
     border-radius: inherit;
     box-shadow: inset 0 0 0 1px var(--ag-canvas-edge, var(--ow-border, var(--border)));
     pointer-events: none;
+    transition: box-shadow 0.14s ease;
+  }
+  .ag-chat-canvas-sheet.has-sidebar-open::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 41;
+    border-radius: inherit;
+    box-shadow:
+      inset 0 0 0 1.35px var(--ag-sidebar-resize-line, var(--ag-canvas-edge, var(--ow-border, var(--border)))),
+      inset 6px 0 12px -4px color-mix(in srgb, var(--text-muted) 6%, transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 2px, transparent 11px);
+    mask-image: linear-gradient(to right, #000 0, #000 2px, transparent 11px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease, box-shadow 0.14s ease;
   }
 }
 @media (min-width: 960px) {

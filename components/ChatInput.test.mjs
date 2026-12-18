@@ -1516,6 +1516,45 @@ test("a single Escape only arms the stop; the second press inside the window abo
   assert.equal(aborts, 1, "a later single Escape only arms again");
 });
 
+test("esc-guard disabled restores single-press Escape abort", () => {
+  let aborts = 0;
+  const armedRef = { current: false };
+  let timer = null;
+  const handle = chatInputCallback("handleKeyDown", {
+    Date: { now: () => 1000 },
+    COMPOSITION_END_ENTER_GRACE_MS: 100,
+    isEnhancementPluginFastActive: () => false,
+    isMobile: false, isStreaming: true, isComposingRef: { current: false },
+    lastCompositionEndAtRef: { current: 0 },
+    historyMenuOpen: false, inputHistory: [], slashMenuOpen: false, slashQuery: null,
+    atMenuOpen: false, atQuery: null, value: "", visibleSuggestion: null, suggestionKey: null,
+    awaitingContinuation: false, extensionUiWaiting: false, retryInfo: undefined,
+    atPluginEnabled: false, atPluginMenuOpen: false,
+    escapeStopArmedRef: armedRef,
+    setEscapeStopArmed: () => {},
+    clearEscapeStopArm: () => { if (timer) { clearTimeout(timer); timer = null; } armedRef.current = false; },
+    escapeStopTimerRef: { get current() { return timer; }, set current(v) { timer = v; } },
+    setTimeout: (fn, ms) => { timer = { fn, ms }; return timer; },
+    clearTimeout: () => { timer = null; },
+    onAbort: () => { aborts += 1; },
+    setHistoryMenuOpen() {}, setAtMenuOpen() {}, setSlashMenuOpen() {}, setAtPluginMenuOpen() {},
+    setConsumedSuggestionKey() {}, cancelSuggestionTouch() {},
+    acceptInlineSuggestion: () => false,
+    getArgumentCompletionTarget: () => null,
+    argumentCompletionSnapshotKey: () => null,
+    argumentCompletionOwnsEscape: () => false,
+    invalidateArgumentCompletion() {}, applyArgumentCompletion() {}, applySlashCommand() {},
+    applyAtCompletion() {}, applyAtPluginCompletion() {}, applyHashCompletion() {}, applyHistoryInput() {},
+    onBuiltinCommand: undefined, onSteer: undefined, onFollowUp: undefined,
+    displayedSlashCommands: [], slashActiveIndex: 0, atMatches: [], atActiveIndex: 0,
+    atPluginMatches: [], atPluginActiveIndex: 0, hashMenuOpen: false, hashQuery: null,
+    hashMatches: [], hashActiveIndex: 0, historyActiveIndex: 0, handleSend() {},
+    handleUndoRedoShortcut: () => false, getNextSlashIndex: () => 0, sendQueued() {},
+  });
+  handle({ key: "Escape", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, nativeEvent: {}, preventDefault() {} });
+  assert.equal(aborts, 1);
+});
+
 test("Send-to-Stop pointer gesture cannot abort, while keyboard and a later deliberate Stop still work", () => {
   let now = 1000, calls = 0;
   const lastSubmissionAtRef = {current: now};

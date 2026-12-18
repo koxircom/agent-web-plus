@@ -95,6 +95,7 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     renderTerminalButton,
     renderTitleActionButton,
     buildOverflowItems,
+    rightPanelOpen,
     runningSessionIds,
     selectedSession,
     sessionHasBranches,
@@ -320,9 +321,11 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                   onClick={handleMobileToolbarMoreToggle}
                 />
               )}
-              <div ref={rightToggleRef} style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
-                {renderMainFileToggle(false)}
-              </div>
+              {!rightPanelOpen && (
+                <div ref={rightToggleRef} style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+                  {renderMainFileToggle(false)}
+                </div>
+              )}
             </>
           )}
           {isMobile && canRenderGit && (
@@ -600,7 +603,7 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                       ? sessionStats.contextUsageUnavailableReason : undefined;
                     const contextSummary = ctx?.contextWindow
                       ? ctx.tokens !== null
-                        ? `${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%` : "?"} / ${formatCompactTokens(ctx.contextWindow)}`
+                        ? `${formatCompactTokens(ctx.tokens)} / ${formatCompactTokens(ctx.contextWindow)}${ctx.percent !== null ? ` (${ctx.percent.toFixed(1)}%)` : ""}`
                         : `${ctx.postCompaction ? "已压缩" : "占用未知"} / ${formatCompactTokens(ctx.contextWindow)}${contextUsageUnavailableReason ? `（${contextUsageUnavailableReason}）` : ""}`
                       : contextUsageUnavailableReason;
                     const extraTokenRows = [

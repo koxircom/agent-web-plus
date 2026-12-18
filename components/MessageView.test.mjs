@@ -939,3 +939,46 @@ test("nested gateway JSON provider error renders readable title and hint with co
   assert.match(html, /prompt is too long: 1295250 tokens &gt; 1048576 maximum/);
   assert.match(html, /<details/);
 });
+
+test("suppresses no-reply notices when rendered inside ProcessDetailsGroup with withNotices=false", () => {
+  const splitThinkingChunk = {
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "thinking", thinking: "用户要求优化门户登录后的询价单列表页面操作列：" }],
+    stopReason: "stop",
+  };
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: "zh-CN" },
+      React.createElement(
+        ProcessDetailsGroup,
+        {
+          toolStates: (() => {
+            const summary = createToolProcessSummary();
+            includeToolInProcessSummary(
+              summary,
+              { type: "toolCall", toolCallId: "tc-ds-1", toolName: "bash", arguments: { command: "ls" } },
+              { role: "toolResult", toolCallId: "tc-ds-1", toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false, timestamp: Date.now() },
+              Date.now(),
+              { settled: true },
+            );
+            return summary;
+          })(),
+          reveal: true,
+          t: (k) => k,
+        },
+        React.createElement(MessageView, {
+          message: splitThinkingChunk,
+          compactProgress: false,
+          showTimestamp: false,
+          withNotices: false,
+        }),
+      ),
+    ),
+  );
+  assert.match(html, /用户要求优化门户登录后的询价单列表页面操作列/);
+  assert.doesNotMatch(html, /data-pi-no-reply-notice/);
+  assert.doesNotMatch(html, /模型仅输出了思考过程/);
+});

@@ -96,6 +96,16 @@
   color: var(--text);
 }
 
+.sidebar-menu-check {
+  display: inline-flex;
+  flex: 0 0 14px;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--text);
+}
+
 .sidebar-menu-label {
   flex: 1;
   min-width: 0;
@@ -286,6 +296,18 @@
 }
 
 .sidebar-menu.is-classic .sidebar-menu-icon svg {
+  width: 10px;
+  height: 10px;
+}
+
+.sidebar-menu.is-classic .sidebar-menu-check {
+  flex-basis: 10px;
+  width: 10px;
+  height: 10px;
+  color: var(--accent);
+}
+
+.sidebar-menu.is-classic .sidebar-menu-check svg {
   width: 10px;
   height: 10px;
 }

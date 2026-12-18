@@ -9,20 +9,79 @@ export interface TagDefinition {
   createdAt?: number;
 }
 
+export interface OdooAddonSourceInfo {
+  sessionId?: string;
+  updatedAt?: string;
+  version?: string;
+  engine?: string;
+  sessionTitle?: string;
+}
+
 export interface OdooAddonItem {
   technical: string;
   status: string;
   updatedAt?: string;
   name?: string;
+  version?: string;
+  latestVersion?: string;
+  testVersion?: string;
+  latestSource?: OdooAddonSourceInfo;
   isLatest?: boolean;
+  releaseState?: string;
   tone?: string;
 }
 
 export interface OdooAddonsManifest {
   revision?: number;
   updatedAt?: string;
-  latestByAddon?: Record<string, { sessionId?: string; updatedAt?: string }>;
-  sessions?: Record<string, Array<{ technical?: string; status?: string; updatedAt?: string; name?: string } | string>>;
+  latestByAddon?: Record<string, OdooAddonSourceInfo>;
+  latestVersions?: Record<string, string>;
+  testVersions?: Record<string, string>;
+  testVersionsCheckedAt?: string | null;
+  latestSources?: Record<string, OdooAddonSourceInfo>;
+  sessions?: Record<string, Array<{ technical?: string; status?: string; updatedAt?: string; name?: string; version?: string } | string>>;
+}
+
+export function extractOdooAddonVersion(text: unknown): string | undefined {
+  const raw = typeof text === "string" ? text : "";
+  const matches = [...raw.matchAll(/v?(\d+(?:\.\d+){1,})/gi)].map((m) => m[1]);
+  return matches.length ? matches[matches.length - 1] : undefined;
+}
+
+export function compareOdooAddonVersions(a: string | undefined, b: string | undefined): number {
+  if (!a || !b) return 0;
+  const pa = a.split(".").map((n) => Number(n) || 0);
+  const pb = b.split(".").map((n) => Number(n) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+export function resolveOdooAddonReleaseState(
+  itemVersion: string | undefined,
+  productionVersion: string | undefined,
+  testVersion: string | undefined,
+): "latest" | "test-pending" | "stale" | "unknown" {
+  if (!itemVersion) return "unknown";
+  if (productionVersion) {
+    const prodCmp = compareOdooAddonVersions(itemVersion, productionVersion);
+    const testAhead = Boolean(testVersion) && compareOdooAddonVersions(testVersion, productionVersion) > 0;
+    const reachesTest = testAhead && compareOdooAddonVersions(itemVersion, testVersion) >= 0;
+    if (prodCmp < 0) {
+      if (reachesTest) return "test-pending";
+      return "stale";
+    }
+    if (reachesTest) return "test-pending";
+    return "latest";
+  }
+  if (testVersion) {
+    return compareOdooAddonVersions(itemVersion, testVersion) >= 0 ? "latest" : "stale";
+  }
+  return "unknown";
 }
 
 export interface SessionGroupEntry {
@@ -670,9 +729,9 @@ export function getSessionOdooAddonsExtraHeight(addonsCount: number): number {
   return SESSION_ODOO_ADDON_BASE_MARGIN + addonsCount * SESSION_ODOO_ADDON_ROW_HEIGHT;
 }
 
-export function normalizeOdooAddonsLatestByAddon(latestByAddon: unknown): Record<string, { sessionId: string; updatedAt: string }> {
+export function normalizeOdooAddonsLatestByAddon(latestByAddon: unknown): Record<string, OdooAddonSourceInfo> {
   if (!latestByAddon || typeof latestByAddon !== "object" || Array.isArray(latestByAddon)) return {};
-  const normalized: Record<string, { sessionId: string; updatedAt: string }> = {};
+  const normalized: Record<string, OdooAddonSourceInfo> = {};
   for (const [tech, entry] of Object.entries(latestByAddon as Record<string, unknown>)) {
     if (typeof tech !== "string" || !/^[a-z][a-z0-9_]*$/.test(tech)) continue;
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
@@ -680,7 +739,11 @@ export function normalizeOdooAddonsLatestByAddon(latestByAddon: unknown): Record
     const sessionId = typeof rec.sessionId === "string" ? rec.sessionId.trim() : "";
     if (!sessionId) continue;
     const updatedAt = typeof rec.updatedAt === "string" ? rec.updatedAt.trim() : "";
-    normalized[tech] = { sessionId, updatedAt };
+    const clean: OdooAddonSourceInfo = { sessionId, updatedAt };
+    if (typeof rec.version === "string" && rec.version.trim()) clean.version = rec.version.trim();
+    if (typeof rec.engine === "string" && rec.engine.trim()) clean.engine = rec.engine.trim();
+    if (typeof rec.sessionTitle === "string" && rec.sessionTitle.trim()) clean.sessionTitle = rec.sessionTitle.trim();
+    normalized[tech] = clean;
   }
   return normalized;
 }
@@ -724,14 +787,50 @@ export function normalizeSessionOdooAddonItems(items: unknown, sessionId = "", m
     const normalizedItem: OdooAddonItem = { technical, status };
     if (item?.updatedAt) normalizedItem.updatedAt = item.updatedAt;
     if (item?.name) normalizedItem.name = item.name;
-    const isLatest = sessionId ? isLatestSessionForOdooAddon(sessionId, technical, effectiveManifest) : false;
+    const itemVersion = (typeof item?.version === "string" && item.version.trim())
+      ? item.version.trim()
+      : extractOdooAddonVersion(status);
+    const latestByAddonEntry = effectiveManifest?.latestByAddon?.[technical];
+    const latestVersion = (typeof effectiveManifest?.latestVersions?.[technical] === "string" && effectiveManifest.latestVersions[technical].trim())
+      ? effectiveManifest.latestVersions[technical].trim()
+      : (typeof latestByAddonEntry?.version === "string" && latestByAddonEntry.version.trim()
+        ? latestByAddonEntry.version.trim()
+        : undefined);
+    const testVersion = (typeof effectiveManifest?.testVersions?.[technical] === "string" && effectiveManifest.testVersions[technical].trim())
+      ? effectiveManifest.testVersions[technical].trim()
+      : undefined;
+    let isLatest: boolean;
+    let releaseState: string;
+    if (itemVersion && (latestVersion || testVersion)) {
+      releaseState = resolveOdooAddonReleaseState(itemVersion, latestVersion, testVersion);
+      isLatest = releaseState === "latest";
+    } else {
+      isLatest = sessionId ? isLatestSessionForOdooAddon(sessionId, technical, effectiveManifest) : false;
+      releaseState = isLatest ? "latest" : "unknown";
+    }
     let tone = "default";
-    if (isLatest) tone = "latest";
+    if (releaseState === "latest") tone = "latest";
+    else if (releaseState === "test-pending") tone = "test-pending";
     else if (/兼容|compat/i.test(status)) tone = "compat";
     else if (/待|需|warn|fail/i.test(status)) tone = "warning";
+    const latestSourceRaw = effectiveManifest?.latestSources?.[technical] || latestByAddonEntry;
+    const latestSource: OdooAddonSourceInfo | undefined = latestSourceRaw
+      ? {
+          ...(latestSourceRaw.sessionId ? { sessionId: latestSourceRaw.sessionId } : {}),
+          ...(latestSourceRaw.updatedAt ? { updatedAt: latestSourceRaw.updatedAt } : {}),
+          ...(latestSourceRaw.version ? { version: latestSourceRaw.version } : {}),
+          ...(latestSourceRaw.engine ? { engine: latestSourceRaw.engine } : {}),
+          ...(latestSourceRaw.sessionTitle ? { sessionTitle: latestSourceRaw.sessionTitle } : {}),
+        }
+      : undefined;
     Object.defineProperties(normalizedItem, {
       isLatest: { value: isLatest, enumerable: false, configurable: true, writable: true },
       tone: { value: tone, enumerable: false, configurable: true, writable: true },
+      version: { value: itemVersion, enumerable: false, configurable: true, writable: true },
+      latestVersion: { value: latestVersion, enumerable: false, configurable: true, writable: true },
+      testVersion: { value: testVersion, enumerable: false, configurable: true, writable: true },
+      releaseState: { value: releaseState, enumerable: false, configurable: true, writable: true },
+      latestSource: { value: latestSource, enumerable: false, configurable: true, writable: true },
     });
     unique.set(technical, normalizedItem);
   }
@@ -756,15 +855,48 @@ export function computeOdooAddonsSessionsSignature(manifest: unknown): string {
   for (const sid of keys) {
     const normalized = normalizeSessionOdooAddonItems(sessions[sid], sid, manifest);
     if (normalized.length === 0) continue;
-    const itemStr = normalized.map((it) => `${it.technical}:${it.status}${it.isLatest ? "@latest" : ""}`).join(",");
+    const itemStr = normalized.map((it) => `${it.technical}:${it.status}:${it.version || ""}:${it.latestVersion || ""}:${it.testVersion || ""}:${it.releaseState || ""}${it.isLatest ? "@latest" : ""}`).join(",");
     parts.push(`${sid}=[${itemStr}]`);
   }
   if (parts.length === 0) return "";
   const latestMap = normalizeOdooAddonsLatestByAddon(manifest.latestByAddon);
   const latestKeys = Object.keys(latestMap).sort();
   if (latestKeys.length > 0) {
-    const latestStr = latestKeys.map((tech) => `${tech}:${latestMap[tech].sessionId}:${latestMap[tech].updatedAt}`).join(",");
+    const latestStr = latestKeys.map((tech) => {
+      const e = latestMap[tech];
+      return `${tech}:${e.sessionId}:${e.updatedAt}:${e.version || ""}:${e.engine || ""}:${e.sessionTitle || ""}`;
+    }).join(",");
     parts.push(`__latest__=[${latestStr}]`);
+  }
+  const liveVersions = manifest.latestVersions && typeof manifest.latestVersions === "object" && !Array.isArray(manifest.latestVersions)
+    ? manifest.latestVersions
+    : null;
+  if (liveVersions) {
+    const liveKeys = Object.keys(liveVersions).sort();
+    if (liveKeys.length > 0) {
+      parts.push(`__live__=[${liveKeys.map((tech) => `${tech}:${String(liveVersions[tech] ?? "")}`).join(",")}]`);
+    }
+  }
+  const testVersions = manifest.testVersions && typeof manifest.testVersions === "object" && !Array.isArray(manifest.testVersions)
+    ? manifest.testVersions
+    : null;
+  if (testVersions) {
+    const testKeys = Object.keys(testVersions).sort();
+    if (testKeys.length > 0) {
+      parts.push(`__test__=[${testKeys.map((tech) => `${tech}:${String(testVersions[tech] ?? "")}`).join(",")}]`);
+    }
+  }
+  const liveSources = manifest.latestSources && typeof manifest.latestSources === "object" && !Array.isArray(manifest.latestSources)
+    ? manifest.latestSources
+    : null;
+  if (liveSources) {
+    const sourceKeys = Object.keys(liveSources).sort();
+    if (sourceKeys.length > 0) {
+      parts.push(`__sources__=[${sourceKeys.map((tech) => {
+        const e = liveSources[tech] || {};
+        return `${tech}:${e.sessionId || ""}:${e.engine || ""}:${e.sessionTitle || ""}:${e.version || ""}:${e.updatedAt || ""}`;
+      }).join(",")}]`);
+    }
   }
   return parts.join("|");
 }

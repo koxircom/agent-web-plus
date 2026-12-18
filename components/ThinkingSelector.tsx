@@ -103,9 +103,9 @@ export function ThinkingSelector({ levels, value, displayLabel, levelMap, descri
             return <button key={level} type="button" role="option" aria-selected={active} data-thinking-level={level} className="thinking-selector-option"
               onPointerDown={(event) => { if (isMobile && !keyboardOpen.current) event.preventDefault(); }}
               onClick={() => { close(true); onSelect?.(level); if (!active) onChange(level); }}>
-              <span style={{ width: 12, flexShrink: 0, color: "var(--text)", textAlign: "center" }} aria-hidden="true">{active ? "✓" : ""}</span>
               <span style={{ whiteSpace: "nowrap" }}>{mapped ?? level}{mapped && mapped !== level ? ` (${level})` : ""}</span>
               <span className="thinking-selector-description">{descriptions[level]}</span>
+              <span style={{ width: 12, flexShrink: 0, color: "var(--text)", textAlign: "center" }} aria-hidden="true">{active ? "✓" : ""}</span>
             </button>;
           })}
         </div>, document.body)}

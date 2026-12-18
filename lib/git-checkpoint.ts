@@ -96,6 +96,7 @@ export type CaptureCheckpointResult =
 
 export interface ListCheckpointsOptions {
   timeoutMs?: number;
+  maxFiles?: number;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -103,6 +104,7 @@ export interface ListCheckpointsResult {
   isGitRepo: boolean;
   storageKind: CheckpointStorageKind;
   checkpoints: SessionCheckpointEntry[];
+  skipReason?: CaptureCheckpointSkipReason;
 }
 
 export interface RestoreCheckpointOptions {
@@ -173,6 +175,7 @@ class GitCommandError extends Error {
 
 declare global {
   var __awpGitCheckpointRepoLocks: Map<string, Promise<void>> | undefined;
+  var __awpGitCheckpointLastSkips: Map<string, { reason: CaptureCheckpointSkipReason; updatedAt: number }> | undefined;
 }
 
 function getRepoLockMap(): Map<string, Promise<void>> {
@@ -180,6 +183,36 @@ function getRepoLockMap(): Map<string, Promise<void>> {
     globalThis.__awpGitCheckpointRepoLocks = new Map();
   }
   return globalThis.__awpGitCheckpointRepoLocks;
+}
+
+function getSkipReasonMap(): Map<string, { reason: CaptureCheckpointSkipReason; updatedAt: number }> {
+  if (!globalThis.__awpGitCheckpointLastSkips) {
+    globalThis.__awpGitCheckpointLastSkips = new Map();
+  }
+  return globalThis.__awpGitCheckpointLastSkips;
+}
+
+function recordCheckpointSkip(lockKey: string, sessionId: string, reason: CaptureCheckpointSkipReason): void {
+  if (reason === "aborted" || reason === "invalid-input") return;
+  const map = getSkipReasonMap();
+  const entry = { reason, updatedAt: Date.now() };
+  map.set(`${lockKey}::${sessionId}`, entry);
+  map.set(lockKey, entry);
+  if (map.size > 400) {
+    const firstKey = map.keys().next().value;
+    if (firstKey !== undefined) map.delete(firstKey);
+  }
+}
+
+function clearCheckpointSkip(lockKey: string, sessionId: string): void {
+  const map = getSkipReasonMap();
+  map.delete(`${lockKey}::${sessionId}`);
+  map.delete(lockKey);
+}
+
+function getLastCheckpointSkip(lockKey: string, sessionId: string): CaptureCheckpointSkipReason | undefined {
+  const map = getSkipReasonMap();
+  return map.get(`${lockKey}::${sessionId}`)?.reason ?? map.get(lockKey)?.reason;
 }
 
 async function withRepoLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
@@ -1026,9 +1059,6 @@ export async function captureSessionCheckpoint(
     || process.env.PI_CODING_AGENT_DIR?.trim()
     || process.env.PI_AGENT_DIR?.trim()
     || undefined;
-  if (!isAutoCheckpointEnabled(baseEnv) && options.kind !== "manual" && options.kind !== "pre-rollback") {
-    return { captured: false, skipped: true, reason: "disabled" };
-  }
   if (
     !options
     || typeof options.cwd !== "string"
@@ -1038,11 +1068,17 @@ export async function captureSessionCheckpoint(
   ) {
     return { captured: false, skipped: true, reason: "invalid-input" };
   }
+  const cwdLockKey = canonicalLockKey(options.cwd);
+  if (!isAutoCheckpointEnabled(baseEnv) && options.kind !== "manual" && options.kind !== "pre-rollback") {
+    recordCheckpointSkip(cwdLockKey, options.sessionId, "disabled");
+    return { captured: false, skipped: true, reason: "disabled" };
+  }
 
   const timeoutMs = resolveTimeoutMs(options.timeoutMs, baseEnv);
   const maxFiles = resolveMaxFiles(options.maxFiles, baseEnv);
   const maxCheckpoints = resolveMaxCheckpoints(options.maxCheckpoints, baseEnv);
   const deadline = Date.now() + timeoutMs;
+  let activeLockKey = cwdLockKey;
 
   try {
     const resolved = await resolveGitRepositoryRoot(options.cwd, deadline, baseEnv, options.signal);
@@ -1075,8 +1111,11 @@ export async function captureSessionCheckpoint(
           "aborted": "aborted",
           "snapshot-error": "git-error",
         };
-        return { captured: false, skipped: true, reason: reasonMap[fsResult.reason] ?? "git-error" };
+        const reason = reasonMap[fsResult.reason] ?? "git-error";
+        recordCheckpointSkip(activeLockKey, options.sessionId, reason);
+        return { captured: false, skipped: true, reason };
       }
+      clearCheckpointSkip(activeLockKey, options.sessionId);
       return {
         captured: true,
         skipped: false,
@@ -1085,6 +1124,7 @@ export async function captureSessionCheckpoint(
       };
     }
 
+    activeLockKey = resolved.lockKey;
     return await withRepoLock(resolved.lockKey, async () => {
       const result = await captureCheckpointLocked({
         repoRoot: resolved.repoRoot,
@@ -1100,8 +1140,10 @@ export async function captureSessionCheckpoint(
         baseEnv,
       });
       if (!result.captured) {
+        recordCheckpointSkip(resolved.lockKey, options.sessionId, result.reason);
         return { captured: false, skipped: true, reason: result.reason };
       }
+      clearCheckpointSkip(resolved.lockKey, options.sessionId);
       return {
         captured: true,
         skipped: false,
@@ -1113,10 +1155,9 @@ export async function captureSessionCheckpoint(
     if (error instanceof GitAbortedError || options.signal?.aborted) {
       return { captured: false, skipped: true, reason: "aborted" };
     }
-    if (error instanceof GitTimeoutError) {
-      return { captured: false, skipped: true, reason: "timeout" };
-    }
-    return { captured: false, skipped: true, reason: "git-error" };
+    const reason: CaptureCheckpointSkipReason = error instanceof GitTimeoutError ? "timeout" : "git-error";
+    recordCheckpointSkip(activeLockKey, options.sessionId, reason);
+    return { captured: false, skipped: true, reason };
   }
 }
 
@@ -1144,6 +1185,7 @@ export async function listSessionCheckpoints(
   }
   const baseEnv = options.env ?? process.env;
   const timeoutMs = resolveTimeoutMs(options.timeoutMs, baseEnv);
+  const maxFiles = resolveMaxFiles(options.maxFiles, baseEnv);
   const deadline = Date.now() + timeoutMs;
 
   try {
@@ -1154,7 +1196,17 @@ export async function listSessionCheckpoints(
         timeoutMs: remainingMs,
         env: baseEnv,
       });
-      return { isGitRepo: false, storageKind: "filesystem", checkpoints: fsCheckpoints };
+      let skipReason: CaptureCheckpointSkipReason | undefined;
+      if (fsCheckpoints.length === 0) {
+        const last = getLastCheckpointSkip(canonicalLockKey(cwd), sessionId);
+        if (last && last !== "not-a-git-repo") skipReason = last;
+      }
+      return {
+        isGitRepo: false,
+        storageKind: "filesystem",
+        checkpoints: fsCheckpoints,
+        ...(skipReason ? { skipReason } : {}),
+      };
     }
     const records = await listSessionCheckpointsInRepo(
       resolved.repoRoot,
@@ -1162,6 +1214,20 @@ export async function listSessionCheckpoints(
       deadline,
       baseEnv,
     );
+    let skipReason: CaptureCheckpointSkipReason | undefined;
+    if (records.length === 0) {
+      if (!isAutoCheckpointEnabled(baseEnv)) {
+        skipReason = "disabled";
+      } else {
+        const cached = getLastCheckpointSkip(resolved.lockKey, sessionId);
+        if (cached) {
+          skipReason = cached;
+        } else {
+          const sizeCheck = await checkRepoFilesWithinLimit(resolved.repoRoot, maxFiles, deadline, baseEnv);
+          if (!sizeCheck.ok) skipReason = "repo-too-large";
+        }
+      }
+    }
     return {
       isGitRepo: true,
       storageKind: "git",
@@ -1175,6 +1241,7 @@ export async function listSessionCheckpoints(
         ...(leafEntryId ? { leafEntryId } : {}),
         ...(userEntryId ? { userEntryId } : {}),
       })),
+      ...(skipReason ? { skipReason } : {}),
     };
   } catch (error) {
     if (error instanceof CheckpointError) throw error;

@@ -330,7 +330,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
         style={{
           display: "flex",
           alignItems: "center",
-          maxWidth: "clamp(140px, 32vw, 440px)",
+          maxWidth: "min(100%, 440px)",
           minWidth: 0,
           height: 28,
           padding: "0 8px",

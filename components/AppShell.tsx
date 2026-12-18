@@ -120,6 +120,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   const [refreshKey, setRefreshKey] = useState(0);
   const [sessionKey, setSessionKey] = useState(0);
   const [sessionRefreshKey, setSessionRefreshKey] = useState(0);
+  const [durableRefreshKey, setDurableRefreshKey] = useState(0);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
 
@@ -366,11 +367,40 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   }, []);
   useMobileHorizontalSwipe({
     containerRef: rightPanelResizer.panelRef,
-    direction: "either",
+    direction: "right",
+    allowOnButtons: true,
     allowWideTouch: true,
-    threshold: 30,
-    getThreshold: getDrawerSwipeThreshold,
-    shouldStart: () => rightPanelOpen && isEnhancementPluginEnabled("mobile-swipe-drawer"),
+    threshold: 60,
+    dominantRatio: 1.5,
+    getThreshold: () => Math.max(60, getDrawerSwipeThreshold()),
+    shouldStart: (event) => {
+      if (!rightPanelOpen || !isEnhancementPluginEnabled("mobile-swipe-drawer")) return false;
+      if (event.touches.length !== 1) return false;
+      const panelEl = rightPanelResizer.panelRef.current;
+      const touch = event.touches[0];
+      const target = event.target as HTMLElement | null;
+      if (!panelEl || !touch || !target) return false;
+      if (target.closest("[data-pi-image-zoomed='true'], [data-testid='readonly-gallery-stage']")) return false;
+      const panelRect = panelEl.getBoundingClientRect();
+      const isLeftEdge = touch.clientX - panelRect.left <= 32;
+      const headerEl = target.closest("[data-file-panel-header]");
+      const isHeaderChrome = Boolean(headerEl) && !target.closest("button, a, input, textarea, select");
+      if (!isLeftEdge && !isHeaderChrome) return false;
+      if (!isHeaderChrome && target.closest("[data-pi-inline-image-has-siblings='true'], [data-pi-inline-image-nav]")) return false;
+      let cur: Element | null = target;
+      while (cur && cur !== panelEl) {
+        if (cur instanceof HTMLElement && cur.scrollWidth > cur.clientWidth + 2) {
+          try {
+            const ox = window.getComputedStyle(cur).overflowX;
+            if (ox === "auto" || ox === "scroll" || ox === "overlay" || cur.matches("[role='tablist'], .tab-bar")) {
+              return false;
+            }
+          } catch {}
+        }
+        cur = cur.parentElement;
+      }
+      return true;
+    },
     onSwipe: () => setRightPanelOpen(false),
   });
   useMobileHorizontalSwipe({
@@ -757,6 +787,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   const handleAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);
     setExplorerRefreshKey((k) => k + 1);
+    setDurableRefreshKey((k) => k + 1);
     if (selectedSession) hydrateSelectedSession(selectedSession.id);
 
     if (selectedSession?.relation?.kind === "subagent") return;
@@ -954,6 +985,32 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     };
   }, [activeCwd, windowTitle, customBrowserTabTitle, browserTabAppearance, activeCwdName, activeExecutionEngine]);
 
+  useEffect(() => {
+    const onOpenSession = (event: Event) => {
+      const sessionId = (event as CustomEvent<{ sessionId?: unknown }> | undefined)?.detail?.sessionId;
+      if (typeof sessionId !== "string" || !sessionId.trim()) return;
+      void handleOpenSession(sessionId.trim());
+    };
+    const onSessionReload = (event: Event) => {
+      const sessionId = (event as CustomEvent<{ sessionId?: unknown }> | undefined)?.detail?.sessionId;
+      if (typeof sessionId !== "string" || !sessionId.trim()) return;
+      const trimmedId = sessionId.trim();
+      if (selectedSessionIdRef.current === trimmedId) {
+        setRefreshKey((k) => k + 1);
+        setSessionRefreshKey((k) => k + 1);
+        hydrateSelectedSession(trimmedId);
+        return;
+      }
+      void handleOpenSession(trimmedId);
+    };
+    window.addEventListener("pi-enh-open-session", onOpenSession);
+    window.addEventListener("pi-enh:session-reload", onSessionReload);
+    return () => {
+      window.removeEventListener("pi-enh-open-session", onOpenSession);
+      window.removeEventListener("pi-enh:session-reload", onSessionReload);
+    };
+  }, [handleOpenSession, hydrateSelectedSession, selectedSessionIdRef]);
+
   const {
     catalogEngine,
     catalogConnectionId,
@@ -1115,6 +1172,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     renderBranchesButton, renderChatToolbarActions, renderCheckpointButton, renderDebugButton,
     renderMainFileToggle, renderProjectTrustWarning, renderSafetyModeButton, renderSessionStatsButton,
     renderTasksButton, renderTerminalButton, renderTitleActionButton, buildOverflowItems,
+    rightPanelOpen,
     runningSessionIds, selectedSession, sessionHasBranches, sessionStats, sessionsWithSelection,
     setActiveTopPanel, setMobileToolbarMoreOpen, showChat, sidebarOpen, toggleTopPanel,
     toolSafetyMode, toolSafetyUpdating, handleSelectToolSafetyMode, topBarRef, topPanelPos,
@@ -1137,6 +1195,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     renderBranchesButton, renderChatToolbarActions, renderCheckpointButton, renderDebugButton,
     renderMainFileToggle, renderProjectTrustWarning, renderSafetyModeButton, renderSessionStatsButton,
     renderTasksButton, renderTerminalButton, renderTitleActionButton, buildOverflowItems,
+    rightPanelOpen,
     runningSessionIds, selectedSession, sessionHasBranches, sessionStats, sessionsWithSelection,
     setActiveTopPanel, setMobileToolbarMoreOpen, showChat, sidebarOpen, toggleTopPanel,
     toolSafetyMode, toolSafetyUpdating, handleSelectToolSafetyMode, topBarRef, topPanelPos,
@@ -1238,8 +1297,9 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
         {piExecutionReady && showChat && selectedSession && !(selectedSession.submissionPending && !selectedSession.path) && (
           <DurableStatusBanner
             sessionId={selectedSession.id}
-            refreshKey={sessionRefreshKey}
+            refreshKey={sessionRefreshKey + durableRefreshKey}
             onOpenCheckpoints={openCheckpointModal}
+            onActionComplete={() => setDurableRefreshKey((k) => k + 1)}
           />
         )}
         </div>

@@ -701,7 +701,7 @@ export function NewSessionBrandHeader({
               fontSize: 11,
               whiteSpace: "nowrap",
               flexShrink: 0,
-              color: "var(--text-muted)",
+              color: "var(--text-dim)",
               textDecoration: "none",
               cursor: "pointer",
               transition: "opacity 0.15s",
@@ -709,7 +709,7 @@ export function NewSessionBrandHeader({
             onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
             onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
           >
-            web <span style={{ color: "var(--text)" }}>v{appVersion}</span>
+            web <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>v{appVersion}</span>
           </a>
           <NewSessionUpdateLink
             label={getReleaseLabel}
@@ -751,9 +751,9 @@ export function NewSessionBrandHeader({
                     : nativeStatus === null
                       ? "正在读取内置 Codex CLI 版本"
                       : "未检测到内置 Codex CLI，可点击右侧一键安装直接安装"}
-                  style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 0 }}
+                  style={{ fontSize: 11, color: "var(--text-dim)", whiteSpace: "nowrap", flexShrink: 0 }}
                 >
-                  codex <span style={{ color: "var(--text)" }}>
+                  codex <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>
                     {nativeStatus === null
                       ? "正在读取"
                       : nativeCodexVersion
@@ -907,11 +907,11 @@ export function NewSessionBrandHeader({
                 : activeAcpStatus === null
                   ? "正在读取 Antigravity CLI 版本"
                   : "Antigravity CLI 未安装"}
-              style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
+              style={{ fontSize: 11, color: "var(--text-dim)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
               onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
               onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
             >
-              agy <span style={{ color: "var(--text)" }}>
+              agy <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>
                 {activeAcpStatus === null
                   ? "正在读取"
                   : agyVersion
@@ -941,11 +941,11 @@ export function NewSessionBrandHeader({
               data-pi-element="pi-version"
               title={`当前已安装的 Pi Agent 版本：v${piVersion}；打开 Pi Agent 官方网站`}
               aria-label={`Pi Agent 当前版本 v${piVersion}，在新标签页打开官方网站`}
-              style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
+              style={{ fontSize: 11, color: "var(--text-dim)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
               onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
               onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
             >
-              pi <span style={{ color: "var(--text)" }}>v{piVersion}</span>
+              pi <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>v{piVersion}</span>
             </a>
             {piUpdateEnabled && piRelease?.latestVersion && piRelease.releaseUrl && isNewerReleaseVersion(piRelease.latestVersion, piVersion) ? (
               <a
@@ -983,11 +983,11 @@ export function NewSessionBrandHeader({
                   ? `当前已安装的 Pi Durable SDK：v${effectiveDurableVersion}（Sidecar 运行中：v${effectiveSidecarVersion}）`
                   : `当前已安装的 Pi Durable SDK 版本：v${effectiveDurableVersion}`}
                 aria-label={`Pi Durable 当前版本 v${effectiveDurableVersion}`}
-                style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
+                style={{ fontSize: 11, color: "var(--text-dim)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
                 onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
                 onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
               >
-                durable <span style={{ color: "var(--text)" }}>v{effectiveDurableVersion}</span>
+                durable <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>v{effectiveDurableVersion}</span>
               </a>
               {piUpdateEnabled && activeDurableRelease?.latestVersion && activeDurableRelease.releaseUrl && isNewerReleaseVersion(activeDurableRelease.latestVersion, effectiveDurableVersion) ? (
                 <a

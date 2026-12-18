@@ -42,14 +42,59 @@ function isCodexSessionId(id: string): boolean {
   return id === "codex" || id.startsWith("codex:");
 }
 
-async function loadSourceSessionData(id: string): Promise<{
+async function loadSourceSessionData(id: string, req?: Request): Promise<{
   entries: SessionEntry[];
   leafId: string | null;
   cwd: string;
   sessionName?: string;
+  sourceEngine: "pi" | "codex" | "acp";
   liveModel: { provider: string; modelId: string } | null;
   liveThinkingLevel?: string;
 } | null> {
+  if (isAcpSessionId(id)) {
+    const { readAcpSession } = await import("@/lib/execution-engines/acp-engine");
+    const acpData = await readAcpSession(id, req);
+    if (!acpData?.context || !acpData?.header) return null;
+    const baseIds = acpData.context.entryIds;
+    const entries = acpData.context.messages.map((message, i) => ({
+      type: "message",
+      id: baseIds[i] ?? `acp-${i}`,
+      parentId: i === 0 ? null : (baseIds[i - 1] ?? `acp-${i - 1}`),
+      timestamp: new Date((message as { timestamp?: number }).timestamp || Date.now()).toISOString(),
+      message,
+    })) as unknown as SessionEntry[];
+    return {
+      entries,
+      leafId: entries.length > 0 ? entries[entries.length - 1]!.id : null,
+      cwd: acpData.header.cwd ?? "",
+      sessionName: acpData.sessionName ?? undefined,
+      sourceEngine: "acp",
+      liveModel: null,
+    };
+  }
+
+  if (isCodexSessionId(id)) {
+    const { readCodexSession } = await import("@/lib/execution-engines/codex-engine");
+    const codexData = await readCodexSession(id, req);
+    if (!codexData?.context || !codexData?.header) return null;
+    const baseIds = codexData.context.entryIds;
+    const entries = codexData.context.messages.map((message, i) => ({
+      type: "message",
+      id: baseIds[i] ?? `codex-${i}`,
+      parentId: i === 0 ? null : (baseIds[i - 1] ?? `codex-${i - 1}`),
+      timestamp: new Date((message as { timestamp?: number }).timestamp || Date.now()).toISOString(),
+      message,
+    })) as unknown as SessionEntry[];
+    return {
+      entries,
+      leafId: entries.length > 0 ? entries[entries.length - 1]!.id : null,
+      cwd: codexData.header.cwd ?? "",
+      sessionName: codexData.sessionName ?? undefined,
+      sourceEngine: "codex",
+      liveModel: null,
+    };
+  }
+
   const rpc = getRpcSession(id);
   const liveRpc = rpc?.isAlive() ? rpc : undefined;
   if (liveRpc) {
@@ -63,6 +108,7 @@ async function loadSourceSessionData(id: string): Promise<{
       leafId: sm.getLeafId(),
       cwd: liveRpc.cwd || sm.getCwd() || "",
       sessionName: sm.getSessionName(),
+      sourceEngine: "pi",
       liveModel,
       liveThinkingLevel: typeof liveThinking === "string" ? liveThinking : undefined,
     };
@@ -76,6 +122,7 @@ async function loadSourceSessionData(id: string): Promise<{
     leafId: sm.getLeafId(),
     cwd: sm.getHeader()?.cwd ?? "",
     sessionName: sm.getSessionName(),
+    sourceEngine: "pi",
     liveModel: null,
   };
 }
@@ -89,11 +136,8 @@ export async function GET(
     if ((await authorizeRequestSessionAccess(req, id)).denied) {
       return NextResponse.json({ error: "Access denied" }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
-    if (isCodexSessionId(id) || isAcpSessionId(id)) {
-      return NextResponse.json({ error: "仅支持 Pi 会话的线程交接" }, { status: 501, headers: { "Cache-Control": "no-store" } });
-    }
 
-    const source = await loadSourceSessionData(id);
+    const source = await loadSourceSessionData(id, req);
     if (!source) {
       return NextResponse.json({ error: "Session not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
     }
@@ -111,6 +155,7 @@ export async function GET(
     const pkg = buildThreadHandoffPackage({
       sourceSessionId: id,
       sourceTitle: source.sessionName,
+      sourceEngine: source.sourceEngine,
       cwd: source.cwd,
       entries: source.entries,
       leafId: source.leafId,
@@ -122,10 +167,12 @@ export async function GET(
       {
         ok: true,
         sessionId: id,
+        sourceEngine: source.sourceEngine,
         preview: pkg.summary,
         handoffPrompt: pkg.handoffPrompt,
         suggestedTitle: pkg.suggestedTitle,
         sourceMetadata,
+        portableContext: pkg.portableContext,
       },
       { headers: { "Cache-Control": "no-store" } },
     );
@@ -146,9 +193,6 @@ export async function POST(
     const { user: webUser, denied } = await authorizeRequestSessionAccess(req, id);
     if (denied) {
       return NextResponse.json({ error: "Access denied" }, { status: 403, headers: { "Cache-Control": "no-store" } });
-    }
-    if (isCodexSessionId(id) || isAcpSessionId(id)) {
-      return NextResponse.json({ error: "仅支持 Pi 会话的线程交接" }, { status: 501, headers: { "Cache-Control": "no-store" } });
     }
 
     let body: { focus?: unknown; title?: unknown; overrides?: unknown } = {};
@@ -171,7 +215,7 @@ export async function POST(
       ? (body.overrides as ThreadHandoffOverrides)
       : undefined;
 
-    const source = await loadSourceSessionData(id);
+    const source = await loadSourceSessionData(id, req);
     if (!source) {
       return NextResponse.json({ error: "Session not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
     }
@@ -217,6 +261,7 @@ export async function POST(
     const builtPkg = buildThreadHandoffPackage({
       sourceSessionId: id,
       sourceTitle: source.sessionName,
+      sourceEngine: source.sourceEngine,
       cwd: source.cwd,
       entries: source.entries,
       leafId: source.leafId,
@@ -294,8 +339,10 @@ export async function POST(
         handoffFromTitle: pkg.metadata.handoffFromTitle,
         cwd: source.cwd,
         engine: "pi",
+        sourceEngine: source.sourceEngine,
         model: stateModel,
         summary: pkg.summary,
+        portableContext: pkg.portableContext,
       },
       { status: 201, headers: { "Cache-Control": "no-store" } },
     );

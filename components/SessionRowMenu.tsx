@@ -763,8 +763,9 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         const tagLabel = batch.active ? mixed ? `${tag.name} · 统一添加` : checked ? `${tag.name} · 全部移除` : `${tag.name} · 全部添加` : tag.name;
         return <div className="pi-native-session-menu-tag-row" key={tag.id}>
           <button ref={tags.length === 1 ? soleTagButton : undefined} type="button" role="menuitemcheckbox" aria-checked={mixed ? "mixed" : checked} disabled={busy || batch.busy || (batch.active && !canUseBatchActions)}
+            style={{ justifyContent: "space-between" }}
             onClick={() => void perform(() => toggleTagForTargets(tag.id), true, "tags")}>
-            <span style={{ color: tag.color }}>{mixed ? "−" : checked ? "✓" : "○"}</span><span>{tagLabel}</span>
+            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tagLabel}</span><span style={{ color: tag.color, flexShrink: 0, width: 14, textAlign: "center", overflow: "visible" }} aria-hidden="true">{mixed ? "−" : checked ? "✓" : "○"}</span>
           </button>
 
         </div>;

@@ -346,16 +346,43 @@ export function registerNativeComposerEnhancementsBridge(): void {
   };
 }
 
+export function readMobileEnterDeviceMode(): "auto" | "desktop" | "mobile" | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage?.getItem("pi-enh-settings-v1");
+    if (raw) {
+      const settings = JSON.parse(raw)?.settings?.["mobile-enter-newline"];
+      const mode = settings?.deviceMode ?? settings?.environmentMode;
+      if (mode === "auto" || mode === "desktop" || mode === "mobile") return mode;
+    }
+    const legacy = window.localStorage?.getItem("pi-enh-mobile-enter-device-mode")
+      ?? window.localStorage?.getItem("pi-enh-device-mode-override");
+    if (legacy === "auto" || legacy === "desktop" || legacy === "mobile") return legacy;
+  } catch {}
+  return null;
+}
+
 export function isMobileEnvironment(): boolean {
   try {
     if (typeof window !== "undefined") {
-      let mode: unknown = null;
-      try {
-        mode = JSON.parse(window.localStorage?.getItem("pi-enh-settings-v1") || "{}").settings?.["mobile-enter-newline"]?.environmentMode ?? null;
-      } catch {}
-      if (mode === "desktop") return false;
-      if (mode === "mobile") return true;
+      const win = window as Window & {
+        __PI_ENH_FORCE_MOBILE__?: boolean;
+        __PI_FORCE_MOBILE__?: boolean;
+      };
+      if (typeof win.__PI_ENH_FORCE_MOBILE__ === "boolean") return win.__PI_ENH_FORCE_MOBILE__;
+      if (typeof win.__PI_FORCE_MOBILE__ === "boolean") return win.__PI_FORCE_MOBILE__;
     }
+    const mode = readMobileEnterDeviceMode();
+    if (mode === "desktop") return false;
+    if (mode === "mobile") return true;
+    // 触屏手机/平板/折叠屏即使浏览器启用“桌面版网站”或视口超过 900px，
+    // 只要主指针为粗粒度触控且无精细鼠标指针与悬停能力，仍按移动端处理。
+    const win = typeof window !== "undefined" ? window : null;
+    const hasCoarsePrimary = Boolean(win?.matchMedia?.("(pointer: coarse)")?.matches);
+    const hasFinePrimary = Boolean(win?.matchMedia?.("(pointer: fine)")?.matches);
+    const hasHover = Boolean(win?.matchMedia?.("(hover: hover)")?.matches);
+    const hasTouch = Boolean(win && ("ontouchstart" in win || (navigator?.maxTouchPoints || 0) > 0));
+    if (hasCoarsePrimary && !hasFinePrimary && !hasHover && hasTouch) return true;
     const uaData = (navigator as Navigator & { userAgentData?: { mobile?: boolean; platform?: string } })?.userAgentData;
     if (uaData && typeof uaData.mobile === "boolean") {
       if (uaData.mobile) return true;
@@ -367,13 +394,7 @@ export function isMobileEnvironment(): boolean {
     if (/Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
     if (/Windows NT|Macintosh|X11|CrOS/i.test(ua) && !/Mobile|Android|iPhone|iPad/i.test(ua)) return false;
     if (/iPad|Android/i.test(ua)) return true;
-    return Boolean(
-      typeof window !== "undefined"
-      && window.matchMedia?.("(pointer: coarse)")?.matches
-      && !window.matchMedia?.("(any-pointer: fine)")?.matches
-      && (navigator?.maxTouchPoints || 0) > 0
-      && window.innerWidth <= 900,
-    );
+    return false;
   } catch {
     return false;
   }

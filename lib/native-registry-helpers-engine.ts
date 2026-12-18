@@ -1130,6 +1130,48 @@ export function isLatestSessionForOdooAddonImpl(sessionId: string, technical: st
   return typeof latestSid === "string" && latestSid.trim() !== "" && latestSid.trim() === sessionId.trim();
 }
 
+export function extractOdooAddonVersionImpl(text: unknown): string | undefined {
+  const raw = typeof text === "string" ? text : "";
+  const matches = [...raw.matchAll(/v?(\d+(?:\.\d+){1,})/gi)].map((m) => m[1]);
+  return matches.length ? matches[matches.length - 1] : undefined;
+}
+
+export function compareOdooAddonVersionsImpl(a: string | undefined, b: string | undefined): number {
+  if (!a || !b) return 0;
+  const pa = a.split(".").map((n) => Number(n) || 0);
+  const pb = b.split(".").map((n) => Number(n) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+export function resolveOdooAddonReleaseStateImpl(
+  itemVersion: string | undefined,
+  productionVersion: string | undefined,
+  testVersion: string | undefined,
+): "latest" | "test-pending" | "stale" | "unknown" {
+  if (!itemVersion) return "unknown";
+  if (productionVersion) {
+    const prodCmp = compareOdooAddonVersionsImpl(itemVersion, productionVersion);
+    const testAhead = Boolean(testVersion) && compareOdooAddonVersionsImpl(testVersion, productionVersion) > 0;
+    const reachesTest = testAhead && compareOdooAddonVersionsImpl(itemVersion, testVersion) >= 0;
+    if (prodCmp < 0) {
+      if (reachesTest) return "test-pending";
+      return "stale";
+    }
+    if (reachesTest) return "test-pending";
+    return "latest";
+  }
+  if (testVersion) {
+    return compareOdooAddonVersionsImpl(itemVersion, testVersion) >= 0 ? "latest" : "stale";
+  }
+  return "unknown";
+}
+
 export function isConfirmedOdooAddonStatusImpl(status: unknown): boolean {
   if (typeof status !== "string") return false;
   const s = status.trim();
@@ -1151,11 +1193,44 @@ export function normalizeSessionOdooAddonItemsImpl(items: any, sessionId = "", m
     const normalizedItem: any = { technical, status };
     if (item?.updatedAt) normalizedItem.updatedAt = item.updatedAt;
     if (item?.name) normalizedItem.name = item.name;
-    const isLatest = sessionId ? isLatestSessionForOdooAddonImpl(sessionId, technical, manifest) : false;
-    const tone = isLatest ? "latest" : (/兼容|compat/i.test(status) ? "compat" : (/待|需|warn|fail/i.test(status) ? "warning" : "default"));
+    const itemVersion = (typeof item?.version === "string" && item.version.trim())
+      ? item.version.trim()
+      : extractOdooAddonVersionImpl(status);
+    const latestByAddonEntry = manifest?.latestByAddon?.[technical];
+    const latestVersion = (typeof manifest?.latestVersions?.[technical] === "string" && manifest.latestVersions[technical].trim())
+      ? manifest.latestVersions[technical].trim()
+      : (typeof latestByAddonEntry?.version === "string" && latestByAddonEntry.version.trim()
+        ? latestByAddonEntry.version.trim()
+        : undefined);
+    const testVersion = (typeof manifest?.testVersions?.[technical] === "string" && manifest.testVersions[technical].trim())
+      ? manifest.testVersions[technical].trim()
+      : undefined;
+    let isLatest: boolean;
+    let releaseState: string;
+    if (itemVersion && (latestVersion || testVersion)) {
+      releaseState = resolveOdooAddonReleaseStateImpl(itemVersion, latestVersion, testVersion);
+      isLatest = releaseState === "latest";
+    } else {
+      isLatest = sessionId ? isLatestSessionForOdooAddonImpl(sessionId, technical, manifest) : false;
+      releaseState = isLatest ? "latest" : "unknown";
+    }
+    const tone = releaseState === "latest" ? "latest" : (releaseState === "test-pending" ? "test-pending" : (/兼容|compat/i.test(status) ? "compat" : (/待|需|warn|fail/i.test(status) ? "warning" : "default")));
+    const latestSourceRaw = manifest?.latestSources?.[technical] || latestByAddonEntry;
+    const latestSource = latestSourceRaw ? {
+      ...(latestSourceRaw.sessionId ? { sessionId: latestSourceRaw.sessionId } : {}),
+      ...(latestSourceRaw.updatedAt ? { updatedAt: latestSourceRaw.updatedAt } : {}),
+      ...(latestSourceRaw.version ? { version: latestSourceRaw.version } : {}),
+      ...(latestSourceRaw.engine ? { engine: latestSourceRaw.engine } : {}),
+      ...(latestSourceRaw.sessionTitle ? { sessionTitle: latestSourceRaw.sessionTitle } : {}),
+    } : undefined;
     Object.defineProperties(normalizedItem, {
       isLatest: { value: isLatest, enumerable: false, configurable: true, writable: true },
       tone: { value: tone, enumerable: false, configurable: true, writable: true },
+      version: { value: itemVersion, enumerable: false, configurable: true, writable: true },
+      latestVersion: { value: latestVersion, enumerable: false, configurable: true, writable: true },
+      testVersion: { value: testVersion, enumerable: false, configurable: true, writable: true },
+      releaseState: { value: releaseState, enumerable: false, configurable: true, writable: true },
+      latestSource: { value: latestSource, enumerable: false, configurable: true, writable: true },
     });
     unique.set(technical, normalizedItem);
   }

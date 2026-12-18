@@ -301,13 +301,11 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
     const cancelRestore = () => setPendingScrollRestore(null);
     window.addEventListener("pagehide", capturePosition);
     window.addEventListener("beforeunload", capturePosition);
-    window.addEventListener("pi-chat-save-scroll-position", capturePosition);
     window.addEventListener("pi-chat-cancel-scroll-restore", cancelRestore);
     return () => {
       capturePosition();
       window.removeEventListener("pagehide", capturePosition);
       window.removeEventListener("beforeunload", capturePosition);
-      window.removeEventListener("pi-chat-save-scroll-position", capturePosition);
       window.removeEventListener("pi-chat-cancel-scroll-restore", cancelRestore);
     };
   }, [loading, onScrollPositionChange, scrollContainerRef, session?.id]);

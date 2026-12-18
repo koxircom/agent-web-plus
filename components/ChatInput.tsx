@@ -153,6 +153,20 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   ));
   const [documentPickerError, setDocumentPickerError] = useState<string | null>(null);
   const [composerFilePasteEnabled, setComposerFilePasteEnabled] = useState(() => isComposerFilePasteEnabled());
+  const [composerEnterKeyHint, setComposerEnterKeyHint] = useState<"enter" | "send" | undefined>(undefined);
+  useEffect(() => {
+    const syncEnterKeyHint = () => {
+      const mobileEnterEnabled = isEnhancementPluginFastActive("mobile-enter-newline");
+      setComposerEnterKeyHint(mobileEnterEnabled && isMobileEnvironment() ? "enter" : "send");
+    };
+    syncEnterKeyHint();
+    window.addEventListener("storage", syncEnterKeyHint);
+    window.addEventListener("resize", syncEnterKeyHint);
+    return () => {
+      window.removeEventListener("storage", syncEnterKeyHint);
+      window.removeEventListener("resize", syncEnterKeyHint);
+    };
+  }, [isMobile]);
   const [isFileDragActive, setIsFileDragActive] = useState(false);
   const [videoPreviewFile, setVideoPreviewFile] = useState<ChatDraftFile | null>(null);
   const trimmedValue = value.trimStart();
@@ -1213,10 +1227,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       // Esc stops the agent when no slash/@/history menu or IME composition is active and no
-      // extension UI waits on the person. A first press only arms the stop so an
-      // accidental key press cannot abort the run; a second press confirms it.
+      // extension UI waits on the person. With esc-guard enabled, a first press only arms the
+      // stop and a second press confirms it; disabling the plugin restores single-press abort.
       if (e.key === "Escape" && !isComposing && isStreaming && !awaitingContinuation && onAbort && !extensionUiWaiting) {
         e.preventDefault();
+        const escGuardEnabled = typeof isEnhancementPluginFastActive === "function"
+          ? isEnhancementPluginFastActive("esc-guard")
+          : true;
+        if (!escGuardEnabled) {
+          clearEscapeStopArm();
+          onAbort();
+          return;
+        }
         if (escapeStopArmedRef.current) {
           clearEscapeStopArm();
           onAbort();
@@ -1475,6 +1497,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             onClick={(e) => refreshAtQueryFromTextarea(e.currentTarget, true)}
             onBlur={() => setAtPluginMenuOpen(false)}
             onKeyDown={handleKeyDown}
+            enterKeyHint={composerEnterKeyHint}
             onCompositionStart={() => {
               isComposingRef.current = true;
               setSuggestionComposing(true);

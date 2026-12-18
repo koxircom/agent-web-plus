@@ -32,6 +32,28 @@ function formatCacheHitRate(input: number, cacheRead: number): string {
   return `${(cacheRead / (input + cacheRead) * 100).toFixed(1)}%`;
 }
 
+function formatCacheTtlIndicator(
+  expiresAt: number | null | undefined,
+  nowMs: number,
+): { label: string; title: string; state: "warm" | "expiring" | "expired" } | null {
+  if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= 0) return null;
+  const remainingMs = expiresAt - nowMs;
+  const expiryTime = new Date(expiresAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  if (remainingMs <= 0) {
+    return { label: "缓存已过期", title: `提示词缓存已于 ${expiryTime} 过期`, state: "expired" };
+  }
+  if (remainingMs <= 60_000) {
+    const secs = Math.max(1, Math.ceil(remainingMs / 1_000));
+    return { label: `缓存 ${secs}s`, title: `提示词缓存将于 ${expiryTime} 过期（即将触发预热压缩）`, state: "expiring" };
+  }
+  if (remainingMs < 3_600_000) {
+    const mins = Math.ceil(remainingMs / 60_000);
+    return { label: `缓存 ${mins}m`, title: `提示词缓存预计于 ${expiryTime} 过期`, state: "warm" };
+  }
+  const hrs = (remainingMs / 3_600_000).toFixed(remainingMs >= 36_000_000 ? 0 : 1);
+  return { label: `缓存 ${hrs}h`, title: `提示词缓存预计于 ${expiryTime} 过期`, state: "warm" };
+}
+
 function hasTurnData(usage: NativeTurnUsageValue): boolean {
   return usage.stepCount > 0 || [usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.totalTokens]
     .some((value) => Number.isFinite(value) && value > 0) || usage.cost !== null;
@@ -175,6 +197,7 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
 
   const hasCache = usage.cacheRead > 0 || usage.cacheWrite > 0;
   const cacheHitRate = formatCacheHitRate(usage.input, usage.cacheRead);
+  const cacheTtl = formatCacheTtlIndicator(usage.promptCacheExpiresAt, Date.now());
   const showSubagent = hasSubagentData(usage) || usage.subagentIncomplete;
   const deepSeekTotal = getDeepSeekTurnReference(usage);
   const combinedRecordedCost = getCombinedRecordedCost(usage);
@@ -318,6 +341,15 @@ export const NativeTurnUsage = forwardRef<NativeTurnUsageHandle, { usage: Native
               {usage.stepCount > 0 && (
                 <span className="native-turn-usage-pill is-muted">
                   {isSingleStep ? "单步" : `${formatCount(usage.stepCount)}步${usage.toolStepCount > 0 ? ` · ${formatCount(usage.toolStepCount)}工具` : ""}`}
+                </span>
+              )}
+              {cacheTtl && (
+                <span
+                  className={`native-turn-usage-pill is-cache-${cacheTtl.state}`}
+                  data-pi-cache-ttl={cacheTtl.state}
+                  title={cacheTtl.title}
+                >
+                  {cacheTtl.label}
                 </span>
               )}
             </div>

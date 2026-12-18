@@ -42,3 +42,16 @@ test('computeSessionStats provides contextUsageUnavailableReason once session to
  const acpPending=computeSessionStats({sessionId:'acp:1',executionEngine:'acp',data:{sessionId:'acp:1',context:{messages:[],entryIds:[],oldestEntryId:null,hasMore:false,thinkingLevel:'off',model:null},leafId:null,usage:{tokens:null,contextUsage:null}},messages:[],sessionStatsOverride:null,contextUsage:null,contextUsageUnavailable:null});
  assert.equal(acpPending?.contextUsageUnavailableReason,undefined);
 });
+
+test('renders circular SVG context ring with color thresholds and responsive token/cost classes',()=>{
+  const low=render({cost:1.24});
+  assert.match(low,/data-context-ring="true"/);
+  assert.match(low,/class="session-usage-ring-svg"/);
+  assert.match(low,/stroke="#22c55e"/);
+  assert.match(low,/class="session-usage-token"/);
+  assert.match(low,/class="session-usage-cost"/);
+  const warn=render({usage:{...usage,contextUsage:{tokens:400000,contextWindow:500000,percent:80}}});
+  assert.match(warn,/stroke="#eab308"/);
+  const crit=render({usage:{...usage,contextUsage:{tokens:480000,contextWindow:500000,percent:96}}});
+  assert.match(crit,/stroke="#ef4444"/);
+});

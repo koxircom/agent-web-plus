@@ -98,3 +98,13 @@ test('instant session delete removes row optimistically on confirm and restores 
   assert.match(sessionReaderSrc, /export function getCachedParentSessionPath\(/);
   assert.match(sessionDeleteSrc, /getCachedParentSessionPath\(childPath\)/);
 });
+
+test('touch/mobile session rows disable native HTML5 drag-to-share ghost during long-press context menu', () => {
+  const css = read('../app/globals.css');
+  assert.match(row, /setAllowNativeDrag\(!isMobileSessionRenameDisabled\(\)\)/);
+  assert.match(row, /const rowDraggable = allowNativeDrag[\s\S]*&& !menuPoint[\s\S]*&& openMenuSessionId !== session\.id;/);
+  assert.match(row, /draggable=\{rowDraggable\}/);
+  assert.match(row, /lastPointerTypeRef\.current === "touch"[\s\S]*event\.preventDefault\(\);[\s\S]*event\.stopPropagation\(\);/);
+  assert.match(css, /\.pi-native-session-row\[draggable="false"\][\s\S]*-webkit-user-drag:\s*none;/);
+  assert.match(css, /@media \(pointer: coarse\), \(hover: none\)[\s\S]*\.pi-native-session-row,[\s\S]*-webkit-user-drag:\s*none;/);
+});
